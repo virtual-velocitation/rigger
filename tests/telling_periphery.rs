@@ -1,7 +1,8 @@
 //! Periphery for spec 211 (AN ANSWER REACHES THE AGENT ALREADY AT WORK): runs `rigger hook tell`,
 //! the hook a session rigger starts runs before each of its tool calls, through the real compiled
 //! binary over a real `.rigger/`, with the payload Claude Code hands such a hook on its stdin, and
-//! reads what the hook prints for the session and what it leaves on the run's log.
+//! reads what the hook prints for the session, what it leaves on the run's log and what a person then
+//! reads of that with `rigger graph`.
 //!
 //! The first tests stand the launches of a session on the progress store themselves; the last drives
 //! `rigger run`, whose own launch says where its session began.
@@ -443,6 +444,88 @@ fn what_a_session_was_told_is_one_entry_on_the_runs_log() {
             }),
         )
     );
+}
+
+/// A PERSON CAN SEE THAT AN ANSWER ARRIVED: GIVEN two sessions at work, one told a ruling and one
+/// told that ruling and an answer, and a second ruling recorded that no session has called a tool
+/// since, WHEN a person who knows the id of an operator's record looks it up, THEN each session
+/// given it shows as one entry, which `rigger graph --show` prints naming the session, its agent and
+/// every record given; a record given to no session shows none.
+#[test]
+fn a_person_reads_which_session_was_given_which_record() {
+    let project = a_run();
+    let root = project.path();
+    setup_ok(root, &[]);
+    run(
+        root,
+        "two sessions told",
+        vec![
+            Starts(BUILDER, 0, "s", None),
+            Starts(REVIEWER, 0, "r", None),
+            Operator(governing("alpha-ruling", SPEC)),
+            Call(BUILDER, &["alpha-ruling"]),
+            Operator(answering("bravo-answer", "q", "go on")),
+            Call(REVIEWER, &["alpha-ruling", "bravo-answer"]),
+        ],
+    );
+    // The hook folds no graph: the run's next record takes the entries in.
+    let unheard = governing("delta-unheard", SPEC).to_string();
+    run_rigger_ok(root, &["emit", TYPE_DECISION_MADE, &unheard]);
+    let events = read_run_events(root);
+    let at = |id: &str| {
+        let holds = |e: &&Event| e.decode::<Value>().is_some_and(|data| data["id"] == id);
+        events.iter().find(holds).expect("a recorded id").position
+    };
+    let (ruling, answer) = (at("alpha-ruling"), at("bravo-answer"));
+    let builders = format!("told-s-{ruling}");
+    let reviewers = format!("told-r-{answer}");
+
+    let entries_naming = |id: &str| {
+        let found = run_rigger_ok(root, &["graph", "--lookup", id]);
+        let mut entries: Vec<String> = (found.lines())
+            .filter_map(|line| line.strip_prefix("- prose:decision "))
+            .filter_map(|row| row.split_once(": "))
+            .map(|(entry, _)| entry.to_string())
+            .filter(|entry| entry.starts_with("told-"))
+            .collect();
+        entries.sort();
+        entries
+    };
+    for (id, expected) in [
+        ("alpha-ruling", vec![&reviewers, &builders]),
+        ("bravo-answer", vec![&reviewers]),
+        ("delta-unheard", vec![]),
+    ] {
+        assert_eq!(
+            entries_naming(id).iter().collect::<Vec<_>>(),
+            expected,
+            "{id}"
+        );
+    }
+
+    for (entry, summary) in [
+        (
+            &builders,
+            format!("Told session s of {BUILDER}, at work: alpha-ruling (position {ruling})"),
+        ),
+        (
+            &reviewers,
+            format!(
+                "Told session r of {REVIEWER}, at work: alpha-ruling (position {ruling}), \
+                 bravo-answer (position {answer})"
+            ),
+        ),
+    ] {
+        let shown = run_rigger_ok(root, &["graph", "--show", entry]);
+        let body = shown.split_once('\n').map(|(_label, body)| body);
+        assert_eq!(
+            body,
+            Some(&*format!(
+                "show {entry}\n  kind decision   degree 0\n  summary {summary}\n"
+            )),
+            "{entry}"
+        );
+    }
 }
 
 /// THE RECORD OF A TELLING IS NO RULING: `rigger peers` and `rigger prime` print the same before a
