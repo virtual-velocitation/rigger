@@ -64,14 +64,15 @@ use common::cli::graph_files;
 use common::cli::graph_identity;
 use common::cli::hold_step_lock;
 use common::cli::hold_the_rebuild;
-use common::cli::idle_window_secs;
 use common::cli::insert_node;
 use common::cli::keyed;
+use common::cli::live_run_refusal_line;
 use common::cli::log_and_graph_files;
 use common::cli::lose_graph;
 use common::cli::menus_runs_prune;
 use common::cli::named_marker_age;
 use common::cli::no_progress;
+use common::cli::one_registration_reason;
 use common::cli::one_unanswered_spawn;
 use common::cli::pin_identity;
 use common::cli::provenance_nodes;
@@ -1544,23 +1545,9 @@ fn live_reasons(err: &str, step: bool, spawn: bool, registered: bool) -> String 
         ));
     }
     if registered {
-        reasons.push(format!(
-            "1 driver registration(s) for this project's store in the machine-global instance \
-             registry (spec 50) heartbeat within the last {}s - a `rigger run` may be \
-             advancing this run elsewhere on this machine",
-            idle_window_secs()
-        ));
+        reasons.push(one_registration_reason());
     }
     reasons.join("; ")
-}
-
-/// The line `rigger setup` ends its stderr with when it refuses a new rebuild beside a run live
-/// for `reasons`.
-fn live_run_refusal_line(reasons: &str) -> String {
-    refusal_line(&format!(
-        "rigger setup: refusing to rebuild graph.db while the run is live - {reasons}; \
-         stop the run's driver, run rigger setup, then relaunch the run by adoption"
-    ))
 }
 
 /// The traces a run's driver leaves for the store at `root`: [`SPAWN`]'s marker in [`RUN`]

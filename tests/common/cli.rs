@@ -1465,6 +1465,26 @@ pub fn idle_window_secs() -> u64 {
     rigger::registry::DEFAULT_IDLE_MS / 1000
 }
 
+/// The reason a live-writer refusal names one driver registration by, heartbeating inside the idle
+/// window.
+pub fn one_registration_reason() -> String {
+    format!(
+        "1 driver registration(s) for this project's store in the machine-global instance \
+         registry (spec 50) heartbeat within the last {}s - a `rigger run` may be \
+         advancing this run elsewhere on this machine",
+        idle_window_secs()
+    )
+}
+
+/// The line `rigger setup` ends its stderr with when it refuses a new rebuild beside a run live
+/// for `reasons`.
+pub fn live_run_refusal_line(reasons: &str) -> String {
+    refusal_line(&format!(
+        "rigger setup: refusing to rebuild graph.db while the run is live - {reasons}; \
+         stop the run's driver, run rigger setup, then relaunch the run by adoption"
+    ))
+}
+
 /// `f` over `root`'s own project namespace of its on-disk `.rigger/events.db` - the store the
 /// binary writes, opened through the same composition the binary opens it through.
 pub fn with_run_store<R>(root: &Path, f: impl FnOnce(&dyn EventStore) -> R) -> R {

@@ -20,10 +20,11 @@ use crate::common;
 
 use common::cli::{
     assert_selected_server, assert_stopped_at_the_grounder, clone_at, declare_default,
-    emit_decision, exported_state, failure_line, init_event_log, pin_identity, provenance_nodes,
-    read_run_events, refusal_line, rigger_file, run_on_arms_beside_with, run_payloads, run_rigger,
-    run_rigger_envs, run_rigger_envs_ok, run_rigger_ok, run_starts, run_stream_identity,
-    scratch_of_another_clone, scratch_store_fence, seed_on_the_run, setup_ok, stamps,
+    emit_decision, exported_state, failure_line, init_event_log, live_run_refusal_line,
+    one_registration_reason, pin_identity, provenance_nodes, read_run_events, refusal_line,
+    rigger_file, run_on_arms_beside_with, run_payloads, run_rigger, run_rigger_envs,
+    run_rigger_envs_ok, run_rigger_ok, run_starts, run_stream_identity, scratch_of_another_clone,
+    scratch_store_fence, seed_derived_duplicates, seed_on_the_run, setup_ok, stamps,
     stopping_at_the_grounder, temp_rigger_project, this_host, two_at_once, write_spec_project,
     write_store_conn, REVIEWLESS_GIT_UNIT_WORKFLOW, SPAWN,
 };
@@ -78,6 +79,17 @@ impl Clones {
     /// `rigger run <spec>` in the clone `at`, under its own scratch root.
     fn start(&self, at: usize, spec: &str) -> (String, String, bool) {
         start_under(self.roots()[at], spec, self.scratch[at].path())
+    }
+
+    /// Have the clone at `joining` name the record only once it has a graph of its own record,
+    /// which holds the decision `d-own`.
+    fn join_from_its_own_record(&self, joining: &Path) {
+        std::fs::remove_file(rigger_file(joining, "store.conn")).unwrap();
+        init_event_log(joining);
+        setup_ok(joining, &[]);
+        emit_decision(joining, &a_decision("d-own"));
+        assert_eq!(provenance_nodes(joining), ["d-own"]);
+        write_store_conn(joining, &format!("sqlite:{}", self.record().display()));
     }
 
     /// Assert neither clone holds a record or an archive of its own.
@@ -395,13 +407,7 @@ fn setup_builds_the_graph_of_a_clone_from_the_record_it_now_names() {
     let [joining, writer] = two.roots();
     init_event_log(two.shared.path());
     emit_decision(writer, &a_decision("d-shared"));
-    std::fs::remove_file(rigger_file(joining, "store.conn")).unwrap();
-    init_event_log(joining);
-    setup_ok(joining, &[]);
-    emit_decision(joining, &a_decision("d-own"));
-    assert_eq!(provenance_nodes(joining), ["d-own"]);
-
-    write_store_conn(joining, &format!("sqlite:{}", two.record().display()));
+    two.join_from_its_own_record(joining);
     setup_ok(joining, &[]);
 
     assert_eq!(provenance_nodes(joining), ["d-shared"]);
@@ -414,6 +420,59 @@ fn setup_builds_the_graph_of_a_clone_from_the_record_it_now_names() {
     std::fs::remove_file(rigger_file(joining, "project.id")).unwrap();
     setup_ok(joining, &[]);
     assert_ne!(run_stream_identity(joining), clone_at(joining).1);
+}
+
+/// WHOSE DRIVER HOLDS A JOIN BACK: given a clone with a graph of its own record that now names the
+/// record another clone writes, when `rigger setup` runs there while the clones a row names each have
+/// a driver registered live on that record, then another clone's alone does not hold it back: its
+/// graph holds that record's decision and none of its own old one's, and what would rewrite the
+/// record, the delete of the derived events it holds, waits for that driver, in setup and in both
+/// resets; and its own driver, the only one named, refuses it, the graph standing as it stood.
+#[test]
+fn setup_joins_a_record_beside_another_clones_live_driver_and_waits_for_its_own() {
+    const DRIVING: usize = 0;
+    const JOINING: usize = 1;
+    let live = one_registration_reason();
+    for (drivers, joins) in [
+        (vec![DRIVING], true),
+        (vec![JOINING], false),
+        (vec![DRIVING, JOINING], false),
+    ] {
+        let two = Clones::naming_one_record();
+        let joining = two.roots()[JOINING];
+        init_event_log(two.shared.path());
+        seed_derived_duplicates(two.shared.path());
+        two.join_from_its_own_record(joining);
+        commit_definitions(joining); // Those setup wrote: a run starts from committed ones.
+        let state = tempfile::tempdir().unwrap();
+        let registry = [("XDG_STATE_HOME", state.path().to_str().unwrap())];
+        for &at in &drivers {
+            let scratch = ("RIGGER_TMPDIR", two.scratch[at].path().to_str().unwrap());
+            let run = ["run", SPECS[at]];
+            let started = run_rigger_envs(two.roots()[at], &run, &[registry[0], scratch]);
+            assert_stopped_at_the_grounder(&started, SPECS[at]);
+        }
+        emit_decision(two.roots()[DRIVING], &a_decision("d-shared"));
+
+        let (out, err, ok) = run_rigger_envs(joining, &["setup"], &registry);
+
+        let refused = (!joins).then(|| live_run_refusal_line(&live));
+        assert_eq!(failure_line(ok, &err), refused, "drivers {drivers:?}");
+        let graph = if joins { "d-shared" } else { "d-own" };
+        assert_eq!(provenance_nodes(joining), [graph], "drivers {drivers:?}");
+        if joins {
+            let kept = format!(
+                "rigger setup: deleted no derived event from the event log - the run is live \
+                 ({live}); run `rigger reset --derived` to delete them"
+            );
+            assert!(out.lines().any(|line| line == kept), "{out}");
+            let (_, err, ok) = run_rigger_envs(joining, &["reset", "--derived"], &registry);
+            assert!(!ok && err.contains(&live), "{err}");
+            let out = run_rigger_envs_ok(joining, &["reset", "--runs"], &registry);
+            let kept = format!("reset --runs: moved no episode row, since a run is live: {live}");
+            assert_eq!(out.lines().next(), Some(&*kept), "{out}");
+        }
+    }
 }
 
 /// A NAME THAT IS NOT ONE FILE IS REFUSED: given a line that is not a whole path, one whose directory is
