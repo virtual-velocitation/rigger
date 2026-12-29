@@ -12,6 +12,7 @@
 //! project; hyphens, never em dashes.
 
 use crate::common;
+use crate::console_page::drive_page;
 
 use common::served::assert_console_body_carries;
 use common::served::{assert_served_console_page_carries, served_console_body};
@@ -69,15 +70,18 @@ rigger::test_cases! {
 #[test]
 fn the_served_console_page_folds_each_snapshot_after_its_records_of_questions_from_before_the_run()
 {
-    let body = served_console_body();
-    let folds = |call: &str| body.matches(call).count();
-    let carried =
-        r#"callOp("fold_reset", { events: events, asked_before: snapshot.asked_before || [] });"#;
-    assert_eq!(
-        (folds(r#"callOp("fold_reset""#), folds(carried)),
-        (2, 2),
-        "{body}"
-    );
+    let drive = r#"
+        const folded = [];
+        CORE.fold_reset = function(given){ folded.push(given); return { dock: [] }; };
+        SNAPSHOT.asked_before = [{ position: 0 }];
+        await settle();
+        const both = { events: [{ position: 1 }, { position: 5 }], asked_before: [{ position: 0 }] };
+        same(folded, [both], "the boot");
+        source.readyState = EventSource.CLOSED; source.onerror(); await settle();
+        same(folded, [both, both], "the re-fetch");
+    "#;
+    let claim = "each fold of a snapshot is after its records of questions from before the run";
+    drive_page("", "UTC", true, drive, claim);
 }
 
 /// THE POSITION MODEL's retained-window recovery (CONSTRAINTS WALK, "Stream drop": "a gap
@@ -86,8 +90,8 @@ fn the_served_console_page_folds_each_snapshot_after_its_records_of_questions_fr
 /// `readyState` to `CLOSED` only for a DEFINITIVE server refusal (`write_retained_window_
 /// gone`, `crates/rigger-dash/src/dash.rs`'s own `410`) - never for an ordinary dropped connection, which it
 /// retries on its own with no page-side call at all (`readyState` stays `CONNECTING` for
-/// that case, and this page must do nothing then, or every routine reconnect would refetch
-/// the whole snapshot). `onerror` must act on exactly that `CLOSED` signal by re-fetching
+/// that case, and this page must only say that it stopped updating then, or every routine
+/// reconnect would refetch the whole snapshot). `onerror` must act on exactly that `CLOSED` signal by re-fetching
 /// the snapshot, folding it fresh, and reopening the stream - never the bare no-op it was
 /// before this fix.
 #[test]

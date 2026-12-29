@@ -184,9 +184,9 @@ fn the_served_console_route_carries_every_named_shell_region_and_both_theme_bloc
 /// sentence naming the spec that fills it." Proven over the real socket for each of the three
 /// views still empty (the Briefing lists the project's runs, spec 212, and what is owed, spec 213;
 /// the Theater draws the current run, the Agents view lists the agents at work and the Fleet the
-/// live projects, spec 302) AND the dock, each pinned to ITS OWN region (not just "the word appears
-/// somewhere on the page") - so a later spec that fills the wrong view, or drops the naming while
-/// filling its own, is caught here rather than by a person
+/// live projects, spec 302), each pinned to ITS OWN region (not just "the word appears somewhere on
+/// the page") - so a later spec that fills the wrong view, or drops the naming while filling its
+/// own, is caught here rather than by a person
 /// reading the page.
 #[test]
 fn the_served_console_route_names_the_filling_spec_in_every_empty_region_pinned_to_its_own_region()
@@ -212,17 +212,6 @@ fn the_served_console_route_names_the_filling_spec_in_every_empty_region_pinned_
             "the {region:?} view must name spec {spec} as the one that fills it: {window:?}"
         );
     }
-
-    let dock_start = body.find("id=\"dock\"").expect("missing the dock region");
-    let dock_end = body[dock_start..]
-        .find("</aside>")
-        .map(|i| dock_start + i)
-        .unwrap_or(body.len());
-    let dock_window = &body[dock_start..dock_end];
-    assert!(
-        dock_window.contains("spec 95"),
-        "the dock must name the spec that fills it: {dock_window:?}"
-    );
 }
 
 /// Spec 94 criterion 1 OWNS "the theme toggle's persistence in the browser's storage",

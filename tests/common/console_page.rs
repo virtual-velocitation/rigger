@@ -66,7 +66,8 @@ fn page_elements(page: &str) -> Value {
 /// until the driver runs it, by itself or with every other by `elapse`. An address set on `location`,
 /// or by a click on a link, is told as a browser tells it, and one written through `history` is not.
 /// The core answers an operation with what the driver put in `CORE` for it, or with nothing. `BOOTS`
-/// says whether the console's core and snapshot load.
+/// says whether the console's core and snapshot load, and `snapshotRefused`, once the driver sets it,
+/// is what each later request for the snapshot is refused with.
 const BROWSER: &str = r##"
 process.env.TZ = "__TZ__";
 const BOOTS = __BOOTS__;
@@ -141,6 +142,7 @@ const WebAssembly = { instantiate: function(){
       return (BigInt(ANSWER) << 32n) | BigInt(bytes.length); } } } });
 } };
 const SNAPSHOT = { events: [{ position: 1 }, { position: 5 }], head: 5 };
+let snapshotRefused = null;
 const asked = [], askedOwed = [], askedAgents = [], askedFleet = [], askedRun = [], askedWorkflow = [];
 const fetch = function(url){ return new Promise(function(resolve, reject){
   const answer = function(ok, body, status){ resolve({ ok: ok, status: status || (ok ? 200 : 500),
@@ -155,6 +157,7 @@ const fetch = function(url){ return new Promise(function(resolve, reject){
   else if (/^\/api\/console\/run[?/]/.test(url)) askedRun.push(answer);
   else if (url === "/api/console/workflow") askedWorkflow.push(answer);
   else if (!BOOTS) reject(new Error("down"));
+  else if (url === "/api/console/snapshot" && snapshotRefused !== null) answer(false, snapshotRefused);
   else answer(true, url === "/api/console/snapshot" ? SNAPSHOT : null);
 }); };
 let source = null;
