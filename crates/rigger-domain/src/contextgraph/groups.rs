@@ -1,3 +1,245 @@
+//! The code as groups (spec 303): the graph read by files, by code or by concept, as the groups the
+//! console's Knowledge view draws, the links between them, and one group opened on its parts. It is
+//! the overview's own fold ([`super::query`]'s [`whole_graph_lens_key`] and [`fold_buckets`]) told
+//! for a person who asks what the code is made of: a name no definition answers to is no part, a
+//! group's tests stand apart from its parts, and every list is cut at one bound and says how many it
+//! has. A pure read of the graph it is handed.
+
+use std::cmp::Reverse;
+use std::collections::{BTreeMap, BTreeSet};
+
+use serde::Serialize;
+
+use super::query::{
+    bucket_label_index, fold_buckets, is_test, memory_rail, most_linked_first, node_label,
+    node_name, whole_graph_lens_key, Buckets, Lens,
+};
+use super::{Graph, Node, KIND_CODE_ENTITY, REL_TESTS};
+
+/// The most rows a list of this module holds.
+pub const LISTED: usize = 100;
+
+/// A list's first rows, [`LISTED`] at most, and how many it has in all.
+#[derive(Debug, PartialEq, Eq, Serialize)]
+pub struct Cut<T> {
+    pub total: usize,
+    pub rows: Vec<T>,
+}
+
+impl<T> Cut<T> {
+    fn of(mut rows: Vec<T>) -> Self {
+        let total = rows.len();
+        rows.truncate(LISTED);
+        Cut { total, rows }
+    }
+}
+
+/// The code in one reading ([`code_groups`]).
+#[derive(Debug, PartialEq, Eq, Serialize)]
+pub struct CodeGroups {
+    /// The groups, the one that holds the most first, then by name.
+    pub groups: Cut<CodeGroup>,
+    /// The pairs of groups with a link between them, the pair with the most first.
+    pub links: Cut<GroupLink>,
+    /// The definitions of the code this reading puts in no group.
+    pub no_group: Held,
+}
+
+/// How many parts something holds, and beside them how many tests, none where the read leaves them
+/// out.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize)]
+pub struct Held {
+    pub parts: usize,
+    pub tests: usize,
+}
+
+/// What a group is opened by and what it is called: a file's path, or the label of a community or a
+/// concept, its key where it has none.
+#[derive(Debug, PartialEq, Eq, Serialize)]
+pub struct GroupName {
+    pub key: String,
+    pub name: String,
+}
+
+/// One group and what it holds.
+#[derive(Debug, PartialEq, Eq, Serialize)]
+pub struct CodeGroup {
+    #[serde(flatten)]
+    pub group: GroupName,
+    #[serde(flatten)]
+    pub held: Held,
+}
+
+/// How many live links of any relation there are between two groups, in either direction.
+#[derive(Debug, PartialEq, Eq, Serialize)]
+pub struct GroupLink {
+    pub from: GroupName,
+    pub to: GroupName,
+    pub links: usize,
+}
+
+/// One group opened on what it holds ([`open_group`]), each list with its most linked part first.
+#[derive(Debug, PartialEq, Eq, Serialize)]
+pub struct OpenGroup {
+    pub name: String,
+    pub parts: Cut<Part>,
+    pub tests: Cut<Part>,
+}
+
+/// One part of a group: the id its page is opened by, its name, what it is (a definition's own
+/// kind, such as `function`, or its node's), and the names of the other concepts it is also in.
+#[derive(Debug, PartialEq, Eq, Serialize)]
+pub struct Part {
+    pub id: String,
+    pub name: String,
+    pub kind: String,
+    pub also_in: Vec<String>,
+}
+
+/// Whether `node` is a part a person can open, and not a name the code uses that no definition of
+/// its own answers to: that one only carries the links its users make.
+fn is_part(node: &Node) -> bool {
+    node.kind != KIND_CODE_ENTITY || node_name(node).is_some()
+}
+
+/// The groups `lens` reads a graph as: which one holds each node, and what each is called.
+struct Reading<'g> {
+    buckets: Buckets<'g>,
+    names: BTreeMap<&'g str, &'g str>,
+    /// Each test the read attached to a group of this reading, and that group.
+    attached: BTreeMap<&'g str, &'g str>,
+}
+
+impl<'g> Reading<'g> {
+    fn new(graph: &'g Graph, lens: &'g Lens) -> Self {
+        let buckets = Buckets::new(graph, lens);
+        let groups: BTreeSet<&str> = buckets.membership.values().copied().collect();
+        let attached = (graph.edges.iter())
+            .filter(|e| e.rel == REL_TESTS && groups.contains(e.to.as_str()))
+            .map(|e| (e.from.as_str(), e.to.as_str()))
+            .collect();
+        Reading {
+            names: bucket_label_index(graph, &buckets),
+            buckets,
+            attached,
+        }
+    }
+
+    /// The key of the group that holds `node`: a test is held by the file that defines it or the
+    /// community or concept it is attached to.
+    fn group_of(&self, node: &Node) -> Option<String> {
+        whole_graph_lens_key(&self.buckets, node)
+            .or_else(|| Some((*self.attached.get(node.id.as_str())?).to_string()))
+    }
+
+    fn name_of(&self, key: &str) -> String {
+        self.names.get(key).copied().unwrap_or(key).to_string()
+    }
+
+    fn group(&self, key: String) -> GroupName {
+        GroupName {
+            name: self.name_of(&key),
+            key,
+        }
+    }
+}
+
+/// `graph` read by `lens` as groups. The links between two are the overview's
+/// ([`super::query::clustered_overview`]): every live link of any relation, a link to a name that is
+/// no part counted with the group that name stands in.
+pub fn code_groups(graph: &Graph, lens: &Lens) -> CodeGroups {
+    let reading = Reading::new(graph, lens);
+    let mut held: BTreeMap<String, Held> = BTreeMap::new();
+    let mut no_group = Held::default();
+    for node in graph.nodes.iter().filter(|n| is_part(n)) {
+        let into = match reading.group_of(node) {
+            Some(key) => held.entry(key).or_default(),
+            None if node.kind == KIND_CODE_ENTITY => &mut no_group,
+            None => continue,
+        };
+        if is_test(node) {
+            into.tests += 1;
+        } else {
+            into.parts += 1;
+        }
+    }
+    let mut groups: Vec<CodeGroup> = (held.into_iter())
+        .map(|(key, held)| CodeGroup {
+            group: reading.group(key),
+            held,
+        })
+        .collect();
+    groups.sort_by(|a, b| {
+        let size = |g: &CodeGroup| Reverse(g.held.parts + g.held.tests);
+        (size(a), &a.group.name).cmp(&(size(b), &b.group.name))
+    });
+
+    let (_, mut links) = fold_buckets(
+        graph.nodes.iter(),
+        &graph.edges,
+        |n| whole_graph_lens_key(&reading.buckets, n),
+        is_part,
+        &reading.names,
+    );
+    links.sort_by_key(|link| Reverse(link.weight));
+    let links = links.into_iter().map(|link| GroupLink {
+        from: reading.group(link.from),
+        to: reading.group(link.to),
+        links: link.weight,
+    });
+    CodeGroups {
+        groups: Cut::of(groups),
+        links: Cut::of(links.collect()),
+        no_group,
+    }
+}
+
+/// The group `key` names in `graph` read by `lens`, opened on its parts and its tests; no part and
+/// no test where the graph holds no such group.
+pub fn open_group(graph: &Graph, key: &str, lens: &Lens) -> OpenGroup {
+    let reading = Reading::new(graph, lens);
+    let held: BTreeMap<&str, &Node> = (graph.nodes.iter())
+        .filter(|n| is_part(n) && reading.group_of(n).as_deref() == Some(key))
+        .map(|n| (n.id.as_str(), n))
+        .collect();
+    let (tests, parts): (Vec<&Node>, Vec<&Node>) =
+        most_linked_first(graph, &held.keys().copied().collect())
+            .into_iter()
+            .map(|id| held[id])
+            .partition(|n| is_test(n));
+    let listed = |nodes: Vec<&Node>| {
+        let Cut { total, rows } = Cut::of(nodes);
+        let rows = (rows.into_iter())
+            .map(|n| part(graph, &reading, key, n))
+            .collect();
+        Cut { total, rows }
+    };
+    OpenGroup {
+        name: reading.name_of(key),
+        parts: listed(parts),
+        tests: listed(tests),
+    }
+}
+
+/// `node` as a part of the group `key`.
+fn part(graph: &Graph, reading: &Reading, key: &str, node: &Node) -> Part {
+    let also_in = if reading.buckets.is_shared(&node.id) {
+        (memory_rail(graph, &node.id).concepts.into_iter())
+            .filter(|concept| concept.id != key)
+            .map(|concept| concept.label)
+            .collect()
+    } else {
+        Vec::new()
+    };
+    let own_kind = (node.kind == KIND_CODE_ENTITY).then(|| node.attrs.get("kind"));
+    Part {
+        id: node.id.clone(),
+        name: node_label(node),
+        kind: own_kind.flatten().unwrap_or(&node.kind).clone(),
+        also_in,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

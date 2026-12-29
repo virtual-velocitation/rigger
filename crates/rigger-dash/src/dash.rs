@@ -51,8 +51,9 @@ use crate::contextgraph::{
 // items that were already private stay a plain crate-internal `use`. This module still CALLS every
 // one of them (in the code below and in `mod tests`'s `use super::*`), it just no longer DEFINES
 // them.
+use crate::contextgraph::groups::{code_groups, open_group, CodeGroups, OpenGroup};
 use crate::contextgraph::query::{
-    bucket_label_index, count_tests, defs_by_entity_suffix, fold_buckets, member_set,
+    bucket_label_index, count_tests, defs_by_entity_suffix, fold_buckets, is_test, member_set,
     memory_rail_of, neighborhood_of, node_file, node_label, node_name, placeholder_candidates,
     referenced_id, withheld_reached, Buckets,
 };
@@ -67,7 +68,7 @@ pub use crate::contextgraph::query::{
 use crate::eventstore::{Event, Position};
 use crate::progress::{self, AgentActivity};
 use crate::{blocker, ledger, metrics, run, spawn};
-use rigger_domain::code_view::Tests;
+use rigger_domain::code_view::{Compared, Tests};
 use rigger_domain::composed::Label;
 use rigger_domain::config::Workflow;
 use rigger_domain::obligations::{self, Obligation};
@@ -2245,15 +2246,14 @@ struct MarkedView<'v, V> {
     test_nodes: Vec<&'v str>,
 }
 
-/// Serialize `view` as a [`MarkedView`], naming its drawn nodes that are test code by the graph
-/// nodes its answer read (`read`): the code graph marks a test entity's node, and a test file's,
-/// with a `test` attribute.
+/// Serialize `view` as a [`MarkedView`], naming its drawn nodes that are test code ([`is_test`]) by
+/// the graph nodes its answer read (`read`).
 fn view_json<'r>(
     view: &impl DrawsNodes,
     read: impl IntoIterator<Item = &'r Node>,
 ) -> serde_json::Result<String> {
     let tests: BTreeSet<&str> = (read.into_iter())
-        .filter(|n| n.attrs.contains_key("test"))
+        .filter(|n| is_test(n))
         .map(|n| n.id.as_str())
         .collect();
     let test_nodes: BTreeSet<&str> = (view.drawn().into_iter())
@@ -3996,6 +3996,47 @@ fn graph_route<E: std::ops::Deref<Target = [Event]>>(
     labelled(response, hits)
 }
 
+/// The `/api/console/groups` body (spec 303): what `read` holds of the code as groups, beside how
+/// many tests the read left out and, where the worktree cannot be compared and the code is so
+/// withheld, the read's own label, which says so.
+#[derive(Serialize)]
+struct GroupsView {
+    #[serde(flatten)]
+    read: GroupsRead,
+    tests_hidden: usize,
+    code_withheld: Option<String>,
+}
+
+/// What a request for the code as groups reads: every group, or one opened on its parts.
+#[derive(Serialize)]
+#[serde(untagged)]
+enum GroupsRead {
+    All(CodeGroups),
+    One(OpenGroup),
+}
+
+/// The answer to `target`, a request for the code as groups, over the whole-graph read `read`: the
+/// groups of the reading its `lens=` names ([`code_groups`]), or the one its `group=` names, opened
+/// ([`open_group`]). A graph that was not read answers why, never as a graph with no group.
+fn groups_route(target: &str, read: &GraphRead) -> Response {
+    let code_withheld = match &read.label {
+        Some(GraphLabel::Unread(why)) => return Response::text(500, why),
+        Some(GraphLabel::Read(label)) if label.compared == Compared::Uncomparable => {
+            Some(label.to_string())
+        }
+        _ => None,
+    };
+    let (graph, lens) = (&read.graph, request_lens(target));
+    Response::listed(Ok(GroupsView {
+        read: match query_param(target, "group").map(percent_decode) {
+            Some(key) => GroupsRead::One(open_group(graph, &key, &lens)),
+            None => GroupsRead::All(code_groups(graph, &lens)),
+        },
+        tests_hidden: read.tests_hidden,
+        code_withheld,
+    }))
+}
+
 /// The `tests` filter a request names: `exclude` when it carries none, else the one
 /// [`Tests`] parser's reading of `tests=`.
 fn tests_param(target: &str) -> Result<Tests, String> {
@@ -4125,7 +4166,8 @@ fn report_error(
 /// repository root they were read at, while `state_graph_provider` draws the run-seeded graph
 /// from those events for `/api/state` alone, `merged_provider` says for `/api/state` whether a done
 /// run's work is merged into its base, and `graph_provider` opens the projection and reads
-/// the whole graph LAZILY, consulted ONLY on a `/api/graph` request. So no poll but the state
+/// the whole graph LAZILY, consulted ONLY on a `/api/graph` request and on one for the console's
+/// groups (`/api/console/groups`, spec 303). So no poll but the state
 /// poll reads a graph, and none reads the whole one.
 ///
 /// One connection at a time, synchronously: loopback single-operator traffic needs no
@@ -4245,17 +4287,19 @@ fn is_loopback_host(value: &str) -> bool {
 /// through `state_graph_provider`, and asks `merged_provider` whether a done run's work is merged;
 /// a `/api/graph` request opens the whole-graph projection
 /// through `graph_provider` (consulted HERE and nowhere else), so the state poll never rides a
-/// whole-graph read, and reads `provider` only for a unit seed it re-points.
+/// whole-graph read, and reads `provider` only for a unit seed it re-points. A request for the
+/// console's groups opens it too, and nothing else.
 ///
 /// Which STORE the run/graph providers read is chosen HERE from the request's `?instance=<id>`
 /// selector (spec 50, criterion 3): present, they open that registered instance's stores;
 /// absent, the dash's own local project. `/api/instances` is served from the separate
 /// `instances_provider` (the registry landing) and needs no store read at all. `/api/console/runs` is
 /// answered from `runs_provider` alone, `/api/console/owed` from `owed_provider` alone,
-/// `/api/console/run` and the paths under it from `run_provider` alone, and
-/// `/api/console/workflow` from `workflow_provider` alone, before `provider` is consulted: the lists
+/// `/api/console/run` and the paths under it from `run_provider` alone,
+/// `/api/console/workflow` from `workflow_provider` alone, and `/api/console/groups` from
+/// `graph_provider` alone, before `provider` is consulted: the lists
 /// of the dash's own project's runs and of what is owed across them, one of those runs, and that
-/// project's workflow, whatever instance the request names.
+/// project's workflow and code, whatever instance the request names.
 ///
 /// `run_branch` is called once, for `/api/state`, over the root and the run events the one
 /// `provider` call answered ([`serve_on`]). That route, and any later one acting on the branch,
@@ -4426,6 +4470,18 @@ where
             } else if method == "GET" && path == "/api/console/workflow" {
                 Response::json_of(workflow_provider())
                     .unwrap_or_else(|why| Response::text(500, &why))
+            } else if method == "GET" && path == "/api/console/groups" {
+                // The dash's own project's code, from the graph alone.
+                match tests_param(&target) {
+                    Err(refusal) => Response::text(400, &format!("dash: {refusal}")),
+                    Ok(tests) => {
+                        let read: GraphRead =
+                            graph_provider(None, tests, request_resolution(&target)).into();
+                        let answer = groups_route(&target, &read);
+                        drawn = read.graph;
+                        answer
+                    }
+                }
             } else if method == "GET" && path == "/api/console/run" {
                 about_run(&target, run_provider, OpenedRunView::of)
             } else if method == "GET" && path == "/api/console/run/account" {
