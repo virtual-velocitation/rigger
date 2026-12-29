@@ -127,39 +127,40 @@ fn assert_lane_command(script: &str, needles: &[&str], forbidden: Option<&str>, 
 }
 
 /// The default-feature lane must run the full gate battery: fmt check, clippy over all
-/// targets with warnings denied, the default `cargo build`, and the test suite. Every
-/// feature-sensitive assertion is ANCHORED to exclude `--no-default-features` so a matching
-/// grep-only line cannot vacuously satisfy it - deleting the default lane makes this test fail
+/// targets with warnings denied (the `lint` job), the default `cargo build`, and the test suite
+/// (the `test` job). Every feature-sensitive assertion is ANCHORED to exclude
+/// `--no-default-features` so a matching grep-only line cannot vacuously satisfy it - deleting the default lane makes this test fail
 /// (verified by the reviewer's lane-deletion simulation), which is the whole point of the guard.
 #[test]
 fn default_lane_runs_the_full_gate_battery() {
     let wf = workflow_yaml();
-    let script = job_run_scripts(&wf, "build-test");
+    let lint = job_run_scripts(&wf, "lint");
+    let test = job_run_scripts(&wf, "test");
     const NO_DEFAULTS: &str = "--no-default-features";
 
     // `cargo fmt` takes no feature flags and runs once for both cfg universes; it never
     // carries --no-default-features, so anchoring against that flag is a no-op here but
     // keeps the assertion shape uniform across lanes.
     assert_lane_command(
-        &script,
+        &lint,
         &["cargo fmt", "--check"],
         Some(NO_DEFAULTS),
         "cargo fmt --check",
     );
     assert_lane_command(
-        &script,
+        &lint,
         &["cargo clippy", "--all-targets", "-D warnings"],
         Some(NO_DEFAULTS),
         "cargo clippy --all-targets -- -D warnings on the default build",
     );
     assert_lane_command(
-        &script,
+        &test,
         &["cargo build"],
         Some(NO_DEFAULTS),
         "cargo build on the default build",
     );
     assert_lane_command(
-        &script,
+        &test,
         &["cargo test"],
         Some(NO_DEFAULTS),
         "cargo test on the default build",
@@ -172,16 +173,19 @@ fn default_lane_runs_the_full_gate_battery() {
 /// zero tests, while every member crate's core-cfg tests go unrun.
 #[test]
 fn ci_runs_the_no_default_and_core_lanes_through_the_lanes_script() {
-    let script = job_run_scripts(&workflow_yaml(), "build-test");
+    let wf = workflow_yaml();
+    let script = job_run_scripts(&wf, "lanes");
     for lane in LANES {
         let call = format!("sh {LANES_SCRIPT} {lane}");
         assert!(
             script.lines().any(|line| line.trim() == call),
-            "the build-test job must run the {lane} lane as `{call}`.\nScript was:\n{script}"
+            "the lanes job must run the {lane} lane as `{call}`.\nScript was:\n{script}"
         );
     }
-    let hand_listed: Vec<&str> = script
-        .lines()
+    let linux = ["lint", "test", "lanes"].map(|job| job_run_scripts(&wf, job));
+    let hand_listed: Vec<&str> = linux
+        .iter()
+        .flat_map(|script| script.lines())
         .map(str::trim)
         .filter(|line| line.starts_with("cargo ") && line.contains("--no-default-features"))
         .collect();
@@ -341,7 +345,7 @@ fn a_lane_test_step_whose_every_binary_runs_zero_tests_fails() {
     }
 }
 
-/// Every lane names the whole workspace: each `cargo fmt` line of the build-test job carries
+/// Every lane names the whole workspace: each `cargo fmt` line of the lint job carries
 /// `--all`, and each `cargo clippy`, `cargo build` and `cargo test` line of the default lane and
 /// of the lanes script's no-default lane carries `--workspace`. At the repository root a bare
 /// `cargo clippy`, `cargo build` or `cargo test` reaches the root package alone, so a lane that
@@ -351,7 +355,10 @@ fn a_lane_test_step_whose_every_binary_runs_zero_tests_fails() {
 /// `the_lanes_script_names_every_member_with_a_core_feature`.
 #[test]
 fn every_lane_names_the_whole_workspace() {
-    let ci = job_run_scripts(&workflow_yaml(), "build-test");
+    let wf = workflow_yaml();
+    let ci = ["lint", "test"]
+        .map(|job| job_run_scripts(&wf, job))
+        .join("\n");
     let light = lanes_dry_run("no-default").join("\n");
     let unscoped: Vec<&str> = lines_missing_the_workspace_scope(&ci)
         .into_iter()
@@ -359,7 +366,7 @@ fn every_lane_names_the_whole_workspace() {
         .collect();
     assert!(
         unscoped.is_empty(),
-        "every `cargo fmt` line of the build-test job must carry `--all`, and every `cargo \
+        "every `cargo fmt` line of the lint job must carry `--all`, and every `cargo \
          clippy`/`cargo build`/`cargo test` line of the default and no-default lanes must carry \
          `--workspace` (a bare command at the repository root reaches the root package alone). \
          Unscoped: {unscoped:#?}"
@@ -465,6 +472,40 @@ fn core_members() -> Vec<(String, bool)> {
         .collect()
 }
 
+/// A pull request waits only for what CI alone proves: the full Linux suites, `test` and `lanes`,
+/// run on every event but a pull request, and every other job runs on every event. The workflow
+/// triggers on a push to main, a pull request and a manual run.
+#[test]
+fn only_the_full_linux_suites_skip_a_pull_request() {
+    let wf = workflow_yaml();
+    let on: serde_yaml::Value =
+        serde_yaml::from_str("{push: {branches: [main]}, pull_request: , workflow_dispatch: }")
+            .expect("the expected triggers are valid YAML");
+    assert_eq!(wf["on"], on, "the workflow's triggers");
+    let conditions: Vec<(&str, Option<&str>)> = wf["jobs"]
+        .as_mapping()
+        .expect("the workflow must have a `jobs` mapping")
+        .iter()
+        .map(|(name, job)| {
+            let condition = job.get("if").map(|c| c.as_str().unwrap_or("not a string"));
+            (name.as_str().unwrap_or_default(), condition)
+        })
+        .collect();
+    let not_on_a_pull_request = Some("github.event_name != 'pull_request'");
+    assert_eq!(
+        conditions,
+        [
+            ("lint", None),
+            ("test", not_on_a_pull_request),
+            ("lanes", not_on_a_pull_request),
+            ("install-nolock", None),
+            ("kurrentdb", None),
+            ("cross-os-check", None),
+        ],
+        "each job and its `if:`"
+    );
+}
+
 /// The CI workflow raises no test address-space cap: every test step runs under the test
 /// runner's default bound (`.cargo/pidns-runner.sh`), the bound the loop's own test gate runs
 /// under, so a test that needs more address space than that fails CI exactly as it fails the
@@ -532,7 +573,7 @@ fn every_job_that_compiles_the_dev_profile_builds_it_with_line_tables_only() {
 /// would make the install pass by reusing the committed lockfile, defeating the entire point
 /// of the guard). Like the rest of this
 /// file it parses the committed workflow rather than the running config, so it fails at
-/// `cargo test` time - in the very build-test lane above - if the guard erodes.
+/// `cargo test` time - in the default lane above - if the guard erodes.
 #[test]
 fn install_nolock_job_runs_a_fresh_unlocked_install_and_executes_the_binary() {
     let wf = workflow_yaml();
@@ -605,17 +646,17 @@ fn kurrentdb_job_carries_no_retired_feature_flag_and_still_runs_the_contract_tes
 /// Spec 93 criterion 3, THE BUILD EMBEDS IT: "a workflow-level install in
 /// `.github/workflows/rust.yml`; no unit installs it". `crates/rigger-dash/build.rs`'s nested
 /// cross-compile of `crates/console-core` for `wasm32-unknown-unknown` runs whenever the outer
-/// build compiles `crates/rigger-dash/src/dash.rs`, and three jobs' cargo invocations do:
-/// `build-test`'s default AND `--no-default-features` lanes, `install-nolock`'s default-feature
-/// install and `cross-os-check`'s `cargo check --workspace --all-targets`, which runs the build
-/// script of every package it checks. Each of those three jobs' own `dtolnay/rust-toolchain@*` step must
+/// build compiles `crates/rigger-dash/src/dash.rs`, and five jobs' cargo invocations do:
+/// `lint`'s clippy, `test`'s default lane, `lanes`' `--no-default-features` lane,
+/// `install-nolock`'s default-feature install and `cross-os-check`'s `cargo check --workspace --all-targets`, which runs the build
+/// script of every package it checks. Each of those five jobs' own `dtolnay/rust-toolchain@*` step must
 /// therefore declare the target - a job whose toolchain step lacks it would fail on a runner with
 /// no target preinstalled. The `kurrentdb` job builds `rigger-store-sqlite` alone, which never
-/// compiles dash.rs, and neither does `build-test`'s pure `--features core` lane.
+/// compiles dash.rs, and neither does `lanes`' pure `--features core` lane.
 #[test]
 fn every_job_that_builds_dash_installs_the_console_core_wasm_target() {
     let wf = workflow_yaml();
-    for job in ["build-test", "install-nolock", "cross-os-check"] {
+    for job in ["lint", "test", "lanes", "install-nolock", "cross-os-check"] {
         let targets = job_toolchain_targets(&wf, job);
         assert!(
             targets.contains("wasm32-unknown-unknown"),

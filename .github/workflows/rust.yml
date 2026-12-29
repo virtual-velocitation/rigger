@@ -4,13 +4,14 @@ on:
   push:
     branches: [main]
   pull_request:
+  workflow_dispatch:
 
 # The cargo test runner (.cargo/pidns-runner.sh) wraps every test binary in a user+pid
 # namespace and FAILS CLOSED where one cannot be created. A hosted CI runner is a
 # throwaway VM with no operator session to protect, and Ubuntu's AppArmor restricts
 # unprivileged user namespaces there, so opt out explicitly - at the workflow level, so
 # EVERY job that runs a test binary inherits it (the kurrentdb job failed exactly this
-# way when the opt-out lived only in build-test). Never set this on a workstation.
+# way when the opt-out lived in one other job alone). Never set this on a workstation.
 #
 # The git-hermeticity block below (spec 90) mirrors .cargo/pidns-runner.sh's own exported
 # set verbatim - tests/hermetic_test_git_audit.rs cross-checks the two never drift apart -
@@ -31,19 +32,47 @@ env:
   GIT_TERMINAL_PROMPT: "0"
 
 jobs:
-  build-test:
-    # Every lane below names the whole workspace: `--all` on fmt, `--workspace` on clippy, build
-    # and test. A bare `cargo clippy`, `cargo build` or `cargo test` at the repository root
-    # reaches the root package alone, so no member crate's own tests would run and none of its
-    # clippy targets would be linted here - the blind spot of a multi-crate workspace whose root
-    # is itself a package. The per-unit gates in .rigger/workflow.yml name the workspace for the
-    # same reason, so CI runs the battery a unit runs. CI runs the no-default and core lanes
-    # through .rigger/gates/lanes.sh, which names the workspace (and, on the core lane, every
-    # member with a `core` feature) itself.
+  # What runs when. A pull request runs `lint`, `install-nolock`, `kurrentdb` and `cross-os-check`.
+  # A push to main, or a manual run, also runs the full Linux suites, `test` and `lanes`, side by
+  # side. The project's own gates run both suites on the same commit before a pull request exists,
+  # so a pull request waits only for what CI alone proves.
+
+  # `lint`, `test` and `lanes` each name the whole workspace: `--all` on fmt, `--workspace` on
+  # clippy, build and test. A bare `cargo clippy`, `cargo build` or `cargo test` at the repository
+  # root reaches the root package alone, so no member crate's own tests would run and none of its
+  # clippy targets would be linted here - the blind spot of a multi-crate workspace whose root
+  # is itself a package. The per-unit gates in .rigger/workflow.yml name the workspace for the
+  # same reason, so CI runs the battery a unit runs.
+  #
+  # The stable toolchain here can be newer than a workstation's, so its new lints show up here.
+  lint:
     runs-on: ubuntu-latest
     env:
       CARGO_BUILD_JOBS: 8
-      # Full debuginfo in the hundreds of test binaries the three feature lanes build exceeds the
+      CARGO_PROFILE_DEV_DEBUG: line-tables-only
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy, rustfmt
+          # Spec 93 criterion 3: build.rs nested-cross-compiles crates/console-core for
+          # wasm32-unknown-unknown whenever a cargo invocation compiles crates/rigger-dash/src/dash.rs -
+          # the clippy step in this job does - so the target must be
+          # present before it runs. A workflow-level install, never a per-unit one.
+          targets: wasm32-unknown-unknown
+      - uses: Swatinem/rust-cache@v2
+      - name: fmt
+        run: cargo fmt --all --check
+      - name: clippy (default features)
+        run: cargo clippy --workspace --all-targets -- -D warnings
+
+  # The default lane's suite.
+  test:
+    if: github.event_name != 'pull_request'
+    runs-on: ubuntu-latest
+    env:
+      CARGO_BUILD_JOBS: 8
+      # Full debuginfo in the hundreds of test binaries a feature lane builds exceeds the
       # runner's disk; line tables keep the file:line of panic messages and backtraces.
       CARGO_PROFILE_DEV_DEBUG: line-tables-only
     steps:
@@ -58,9 +87,8 @@ jobs:
           components: clippy, rustfmt
           # Spec 93 criterion 3: build.rs nested-cross-compiles crates/console-core for
           # wasm32-unknown-unknown whenever a cargo invocation compiles crates/rigger-dash/src/dash.rs -
-          # both the default and --no-default-features lanes in this job do - so the
-          # target must be present before either runs. A workflow-level install, never
-          # a per-unit one.
+          # the default lane in this job does - so the target must be
+          # present before it runs. A workflow-level install, never a per-unit one.
           targets: wasm32-unknown-unknown
       # The version-derivation periphery tests assert this binary's embedded version is
       # genuinely derived (not +unversioned), which requires go-gitsemver on PATH when the
@@ -73,10 +101,6 @@ jobs:
       - name: install go-gitsemver (version derivation, spec 74)
         run: go install github.com/MyCarrier-DevOps/go-gitsemver@v1.11.0
       - uses: Swatinem/rust-cache@v2
-      - name: fmt
-        run: cargo fmt --all --check
-      - name: clippy (default features)
-        run: cargo clippy --workspace --all-targets -- -D warnings
       - name: build
         run: cargo build --workspace --verbose
       - name: test
@@ -85,6 +109,43 @@ jobs:
       # its own with its output shown, its SKIP line, with the reason, or its pass is in this log.
       - name: the held-apart end row (run or skip, shown)
         run: cargo test --workspace --test all -- --nocapture --exact child_tree::a_kept_end_leaves_a_process_the_service_manager_holds_in_a_scope_of_its_own_and_names_it
+
+  # The no-default and core lanes, run through .rigger/gates/lanes.sh, which names the workspace
+  # (and, on the core lane, every member with a `core` feature) itself.
+  lanes:
+    if: github.event_name != 'pull_request'
+    runs-on: ubuntu-latest
+    env:
+      CARGO_BUILD_JOBS: 8
+      # Full debuginfo in the hundreds of test binaries a feature lane builds exceeds the
+      # runner's disk; line tables keep the file:line of panic messages and backtraces.
+      CARGO_PROFILE_DEV_DEBUG: line-tables-only
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          # go-gitsemver derives the embedded version from tag history (Mainline mode
+          # walks to the nearest reachable tag), so a shallow, tagless checkout would
+          # derive garbage; full history keeps the derivation identical to a workstation.
+          fetch-depth: 0
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy, rustfmt
+          # Spec 93 criterion 3: build.rs nested-cross-compiles crates/console-core for
+          # wasm32-unknown-unknown whenever a cargo invocation compiles crates/rigger-dash/src/dash.rs -
+          # the --no-default-features lane in this job does - so the target must be
+          # present before it runs. A workflow-level install, never a per-unit one.
+          targets: wasm32-unknown-unknown
+      # The version-derivation periphery tests assert this binary's embedded version is
+      # genuinely derived (not +unversioned), which requires go-gitsemver on PATH when the
+      # test binary is BUILT (spec 74: derivation is delegated, go-gitsemver.yml is the
+      # config authority). Pinned to the version verified on the workstation.
+      - uses: actions/setup-go@v5
+        with:
+          go-version: stable
+          cache: false
+      - name: install go-gitsemver (version derivation, spec 74)
+        run: go install github.com/MyCarrier-DevOps/go-gitsemver@v1.11.0
+      - uses: Swatinem/rust-cache@v2
       # The deliberate light opt-out: `--no-default-features` drops the `symbols` grounder, so the
       # grep-only build stays green. The lanes script gives it the default lane's battery - clippy
       # over every workspace target with warnings denied, then every workspace test - so a warning
@@ -138,8 +199,8 @@ jobs:
 
   # The KurrentDB EventStore adapter is compiled into every build now (spec 47: its
   # build-time feature flag is retired), so this job carries no `--features kurrentdb`.
-  # The adapter and its tests live in crates/rigger-store-sqlite. The build-test lanes'
-  # `cargo test --workspace` runs them too; this job lints and tests that crate alone, on
+  # The adapter and its tests live in crates/rigger-store-sqlite. The `test` and
+  # `lanes` jobs' `cargo test --workspace` runs them too; this job lints and tests that crate alone, on
   # its lightest features: the adapter's unit tests and its contract test, which spins up a real
   # KurrentDB via testcontainers (the runner's Docker, found at its default socket) and
   # runs the same suite the SQLite store passes (proxy fidelity).
@@ -188,7 +249,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          # Full history, as build-test checks out: the build script's provenance (`git describe`)
+          # Full history, as `test` checks out: the build script's provenance (`git describe`)
           # names the nearest reachable tag, which a shallow checkout lacks.
           fetch-depth: 0
       - uses: dtolnay/rust-toolchain@stable
