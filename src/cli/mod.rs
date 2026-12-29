@@ -2484,10 +2484,10 @@ fn with_archived_episodes(
     let archived = read_archive(db, selection, |store| {
         store.read_stream(conductor::STREAM, 0, Direction::Forward)
     })?;
-    Ok(runscope::read::merged_by_position(
-        live,
-        archived.unwrap_or_default(),
-    ))
+    Ok(match archived {
+        Some(archived) => runscope::read::merged_by_position(live, archived),
+        None => live,
+    })
 }
 
 /// What `read` answers of the episode archive ([`rigger::retention::EPISODE_ARCHIVE`], spec 143)

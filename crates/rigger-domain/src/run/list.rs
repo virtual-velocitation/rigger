@@ -173,8 +173,8 @@ impl Run<'_> {
         }
     }
 
-    /// The units the run's proposals leave planned: for each criterion, those its last planning
-    /// pass proposed, as the conductor takes them. A pass is the spawn that proposed, the passes
+    /// The units the run's proposals leave planned: for each criterion, those the last planning
+    /// pass to serve it proposed, whatever the order they were logged in. A pass is the spawn that proposed, the passes
     /// in the order each first proposed, and an unstamped proposal is of none, before them all. A
     /// proposal naming no criterion of the run is replaced by none; one naming no criterion at all
     /// in a run that has some was refused, and one that does not decode was never taken.
