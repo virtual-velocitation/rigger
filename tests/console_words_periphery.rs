@@ -168,6 +168,49 @@ fn the_built_dash_answers_the_parts_the_command_names_under_each_word() {
     assert_eq!(answered[10]["tests_hidden"], 1);
 }
 
+/// THE PARTS ARE THE TREE'S AS IT STANDS: a definition renamed in the worktree after the graph was
+/// built, uncommitted and while the dash serves, is answered under its new name and no longer under
+/// its old one, as the command names it.
+#[test]
+fn the_built_dash_names_the_parts_of_the_worktree_as_it_is_edited() {
+    let project = a_built_project();
+    let root = project.path();
+    let state = tempfile::tempdir().unwrap();
+    let (_dash, served) = dash_over(root, state.path());
+    let words = ["parse_config", "parse_toml"];
+    // Each word with the ids of its parts, the same from the dash as from the command.
+    let named = || {
+        let answer = json_at(&served, &format!("{WORDS}{}", words.join("%20")));
+        assert_eq!(answer["withheld"], Value::Null);
+        let answered = answer["words"].as_array().unwrap();
+        let section = command_section(root, &words);
+        assert_eq!(answered.len(), words.len(), "{answer}");
+        for (word, found) in words.into_iter().zip(answered) {
+            assert_eq!(
+                as_the_command_prints(found),
+                command_lines(&section, word),
+                "{word}:\n{section}"
+            );
+        }
+        answered
+            .iter()
+            .map(|found| (found["parts"].as_array().unwrap().iter()).map(|part| part["id"].clone()))
+            .map(Iterator::collect::<Vec<_>>)
+            .collect::<Vec<_>>()
+    };
+    let id = |name: &str| json!(format!("src/parse.rs::{name}"));
+    assert_eq!(named(), [vec![id("parse_config")], vec![]], "as built");
+
+    write_files(
+        root,
+        &[(
+            "src/parse.rs",
+            "pub fn parse_toml() {}\n\npub fn parse_args() {}\n",
+        )],
+    );
+    assert_eq!(named(), [vec![], vec![id("parse_toml")]], "as edited");
+}
+
 /// WHERE THERE IS NO ANSWER THE DASH SAYS WHY: with no graph built, and with a graph that owes its
 /// rebuild, from which the command names nothing either, the request fails with the reason alone;
 /// and a worktree that cannot be compared answers with what the command's own label says is
@@ -222,12 +265,13 @@ fn the_built_dash_says_why_it_names_no_part() {
 
 /// THE WORDS ARE ASKED FOR BY THEMSELVES: the route answers from the provider of the parts words name
 /// with every other provider refusing to be asked, and hands it the typed text split where it holds
-/// blanks, decoded, none for a request that names no text.
+/// blanks, decoded, none for a request that names no text, whatever instance the request names.
 #[test]
 fn the_words_route_reads_the_parts_alone() {
     // (the request, the words the provider is handed)
-    let cases: [(&str, &[&str]); 3] = [
+    let cases: [(&str, &[&str]); 4] = [
         ("a%20%20b%3A%3Ac%0Ad+e", &["a", "b::c", "d+e"]),
+        ("a&instance=another", &["a"]),
         ("%20", &[]),
         ("", &[]),
     ];
