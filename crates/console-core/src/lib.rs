@@ -1085,8 +1085,116 @@ mod dispatch_tests {
     #[test]
     fn view_of_an_unbuilt_view_model_answers_with_an_error_reply() {
         let mut s = ConsoleSession::new();
-        let v = call(&mut s, "view", r#"{"name":"theater"}"#);
-        assert!(v.get("error").is_some(), "{v:?}");
+        let v = call(&mut s, "view", r#"{"name":"courtroom"}"#);
+        let why = "view: \"courtroom\" is not yet available";
+        assert_eq!(v, serde_json::json!({ "error": why }));
+    }
+
+    /// A run of one planned piece `u` beside its planning, as the page is given it: started at 5,
+    /// planned at 6, `u` under way at 8 and landed at 9.
+    const A_RUN: &str = r#"{"events":[
+        {"type":"RunStarted","data":{"run":"r1"},"position":5},
+        {"type":"DagRecorded","data":{"units":["plan","u"],"planning":["plan"]},"position":6},
+        {"type":"UnitStarted","data":{"id":"plan"},"position":7},
+        {"type":"UnitStarted","data":{"id":"u"},"position":8},
+        {"type":"UnitIntegrated","data":{"id":"u"},"position":9}
+    ]}"#;
+
+    /// The Theater's view of `s` at `position`, in a workflow of two stages.
+    fn theater_at(s: &mut ConsoleSession, position: u64) -> serde_json::Value {
+        let stages = r#"[{"name":"implement","needs":["plan"],"fans_out":true},
+            {"name":"plan","needs":[],"fans_out":false}]"#;
+        let input = format!(r#"{{"name":"theater","position":{position},"stages":{stages}}}"#);
+        call(s, "view", &input)
+    }
+
+    /// THE THEATER FOLLOWS THE POSITION IT IS ASKED AT (spec 302), each of its stages in order with
+    /// its pieces: before the run set out it says so, and a record pushed or a scrub made since
+    /// changes nothing of an earlier moment.
+    #[test]
+    fn the_theater_is_drawn_at_the_position_it_is_asked_at() {
+        let mut s = ConsoleSession::new();
+        call(&mut s, "fold_reset", A_RUN);
+        let not_started = || serde_json::json!(["not started", null]);
+        let building = || serde_json::json!(["building (attempt 1)", 1]);
+        let landed = || serde_json::json!(["integrated", 1]);
+        let drawn = |plan: Option<serde_json::Value>, u: Option<serde_json::Value>| {
+            let pieces = |id: &str, stands: Option<serde_json::Value>| -> Vec<serde_json::Value> {
+                let piece = |stands: serde_json::Value| serde_json::json!({"id": id, "state": stands[0], "attempt": stands[1]});
+                stands.map(piece).into_iter().collect()
+            };
+            serde_json::json!({"run": "started", "unplaced": [], "stages": [
+                {"name": "plan", "needs": [], "fans_out": false, "pieces": pieces("plan", plan)},
+                {"name": "implement", "needs": ["plan"], "fans_out": true, "pieces": pieces("u", u)},
+            ]})
+        };
+        // (the position, what is drawn there)
+        let cases = [
+            (0, serde_json::json!({"run": "not-started"})),
+            (4, serde_json::json!({"run": "not-started"})),
+            (5, drawn(None, None)),
+            (6, drawn(Some(not_started()), Some(not_started()))),
+            (7, drawn(Some(building()), Some(not_started()))),
+            (8, drawn(Some(building()), Some(building()))),
+            (9, drawn(Some(building()), Some(landed()))),
+            (99, drawn(Some(building()), Some(landed()))),
+        ];
+        let later = r#"{"type":"UnitIntegrated","data":{"id":"plan"},"position":100}"#;
+        for (op, input) in [("fold_at", r#"{"position":6}"#), ("fold_push", later)] {
+            call(&mut s, op, input);
+            for (position, want) in &cases {
+                assert_eq!(
+                    &theater_at(&mut s, *position),
+                    want,
+                    "{position}, after {op}"
+                );
+            }
+        }
+        let now = theater_at(&mut s, 100);
+        assert_eq!(now, drawn(Some(landed()), Some(landed())), "{now}");
+    }
+
+    /// WHERE NO RUN IS DRAWN (spec 302) the Theater says which: none on a log that holds none, and,
+    /// before a log is loaded or once one could not be, an error with why, never that there is no
+    /// run.
+    #[test]
+    fn the_theater_tells_no_run_from_a_run_that_is_not_loaded() {
+        let undecoded = r#"{"events":[{"type":"DagRecorded","data":null,"position":1}]}"#;
+        let undecodable =
+            "fold_reset: invalid type: null, expected struct DagRecorded at line 1 column 4";
+        let malformed = "fold_reset: malformed input: expected ident at line 1 column 2";
+        let decision = r#"{"events":[{"type":"DecisionMade","data":{"id":"d-1"},"position":1}]}"#;
+        let none = serde_json::json!({"run": "none"});
+        // (what the session was reset to, in order, what the Theater then answers at position 1)
+        let cases: [(&[&str], serde_json::Value); 6] = [
+            (
+                &[],
+                serde_json::json!({"error": "the run is not loaded yet"}),
+            ),
+            (&[r#"{"events":[]}"#], none.clone()),
+            (&[decision], none.clone()),
+            (&[undecoded], serde_json::json!({"error": undecodable})),
+            (&[A_RUN, "not"], serde_json::json!({"error": malformed})),
+            (&[undecoded, r#"{"events":[]}"#], none),
+        ];
+        for (resets, want) in cases {
+            let mut s = ConsoleSession::new();
+            for reset in resets {
+                call(&mut s, "fold_reset", reset);
+            }
+            assert_eq!(theater_at(&mut s, 1), want, "{resets:?}");
+        }
+    }
+
+    /// The Theater asked without the position it is to be drawn at is refused, never drawn live.
+    #[test]
+    fn the_theater_is_never_drawn_at_a_position_it_was_not_given() {
+        let mut s = ConsoleSession::new();
+        call(&mut s, "fold_reset", A_RUN);
+        let v = call(&mut s, "view", r#"{"name":"theater","stages":[]}"#);
+        let why = v["error"].as_str().unwrap_or_default();
+        let asked = "view: malformed input: missing field `position`";
+        assert!(why.starts_with(asked), "{v:?}");
     }
 
     /// `statusline` is a direct shortcut to the SAME field `view("statusline")` answers -
@@ -2000,6 +2108,14 @@ mod dispatch_tests {
                 let got = (v["blockers"].clone(), v["dock"].clone());
                 assert_eq!(got, want, "{case}, {op}: {v}");
             }
+            let theater = call(
+                &mut s,
+                "view",
+                r#"{"name":"theater","position":5,"stages":[]}"#,
+            );
+            let state = theater["unplaced"][0]["state"].as_str();
+            let line = want.0[0].as_str().and_then(|line| line.strip_prefix("u: "));
+            assert_eq!(state, line, "{case}, the Theater: {theater}");
         }
     }
 

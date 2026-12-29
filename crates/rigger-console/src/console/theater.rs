@@ -1,0 +1,312 @@
+//! The Theater's reading of a run (spec 302): its pieces, each with its state and its attempt, in
+//! the stages of the workflow the project declares. It reads the run as [`super::fold`] does, so a
+//! piece stands here as `rigger status` says it does. `core`, like the module above it.
+
+use serde::{Deserialize, Serialize};
+
+use crate::eventstore::Event;
+
+/// A stage of a declared workflow, as much of it as drawing a run in it takes: what the server
+/// sends the page of it, and the page hands [`theater`].
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DeclaredStage {
+    pub name: String,
+    pub needs: Vec<String>,
+    /// Whether it is the one that fans out into the pieces of the work.
+    pub fans_out: bool,
+}
+
+/// A run drawn in the workflow it is handed.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize)]
+pub struct Theater {
+    /// Every stage of the workflow, in the order their needs give.
+    pub stages: Vec<StageDrawn>,
+    /// The pieces that workflow gives no stage.
+    pub unplaced: Vec<Piece>,
+}
+
+/// A stage with the pieces of the run in it, by id.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct StageDrawn {
+    #[serde(flatten)]
+    pub stage: DeclaredStage,
+    pub pieces: Vec<Piece>,
+}
+
+/// A piece of the run.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct Piece {
+    pub id: String,
+    /// Where it stands, in the words `rigger status` uses.
+    pub state: String,
+    /// Which attempt it is at, from 1, or was at when it ended; none before it starts.
+    pub attempt: Option<u32>,
+}
+
+/// The current run of `read` in the stages `declared`.
+pub fn theater(
+    _read: &[Event],
+    _configured_max_retries: u32,
+    _declared: Vec<DeclaredStage>,
+) -> Result<Theater, serde_json::Error> {
+    Ok(Theater::default())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::test_support::{ev, run_started};
+
+    /// The stage `name`, which needs `needs`.
+    fn stage(name: &str, needs: &[&str], fans_out: bool) -> DeclaredStage {
+        DeclaredStage {
+            name: name.to_string(),
+            needs: needs.iter().map(|need| need.to_string()).collect(),
+            fans_out,
+        }
+    }
+
+    /// `records` after the start of a run, in the stages `declared`.
+    fn drawn(records: &[(&str, &str)], declared: &[DeclaredStage]) -> Theater {
+        let mut read = vec![run_started("r1", &[])];
+        read.extend(records.iter().map(|(type_, body)| ev(type_, body)));
+        theater(&read, 0, declared.to_vec()).expect("the records fold")
+    }
+
+    /// THE ORDER THEIR NEEDS GIVE: a stage comes after every stage it needs, those of equal place
+    /// go by name, a need no stage answers to orders nothing, and stages that need one another come
+    /// last, by name, with what waits on them. Every stage is drawn once.
+    #[test]
+    fn the_stages_come_in_the_order_their_needs_give() {
+        type Stages = [(&'static str, &'static [&'static str])];
+        // (the case, each stage with its needs, the order drawn)
+        let cases: [(&str, &Stages, &[&str]); 7] = [
+            ("no stage", &[], &[]),
+            (
+                "a line against the names' order",
+                &[
+                    ("checkin", &["implement"]),
+                    ("implement", &["plan-critique"]),
+                    ("plan", &[]),
+                    ("plan-critique", &["plan"]),
+                ],
+                &["plan", "plan-critique", "implement", "checkin"],
+            ),
+            (
+                "equal places by name, whatever comes after one of them",
+                &[("d", &[]), ("b", &["a"]), ("a", &[])],
+                &["a", "d", "b"],
+            ),
+            (
+                "a stage that needs two waits for the later",
+                &[("a", &["b", "c"]), ("b", &["c"]), ("c", &[])],
+                &["c", "b", "a"],
+            ),
+            (
+                "a need that names no stage",
+                &[("b", &["gone"]), ("a", &["b", "gone"])],
+                &["b", "a"],
+            ),
+            (
+                "a cycle and what waits on it",
+                &[("y", &["x"]), ("x", &["y"]), ("after", &["x"]), ("z", &[])],
+                &["z", "after", "x", "y"],
+            ),
+            (
+                "a stage that needs itself",
+                &[("a", &["a"]), ("b", &[])],
+                &["b", "a"],
+            ),
+        ];
+        for (case, stages, order) in cases {
+            let declared: Vec<DeclaredStage> = (stages.iter())
+                .map(|(name, needs)| stage(name, needs, false))
+                .collect();
+            let shown = drawn(&[], &declared).stages;
+            let names: Vec<&str> = shown.iter().map(|s| s.stage.name.as_str()).collect();
+            assert_eq!(names, order, "{case}");
+        }
+    }
+
+    /// EACH PIECE IN ITS PLACE: one named for a stage stands in that stage, every other in the one
+    /// that fans out, by id, planned or started; and with no such stage it is told apart from them,
+    /// so no piece goes unsaid.
+    #[test]
+    fn each_piece_stands_in_the_stage_it_is_named_for_or_the_one_that_fans_out() {
+        let plan = (
+            "DagRecorded",
+            r#"{"units":["checkin","plan","u2","u1"],"planning":["plan"]}"#,
+        );
+        let started = ("UnitStarted", r#"{"id":"u0"}"#);
+        let one = stage("plan", &[], false);
+        let fan = stage("implement", &["plan"], true);
+        let last = stage("checkin", &["implement"], false);
+        // (the case, the records, the stages, the ids of each stage's pieces, those of the rest)
+        type Case<'a> = (
+            &'a str,
+            Vec<(&'a str, &'a str)>,
+            Vec<DeclaredStage>,
+            Vec<Vec<&'a str>>,
+            Vec<&'a str>,
+        );
+        let cases: Vec<Case> = vec![
+            (
+                "a planned run, one of its pieces started outside the plan",
+                vec![plan, started],
+                vec![last.clone(), one.clone(), fan.clone()],
+                vec![vec!["plan"], vec!["u0", "u1", "u2"], vec!["checkin"]],
+                vec![],
+            ),
+            (
+                "no stage that fans out",
+                vec![plan, started],
+                vec![last.clone(), one.clone()],
+                vec![vec!["checkin"], vec!["plan"]],
+                vec!["u0", "u1", "u2"],
+            ),
+            (
+                "no stage",
+                vec![plan],
+                vec![],
+                vec![],
+                vec!["checkin", "plan", "u1", "u2"],
+            ),
+            (
+                "a piece named for the stage that fans out",
+                vec![("UnitStarted", r#"{"id":"implement"}"#)],
+                vec![one.clone(), fan.clone()],
+                vec![vec![], vec!["implement"]],
+                vec![],
+            ),
+            (
+                "no piece yet",
+                vec![],
+                vec![one.clone(), fan.clone()],
+                vec![vec![], vec![]],
+                vec![],
+            ),
+            (
+                "the pieces of the latest plan",
+                vec![plan, ("DagRecorded", r#"{"units":["u9"]}"#)],
+                vec![fan.clone()],
+                vec![vec!["u9"]],
+                vec![],
+            ),
+            (
+                "an earlier run's pieces",
+                vec![plan, started, ("RunStarted", r#"{"run":"r2"}"#)],
+                vec![fan.clone()],
+                vec![vec![]],
+                vec![],
+            ),
+        ];
+        let ids = |pieces: &[Piece]| -> Vec<String> {
+            pieces.iter().map(|piece| piece.id.clone()).collect()
+        };
+        for (case, records, declared, placed, rest) in cases {
+            let shown = drawn(&records, &declared);
+            let stages: Vec<Vec<String>> = (shown.stages.iter()).map(|s| ids(&s.pieces)).collect();
+            assert_eq!(stages, placed, "{case}");
+            assert_eq!(ids(&shown.unplaced), rest, "{case}: the rest");
+        }
+    }
+
+    /// THE STATE AND THE ATTEMPT of a piece at each step of its life: the words of its current
+    /// blocker line, `integrated` once it landed and `not started` before it starts, and the number
+    /// of the attempt it is at, an uncounted one among them. One handed back out of attempts stands
+    /// at the last it had, never at one it was not given.
+    #[test]
+    fn a_piece_says_its_state_as_rigger_status_does_and_the_attempt_it_is_at() {
+        let started = ("UnitStarted", r#"{"id":"u"}"#);
+        let green = ("UnitStatus", r#"{"id":"u","status":"green"}"#);
+        let verified = ("UnitStatus", r#"{"id":"u","status":"verified"}"#);
+        let reviewed = ("UnitStatus", r#"{"id":"u","status":"reviewed"}"#);
+        let failed = (
+            "UnitFailed",
+            r#"{"id":"u","attempts":1,"attempt":0,"cause":"gate:fmt","max_retries":2}"#,
+        );
+        let uncounted = (
+            "UnitFailed",
+            r#"{"id":"u","attempts":0,"attempt":0,"cause":"infra:host","max_retries":2}"#,
+        );
+        let last_failed = (
+            "UnitFailed",
+            r#"{"id":"u","attempts":2,"attempt":1,"cause":"reject","max_retries":2}"#,
+        );
+        let unstamped = ("UnitFailed", r#"{"id":"u","attempts":1}"#);
+        let escalated = ("UnitEscalated", r#"{"id":"u"}"#);
+        let resumed = (
+            "UnitResumed",
+            r#"{"unit":"u","attempts_granted":1,"by":"operator"}"#,
+        );
+        let landed = ("UnitIntegrated", r#"{"id":"u"}"#);
+        let person = "escalated (awaiting a human)";
+        // (the records after the plan, the state, the attempt)
+        let cases: Vec<(Vec<(&str, &str)>, &str, Option<u32>)> = vec![
+            (vec![], "not started", None),
+            (vec![started], "building (attempt 1)", Some(1)),
+            (vec![started, green], "building (attempt 1)", Some(1)),
+            (
+                vec![started, verified],
+                "reviewing (gates green, awaiting adjudication)",
+                Some(1),
+            ),
+            (
+                vec![started, reviewed],
+                "approved, not yet integrated (review passed; integration pending)",
+                Some(1),
+            ),
+            (vec![started, landed], "integrated", Some(1)),
+            (
+                vec![started, failed],
+                "reject-recurrence #1/2 (gate:fmt)",
+                Some(2),
+            ),
+            (
+                vec![started, failed, green],
+                "building (attempt 2)",
+                Some(2),
+            ),
+            (vec![started, failed, landed], "integrated", Some(2)),
+            (vec![started, uncounted, landed], "integrated", Some(2)),
+            (
+                vec![started, unstamped],
+                "reject-recurrence #1/3 (unknown)",
+                Some(2),
+            ),
+            (
+                vec![started, failed, last_failed, escalated],
+                person,
+                Some(2),
+            ),
+            (vec![started, escalated], person, Some(1)),
+            (vec![started, failed, escalated], person, Some(2)),
+            (
+                vec![started, failed, last_failed, escalated, resumed],
+                "resumed by operator (1 attempt(s) granted)",
+                Some(3),
+            ),
+        ];
+        for (records, state, attempt) in cases {
+            let mut read = vec![("DagRecorded", r#"{"units":["u"]}"#)];
+            read.extend(&records);
+            let shown = drawn(&read, &[stage("implement", &[], true)]);
+            let piece = Piece {
+                id: "u".to_string(),
+                state: state.to_string(),
+                attempt,
+            };
+            assert_eq!(shown.stages[0].pieces, [piece], "{records:?}");
+        }
+    }
+
+    /// A record of the run that does not decode is the fold's own failure, never a run drawn
+    /// without it.
+    #[test]
+    fn a_record_that_does_not_decode_is_a_failure() {
+        let read = [run_started("r1", &[]), ev("DagRecorded", "null")];
+        let why = theater(&read, 0, Vec::new()).unwrap_err().to_string();
+        let undecoded = "invalid type: null, expected struct DagRecorded at line 1 column 4";
+        assert_eq!(why, undecoded);
+    }
+}
