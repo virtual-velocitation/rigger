@@ -16723,11 +16723,20 @@ fn seed_spawn_events_at(root: &Path, project: &str, rows: &[(rigger::eventstore:
     let conn = rusqlite::Connection::open(&db).unwrap();
     for (i, (event, recorded_at_secs)) in rows.iter().enumerate() {
         let revision = (i + 1) as i64;
+        let meta = serde_json::to_string(&event.meta).unwrap();
         let nanos = recorded_at_secs * 1_000_000_000;
         conn.execute(
             "INSERT INTO events (stream, type, id, data, meta, valid_from, recorded_at, revision)
-             VALUES (?1, ?2, ?3, ?4, '{}', ?5, ?5, ?6)",
-            rusqlite::params![stream, event.type_, event.id, event.data, nanos, revision],
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?6, ?7)",
+            rusqlite::params![
+                stream,
+                event.type_,
+                event.id,
+                event.data,
+                meta,
+                nanos,
+                revision
+            ],
         )
         .unwrap();
     }
@@ -16893,6 +16902,57 @@ fn stats_all_flag_never_pairs_a_cross_run_spawn_id_collision_into_a_bogus_durati
         "run-a's request, never answered WITHIN run-a, must be disclosed as unpaired - not \
          silently absorbed by run-b's unrelated result; got:\n{out}"
     );
+}
+
+/// A LIVE RUN'S SPAWNS ARE TIMED FROM ITS OWN RECORDS (spec 215): given this clone's run and
+/// another's live at once, a spawn of each named alike and asked for before either is answered, when
+/// stats are asked for, then this clone's report times its own spawn alone, and `--all` pairs each
+/// request with the result of its own run.
+#[test]
+fn stats_time_each_live_runs_spawns_against_its_own_results() {
+    let dir = temp_store_project();
+    let root = dir.path();
+    let (clone, host) = (common::cli::clone_at(root).0, common::cli::this_host());
+    let ours = |event| common::fixtures::stamped(event, ["r1", &clone, &host, "engine"]);
+    let theirs = |event| common::fixtures::stamped(event, ["r2", "/work/b", "host-b", "console"]);
+    let started = |run: &str| {
+        let body = format!(r#"{{"run":"{run}"}}"#).into_bytes();
+        rigger::eventstore::Event::new(rigger::run::TYPE_RUN_STARTED, body)
+    };
+    let request = common::spawn_request("u1", "impl", "implementer", 0, "do it");
+    let requested = || request.to_event().unwrap();
+    let answered = || {
+        let result = rigger::spawn::SpawnResult::ok(&request.id, "done");
+        result.to_event().unwrap()
+    };
+    seed_spawn_events_at(
+        root,
+        "spawn-timing-live-runs-proj",
+        &[
+            (ours(started("r1")), 0),
+            (theirs(started("r2")), 1),
+            (ours(requested()), 10),
+            (theirs(requested()), 20),
+            (ours(answered()), 40),
+            (theirs(answered()), 100),
+        ],
+    );
+    for (args, timed) in [
+        (&["stats"][..], "30.0s avg / 1 spawns / 30.0s total"),
+        (&["stats", "--all"], "55.0s avg / 2 spawns / 110.0s total"),
+    ] {
+        let out = run_rigger_ok(root, args);
+        let of_the_role: Vec<&str> = out
+            .lines()
+            .filter_map(|l| l.trim().strip_prefix("implementer"))
+            .map(str::trim)
+            .collect();
+        assert_eq!(of_the_role, [timed], "{args:?}; got:\n{out}");
+        assert!(
+            !out.contains("unpaired spawn request"),
+            "{args:?}; got:\n{out}"
+        );
+    }
 }
 
 /// Round-3 regression: the SUSPECT non-positive-duration guard, at the compiled-binary
