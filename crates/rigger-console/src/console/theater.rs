@@ -278,8 +278,9 @@ mod tests {
 
     /// THE STATE AND THE ATTEMPT of a piece at each step of its life: the words of its current
     /// blocker line, `integrated` once it landed and `not started` before it starts, and the number
-    /// of the attempt it is at, an uncounted one among them. One handed back out of attempts stands
-    /// at the last it had, never at one it was not given.
+    /// of the attempt it is at, an uncounted one among them. One out of attempts stands at the last it
+    /// had, from the failure that spent it on, never at one it was not given; a grant or an answer
+    /// gives it one more.
     #[test]
     fn a_piece_says_its_state_as_rigger_status_does_and_the_attempt_it_is_at() {
         let started = ("UnitStarted", r#"{"id":"u"}"#);
@@ -303,6 +304,14 @@ mod tests {
         let resumed = (
             "UnitResumed",
             r#"{"unit":"u","attempts_granted":1,"by":"operator"}"#,
+        );
+        let resumed_failed = (
+            "UnitFailed",
+            r#"{"id":"u","attempts":3,"attempt":2,"cause":"reject","max_retries":3}"#,
+        );
+        let answered = (
+            "UnitStatus",
+            r#"{"id":"u","status":"answered","attempt":2}"#,
         );
         let landed = ("UnitIntegrated", r#"{"id":"u"}"#);
         let person = "escalated (awaiting a human)";
@@ -341,14 +350,41 @@ mod tests {
                 Some(2),
             ),
             (
+                vec![started, failed, last_failed],
+                "reject-recurrence #2/2 (reject)",
+                Some(2),
+            ),
+            (
                 vec![started, failed, last_failed, escalated],
                 person,
                 Some(2),
+            ),
+            (
+                vec![started, failed, last_failed, escalated, answered],
+                "building (attempt 3)",
+                Some(3),
+            ),
+            (
+                vec![started, failed, last_failed, escalated, answered, escalated],
+                person,
+                Some(3),
             ),
             (vec![started, escalated], person, Some(1)),
             (vec![started, failed, escalated], person, Some(2)),
             (
                 vec![started, failed, last_failed, escalated, resumed],
+                "resumed by operator (1 attempt(s) granted)",
+                Some(3),
+            ),
+            (
+                vec![
+                    started,
+                    failed,
+                    last_failed,
+                    escalated,
+                    resumed,
+                    resumed_failed,
+                ],
                 "resumed by operator (1 attempt(s) granted)",
                 Some(3),
             ),

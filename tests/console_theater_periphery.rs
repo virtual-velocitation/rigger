@@ -173,7 +173,7 @@ fn over_the_theater(drive: &str) -> String {
           if (!run || run.within !== "theater") throw new Error("the Theater holds no element theaterRun");
           return run.kids.map(function(kid){{ return kid.tagName !== "TABLE" ? kid.textContent :
             kid.kids.map(function(part){{ return part.kids.map(function(tr){{ return tr.kids.map(function(cell){{ return cell.textContent; }}); }}); }}); }}); }};
-        const HEAD = [["Piece", "State", "Attempt"]];
+        const HEAD = [["Piece", "State", "Attempt, counted or not"]];
         const DRAWN = "The run's own workflow was not recorded. The project's workflow is drawn, as it stands today.";
         {drive}"#
     )

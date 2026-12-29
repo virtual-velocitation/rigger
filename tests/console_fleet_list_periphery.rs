@@ -10,6 +10,7 @@ use crate::console_page::{dash_over, drive_page, json_at};
 use common::cli::{init_event_log, rigger_command, rigger_file};
 use common::fixtures::{git_init_quiet, subdirectory_of, temp_git_project_with_commit};
 use common::git::{nested_worktree, relocated_worktree};
+use common::served::{page_blocks, served_console_body};
 use rigger::registry::{self, Instance, StoreIdentity, Writer};
 use serde_json::{json, Value};
 use std::path::{Path, PathBuf};
@@ -170,6 +171,21 @@ fn the_fleet_lists_each_project_as_text_with_the_open_one_marked() {
     for (tz, boots) in [("Asia/Tokyo", true), ("America/New_York", false)] {
         let claim = format!("the Fleet lists the projects as {tz} reads them");
         drive_page("#/fleet", tz, boots, &drive, &claim);
+    }
+}
+
+/// A PROJECT'S ROW FITS THE WINDOW: a folder and a store wrap where they are long, in place of the
+/// one line the shared list keeps such a cell on, so when the project was last heard from is not
+/// pushed out of sight; and the name breaks between its words and never inside one.
+#[test]
+fn a_long_folder_or_store_wraps_and_the_name_keeps_its_words_whole() {
+    let style = page_blocks(&served_console_body(), "style").join("\n");
+    let rules: Vec<&str> = style.lines().map(str::trim).collect();
+    for rule in [
+        "#fleet td:first-child{overflow-wrap:break-word}",
+        "#fleet td:nth-child(2),#fleet td:nth-child(3){white-space:normal}",
+    ] {
+        assert!(rules.contains(&rule), "the page has no style {rule}");
     }
 }
 

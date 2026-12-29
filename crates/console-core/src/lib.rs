@@ -1208,6 +1208,44 @@ mod dispatch_tests {
         }
         let now = theater_at(&mut s, 100);
         assert_eq!(now, drawn(Some(landed()), Some(landed())), "{now}");
+
+        // A run that starts while the page is open is the current one: at a moment before its start
+        // it had not started, as the page loaded again says, and the earlier run is not drawn.
+        let next = r#"{"type":"RunStarted","data":{"run":"r2"},"position":101}"#;
+        call(&mut s, "fold_push", next);
+        let not_started = serde_json::json!({"run": "not-started"});
+        for (position, want) in [
+            (9, &not_started),
+            (100, &not_started),
+            (101, &drawn(None, None)),
+        ] {
+            assert_eq!(&theater_at(&mut s, position), want, "{position}, r2 begun");
+        }
+    }
+
+    /// WHAT NEEDS A PERSON NOW comes with each new record though the slider is stepped back (spec
+    /// 302): `fold_push` answers the dock at the head, whatever `fold_at` answered last, and a record
+    /// held already is answered with the moment that was asked for.
+    #[test]
+    fn a_push_answers_what_needs_a_person_at_the_head_after_a_scrub() {
+        let mut s = ConsoleSession::new();
+        let nothing = serde_json::json!([]);
+        let given_up = serde_json::json!([{"kind": "escalated", "unit": "v", "subject": "v",
+            "detail": "escalated after exhausting remediation"}]);
+        let escalated = r#"{"type":"UnitEscalated","data":{"id":"v"},"position":10}"#;
+        let back = r#"{"position":6}"#;
+        // (the operation, its input, the dock it answers with)
+        for (op, input, dock) in [
+            ("fold_reset", A_RUN, &nothing),
+            ("fold_at", back, &nothing),
+            ("fold_push", escalated, &given_up),
+            ("fold_at", back, &nothing),
+            ("fold_push", escalated, &nothing),
+            ("fold_at", r#"{"position":10}"#, &given_up),
+        ] {
+            assert_eq!(&call(&mut s, op, input)["dock"], dock, "{op} {input}");
+        }
+        assert_eq!(call(&mut s, "view", r#"{"name":"dock"}"#)["dock"], given_up);
     }
 
     /// WHERE NO RUN IS DRAWN (spec 302) the Theater says which: none on a log that holds none, and,
@@ -2154,7 +2192,7 @@ mod dispatch_tests {
             let mut s = ConsoleSession::new();
             let want = (
                 serde_json::json!([blocker]),
-                serde_json::json!([{"kind": "escalated", "unit": "u", "detail": detail}]),
+                serde_json::json!([{"kind": "escalated", "unit": "u", "subject": "u", "detail": detail}]),
             );
             for (op, v) in [
                 ("fold_reset", call(&mut s, "fold_reset", &input)),

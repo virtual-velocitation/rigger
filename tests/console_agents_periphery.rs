@@ -185,7 +185,7 @@ fn over_the_answers(drive: &str) -> String {
         const place = function(){{ return [held("agentsTable").hidden ? null
           : held("agents").kids.map(function(tr){{ return tr.kids.map(texts); }}), said("agentsNone"), said("agentsAsOf")]; }};
         const when = function(seconds){{ return new Date(seconds * 1000).toLocaleString(undefined,
-          {{ dateStyle: "medium", timeStyle: "medium", timeZone: process.env.TZ }}); }};
+          {{ dateStyle: "medium", timeStyle: "short", timeZone: process.env.TZ }}); }};
         const ONE_ROW = [["a"], ["implementer", "a/implementer#0"], ["ran the tests"], [when(AS_OF), "0s ago"], ["1s ago outside holds"]];
         {drive}
         "#,

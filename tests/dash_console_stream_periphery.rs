@@ -32,7 +32,7 @@
 mod common;
 
 use std::collections::HashMap;
-use std::io::{Read, Write};
+use std::io::{BufRead, Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime};
@@ -214,6 +214,26 @@ fn a_newly_appended_console_event_arrives_as_an_event_frame_and_a_graph_type_nev
          {data2:?}"
     );
     assert_eq!(data2["position"], 3);
+}
+
+/// A STREAM WITH NOTHING TO SEND IS OPEN AT ONCE (spec 302): a browser tells the page that the
+/// stream opened at the first byte of its body, so one comes with the headers - a comment line, which
+/// is no frame - and not with the first heartbeat, 15 seconds on. The first record after it is still
+/// the first frame.
+#[test]
+#[serial(dash_console_stream_periphery)]
+fn a_stream_with_nothing_to_send_opens_with_a_comment_that_is_no_frame() {
+    let store = FakeStore::default();
+    let mut stream = open_stream(serve_test_dash(store.clone()), 0);
+    let mut first = String::new();
+    (stream.read_line(&mut first)).expect("a line comes before there is anything to send");
+    assert_eq!(first, ":\n");
+    append_at_next_position(&store.events, ev("UnitStarted", r#"{"id":"u1"}"#));
+    let frame = read_frame(&mut stream).expect("a frame must arrive");
+    assert_eq!(
+        (frame.event.as_str(), frame.id.as_deref()),
+        ("event", Some("1"))
+    );
 }
 
 /// `console_event_wire`'s additive `recorded_at` field (spec 94 criterion 3,
