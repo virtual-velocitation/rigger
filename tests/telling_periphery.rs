@@ -10,10 +10,10 @@
 //! ([`crate::common::repo::assert_carries_spawn_hooks`], over the launches of `tests/cli.rs`).
 
 use crate::common;
-use common::cli::{courier_project, read_run_events, run_rigger_ok, with_store_file};
+use common::cli::{courier_project, read_run_events, run_rigger_ok, setup_ok, with_store_file};
 use common::fixtures::{
     answering, append_decisions, asking_about, ev_value, not_knowing, run_started_with_spec,
-    told_line,
+    told_line, wait_until_for, with_graph_locked,
 };
 
 use std::io::Write;
@@ -476,6 +476,38 @@ fn calls_made_at_once_are_told_a_record_once() {
         .collect();
     told.retain(|answer| *answer != json!({}));
     assert_eq!(told, [adding(&words(root, &["d-1"]))]);
+}
+
+/// THE WORDS WAIT ON NO GRAPH: GIVEN a project set up, a ruling due and another writer holding the graph's write lock
+/// for as long as the call lasts, WHEN the agent calls a tool, THEN it has the whole words within ten
+/// seconds, of the sixty the host gives the hook, and its next call is told nothing. The graph holds
+/// what the session was told once the next record of the run is folded.
+#[test]
+fn a_graph_another_writer_holds_keeps_no_words_back() {
+    let project = a_run();
+    let root = project.path();
+    setup_ok(root, &[]);
+    builder_starts(root);
+    let emit = |data: Value| run_rigger_ok(root, &["emit", TYPE_DECISION_MADE, &data.to_string()]);
+    emit(governing("d-1", SPEC));
+    let ruling = read_run_events(root).last().unwrap().position;
+    let graph = root.join(".rigger/graph.db");
+    assert!(graph.is_file(), "setup made the graph");
+
+    let (first, in_time, next) = with_graph_locked(&graph, || {
+        let mut first = hook(root, Some(BUILDER), json!({}));
+        let in_time = wait_until_for(400, || matches!(first.try_wait(), Ok(Some(_))));
+        (first, in_time, call(root, BUILDER, "the next call"))
+    });
+    let first = printed("the first call", &first.wait_with_output().unwrap());
+    assert_eq!(first, adding(&words(root, &["d-1"])));
+    assert!(in_time, "the words came only once the graph was let go");
+    assert_eq!(next, json!({}));
+
+    let told = format!("told-s-{ruling}");
+    emit(json!({"id": "d-2", "summary": "a later record"}));
+    let found = run_rigger_ok(root, &["graph", "--lookup", "d-1"]);
+    assert!(found.contains(&told), "{told} is in the graph: {found}");
 }
 
 /// WORDS LONGER THAN THE HOST ADDS WHOLE REFUSE THE ONE CALL, whole, beside a note of where each
