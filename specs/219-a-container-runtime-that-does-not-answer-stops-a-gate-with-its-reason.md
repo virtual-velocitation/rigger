@@ -5,9 +5,12 @@
 On 29 December the machine's podman service stopped answering. Three test gates of two fleets
 had each started their test containers at the same moment, about ten starts within two minutes.
 Every gate that ran afterwards waited on `podman ps` without end, both fleets stood still for
-over an hour, and `rigger status` said nothing needed a person. A gate that meets a container
-runtime that does not answer ends within a minute saying so, the run is held for it without any
-piece being charged, and test containers are not all started at once.
+over an hour, and `rigger status` said nothing needed a person. After the service came back its
+socket file was missing for four hours: the gate script found no socket and said nothing, and
+every test that needs a container skipped and counted as green in every gate of both fleets. A
+gate that meets a container runtime that does not answer, or one that is installed and cannot be
+reached, ends within a minute saying so, the run is held for it without any piece being charged,
+and test containers are not all started at once.
 
 ## What exists today
 
@@ -15,6 +18,10 @@ piece being charged, and test containers are not all started at once.
   `.rigger/gates/mutation.sh:197`, `.rigger/workflow.yml:153`). It lists and removes leftover
   test containers through the runtime's CLI with no time limit (`container-env.sh:50`, `:56`).
   Its tests drive it with a stand-in `podman` (`tests/principle_gates_wiring.rs:700-930`).
+- When the script finds no socket it sets nothing and prints nothing (`container-env.sh:40`),
+  and a test that needs a container passes as skipped when no runtime is reachable
+  (`tests/common/fixtures/kurrentdb.rs:111-120`). That is how a machine with no runtime at all
+  runs the suite, and it stays so.
 - A gate has no time limit of its own: the runner waits for the command
   (`crates/rigger-gates-shell/src/gate.rs:546`), inside one of the machine's four build slots.
   A test binary is ended after an hour by the test runner (`.cargo/pidns-runner.sh:148`).
@@ -40,15 +47,17 @@ piece being charged, and test containers are not all started at once.
 - The limit is for the gate script's own calls to the runtime, its listing and each removal, made
   before the gate's tests start. Nothing a test does with a container is given a limit here.
 - A test that needs a container still gets its own container and still removes it.
+- A machine with no container runtime installed still passes its gates with those tests skipped.
 - The mechanism is the builder's.
 
 ## Done when
 
 The three pieces can be built side by side.
 
-- [ ] A gate whose container runtime does not answer the gate script's calls ends within a minute
-  with one line naming the runtime, before any test starts. That failure is rerun and then holds
-  the run as an infrastructure cause, charging no piece.
+- [ ] A gate whose container runtime does not answer the gate script's calls, or is installed
+  with nothing for a test to reach it by, ends within a minute with one line naming the runtime,
+  before any test starts. That failure is rerun and then holds the run as an infrastructure
+  cause, charging no piece.
 - [ ] A post-merge gate that is red for an infrastructure cause is not charged to the piece as a
   conflict: it is rerun and holds the run as any other gate's is.
 - [ ] Test containers are started one at a time across the whole machine, whichever clone, gate
