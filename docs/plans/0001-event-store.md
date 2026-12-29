@@ -142,4 +142,4 @@ CREATE INDEX IF NOT EXISTS idx_events_stream ON events(stream);
 
 ## Done when
 
-`cargo test` is green, the contract suite (`assert_contract`) passes against the SQLite backend, and the crate still builds (the binary is still a stub until Phase 5). CI on `main` (the `build-test` job: `cargo fmt --check`, `cargo clippy -- -D warnings`, `cargo test`) stays green.
+`cargo test` is green, the contract suite (`assert_contract`) passes against the SQLite backend, and the crate still builds (the binary is still a stub until Phase 5). CI on `main` (the `lint` and `test` jobs: `cargo fmt --check`, `cargo clippy -- -D warnings`, `cargo test`) stays green.
