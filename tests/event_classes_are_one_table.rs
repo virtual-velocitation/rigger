@@ -121,7 +121,8 @@ fn declared_types(root: &Path) -> BTreeMap<String, BTreeSet<String>> {
     declared
 }
 
-/// The four cross-run lists: every type a fold reads across runs.
+/// The four cross-run lists: every type a fold reads across runs from the log alone. The console's
+/// list of runs is no such list: it reads two episodic types too, from the log and the archive.
 fn cross_run_types() -> BTreeSet<&'static str> {
     CARRY_OVER_TYPES
         .iter()

@@ -100,8 +100,10 @@ pub const DERIVED_TYPES: [&str; 8] = [
     crate::contextgraph::TYPE_CONCEPT_REALIZED,
 ];
 
-/// EPISODIC: a run's mechanics. No cross-run fold reads these types, and folding one changes
-/// neither the live projection nor the fold state: it writes only its `applied` row.
+/// EPISODIC: a run's mechanics. One cross-run fold reads any of these types, the console's list of
+/// runs, which reads an earlier run's plan ([`crate::run::list::RUN_LIST_TYPES`]) from the archive
+/// they move to as from the log. Folding one changes neither the live projection nor the fold
+/// state: it writes only its `applied` row.
 pub const EPISODIC_TYPES: [&str; 21] = [
     crate::spawn::TYPE_SPAWN_REQUESTED,
     crate::contextgraph::TYPE_GATE_VERDICT,
