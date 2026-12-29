@@ -64,7 +64,9 @@ part's, the frame's palette, and the system line's), and none needs another's re
 - [ ] A part opens at the address `#/map/<the part's id>`, in the Knowledge view in place of the
   groups, with a way back to them: its name, its kind, where it is defined, its group and its
   concepts, what it uses and what uses it told apart, the tests that refer to it with where each
-  does, and how many decisions and findings concern it. A hub is marked. Where the code carries
+  does, and how many decisions and findings concern it. A hub is marked. A use the graph cannot
+  tie to one definition is listed apart from the sure uses, under the name the code gives it and
+  marked as unsure; it opens no page and is not counted as a use of any part. Where the code carries
   a comment on the part, the page shows it, named as the code's own comment; where it carries
   none, the page says "nobody has said what this is for: not recorded". An address that names no
   part says so.
