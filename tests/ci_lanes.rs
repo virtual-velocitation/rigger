@@ -419,16 +419,35 @@ fn core_members() -> Vec<(String, bool)> {
         .collect()
 }
 
+/// What starts CI: the source a binary or a test is compiled from, what decides how it is compiled,
+/// and the gate scripts the `lanes` job runs.
+const CODE_PATHS: [&str; 10] = [
+    "src/**",
+    "crates/**",
+    "tests/**",
+    "build/**",
+    "build.rs",
+    "Cargo.toml",
+    "Cargo.lock",
+    ".cargo/**",
+    "go-gitsemver.yml",
+    ".rigger/gates/**",
+];
+
 /// A pull request waits only for what CI alone proves: the full Linux suites, `test` and `lanes`,
 /// run on every event but a pull request, and every other job runs on every event. The workflow
-/// triggers on a push to main, a pull request and a manual run.
+/// triggers on a push to main and a pull request, each only when a [`CODE_PATHS`] file changes, and
+/// on a manual run.
 #[test]
 fn only_the_full_linux_suites_skip_a_pull_request() {
     let wf = workflow_yaml();
-    let on: serde_yaml::Value =
-        serde_yaml::from_str("{push: {branches: [main]}, pull_request: , workflow_dispatch: }")
-            .expect("the expected triggers are valid YAML");
-    assert_eq!(wf["on"], on, "the workflow's triggers");
+    let on = serde_json::json!({
+        "push": {"branches": ["main"], "paths": CODE_PATHS},
+        "pull_request": {"paths": CODE_PATHS},
+        "workflow_dispatch": null,
+    });
+    let triggers = serde_json::to_value(&wf["on"]).expect("the triggers are plain data");
+    assert_eq!(triggers, on, "the workflow's triggers");
     let conditions: Vec<(&str, Option<&str>)> = wf["jobs"]
         .as_mapping()
         .expect("the workflow must have a `jobs` mapping")

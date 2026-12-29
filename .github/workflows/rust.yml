@@ -1,9 +1,34 @@
 name: rust
 
+# CI builds and tests code, so it starts only when code changes: the source a binary or a test is
+# compiled from, what decides how it is compiled, and the gate scripts the `lanes` job runs. A
+# manual run tries a change to this file.
 on:
   push:
     branches: [main]
+    paths:
+      - "src/**"
+      - "crates/**"
+      - "tests/**"
+      - "build/**"
+      - "build.rs"
+      - "Cargo.toml"
+      - "Cargo.lock"
+      - ".cargo/**"
+      - "go-gitsemver.yml"
+      - ".rigger/gates/**"
   pull_request:
+    paths:
+      - "src/**"
+      - "crates/**"
+      - "tests/**"
+      - "build/**"
+      - "build.rs"
+      - "Cargo.toml"
+      - "Cargo.lock"
+      - ".cargo/**"
+      - "go-gitsemver.yml"
+      - ".rigger/gates/**"
   workflow_dispatch:
 
 # The cargo test runner (.cargo/pidns-runner.sh) wraps every test binary in a user+pid
