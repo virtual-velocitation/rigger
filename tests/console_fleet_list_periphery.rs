@@ -7,8 +7,9 @@
 use crate::common;
 use crate::console_page::{dash_over, drive_page, json_at};
 
-use common::cli::{init_event_log, rigger_command};
-use common::fixtures::git_init_quiet;
+use common::cli::{init_event_log, rigger_command, rigger_file};
+use common::fixtures::{git_init_quiet, subdirectory_of, temp_git_project_with_commit};
+use common::git::{nested_worktree, relocated_worktree};
 use rigger::registry::{self, Instance, StoreIdentity, Writer};
 use serde_json::{json, Value};
 use std::path::{Path, PathBuf};
@@ -204,6 +205,87 @@ fn the_fleet_says_that_none_is_listed_or_why_it_could_not_be_read() {
         &drive,
         "the Fleet's words in place of a list",
     );
+}
+
+/// WHAT A PERSON READS OF THE BUILT DASH: from wherever in the project it is opened, the page's rows
+/// over the dash's own answer say the folder and the store of the project itself, and mark the entry
+/// of the store the dash reads, though the same folder is listed over another store too. A shared
+/// store is told by its address, whatever credentials the project opens it with. Each was heard
+/// from a minute inside the window, and is listed.
+#[test]
+fn the_fleet_reads_the_built_dashs_own_answer_from_wherever_it_is_opened() {
+    // (where the dash is opened, the directory that placement makes, the store the project selects,
+    // the project marked as open)
+    type Placement = (
+        &'static str,
+        fn(&Path) -> PathBuf,
+        Option<&'static str>,
+        &'static str,
+    );
+    const SHARED: &str = "kurrentdb://admin:hunter2@127.0.0.1:9?tls=false";
+    let placements: [Placement; 5] = [
+        ("the root", Path::to_path_buf, None, "local"),
+        ("a subdirectory", subdirectory_of, None, "local"),
+        (
+            "a nested worktree",
+            |root| nested_worktree(root, "rigger-wt-fleet"),
+            None,
+            "local",
+        ),
+        (
+            "a relocated worktree",
+            |root| relocated_worktree(root, "rigger-wt-fleet"),
+            None,
+            "local",
+        ),
+        ("a shared store", Path::to_path_buf, Some(SHARED), "shared"),
+    ];
+    for (placement, place, conn, marked) in placements {
+        let repo = temp_git_project_with_commit();
+        let root = repo.path().canonicalize().unwrap();
+        init_event_log(&root);
+        if let Some(conn) = conn {
+            std::fs::write(rigger_file(&root, "store.conn"), conn).unwrap();
+        }
+        let state = tempfile::tempdir().unwrap();
+        let registry_dir = registry::instances_dir(state.path());
+        let heard_ms = registry::now_ms() - registry::DEFAULT_IDLE_MS + 60_000;
+        let local = entry("local", &root, heard_ms);
+        let shared = Instance {
+            store: StoreIdentity::Shared {
+                endpoint: "kurrentdb://127.0.0.1:9".to_string(),
+            },
+            ..entry("shared", &root, heard_ms)
+        };
+        for instance in [&local, &shared] {
+            registry::write(&registry_dir, instance).unwrap();
+        }
+
+        let (_dash, served) = dash_over(&place(&root), state.path());
+        let answer = json_at(&served, INSTANCES);
+        let row = |name: &str, store: &str, at: usize| {
+            let said = if name == marked {
+                json!([name, "the open project"])
+            } else {
+                json!([name])
+            };
+            let age = &answer["instances"][at]["age_secs"];
+            assert!((840..900).contains(&age.as_u64().unwrap()), "{answer}");
+            format!(
+                "[{said}, [{}], [{}], [when({age})]]",
+                json!(root),
+                json!(store)
+            )
+        };
+        let drive = over_the_answers(&format!(
+            r#"askedFleet[0](true, {answer}); await settle();
+            same(listed(), [{}, {}], "the rows");"#,
+            row("local", &store_of(&root), 0),
+            row("shared", "kurrentdb://127.0.0.1:9", 1),
+        ));
+        let claim = format!("the Fleet reads the built dash's answer, opened from {placement}");
+        drive_page("#/fleet", "UTC", true, &drive, &claim);
+    }
 }
 
 /// WHEN THE PAGE ASKS: when the tab is shown, and again by itself within fifteen seconds of each
