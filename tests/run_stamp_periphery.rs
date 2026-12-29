@@ -9,16 +9,17 @@
 use crate::common;
 use common::cli::{
     a_run_ended_mid_unit, clone_at, emit_unit_proposed, handed_over, init_event_log,
-    progress_events, read_run_events, release_the_unit, run_on_arms, run_on_arms_beside_with,
-    run_rigger_envs_ok, seed_on_the_run, stamps, temp_store_project, this_host, widget_unit,
-    write_spec_project, write_workflow_fixture, ISOLATED_WORKER, ORCHESTRATOR,
-    REVIEWLESS_GIT_UNIT_WORKFLOW, STAMPS,
+    progress_events, read_run_events, release_the_unit, rigger_command, run_on_arms,
+    run_on_arms_beside_with, run_rigger_envs_ok, seed_on_the_run, stamps, temp_store_project,
+    this_host, widget_unit, write_spec_project, write_workflow_fixture, ISOLATED_WORKER,
+    ORCHESTRATOR, REVIEWLESS_GIT_UNIT_WORKFLOW, STAMPS,
 };
 use common::fixtures::{commit_definitions, temp_git_project_with_commit, WIDGET_CRITERION};
 use common::mcp::McpSession;
 
 use std::path::Path;
 
+use rigger::driver::replay::spawn_scratch_path;
 use rigger::eventstore::Event;
 use rigger::run::{META_RUN_ID, TYPE_RUN_STARTED};
 use serde_json::json;
@@ -145,29 +146,32 @@ fn everything_a_run_appends_says_its_run_its_clone_and_its_orchestrator() {
     }
 }
 
-/// AN AGENT'S RECORDS NAME ITS OWN RUN: given a run of this clone at work on a record on which a
-/// second clone has since started its own, when an agent of the first run records a decision, a
-/// finding, a proposed piece, its result, its progress and a failed stop, by each surface it has,
-/// then each names the first run, its clone, its host and its orchestrator, none the newest run's.
-#[test]
-fn an_agents_records_name_the_run_it_was_launched_for_and_not_the_newest() {
-    let spawn = "u1/implementer#0";
-    let handed = [
-        ("RIGGER_SPAWN", spawn),
-        ("RIGGER_RUN", "run-a"),
-        ("RIGGER_CLONE", "/work/a"),
-        ("RIGGER_HOST", "host-a"),
-        (ORCHESTRATOR, "engine"),
-    ];
-    let of_a = [
-        Some("run-a"),
-        Some("/work/a"),
-        Some("host-a"),
-        Some("engine"),
-    ];
+/// The agent of the first clone's run [`HANDED_BY_A`] is handed to. The second clone's run has one
+/// of the same name.
+const OF_A_SPAWN: &str = "u1/implementer#0";
+
+/// What the first clone's run hands its agent's session.
+const HANDED_BY_A: [(&str, &str); 5] = [
+    ("RIGGER_SPAWN", OF_A_SPAWN),
+    ("RIGGER_RUN", "run-a"),
+    ("RIGGER_CLONE", "/work/a"),
+    ("RIGGER_HOST", "host-a"),
+    (ORCHESTRATOR, "engine"),
+];
+
+/// What a record of a session handed [`HANDED_BY_A`] says under each of [`STAMPS`].
+const HANDED_BY_A_STAMPS: [Option<&str>; 4] = [
+    Some("run-a"),
+    Some("/work/a"),
+    Some("host-a"),
+    Some("engine"),
+];
+
+/// A project whose record holds the first clone's run, [`HANDED_BY_A`]'s, and after it a second
+/// clone's, each with [`OF_A_SPAWN`] at work.
+fn a_newer_run_of_another_clone() -> tempfile::TempDir {
     let dir = temp_store_project();
-    let root = dir.path();
-    let request = json!({"id": spawn, "unit": "u1", "stage": "u1", "prompt": "p"});
+    let request = json!({"id": OF_A_SPAWN, "unit": "u1", "stage": "u1", "prompt": "p"});
     for (run, clone, host, name) in [
         ("run-a", "/work/a", "host-a", "engine"),
         ("run-b", "/work/b", "host-b", "console"),
@@ -180,9 +184,23 @@ fn an_agents_records_name_the_run_it_was_launched_for_and_not_the_newest() {
             for (key, value) in STAMPS.into_iter().zip([run, clone, host, name]) {
                 event = event.with_meta(key, value);
             }
-            seed_on_the_run(root, event);
+            seed_on_the_run(dir.path(), event);
         }
     }
+    dir
+}
+
+/// AN AGENT'S RECORDS NAME ITS OWN RUN: given a run of this clone at work on a record on which a
+/// second clone has since started its own, when an agent of the first run records a decision, a
+/// finding, a proposed piece, its result, its progress and a failed stop, by each surface it has,
+/// then each names the first run, its clone, its host and its orchestrator, none the newest run's.
+#[test]
+fn an_agents_records_name_the_run_it_was_launched_for_and_not_the_newest() {
+    let spawn = OF_A_SPAWN;
+    let handed = HANDED_BY_A;
+    let of_a = HANDED_BY_A_STAMPS;
+    let dir = a_newer_run_of_another_clone();
+    let root = dir.path();
 
     let newest = || read_run_events(root).pop().unwrap();
     let recorded: [(&str, &[&str]); 4] = [
@@ -214,7 +232,7 @@ fn an_agents_records_name_the_run_it_was_launched_for_and_not_the_newest() {
         assert_eq!((&*event.type_, stamps(&event)), (type_, of_a), "{argv:?}");
     }
 
-    let mut server = McpSession::from_command(common::cli::rigger_command(
+    let mut server = McpSession::from_command(rigger_command(
         root,
         &["mcp", "--spawn", spawn],
         &handed,
@@ -258,6 +276,70 @@ fn an_agents_records_name_the_run_it_was_launched_for_and_not_the_newest() {
         ],
         "the tool's progress, the command's and the hook's"
     );
+}
+
+/// A SESSION'S STOP AND ITS SCRATCH ARE ITS OWN RUN'S: given an agent of the first clone's run while
+/// a second clone's is the newest, when its stop hook checks its tree and its server is asked for its
+/// scratch, then each line the check leaves names the first run, its clone, its host and its
+/// orchestrator, and the scratch is the container of the first run's agent.
+#[test]
+fn a_sessions_stop_check_and_its_scratch_are_of_the_run_it_was_handed() {
+    let dir = a_newer_run_of_another_clone();
+    let root = dir.path();
+    let tree = temp_git_project_with_commit();
+    let branch = common::git::git_out(tree.path(), &["branch", "--show-current"]);
+    let tree = tree.path().to_str().unwrap();
+    let stop = [
+        "hook", "stop", "--spawn", OF_A_SPAWN, "--dir", tree, "--branch", &branch,
+    ];
+    let answer = run_rigger_envs_ok(root, &stop, &HANDED_BY_A);
+    assert_eq!(answer, "", "a clean tree's stop is allowed");
+    let left: Vec<_> = progress_events(root)
+        .iter()
+        .map(|e| stamps(e).map(|said| said.map(String::from)))
+        .collect();
+    let of_a = HANDED_BY_A_STAMPS.map(|said| said.map(String::from));
+    assert_eq!(left, [of_a.clone(), of_a], "the check and its outcome");
+
+    let scratch = tempfile::tempdir().unwrap();
+    let scratch = scratch.path().to_str().unwrap();
+    let envs = [&HANDED_BY_A[..], &[("RIGGER_TMPDIR", scratch)]].concat();
+    let args = ["mcp", "--spawn", OF_A_SPAWN];
+    let mut server = McpSession::from_command(rigger_command(root, &args, &envs, root));
+    let answer = server.tool_call("rigger_scratch", json!({}));
+    let container = spawn_scratch_path(scratch, "run-a", OF_A_SPAWN).unwrap();
+    assert_eq!(
+        answer["result"]["structuredContent"]["path"],
+        container.to_str().unwrap(),
+        "{answer}"
+    );
+}
+
+/// WHOSE A RECORD IS IS NOT AN AGENT'S TO SAY: given an agent of a run, when it emits by its tool a
+/// record whose `meta` names a run, a clone, a host or an orchestrator, then the tool refuses it,
+/// naming the key, and nothing lands on the record.
+#[test]
+fn an_agents_tool_refuses_a_record_that_says_whose_it_is() {
+    let dir = a_newer_run_of_another_clone();
+    let root = dir.path();
+    let before = read_run_events(root).len();
+    let args = ["mcp", "--spawn", OF_A_SPAWN];
+    let mut server = McpSession::from_command(rigger_command(root, &args, &HANDED_BY_A, root));
+    for key in STAMPS {
+        let forged = json!({
+            "type": "DecisionMade",
+            "data": {"id": "d-1", "summary": "forged"},
+            "meta": {key: "run-b"},
+        });
+        let answer = server.tool_call("rigger_emit", forged);
+        assert_eq!(
+            answer["error"]["message"],
+            format!("rigger_emit: meta may not name {key:?}: rigger stamps whose each record is"),
+            "{answer}"
+        );
+    }
+    drop(server);
+    assert_eq!(read_run_events(root).len(), before, "nothing landed");
 }
 
 /// A RUN STAYS ITS ORCHESTRATOR'S: given a run a named orchestrator started, whose driver was
