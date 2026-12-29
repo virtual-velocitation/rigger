@@ -9,11 +9,19 @@
 
 use crate::common;
 #[cfg(unix)]
-use common::cli::ambient_tools_bin;
+use common::cli::{
+    ambient_tools_bin, fake_claude_env, install_fake_claude, read_run_events, recorded_progress,
+    run_payloads, run_rigger_envs, write_workflow_fixture, WorkflowFixture, RECORDING_WORKER_ARM,
+    REVIEWLESS_GIT_UNIT_WORKFLOW,
+};
 use common::cli::{cargo_project, loaded_config, run_rigger};
+#[cfg(unix)]
+use common::fixtures::{commit_definitions, count_status_marker, temp_git_project_with_commit};
 use common::fixtures::{
     container_labels_and_host_ports, with_kurrentdb_container, TEST_CONTAINER_LABEL,
 };
+#[cfg(unix)]
+use common::git::git_ok;
 use common::git::{
     build_unit_branch, commit_files, git_out, init_repo, unit_branch_repo, RunBranch,
 };
@@ -1273,6 +1281,164 @@ fn the_test_gate_starts_no_test_when_the_container_runtime_does_not_answer() {
         )
     );
     assert!(!dump.exists(), "cargo must not run");
+}
+
+/// The core lane gate, run by the command this repository's workflow declares, starts its lane when
+/// the container runtime answers, and ends red with the snippet's one line, the lane never started,
+/// when it does not.
+#[cfg(unix)]
+#[test]
+fn the_declared_core_lane_gate_starts_its_lane_only_when_the_container_runtime_answers() {
+    let cfg = loaded_config(&repo_root());
+    let declared = &cfg.workflow.gates["lane-core"].run;
+    let refused = format!("ps {PODMAN_REFUSED}");
+    for (fault, exit, printed) in [
+        ("", 0, "lane started: core\n".to_string()),
+        (
+            refused.as_str(),
+            1,
+            unanswered(
+                "podman",
+                "`podman ps` could not connect to unix://{work}/podman/podman.sock",
+            ),
+        ),
+    ] {
+        let work = tempfile::tempdir().unwrap();
+        let work = work.path();
+        let tree = tree_with_snippet(work, &snippet_under(work));
+        std::fs::write(
+            tree.join(".rigger/gates/lanes.sh"),
+            "echo \"lane started: $1\"\n",
+        )
+        .unwrap();
+        let host = SnippetHost {
+            fault,
+            // Neither stand-in container is old enough to be removed, so the snippet says nothing.
+            env: &[("RIGGER_TEST_CONTAINER_MAX_AGE_S", "7200")],
+            ..PODMAN_HOST
+        };
+        let mut gate = host.sh(work, &["-c".as_ref(), declared.as_ref()]);
+        std::os::unix::fs::symlink("/bin/sh", work.join("bin/sh")).unwrap();
+        let (code, out) = shell_exit(&gate.current_dir(tree).output().unwrap());
+        assert_eq!(
+            (code, out.replace(work.to_str().unwrap(), "{work}")),
+            (Some(exit), printed)
+        );
+    }
+}
+
+/// One merging unit whose one gate is the shipped test gate.
+#[cfg(unix)]
+const TEST_GATE_WORKFLOW: WorkflowFixture = WorkflowFixture {
+    worker: REVIEWLESS_GIT_UNIT_WORKFLOW.worker,
+    body: r#"defaults:
+  grounder: nop
+gates:
+  test: { run: "sh .rigger/gates/test.sh", kind: core }
+stages:
+  solo:
+    agent: worker
+    gates: [test]
+    on_pass: merge
+"#,
+};
+
+/// GIVEN a project whose test gate is the shipped one and a machine whose container runtime does
+/// not answer, WHEN `rigger run` drives a unit, THEN the gate is rerun to the infrastructure limit
+/// with no test started and the one author session kept, the run is held for the orchestrator with
+/// the snippet's line, and the piece is charged nothing.
+#[cfg(unix)]
+#[test]
+fn a_run_reruns_then_holds_uncharged_when_its_gates_container_runtime_does_not_answer() {
+    let project = temp_git_project_with_commit();
+    let root = project.path();
+    let host = tempfile::tempdir().unwrap();
+    let host = host.path();
+    write_workflow_fixture(root, &TEST_GATE_WORKFLOW);
+    let gates = root.join(".rigger/gates");
+    std::fs::create_dir_all(&gates).unwrap();
+    for script in ["test.sh", "container-env.sh"] {
+        std::fs::copy(
+            repo_root().join(".rigger/gates").join(script),
+            gates.join(script),
+        )
+        .unwrap();
+    }
+    git_ok(root, &["add", "-f", ".rigger/gates"]);
+    git_ok(root, &["commit", "-qm", "gates"]);
+    commit_definitions(root);
+
+    std::fs::create_dir_all(host.join("podman")).unwrap();
+    drop(std::os::unix::net::UnixListener::bind(host.join(PODMAN_SOCKET)).unwrap());
+    let bin = host.join("bin");
+    std::fs::create_dir_all(&bin).unwrap();
+    for (tool, stand_in) in [
+        ("podman", "recording-podman.sh"),
+        ("cargo", "recording-cargo.sh"),
+    ] {
+        let stand_in = repo_root().join("tests/fixtures").join(stand_in);
+        std::os::unix::fs::symlink(stand_in, bin.join(tool)).unwrap();
+    }
+    let (_fake, fake_path) = install_fake_claude(RECORDING_WORKER_ARM);
+    let path = format!("{}:{fake_path}", bin.display());
+    let scratch = tempfile::tempdir().unwrap();
+    let (host_dir, calls, dump) = (
+        host.to_str().unwrap(),
+        host.join("podman.log"),
+        host.join("cargo.dump"),
+    );
+    let fault = format!("ps {PODMAN_REFUSED}");
+    let mut envs = fake_claude_env(&path, scratch.path()).to_vec();
+    envs.extend([
+        ("XDG_RUNTIME_DIR", host_dir),
+        ("DOCKER_HOST", ""), // as unset: the gate running this suite exports its own
+        ("RECORDING_PODMAN_LOG", calls.to_str().unwrap()),
+        ("RECORDING_PODMAN_CONTAINERS", ""),
+        ("RECORDING_PODMAN_FAULT", &fault),
+        ("RECORDING_CARGO_DUMP_FILE", dump.to_str().unwrap()),
+    ]);
+    let (out, err, ok) = run_rigger_envs(root, &["run"], &envs);
+
+    assert!(!ok, "the held run fails; stdout: {out}\nstderr: {err}");
+    assert!(!dump.exists(), "no test may start; stderr: {err}");
+    // The taxonomy's infra limit is two reruns: of the gate in place, and of the stage.
+    let asked = std::fs::read_to_string(&calls).unwrap_or_default();
+    assert_eq!(
+        asked.lines().collect::<Vec<_>>(),
+        vec![labelled_listing(); 9],
+        "stderr: {err}"
+    );
+    let events = read_run_events(root);
+    assert_eq!(
+        (
+            count_status_marker(&events, "infra-retry"),
+            count_status_marker(&events, "infra-halt"),
+            run_payloads(root, rigger::ledger::TYPE_UNIT_FAILED),
+        ),
+        (3, 1, vec![]),
+        "a mark per red stage run, the halt and the charges; stderr: {err}"
+    );
+    assert_eq!(
+        recorded_progress::<rigger::progress::SpawnLaunched>(root)
+            .iter()
+            .filter(|launch| launch.ended.is_some())
+            .count(),
+        1,
+        "the author's session is not run again; stderr: {err}"
+    );
+    // The run's own cut of a gate's output ends inside the line, past its cause.
+    let line = "container-env: podman did not answer (resource temporarily unavailable): `podman \
+                ps` could not connect to unix://";
+    let holds = run_payloads(root, rigger::run::TYPE_RUN_HELD);
+    assert_eq!(holds.len(), 1, "{holds:?}");
+    assert_eq!(
+        (&holds[0]["cause"], &holds[0]["needs_person"]),
+        (&"conductor-fault".into(), &false.into()),
+        "{holds:?}"
+    );
+    for told in [err.as_str(), holds[0]["detail"].as_str().unwrap()] {
+        assert!(told.contains(line), "{told}");
+    }
 }
 
 /// `.rigger/gates/test.sh` run in the worktree `tree` - the gate's working directory - with a
