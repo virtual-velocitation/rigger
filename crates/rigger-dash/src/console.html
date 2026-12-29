@@ -12,7 +12,8 @@
    override so a person's own choice always wins over the system default). The seven
    views are not in this file (spec 300): each is a file of its own beside it,
    `console/<data-view>.html`, holding that view's style, markup and script, and the
-   page is served as one document with the seven in their place. What a view may use of
+   page is served as one document with the seven in their place, an open part of the code
+   (`console/part.html`) inside the Knowledge view. What a view may use of
    this file is the `page` its script is handed (`pageFor`, below) and the styles here:
    the colour variables, `.mono`, `.ui`, `.hint` and the `.runs` table. Until a run is
    loaded this file renders the spec's own "empty store" constraint (a run: "no run

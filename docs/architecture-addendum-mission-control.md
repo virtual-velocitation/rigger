@@ -314,6 +314,15 @@ never perceptibly late. A frame of the map at full extent stays under 8 ms of co
                                                each stage with its needs and whether it is the one
                                                that fans out, or why it could not be read, asked for
                                                when the Theater is shown and when a run starts
+   GET /api/console/part?id=            --->  the part of the dash's own project's code with that
+                                               id, as its graph describes it now: where it is
+                                               defined, its group and concepts, the code's comment,
+                                               what it uses, what uses it and the tests that call
+                                               it, each list at most 50 entries with its total, and
+                                               how many decisions and findings name it; that the
+                                               graph holds no such part or withholds it; or why it
+                                               could not be read. Asked for only while the
+                                               Knowledge view shows that part
    GET /api/console/transcript?spawn=   --->  the spawn's recorded turns (paged by index)
    GET /api/graph?payload=map           --->  the whole graph for the map (entities, kinds,
                                                files, typed edges, communities, concepts,
@@ -331,8 +340,9 @@ never perceptibly late. A frame of the map at full extent stays under 8 ms of co
 ```
 
 The server does no folding for the console page but its lists of runs and of what is owed and what
-it answers about one run opened by its id, which span records the page is never sent, and its list
-of the agents at work now, which is the fold `rigger status` prints. Its job is
+it answers about one run opened by its id, which span records the page is never sent, its list
+of the agents at work now, which is the fold `rigger status` prints, and what it answers about one
+part of the code, which it reads from the graph near that part. Its job is
 to hand the page the raw materials (events, progress, usage, transcripts on demand, ages, the
 graph payload, code windows) and to keep the stream open. Transcripts are large, so the snapshot
 carries only per-spawn usage totals and turn counts; the Agents view fetches a spawn's turns when
@@ -598,8 +608,9 @@ are wall-clock hours. Dragging scrubs; the play button replays from the cursor a
 per second; space toggles play; the arrow keys step one event; `LIVE` shows at the head with
 the head time and position, and a replay position shows how far before live it is. The URL
 carries the view, the selection and the position (`#/court/u90c2/2?at=3146150`), so a moment
-is shareable. The command palette (`Ctrl/Cmd-K`) jumps to a view, a unit's courtroom, an agent
-or a round, to live, or to a replay from the start; the digits 0-6 switch views.
+is shareable; a part of the code opens at `#/map/` and its id. The command palette
+(`Ctrl/Cmd-K`) jumps to a view, a unit's courtroom, an agent or a round, to live, or to a
+replay from the start; the digits 0-6 switch views.
 
 ### 7. Guarded actions
 

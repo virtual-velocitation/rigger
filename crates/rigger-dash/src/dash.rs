@@ -121,10 +121,16 @@ const CONSOLE_VIEWS: [&str; 7] = [
     include_str!("console/theater.html"),
     include_str!("console/agents.html"),
     include_str!("console/court.html"),
-    include_str!("console/map.html"),
+    CONSOLE_MAP,
     include_str!("console/plan.html"),
     include_str!("console/brief.html"),
 ];
+
+/// The Knowledge view's file, one of [`CONSOLE_VIEWS`].
+const CONSOLE_MAP: &str = include_str!("console/map.html");
+
+/// The open part of the code (spec 303), put last inside the Knowledge view's section.
+const CONSOLE_PART: &str = include_str!("console/part.html");
 
 /// One embedded console asset (spec 94 criterion 1, THE ASSETS): a
 /// `(route suffix, content type, bytes)` triple served at `/console/fonts/<suffix>`,
@@ -3386,10 +3392,13 @@ pub fn live_page() -> String {
 }
 
 /// The Mission Control page as one document (spec 94 criterion 1, spec 300): [`CONSOLE_PAGE`]
-/// with each of [`CONSOLE_VIEWS`] in its place. All of it is embedded at compile time, and unlike
-/// [`live_page`] it carries no state.
+/// with each of [`CONSOLE_VIEWS`] in its place and [`CONSOLE_PART`] inside the Knowledge view. All
+/// of it is embedded at compile time, and unlike [`live_page`] it carries no state.
 pub fn console_page() -> String {
-    CONSOLE_PAGE.replace(CONSOLE_VIEWS_PLACEHOLDER, &CONSOLE_VIEWS.concat())
+    let end = "</section>";
+    let map = CONSOLE_MAP.replacen(end, &format!("{CONSOLE_PART}{end}"), 1);
+    let views = CONSOLE_VIEWS.concat().replacen(CONSOLE_MAP, &map, 1);
+    CONSOLE_PAGE.replace(CONSOLE_VIEWS_PLACEHOLDER, &views)
 }
 
 /// The `--export` page: the template with the snapshot (including its event feed) inlined,
@@ -3494,6 +3503,10 @@ impl Response {
     /// The JSON of the list or the run `read` answers, or why the store it reads could not be read.
     fn listed<T: Serialize>(read: Result<T, String>) -> Self {
         Self::json_of(read).unwrap_or_else(|e| Self::store_unread(&e))
+    }
+    /// The JSON of what `read` answers, or the reason alone why there is none.
+    fn or_why<T: Serialize>(read: Result<T, String>) -> Self {
+        Self::json_of(read).unwrap_or_else(|why| Self::text(500, &why))
     }
     /// The JSON of what `read` answers, or why there is none.
     fn json_of<T: Serialize>(read: Result<T, String>) -> Result<Self, String> {
@@ -4432,8 +4445,10 @@ where
             } else if method == "GET" && path == "/api/console/owed" {
                 Response::listed(owed_provider())
             } else if method == "GET" && path == "/api/console/workflow" {
-                Response::json_of(workflow_provider())
-                    .unwrap_or_else(|why| Response::text(500, &why))
+                Response::or_why(workflow_provider())
+            } else if method == "GET" && path == "/api/console/part" {
+                let id = query_param(&target, "id").map(percent_decode);
+                Response::or_why(part_provider(&id.unwrap_or_default()))
             } else if method == "GET" && path == "/api/console/run" {
                 about_run(&target, run_provider, OpenedRunView::of)
             } else if method == "GET" && path == "/api/console/run/account" {
