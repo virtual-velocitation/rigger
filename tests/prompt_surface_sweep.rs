@@ -232,6 +232,7 @@ const ALLOW_LIST: &[Allowed] = &[
             "rigger_graph: pass `lookup` <term>..., `show` <entity> or `a",
             "no context graph is wired on this server",
             "rigger_emit: refusing to emit {typ:?}: only agent context ev",
+            "rigger_emit: meta may not name {k:?}: rigger stamps whose ea",
             "rigger_emit: meta value for {k:?} must be a string",
             "(+{} ranked below these left out to keep this reply under bu",
             "rigger_emit: valid_from must be unix-nanos (integer) or an R",
