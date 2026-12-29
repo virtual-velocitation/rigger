@@ -108,7 +108,8 @@ view("brief", function (page) {
     },
   });
 
-  // ITS SHORT ACCOUNT, asked for by itself: it folds each record of a piece's own lifecycle too.
+  // ITS SHORT ACCOUNT, asked for by itself: ACCOUNT_TYPES are the event types it is told from
+  // (rigger_domain::run::opened::account::ACCOUNT_TYPES), each record of a piece's own lifecycle too.
   var openAccount = document.getElementById("openAccount");
   var ACCOUNT_TYPES = RUN_TYPES.concat(["UnitStatus", "UnitEscalated", "UnitResumed"]);
   function clearAccount() {
@@ -333,29 +334,26 @@ view("brief", function (page) {
     });
   }
 
-  function archiveText(archive, noRuns) {
-    if (archive.state === "absent") {
-      // With no run there is no plan an absent archive could have held.
-      if (noRuns) return "";
-      return (
-        "The archive of earlier runs' plans (.rigger/episodes.db) is not there, " +
-        "so the plans are those the log holds."
-      );
-    }
-    if (archive.state === "unreadable") {
-      return "The archive of earlier runs' plans could not be read: " + archive.reason;
-    }
+  // What stands of an archive that was not read, which keeps earlier runs' `kept`; with none there,
+  // `so` says what is shown.
+  function archiveText(archive, kept, so) {
+    var said = "The archive of earlier runs' " + kept;
+    if (archive.state === "absent") return said + " (.rigger/episodes.db) is not there, so " + so;
+    if (archive.state === "unreadable") return said + " could not be read: " + archive.reason;
     return "";
+  }
+
+  function runsArchiveText(archive, noRuns) {
+    // With no run there is no plan an absent archive could have held.
+    if (noRuns && archive.state === "absent") return "";
+    return archiveText(archive, "plans", "the plans are those the log holds.");
   }
 
   // What stands of the archive beside something read of the open run, of which `answer` says the
   // archive's state and whether it is the latest run, whose records are all in the log.
   function openArchiveText(answer) {
-    var archive = answer.archive;
-    var kept = "The archive of earlier runs' checks, holds and plans ";
-    if (answer.latest || archive.state === "read") return "";
-    if (archive.state === "unreadable") return kept + "could not be read: " + archive.reason;
-    return kept + "(.rigger/episodes.db) is not there, so this shows what the log holds.";
+    if (answer.latest) return "";
+    return archiveText(answer.archive, "checks, holds and plans", "this shows what the log holds.");
   }
 
   // The answer is the list of runs with the open run alone.
@@ -559,7 +557,8 @@ view("brief", function (page) {
     };
     document.getElementById("openFeed").hidden = false;
     feedMore.hidden = !feed.more;
-    sayInPlaceOf("feed", feed.last === null ? 'No line of this feed holds "' + feed.text + '".' : "");
+    var none = 'No line holds "' + feed.text + '" in its kind, its piece, who recorded it or its words.';
+    sayInPlaceOf("feed", feed.last === null ? none : "");
     var archive = document.getElementById("feedArchive");
     archive.textContent = openArchiveText(answer);
     archive.hidden = archive.textContent === "";
@@ -617,7 +616,7 @@ view("brief", function (page) {
     var none = answer.runs.length === 0;
     sayInPlaceOf("runs", none ? "no runs yet" : "");
     var note = document.getElementById("runsArchive");
-    note.textContent = archiveText(answer.archive, none);
+    note.textContent = runsArchiveText(answer.archive, none);
     note.hidden = note.textContent === "";
     var list = document.getElementById("runs");
     list.replaceChildren.apply(
@@ -627,7 +626,7 @@ view("brief", function (page) {
         var setOut = document.createElement("td");
         var said = setOutTexts(run.set_out);
         if (run.id === null) {
-          said.push(textEl("div", "hint", "cannot be opened: no run id on record"));
+          said.push(textEl("div", "hint", "cannot be opened: its start names no run id that can be read"));
         } else {
           var link = opening(row, run.id);
           link.replaceChildren.apply(link, said);
@@ -652,8 +651,7 @@ view("brief", function (page) {
     row.addEventListener("click", function (e) {
       if (e.ctrlKey || e.metaKey || e.shiftKey) return;
       e.preventDefault();
-      var position = page.position();
-      location.hash = "#/brief/" + id + (position.live ? "" : "?at=" + position.at);
+      location.hash = page.address([id]);
     });
     return link;
   }
@@ -709,12 +707,10 @@ view("brief", function (page) {
   // Neither the list of runs nor an open run is moved by the slider: each stays as of today, and says
   // so for as long as the slider is back. The way back to the lists keeps the slider where it is.
   function sayAsOfToday() {
-    var position = page.position();
-    document.getElementById("runsToday").hidden = position.live;
-    document.getElementById("openToday").hidden = position.live;
-    document
-      .getElementById("openBack")
-      .setAttribute("href", "#/brief" + (position.live ? "" : "?at=" + position.at));
+    var live = page.position().live;
+    document.getElementById("runsToday").hidden = live;
+    document.getElementById("openToday").hidden = live;
+    document.getElementById("openBack").setAttribute("href", page.address([]));
   }
 
   function showRunOrLists() {

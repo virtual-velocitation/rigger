@@ -130,7 +130,7 @@ Only **console events** count toward N: the run-lifecycle types (`RunStarted`,
 `UnitResumed`, `SpawnRequested`, `SpawnResult`, `StepTaken`, `GateVerdict`, `ReviewFinding`,
 `DecisionMade`, `LessonLearned`, `BlastRadiusComputed`, `FileTouched`,
 `DefinitionSuperseded`, `RunHeld`, `RunReleased`, `DagRecorded`,
-`SpecDefect`, `DeferredGateFailed`). The graph-extraction
+`SpecDefect`, `DeferredGateFailed`, `ManualReview`). The graph-extraction
 types that share the stream (`CodeEntityExtracted`, `EdgeInferred`, `DocLinkExtracted`,
 `DocConceptExtracted`) are the knowledge graph's and reach the console only as the graph payload; they never appear on the
 scrubber. A run of this repository's size has a few thousand console events and two million
@@ -287,7 +287,8 @@ never perceptibly late. A frame of the map at full extent stays under 8 ms of co
    GET /api/console/run/account?id=     --->  that run's short account, asked for and missing as
                                                the row above: what was asked, whether its plan is
                                                on record, each piece with where it stood last and
-                                               when, and how many of its records do not decode
+                                               when, and how many of the records it is told from
+                                               do not decode
    GET /api/console/run/story?id=       --->  what happened in that run, in order: its plan, each
                                                step of a piece, each failed check, rejecting review,
                                                hold and release, with its time, how many of its

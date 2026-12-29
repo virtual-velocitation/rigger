@@ -25,6 +25,7 @@ use rigger::dash::AccountView;
 use rigger::eventstore::ExpectedRevision;
 use rigger::retention::EPISODE_ARCHIVE;
 use rigger::run::list::Archive;
+use rigger::run::opened::account::ACCOUNT_TYPES;
 use rigger::run::opened::OpenedRun;
 use rigger::run::RunStarted;
 use serde_json::{json, Value};
@@ -483,19 +484,18 @@ fn an_account_that_cannot_be_read_says_so_in_its_own_place() {
 /// account stands while it is asked for again.
 #[test]
 fn the_account_is_asked_for_again_as_records_that_can_change_it_arrive() {
-    let drive = over_an_account(
+    let drive = over_an_account(&format!(
         r##"
         same(accounts().length, 1, "asked for before the stream is open");
         await settle(); await answer(true, ONE);
         same(accounts().length, 2, "and once more when it is"); await answer(true, ONE);
-        const FOLDS = ["RunStarted", "UnitStarted", "UnitIntegrated", "UnitFailed", "DagRecorded", "UnitProposed",
-          "UnitStatus", "UnitEscalated", "UnitResumed"];
+        const FOLDS = {folds};
         let n = 2;
-        for (const type of FOLDS) {
+        for (const type of FOLDS) {{
           push(type); await settle(); n += 1;
           same(accounts().length, n, type + " can change it"); says(ONE_SAYS, "it stands meanwhile");
           await answer(true, ONE);
-        }
+        }}
         ["GateVerdict", "DecisionMade", "SpawnResult"].forEach(push); await settle();
         same(accounts().length, n, "no other event asks");
         tab("plan"); FOLDS.forEach(push); await settle();
@@ -503,7 +503,8 @@ fn the_account_is_asked_for_again_as_records_that_can_change_it_arrive() {
         tab("brief"); await settle(); FOLDS.forEach(push); await settle();
         same(accounts().length, n, "nor any with no run open"); says([], "of which nothing is left");
         "##,
-    );
+        folds = json!(ACCOUNT_TYPES),
+    ));
     let claim = "the account follows the record";
     drive_page("#/brief/r1", "UTC", true, &drive, claim);
 }

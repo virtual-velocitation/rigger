@@ -1418,7 +1418,7 @@ impl RunsView {
 
 /// The `/api/console/run` body (spec 301), the heading of an open run: whether it is the project's
 /// latest run, and the list of runs ([`RunsView`]) with that run alone, so its row and its heading
-/// never disagree.
+/// agree, but that the latest run's count never waits on the archive ([`OpenedRun::may_hold_more`]).
 #[derive(Debug, Serialize)]
 pub struct OpenedRunView {
     pub latest: bool,
@@ -1430,7 +1430,10 @@ impl OpenedRunView {
     pub fn of(run: &OpenedRun) -> Self {
         OpenedRunView {
             latest: run.latest,
-            list: RunsView::of(&run.events, run.archive.clone()),
+            list: RunsView {
+                archive: run.archive.clone(),
+                ..RunsView::of(&run.events, run.may_hold_more().clone())
+            },
         }
     }
 }
@@ -1444,7 +1447,8 @@ pub struct AccountView {
     pub archive: Archive,
     pub asked: SetOut,
     pub plan: Plan,
-    /// How many of the run's records do not decode, so that the account leaves them out.
+    /// How many of the run's records the account is told from do not decode, so that it leaves them
+    /// out.
     pub unread: usize,
     pub pieces: Vec<PieceView>,
 }
@@ -3050,7 +3054,8 @@ fn unit_content_seeds(events: &[Event], graph: &Graph, seed: &str) -> Vec<String
 /// `TYPE_DECISION_MADE` below and this literal entry is a forward-compatible no-op. Spec 105's
 /// `RunHeld` and `RunReleased` are on the list, so the page's fold sees the run's hold, and
 /// `DagRecorded`, `SpecDefect` and `DeferredGateFailed`, so it folds the units the run
-/// owes, its spec-defect stop and a failed deferred gate as `rigger status` does.
+/// owes, its spec-defect stop and a failed deferred gate as `rigger status` does. `ManualReview` is
+/// on it for the story of an open run, which it is a line of.
 const CONSOLE_EVENT_TYPES: &[&str] = &[
     run::TYPE_RUN_STARTED,
     crate::conductor::TYPE_UNIT_PROPOSED,
@@ -3075,6 +3080,7 @@ const CONSOLE_EVENT_TYPES: &[&str] = &[
     ledger::TYPE_DAG_RECORDED,
     ledger::TYPE_SPEC_DEFECT,
     ledger::TYPE_DEFERRED_GATE_FAILED,
+    ledger::TYPE_MANUAL_REVIEW,
 ];
 
 /// Whether `e` is one of [`CONSOLE_EVENT_TYPES`] - the one membership test both
@@ -7673,8 +7679,12 @@ mod tests {
     /// Every type the Briefing asks one of its runs' readings again on is streamed to it.
     #[test]
     fn each_type_a_reading_of_a_run_is_told_from_is_a_console_event() {
-        use rigger_domain::run::{list::RUN_LIST_TYPES, opened::story::STORY_TYPES};
-        for t in RUN_LIST_TYPES.iter().chain(&STORY_TYPES) {
+        use rigger_domain::run::list::RUN_LIST_TYPES;
+        use rigger_domain::run::opened::{account::ACCOUNT_TYPES, story::STORY_TYPES};
+        for t in (RUN_LIST_TYPES.iter())
+            .chain(&ACCOUNT_TYPES)
+            .chain(&STORY_TYPES)
+        {
             assert!(is_console_event(&ev(t, "{}")), "{t} must be streamed");
         }
     }
