@@ -2,6 +2,7 @@ use super::*;
 use rigger::obligations;
 use rigger::prompt_surface::{NOTHING_OWED, OWED_BOUND, OWED_BOUND_UNREADABLE, OWED_NO_BOUND};
 use rigger_domain::prompt_surface::fill;
+use rigger_process::host::clone_is_gone;
 use std::time::SystemTime;
 
 /// `rigger stats` - print the operator metrics of this clone's own run, or with `--all` of every

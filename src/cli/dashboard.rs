@@ -2,6 +2,7 @@ use super::*;
 use rigger_domain::code_view::{Tests, ViewFilter};
 use rigger_domain::composed::{Label, WholeMemo};
 use rigger_domain::run::list::read_runs;
+use rigger_process::host::clone_is_gone;
 use std::sync::Arc;
 
 /// Env override (milliseconds) for the self-reap watcher's poll interval (spec 39, criterion 3),
