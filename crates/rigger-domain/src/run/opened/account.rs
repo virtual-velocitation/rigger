@@ -2,11 +2,18 @@
 //! its plan is on record, and where each piece its count counts stood last. No closing account is
 //! among a run's records, so none is told here.
 
+use std::collections::HashMap;
 use std::time::SystemTime;
 
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
-use crate::run::list::SetOut;
+use crate::eventstore::Event;
+use crate::ledger::{
+    RunState, Status, TYPE_DAG_RECORDED, TYPE_UNIT_ESCALATED, TYPE_UNIT_FAILED,
+    TYPE_UNIT_INTEGRATED, TYPE_UNIT_RESUMED, TYPE_UNIT_STARTED, TYPE_UNIT_STATUS,
+};
+use crate::run::list::{counted_pieces, runs_of, Count, SetOut};
+use crate::run::TYPE_RUN_STARTED;
 
 use super::OpenedRun;
 
@@ -18,7 +25,7 @@ pub struct Account {
     pub plan: Plan,
     /// How many of its records do not decode, a start left aside, which [`Account::asked`] tells of.
     pub unread: usize,
-    /// The pieces its count counts ([`counted_pieces`](crate::run::list::counted_pieces)), by id.
+    /// The pieces its count counts ([`counted_pieces`]), by id.
     pub pieces: Vec<Piece>,
 }
 
@@ -60,13 +67,98 @@ pub enum Stood {
     Resumed,
 }
 
-/// The account of `run`.
-pub fn account(_run: &OpenedRun) -> Account {
+impl From<Status> for Stood {
+    fn from(status: Status) -> Self {
+        match status {
+            Status::Pending => Stood::NotStarted,
+            Status::Grounding | Status::Red => Stood::UnderWay,
+            Status::Green => Stood::Built,
+            Status::Verified => Stood::ChecksPassed,
+            Status::Reviewed => Stood::Approved,
+            Status::Integrated => Stood::Landed,
+            Status::Failed => Stood::AttemptFailed,
+            Status::Escalated => Stood::HandedBack,
+        }
+    }
+}
+
+/// What a record of a piece's own lifecycle names it by.
+#[derive(Deserialize)]
+struct Named {
+    #[serde(alias = "unit")]
+    id: String,
+}
+
+/// The piece `e` is a lifecycle record of, `None` for any other record.
+fn piece_of(e: &Event) -> Option<String> {
+    let lifecycle = [
+        TYPE_UNIT_STARTED,
+        TYPE_UNIT_STATUS,
+        TYPE_UNIT_FAILED,
+        TYPE_UNIT_ESCALATED,
+        TYPE_UNIT_RESUMED,
+        TYPE_UNIT_INTEGRATED,
+    ];
+    let named = (lifecycle.contains(&e.type_.as_str())).then(|| e.decode::<Named>());
+    named.flatten().map(|named| named.id)
+}
+
+/// The account of `run`. Its pieces and its plan are those its heading counts, but that a record
+/// which does not decode is left out here, where it costs the heading its count.
+pub fn account(run: &OpenedRun) -> Account {
+    let mut state = RunState::new();
+    let mut last: HashMap<String, (Stood, SystemTime)> = HashMap::new();
+    let mut read = Vec::new();
+    let mut plan_unread = false;
+    for e in &run.events {
+        let piece = piece_of(e);
+        let status = |state: &RunState| {
+            let unit = piece.as_ref().and_then(|id| state.units.get(id));
+            unit.map(|unit| unit.status).unwrap_or_default()
+        };
+        let before = status(&state);
+        let decoded = state.apply(e).is_ok();
+        if e.type_ == TYPE_DAG_RECORDED {
+            plan_unread = !decoded;
+        }
+        if decoded || e.type_ == TYPE_RUN_STARTED {
+            read.push(e.clone());
+        }
+        let after = status(&state);
+        // Most of a piece's `UnitStatus` records mark a step and leave where it stands as it was.
+        let moved = decoded && (e.type_ != TYPE_UNIT_STATUS || after != before);
+        if let Some(id) = piece.filter(|_| moved) {
+            let stood = match e.type_.as_str() {
+                TYPE_UNIT_RESUMED => Stood::Resumed,
+                _ => after.into(),
+            };
+            last.insert(id, (stood, e.valid_from));
+        }
+    }
+    let row = runs_of(&read, &run.archive).pop();
+    let (asked, count) = row.map_or((SetOut::NotRecorded, None), |row| {
+        (row.set_out, Some(row.count))
+    });
+    let plan = match count {
+        _ if plan_unread => Plan::Unreadable,
+        Some(Count::Counted { .. }) => Plan::Recorded,
+        Some(Count::PlanUnreadable { .. } | Count::Unreadable) => Plan::Unreadable,
+        Some(Count::PlanNotRecorded { .. }) | None => Plan::NotRecorded,
+    };
+    let pieces = counted_pieces(&read).into_iter().map(|id| {
+        let last = last.get(&id);
+        Piece {
+            own_step: state.planning.contains(&id),
+            stood: last.map_or(Stood::NotStarted, |(stood, _)| *stood),
+            at: last.map(|(_, at)| *at),
+            id,
+        }
+    });
     Account {
-        asked: SetOut::NotRecorded,
-        plan: Plan::NotRecorded,
-        unread: 0,
-        pieces: Vec::new(),
+        asked,
+        plan,
+        unread: run.events.len() - read.len(),
+        pieces: pieces.collect(),
     }
 }
 

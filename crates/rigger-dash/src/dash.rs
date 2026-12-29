@@ -3963,7 +3963,7 @@ fn report_error(
 /// stream reads the runs before the current one. `owed_provider` reads what is owed across them
 /// (spec 213) the same way, consulted ONLY on a `/api/console/owed` request. `run_provider` reads the
 /// one run of that project with the id it is handed (spec 301), or none, consulted ONLY on a request
-/// about one run (`/api/console/run`).
+/// about one run (`/api/console/run` and the paths under it).
 ///
 /// `run_branch` answers a run's branch from the repository root its inputs were read at
 /// ([`DashInputs`]' last element) and its events (the first). A route that reads the branch -
@@ -4065,9 +4065,9 @@ fn is_loopback_host(value: &str) -> bool {
 /// absent, the dash's own local project. `/api/instances` is served from the separate
 /// `instances_provider` (the registry landing) and needs no store read at all. `/api/console/runs` is
 /// answered from `runs_provider` alone, `/api/console/owed` from `owed_provider` alone, and
-/// `/api/console/run` from `run_provider` alone, before `provider` is consulted: the lists of the
-/// dash's own project's runs and of what is owed across them, and one of those runs, whatever
-/// instance the request names.
+/// `/api/console/run` and the paths under it from `run_provider` alone, before `provider` is
+/// consulted: the lists of the dash's own project's runs and of what is owed across them, and one of
+/// those runs, whatever instance the request names.
 ///
 /// `run_branch` is called once, for `/api/state`, over the root and the run events the one
 /// `provider` call answered ([`serve_on`]). That route, and any later one acting on the branch,
@@ -4235,6 +4235,8 @@ where
                 Response::listed(owed_provider())
             } else if method == "GET" && path == "/api/console/run" {
                 about_run(&target, run_provider, OpenedRunView::of)
+            } else if method == "GET" && path == "/api/console/run/account" {
+                about_run(&target, run_provider, AccountView::of)
             } else if method == "GET" && target.starts_with("/api/") {
                 // The DIRECTED-CALL views (spec 52 c4) dispatch to the store-side traversal through
                 // the SAME lazy provider - checked BEFORE the polled read so a `view=calls` request

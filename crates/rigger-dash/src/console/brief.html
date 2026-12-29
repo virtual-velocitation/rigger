@@ -8,6 +8,7 @@
     /* The open run (spec 301). */
     #open a{color:var(--accent)}
     #open h2{font-size:15px;font-weight:600;margin:12px 0 4px;overflow-wrap:anywhere}
+    #open h3{font-size:13px;font-weight:600;margin:16px 0 4px}
     /* A row of the runs list that opens its run (spec 301). */
     .runs tr.opens{cursor:pointer}
     .runs tr.opens a{display:block;color:inherit}
@@ -82,6 +83,22 @@ view("brief", function (page) {
     },
     failed: function (why) {
       sayInHeading("The run could not be read: " + why);
+    },
+  });
+
+  // ITS SHORT ACCOUNT, asked for by itself: it folds each record of a piece's own lifecycle too.
+  var openAccount = document.getElementById("openAccount");
+  var ACCOUNT_TYPES = RUN_TYPES.concat(["UnitStatus", "UnitEscalated", "UnitResumed"]);
+  function clearAccount() {
+    openAccount.replaceChildren();
+  }
+  var askAccount = runAsker("/api/console/run/account", {
+    clear: clearAccount,
+    draw: drawAccount,
+    // The heading says that the project has no such run.
+    none: clearAccount,
+    failed: function (why) {
+      openAccount.replaceChildren(textEl("p", "hint", "The account could not be read: " + why));
     },
   });
 
@@ -249,6 +266,76 @@ view("brief", function (page) {
     if (archive) openHeading.appendChild(textEl("p", "hint", archive));
   }
 
+  // Where a piece stood last, in words.
+  var STOOD = {
+    "not-started": "not started",
+    "under-way": "under way",
+    built: "built",
+    "checks-passed": "its checks passed",
+    approved: "approved in review, not landed",
+    landed: "landed",
+    "attempt-failed": "an attempt failed",
+    "handed-back": "handed back without landing",
+    resumed: "given more attempts",
+  };
+
+  // What is said over the pieces of an account, "" where its plan is on record and names some.
+  function planText(plan, noPieces) {
+    if (plan === "recorded") return noPieces ? "The plan names no piece." : "";
+    return (
+      (plan === "unreadable" ? "The plan could not be read" : "The plan is not recorded") +
+      (noPieces
+        ? ", and the rest of the record names no piece."
+        : ": these are the pieces the rest of the record names.")
+    );
+  }
+
+  function piecesTable(pieces) {
+    var table = textEl("table", "runs", "");
+    table.setAttribute("aria-label", "The run's pieces");
+    var head = table.appendChild(document.createElement("thead"));
+    var titles = head.appendChild(document.createElement("tr"));
+    ["Piece", "Where it stood last", "When"].forEach(function (title) {
+      titles.appendChild(textEl("th", "", title)).setAttribute("scope", "col");
+    });
+    var body = table.appendChild(document.createElement("tbody"));
+    pieces.forEach(function (piece) {
+      var row = body.appendChild(document.createElement("tr"));
+      var id = row.appendChild(document.createElement("td"));
+      id.appendChild(textEl("div", "mono", piece.id));
+      if (piece.own_step) {
+        id.appendChild(textEl("div", "hint", "the run's own step, not a piece of the work"));
+      }
+      row.appendChild(textEl("td", "", STOOD[piece.stood]));
+      row.appendChild(textEl("td", "", piece.at === null ? "" : whenText(piece.at)));
+    });
+    return table;
+  }
+
+  function drawAccount(answer) {
+    var noPieces = answer.pieces.length === 0;
+    function said(words) {
+      return words === "" ? [] : [textEl("p", "hint", words)];
+    }
+    openAccount.replaceChildren.apply(
+      openAccount,
+      [].concat(
+        said("From the facts on record: no closing account was written."),
+        said(openArchiveText(answer)),
+        textEl("h3", "", "What was asked"),
+        setOutTexts(answer.asked),
+        textEl("h3", "", "What came of it"),
+        said(planText(answer.plan, noPieces)),
+        said(
+          answer.unread === 0
+            ? ""
+            : "Records of this run that could not be read, and are left out: " + answer.unread + "."
+        ),
+        noPieces ? [] : piecesTable(answer.pieces)
+      )
+    );
+  }
+
   function drawRuns(answer) {
     var none = answer.runs.length === 0;
     sayInPlaceOf("runs", none ? "no runs yet" : "");
@@ -360,12 +447,13 @@ view("brief", function (page) {
 
   page.onShown(sayAsOfToday);
   page.onMoved(sayAsOfToday);
-  [showRunOrLists, askOwed, askRuns, askHeading].forEach(function (act) {
+  [showRunOrLists, askOwed, askRuns, askHeading, askAccount].forEach(function (act) {
     page.onShown(act);
     page.onSelected(act);
   });
   page.onRecorded(RUN_TYPES, askRuns);
   page.onRecorded(RUN_TYPES, askHeading);
+  page.onRecorded(ACCOUNT_TYPES, askAccount);
   page.onRecorded(["DecisionMade"], askOwed);
 });
     </script>

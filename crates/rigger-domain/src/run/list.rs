@@ -226,9 +226,27 @@ impl Run<'_> {
     }
 }
 
-/// The ids of the pieces a run's [`Count`] counts, `events` being that run's from its start.
-pub fn counted_pieces(_events: &[Event]) -> BTreeSet<String> {
-    BTreeSet::new()
+/// The ids of the pieces a run's [`Count`] counts ([`Run::count`]), `events` being that run's from
+/// its start: those of its latest plan, or where it recorded none those its proposals leave planned,
+/// and every one it started. A record that does not decode names none.
+pub fn counted_pieces(events: &[Event]) -> BTreeSet<String> {
+    let (starts, records): (Vec<&Event>, Vec<&Event>) =
+        events.iter().partition(|e| e.type_ == TYPE_RUN_STARTED);
+    let mut state = RunState::new();
+    for e in &records {
+        let _ = state.apply(e);
+    }
+    let planned = records.iter().any(|e| e.type_ == TYPE_DAG_RECORDED);
+    if let (false, Some(start)) = (planned, starts.first()) {
+        let run = Run {
+            id: None,
+            start,
+            started: start.decode(),
+            records,
+        };
+        state.owed = run.proposed();
+    }
+    state.unit_ids().into_iter().map(str::to_string).collect()
 }
 
 /// What the list reads of a proposal's body.

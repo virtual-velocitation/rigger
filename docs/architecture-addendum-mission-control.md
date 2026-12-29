@@ -284,6 +284,10 @@ never perceptibly late. A frame of the map at full extent stays under 8 ms of co
                                                latest and whether the archive was read, or a 404
                                                when no run has the id, asked for only while the
                                                Briefing shows that run
+   GET /api/console/run/account?id=     --->  that run's short account, asked for and missing as
+                                               the row above: what was asked, whether its plan is
+                                               on record, each piece with where it stood last and
+                                               when, and how many of its records do not decode
    GET /api/console/transcript?spawn=   --->  the spawn's recorded turns (paged by index)
    GET /api/graph?payload=map           --->  the whole graph for the map (entities, kinds,
                                                files, typed edges, communities, concepts,
@@ -475,8 +479,15 @@ lists, with a link back to them: what it set out to do, when it started and its 
 of the list reads them. It follows the record as the lists do and says, as they do, that the time
 scrubber does not move it. Beside an earlier run it says when the episode archive, where that
 run's checks, holds and plan are kept, is missing or could not be read. An address that names no
-run of the project says so there, as does a run that could not be read, with why. Of this section
-the tab draws the two lists, the open run's heading and those words alone today.
+run of the project says so there, as does a run that could not be read, with why.
+
+Under the heading stands the run's short account, from the facts it recorded: what was asked (the
+spec it started from, else its criteria), then each piece the heading counts, with where it stood
+last and when. A step the run plans in is named as the run's own. It says that no closing account
+was written, that the plan is not recorded or could not be read where that is so, and how many of
+the run's records could not be read. It is asked for by itself, so it shows or says why it cannot
+be read whatever the heading does. Of this section the tab draws the two lists, the open run's
+heading and account, and those words alone today.
 
 #### 6.7 Fleet
 
