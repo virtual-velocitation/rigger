@@ -347,8 +347,9 @@ fn the_tests_that_refer_to_a_part_are_those_the_lookup_prints() {
     let (_dash, served) = dash_over(root, state.path());
 
     let (reads, whole) = ("src/lib.rs::tests::it_reads", "tests/it.rs::whole");
+    type Row<'a> = (&'a str, &'a str, &'a [(&'a str, &'a str)]);
     // (the part, the name the lookup is asked for, each test that refers to it and where)
-    let rows: [(&str, &str, &[(&str, &str)]); 5] = [
+    let rows: [Row<'_>; 5] = [
         (
             "src/lib.rs::area",
             "area",
