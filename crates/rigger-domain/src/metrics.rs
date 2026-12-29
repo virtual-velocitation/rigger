@@ -1495,6 +1495,7 @@ mod tests {
     use super::*;
     use crate::test_support::at;
     use crate::test_support::ev;
+    use crate::test_support::stamped;
 
     fn started(id: &str, agent: &str) -> Event {
         ev(
@@ -2298,6 +2299,86 @@ mod tests {
         );
         assert_eq!(implementer.total, Duration::from_secs(10 + 8));
         assert_eq!(m.unpaired_spawns, 0);
+    }
+
+    /// `event` as `run` of the clone at `clone` appended it.
+    fn of(run: &str, clone: &str, event: Event) -> Event {
+        stamped(event, [run, clone, "host", "engine"])
+    }
+
+    /// EVERY RUN'S NUMBERS ARE OF ITS OWN RECORDS (spec 215): given two clones' runs live at once,
+    /// their units and spawns named alike and their records interleaved, when both are folded, then
+    /// each spawn pairs with its own run's result, a unit of each run is a unit, and one run's review
+    /// verdict, failure and radius are never read as the other's.
+    #[test]
+    fn two_live_runs_interleaved_are_each_folded_from_their_own_records() {
+        const IMPLEMENTER: &str = "u1/implementer#0";
+        let a = |event| of("run-a", "/work/a", event);
+        let b = |event| of("run-b", "/work/b", event);
+        let reject = r#"{"verdict":"reject","upheld":[],"discarded":[],"cause":"genuine-defect"}"#;
+        let m = project(&[
+            a(run_started("run-a")),
+            a(started("u1", "impl")),
+            a(spawn_requested(IMPLEMENTER, 0)),
+            a(blast_radius_ev("u1", &["shared.rs"], false)),
+            a(status("u1", "verified")),
+            a(adjudication("u1", 0, reject)),
+            b(run_started("run-b")),
+            b(started("u1", "impl")),
+            b(spawn_requested(IMPLEMENTER, 5)),
+            b(blast_radius_ev("u1", &["shared.rs"], false)),
+            a(spawn_result_at(IMPLEMENTER, 12)),
+            // Before any review of its own: no review reject, whatever stands of the other's u1.
+            b(failed("u1")),
+            b(spawn_result_at(IMPLEMENTER, 30)),
+            b(escalated("u1")),
+            a(failed("u1")),
+            a(started("u2", "impl")),
+            b(started("u2", "impl")),
+            b(failed("u2")),
+            a(integrated("u2")),
+            b(integrated("u2")),
+        ]);
+        let timing = SpawnTiming {
+            count: 2,
+            total: Duration::from_secs(12 + 25),
+        };
+        assert_eq!(
+            m.spawn_timing,
+            BTreeMap::from([("implementer".to_string(), timing)])
+        );
+        assert_eq!(m.unpaired_spawns, 0);
+        let counted = (m.units_started, m.first_pass_clean, m.units_escalated);
+        assert_eq!(counted, (4, 1, 1), "started, clean, escalated");
+        assert_eq!(m.review_reject, 1);
+        let of_the_cause = BTreeMap::from([("genuine-defect".to_string(), 1)]);
+        assert_eq!(m.review_quality.rejections_by_cause, of_the_cause);
+        assert_eq!(m.review_quality.escalations_by_cause, BTreeMap::new());
+        assert_eq!(m.grounded_units, 2);
+    }
+
+    crate::test_cases! {
+        // Runs from before the stamps share one count of each unit id, as they always have.
+        a_unit_of_two_runs_from_before_the_stamps_is_counted_once: assert_counters(
+            &[
+                ev(crate::run::TYPE_RUN_STARTED, r#"{"run":"r1"}"#),
+                started("u1", "impl"),
+                ev(crate::run::TYPE_RUN_STARTED, r#"{"run":"r2"}"#),
+                started("u1", "impl"),
+                integrated("u1"),
+            ],
+            &[("units_started", 1), ("first_pass_clean", 1)],
+        );
+        // A run begun before the stamps and gone on with after them is one run, and its unit one.
+        a_unit_of_a_run_the_stamps_began_midway_through_is_counted_once: assert_counters(
+            &[
+                run_started("r1"),
+                started("u1", "impl"),
+                of("r1", "/work/a", started("u1", "impl")),
+                of("r1", "/work/a", integrated("u1")),
+            ],
+            &[("units_started", 1), ("first_pass_clean", 1)],
+        );
     }
 
     /// PRODUCTION-SHAPE regression: a `TYPE_SPAWN_REQUESTED` carries `META_RUN_ID` (stamped by
