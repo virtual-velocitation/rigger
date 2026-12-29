@@ -11,15 +11,17 @@
 
 use crate::common;
 use common::cli::{
-    a_run_ended_mid_unit, clone_at, edit_worker_prompt, emit_unit_proposed, handed_over,
-    init_event_log, pin_identity, progress_events, read_run_events, release_the_unit,
-    rigger_command, run_on_arms_beside_with, run_rigger_envs_ok, seed_on_the_run, spawn_launches,
-    stamped, stamps, temp_store_project, this_host, widget_unit, write_spec_project,
-    write_workflow_fixture, ISOLATED_WORKER, NO_SPEC_ITEM, ORCHESTRATOR,
+    a_run_ended_mid_unit, clone_at, edit_worker_prompt, emit_decision, emit_unit_proposed,
+    handed_over, hold_step_lock, init_event_log, pin_identity, progress_events, read_run_events,
+    release_the_unit, rigger_command, run_on_arms_beside_with, run_rigger_envs_ok, seed_on_the_run,
+    spawn_launches, stamped, stamps, temp_store_project, this_host, widget_unit,
+    write_spec_project, write_workflow_fixture, ISOLATED_WORKER, NO_SPEC_ITEM, ORCHESTRATOR,
     REVIEWLESS_GIT_UNIT_WORKFLOW, STAMPS,
 };
 use common::fixtures::{
-    commit_definitions, held_event, temp_git_project_with_commit, WIDGET_CRITERION,
+    a_harm, a_question, answering, claiming, commit_definitions, held_event, linked_worktree,
+    on_piece, raising, run_held_event, temp_git_project_with_commit, waiting_hold,
+    WIDGET_CRITERION,
 };
 use common::mcp::McpSession;
 
@@ -686,4 +688,59 @@ fn a_terminals_progress_and_the_identity_migration_say_whose_they_are() {
         let expected = ["run-a", &clone, &host, "desk"].map(Some);
         assert_eq!(said, [expected], "{argv:?}");
     }
+}
+
+/// A CLONE IS ONE CLONE WHEREVER ITS TERMINAL STANDS: given this clone's live run, when a person
+/// decides from a directory below the clone's own or from a worktree linked to it, then the decision
+/// names the clone's own path, its run and its directory's name, never where the terminal stood.
+#[test]
+fn a_terminal_anywhere_in_a_clone_names_the_clone_and_its_run() {
+    let dir = temp_git_project_with_commit();
+    let root = dir.path();
+    init_event_log(root);
+    let ((clone, directory), host) = (clone_at(root), this_host());
+    seed_on_the_run(root, started(of_this_clone("run-a", &clone, &host)));
+    let below = root.join("below/it");
+    std::fs::create_dir_all(&below).unwrap();
+    let elsewhere = tempfile::tempdir().unwrap();
+    let linked = linked_worktree(root, elsewhere.path().join("linked"));
+    let expected = ["run-a", &clone, &host, &directory].map(Some);
+    for cwd in [below, linked] {
+        run_rigger_envs_ok(&cwd, &DECIDES, &[]);
+        let event = read_run_events(root).pop().unwrap();
+        assert_eq!(
+            (&*event.type_, stamps(&event)),
+            ("DecisionMade", expected),
+            "{cwd:?}"
+        );
+    }
+}
+
+/// AN ANSWER'S TWO RECORDS SAY WHOSE THEY ARE: given this clone's run held for a question, its driver
+/// still ending, when a person of another orchestrator answers it at a terminal, then the answer and
+/// the release of the hold it ends each name the run, this clone and the orchestrator that answered.
+#[test]
+fn an_answer_at_a_terminal_and_the_release_it_makes_say_whose_they_are() {
+    let dir = temp_store_project();
+    let root = dir.path();
+    let ((clone, _), host) = (clone_at(root), this_host());
+    let whose = of_this_clone("run-a", &clone, &host);
+    seed_on_the_run(root, started(whose));
+    seed_on_the_run(root, of_u1("UnitStarted", whose));
+    emit_decision(root, &raising("q-1", "wait?", &a_question()));
+    emit_decision(root, &claiming("c-1", "q-1", on_piece(a_harm(), "u1")));
+    let held = run_held_event(&waiting_hold("the question", ""));
+    seed_on_the_run(root, stamped(held, whose));
+    let before = read_run_events(root).len();
+    let _ending = hold_step_lock(root);
+    let answer = answering("a-1", "q-1", "go on").to_string();
+    let argv = ["emit", "DecisionMade", &answer];
+    run_rigger_envs_ok(root, &argv, &[(ORCHESTRATOR, "desk")]);
+    let left = read_run_events(root).split_off(before);
+    let said: Vec<_> = left.iter().map(|e| (&*e.type_, stamps(e))).collect();
+    let expected = ["run-a", &clone, &host, "desk"].map(Some);
+    assert_eq!(
+        said,
+        [("DecisionMade", expected), ("RunReleased", expected)]
+    );
 }
