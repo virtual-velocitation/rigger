@@ -22,9 +22,13 @@ project declared, with each piece of work in its place".
   same list under "needs you".
 - The core has no reading of a run as its workflow: asked for the theater it answers "not yet
   available" (`op_view`, `crates/console-core/src/lib.rs:365`).
-- What the page is given of a run holds the names of the stages and checks that run recorded
-  (`ConsoleDefinitionView`, `crates/rigger-dash/src/dash.rs:1330`), its events, its agents'
-  progress lines and their signs of life (`ConsoleSnapshotView`, `dash.rs:1356`).
+- No run records the workflow it started with: its start holds a hash of it. The project's
+  workflow as it stands is read from its file (`load_project_workflow`,
+  `crates/rigger-config-files/src/config_store.rs:285`): stages, each naming the stages it needs
+  first, one of them fanning out into the run's pieces (`Stage`,
+  `crates/rigger-domain/src/config.rs:1020`). The page is given none of it.
+- What the page is given of a run holds its events, its agents' progress lines and their signs of
+  life (`ConsoleSnapshotView`, `crates/rigger-dash/src/dash.rs:1356`).
 - `rigger status` says what each agent is doing from one fold (`consolidate`,
   `crates/rigger-domain/src/progress.rs:702`), and the old page's data carries its answer
   (`StateView`, `dash.rs:1001`).
@@ -50,10 +54,13 @@ project declared, with each piece of work in its place".
 The four are built side by side: each is drawn in a file of its own (the Theater's, the frame's,
 the Fleet's and the Agents'), and none needs another's result.
 
-- [ ] The Theater draws the open project's current run as the workflow that run recorded: its
-  stages in order, and each piece of work in the stage it is in, with its state and its attempt.
-  It follows the position the slider shows. With no run it says so, and for a run that recorded
-  no workflow it says the workflow was not recorded and lists the pieces with their states.
+- [ ] The Theater draws the open project's current run in the workflow the project declares
+  today: its stages in the order their needs give, a piece named for a stage that runs once in
+  that stage, and every other piece in the stage that fans out, each with its state and its
+  attempt, a planned piece that has not started among them. It says that the run's own workflow
+  was not recorded and that the project's is drawn as it stands today. It follows the position
+  the slider shows. With no run it says so, and where the project's workflow cannot be read it
+  says so with the reason and lists the pieces with their states.
 - [ ] On every view the page says "nothing needs you", or lists what needs a person now: the same
   things `rigger status` lists under "needs you", each with its piece and its words. It shows
   what needs a person now even while the slider is stepped back.
@@ -62,7 +69,8 @@ the Fleet's and the Agents'), and none needs another's result.
   It says that a project not heard from in the last fifteen minutes is not listed.
 - [ ] The Agents view lists the agents at work now in the open project's current run: each with
   its piece, its role, what it last reported doing and when, and its sign of life, as
-  `rigger status` says them. With none at work it says so.
+  `rigger status` says them. With none at work it says so. It shows the present whatever the
+  slider shows, and says so.
 
 ## Out
 
@@ -71,4 +79,5 @@ the Fleet's and the Agents'), and none needs another's result.
 - Where the page lands when opened, and opening another project from the Fleet.
 - What a run cost, when it will finish, and the goals that are waiting.
 - A run with no sign of life, and finished work not found on the main line.
+- Recording the workflow a run started with, and the steps a piece goes through inside a stage.
 - The Courtroom, the Knowledge and the Plan views, and the old dashboard page.
