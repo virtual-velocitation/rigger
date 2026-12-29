@@ -328,7 +328,7 @@ fn given(reason: &str) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::spawn::META_SPAWN;
+    use crate::spawn::{META_SPAWN, TYPE_SPAWN_REQUESTED};
     use crate::test_support::{a_question, at, ev, ev_at, raising, run_started};
     use serde_json::json;
 
@@ -382,6 +382,17 @@ mod tests {
     /// The result `output` of the spawn `id`.
     fn result(id: &str, output: &str) -> Event {
         SpawnResult::ok(id, output).to_event().unwrap()
+    }
+
+    /// The request of the spawn `id`.
+    fn request(id: &str) -> Event {
+        record(TYPE_SPAWN_REQUESTED, json!({ "id": id }))
+    }
+
+    /// The status `status` of `u`, recorded under `key`.
+    fn status(status: &str, key: &str) -> Event {
+        let body = json!({"id": "u", "status": status});
+        record(TYPE_UNIT_STATUS, body).with_meta(META_REPLAY_KEY, key)
     }
 
     fn held(by: &str, cause: &str, detail: &str, action: &str) -> Event {
@@ -457,6 +468,8 @@ mod tests {
     }
 
     const REJECT: &str = r#"{"verdict":"reject"}"#;
+    const INFRA: &str = r#"{"verdict":"reject","cause":"infra-fault"}"#;
+    const APPROVE: &str = r#"{"verdict":"approve"}"#;
     const BUILDER: &str = "u/implementer#0";
     const JUDGE: &str = "u/adjudicator#0";
 
@@ -616,7 +629,7 @@ mod tests {
                 "a review is told by its ruling alone, once it gave one and rejected",
                 vec![
                     result(JUDGE, &format!("why\n{REJECT}")),
-                    result(JUDGE, r#"{"verdict":"reject","cause":"infra-fault"}"#),
+                    result(JUDGE, INFRA),
                     result(JUDGE, "no verdict"),
                     result(JUDGE, r#"{"upheld":["f"]}"#),
                     SpawnResult {
@@ -627,6 +640,68 @@ mod tests {
                     .unwrap(),
                 ],
                 vec![(1, rejected(false)), (2, rejected(true))],
+            ),
+            (
+                "a rejection whose review asked its judge again is not its outcome, the last one is",
+                vec![
+                    request("u/adjudicator#1"),
+                    result("u/adjudicator#1", REJECT),
+                    request("u/adjudicator#1~retry1"),
+                    result("u/adjudicator#1~retry1", REJECT),
+                    request("u/adjudicator#1~retry2"),
+                    result("u/adjudicator#1~retry2", REJECT),
+                    failed(1, 2, 3),
+                ],
+                vec![
+                    (6, rejected(false)),
+                    (7, u_failed(Some(2), Some(3), false, false)),
+                ],
+            ),
+            (
+                "one asked again is not told before the judge answers, nor with its request lost",
+                vec![
+                    result("u/adjudicator#1", REJECT),
+                    request("u/adjudicator#1~retry1"),
+                    result("u/adjudicator#2", REJECT),
+                    result("u/adjudicator#2~retry1", APPROVE),
+                ],
+                vec![],
+            ),
+            (
+                "a rejection its review went on to record as reviewed is not its outcome",
+                vec![
+                    result("u/adjudicator#1", REJECT),
+                    status("reviewed", "u/reviewed#1"),
+                    of_u(TYPE_UNIT_INTEGRATED),
+                ],
+                vec![(3, Told::Landed { piece: u() })],
+            ),
+            (
+                "a rejection stands whatever else is recorded, a later attempt's approval included",
+                vec![
+                    result(JUDGE, REJECT),
+                    request(JUDGE),
+                    request("u/lens:sdet#0~retry1"),
+                    request("v/adjudicator#0~retry1"),
+                    status("verified", "u/verified#0"),
+                    record(TYPE_UNIT_STATUS, json!({"id": "u", "status": "reviewed"})),
+                    record(TYPE_UNIT_STATUS, json!({"id": "v", "status": "reviewed"}))
+                        .with_meta(META_REPLAY_KEY, "v/reviewed#0"),
+                    request("u/adjudicator#1~retry1"),
+                    result("u/adjudicator#1~retry1", APPROVE),
+                    status("reviewed", "u/reviewed#1"),
+                ],
+                vec![(1, rejected(false))],
+            ),
+            (
+                "one that blames a fault stands though the review that ran again approved",
+                vec![
+                    result("u/adjudicator#1", INFRA),
+                    request("u/adjudicator#1~retry3"),
+                    result("u/adjudicator#1~retry3", APPROVE),
+                    status("reviewed", "u/reviewed#1"),
+                ],
+                vec![(1, rejected(true))],
             ),
             (
                 "each hold with who and why, one recorded again its own line, and the release",

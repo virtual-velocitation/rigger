@@ -147,8 +147,10 @@ stages:
 /// THE STORY READS WHAT A RUN ITSELF RECORDS: GIVEN a run the built binary drove over a git
 /// project, its piece failing a check and then its review, and its own last check failing, WHEN an
 /// operator resumes the piece, holds the run with a reason and with none, releases it, and drives
-/// it on until the piece lands, THEN the built dash tells each of those steps once, in order, and
-/// none of the progress between them.
+/// it on until the piece lands, its last review rejecting it for nothing it requires, asked again,
+/// and then for a finding that is only the operator's to read, THEN the built dash tells each of
+/// those steps once, in order, and none of the progress between them, neither rejection of the
+/// review that let the piece land included.
 #[test]
 fn the_story_of_a_run_rigger_drove_tells_each_step_it_recorded() {
     let project = temp_git_project_with_commit();
@@ -158,26 +160,41 @@ fn the_story_of_a_run_rigger_drove_tells_each_step_it_recorded() {
     write_scaffold(root, &agents, TWICE_FAILING_WORKFLOW);
     commit_definitions(root);
     let since = now();
-    let drive = |verdict: &str| {
+    let drive = |judge: &str| {
         let arms = format!(
             "  *\"Do the unit.\"*)\n    echo \"pub fn work() {{}}\" >> work.rs\n    ;;\n  \
-             *\"Adjudicate it.\"*)\n    echo '{verdict}'\n    ;;\n"
+             *\"Adjudicate it.\"*)\n    {judge}\n    ;;\n"
         );
         let scratch = common::default_scratch_root(root);
         run_on_arms(root, &["run"], &scratch, &arms)
     };
     let (out, err, ok, _fake) = drive(
-        r#"{"verdict":"reject","required":[{"finding":"f","path":"work.rs","correctness":true}]}"#,
+        r#"echo '{"verdict":"reject","required":[{"finding":"f","path":"work.rs","correctness":true}]}'"#,
     );
     assert!(ok, "the run ends with its piece handed over: {out}\n{err}");
     run_rigger_ok(root, &["resume-unit", "solo", "--attempts", "1"]);
     run_rigger_ok(root, &["hold", "--reason", "lunch"]);
     run_rigger_ok(root, &["hold", "--reason", ""]);
     run_rigger_ok(root, &["release"]);
-    // What this drive exits with is the failed check's to say, and not the story's.
-    let (out, err, _, _fake) = drive(r#"{"verdict":"approve"}"#);
-
     let state = tempfile::tempdir().unwrap();
+    let asked = state.path().join("asked");
+    let asked_twice = format!(
+        r#"if [ -e '{asked}' ]; then
+      echo '{{"verdict":"reject","required":[{{"finding":"g","path":"other.rs"}}]}}'
+    else
+      echo '{{"verdict":"reject"}}'
+    fi
+    echo asked >> '{asked}'"#,
+        asked = asked.display()
+    );
+    // What this drive exits with is the failed check's to say, and not the story's.
+    let (out, err, _, _fake) = drive(&asked_twice);
+    let times = std::fs::read_to_string(&asked).unwrap();
+    assert_eq!(
+        times, "asked\nasked\n",
+        "the review asks again: {out}\n{err}"
+    );
+
     let (_dash, served) = dash_over(root, state.path());
     let run = current_run_id_of(root).expect("the run has an id");
     let failed = |attempt: u32, last: bool| json!({"kind": "failed", "piece": "solo", "attempt": attempt, "of": 2, "last": last, "answered": false});
@@ -619,7 +636,7 @@ fn the_story_follows_the_record_and_the_run_that_is_open() {
           same(stories().length, n, type + " can change it"); shows(ONE_SAYS, "it stands meanwhile");
           await answer(true, ONE);
         }}
-        ["DecisionMade", "ReviewFinding", "SpawnRequested"].forEach(push); await settle();
+        ["DecisionMade", "ReviewFinding"].forEach(push); await settle();
         same(stories().length, n, "no other event asks");
 
         push("UnitStarted"); location.hash = "#/brief/r2"; await settle();
