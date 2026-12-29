@@ -11,9 +11,11 @@ use crate::vm_harness::vm_harness;
 
 use common::cli::{
     append_run_events, read_run_events, rigger_command, rigger_file, run_rigger_envs,
-    seed_run_events, start_run, temp_project, temp_rigger_project,
+    seed_on_the_run, seed_run_events, start_run, temp_project, temp_rigger_project,
 };
-use common::fixtures::{at, ev, ev_at, unreadable_archive, NOT_A_DATABASE, NOT_A_DATABASE_BYTES};
+use common::fixtures::{
+    at, ev, ev_at, stamped, unreadable_archive, NOT_A_DATABASE, NOT_A_DATABASE_BYTES,
+};
 use common::served::{
     body_of, fetch_served, get_raw, get_raw_reading_runs, header_value, http_probe,
     node_harness_claims_on, served_console_body, split_response, started_dash, EPHEMERAL_DASH,
@@ -205,6 +207,56 @@ fn a_running_dash_lists_its_own_projects_runs_as_they_happen() {
     for target in [RUNS.to_string(), format!("{RUNS}?instance=another")] {
         assert_eq!(listed(&target), both, "{target}");
     }
+}
+
+/// GIVEN two clones' runs live at once on one record (spec 215), their units named alike, WHEN one
+/// running dash is asked for the list as each run's records land among the other's, THEN each row
+/// counts what its own run planned and landed, wherever the other's start stands.
+#[test]
+fn a_running_dash_counts_each_live_run_by_its_own_records() {
+    let project = temp_rigger_project();
+    let root = project.path();
+    let state = tempfile::tempdir().unwrap();
+    let a = |type_: &str, body: &str| {
+        seed_on_the_run(
+            root,
+            stamped(ev(type_, body), ["a", "/work/a", "host-a", "engine"]),
+        );
+    };
+    let b = |type_: &str, body: &str| {
+        seed_on_the_run(
+            root,
+            stamped(ev(type_, body), ["b", "/work/b", "host-b", "console"]),
+        );
+    };
+    a(TYPE_RUN_STARTED, r#"{"run":"a","spec":"specs/1-a.md"}"#);
+    b(TYPE_RUN_STARTED, r#"{"run":"b","spec":"specs/2-b.md"}"#);
+    a("DagRecorded", r#"{"units":["u1","u2"]}"#);
+    b("DagRecorded", r#"{"units":["u1","u2","u3"]}"#);
+
+    let (_dash, served) = dash_over(root, state.path());
+    let assert_landed = |of_b: u64, of_a: u64, when: &str| {
+        let answer = runs_at(&served, RUNS);
+        let rows = answer["runs"].as_array().unwrap().iter();
+        let listed: Vec<Value> = rows
+            .map(|run| json!([run["set_out"]["spec"], run["count"]]))
+            .collect();
+        let count =
+            |landed, planned| json!({"kind": "counted", "landed": landed, "planned": planned});
+        let expected = [
+            json!(["specs/2-b.md", count(of_b, 3)]),
+            json!(["specs/1-a.md", count(of_a, 2)]),
+        ];
+        assert_eq!(listed, expected, "{when}");
+    };
+    assert_landed(0, 0, "both planned");
+    a("UnitIntegrated", r#"{"id":"u1"}"#);
+    assert_landed(0, 1, "the earlier run lands a piece");
+    b("UnitIntegrated", r#"{"id":"u1"}"#);
+    a("UnitIntegrated", r#"{"id":"u2"}"#);
+    assert_landed(1, 2, "each lands another");
+    b("UnitFailed", r#"{"id":"u1"}"#);
+    assert_landed(0, 2, "the later run's piece is taken back");
 }
 
 /// GIVEN a project with no run, WHEN its dash is asked for the list, THEN it answers no runs and

@@ -159,8 +159,7 @@ use std::process::Command;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use crate::common;
-use common::cli::stamped;
-use common::fixtures::{bare_deps, conductor_fault_hold, holds_in, physical};
+use common::fixtures::{bare_deps, conductor_fault_hold, holds_in, physical, stamped};
 use common::git::git_ok;
 
 use rigger::conductor::{

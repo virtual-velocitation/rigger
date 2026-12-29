@@ -1157,10 +1157,13 @@ pub fn recorded_request_lenient(events: &[Event], id: &str) -> Option<SpawnReque
 /// another type is no result. The strict [`latest_result_event`] (and [`result_of`] through it)
 /// fails on the unreadable body; the degrade-tolerant [`latest_results_lenient`] skips it, since
 /// it carries no id to file it under.
-fn latest_results(events: &[Event]) -> (BTreeMap<String, &Event>, Option<serde_json::Error>) {
+fn latest_results<'e>(
+    events: impl IntoIterator<Item = &'e Event>,
+) -> (BTreeMap<String, &'e Event>, Option<serde_json::Error>) {
     let mut latest = BTreeMap::new();
     let mut unreadable = None;
-    for event in events.iter().filter(|e| e.type_ == TYPE_SPAWN_RESULT) {
+    let results = events.into_iter().filter(|e| e.type_ == TYPE_SPAWN_RESULT);
+    for event in results {
         match SpawnResult::from_event(event) {
             Ok(result) => {
                 latest.insert(result.id, event);
@@ -1203,7 +1206,9 @@ pub fn result_of(events: &[Event], id: &str) -> Result<Option<SpawnResult>, serd
 /// the id, a result body that cannot be read SKIPPED rather than failing the read. For a reader
 /// one corrupt result must never blind to every other spawn's (the spec critique's union of
 /// passes, `review::read_critique`).
-pub fn latest_results_lenient(events: &[Event]) -> BTreeMap<String, &Event> {
+pub fn latest_results_lenient<'e>(
+    events: impl IntoIterator<Item = &'e Event>,
+) -> BTreeMap<String, &'e Event> {
     latest_results(events).0
 }
 
