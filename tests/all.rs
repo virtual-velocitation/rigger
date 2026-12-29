@@ -6,6 +6,8 @@ mod common;
 
 #[path = "common/audit_record.rs"]
 mod audit_record;
+#[path = "common/console_page.rs"]
+mod console_page;
 #[path = "common/layer_cli.rs"]
 mod layer_cli;
 #[path = "common/real_driver_spy.rs"]
