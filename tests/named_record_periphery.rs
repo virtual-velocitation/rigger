@@ -19,16 +19,17 @@
 use crate::common;
 
 use common::cli::{
-    assert_selected_server, assert_stopped_at_the_grounder, clone_at, emit_decision, failure_line,
-    init_event_log, pin_identity, provenance_nodes, read_run_events, refusal_line, rigger_file,
-    run_payloads, run_rigger, run_rigger_envs, run_rigger_envs_ok, run_rigger_ok, run_starts,
-    run_stream_identity, scratch_of_another_clone, scratch_store_fence, seed_on_the_run, setup_ok,
+    assert_selected_server, assert_stopped_at_the_grounder, clone_at, declare_default,
+    emit_decision, exported_state, failure_line, init_event_log, pin_identity, provenance_nodes,
+    read_run_events, refusal_line, rigger_file, run_on_arms_beside_with, run_payloads, run_rigger,
+    run_rigger_envs, run_rigger_envs_ok, run_rigger_ok, run_starts, run_stream_identity,
+    scratch_of_another_clone, scratch_store_fence, seed_on_the_run, setup_ok, stamps,
     stopping_at_the_grounder, temp_rigger_project, this_host, two_at_once, write_spec_project,
     write_store_conn, REVIEWLESS_GIT_UNIT_WORKFLOW, SPAWN,
 };
 use common::fixtures::{
-    commit_definitions, ev, linked_worktree, run_started, sorted_dir_names, stamped,
-    temp_git_project_with_commit,
+    commit_definitions, ev, git_ok, git_ok_with_identity, linked_worktree, registry_entries,
+    run_started, sorted_dir_names, stamped, temp_git_project_with_commit,
 };
 use common::mcp::{peer_listing, peer_surfaces, McpSession};
 use rigger::retention::EPISODE_ARCHIVE;
@@ -93,15 +94,20 @@ impl Clones {
 /// that stops each run right after its start.
 fn a_clone() -> TempDir {
     let clone = temp_git_project_with_commit();
-    let agents = [("worker", REVIEWLESS_GIT_UNIT_WORKFLOW.worker)];
     let workflow = stopping_at_the_grounder(REVIEWLESS_GIT_UNIT_WORKFLOW.body);
-    for spec in SPECS {
-        let text = format!("# {spec}\n\n## Done when\n\n- [ ] what {spec} asks works\n");
-        write_spec_project(clone.path(), &agents, &workflow, spec, &text);
-    }
-    commit_definitions(clone.path());
+    write_the_specs(clone.path(), &workflow);
     pin_identity(clone.path(), "one-project");
     clone
+}
+
+/// Write both of [`SPECS`] and `workflow` in the repository at `root`, its definitions committed.
+fn write_the_specs(root: &Path, workflow: &str) {
+    let agents = [("worker", REVIEWLESS_GIT_UNIT_WORKFLOW.worker)];
+    for spec in SPECS {
+        let text = format!("# {spec}\n\n## Done when\n\n- [ ] what {spec} asks works\n");
+        write_spec_project(root, &agents, workflow, spec, &text);
+    }
+    commit_definitions(root);
 }
 
 /// `rigger run <spec>` in `root` under the scratch root `scratch`.
@@ -165,6 +171,122 @@ fn two_clones_that_name_one_local_record_write_it_and_read_each_others_decisions
         let read = run_rigger_ok(root, &["status"]);
         assert_eq!(read.lines().nth(1), Some(&*line), "{read}");
     }
+    two.assert_none_of_their_own();
+}
+
+/// TWO WHOLE RUNS AT ONCE ON ONE LOCAL RECORD (criterion 4): given two clones that name one record, when
+/// each drives its own spec at the same moment, the agent of each, of one name, recording a decision
+/// while the other's is at work, then each run is on that record with its own start, decision, result
+/// and landing, each saying whose it is, and each clone's item holds what its own agent wrote.
+#[test]
+fn two_clones_drive_their_runs_to_a_landing_at_once_on_one_local_record() {
+    let two = Clones::naming_one_record();
+    let roots = two.roots();
+    let meeting = tempfile::tempdir().unwrap();
+    let meets = meeting.path().display();
+    let body = REVIEWLESS_GIT_UNIT_WORKFLOW.body;
+    for (root, spec) in roots.into_iter().zip(SPECS) {
+        write_the_specs(
+            root,
+            &format!("{body}    coverage: what {spec} asks works\n"),
+        );
+    }
+
+    let told = two_at_once(|at| {
+        let arm = format!(
+            r#"  *"Do the unit."*)
+    : > '{meets}/{at}'
+    while [ ! -e '{meets}/{other}' ]; do sleep 0.05; done
+    '{bin}' emit DecisionMade '{decision}' >&2 || exit 1
+    echo "pub fn work_{at}() {{}}" > work.rs
+    ;;
+"#,
+            other = 1 - at,
+            bin = common::rigger_bin().display(),
+            decision = a_decision(&format!("d-{at}")),
+        );
+        let (args, scratch) = (["run", SPECS[at]], two.scratch[at].path());
+        run_on_arms_beside_with(roots[at], &args, &[], scratch, &arm, |_| {})
+    });
+
+    for (at, (out, err, ok, _fake)) in told.iter().enumerate() {
+        assert!(
+            ok,
+            "the run of clone {at} lands; stderr:\n{err}\nstdout:\n{out}"
+        );
+    }
+    let (events, host) = (read_run_events(two.shared.path()), this_host());
+    for (at, item) in ["rigger/item/x", "rigger/item/y"].into_iter().enumerate() {
+        let (clone, name) = clone_at(roots[at]);
+        let of_it = || events.iter().filter(|event| event.meta["clone"] == clone);
+        let run = &of_it().next().unwrap().meta["run_id"];
+        let whose = [run, &clone, &host, &name].map(|said| Some(&**said));
+        for event in of_it() {
+            assert_eq!(stamps(event), whose, "clone {at}: the {}", event.type_);
+        }
+        let kinds = [
+            "RunStarted",
+            "DecisionMade",
+            "SpawnResult",
+            "UnitIntegrated",
+        ];
+        let left: Vec<_> = of_it().map(|event| &*event.type_).collect();
+        let left: Vec<_> = left.into_iter().filter(|t| kinds.contains(t)).collect();
+        assert_eq!(left, kinds, "clone {at}");
+        let wrote = common::git::git_out(roots[at], &["show", &format!("{item}:work.rs")]);
+        assert_eq!(wrote, format!("pub fn work_{at}() {{}}"));
+    }
+    two.assert_none_of_their_own();
+}
+
+/// WHAT EACH CLONE SHOWS, REGISTERS AND HOLDS ON ONE NAMED RECORD (criterion 4): given two clones that name
+/// one record, each with its run live on it, when each exports its dashboard, records a decision and
+/// one holds, then each page shows that clone's piece alone, the machine's registry has each clone
+/// under its own root and on the named record, and the hold is of the holder's run, the other clone's
+/// status saying what it said before.
+#[test]
+fn each_clone_shows_registers_and_holds_its_own_run_on_the_record_both_name() {
+    let two = Clones::naming_one_record();
+    let roots = two.roots();
+    let host = this_host();
+    for (at, spec) in SPECS.into_iter().enumerate() {
+        assert_stopped_at_the_grounder(&two.start(at, spec), spec);
+        let start = read_run_events(two.shared.path()).pop().unwrap();
+        let run = start.meta["run_id"].clone();
+        let unit = ev("UnitStarted", &json!({"id": format!("u-{at}")}).to_string());
+        let (clone, name) = clone_at(roots[at]);
+        seed_on_the_run(
+            two.shared.path(),
+            stamped(unit, [&run, &clone, &host, &name]),
+        );
+    }
+
+    let state = tempfile::tempdir().unwrap();
+    for (at, root) in roots.into_iter().enumerate() {
+        let shown = exported_state(root);
+        let units = shown["run"]["units"].as_array().unwrap().iter();
+        let units: Vec<_> = units.map(|unit| unit["id"].clone()).collect();
+        assert_eq!(units, [format!("u-{at}")], "clone {at}");
+        let decision = a_decision(&format!("d-{at}")).to_string();
+        let envs = [("XDG_STATE_HOME", state.path().to_str().unwrap())];
+        run_rigger_envs_ok(root, &["emit", "DecisionMade", &decision], &envs);
+    }
+    let entries = registry_entries(state.path()).into_iter();
+    let mut registered: Vec<_> = entries.map(|(_, at)| (at.root, at.store)).collect();
+    registered.sort_by(|a, b| a.0.cmp(&b.0));
+    let path = two.record().display().to_string();
+    let store = rigger::registry::StoreIdentity::Local { path };
+    let mut expected = roots.map(|root| (clone_at(root).0, store.clone()));
+    expected.sort_by(|a, b| a.0.cmp(&b.0));
+    assert_eq!(registered, expected);
+
+    let polled = || run_rigger_ok(roots[0], &["status", "--line"]);
+    let before = polled();
+    run_rigger_ok(roots[1], &["hold", "--reason", "look"]);
+    assert_eq!(polled(), before, "the other clone's status");
+    let held = read_run_events(two.shared.path()).pop().unwrap();
+    let clone = clone_at(roots[1]).0;
+    assert_eq!((&*held.type_, &held.meta["clone"]), ("RunHeld", &clone));
     two.assert_none_of_their_own();
 }
 
@@ -482,4 +604,54 @@ fn of_two_clones_starting_under_one_scratch_root_at_once_one_is_refused() {
     let refusal = scratch_of_another_clone("rigger run", roots[second], &there, scratch.path());
     let (_, err, ok) = &told[second];
     assert_eq!(failure_line(*ok, err), Some(refusal), "{err}");
+}
+
+/// THE SCRATCH ROOT A COMMITTED WORKFLOW NAMES (criterion 4): given two clones of one repository side by
+/// side, whose one committed workflow names a scratch root by its whole path, or by a path from the
+/// clone that is one directory for both, or names none, when each starts with no root in its
+/// environment, then the second is refused, naming both, where the root is one, and starts where each
+/// clone has its own.
+#[test]
+fn clones_whose_committed_workflow_names_one_scratch_root_do_not_both_start_under_it() {
+    let rows = [
+        (Some("{beside}/scratch"), "{beside}/scratch"),
+        (Some("../scratch"), "{second}/../scratch"),
+        (None, ""),
+    ];
+    for (workdir, resolved) in rows {
+        let origin = a_clone();
+        let beside = tempfile::tempdir().unwrap();
+        let [first, second] = ["first", "second"].map(|name| beside.path().join(name));
+        let written = |text: &str| {
+            text.replace("{beside}", beside.path().to_str().unwrap())
+                .replace("{second}", second.to_str().unwrap())
+        };
+        if let Some(workdir) = workdir {
+            let named = format!("workdir: \"{}\"", written(workdir));
+            declare_default(origin.path(), &named);
+        }
+        git_ok(origin.path(), &["add", "-f", "-A"]);
+        git_ok_with_identity(origin.path(), &["commit", "-q", "-m", "the project"]);
+        let from = origin.path().to_str().unwrap();
+        for clone in [&first, &second] {
+            git_ok(
+                beside.path(),
+                &["clone", "-q", from, clone.to_str().unwrap()],
+            );
+        }
+
+        let started = run_rigger(&first, &["run", SPECS[0]]);
+        assert_stopped_at_the_grounder(&started, "the first clone's start");
+        let answer = run_rigger(&second, &["run", SPECS[1]]);
+
+        if workdir.is_none() {
+            assert_stopped_at_the_grounder(&answer, "the second clone's start under its own root");
+            continue;
+        }
+        let (_, err, ok) = answer;
+        let (there, root) = (clone_at(&first).0, PathBuf::from(written(resolved)));
+        let refusal = scratch_of_another_clone("rigger run", &second, &there, &root);
+        assert_eq!(failure_line(ok, &err), Some(refusal), "{workdir:?}: {err}");
+        assert!(!rigger_file(&second, "events.db").exists(), "{workdir:?}");
+    }
 }
