@@ -136,9 +136,11 @@ fn the_committed_reset_store_skill_describes_the_derived_reset_as_the_delete() {
              delete once the graph it rebuilds is in place. Every other event - every decision, \
              finding, lesson, gate verdict, the whole run history - survives byte-for-byte. The \
              delete runs on the embedded sqlite backend only, and it refuses (unless overridden \
-             with `--force-live`) while a run is live against the store. Once the delete has run \
-             it removes the code store's facts memo (a cache reads refill); a refused \
-             `--derived` removes nothing.",
+             with `--force-live`) while a driver is at work on the store or any run on the record \
+             is live, whichever clone started it: an unfinished run whose driver died refuses it \
+             too, until the run is done, its clone starts another or its clone is gone. Once the \
+             delete has run it removes the code store's facts memo (a cache reads refill); a \
+             refused `--derived` removes nothing.",
             "Never touch `events.db`, `graph.db`, or `progress.db` with raw SQL, `rm`, or any tool \
              outside `rigger reset`. The event log is append-only truth: a hand-edit or a \
              hand-deleted row can desync the graph from the log in ways `rigger reset \

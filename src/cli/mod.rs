@@ -13296,6 +13296,42 @@ mod tests {
         assert!(baseline_run_slice(&[], "latest").is_none(), "empty stream");
     }
 
+    /// A CLONE THAT IS GONE (spec 215): given the path and the host a run's start names, then its clone
+    /// is gone only where that host is this machine and nothing stands at the path: one on another
+    /// host, and one whose path this machine cannot ask about, stand.
+    #[test]
+    fn a_clone_is_gone_only_where_its_own_host_finds_nothing_at_its_path() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("a-file");
+        write_file(&file, b"");
+        let here = rigger_process::host::host_name();
+        let elsewhere = format!("not-{here}");
+        let rows = [
+            (
+                "a clone that stands",
+                dir.path().to_path_buf(),
+                &here,
+                false,
+            ),
+            ("nothing at its path", dir.path().join("gone"), &here, true),
+            (
+                "nothing here at another host's path",
+                dir.path().join("gone"),
+                &elsewhere,
+                false,
+            ),
+            (
+                "a path that cannot be asked",
+                file.join("under"),
+                &here,
+                false,
+            ),
+        ];
+        for (case, path, host, gone) in rows {
+            assert_eq!(clone_is_gone(path.to_str().unwrap(), host), gone, "{case}");
+        }
+    }
+
     /// THE JUDGE (spec 163): an item's judged tip is answered only for a done run whose recorded
     /// base resolves, names no item and holds the item's work; every other arm answers why the
     /// item is kept, in git's words where git refused.
@@ -13355,6 +13391,28 @@ mod tests {
         early_open[1] =
             crate::test_support::ev(ledger::TYPE_UNIT_STARTED, r#"{"id":"u0","agent":"worker"}"#);
         early_open.extend(run("specs/landed.md", "main"));
+        // The item's run, its unit open, among the records of another clone's run, whose unit of the
+        // same name landed after the item's run started.
+        let [mine, theirs] = [("r1", "specs/x.md"), ("r2", "specs/y.md")].map(|(run, spec)| {
+            let clone = format!("/work/{run}");
+            crate::test_support::item_run(run, spec, "main", true)
+                .into_iter()
+                .map(|event| crate::test_support::of_run(event, run, &clone))
+                .collect::<Vec<Event>>()
+        });
+        let among_anothers = vec![
+            theirs[0].clone(),
+            mine[0].clone(),
+            theirs[1].clone(),
+            mine[1].clone(),
+            theirs[2].clone(),
+        ];
+        // The item's done run, its landing recorded after another clone's run started.
+        let landed = run("specs/landed.md", "main")
+            .into_iter()
+            .map(|event| crate::test_support::of_run(event, "r1", "/work/r1"));
+        let mut landed_among_anothers: Vec<Event> = landed.collect();
+        landed_among_anothers.insert(2, theirs[0].clone());
         // (row, desk, item, events, the answer)
         type Row<'a> = (
             &'a str,
@@ -13430,6 +13488,20 @@ mod tests {
                 "rigger/item/x",
                 redone,
                 Err("run r2 is not done".into()),
+            ),
+            (
+                "an open run among another clone's landing of a unit of the same name",
+                desk,
+                "rigger/item/x",
+                among_anothers,
+                Err("run r1 is not done".into()),
+            ),
+            (
+                "a done run whose landing follows another clone's start",
+                desk,
+                "rigger/item/landed",
+                landed_among_anothers,
+                Ok(main.clone()),
             ),
             (
                 "an item with no branch",

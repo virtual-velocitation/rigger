@@ -72,6 +72,7 @@ use common::cli::named_marker_age;
 use common::cli::no_progress;
 use common::cli::one_unanswered_spawn;
 use common::cli::pin_identity;
+use common::cli::provenance_nodes;
 use common::cli::read_run_events;
 use common::cli::refusal_line;
 use common::cli::refused_derived_reset;
@@ -4794,25 +4795,6 @@ fn a_failed_fold_into_an_in_memory_graph_marks_nothing_owed_and_the_next_batch_f
     );
     good.position = 2;
     common::fixtures::folds(&graph, &[good]);
-}
-
-/// The decision, finding and lesson node ids the `graph.db` of `root` holds, sorted.
-fn provenance_nodes(root: &Path) -> Vec<String> {
-    let graph = rigger::contextgraph::sqlite::Projector::open(
-        rigger_file(root, "graph.db").to_str().unwrap(),
-        &run_stream_identity(root),
-    )
-    .unwrap();
-    let mut ids: Vec<String> = graph
-        .whole()
-        .unwrap()
-        .nodes
-        .into_iter()
-        .filter(|n| ["decision", "finding", "lesson"].contains(&n.kind.as_str()))
-        .map(|n| n.id)
-        .collect();
-    ids.sort();
-    ids
 }
 
 /// Given a log holding a closed run's decision and finding, a lesson, a closed-run decision that

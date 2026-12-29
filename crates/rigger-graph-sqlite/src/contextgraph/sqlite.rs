@@ -5595,11 +5595,14 @@ mod tests {
     /// it applies the run-closure prune to a copy of the shadow, deriving the drop set and the edge
     /// boundary from the run attribution it gathered in the same ordered pass - a closed run's and
     /// a pre-boundary decision or finding is dropped, a lesson and an id the active run reuses are
-    /// kept - and a rebuild interrupted after its first batch resumes to the very same graph.
+    /// kept, and of two clones' runs interleaved on one log (spec 215) each clone's newest keeps
+    /// what it recorded - and a rebuild interrupted after its first batch resumes to the very same
+    /// graph.
     #[test]
     fn a_rebuild_applies_the_run_closure_prune_before_its_swap_even_when_resumed() {
+        use crate::test_support::of_run;
         use rigger_domain::run::{superseded_edge_boundary, superseded_graph_nodes};
-        let log = [
+        let one_after_another = vec![
             decision_at("d-pre", "p.rs", 1),
             run_started_at("r1", 2),
             decision_at("d-dead", "a.rs", 3),
@@ -5614,50 +5617,65 @@ mod tests {
             decision_at("d-live", "b.rs", 8),
             decision_at("shared", "s.rs", 9),
         ];
-        let live = Projector::open(":memory:", "test").unwrap();
-        crate::test_support::folds(&live, &log);
-        live.prune(
-            &superseded_graph_nodes(&log),
-            superseded_edge_boundary(&log),
-        )
-        .unwrap();
-        let expected = vec!["d-live".to_string(), "l1".to_string(), "shared".to_string()];
-        assert_eq!(provenance(&live), expected, "what reset --runs leaves");
+        let interleaved = vec![
+            of_run(run_started_at("a-1", 1), "a-1", "/a"),
+            of_run(run_started_at("b-1", 2), "b-1", "/b"),
+            of_run(decision_at("d-a1", "a.rs", 3), "a-1", "/a"),
+            of_run(decision_at("d-b1", "b.rs", 4), "b-1", "/b"),
+            of_run(run_started_at("a-2", 5), "a-2", "/a"),
+            of_run(decision_at("d-b1-later", "b.rs", 6), "b-1", "/b"),
+            of_run(decision_at("d-a1-later", "a.rs", 7), "a-1", "/a"),
+            of_run(decision_at("d-a2", "a.rs", 8), "a-2", "/a"),
+        ];
+        for (log, left) in [
+            (one_after_another, ["d-live", "l1", "shared"]),
+            (interleaved, ["d-a2", "d-b1", "d-b1-later"]),
+        ] {
+            let live = Projector::open(":memory:", "test").unwrap();
+            crate::test_support::folds(&live, &log);
+            live.prune(
+                &superseded_graph_nodes(&log),
+                superseded_edge_boundary(&log),
+            )
+            .unwrap();
+            let expected = crate::test_support::owned_ids(&left);
+            assert_eq!(provenance(&live), expected, "what reset --runs leaves");
 
-        let dir = tempfile::tempdir().unwrap();
-        let whole = dir.path().join("whole.db");
-        let whole = whole.to_str().unwrap();
-        drop(Projector::open(whole, "test").unwrap());
-        rebuild_in_batches(whole, &log, 2, &mut Vec::new()).unwrap();
+            let dir = tempfile::tempdir().unwrap();
+            let whole = dir.path().join("whole.db");
+            let whole = whole.to_str().unwrap();
+            drop(Projector::open(whole, "test").unwrap());
+            rebuild_in_batches(whole, &log, 2, &mut Vec::new()).unwrap();
 
-        let resumed = dir.path().join("resumed.db");
-        let resumed = resumed.to_str().unwrap();
-        drop(Projector::open(resumed, "test").unwrap());
-        let interrupted = Projector::open(resumed, "test").unwrap().rebuild(
-            &locked(resumed),
-            true,
-            &mut |after, sink| {
-                let first = stream_past(&log, after, 2, sink);
-                first.and(Err(Error(FIRST_BATCH_INTERRUPTED.to_string())))
-            },
-            &mut |_| {},
-        );
-        assert!(interrupted.is_err(), "the first rebuild is interrupted");
-        rebuild_in_batches(resumed, &log, 2, &mut Vec::new()).unwrap();
+            let resumed = dir.path().join("resumed.db");
+            let resumed = resumed.to_str().unwrap();
+            drop(Projector::open(resumed, "test").unwrap());
+            let interrupted = Projector::open(resumed, "test").unwrap().rebuild(
+                &locked(resumed),
+                true,
+                &mut |after, sink| {
+                    let first = stream_past(&log, after, 2, sink);
+                    first.and(Err(Error(FIRST_BATCH_INTERRUPTED.to_string())))
+                },
+                &mut |_| {},
+            );
+            assert!(interrupted.is_err(), "the first rebuild is interrupted");
+            rebuild_in_batches(resumed, &log, 2, &mut Vec::new()).unwrap();
 
-        assert_eq!(
-            (
-                provenance(&Projector::open(whole, "test").unwrap()),
-                provenance(&Projector::open(resumed, "test").unwrap()),
-                crate::test_support::whole_json(&Projector::open(whole, "test").unwrap()),
-            ),
-            (
-                expected.clone(),
-                expected,
-                crate::test_support::whole_json(&live),
-            ),
-            "the rebuilt graph, whole or resumed, holds what reset --runs leaves, node and edge"
-        );
+            assert_eq!(
+                (
+                    provenance(&Projector::open(whole, "test").unwrap()),
+                    provenance(&Projector::open(resumed, "test").unwrap()),
+                    crate::test_support::whole_json(&Projector::open(whole, "test").unwrap()),
+                ),
+                (
+                    expected.clone(),
+                    expected,
+                    crate::test_support::whole_json(&live),
+                ),
+                "the rebuilt graph, whole or resumed, holds what reset --runs leaves, node and edge"
+            );
+        }
     }
 
     /// The decision, finding and lesson node ids `p` holds, sorted.
@@ -7393,8 +7411,8 @@ mod tests {
     /// resumed, cause or not, when it holds the run attribution it gathered under the current fold
     /// rule from the log the rebuild folds - its cursor recorded beside that log, or carrying no
     /// cursor, as a binary before the cursor left it - and replaced otherwise: one folded under an
-    /// older or a newer rule, one without that attribution, one whose rebuild state was never
-    /// opened, or one whose cursor was recorded beside another log or beside none (spec 124, A LOG
+    /// older or a newer rule, one without that attribution or whose attribution does not say whose
+    /// each record is, one whose rebuild state was never opened, or one whose cursor was recorded beside another log or beside none (spec 124, A LOG
     /// SWITCHED UNDER A STANDING GRAPH). Asking makes no shadow and leaves a standing one byte for
     /// byte.
     #[test]
@@ -7412,7 +7430,7 @@ mod tests {
         // The graph file at `path` with nothing standing beside it.
         fn nothing_stands(_: &str) {}
         // Each case: what stands, the `owed` it is asked with, and whether the pay starts fresh.
-        let cases: [(&str, Stand, bool, bool); 15] = [
+        let cases: [(&str, Stand, bool, bool); 16] = [
             ("nothing owed", nothing_stands, false, false),
             ("a cause the caller owes", nothing_stands, true, true),
             (
@@ -7493,6 +7511,17 @@ mod tests {
                 |path| {
                     a_resumable_shadow(path);
                     drop_the_gathered_attribution(&shadow_of(path))
+                },
+                false,
+                true,
+            ),
+            (
+                "a shadow whose run attribution an older binary gathered, saying whose no record is",
+                |path| {
+                    a_resumable_shadow(path);
+                    connection_to(&shadow_of(path))
+                        .execute_batch("ALTER TABLE rebuild_run_closure DROP COLUMN meta")
+                        .unwrap()
                 },
                 false,
                 true,

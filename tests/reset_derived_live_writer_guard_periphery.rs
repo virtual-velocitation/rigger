@@ -9,13 +9,15 @@
 //! compact while run machinery is live, naming what is live, unless the operator explicitly
 //! overrides with `--force-live`.
 //!
-//! THE GUARD READS LIVENESS (spec 101): a run is live when a `rigger run` holds the step lock,
-//! when an in-flight spawn's liveness marker is younger than that spawn's wall-clock bound, or
+//! THE GUARD READS LIVENESS (spec 101): a driver is at work when a `rigger run` holds the step
+//! lock, when an in-flight spawn's liveness marker is younger than that spawn's wall-clock bound, or
 //! when a DRIVER registration for this store is younger than the idle window - every `rigger run`
 //! registers as one, a courier's discovery refresh never does. A spawn is in flight until a real
-//! result is recorded for it: its liveness fault does not end it. Unit terminality is not a liveness signal: a run whose driver died leaves its units
-//! non-terminal forever, and that run - the one whose bloat most needs the compaction - must not
-//! need `--force-live` to get it.
+//! result is recorded for it: its liveness fault does not end it. A run whose start names its clone
+//! also holds the reset back for as long as it is live, its driver alive or dead (spec 215). The runs
+//! seeded here are from before the stamps, which this guard judges by their driver alone: unit
+//! terminality is not one of its signals, so a run whose driver died, its units non-terminal
+//! forever, needs no `--force-live`.
 //!
 //! These tests drive the COMPILED binary against a real `.rigger/events.db`, because the
 //! criterion is an operator-facing refusal whose observable effects are the command's exit
@@ -27,7 +29,8 @@
 //!     window and read where the run writes it (the scratch root read fail-closed), a liveness
 //!     fault that does not end a spawn, the operator's way past an unbounded spawn, and the help
 //!     and skills that state the definition.
-//!   - NOT OWNED: the `--derived` prune's own selection/report/reclamation mechanics (spec 60,
+//!   - NOT OWNED: the refusal of a run whose start names its clone
+//!     (`tests/reset_two_clones_periphery.rs`), the `--derived` prune's own selection/report/reclamation mechanics (spec 60,
 //!     criterion 5 - `tests/reset_derived_compaction*.rs`), the append-time assertion (spec 71,
 //!     criterion 1), and the validate advisory (spec 71, criterion 3).
 
@@ -187,7 +190,7 @@ rigger::test_cases! {
 // The definition (spec 101, criterion 5): the guard reads liveness, never unit terminality
 // ---------------------------------------------------------------------------------------
 
-/// The run a dead driver leaves behind: every unit non-terminal. `a` is mid-spawn (requested,
+/// The run a dead driver leaves behind, from before the stamps: every unit non-terminal. `a` is mid-spawn (requested,
 /// never answered) with a 300 s wall-clock bound, `b` sits between spawn rounds (its spawn
 /// answered, a marker it touched moments before answering still on disk), and `c` was parked
 /// but no worker ever touched its marker.
@@ -1206,9 +1209,9 @@ fn an_unbounded_spawn_holds_the_run_live_until_the_operator_records_its_result()
 
 /// Given the operator reads the binary's help or rigger's rendered skills, then each states the
 /// liveness definition this criterion owns - a held step lock, an in-flight spawn's marker inside
-/// its wall-clock bound, a driver registration's heartbeat inside the idle window - and that a
-/// dead driver's run is not live; none still reads unit terminality or a bare unanswered spawn as
-/// live.
+/// its wall-clock bound, a driver registration's heartbeat inside the idle window - and that any live
+/// run on the record refuses the derived reset, its driver alive or dead; none reads a bare
+/// unanswered spawn as a driver at work.
 #[test]
 fn the_help_and_the_rendered_skills_state_that_the_guard_reads_liveness() {
     let dir = temp_store_project();
@@ -1220,9 +1223,10 @@ fn the_help_and_the_rendered_skills_state_that_the_guard_reads_liveness() {
     let help = normalize_ws(&format!("{err}{out}"));
     assert!(
         help.contains(
-            "Refuses while the run is live (a held step lock, an in-flight spawn's marker inside \
-             its wall-clock bound, or a driver registration's heartbeat inside the idle window), \
-             naming what is live (a dead driver's run is not)"
+            "Refuses while a driver is at work here (a held step lock, an in-flight spawn's marker \
+             inside its wall-clock bound, or a driver registration's heartbeat inside the idle \
+             window) or any run on the record is live, its driver alive or dead (until it is done, \
+             its clone starts another or its clone is gone), naming what it found"
         ),
         "the --derived help must state the liveness definition; got {help:?}"
     );
@@ -1323,13 +1327,16 @@ fn the_help_and_the_rendered_skills_state_that_the_guard_reads_liveness() {
     let using = skill("using-rigger");
     assert!(
         using.contains(
-            "it refuses while the run is live - a `rigger run` holds its lock, an in-flight \
-             spawn (one with no recorded result, or only its liveness fault) has a \
-             liveness marker younger than its wall-clock bound, or a driver registration for this \
-             store has a heartbeat inside the idle window - naming what it found. A run whose \
-             driver died is not live: units it left non-terminal never block the compaction, a \
-             spawn with no marker never does, and an in-flight spawn stops blocking once its \
-             marker outlives the spawn's bound or a real result is recorded for it. An unbounded \
+            "it refuses, naming what it found, while a driver is at work - a `rigger run` holds \
+             its lock, an in-flight spawn (one with no recorded result, or only its liveness \
+             fault) has a liveness marker younger than its wall-clock bound, or a driver \
+             registration for this store has a heartbeat inside the idle window - and while any \
+             run on the record is live, whichever clone started it and its driver alive or dead: \
+             until it is done, its clone starts another or its clone is gone. A run recorded \
+             before runs named their clone is judged by its driver alone: units it left \
+             non-terminal never block the compaction. A spawn with no marker never does, and an \
+             in-flight spawn stops blocking once its marker outlives the spawn's bound or a real \
+             result is recorded for it. An unbounded \
              spawn's marker never outlives its bound, so record that spawn's result to end it. \
              Every `rigger run` registers as the run's driver, so the last run's stamp counts \
              as a live driver for the idle window; a courier's (`emit`, \

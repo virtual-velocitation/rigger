@@ -78,6 +78,7 @@ fn is_done(events: &[Event], run: &str) -> bool {
 mod tests {
     use super::super::stamp::{META_CLONE, META_HOST};
     use super::*;
+    use crate::eventstore::Position;
     use crate::run::{RunStarted, META_RUN_ID};
     use crate::test_support::{ev, run_started};
 
@@ -333,5 +334,151 @@ mod tests {
         assert_eq!(own_records(&log, &at("/work/c")), []);
         let before_any = [u1("UnitStarted"), u1("UnitIntegrated")];
         assert_eq!(own_records(&before_any, &at(A)), before_any);
+    }
+
+    /// A row of the table below: the case, the log, the clone gone from this machine, and the places,
+    /// from 1, of the rows a reset moves, none where it has nothing to judge.
+    type Moved<'a> = (&'a str, Vec<Event>, &'a str, Option<&'a [Position]>);
+
+    /// WHAT A RESET MOVES (spec 215): given a log in which each clone started its runs, when the rows
+    /// a reset moves are chosen, then they are the rows of every run but each clone's newest, live or
+    /// done, wherever they stand below the newest start; a record of no run goes once every run kept
+    /// started after it; a clone gone from this machine keeps none; and a log from before the stamps
+    /// gives up what stands before its newest start.
+    #[test]
+    fn a_reset_moves_the_rows_of_ended_runs_alone_wherever_they_stand() {
+        let any = || u1("Any");
+        let rows: [Moved; 13] = [
+            ("no run", vec![any(), of("a-1", A, any())], "", None),
+            (
+                "one from before the stamps",
+                vec![any(), old_start("old"), any()],
+                "",
+                Some(&[1]),
+            ),
+            (
+                "two from before the stamps",
+                vec![any(), old_start("old"), any(), old_start("newer"), any()],
+                "",
+                Some(&[1, 2, 3]),
+            ),
+            (
+                "one from before the stamps started twice",
+                vec![
+                    old_start("old"),
+                    old_start("newer"),
+                    any(),
+                    old_start("newer"),
+                    any(),
+                ],
+                "",
+                Some(&[1]),
+            ),
+            (
+                "one of each clone, both at work",
+                vec![
+                    start("a-1", A),
+                    start("b-1", B),
+                    of("a-1", A, any()),
+                    of("b-1", B, any()),
+                ],
+                "",
+                Some(&[]),
+            ),
+            (
+                "a clone's next, another's interleaved with the one before",
+                vec![
+                    start("a-1", A),
+                    start("b-1", B),
+                    of("a-1", A, any()),
+                    of("b-1", B, any()),
+                    start("a-2", A),
+                    of("b-1", B, any()),
+                    of("a-2", A, any()),
+                    of("a-1", A, any()),
+                ],
+                "",
+                Some(&[1, 3]),
+            ),
+            (
+                "another clone's run done",
+                vec![
+                    start("a-1", A),
+                    of("a-1", A, u1("UnitStarted")),
+                    of("a-1", A, u1("UnitIntegrated")),
+                    start("b-1", B),
+                ],
+                "",
+                Some(&[]),
+            ),
+            (
+                "the project's own records about two kept runs",
+                vec![
+                    from(any(), B, "host"),
+                    start("a-1", A),
+                    from(any(), B, "host"),
+                    start("b-1", B),
+                    from(any(), A, "host"),
+                ],
+                "",
+                Some(&[1]),
+            ),
+            (
+                "the project's own record before the one kept run",
+                vec![start("a-1", A), from(any(), A, "host"), start("a-2", A)],
+                "",
+                Some(&[1, 2]),
+            ),
+            (
+                "a stamped run after one from before the stamps",
+                vec![old_start("old"), any(), start("a-1", A), any()],
+                "",
+                Some(&[1, 2]),
+            ),
+            (
+                "one from before the stamps after a stamped run",
+                vec![
+                    start("a-1", A),
+                    old_start("old"),
+                    of("a-1", A, any()),
+                    any(),
+                    of("a-1", A, any()),
+                ],
+                "",
+                Some(&[]),
+            ),
+            (
+                "a clone that is gone",
+                vec![
+                    start("a-1", A),
+                    of("a-1", A, any()),
+                    start("b-1", B),
+                    of("b-1", B, any()),
+                ],
+                A,
+                Some(&[1, 2]),
+            ),
+            (
+                "the newest run's clone gone",
+                vec![
+                    start("b-1", B),
+                    start("a-1", A),
+                    of("b-1", B, any()),
+                    of("a-1", A, any()),
+                ],
+                A,
+                Some(&[]),
+            ),
+        ];
+        for (case, mut log, gone, moved) in rows {
+            for (event, place) in log.iter_mut().zip(1..) {
+                event.position = place;
+            }
+            assert_eq!(
+                ended_rows(&log, |clone, host| (clone, host) == (gone, "host")).as_deref(),
+                moved,
+                "{case}"
+            );
+        }
     }
 }

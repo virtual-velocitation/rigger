@@ -433,6 +433,50 @@ mod tests {
         }
     }
 
+    /// AN ID ANOTHER CLONE'S RUN HOLDS IS HELD (spec 215): given two clones' runs interleaved on one
+    /// log, when an agent of the newest run emits under an id, then it is refused while a record of
+    /// the other clone's newest run holds it, though that run started before the newest, and passes
+    /// once that clone has started another run.
+    #[test]
+    fn an_id_a_record_of_another_clones_newest_run_holds_is_refused() {
+        use crate::test_support::{of_run, run_started};
+        let start = |run: &str, clone: &str| of_run(run_started(run, &[]), run, clone);
+        let decided = |spawn: &str| {
+            Event::new(
+                TYPE_DECISION_MADE,
+                br#"{"id":"d-x","summary":"s"}"#.to_vec(),
+            )
+            .with_meta(META_SPAWN, spawn)
+        };
+        let theirs = of_run(decided("u1/implementer#0"), "a-1", "/a");
+        let log = |starts: Vec<Event>| {
+            let mut events = vec![start("a-1", "/a"), theirs.clone()];
+            events.extend(starts);
+            crate::test_support::HandBuiltLog::new("run", events)
+        };
+        let ours = of_run(decided("u1/adversary#0"), "b-1", "/b");
+        assert_eq!(
+            [
+                check_emit(&log(vec![start("b-1", "/b")]), "run", &ours),
+                check_emit(
+                    &log(vec![start("a-2", "/a"), start("b-1", "/b")]),
+                    "run",
+                    &ours
+                ),
+            ],
+            [
+                Err(
+                    "refusing to emit DecisionMade \"d-x\" as u1/adversary: the DecisionMade at \
+                     position 2, recorded by u1/implementer, holds that id, and the graph keeps \
+                     one record per id, so this one would hide it. Pick a new id; a DecisionMade \
+                     that replaces that record names it in `supersedes`."
+                        .to_string()
+                ),
+                Ok(()),
+            ]
+        );
+    }
+
     /// A finding's sign-off mark is a bool: one carrying it, true or false, passes, and one whose
     /// mark is any other value is refused naming the field, so no mistyped mark lands a finding
     /// the peers read cannot decode.

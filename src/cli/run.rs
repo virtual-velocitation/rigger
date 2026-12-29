@@ -3817,7 +3817,12 @@ mod tests {
                         .unwrap()
                         .position;
                     let moved = backend
-                        .archive_episodes(archive.to_str().unwrap(), "proj", conductor::STREAM, cut)
+                        .archive_episodes(
+                            archive.to_str().unwrap(),
+                            "proj",
+                            conductor::STREAM,
+                            &(0..cut).collect::<Vec<_>>(),
+                        )
                         .unwrap();
                     assert_eq!(
                         (moved.moved, moved.due),

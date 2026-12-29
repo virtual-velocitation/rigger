@@ -21521,14 +21521,15 @@ fn stats_and_replay_answer_the_same() {
     );
 
     let log = read_run_events(root);
-    let cut = rigger::run::episode_cut(&log).expect("two runs started");
+    let ended = rigger::run::live::ended_rows(&log, |_, _| false).expect("two runs started");
     let due = log
         .iter()
         .filter(|e| {
-            e.position < cut && rigger::retention::EPISODIC_TYPES.contains(&e.type_.as_str())
+            ended.contains(&e.position)
+                && rigger::retention::EPISODIC_TYPES.contains(&e.type_.as_str())
         })
         .count();
-    assert!(due > 0, "the first run holds episodic rows below the cut");
+    assert!(due > 0, "the first run holds episodic rows");
     let (out, _) = reset("the first reset");
     assert!(
         out.lines().any(|l| l == common::episodes::moved(due, due)),

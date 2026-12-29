@@ -765,56 +765,6 @@ mod tests {
         .unwrap()
     }
 
-    /// The episode cut (spec 143, THE CUT) reads positions alone: the current run is the id of
-    /// the highest-position `RunStarted`, and the cut is the lowest position of that id's starts,
-    /// wherever the slice order puts them; no `RunStarted` answers `None`.
-    #[test]
-    fn episode_cut_is_the_current_runs_first_start() {
-        let at = |run: &str, position: Position| {
-            let mut e = if run.is_empty() {
-                Event::new(TYPE_DECISION_MADE, b"{}".to_vec())
-            } else {
-                run_started(run, &[])
-            };
-            e.position = position;
-            e
-        };
-        let cases: [(&str, Vec<Event>, Option<Position>); 6] = [
-            ("no RunStarted", vec![at("", 1), at("", 2)], None),
-            ("one run", vec![at("", 1), at("r1", 5), at("", 6)], Some(5)),
-            (
-                "three runs",
-                vec![
-                    at("r1", 1),
-                    at("", 2),
-                    at("r2", 4),
-                    at("", 5),
-                    at("r3", 7),
-                    at("", 8),
-                ],
-                Some(7),
-            ),
-            (
-                "the current id started twice, in revision order",
-                vec![at("r1", 1), at("r3", 3), at("", 4), at("r3", 8), at("", 9)],
-                Some(3),
-            ),
-            (
-                "the current id started twice, out of revision order",
-                vec![at("r3", 10), at("r3", 6), at("r2", 4), at("", 11)],
-                Some(6),
-            ),
-            (
-                "the current id started before another run",
-                vec![at("r3", 2), at("", 3), at("r2", 5), at("r3", 9)],
-                Some(2),
-            ),
-        ];
-        for (case, events, cut) in cases {
-            assert_eq!(episode_cut(&events), cut, "{case}");
-        }
-    }
-
     /// The terminal-for-adoption rule (spec 112, *Relaunch*): a latest run whose plan-critique
     /// gate stopped on a spec defect - a unit escalated with a reason, still escalated in the
     /// fold of the run's slice - is never adopted by a command naming a spec, which begins a new
@@ -942,9 +892,9 @@ mod tests {
 
         let attr = run_attribution(&events);
 
-        // Pre-boundary decision/finding => PreBoundary (dead-run noise, belongs to no run).
-        assert_eq!(attr.get(&0), Some(&RunOf::PreBoundary));
-        assert_eq!(attr.get(&1), Some(&RunOf::PreBoundary));
+        // Pre-boundary decision/finding => NoRun (dead-run noise, belongs to no run).
+        assert_eq!(attr.get(&0), Some(&RunOf::NoRun));
+        assert_eq!(attr.get(&1), Some(&RunOf::NoRun));
         // A lesson is exempt regardless of position - even a pre-boundary one is Lesson.
         assert_eq!(attr.get(&2), Some(&RunOf::Lesson));
         // r1's decision and finding are attributed to r1's window.
@@ -973,22 +923,22 @@ mod tests {
         // The not-active => historical rule the prune reuses: with r2 the active run, r2's
         // decision is live and r1's is historical; a lesson is never "live" (kept
         // by its own exempt rule) and a pre-boundary node never matches the active run.
-        let active = current_run_id(&events);
-        assert_eq!(active.as_deref(), Some("r2"));
+        let kept = live::kept(&events, |_, _| false);
+        assert_eq!(current_run_id(&events).as_deref(), Some("r2"));
         assert!(
-            attr[&9].is_live(active.as_deref()),
+            attr[&9].is_live(9, kept.as_ref()),
             "active-run decision is live"
         );
         assert!(
-            !attr[&4].is_live(active.as_deref()),
+            !attr[&4].is_live(4, kept.as_ref()),
             "superseded-run decision is historical"
         );
         assert!(
-            !attr[&10].is_live(active.as_deref()),
+            !attr[&10].is_live(10, kept.as_ref()),
             "a lesson is exempt, not live"
         );
         assert!(
-            !attr[&0].is_live(active.as_deref()),
+            !attr[&0].is_live(0, kept.as_ref()),
             "a pre-boundary node is historical"
         );
     }
@@ -1108,19 +1058,84 @@ mod tests {
     #[test]
     fn a_pre_boundary_node_is_live_exactly_while_no_run_is_active() {
         let run = RunOf::Run("r1".to_string());
+        let active = |run: &str| live::kept(&[lesson("l"), run_started(run, &[])], |_, _| false);
+        let (r1, r2) = (active("r1"), active("r2"));
         assert_eq!(
             [
-                RunOf::PreBoundary.is_live(None),
-                RunOf::PreBoundary.is_live(Some("r1")),
-                run.is_live(Some("r1")),
-                run.is_live(Some("r2")),
-                run.is_live(None),
-                RunOf::Lesson.is_live(None),
-                RunOf::Lesson.is_live(Some("r1")),
+                RunOf::NoRun.is_live(0, None),
+                RunOf::NoRun.is_live(0, r1.as_ref()),
+                RunOf::NoRun.is_live(1, r1.as_ref()),
+                run.is_live(0, r1.as_ref()),
+                run.is_live(1, r2.as_ref()),
+                RunOf::Lesson.is_live(0, None),
+                RunOf::Lesson.is_live(1, r1.as_ref()),
             ],
-            [true, false, true, false, false, false, false],
+            [true, false, true, true, false, false, false],
             "live before any run, historical once one is active"
         );
+    }
+
+    /// EACH CLONE'S NEWEST RUN KEEPS ITS RECORDS (spec 215): given two clones' runs interleaved on one
+    /// log, one of them followed by its clone's next, when the graph's prune is derived, then it drops
+    /// the records of the run that was followed and what was recorded before every kept run, wherever
+    /// they stand; it keeps each kept run's, whichever start stands before them, and the project's own
+    /// made since the first of them started; the edge boundary is that first start; an id is held by
+    /// the records it keeps alone; and the types the rule reads answer the same without the rest.
+    #[test]
+    fn each_clones_newest_run_keeps_its_records_whichever_start_stands_before_them() {
+        use crate::test_support::of_run;
+        let start = |run: &str, clone: &str| of_run(run_started(run, &[]), run, clone);
+        let mut log = vec![
+            decision("d-pre"),
+            start("a-1", "/a"),
+            start("b-1", "/b"),
+            of_run(decision("d-a1"), "a-1", "/a"),
+            of_run(decision("shared"), "a-1", "/a"),
+            of_run(lesson("l-a1"), "a-1", "/a"),
+            of_run(decision("d-b1"), "b-1", "/b"),
+            of_run(decision("d-ours"), "", "/a"),
+            ev("UnitStarted", r#"{"id":"u1"}"#),
+            start("a-2", "/a"),
+            of_run(finding("f-b1"), "b-1", "/b"),
+            of_run(finding("f-a1"), "a-1", "/a"),
+            of_run(decision("d-a2"), "a-2", "/a"),
+            of_run(decision("shared"), "b-1", "/b"),
+        ];
+        for (event, secs) in log.iter_mut().zip(1..) {
+            event.valid_from = std::time::UNIX_EPOCH + std::time::Duration::from_secs(secs);
+        }
+        let read: Vec<Event> = log
+            .iter()
+            .filter(|e| RUN_CLOSURE_TYPES.contains(&e.type_.as_str()))
+            .cloned()
+            .collect();
+        for (events, which) in [(&log, "the whole log"), (&read, "the types the rule reads")] {
+            assert_eq!(
+                (
+                    superseded_graph_nodes(events),
+                    superseded_edge_boundary(events)
+                ),
+                (
+                    ["d-a1", "d-pre", "f-a1"].map(String::from).to_vec(),
+                    Some(3_000_000_000)
+                ),
+                "{which}"
+            );
+        }
+        let held = [
+            ("d-pre", None),
+            ("d-a1", None),
+            ("f-a1", None),
+            ("shared", Some(13)),
+            ("l-a1", Some(5)),
+            ("d-b1", Some(6)),
+            ("d-ours", Some(7)),
+            ("f-b1", Some(10)),
+            ("d-a2", Some(12)),
+        ];
+        for (id, at) in held {
+            assert_eq!(kept_holder(&log, id), at.map(|at: usize| &log[at]), "{id}");
+        }
     }
 
     /// `body` is written as exactly `json`, every field by its decided name and in the decided

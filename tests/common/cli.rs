@@ -1219,6 +1219,25 @@ pub fn pin_identity(root: &Path, identity: &str) {
     std::fs::write(rigger_file(root, "project.id"), format!("{identity}\n")).unwrap();
 }
 
+/// The decision, finding and lesson node ids the `graph.db` of `root` holds, sorted.
+pub fn provenance_nodes(root: &Path) -> Vec<String> {
+    let graph = Projector::open(
+        rigger_file(root, "graph.db").to_str().unwrap(),
+        &run_stream_identity(root),
+    )
+    .unwrap();
+    let mut ids: Vec<String> = graph
+        .whole()
+        .unwrap()
+        .nodes
+        .into_iter()
+        .filter(|n| ["decision", "finding", "lesson"].contains(&n.kind.as_str()))
+        .map(|n| n.id)
+        .collect();
+    ids.sort();
+    ids
+}
+
 /// The fold rule a `graph.db` records (its `user_version`).
 pub fn user_version(db: &Path) -> i64 {
     super::fixtures::pragma_i64(db, "user_version")

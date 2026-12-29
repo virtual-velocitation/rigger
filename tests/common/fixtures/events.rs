@@ -1543,6 +1543,16 @@ pub fn run_started(run: &str, criteria: &[&str]) -> Event {
     .with_meta("run_id", run)
 }
 
+/// `event` as the run `run` of the clone at `clone` on this suite's one machine, `host`, appended
+/// it (spec 215); of no run, as the project's own, where `run` is empty.
+pub fn of_run(event: Event, run: &str, clone: &str) -> Event {
+    let event = event.with_meta("clone", clone).with_meta("host", "host");
+    if run.is_empty() {
+        return event;
+    }
+    event.with_meta("run_id", run)
+}
+
 /// A `RunStarted` carrying only its run id and the spec it names: what a reader of the current
 /// run's spec reads, with no criteria and no metadata.
 pub fn run_started_with_spec(spec: &str) -> Event {

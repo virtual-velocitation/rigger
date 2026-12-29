@@ -3,9 +3,10 @@
 //!
 //! The problem: a run's mechanics (its spawn requests, gate verdicts and the like) are read by no
 //! fold once the run is over, yet they stay in `.rigger/events.db` for ever and grow it run on run.
-//! With no driver alive, `reset --runs` moves every episodic row below the current run's first
-//! start to `.rigger/episodes.db` and reclaims the space they held, keeping every other row of
-//! the log; with a run live, or a server-backed log, it moves nothing and says why, and the prune
+//! With no driver alive, `reset --runs` moves every episodic row of the runs that ended to
+//! `.rigger/episodes.db` and reclaims the space they held, keeping every other row of the log. On
+//! the records from before the stamps that these seed, those are the rows below the newest run's
+//! start (spec 215; two clones' runs are `tests/reset_two_clones_periphery.rs`'s). With a run live, or a server-backed log, it moves nothing and says why, and the prune
 //! goes on either way. A move that stops says what state it left and ends the reset.
 //!
 //! These drive the COMPILED binary over the project [`common::episodes::seed_episodes`] seeds,
@@ -26,8 +27,8 @@ use rigger::run::TYPE_RUN_STARTED;
 /// The prune's own line with every digit run masked as `#` ([`masked`]).
 const PRUNE: &str = "reset --runs: pruned # dead-run node(s) and reclaimed # superseded edge(s) \
                      from the context graph, then compacted the graph file (reclaimed # byte(s) \
-                     on disk) - every lesson, the active run, and every live edge are preserved. \
-                     Besides the episode move, which prints its own lines, this prune deletes no \
+                     on disk) - every lesson, each clone's newest run, and every live edge are \
+                     preserved. Besides the episode move, which prints its own lines, this prune deletes no \
                      event from the log. The one other thing `rigger reset` writes there is the \
                      one-time identity migration it runs first: on a store still under the \
                      legacy basename namespace that renames its streams and records one \
@@ -119,7 +120,7 @@ enum Around {
     StepLock,
     /// `.rigger/episodes.db` is a directory, so the move cannot open it.
     ArchiveIsADirectory,
-    /// The log holds no `RunStarted`, so it has no cut and nothing is due.
+    /// The log holds no `RunStarted`, so no run has ended and nothing is judged.
     NoRun,
 }
 
@@ -302,17 +303,18 @@ fn reset_runs_keeps_a_server_logs_episodes() {
 
 /// The sentence `rigger --help`'s `reset --runs` entry says of the move, its lines joined.
 const HELP_MOVE: &str = "With no driver alive, on the embedded store, it moves the log's episodic \
-                         rows of every run before the current one to .rigger/episodes.db and \
-                         reclaims the space they held; rigger never deletes that file, so delete \
-                         it, with its -wal and -shm, once you no longer want those runs' \
-                         mechanics.";
+                         rows of every ended run, each but the newest of a clone that still \
+                         stands, to .rigger/episodes.db and reclaims the space they held; rigger \
+                         never deletes that file, so delete it, with its -wal and -shm, once you \
+                         no longer want those runs' mechanics.";
 
 /// The clause both skills say the move in, each going on in its own words.
 const MOVE: &str =
     "With no driver alive, on the embedded sqlite store, `rigger reset --runs` also \
-                    moves the event log's episodic rows of every run before the current one (spawn \
-                    requests, gate verdicts and the rest of a run's mechanics) from `events.db` to \
-                    `.rigger/episodes.db` and reclaims the space they held";
+                    moves the event log's episodic rows of every ended run, each but the newest of \
+                    a clone that still stands (spawn requests, gate verdicts and the rest of a \
+                    run's mechanics), from `events.db` to `.rigger/episodes.db` and reclaims the \
+                    space they held";
 
 /// The sentence both skills say what the move costs in, after the move's. It names the derived
 /// reset by its flag alone: each skill keeps the line naming `rigger reset --derived` to that
@@ -331,9 +333,8 @@ fn reset_store_move() -> String {
 }
 
 /// The reset-store skill's store-list bullet for the archive, whole.
-const ARCHIVE_BULLET: &str = "- `episodes.db` - the episode archive: the mechanics of the runs \
-                              before the current one, which `rigger reset --runs` moved there out \
-                              of `events.db`. Nothing in rigger deletes it: once you no longer \
+const ARCHIVE_BULLET: &str = "- `episodes.db` - the episode archive: the mechanics of the ended \
+                              runs, which `rigger reset --runs` moved there out of `events.db`. Nothing in rigger deletes it: once you no longer \
                               want those runs' mechanics, delete it whole, `episodes.db` with its \
                               `episodes.db-wal` and `episodes.db-shm`; `rigger replay`, `rigger stats \
                               --all` and the console's list of runs read those runs' mechanics \
