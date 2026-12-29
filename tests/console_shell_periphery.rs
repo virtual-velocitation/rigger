@@ -181,10 +181,11 @@ fn the_served_console_route_carries_every_named_shell_region_and_both_theme_bloc
 }
 
 /// The Design states plainly: "Each view region is empty in this spec except for the
-/// sentence naming the spec that fills it." Proven over the real socket for each of the six
-/// views still empty (the Briefing lists the project's runs, spec 212, and what is owed, spec 213) AND the dock, each pinned to ITS OWN region (not just "the word
-/// appears somewhere on the page") - so a later spec that fills the wrong view, or
-/// drops the naming while filling its own, is caught here rather than by a person
+/// sentence naming the spec that fills it." Proven over the real socket for each of the five
+/// views still empty (the Briefing lists the project's runs, spec 212, and what is owed, spec 213,
+/// and the Theater draws the current run, spec 302) AND the dock, each pinned to ITS OWN region
+/// (not just "the word appears somewhere on the page") - so a later spec that fills the wrong
+/// view, or drops the naming while filling its own, is caught here rather than by a person
 /// reading the page.
 #[test]
 fn the_served_console_route_names_the_filling_spec_in_every_empty_region_pinned_to_its_own_region()
@@ -195,7 +196,6 @@ fn the_served_console_route_names_the_filling_spec_in_every_empty_region_pinned_
 
     for (region, spec) in [
         ("fleet", "97"),
-        ("theater", "95"),
         ("agents", "95"),
         ("court", "96"),
         ("map", "98"),

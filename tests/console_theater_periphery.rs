@@ -1,0 +1,358 @@
+//! Periphery tests for spec 302: the console's Theater draws the project's current run in the
+//! workflow the project declares today. The built binary's dash is asked for that workflow over a
+//! real project as its file is written, changed, broken and gone; the route is proven to read the
+//! workflow alone; and the served page's own script is run under node, over a stand-in browser
+//! built from the served markup, for what a person reads in the tab and when the page asks again.
+//! What the core answers the page here is the fold's own drawing (`rigger::console::theater`) of
+//! the records each case names.
+
+use crate::common;
+use crate::console_page::{dash_over, drive_page, json_at};
+
+use common::cli::{rigger_file, temp_rigger_project};
+use common::fixtures::{ev, run_started};
+use common::served::{body_of, get_raw_reading_workflow, header_value, http_probe, split_response};
+use rigger::console::theater::{theater, DeclaredStage};
+use rigger::dash::WorkflowView;
+use serde_json::{json, Value};
+
+/// The route the page asks for the project's workflow.
+const WORKFLOW: &str = "/api/console/workflow";
+
+/// The stage `name`, which needs `needs`.
+fn stage(name: &str, needs: &[&str], fans_out: bool) -> DeclaredStage {
+    DeclaredStage {
+        name: name.to_string(),
+        needs: needs.iter().map(|need| need.to_string()).collect(),
+        fans_out,
+    }
+}
+
+/// A workflow of three stages, the last of them first by name: the stage `one` runs once, the
+/// middle one fans out, and `checkin` runs once after it.
+fn three_stages(one: &str) -> Vec<DeclaredStage> {
+    vec![
+        stage("checkin", &["implement"], false),
+        stage("implement", &[one], true),
+        stage(one, &[], false),
+    ]
+}
+
+/// What the core answers of a run of `records` in the stages `declared`.
+fn started(records: &[(&str, &str)], declared: Vec<DeclaredStage>) -> Value {
+    let mut read = vec![run_started("r1", &[])];
+    read.extend(records.iter().map(|(type_, body)| ev(type_, body)));
+    let mut answer = json!(theater(&read, 0, declared).expect("the records fold"));
+    answer["run"] = json!("started");
+    answer
+}
+
+/// GIVEN a project whose workflow file is written, changed, broken and gone, WHEN its one dash is
+/// asked for the workflow each time, THEN it answers what the file says at that moment: every stage
+/// with its needs, and the one the conductor fans out into pieces marked - an agent's own stage,
+/// not the planner that produces the plan, not a review by lenses, and the first of two - or why
+/// there is none to read.
+#[test]
+fn the_built_dash_answers_the_workflow_the_project_declares_at_that_moment() {
+    let project = temp_rigger_project();
+    let root = project.path();
+    let state = tempfile::tempdir().unwrap();
+    let (_dash, served) = dash_over(root, state.path());
+
+    let whole = "stages:
+  draft: {agent: p, strategy: fan-out, produces: dag}
+  critique: {agents: [x], strategy: fan-out, adjudicator: a, needs: [draft]}
+  implement: {agent: i, strategy: Fan-Out, needs: [critique]}
+  rework: {agent: i, strategy: fan-out, needs: [implement]}
+  checkin: {agent: c, needs: [rework, implement]}
+";
+    // (the workflow file, the stages answered or why there are none)
+    type Case<'a> = (Option<&'a str>, Result<Value, &'a str>);
+    let cases: [Case; 6] = [
+        (
+            None,
+            Err("there is no .rigger/workflow.yml in this project"),
+        ),
+        (
+            Some(whole),
+            Ok(json!([
+                {"name": "checkin", "needs": ["rework", "implement"], "fans_out": false},
+                {"name": "critique", "needs": ["draft"], "fans_out": false},
+                {"name": "draft", "needs": [], "fans_out": false},
+                {"name": "implement", "needs": ["critique"], "fans_out": true},
+                {"name": "rework", "needs": ["implement"], "fans_out": false},
+            ])),
+        ),
+        (
+            Some("stages:\n  build: {agent: b}\n"),
+            Ok(json!([{"name": "build", "needs": [], "fans_out": false}])),
+        ),
+        (Some("defaults: {}\n"), Ok(json!([]))),
+        (
+            Some("stages:\n  build: {agnet: b}\n"),
+            Err("parse workflow: stages.build.agnet: unknown key"),
+        ),
+        (
+            None,
+            Err("there is no .rigger/workflow.yml in this project"),
+        ),
+    ];
+    let file = rigger_file(root, "workflow.yml");
+    for (text, want) in cases {
+        match text {
+            Some(text) => std::fs::write(&file, text).unwrap(),
+            None if file.exists() => std::fs::remove_file(&file).unwrap(),
+            None => {}
+        }
+        match want {
+            Ok(stages) => {
+                assert_eq!(
+                    json_at(&served, WORKFLOW),
+                    json!({ "stages": stages }),
+                    "{text:?}"
+                )
+            }
+            Err(why) => {
+                let answer = http_probe(&served, WORKFLOW).expect("the dash answers");
+                assert_eq!(
+                    (answer.lines().next(), body_of(&answer)),
+                    (Some("HTTP/1.1 500 Internal Server Error"), why),
+                    "{text:?}"
+                );
+            }
+        }
+    }
+}
+
+/// THE WORKFLOW IS ASKED FOR BY ITSELF: its route answers from the workflow provider with every
+/// other provider refusing to be asked, and a read that fails is a 500 carrying its reason alone.
+#[test]
+fn the_workflow_route_reads_the_workflow_alone() {
+    let read = || {
+        Ok(WorkflowView {
+            stages: vec![stage("build", &["plan"], true)],
+        })
+    };
+    let raw = get_raw_reading_workflow(WORKFLOW, read);
+    let (headers, body) = split_response(&raw);
+    assert_eq!(headers.lines().next(), Some("HTTP/1.1 200 OK"));
+    assert_eq!(
+        header_value(headers, "Content-Type"),
+        Some("application/json")
+    );
+    assert_eq!(
+        serde_json::from_slice::<Value>(body).unwrap(),
+        json!({"stages": [{"name": "build", "needs": ["plan"], "fans_out": true}]})
+    );
+
+    let raw = get_raw_reading_workflow(WORKFLOW, || Err("why".to_string()));
+    let (headers, body) = split_response(&raw);
+    assert_eq!(
+        (headers.lines().next(), body),
+        (
+            Some("HTTP/1.1 500 Internal Server Error"),
+            b"why".as_slice()
+        )
+    );
+}
+
+/// `drive` with `shown`, what the Theater draws: the text of each paragraph and heading and the
+/// rows of each table, in order.
+fn over_the_theater(drive: &str) -> String {
+    format!(
+        r#"
+        const shown = function(){{
+          const run = document.getElementById("theaterRun");
+          if (!run || run.within !== "theater") throw new Error("the Theater holds no element theaterRun");
+          return run.kids.map(function(kid){{ return kid.tagName !== "TABLE" ? kid.textContent :
+            kid.kids.map(function(part){{ return part.kids.map(function(tr){{ return tr.kids.map(function(cell){{ return cell.textContent; }}); }}); }}); }}); }};
+        const HEAD = [["Piece", "State", "Attempt"]];
+        const DRAWN = "The run's own workflow was not recorded. The project's workflow is drawn, as it stands today.";
+        {drive}"#
+    )
+}
+
+/// WHAT A PERSON READS IN THE TAB, for each answer to the workflow's request and of the core: the
+/// stages in the order their needs give with each piece in its place, one not started among them;
+/// the pieces no stage holds, under their own words; words where a stage or a run has no piece; no
+/// run; a run that is not loaded; and, where the workflow cannot be read, why, with the pieces and
+/// their states. Text of the record that holds markup shows as text. Nothing of one answer stands
+/// under the next.
+#[test]
+fn the_theater_draws_the_run_in_the_projects_workflow_or_says_why_it_does_not() {
+    let records = [
+        (
+            "DagRecorded",
+            r#"{"units":["checkin","<b>plan</b>","u1","u2"],"planning":["<b>plan</b>"]}"#,
+        ),
+        ("UnitStarted", r#"{"id":"<b>plan</b>"}"#),
+        ("UnitIntegrated", r#"{"id":"<b>plan</b>"}"#),
+        ("UnitStarted", r#"{"id":"u1"}"#),
+        (
+            "UnitFailed",
+            r#"{"id":"u1","attempts":1,"attempt":0,"cause":"gate:<i>fmt</i>","max_retries":2}"#,
+        ),
+    ];
+    let whole = three_stages("<b>plan</b>");
+    let no_fan_out = vec![stage("<b>plan</b>", &[], false)];
+    let two_needs = vec![
+        stage("a", &[], false),
+        stage("b", &[], false),
+        stage("c", &["a", "b"], true),
+    ];
+    let of = |stages: &[DeclaredStage]| json!({ "stages": stages });
+    let plan = json!(["<b>plan</b>", "integrated", "1"]);
+    let u1 = json!(["u1", "reject-recurrence #1/2 (gate:<i>fmt</i>)", "2"]);
+    let waiting = |id: &str| json!([id, "not started", "none yet"]);
+    let every = json!([plan, waiting("checkin"), u1, waiting("u2")]);
+    let drive = over_the_theater(&format!(
+        r#"
+        const NONE = "No piece of the run stands in this stage.";
+        const UNREAD = "The run's own workflow was not recorded, and the project's could not be read: ";
+        // (what is drawn, the workflow's answer, the stages the core is handed, what it answers, what stands in the tab)
+        const cases = [
+          ["a run in its stages", [true, {whole}], {whole_stages}, {in_whole},
+            [DRAWN, "<b>plan</b>", [HEAD, [{plan}]],
+             "implement", "Fans out into the pieces of the work, after <b>plan</b>.", [HEAD, [{u1}, {u2}]],
+             "checkin", "After implement.", [HEAD, [{checkin}]]]],
+          ["no stage that fans out", [true, {no_fan_out}], {no_fan_out_stages}, {in_no_fan_out},
+            [DRAWN, "<b>plan</b>", [HEAD, [{plan}]],
+             "Pieces of the run that no stage of the workflow, as it stands today, holds", [HEAD, [{checkin}, {u1}, {u2}]]]],
+          ["a run with no piece yet", [true, {two_needs}], {two_needs_stages}, {empty},
+            [DRAWN, "a", NONE, "b", NONE,
+             "c", "Fans out into the pieces of the work, after a, b.", NONE]],
+          ["a workflow with no stage", [true, {{ stages: [] }}], [], {in_none},
+            [DRAWN, "Pieces of the run that no stage of the workflow, as it stands today, holds", [HEAD, {every}]]],
+          ["neither a stage nor a piece", [true, {{ stages: [] }}], [], {nothing},
+            [DRAWN, "The run has no piece yet."]],
+          ["a workflow that cannot be read", [false, "parse workflow: <u>x</u>: unknown key"], [], {in_none},
+            [UNREAD + "parse workflow: <u>x</u>: unknown key", [HEAD, {every}]]],
+          ["nor a piece", [false, "why"], [], {nothing}, [UNREAD + "why", "The run has no piece yet."]],
+          ["a dash that is gone", ["lost", "Failed to fetch"], [], {in_none}, [UNREAD + "Failed to fetch", [HEAD, {every}]]],
+          ["no run", [true, {whole}], {whole_stages}, {{ run: "none" }},
+            ["No run recorded; start one with rigger run <spec>."]],
+          ["no run and no workflow", [false, "why"], [], {{ run: "none" }},
+            ["No run recorded; start one with rigger run <spec>."]],
+          ["a run not loaded", [true, {whole}], {whole_stages}, {{ error: "<b>why</b>" }},
+            ["The run is not drawn: <b>why</b>"]],
+        ];
+        let given, answer = {{ run: "none" }};
+        CORE.view = function(asked){{ given = asked; return answer; }};
+        await settle();
+        same(shown(), [], "nothing is said before the workflow's answer");
+        for (const [what, [ok, body], stages, answered, stands] of cases) {{
+          tab("theater");
+          answer = answered;
+          const last = askedWorkflow[askedWorkflow.length - 1];
+          if (ok === "lost") last.lost(body); else last(ok, body);
+          await settle();
+          same(shown(), stands, what);
+          same(given, {{ name: "theater", position: 5, stages: stages }}, what + ": what the core is asked");
+        }}
+        "#,
+        whole = of(&whole),
+        whole_stages = json!(whole),
+        no_fan_out = of(&no_fan_out),
+        no_fan_out_stages = json!(no_fan_out),
+        two_needs = of(&two_needs),
+        two_needs_stages = json!(two_needs),
+        in_whole = started(&records, whole.clone()),
+        in_no_fan_out = started(&records, no_fan_out.clone()),
+        in_none = started(&records, vec![]),
+        empty = started(&[], two_needs.clone()),
+        nothing = started(&[], vec![]),
+        u2 = waiting("u2"),
+        checkin = waiting("checkin"),
+    ));
+    let claim = "the Theater draws the run in the project's workflow";
+    drive_page("#/theater", "UTC", true, &drive, claim);
+}
+
+/// THE TIME SLIDER moves the Theater: it is drawn at the moment the slider is at, however it got
+/// there, in the workflow it already has and with no request of its own, and says so where the run
+/// had not started by then. Live, it follows each event.
+#[test]
+fn the_theater_follows_the_position_the_slider_shows() {
+    let one = [("DagRecorded", r#"{"units":["u1"]}"#)];
+    let two = [one[0], ("UnitStarted", r#"{"id":"u1"}"#)];
+    let three = [one[0], two[1], ("UnitIntegrated", r#"{"id":"u1"}"#)];
+    let fan = || vec![stage("implement", &[], true)];
+    let drive = over_the_theater(&format!(
+        r#"
+        const AT = {{ 1: {{ run: "not-started" }}, 3: {one}, 5: {two}, 6: {three} }};
+        CORE.view = function(given){{ return AT[given.position]; }};
+        const NOT_YET = ["The run had not started at the moment the slider shows."];
+        const with_ = function(state, attempt){{ return [DRAWN, "implement", "Fans out into the pieces of the work.", [HEAD, [["u1", state, attempt]]]]; }};
+        const WAITS = with_("not started", "none yet"), BUILDS = with_("building (attempt 1)", "1"), LANDED = with_("integrated", "1");
+        await settle();
+        askedWorkflow.forEach(function(answer){{ answer(true, {{ stages: {stages} }}); }}); await settle();
+        same(shown(), NOT_YET, "opened by a link to a moment before the run");
+        const requests = askedWorkflow.length;
+        // (what moves the slider, what stands in the tab)
+        const moves = [
+          ["to the head", function(){{ key("End"); }}, BUILDS],
+          ["back by the slider", function(){{ slide(3); }}, WAITS],
+          ["back by a step", function(){{ key("ArrowLeft"); }}, NOT_YET],
+          ["on by a step", function(){{ key("ArrowRight"); }}, BUILDS],
+          ["an event while it is back", function(){{ slide(3); push("UnitIntegrated"); }}, WAITS],
+          ["to the new head", function(){{ key("End"); }}, LANDED],
+        ];
+        for (const [what, move, stands] of moves) {{ move(); await settle(); same(shown(), stands, what); }}
+        same(askedWorkflow.length, requests, "no move asks for the workflow");
+        "#,
+        one = started(&one, fan()),
+        two = started(&two, fan()),
+        three = started(&three, fan()),
+        stages = json!(fan()),
+    ));
+    let claim = "the Theater follows the slider";
+    drive_page("#/theater?at=1", "UTC", true, &drive, claim);
+}
+
+/// WHEN THE PAGE ASKS FOR THE WORKFLOW: when its tab is shown and when a run starts, with the tab
+/// in view, and at no other event; and of two requests under way the later one's answer stands,
+/// whichever comes in last.
+#[test]
+fn the_theater_asks_for_the_workflow_when_shown_and_when_a_run_starts() {
+    let drive = over_the_theater(
+        r#"
+        CORE.view = function(given){ return { run: "started", unplaced: [],
+          stages: given.stages.map(function(stage){ return Object.assign({ pieces: [] }, stage); }) }; };
+        const named = function(name){ return { stages: [{ name: name, needs: [], fans_out: false }] }; };
+        const drawn = function(){ return shown()[1]; };
+        await settle();
+        push("RunStarted");
+        same(askedWorkflow.length, 0, "a hidden Theater asks for nothing");
+        tab("theater");
+        same(askedWorkflow.length, 1, "showing the tab asks");
+        push("RunStarted");
+        same(askedWorkflow.length, 2, "a run that starts asks");
+        ["UnitStarted", "DagRecorded", "UnitIntegrated"].forEach(push);
+        same(askedWorkflow.length, 2, "no other event asks");
+        askedWorkflow[1](true, named("newer")); await settle();
+        same(drawn(), "newer", "the later request's answer is drawn");
+        askedWorkflow[0](true, named("older")); await settle();
+        same(drawn(), "newer", "and an older answer does not take its place");
+        tab("theater"); askedWorkflow[2](true, named("newest")); await settle();
+        same(drawn(), "newest", "the tab clicked again asks again");
+        tab("plan"); push("RunStarted");
+        same(askedWorkflow.length, 3, "leaving the tab ends the following");
+        "#,
+    );
+    let claim = "the Theater asks for the workflow when it may have changed";
+    drive_page("", "UTC", true, &drive, claim);
+}
+
+/// A CONSOLE WHOSE CORE FAILED TO LOAD has no run to draw, and the Theater says so in its place.
+#[test]
+fn the_theater_says_in_its_place_that_the_core_did_not_load() {
+    let drive = over_the_theater(
+        r#"
+        askedWorkflow[0](true, { stages: [] }); await settle();
+        same(shown(), ["The run is not drawn: the console core is not loaded"], "its place");
+        same(failures("theater"), [], "said once");
+        "#,
+    );
+    let claim = "the Theater says that the core did not load";
+    drive_page("#/theater", "UTC", false, &drive, claim);
+}

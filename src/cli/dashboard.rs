@@ -280,6 +280,8 @@ pub(crate) fn cmd_dash(args: &[String]) -> Res {
         move |id: &str| dash_read_opened_run(&events_db, &identity, id).map_err(|e| e.to_string())
     };
 
+    let workflow_provider = || Err("the workflow is not read".to_string());
+
     // Fresh projection inputs on every request. Reading (not holding an open handle) is
     // what lets the dash start before the store exists and pick the run up once it does. The
     // selected instance (spec 50, criterion 3) chooses WHICH store is opened per request: the
@@ -436,6 +438,7 @@ pub(crate) fn cmd_dash(args: &[String]) -> Res {
                         runs_provider,
                         owed_provider,
                         run_provider,
+                        workflow_provider,
                         max_retries,
                         run_branch_at,
                         &release_base,

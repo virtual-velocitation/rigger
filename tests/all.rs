@@ -94,6 +94,7 @@ mod console_run_story_periphery;
 mod console_runs_list_periphery;
 mod console_shell_periphery;
 mod console_status_periphery;
+mod console_theater_periphery;
 mod console_views_periphery;
 mod console_wasm_build_periphery;
 mod contains_is_structure_periphery;

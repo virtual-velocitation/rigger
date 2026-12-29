@@ -34,6 +34,7 @@ use std::time::{Duration, Instant, SystemTime};
 use rigger_process::whole_line;
 use serde::Serialize;
 
+use crate::console::theater::DeclaredStage;
 use crate::console::unix_seconds;
 use crate::contextgraph::{
     CallGraph, Direction, Graph, Node, KIND_CODE_ENTITY, KIND_DECISION, KIND_FINDING,
@@ -68,6 +69,7 @@ use crate::progress::{self, AgentActivity};
 use crate::{blocker, ledger, metrics, run, spawn};
 use rigger_domain::code_view::Tests;
 use rigger_domain::composed::Label;
+use rigger_domain::config::Workflow;
 use rigger_domain::obligations::{self, Obligation};
 use rigger_domain::questions;
 use rigger_domain::run::list::{runs_of, Archive, Count, SetOut};
@@ -1413,6 +1415,19 @@ impl RunsView {
             runs: runs.collect(),
             archive,
         }
+    }
+}
+
+/// The `/api/console/workflow` body (spec 302): the workflow the project declares, as much of it as
+/// the Theater draws a run in, by name.
+#[derive(Debug, Default, PartialEq, Eq, Serialize)]
+pub struct WorkflowView {
+    pub stages: Vec<DeclaredStage>,
+}
+
+impl WorkflowView {
+    pub fn of(_workflow: &Workflow) -> Self {
+        WorkflowView::default()
     }
 }
 
@@ -4052,7 +4067,7 @@ fn report_error(
 /// own one `provider` call, never a second resolve of the attach, which could answer another root
 /// or none. No route that reads the branch is handed `""` for it.
 #[allow(clippy::too_many_arguments)]
-pub fn serve_on<F, S, M, G, R, H, L, O, P, I, C, B>(
+pub fn serve_on<F, S, M, G, R, H, L, O, P, W, I, C, B>(
     listener: TcpListener,
     provider: F,
     state_graph_provider: S,
@@ -4063,6 +4078,7 @@ pub fn serve_on<F, S, M, G, R, H, L, O, P, I, C, B>(
     runs_provider: L,
     owed_provider: O,
     run_provider: P,
+    workflow_provider: W,
     configured_max_retries: u32,
     run_branch: B,
     base: &str,
@@ -4077,6 +4093,7 @@ where
     L: Fn() -> Result<RunsView, String>,
     O: Fn() -> Result<OwedView, String>,
     P: Fn(&str) -> Result<Option<OpenedRun>, String>,
+    W: Fn() -> Result<WorkflowView, String>,
     I: Fn(Option<&str>, &[String], Direction, i64, &str, Tests) -> C,
     C: Into<CallsRead>,
     B: Fn(Option<&str>, &[Event]) -> String,
@@ -4100,6 +4117,7 @@ where
                     &runs_provider,
                     &owed_provider,
                     &run_provider,
+                    &workflow_provider,
                     configured_max_retries,
                     &run_branch,
                     base,
@@ -4155,7 +4173,7 @@ fn is_loopback_host(value: &str) -> bool {
 /// never resolves the attach again for it and is never handed `""`, which the other arms that
 /// hand a branch hand, to routes that read none.
 #[allow(clippy::too_many_arguments)]
-fn handle_conn<F, S, M, G, R, H, L, O, P, I, C, B>(
+fn handle_conn<F, S, M, G, R, H, L, O, P, W, I, C, B>(
     stream: TcpStream,
     provider: &Arc<F>,
     state_graph_provider: &S,
@@ -4166,6 +4184,7 @@ fn handle_conn<F, S, M, G, R, H, L, O, P, I, C, B>(
     runs_provider: &L,
     owed_provider: &O,
     run_provider: &P,
+    workflow_provider: &W,
     configured_max_retries: u32,
     run_branch: B,
     base: &str,
@@ -4180,6 +4199,7 @@ where
     L: Fn() -> Result<RunsView, String>,
     O: Fn() -> Result<OwedView, String>,
     P: Fn(&str) -> Result<Option<OpenedRun>, String>,
+    W: Fn() -> Result<WorkflowView, String>,
     I: Fn(Option<&str>, &[String], Direction, i64, &str, Tests) -> C,
     C: Into<CallsRead>,
     B: Fn(Option<&str>, &[Event]) -> String,
@@ -5329,6 +5349,7 @@ mod tests {
                 runs_unread,
                 owed_unread,
                 run_unread,
+                workflow_unread,
                 3,
                 |_, _| "rigger-run".to_string(),
                 "origin/main",
@@ -11356,6 +11377,7 @@ mod tests {
                 &runs_unread,
                 &owed_unread,
                 &run_unread,
+                &workflow_unread,
                 3,
                 |_, _| "rigger-run".to_string(),
                 "origin/main",
@@ -11406,6 +11428,11 @@ mod tests {
     /// A provider of one run that no request but one about a run may consult.
     fn run_unread(_: &str) -> Result<Option<OpenedRun>, String> {
         panic!("only a request about one run reads that run")
+    }
+
+    /// A workflow provider no request but the workflow's may consult.
+    fn workflow_unread() -> Result<WorkflowView, String> {
+        panic!("only the workflow's request reads the workflow")
     }
 
     /// Each row says whether its obligation is past the bound, on both sides of it, at the age the
@@ -11465,6 +11492,7 @@ mod tests {
                 &runs_unread,
                 &owed_unread,
                 &run_unread,
+                &workflow_unread,
                 3,
                 |_, _| "rigger-run".to_string(),
                 "origin/main",
@@ -11559,6 +11587,7 @@ mod tests {
                     &runs_unread,
                     &owed_unread,
                     &run_unread,
+                    &workflow_unread,
                     3,
                     |_, _| "rigger-run".to_string(),
                     "origin/main",
@@ -11702,6 +11731,7 @@ mod tests {
                     &runs_unread,
                     &owed_unread,
                     &run_unread,
+                    &workflow_unread,
                     3,
                     |_, _| "rigger-run".to_string(),
                     "origin/main",
@@ -11811,6 +11841,7 @@ mod tests {
                     &runs_unread,
                     &owed_unread,
                     &run_unread,
+                    &workflow_unread,
                     3,
                     |_, _| "rigger-run".to_string(),
                     "origin/main",
@@ -11911,6 +11942,7 @@ mod tests {
                     &runs_unread,
                     &owed_unread,
                     &run_unread,
+                    &workflow_unread,
                     3,
                     |_, _| "rigger-run".to_string(),
                     "origin/main",
@@ -12005,6 +12037,7 @@ mod tests {
                 &runs_unread,
                 &owed_unread,
                 &run_unread,
+                &workflow_unread,
                 3,
                 |_, _| "rigger-run".to_string(),
                 "origin/main",
@@ -12096,6 +12129,7 @@ mod tests {
                     &runs_unread,
                     &owed_unread,
                     &run_unread,
+                    &workflow_unread,
                     3,
                     |_, _| "rigger-run".to_string(),
                     "origin/main",
@@ -12236,6 +12270,7 @@ mod tests {
                         &runs_unread,
                         &owed_unread,
                         &run_unread,
+                        &workflow_unread,
                         3,
                         |_, _| "rigger-run".to_string(),
                         "origin/main",
@@ -12313,6 +12348,7 @@ mod tests {
             &runs_unread,
             &owed_unread,
             &run_unread,
+            &workflow_unread,
             3,
             |_, _| "rigger-run".to_string(),
             "origin/main",
