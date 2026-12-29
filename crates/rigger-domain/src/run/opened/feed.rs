@@ -9,16 +9,16 @@ use serde::Serialize;
 use serde_json::{Map, Value};
 
 use crate::agent::TYPE_UNIT_PROPOSED;
-use crate::contextgraph::{META_ACTOR, TYPE_FILE_TOUCHED, TYPE_GATE_VERDICT};
+use crate::contextgraph::{TYPE_FILE_TOUCHED, TYPE_GATE_VERDICT};
 use crate::eventstore::{Event, Position, META_REPLAY_KEY};
 use crate::ledger::{
-    DEFERRED_GATE_PREFIX, TYPE_BUDGET_EXHAUSTED, TYPE_DAG_RECORDED, TYPE_DEFERRED_GATE_FAILED,
-    TYPE_GATE_DEMOTED, TYPE_GATE_PROMOTED, TYPE_MANUAL_REVIEW, TYPE_SCOPE_CREEP, TYPE_SPEC_DEFECT,
-    TYPE_TASK_ABORTED, TYPE_UNIT_ESCALATED, TYPE_UNIT_FAILED, TYPE_UNIT_INTEGRATED,
-    TYPE_UNIT_RESUMED, TYPE_UNIT_STARTED, TYPE_UNIT_STATUS,
+    scope_of_gate_record, DEFERRED_GATE_PREFIX, TYPE_BUDGET_EXHAUSTED, TYPE_DAG_RECORDED,
+    TYPE_DEFERRED_GATE_FAILED, TYPE_GATE_DEMOTED, TYPE_GATE_PROMOTED, TYPE_MANUAL_REVIEW,
+    TYPE_SCOPE_CREEP, TYPE_SPEC_DEFECT, TYPE_TASK_ABORTED, TYPE_UNIT_ESCALATED, TYPE_UNIT_FAILED,
+    TYPE_UNIT_INTEGRATED, TYPE_UNIT_RESUMED, TYPE_UNIT_STARTED, TYPE_UNIT_STATUS,
 };
 use crate::metrics::TYPE_BLAST_RADIUS_COMPUTED;
-use crate::questions::stamp;
+use crate::questions::{stamp, stamped_by};
 use crate::retention::{class_of, Class};
 use crate::run::{
     HOLD_BY_CONDUCTOR, HOLD_BY_HOST, HOLD_BY_PROBE, META_RUN_ID, TYPE_RUN_HELD, TYPE_RUN_RELEASED,
@@ -26,6 +26,7 @@ use crate::run::{
 };
 use crate::spawn::{spawn_role, unit_of, TYPE_SPAWN_REQUESTED, TYPE_SPAWN_RESULT};
 use crate::telling::is_a_telling;
+use crate::wave::normalize_ws;
 
 use super::OpenedRun;
 
@@ -103,7 +104,7 @@ pub struct FeedPart {
 /// `text`: in their kind, their piece, who recorded them or the whole of their words, whatever its
 /// case and whatever white space parts its words. An empty `text` narrows nothing.
 pub fn part(run: &OpenedRun, after: Option<Position>, text: &str) -> FeedPart {
-    let text = folded(&on_one_line(text));
+    let text = folded(&normalize_ws(text));
     let mut lines: Vec<FeedLine> = records(run)
         .filter(|e| after.is_none_or(|after| e.position > after))
         .filter_map(|e| line(e, &text))
@@ -129,7 +130,7 @@ fn records(run: &OpenedRun) -> impl Iterator<Item = &Event> {
 fn line(e: &Event, text: &str) -> Option<FeedLine> {
     let body = e.decode();
     let words = words(body.as_ref());
-    let one_line = on_one_line(&words);
+    let one_line = normalize_ws(&words);
     let (piece, by) = piece_and_recorder(e, body.as_ref());
     let start = passage(&one_line, 0);
     let shown = [e.type_.as_str(), piece, by, &start];
@@ -201,23 +202,21 @@ fn piece_and_recorder<'a>(
 /// The piece whose check the verdict `e` is of, as its replay key names it, or the run for a check
 /// that waited for the run's end.
 fn verdict_scope(e: &Event) -> Option<&str> {
-    let (scope, _) = e.meta.get(META_REPLAY_KEY)?.split_once('/')?;
+    let scope = scope_of_gate_record(e.meta.get(META_REPLAY_KEY)?)?;
     let deferred = DEFERRED_GATE_PREFIX.strip_prefix(scope);
     let of_the_run = deferred.is_some_and(|rest| rest.starts_with('/'));
     Some(if of_the_run { THE_RUN } else { scope })
 }
 
-/// Who made the record `e` of a type an agent or a person may write: the actor stamped on it, else
-/// the role of the spawn stamped on it, else `by`, the name its body gives. One with none of these
+/// Who made the record `e` of a type an agent or a person may write: the agent its stamps name
+/// ([`stamped_by`]), else `by`, the name its body gives. One with none of these
 /// is rigger's own only where it is the entry of what a session was told or carries the run id
 /// ([`META_RUN_ID`]), which only rigger's own writers stamp.
 fn author<'a>(e: &'a Event, by: Option<&'a str>) -> Option<&'a str> {
     if is_a_telling(e) {
         return Some(RIGGER);
     }
-    let actor = (e.meta.get(META_ACTOR).map(String::as_str)).filter(|actor| !actor.is_empty());
-    actor
-        .or_else(|| stamp(e).map(spawn_role))
+    stamped_by(e)
         .or(by)
         .or_else(|| e.meta.get(META_RUN_ID).map(|_| RIGGER))
 }
@@ -259,12 +258,6 @@ fn words_of(value: &Value) -> String {
 fn on_lines(words: impl Iterator<Item = String>) -> String {
     let said: Vec<String> = words.filter(|words| !words.is_empty()).collect();
     said.join("\n")
-}
-
-/// `text` with each run of white space one space, and none at its ends, as a line of the page shows
-/// it.
-fn on_one_line(text: &str) -> String {
-    text.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
 /// `text` in lower case, a character at a time, so what is found in it can be told in `text`. The

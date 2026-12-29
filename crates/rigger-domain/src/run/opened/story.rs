@@ -12,10 +12,12 @@ use serde_json::Value;
 use crate::contextgraph::TYPE_GATE_VERDICT;
 use crate::eventstore::{Event, META_REPLAY_KEY};
 use crate::ledger::{
-    deferred_gate_of, RunState, Status, STATUS_ANSWERED, TYPE_DAG_RECORDED,
-    TYPE_DEFERRED_GATE_FAILED, TYPE_MANUAL_REVIEW, TYPE_UNIT_ESCALATED, TYPE_UNIT_FAILED,
-    TYPE_UNIT_INTEGRATED, TYPE_UNIT_RESUMED, TYPE_UNIT_STARTED, TYPE_UNIT_STATUS,
+    deferred_gate_of, scope_of_gate_record, RunState, Status, STATUS_ANSWERED,
+    STATUS_DOOR_CHECKS_START, TYPE_DAG_RECORDED, TYPE_DEFERRED_GATE_FAILED, TYPE_MANUAL_REVIEW,
+    TYPE_UNIT_ESCALATED, TYPE_UNIT_FAILED, TYPE_UNIT_INTEGRATED, TYPE_UNIT_RESUMED,
+    TYPE_UNIT_STARTED, TYPE_UNIT_STATUS,
 };
+use crate::metrics::GateRow;
 use crate::questions::{asked_before, waiting};
 use crate::run::{HOLD_BY_OPERATOR, TYPE_RUN_HELD, TYPE_RUN_RELEASED, TYPE_RUN_STARTED};
 use crate::spawn::{
@@ -66,7 +68,7 @@ pub struct Line {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 #[serde(tag = "kind", rename_all = "kebab-case")]
 pub enum Told {
-    /// The run's first plan, by its pieces.
+    /// The run's first plan, by its pieces, the steps the run plans in left out.
     Planned {
         pieces: Vec<String>,
     },
@@ -217,7 +219,8 @@ impl Teller<'_> {
 
     /// The plan just folded: the first whole, a later one by what it changed of the pieces.
     fn planned(&mut self) -> Option<Told> {
-        let now = self.state.owed.clone();
+        let state = &self.state;
+        let now: BTreeSet<String> = state.owed.difference(&state.planning).cloned().collect();
         let Some(before) = self.plan.replace(now.clone()) else {
             return Some(Told::Planned {
                 pieces: now.into_iter().collect(),
@@ -265,7 +268,7 @@ impl Teller<'_> {
     /// What the check verdict `e` tells: nothing for a pass, nor for a row that records no run of a
     /// check.
     fn check_failed(&mut self, e: &Event, verdict: Verdict) -> Option<Told> {
-        if verdict.pass || verdict.skipped || !verdict.artifact.is_empty() {
+        if verdict.pass || !verdict.row.records_a_run() {
             return None;
         }
         let key = e.meta.get(META_REPLAY_KEY).map_or("", String::as_str);
@@ -274,7 +277,7 @@ impl Teller<'_> {
         }
         Some(Told::CheckFailed {
             check: verdict.gate,
-            piece: key.split_once('/').map(|(piece, _)| piece.to_string()),
+            piece: scope_of_gate_record(key).map(str::to_string),
             at_end: false,
         })
     }
@@ -289,8 +292,9 @@ impl Teller<'_> {
     }
 
     /// Whether the rejection the spawn `judge` ruled at `index` is how its review ended. It is not
-    /// where that review asked its judge again, nor where it went on to record the piece reviewed,
-    /// nothing the rejection required being left to hold the piece back.
+    /// where that review asked its judge again, nor where it went on to record the piece reviewed
+    /// or to start the checks an approval leads to, which is all that a lane that did not win records:
+    /// nothing the rejection required was left to hold the piece back.
     fn stood(&self, judge: &str, index: usize) -> bool {
         let of_attempt = |id: &str| attempt_of(id) == attempt_of(judge);
         let after = &self.events[index + 1..];
@@ -303,8 +307,9 @@ impl Teller<'_> {
             TYPE_UNIT_STATUS => {
                 let key = e.meta.get(META_REPLAY_KEY).filter(|key| of_attempt(key));
                 let next = key.and_then(|_| e.decode::<Named>())?;
-                let reviewed = next.status == Status::Reviewed.as_str();
-                (reviewed && Some(&*next.id) == unit_of(judge)).then_some(false)
+                let approved = [Status::Reviewed.as_str(), STATUS_DOOR_CHECKS_START];
+                (approved.contains(&&*next.status) && Some(&*next.id) == unit_of(judge))
+                    .then_some(false)
             }
             _ => None,
         });
@@ -331,12 +336,8 @@ struct Verdict {
     #[serde(default)]
     gate: String,
     pass: bool,
-    /// Set on a row that says a check was not run.
-    #[serde(default)]
-    skipped: bool,
-    /// The file a row of an older log keeps of a landing, which is no run of a check.
-    #[serde(default)]
-    artifact: String,
+    #[serde(flatten)]
+    row: GateRow,
 }
 
 /// What [`Teller::stood`] reads of a spawn's request or result, and of a piece's status.

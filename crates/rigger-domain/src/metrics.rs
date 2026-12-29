@@ -861,7 +861,7 @@ pub fn project(events: &[Event]) -> Metrics {
                 let Some(v) = e.decode::<GateVerdictView>() else {
                     continue;
                 };
-                if !v.artifact.is_empty() || v.skipped {
+                if !v.row.records_a_run() {
                     continue;
                 }
                 let counts = metrics.gates.entry(v.gate).or_default();
@@ -1111,13 +1111,26 @@ struct GateVerdictView {
     gate: String,
     #[serde(default)]
     pass: bool,
+    #[serde(flatten)]
+    row: GateRow,
+}
+
+/// What of a `GateVerdict`'s body says whether the row records a run of its gate.
+#[derive(Deserialize)]
+pub(crate) struct GateRow {
+    /// The file a row of an older log keeps of a landing, which is no gate run.
     #[serde(default)]
     artifact: String,
-    /// A blast-radius SKIP verdict (spec 12, unit 3): the inner loop logged that it did NOT
-    /// run this gate (its `inputs:` miss the blast radius). A skip is not a gate run, so it is
-    /// excluded from the pass/fail counts exactly like the legacy artifact-tagged bookkeeping.
+    /// Set on a row that says a gate was not run, a blast-radius SKIP (spec 12, unit 3) among them:
+    /// the inner loop logged that the gate's `inputs:` miss the blast radius.
     #[serde(default)]
     skipped: bool,
+}
+
+impl GateRow {
+    pub(crate) fn records_a_run(&self) -> bool {
+        !self.skipped && self.artifact.is_empty()
+    }
 }
 
 /// Pull a single string field out of an event's JSON payload, or `None` if the

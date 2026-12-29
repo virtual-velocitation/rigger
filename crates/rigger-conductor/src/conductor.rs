@@ -24,7 +24,10 @@ use crate::failure::{self, Signal};
 use crate::gate::{self, Gate};
 use crate::grounder::{BlastRadius, Grounder, StampedRadius};
 use crate::hooks;
-use crate::ledger::{self, deferred_gate_verdict_key, RequiredItem, RunState, REVERIFY_INFIX};
+use crate::ledger::{
+    self, deferred_gate_verdict_key, RequiredItem, RunState, REVERIFY_INFIX,
+    STATUS_DOOR_CHECKS_START,
+};
 use crate::liveness;
 use crate::playbooks::fnv1a_64;
 use crate::prompt_surface::*;
@@ -330,12 +333,6 @@ const STATUS_REVIEW_ROUND_START: &str = "review-round-start";
 /// a [`ledger::Status`] variant, so the ledger and metrics folds ignore it.
 const STATUS_CHECKS_START: &str = "checks-start";
 
-/// [`STATUS_CHECKS_START`]'s twin for the checks an attempt's approve leads to, before its landing
-/// ([`RunCtx::door_checks_started`]). It is also the log's record that the attempt's review is
-/// over, approved, where the review renders no verdict, and for a group's lane, which records its
-/// statuses once it wins.
-const STATUS_DOOR_CHECKS_START: &str = "door-checks-start";
-
 /// The `UnitStatus` token of a SPAWN SESSION mark: spawn [`META_SPAWN`] of the unit, at the
 /// mark's `attempt` and in its `dir`, ran as the Claude Code session [`META_SESSION_ID`] names (continuing
 /// [`META_RESUMED_FROM`] when it was resumed). A later attempt or review round of the same
@@ -529,8 +526,8 @@ fn gate_intersects_radius(inputs: &[String], blast_radius: &[String]) -> bool {
 /// when seeding the content-address cache from prior GREEN verdicts so the cache value
 /// carries which unit earned the green (provenance the cache-hit evidence cites). A deferred
 /// key (`deferred/gate:{gate}`) yields `"deferred"`; a key with no
-/// `/gate:` marker yields `None`. Pure string parse - the single place the key's unit
-/// segment is recovered.
+/// `/gate:` marker, any other gate record's, yields `None`. Pure string parse; the domain's
+/// `ledger::scope_of_gate_record` reads the unit of every kind of gate record's key.
 ///
 /// Also the one authority `rigger replay` reuses to re-scope the candidate "gate runs"
 /// column to the gates the re-drive actually reaches: it recovers the STAGE a seeded

@@ -8,15 +8,29 @@ use std::time::SystemTime;
 use serde::Serialize;
 use serde_json::Value;
 
+use crate::agent::TYPE_UNIT_PROPOSED;
 use crate::eventstore::Event;
 use crate::ledger::{
     RunState, Status, TYPE_DAG_RECORDED, TYPE_UNIT_ESCALATED, TYPE_UNIT_FAILED,
     TYPE_UNIT_INTEGRATED, TYPE_UNIT_RESUMED, TYPE_UNIT_STARTED, TYPE_UNIT_STATUS,
 };
-use crate::run::list::{counted_pieces, runs_of, Count, SetOut};
+use crate::run::list::{counted_pieces, runs_of, Count, Proposed, SetOut};
 use crate::run::TYPE_RUN_STARTED;
 
 use super::OpenedRun;
+
+/// The run-stream types the account is told from, and so the only ones a new event of can change it.
+pub const ACCOUNT_TYPES: [&str; 9] = [
+    TYPE_RUN_STARTED,
+    TYPE_DAG_RECORDED,
+    TYPE_UNIT_PROPOSED,
+    TYPE_UNIT_STARTED,
+    TYPE_UNIT_STATUS,
+    TYPE_UNIT_FAILED,
+    TYPE_UNIT_ESCALATED,
+    TYPE_UNIT_RESUMED,
+    TYPE_UNIT_INTEGRATED,
+];
 
 /// What a run was asked and what came of it.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -24,7 +38,8 @@ pub struct Account {
     /// The spec the run started from, or its criteria.
     pub asked: SetOut,
     pub plan: Plan,
-    /// How many of its records do not decode, a start left aside, which [`Account::asked`] tells of.
+    /// How many of its records of [`ACCOUNT_TYPES`] do not decode, a start left aside, which
+    /// [`Account::asked`] tells of.
     pub unread: usize,
     /// The pieces its count counts ([`counted_pieces`]), by id.
     pub pieces: Vec<Piece>,
@@ -101,20 +116,27 @@ pub fn account(run: &OpenedRun) -> Account {
     let mut state = RunState::new();
     let mut last: HashMap<String, (Stood, SystemTime)> = HashMap::new();
     let mut read = Vec::new();
+    let mut unread = 0;
     let mut plan_unread = false;
-    for e in &run.events {
+    let told_from = |e: &&Event| ACCOUNT_TYPES.contains(&e.type_.as_str());
+    for e in run.events.iter().filter(told_from) {
         let piece = piece_of(e);
         let status = |state: &RunState| {
             let unit = piece.as_ref().and_then(|id| state.units.get(id));
             unit.map(|unit| unit.status).unwrap_or_default()
         };
         let before = status(&state);
-        let decoded = state.apply(e).is_ok();
+        let decoded = match e.type_.as_str() {
+            TYPE_UNIT_PROPOSED => e.decode::<Proposed>().is_some(),
+            _ => state.apply(e).is_ok(),
+        };
         if e.type_ == TYPE_DAG_RECORDED {
             plan_unread = !decoded;
         }
         if decoded || e.type_ == TYPE_RUN_STARTED {
             read.push(e.clone());
+        } else {
+            unread += 1;
         }
         let after = status(&state);
         // Most of a piece's `UnitStatus` records mark a step and leave where it stands as it was.
@@ -127,7 +149,7 @@ pub fn account(run: &OpenedRun) -> Account {
             last.insert(id, (stood, e.valid_from));
         }
     }
-    let row = runs_of(&read, &run.archive).pop();
+    let row = runs_of(&read, run.may_hold_more()).pop();
     let (asked, count) = row.map_or((SetOut::NotRecorded, None), |row| {
         (row.set_out, Some(row.count))
     });
@@ -149,7 +171,7 @@ pub fn account(run: &OpenedRun) -> Account {
     Account {
         asked,
         plan,
-        unread: run.events.len() - read.len(),
+        unread,
         pieces: pieces.collect(),
     }
 }

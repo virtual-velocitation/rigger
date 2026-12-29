@@ -251,7 +251,7 @@ pub fn counted_pieces(events: &[Event]) -> BTreeSet<String> {
 
 /// What the list reads of a proposal's body.
 #[derive(Deserialize)]
-struct Proposed {
+pub(super) struct Proposed {
     id: String,
     /// The text of the criterion it serves, under either name the conductor takes it by.
     #[serde(default, alias = "coverage")]

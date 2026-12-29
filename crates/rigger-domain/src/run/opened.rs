@@ -65,6 +65,17 @@ pub fn find_run(store: &dyn EventStore, stream: &str, id: &str) -> Result<Option
     Ok(carried.then_some(RunPlace { spans, latest }))
 }
 
+impl OpenedRun {
+    /// What stands of the archive as far as it may hold what the log lacks of this run: nothing may,
+    /// so [`Archive::Read`], for the latest.
+    pub fn may_hold_more(&self) -> &Archive {
+        match self.latest {
+            true => &Archive::Read,
+            false => &self.archive,
+        }
+    }
+}
+
 impl RunPlace {
     /// The run's starts, each with the records after it on `stream` of `store`, the log it was found
     /// in or the archive beside it, a page at a time and no page past the one that reaches its end.
