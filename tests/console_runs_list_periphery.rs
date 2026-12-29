@@ -720,3 +720,44 @@ fn the_briefing_says_no_runs_yet_or_why_they_could_not_be_read_in_place_of_the_l
         "the Briefing says why it lists no run",
     );
 }
+
+/// WHAT A PERSON READS OF THE BUILT DASH'S OWN ANSWERS, one dash over one project: "no runs yet"
+/// before its log exists, the first run in those words' place, and, once the log can no longer be
+/// opened, why it cannot in place of the row it listed, never "no runs yet".
+#[test]
+fn the_briefing_reads_the_built_dashs_own_answers_with_no_runs_and_with_an_unreadable_log() {
+    let project = temp_project();
+    let root = project.path();
+    let state = tempfile::tempdir().unwrap();
+    std::fs::create_dir_all(root.join(".rigger")).unwrap();
+    let (_dash, served) = dash_over(root, state.path());
+    let answered = || {
+        let answer = http_probe(&served, RUNS).expect("the dash answers");
+        json!([answer.starts_with("HTTP/1.1 200 "), body_of(&answer)])
+    };
+
+    let none = answered();
+    start_run(root, "r1", "specs/1-a.md");
+    let first = answered();
+    for suffix in ["", "-wal", "-shm"] {
+        let _ = std::fs::remove_file(rigger_file(root, &format!("events.db{suffix}")));
+    }
+    // A directory stands where the log was: no user can open it as a file, root included.
+    std::fs::create_dir(rigger_file(root, "events.db")).unwrap();
+    let unreadable = answered();
+
+    let drive = format!(
+        r#"
+        const read = async function([ok, body]){{
+          asked[asked.length - 1](ok, ok ? JSON.parse(body) : body); await settle();
+          const saw = el("runsTable").hidden ? note("runsNone") : [note("runsNone"), rows().map(function(row){{ return row[0]; }})];
+          tab("brief"); return saw; }};
+        same(await read({none}), "no runs yet", "no log");
+        same(await read({first}), [null, [["specs/1-a.md"]]], "the first run");
+        same(await read({unreadable}), "The runs could not be read: dash: reading the store failed: event store: unable to open database file: " + {log}, "an unreadable log");
+        "#,
+        log = json!(rigger_file(root, "events.db").canonicalize().unwrap()),
+    );
+    let claim = "the Briefing reads the built dash's answers";
+    drive_page("#/brief", "UTC", true, &drive, claim);
+}
