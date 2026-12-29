@@ -8,7 +8,7 @@
 use crate::common;
 use crate::console_page::{dash_over, drive_page, json_at};
 
-use common::cli::{append_run_events, rigger_file, run_rigger_envs, seed_run_events, temp_project};
+use common::cli::{rigger_file, run_rigger_envs, seed_run_events, temp_project};
 use common::fixtures::{at, ev, ev_at, unreadable_archive, NOT_A_DATABASE, NOT_A_DATABASE_BYTES};
 use common::served::{body_of, get_raw_reading_run, http_probe, split_response};
 use rigger::dash::FeedView;

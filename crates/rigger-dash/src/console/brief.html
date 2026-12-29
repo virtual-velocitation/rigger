@@ -8,6 +8,14 @@
     /* The open run (spec 301). */
     #open a{color:var(--accent)}
     #open h2{font-size:15px;font-weight:600;margin:12px 0 4px;overflow-wrap:anywhere}
+    /* The open run's feed (spec 301), over the shared list. */
+    #openFeed h3{font-size:14px;font-weight:600;margin:24px 0 4px}
+    #openFeed input{width:min(100%,420px);margin:4px 0 8px;padding:5px 8px;font:inherit;color:var(--ink);background:var(--surface);border:1px solid var(--line2);border-radius:8px}
+    #openFeed button{padding:0;color:var(--accent)}
+    .feed td div{display:inline;margin-right:8px}
+    .feed td:first-child{white-space:nowrap}
+    .feed td:last-child{white-space:normal}
+    .feed td .whole{display:block;white-space:pre-wrap}
     /* A row of the runs list that opens its run (spec 301). */
     .runs tr.opens{cursor:pointer}
     .runs tr.opens a{display:block;color:inherit}
@@ -34,7 +42,18 @@
         <div id="openHeading"></div>
         <div id="openAccount"></div>
         <div id="openStory"></div>
-        <div id="openFeed"></div>
+        <div id="openFeed" hidden>
+          <h3>Feed</h3>
+          <p class="hint" id="feedOut">Everything the run recorded, in order. Left out: the agents' progress lines and the code index entries rigger derives.</p>
+          <p class="hint" id="feedArchive" hidden></p>
+          <input type="search" id="feedText" aria-label="Narrow the feed" placeholder="Narrow by kind, piece, who or words">
+          <table class="runs feed" id="feedTable" aria-label="The run's feed, in order">
+            <thead><tr><th scope="col">When</th><th scope="col">Kind</th><th scope="col">Piece</th><th scope="col">Recorded by</th><th scope="col">Words</th></tr></thead>
+            <tbody id="feedLines"></tbody>
+          </table>
+          <p class="hint" id="feedNone" hidden></p>
+          <button type="button" id="feedMore" hidden>More of the feed</button>
+        </div>
       </div>
     </section>
     <script>
@@ -85,6 +104,54 @@ view("brief", function (page) {
     },
   });
 
+  // THE OPEN RUN'S FEED (spec 301), read a part at a time: `feed` is what is drawn of it, the text
+  // it is narrowed to, the position of its last line, null with none drawn, and whether more follow;
+  // and `feedAsked` is the text and the position the request under way asks for. What is drawn is
+  // only added to, at its end, until the text changes, so nothing the reader is looking at moves.
+  var feedText = document.getElementById("feedText");
+  var feedLines = document.getElementById("feedLines");
+  var feedMore = document.getElementById("feedMore");
+  var brief = document.querySelector('section.view[data-view="brief"]');
+  var feed;
+  var feedAsked;
+  var askFeed = runAsker("/api/console/run/feed", {
+    clear: function () {
+      feedText.value = "";
+      emptyFeed();
+    },
+    from: function (about) {
+      var text = feedText.value;
+      var after = text === feed.text ? feed.last : null;
+      if (after !== null && feed.more && !nearFeedEnd()) return "";
+      feedAsked = { text: text, after: after };
+      if (after !== null) about += "&after=" + after;
+      return text ? about + "&text=" + encodeURIComponent(text) : about;
+    },
+    draw: drawFeed,
+    none: emptyFeed,
+    failed: function (why) {
+      if (feedAsked.text !== feedText.value) return;
+      // Lines of another text do not stand under the one that could not be read.
+      if (feedAsked.after === null) emptyFeed();
+      document.getElementById("openFeed").hidden = false;
+      sayInPlaceOf("feed", "The feed could not be read: " + why);
+      document.getElementById("feedTable").hidden = feed.last === null;
+    },
+  });
+
+  // Nothing of a feed is drawn, and its place is hidden.
+  function emptyFeed() {
+    feed = { text: "", last: null, more: false };
+    feedLines.replaceChildren();
+    feedMore.hidden = true;
+    document.getElementById("openFeed").hidden = true;
+  }
+
+  // Whether less than one more view of the Briefing is left below the reader, whose end is the feed's.
+  function nearFeedEnd() {
+    return brief.scrollHeight - brief.scrollTop - brief.clientHeight <= brief.clientHeight;
+  }
+
   // The id of the run the address names, or "" with none open.
   function openRun() {
     return page.selection().join("/");
@@ -94,7 +161,8 @@ view("brief", function (page) {
   // goes: `draw` takes it, `none` is told that the project has no such run and `failed` why it
   // could not be read. `clear` empties the place as soon as another run is open or none is, so
   // nothing of one run stands under the address of another, and an answer that comes later than
-  // that is dropped.
+  // that is dropped. A place read in parts has `from` too: given the address about the run, it gives
+  // that of the part it wants, or "" when it wants none.
   function runAsker(path, place) {
     var asked = "";
     var shown = "";
@@ -106,7 +174,8 @@ view("brief", function (page) {
     var ask = asker(
       function () {
         asked = openRun();
-        return asked && path + "?id=" + encodeURIComponent(asked);
+        var about = asked && path + "?id=" + encodeURIComponent(asked);
+        return about && place.from ? place.from(about) : about;
       },
       whileOpen(place.draw),
       whileOpen(place.failed),
@@ -249,6 +318,76 @@ view("brief", function (page) {
     if (archive) openHeading.appendChild(textEl("p", "hint", archive));
   }
 
+  // What comes for a text no longer typed is dropped, an answer here and a failure above: the
+  // request for the one that is typed waits for it.
+  function drawFeed(answer) {
+    if (feedAsked.text !== feedText.value) return;
+    if (feedAsked.after === null) feedLines.replaceChildren();
+    answer.lines.forEach(function (line) {
+      feedLines.appendChild(feedRow(line));
+    });
+    var last = answer.lines[answer.lines.length - 1];
+    feed = {
+      text: feedAsked.text,
+      last: last ? last.position : feedAsked.after,
+      more: answer.more,
+    };
+    document.getElementById("openFeed").hidden = false;
+    feedMore.hidden = !feed.more;
+    sayInPlaceOf("feed", feed.last === null ? 'No line of this feed holds "' + feed.text + '".' : "");
+    var archive = document.getElementById("feedArchive");
+    archive.textContent = openArchiveText(answer);
+    archive.hidden = archive.textContent === "";
+    // The lines drawn may leave the reader near the end still.
+    if (feed.more) askFeed();
+  }
+
+  function feedRow(line) {
+    var row = document.createElement("tr");
+    [whenText(line.at), line.kind, line.piece, line.by].forEach(function (text) {
+      row.appendChild(textEl("td", "", text));
+    });
+    var words = document.createElement("td");
+    var said = textEl("div", "", line.said);
+    words.appendChild(said);
+    if (line.cut) words.appendChild(wholeButton(line, said));
+    row.appendChild(words);
+    return row;
+  }
+
+  // What shows all the words of `line` in the place of those it was cut to, in `said`, and puts them
+  // away again. They are asked for when they are opened, since one record may hold very many.
+  function wholeButton(line, said) {
+    var button = textEl("button", "hint", "");
+    function show(words, whole) {
+      said.textContent = words;
+      said.className = whole ? "whole" : "";
+      button.textContent = whole ? "show less" : "show it whole";
+      button.setAttribute("aria-expanded", String(whole));
+    }
+    function sayWhy(why) {
+      show("It could not be read whole: " + why, true);
+    }
+    var address =
+      "/api/console/run/feed/words?id=" + encodeURIComponent(openRun()) + "&at=" + line.position;
+    var ask = asker(
+      function () {
+        return address;
+      },
+      function (words) {
+        show(words === null ? "It is no longer on record." : words, true);
+      },
+      sayWhy,
+      sayWhy
+    );
+    button.addEventListener("click", function () {
+      if (said.className === "whole") show(line.said, false);
+      else ask();
+    });
+    show(line.said, false);
+    return button;
+  }
+
   function drawRuns(answer) {
     var none = answer.runs.length === 0;
     sayInPlaceOf("runs", none ? "no runs yet" : "");
@@ -360,12 +499,18 @@ view("brief", function (page) {
 
   page.onShown(sayAsOfToday);
   page.onMoved(sayAsOfToday);
-  [showRunOrLists, askOwed, askRuns, askHeading].forEach(function (act) {
+  [showRunOrLists, askOwed, askRuns, askHeading, askFeed].forEach(function (act) {
     page.onShown(act);
     page.onSelected(act);
   });
   page.onRecorded(RUN_TYPES, askRuns);
   page.onRecorded(RUN_TYPES, askHeading);
   page.onRecorded(["DecisionMade"], askOwed);
+  page.onRecorded(null, askFeed);
+  feedText.addEventListener("input", askFeed);
+  feedMore.addEventListener("click", askFeed);
+  brief.addEventListener("scroll", function () {
+    if (feed && feed.more) askFeed();
+  });
 });
     </script>

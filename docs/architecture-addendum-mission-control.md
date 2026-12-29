@@ -284,6 +284,14 @@ never perceptibly late. A frame of the map at full extent stays under 8 ms of co
                                                latest and whether the archive was read, or a 404
                                                when no run has the id, asked for only while the
                                                Briefing shows that run
+   GET /api/console/run/feed?id=&after=&text=
+                                        --->  at most 100 lines of that run's feed past the
+                                               position `after`, those that hold `text`, whether
+                                               more follow, whether the run is the latest and
+                                               whether the archive was read
+   GET /api/console/run/feed/words?id=&at=
+                                        --->  all the words of that run's record at the position
+                                               `at`, asked for when a line cut to fit is opened
    GET /api/console/transcript?spawn=   --->  the spawn's recorded turns (paged by index)
    GET /api/graph?payload=map           --->  the whole graph for the map (entities, kinds,
                                                files, typed edges, communities, concepts,

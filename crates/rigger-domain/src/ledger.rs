@@ -935,7 +935,7 @@ pub fn recorded_dag(events: &[Event]) -> Result<DagRecorded, serde_json::Error> 
 }
 
 /// What [`deferred_gate_verdict_key`] puts before the gate's id.
-const DEFERRED_GATE_PREFIX: &str = "deferred/gate:";
+pub(crate) const DEFERRED_GATE_PREFIX: &str = "deferred/gate:";
 
 /// What a gate verdict's replay key gains, before its number, when the gate ran again because the
 /// recorded pass could not be vouched for (signed verdicts).

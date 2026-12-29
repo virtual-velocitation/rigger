@@ -6,8 +6,26 @@
 use std::time::SystemTime;
 
 use serde::Serialize;
+use serde_json::{Map, Value};
 
-use crate::eventstore::Position;
+use crate::agent::TYPE_UNIT_PROPOSED;
+use crate::contextgraph::{META_ACTOR, TYPE_FILE_TOUCHED, TYPE_GATE_VERDICT};
+use crate::eventstore::{Event, Position, META_REPLAY_KEY};
+use crate::ledger::{
+    DEFERRED_GATE_PREFIX, TYPE_BUDGET_EXHAUSTED, TYPE_DAG_RECORDED, TYPE_DEFERRED_GATE_FAILED,
+    TYPE_GATE_DEMOTED, TYPE_GATE_PROMOTED, TYPE_MANUAL_REVIEW, TYPE_SCOPE_CREEP, TYPE_SPEC_DEFECT,
+    TYPE_TASK_ABORTED, TYPE_UNIT_ESCALATED, TYPE_UNIT_FAILED, TYPE_UNIT_INTEGRATED,
+    TYPE_UNIT_RESUMED, TYPE_UNIT_STARTED, TYPE_UNIT_STATUS,
+};
+use crate::metrics::TYPE_BLAST_RADIUS_COMPUTED;
+use crate::questions::stamp;
+use crate::retention::{class_of, Class};
+use crate::run::{
+    HOLD_BY_CONDUCTOR, HOLD_BY_HOST, HOLD_BY_PROBE, META_RUN_ID, TYPE_RUN_HELD, TYPE_RUN_RELEASED,
+    TYPE_RUN_STARTED,
+};
+use crate::spawn::{spawn_role, unit_of, TYPE_SPAWN_REQUESTED, TYPE_SPAWN_RESULT};
+use crate::telling::is_a_telling;
 
 use super::OpenedRun;
 
@@ -15,6 +33,43 @@ use super::OpenedRun;
 pub const LINES: usize = 100;
 /// The most characters of its record's words a line shows, the marks of a cut aside.
 pub const SAID: usize = 160;
+
+/// The most characters shown of a matching passage before what matched.
+const LEAD_IN: usize = 40;
+
+/// What a line says of a record that concerns the run and no piece of it.
+const THE_RUN: &str = "the run";
+/// What a line says where its record names no piece, or nobody, and is known to lack it.
+const NOT_RECORDED: &str = "not recorded";
+/// Who recorded what no agent or person did.
+const RIGGER: &str = "rigger";
+/// The words of a record whose body is no JSON object.
+const UNREAD: &str = "this record could not be read";
+
+/// The fields that tell a record, in the order its words give them, before every other it holds.
+const TELLING_FIELDS: [&str; 21] = [
+    "summary",
+    "decision",
+    "text",
+    "title",
+    "body",
+    "spec",
+    "criteria",
+    "criterion",
+    "status",
+    "output",
+    "error",
+    "path",
+    "gate",
+    "evidence",
+    "cause",
+    "reason",
+    "refusal",
+    "review_reason",
+    "detail",
+    "action",
+    "units",
+];
 
 /// One line of the feed: a record of the run.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
@@ -47,16 +102,204 @@ pub struct FeedPart {
 /// The first [`LINES`] lines of `run`'s feed past the position `after`, or from its start, that hold
 /// `text`: in their kind, their piece, who recorded them or the whole of their words, whatever its
 /// case and whatever white space parts its words. An empty `text` narrows nothing.
-pub fn part(_run: &OpenedRun, _after: Option<Position>, _text: &str) -> FeedPart {
-    FeedPart {
-        lines: Vec::new(),
-        more: false,
-    }
+pub fn part(run: &OpenedRun, after: Option<Position>, text: &str) -> FeedPart {
+    let text = folded(&on_one_line(text));
+    let mut lines: Vec<FeedLine> = records(run)
+        .filter(|e| after.is_none_or(|after| e.position > after))
+        .filter_map(|e| line(e, &text))
+        .take(LINES + 1)
+        .collect();
+    let more = lines.len() > LINES;
+    lines.truncate(LINES);
+    FeedPart { lines, more }
 }
 
 /// All the words of `run`'s record at the position `at`, `None` when the feed has none there.
-pub fn whole(_run: &OpenedRun, _at: Position) -> Option<String> {
-    None
+pub fn whole(run: &OpenedRun, at: Position) -> Option<String> {
+    let record = records(run).find(|e| e.position == at)?;
+    Some(words(record.decode().as_ref()))
+}
+
+/// The records of `run` the feed has a line for.
+fn records(run: &OpenedRun) -> impl Iterator<Item = &Event> {
+    (run.events.iter()).filter(|e| class_of(&e.type_) == Class::Kept)
+}
+
+/// The line of the record `e`, `None` when it does not hold `text`, which is [`folded`].
+fn line(e: &Event, text: &str) -> Option<FeedLine> {
+    let body = e.decode();
+    let words = words(body.as_ref());
+    let one_line = on_one_line(&words);
+    let (piece, by) = piece_and_recorder(e, body.as_ref());
+    let start = passage(&one_line, 0);
+    let shown = [e.type_.as_str(), piece, by, &start];
+    let said = if shown.iter().any(|shown| folded(shown).contains(text)) {
+        start
+    } else {
+        passage(&one_line, found(&one_line, text)?.saturating_sub(LEAD_IN))
+    };
+    Some(FeedLine {
+        position: e.position,
+        at: e.valid_from,
+        kind: e.type_.clone(),
+        piece: piece.to_string(),
+        by: by.to_string(),
+        cut: said != words,
+        said,
+    })
+}
+
+/// The piece the record `e` of `body` concerns, or that it concerns the run, and who recorded it. A
+/// record that always concerns one piece and does not name it says so, and so does one that names
+/// nobody.
+fn piece_and_recorder<'a>(
+    e: &'a Event,
+    body: Option<&'a Map<String, Value>>,
+) -> (&'a str, &'a str) {
+    let field = |name| body.and_then(|body| text_in(body, name));
+    // Who a record that rigger or a person writes names as its writer.
+    let writer = || match field("by") {
+        Some(HOLD_BY_HOST | HOLD_BY_PROBE | HOLD_BY_CONDUCTOR) => Some(RIGGER),
+        by => by,
+    };
+    let (piece, by) = match e.type_.as_str() {
+        TYPE_RUN_STARTED
+        | TYPE_DAG_RECORDED
+        | TYPE_GATE_PROMOTED
+        | TYPE_GATE_DEMOTED
+        | TYPE_SPEC_DEFECT
+        | TYPE_DEFERRED_GATE_FAILED
+        | TYPE_TASK_ABORTED
+        | TYPE_BUDGET_EXHAUSTED => (Some(THE_RUN), Some(RIGGER)),
+        TYPE_RUN_HELD | TYPE_RUN_RELEASED => (Some(THE_RUN), writer()),
+        TYPE_UNIT_STARTED | TYPE_UNIT_STATUS | TYPE_UNIT_FAILED | TYPE_UNIT_ESCALATED => {
+            (field("id"), Some(RIGGER))
+        }
+        TYPE_UNIT_INTEGRATED => (field("id"), body.map(|_| writer().unwrap_or(RIGGER))),
+        TYPE_UNIT_RESUMED => (field("unit"), writer()),
+        TYPE_SPAWN_REQUESTED
+        | TYPE_BLAST_RADIUS_COMPUTED
+        | TYPE_MANUAL_REVIEW
+        | TYPE_SCOPE_CREEP => (field("unit"), Some(RIGGER)),
+        // The agent's own last message, or the failure rigger wrote in its place.
+        TYPE_SPAWN_RESULT => {
+            let id = field("id");
+            let by = field("error").map_or_else(|| id.map(spawn_role), |_| Some(RIGGER));
+            (id.and_then(unit_of), by)
+        }
+        TYPE_GATE_VERDICT => (verdict_scope(e), Some(RIGGER)),
+        TYPE_FILE_TOUCHED => (None, Some(RIGGER)),
+        TYPE_UNIT_PROPOSED => (field("id"), author(e, field("by"))),
+        _ => {
+            let piece = stamp(e).and_then(unit_of).or_else(|| field("unit"));
+            (piece.or(body.map(|_| THE_RUN)), author(e, field("by")))
+        }
+    };
+    (piece.unwrap_or(NOT_RECORDED), by.unwrap_or(NOT_RECORDED))
+}
+
+/// The piece whose check the verdict `e` is of, as its replay key names it, or the run for a check
+/// that waited for the run's end.
+fn verdict_scope(e: &Event) -> Option<&str> {
+    let (scope, _) = e.meta.get(META_REPLAY_KEY)?.split_once('/')?;
+    let deferred = DEFERRED_GATE_PREFIX.strip_prefix(scope);
+    let of_the_run = deferred.is_some_and(|rest| rest.starts_with('/'));
+    Some(if of_the_run { THE_RUN } else { scope })
+}
+
+/// Who made the record `e` of a type an agent or a person may write: the actor stamped on it, else
+/// the role of the spawn stamped on it, else `by`, the name its body gives. One with none of these
+/// is rigger's own only where it is the entry of what a session was told or carries the run id
+/// ([`META_RUN_ID`]), which only rigger's own writers stamp.
+fn author<'a>(e: &'a Event, by: Option<&'a str>) -> Option<&'a str> {
+    if is_a_telling(e) {
+        return Some(RIGGER);
+    }
+    let actor = (e.meta.get(META_ACTOR).map(String::as_str)).filter(|actor| !actor.is_empty());
+    actor
+        .or_else(|| stamp(e).map(spawn_role))
+        .or(by)
+        .or_else(|| e.meta.get(META_RUN_ID).map(|_| RIGGER))
+}
+
+/// The text `body` holds under `name`, `None` when it is empty or no text.
+fn text_in<'a>(body: &'a Map<String, Value>, name: &str) -> Option<&'a str> {
+    body.get(name)?.as_str().filter(|text| !text.is_empty())
+}
+
+/// All the words of a record of `body`, `None` for one that is no JSON object.
+fn words(body: Option<&Map<String, Value>>) -> String {
+    body.map_or_else(|| UNREAD.to_string(), words_of_fields)
+}
+
+/// What `fields` hold: the [`TELLING_FIELDS`] bare, then each other one under its name, those that
+/// hold nothing left out.
+fn words_of_fields(fields: &Map<String, Value>) -> String {
+    let telling = (TELLING_FIELDS.iter()).filter_map(|name| fields.get(*name).map(words_of));
+    let others = (fields.iter())
+        .filter(|(name, _)| !TELLING_FIELDS.contains(&name.as_str()))
+        .map(|(name, value)| (name, words_of(value)))
+        .filter(|(_, words)| !words.is_empty())
+        .map(|(name, words)| format!("{name}: {words}"));
+    on_lines(telling.chain(others))
+}
+
+/// What `value` holds, in words.
+fn words_of(value: &Value) -> String {
+    match value {
+        Value::Null => String::new(),
+        Value::String(text) => text.clone(),
+        Value::Array(items) => on_lines(items.iter().map(words_of)),
+        Value::Object(fields) => words_of_fields(fields),
+        Value::Bool(_) | Value::Number(_) => value.to_string(),
+    }
+}
+
+/// Each of `words` on a line of its own, the empty ones left out.
+fn on_lines(words: impl Iterator<Item = String>) -> String {
+    let said: Vec<String> = words.filter(|words| !words.is_empty()).collect();
+    said.join("\n")
+}
+
+/// `text` with each run of white space one space, and none at its ends, as a line of the page shows
+/// it.
+fn on_one_line(text: &str) -> String {
+    text.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+/// `text` in lower case, a character at a time, so what is found in it can be told in `text`. The
+/// arm for ASCII halves the time a long run takes to narrow.
+fn folded(text: &str) -> String {
+    let mut folded = String::with_capacity(text.len());
+    for c in text.chars() {
+        if c.is_ascii() {
+            folded.push(c.to_ascii_lowercase());
+        } else {
+            folded.extend(c.to_lowercase());
+        }
+    }
+    folded
+}
+
+/// How many characters of `words` stand before the first place that holds `text`, which is
+/// [`folded`], or `None` when none does.
+fn found(words: &str, text: &str) -> Option<usize> {
+    let at = folded(words).find(text)?;
+    let mut end = 0;
+    let before = words.chars().take_while(|c| {
+        end += c.to_lowercase().map(char::len_utf8).sum::<usize>();
+        end <= at
+    });
+    Some(before.count())
+}
+
+/// The [`SAID`] characters of `words` from the one `from`, marked on each side that has more.
+fn passage(words: &str, from: usize) -> String {
+    let mut rest = words.chars().skip(from);
+    let said: String = rest.by_ref().take(SAID).collect();
+    let before = if from > 0 { "\u{2026}" } else { "" };
+    let after = rest.next().map_or("", |_| "\u{2026}");
+    format!("{before}{said}{after}")
 }
 
 #[cfg(test)]

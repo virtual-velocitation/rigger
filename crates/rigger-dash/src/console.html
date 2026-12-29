@@ -456,9 +456,10 @@ __CONSOLE_VIEWS__    <aside class="dock" id="dock"><p class="hint">The dock (Nex
       onMoved: on("moved"),
       // The selection changed with the view staying shown.
       onSelected: on("selected"),
-      // An event of one of `types` was recorded, whatever moment the slider is at.
+      // An event of one of `types` was recorded, or of any type where `types` is null, whatever
+      // moment the slider is at.
       onRecorded: function (types, act) {
-        types.forEach(function (type) {
+        (types || [ANY_TYPE]).forEach(function (type) {
           on("recorded " + type)(act);
         });
       },
@@ -466,6 +467,9 @@ __CONSOLE_VIEWS__    <aside class="dock" id="dock"><p class="hint">The dock (Nex
       textEl: textEl,
     };
   }
+
+  // Stands for every type in the notice of a recorded event; no event is of a type so named.
+  var ANY_TYPE = "";
 
   // Everything the views asked to be told, in the order they asked.
   var NOTICES = [];
@@ -687,6 +691,7 @@ __CONSOLE_VIEWS__    <aside class="dock" id="dock"><p class="hint">The dock (Nex
         renderTrack();
       }
       tell("recorded " + wire.type);
+      tell("recorded " + ANY_TYPE);
     });
     // THE STREAM's own reconnect-with-since= contract (spec 94 criterion 2),
     // fixed at the root by adj-u94c3-verdict-reject-stream-reconnect-duplicate-events:
