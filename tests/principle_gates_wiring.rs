@@ -1005,6 +1005,23 @@ const PODMAN_REFUSED: &str = "say Cannot connect to Podman. Please verify your c
      Linux system using `podman system connection list`\nError: unable to connect to Podman \
      socket: Get \"http://d/v4.9.3/libpod/_ping\": dial unix: connect: no such file or directory";
 
+/// What podman 4.9.3 prints when its service answers the ping and closes the connection on the call
+/// itself.
+#[cfg(unix)]
+const PODMAN_DROPPED: &str =
+    "say Error: Get \"http://d/v4.9.3/libpod/containers/json?all=true\": EOF";
+
+/// What podman 4.9.3 prints when its service answers the ping and its socket is gone by the call
+/// itself.
+#[cfg(unix)]
+const PODMAN_VANISHED: &str =
+    "say Error: Get \"http://d/v4.9.3/libpod/containers/json?all=true\": \
+     dial unix /run/user/1000/podman/podman.sock: connect: no such file or directory";
+
+/// What podman 4.9.3 prints when its service ends part way through its reply.
+#[cfg(unix)]
+const PODMAN_CUT_OFF: &str = "say Error: unable to process API response: unexpected EOF";
+
 /// What podman 4.9.3 prints for a docker service that answers on the socket: that it could not
 /// connect to podman, and the answer it got.
 #[cfg(unix)]
@@ -1084,6 +1101,46 @@ rigger::test_cases! {
         unanswered(
             "podman",
             "`podman ps` could not connect to unix://{work}/podman/podman.sock",
+        ),
+    );
+    the_gate_stops_when_the_listing_is_dropped: the_gate_stops_unanswered(
+        SnippetHost { fault: &format!("ps {PODMAN_DROPPED}"), ..PODMAN_HOST },
+        &[&labelled_listing()],
+        unanswered(
+            "podman",
+            "`podman ps` got no whole reply through unix://{work}/podman/podman.sock",
+        ),
+    );
+    the_gate_stops_when_the_socket_vanishes_before_the_listing: the_gate_stops_unanswered(
+        SnippetHost { fault: &format!("ps {PODMAN_VANISHED}"), ..PODMAN_HOST },
+        &[&labelled_listing()],
+        unanswered(
+            "podman",
+            "`podman ps` got no whole reply through unix://{work}/podman/podman.sock",
+        ),
+    );
+    the_gate_stops_when_the_reply_to_the_listing_is_cut_off: the_gate_stops_unanswered(
+        SnippetHost { fault: &format!("ps {PODMAN_CUT_OFF}"), ..PODMAN_HOST },
+        &[&labelled_listing()],
+        unanswered(
+            "podman",
+            "`podman ps` got no whole reply through unix://{work}/podman/podman.sock",
+        ),
+    );
+    the_gate_stops_when_a_removal_is_dropped: the_gate_stops_unanswered(
+        SnippetHost { fault: &format!("rm {PODMAN_DROPPED}"), ..PODMAN_HOST },
+        &[&labelled_listing(), "rm -f old"],
+        unanswered(
+            "podman",
+            "`podman rm` got no whole reply through unix://{work}/podman/podman.sock",
+        ),
+    );
+    the_gate_stops_when_the_socket_vanishes_before_a_removal: the_gate_stops_unanswered(
+        SnippetHost { fault: &format!("rm {PODMAN_VANISHED}"), ..PODMAN_HOST },
+        &[&labelled_listing(), "rm -f old"],
+        unanswered(
+            "podman",
+            "`podman rm` got no whole reply through unix://{work}/podman/podman.sock",
         ),
     );
     the_gate_stops_when_podman_is_installed_and_has_no_socket: the_gate_stops_unanswered(
