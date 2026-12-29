@@ -128,10 +128,10 @@ fn the_built_dash_tells_a_runs_story_from_the_log_and_its_archive() {
 }
 
 /// One piece whose check `lines` fails until its work holds two lines, whose review `judge` rules,
-/// with two attempts, and whose check `late` fails once no piece is left to work on.
-const TWICE_FAILING_WORKFLOW: &str = r#"defaults:
+/// with three attempts, and whose check `late` fails once no piece is left to work on.
+const THRICE_FAILING_WORKFLOW: &str = r#"defaults:
   grounder: nop
-  max_retries: 2
+  max_retries: 3
 gates:
   lines: { run: 'test "$(wc -l < work.rs)" -ge 2', kind: core }
   late: { run: "false", kind: deferred }
@@ -145,59 +145,60 @@ stages:
 "#;
 
 /// THE STORY READS WHAT A RUN ITSELF RECORDS: GIVEN a run the built binary drove over a git
-/// project, its piece failing a check and then its review, and its own last check failing, WHEN an
+/// project, its piece failing a check and then two reviews, and its own last check failing, WHEN an
 /// operator resumes the piece, holds the run with a reason and with none, releases it, and drives
-/// it on until the piece lands, its last review rejecting it for nothing it requires, asked again,
-/// and then for a finding that is only the operator's to read, THEN the built dash tells each of
-/// those steps once, in order, and none of the progress between them, neither rejection of the
-/// review that let the piece land included.
+/// it on until the piece lands, THEN the built dash tells each of those steps once, in order, and
+/// none of the progress between them. The second review and the last each reject for nothing they
+/// require and are asked again: the second then rejects, which is told once, and the last then
+/// rejects for a finding that is only the operator's to read, which lets the piece land and is not
+/// told.
 #[test]
 fn the_story_of_a_run_rigger_drove_tells_each_step_it_recorded() {
+    const UNFOUNDED: &str = r#"{"verdict":"reject"}"#;
+    const REJECTS: &str =
+        r#"{"verdict":"reject","required":[{"finding":"f","path":"work.rs","correctness":true}]}"#;
+    const LETS_LAND: &str =
+        r#"{"verdict":"reject","required":[{"finding":"g","path":"other.rs"}]}"#;
     let project = temp_git_project_with_commit();
     let root = project.path();
     let judge = "---\nid: judge\nmodel: sonnet\ntools: [Read]\n---\nAdjudicate it.\n";
     let agents = [("worker", ISOLATED_WORKER), ("judge", judge)];
-    write_scaffold(root, &agents, TWICE_FAILING_WORKFLOW);
+    write_scaffold(root, &agents, THRICE_FAILING_WORKFLOW);
     commit_definitions(root);
     let since = now();
-    let drive = |judge: &str| {
+    // Drives the run, its judge answering `rulings` in turn, each of which it is asked for.
+    let drive = |rulings: &[&str]| {
+        let judge = tempfile::tempdir().unwrap();
+        for (nth, ruling) in (1..).zip(rulings) {
+            std::fs::write(judge.path().join(format!("{nth}")), ruling).unwrap();
+        }
         let arms = format!(
             "  *\"Do the unit.\"*)\n    echo \"pub fn work() {{}}\" >> work.rs\n    ;;\n  \
-             *\"Adjudicate it.\"*)\n    {judge}\n    ;;\n"
+             *\"Adjudicate it.\"*)\n    echo asked >> '{0}/asked'\n    \
+             cat '{0}'/$(wc -l < '{0}/asked')\n    ;;\n",
+            judge.path().display()
         );
         let scratch = common::default_scratch_root(root);
-        run_on_arms(root, &["run"], &scratch, &arms)
+        let (out, err, ok, _fake) = run_on_arms(root, &["run"], &scratch, &arms);
+        let asked = std::fs::read_to_string(judge.path().join("asked")).unwrap();
+        let said = format!("{out}\n{err}");
+        assert_eq!(asked.lines().count(), rulings.len(), "asked: {said}");
+        (ok, said)
     };
-    let (out, err, ok, _fake) = drive(
-        r#"echo '{"verdict":"reject","required":[{"finding":"f","path":"work.rs","correctness":true}]}'"#,
-    );
-    assert!(ok, "the run ends with its piece handed over: {out}\n{err}");
+    let (ok, said) = drive(&[REJECTS, UNFOUNDED, REJECTS]);
+    assert!(ok, "the run ends with its piece handed over: {said}");
     run_rigger_ok(root, &["resume-unit", "solo", "--attempts", "1"]);
     run_rigger_ok(root, &["hold", "--reason", "lunch"]);
     run_rigger_ok(root, &["hold", "--reason", ""]);
     run_rigger_ok(root, &["release"]);
-    let state = tempfile::tempdir().unwrap();
-    let asked = state.path().join("asked");
-    let asked_twice = format!(
-        r#"if [ -e '{asked}' ]; then
-      echo '{{"verdict":"reject","required":[{{"finding":"g","path":"other.rs"}}]}}'
-    else
-      echo '{{"verdict":"reject"}}'
-    fi
-    echo asked >> '{asked}'"#,
-        asked = asked.display()
-    );
     // What this drive exits with is the failed check's to say, and not the story's.
-    let (out, err, _, _fake) = drive(&asked_twice);
-    let times = std::fs::read_to_string(&asked).unwrap();
-    assert_eq!(
-        times, "asked\nasked\n",
-        "the review asks again: {out}\n{err}"
-    );
+    let (_, said) = drive(&[UNFOUNDED, LETS_LAND]);
 
+    let state = tempfile::tempdir().unwrap();
     let (_dash, served) = dash_over(root, state.path());
     let run = current_run_id_of(root).expect("the run has an id");
-    let failed = |attempt: u32, last: bool| json!({"kind": "failed", "piece": "solo", "attempt": attempt, "of": 2, "last": last, "answered": false});
+    let failed = |attempt: u32, last: bool| json!({"kind": "failed", "piece": "solo", "attempt": attempt, "of": 3, "last": last, "answered": false});
+    let rejected = json!({"kind": "rejected", "piece": "solo", "fault": false});
     let held = |reason: Value| json!({"kind": "held", "by": "operator", "reason": reason});
     let story = json!({
         "latest": true, "archive": {"state": "absent"}, "plan_recorded": true, "unread": 0,
@@ -206,8 +207,10 @@ fn the_story_of_a_run_rigger_drove_tells_each_step_it_recorded() {
             {"kind": "started", "piece": "solo"},
             {"kind": "check-failed", "check": "lines", "piece": "solo", "at_end": false},
             failed(1, false),
-            {"kind": "rejected", "piece": "solo", "fault": false},
-            failed(2, true),
+            rejected,
+            failed(2, false),
+            rejected,
+            failed(3, true),
             {"kind": "handed-over", "piece": "solo", "reason": null},
             {"kind": "check-failed", "check": "late", "piece": null, "at_end": true},
             {"kind": "resumed", "piece": "solo", "by": "operator", "attempts": 1},
@@ -217,7 +220,7 @@ fn the_story_of_a_run_rigger_drove_tells_each_step_it_recorded() {
             {"kind": "landed", "piece": "solo"},
         ],
     });
-    assert_eq!(story_at(&served, &run, since), story, "{out}\n{err}");
+    assert_eq!(story_at(&served, &run, since), story, "{said}");
 }
 
 /// The story's route, answered for the run `r`, `run` being what its read answers: the status line
