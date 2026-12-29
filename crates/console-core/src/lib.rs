@@ -25,9 +25,11 @@ use std::borrow::Cow;
 use std::cell::RefCell;
 
 use rigger_console::console;
+use rigger_console::console::theater::{theater, DeclaredStage, Theater};
 use rigger_domain::contextgraph::query::{graph_load, graph_query};
 use rigger_domain::contextgraph::Graph;
 use rigger_domain::eventstore::Event;
+use rigger_domain::run::current_run_start;
 use rigger_domain::spawn::META_SPAWN;
 
 /// One page's whole console session: the accumulated event log (owned so `fold_push` can
@@ -61,6 +63,9 @@ struct ConsoleSession {
     /// The records of questions from before the run the last `fold_reset` was given (spec 202):
     /// every fold reads them before `events` ([`ConsoleSession::fold`]), and nothing else does.
     asked_before: Vec<Event>,
+    /// Why the session does not hold the run it was last given: none was yet, or the last
+    /// `fold_reset` failed. A view that would say there is no run says this instead.
+    unloaded: Option<String>,
     max_retries: u32,
     current: console::ConsoleState,
     graph: Option<Graph>,
@@ -80,6 +85,7 @@ impl ConsoleSession {
         ConsoleSession {
             events: Vec::new(),
             asked_before: Vec::new(),
+            unloaded: Some("the run is not loaded yet".to_string()),
             max_retries: 0,
             current: console::fold(&[], 0).unwrap_or_default(),
             graph: None,
@@ -94,19 +100,22 @@ impl ConsoleSession {
     }
 }
 
-/// `console::fold` of `events` read after `asked_before`, the records of questions from before the
-/// run, so a piece a claim of the run holds for a question asked before it reads as waiting (spec
-/// 202).
+/// `console::fold` of `events` read after `asked_before` ([`read_after`]).
 fn fold_after(
     asked_before: &[Event],
     events: &[Event],
     max_retries: u32,
 ) -> Result<console::ConsoleState, serde_json::Error> {
-    let read: Cow<[Event]> = match asked_before.is_empty() {
+    console::fold(&read_after(asked_before, events), max_retries)
+}
+
+/// `events` read after `asked_before`, the records of questions from before the run, so a piece a
+/// claim of the run holds for a question asked before it reads as waiting (spec 202).
+fn read_after<'a>(asked_before: &[Event], events: &'a [Event]) -> Cow<'a, [Event]> {
+    match asked_before.is_empty() {
         true => Cow::Borrowed(events),
         false => Cow::Owned([asked_before, events].concat()),
-    };
-    console::fold(&read, max_retries)
+    }
 }
 
 thread_local! {
@@ -203,10 +212,18 @@ struct FoldResetInput {
 }
 
 fn op_fold_reset(session: &mut ConsoleSession, input: &[u8]) -> Vec<u8> {
-    let parsed: FoldResetInput = match serde_json::from_slice(input) {
-        Ok(v) => v,
-        Err(e) => return error_reply(format!("fold_reset: malformed input: {e}")),
-    };
+    let loaded = load(session, input).map_err(|why| format!("fold_reset: {why}"));
+    session.unloaded = loaded.err();
+    match &session.unloaded {
+        None => ok_json(fold_state_reply(&session.current)),
+        Some(why) => error_reply(why),
+    }
+}
+
+/// Take the run `input` gives in the place of the one `session` holds, which a failure leaves.
+fn load(session: &mut ConsoleSession, input: &[u8]) -> Result<(), String> {
+    let parsed: FoldResetInput =
+        serde_json::from_slice(input).map_err(|e| format!("malformed input: {e}"))?;
     let events: Vec<Event> = parsed
         .events
         .into_iter()
@@ -216,16 +233,11 @@ fn op_fold_reset(session: &mut ConsoleSession, input: &[u8]) -> Vec<u8> {
         .map(WireEvent::into_event)
         .collect();
     let max_retries = parsed.max_retries.unwrap_or(session.max_retries);
-    match fold_after(&asked_before, &events, max_retries) {
-        Ok(state) => {
-            session.events = events;
-            session.asked_before = asked_before;
-            session.max_retries = max_retries;
-            session.current = state;
-            ok_json(fold_state_reply(&session.current))
-        }
-        Err(e) => error_reply(format!("fold_reset: {e}")),
-    }
+    session.current = fold_after(&asked_before, &events, max_retries).map_err(|e| e.to_string())?;
+    session.events = events;
+    session.asked_before = asked_before;
+    session.max_retries = max_retries;
+    Ok(())
 }
 
 fn op_fold_push(session: &mut ConsoleSession, input: &[u8]) -> Vec<u8> {
@@ -293,15 +305,6 @@ struct ViewInput {
     name: String,
 }
 
-/// `view` answers a NAMED facet of the last computed fold (`fold_reset`/`fold_push`/
-/// `fold_at`'s own `current`), a generic, extensible accessor so a later spec (94-98) adds a
-/// view NAME without ever changing this op's own shape. Only the facets `console::fold`
-/// (spec 93 criterion 4) actually computes today (`units`, `blockers`, `dock`, `statusline`)
-/// answer with real data; every other name (`theater`/`courtroom`/`plan`/`brief`/`health`/
-/// `next_steps`, specs 94-98's own view models, per this spec's Notes: "consumed by specs
-/// 94-98") is a documented `{"error": ...}` reply, the same "not yet available" disposition
-/// this crate uses for the map ops (see [`dispatch`]'s own doc), never a stall or a stub
-/// return shaped like real data.
 /// `scrub_track()` (spec 94 c3, THE POSITION MODEL): the session's accumulated event log's
 /// marks and hour ticks, straight from `console::scrub_track` - not a second, independently
 /// derived copy. Takes no input (like `map_legend`) and never errors: an empty/fresh session
@@ -362,6 +365,13 @@ fn op_palette_commands(session: &ConsoleSession, input: &[u8]) -> Vec<u8> {
     ok_json(serde_json::json!({ "commands": commands }))
 }
 
+/// `view` answers a NAMED facet of the last computed fold (`fold_reset`/`fold_push`/
+/// `fold_at`'s own `current`), a generic, extensible accessor so a later spec adds a view NAME
+/// without ever changing this op's own shape: `units`, `blockers`, `dock` and `statusline`, which
+/// `console::fold` computes. `theater` is no facet of that fold: it is drawn at the position its
+/// input names ([`op_theater`]). Every other name (`courtroom`/`plan`/`brief`/`health`/
+/// `next_steps`) is a documented `{"error": ...}` reply, never a stall or a stub return shaped
+/// like real data.
 fn op_view(session: &ConsoleSession, input: &[u8]) -> Vec<u8> {
     let v: ViewInput = match serde_json::from_slice(input) {
         Ok(v) => v,
@@ -372,8 +382,54 @@ fn op_view(session: &ConsoleSession, input: &[u8]) -> Vec<u8> {
         "blockers" => ok_json(serde_json::json!({ "blockers": session.current.blockers })),
         "dock" => ok_json(serde_json::json!({ "dock": session.current.dock.needs_you })),
         "statusline" => ok_json(serde_json::json!({ "statusline": session.current.statusline })),
+        "theater" => op_theater(session, input),
         other => error_reply(format!("view: {other:?} is not yet available")),
     }
+}
+
+/// The Theater's input beside its name: the position it is drawn at, explicit as
+/// [`PaletteCommandsInput`]'s is but never left out, and the stages the project declares, none
+/// where they could not be read.
+#[derive(serde::Deserialize)]
+struct TheaterInput {
+    position: u64,
+    stages: Vec<DeclaredStage>,
+}
+
+/// What stands of the run at the position asked of.
+#[derive(serde::Serialize)]
+#[serde(tag = "run", rename_all = "kebab-case")]
+enum TheaterReply {
+    /// The log holds no run.
+    None,
+    /// The log holds a run, which had not started yet.
+    NotStarted,
+    Started(Theater),
+}
+
+/// `view("theater")` (spec 302): the run at the position asked of in the stages asked with, or an
+/// error saying why the session holds none to draw.
+fn op_theater(session: &ConsoleSession, input: &[u8]) -> Vec<u8> {
+    let asked: TheaterInput = match serde_json::from_slice(input) {
+        Ok(v) => v,
+        Err(e) => return error_reply(format!("view: malformed input: {e}")),
+    };
+    if let Some(why) = &session.unloaded {
+        return error_reply(why);
+    }
+    let events = events_up_to(&session.events, asked.position);
+    let reply = if current_run_start(&session.events).is_none() {
+        TheaterReply::None
+    } else if current_run_start(&events).is_none() {
+        TheaterReply::NotStarted
+    } else {
+        let read = read_after(&session.asked_before, &events);
+        match theater(&read, session.max_retries, asked.stages) {
+            Ok(drawn) => TheaterReply::Started(drawn),
+            Err(e) => return error_reply(format!("view: {e}")),
+        }
+    };
+    serde_json::to_value(reply).map_or_else(|e| error_reply(format!("view: {e}")), ok_json)
 }
 
 #[derive(serde::Deserialize)]

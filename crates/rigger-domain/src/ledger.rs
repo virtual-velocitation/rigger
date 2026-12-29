@@ -182,6 +182,12 @@ impl Unit {
         self.attempts > 0 || !self.cause.is_empty()
     }
 
+    /// Whether the attempts counted against this unit are all it may have: its latest failure is
+    /// stamped with the bound it escalates at and reached it.
+    pub fn out_of_attempts(&self) -> bool {
+        self.max_retries > 0 && self.attempts >= self.max_retries
+    }
+
     /// How many attempts are counted against this unit before the attempt numbered `number`, one it
     /// is at or comes to: those counted so far, and each from [`Self::at_attempt`] on but the one
     /// its answer gave it ([`Self::free_attempt`]).

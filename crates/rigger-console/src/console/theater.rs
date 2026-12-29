@@ -2,9 +2,13 @@
 //! the stages of the workflow the project declares. It reads the run as [`super::fold`] does, so a
 //! piece stands here as `rigger status` says it does. `core`, like the module above it.
 
+use std::collections::BTreeMap;
+
 use serde::{Deserialize, Serialize};
 
+use super::RunRead;
 use crate::eventstore::Event;
+use crate::ledger::{Status, Unit};
 
 /// A stage of a declared workflow, as much of it as drawing a run in it takes: what the server
 /// sends the page of it, and the page hands [`theater`].
@@ -43,13 +47,74 @@ pub struct Piece {
     pub attempt: Option<u32>,
 }
 
-/// The current run of `read` in the stages `declared`.
+/// The current run of `read`, a run-stream read as [`super::fold`] takes it, in the stages
+/// `declared`: a piece named for a stage in that stage, and every other in the one that fans out.
 pub fn theater(
-    _read: &[Event],
-    _configured_max_retries: u32,
-    _declared: Vec<DeclaredStage>,
+    read: &[Event],
+    configured_max_retries: u32,
+    declared: Vec<DeclaredStage>,
 ) -> Result<Theater, serde_json::Error> {
-    Ok(Theater::default())
+    let read = RunRead::of(read, configured_max_retries)?;
+    let mut stages: Vec<StageDrawn> = in_order(declared)
+        .into_iter()
+        .map(|stage| StageDrawn {
+            stage,
+            pieces: Vec::new(),
+        })
+        .collect();
+    let mut unplaced = Vec::new();
+    for id in read.run.unit_ids() {
+        let own = stages.iter().position(|drawn| drawn.stage.name == id);
+        let place = own.or_else(|| stages.iter().position(|drawn| drawn.stage.fans_out));
+        let pieces = place.map_or(&mut unplaced, |at| &mut stages[at].pieces);
+        pieces.push(piece(&read, id));
+    }
+    Ok(Theater { stages, unplaced })
+}
+
+/// `declared`, each stage after every stage it needs and those of equal place by name. A need that
+/// names no stage orders nothing, and stages that need one another, which have no order, come last
+/// with those that wait on them.
+fn in_order(declared: Vec<DeclaredStage>) -> Vec<DeclaredStage> {
+    let mut left: BTreeMap<String, DeclaredStage> = (declared.into_iter())
+        .map(|stage| (stage.name.clone(), stage))
+        .collect();
+    let mut ordered = Vec::new();
+    while !left.is_empty() {
+        let waits = |stage: &DeclaredStage| stage.needs.iter().any(|need| left.contains_key(need));
+        let mut next: Vec<String> = (left.iter())
+            .filter(|(_, stage)| !waits(stage))
+            .map(|(name, _)| name.clone())
+            .collect();
+        if next.is_empty() {
+            next = left.keys().cloned().collect();
+        }
+        ordered.extend(next.iter().filter_map(|name| left.remove(name)));
+    }
+    ordered
+}
+
+/// The piece `id` of the run `read`.
+fn piece(read: &RunRead, id: &str) -> Piece {
+    let unit = read.run.units.get(id);
+    let blocker = read.blockers.iter().find(|blocker| blocker.subject == id);
+    let state = match (blocker, unit) {
+        (Some(blocker), _) => blocker.line(),
+        (None, Some(unit)) => unit.status.as_str().to_string(),
+        (None, None) => "not started".to_string(),
+    };
+    Piece {
+        id: id.to_string(),
+        state,
+        attempt: unit.map(attempt_of),
+    }
+}
+
+/// The number, from 1, of the attempt `unit` is at. A failure moves it to the next attempt, which
+/// one handed back out of attempts was never given.
+fn attempt_of(unit: &Unit) -> u32 {
+    let ended = unit.status == Status::Escalated && unit.out_of_attempts();
+    unit.at_attempt + u32::from(!ended)
 }
 
 #[cfg(test)]
