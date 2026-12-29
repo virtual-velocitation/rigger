@@ -65,9 +65,10 @@ container_unanswered() {
 # CLI alone (--foreground), again and for good two seconds later when it ignores the first.
 # Answers 0 when the call succeeds, 1, its line printed, when the runtime does not answer, and 2
 # when the call fails any other way. An error the service sent back is an answer whatever it says:
-# podman's CLI says it cannot connect to a docker service, and names the reply it got. The CLI's own
-# error for a request with no reply names the request, podman's always to `http://d/`, and for a
-# reply cut off part way says it could not process it, or `unexpected EOF`.
+# docker's CLI marks one as the daemon's response, and podman's prints one unmarked, so of podman's
+# output only its CLI's own texts are read as no answer. Those are that it cannot connect to Podman,
+# unless it names the reply a docker service gave it; for a request with no reply, the request,
+# always to `http://d/`; and for a reply cut off part way, that it could not process it.
 container_ask() {
     DOCKER_HOST="$container_host" CONTAINER_HOST="$container_host" \
         timeout --foreground -k 2 "$container_limit" \
@@ -79,13 +80,13 @@ container_ask() {
             return
             ;;
     esac
-    case "$(cat "$container_answer")" in
+    case "$container_cli:$(cat "$container_answer")" in
         *"ping response was"* | *"Error response from daemon"*) return 2 ;;
-        *"connect to"* | *"error during connect"*)
+        docker:*"connect to"* | *"connect to Podman"* | *"error during connect"*)
             container_unanswered "\`$container_cli $1\` could not connect to $container_host"
             return
             ;;
-        *'"http://d/'* | *"unable to process API response"* | *"unexpected EOF"*)
+        *'"http://d/'* | *"unable to process API response"* | docker:*"unexpected EOF"*)
             container_unanswered "\`$container_cli $1\` got no whole reply through $container_host"
             return
             ;;
