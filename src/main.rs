@@ -333,11 +333,11 @@ on a store still under the legacy basename namespace: the\n                     
 one-time identity migration renames those streams and\n                              \
 records one DecisionMade before either mode prunes. When\n                              \
 no driver is alive and every spawn of the run has ended\n                              \
-on a real result, it also closes the current run's units\n                              \
-whose branch work is landed on its run's item, appending the\n                              \
-UnitIntegrated a hand landing never recorded; a dead run's\n                              \
-hung spawn (answered only by its liveness fault)\n                              \
-keeps them open and is named with its remedy,\n                              \
+on a real result, it also closes the units of this clone's\n                              \
+own run whose branch work is landed on its run's item,\n                              \
+appending the UnitIntegrated a hand landing never\n                              \
+recorded; a dead run's hung spawn (answered only by its\n                              \
+liveness fault) keeps them open and is named with its remedy,\n                              \
 `rigger result <id>`. The item is checked out in its tree\n                              \
 under the scratch root, which `git worktree list` names,\n                              \
 where a hand landing merges the unit without squashing\n                              \

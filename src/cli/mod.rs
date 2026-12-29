@@ -1094,12 +1094,14 @@ fn decide_migration(
 /// move as a `DecisionMade` (no new event types). Returns `Some((n, emitted))` with the stream
 /// count and what became of that decision (its position and fold) when it migrated, `None` when there was nothing to do (idempotent on re-open), and an
 /// `Err` naming BOTH identities when the store is ambiguous (history under both namespaces).
-/// Takes the identities as arguments so it is unit-testable against an in-memory store.
+/// Takes the identities as arguments so it is unit-testable against an in-memory store. `clone` says
+/// whose the decision is: the clone the move is made in, and the run live there.
 fn migrate_project_identity(
     backend: &Store,
     minted: &str,
     legacy: &str,
     graph: Option<&Projector>,
+    clone: Stamp,
 ) -> Result<Option<(usize, mcpserver::Emitted)>, Box<dyn std::error::Error>> {
     let legacy_ns = format!("proj-{legacy}-");
     let minted_ns = format!("proj-{minted}-");
@@ -1142,7 +1144,7 @@ fn migrate_project_identity(
             // migration is recorded with the existing DecisionMade, NO new event type) - old
             // identity, new identity, and stream count - so the audit trail carries it and a
             // re-open finds the legacy namespace already empty (a no-op).
-            let store = Namespaced::new(backend, minted);
+            let store = Namespaced::new(backend, minted).at_a_terminal(clone);
             let data = serde_json::json!({
                 "id": format!("identity-migration-{minted}"),
                 "summary": format!(
@@ -1203,7 +1205,8 @@ fn migrate_identity_at(loc: &StoreLocation, held: Option<&RebuildLock>) -> Res {
     let backend = open_sqlite_store(&store_path)?;
     let graph = open_graph_for_write(loc, &minted, &StoreSelection::Sqlite)?;
     let graph = graph.with_rebuild_lock(held);
-    if let Some((n, decision)) = migrate_project_identity(&backend, &minted, &legacy, Some(&graph))?
+    if let Some((n, decision)) =
+        migrate_project_identity(&backend, &minted, &legacy, Some(&graph), clone_stamp(loc))?
     {
         rigger::whole_line::say(format_args!(
             "rigger: migrated project identity - renamed {n} stream(s) from the legacy \
@@ -2053,15 +2056,20 @@ fn over_the_run_store<T>(
 }
 
 /// `act` over the run store at `loc`, opened as [`over_the_run_store`] opens it, for a caller that
-/// already holds the store's location and selection. What a run's session appends through it says
-/// whose it is ([`handed_stamp`]).
+/// already holds the store's location and selection. What is appended through it says whose it is
+/// (spec 215): a run's session's is its run's ([`handed_stamp`]), and what is made at a terminal is
+/// this clone's and of the run live in it as the record lands ([`Namespaced::at_a_terminal`]).
 fn over_the_run_store_at<T>(
     loc: &StoreLocation,
     selection: &StoreSelection,
     act: impl FnOnce(&dyn EventStore) -> Result<T, Box<dyn std::error::Error>>,
 ) -> Result<T, Box<dyn std::error::Error>> {
     let backend = resolve_store(selection, &loc.file("events.db"))?;
-    act(&Namespaced::new(backend.as_ref(), &loc.identity()?).stamped(handed_stamp()))
+    let store = Namespaced::new(backend.as_ref(), &loc.identity()?);
+    act(&match handed_stamp() {
+        Some(handed) => store.stamped(Some(handed)),
+        None => store.at_a_terminal(clone_stamp(loc)),
+    })
 }
 
 /// `act` over this project's run stream, opened as [`over_the_run_store`] opens it, read through
@@ -11518,6 +11526,15 @@ mod tests {
         );
     }
 
+    /// The one-time move of `backend`'s history from `oldname` to `mint123`, made in some clone.
+    fn migrate(
+        backend: &Store,
+        graph: Option<&Projector>,
+    ) -> Result<Option<(usize, mcpserver::Emitted)>, Box<dyn std::error::Error>> {
+        let clone = Stamp::of_clone("/work/a", "host", None);
+        migrate_project_identity(backend, "mint123", "oldname", graph, clone)
+    }
+
     #[test]
     fn migrate_project_identity_renames_legacy_history_and_records_a_decision() {
         use rigger::eventstore::ExpectedRevision;
@@ -11531,7 +11548,7 @@ mod tests {
             )
             .unwrap();
 
-        let moved = migrate_project_identity(&backend, "mint123", "oldname", None).unwrap();
+        let moved = migrate(&backend, None).unwrap();
         assert_eq!(
             moved.map(|(n, decision)| (n, decision.fold)),
             Some((
@@ -11561,10 +11578,7 @@ mod tests {
         );
 
         // Idempotent: a second open sees the legacy namespace empty and does nothing.
-        assert_eq!(
-            migrate_project_identity(&backend, "mint123", "oldname", None).unwrap(),
-            None
-        );
+        assert_eq!(migrate(&backend, None).unwrap(), None);
     }
 
     #[test]
@@ -11586,7 +11600,7 @@ mod tests {
             )
             .unwrap();
 
-        let err = migrate_project_identity(&backend, "mint123", "oldname", None).unwrap_err();
+        let err = migrate(&backend, None).unwrap_err();
         let msg = err.to_string();
         assert!(
             msg.contains("mint123") && msg.contains("oldname"),
@@ -11641,7 +11655,7 @@ mod tests {
     /// assert it renamed the one legacy stream and folded its decision into `graph` (`why` names
     /// the scenario).
     fn migrates_one_stream_folding_into(backend: &Store, graph: &Projector, why: &str) {
-        let moved = migrate_project_identity(backend, "mint123", "oldname", Some(graph)).unwrap();
+        let moved = migrate(backend, Some(graph)).unwrap();
         assert_eq!(
             moved.map(|(n, decision)| (n, decision.fold)),
             Some((1, contextgraph::Fold::Folded)),
@@ -11747,8 +11761,7 @@ mod tests {
         apply_pre_d(&graph, 2, "other.rs");
 
         // The migration must ERROR (the re-key cannot complete)...
-        let err =
-            migrate_project_identity(&backend, "mint123", "oldname", Some(&graph)).unwrap_err();
+        let err = migrate(&backend, Some(&graph)).unwrap_err();
         assert!(
             !err.to_string().is_empty(),
             "the failed graph re-key surfaces an error"

@@ -4,23 +4,74 @@
 //! none and is read as it always was: the newest run on the record is every clone's own, until a
 //! stamped start follows it.
 
-use super::stamp::Stamp;
+use super::stamp::{clone_of, Stamp, META_CLONE};
+use super::{windows, RunStarted, META_RUN_ID, TYPE_RUN_STARTED};
 use crate::eventstore::Event;
+use crate::ledger::RunState;
 
-pub fn run_of_each(_events: &[Event]) -> impl Iterator<Item = Option<String>> + '_ {
-    std::iter::empty()
+/// The run each of `events` belongs to, in their order: the one it names; none for a record that
+/// names its clone and no run, which is the project's; and for a record that says neither, from
+/// before the stamps, the run it stands in ([`windows`]).
+pub fn run_of_each(events: &[Event]) -> impl Iterator<Item = Option<String>> + '_ {
+    windows(events).map(|(e, window)| match e.meta.get(META_RUN_ID) {
+        Some(run) if !run.is_empty() => Some(run.clone()),
+        _ if e.meta.contains_key(META_CLONE) => None,
+        _ => window,
+    })
 }
 
-pub fn own_run<'e>(_events: &'e [Event], _clone: &Stamp) -> Option<&'e Event> {
-    None
+/// The start of the own run of the clone `clone` names, live or not: the newest start on the record
+/// where that names no clone, else the newest this clone made; `None` for a clone that started none.
+pub fn own_run<'e>(events: &'e [Event], clone: &Stamp) -> Option<&'e Event> {
+    let own = |start: &&Event| clone_of(start).is_none_or(|made_by| made_by == clone.clone_id());
+    last_starts(events).into_iter().rfind(own)
 }
 
-pub fn own_records(_events: &[Event], _clone: &Stamp) -> Vec<Event> {
-    Vec::new()
+/// The records of the own run ([`own_run`]) of the clone `clone` names, or every one of `events` where
+/// no run has started.
+pub fn own_records(events: &[Event], clone: &Stamp) -> Vec<Event> {
+    let own = own_run(events, clone).and_then(started_run);
+    if own.is_none() && events.iter().any(|e| e.type_ == TYPE_RUN_STARTED) {
+        return Vec::new();
+    }
+    let of_each = events.iter().zip(run_of_each(events));
+    let its = of_each.filter(|(_, run)| own.is_none() || *run == own);
+    its.map(|(e, _)| e.clone()).collect()
 }
 
-pub fn live_runs(_events: &[Event], _gone: impl Fn(&str, &str) -> bool) -> Vec<&Event> {
-    Vec::new()
+/// The starts of the live runs, in log order: each the last of its clone, its run not proved done and
+/// its clone not `gone`, asked by the clone's path and host. A start that names no clone is live only
+/// while no start follows it, and is never asked about.
+pub fn live_runs(events: &[Event], gone: impl Fn(&str, &str) -> bool) -> Vec<&Event> {
+    let mut live = last_starts(events);
+    live.retain(|start| {
+        let stands = !clone_of(start).is_some_and(|(path, host)| gone(path, host));
+        stands && started_run(start).is_some_and(|run| !is_done(events, &run))
+    });
+    live
+}
+
+/// The starts no later start ends, in log order: a start ends the run before it of its own clone, and
+/// one that names no clone, as the newest run on the record always has.
+fn last_starts(events: &[Event]) -> Vec<&Event> {
+    let mut last: Vec<&Event> = Vec::new();
+    for start in events.iter().filter(|e| e.type_ == TYPE_RUN_STARTED) {
+        last.retain(|one| clone_of(one).is_some_and(|clone| clone_of(start) != Some(clone)));
+        last.push(start);
+    }
+    last
+}
+
+/// The id of the run `start` starts, `None` for a start that does not decode.
+fn started_run(start: &Event) -> Option<String> {
+    Some(start.decode::<RunStarted>()?.run)
+}
+
+/// Whether the records of `run` among `events` prove it done: one no fold applies proves nothing.
+fn is_done(events: &[Event], run: &str) -> bool {
+    let mut state = RunState::new();
+    let mut of_each = events.iter().zip(run_of_each(events));
+    of_each.all(|(e, of)| of.as_deref() != Some(run) || state.apply(e).is_ok()) && state.done()
 }
 
 #[cfg(test)]

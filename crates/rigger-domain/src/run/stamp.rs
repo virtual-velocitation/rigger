@@ -2,7 +2,9 @@
 //! orchestrator whose it is. A [`Stamp`] is made once, where a run's store is composed, and marks
 //! every event appended through that store; an agent's session is handed it in its environment
 //! ([`Stamp::handed_env`]), since its worktree is not the clone and the newest run on the record may
-//! be another clone's.
+//! be another clone's. What a person makes at a terminal is stamped with their clone and with the
+//! orchestrator that terminal names, and with the run live in the clone as each record lands
+//! ([`super::live`]).
 
 use std::path::Path;
 
@@ -95,6 +97,11 @@ impl Stamp {
         (!values[1].is_empty()).then_some(Stamp { values })
     }
 
+    /// The clone this stamp names, by its path and its host.
+    pub fn clone_id(&self) -> (&str, &str) {
+        (&self.values[1], &self.values[2])
+    }
+
     /// The run this stamp names, `None` for none.
     pub fn run(&self) -> Option<&str> {
         Some(&*self.values[0]).filter(|run| !run.is_empty())
@@ -111,6 +118,12 @@ impl Stamp {
         }
         event
     }
+}
+
+/// The clone `record` names, by its path and its host, `None` for a record from before the stamps.
+pub fn clone_of(record: &Event) -> Option<(&str, &str)> {
+    let said = |key| record.meta.get(key).map(String::as_str);
+    Some((said(META_CLONE)?, said(META_HOST).unwrap_or_default()))
 }
 
 /// `event` saying it is whose `record` is, under each of [`STAMPS`] `record` carries: how a process
@@ -133,6 +146,25 @@ pub fn unmarked(mut event: Event) -> Event {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// GIVEN a stamp, WHEN a record is marked with it, THEN the record's clone is the stamp's, whatever
+    /// its run or orchestrator; and a record that names no clone has none.
+    #[test]
+    fn a_marked_records_clone_is_its_stamps() {
+        let marked = engine().of_run("run-a", &[]).mark(event("Any", &[]));
+        assert_eq!(engine().clone_id(), ("/work/a", "host-a"));
+        assert_eq!(clone_of(&marked), Some(engine().clone_id()));
+        /// A row: a record's metadata, and the clone it names.
+        type Row<'a> = (&'a [(&'a str, &'a str)], Option<(&'a str, &'a str)>);
+        let rows: [Row; 3] = [
+            (&[], None),
+            (&[(META_HOST, "host-a"), (META_RUN_ID, "run-a")], None),
+            (&[(META_CLONE, "/work/a")], Some(("/work/a", ""))),
+        ];
+        for (meta, clone) in rows {
+            assert_eq!(clone_of(&event("Any", meta)), clone, "{meta:?}");
+        }
+    }
 
     /// An event of `type_` carrying `meta`.
     fn event(type_: &str, meta: &[(&str, &str)]) -> Event {

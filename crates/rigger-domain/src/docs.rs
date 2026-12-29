@@ -1190,8 +1190,8 @@ fn render_reset_store_skill(_ctx: &DocsContext) -> String {
              (no `rigger run` holds the lock, no in-flight spawn's liveness \
              marker is younger than its wall-clock bound, no driver registration for the store \
              has a heartbeat inside the idle window) and every spawn of the run has ended on a \
-             real result, it also closes the current run's units whose branch work is already \
-             landed on its run's item: a unit landed by hand gets the `UnitIntegrated` only the \
+             real result, it also closes the units of this clone's own run whose branch work \
+             is already landed on its run's item: a unit landed by hand gets the `UnitIntegrated` only the \
              conductor mints, so `rigger status` stops reporting the finished run as working. \
              The item is checked out in its tree under the scratch root, which `git worktree \
              list` names, where a hand landing merges the unit without squashing (`git -C <item \

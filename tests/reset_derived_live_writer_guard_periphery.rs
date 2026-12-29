@@ -1233,7 +1233,8 @@ fn the_help_and_the_rendered_skills_state_that_the_guard_reads_liveness() {
     assert!(
         help.contains(
             "When no driver is alive and every spawn of the run has ended on a real result, it \
-             also closes the current run's units whose branch work is landed on its run's item"
+             also closes the units of this clone's own run whose branch work is landed on its run's \
+             item"
         ) && help.contains(
             "a dead run's hung spawn (answered only by its liveness fault) keeps them open \
              and is named with its remedy, `rigger result <id>`"
@@ -1282,7 +1283,8 @@ fn the_help_and_the_rendered_skills_state_that_the_guard_reads_liveness() {
             "When no driver is alive (no `rigger run` holds the lock, no \
              in-flight spawn's liveness marker is younger than its wall-clock bound, no driver \
              registration for the store has a heartbeat inside the idle window) and every spawn \
-             of the run has ended on a real result, it also closes the current run's units"
+             of the run has ended on a real result, it also closes the units of this clone's own \
+             run"
         ) && reset_store.contains(
             "a dead run with a hung spawn stays open and the reset names it: record its real \
              result with `rigger result <id>`, then rerun `rigger reset --runs`"
@@ -1301,8 +1303,8 @@ fn the_help_and_the_rendered_skills_state_that_the_guard_reads_liveness() {
     );
     assert!(
         reset_store.contains(
-            "also closes the current run's units whose branch work is already landed on its \
-             run's item"
+            "also closes the units of this clone's own run whose branch work is already landed on \
+             its run's item"
         ) && reset_store.contains(landing),
         "the reset-store skill must state the branch the close reads and where a hand landing \
          merges; got {reset_store:?}"

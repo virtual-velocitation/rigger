@@ -471,8 +471,8 @@ pub(crate) fn cmd_resume_unit(args: &[String]) -> Res {
     on_the_run(|loc, store| {
         // The run with every decision carried over, so a question asked before it started holds.
         let read = runscope::read::read_run(store, conductor::STREAM)?;
-        let (run_events, run_id) = runscope::read::current_of(&read);
-        let rs = ledger::project(&run_events)?;
+        let run_events = runscope::current_run(&read);
+        let rs = ledger::project(run_events)?;
         let sets_going =
             match rigger::questions::answered(&rigger::questions::asked(&read), unit_id) {
                 true => format!("; {}", what_sets_going(&loc.dir, &rs)),
@@ -502,7 +502,7 @@ pub(crate) fn cmd_resume_unit(args: &[String]) -> Res {
         }
         let branch = unit.branch.clone();
         if !branch.is_empty()
-            && !conductor::escalated_as_speculation_group(&run_events, unit_id)
+            && !conductor::escalated_as_speculation_group(run_events, unit_id)
             && !rigger::worktree::branch_exists(&loc.repo_root(), &branch)
         {
             return Err(format!(
@@ -514,15 +514,12 @@ pub(crate) fn cmd_resume_unit(args: &[String]) -> Res {
             .into());
         }
 
-        let mut ev = Event::new(
+        let ev = Event::new(
             ledger::TYPE_UNIT_RESUMED,
             serde_json::to_vec(
                 &serde_json::json!({"unit": unit_id, "attempts_granted": attempts_granted, "by": "operator"}),
             )?,
         );
-        if !run_id.is_empty() {
-            ev = ev.with_meta(runscope::META_RUN_ID, &run_id);
-        }
         // The folding store puts the resume on the log first and opens `graph.db` only after (spec
         // 101), so a graph that cannot be had costs the operator's recovery verb only the fold,
         // which it says.

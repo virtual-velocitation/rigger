@@ -225,7 +225,8 @@ pub(crate) fn cmd_canary(args: &[String]) -> Res {
         migrate_identity_at(&loc, None)?;
     }
     let backend = resolve_store(&selection, &loc.file("events.db"))?;
-    let store = Namespaced::new(backend.as_ref(), &identity);
+    // A canary is no run, whatever is live here: its records name this clone and its orchestrator.
+    let store = Namespaced::new(backend.as_ref(), &identity).stamped(Some(clone_stamp(&loc)));
     let driver = cli::Driver {
         containment: session_containment().clone(),
         ..Default::default()

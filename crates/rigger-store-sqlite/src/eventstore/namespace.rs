@@ -3,8 +3,9 @@
 //! subscription to that namespace, **stripping the prefix from returned events so
 //! callers see clean stream names**. One backend (a shared SQLite file or a shared
 //! KurrentDB instance) can hold many projects without their streams ever mixing. The one
-//! composition every project store goes through, it is also where a run's appends are marked with
-//! whose they are ([`Namespaced::stamped`]).
+//! composition every project store goes through, it is also where the appends of a run, and of a person
+//! at a terminal, are marked with whose they are ([`Namespaced::stamped`],
+//! [`Namespaced::at_a_terminal`]).
 //!
 //! Because it depends only on the interface, it is written once and wraps every
 //! backend - dependency inversion buying the single implementation.
@@ -13,8 +14,9 @@ use super::{
     Appended, Direction, Error, Event, EventBatchSink, EventStore, ExpectedRevision, Filter,
     GroupHead, Position, Revision, Subscription, TypeSelection,
 };
+use rigger_domain::run::read::read_live_run_of;
 use rigger_domain::run::stamp::Stamp;
-use rigger_domain::run::META_RUN_ID;
+use rigger_domain::run::{META_RUN_ID, STREAM};
 
 /// Namespaced wraps an EventStore so all of its data is scoped to one project.
 pub struct Namespaced<'a> {
@@ -22,6 +24,9 @@ pub struct Namespaced<'a> {
     project: String,
     /// Whose the events appended through this store are, `None` where nobody is named.
     stamp: Option<Stamp>,
+    /// Whether they are made at a terminal of the clone `stamp` names
+    /// ([`Namespaced::at_a_terminal`]).
+    at_a_terminal: bool,
 }
 
 /// The store a [`Namespaced`] scopes: borrowed for the wrapper's life ([`Namespaced::new`]), or
@@ -64,6 +69,7 @@ impl<'a> Namespaced<'a> {
             inner,
             project: project.to_string(),
             stamp: None,
+            at_a_terminal: false,
         }
     }
 
@@ -75,8 +81,29 @@ impl<'a> Namespaced<'a> {
         self
     }
 
-    pub fn at_a_terminal(self, _stamp: Stamp) -> Self {
-        self
+    /// This store for a person at a terminal of the clone `clone` names (spec 215): every event
+    /// appended through it is marked with `clone` and, where its writer named no run, with the run
+    /// live in that clone as the append is made, none where none is ([`read_live_run_of`]). It is read
+    /// again at each append, so a compare-and-append sent back by a run that started or was done
+    /// behind its read names the run its event lands on.
+    pub fn at_a_terminal(self, clone: Stamp) -> Self {
+        Namespaced {
+            at_a_terminal: true,
+            ..self.stamped(Some(clone))
+        }
+    }
+
+    /// The stamp `events` are marked with: this store's, and at a terminal of the run live now unless
+    /// each of them names its own.
+    fn stamp_of(&self, events: &[Event]) -> Result<Option<Stamp>, Error> {
+        let named = |event: &Event| event.meta.contains_key(META_RUN_ID);
+        let live = match &self.stamp {
+            Some(clone) if self.at_a_terminal && !events.iter().all(named) => {
+                read_live_run_of(self, STREAM, clone)?.map(|run| clone.of_run(&run, &[]))
+            }
+            _ => None,
+        };
+        Ok(live.or_else(|| self.stamp.clone()))
     }
 
     /// The stream-name prefix that scopes `project`'s streams: the wire form of the namespace,
@@ -160,7 +187,7 @@ impl EventStore for Namespaced<'_> {
         // The report passes through untouched: it describes the events THIS caller
         // handed in, in the same order, and namespacing renames the stream and marks each event.
         let stream = self.scoped(stream);
-        match &self.stamp {
+        match self.stamp_of(events)? {
             Some(stamp) => {
                 let marked: Vec<Event> = events.iter().map(|e| stamp.mark(e.clone())).collect();
                 self.inner.append(&stream, expected, &marked)
@@ -485,7 +512,7 @@ mod tests {
         let read_so_far = counting.reads().len();
         let named = ev("Any", "{}").with_meta(META_RUN_ID, "run-0");
         terminal
-            .append("run", ExpectedRevision::Any, &[named.clone()])
+            .append("run", ExpectedRevision::Any, std::slice::from_ref(&named))
             .unwrap();
         assert_eq!(counting.reads().len(), read_so_far, "the writer said");
         let landed = run.read_stream("run", 0, Direction::Forward).unwrap().pop();

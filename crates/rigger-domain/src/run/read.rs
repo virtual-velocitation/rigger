@@ -17,8 +17,9 @@ use crate::ledger::{
 use crate::progress::{self, closed_after_release};
 use crate::retention::PERCEPTION_TYPES;
 
+use super::live::{live_runs, own_run};
 use super::stamp::Stamp;
-use super::{TYPE_RUN_HELD, TYPE_RUN_RELEASED, TYPE_RUN_STARTED};
+use super::{RunStarted, TYPE_RUN_HELD, TYPE_RUN_RELEASED, TYPE_RUN_STARTED};
 
 /// The CARRIED-OVER KNOWLEDGE: the event types a fold consults across runs - the decisions, the
 /// lessons (the playbooks distill from them) and the review findings - read by type over the
@@ -166,12 +167,30 @@ pub fn read_current_run_id(store: &dyn EventStore, stream: &str) -> Result<Optio
     Ok(super::current_run_id(&boundary))
 }
 
+/// THE RUN LIVE IN A CLONE: the id of the own run ([`own_run`]) of the clone `clone` names while it is
+/// live ([`live_runs`]), `None` when it is not or the clone has started none. The clone asks for
+/// itself, so it is not gone. The newest run is read alone where it is the clone's own; where it is
+/// another's, the clone's own is found among the starts and read from its own.
 pub fn read_live_run_of(
-    _store: &dyn EventStore,
-    _stream: &str,
-    _clone: &Stamp,
+    store: &dyn EventStore,
+    stream: &str,
+    clone: &Stamp,
 ) -> Result<Option<String>, Error> {
-    Ok(None)
+    let mut since = read_from_boundary(store, stream, TypeSelection::Except(&PERCEPTION_TYPES))?;
+    if own_run(&since, clone).is_none() {
+        let starts =
+            store.read_stream_typed(stream, 0, TypeSelection::Only(&[TYPE_RUN_STARTED]))?;
+        let Some(own) = own_run(&starts, clone) else {
+            return Ok(None);
+        };
+        let of_a_run = TypeSelection::Except(&PERCEPTION_TYPES);
+        since = store.read_stream_typed(stream, own.revision, of_a_run)?;
+    }
+    let live = live_runs(&since, |_, _| false);
+    let own = own_run(&since, clone).filter(|own| live.contains(own));
+    Ok(own
+        .and_then(Event::decode::<RunStarted>)
+        .map(|start| start.run))
 }
 
 /// THE ONE NARROW RUN READ: the events `selection` picks from the current run's boundary

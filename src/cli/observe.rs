@@ -164,7 +164,9 @@ fn dash_status_json(status: &dash::DashStatus) -> Option<serde_json::Value> {
 
 /// `rigger progress <id> "<activity>"` - record one live progress report for spawn `<id>`
 /// to the SEPARATE progress store (`.rigger/progress.db`), stamped with the run its session was
-/// handed, else the current run ([`session_run_id`]; spec 14, Gap 27). `<activity>` is a short one-line description of what the agent just
+/// handed, else the current run ([`session_run_id`]; spec 14, Gap 27), and with whose it is: the
+/// session's, else this clone's and the orchestrator's at the terminal ([`clone_stamp`]).
+/// `<activity>` is a short one-line description of what the agent just
 /// did (a grep, a build, a commit, a decision). The report NEVER touches the run stream -
 /// it lands in its own store, so replay stays byte-identical - and rigger reads it back
 /// (the consolidator) to PRESENT a live per-agent view. A pure append: the run is resolved
@@ -201,7 +203,8 @@ pub(crate) fn cmd_progress(args: &[String]) -> Res {
     })?;
     // Append to the SEPARATE progress store - never the run stream.
     let prog_backend = Store::open(&loc.file("progress.db"))?;
-    let prog_store = Namespaced::new(&prog_backend, &loc.identity()?).stamped(stamp);
+    let whose = stamp.unwrap_or_else(|| clone_stamp(&loc));
+    let prog_store = Namespaced::new(&prog_backend, &loc.identity()?).stamped(Some(whose));
     let pos = rigger::progress_store::record(&prog_store, &run_id, id, activity)?;
     println!("progress recorded for {id} (position {pos})");
     Ok(())

@@ -80,9 +80,10 @@ pub const HOLD_BY_PROBE: &str = "probe";
 pub const HOLD_BY_CONDUCTOR: &str = "conductor";
 
 /// The metadata key that stamps every event a run appends, its conductor's, its host's and its
-/// agents' alike, with the id of the run it belongs to (spec 06, unit 1; spec 215). Its value is
-/// that run's uuid. An event with no such key, one from before the stamps or one made outside a
-/// run, is placed by where it stands on the stream ([`current_run`]).
+/// agents' alike, and every one a person makes while a run is live in their clone, with the id of
+/// the run it belongs to (spec 06, unit 1; spec 215). Its value is that run's uuid. An event with no
+/// such key names its clone alone where it is of no run, and one from before the stamps, which names
+/// neither, is of the run it stands in on the stream ([`live::run_of_each`]).
 pub const META_RUN_ID: &str = "run_id";
 
 /// The metadata key carrying a definition hash on the events that pin one (spec 13, unit 1).
@@ -401,9 +402,10 @@ impl RunOf {
 /// Returns a map from an event's index in `events` to its [`RunOf`], with an entry ONLY
 /// for the three provenance types ([`TYPE_DECISION_MADE`], [`TYPE_REVIEW_FINDING`],
 /// [`TYPE_LESSON_LEARNED`]); a [`TYPE_RUN_STARTED`] or any lifecycle event is absent.
-/// Keying by index (not the event's own metadata) is deliberate: a decision made at a terminal,
-/// or by an agent before spec 215, carries no run id in its metadata, so only its POSITION relative
-/// to the `RunStarted` boundaries can attribute it - the window is the one uniform source.
+/// Keying by index (not the event's own metadata) is deliberate: a decision or finding from before
+/// spec 215 carries no run id in its metadata, and one made at a terminal while no run was live names
+/// none, so only its POSITION relative to the `RunStarted` boundaries places each - the window is the
+/// one uniform source ([`live::run_of_each`] answers by the run a record names).
 ///
 /// `events` MUST be the whole [`STREAM`] in forward (append) order, exactly as
 /// [`current_run`] expects; the window boundaries are read from it. The rule is a single
@@ -414,33 +416,33 @@ impl RunOf {
 /// it is exempt and never attributed away. The `BTreeMap` iterates in index order, so the
 /// derivation is deterministic (a spec-21 global constraint).
 pub fn run_attribution(events: &[Event]) -> BTreeMap<usize, RunOf> {
-    let mut attribution = BTreeMap::new();
-    let mut current: Option<String> = None;
-    for (i, e) in events.iter().enumerate() {
-        match e.type_.as_str() {
-            TYPE_RUN_STARTED => {
-                // Advance the window: every event after this boundary (until the next
-                // RunStarted) belongs to this run. Decoded from the body, the same source
-                // `current_run_id` reads, never the event's own metadata.
-                if let Some(rs) = e.decode::<RunStarted>() {
-                    current = Some(rs.run);
-                }
-            }
-            TYPE_LESSON_LEARNED => {
-                // Exempt regardless of window - a lesson is never attributed away.
-                attribution.insert(i, RunOf::Lesson);
-            }
+    let run_of = |(i, (e, window)): (usize, (&Event, Option<String>))| {
+        let run_of = match e.type_.as_str() {
+            // Exempt regardless of window - a lesson is never attributed away.
+            TYPE_LESSON_LEARNED => RunOf::Lesson,
             TYPE_DECISION_MADE | TYPE_REVIEW_FINDING => {
-                let run_of = match &current {
-                    Some(run) => RunOf::Run(run.clone()),
-                    None => RunOf::PreBoundary,
-                };
-                attribution.insert(i, run_of);
+                window.map_or(RunOf::PreBoundary, RunOf::Run)
             }
-            _ => {}
+            _ => return None,
+        };
+        Some((i, run_of))
+    };
+    windows(events).enumerate().filter_map(run_of).collect()
+}
+
+/// Each of `events` with the run it stands in, by its place alone: the run of the last
+/// [`TYPE_RUN_STARTED`] at or before it, `None` before the first. A start that does not decode opens
+/// no run and leaves what follows in the run before.
+fn windows(events: &[Event]) -> impl Iterator<Item = (&Event, Option<String>)> + '_ {
+    let mut current: Option<String> = None;
+    events.iter().map(move |e| {
+        if e.type_ == TYPE_RUN_STARTED {
+            if let Some(started) = e.decode::<RunStarted>() {
+                current = Some(started.run);
+            }
         }
-    }
-    attribution
+        (e, current.clone())
+    })
 }
 
 /// The definition hash currently in force for a run (spec 13, unit 1): the hash the run

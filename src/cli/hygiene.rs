@@ -1112,7 +1112,8 @@ pub(crate) fn pruned_line(stats: &PruneStats) -> String {
     )
 }
 
-/// Close the current run's hand-landed units: when nothing drives the run
+/// Close the hand-landed units of this clone's own run ([`runscope::live::own_records`]), whichever run
+/// is the newest on the record: when nothing drives the run
 /// ([`LiveWriterFacts::driver_dead`]) and every spawn of the run has ended on a real result
 /// ([`rigger::liveness::unended_spawns`], the one authority the run teardown reads too), record
 /// the `UnitIntegrated` the conductor never minted for every unit whose branch work is landed on
@@ -1142,19 +1143,19 @@ fn close_landed_units(
     events: &[Event],
     facts: &LiveWriterFacts,
 ) -> Res {
-    let current = runscope::current_run(events);
-    let unended = rigger::liveness::unended_spawns(current)?;
+    let own = runscope::live::own_records(events, &clone_stamp(loc));
+    let unended = rigger::liveness::unended_spawns(&own)?;
     if !unended.pending.is_empty() || !facts.driver_dead() {
         return Ok(());
     }
-    let run = ledger::project(current)?;
+    let run = ledger::project(&own)?;
     let repo = loc.repo_root();
-    let item = conductor::current_run_item(current);
+    let item = conductor::current_run_item(&own);
     let item_ref = format!("refs/heads/{item}");
     let landed = landed_units(&run, |branch| {
         rigger::worktree::landed_branch_tip(&repo, branch, &item_ref)
     });
-    let run_id = runscope::current_run_id(events).unwrap_or_default();
+    let run_id = runscope::current_run_id(&own).unwrap_or_default();
     if !unended.hung.is_empty() {
         let hung = rigger::liveness::halt_reason(&unended.hung);
         for (unit, tip) in &landed {
@@ -1169,8 +1170,10 @@ fn close_landed_units(
         .iter()
         .map(|(unit, tip)| {
             let body = serde_json::json!({"id": unit, "commit": tip, "by": "operator"});
-            let ev = Event::new(ledger::TYPE_UNIT_INTEGRATED, serde_json::to_vec(&body)?);
-            Ok(ev.with_meta(runscope::META_RUN_ID, &run_id))
+            Ok(Event::new(
+                ledger::TYPE_UNIT_INTEGRATED,
+                serde_json::to_vec(&body)?,
+            ))
         })
         .collect::<Result<Vec<Event>, serde_json::Error>>()?;
     let done = rigger::ingest::folding_into(store, Some(graph), &stderr_line).append_and_fold(

@@ -21,6 +21,7 @@ use rigger_domain::agent::{
 use rigger_domain::hold_probe::is_for_answers;
 use rigger_domain::ledger::{holds, item_branch, project, spec_stem, Hold, RunState};
 use rigger_domain::progress::AtWork;
+use rigger_domain::run::live::run_of_each;
 use rigger_domain::run::stamp::marked_as;
 use rigger_domain::telling::{self, Due};
 
@@ -600,7 +601,8 @@ fn release_if(
 }
 
 /// The `RunReleased` by `by` at `now` of the hold `read` found open, where it is one `ends` says to
-/// end.
+/// end: of the run that hold is of (spec 215), which may be done, as the last unit of a held run
+/// closed by hand leaves it.
 fn released(
     read: &HoldRead,
     by: &str,
@@ -614,7 +616,11 @@ fn released(
         by: by.to_string(),
         held_for_s: held_for_s(hold.since, now),
     };
-    serialized(TYPE_RUN_RELEASED, body.to_event()).map(Some)
+    let release = serialized(TYPE_RUN_RELEASED, body.to_event())?;
+    Ok(Some(match &read.held_run {
+        Some(run) => release.with_meta(META_RUN_ID, run),
+        None => release,
+    }))
 }
 
 /// The revision a launch close stamps: the newest of the current run's slice, the head a hold
@@ -699,6 +705,9 @@ struct HoldRead {
     start: Option<Event>,
     /// The hold open now, `None` when the run is unheld.
     open: Option<Hold>,
+    /// The run that hold's latest `RunHeld` is of ([`run_of_each`]), `None` when the run is unheld and
+    /// for a hold of no run.
+    held_run: Option<String>,
     /// Every `RunHeld` of every hold the current run released, in log order. A `RunHeld` that does
     /// not decode never reaches it: [`fold_holds`] answers the store's error for it first.
     released: Vec<RunHeld>,
@@ -743,9 +752,14 @@ fn append_on_hold(
                     .filter_map(|e| e.decode::<RunHeld>())
             })
             .collect();
+        let held = events.iter().position(|e| {
+            let open = state.hold.as_ref();
+            open.is_some_and(|hold| hold.revision == e.revision)
+        });
         decide(&HoldRead {
             start: current_run_start(events).cloned(),
             open: state.hold,
+            held_run: held.and_then(|at| run_of_each(events).nth(at).flatten()),
             released,
         })
     })
