@@ -3,18 +3,20 @@
 //! declared, cannot be read, and an obligation is closed; the route is proven to be asked for by
 //! itself; and the served page's own script is run under node, over the stand-in browser of
 //! `console_page`, for what a person reads of each obligation, of the built dash's own answers too,
-//! and when the page asks again.
+//! what reads in the list's place with no obligation open or no readable store, and when the page
+//! asks again.
 
 use crate::common;
 use crate::console_page::{dash_over, drive_page, json_at};
 
 use common::cli::{
-    append_run_events, emit, init_event_log, open_obligations_at, rigger_file, run_rigger_ok,
-    seed_aged_decision, seed_run_events, temp_rigger_project,
+    append_run_events, emit, emit_decision, init_event_log, open_obligations_at, rigger_file,
+    run_rigger, run_rigger_ok, seed_aged_decision, seed_run_events, temp_rigger_project,
 };
-use common::fixtures::{at, open_obligation};
+use common::fixtures::{asking_about, at, open_obligation};
 use common::served::{
-    fetch_served, get_raw_reading_owed, get_raw_reading_runs, header_value, split_response,
+    body_of, fetch_served, get_raw_reading_owed, get_raw_reading_runs, header_value, http_probe,
+    split_response,
 };
 use common::workflow_probe::write_workflow;
 use rigger::config::RIGGER_DIR;
@@ -23,6 +25,7 @@ use rigger::contextgraph::{Graph, TYPE_DECISION_MADE};
 use rigger::dash::{OwedView, RunsView};
 use rigger::eventstore::namespace::Namespaced;
 use rigger::eventstore::sqlite::Store;
+use rigger::prompt_surface::NOTHING_OWED;
 use rigger::run::list::Archive;
 use rigger::run::TYPE_RUN_STARTED;
 use serde_json::{json, Value};
@@ -146,7 +149,7 @@ fn the_built_dash_lists_the_obligations_rigger_owed_prints() {
             .collect();
         assert_eq!(
             answer,
-            json!({"as_of": as_of, "bound": bound, "obligations": rows}),
+            json!({"as_of": as_of, "bound": bound, "questions": 0, "obligations": rows}),
             "{case}"
         );
 
@@ -428,5 +431,148 @@ fn the_briefing_reads_the_built_dashs_own_answers_of_what_is_owed() {
         "#
     );
     let claim = "the Briefing reads the built dash's answers of what is owed";
+    drive_page("#/brief", "UTC", true, &drive, claim);
+}
+
+/// The words in the list's place with no obligation open and `questions` about a spec open.
+fn questions_alone(questions: usize) -> String {
+    format!("no obligation is open; open questions: {questions} - rigger owed lists them")
+}
+
+/// IN THE LIST'S PLACE: with no obligation and no question open it reads `nothing owed`, the words
+/// `rigger owed` prints; with questions open and no obligation, that no obligation is open, how many
+/// questions are and what lists them; with an obligation open, its rows and no word of a question.
+/// The bound line stands beside each, and each answer replaces what the one before drew.
+#[test]
+fn the_place_of_the_list_says_what_stands_with_no_obligation_open() {
+    // (the case, the obligations answered, the questions open, the words in the list's place)
+    let cases = [
+        ("nothing open", 0, 0, Some(NOTHING_OWED.to_string())),
+        ("one question", 0, 1, Some(questions_alone(1))),
+        ("an obligation beside questions", 1, 2, None),
+        ("three questions", 0, 3, Some(questions_alone(3))),
+        ("an obligation alone", 1, 0, None),
+        ("all closed", 0, 0, Some(NOTHING_OWED.to_string())),
+    ];
+    let cases: Vec<Value> = (cases.iter())
+        .map(|(case, obligations, questions, words)| {
+            json!({"case": case, "obligations": obligations, "questions": questions, "words": words})
+        })
+        .collect();
+    let drive = over_the_answers(&format!(
+        r#"
+        for (const [n, c] of {cases}.entries()) {{
+          if (n > 0) tab("brief");
+          askedOwed[n](true, Object.assign({{}}, ONE,
+            {{ questions: c.questions, obligations: ONE.obligations.slice(0, c.obligations) }}));
+          await settle();
+          same([note("owedNone"), el("owedTable").hidden ? null : rows("owed").length, note("owedBound") === null],
+            [c.words, c.words === null ? c.obligations : null, false], c.case);
+        }}
+        "#,
+        cases = json!(cases),
+    ));
+    let claim = "the place of the list says what stands with no obligation open";
+    drive_page("#/brief", "UTC", true, &drive, claim);
+}
+
+/// WHAT A PERSON READS OF THE BUILT DASH OVER A PROJECT AS IT CHANGES: with no log `nothing owed`,
+/// and over a store that is no database that what is owed could not be read, with the reason
+/// `rigger owed` fails for; the next answer over a log stands again. Questions about any spec, from
+/// any run, are counted while no obligation is open, and an obligation is listed instead of them
+/// until it is closed.
+#[test]
+fn the_briefing_says_nothing_owed_the_open_questions_or_why_the_store_cannot_be_read() {
+    let project = temp_rigger_project();
+    let root = project.path();
+    let state = tempfile::tempdir().unwrap();
+    let (_dash, served) = dash_over(root, state.path());
+    let answered = || {
+        let answer = http_probe(&served, OWED).expect("the dash answers");
+        let ok = answer.starts_with("HTTP/1.1 200 ");
+        let body = body_of(&answer);
+        match ok {
+            true => json!([true, serde_json::from_str::<Value>(body).unwrap()]),
+            false => json!([false, body]),
+        }
+    };
+    let db = rigger_file(root, "events.db");
+    // (the case, the step taken before the dash is asked, which answers the words the list's place
+    // then holds, and the ids listed)
+    type Case<'a> = (&'a str, Box<dyn Fn() -> Option<String> + 'a>, &'a [&'a str]);
+    let nothing = || Some(NOTHING_OWED.to_string());
+    let cases: [Case; 6] = [
+        ("no log", Box::new(nothing), &[]),
+        (
+            "a store that is no database",
+            Box::new(|| {
+                std::fs::write(&db, "this is no database, whatever its name").unwrap();
+                let (_, stderr, ok) = run_rigger(root, &["owed"]);
+                assert!(!ok, "rigger owed reads no such store: {stderr}");
+                let why = Store::open(db.to_str().unwrap()).err().unwrap().to_string();
+                assert!(stderr.contains(&why), "{why}: {stderr}");
+                Some(format!(
+                    "What is owed could not be read: dash: reading the store failed: {why}"
+                ))
+            }),
+            &[],
+        ),
+        (
+            "a log with nothing open",
+            Box::new(|| {
+                std::fs::remove_file(&db).unwrap();
+                init_event_log(root);
+                seed_run_events(root, &[(TYPE_RUN_STARTED, r#"{"run":"r1"}"#)]);
+                nothing()
+            }),
+            &[],
+        ),
+        (
+            "questions of an earlier run and the current one",
+            Box::new(|| {
+                emit_decision(root, &asking_about("q-1", "specs/x.md"));
+                seed_run_events(root, &[(TYPE_RUN_STARTED, r#"{"run":"r2"}"#)]);
+                emit_decision(root, &asking_about("q-2", "specs/y.md"));
+                Some(questions_alone(2))
+            }),
+            &[],
+        ),
+        (
+            "an obligation beside them",
+            Box::new(|| {
+                emit_decision(root, &owing("o-1"));
+                None
+            }),
+            &["o-1"],
+        ),
+        (
+            "that obligation closed",
+            Box::new(|| {
+                let closer = json!({"id": "o-1-done", "summary": "done", "supersedes": "o-1"});
+                emit_decision(root, &closer);
+                Some(questions_alone(2))
+            }),
+            &[],
+        ),
+    ];
+    let read: Vec<Value> = (cases.into_iter())
+        .map(|(case, step, listed)| {
+            let words = step();
+            json!({"case": case, "answer": answered(), "words": words, "listed": listed})
+        })
+        .collect();
+
+    let drive = format!(
+        r#"
+        for (const [n, c] of {read}.entries()) {{
+          if (n > 0) tab("brief");
+          askedOwed[n](c.answer[0], c.answer[1]); await settle();
+          const listed = el("owedTable").hidden ? [] : rows("owed").map(function(cells){{ return cells[0][1]; }});
+          same([note("owedNone"), listed], [c.words, c.listed], c.case);
+        }}
+        "#,
+        read = json!(read),
+    );
+    let claim = "the Briefing says nothing owed, the open questions or why the store is unread";
     drive_page("#/brief", "UTC", true, &drive, claim);
 }
