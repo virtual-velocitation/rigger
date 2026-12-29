@@ -9,15 +9,17 @@
    header, tab bar, health strip, view, dock, scrubber and statusline regions, the
    mock's class names, and the CSS custom properties verbatim for both themes (light
    on :root, dark under both the system media query and an explicit [data-theme]
-   override so a person's own choice always wins over the system default). Every
-   region below but the Briefing's lists of what is owed (spec 213) and of the runs (spec 212)
-   is a container only - no
-   snapshot, no stream, no fold. It renders the
-   spec's own "empty store" constraint (a run: "no run recorded; start one with
-   `rigger run <spec>`", the scrubber disabled, the health strip showing dash and
-   store only) because that is the true state of a page that reads no store at all;
-   criteria 2 and 3 replace this placeholder content with the real snapshot/stream
-   and the position-addressed fold, never this file re-deriving it. */
+   override so a person's own choice always wins over the system default). The seven
+   views are not in this file (spec 300): each is a file of its own beside it,
+   `console/<data-view>.html`, holding that view's style, markup and script, and the
+   page is served as one document with the seven in their place. What a view may use of
+   this file is the `page` its script is handed (`pageFor`, below) and the styles here:
+   the colour variables, `.mono`, `.ui`, `.hint` and the `.runs` table. Until a run is
+   loaded this file renders the spec's own "empty store" constraint (a run: "no run
+   recorded; start one with `rigger run <spec>`", the scrubber disabled, the health
+   strip showing dash and store only); the snapshot, the stream and the
+   position-addressed fold of the script below replace it, never this file re-deriving
+   it. */
 :root{
   --bg:#F2F5F7; --surface:#FFFFFF; --surface2:#E9EEF2; --line:#D3DCE3; --line2:#BFCAD3;
   --ink:#17232C; --ink2:#4A5A66; --muted:#7C8B97; --faint:#A9B6C0;
@@ -96,17 +98,12 @@ main.body{display:grid;grid-template-columns:1fr 300px;min-height:0}
 section.view{min-width:0;min-height:0;overflow:auto;padding:18px 20px 24px}
 aside.dock{border-left:1px solid var(--line);background:var(--surface);min-height:0;overflow:auto;padding:16px}
 
-/* ---------- briefing: the project's runs (spec 212) and what is owed (spec 213) ---------- */
+/* ---------- a list, in any view ---------- */
 .runs{width:100%;border-collapse:collapse;font-size:13.5px}
 .runs th,.runs td{text-align:left;vertical-align:top;padding:8px 14px 8px 0;border-bottom:1px solid var(--line)}
 .runs th{font-family:var(--ui);font-weight:500;font-size:12px;color:var(--muted)}
 .runs td{overflow-wrap:anywhere}
 .runs td+td{white-space:nowrap}
-.owed{margin-bottom:28px}
-.owed td+td{white-space:normal}
-.owed td:nth-child(2){overflow-wrap:break-word}
-.owed td:last-child{white-space:nowrap}
-.overdue{color:var(--crit);font-weight:600}
 
 /* ---------- scrubber ---------- */
 footer.scrub{display:grid;grid-template-columns:auto 1fr auto;gap:14px;align-items:center;padding:10px 18px 8px;border-top:1px solid var(--line);background:var(--surface)}
@@ -146,6 +143,14 @@ footer.scrub{display:grid;grid-template-columns:auto 1fr auto;gap:14px;align-ite
 .palette-empty{padding:14px 16px;color:var(--muted);font-size:13px}
 @media (prefers-reduced-motion: reduce){*{animation:none!important;transition:none!important}}
 </style>
+<script>
+// A view's script is one call of this, with its `data-view` and what runs when the page
+// starts it, handed the `page` that `pageFor` makes: all a view may use of the frame.
+var VIEWS = [];
+function view(name, start) {
+  VIEWS.push({ name: name, start: start });
+}
+</script>
 </head>
 <body>
 <div id="app">
@@ -173,28 +178,7 @@ footer.scrub{display:grid;grid-template-columns:auto 1fr auto;gap:14px;align-ite
   </nav>
 
   <main class="body">
-    <section class="view" data-view="fleet"><p class="hint">Fleet renders in spec 97.</p></section>
-    <section class="view" data-view="theater" hidden><p class="hint">Theater renders in spec 95.</p></section>
-    <section class="view" data-view="agents" hidden><p class="hint">Agents renders in spec 95.</p></section>
-    <section class="view" data-view="court" hidden><p class="hint">Courtroom renders in spec 96.</p></section>
-    <section class="view" data-view="map" hidden><p class="hint">Knowledge renders in spec 98.</p></section>
-    <section class="view" data-view="plan" hidden><p class="hint">Plan renders in spec 96.</p></section>
-    <section class="view" data-view="brief" hidden>
-      <p class="hint" id="owedBound" hidden></p>
-      <p class="hint" id="owedNone" hidden></p>
-      <table class="runs owed" id="owedTable" aria-label="What is owed, oldest first">
-        <thead><tr><th scope="col">Still owed</th><th scope="col">Owed by</th><th scope="col">Why</th><th scope="col">What closes it</th><th scope="col">Open for</th></tr></thead>
-        <tbody id="owed"></tbody>
-      </table>
-      <p class="hint" id="runsToday" hidden>As of today: the time slider does not move this list.</p>
-      <p class="hint" id="runsArchive" hidden></p>
-      <p class="hint" id="runsNone" hidden></p>
-      <table class="runs" id="runsTable" aria-label="The project's runs, latest first">
-        <thead><tr><th scope="col">Set out to do</th><th scope="col">Started</th><th scope="col">Pieces</th></tr></thead>
-        <tbody id="runs"></tbody>
-      </table>
-    </section>
-    <aside class="dock" id="dock"><p class="hint">The dock (Next, Needs you, Run) renders in spec 95.</p></aside>
+__CONSOLE_VIEWS__    <aside class="dock" id="dock"><p class="hint">The dock (Next, Needs you, Run) renders in spec 95.</p></aside>
   </main>
 
   <footer class="scrub">
@@ -276,34 +260,6 @@ footer.scrub{display:grid;grid-template-columns:auto 1fr auto;gap:14px;align-ite
   }
 })();
 
-// Tab switching, shell-only: which of the seven view sections is visible.
-// This never touches the URL - the position-addressed URL hash (view, selection,
-// position) is criterion 3's routing, layered on top of this same markup once the
-// snapshot and the fold exist to render into it.
-(function () {
-  var tabs = document.querySelectorAll("nav.tabs button[data-view]");
-  var views = document.querySelectorAll("section.view[data-view]");
-
-  function show(name) {
-    views.forEach(function (v) {
-      v.hidden = v.getAttribute("data-view") !== name;
-    });
-    tabs.forEach(function (b) {
-      if (b.getAttribute("data-view") === name) {
-        b.setAttribute("aria-current", "page");
-      } else {
-        b.removeAttribute("aria-current");
-      }
-    });
-  }
-
-  tabs.forEach(function (b) {
-    b.addEventListener("click", function () {
-      show(b.getAttribute("data-view"));
-    });
-  });
-})();
-
 // THE POSITION MODEL (spec 94 criterion 3): loads the console core (spec 93's wasm
 // module) and drives it through the fold ops the addendum's own data-plane diagram
 // names verbatim - fold_reset(events), fold_push(e), fold_at(N) - so the page renders
@@ -356,6 +312,7 @@ footer.scrub{display:grid;grid-template-columns:auto 1fr auto;gap:14px;align-ite
   // The whole calling surface: an op name plus a JSON input, out a JSON reply - the
   // SAME dispatch contract `crates/console-core` documents for `console_call`.
   function callOp(op, input) {
+    if (!core) throw new Error("the console core is not loaded");
     var opBytes = writeBytes(op);
     var inBytes = writeBytes(JSON.stringify(input === undefined ? {} : input));
     var packed = core.call(opBytes.ptr, opBytes.len, inBytes.ptr, inBytes.len);
@@ -376,7 +333,9 @@ footer.scrub{display:grid;grid-template-columns:auto 1fr auto;gap:14px;align-ite
     live: true,
     playing: false,
     playTimer: null,
-    view: "fleet",
+    loaded: false, // whether the run is loaded, and so whether the address follows the page
+    shown: "fleet", // the view a person sees
+    view: null, // the view the address names, which may be none of the seven
     selection: [],
   };
 
@@ -462,78 +421,80 @@ footer.scrub{display:grid;grid-template-columns:auto 1fr auto;gap:14px;align-ite
     paintTrack(callOp("scrub_track", {}));
   }
 
-  // THE BRIEFING'S LISTS: the project's runs (spec 212) and what is owed across them (spec 213).
-  // Each is asked for by itself: it needs neither the core, the snapshot nor the other list, and
-  // stands when they fail. RUN_TYPES are the event types the runs fold
-  // (rigger_domain::run::list::RUN_LIST_TYPES), so the only ones that can change a row of them, as
-  // a DecisionMade alone changes what is owed. With no answer to list from, no run or no open
-  // obligation, words stand in the list's place and say which.
-  var RUN_TYPES = [
-    "RunStarted",
-    "UnitStarted",
-    "UnitIntegrated",
-    "UnitFailed",
-    "DagRecorded",
-    "UnitProposed",
-  ];
-  var askRuns = asker("/api/console/runs", drawRuns, function (why) {
-    document.getElementById("runsArchive").hidden = true;
-    sayInPlaceOf("runs", "The runs could not be read: " + why);
-  });
-  var askOwed = asker("/api/console/owed", drawOwed, function (why) {
-    document.getElementById("owedBound").hidden = true;
-    sayInPlaceOf("owed", "What is owed could not be read: " + why);
-  });
-
-  // What asks `url` for its list: the answer goes to `draw`, and why there is none to `sayWhy`.
-  // One request is under way at most and one waits, so a burst of events is one more request and
-  // an older answer never overwrites a newer one.
-  function asker(url, draw, sayWhy) {
-    var asking = false;
-    var again = false;
-    return function ask() {
-      if (asking) {
-        again = true;
-        return;
-      }
-      asking = true;
-      fetch(url)
-        .then(function (r) {
-          if (r.ok) return r.json().then(draw);
-          return r.text().then(function (why) {
-            throw new Error(why);
-          });
-        })
-        .catch(function (err) {
-          sayWhy(err.message);
-        })
-        .then(function () {
-          asking = false;
-          if (again) {
-            again = false;
-            ask();
-          }
+  // WHAT A VIEW MAY USE OF THE REST OF THE PAGE, all of it (with the shared styles the head of
+  // this file names). A view reaches nothing else of the frame and nothing of another view, and
+  // the frame asks for no view's data. What a view's start or a notice throws, or refuses a promise
+  // it returns with, is said in the view's own place: return the promise of a request to have its
+  // failure said there.
+  function pageFor(name) {
+    function on(notice) {
+      return function (act) {
+        NOTICES.push({ view: name, notice: notice, act: contained(name, act) });
+      };
+    }
+    return {
+      // The core's answer to operation `op` over `input`. It throws until the core has loaded.
+      callOp: callOp,
+      // The event the slider is at and whether that is live. `at` is 0 until the run has loaded.
+      position: function () {
+        return { at: STATE.cursor, live: STATE.live };
+      },
+      // What the address names within this view, `["u1", "2"]` for `#/court/u1/2`. A view changes it
+      // as a link does, by setting the address, with `?at=<event>` to stay at a moment back in time.
+      selection: function () {
+        return STATE.view === name ? STATE.selection.slice() : [];
+      },
+      // A view is told these while it is shown, and nothing while it is hidden.
+      // It is shown: ask for the view's data and draw what stands now. Told again when its tab is
+      // clicked again, when the stream first opens and when a closed one is recovered, since an
+      // event may have been missed.
+      onShown: on("shown"),
+      // The position moved, or became live or not.
+      onMoved: on("moved"),
+      // The selection changed with the view staying shown.
+      onSelected: on("selected"),
+      // An event of one of `types` was recorded, whatever moment the slider is at.
+      onRecorded: function (types, act) {
+        types.forEach(function (type) {
+          on("recorded " + type)(act);
         });
+      },
+      // An element holding `text` from the record as text, never as markup.
+      textEl: textEl,
     };
   }
 
-  // `words` stand in the place of `list`; with none, the list shows.
-  function sayInPlaceOf(list, words) {
-    var said = document.getElementById(list + "None");
-    said.textContent = words;
-    said.hidden = words === "";
-    document.getElementById(list + "Table").hidden = words !== "";
+  // Everything the views asked to be told, in the order they asked.
+  var NOTICES = [];
+
+  // Tell the shown view of `notice`.
+  function tell(notice) {
+    NOTICES.forEach(function (told) {
+      if (told.view === STATE.shown && told.notice === notice) told.act();
+    });
   }
 
-  function askLists() {
-    askOwed();
-    askRuns();
-  }
-
-  // Ask again, through `ask`, while the Briefing is shown; showing it asks anyway.
-  function follow(ask) {
-    var view = document.querySelector('nav.tabs button[data-view="brief"]');
-    if (view && view.getAttribute("aria-current") === "page") ask();
+  // `act` of the view `name`, whose failure is said at the top of that view's place until `act` next
+  // runs whole, and stops nothing else. Only its latest run is spoken of.
+  function contained(name, act) {
+    var note = textEl("p", "hint", "");
+    var runs = 0;
+    return function () {
+      var run = ++runs;
+      function whole() {
+        if (run === runs) note.remove();
+      }
+      function failed(why) {
+        if (run !== runs) return;
+        note.textContent = "This view failed: " + why;
+        document.querySelector('section.view[data-view="' + name + '"]').prepend(note);
+      }
+      try {
+        Promise.resolve(act()).then(whole, failed);
+      } catch (why) {
+        failed(why);
+      }
+    };
   }
 
   // Text from the record goes in as text, never as markup.
@@ -544,142 +505,12 @@ footer.scrub{display:grid;grid-template-columns:auto 1fr auto;gap:14px;align-ite
     return el;
   }
 
-  function setOutTexts(setOut) {
-    if (setOut.kind === "spec") return [textEl("div", "mono", setOut.spec)];
-    if (setOut.kind === "criteria") {
-      return [textEl("div", "hint", "spec not recorded")].concat(
-        setOut.criteria.map(function (criterion) {
-          return textEl("div", "", criterion);
-        })
-      );
-    }
-    return [
-      textEl(
-        "div",
-        "hint",
-        setOut.kind === "unreadable" ? "its start could not be read" : "not recorded"
-      ),
-    ];
-  }
-
-  function countText(count) {
-    if (count.kind === "counted") return count.landed + " of " + count.planned + " landed";
-    if (count.kind === "plan-not-recorded") return count.landed + " landed, plan not recorded";
-    if (count.kind === "plan-unreadable") return count.landed + " landed, plan could not be read";
-    return "records could not be read";
-  }
-
-  // A time in the reader's own zone and format.
-  function whenText(seconds) {
-    return new Date(seconds * 1000).toLocaleString(undefined, {
-      dateStyle: "medium",
-      timeStyle: "short",
-    });
-  }
-
-  function archiveText(archive, noRuns) {
-    if (archive.state === "absent") {
-      // With no run there is no plan an absent archive could have held.
-      if (noRuns) return "";
-      return (
-        "The archive of earlier runs' plans (.rigger/episodes.db) is not there, " +
-        "so the plans are those the log holds."
-      );
-    }
-    if (archive.state === "unreadable") {
-      return "The archive of earlier runs' plans could not be read: " + archive.reason;
-    }
-    return "";
-  }
-
-  function drawRuns(answer) {
-    var none = answer.runs.length === 0;
-    sayInPlaceOf("runs", none ? "no runs yet" : "");
-    var note = document.getElementById("runsArchive");
-    note.textContent = archiveText(answer.archive, none);
-    note.hidden = note.textContent === "";
-    var list = document.getElementById("runs");
-    list.replaceChildren.apply(
-      list,
-      answer.runs.map(function (run) {
-        var row = document.createElement("tr");
-        var setOut = document.createElement("td");
-        setOut.replaceChildren.apply(setOut, setOutTexts(run.set_out));
-        row.appendChild(setOut);
-        row.appendChild(textEl("td", "", whenText(run.started)));
-        row.appendChild(textEl("td", "", countText(run.count)));
-        return row;
-      })
-    );
-  }
-
-  // An age in its largest unit and the one below it, a zero one left out.
-  function ageText(seconds) {
-    var units = [["day", 86400], ["hour", 3600], ["minute", 60], ["second", 1]];
-    var said = units.map(function (unit) {
-      var count = Math.floor(seconds / unit[1]);
-      seconds -= count * unit[1];
-      return count === 0 ? "" : count + " " + unit[0] + (count === 1 ? "" : "s");
-    });
-    var largest = said.findIndex(Boolean);
-    if (largest === -1) return "0 seconds";
-    return said.slice(largest, largest + 2).filter(Boolean).join(" ");
-  }
-
-  // The words in the list's place with no obligation open. A question about a spec is owed too, so
-  // while one is open the list never reads as nothing owed.
-  function noObligationText(questions) {
-    if (questions === 0) return "nothing owed";
-    return "no obligation is open; open questions: " + questions + " - rigger owed lists them";
-  }
-
-  // The ages and the overdue marks are the server's, as of the moment it judged them, which the
-  // bound line beside the list says.
-  function drawOwed(answer) {
-    sayInPlaceOf("owed", answer.obligations.length === 0 ? noObligationText(answer.questions) : "");
-    var bound = document.getElementById("owedBound");
-    bound.textContent = "As of " + whenText(answer.as_of) + ": " + answer.bound;
-    bound.hidden = false;
-    var list = document.getElementById("owed");
-    list.replaceChildren.apply(
-      list,
-      answer.obligations.map(function (owed) {
-        var row = document.createElement("tr");
-        var what = document.createElement("td");
-        what.appendChild(textEl("div", "", owed.summary));
-        what.appendChild(textEl("div", "hint mono", owed.id));
-        row.appendChild(what);
-        [owed.owner, owed.reason, owed.closes].forEach(function (text) {
-          row.appendChild(textEl("td", "", text));
-        });
-        var open = document.createElement("td");
-        open.appendChild(textEl("div", "", ageText(owed.age)));
-        if (owed.overdue) open.appendChild(textEl("div", "overdue", "overdue"));
-        row.appendChild(open);
-        return row;
-      })
-    );
-  }
-
-  // The list of runs is no part of the run the slider moves through: it stays as of today, and says so
-  // for as long as the slider is back.
-  function sayRunsAreAsOfToday() {
-    var note = document.getElementById("runsToday");
-    if (note) note.hidden = STATE.live;
-  }
-
-  // Wired before boot(), whose restore of the URL hash clicks the tab it names.
-  function wireLists() {
-    var tab = document.querySelector('nav.tabs button[data-view="brief"]');
-    if (tab) tab.addEventListener("click", askLists);
-  }
-
   function goTo(position, live) {
     STATE.cursor = position;
     STATE.live = !!live;
-    sayRunsAreAsOfToday();
     render();
     updateHash();
+    tell("moved");
   }
 
   // The next/previous REAL console-event position from `from` (never a raw +/-1,
@@ -740,7 +571,7 @@ footer.scrub{display:grid;grid-template-columns:auto 1fr auto;gap:14px;align-ite
     if (STATE.positions.length === 0) return;
     STATE.playing = true;
     STATE.live = false;
-    sayRunsAreAsOfToday();
+    tell("moved");
     var play = document.getElementById("play");
     if (play) play.setAttribute("aria-label", "Pause");
     STATE.playTimer = setInterval(function () {
@@ -756,8 +587,10 @@ footer.scrub{display:grid;grid-template-columns:auto 1fr auto;gap:14px;align-ite
 
   // THE URL HASH (Design: "The URL hash carries the view, the selection and the
   // position (`#/theater?at=N`, `#/court/<unit>/<round>?at=N`) and is restored on
-  // load, so a moment is a link"). `history.replaceState`, never `pushState`: a scrub
-  // or a replay tick is not a browser-history-worthy navigation.
+  // load, so a moment is a link"), and is followed when it changes in an open page.
+  // `history.replaceState`, never `pushState`: a scrub or a replay tick is not a
+  // browser-history-worthy navigation. It raises no `hashchange` either, so what the page
+  // writes here is never followed as an address a person or a view set.
   function parseHash() {
     var hash = location.hash.replace(/^#\/?/, "");
     var queryIdx = hash.indexOf("?");
@@ -773,6 +606,7 @@ footer.scrub{display:grid;grid-template-columns:auto 1fr auto;gap:14px;align-ite
   }
 
   function updateHash() {
+    if (!STATE.loaded) return; // the address still says what the page is to open at
     var path = "#/" + [STATE.view].concat(STATE.selection).join("/");
     var query = STATE.live ? "" : "?at=" + STATE.cursor;
     var next = path + query;
@@ -781,17 +615,50 @@ footer.scrub{display:grid;grid-template-columns:auto 1fr auto;gap:14px;align-ite
     }
   }
 
-  // View-only restore, run BEFORE the core/snapshot load: click the matching tab so
-  // the shell's own show/hide logic (above) runs unduplicated. The position half of
-  // the hash is resolved once the snapshot's head is known, in boot() below.
-  function restoreViewFromHash() {
+  // Take the selection of the address's view.
+  function select(selection) {
+    var changed = selection.join("/") !== STATE.selection.join("/");
+    STATE.selection = selection;
+    updateHash();
+    if (changed) tell("selected");
+  }
+
+  // Show `view` with `selection`: its tab, the palette or the address opened it. A `view` that is
+  // none of the seven leaves the one shown standing.
+  function openView(view, selection) {
+    if (view === STATE.view) {
+      select(selection);
+    } else {
+      STATE.view = view;
+      STATE.selection = selection;
+      updateHash();
+    }
+    if (document.querySelector('nav.tabs button[data-view="' + view + '"]')) STATE.shown = view;
+    document.querySelectorAll("nav.tabs button[data-view]").forEach(function (tab) {
+      if (tab.getAttribute("data-view") === STATE.shown) tab.setAttribute("aria-current", "page");
+      else tab.removeAttribute("aria-current");
+    });
+    document.querySelectorAll("section.view[data-view]").forEach(function (section) {
+      section.hidden = section.getAttribute("data-view") !== STATE.shown;
+    });
+    tell("shown");
+  }
+
+  // Go to the moment the address names, or live when it names none.
+  function goToAddress(at) {
+    if (at !== null) goTo(Math.min(at, STATE.head), false);
+    else goTo(STATE.head, true);
+  }
+
+  // The address changed in the open page. Until the run is loaded only the view is taken from it,
+  // as at the start; boot() then reads the moment.
+  function followAddress() {
     var parsed = parseHash();
-    STATE.view = parsed.view;
-    STATE.selection = parsed.selection;
-    var btn = document.querySelector(
-      'nav.tabs button[data-view="' + STATE.view + '"]'
-    );
-    if (btn) btn.click();
+    if (parsed.view === STATE.view) select(parsed.selection);
+    else openView(parsed.view, parsed.selection);
+    if (!STATE.loaded) return;
+    stopPlaying();
+    goToAddress(parsed.at);
   }
 
   function connectStream(since) {
@@ -811,8 +678,7 @@ footer.scrub{display:grid;grid-template-columns:auto 1fr auto;gap:14px;align-ite
       } else {
         renderTrack();
       }
-      if (RUN_TYPES.indexOf(wire.type) !== -1) follow(askRuns);
-      if (wire.type === "DecisionMade") follow(askOwed);
+      tell("recorded " + wire.type);
     });
     // THE STREAM's own reconnect-with-since= contract (spec 94 criterion 2),
     // fixed at the root by adj-u94c3-verdict-reject-stream-reconnect-duplicate-events:
@@ -861,7 +727,7 @@ footer.scrub{display:grid;grid-template-columns:auto 1fr auto;gap:14px;align-ite
           renderTrack();
           if (STATE.live) goTo(STATE.head, true);
           connectStream(STATE.head);
-          follow(askLists);
+          tell("shown");
         });
     };
   }
@@ -871,11 +737,6 @@ footer.scrub{display:grid;grid-template-columns:auto 1fr auto;gap:14px;align-ite
   // highlighted entry, Escape closes. "Jump to live" and "replay from start" run
   // through this SAME module's own jumpToLive/goTo/togglePlay - never a second copy of
   // u94c3's cursor and replay functions.
-  function clickTab(id) {
-    var btn = document.querySelector('nav.tabs button[data-view="' + id + '"]');
-    if (btn) btn.click();
-  }
-
   function renderPaletteList() {
     var list = document.getElementById("paletteList");
     if (!list) return;
@@ -927,15 +788,11 @@ footer.scrub{display:grid;grid-template-columns:auto 1fr auto;gap:14px;align-ite
 
   function runPaletteCommand(cmd) {
     if (cmd.kind === "view") {
-      clickTab(cmd.id);
+      openView(cmd.id, []);
     } else if (cmd.kind === "courtroom") {
-      clickTab("court");
-      STATE.selection = [cmd.id];
-      updateHash();
+      openView("court", [cmd.id]);
     } else if (cmd.kind === "agent") {
-      clickTab("agents");
-      STATE.selection = [cmd.id];
-      updateHash();
+      openView("agents", [cmd.id]);
     } else if (cmd.kind === "live") {
       jumpToLive();
     } else if (cmd.kind === "replay") {
@@ -1051,18 +908,28 @@ footer.scrub{display:grid;grid-template-columns:auto 1fr auto;gap:14px;align-ite
         if (tabs[idx]) tabs[idx].click();
       }
     });
-    document.querySelectorAll("nav.tabs button[data-view]").forEach(function (btn) {
-      btn.addEventListener("click", function () {
-        STATE.view = btn.getAttribute("data-view");
-        STATE.selection = [];
-        updateHash();
-      });
-    });
     wirePalette();
   }
 
+  // The tabs and the address, which work whether or not the run loads.
+  function wireViews() {
+    document.querySelectorAll("nav.tabs button[data-view]").forEach(function (tab) {
+      tab.addEventListener("click", function () {
+        openView(tab.getAttribute("data-view"), []);
+      });
+    });
+    window.addEventListener("hashchange", followAddress);
+  }
+
   function boot() {
-    restoreViewFromHash();
+    VIEWS.forEach(function (view) {
+      contained(view.name, function () {
+        return view.start(pageFor(view.name));
+      })();
+    });
+    wireViews();
+    var opened = parseHash();
+    openView(opened.view, opened.selection);
     loadCore()
       .then(function () {
         return fetch("/api/console/snapshot");
@@ -1081,17 +948,13 @@ footer.scrub{display:grid;grid-template-columns:auto 1fr auto;gap:14px;align-ite
           .sort(function (a, b) {
             return a - b;
           });
+        STATE.loaded = true;
         wireControls();
         connectStream(STATE.head);
-        // A tab opened by a link asked before the stream was open, so an event recorded since is
-        // in neither that answer nor the stream.
-        follow(askLists);
-        var parsed = parseHash();
-        if (parsed.at !== null) {
-          goTo(Math.min(parsed.at, STATE.head), false);
-        } else {
-          goTo(STATE.head, true);
-        }
+        goToAddress(parseHash().at);
+        // The shown view asked before the stream was open, so an event recorded since is in neither
+        // that answer nor the stream.
+        tell("shown");
       })
       .catch(function (err) {
         var statusEl = document.getElementById("statusline");
@@ -1101,7 +964,6 @@ footer.scrub{display:grid;grid-template-columns:auto 1fr auto;gap:14px;align-ite
       });
   }
 
-  wireLists();
   boot();
 })();
 </script>

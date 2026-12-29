@@ -96,12 +96,26 @@ const STATE_PLACEHOLDER: &str = "__RIGGER_STATE__";
 /// 87's audit must disposition; see that test's own doc comment.
 const CONSOLE_CORE_WASM: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/console_core.wasm"));
 
-/// The Mission Control shell (spec 94 criterion 1, THE PAGE): a second single-file page,
-/// embedded and served exactly like [`PAGE_TEMPLATE`] but at a different route
-/// (`/console`, not `/` - the old page keeps `/` until spec 98 retires it). Static: no
-/// state placeholder, no substitution. Every view region it carries is a container only;
-/// criteria 2 and 3 give it live data.
+/// The frame of the Mission Control page (spec 94 criterion 1, THE PAGE), embedded like
+/// [`PAGE_TEMPLATE`] but served at a different route (`/console`, not `/` - the old page keeps
+/// `/` until spec 98 retires it): the header, tabs, dock, time slider and palette, and what a
+/// view may use of them. The views stand where it says [`CONSOLE_VIEWS_PLACEHOLDER`].
 const CONSOLE_PAGE: &str = include_str!("console.html");
+
+/// The token in [`CONSOLE_PAGE`] that [`CONSOLE_VIEWS`] take the place of.
+const CONSOLE_VIEWS_PLACEHOLDER: &str = "__CONSOLE_VIEWS__";
+
+/// The seven views, in the order of the tabs, each one file holding its own markup, style and
+/// script (spec 300).
+const CONSOLE_VIEWS: [&str; 7] = [
+    include_str!("console/fleet.html"),
+    include_str!("console/theater.html"),
+    include_str!("console/agents.html"),
+    include_str!("console/court.html"),
+    include_str!("console/map.html"),
+    include_str!("console/plan.html"),
+    include_str!("console/brief.html"),
+];
 
 /// One embedded console asset (spec 94 criterion 1, THE ASSETS): a
 /// `(route suffix, content type, bytes)` triple served at `/console/fonts/<suffix>`,
@@ -3129,12 +3143,11 @@ pub fn live_page() -> String {
     PAGE_TEMPLATE.replace(STATE_PLACEHOLDER, "null")
 }
 
-/// The Mission Control shell (spec 94 criterion 1): served verbatim, no substitution -
-/// unlike [`live_page`], it carries no state placeholder to resolve. `String` (not
-/// `&'static str`) only to match [`Response::rendered`]'s signature; the bytes themselves
-/// are the compile-time-embedded [`CONSOLE_PAGE`].
+/// The Mission Control page as one document (spec 94 criterion 1, spec 300): [`CONSOLE_PAGE`]
+/// with each of [`CONSOLE_VIEWS`] in its place. All of it is embedded at compile time, and unlike
+/// [`live_page`] it carries no state.
 pub fn console_page() -> String {
-    CONSOLE_PAGE.to_string()
+    CONSOLE_PAGE.replace(CONSOLE_VIEWS_PLACEHOLDER, &CONSOLE_VIEWS.concat())
 }
 
 /// The `--export` page: the template with the snapshot (including its event feed) inlined,
