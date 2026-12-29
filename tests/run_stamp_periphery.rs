@@ -458,6 +458,41 @@ fn a_clone_starts_its_own_run_again_after_its_machine_is_renamed() {
     assert_eq!(run_starts(root).len(), 2);
 }
 
+/// A RENAMED MACHINE'S CLONE STILL SEES, HOLDS AND RELEASES ITS RUN: given this clone's live run, another
+/// clone's begun since, and a machine that has another name since, when a person here reads the status,
+/// holds and releases, then the status says what it said before the rename, and the hold and the release
+/// are of this clone's run, naming the clone as that run's start does.
+#[test]
+fn a_clone_sees_holds_and_releases_its_own_run_after_its_machine_is_renamed() {
+    let dir = temp_store_project();
+    let root = dir.path();
+    let ((clone, directory), host) = (clone_at(root), this_host());
+    let whose = of_this_clone("run-a", &clone, &host);
+    for event in [
+        started(whose),
+        of_u1("UnitStarted", whose),
+        started(OF_B),
+        of_u1("UnitStarted", OF_B),
+    ] {
+        seed_on_the_run(root, event);
+    }
+    run_rigger_ok(root, &["progress", OF_A_SPAWN, "did a thing"]);
+    let status = || run_rigger_ok(root, &["status", "--line"]);
+    let before = status();
+    let renamed = format!("was-{host}");
+    recorded_on(root, &renamed);
+    assert_eq!(status(), before);
+    let expected = ["run-a", &clone, &renamed, &directory].map(Some);
+    let verbs: [(&str, &[&str]); 2] = [
+        ("RunHeld", &["hold", "--reason", "look"]),
+        ("RunReleased", &["release"]),
+    ];
+    for (type_, argv) in verbs {
+        let event = left_by(root, argv, &[]);
+        assert_eq!((&*event.type_, stamps(&event)), (type_, expected));
+    }
+}
+
 /// Say of every record in `root`'s log and progress store that it was made on `host`, as each stands
 /// once a machine that had that name has another.
 fn recorded_on(root: &Path, host: &str) {
