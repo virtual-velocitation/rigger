@@ -37,7 +37,7 @@ use serde::Serialize;
 use crate::console::theater::DeclaredStage;
 use crate::console::unix_seconds;
 use crate::contextgraph::{
-    CallGraph, Direction, Graph, Node, KIND_CODE_ENTITY, KIND_DECISION, KIND_FINDING,
+    CallGraph, Direction, Graph, Node, KIND_CODE_ENTITY, KIND_DECISION, KIND_FILE, KIND_FINDING,
     REL_SUPERSEDES, TIER_INFERRED,
 };
 // THE QUERY ENGINE MOVES WITH THE OPS (spec 93 criterion 5): every one of these lived in this
@@ -64,7 +64,6 @@ pub use crate::contextgraph::query::{
     CONCEPTS_LENS_UNDERIVED, DEFAULT_GRAPH_DEPTH, GOD_NODE_DEGREE_THRESHOLD, MAX_GRAPH_DEPTH,
     REPROJECT_NO_COMMUNITY, REPROJECT_NO_CONCEPT, WHOLE_GRAPH_FILES_UNRESOLVED,
 };
-use crate::contextgraph::KIND_FILE;
 use crate::eventstore::{Event, Position};
 use crate::progress::{self, AgentActivity};
 use crate::{blocker, ledger, metrics, run, spawn};
@@ -3735,8 +3734,8 @@ impl SystemView {
             Some(GraphLabel::Unread(why)) => (None, Some(why)),
             None => (None, None),
         };
-        let withheld = (label.as_ref()).is_some_and(|l| l.compared.withholds_code());
-        let languages = (unread.is_none() && !withheld).then(|| {
+        let code_withheld = (label.as_ref()).is_some_and(|l| l.compared.withholds_code());
+        let languages = (unread.is_none() && !code_withheld).then(|| {
             let mut languages = BTreeMap::new();
             let files = read.graph.nodes.iter().filter(|n| n.kind == KIND_FILE);
             for language in files.filter_map(|file| file.attrs.get(LANG_ATTR)) {
