@@ -1270,9 +1270,7 @@ fn render_build_graph_skill(_ctx: &DocsContext) -> String {
                 "Rerun it any time it is convenient - on a schedule, after pulling a large set of \
              changes, or simply because a lookup came back empty and you want to check. It is \
              always safe: nothing is deleted, only appended and incrementally refreshed, so it \
-             never asks for a driver to be stopped. When something else does: {stop} `rigger reset \
-             --derived` asks for more: it refuses an unfinished run whose driver died too, until \
-             the run is done, its clone starts another or its clone is gone.\n",
+             never asks for a driver to be stopped. When something else does: {stop}\n",
                 stop = DRIVER_STOP_RULE
             ),
         ],
