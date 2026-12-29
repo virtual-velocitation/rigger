@@ -13,7 +13,7 @@ use common::cli::{
     append_run_events, emit, emit_decision, init_event_log, open_obligations_at, rigger_file,
     run_rigger, run_rigger_ok, seed_aged_decision, seed_run_events, temp_rigger_project,
 };
-use common::fixtures::{asking_about, at, open_obligation};
+use common::fixtures::{answering, asking_about, at, open_obligation};
 use common::served::{
     body_of, fetch_served, get_raw_reading_owed, get_raw_reading_runs, header_value, http_probe,
     split_response,
@@ -484,9 +484,10 @@ fn the_place_of_the_list_says_what_stands_with_no_obligation_open() {
 
 /// WHAT A PERSON READS OF THE BUILT DASH OVER A PROJECT AS IT CHANGES: with no log `nothing owed`,
 /// and over a store that is no database that what is owed could not be read, with the reason
-/// `rigger owed` fails for; the next answer over a log stands again. Questions about any spec, from
-/// any run, are counted while no obligation is open, and an obligation is listed instead of them
-/// until it is closed.
+/// `rigger owed` fails for; the next answer over a log stands again, whatever another project owes
+/// or asks in it. Questions about any spec, from any run, are counted while no obligation is open,
+/// and an obligation is listed instead of them until it is closed; with each question answered too
+/// it is `nothing owed` again. `rigger owed` prints `nothing owed` in the same cases and no other.
 #[test]
 fn the_briefing_says_nothing_owed_the_open_questions_or_why_the_store_cannot_be_read() {
     let project = temp_rigger_project();
@@ -507,7 +508,7 @@ fn the_briefing_says_nothing_owed_the_open_questions_or_why_the_store_cannot_be_
     // then holds, and the ids listed)
     type Case<'a> = (&'a str, Box<dyn Fn() -> Option<String> + 'a>, &'a [&'a str]);
     let nothing = || Some(NOTHING_OWED.to_string());
-    let cases: [Case; 6] = [
+    let cases: [Case; 8] = [
         ("no log", Box::new(nothing), &[]),
         (
             "a store that is no database",
@@ -529,6 +530,17 @@ fn the_briefing_says_nothing_owed_the_open_questions_or_why_the_store_cannot_be_
                 std::fs::remove_file(&db).unwrap();
                 init_event_log(root);
                 seed_run_events(root, &[(TYPE_RUN_STARTED, r#"{"run":"r1"}"#)]);
+                nothing()
+            }),
+            &[],
+        ),
+        (
+            "another project's obligation and question",
+            Box::new(|| {
+                let backend = Store::open(db.to_str().unwrap()).unwrap();
+                let theirs = [owing("x-1"), asking_about("x-2", "specs/x.md")]
+                    .map(|payload| (TYPE_DECISION_MADE, payload.to_string()));
+                append_run_events(&Namespaced::new(&backend, "another"), &theirs);
                 nothing()
             }),
             &[],
@@ -560,10 +572,25 @@ fn the_briefing_says_nothing_owed_the_open_questions_or_why_the_store_cannot_be_
             }),
             &[],
         ),
+        (
+            "each question answered",
+            Box::new(|| {
+                emit_decision(root, &answering("a-1", "q-1", "yes"));
+                emit_decision(root, &answering("a-2", "q-2", "no"));
+                nothing()
+            }),
+            &[],
+        ),
     ];
     let read: Vec<Value> = (cases.into_iter())
         .map(|(case, step, listed)| {
             let words = step();
+            let (printed, _, _) = run_rigger(root, &["owed"]);
+            assert_eq!(
+                printed.lines().any(|line| line == NOTHING_OWED),
+                words == nothing(),
+                "{case}: rigger owed prints {printed}"
+            );
             json!({"case": case, "answer": answered(), "words": words, "listed": listed})
         })
         .collect();
