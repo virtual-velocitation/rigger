@@ -298,12 +298,13 @@ fn holds(near: &Graph, id: &str) -> Listed<PartRef> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::code_facts::{Def, FileFacts, Scope};
+    use crate::code_facts::{Def, DocConcept, DocLink, FileFacts, Half, Scope};
     use crate::code_view::{Cluster, Compared, FactsView, Groupings, ViewFilter};
     use crate::composed::tests::{honest, Grouped, LangMarked, Lines};
     use crate::composed::{Composed, DocReader, Indexed};
     use crate::contextgraph::{
-        Graph, KIND_DECISION, KIND_FINDING, KIND_LESSON, REL_ABOUT, REL_GOVERNS, TIER_EXTRACTED,
+        Graph, KIND_DECISION, KIND_DESIGN_DOC, KIND_FINDING, KIND_LESSON, REL_ABOUT, REL_GOVERNS,
+        REL_SPECIFIES, TIER_EXTRACTED,
     };
     use crate::resolve::tests::{call, code, def, qualified_call, stamp, tagged};
     use crate::test_support::{edge, plain};
@@ -314,7 +315,9 @@ mod tests {
     /// `draw` and `Canvas::draw`, so it is sure to use `src/b.rs::Canvas::draw` and may use it by
     /// the bare name too, and `src/c.rs` calls `run` outside every definition. The test
     /// `src/a.rs::tests::checks` calls `run` twice and the test helper `made`; `tests/it.rs` calls
-    /// `run` from a test and outside every definition.
+    /// `run` from a test and outside every definition, and its test names `Canvas` on line 10 and
+    /// twice on line 3, and calls a `draw`. The document `docs/d.md` cites `runner.rs:9`, which
+    /// nothing else names.
     fn files() -> Vec<FileFacts> {
         let documented = |span: (u32, u32), d: Def| Def {
             doc: Some(span),
@@ -385,13 +388,36 @@ mod tests {
             "rust",
             Scope::Test,
             vec![def("it_runs", "function", 1, None, true)],
-            vec![call("run", Some(0), 2, true), call("run", None, 9, true)],
+            vec![
+                call("run", Some(0), 2, true),
+                call("run", None, 9, true),
+                tagged("type", "Canvas", Some(0), 10),
+                tagged("type", "Canvas", Some(0), 3),
+                tagged("type", "Canvas", Some(0), 3),
+                call("draw", Some(0), 4, true),
+            ],
         );
-        vec![a, b, c, d, it]
+        let doc = FileFacts {
+            path: "docs/d.md".into(),
+            lang: "markdown".into(),
+            half: Half::Design,
+            doc_concepts: vec![DocConcept {
+                kind: KIND_DESIGN_DOC.into(),
+                id: "docs/d.md".into(),
+                title: "D".into(),
+            }],
+            doc_links: vec![DocLink {
+                from: "docs/d.md".into(),
+                rel: REL_SPECIFIES.into(),
+                to: "runner.rs:9".into(),
+            }],
+            ..Default::default()
+        };
+        vec![a, b, c, d, it, doc]
     }
 
-    /// The tree of `files` with `run` and `helper` in the community `the runners`, and `run` and
-    /// `src/b.rs` realizing the concept `running`.
+    /// The tree of `files` with `run` and `helper` in the community `the runners`, and `run`,
+    /// `src/b.rs`, `docs/d.md` and what that cites realizing the concept `running`.
     fn tree(files: Vec<FileFacts>) -> Grouped {
         let cluster = |id: &str, label: &str, members: &[&str]| Cluster {
             id: id.into(),
@@ -411,7 +437,7 @@ mod tests {
                 concepts: vec![cluster(
                     "concept/1/0",
                     "running",
-                    &["src/a.rs::run", "src/b.rs"],
+                    &["src/a.rs::run", "src/b.rs", "docs/d.md", "runner.rs:9"],
                 )],
             },
         }
@@ -515,8 +541,8 @@ mod tests {
 
     /// The whole of one part: GIVEN `src/a.rs::run`, THEN its page has its name, kind, place,
     /// group, concept and comment, what it uses once each and itself never, the sure told from
-    /// the unsure and the undefined, its users less the tests and less itself, every test call
-    /// with its place, and the records naming it apart from those naming its file, the lesson in
+    /// the unsure and the undefined, its users less the tests and less itself, every test that
+    /// refers to it with each place it does, and the records naming it apart from those naming its file, the lesson in
     /// neither.
     #[test]
     fn a_definition_opens_with_all_the_graph_gives_of_it() {
@@ -751,6 +777,29 @@ mod tests {
         );
     }
 
+    /// The tests of a part are all those sure to refer to it, whatever they do with it, each place
+    /// once and in the order of the files and their lines: a type that a test names is referred to as
+    /// a function that one calls is, and a test that may mean either of two parts is in neither's.
+    #[test]
+    fn the_tests_of_a_part_are_those_sure_to_refer_to_it() {
+        // (the part, the places of `tests/it.rs::it_runs` that refer to it)
+        let rows: [(&str, &[&str]); 4] = [
+            ("src/b.rs::Canvas", &["tests/it.rs:3", "tests/it.rs:10"]),
+            ("src/b.rs::Canvas::draw", &[]),
+            ("src/d.rs::draw", &[]),
+            ("src/a.rs::helper", &[]),
+        ];
+        for (id, places) in rows {
+            let want = (places.iter())
+                .map(|at| TestRef {
+                    test: "tests/it.rs::it_runs".into(),
+                    at: at.to_string(),
+                })
+                .collect();
+            assert_eq!(opened(id).tests, Some(list(want)), "{id}");
+        }
+    }
+
     /// A file opens with what it holds, test code last, its own uses, those outside every
     /// definition, and its own comment and records, which are given once; its users and tests are
     /// its definitions' to count. A test file is test code.
@@ -804,8 +853,9 @@ mod tests {
         );
     }
 
-    /// A concept opens with what realizes it, the decision governing one of its members among
-    /// them, and an id only a record names with the records that name it; neither is defined in the code, so neither is said to use or be used.
+    /// A concept opens with what realizes it, the decision governing one of its members among them
+    /// and a citation the graph holds nothing for left out, and that decision with its concept;
+    /// neither is defined in the code, so neither is said to use or be used.
     #[test]
     fn a_part_the_code_does_not_define_opens_with_what_the_graph_has() {
         let bare = |id: &str, name: &str, kind: &str| Part {
@@ -830,6 +880,7 @@ mod tests {
             Part {
                 holds: Some(parts(&[
                     ("dec-1", "decision"),
+                    ("docs/d.md", "design-doc"),
                     ("src/a.rs::run", "function"),
                     ("src/b.rs", "file"),
                 ])),
@@ -837,22 +888,27 @@ mod tests {
             }
         );
         assert_eq!(
-            opened("docs/gone.md"),
+            opened("dec-1"),
             Part {
-                records: records_of(1, 0),
-                ..bare("docs/gone.md", "docs/gone.md", "artifact")
+                concepts: list(vec![ConceptRef {
+                    id: "concept/1/0".into(),
+                    label: "running".into(),
+                }]),
+                ..bare("dec-1", "dec-1", "decision")
             }
         );
     }
 
-    /// An id the graph holds nothing for, a placeholder a use lands on, a group of the code and an
-    /// empty id name no part; a part whose code is withheld is held, and is answered with the
+    /// An id the graph holds nothing for, one only a record or a document cites, a placeholder a use
+    /// lands on, a group of the code and an empty id name no part; a part whose code is withheld is held, and is answered with the
     /// label's own reason and nothing else, which an id the graph does not hold never is.
     #[test]
     fn an_id_that_is_no_part_and_a_part_withheld_are_told_apart() {
         for id in [
             "src/a.rs::Nope",
             "src/gone.rs",
+            "docs/gone.md",
+            "runner.rs:9",
             "src/a.rs::%draw",
             "src/a.rs::%println",
             "community/1/0",

@@ -603,7 +603,7 @@ fn over_a_part(drive: &str) -> String {
 /// kind, place, group and concepts and how many decisions and findings concern it; the code's comment,
 /// named as that, or that nobody has said what it is for; what it holds, what it uses and what uses
 /// it apart, the unsure of each listed under the name the code gives and marked, and a name leading
-/// nowhere; the tests that call it with where each does; a list cut short with how many of how many;
+/// nowhere; the tests that refer to it with where each does; a list cut short with how many of how many;
 /// and, of an address that names no part, of one withheld and of a read that failed, just that. Text
 /// that holds markup shows as text.
 #[test]
@@ -714,7 +714,7 @@ fn a_person_reads_all_the_graph_gives_of_a_part() {
     };
     let unsaid = "nobody has said what this is for: not recorded";
     let none = "No part for sure.";
-    let no_test = "The graph ties no call in a test to it. It counts the calls of tests alone, no other reference.";
+    let no_test = "No test for sure.";
     let (kinds, uses) = (["Part", "Kind"], ["Name in the code", "Use"]);
     let plain = |concepts: &str| {
         let both = "0 about it, 0 about its file";
@@ -749,8 +749,8 @@ fn a_person_reads_all_the_graph_gives_of_a_part() {
                 [kinds, ["src/b.rs", "file"]],
                 "Unsure: 1 part may use it, by a name fitting several parts: not counted above.",
                 [kinds, ["src/c.rs::<T as U>::go", "method, unsure"]],
-                "Tests that call it",
-                "2 calls.",
+                "Tests that refer to it",
+                "2 places.",
                 [
                     ["Test", "Where"],
                     ["src/a.rs::tests::checks", "src/a.rs:23"],
@@ -763,7 +763,7 @@ fn a_person_reads_all_the_graph_gives_of_a_part() {
             part(a_function()),
             json!([
                 "run", plain("none"), unsaid, "What it uses", none, "What uses it", none,
-                "Tests that call it", no_test,
+                "Tests that refer to it", no_test,
             ]),
         ),
         (
@@ -778,7 +778,7 @@ fn a_person_reads_all_the_graph_gives_of_a_part() {
                 "What uses it",
                 "1 part.",
                 [kinds, ["tests/it.rs::one", "function, test code"]],
-                "Tests that call it",
+                "Tests that refer to it",
                 "Counted on each definition outside the tests, not here.",
             ]),
         ),
@@ -796,7 +796,7 @@ fn a_person_reads_all_the_graph_gives_of_a_part() {
                 none,
                 "What uses it",
                 "Counted on each definition in the code, not here.",
-                "Tests that call it",
+                "Tests that refer to it",
                 "Counted on each definition outside the tests, not here.",
             ]),
         ),
@@ -812,7 +812,7 @@ fn a_person_reads_all_the_graph_gives_of_a_part() {
                 [kinds, ["docs/d.md", "design-doc"]],
                 "What uses it",
                 "Counted on each definition in the code, not here.",
-                "Tests that call it",
+                "Tests that refer to it",
                 "Counted on each definition outside the tests, not here.",
             ]),
         ),
@@ -838,8 +838,8 @@ fn a_person_reads_all_the_graph_gives_of_a_part() {
                 [kinds, ["a", "type"]],
                 "Unsure: 56 parts may use it, by a name fitting several parts: not counted above. The first 1 of 56 are listed.",
                 [kinds, ["a", "type, unsure"]],
-                "Tests that call it",
-                "57 calls. The first 1 of 57 are listed.",
+                "Tests that refer to it",
+                "57 places. The first 1 of 57 are listed.",
                 [["Test", "Where"], ["t", "t:1"]],
             ]),
         ),
