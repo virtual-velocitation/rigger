@@ -60,8 +60,9 @@ fn page_elements(page: &str) -> Value {
 
 /// The stand-in browser, over the page's own elements (`__PAGE__`): an element the page does not
 /// have is not found, markup set on any element is refused, and each request for the runs waits in
-/// `asked`, each for what is owed in `askedOwed`, and each about one run in `askedRun` with its `url`,
-/// until the driver answers it. An address set on `location`, or by a click on a link, is told as a
+/// `asked`, each for what is owed in `askedOwed`, each for the agents in `askedAgents`, and each about
+/// one run in `askedRun` with its `url`, until the driver answers it. A timer set with `setTimeout`
+/// waits in `__timers` until the driver fires it with `elapse`. An address set on `location`, or by a click on a link, is told as a
 /// browser tells it, and one written through `history` is not. The core
 /// answers an operation with what the driver put in `CORE` for it, or with nothing. `BOOTS` says
 /// whether the console's core and snapshot load.
@@ -119,6 +120,9 @@ const history = { replaceState: function(a, b, hash){ location.at = hash; } };
 let __tick = null;
 const setInterval = function(f){ __tick = f; return 1; };
 const clearInterval = function(){ __tick = null; };
+const __timers = new Map(); let __timed = 0;
+const setTimeout = function(f, ms){ __timers.set(++__timed, { f: f, ms: ms }); return __timed; };
+const clearTimeout = function(id){ __timers.delete(id); };
 class TextEncoder { encode(s){ return Uint8Array.from(s, function(c){ return c.charCodeAt(0) & 255; }); } }
 class TextDecoder { decode(b){ return String.fromCharCode.apply(null, b); } }
 const CORE = {};
@@ -136,7 +140,7 @@ const WebAssembly = { instantiate: function(){
       return (BigInt(ANSWER) << 32n) | BigInt(bytes.length); } } } });
 } };
 const SNAPSHOT = { events: [{ position: 1 }, { position: 5 }], head: 5 };
-const asked = [], askedOwed = [], askedRun = [];
+const asked = [], askedOwed = [], askedAgents = [], askedRun = [];
 const fetch = function(url){ return new Promise(function(resolve, reject){
   const answer = function(ok, body, status){ resolve({ ok: ok, status: status || (ok ? 200 : 500),
     json: function(){ return Promise.resolve(body); }, arrayBuffer: function(){ return Promise.resolve(body); },
@@ -145,6 +149,7 @@ const fetch = function(url){ return new Promise(function(resolve, reject){
   answer.lost = function(why){ reject(new TypeError(why)); };
   if (url === "/api/console/runs") asked.push(answer);
   else if (url === "/api/console/owed") askedOwed.push(answer);
+  else if (url === "/api/console/agents") askedAgents.push(answer);
   else if (/^\/api\/console\/run[?/]/.test(url)) askedRun.push(answer);
   else if (!BOOTS) reject(new Error("down"));
   else answer(true, url === "/api/console/snapshot" ? SNAPSHOT : null);
@@ -158,7 +163,8 @@ EventSource.CLOSED = 2;
 /// What the drivers read and say: the rows of a list as each cell's own texts, a note as its words or null
 /// while it is hidden, `failures`, each failure said in a view's place, sorted, `cursor`, which fails
 /// unless the page says it is at just that moment, `pick`, which opens the palette and runs its first
-/// command, and `same`, which fails the harness naming what differed.
+/// command, `elapse`, which fires every timer that waits and answers how long each waited in
+/// milliseconds, and `same`, which fails the harness naming what differed.
 const DRIVER_HELPERS: &str = r##"
 const el = function(id){ const e = document.getElementById(id);
   if (!e || e.within !== "brief") throw new Error("the Briefing holds no element " + id); return e; };
@@ -177,6 +183,8 @@ const failures = function(view){ return document.querySelector('section.view[dat
 const cursor = function(want, when){ same(document.getElementById("cursor").textContent, want, when); };
 const pick = function(){ key("K", { metaKey: true });
   document.getElementById("paletteInput").fire("keydown", { key: "Enter", preventDefault: function(){} }); };
+const elapse = function(){ const due = Array.from(__timers.values()); __timers.clear();
+  due.forEach(function(timer){ timer.f(); }); return due.map(function(timer){ return timer.ms; }); };
 const run = function(drive){ drive().then(function(){ console.log("DROVE"); },
   function(e){ console.error(e.stack); process.exitCode = 1; }); };
 "##;

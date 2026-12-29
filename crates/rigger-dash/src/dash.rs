@@ -7916,6 +7916,110 @@ mod tests {
         );
     }
 
+    /// `/api/console/agents` holds each agent at work as `rigger status --json` prints it, in that
+    /// order, with the role its id names and the moment the ages are counted back from: an agent
+    /// that reported something, and one still starting. An answered spawn is not at work.
+    #[test]
+    fn the_agents_view_holds_each_agent_at_work_with_its_role() {
+        let now = SystemTime::UNIX_EPOCH + Duration::from_secs(10_000);
+        let ago = |secs: u64| now - Duration::from_secs(secs);
+        let implementer = crate::spawn::test_request("u", "build", "implementer", 0, "do it");
+        let mut lens = crate::spawn::test_request("v", "build", "lens:sdet", 1, "judge it");
+        lens.id = "v/lens:sdet#1~retry2".to_string();
+        let done = crate::spawn::test_request("w", "build", "adjudicator", 0, "rule on it");
+        let mut started = ev("UnitStarted", r#"{"id":"u"}"#);
+        started.recorded_at = ago(300);
+        let events = positioned(vec![
+            started,
+            implementer.to_event().unwrap(),
+            lens.to_event().unwrap(),
+            done.to_event().unwrap(),
+            spawn::SpawnResult::ok(&done.id, "ruled")
+                .to_event()
+                .unwrap(),
+        ]);
+        let report = progress::AgentProgress {
+            id: implementer.id.clone(),
+            activity: "ran <b>the tests</b>".into(),
+            revision: None,
+        };
+        let mut reported = Event::new(
+            progress::TYPE_AGENT_PROGRESS,
+            serde_json::to_vec(&report).unwrap(),
+        );
+        reported.recorded_at = ago(45);
+        let liveness = HashMap::from([(implementer.id.clone(), 15)]);
+
+        let view = AgentsView::of(&events, &[reported], &liveness, now).unwrap();
+        assert_eq!(
+            serde_json::to_value(&view).unwrap(),
+            serde_json::json!({"as_of": 10_000, "agents": [
+                {"id": "u/implementer#0", "unit": "u", "stage": "build", "role": "implementer",
+                 "latest_activity": "ran <b>the tests</b>", "activity_age_s": 45,
+                 "liveness_age_s": 15, "last_milestone": "UnitStarted", "milestone_age_s": 300},
+                {"id": "v/lens:sdet#1~retry2", "unit": "v", "stage": "build", "role": "lens:sdet",
+                 "latest_activity": "starting"},
+            ]})
+        );
+
+        let none = AgentsView::of(&[], &[], &HashMap::new(), now).unwrap();
+        assert_eq!(
+            serde_json::to_value(&none).unwrap(),
+            serde_json::json!({"as_of": 10_000, "agents": []})
+        );
+    }
+
+    /// A sign of life on `/api/console/agents` is aged outside the run's holds, as `rigger status`
+    /// ages it, where the ages the dash reads are wall clock.
+    #[test]
+    fn the_agents_view_ages_a_sign_of_life_outside_the_runs_holds() {
+        let now = SystemTime::UNIX_EPOCH + Duration::from_secs(10_000);
+        let request = crate::spawn::test_request("u", "u", "implementer", 0, "do it");
+        // (the case, each hold's start and its release in seconds ago, the marker's wall-clock age,
+        // the age shown)
+        type Case<'a> = (&'a str, &'a [(u64, Option<u64>)], Option<u64>, Option<u64>);
+        let cases: [Case; 7] = [
+            ("no hold", &[], Some(100), Some(100)),
+            ("a released hold", &[(80, Some(30))], Some(100), Some(50)),
+            ("an open hold", &[(60, None)], Some(100), Some(40)),
+            (
+                "a released hold and an open one",
+                &[(80, Some(60)), (30, None)],
+                Some(100),
+                Some(50),
+            ),
+            ("touched in an open hold", &[(60, None)], Some(20), Some(0)),
+            (
+                "touched after a hold",
+                &[(300, Some(200))],
+                Some(100),
+                Some(100),
+            ),
+            ("no marker", &[(60, None)], None, None),
+        ];
+        for (case, holds, wall_clock, shown) in cases {
+            let at =
+                |ty: &str, ago: u64| ev(ty, "{}").with_valid_from(now - Duration::from_secs(ago));
+            let mut events = vec![request.to_event().unwrap()];
+            for (held, released) in holds {
+                events.push(at(run::TYPE_RUN_HELD, *held));
+                events.extend(released.map(|ago| at(run::TYPE_RUN_RELEASED, ago)));
+            }
+            let liveness = wall_clock.map(|age| (request.id.clone(), age));
+            let view = AgentsView::of(
+                &positioned(events),
+                &[],
+                &liveness.into_iter().collect(),
+                now,
+            )
+            .unwrap();
+            let ages: Vec<Option<u64>> = (view.agents.iter())
+                .map(|agent| agent.activity.liveness_age_s)
+                .collect();
+            assert_eq!(ages, [shown], "{case}");
+        }
+    }
+
     #[test]
     fn state_counts_grep_fallbacks_and_carries_them_in_the_review_outcomes_data() {
         // Spec 58, criterion 4: `grep-fallback:` progress lines recorded during the run are
