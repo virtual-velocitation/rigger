@@ -317,7 +317,8 @@ mod tests {
     /// the bare name too, and `src/c.rs` calls `run` outside every definition. The test
     /// `src/a.rs::tests::checks` calls `run` twice and the test helper `made`; `tests/it.rs` calls
     /// `run` from a test and outside every definition, and its test names `Canvas` on line 10 and
-    /// twice on line 3, and calls a `draw`. The document `docs/d.md` cites `runner.rs:9`, which
+    /// twice on line 3, and calls a `draw`; beside it stand a documented helper, one that is not and
+    /// a constant, none of them marked as a test. The document `docs/d.md` cites `runner.rs:9`, which
     /// nothing else names.
     fn files() -> Vec<FileFacts> {
         let documented = |span: (u32, u32), d: Def| Def {
@@ -388,7 +389,12 @@ mod tests {
             "tests/it.rs",
             "rust",
             Scope::Test,
-            vec![def("it_runs", "function", 1, None, true)],
+            vec![
+                def("it_runs", "function", 1, None, true),
+                documented((20, 20), def("drawn", "function", 21, None, false)),
+                def("blank", "function", 24, None, false),
+                def("WIDE", "constant", 27, None, false),
+            ],
             vec![
                 call("run", Some(0), 2, true),
                 call("run", None, 9, true),
@@ -479,6 +485,7 @@ mod tests {
             ("src/a.rs", (1, 1), "//! The runner."),
             ("src/a.rs", (3, 3), "/// Runs."),
             ("src/a.rs", (21, 21), "/// Checks."),
+            ("tests/it.rs", (20, 20), "/// Draws."),
         ]);
         let docs = DocReader {
             lines: &lines,
@@ -712,10 +719,9 @@ mod tests {
     }
 
     /// A part that is test code: its users are the test code that uses it, since only test code
-    /// can, and are counted; no test count of its own is claimed; and its comment is said unread
-    /// where the graph reads none.
+    /// can, and are counted, and no test count of its own is claimed.
     #[test]
-    fn a_part_of_the_tests_is_used_by_tests_and_its_comment_is_unread() {
+    fn a_part_of_the_tests_is_used_by_tests() {
         let made = opened("src/a.rs::tests::made");
         assert!(made.test);
         assert_eq!(
@@ -723,7 +729,6 @@ mod tests {
             list(vec![part_ref("src/a.rs::tests::checks", "function", true)])
         );
         assert_eq!(made.tests, None);
-        assert_eq!(made.comment, Comment::Unread);
 
         let checks = opened("src/a.rs::tests::checks");
         assert_eq!(
@@ -733,13 +738,29 @@ mod tests {
                 part_ref("src/a.rs::tests::made", "function", true),
             ])
         );
-        assert_eq!(
-            checks.comment,
-            Comment::Unread,
-            "the graph reads no comment of a test, though the code carries one"
-        );
-        assert_eq!(opened("src/a.rs::helper").comment, Comment::None);
         assert!(!opened("src/a.rs::helper").test);
+    }
+
+    /// A comment is said unread of a part the code marks as a test alone, whether it carries one or
+    /// not, since the graph reads none there. Any other part's comment is read, that of a helper or
+    /// a constant of a test file as that of production code, so where there is none it is said.
+    #[test]
+    fn a_comment_is_unread_of_what_the_code_marks_as_a_test_alone() {
+        let carried = |text: &str| Comment::Carried { text: text.into() };
+        // (the part, whether it is test code, its comment)
+        for (id, test, comment) in [
+            ("src/a.rs::run", false, carried("rust: /// Runs.")),
+            ("src/a.rs::helper", false, Comment::None),
+            ("tests/it.rs::drawn", true, carried("rust: /// Draws.")),
+            ("tests/it.rs::blank", true, Comment::None),
+            ("tests/it.rs::WIDE", true, Comment::None),
+            ("tests/it.rs::it_runs", true, Comment::Unread),
+            ("src/a.rs::tests::checks", true, Comment::Unread),
+            ("src/a.rs::tests::made", true, Comment::Unread),
+        ] {
+            let part = opened(id);
+            assert_eq!((part.test, part.comment), (test, comment), "{id}");
+        }
     }
 
     /// A test twin's uses are a test's, though its id is the product definition's: they are no use

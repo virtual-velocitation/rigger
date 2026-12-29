@@ -37,8 +37,9 @@ fn about(id: &str) -> String {
 /// A crate whose documented `draw_all` calls `helper` twice, `shared`, which `src/a.rs` and
 /// `src/b.rs` both define, `vanish`, which nothing does, and `Canvas::made`; whose `helper` six
 /// product functions and one test call; and whose `Display` for `Canvas<'_>` is written in an id
-/// that holds spaces and angle brackets.
-const CRATE: [(&str, &str); 4] = [
+/// that holds spaces and angle brackets; and whose test file holds a documented helper, one that is
+/// not and a documented test.
+const CRATE: [(&str, &str); 5] = [
     (
         "src/lib.rs",
         "//! The drawing.\n\
@@ -90,6 +91,12 @@ const CRATE: [(&str, &str); 4] = [
         "pub fn one() {\n    crate::helper();\n}\n\
          pub fn two() {\n    crate::helper();\n}\n\
          pub fn three() {\n    crate::helper();\n}\n",
+    ),
+    (
+        "tests/it.rs",
+        "/// Draws once.\nfn drawn() {}\n\n\
+         fn blank() {}\n\n\
+         /// Checks.\n#[test]\nfn whole() {}\n",
     ),
 ];
 
@@ -174,11 +181,20 @@ fn the_built_dash_answers_a_part_by_its_id() {
     want["group"] = drawn["group"].clone();
     assert_eq!(drawn, want);
 
-    let fmt = part_at(&served, FMT);
-    assert_eq!(
-        (&fmt["id"], &fmt["comment"]),
-        (&json!(FMT), &json!({"read": "none"}))
-    );
+    // (the part, what is said of its comment)
+    for (id, comment) in [
+        (FMT, json!({"read": "none"})),
+        (
+            "tests/it.rs::drawn",
+            json!({"read": "carried", "text": "Draws once."}),
+        ),
+        ("tests/it.rs::blank", json!({"read": "none"})),
+        ("tests/it.rs::whole", json!({"read": "unread"})),
+        ("src/lib.rs::tests::it_helps", json!({"read": "unread"})),
+    ] {
+        let read = part_at(&served, id);
+        assert_eq!((&read["id"], &read["comment"]), (&json!(id), &comment));
+    }
     let tests = part_at(&served, "src/lib.rs::helper")["tests"].clone();
     assert_eq!(
         tests,
@@ -807,7 +823,7 @@ fn a_person_reads_all_the_graph_gives_of_a_part() {
             json!([
                 "run|test code",
                 plain("none"),
-                "The graph reads no comment of test code, so whether it has one is not known.",
+                "The code marks this part as test only, and the graph reads no comment of such a part, so whether it has one is not known.",
                 "What it uses",
                 none,
                 "What uses it",
