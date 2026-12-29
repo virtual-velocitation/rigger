@@ -13,18 +13,19 @@ it is what lets the views that follow be built side by side.
 ## What exists today
 
 - `/console` serves one file, embedded when rigger is built (`CONSOLE_PAGE`,
-  `crates/rigger-dash/src/dash.rs:103`, served at `dash.rs:3452`):
+  `crates/rigger-dash/src/dash.rs:104`, served at `dash.rs:3513`):
   `crates/rigger-dash/src/console.html`. It holds one style block, the markup of all seven views
-  (`console.html:170`) and one script.
-- Six views hold one placeholder sentence. The Briefing holds the list of the project's runs. That
-  list is asked for by itself (`/api/console/runs`, `console.html:475`), but its code sits inside
-  the script that runs the time slider and is called from that script's stream handler
-  (`console.html:736`) and its start (`console.html:1009`).
+  (`console.html:176`) and one script.
+- Six views hold one placeholder sentence. The Briefing holds two lists, the project's runs and
+  what is owed. Each is asked for by itself (`/api/console/runs`, `console.html:479`;
+  `/api/console/owed`, `console.html:483`), but their code sits inside the script that runs the
+  time slider and is called from that script's stream handler (`console.html:814`) and its start
+  (`console.html:1088`).
 - The same script holds what every view will need: the loaded core and the one function that calls
-  it (`callOp`, `console.html:346`), the position the slider shows (`STATE`, `console.html:360`),
-  the stream of events (`connectStream`, `console.html:719`) and the address kept in the URL
-  (`parseHash`, `console.html:683`).
-- The tests read the page as it is served (`console_page`, `dash.rs:3083`), not the file.
+  it (`callOp`, `console.html:358`), the position the slider shows (`STATE`, `console.html:372`),
+  the stream of events (`connectStream`, `console.html:797`) and the address kept in the URL
+  (`parseHash`, `console.html:761`).
+- The tests read the page as it is served (`console_page`, `dash.rs:3136`), not the file.
 
 ## Constraints
 
