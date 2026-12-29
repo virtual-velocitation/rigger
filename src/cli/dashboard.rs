@@ -1058,7 +1058,11 @@ pub(crate) fn cmd_mcp(args: &[String]) -> Res {
             .is_some()
             .then(|| Store::open(&loc.file("progress.db")))
             .transpose()?;
-        let prog_store = prog_backend.as_ref().map(|b| Namespaced::new(b, &identity));
+        let stamp = handed_stamp();
+        let run = stamp.as_ref().and_then(Stamp::run).map(String::from);
+        let prog_store = prog_backend
+            .as_ref()
+            .map(|b| Namespaced::new(b, &identity).stamped(stamp));
         let scratch_root = if spawn.is_some() {
             let repo = loc.repo_root();
             if repo.is_empty() {
@@ -1084,7 +1088,7 @@ pub(crate) fn cmd_mcp(args: &[String]) -> Res {
             server = server.with_progress(ps, &scratch_root);
         }
         if let Some(id) = spawn {
-            server = server.with_spawn(id);
+            server = server.with_spawn(id).with_run(run.as_deref());
         }
         server.run(std::io::stdin().lock(), std::io::stdout().lock())?;
         Ok(())

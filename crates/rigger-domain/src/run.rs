@@ -9,8 +9,9 @@
 //! (durable run state), the [`crate::spawn`] frontier (the pending wave), and the
 //! [`crate::metrics`] (`rigger stats`) - and all three scope through [`current_run`].
 //! The run vocabulary (the `RunStarted` event type, the `RunHeld` and `RunReleased` hold
-//! events, and the `run_id` metadata key every conductor-emitted event carries) lives here so
-//! those modules share one source of truth rather than re-declaring it.
+//! events, and the `run_id` metadata key every event of a run carries, beside the clone and the
+//! orchestrator [`stamp`] names) lives here so those modules share one source of truth rather than
+//! re-declaring it.
 
 use std::collections::BTreeMap;
 
@@ -28,6 +29,9 @@ pub mod read;
 /// The runs list the console shows (spec 212). Gated as [`read`] is, for the plan types it folds.
 #[cfg(any(feature = "store", not(feature = "core")))]
 pub mod list;
+
+/// Whose a record is (spec 215): its run, its clone and its orchestrator.
+pub mod stamp;
 
 /// The run's event stream name. Defined here (spec 93, criterion 1) rather than in
 /// [`crate::conductor`] (which re-exports it): this module is `core`, `conductor` is the
@@ -72,10 +76,10 @@ pub const HOLD_BY_PROBE: &str = "probe";
 /// its answer or none of them is left to answer.
 pub const HOLD_BY_CONDUCTOR: &str = "conductor";
 
-/// The metadata key that stamps every conductor-emitted event with the id of the run it
-/// belongs to (spec 06, unit 1). Its value is the current run's uuid; a pre-run-id
-/// (legacy) event carries no such key and so belongs to no run - it folds as "before the
-/// first RunStarted" and never becomes live work.
+/// The metadata key that stamps every event a run appends, its conductor's, its host's and its
+/// agents' alike, with the id of the run it belongs to (spec 06, unit 1; spec 215). Its value is
+/// that run's uuid. An event with no such key, one from before the stamps or one made outside a
+/// run, is placed by where it stands on the stream ([`current_run`]).
 pub const META_RUN_ID: &str = "run_id";
 
 /// The metadata key carrying a definition hash on the events that pin one (spec 13, unit 1).
@@ -394,9 +398,9 @@ impl RunOf {
 /// Returns a map from an event's index in `events` to its [`RunOf`], with an entry ONLY
 /// for the three provenance types ([`TYPE_DECISION_MADE`], [`TYPE_REVIEW_FINDING`],
 /// [`TYPE_LESSON_LEARNED`]); a [`TYPE_RUN_STARTED`] or any lifecycle event is absent.
-/// Keying by index (not the event's own metadata) is deliberate: an agent-emitted
-/// decision carries no run id in its metadata, so only its POSITION relative to the
-/// `RunStarted` boundaries can attribute it - the window is the one uniform source.
+/// Keying by index (not the event's own metadata) is deliberate: a decision made at a terminal,
+/// or by an agent before spec 215, carries no run id in its metadata, so only its POSITION relative
+/// to the `RunStarted` boundaries can attribute it - the window is the one uniform source.
 ///
 /// `events` MUST be the whole [`STREAM`] in forward (append) order, exactly as
 /// [`current_run`] expects; the window boundaries are read from it. The rule is a single

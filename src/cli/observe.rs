@@ -163,8 +163,8 @@ fn dash_status_json(status: &dash::DashStatus) -> Option<serde_json::Value> {
 }
 
 /// `rigger progress <id> "<activity>"` - record one live progress report for spawn `<id>`
-/// to the SEPARATE progress store (`.rigger/progress.db`), stamped with the current run
-/// (spec 14, Gap 27). `<activity>` is a short one-line description of what the agent just
+/// to the SEPARATE progress store (`.rigger/progress.db`), stamped with the run its session was
+/// handed, else the current run ([`session_run_id`]; spec 14, Gap 27). `<activity>` is a short one-line description of what the agent just
 /// did (a grep, a build, a commit, a decision). The report NEVER touches the run stream -
 /// it lands in its own store, so replay stays byte-identical - and rigger reads it back
 /// (the consolidator) to PRESENT a live per-agent view. A pure append: the run is resolved
@@ -194,16 +194,14 @@ pub(crate) fn cmd_progress(args: &[String]) -> Res {
     // the real work below, so the instance stays discoverable even if this progress report is
     // the only traffic in the run for a while. Best-effort/warn-only; never fails the report.
     refresh_registry_entry(&loc, &selection);
-    // Resolve the current run READ-ONLY from the run store, only to scope the report.
-    let (_, run_id) = over_the_run_store_at(&loc, &selection, |run_store| {
-        Ok(runscope::read::read_current_run(
-            run_store,
-            conductor::STREAM,
-        )?)
+    // Resolve the run READ-ONLY from the run store, only to scope the report.
+    let stamp = handed_stamp();
+    let run_id = over_the_run_store_at(&loc, &selection, |store| {
+        session_run_id(stamp.as_ref(), store)
     })?;
     // Append to the SEPARATE progress store - never the run stream.
     let prog_backend = Store::open(&loc.file("progress.db"))?;
-    let prog_store = Namespaced::new(&prog_backend, &loc.identity()?);
+    let prog_store = Namespaced::new(&prog_backend, &loc.identity()?).stamped(stamp);
     let pos = rigger::progress_store::record(&prog_store, &run_id, id, activity)?;
     println!("progress recorded for {id} (position {pos})");
     Ok(())

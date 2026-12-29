@@ -3062,10 +3062,11 @@ struct UnitProposed {
 /// the re-drive honestly stops where the recorded behaviour runs out rather than
 /// fabricating one.
 ///
-/// Each event is cloned with its run-scoping [`crate::run::META_RUN_ID`] stamp stripped:
-/// the caller seeds these AFTER a fresh `RunStarted` for the candidate criteria, so run
-/// scoping is by that boundary's POSITION ([`crate::run::current_run`]) and a stale
-/// foreign run id on a seeded input would only mislead a reader. Every other stamp is
+/// Each event is cloned with the stamps of whose it was, its run's, its clone's and its
+/// orchestrator's, stripped ([`crate::run::stamp::unmarked`]): the caller seeds these AFTER a
+/// fresh `RunStarted` for the candidate criteria, so run scoping is by that boundary's POSITION
+/// ([`crate::run::current_run`]) and a stale foreign run id on a seeded input would only mislead a
+/// reader, as would a clone or an orchestrator on a store that is no clone's. Every other stamp is
 /// preserved - crucially the gate-verdict replay key ([`META_REPLAY_KEY`]) so the re-drive
 /// REPLAYS the recorded verdict rather than re-running the gate command. Order is
 /// preserved (the stream is already in append order).
@@ -3075,11 +3076,7 @@ pub fn replay_trajectory(baseline: &[Event]) -> Vec<Event> {
         .filter(|e| {
             e.type_ == spawn::TYPE_SPAWN_RESULT || e.type_ == contextgraph::TYPE_GATE_VERDICT
         })
-        .map(|e| {
-            let mut e = e.clone();
-            e.meta.remove(crate::run::META_RUN_ID);
-            e
-        })
+        .map(|e| crate::run::stamp::unmarked(e.clone()))
         .collect()
 }
 

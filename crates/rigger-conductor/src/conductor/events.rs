@@ -81,8 +81,9 @@ impl RunCtx<'_> {
             .map_err(infra_fault)
     }
 
-    /// `event` as this run appends it: stamped with the run id, or as it is when the run id is
-    /// empty. The one stamp every append of the run carries, a ledger entry's included.
+    /// `event` as this run hands it to its store: stamped with the run id, or as it is when the run
+    /// id is empty, a ledger entry included. The store the run is composed over names the clone and
+    /// the orchestrator beside it ([`crate::run::stamp`]).
     pub(super) fn stamped(&self, event: &Event) -> Event {
         if self.run_id.is_empty() {
             return event.clone();

@@ -36,6 +36,7 @@ use rigger::playbooks::fnv1a_64;
 use rigger::reap::reap_then_remove_dir;
 use rigger::run as runscope;
 use rigger::run::list::Archive;
+use rigger::run::stamp::{Stamp, ORCHESTRATOR_ENV};
 use rigger::run_store as runscope_store;
 use rigger::sidecar::{PeerDecision, Sidecar};
 use rigger::spawn::{SpawnEvent, CONN_ENV};
@@ -2006,6 +2007,37 @@ fn canonical_or_spelled(dir: &Path) -> PathBuf {
     std::fs::canonicalize(dir).unwrap_or_else(|_| dir.to_path_buf())
 }
 
+/// Whose the records of the clone holding the store at `loc` are (spec 215), of no run yet: its
+/// full path, this machine and the orchestrator its environment names.
+fn clone_stamp(loc: &StoreLocation) -> Stamp {
+    Stamp::of_clone(
+        &canonical_or_spelled(&loc.owner()).to_string_lossy(),
+        &rigger_process::host::host_name(),
+        std::env::var(ORCHESTRATOR_ENV).ok(),
+    )
+}
+
+/// Whose this process's records are, as the run that launched the session it runs in handed it
+/// down ([`Stamp::handed_env`]), and `None` at a terminal. It is never worked out again here: a
+/// session's directory is its worktree, and the newest run on the record may be another clone's.
+fn handed_stamp() -> Option<Stamp> {
+    Stamp::handed(|var| std::env::var(var).ok())
+}
+
+/// The id of the run a session's own record is of: the run `handed` names, else, for a session
+/// handed none, the current run's, empty when no run has started. It reads the run's `RunStarted`
+/// alone ([`runscope::read::read_current_run_id`]), never the run's events or the knowledge carried
+/// into it, since the stop hook runs at every stop of every writer under a timeout.
+fn session_run_id(
+    handed: Option<&Stamp>,
+    run_store: &dyn EventStore,
+) -> Result<String, Box<dyn std::error::Error>> {
+    if let Some(run) = handed.and_then(Stamp::run) {
+        return Ok(run.to_string());
+    }
+    Ok(runscope::read::read_current_run_id(run_store, conductor::STREAM)?.unwrap_or_default())
+}
+
 /// `act` over this project's run store: the `events.db` log of the store [`require_store_dir`]
 /// resolves, scoped by that store's identity, handed with the location and selection it was
 /// resolved at. The store borrows its backend, so it is handed to `act` rather than returned.
@@ -2021,14 +2053,15 @@ fn over_the_run_store<T>(
 }
 
 /// `act` over the run store at `loc`, opened as [`over_the_run_store`] opens it, for a caller that
-/// already holds the store's location and selection.
+/// already holds the store's location and selection. What a run's session appends through it says
+/// whose it is ([`handed_stamp`]).
 fn over_the_run_store_at<T>(
     loc: &StoreLocation,
     selection: &StoreSelection,
     act: impl FnOnce(&dyn EventStore) -> Result<T, Box<dyn std::error::Error>>,
 ) -> Result<T, Box<dyn std::error::Error>> {
     let backend = resolve_store(selection, &loc.file("events.db"))?;
-    act(&Namespaced::new(backend.as_ref(), &loc.identity()?))
+    act(&Namespaced::new(backend.as_ref(), &loc.identity()?).stamped(handed_stamp()))
 }
 
 /// `act` over this project's run stream, opened as [`over_the_run_store`] opens it, read through

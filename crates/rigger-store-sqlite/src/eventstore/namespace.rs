@@ -2,7 +2,9 @@
 //! that prefixes every stream a project writes and scopes every global read and
 //! subscription to that namespace, **stripping the prefix from returned events so
 //! callers see clean stream names**. One backend (a shared SQLite file or a shared
-//! KurrentDB instance) can hold many projects without their streams ever mixing.
+//! KurrentDB instance) can hold many projects without their streams ever mixing. The one
+//! composition every project store goes through, it is also where a run's appends are marked with
+//! whose they are ([`Namespaced::stamped`]).
 //!
 //! Because it depends only on the interface, it is written once and wraps every
 //! backend - dependency inversion buying the single implementation.
@@ -11,11 +13,14 @@ use super::{
     Appended, Direction, Error, Event, EventBatchSink, EventStore, ExpectedRevision, Filter,
     GroupHead, Position, Revision, Subscription, TypeSelection,
 };
+use rigger_domain::run::stamp::Stamp;
 
 /// Namespaced wraps an EventStore so all of its data is scoped to one project.
 pub struct Namespaced<'a> {
     inner: Inner<'a>,
     project: String,
+    /// Whose the events appended through this store are, `None` where nobody is named.
+    stamp: Option<Stamp>,
 }
 
 /// The store a [`Namespaced`] scopes: borrowed for the wrapper's life ([`Namespaced::new`]), or
@@ -57,7 +62,15 @@ impl<'a> Namespaced<'a> {
         Namespaced {
             inner,
             project: project.to_string(),
+            stamp: None,
         }
+    }
+
+    /// This store with every event appended through it marked with `stamp`, none for `None` (spec
+    /// 215): the one place a run's records, whoever writes them, say whose they are.
+    pub fn stamped(mut self, stamp: Option<Stamp>) -> Self {
+        self.stamp = stamp;
+        self
     }
 
     /// The stream-name prefix that scopes `project`'s streams: the wire form of the namespace,
@@ -139,8 +152,15 @@ impl EventStore for Namespaced<'_> {
         events: &[Event],
     ) -> Result<Appended, Error> {
         // The report passes through untouched: it describes the events THIS caller
-        // handed in, in the same order, and namespacing renames the stream only.
-        self.inner.append(&self.scoped(stream), expected, events)
+        // handed in, in the same order, and namespacing renames the stream and marks each event.
+        let stream = self.scoped(stream);
+        match &self.stamp {
+            Some(stamp) => {
+                let marked: Vec<Event> = events.iter().map(|e| stamp.mark(e.clone())).collect();
+                self.inner.append(&stream, expected, &marked)
+            }
+            None => self.inner.append(&stream, expected, events),
+        }
     }
 
     fn read_stream(
@@ -393,6 +413,33 @@ mod tests {
         let backend = Store::open(":memory:").unwrap();
         let scoped = Namespaced::new(&backend, "contract");
         crate::eventstore::contract::assert_contract(&scoped);
+    }
+
+    /// Every event of an append is marked with the stamp the store was composed with, under the
+    /// caller's expectation still, and a store composed with none leaves each as it was handed in.
+    #[test]
+    fn a_store_composed_with_a_stamp_marks_each_event_appended_through_it() {
+        use crate::test_support::ev;
+        let stamp = Stamp::of_clone("/work/a", "host-a", None).of_run("run-a", &[]);
+        for (case, stamp) in [("a stamp", Some(stamp)), ("none", None)] {
+            let backend = Store::open(":memory:").unwrap();
+            let scoped = Namespaced::new(&backend, "alpha").stamped(stamp.clone());
+            let handed = [ev("A", "{}"), ev("B", "{}").with_meta("actor", "b")];
+            scoped
+                .append("run", ExpectedRevision::NoStream, &handed)
+                .unwrap();
+            let meta = |events: Vec<Event>| events.into_iter().map(|e| e.meta).collect::<Vec<_>>();
+            let landed = meta(scoped.read_stream("run", 0, Direction::Forward).unwrap());
+            let marked = |e: Event| stamp.as_ref().map_or(e.clone(), |stamp| stamp.mark(e));
+            assert_eq!(landed, meta(handed.map(marked).to_vec()), "{case}");
+            assert!(
+                matches!(
+                    scoped.append("run", ExpectedRevision::NoStream, &[ev("C", "{}")]),
+                    Err(Error::Conflict { .. })
+                ),
+                "{case}: the expectation holds"
+            );
+        }
     }
 
     /// The owning form is a store of its own, held as the interface: it passes the contract, and it

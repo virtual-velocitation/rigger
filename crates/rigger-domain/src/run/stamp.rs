@@ -1,0 +1,245 @@
+//! Whose a record is (spec 215): the run it belongs to, the clone that started that run and the
+//! orchestrator whose it is. A [`Stamp`] is made once, where a run's store is composed, and marks
+//! every event appended through that store; an agent's session is handed it in its environment
+//! ([`Stamp::handed_env`]), since its worktree is not the clone and the newest run on the record may
+//! be another clone's.
+
+use std::path::Path;
+
+use super::{META_RUN_ID, TYPE_RUN_STARTED};
+use crate::eventstore::Event;
+
+/// The metadata key naming the clone a record's run was started from, by its full path.
+pub const META_CLONE: &str = "clone";
+
+/// The metadata key naming the machine [`META_CLONE`]'s path is on.
+pub const META_HOST: &str = "host";
+
+/// The metadata key naming the orchestrator a record is: a label, never an identity.
+pub const META_ORCHESTRATOR: &str = "orchestrator";
+
+/// The variable an orchestrator names itself with, and the one its name is handed down in.
+pub const ORCHESTRATOR_ENV: &str = "RIGGER_ORCHESTRATOR";
+
+/// The variables a session is handed the rest of its [`Stamp`] in: its run, and its clone's path
+/// and host.
+pub const RUN_ENV: &str = "RIGGER_RUN";
+pub const CLONE_ENV: &str = "RIGGER_CLONE";
+pub const HOST_ENV: &str = "RIGGER_HOST";
+
+/// Each part of a [`Stamp`]: the metadata key a record carries it under and the variable a session
+/// is handed it in.
+pub const STAMPS: [(&str, &str); 4] = [
+    (META_RUN_ID, RUN_ENV),
+    (META_CLONE, CLONE_ENV),
+    (META_HOST, HOST_ENV),
+    (META_ORCHESTRATOR, ORCHESTRATOR_ENV),
+];
+
+/// Whose the records appended through one store are.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Stamp {
+    /// The value of each of [`STAMPS`], in its order, empty for none: only the run may be none.
+    values: [String; 4],
+}
+
+impl Stamp {
+    /// The stamp of the clone at `clone`, its full path, on `host`, and of no run: its orchestrator
+    /// is the one `named`, else, for none or an empty name, the clone's directory name.
+    pub fn of_clone(clone: &str, host: &str, named: Option<String>) -> Self {
+        let orchestrator = named.filter(|name| !name.is_empty()).unwrap_or_else(|| {
+            let directory = Path::new(clone).file_name();
+            directory.map_or(clone.into(), |name| name.to_string_lossy().into_owned())
+        });
+        Stamp {
+            values: [
+                String::new(),
+                clone.to_string(),
+                host.to_string(),
+                orchestrator,
+            ],
+        }
+    }
+
+    /// This stamp for the run `run`: the clone, host and orchestrator are those the run's own start
+    /// among `events` carries, since a run stays the one's who started it whoever resumes it, and
+    /// this stamp's own where its start carries none.
+    pub fn of_run(&self, run: &str, events: &[Event]) -> Self {
+        let started = events.iter().find(|e| {
+            e.type_ == TYPE_RUN_STARTED
+                && e.meta.get(META_RUN_ID).is_some_and(|id| id == run)
+                && e.meta.contains_key(META_CLONE)
+        });
+        let mut values = started.map_or_else(
+            || self.values.clone(),
+            |start| STAMPS.map(|(key, _)| start.meta.get(key).cloned().unwrap_or_default()),
+        );
+        values[0] = run.to_string();
+        Stamp { values }
+    }
+
+    /// The environment that hands this stamp to an agent's session: every variable of [`STAMPS`],
+    /// an empty run's included, so none is inherited from a session this process itself runs in.
+    pub fn handed_env(&self) -> Vec<(String, String)> {
+        STAMPS
+            .iter()
+            .zip(&self.values)
+            .map(|((_, var), value)| (var.to_string(), value.clone()))
+            .collect()
+    }
+
+    /// The stamp a session was handed, each variable read through `read`, or `None` for a process
+    /// that was handed no clone: one a person started at a terminal.
+    pub fn handed(read: impl Fn(&str) -> Option<String>) -> Option<Self> {
+        let values = STAMPS.map(|(_, var)| read(var).unwrap_or_default());
+        (!values[1].is_empty()).then_some(Stamp { values })
+    }
+
+    /// The run this stamp names, `None` for none.
+    pub fn run(&self) -> Option<&str> {
+        Some(&*self.values[0]).filter(|run| !run.is_empty())
+    }
+
+    /// `event` marked with this stamp. A run its writer named stands: a run's start names the run it
+    /// begins, and the release its mint appends the run it ends.
+    pub fn mark(&self, mut event: Event) -> Event {
+        for ((key, _), value) in STAMPS.iter().zip(&self.values) {
+            let named = *key == META_RUN_ID && event.meta.contains_key(*key);
+            if !value.is_empty() && !named {
+                event = event.with_meta(*key, value);
+            }
+        }
+        event
+    }
+}
+
+/// `event` with nothing left on it of whose it was.
+pub fn unmarked(mut event: Event) -> Event {
+    for (key, _) in STAMPS {
+        event.meta.remove(key);
+    }
+    event
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// An event of `type_` carrying `meta`.
+    fn event(type_: &str, meta: &[(&str, &str)]) -> Event {
+        let bare = Event::new(type_, b"{}".to_vec());
+        meta.iter()
+            .fold(bare, |e, (key, value)| e.with_meta(*key, *value))
+    }
+
+    /// The value of each of [`STAMPS`] on a bare event `stamp` marks, "" for none.
+    fn marks(stamp: &Stamp) -> [String; 4] {
+        let marked = stamp.mark(event("Any", &[]));
+        STAMPS.map(|(key, _)| marked.meta.get(key).cloned().unwrap_or_default())
+    }
+
+    /// This clone's stamp, of an orchestrator that named itself.
+    fn engine() -> Stamp {
+        Stamp::of_clone("/work/a", "host-a", Some("engine".to_string()))
+    }
+
+    #[test]
+    fn an_orchestrator_is_the_name_given_else_its_clones_directory() {
+        let rows = [
+            ("/work/a", Some("engine"), "engine"),
+            ("/work/a", Some(" "), " "),
+            ("/work/a", Some(""), "a"),
+            ("/work/a", None, "a"),
+            ("/", None, "/"),
+        ];
+        for (clone, named, orchestrator) in rows {
+            let stamp = Stamp::of_clone(clone, "host-a", named.map(String::from));
+            assert_eq!(
+                marks(&stamp),
+                ["", clone, "host-a", orchestrator],
+                "{clone} named {named:?}"
+            );
+            assert_eq!(stamp.run(), None);
+        }
+    }
+
+    /// GIVEN a clone resuming a run, WHEN its stamp is made for it, THEN it is the run's own start's
+    /// where that carries one, never a later run's, and this clone's for a start from before the
+    /// stamps or one not read.
+    #[test]
+    fn a_run_stays_the_one_who_started_its() {
+        let start = |run: &'static str, clone: &'static str| {
+            let meta = [
+                (META_RUN_ID, run),
+                (META_CLONE, clone),
+                (META_HOST, "host-b"),
+                (META_ORCHESTRATOR, "console"),
+            ];
+            event(TYPE_RUN_STARTED, &meta)
+        };
+        let unstamped = event(TYPE_RUN_STARTED, &[(META_RUN_ID, "run-a")]);
+        let note = event("Any", &[(META_RUN_ID, "run-a"), (META_CLONE, "/work/n")]);
+        let theirs = ["run-a", "/work/b", "host-b", "console"];
+        let ours = ["run-a", "/work/a", "host-a", "engine"];
+        let rows = [
+            ("its start", vec![start("run-a", "/work/b")], theirs),
+            (
+                "a later run's start after its own",
+                vec![start("run-a", "/work/b"), start("run-c", "/work/c")],
+                theirs,
+            ),
+            ("a start with no stamp", vec![unstamped, note], ours),
+            (
+                "another run's start alone",
+                vec![start("run-c", "/work/c")],
+                ours,
+            ),
+            ("no start", vec![], ours),
+        ];
+        for (case, events, expected) in rows {
+            let stamp = engine().of_run("run-a", &events);
+            assert_eq!(marks(&stamp), expected, "{case}");
+            assert_eq!(stamp.run(), Some("run-a"), "{case}");
+        }
+    }
+
+    /// GIVEN a stamp, WHEN it is handed to a session, THEN every variable is set and the session
+    /// reads the same stamp back, and a process handed no clone was handed none.
+    #[test]
+    fn a_session_reads_the_stamp_it_was_handed() {
+        for stamp in [engine(), engine().of_run("run-a", &[])] {
+            let env = stamp.handed_env();
+            let vars: Vec<&str> = env.iter().map(|(var, _)| &**var).collect();
+            assert_eq!(vars, STAMPS.map(|(_, var)| var));
+            let read = |var: &str| Some(env.iter().find(|(v, _)| v == var)?.1.clone());
+            assert_eq!(Stamp::handed(read), Some(stamp));
+        }
+        let but_no_clone = |var: &str| (var != CLONE_ENV).then(|| "x".to_string());
+        assert_eq!(Stamp::handed(but_no_clone), None);
+        assert_eq!(Stamp::handed(|_| Some(String::new())), None);
+    }
+
+    /// GIVEN an event, WHEN it is marked, THEN a run its writer named stands and a clone, a host or
+    /// an orchestrator it named does not; and unmarked, it keeps the rest of its metadata alone.
+    #[test]
+    fn a_mark_leaves_the_run_a_writer_named_and_unmarking_leaves_the_rest() {
+        let named = STAMPS.map(|(key, _)| (key, "writer"));
+        let stamp = engine().of_run("run-a", &[]);
+        let marked = stamp.mark(event("Any", &named).with_meta("actor", "a"));
+        let meta: Vec<(&str, &str)> = marked.meta.iter().map(|(k, v)| (&**k, &**v)).collect();
+        assert_eq!(
+            meta,
+            [
+                ("actor", "a"),
+                ("clone", "/work/a"),
+                ("host", "host-a"),
+                ("orchestrator", "engine"),
+                ("run_id", "writer"),
+            ]
+        );
+        assert_eq!(
+            unmarked(marked).meta.into_iter().collect::<Vec<_>>(),
+            [("actor".to_string(), "a".to_string())]
+        );
+    }
+}

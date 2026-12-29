@@ -698,11 +698,10 @@ pub fn project(events: &[Event]) -> Metrics {
     // The window is derived STRUCTURALLY from `events`' own [`crate::run::TYPE_RUN_STARTED`]
     // boundaries (`window_starts` below), mirroring [`crate::run::run_attribution`]'s window
     // fold - NOT from each event's own META_RUN_ID metadata. That distinction is load-bearing:
-    // a TYPE_SPAWN_REQUESTED gets META_RUN_ID from TWO production writers (RunCtx's append
-    // chokepoint, and `spawn_store::park_in_run`), but a TYPE_SPAWN_RESULT is recorded by `rigger
-    // result` (`spawn_store::record_result`/`record_result_if_absent`) from a SEPARATE process (the
-    // worker or courier self-reporting) that stamps NO run-id metadata at all - keying on
-    // metadata would make every request's real run id fail to match its own result's empty
+    // a TYPE_SPAWN_REQUESTED always carries META_RUN_ID (RunCtx's append chokepoint and
+    // `spawn_store::park_in_run` both stamp it), but a TYPE_SPAWN_RESULT recorded before spec 215,
+    // or by `rigger result` at a terminal, carries none - keying on
+    // metadata would make every such request's real run id fail to match its own result's empty
     // one, silently reporting every genuinely-answered spawn as unpaired in production. Keying
     // on stream POSITION instead needs no metadata on either side: it groups every event -
     // request or result, stamped or not - by which `RunStarted` most recently preceded it in
@@ -2303,10 +2302,10 @@ mod tests {
 
     /// PRODUCTION-SHAPE regression: a `TYPE_SPAWN_REQUESTED` carries `META_RUN_ID` (stamped by
     /// RunCtx's append chokepoint or `spawn_store::park_in_run`) but its `TYPE_SPAWN_RESULT` carries
-    /// NONE - exactly what a real `rigger result <id>` self-report produces, since
-    /// `spawn_store::record_result`/`record_result_if_absent` (a SEPARATE process from the
-    /// conductor) never stamp a run id. Keying the pairing fold on event METADATA instead of
-    /// stream position would make this ordinary, universal production shape unpairable - every
+    /// NONE - what every result recorded before spec 215 carries, and what `rigger result <id>` at a
+    /// terminal, outside any run's session, still produces. Keying the pairing fold on event
+    /// METADATA instead of
+    /// stream position would make this production shape unpairable - every
     /// genuinely-answered spawn would misreport as a dead worker. The window-based key must
     /// still pair them, since it never reads either event's own metadata.
     #[test]
@@ -2314,7 +2313,7 @@ mod tests {
         let events = vec![
             run_started("run-a"),
             spawn_requested("u1/implementer#0", 0).with_meta(META_RUN_ID, "run-a"),
-            spawn_result_at("u1/implementer#0", 10), // no META_RUN_ID at all - the real shape
+            spawn_result_at("u1/implementer#0", 10), // no META_RUN_ID at all
         ];
         let m = project(&events);
         let implementer = m

@@ -21,12 +21,16 @@ pub const RUN_MARKERS: [&str; 3] = [
     rigger::gate_channel::GATE_SOCKET_ENV,
 ];
 
-/// `cmd` with every [`RUN_MARKERS`] variable removed, so the product binary it runs is outside a
-/// run however this suite was started; a test that drives a marker sets it on `cmd` afterwards,
-/// which wins.
+/// `cmd` with every [`RUN_MARKERS`] variable removed, and every variable a session is handed whose
+/// its records are in ([`rigger::run::stamp::STAMPS`]), so the product binary it runs is outside a
+/// run, and of no named orchestrator, however this suite was started; a test that drives one sets
+/// it on `cmd` afterwards, which wins.
 pub fn outside_a_run(cmd: &mut Command) -> &mut Command {
     for marker in RUN_MARKERS {
         cmd.env_remove(marker);
+    }
+    for (_, var) in rigger::run::stamp::STAMPS {
+        cmd.env_remove(var);
     }
     cmd
 }

@@ -57,6 +57,8 @@ The event vocabulary agents use directly:
 
 The conductor emits the orchestration events (`UnitProposed`, `UnitIntegrated`, gate results); agents read their effects through `peers` and `graph` rather than parsing the log raw.
 
+Every record a run appends, its agents' included, says whose it is: the run, the clone that started it (its full path and host) and the orchestrator. rigger stamps these itself and refuses an emit whose `meta` names one. An orchestrator names itself by setting `RIGGER_ORCHESTRATOR` where it starts `rigger run`; with none set, its name is the clone's directory name. A resumed run keeps the name it was started under.
+
 The discipline that makes this layer worth having: **emit at decision time, not at report time.** A decision recorded live is visible to a concurrently running peer *before* it collides with you; a decision batched into a final report reaches the log after every agent who needed it already guessed. The prompts enforce this ("record each planning decision so the implementers inherit your reasoning") - keep that language in any agent you author.
 
 Supersession, not deletion: the graph is bi-temporal, so overruling a decision emits a superseding event and the old belief is marked invalid-as-of, never erased. Agents therefore never need to "clean up" the log - append the correction and the projection handles the rest.

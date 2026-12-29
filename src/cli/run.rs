@@ -1268,7 +1268,10 @@ fn run_cli(
     }
     let progress_backend = open_progress_backend(&loc)?;
     let identity = loc.identity_in(&site)?;
-    let progress = Namespaced::new(&progress_backend, &identity);
+    // Whose everything this driver appends is (spec 215): this clone's, and of no run until the
+    // run below is minted or adopted.
+    let stamp = clone_stamp(&loc);
+    let progress = Namespaced::new(&progress_backend, &identity).stamped(Some(stamp.clone()));
     // No launch the progress store holds open has a live driver now that this run holds the
     // step lock: each is reaped and closed before the base gates, so a start they refuse has
     // already reconciled. The reconciliation reads the progress store alone, so the run store
@@ -1375,7 +1378,7 @@ fn run_cli(
     // frame, for the whole run: the decorator borrows the concrete store, and both
     // outlive the `conductor::run` call below.
     let backend = resolve_store(&selection, &loc.file("events.db"))?;
-    let store = Namespaced::new(backend.as_ref(), &identity);
+    let store = Namespaced::new(backend.as_ref(), &identity).stamped(Some(stamp.clone()));
     let graph = open_graph(&loc, &identity, &selection, "run")?;
     // Every appended event is folded into the graph as it lands, on `--fresh`'s mint and on the
     // results the host records alike.
@@ -1417,8 +1420,14 @@ fn run_cli(
             text: &text,
         },
     )?;
-    // The spec that run records, which each agent's first task names.
+    // From here every append, the conductor's, the host's and its sessions', is of that run: of the
+    // clone and the orchestrator that started it, whoever drives it now.
     let (started, _) = runscope::read::read_current_run(&store, conductor::STREAM)?;
+    let stamp = stamp.of_run(&run, &started);
+    let store = Namespaced::new(backend.as_ref(), &identity).stamped(Some(stamp.clone()));
+    let progress = Namespaced::new(&progress_backend, &identity).stamped(Some(stamp.clone()));
+    let folding = rigger::ingest::folding_into(&store, Some(&graph), &stderr_line);
+    // The spec that run records, which each agent's first task names.
     spawn_host.spec = run_spec(
         runscope::current_run_spec_path(&started),
         parsed.spec.as_deref(),
@@ -1445,7 +1454,7 @@ fn run_cli(
         run_store: &folding,
         scratch_root: scratch.clone().unwrap_or_default(),
         stop_grace: claude_code::STOP_GRACE,
-        handed_env: selection.handed_env(),
+        handed_env: [selection.handed_env(), stamp.handed_env()].concat(),
         beat_source: Some(&progress),
         hold_sink: Some(&folding),
         containment: session_containment(),

@@ -271,7 +271,7 @@ pub fn ensure_started_pinned(
 /// the run-short-id alone.
 ///
 /// A hold open on the run it ends, an operator hold included, is released first, by the host
-/// (spec 105): every mint path comes through here, and the release and the `RunStarted` stay two
+/// (spec 105), the release naming that run (spec 215): every mint path comes through here, and the release and the `RunStarted` stay two
 /// appends, so a `rigger hold` landing between them stands in the slice it landed in, never swept
 /// by the release.
 pub fn start_fresh(
@@ -282,7 +282,10 @@ pub fn start_fresh(
     base_tip: &str,
     spec_path: &str,
 ) -> Result<String, Error> {
-    release_hold(store, HOLD_BY_HOST, SystemTime::now())?;
+    append_on_hold(store, TYPE_RUN_RELEASED, |read| {
+        let release = released(read, HOLD_BY_HOST, SystemTime::now(), |_| true)?;
+        Ok(release.map(|ev| ev.with_meta(META_RUN_ID, &read.run)))
+    })?;
     let started = RunStarted {
         run: uuid::Uuid::new_v4().to_string(),
         criteria: criteria.to_vec(),
@@ -575,15 +578,26 @@ fn release_if(
     ends: impl Fn(&Hold) -> bool,
 ) -> Result<bool, Error> {
     append_on_hold(store, TYPE_RUN_RELEASED, |read| {
-        let Some(hold) = read.open.as_ref().filter(|hold| ends(hold)) else {
-            return Ok(None);
-        };
-        let body = RunReleased {
-            by: by.to_string(),
-            held_for_s: held_for_s(hold.since, now),
-        };
-        serialized(TYPE_RUN_RELEASED, body.to_event()).map(Some)
+        released(read, by, now, &ends)
     })
+}
+
+/// The `RunReleased` by `by` at `now` of the hold `read` found open, where it is one `ends` says to
+/// end.
+fn released(
+    read: &HoldRead,
+    by: &str,
+    now: SystemTime,
+    ends: impl Fn(&Hold) -> bool,
+) -> Result<Option<Event>, Error> {
+    let Some(hold) = read.open.as_ref().filter(|hold| ends(hold)) else {
+        return Ok(None);
+    };
+    let body = RunReleased {
+        by: by.to_string(),
+        held_for_s: held_for_s(hold.since, now),
+    };
+    serialized(TYPE_RUN_RELEASED, body.to_event()).map(Some)
 }
 
 /// The revision a launch close stamps: the newest of the current run's slice, the head a hold
@@ -664,6 +678,8 @@ pub fn tell(
 
 /// The current run's hold as one read of [`append_on_hold`] folds it.
 struct HoldRead {
+    /// The current run's id, empty when no run has started.
+    run: String,
     /// The hold open now, `None` when the run is unheld.
     open: Option<Hold>,
     /// Every `RunHeld` of every hold the current run released, in log order. A `RunHeld` that does
@@ -711,6 +727,7 @@ fn append_on_hold(
             })
             .collect();
         decide(&HoldRead {
+            run: current_run_id(events).unwrap_or_default(),
             open: state.hold,
             released,
         })

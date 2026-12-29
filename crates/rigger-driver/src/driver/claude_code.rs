@@ -129,9 +129,10 @@ pub struct Driver<'a> {
     /// out a real 30 seconds. `Driver::default()` (test-only) resolves it to [`STOP_GRACE`];
     /// each composition root sets it explicitly.
     pub stop_grace: std::time::Duration,
-    /// The environment the store selection hands every launch: the connection a spawn's bound
-    /// `rigger` server opens the run's store with, empty on the local store. Set after
-    /// [`SpawnOpts::env`], so the selection wins under the same key.
+    /// The environment the composition root hands every launch, for the `rigger` commands, hooks and
+    /// bound server its session runs: the connection they open the run's store with, none on the
+    /// local store, and whose their records are ([`crate::run::stamp::Stamp::handed_env`]). Set
+    /// after [`SpawnOpts::env`], so it wins under the same key.
     pub handed_env: Vec<(String, String)>,
     /// Where THE STOP reads what a session's silence leaves out (spec 105 LIVENESS): the
     /// progress store holding the supervisor's `SupervisorBeat`s and this host's `ApiRetry`

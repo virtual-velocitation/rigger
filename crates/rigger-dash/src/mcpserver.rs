@@ -21,6 +21,7 @@ use crate::sidecar::{Label, Peer, PeerDecision, PeerFinding, PeerLesson, RankedP
 use rigger_domain::code_view::{Tests, ViewFilter};
 use rigger_domain::lookup::Lookup;
 use rigger_domain::questions;
+use rigger_domain::run::stamp::STAMPS;
 
 /// A tool's failure, carrying the JSON-RPC error code to report it with. Most
 /// failures are internal (`-32603`); a bad argument (e.g. an unknown spawn id)
@@ -112,6 +113,8 @@ pub struct Server<'a> {
     /// the two can never disagree on which tools this instance serves. It is fixed for the
     /// server's whole lifetime - one spawn, one child process, one MCP server, no shared file.
     spawn: Option<String>,
+    /// The run the bound spawn's session was handed, `None` when it was handed none.
+    run: Option<String>,
 }
 
 /// The tool surface a [`Server`] instance answers - computed once by
@@ -143,7 +146,15 @@ impl<'a> Server<'a> {
             progress: None,
             scratch_root: String::new(),
             spawn: None,
+            run: None,
         }
+    }
+
+    /// Name the run the bound spawn was launched for, as its session was handed it (spec 215): the
+    /// newest run on the record may be another clone's.
+    pub fn with_run(mut self, run: Option<&str>) -> Self {
+        self.run = run.map(String::from);
+        self
     }
 
     /// Wire the progress store + scratch root the spawn-bound `rigger_progress` writes to and
@@ -442,10 +453,15 @@ impl<'a> Server<'a> {
             .map_err(|e| ToolError::new(INTERNAL_ERROR, e.to_string()))
     }
 
-    /// The current run's id, resolved fresh from the run stream, for the two spawn-bound tools
-    /// ([`tool_progress`], [`tool_scratch`]) that need it to resolve a per-run record/path.
+    /// The bound spawn's run, for the two spawn-bound tools ([`tool_progress`], [`tool_scratch`])
+    /// that resolve a per-run record/path: the one its session was handed
+    /// ([`with_run`](Server::with_run)), else the current run's id, resolved fresh from the run
+    /// stream.
     fn current_run_id(&self) -> Result<String, ToolError> {
-        Ok(self.read_current_run()?.1)
+        match &self.run {
+            Some(run) => Ok(run.clone()),
+            None => Ok(self.read_current_run()?.1),
+        }
     }
 
     /// `rigger_progress` (spec 104's spawn MCP server, addendum §4.3): record one live
@@ -905,6 +921,12 @@ fn append_emit(store: &dyn EventStore, stream: &str, args: &Value) -> Result<Eve
     let mut event = Event::new(typ, bytes);
     if let Some(meta) = args.get("meta").and_then(Value::as_object) {
         for (k, v) in meta {
+            // Whose a record is comes from the store it is appended through, never its writer.
+            if STAMPS.iter().any(|(key, _)| key == k) {
+                return Err(format!(
+                    "rigger_emit: meta may not name {k:?}: rigger stamps whose each record is"
+                ));
+            }
             let v = v
                 .as_str()
                 .ok_or_else(|| format!("rigger_emit: meta value for {k:?} must be a string"))?;
