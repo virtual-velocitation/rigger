@@ -71,6 +71,7 @@ use rigger_domain::composed::Label;
 use rigger_domain::obligations::{self, Obligation};
 use rigger_domain::questions;
 use rigger_domain::run::list::{runs_of, Archive, Count, SetOut};
+use rigger_domain::run::opened::OpenedRun;
 /// The handle a child's process tree is ended through, re-exported from `rigger-process` under its
 /// historical path.
 pub use rigger_process::child_tree::ReapedChild;
@@ -1406,6 +1407,25 @@ impl RunsView {
         RunsView {
             runs: runs.collect(),
             archive,
+        }
+    }
+}
+
+/// The `/api/console/run` body (spec 301), the heading of an open run: whether it is the project's
+/// latest run, and the list of runs ([`RunsView`]) with that run alone, so its row and its heading
+/// never disagree.
+#[derive(Debug, Serialize)]
+pub struct OpenedRunView {
+    pub latest: bool,
+    #[serde(flatten)]
+    pub list: RunsView,
+}
+
+impl OpenedRunView {
+    pub fn of(run: &OpenedRun) -> Self {
+        OpenedRunView {
+            latest: run.latest,
+            list: RunsView::of(&run.events, run.archive.clone()),
         }
     }
 }
@@ -3888,7 +3908,7 @@ fn report_error(
 /// own one `provider` call, never a second resolve of the attach, which could answer another root
 /// or none. No route that reads the branch is handed `""` for it.
 #[allow(clippy::too_many_arguments)]
-pub fn serve_on<F, S, M, G, R, H, L, O, I, C, B>(
+pub fn serve_on<F, S, M, G, R, H, L, O, P, I, C, B>(
     listener: TcpListener,
     provider: F,
     state_graph_provider: S,
@@ -3898,6 +3918,7 @@ pub fn serve_on<F, S, M, G, R, H, L, O, I, C, B>(
     instances_provider: H,
     runs_provider: L,
     owed_provider: O,
+    run_provider: P,
     configured_max_retries: u32,
     run_branch: B,
     base: &str,
@@ -3911,6 +3932,7 @@ where
     H: Fn() -> Vec<InstanceView>,
     L: Fn() -> Result<RunsView, String>,
     O: Fn() -> Result<OwedView, String>,
+    P: Fn(&str) -> Result<Option<OpenedRun>, String>,
     I: Fn(Option<&str>, &[String], Direction, i64, &str, Tests) -> C,
     C: Into<CallsRead>,
     B: Fn(Option<&str>, &[Event]) -> String,
@@ -3933,6 +3955,7 @@ where
                     &instances_provider,
                     &runs_provider,
                     &owed_provider,
+                    &run_provider,
                     configured_max_retries,
                     &run_branch,
                     base,
@@ -3987,7 +4010,7 @@ fn is_loopback_host(value: &str) -> bool {
 /// never resolves the attach again for it and is never handed `""`, which the other arms that
 /// hand a branch hand, to routes that read none.
 #[allow(clippy::too_many_arguments)]
-fn handle_conn<F, S, M, G, R, H, L, O, I, C, B>(
+fn handle_conn<F, S, M, G, R, H, L, O, P, I, C, B>(
     stream: TcpStream,
     provider: &Arc<F>,
     state_graph_provider: &S,
@@ -3997,6 +4020,7 @@ fn handle_conn<F, S, M, G, R, H, L, O, I, C, B>(
     instances_provider: &H,
     runs_provider: &L,
     owed_provider: &O,
+    run_provider: &P,
     configured_max_retries: u32,
     run_branch: B,
     base: &str,
@@ -4010,6 +4034,7 @@ where
     H: Fn() -> Vec<InstanceView>,
     L: Fn() -> Result<RunsView, String>,
     O: Fn() -> Result<OwedView, String>,
+    P: Fn(&str) -> Result<Option<OpenedRun>, String>,
     I: Fn(Option<&str>, &[String], Direction, i64, &str, Tests) -> C,
     C: Into<CallsRead>,
     B: Fn(Option<&str>, &[Event]) -> String,
@@ -5141,6 +5166,7 @@ mod tests {
                 instances_provider,
                 runs_unread,
                 owed_unread,
+                run_unread,
                 3,
                 |_, _| "rigger-run".to_string(),
                 "origin/main",
@@ -11153,6 +11179,7 @@ mod tests {
                 &instances_provider,
                 &runs_unread,
                 &owed_unread,
+                &run_unread,
                 3,
                 |_, _| "rigger-run".to_string(),
                 "origin/main",
@@ -11198,6 +11225,11 @@ mod tests {
     /// An owed provider no request but the owed list's may consult.
     fn owed_unread() -> Result<OwedView, String> {
         panic!("only the owed list reads what is owed")
+    }
+
+    /// An opened run's provider no request but one about a run the page names may consult.
+    fn run_unread(_: &str) -> Result<Option<OpenedRun>, String> {
+        panic!("only a request about one run reads that run")
     }
 
     /// Each row says whether its obligation is past the bound, on both sides of it, at the age the
@@ -11256,6 +11288,7 @@ mod tests {
                 &instances_provider,
                 &runs_unread,
                 &owed_unread,
+                &run_unread,
                 3,
                 |_, _| "rigger-run".to_string(),
                 "origin/main",
@@ -11349,6 +11382,7 @@ mod tests {
                     &instances_provider,
                     &runs_unread,
                     &owed_unread,
+                    &run_unread,
                     3,
                     |_, _| "rigger-run".to_string(),
                     "origin/main",
@@ -11491,6 +11525,7 @@ mod tests {
                     &Vec::new,
                     &runs_unread,
                     &owed_unread,
+                    &run_unread,
                     3,
                     |_, _| "rigger-run".to_string(),
                     "origin/main",
@@ -11599,6 +11634,7 @@ mod tests {
                     &Vec::new,
                     &runs_unread,
                     &owed_unread,
+                    &run_unread,
                     3,
                     |_, _| "rigger-run".to_string(),
                     "origin/main",
@@ -11698,6 +11734,7 @@ mod tests {
                     &Vec::new,
                     &runs_unread,
                     &owed_unread,
+                    &run_unread,
                     3,
                     |_, _| "rigger-run".to_string(),
                     "origin/main",
@@ -11791,6 +11828,7 @@ mod tests {
                 &instances_provider,
                 &runs_unread,
                 &owed_unread,
+                &run_unread,
                 3,
                 |_, _| "rigger-run".to_string(),
                 "origin/main",
@@ -11881,6 +11919,7 @@ mod tests {
                     &instances_provider,
                     &runs_unread,
                     &owed_unread,
+                    &run_unread,
                     3,
                     |_, _| "rigger-run".to_string(),
                     "origin/main",
@@ -12020,6 +12059,7 @@ mod tests {
                         &instances_provider,
                         &runs_unread,
                         &owed_unread,
+                        &run_unread,
                         3,
                         |_, _| "rigger-run".to_string(),
                         "origin/main",
@@ -12096,6 +12136,7 @@ mod tests {
             &Vec::new,
             &runs_unread,
             &owed_unread,
+            &run_unread,
             3,
             |_, _| "rigger-run".to_string(),
             "origin/main",

@@ -60,8 +60,9 @@ fn page_elements(page: &str) -> Value {
 
 /// The stand-in browser, over the page's own elements (`__PAGE__`): an element the page does not
 /// have is not found, markup set on any element is refused, and each request for the runs waits in
-/// `asked`, and each for what is owed in `askedOwed`, until the driver answers it. An address set on
-/// `location` is told as a browser tells it, and one written through `history` is not. The core
+/// `asked`, each for what is owed in `askedOwed`, and each about one run in `askedRun` with its `url`,
+/// until the driver answers it. An address set on `location`, or by a click on a link, is told as a
+/// browser tells it, and one written through `history` is not. The core
 /// answers an operation with what the driver put in `CORE` for it, or with nothing. `BOOTS` says
 /// whether the console's core and snapshot load.
 const BROWSER: &str = r##"
@@ -75,7 +76,7 @@ El.prototype = {
   removeAttribute: function(k){ delete this.attrs[k]; },
   addEventListener: function(t, f){ (this.on[t] = this.on[t] || []).push(f); },
   fire: function(t, e){ (this.on[t] || []).forEach(function(f){ f(e || {}); }); },
-  click: function(){ this.fire("click"); },
+  click: function(){ this.fire("click"); if (this.tagName === "A") location.hash = this.getAttribute("href"); },
   appendChild: function(c){ this.kids.push(c); return c; },
   prepend: function(c){ c.remove(); this.kids.unshift(c); c.parent = this; },
   remove: function(){ const self = this, from = this.parent; this.parent = null;
@@ -135,14 +136,16 @@ const WebAssembly = { instantiate: function(){
       return (BigInt(ANSWER) << 32n) | BigInt(bytes.length); } } } });
 } };
 const SNAPSHOT = { events: [{ position: 1 }, { position: 5 }], head: 5 };
-const asked = [], askedOwed = [];
+const asked = [], askedOwed = [], askedRun = [];
 const fetch = function(url){ return new Promise(function(resolve, reject){
-  const answer = function(ok, body){ resolve({ ok: ok, status: ok ? 200 : 500,
+  const answer = function(ok, body, status){ resolve({ ok: ok, status: status || (ok ? 200 : 500),
     json: function(){ return Promise.resolve(body); }, arrayBuffer: function(){ return Promise.resolve(body); },
     text: function(){ return Promise.resolve(String(body)); } }); };
+  answer.url = url;
   answer.lost = function(why){ reject(new TypeError(why)); };
   if (url === "/api/console/runs") asked.push(answer);
   else if (url === "/api/console/owed") askedOwed.push(answer);
+  else if (/^\/api\/console\/run[?/]/.test(url)) askedRun.push(answer);
   else if (!BOOTS) reject(new Error("down"));
   else answer(true, url === "/api/console/snapshot" ? SNAPSHOT : null);
 }); };

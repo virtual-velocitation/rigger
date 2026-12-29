@@ -1391,6 +1391,7 @@ fn the_served_graph_route_reads_the_lazy_provider_only_and_never_on_the_state_po
                 instances_provider,
                 common::served::runs_unread,
                 common::served::owed_unread,
+                common::served::run_unread,
                 3,
                 |_, _| "rigger-run".to_string(),
                 "origin/main",
