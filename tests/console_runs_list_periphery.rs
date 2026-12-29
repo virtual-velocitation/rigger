@@ -3,7 +3,8 @@
 //! moved the earlier runs' plans to the episode archive, with that archive gone or unreadable, and
 //! while runs are recorded beside another project's; the route is proven to be asked for by
 //! itself; and the served page's own script is run under node, over a stand-in browser built from
-//! the served markup, for what a person reads in the tab and when the page asks again.
+//! the served markup, for what a person reads in the tab and when the page asks again. A project
+//! with no run and a store that cannot be read each say so in the place of the list.
 
 use crate::common;
 use crate::vm_harness::vm_harness;
@@ -205,6 +206,58 @@ fn a_running_dash_lists_its_own_projects_runs_as_they_happen() {
     }
 }
 
+/// GIVEN a project with no run, WHEN its dash is asked for the list, THEN it answers no runs and
+/// makes no log. GIVEN the store then cannot be read, THEN the answer is a 500 carrying why, never
+/// an empty list; and once it is repaired the same dash answers the list again.
+#[test]
+fn a_running_dash_answers_no_runs_or_why_the_store_cannot_be_read() {
+    let project = temp_project();
+    let root = project.path();
+    let state = tempfile::tempdir().unwrap();
+    std::fs::create_dir_all(root.join(".rigger")).unwrap();
+    let log = rigger_file(root, "events.db");
+    let (_dash, served) = dash_over(root, state.path());
+    let none = json!({"archive": {"state": "absent"}, "runs": []});
+    assert_eq!(runs_at(&served, RUNS), none, "no log");
+    assert!(!log.exists(), "the read makes no log");
+
+    // A server that does not answer is refused in the words its own open fails with.
+    let server = "kurrentdb://127.0.0.1:1?tls=false";
+    let unanswered = rigger::eventstore::kurrentdb::Store::open(server)
+        .err()
+        .expect("nothing serves port 1")
+        .to_string();
+    // (what stands in .rigger, its text, why the store cannot be read)
+    let broken = [
+        (
+            "events.db",
+            std::str::from_utf8(NOT_A_DATABASE_BYTES).unwrap(),
+            format!("event store: {NOT_A_DATABASE}"),
+        ),
+        ("store.conn", server, unanswered),
+        (
+            "workflow.yml",
+            "store:\n  backend: nope\n",
+            "the project config's store.backend is \"nope\"; only \"sqlite\" or \"kurrentdb\" are valid"
+                .to_string(),
+        ),
+    ];
+    for (file, text, why) in broken {
+        std::fs::write(rigger_file(root, file), text).unwrap();
+        let answer = http_probe(&served, RUNS).expect("the dash answers");
+        assert_eq!(
+            (answer.lines().next(), body_of(&answer)),
+            (
+                Some("HTTP/1.1 500 Internal Server Error"),
+                format!("dash: reading the store failed: {why}").as_str()
+            ),
+            "{file}"
+        );
+        std::fs::remove_file(rigger_file(root, file)).unwrap();
+        assert_eq!(runs_at(&served, RUNS), none, "{file} repaired");
+    }
+}
+
 /// THE LIST IS ASKED FOR BY ITSELF: its route answers from the runs provider with every other
 /// provider refusing to be asked, and the snapshot the page already asks for is answered with the
 /// runs provider refusing. A read that fails is a 500 carrying its reason, never an empty list,
@@ -368,6 +421,7 @@ const fetch = function(url){ return new Promise(function(resolve, reject){
   const answer = function(ok, body){ resolve({ ok: ok, status: ok ? 200 : 500,
     json: function(){ return Promise.resolve(body); }, arrayBuffer: function(){ return Promise.resolve(body); },
     text: function(){ return Promise.resolve(String(body)); } }); };
+  answer.lost = function(why){ reject(new TypeError(why)); };
   if (url === "/api/console/runs") asked.push(answer);
   else if (!BOOTS) reject(new Error("down"));
   else answer(true, url === "/api/console/snapshot" ? SNAPSHOT : null);
@@ -564,6 +618,8 @@ fn the_runs_are_listed_when_the_rest_of_the_console_fails_to_load() {
         await settle(); tab("brief"); await settle();
         asked.forEach(function(answer){ answer(true, LIST); }); await settle();
         same([asked.length > 0, rows().length], [true, 4], "the runs are drawn");
+        tab("brief"); asked[asked.length - 1](false, "why"); await settle();
+        same([note("runsNone"), el("runsTable").hidden], ["The runs could not be read: why", true], "and why they are not");
         "#,
     );
     for hash in ["#/brief", ""] {
@@ -605,5 +661,54 @@ fn the_list_says_it_is_as_of_today_while_the_time_slider_is_back() {
         true,
         &drive,
         "the list says it is as of today",
+    );
+}
+
+/// IN THE PLACE OF THE LIST: a project with no run reads "no runs yet", and a store that could not
+/// be read says so with why, as text; neither leaves a row or a note of an earlier answer, the
+/// first run takes the words' place, and showing the tab asks a store that was repaired again.
+#[test]
+fn the_briefing_says_no_runs_yet_or_why_they_could_not_be_read_in_place_of_the_list() {
+    let answer = |events: &[Event], archive| json!(RunsView::of(events, archive));
+    let unreadable = || Archive::Unreadable {
+        reason: "why".to_string(),
+    };
+    let drive = over_the_lists(&format!(
+        r#"
+        const NOT_THERE = "The archive of earlier runs' plans (.rigger/episodes.db) is not there, so the plans are those the log holds.";
+        const BROKEN = "dash: reading the store failed: <b>why</b>";
+        // [the words in the list's place, how many rows the table shows, the archive's note]
+        const place = function(){{ return [note("runsNone"), el("runsTable").hidden ? null : rows().length, note("runsArchive")]; }};
+        same(place(), [null, 0, null], "nothing is said before an answer");
+        const show = function(){{ tab("brief"); }}, event = function(){{ push("RunStarted"); }};
+        // (what happens, what asks, the answer, what stands in the tab)
+        const steps = [
+          ["a project with no run", null, [true, {none}], ["no runs yet", null, null]],
+          ["its first run starts", event, [true, {first}], [null, 1, NOT_THERE]],
+          ["the store cannot be read", event, [false, BROKEN], ["The runs could not be read: " + BROKEN, null, null]],
+          ["the store is repaired", show, [true, LIST], [null, 4, null]],
+          ["the dash is gone", event, ["lost", "Failed to fetch"], ["The runs could not be read: Failed to fetch", null, null]],
+          ["a project with no run again", show, [true, {none}], ["no runs yet", null, null]],
+          ["with an archive that cannot be read", show, [true, {unread}], ["no runs yet", null, "The archive of earlier runs' plans could not be read: why"]],
+        ];
+        let n = 0;
+        for (const [what, ask, [ok, body], stands] of steps) {{
+          if (ask) ask();
+          same(asked.length, n + 1, what + ": asked");
+          if (ok === "lost") asked[n].lost(body); else asked[n](ok, body);
+          n += 1; await settle();
+          same(place(), stands, what);
+        }}
+        "#,
+        none = answer(&[], Archive::Absent),
+        first = answer(&a_project_of_runs()[6..], Archive::Absent),
+        unread = answer(&[], unreadable()),
+    ));
+    drive_page(
+        "#/brief",
+        "UTC",
+        true,
+        &drive,
+        "the Briefing says why it lists no run",
     );
 }
