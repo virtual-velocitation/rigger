@@ -71,6 +71,7 @@ use rigger_domain::composed::Label;
 use rigger_domain::obligations::{self, Obligation};
 use rigger_domain::questions;
 use rigger_domain::run::list::{runs_of, Archive, Count, SetOut};
+use rigger_domain::run::opened::story::{story_of, Told};
 use rigger_domain::run::opened::OpenedRun;
 /// The handle a child's process tree is ended through, re-exported from `rigger-process` under its
 /// historical path.
@@ -1428,6 +1429,44 @@ impl OpenedRunView {
         OpenedRunView {
             latest: run.latest,
             list: RunsView::of(&run.events, run.archive.clone()),
+        }
+    }
+}
+
+/// The `/api/console/run/story` body (spec 301): what happened in an open run, in order
+/// ([`story_of`]), with whether it is the project's latest run and what stands of the archive its
+/// records were read from.
+#[derive(Debug, Serialize)]
+pub struct RunStoryView {
+    pub latest: bool,
+    pub archive: Archive,
+    pub plan_recorded: bool,
+    pub unread: usize,
+    pub lines: Vec<StoryLineView>,
+}
+
+/// One line of [`RunStoryView`], its time in Unix seconds, which the page reads out in its reader's
+/// own zone.
+#[derive(Debug, Serialize)]
+pub struct StoryLineView {
+    pub at: u64,
+    #[serde(flatten)]
+    pub told: Told,
+}
+
+impl RunStoryView {
+    pub fn of(run: &OpenedRun) -> Self {
+        let story = story_of(&run.events);
+        let lines = story.lines.into_iter().map(|line| StoryLineView {
+            at: unix_seconds(line.at),
+            told: line.told,
+        });
+        RunStoryView {
+            latest: run.latest,
+            archive: run.archive.clone(),
+            plan_recorded: story.plan_recorded,
+            unread: story.unread,
+            lines: lines.collect(),
         }
     }
 }
@@ -3919,7 +3958,7 @@ fn report_error(
 /// stream reads the runs before the current one. `owed_provider` reads what is owed across them
 /// (spec 213) the same way, consulted ONLY on a `/api/console/owed` request. `run_provider` reads the
 /// one run of that project with the id it is handed (spec 301), or none, consulted ONLY on a request
-/// about one run (`/api/console/run`).
+/// about one run (`/api/console/run`, and each path under it).
 ///
 /// `run_branch` answers a run's branch from the repository root its inputs were read at
 /// ([`DashInputs`]' last element) and its events (the first). A route that reads the branch -
@@ -4021,7 +4060,7 @@ fn is_loopback_host(value: &str) -> bool {
 /// absent, the dash's own local project. `/api/instances` is served from the separate
 /// `instances_provider` (the registry landing) and needs no store read at all. `/api/console/runs` is
 /// answered from `runs_provider` alone, `/api/console/owed` from `owed_provider` alone, and
-/// `/api/console/run` from `run_provider` alone, before `provider` is consulted: the lists of the
+/// `/api/console/run` and each path under it from `run_provider` alone, before `provider` is consulted: the lists of the
 /// dash's own project's runs and of what is owed across them, and one of those runs, whatever
 /// instance the request names.
 ///
@@ -4191,6 +4230,8 @@ where
                 Response::listed(owed_provider())
             } else if method == "GET" && path == "/api/console/run" {
                 about_run(&target, run_provider, OpenedRunView::of)
+            } else if method == "GET" && path == "/api/console/run/story" {
+                about_run(&target, run_provider, RunStoryView::of)
             } else if method == "GET" && target.starts_with("/api/") {
                 // The DIRECTED-CALL views (spec 52 c4) dispatch to the store-side traversal through
                 // the SAME lazy provider - checked BEFORE the polled read so a `view=calls` request

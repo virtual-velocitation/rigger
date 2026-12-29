@@ -8,6 +8,11 @@
     /* The open run (spec 301). */
     #open a{color:var(--accent)}
     #open h2{font-size:15px;font-weight:600;margin:12px 0 4px;overflow-wrap:anywhere}
+    #open h3{font-size:14px;font-weight:600;margin:20px 0 4px}
+    .story{list-style:none;margin:8px 0;padding:0;font-size:13.5px}
+    .story li{display:flex;flex-wrap:wrap;gap:0 14px;padding:4px 0}
+    .story time{flex:0 0 12em;color:var(--muted)}
+    .story span{flex:1 1 20em;min-width:0;overflow-wrap:anywhere}
     /* A row of the runs list that opens its run (spec 301). */
     .runs tr.opens{cursor:pointer}
     .runs tr.opens a{display:block;color:inherit}
@@ -82,6 +87,37 @@ view("brief", function (page) {
     },
     failed: function (why) {
       sayInHeading("The run could not be read: " + why);
+    },
+  });
+
+  // The open run's story. STORY_TYPES are the event types it is told from
+  // (rigger_domain::run::opened::story::STORY_TYPES), so the only ones that can change it.
+  var STORY_TYPES = [
+    "RunStarted",
+    "DagRecorded",
+    "UnitStarted",
+    "UnitIntegrated",
+    "UnitFailed",
+    "UnitEscalated",
+    "UnitResumed",
+    "UnitStatus",
+    "ManualReview",
+    "GateVerdict",
+    "DeferredGateFailed",
+    "SpawnResult",
+    "RunHeld",
+    "RunReleased",
+  ];
+  var openStory = document.getElementById("openStory");
+  function clearStory() {
+    openStory.replaceChildren();
+  }
+  var askStory = runAsker("/api/console/run/story", {
+    clear: clearStory,
+    draw: drawStory,
+    none: clearStory,
+    failed: function (why) {
+      openStory.replaceChildren(textEl("p", "hint", "The story could not be read: " + why));
     },
   });
 
@@ -249,6 +285,107 @@ view("brief", function (page) {
     if (archive) openHeading.appendChild(textEl("p", "hint", archive));
   }
 
+  // Who did what a record tells, by the name it gives.
+  function byText(by) {
+    return by ? " by " + by : ", by whom is not recorded";
+  }
+
+  // What each kind of line of a story says (rigger_domain::run::opened::story::Told).
+  var STORY_WORDS = {
+    planned: function (line) {
+      return line.pieces.length ? "The plan: " + line.pieces.join(", ") : "The plan names no piece";
+    },
+    replanned: function (line) {
+      var changes = [["added ", line.added], ["dropped ", line.dropped]];
+      return (
+        "The plan changed: " +
+        changes
+          .filter(function (change) {
+            return change[1].length;
+          })
+          .map(function (change) {
+            return change[0] + change[1].join(", ");
+          })
+          .join("; ")
+      );
+    },
+    started: function (line) {
+      return line.piece + " started";
+    },
+    landed: function (line) {
+      return line.piece + " landed";
+    },
+    failed: function (line) {
+      var attempt = line.answered ? "the attempt its answer gave it" : "an attempt";
+      if (line.attempt !== null) {
+        attempt = "attempt " + line.attempt + (line.of === null ? "" : " of " + line.of);
+      }
+      return line.piece + ": " + attempt + " failed" + (line.last ? ", the last it had" : "");
+    },
+    "handed-over": function (line) {
+      return line.piece + " was handed to a person" + (line.reason ? ": " + line.reason : "");
+    },
+    waits: function (line) {
+      if (!line.left.length) return line.piece + " waits to go on, its questions answered";
+      return line.piece + " waits for an answer to " + line.left.join(", ");
+    },
+    "awaits-review": function (line) {
+      return line.piece + " waits for a person to review it";
+    },
+    resumed: function (line) {
+      var more = line.attempts + " more attempt" + (line.attempts === 1 ? "" : "s");
+      return line.piece + " was resumed" + byText(line.by) + ", with " + more;
+    },
+    "went-on": function (line) {
+      return line.piece + " went on once answered";
+    },
+    "check-failed": function (line) {
+      if (line.piece !== null) return line.piece + ": the check " + line.check + " failed";
+      return "The check " + line.check + " failed" + (line.at_end ? " at the run's end" : "");
+    },
+    rejected: function (line) {
+      var fault = line.fault ? ", blaming a fault outside its work" : "";
+      return "The review of " + line.piece + " rejected it" + fault;
+    },
+    held: function (line) {
+      return "The run was held" + byText(line.by) + ": " + (line.reason || "no reason given");
+    },
+    released: function (line) {
+      return "The run was released" + byText(line.by);
+    },
+  };
+
+  // What happened in the open run, in order, below what is said of what the story lacks. A plan is
+  // not said to be missing where an archive that could not be read may hold it.
+  function drawStory(answer) {
+    var beside = [openArchiveText(answer)];
+    if (!answer.plan_recorded && (answer.latest || answer.archive.state !== "unreadable")) {
+      beside.push("The run's plan is not recorded.");
+    }
+    if (answer.unread) {
+      var records = answer.unread === 1 ? " record" : " records";
+      beside.push(answer.unread + records + " the story is told from could not be read.");
+    }
+    if (!answer.lines.length) beside.push("Nothing of the story is on record.");
+    var said = beside.filter(Boolean).map(function (words) {
+      return textEl("p", "hint", words);
+    });
+    openStory.replaceChildren.apply(openStory, [textEl("h3", "", "The story")].concat(said));
+    if (!answer.lines.length) return;
+    var list = document.createElement("ol");
+    list.className = "story";
+    list.replaceChildren.apply(
+      list,
+      answer.lines.map(function (line) {
+        var item = document.createElement("li");
+        item.appendChild(textEl("time", "", whenText(line.at)));
+        item.appendChild(textEl("span", "", STORY_WORDS[line.kind](line)));
+        return item;
+      })
+    );
+    openStory.appendChild(list);
+  }
+
   function drawRuns(answer) {
     var none = answer.runs.length === 0;
     sayInPlaceOf("runs", none ? "no runs yet" : "");
@@ -360,12 +497,13 @@ view("brief", function (page) {
 
   page.onShown(sayAsOfToday);
   page.onMoved(sayAsOfToday);
-  [showRunOrLists, askOwed, askRuns, askHeading].forEach(function (act) {
+  [showRunOrLists, askOwed, askRuns, askHeading, askStory].forEach(function (act) {
     page.onShown(act);
     page.onSelected(act);
   });
   page.onRecorded(RUN_TYPES, askRuns);
   page.onRecorded(RUN_TYPES, askHeading);
+  page.onRecorded(STORY_TYPES, askStory);
   page.onRecorded(["DecisionMade"], askOwed);
 });
     </script>

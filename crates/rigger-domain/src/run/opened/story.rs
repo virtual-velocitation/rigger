@@ -2,18 +2,25 @@
 //! record that tells a step of it, with the time it happened. What a run records besides, its
 //! routine progress, its decisions and each finding, is no line of it.
 
+use std::borrow::Cow;
+use std::collections::BTreeSet;
 use std::time::SystemTime;
 
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
 
 use crate::contextgraph::TYPE_GATE_VERDICT;
-use crate::eventstore::Event;
+use crate::eventstore::{Event, META_REPLAY_KEY};
 use crate::ledger::{
-    TYPE_DAG_RECORDED, TYPE_DEFERRED_GATE_FAILED, TYPE_MANUAL_REVIEW, TYPE_UNIT_ESCALATED,
-    TYPE_UNIT_FAILED, TYPE_UNIT_INTEGRATED, TYPE_UNIT_RESUMED, TYPE_UNIT_STARTED, TYPE_UNIT_STATUS,
+    deferred_gate_of, RunState, STATUS_ANSWERED, TYPE_DAG_RECORDED, TYPE_DEFERRED_GATE_FAILED,
+    TYPE_MANUAL_REVIEW, TYPE_UNIT_ESCALATED, TYPE_UNIT_FAILED, TYPE_UNIT_INTEGRATED,
+    TYPE_UNIT_RESUMED, TYPE_UNIT_STARTED, TYPE_UNIT_STATUS,
 };
-use crate::run::{TYPE_RUN_HELD, TYPE_RUN_RELEASED, TYPE_RUN_STARTED};
-use crate::spawn::TYPE_SPAWN_RESULT;
+use crate::questions::{asked_before, waiting};
+use crate::run::{HOLD_BY_OPERATOR, TYPE_RUN_HELD, TYPE_RUN_RELEASED, TYPE_RUN_STARTED};
+use crate::spawn::{
+    rejects_for_infra, unit_of, verdict_approves, SpawnEvent, SpawnResult, TYPE_SPAWN_RESULT,
+};
 
 /// The run-stream types the story is told from, and so the only ones a new event of can change it:
 /// of a start it takes only which run is the latest.
@@ -127,18 +134,203 @@ pub enum Told {
 }
 
 /// The story `events` tell, one run's in log order from its start.
-pub fn story_of(_events: &[Event]) -> Story {
-    Story::default()
+pub fn story_of(events: &[Event]) -> Story {
+    let mut story = Story {
+        plan_recorded: events.iter().any(|e| e.type_ == TYPE_DAG_RECORDED),
+        ..Story::default()
+    };
+    let mut teller = Teller {
+        events,
+        state: RunState::new(),
+        plan: None,
+        failed_at_end: BTreeSet::new(),
+    };
+    for (index, e) in events.iter().enumerate() {
+        if !STORY_TYPES.contains(&e.type_.as_str()) {
+            continue;
+        }
+        match teller.tell(index) {
+            Ok(Some(told)) => story.lines.push(Line {
+                at: e.valid_from,
+                told,
+            }),
+            Ok(None) => {}
+            Err(_) => story.unread += 1,
+        }
+    }
+    story
+}
+
+/// What telling a run's records in order keeps of those already told.
+struct Teller<'a> {
+    events: &'a [Event],
+    state: RunState,
+    /// The pieces of the last plan told, `None` before the first.
+    plan: Option<BTreeSet<String>>,
+    /// The checks told to have failed at the run's end.
+    failed_at_end: BTreeSet<String>,
+}
+
+impl Teller<'_> {
+    /// What the record at `index` tells, `None` for one that tells nothing.
+    fn tell(&mut self, index: usize) -> Result<Option<Told>, serde_json::Error> {
+        let e = &self.events[index];
+        let body: Value = serde_json::from_slice(&e.data)?;
+        let text = |key: &str| body[key].as_str().unwrap_or_default().to_string();
+        let piece = text("id");
+        let counted = self.state.units.get(&piece).map_or(0, |unit| unit.attempts);
+        self.state.apply(e)?;
+        Ok(match e.type_.as_str() {
+            TYPE_DAG_RECORDED => self.planned(),
+            TYPE_UNIT_STARTED => Some(Told::Started { piece }),
+            TYPE_UNIT_INTEGRATED => Some(Told::Landed { piece }),
+            TYPE_UNIT_FAILED => Some(self.failed(piece, counted)),
+            TYPE_UNIT_ESCALATED => Some(self.stopped(piece, index)),
+            TYPE_UNIT_RESUMED => {
+                let piece = text("unit");
+                let grant = self.state.units.get(&piece).and_then(|u| u.resumed.clone());
+                grant.map(|grant| Told::Resumed {
+                    piece,
+                    by: grant.by,
+                    attempts: grant.attempts_granted,
+                })
+            }
+            TYPE_UNIT_STATUS => {
+                (text("status") == STATUS_ANSWERED).then_some(Told::WentOn { piece })
+            }
+            TYPE_MANUAL_REVIEW => Some(Told::AwaitsReview { piece }),
+            TYPE_GATE_VERDICT => self.check_failed(e, Verdict::deserialize(&body)?),
+            // Its verdict is a record of its own, which told the failure where it is on record.
+            TYPE_DEFERRED_GATE_FAILED => self.failed_at_end(text("gate")),
+            TYPE_SPAWN_RESULT => rejected(&SpawnResult::from_event(e)?),
+            TYPE_RUN_HELD => self.held(),
+            TYPE_RUN_RELEASED => Some(Told::Released { by: text("by") }),
+            _ => None,
+        })
+    }
+
+    /// The plan just folded: the first whole, a later one by what it changed of the pieces.
+    fn planned(&mut self) -> Option<Told> {
+        let now = self.state.owed.clone();
+        let Some(before) = self.plan.replace(now.clone()) else {
+            return Some(Told::Planned {
+                pieces: now.into_iter().collect(),
+            });
+        };
+        (now != before).then(|| Told::Replanned {
+            added: now.difference(&before).cloned().collect(),
+            dropped: before.difference(&now).cloned().collect(),
+        })
+    }
+
+    /// The failure just folded of `piece`, `counted` attempts counted against it before.
+    fn failed(&self, piece: String, counted: u32) -> Told {
+        let unit = &self.state.units[&piece];
+        let is_counted = unit.attempts != counted;
+        Told::Failed {
+            attempt: is_counted.then_some(unit.attempts),
+            of: (unit.max_retries > 0).then_some(unit.max_retries),
+            last: unit.max_retries > 0 && unit.attempts >= unit.max_retries,
+            answered: !is_counted && unit.free_attempt.is_some(),
+            piece,
+        }
+    }
+
+    /// The hand-back at `index` of `piece`: for the questions that held it then, else to a person.
+    fn stopped(&self, piece: String, index: usize) -> Told {
+        let run = &self.events[..=index];
+        let before = asked_before(run);
+        let read = match before.is_empty() {
+            true => Cow::Borrowed(run),
+            false => Cow::Owned([&before, run].concat()),
+        };
+        match waiting(&read).remove(&piece).filter(|waits| !waits.going) {
+            Some(waits) => Told::Waits {
+                piece,
+                left: waits.left,
+            },
+            None => Told::HandedOver {
+                reason: given(&self.state.units[&piece].escalation_reason),
+                piece,
+            },
+        }
+    }
+
+    /// What the check verdict `e` tells: nothing for a pass, nor for a row that records no run of a
+    /// check.
+    fn check_failed(&mut self, e: &Event, verdict: Verdict) -> Option<Told> {
+        if verdict.pass || verdict.skipped || !verdict.artifact.is_empty() {
+            return None;
+        }
+        let key = e.meta.get(META_REPLAY_KEY).map_or("", String::as_str);
+        if deferred_gate_of(key) == Some(&*verdict.gate) {
+            return self.failed_at_end(verdict.gate);
+        }
+        Some(Told::CheckFailed {
+            check: verdict.gate,
+            piece: key.split_once('/').map(|(piece, _)| piece.to_string()),
+            at_end: false,
+        })
+    }
+
+    /// The failure of `check` at the run's end, told once.
+    fn failed_at_end(&mut self, check: String) -> Option<Told> {
+        (self.failed_at_end.insert(check.clone())).then_some(Told::CheckFailed {
+            check,
+            piece: None,
+            at_end: true,
+        })
+    }
+
+    /// The hold just folded, by the reason the operator gave, or the one the run held itself for.
+    fn held(&self) -> Option<Told> {
+        let hold = self.state.hold.as_ref()?;
+        let reason = match hold.latest.by == HOLD_BY_OPERATOR {
+            true => given(&hold.latest.action),
+            false => given(&hold.told()),
+        };
+        Some(Told::Held {
+            by: hold.latest.by.clone(),
+            reason,
+        })
+    }
+}
+
+/// What the story reads of a check's verdict.
+#[derive(Deserialize)]
+struct Verdict {
+    #[serde(default)]
+    gate: String,
+    pass: bool,
+    /// Set on a row that says a check was not run.
+    #[serde(default)]
+    skipped: bool,
+    /// The file a row of an older log keeps of a landing, which is no run of a check.
+    #[serde(default)]
+    artifact: String,
+}
+
+/// The rejection `result` rules, `None` for any other: only the ruling of a review that gave one
+/// tells how it ended.
+fn rejected(result: &SpawnResult) -> Option<Told> {
+    let ruled = !result.is_error() && result.adjudication()?.verdict.is_some();
+    (ruled && !verdict_approves(&result.output)).then(|| Told::Rejected {
+        piece: unit_of(&result.id).unwrap_or_default().to_string(),
+        fault: rejects_for_infra(&result.output),
+    })
+}
+
+/// `reason` as given, `None` when it holds only blanks.
+fn given(reason: &str) -> Option<String> {
+    (!reason.trim().is_empty()).then(|| reason.to_string())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::eventstore::META_REPLAY_KEY;
-    use crate::ledger::STATUS_ANSWERED;
-    use crate::spawn::{SpawnEvent, SpawnResult, META_SPAWN};
+    use crate::spawn::META_SPAWN;
     use crate::test_support::{a_question, at, ev, ev_at, raising, run_started};
-    use serde_json::{json, Value};
+    use serde_json::json;
 
     /// A case's name, a run's records, and the lines they tell, each with the second it is dated at.
     type Case = (&'static str, Vec<Event>, Vec<(u64, Told)>);

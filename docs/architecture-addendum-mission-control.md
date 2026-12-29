@@ -284,6 +284,11 @@ never perceptibly late. A frame of the map at full extent stays under 8 ms of co
                                                latest and whether the archive was read, or a 404
                                                when no run has the id, asked for only while the
                                                Briefing shows that run
+   GET /api/console/run/story?id=       --->  what happened in that run, in order: its plan, each
+                                               step of a piece, each failed check, rejecting review,
+                                               hold and release, with its time, how many of its
+                                               records could not be read and whether its plan is on
+                                               record, asked for as the run itself is
    GET /api/console/transcript?spawn=   --->  the spawn's recorded turns (paged by index)
    GET /api/graph?payload=map           --->  the whole graph for the map (entities, kinds,
                                                files, typed edges, communities, concepts,
@@ -475,8 +480,15 @@ lists, with a link back to them: what it set out to do, when it started and its 
 of the list reads them. It follows the record as the lists do and says, as they do, that the time
 scrubber does not move it. Beside an earlier run it says when the episode archive, where that
 run's checks, holds and plan are kept, is missing or could not be read. An address that names no
-run of the project says so there, as does a run that could not be read, with why. Of this section
-the tab draws the two lists, the open run's heading and those words alone today.
+run of the project says so there, as does a run that could not be read, with why.
+
+Below its heading an open run tells its story, in order and in words, each line with its time in the
+reader's own zone: the plan and each later change of its pieces; a piece starting, landing, each
+failed attempt of it, its being handed to a person, waiting for an answer, resumed and going on; a
+check that failed; a review that rejected; a hold, with who and the reason given or that none was;
+and a release, with who. It says so beside the story when the plan is not recorded and how many
+records could not be read, and in its place why it could not be read. Of this section the tab draws
+the two lists, the open run's heading, its story and those words alone today.
 
 #### 6.7 Fleet
 
