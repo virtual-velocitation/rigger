@@ -28,12 +28,12 @@ project declared, with each piece of work in its place".
   first, one of them fanning out into the run's pieces (`Stage`,
   `crates/rigger-domain/src/config.rs:1020`). The page is given none of it.
 - What the page is given of a run holds its events, its agents' progress lines and their signs of
-  life (`ConsoleSnapshotView`, `crates/rigger-dash/src/dash.rs:1356`).
+  life (`ConsoleSnapshotView`, `crates/rigger-dash/src/dash.rs:1360`).
 - `rigger status` says what each agent is doing from one fold (`consolidate`,
   `crates/rigger-domain/src/progress.rs:702`), and the old page's data carries its answer
-  (`StateView`, `dash.rs:1001`).
+  (`StateView`, `dash.rs:1005`).
 - The server lists the projects with a live rigger on this machine (`/api/instances`,
-  `dash.rs:3518`), each with its name, its folder, its store and when it was last heard from
+  `dash.rs:3665`), each with its name, its folder, its store and when it was last heard from
   (`Instance`, `crates/rigger-store-sqlite/src/registry.rs:106`). Nothing lists every project
   rigger was set up in.
 

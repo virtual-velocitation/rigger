@@ -15,9 +15,9 @@ find a part by asking in my own words".
 - The Knowledge view is one file with one sentence (`crates/rigger-dash/src/console/map.html`).
 - What a view may use of the rest of the page is one list in the frame
   (`crates/rigger-dash/src/console.html:424`). A view reads the selection from the address
-  (`selection`, `console.html:447`).
+  (`selection`, `console.html:446`).
 - The server already answers the map's questions from the project's graph (`graph_route`,
-  `crates/rigger-dash/src/dash.rs:3607`): the groups with the links between them and how many
+  `crates/rigger-dash/src/dash.rs:3754`): the groups with the links between them and how many
   tests are left out, read by files, by code or by concept (`Lens::from_query`,
   `crates/rigger-domain/src/contextgraph/query.rs:539`); one group's parts; the parts around one
   part, hubs marked (`NeighborhoodNode`, `query.rs:1829`); and one part's card (`Card`,
@@ -27,7 +27,7 @@ find a part by asking in my own words".
   describes, why it is behind where it is, and how many parts it withheld (`Label`,
   `crates/rigger-domain/src/composed.rs:42`).
 - The console page asks for none of it. The old page draws a map from it.
-- The page's palette lists commands, not parts of the code (`openPalette`, `console.html:822`).
+- The page's palette lists commands, not parts of the code (`openPalette`, `console.html:834`).
 - `rigger graph --lookup` finds parts by words (`cmd_graph_lookup`, `src/cli/graph.rs:291`): it
   takes each word as a term of its own and answers the terms in turn, each with its matches in
   the command's own order. The server has no way to ask it.
