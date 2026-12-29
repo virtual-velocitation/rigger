@@ -15,14 +15,17 @@ not only the latest, from a list". This is the list alone.
   slider, command palette and theme. Every tab's body is a sentence naming a spec.
 - What the page asks the server for covers the current run only (`src/cli/dashboard.rs:583`).
 - A run's start is on the log with the spec it started from and its criteria
-  (`crates/rigger-domain/src/run.rs:101`). Starts and landings stay on the log when a run's other
-  records are moved to the archive; the list of its planned pieces may not.
+  (`crates/rigger-domain/src/run.rs:101`). Starts and landings stay on the log when
+  `rigger reset --runs` moves a run's other records, the list of its planned pieces among them,
+  to the archive (`src/cli/hygiene.rs:1063`). One read already joins the archive back to the log
+  (`with_archived_episodes`, `src/cli/mod.rs:2488`).
 - Many older starts name no spec.
 
 ## Constraints
 
-- Everything shown is read from the record. Where the record does not hold a thing, the page says
-  "not recorded" and never guesses.
+- Everything shown is read from the record, and the archive is part of the record: a run whose
+  plan was moved there reads its count from it. Where the record never held a thing, the page says
+  "not recorded" and never guesses. An archive that cannot be read is said to be unreadable.
 - What the page already asks for is not made slower: the list is asked for by itself and reads no
   more of the log than it shows.
 - It is drawn in the idiom the page already has. Exact words are the builder's.
