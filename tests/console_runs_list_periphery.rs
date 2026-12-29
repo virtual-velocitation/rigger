@@ -11,8 +11,8 @@ use crate::common;
 use crate::console_page::{dash_over, drive_page, json_at};
 
 use common::cli::{
-    append_run_events, read_run_events, rigger_file, run_rigger_envs, seed_run_events, start_run,
-    temp_project, temp_rigger_project,
+    another_project_records, read_run_events, rigger_file, run_rigger_envs, seed_run_events,
+    start_run, temp_project, temp_rigger_project,
 };
 use common::fixtures::{at, ev, ev_at, unreadable_archive, NOT_A_DATABASE, NOT_A_DATABASE_BYTES};
 use common::served::{
@@ -20,7 +20,6 @@ use common::served::{
 };
 use rigger::contextgraph::Graph;
 use rigger::dash::RunsView;
-use rigger::eventstore::namespace::Namespaced;
 use rigger::eventstore::sqlite::Store;
 use rigger::eventstore::Event;
 use rigger::retention::EPISODE_ARCHIVE;
@@ -144,14 +143,13 @@ fn the_built_dash_lists_the_runs_with_the_plans_the_archive_holds() {
 
 /// A run `run` of the project "another", with a plan and a landing, in `root`'s log.
 fn another_project_runs(root: &Path, run: &str) {
-    let backend = Store::open(rigger_file(root, "events.db").to_str().unwrap()).unwrap();
     let started = json!({"run": run, "spec": "specs/another.md"}).to_string();
     let events = [
         (TYPE_RUN_STARTED, started.as_str()),
         ("DagRecorded", r#"{"units":["u1","u2","u3"]}"#),
         ("UnitIntegrated", r#"{"id":"u1"}"#),
     ];
-    append_run_events(&Namespaced::new(&backend, "another"), &events);
+    another_project_records(root, &events);
 }
 
 /// GIVEN a log that holds another project's runs around this one's, WHEN one running dash is asked

@@ -60,10 +60,11 @@ fn page_elements(page: &str) -> Value {
 
 /// The stand-in browser, over the page's own elements (`__PAGE__`): an element the page does not
 /// have is not found, markup set on any element is refused, and each request for the runs waits in
-/// `asked`, each for what is owed in `askedOwed`, for the projects in `askedFleet`, and each about one run in `askedRun`
-/// with its `url`, until the driver answers it. A wait set with `setTimeout` stands in `__waits`
-/// until the driver runs it. An address set on `location`, or by a click on a link, is told as a
-/// browser tells it, and one written through `history` is not. The core
+/// `asked`, each for what is owed in `askedOwed`, for the agents in `askedAgents`, for the projects in
+/// `askedFleet`, and each about one run in `askedRun` with its `url`, until the driver answers it. A
+/// wait set with `setTimeout` stands in `__waits` until the driver runs it, by itself or with every
+/// other by `elapse`. An address set on `location`, or by a click on a link, is told as a browser
+/// tells it, and one written through `history` is not. The core
 /// answers an operation with what the driver put in `CORE` for it, or with nothing. `BOOTS` says
 /// whether the console's core and snapshot load, and `snapshotRefused`, once the driver sets it, is what
 /// each later request for the snapshot is refused with.
@@ -142,7 +143,7 @@ const WebAssembly = { instantiate: function(){
 } };
 const SNAPSHOT = { events: [{ position: 1 }, { position: 5 }], head: 5 };
 let snapshotRefused = null;
-const asked = [], askedOwed = [], askedRun = [], askedFleet = [];
+const asked = [], askedOwed = [], askedAgents = [], askedFleet = [], askedRun = [];
 const fetch = function(url){ return new Promise(function(resolve, reject){
   const answer = function(ok, body, status){ resolve({ ok: ok, status: status || (ok ? 200 : 500),
     json: function(){ return Promise.resolve(body); }, arrayBuffer: function(){ return Promise.resolve(body); },
@@ -151,6 +152,7 @@ const fetch = function(url){ return new Promise(function(resolve, reject){
   answer.lost = function(why){ reject(new TypeError(why)); };
   if (url === "/api/console/runs") asked.push(answer);
   else if (url === "/api/console/owed") askedOwed.push(answer);
+  else if (url === "/api/console/agents") askedAgents.push(answer);
   else if (url === "/api/instances") askedFleet.push(answer);
   else if (/^\/api\/console\/run[?/]/.test(url)) askedRun.push(answer);
   else if (!BOOTS) reject(new Error("down"));
@@ -166,7 +168,8 @@ EventSource.CLOSED = 2;
 /// What the drivers read and say: the rows of a list as each cell's own texts, a note as its words or null
 /// while it is hidden, `failures`, each failure said in a view's place, sorted, `cursor`, which fails
 /// unless the page says it is at just that moment, `pick`, which opens the palette and runs its first
-/// command, and `same`, which fails the harness naming what differed.
+/// command, `elapse`, which runs every wait that stands and answers how long each was set for in
+/// milliseconds, and `same`, which fails the harness naming what differed.
 const DRIVER_HELPERS: &str = r##"
 const el = function(id){ const e = document.getElementById(id);
   if (!e || e.within !== "brief") throw new Error("the Briefing holds no element " + id); return e; };
@@ -185,6 +188,8 @@ const failures = function(view){ return document.querySelector('section.view[dat
 const cursor = function(want, when){ same(document.getElementById("cursor").textContent, want, when); };
 const pick = function(){ key("K", { metaKey: true });
   document.getElementById("paletteInput").fire("keydown", { key: "Enter", preventDefault: function(){} }); };
+const elapse = function(){ const due = __waits.splice(0);
+  due.forEach(function(wait){ wait.f(); }); return due.map(function(wait){ return wait.ms; }); };
 const run = function(drive){ drive().then(function(){ console.log("DROVE"); },
   function(e){ console.error(e.stack); process.exitCode = 1; }); };
 "##;

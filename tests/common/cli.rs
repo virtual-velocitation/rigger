@@ -1268,6 +1268,12 @@ pub fn append_run_events<B: AsRef<str>>(store: &dyn EventStore, events: &[(&str,
     }
 }
 
+/// Append `(type, json body)` run events to the run stream of the project "another", in `root`'s log.
+pub fn another_project_records<B: AsRef<str>>(root: &Path, events: &[(&str, B)]) {
+    let backend = Store::open(rigger_file(root, "events.db").to_str().unwrap()).unwrap();
+    append_run_events(&Namespaced::new(&backend, "another"), events);
+}
+
 /// Rewrite every event on `root`'s run stream that `condition` (an SQL predicate over the
 /// `events` row) selects with `set` (an SQL assignment), around the store's own write guards - a
 /// log state no seeding helper appends. Returns how many rows it rewrote.

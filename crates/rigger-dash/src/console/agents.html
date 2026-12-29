@@ -1,1 +1,110 @@
-    <section class="view" data-view="agents" hidden><p class="hint">Agents renders in spec 95.</p></section>
+    <style>
+    /* The agents at work (spec 302), over the shared list: the piece keeps one line, and the agent's
+       id and its report take what is left. */
+    #agents td{overflow-wrap:break-word}
+    #agents td:first-child{white-space:nowrap}
+    #agents td:nth-child(2),#agents td:nth-child(3){white-space:normal}
+    </style>
+    <section class="view" data-view="agents" hidden>
+      <p class="hint" id="agentsNow">Who is at work now: the time slider does not move this list.</p>
+      <p class="hint" id="agentsAsOf" hidden></p>
+      <p id="agentsNone" hidden></p>
+      <table class="runs" id="agentsTable" aria-label="The agents at work now" hidden>
+        <thead><tr><th scope="col">Piece</th><th scope="col">Role</th><th scope="col">Last reported doing</th><th scope="col">When</th><th scope="col">Sign of life</th></tr></thead>
+        <tbody id="agents"></tbody>
+      </table>
+    </section>
+    <script>
+view("agents", function (page) {
+  "use strict";
+
+  // WHO IS AT WORK NOW (spec 302), as `rigger status` lists them, whatever moment the slider is at.
+  // Neither an agent's report nor its sign of life is an event of the run, so no notice tells of
+  // one: while the view is shown it asks again by itself, this long after each answer.
+  var ASK_AGAIN_MS = 3000;
+
+  var textEl = page.textEl;
+  var place = document.querySelector('section.view[data-view="agents"]');
+  var asOf = document.getElementById("agentsAsOf");
+  var asking = false;
+  var timer = null;
+
+  function ask() {
+    if (asking) return;
+    asking = true;
+    clearTimeout(timer);
+    fetch("/api/console/agents")
+      .then(function (r) {
+        if (r.ok) return r.json().then(draw);
+        return r.text().then(function (why) {
+          throw new Error(why);
+        });
+      })
+      .catch(function (err) {
+        asOf.hidden = true;
+        sayInPlace("The agents could not be read: " + err.message);
+      })
+      .then(function () {
+        asking = false;
+        timer = setTimeout(askWhileShown, ASK_AGAIN_MS);
+      });
+  }
+
+  // The frame does not tell a view that it was hidden.
+  function askWhileShown() {
+    if (!place.hidden) ask();
+  }
+
+  // `words` stand in the place of the list; with none, the list shows.
+  function sayInPlace(words) {
+    var said = document.getElementById("agentsNone");
+    said.textContent = words;
+    said.hidden = words === "";
+    document.getElementById("agentsTable").hidden = words !== "";
+  }
+
+  // A time in the reader's own zone and format.
+  function whenText(seconds) {
+    return new Date(seconds * 1000).toLocaleString(undefined, {
+      dateStyle: "medium",
+      timeStyle: "medium",
+    });
+  }
+
+  // An age and a missing one in the words of `rigger status`; the server leaves a missing one out.
+  function agoText(age) {
+    return age === undefined ? "-" : age + "s ago";
+  }
+
+  function draw(answer) {
+    asOf.textContent = "As of " + whenText(answer.as_of);
+    asOf.hidden = false;
+    sayInPlace(answer.agents.length === 0 ? "No agent is at work." : "");
+    var list = document.getElementById("agents");
+    list.replaceChildren.apply(
+      list,
+      answer.agents.map(function (agent) {
+        return agentRow(agent, answer.as_of);
+      })
+    );
+  }
+
+  function agentRow(agent, now) {
+    var row = document.createElement("tr");
+    row.appendChild(textEl("td", "mono", agent.unit));
+    var role = row.appendChild(document.createElement("td"));
+    role.appendChild(textEl("div", "", agent.role));
+    role.appendChild(textEl("div", "hint mono", agent.id));
+    row.appendChild(textEl("td", "", agent.latest_activity));
+    var when = row.appendChild(document.createElement("td"));
+    var reported = agent.activity_age_s;
+    if (reported !== undefined) when.appendChild(textEl("div", "", whenText(now - reported)));
+    when.appendChild(textEl("div", "hint", agoText(reported)));
+    var life = agent.liveness_age_s;
+    row.appendChild(textEl("td", "", agoText(life) + (life === undefined ? "" : " outside holds")));
+    return row;
+  }
+
+  page.onShown(ask);
+});
+    </script>

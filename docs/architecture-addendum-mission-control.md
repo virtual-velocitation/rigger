@@ -271,6 +271,11 @@ never perceptibly late. A frame of the map at full extent stays under 8 ms of co
                                                `usage` frame per spawn as its totals grow,
                                                `liveness` every 5 s, `attention` when an
                                                entry first appears, `heartbeat` every 15 s
+   GET /api/console/agents              --->  each agent at work now in the current run: what
+                                               `rigger status --json` prints of it, its sign of life
+                                               aged outside the run's holds, with its role, and the
+                                               moment that is of, asked for every few seconds while
+                                               the Agents view is shown
    GET /api/console/runs                --->  every run of the dash's own project, latest first,
                                                and whether the episode archive was read, asked
                                                for only while the Briefing shows its lists
@@ -319,7 +324,8 @@ never perceptibly late. A frame of the map at full extent stays under 8 ms of co
 ```
 
 The server does no folding for the console page but its lists of runs and of what is owed and what
-it answers about one run opened by its id, which span records the page is never sent. Its job is
+it answers about one run opened by its id, which span records the page is never sent, and its list
+of the agents at work now, which is the fold `rigger status` prints. Its job is
 to hand the page the raw materials (events, progress, usage, transcripts on demand, ages, the
 graph payload, code windows) and to keep the stream open. Transcripts are large, so the snapshot
 carries only per-spawn usage totals and turn counts; the Agents view fetches a spawn's turns when
