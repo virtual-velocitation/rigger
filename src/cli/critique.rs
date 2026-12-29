@@ -84,13 +84,11 @@ impl LiveCritiques {
         scratch_root: &str,
         now: std::time::SystemTime,
     ) -> Self {
-        if selection.log_absent(&loc.file("events.db")) {
+        if selection.log_absent(&loc.record()) {
             return Self::Named(HashSet::new());
         }
-        let (Ok(backend), Ok(identity)) = (
-            resolve_store(selection, &loc.file("events.db")),
-            loc.identity(),
-        ) else {
+        let (Ok(backend), Ok(identity)) = (resolve_store(selection, &loc.record()), loc.identity())
+        else {
             return Self::Unread;
         };
         Self::on(
@@ -150,7 +148,8 @@ fn parse_critique_args(args: &[String]) -> Result<CritiqueArgs, Box<dyn std::err
 ///
 /// Its refusals run in one order and only the first one reached is printed: a linked worktree,
 /// a workflow with no critic (whether or not the text was critiqued before), a root mismatch,
-/// a spec outside the repository, a spec with no Done-when criteria; then it selects, migrates
+/// a spec outside the repository, a spec with no Done-when criteria, a scratch root another clone
+/// works under ([`claim_scratch_root`]); then it selects, migrates
 /// and opens the store and opens the graph (a graph that owes its rebuild refuses here, naming
 /// `rigger setup`). Then it reads the hash's recorded union and attempt count:
 ///
@@ -196,6 +195,11 @@ pub(crate) fn cmd_critique(args: &[String]) -> Res {
     })?;
     let (_, text) = load_criteria(Some(&spec))?;
     let hash = review::critique_hash(&text);
+    claim_scratch_root(
+        &cwd,
+        Some(scratch_root.as_str()).filter(|root| !root.is_empty()),
+        COMMAND,
+    )?;
 
     // The critique's store is the root's, made where absent, through the one writer resolver
     // ([`store_to_write_with`]): the root check above keeps the critique at the root.
@@ -203,11 +207,16 @@ pub(crate) fn cmd_critique(args: &[String]) -> Res {
     if selection.is_sqlite() {
         migrate_identity_at(&loc, None)?;
     }
-    let backend = resolve_store(&selection, &loc.file("events.db"))?;
+    let backend = resolve_store(&selection, &loc.record())?;
     let identity = loc.identity_in(&site)?;
-    let store = Namespaced::new(backend.as_ref(), &identity);
+    // A critique is no run: what it leaves on the project's record names its clone and its
+    // orchestrator alone (spec 215), and its own stream names the critique beside them.
+    let stamp = clone_stamp(&loc);
+    let of_the_critique = stamp.of_run(&review::critique_unit(&hash), &[]);
+    let store = Namespaced::new(backend.as_ref(), &identity).stamped(Some(stamp.clone()));
     let graph = open_graph(&loc, &identity, &selection, "critique")?;
-    let critiques = critique_store(backend.as_ref(), &identity);
+    let critiques =
+        critique_store(backend.as_ref(), &identity).stamped(Some(of_the_critique.clone()));
     let ceiling = Ceiling {
         spec: &spec,
         hash: &hash,
@@ -229,7 +238,8 @@ pub(crate) fn cmd_critique(args: &[String]) -> Res {
             critiques: &critiques,
             project: &store,
             store: &loc,
-            store_env: selection.handed_env(),
+            handed_env: [selection.handed_env(), stamp.handed_env()].concat(),
+            stamp: of_the_critique,
             identity: &identity,
             scratch_root: &scratch_root,
             root: &root,
@@ -386,9 +396,12 @@ struct CriticHost<'a> {
     /// The store the critique is recorded in, whose progress store the critic's host records its
     /// launch to ([`open_progress_backend`]).
     store: &'a StoreLocation,
-    /// The verb's store selection, handed to the critic so its bound `rigger mcp --spawn` server
-    /// resolves the store the critique is recorded to ([`StoreSelection::handed_env`]).
-    store_env: Vec<(String, String)>,
+    /// What the critic is handed, so its bound `rigger mcp --spawn` server resolves the store the
+    /// critique is recorded to ([`StoreSelection::handed_env`]) and stamps what it records there
+    /// with this clone and its orchestrator, and no run ([`Stamp::handed_env`]).
+    handed_env: Vec<(String, String)>,
+    /// Whose the critic's launches are: the critique's, of this clone and its orchestrator.
+    stamp: Stamp,
     identity: &'a str,
     /// The project scratch root; empty in a project with no git repository.
     scratch_root: &'a str,
@@ -450,7 +463,8 @@ impl CriticHost<'_> {
             self.scratch_root,
         )?;
         let progress_backend = open_progress_backend(self.store)?;
-        let progress = Namespaced::new(&progress_backend, self.identity);
+        let progress =
+            Namespaced::new(&progress_backend, self.identity).stamped(Some(self.stamp.clone()));
         let host = claude_code::Driver {
             host: rigger::claude_auth::SessionHost::default(),
             rigger_bin: running_executable(),
@@ -458,7 +472,7 @@ impl CriticHost<'_> {
             run_store: self.critiques,
             scratch_root: self.scratch_root.to_string(),
             stop_grace: claude_code::STOP_GRACE,
-            handed_env: self.store_env.clone(),
+            handed_env: self.handed_env.clone(),
             beat_source: None,
             hold_sink: None,
             containment: session_containment(),

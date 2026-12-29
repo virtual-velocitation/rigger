@@ -64,14 +64,18 @@ use common::cli::graph_files;
 use common::cli::graph_identity;
 use common::cli::hold_step_lock;
 use common::cli::hold_the_rebuild;
-use common::cli::idle_window_secs;
 use common::cli::insert_node;
 use common::cli::keyed;
+use common::cli::live_run_refusal_line;
 use common::cli::log_and_graph_files;
+use common::cli::lose_graph;
+use common::cli::menus_runs_prune;
 use common::cli::named_marker_age;
 use common::cli::no_progress;
+use common::cli::one_registration_reason;
 use common::cli::one_unanswered_spawn;
 use common::cli::pin_identity;
+use common::cli::provenance_nodes;
 use common::cli::read_run_events;
 use common::cli::refusal_line;
 use common::cli::refused_derived_reset;
@@ -83,6 +87,7 @@ use common::cli::run_log_head;
 use common::cli::run_rigger;
 use common::cli::run_rigger_envs;
 use common::cli::run_stream_identity;
+use common::cli::runs_prunable;
 use common::cli::seed_owned;
 use common::cli::stopping_at_the_grounder;
 use common::cli::temp_store_project;
@@ -1540,23 +1545,9 @@ fn live_reasons(err: &str, step: bool, spawn: bool, registered: bool) -> String 
         ));
     }
     if registered {
-        reasons.push(format!(
-            "1 driver registration(s) for this project's store in the machine-global instance \
-             registry (spec 50) heartbeat within the last {}s - a `rigger run` may be \
-             advancing this run elsewhere on this machine",
-            idle_window_secs()
-        ));
+        reasons.push(one_registration_reason());
     }
     reasons.join("; ")
-}
-
-/// The line `rigger setup` ends its stderr with when it refuses a new rebuild beside a run live
-/// for `reasons`.
-fn live_run_refusal_line(reasons: &str) -> String {
-    refusal_line(&format!(
-        "rigger setup: refusing to rebuild graph.db while the run is live - {reasons}; \
-         stop the run's driver, run rigger setup, then relaunch the run by adoption"
-    ))
 }
 
 /// The traces a run's driver leaves for the store at `root`: [`SPAWN`]'s marker in [`RUN`]
@@ -4796,25 +4787,6 @@ fn a_failed_fold_into_an_in_memory_graph_marks_nothing_owed_and_the_next_batch_f
     common::fixtures::folds(&graph, &[good]);
 }
 
-/// The decision, finding and lesson node ids the `graph.db` of `root` holds, sorted.
-fn provenance_nodes(root: &Path) -> Vec<String> {
-    let graph = rigger::contextgraph::sqlite::Projector::open(
-        rigger_file(root, "graph.db").to_str().unwrap(),
-        &run_stream_identity(root),
-    )
-    .unwrap();
-    let mut ids: Vec<String> = graph
-        .whole()
-        .unwrap()
-        .nodes
-        .into_iter()
-        .filter(|n| ["decision", "finding", "lesson"].contains(&n.kind.as_str()))
-        .map(|n| n.id)
-        .collect();
-    ids.sort();
-    ids
-}
-
 /// Given a log holding a closed run's decision and finding, a lesson, a closed-run decision that
 /// supersedes one whose id the active run reuses (retiring its governing edge before the active
 /// run began), and that active run, whose closed-run nodes and superseded edges `rigger reset
@@ -4908,19 +4880,6 @@ fn closed_run_store(root: &Path) {
                 r#"{"id":"shared","summary":"s","governs":["src/g.rs"],"supersedes":""}"#,
             ),
         ],
-    );
-}
-
-/// Replace the `graph.db` of `root` with an empty one, which owes its rebuild from the log.
-fn lose_graph(root: &Path) {
-    let graph_db = rigger_file(root, "graph.db");
-    std::fs::remove_file(&graph_db).unwrap();
-    drop(
-        rigger::contextgraph::sqlite::Projector::open(
-            graph_db.to_str().unwrap(),
-            &run_stream_identity(root),
-        )
-        .unwrap(),
     );
 }
 
@@ -6154,24 +6113,6 @@ fn fold_run_events(root: &Path, events: &[(&str, &str)]) {
             assert_eq!(done.fold, Fold::Folded, "the {ty} folds as it lands");
         }
     });
-}
-
-/// The reset menu's `--runs` line counting `nodes` dead-run nodes and `edges` superseded edges.
-fn runs_prunable(nodes: usize, edges: usize) -> String {
-    format!(
-        "--runs: {nodes} dead-run node(s) and {edges} superseded edge(s) prunable from the context \
-         graph; rerun `rigger reset --runs` to reclaim them"
-    )
-}
-
-/// The `--runs` line of the `rigger reset` menu of `root`: what the context graph holds to prune.
-fn menus_runs_prune(root: &Path) -> String {
-    let (out, err, ok) = run_rigger(root, &["reset"]);
-    assert!(ok, "the reset menu answers; stdout: {out} stderr: {err}");
-    out.lines()
-        .find(|l| l.starts_with("--runs:"))
-        .unwrap_or_else(|| panic!("the menu names --runs; stdout: {out}"))
-        .to_string()
 }
 
 /// The whole graph the `graph.db` of `root` holds - every node and edge - as JSON.

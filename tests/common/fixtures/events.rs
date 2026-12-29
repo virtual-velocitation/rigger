@@ -193,6 +193,29 @@ pub fn ev_value(type_: &str, payload: serde_json::Value) -> Event {
     Event::new(type_, serde_json::to_vec(&payload).unwrap())
 }
 
+/// The metadata keys that say whose a record is: its run, its clone's path and host, and its
+/// orchestrator.
+pub const STAMPS: [&str; 4] = ["run_id", "clone", "host", "orchestrator"];
+
+/// `event` saying `whose` under each of [`STAMPS`].
+pub fn stamped(event: Event, whose: [&str; 4]) -> Event {
+    let said = STAMPS.into_iter().zip(whose);
+    said.fold(event, |event, (key, value)| event.with_meta(key, value))
+}
+
+/// Whose the run `run-b` of another clone is: `console` started it on another machine.
+pub const OF_B: [&str; 4] = ["run-b", "/work/b", "host-b", "console"];
+
+/// The start of the run `whose` names, saying it is theirs.
+pub fn started(whose: [&str; 4]) -> Event {
+    stamped(run_started(whose[0], &[whose[0]]), whose)
+}
+
+/// A `type_` record of the unit `u1` of the run `whose` names.
+pub fn of_u1(type_: &str, whose: [&str; 4]) -> Event {
+    stamped(ev(type_, r#"{"id":"u1"}"#), whose)
+}
+
 /// Payloads of a record that are no JSON object, the first an array the fold reads by position.
 pub const NOT_OBJECTS: [&str; 4] = [r#"["d-1","an array"]"#, "null", "7", r#""d-1""#];
 
@@ -321,7 +344,7 @@ pub fn positioned(mut events: Vec<Event>) -> Vec<Event> {
 }
 
 /// The read, subscribe and boundary-lookup methods of an `EventStore` decorator that intercepts only
-/// `append`, each forwarded unchanged to the decorator's `inner` store - expanded inside that
+/// `append`, and whose the store is, each forwarded unchanged to the decorator's `inner` store - expanded inside that
 /// decorator's `impl EventStore` block. `(untyped)` expands every one of them but the typed stream
 /// read, for a decorator that intercepts that read; `(stream)` expands every one of them but the
 /// typed stream read and the group lookup, for a decorator that also intercepts
@@ -397,6 +420,9 @@ macro_rules! delegate_event_store_reads {
         $crate::delegate_event_store_reads!(rest);
     };
     (rest) => {
+        fn whose(&self) -> Option<&rigger::run::stamp::Stamp> {
+            self.inner.whose()
+        }
         fn read_all(
             &self,
             from: rigger::eventstore::Position,
@@ -564,6 +590,9 @@ impl EventStore for SilentStore {
     fn read_question_records(&self, _stream: &str) -> Result<Vec<Event>, Error> {
         Ok(Vec::new())
     }
+    fn whose(&self) -> Option<&rigger::run::stamp::Stamp> {
+        None
+    }
 }
 
 /// The interface methods a double REFUSES, each panicking with `$why` and what the caller tried -
@@ -702,6 +731,9 @@ impl EventStore for GroupLookupOnly {
         read_by_record_id,
         read_question_records,
     );
+    fn whose(&self) -> Option<&rigger::run::stamp::Stamp> {
+        None
+    }
     fn latest_in_group(&self, stream: &str, group: &str) -> Result<Option<GroupHead>, Error> {
         self.asked
             .lock()
@@ -744,6 +776,9 @@ impl EventStore for ReadsFailWhenArmed<'_> {
         read_by_record_id,
         read_question_records,
     );
+    fn whose(&self) -> Option<&rigger::run::stamp::Stamp> {
+        self.inner.whose()
+    }
     crate::delegate_event_store_reads!(append);
     fn last_position(&self, stream: &str, event_type: &str) -> Result<Option<Revision>, Error> {
         self.read_allowed()?;
@@ -807,6 +842,9 @@ impl EventStore for HandBuiltLog {
         latest_in_group,
         read_by_record_id,
     );
+    fn whose(&self) -> Option<&rigger::run::stamp::Stamp> {
+        None
+    }
     fn read_all_page(
         &self,
         from: Position,
@@ -1272,6 +1310,9 @@ impl<'a> ReadCountingStore<'a> {
 
 impl EventStore for ReadCountingStore<'_> {
     crate::delegate_event_store_reads!(append);
+    fn whose(&self) -> Option<&rigger::run::stamp::Stamp> {
+        self.inner.whose()
+    }
     fn read_stream(
         &self,
         stream: &str,
@@ -1487,6 +1528,20 @@ impl OneShotFixture {
         ]
     }
 
+    /// The two calls ONE read of the current run's id alone on `stream` makes: the boundary lookup, and
+    /// that start.
+    pub fn read_id(&self, stream: &str) -> Vec<CountedRead> {
+        let mut calls = self.read_current(stream);
+        calls[1] = CountedRead::Typed {
+            stream: stream.to_string(),
+            from: self.boundary,
+            only: true,
+            types: vec!["RunStarted".to_string()],
+            materialized: 1,
+        };
+        calls
+    }
+
     /// The three calls ONE read of the run with the carry-over makes on `stream`:
     /// [`Self::read_current`]'s two, with the carried-over knowledge by type over the whole stream
     /// between them.
@@ -1553,6 +1608,16 @@ pub fn run_started(run: &str, criteria: &[&str]) -> Event {
         serde_json::to_vec(&serde_json::json!({"run": run, "criteria": criteria})).unwrap(),
     )
     .with_meta("run_id", run)
+}
+
+/// `event` as the run `run` of the clone at `clone` on this suite's one machine, `host`, appended
+/// it (spec 215); of no run, as the project's own, where `run` is empty.
+pub fn of_run(event: Event, run: &str, clone: &str) -> Event {
+    let event = event.with_meta("clone", clone).with_meta("host", "host");
+    if run.is_empty() {
+        return event;
+    }
+    event.with_meta("run_id", run)
 }
 
 /// A `RunStarted` carrying only its run id and the spec it names: what a reader of the current

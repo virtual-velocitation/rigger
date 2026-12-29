@@ -258,15 +258,18 @@ never perceptibly late. A frame of the map at full extent stays under 8 ms of co
    GET /                                --->  the console page (shell + JS + font links)
    GET /console/core.wasm, /console/fonts/* -> embedded assets from the binary
    GET /api/console/snapshot?instance=  --->  { run_id, spec, base, console events of the
-                                               current run, progress lines, per-spawn usage
+                                               newest run of the clone the dash was started
+                                               from, the questions, answers and claims of other
+                                               runs, progress lines, per-spawn usage
                                                totals and turn counts, liveness ages,
                                                definition (stages, gates, liveness bound),
                                                head position, action token }
    GET /api/console/stream?since=N&follow=<spawn>
                                         --->  text/event-stream, from a 200 ms re-read of
                                                the run's inputs: `event` per new console
-                                               event, `progress` per new progress line,
-                                               `turn` per new
+                                               event of the run and per new question, answer
+                                               or claim of another run, `progress` per new
+                                               progress line, `turn` per new
                                                transcript turn of the followed spawn plus a
                                                `usage` frame per spawn as its totals grow,
                                                `liveness` every 5 s, `attention` when an
@@ -280,8 +283,8 @@ never perceptibly late. A frame of the map at full extent stays under 8 ms of co
                                                and how many questions about a spec are open, asked
                                                for only while the Briefing shows its lists
    GET /api/console/run?id=             --->  the run of the dash's own project with that id:
-                                               what the list says of it, whether it is the
-                                               latest and whether the archive was read, or a 404
+                                               what the list says of it, whether it is its
+                                               clone's latest and whether the archive was read, or a 404
                                                when no run has the id, asked for only while the
                                                Briefing shows that run
    GET /api/console/run/account?id=     --->  that run's short account, asked for and missing as
@@ -297,8 +300,8 @@ never perceptibly late. A frame of the map at full extent stays under 8 ms of co
    GET /api/console/run/feed?id=&after=&text=
                                         --->  at most 100 lines of that run's feed past the
                                                position `after`, those that hold `text`, whether
-                                               more follow, whether the run is the latest and
-                                               whether the archive was read
+                                               more follow, whether the run is its clone's
+                                               latest and whether the archive was read
    GET /api/console/run/feed/words?id=&at=
                                         --->  all the words of that run's record at the position
                                                `at`, asked for when a line cut to fit is opened
@@ -491,7 +494,9 @@ questions are and that `rigger owed` lists them; or why what is owed could not b
 An address that names a run by its id (`#/brief/<run id>`) opens that run in the place of the two
 lists, with a link back to them: what it set out to do, when it started and its count, as its row
 of the list reads them. It follows the record as the lists do and says, as they do, that the time
-scrubber does not move it. Beside an earlier run it says when the episode archive, where that
+scrubber does not move it. Any number of runs are live on one record, and an open run is told from
+the records it appended, wherever they stand among another's. Beside a run its clone has started
+another after it says when the episode archive, where that
 run's checks, holds and plan are kept, is missing or could not be read. An address that names no
 run of the project says so there, as does a run that could not be read, with why.
 

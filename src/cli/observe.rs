@@ -2,19 +2,20 @@ use super::*;
 use rigger::obligations;
 use rigger::prompt_surface::{NOTHING_OWED, OWED_BOUND, OWED_BOUND_UNREADABLE, OWED_NO_BOUND};
 use rigger_domain::prompt_surface::fill;
+use rigger_process::host::clone_is_gone;
 use std::time::{Duration, SystemTime};
 
-/// `rigger stats` - print the operator metrics for the current project's run: the
+/// `rigger stats` - print the operator metrics of this clone's own run, or with `--all` of every
+/// run on the project's record: the
 /// implement -> review loop's first-pass yield, per-gate remediation (pass/fail)
 /// counts, escalation rate, and review approve/reject counts.
 ///
 /// Composition mirrors `run_cli` (decision `d-stats-namespace`): resolve this project's
 /// identity and `.rigger/events.db` path, then delegate to [`stats_lines`], which opens
 /// the db via [`Store`], wraps it in the per-project [`Namespaced`] decorator, reads the
-/// conductor's run stream ([`conductor::STREAM`]) forward - the same stream and boundary
-/// the conductor itself replays its run state from, with `--all` merged with the episode
-/// archive beside the db ([`with_archived_episodes`]) - and folds it through the pure
-/// [`metrics::project`] read-model.
+/// conductor's run stream ([`conductor::STREAM`]) forward - merged with the episode archive beside
+/// the db ([`with_archived_episodes`]) where `rigger reset --runs` may have moved what it folds -
+/// and folds it through the pure [`metrics::project`] read-model.
 ///
 /// Both no-run edges (absent db, empty namespaced run stream) come back from
 /// [`stats_lines`] as `None` and print the same clear "no runs yet" message instead of
@@ -23,8 +24,8 @@ use std::time::{Duration, SystemTime};
 ///
 /// `rigger stats` takes no argument, `--all` or `--canary`; any other argument is a clear error.
 pub(crate) fn cmd_stats(args: &[String]) -> Res {
-    // `rigger stats` reports the LATEST run; `rigger stats --all` reports the historical
-    // aggregate over every run in the store (spec 06, unit 1); `rigger stats --canary`
+    // `rigger stats` reports this clone's own run (spec 215); `rigger stats --all` reports the
+    // historical aggregate over every run in the store (spec 06, unit 1); `rigger stats --canary`
     // reports the judge-the-judges scorecard of the latest canary run (spec 13, unit 5).
     // No other argument is accepted.
     if let [flag] = args {
@@ -49,7 +50,8 @@ pub(crate) fn cmd_stats(args: &[String]) -> Res {
     // only the I/O boundary (which file, which project, and the printing); the read-model edges
     // live in the testable seam below.
     let (loc, selection) = store_to_read_in(&Site::here())?;
-    match stats_lines(&loc.file("events.db"), &loc.identity()?, all, &selection)? {
+    let (db, clone) = (loc.record(), clone_stamp(&loc));
+    match stats_lines(&db, &loc.identity()?, all, &selection, &clone)? {
         Some(lines) => {
             for line in lines {
                 println!("{line}");
@@ -73,7 +75,7 @@ const NO_CANARY_MESSAGE: &str =
 /// stability - folded from the project's DISTINCT canary stream (never the run stream).
 fn cmd_stats_canary() -> Res {
     let (loc, selection) = store_to_read_in(&Site::here())?;
-    match canary_stats_lines(&loc.file("events.db"), &loc.identity()?, &selection)? {
+    match canary_stats_lines(&loc.record(), &loc.identity()?, &selection)? {
         Some(lines) => {
             for line in lines {
                 println!("{line}");
@@ -163,8 +165,10 @@ fn dash_status_json(status: &dash::DashStatus) -> Option<serde_json::Value> {
 }
 
 /// `rigger progress <id> "<activity>"` - record one live progress report for spawn `<id>`
-/// to the SEPARATE progress store (`.rigger/progress.db`), stamped with the current run
-/// (spec 14, Gap 27). `<activity>` is a short one-line description of what the agent just
+/// to the SEPARATE progress store (`.rigger/progress.db`), stamped with the run its session was
+/// handed, else the current run ([`session_run_id`]; spec 14, Gap 27), and with whose it is: the
+/// session's, else this clone's and the orchestrator's at the terminal ([`clone_stamp`]).
+/// `<activity>` is a short one-line description of what the agent just
 /// did (a grep, a build, a commit, a decision). The report NEVER touches the run stream -
 /// it lands in its own store, so replay stays byte-identical - and rigger reads it back
 /// (the consolidator) to PRESENT a live per-agent view. A pure append: the run is resolved
@@ -194,16 +198,15 @@ pub(crate) fn cmd_progress(args: &[String]) -> Res {
     // the real work below, so the instance stays discoverable even if this progress report is
     // the only traffic in the run for a while. Best-effort/warn-only; never fails the report.
     refresh_registry_entry(&loc, &selection);
-    // Resolve the current run READ-ONLY from the run store, only to scope the report.
-    let (_, run_id) = over_the_run_store_at(&loc, &selection, |run_store| {
-        Ok(runscope::read::read_current_run(
-            run_store,
-            conductor::STREAM,
-        )?)
+    // Resolve the run READ-ONLY from the run store, only to scope the report.
+    let stamp = handed_stamp();
+    let run_id = over_the_run_store_at(&loc, &selection, |store| {
+        session_run_id(stamp.as_ref(), store)
     })?;
     // Append to the SEPARATE progress store - never the run stream.
     let prog_backend = Store::open(&loc.file("progress.db"))?;
-    let prog_store = Namespaced::new(&prog_backend, &loc.identity()?);
+    let whose = stamp.unwrap_or_else(|| clone_stamp(&loc));
+    let prog_store = Namespaced::new(&prog_backend, &loc.identity()?).stamped(Some(whose));
     let pos = rigger::progress_store::record(&prog_store, &run_id, id, activity)?;
     println!("progress recorded for {id} (position {pos})");
     Ok(())
@@ -222,7 +225,8 @@ const NO_RUN_RECORDED_LINE: &str = "no run recorded; start one with `rigger run 
 /// run-stream milestone, the latest progress report, and the liveness-marker age it reads in
 /// Rust here (so no consumer stats a file) - into one view: what each agent is at, what it is
 /// doing, how long since its last activity and heartbeat, and how long since its last store
-/// event (the blackout this closes). `--json` prints the machine shape the dash also consumes; `--line` prints ONLY the core's one-line statusline (spec 94, criterion 5 -
+/// event (the blackout this closes). `--json` prints the machine shape the dash also consumes; `--line` prints ONLY the core's one-line statusline, and beside it the record of a clone set to
+/// another than its own ([`on_its_record`]; spec 94, criterion 5 -
 /// the same command `rigger setup` registers as the editor's status bar); the default is a
 /// readable table. Read-only over the run store, the separate progress store, and the
 /// liveness markers. Once it has found a run's store, and before it reads the run store, the
@@ -233,7 +237,7 @@ const NO_RUN_RECORDED_LINE: &str = "no run recorded; start one with `rigger run 
 pub(crate) fn cmd_status(args: &[String]) -> Res {
     let mut json = false;
     // Spec 94, criterion 5 (THE STATUSLINE COMMAND): `--line` prints ONLY the core's
-    // `console::statusline` text - the same line the human-readable path below prints over its
+    // `console::statusline` text, with the clone's record where it is set to another - the same line the human-readable path below prints over its
     // table - for an editor's status bar (`rigger setup` registers this exact
     // command; see `install_status_line`). Mutually exclusive with `--json`: the two are
     // different output modes for the same command, never composed.
@@ -273,7 +277,13 @@ pub(crate) fn cmd_status(args: &[String]) -> Res {
         store_to_report()?
     };
     let Some((loc, selection)) = found else {
-        println!("{}", if json { "[]" } else { NO_RUN_RECORDED_LINE });
+        if json {
+            println!("[]");
+            return Ok(());
+        }
+        let named = store_to_read_in(&Site::here()).ok();
+        let record = named.and_then(|(loc, selection)| loc.set_to(&selection));
+        println!("{}", on_its_record(NO_RUN_RECORDED_LINE, record));
         return Ok(());
     };
     let mut left_running = if relaunch::status_read_by_a_person(args) {
@@ -284,6 +294,15 @@ pub(crate) fn cmd_status(args: &[String]) -> Res {
     let shown = status_over(&loc, &selection, json, line, &mut left_running);
     relaunch::print_left_running(&mut left_running);
     shown
+}
+
+/// The status line `line` of a clone, saying beside it which record it is read from where the clone is
+/// set to another than its own (spec 215), `record` ([`StoreLocation::set_to`]).
+fn on_its_record(line: &str, record: Option<String>) -> String {
+    match record {
+        Some(record) => format!("{line} . record {record}"),
+        None => line.to_string(),
+    }
 }
 
 /// [`cmd_status`] over the run store it found at `loc`: `json` and `line` choose its output, and
@@ -298,8 +317,8 @@ fn status_over(
 ) -> Res {
     let now = std::time::SystemTime::now();
 
-    // One read of the run stream: the current run's slice of it with its id, and beside them the
-    // questions of every earlier run with their answers and claims, which the open questions about
+    // One read of the run stream: the records of this clone's own run with its id, and beside them
+    // the questions of every other run with their answers and claims, which the open questions about
     // the run's spec fold over, and none of those runs' other records (spec 206).
     let read = over_the_run_store_at(loc, selection, |run_store| {
         Ok(runscope::read::read_run_with_questions(
@@ -320,7 +339,8 @@ fn status_over(
     if line {
         let (_, max_retries) = scratch_defaults(loc);
         let console_state = console::fold(&read, max_retries)?;
-        println!("{}", console_state.statusline);
+        let record = loc.set_to(selection);
+        println!("{}", on_its_record(&console_state.statusline, record));
         return Ok(());
     }
 
@@ -454,7 +474,8 @@ fn status_over(
     // --line` prints alone for an editor status bar, so the terminal table and that one-liner
     // are never two derivations. Printed unconditionally, even for a run holding no units at
     // all, so the line is always there to anchor the table under it.
-    println!("{}", console_state.statusline);
+    let record = loc.set_to(selection);
+    println!("{}", on_its_record(&console_state.statusline, record));
 
     // The per-agent "doing" detail: one block per in-flight spawn, an agent with nothing reported
     // yet reading as starting. The blackout is visible as `last store event` age >> activity age.
@@ -662,7 +683,11 @@ pub(crate) fn cmd_peers(args: &[String]) -> Res {
     // The side-car reads the run from its boundary and the carried-over decisions, lessons and
     // findings by type (spec 101) - every record committed before this call but an obligation, a
     // question about a spec, an answer to one and a claim on one, never the whole log.
-    let peers = over_the_run_store(|_, _, store| Ok(Sidecar::read(store, conductor::STREAM)?))?;
+    // The runs other clones have live are read only where one may have recorded a peer.
+    let peers = over_the_run_store(|_, _, store| {
+        let read = Sidecar::read_beside_live_runs(store, conductor::STREAM, clone_is_gone);
+        Ok(read?)
+    })?;
 
     let result = mcpserver::peers_json(&peers, &files, None);
     for line in result["records"].as_array().into_iter().flatten() {
@@ -737,7 +762,14 @@ pub(super) fn read_owed(
     selection: &StoreSelection,
 ) -> Result<OwedRead, Box<dyn std::error::Error>> {
     let read = |store: &dyn EventStore| rigger::run::read::read_run(store, conductor::STREAM);
-    let events = with_project_store(&loc.file("events.db"), &loc.identity()?, selection, read)?;
+    let whose = handed_stamp().unwrap_or_else(|| clone_stamp(loc));
+    let events = with_project_store(
+        &loc.record(),
+        &loc.identity()?,
+        selection,
+        Some(whose),
+        read,
+    )?;
     let (defaults, unreadable) = workflow_defaults(loc);
     let bound = obligations::bound(&defaults);
     let bound_line = match (unreadable, bound) {
@@ -1108,7 +1140,7 @@ mod tests {
         assert!(explicit, "an explicit --base is flagged explicit");
 
         // ...and that resolved base is stamped as `META_BASE` on the run's RunStarted, exactly
-        // as `start_fresh`/`ensure_started_pinned` now stamp it at mint. A done run follows.
+        // as `begin`/`ensure_started_pinned` now stamp it at mint. A done run follows.
         let events = [
             Event::new(
                 runscope::TYPE_RUN_STARTED,

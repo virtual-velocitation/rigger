@@ -620,14 +620,6 @@ pub(crate) fn cmd_hook(args: &[String]) -> Res {
     }
 }
 
-/// The run a hook records under, read from `run_store`: the current run's id, empty when no run
-/// has started. It reads the run's `RunStarted` alone ([`runscope::read::read_current_run_id`]),
-/// never the run's events or the knowledge carried into it, since the stop hook runs at every
-/// stop of every writer under a timeout.
-fn hook_run_id(run_store: &dyn EventStore) -> Result<String, Box<dyn std::error::Error>> {
-    Ok(runscope::read::read_current_run_id(run_store, conductor::STREAM)?.unwrap_or_default())
-}
-
 /// `rigger hook stop-failure --spawn <id> --class <category>`: THE HOOKS' `StopFailure`
 /// family - command AND record halves both (spec 104 criterion 5, Design: "criterion 5's,
 /// command, record and injection both"). The installed hook runs
@@ -693,9 +685,12 @@ fn cmd_hook_stop_failure(args: &[String]) -> Res {
 
     let (loc, selection) = require_store_dir()?;
     refresh_registry_entry(&loc, &selection);
-    let run_id = over_the_run_store_at(&loc, &selection, hook_run_id)?;
+    let stamp = handed_stamp();
+    let run_id = over_the_run_store_at(&loc, &selection, |store| {
+        session_run_id(stamp.as_ref(), store)
+    })?;
     let prog_backend = Store::open(&loc.file("progress.db"))?;
-    let prog_store = Namespaced::new(&prog_backend, &loc.identity()?);
+    let prog_store = Namespaced::new(&prog_backend, &loc.identity()?).stamped(stamp);
     let pos = rigger::progress_store::record_stop_failure(
         &prog_store,
         &run_id,
@@ -905,9 +900,12 @@ fn hold_the_stop(
     };
     let (loc, selection) = require_store_dir()?;
     refresh_registry_entry(&loc, &selection);
-    let run_id = over_the_run_store_at(&loc, &selection, hook_run_id)?;
+    let stamp = handed_stamp();
+    let run_id = over_the_run_store_at(&loc, &selection, |store| {
+        session_run_id(stamp.as_ref(), store)
+    })?;
     let prog_backend = Store::open(&loc.file("progress.db"))?;
-    let prog_store = Namespaced::new(&prog_backend, &loc.identity()?);
+    let prog_store = Namespaced::new(&prog_backend, &loc.identity()?).stamped(stamp);
     let record = |activity: String| {
         rigger::progress_store::record(&prog_store, &run_id, &check.spawn, &activity)
     };
@@ -2173,10 +2171,11 @@ mod tests {
         }
     }
 
-    /// A hook names its run by the latest `RunStarted` alone: over a log holding a superseded
+    /// A hook handed no run names it by the latest `RunStarted` alone: over a log holding a superseded
     /// run, the knowledge carried out of it and the current run's own events, it reads that one
     /// event, asserted through the counting store double, since the stop hook runs at every stop
-    /// of every writer under a timeout. With no run started it names none.
+    /// of every writer under a timeout. With no run started it names none. A hook handed its run
+    /// names that one, whatever run is the newest, and reads nothing.
     #[test]
     fn a_hook_reads_the_current_run_id_alone() {
         use crate::test_support::{ev, run_started, ReadCountingStore};
@@ -2208,13 +2207,20 @@ mod tests {
                     .unwrap();
             }
             let store = ReadCountingStore::new(&inner);
-            assert_eq!(hook_run_id(&store).unwrap(), run_id, "{case}");
+            let of_no_run = Stamp::of_clone("/work/a", "host-a", None);
+            for handed in [None, Some(&of_no_run)] {
+                assert_eq!(session_run_id(handed, &store).unwrap(), run_id, "{case}");
+            }
             assert_eq!(
                 store.materialized(),
-                materialized,
+                2 * materialized,
                 "{case}: {:?}",
                 store.reads()
             );
+            let store = ReadCountingStore::new(&inner);
+            let handed = of_no_run.of_run("run-a", &[]);
+            assert_eq!(session_run_id(Some(&handed), &store).unwrap(), "run-a");
+            assert_eq!(store.materialized(), 0, "{case}: {:?}", store.reads());
         }
     }
 }

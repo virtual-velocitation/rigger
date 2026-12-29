@@ -30,17 +30,17 @@
 use crate::common;
 
 use common::cli::{
-    configure_workdir, hold_step_lock, init_event_log, liveness_fault_body, plant_marker,
+    clone_at, configure_workdir, hold_step_lock, init_event_log, liveness_fault_body, plant_marker,
     read_run_events, real_result_body, rigger_file, run_rigger_envs, run_rigger_ok,
-    seed_run_events, with_run_store,
+    seed_on_the_run, seed_run_events, stamps, this_host, with_run_store,
 };
 use common::fixtures::{
     closed_unit_line, git_answer, git_ok, git_ok_with_identity, git_out, item_deleted_line,
-    item_kept_line, item_run, linked_worktree, physical, registry_entries, seed_registry,
+    item_kept_line, item_run, linked_worktree, physical, registry_entries, seed_registry, stamped,
     temp_git_project_with_commit, unnamed_dir_kept_line, unnamed_dir_removed_line,
     GIT_LISTS_A_TREE, STEP_LOCK_REASON,
 };
-use rigger::eventstore::ExpectedRevision;
+use rigger::eventstore::{Event, ExpectedRevision};
 use rigger::registry::{self, Writer};
 use std::path::Path;
 
@@ -203,10 +203,22 @@ fn reset_runs_over(
     (before, run_log(root), out)
 }
 
-/// Cuts [`ITEM`] at `root`'s HEAD, checks it out at its tree under `scratch_root` - named for the
-/// main checkout of `root`'s repository, as the reap names it - and records `item`'s run of
-/// [`ITEM_SPEC`] in `root`'s store, its base stamped as the conductor stamps it.
+/// Cuts [`ITEM`] at `root`'s HEAD, checks it out at its tree under `scratch_root` ([`cut_item`]) and
+/// records `item`'s run of [`ITEM_SPEC`] in `root`'s store, its base stamped as the conductor stamps
+/// it.
 fn stand_up_item(root: &Path, scratch_root: &str, item: ItemRun) {
+    cut_item(root, scratch_root);
+    let run = item_run("r1", ITEM_SPEC, item.base, item.done);
+    with_run_store(root, |store| {
+        store
+            .append(rigger::conductor::STREAM, ExpectedRevision::Any, &run)
+            .unwrap()
+    });
+}
+
+/// Cuts [`ITEM`] at `root`'s HEAD and checks it out at its tree under `scratch_root`, named for the
+/// main checkout of `root`'s repository, as the reap names it.
+fn cut_item(root: &Path, scratch_root: &str) {
     let common = git_out(
         root,
         &["rev-parse", "--path-format=absolute", "--git-common-dir"],
@@ -218,12 +230,6 @@ fn stand_up_item(root: &Path, scratch_root: &str, item: ItemRun) {
     );
     git_ok(root, &["branch", ITEM]);
     git_ok(root, &["worktree", "add", "-q", &tree, ITEM]);
-    let run = item_run("r1", ITEM_SPEC, item.base, item.done);
-    with_run_store(root, |store| {
-        store
-            .append(rigger::conductor::STREAM, ExpectedRevision::Any, &run)
-            .unwrap()
-    });
 }
 
 /// Whether `root`'s repository still has [`ITEM`], and still has a tree checked out on it.
@@ -353,6 +359,50 @@ fn reset_runs_closes_a_dead_run_whose_checkin_is_landed_on_its_item() {
         run_rigger_ok(root, &["status", "--line"]).trim(),
         "- . 2/2 units . done"
     );
+}
+
+/// A RESET CLOSES ITS OWN CLONE'S UNITS AND SAYS WHOSE THEY ARE (spec 215): given the dead run of the
+/// clone the reset runs in, alone on the record or its records interleaved with a newer run of
+/// another clone whose units have the same names, when its landed unit is closed, then one record
+/// closes it, naming this clone's run, its path and host and the orchestrator at the terminal.
+#[test]
+fn a_reset_closes_the_unit_of_its_own_clones_run_and_says_whose_it_is() {
+    const OF_ANOTHER: [&str; 4] = ["r2", "/work/b", "host-b", "console"];
+    for beside_another in [false, true] {
+        let dir = project(true, true);
+        let root = dir.path();
+        let ((clone, directory), host) = (clone_at(root), this_host());
+        let ours = ["r1", &clone, &host, "engine"];
+        for (type_, body) in DEAD_RUN {
+            let event = |body: String| Event::new(*type_, body.into_bytes());
+            seed_on_the_run(root, stamped(event(body.to_string()), ours));
+            if beside_another {
+                let theirs = event(body.replace("r1", "r2"));
+                seed_on_the_run(root, stamped(theirs, OF_ANOTHER));
+            }
+        }
+        let scratch = tempfile::tempdir().unwrap();
+        let envs = [("RIGGER_TMPDIR", scratch.path().to_str().unwrap())];
+        let (out, err, ok) = run_rigger_envs(root, &["reset", "--runs"], &envs);
+        assert!(ok, "beside another: {beside_another}; stderr:\n{err}");
+        let tip = git_out(root, &["rev-parse", "rigger/u/checkin"]);
+        assert_eq!(
+            close_lines(&out),
+            [closed_unit_line("checkin", &tip, PROJECT_ITEM)],
+            "beside another: {beside_another}"
+        );
+        let events = read_run_events(root);
+        let by_the_operator = |e: &&Event| {
+            let body: serde_json::Value = serde_json::from_slice(&e.data).unwrap();
+            e.type_ == "UnitIntegrated" && body["by"] == "operator"
+        };
+        let closed: Vec<_> = events.iter().filter(by_the_operator).map(stamps).collect();
+        assert_eq!(
+            closed,
+            [["r1", &clone, &host, &directory].map(Some)],
+            "beside another: {beside_another}"
+        );
+    }
 }
 
 /// Asserts `reset --runs` over [`DEAD_RUN`], with `around` standing, closes the landed
@@ -991,6 +1041,65 @@ fn reset_runs_deletes_an_item_its_done_run_landed_and_keeps_every_other() {
             close_lines(&out),
             Vec::<&str>::new(),
             "{row}: the close records nothing"
+        );
+    }
+}
+
+/// THE ITEM OF A LIVE RUN STAYS (spec 215): given this clone's run of [`ITEM_SPEC`] and a run of another
+/// clone whose unit has the same name, of another spec or of one that names the same item, their
+/// records interleaved, whichever started first, when `rigger reset --runs` runs here, then the item
+/// goes with its tree only where this clone's own run landed the unit; where the other's alone did,
+/// both stay and the line says this run is not done.
+#[test]
+fn reset_runs_keeps_the_item_of_an_open_run_whose_unit_another_clones_run_landed() {
+    const OF_ANOTHER: [&str; 4] = ["r2", "/work/b", "host-b", "console"];
+    let their_specs = ["specs/y.md", ITEM_SPEC];
+    let orders = [(false, false), (false, true), (true, false), (true, true)];
+    let rows = their_specs
+        .into_iter()
+        .flat_map(|spec| orders.map(|order| (spec, order)));
+    for (their_spec, (ours_first, ours_landed)) in rows {
+        let dir = temp_git_project_with_commit();
+        let root = dir.path();
+        git_ok(root, &["checkout", "-q", "-b", "rigger-run"]);
+        init_event_log(root);
+        let scratch = tempfile::tempdir().unwrap();
+        cut_item(root, scratch.path().to_str().unwrap());
+        let ((clone, directory), host) = (clone_at(root), this_host());
+        let ours = ["r1", &clone, &host, &directory];
+        let mut mine = item_run("r1", ITEM_SPEC, "rigger-run", ours_landed).into_iter();
+        let mut theirs = item_run("r2", their_spec, "rigger-run", !ours_landed).into_iter();
+        for _ in 0..3 {
+            let mut pair = [(theirs.next(), OF_ANOTHER), (mine.next(), ours)];
+            if ours_first {
+                pair.reverse();
+            }
+            for (event, whose) in pair {
+                if let Some(event) = event {
+                    seed_on_the_run(root, stamped(event, whose));
+                }
+            }
+        }
+
+        let (_, _, out) = reset_runs_over(
+            root,
+            &[],
+            Around {
+                scratch: Some(scratch.path()),
+                ..QUIET
+            },
+        );
+
+        let line = if ours_landed {
+            item_deleted_line(ITEM, &git_out(root, &["rev-parse", "rigger-run"]))
+        } else {
+            item_kept_line(ITEM, "run r1 is not done")
+        };
+        assert_eq!(
+            (reap_lines(&out), item_and_tree(root)),
+            (vec![line], (!ours_landed, !ours_landed)),
+            "theirs of {their_spec}, this clone's run started first: {ours_first}, landed: \
+             {ours_landed}; stdout:\n{out}"
         );
     }
 }

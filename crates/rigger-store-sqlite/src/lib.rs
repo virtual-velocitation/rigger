@@ -2,8 +2,9 @@
 //! `EventStore` interface, the one SQLite opener every store connection goes through, the write
 //! halves of the run, spawn and progress vocabularies, and the machine-global instance
 //! registry. They know rusqlite, the filesystem, the domain, the user's home directory
-//! (`rigger_process::home_dir`) and whether a registry temp's writer is still alive
-//! (`rigger_process::os_process::start_time`); the root `rigger` crate re-exports every module
+//! (`rigger_process::home_dir`), whether a registry temp's writer is still alive
+//! (`rigger_process::os_process::start_time`) and whether the clone another run was started from still
+//! stands (`rigger_process::host::clone_is_gone`); the root `rigger` crate re-exports every module
 //! under its historical path.
 
 pub mod eventstore;

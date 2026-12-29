@@ -7,6 +7,8 @@ use crate::eventstore::{Error, Event, EventStore, Filter, Position, TypeSelectio
 use crate::retention::PERCEPTION_TYPES;
 
 use super::list::Archive;
+use super::live::{said_run, standing_starts};
+use super::stamp::clone_of;
 use super::{RunStarted, META_RUN_ID, TYPE_RUN_STARTED};
 
 pub mod account;
@@ -16,14 +18,24 @@ pub mod story;
 /// The most events one page of a run's read holds.
 const PAGE: usize = 1024;
 
-/// Where the records of one run lie in the log: from each start that names it to the next start of
-/// any run, as far as the log went when the run was looked for.
+/// Where the records of one run lie in the log, as far as the log went when the run was looked for.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct RunPlace {
-    /// Each start of the run, with the position its records after that start end before.
-    spans: Vec<(Event, Position)>,
-    /// Whether no run started after it.
+    id: String,
+    spans: Vec<Span>,
+    /// Whether no start ended it and its clone stands, so that `rigger reset --runs` moves none of its
+    /// records: it is the newest run of its clone.
     pub latest: bool,
+}
+
+/// A start of a run and where the records after it that are of the run lie.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct Span {
+    start: Event,
+    /// The next start of any run, before which stand the records that say nothing of whose they are.
+    next: Position,
+    /// The position every record of the run after that start ends before.
+    end: Position,
 }
 
 /// One run of the project: what it recorded, in log order from its start, but for perception
@@ -33,36 +45,63 @@ pub struct OpenedRun {
     pub events: Vec<Event>,
     /// What stands of the archive its records were read from beside the log.
     pub archive: Archive,
-    /// Whether it is the project's latest run, whose records are all in the log.
+    /// Whether it is its clone's latest run ([`RunPlace::latest`]), whose records are all in the log.
     pub latest: bool,
 }
 
-/// Where the run `id` lies on `stream`, `None` when no start on it carries that id. A run started
-/// more than once is one run, a later start that does not decode naming it by its stamp, as the
-/// list reads it ([`runs_of`](super::list::runs_of)); an id that is only stamped opens nothing.
-pub fn find_run(store: &dyn EventStore, stream: &str, id: &str) -> Result<Option<RunPlace>, Error> {
+/// Where the run `id` lies on `stream`, `None` when no start on it carries that id; a clone is `gone`
+/// asked by its path and host. A run started more than once is one run, a later start that does not
+/// decode naming it by its stamp, as the list reads it ([`runs_of`](super::list::runs_of)); an id that
+/// is only stamped opens nothing.
+///
+/// Any number of runs are live at once (spec 215), and a record names its run wherever it stands, so a
+/// run's records are looked for as far as the log goes. Only between two starts that name no clone,
+/// from before the stamps, does the second end where the first one's lie.
+pub fn find_run(
+    store: &dyn EventStore,
+    stream: &str,
+    id: &str,
+    gone: impl Fn(&str, &str) -> bool,
+) -> Result<Option<RunPlace>, Error> {
     // The head is read first, so every start up to it is among those read next.
     let end = store.log_head()?.map_or(0, |head| head + 1);
     let mut starts =
         store.read_stream_typed(stream, 0, TypeSelection::Only(&[TYPE_RUN_STARTED]))?;
     starts.retain(|start| start.position < end);
-    let mut carried = false;
-    let mut latest = false;
-    let mut spans = Vec::new();
-    for (at, start) in starts.iter().enumerate() {
-        let named = start.decode::<RunStarted>().map(|started| started.run);
-        carried |= !id.is_empty() && named.as_deref() == Some(id);
-        latest = named
-            .as_ref()
-            .or(start.meta.get(META_RUN_ID))
-            .map(String::as_str)
-            == Some(id);
-        if latest {
-            let next = starts.get(at + 1).map_or(end, |next| next.position);
-            spans.push((start.clone(), next));
-        }
+    let named = |start: &Event| start.decode::<RunStarted>().map(|started| started.run);
+    if id.is_empty()
+        || !starts
+            .iter()
+            .any(|start| named(start).as_deref() == Some(id))
+    {
+        return Ok(None);
     }
-    Ok(carried.then_some(RunPlace { spans, latest }))
+    let is_own = |start: &Event| {
+        let named = named(start).or_else(|| start.meta.get(META_RUN_ID).cloned());
+        named.as_deref() == Some(id)
+    };
+    let position = |start: Option<&Event>| start.map_or(end, |start| start.position);
+    let names_no_clone = |start: &Event| clone_of(start).is_none();
+    let spans = (starts.iter().enumerate())
+        .filter(|(_, start)| is_own(start))
+        .map(|(at, start)| {
+            let after = &starts[at + 1..];
+            let next = after.first();
+            let ends_there = names_no_clone(start) && next.is_some_and(names_no_clone);
+            Span {
+                start: start.clone(),
+                next: position(next),
+                end: match ends_there {
+                    true => position(next),
+                    false => position(after.iter().find(|start| is_own(start))),
+                },
+            }
+        });
+    Ok(Some(RunPlace {
+        id: id.to_string(),
+        spans: spans.collect(),
+        latest: standing_starts(&starts, gone).into_iter().any(is_own),
+    }))
 }
 
 impl OpenedRun {
@@ -77,30 +116,40 @@ impl OpenedRun {
 }
 
 impl RunPlace {
-    /// The run's starts, each with the records after it on `stream` of `store`, the log it was found
-    /// in or the archive beside it, a page at a time and no page past the one that reaches its end.
-    /// Every page is read from the position of a record already in hand, since a store may refuse a
-    /// position that no record holds.
+    /// The run's starts, each with the records after it that are of the run on `stream` of `store`, the
+    /// log it was found in or the archive beside it, a page at a time and no page past the one that
+    /// reaches its end. Every page is read from the position of a record already in hand, since a store
+    /// may refuse a position that no record holds.
     pub fn read(&self, store: &dyn EventStore, stream: &str) -> Result<Vec<Event>, Error> {
         let filter = Filter {
             stream_prefix: Some(stream.to_string()),
         };
         let mut events = Vec::new();
-        for (start, end) in &self.spans {
-            events.push(start.clone());
-            let mut past = start.position;
-            while past + 1 < *end {
+        for span in &self.spans {
+            events.push(span.start.clone());
+            let mut past = span.start.position;
+            while past + 1 < span.end {
                 let page = store.read_all_page(past, &filter, PAGE)?;
                 let Some(last) = page.last() else { break };
                 past = last.position;
                 events.extend(page.into_iter().filter(|e| {
-                    e.position < *end
-                        && e.stream == stream
+                    e.stream == stream
                         && !PERCEPTION_TYPES.contains(&e.type_.as_str())
+                        && self.holds(span, e)
                 }));
             }
         }
         Ok(events)
+    }
+
+    /// Whether `e`, read past the start of `span`, is of this run: a record that says whose it is by the
+    /// run it names, and one that does not by its place.
+    fn holds(&self, span: &Span, e: &Event) -> bool {
+        e.type_ != TYPE_RUN_STARTED
+            && match said_run(e) {
+                Some(said) => e.position < span.end && said == Some(self.id.as_str()),
+                None => e.position < span.next,
+            }
     }
 }
 
@@ -109,11 +158,16 @@ mod tests {
     use super::super::list::runs_of;
     use super::*;
     use crate::test_support::{
-        ev, ev_at, positions_of, run_started, CountedRead, HandBuiltLog, ReadCountingStore,
+        ev, ev_at, of_run, positions_of, run_started, CountedRead, HandBuiltLog, ReadCountingStore,
     };
     use serde_json::json;
 
     const STREAM: &str = "run";
+
+    /// No clone is gone.
+    fn stands(_: &str, _: &str) -> bool {
+        false
+    }
 
     /// A start whose body does not decode, stamped with the run `id`.
     fn unread_start(id: &str) -> Event {
@@ -163,7 +217,7 @@ mod tests {
         ];
         let log = HandBuiltLog::new(STREAM, a_log_of_runs());
         for (id, run) in cases {
-            let found = find_run(&log, STREAM, id).unwrap();
+            let found = find_run(&log, STREAM, id, stands).unwrap();
             let read = found.map(|place| {
                 let events = place.read(&log, STREAM).unwrap();
                 (positions_of(&events), place.latest)
@@ -172,10 +226,58 @@ mod tests {
         }
         let empty = HandBuiltLog::new(STREAM, vec![]);
         assert_eq!(
-            find_run(&empty, STREAM, "r1").unwrap(),
+            find_run(&empty, STREAM, "r1", stands).unwrap(),
             None,
             "an empty log"
         );
+    }
+
+    /// AN OPENED RUN IS THE RECORDS IT APPENDED (spec 215), wherever they stand: given two clones' runs
+    /// live at once after one from before the stamps, their records interleaved, then each run is its
+    /// own records alone, one landing after its clone's next start included, and none of the project's
+    /// own; it reads as its row of the list; and each clone's newest is the latest, but one whose clone
+    /// is gone.
+    #[test]
+    fn an_opened_run_is_the_records_it_appended_among_another_live_runs() {
+        let of_a = |run: &str, event: Event| of_run(event, run, "/work/a");
+        let of_b = |event: Event| of_run(event, "b-1", "/work/b");
+        let landed = |id: &str| of("UnitIntegrated", id);
+        let log = vec![
+            run_started("old", &[]),                   // 1
+            landed("u"),                               // 2
+            of_a("a-1", run_started("a-1", &[])),      // 3
+            of_a("a-1", landed("u")),                  // 4
+            landed("u").with_meta(META_RUN_ID, "old"), // 5, of a run the binary was changed under
+            of_b(run_started("b-1", &[])),             // 6
+            of_a("a-1", landed("v")),                  // 7
+            of_b(landed("u")),                         // 8
+            of_a("", landed("w")),                     // 9, the project's own
+            of_a("a-2", run_started("a-2", &[])),      // 10
+            of_b(landed("v")),                         // 11
+            of_a("a-1", landed("x")),                  // 12
+            of_a("a-2", landed("u")),                  // 13
+        ];
+        let log = HandBuiltLog::new(STREAM, log);
+        let whole = log.read_stream_typed(STREAM, 0, TypeSelection::Except(&[]));
+        let rows = runs_of(&whole.unwrap(), &Archive::Read);
+        // (the id, the positions of its records, whether it is the latest, and once /work/b is gone)
+        let cases: [(&str, &[u64], [bool; 2]); 4] = [
+            ("a-2", &[10, 13], [true, true]),
+            ("b-1", &[6, 8, 11], [true, false]),
+            ("a-1", &[3, 4, 7, 12], [false, false]),
+            ("old", &[1, 2, 5], [false, false]),
+        ];
+        for ((id, positions, latest), row) in cases.into_iter().zip(rows) {
+            let find = |gone: &dyn Fn(&str, &str) -> bool| find_run(&log, STREAM, id, gone);
+            let places = [
+                find(&stands).unwrap().unwrap(),
+                find(&|clone, _| clone == "/work/b").unwrap().unwrap(),
+            ];
+            assert_eq!(places.each_ref().map(|place| place.latest), latest, "{id}");
+            let run = places[0].read(&log, STREAM).unwrap();
+            assert_eq!(positions_of(&run), positions, "{id}");
+            assert_eq!(runs_of(&run, &Archive::Read), [row], "{id}");
+        }
     }
 
     /// THE LATEST RUN IS THE LAST STARTED, whatever its start says: a start that names no run ends
@@ -184,7 +286,7 @@ mod tests {
     fn a_run_is_not_the_latest_once_a_start_that_names_none_follows_it() {
         for (last, latest) in [(of("UnitStarted", "u"), true), (unread_start(""), false)] {
             let log = HandBuiltLog::new(STREAM, vec![run_started("r1", &[]), last.clone()]);
-            let place = find_run(&log, STREAM, "r1").unwrap().unwrap();
+            let place = find_run(&log, STREAM, "r1", stands).unwrap().unwrap();
             assert_eq!(place.latest, latest, "{last:?}");
         }
     }
@@ -202,7 +304,7 @@ mod tests {
         let rows = runs_of(&whole.unwrap(), &Archive::Read);
         // (the id, where its row stands in the list, latest first)
         for (id, at) in [("r3", 0), ("r2", 3), ("r1", 4)] {
-            let place = find_run(&log, STREAM, id).unwrap().unwrap();
+            let place = find_run(&log, STREAM, id, stands).unwrap().unwrap();
             let run = place.read(&log, STREAM).unwrap();
             assert_eq!(runs_of(&run, &Archive::Read), rows[at..=at], "{id}");
         }
@@ -231,7 +333,7 @@ mod tests {
             events.extend((0..3 * PAGE).map(|_| of("UnitStarted", "v")));
             let log = HandBuiltLog::new(STREAM, events);
             let store = ReadCountingStore::new(&log);
-            let place = find_run(&store, STREAM, "r1").unwrap().unwrap();
+            let place = find_run(&store, STREAM, "r1", stands).unwrap().unwrap();
             let read = place.read(&store, STREAM).unwrap();
             let own: Vec<u64> = (2..=2 + records as u64).collect();
             assert_eq!(positions_of(&read), own, "{records}");
@@ -262,7 +364,12 @@ mod tests {
     #[test]
     fn a_run_holds_nothing_recorded_after_it_was_looked_for_nor_of_another_stream() {
         let mut events = vec![run_started("r1", &[]), of("UnitStarted", "u")];
-        let place = find_run(&HandBuiltLog::new(STREAM, events.clone()), STREAM, "r1");
+        let place = find_run(
+            &HandBuiltLog::new(STREAM, events.clone()),
+            STREAM,
+            "r1",
+            stands,
+        );
         let place = place.unwrap().unwrap();
         events.extend([run_started("r2", &[]), of("UnitStarted", "v")]);
         // (the stream the log holds, the positions read of the run)

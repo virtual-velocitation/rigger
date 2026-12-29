@@ -11,10 +11,12 @@ use crate::common;
 use crate::console_page::{dash_over, drive_page, json_at};
 
 use common::cli::{
-    append_run_events, read_run_events, rigger_file, run_rigger_envs, seed_run_events, start_run,
-    temp_project, temp_rigger_project,
+    append_run_events, read_run_events, rigger_file, run_rigger_envs, seed_on_the_run,
+    seed_run_events, start_run, temp_project, temp_rigger_project,
 };
-use common::fixtures::{at, ev, ev_at, unreadable_archive, NOT_A_DATABASE, NOT_A_DATABASE_BYTES};
+use common::fixtures::{
+    at, ev, ev_at, stamped, unreadable_archive, NOT_A_DATABASE, NOT_A_DATABASE_BYTES,
+};
 use common::served::{
     body_of, fetch_served, get_raw, get_raw_reading_runs, header_value, http_probe, split_response,
 };
@@ -192,6 +194,56 @@ fn a_running_dash_lists_its_own_projects_runs_as_they_happen() {
     for target in [RUNS.to_string(), format!("{RUNS}?instance=another")] {
         assert_eq!(listed(&target), both, "{target}");
     }
+}
+
+/// GIVEN two clones' runs live at once on one record (spec 215), their units named alike, WHEN one
+/// running dash is asked for the list as each run's records land among the other's, THEN each row
+/// counts what its own run planned and landed, wherever the other's start stands.
+#[test]
+fn a_running_dash_counts_each_live_run_by_its_own_records() {
+    let project = temp_rigger_project();
+    let root = project.path();
+    let state = tempfile::tempdir().unwrap();
+    let a = |type_: &str, body: &str| {
+        seed_on_the_run(
+            root,
+            stamped(ev(type_, body), ["a", "/work/a", "host-a", "engine"]),
+        );
+    };
+    let b = |type_: &str, body: &str| {
+        seed_on_the_run(
+            root,
+            stamped(ev(type_, body), ["b", "/work/b", "host-b", "console"]),
+        );
+    };
+    a(TYPE_RUN_STARTED, r#"{"run":"a","spec":"specs/1-a.md"}"#);
+    b(TYPE_RUN_STARTED, r#"{"run":"b","spec":"specs/2-b.md"}"#);
+    a("DagRecorded", r#"{"units":["u1","u2"]}"#);
+    b("DagRecorded", r#"{"units":["u1","u2","u3"]}"#);
+
+    let (_dash, served) = dash_over(root, state.path());
+    let assert_landed = |of_b: u64, of_a: u64, when: &str| {
+        let answer = json_at(&served, RUNS);
+        let rows = answer["runs"].as_array().unwrap().iter();
+        let listed: Vec<Value> = rows
+            .map(|run| json!([run["set_out"]["spec"], run["count"]]))
+            .collect();
+        let count =
+            |landed, planned| json!({"kind": "counted", "landed": landed, "planned": planned});
+        let expected = [
+            json!(["specs/2-b.md", count(of_b, 3)]),
+            json!(["specs/1-a.md", count(of_a, 2)]),
+        ];
+        assert_eq!(listed, expected, "{when}");
+    };
+    assert_landed(0, 0, "both planned");
+    a("UnitIntegrated", r#"{"id":"u1"}"#);
+    assert_landed(0, 1, "the earlier run lands a piece");
+    b("UnitIntegrated", r#"{"id":"u1"}"#);
+    a("UnitIntegrated", r#"{"id":"u2"}"#);
+    assert_landed(1, 2, "each lands another");
+    b("UnitFailed", r#"{"id":"u1"}"#);
+    assert_landed(0, 2, "the later run's piece is taken back");
 }
 
 /// GIVEN a project with no run, WHEN its dash is asked for the list, THEN it answers no runs and
@@ -491,7 +543,7 @@ fn the_briefing_says_what_stands_of_the_archive() {
         r#"
         const read = async function(answer){{ asked[asked.length - 1](true, answer); await settle();
           const saw = [note("runsArchive"), rows()[0][2]]; tab("brief"); return saw; }};
-        same(await read({absent}), ["The archive of earlier runs' plans (.rigger/{EPISODE_ARCHIVE}) is not there, so the plans are those the log holds.", ["1 landed, plan not recorded"]], "absent");
+        same(await read({absent}), ["The archive of earlier runs' plans ({EPISODE_ARCHIVE}, beside the event log) is not there, so the plans are those the log holds.", ["1 landed, plan not recorded"]], "absent");
         same(await read({unreadable}), ["The archive of earlier runs' plans could not be read: why <b>not</b>", ["1 landed, plan could not be read"]], "unreadable");
         same(await read({read}), [null, ["1 landed, plan not recorded"]], "read");
         "#,
@@ -667,7 +719,7 @@ fn the_briefing_says_no_runs_yet_or_why_they_could_not_be_read_in_place_of_the_l
     };
     let drive = over_the_lists(&format!(
         r#"
-        const NOT_THERE = "The archive of earlier runs' plans (.rigger/{EPISODE_ARCHIVE}) is not there, so the plans are those the log holds.";
+        const NOT_THERE = "The archive of earlier runs' plans ({EPISODE_ARCHIVE}, beside the event log) is not there, so the plans are those the log holds.";
         const BROKEN = "dash: reading the store failed: <b>why</b>";
         // [the words in the list's place, how many rows the table shows, the archive's note]
         const place = function(){{ return [note("runsNone"), el("runsTable").hidden ? null : rows().length, note("runsArchive")]; }};

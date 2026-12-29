@@ -154,7 +154,7 @@ pub(crate) fn cmd_canary(args: &[String]) -> Res {
     // the SAME namespaced run stream `rigger validate`'s drift advisory folds, so the warning
     // and this trigger can never disagree on what "the model changed" means.
     if if_model_changed {
-        let drift = read_model_drift(&loc.file("events.db"), &identity)?;
+        let drift = read_model_drift(&loc.record(), &identity)?;
         if !drift.changed() {
             println!(
                 "canary: no resolved-model change since the previous run - skipping (run \
@@ -224,8 +224,9 @@ pub(crate) fn cmd_canary(args: &[String]) -> Res {
     if selection.is_sqlite() {
         migrate_identity_at(&loc, None)?;
     }
-    let backend = resolve_store(&selection, &loc.file("events.db"))?;
-    let store = Namespaced::new(backend.as_ref(), &identity);
+    let backend = resolve_store(&selection, &loc.record())?;
+    // A canary is no run, whatever is live here: its records name this clone and its orchestrator.
+    let store = Namespaced::new(backend.as_ref(), &identity).stamped(Some(clone_stamp(&loc)));
     let driver = cli::Driver {
         containment: session_containment().clone(),
         ..Default::default()
@@ -302,7 +303,7 @@ pub(crate) fn cmd_playbooks(args: &[String]) -> Res {
     if selection.is_sqlite() {
         migrate_identity_at(&loc, None)?;
     }
-    let db = loc.file("events.db");
+    let db = loc.record();
     let events = if !selection.log_absent(&db) {
         let backend = resolve_store(&selection, &db)?;
         let store = Namespaced::new(backend.as_ref(), &loc.identity_in(&site)?);

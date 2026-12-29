@@ -29,7 +29,7 @@ impl RunCtx<'_> {
 
     /// Every run's lifecycle events, read by type ([`crate::run::read::ADOPTION_TYPES`]): the
     /// history the cross-run criterion reads ([`prior_criterion_unit`], [`recorded_adoption`],
-    /// [`landed_criterion_unit`]) fold, and never a prior run's other events (spec 101).
+    /// [`criterion_landings`]) fold, and never a prior run's other events (spec 101).
     pub(super) fn read_lifecycle(&self) -> Result<Vec<Event>, Error> {
         self.deps
             .store
@@ -42,8 +42,8 @@ impl RunCtx<'_> {
     }
 
     /// Land stage `st` with no spawn when an earlier run of this run's spec already integrated
-    /// its criterion ([`landed_criterion_unit`]) and every commit of that attempt is on the
-    /// branch this run integrates into ([`on_run_branch`]): record its `UnitStarted` and a
+    /// its criterion and every commit of that attempt is on the branch this run integrates into
+    /// ([`Self::landing_on_run_branch`]): record its `UnitStarted` and a
     /// `UnitIntegrated` whose commit is [`REVIEW_ONLY_NO_ARTIFACT`] - no worktree, implementer,
     /// gates, review or merge, the way a producer stage integrates - and whose `landed_from`
     /// names the earlier unit, its run, this run's spec path and that unit's commit, which a
@@ -66,12 +66,10 @@ impl RunCtx<'_> {
             *lifecycle = Some(self.read_lifecycle()?);
         }
         let events = lifecycle.as_deref().unwrap_or_default();
-        let Some(landed) = landed_criterion_unit(events, &st.criterion_id, &st.name) else {
+        let own = crate::run::live::records_of(events, &self.run_id);
+        let Some(landed) = self.landing_on_run_branch(events, &own, st) else {
             return Ok(false);
         };
-        if !on_run_branch(&self.deps.repo, &landed.commits) {
-            return Ok(false);
-        }
         let name = st.name.as_str();
         self.emit_keyed_together(vec![
             (
@@ -88,7 +86,7 @@ impl RunCtx<'_> {
                     "landed_from": {
                         "unit": landed.unit,
                         "run": landed.run,
-                        "spec": crate::run::current_run_spec_path(events),
+                        "spec": crate::run::current_run_spec_path(&own),
                         "commit": landed.commits.last(),
                     },
                 }),
@@ -97,10 +95,25 @@ impl RunCtx<'_> {
         Ok(true)
     }
 
+    /// The newest landing of `st`'s criterion by an earlier run of this run's spec
+    /// ([`criterion_landings`]), this clone's or another's, whose every commit is on the branch this
+    /// run integrates into ([`on_run_branch`]): what a unit lands on with no spawn, and what no older
+    /// abandoned work is adopted over.
+    fn landing_on_run_branch(
+        &self,
+        events: &[Event],
+        own: &[Event],
+        st: &Stage,
+    ) -> Option<LandedCriterion> {
+        criterion_landings(events, own, &st.criterion_id, &st.name)
+            .into_iter()
+            .find(|landing| on_run_branch(&self.deps.repo, &landing.commits))
+    }
+
     /// ADOPTION KEYS ON THE CRITERION (spec 88, decided; round 4 corrects the crash
     /// durability per operator ruling
     /// `op-u88c2-round-4-adoption-keys-corrected-escalated-baselines-are-always-
-    /// candidates`): look across the WHOLE event log for a prior unit
+    /// candidates`): look across every run on the log for a prior unit of this clone
     /// ([`prior_criterion_unit`]) that served the SAME (spec, criterion) as this unit
     /// (`st.criterion_id`) and has not integrated - regardless of the planner's slug, so
     /// a fresh run's differently-named unit still continues a prior run's abandoned
@@ -241,6 +254,12 @@ impl RunCtx<'_> {
     /// below: a branch [`branch_owner`] shows last started under another spec is that run's
     /// work, and the stage starts off HEAD rather than have its gates judge a stale tree.
     ///
+    /// ANOTHER CLONE'S RECORDS DECIDE NOTHING HERE (spec 215): on a record several clones share, whose
+    /// this unit's branch is, what was adopted and what was set aside are read from the records of
+    /// this run's clone ([`is_of_this_clone`]), and which spec this run is of from the run's own. The
+    /// one exception is a landing: a criterion any clone's run landed on this run's branch is settled,
+    /// so no older work is adopted over it ([`Self::landing_on_run_branch`]).
+    ///
     /// A GROUP'S LANES GO THE SAME WAY: a group left waiting on a question, or cut off, leaves a
     /// branch for each lane past its first, which no start records. Where the earlier unit of this
     /// name is foreign its lanes are set aside ([`worktree::set_lanes_aside`]), its own branch
@@ -272,15 +291,20 @@ impl RunCtx<'_> {
         // from an earlier run is adopted), so it reads every run's LIFECYCLE events by type -
         // the only ones its rules consult - and never a prior run's other events (spec 101).
         let events = self.read_lifecycle()?;
-        let spec = current_run_spec(&events);
-        let owner = branch_owner(&events, &st.name);
+        let own = crate::run::live::records_of(&events, &self.run_id);
+        let spec = current_run_spec(&own);
+        // What this clone's runs recorded: a branch, an adoption and a quarantine ref stand in one
+        // clone's repository, so no other clone's record says whose this one's are.
+        let mut here = events.clone();
+        here.retain(|e| is_of_this_clone(e, &own));
+        let owner = branch_owner(&here, &st.name);
         let foreign = branch_is_foreign(&owner, &st.criterion_id, &spec);
         if foreign {
             git_step(worktree::set_lanes_aside(&self.deps.repo, &lanes))?;
         }
         if serves_criterion {
             if let Some((prior, tip, prior_spec)) =
-                recorded_adoption(&events, &st.name, &st.criterion_id, &spec)
+                recorded_adoption(&here, &st.name, &st.criterion_id, &spec)
             {
                 if !git_step(worktree::branch_present(&self.deps.repo, &branch))? {
                     git_step(Worktree::create_branch_at(&self.deps.repo, &branch, &tip))?;
@@ -366,14 +390,17 @@ impl RunCtx<'_> {
         // No branch of this name and no adoption of this exact triple: a kept ref of this
         // name is no lineage this unit continues, so it is set aside as above.
         git_step(worktree::set_kept_aside(&self.deps.repo, &branch))?;
-        let Some(prior) = prior_criterion_unit(&events, &st.criterion_id, &st.name) else {
+        if self.landing_on_run_branch(&events, &own, st).is_some() {
+            return Ok(None);
+        }
+        let Some(prior) = prior_criterion_unit(&events, &own, &st.criterion_id, &st.name) else {
             return Ok(None);
         };
         let prior_branch = unit_branch(&prior);
         let tip = if git_step(worktree::branch_present(&self.deps.repo, &prior_branch))? {
             git_step(worktree::branch_tip(&self.deps.repo, &prior_branch))?
         } else if let Some((quarantine, recorded)) =
-            quarantined_branch(&events, &prior, &st.criterion_id, &spec)
+            quarantined_branch(&here, &prior, &st.criterion_id, &spec)
         {
             // The candidate's canonical branch was moved aside by a LATER, unrelated
             // slug collision (the quarantine path above) - the durable record proves

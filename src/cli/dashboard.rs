@@ -3,6 +3,7 @@ use rigger_domain::code_view::{Tests, ViewFilter};
 use rigger_domain::composed::{Label, WholeMemo};
 use rigger_domain::run::list::read_runs;
 use rigger_domain::run::opened::{find_run, OpenedRun, RunPlace};
+use rigger_process::host::clone_is_gone;
 use std::sync::Arc;
 
 /// Env override (milliseconds) for the self-reap watcher's poll interval (spec 39, criterion 3),
@@ -63,7 +64,7 @@ pub(crate) fn cmd_dash(args: &[String]) -> Res {
     // worktree, the root's own.
     let site = Site::here();
     let (loc, _selection) = store_to_read_in(&site)?;
-    let events_db = loc.file("events.db");
+    let events_db = loc.record();
     let graph_db = loc.file("graph.db");
     let progress_db = loc.file("progress.db");
     let identity = loc.identity()?;
@@ -287,10 +288,12 @@ pub(crate) fn cmd_dash(args: &[String]) -> Res {
     // empty state for a since-gone selector (an empty store renders empty, never an error).
     let provider = {
         let registry_dir = registry_dir.clone();
+        let clone = clone_stamp(&loc);
         move |instance: Option<&str>| -> Result<dash::DashInputs, String> {
             match dash_resolve_attach(instance, registry_dir.as_deref()) {
                 DashAttach::Local => {
-                    let read = dash_read_run(&events_db, &identity).map_err(|e| e.to_string())?;
+                    let read =
+                        dash_read_run(&events_db, &identity, &clone).map_err(|e| e.to_string())?;
                     let (events, run_id) = runscope::read::current_of(&read);
                     let progress = dash_read_progress(&progress_db, &identity, &run_id);
                     let liveness = dash_read_liveness(&events, &scratch_root, &run_id);
@@ -594,10 +597,10 @@ fn exit_once_stdin_closes() {
 }
 
 /// What the log of questions says of `read`'s current run: the pieces waiting for a question
-/// that holds them or going on with its answer, and the records of questions from before the run (spec 202), and the open
-/// questions about its spec, for the dash's one place that says a run is ready to merge (spec 201).
-/// `read` is a project's run with the questions of every earlier run, and `root` that project's
-/// root.
+/// that holds them or going on with its answer, and the records of questions of every other run (spec
+/// 202), and the open questions about its spec, for the dash's one place that says a run is ready to
+/// merge (spec 201). `read` is a project's run with the questions of every other run, and `root` that
+/// project's root.
 fn dash_questions(read: Vec<Event>, root: String) -> dash::Questions {
     dash::Questions {
         waiting: rigger::questions::waiting(&read),
@@ -606,13 +609,15 @@ fn dash_questions(read: Vec<Event>, root: String) -> dash::Questions {
     }
 }
 
-/// Read this project's run from `events_db` under `identity` with the questions of every earlier run
+/// Read the run of the clone `clone` names, the one the dash was started from, from `events_db` under
+/// `identity`, whichever other clone's run is newer (spec 215), with the questions of every other run
 /// ([`runscope::read::read_run_with_questions`], spec 206) and none of those runs' other records. An
 /// absent db is an empty run and NO file is created (the guard precedes [`Store::open`], which would
 /// otherwise fabricate one).
 fn dash_read_run(
     events_db: &str,
     identity: &str,
+    clone: &Stamp,
 ) -> Result<Vec<Event>, Box<dyn std::error::Error>> {
     // Resolve WHICH backend through the one authority, and SURFACE a genuine selection failure
     // (an unreadable `.rigger/store.conn`, an unreadable/malformed `workflow.yml`, an invalid
@@ -622,13 +627,15 @@ fn dash_read_run(
     // different-user / permission edge §48 contemplates), so the dashboard read reports an empty run
     // against a live server (d-u2rr-observer-selection-loud, spec-19c loud-failure-surfacing).
     let sel = store_selection(None, None)?;
-    Ok(with_project_store(events_db, identity, &sel, |store| {
-        runscope::read::read_run_with_questions(store, conductor::STREAM)
-    })?
-    .unwrap_or_default())
+    let read =
+        |store: &dyn EventStore| runscope::read::read_run_with_questions(store, conductor::STREAM);
+    Ok(
+        with_project_store(events_db, identity, &sel, Some(clone.clone()), read)?
+            .unwrap_or_default(),
+    )
 }
 
-/// Every run of this project, for the console's list (spec 212): the records the list folds, by
+/// Every run of this project, whichever clone's, for the console's list (spec 212): the records the list folds, by
 /// type, from the log at `events_db` under `identity` and from the episode archive beside it, whose
 /// state the list says. An archive that cannot be read leaves the list what the log holds. An
 /// absent log is no runs, and no file is created ([`with_project_store`]).
@@ -638,12 +645,12 @@ fn dash_read_runs(
 ) -> Result<dash::RunsView, Box<dyn std::error::Error>> {
     let sel = store_selection(None, None)?;
     let read = |store: &dyn EventStore| read_runs(store, conductor::STREAM);
-    let live = with_project_store(events_db, identity, &sel, read)?.unwrap_or_default();
+    let live = with_project_store(events_db, identity, &sel, None, read)?.unwrap_or_default();
     let (events, archive) = joined_with_archive(events_db, &sel, live, read);
     Ok(dash::RunsView::of(&events, archive))
 }
 
-/// The run `id` of this project (spec 301), `None` when it has none: its records from the log at
+/// The run `id` of this project, whichever clone's (spec 301), `None` when it has none: its records from the log at
 /// `events_db` under `identity`, joined with those the episode archive beside it holds, as
 /// [`dash_read_runs`] joins the list's, and nothing of any other run ([`RunPlace::read`]).
 fn dash_read_opened_run(
@@ -653,8 +660,8 @@ fn dash_read_opened_run(
 ) -> Result<Option<OpenedRun>, Box<dyn std::error::Error>> {
     let sel = store_selection(None, None)?;
     let read = |store: &dyn EventStore, place: &RunPlace| place.read(store, conductor::STREAM);
-    let found = with_project_store(events_db, identity, &sel, |store| {
-        let place = find_run(store, conductor::STREAM, id)?;
+    let found = with_project_store(events_db, identity, &sel, None, |store| {
+        let place = find_run(store, conductor::STREAM, id, clone_is_gone)?;
         place
             .map(|place| Ok((read(store, &place)?, place)))
             .transpose()
@@ -942,15 +949,15 @@ fn instance_rigger_dir(inst: &rigger::registry::Instance) -> PathBuf {
     Path::new(&inst.root).join(RIGGER_DIR)
 }
 
-/// Read a registered instance's run ([`runscope::read::read_run_with_questions`]), read-only (spec
-/// 50, criterion 3). A Local instance is opened directly as sqlite at its registered log path; a Shared instance
+/// Read a registered instance's run ([`runscope::read::read_run_with_questions`]), that of the clone at
+/// its root whichever other clone's is newer (spec 215), read-only (spec 50, criterion 3). A Local instance is opened directly as sqlite at its registered log path; a Shared instance
 /// resolves its connection through the store-resolution authority at the instance's OWN `.rigger`
 /// (the same config that lets a worker report to that shared store lets the dash read it), read
 /// under the instance's namespace identity. Best-effort: an absent, unreachable, or unreadable
 /// store degrades to an empty run - "an empty store renders an empty state, never an error" -
 /// because the selected instance is discovery metadata, not a source of truth.
 ///
-/// Read an instance's `run` stream from an embedded sqlite event log at `path`, READ-ONLY: an
+/// Read the run of the clone `clone` names from an embedded sqlite event log at `path`, READ-ONLY: an
 /// ABSENT file degrades to an empty run (`Ok(Vec::new())`) rather than opening it, because
 /// [`open_sqlite_store`] -> [`Store::open`] CREATES the file AND its schema, and a dash attach is a
 /// read-only projection that MUST NEVER write a store under a foreign project (spec 50, the
@@ -960,20 +967,20 @@ fn instance_rigger_dir(inst: &rigger::registry::Instance) -> PathBuf {
 fn dash_read_sqlite_stream_readonly(
     path: &str,
     project: &str,
+    clone: Stamp,
 ) -> Result<Vec<Event>, Box<dyn std::error::Error>> {
-    Ok(
-        with_project_store(path, project, &StoreSelection::Sqlite, |store| {
-            runscope::read::read_run_with_questions(store, conductor::STREAM)
-        })?
-        .unwrap_or_default(),
-    )
+    let read =
+        |store: &dyn EventStore| runscope::read::read_run_with_questions(store, conductor::STREAM);
+    let sqlite = StoreSelection::Sqlite;
+    Ok(with_project_store(path, project, &sqlite, Some(clone), read)?.unwrap_or_default())
 }
 
 fn dash_attach_run(inst: &rigger::registry::Instance) -> Vec<Event> {
     let read = || -> Result<Vec<Event>, Box<dyn std::error::Error>> {
+        let clone = clone_stamp(&StoreLocation::at(instance_rigger_dir(inst)));
         let all = match &inst.store {
             rigger::registry::StoreIdentity::Local { path } => {
-                dash_read_sqlite_stream_readonly(path, &inst.project)?
+                dash_read_sqlite_stream_readonly(path, &inst.project, clone)?
             }
             rigger::registry::StoreIdentity::Shared { .. } => {
                 let rigger_dir = instance_rigger_dir(inst);
@@ -983,8 +990,9 @@ fn dash_attach_run(inst: &rigger::registry::Instance) -> Vec<Event> {
                 // store. The instance's own secret file / committed choice (rungs 3-4) is the
                 // authority for reading THAT instance (adv-u50c3-uphold-sdet-env-precedence).
                 let sel = store_selection_at(None, None, None, &rigger_dir)?;
-                let events_db = rigger_dir.join("events.db");
-                let events_db_path = events_db.to_string_lossy();
+                let events_db_path = StoreLocation::at(rigger_dir.clone())
+                    .on_its_record(&rigger_dir, &sel)?
+                    .record();
                 match sel {
                     // The instance registered as Shared but its own config no longer resolves a
                     // server (its secret file / config is gone): a Sqlite DEGRADE. Guard existence
@@ -992,11 +1000,12 @@ fn dash_attach_run(inst: &rigger::registry::Instance) -> Vec<Event> {
                     // store, so an absent `events.db` renders an empty run, never a phantom store
                     // file written under a foreign project (adv-u50c3-shared-attach-creates-phantom-store).
                     StoreSelection::Sqlite => {
-                        dash_read_sqlite_stream_readonly(&events_db_path, &inst.project)?
+                        dash_read_sqlite_stream_readonly(&events_db_path, &inst.project, clone)?
                     }
                     StoreSelection::Server(_) => {
                         let backend = resolve_store(&sel, &events_db_path)?;
-                        let store = Namespaced::new(backend.as_ref(), &inst.project);
+                        let store =
+                            Namespaced::new(backend.as_ref(), &inst.project).stamped(Some(clone));
                         runscope::read::read_run_with_questions(&store, conductor::STREAM)?
                     }
                 }
@@ -1116,7 +1125,11 @@ pub(crate) fn cmd_mcp(args: &[String]) -> Res {
             .is_some()
             .then(|| Store::open(&loc.file("progress.db")))
             .transpose()?;
-        let prog_store = prog_backend.as_ref().map(|b| Namespaced::new(b, &identity));
+        let stamp = handed_stamp();
+        let run = stamp.as_ref().and_then(Stamp::run).map(String::from);
+        let prog_store = prog_backend
+            .as_ref()
+            .map(|b| Namespaced::new(b, &identity).stamped(stamp));
         let scratch_root = if spawn.is_some() {
             let repo = loc.repo_root();
             if repo.is_empty() {
@@ -1131,6 +1144,7 @@ pub(crate) fn cmd_mcp(args: &[String]) -> Res {
         let tree = site.tree()?;
         let lookup = rigger::lookup::TreeLookup::new(tree.clone(), tree_source(&site, &tree)?);
         let mut server = mcpserver::Server::new(store, conductor::STREAM)
+            .with_gone(clone_is_gone)
             .with_graph(&graph)
             .with_context(&context)
             .with_lookup(&lookup);
@@ -1142,7 +1156,7 @@ pub(crate) fn cmd_mcp(args: &[String]) -> Res {
             server = server.with_progress(ps, &scratch_root);
         }
         if let Some(id) = spawn {
-            server = server.with_spawn(id);
+            server = server.with_spawn(id).with_run(run.as_deref());
         }
         server.run(std::io::stdin().lock(), std::io::stdout().lock())?;
         Ok(())

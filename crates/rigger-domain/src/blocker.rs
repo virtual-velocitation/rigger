@@ -294,7 +294,7 @@ mod tests {
 
     /// [`from_state`] over what the read `events` projects and says waits.
     fn from_events(events: &[Event], max: u32) -> Result<Vec<Blocker>, serde_json::Error> {
-        let run = ledger::project(crate::run::current_run(events))?;
+        let run = ledger::project(&crate::run::current_run(events))?;
         Ok(from_state(&run, max, &questions::waiting(events)))
     }
 

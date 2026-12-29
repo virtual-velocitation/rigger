@@ -315,7 +315,7 @@ fn an_open_run_shows_its_short_account() {
     };
     let kept = "The archive of earlier runs' checks, holds and plans ";
     let gone = format!(
-        "{kept}(.rigger/{EPISODE_ARCHIVE}) is not there, so this shows what the log holds."
+        "{kept}({EPISODE_ARCHIVE}, beside the event log) is not there, so this shows what the log holds."
     );
     let broken = format!("{kept}could not be read: why <b>not</b>");
     let not_recorded = "The plan is not recorded";

@@ -423,7 +423,7 @@ fn print_orientation() {
 ///
 /// - `.claude`: the machine-local Claude Code install.
 /// - `.rigger/*.db`, `.rigger/*.db-wal`, `.rigger/*.db-shm`: a store (the event log, the episode
-///   archive `rigger reset --runs` moves earlier runs' episodes to, the graph, the progress store)
+///   archive `rigger reset --runs` moves ended runs' episodes to, the graph, the progress store)
 ///   and its write-ahead log and shared memory.
 /// - `.rigger/*.db.*`: a store file's sidecar, named `<store file>.<role>` (the graph's rebuild
 ///   shadow `graph.db.rebuild` and swap copy `graph.db.pruned`), and the sidecar's own
@@ -435,8 +435,8 @@ fn print_orientation() {
 ///   rewrites.
 /// - `.rigger/keeper.out`: the lines a session's keeper appends when it could not tell its driver
 ///   what its end left running, which `rigger status` and `rigger reset --runs` print and remove.
-/// - `.rigger/store.conn`: the store resolver's secret file, which carries the connection
-///   string's credentials, so they never ride a commit.
+/// - `.rigger/store.conn`: the file that names this machine's record, a server's connection string
+///   with its credentials or a local path, so neither rides a commit.
 /// - `.rigger/store`: the code store's snapshots and facts memo, a projection of the tree each
 ///   graph read rewrites.
 /// - `.rigger/*.bak-*`: a store file's backup, named `<store file>.bak-<suffix>`.
@@ -1210,12 +1210,14 @@ const REBUILD_BATCH: usize = 10_000;
 /// A NEW rebuild - one whose pay starts a fresh shadow and folds the log from its start
 /// ([`Projector::rebuild_starts_fresh`]): a cause owed beside no standing shadow, a swapped-in
 /// tail standing or not, or a standing shadow that is not resumable, an older-rule binary's among
-/// them - is refused while the run is live (spec 124): through `refuse_if_live`, the live-run
-/// refusal `rigger reset --derived` has, over the log the rebuild reads, this project's `.rigger`
+/// them - is refused while the run is live, a driver of this clone's at work on it (spec 124): through
+/// `refuse_if_live`, over the log the rebuild reads, this project's `.rigger`
 /// and its store selection, with the scratch configuration, registry and clock
 /// [`ResetEnv::resolve`] reads only once such a rebuild is owed. Setup then fails with
 /// [`live_run_rebuild_refusal`]'s text, offering no override, and otherwise holds the step lock the
-/// probe took, making `.rigger/step.lock` where none stands, until the rebuild returns. Resuming a
+/// probe took, making `.rigger/step.lock` where none stands, until the rebuild returns. `graph.db`
+/// is this clone's own, so another clone's driver on a record they share holds back no rebuild:
+/// what it records meanwhile is folded with the rest of the log. Resuming a
 /// resumable shadow, cause or not, and finishing a tail no cause is owed beside are exempt and run
 /// beside a live run, and a `graph.db` whose pay starts no fresh shadow reads no liveness.
 ///
@@ -1244,7 +1246,7 @@ fn rebuild_owed_graph(
     let project = loc.identity_in(site)?;
     let graph_error = |e: rigger::eventstore::Error| contextgraph::Error(e.to_string());
     // A NEW rebuild - one whose pay starts a fresh shadow - is refused while the run is live (spec
-    // 124): the live-run refusal `rigger reset --derived` has, over this store's log, its scratch
+    // 124), by the signals of a driver of this clone's at work, over this store's log, its scratch
     // configuration, registry and clock read only once the pay would start one, so a setup whose
     // pay starts none reads none of them.
     let refuse = |log: &dyn EventStore| {
@@ -1253,6 +1255,7 @@ fn rebuild_owed_graph(
             selection,
             &ResetEnv::resolve(loc)?,
             log,
+            DriversOf::ThisClone,
             live_run_rebuild_refusal,
         )
     };
@@ -1263,7 +1266,7 @@ fn rebuild_owed_graph(
         sqlite @ StoreSelection::Sqlite => {
             // A project with no run recorded has no log file: its log is read as the empty one it
             // is, so setup never makes `events.db`.
-            let events_db = loc.file("events.db");
+            let events_db = loc.record();
             let store = open_sqlite_store(sqlite.log_file(&events_db))?;
             let prefix = Namespaced::prefix_for(&project);
             let identity = rigger::ingest::derived_index_identity();
@@ -1312,6 +1315,7 @@ fn rebuild_owed_graph(
                     selection,
                     &ResetEnv::resolve(loc)?,
                     &log,
+                    DriversOf::EveryClone,
                     live_run_delete_refusal,
                 )
             };
@@ -1330,7 +1334,7 @@ fn rebuild_owed_graph(
         // taken on the server's clock, not this host's, so the seeding is handed none: the
         // server's skew moves nothing, and every position the file misses counts old.
         selection => {
-            let backend = resolve_store(selection, &loc.file("events.db"))?;
+            let backend = resolve_store(selection, &loc.record())?;
             let store = Namespaced::new(backend.as_ref(), &project);
             let mut positions =
                 contextgraph::sqlite::stream_positions(&store, conductor::STREAM, REBUILD_BATCH);
@@ -1453,12 +1457,14 @@ struct SeedingReads<'r, 's> {
 }
 
 /// The live-run refusal a new rebuild of `graph.db` meets: [`refuse_if_live`] over the log it is
-/// handed, answering the step lock its probe took, still held, or the refusal.
+/// handed, counting this clone's own driver alone, answering the step lock its probe took, still
+/// held, or the refusal.
 type LiveRunRefusal<'a> =
     dyn Fn(&dyn EventStore) -> Result<Option<HeldLock>, Box<dyn std::error::Error>> + 'a;
 
 /// The refusal `rigger setup` fails with when a new rebuild of `graph.db` is owed while the run is
-/// live (spec 124, CATCH-UP LINES), `reasons` being what the live-writer probe names, joined. It
+/// live, this clone's own driver at work (spec 124, CATCH-UP LINES), `reasons` being what the
+/// live-writer probe names, joined. It
 /// offers no override: `--force-live` is `rigger reset --derived`'s alone.
 fn live_run_rebuild_refusal(reasons: &str) -> String {
     format!(

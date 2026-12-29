@@ -10760,7 +10760,7 @@ mod tests {
         let events = run_log(&store);
         let scoped = crate::run::current_run(&events);
 
-        assert_eq!(spawn_fence(scoped, "reused-slug"), SpawnFence::NoSpawn);
+        assert_eq!(spawn_fence(&scoped, "reused-slug"), SpawnFence::NoSpawn);
     }
 
     /// A `SpawnRequested` event for `unit`, unanswered - the shape `spawn_fence` reads as

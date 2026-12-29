@@ -21,6 +21,7 @@ use common::git::run_git;
 use common::served::http_probe;
 
 use common::cli::build_report_lines;
+use common::cli::edit_worker_prompt;
 use common::cli::graph_node_ids;
 use common::cli::path_without;
 use common::cli::pin_identity;
@@ -7613,8 +7614,8 @@ const HOLD_REASON: &str = "pausing for a deploy";
 /// What `rigger hold` refuses a malformed argv with.
 const HOLD_USAGE: &str = "rigger: hold: usage: rigger hold --reason <text>\n";
 
-/// What `rigger hold` refuses a store with no run started with.
-const NO_RUN_STARTED: &str = "rigger: hold: no run is live: no run has started\n";
+/// What `rigger hold` refuses in a clone that has started no run with.
+const NO_RUN_STARTED: &str = "rigger: hold: no run is live: this clone has started no run\n";
 
 /// What `rigger release` says on a run with no hold open.
 const NOTHING_TO_RELEASE: &str = "nothing to release: no hold is open\n";
@@ -9618,6 +9619,202 @@ fn an_answer_brings_its_run_back_or_says_why_it_starts_nothing_and_what_will() {
         Vec::<serde_json::Value>::new(),
         "nothing is granted"
     );
+}
+
+/// AN ANSWER STARTS NOTHING OF ANOTHER CLONE'S (spec 215): given this clone's run, whose driver died,
+/// and another clone's live run on the same record, begun after it or before it, each with a unit
+/// `solo`, the other's waiting for its question under a hold, when a person here answers that question,
+/// then the answer alone is recorded, no hold is released, no driver is relaunched, this clone's own
+/// dead one included, and whoever answered is told whose the piece is and what sets it going there.
+#[test]
+fn an_answer_to_another_clones_question_records_the_answer_and_starts_nothing() {
+    use common::cli::{clone_at, read_run_events, seed_on_the_run, stamps, this_host};
+    use common::fixtures::{
+        a_harm, a_question, answering, claiming, decision, ev_value, raising, run_held_event,
+        stamped, waiting_hold,
+    };
+    use serde_json::json;
+    let start = |whose: [&str; 4]| {
+        let body = json!({"run": whose[0], "criteria": []});
+        stamped(ev_value("RunStarted", body), whose)
+    };
+    for theirs_is_newest in [true, false] {
+        let (dir, record, own) = a_project_whose_driver_died();
+        let root = dir.path();
+        let theirs = common::fixtures::OF_B;
+        let of_solo = |type_: &str| ev_value(type_, json!({"id": "solo"}));
+        let claim = decision(claiming("c-1", "q-1", a_harm()));
+        let waits = [
+            of_solo("UnitStarted"),
+            decision(raising("q-1", "wait?", &a_question())),
+            claim.with_meta(rigger::spawn::META_SPAWN, "solo/implementer#0"),
+            of_solo("UnitEscalated"),
+            run_held_event(&waiting_hold("q-1 (holds solo)", "")),
+        ];
+        seed_on_the_run(root, start(theirs));
+        for event in waits {
+            seed_on_the_run(root, stamped(event, theirs));
+        }
+        let mut ours = own;
+        if !theirs_is_newest {
+            ours = "run-a2".to_string();
+            let (clone, host) = (clone_at(root).0, this_host());
+            seed_on_the_run(root, start([&ours, &clone, &host, "engine"]));
+        }
+        let before = read_run_events(root).len();
+        let answer = answering("a-1", "q-1", "go on").to_string();
+        let answered = invoke_over_record(root, &record, &["emit", "DecisionMade", &answer], &[]);
+        let told = "the answer to q-1 is taken: claim c-1 is on solo of run run-b in the clone \
+                    /work/b: nothing here sets it going, and while that run is live its own \
+                    driver does, after `rigger release` there if the run is held";
+        assert_eq!(answered.out.lines().last(), Some(told), "{}", answered.err);
+        assert_eq!(
+            (answered.relaunches, &*answered.err, answered.left),
+            (vec![], "", record),
+            "theirs is newest: {theirs_is_newest}"
+        );
+        let left = read_run_events(root).split_off(before);
+        let left: Vec<_> = (left.iter())
+            .map(|event| (&*event.type_, stamps(event)[0]))
+            .collect();
+        assert_eq!(left, [("DecisionMade", Some(&*ours))]);
+    }
+}
+
+/// AN ANSWER GIVEN IN ANOTHER CLONE SETS THIS CLONE'S PIECE GOING HERE (spec 215): given this clone's
+/// run, held with `solo` waiting for its question, when the answer lands from another clone, on whose
+/// own newer run a unit `solo` is at work, then this clone reads the piece as answered and by whom, its
+/// release brings its own run back, and that run builds `solo` once more and lands it, charged nothing.
+#[cfg(unix)]
+#[test]
+fn an_answer_from_another_clone_sets_this_clones_piece_going_at_its_own_driver() {
+    use common::cli::{current_run_id_of, read_run_events, seed_on_the_run, stamps};
+    use common::fixtures::{a_harm, claiming, waiting_hold, QUESTION_ID};
+    use rigger::ledger::{TYPE_UNIT_FAILED, TYPE_UNIT_INTEGRATED};
+    let project = reviewed_solo_project(1, "true");
+    let root = project.path();
+    let claim = [claiming("c-up", QUESTION_ID, a_harm())];
+    let arms = solo_arms(
+        &[
+            claiming_arm("solo/implementer#0", &claim, &writes_work()),
+            builder_arm("solo/implementer#1", ":"),
+            reviewed_arms(1, r#"{"verdict":"approve"}"#),
+        ]
+        .concat(),
+    );
+    let scratch = tempfile::tempdir().unwrap();
+    let (out, err, ok, _fake) = run_on_arms(root, &["run"], scratch.path(), &arms);
+    let hold = waiting_hold("q-x (holds solo)", "");
+    let shown = format!("waiting-for-answers - {}", hold.action);
+    let ran = (ok, how_the_run_ended(&out).join("\n"), err);
+    let record = ends_held_for(root, ran, "the orchestrator", &shown, &[hold]);
+    let run = current_run_id_of(root).unwrap();
+
+    for event in an_answer_from_another_clone() {
+        seed_on_the_run(root, event);
+    }
+    let status = run_rigger_ok(root, &["status"]);
+    let line = "  solo: handed back for question q-x (left: none), answered by no name given (q-x)";
+    assert!(status.lines().any(|shown| shown == line), "{status}");
+
+    let released = invoke_over_record(root, &record, &["release"], &[]);
+    assert_eq!(released.relaunches, [relaunch_line(&record)]);
+    let args = ["run", "--adopt", &run];
+    let (out, err, ok, _fake) = run_on_arms(root, &args, scratch.path(), &arms);
+    let output = format!("stderr:\n{err}\nstdout:\n{out}");
+    assert!(ok, "{output}");
+    let ended: Vec<_> = (read_run_events(root).iter())
+        .filter(|event| [TYPE_UNIT_INTEGRATED, TYPE_UNIT_FAILED].contains(&&*event.type_))
+        .map(|event| (event.type_.clone(), stamps(event)[0].map(String::from)))
+        .collect();
+    let landed = (TYPE_UNIT_INTEGRATED.to_string(), Some(run));
+    assert_eq!(ended, [landed], "{output}");
+}
+
+/// What another clone records as it begins its run, a unit `solo` at work in it, and answers the
+/// question [`QUESTION_ID`](common::fixtures::QUESTION_ID) from there.
+#[cfg(unix)]
+fn an_answer_from_another_clone() -> [rigger::eventstore::Event; 3] {
+    use common::fixtures::{
+        answering, decision, ev, stamped, started, ANSWER_ID, OF_B, QUESTION_ID,
+    };
+    let answer = decision(answering(ANSWER_ID, QUESTION_ID, "keep the rows"));
+    let solo = ev("UnitStarted", r#"{"id":"solo"}"#);
+    [started(OF_B), stamped(solo, OF_B), stamped(answer, OF_B)]
+}
+
+/// A GOING RUN TAKES AN ANSWER GIVEN IN ANOTHER CLONE (spec 215): given this clone's driver, `solo`
+/// handed back for its question while the builder of `other` is at work, when another clone's run, a
+/// unit `solo` of its own at work, begins and the answer lands from that clone, then the same driver
+/// builds `solo` once more before `other`'s builder is done, and lands both, charged nothing.
+#[cfg(unix)]
+#[test]
+fn an_answer_from_another_clone_sets_a_piece_going_in_the_run_this_clones_driver_is_at() {
+    use common::cli::{release_the_unit, seed_on_the_run, stamps};
+    use common::fixtures::{a_harm, claiming, QUESTION_ID};
+    use rigger::ledger::{TYPE_UNIT_ESCALATED, TYPE_UNIT_FAILED, TYPE_UNIT_INTEGRATED};
+    let claim = [claiming("c-up", QUESTION_ID, a_harm())];
+    let arms = [
+        claiming_arm("solo/implementer#0", &claim, &writes_work()),
+        builder_arm("solo/implementer#1", ":"),
+        reviewed_arms(1, r#"{"verdict":"approve"}"#),
+        other_waits_arm(),
+    ]
+    .concat();
+    let mut answered = false;
+    let project = reviewed_solo_project_beside("other", "needs: []");
+    let run = drive_solo_in(project, &arms, |root, fake| {
+        if !answered {
+            let events = read_run_events(root);
+            if events
+                .iter()
+                .any(|event| event.type_ == TYPE_UNIT_ESCALATED)
+            {
+                for event in an_answer_from_another_clone() {
+                    seed_on_the_run(root, event);
+                }
+                answered = true;
+            }
+            return;
+        }
+        // Until then `other`'s builder is held, so a piece that waited for it never goes on.
+        let spawns = std::fs::read_to_string(fake.join("bin/spawns")).unwrap();
+        if spawns.lines().any(|spawn| spawn == "solo/implementer#1") {
+            release_the_unit(fake);
+        }
+    });
+    let mut spawns = run.spawns();
+    spawns.retain(|spawn| spawn.starts_with("solo/"));
+    assert_eq!(
+        spawns,
+        [
+            "solo/implementer#0",
+            "solo/implementer#1",
+            "solo/lens:lens#1",
+            "solo/adjudicator#1",
+        ],
+        "{}",
+        run.output
+    );
+    assert_eq!(
+        how_the_run_ended(&run.out),
+        ["done: every unit integrated"],
+        "{}",
+        run.output
+    );
+    let events = read_run_events(run.project.path());
+    let begun = events.iter().find(|event| event.type_ == "RunStarted");
+    let ours = stamps(begun.unwrap())[0];
+    let mut ended: Vec<_> = (events.iter())
+        .filter(|event| [TYPE_UNIT_INTEGRATED, TYPE_UNIT_FAILED].contains(&&*event.type_))
+        .map(|event| {
+            let id = event.decode::<serde_json::Value>().unwrap()["id"].to_string();
+            (id, &*event.type_, stamps(event)[0])
+        })
+        .collect();
+    ended.sort();
+    let landed = [r#""other""#, r#""solo""#].map(|id| (id.to_string(), TYPE_UNIT_INTEGRATED, ours));
+    assert_eq!(ended, landed, "{}", run.output);
 }
 
 /// AN ANSWER OR A RELEASE THAT LANDS AS A HELD DRIVER ENDS LEAVES NOTHING MORE TO DO (spec 202): given
@@ -16473,6 +16670,156 @@ fn rigger_run_keeps_the_unit_branch_of_a_run_the_episode_archive_shows_unfinishe
     );
 }
 
+/// ANOTHER CLONE'S RUN NEVER GETS THIS CLONE'S BRANCH DELETED, end to end: given a record two clones
+/// share, on which this clone's earlier run left unit `u1` unfinished and another clone's run, of its
+/// own spec, is done, when the next `rigger run` starts here, then this clone's `rigger/u/u1` is kept
+/// as its own run's, not done, whether the other run started before this clone's unit did or had a
+/// unit of the same name.
+#[cfg(unix)]
+#[test]
+fn rigger_run_judges_a_unit_branch_by_the_run_of_its_own_clone_that_started_it() {
+    use common::cli::{clone_at, seed_on_the_run, this_host};
+    use common::fixtures::stamped;
+
+    let started = |unit: &str| {
+        let body = format!(r#"{{"id":"{unit}","branch":"rigger/u/{unit}"}}"#);
+        ("UnitStarted", body)
+    };
+    let start = |run: &str, spec: &str| {
+        let body = format!(r#"{{"run":"{run}","spec":"{spec}","criteria":["{run}"]}}"#);
+        ("RunStarted", body)
+    };
+    let landed = |unit: &str| {
+        let body = format!(r#"{{"id":"{unit}","commit":"abc"}}"#);
+        ("UnitIntegrated", body)
+    };
+    let (ours, theirs) = ("r0", "their-run");
+    // (the case, the record: whose run each is of, and what it is)
+    let rows = [
+        (
+            "another clone's run started before this one's unit did",
+            [
+                (ours, start(ours, "specs/3-gone.md")),
+                (theirs, start(theirs, "specs/4-theirs.md")),
+                (ours, started("u1")),
+                (theirs, started("u7")),
+                (theirs, landed("u7")),
+            ],
+        ),
+        (
+            "another clone's run had a unit of the same name",
+            [
+                (ours, start(ours, "specs/3-gone.md")),
+                (ours, started("u1")),
+                (theirs, start(theirs, "specs/4-theirs.md")),
+                (theirs, started("u1")),
+                (theirs, landed("u1")),
+            ],
+        ),
+    ];
+    for (case, record) in rows {
+        let dir = temp_git_project_with_commit();
+        let root = dir.path();
+        write_workflow_fixture(root, &REVIEWLESS_GIT_UNIT_WORKFLOW);
+        commit_definitions(root);
+        git_ok(root, &["branch", NO_SPEC_ITEM]);
+        git_ok(root, &["checkout", "-q", "-b", "rigger/u/u1"]);
+        git_ok(root, &["commit", "-q", "--allow-empty", "-m", "work"]);
+        git_ok(root, &["checkout", "-q", "-"]);
+        let tip = git_answer(root, &["rev-parse", "rigger/u/u1"]);
+        let (clone, host) = (clone_at(root).0, this_host());
+        seed_run_events(root, &[]);
+        for (run, (type_, body)) in record {
+            let whose = match run == ours {
+                true => [run, &clone, &host, "engine"],
+                false => [run, "/work/theirs", "their-host", "console"],
+            };
+            let event = rigger::eventstore::Event::new(type_, body.into_bytes());
+            seed_on_the_run(root, stamped(event, whose));
+        }
+
+        let scratch = tempfile::tempdir().unwrap();
+        let (out, err, ok, _fake) = run_recording(root, &["run"], scratch.path());
+
+        assert!(
+            ok,
+            "{case}: the run must succeed\nstderr: {err}\nstdout: {out}"
+        );
+        let sweep_lines: Vec<&str> = err
+            .lines()
+            .filter(|line| line.starts_with("rigger run: orphan sweep:"))
+            .collect();
+        let why = common::fixtures::GONE_AND_NOT_DONE;
+        assert_eq!(
+            (
+                git_answer(root, &["rev-parse", "--verify", "-q", "rigger/u/u1"]),
+                sweep_lines,
+            ),
+            (
+                tip,
+                vec![common::fixtures::kept_branch_line("rigger/u/u1", why).as_str()]
+            ),
+            "{case}: (the branch's tip, the sweep's lines)\nstderr: {err}"
+        );
+    }
+}
+
+/// ANOTHER CLONE'S RUN NEVER GETS THIS CLONE'S LIVE TREE SWEPT, end to end: given a record two
+/// clones share, on which this clone's run has unit `u1` at work in a clean tree and another
+/// clone's run has started since, when `rigger run` starts here, then its terminal sweep removes
+/// the one tree no run has at work and leaves `u1`'s.
+#[cfg(unix)]
+#[test]
+fn rigger_run_sweeps_no_tree_of_a_unit_live_in_its_own_clones_run() {
+    use common::cli::{clone_at, seed_on_the_run, this_host};
+    use common::fixtures::stamped;
+
+    let dir = temp_git_project_with_commit();
+    let root = dir.path();
+    write_workflow_fixture(root, &REVIEWLESS_GIT_UNIT_WORKFLOW);
+    commit_definitions(root);
+    git_ok(root, &["branch", NO_SPEC_ITEM]);
+    let scratch_dir = tempfile::tempdir().unwrap();
+    let scratch = scratch_dir.path().canonicalize().unwrap();
+    for unit in ["u1", "leftover"] {
+        let tree = scratch.join(format!("rigger-wt-{unit}"));
+        let (at, branch) = (tree.to_str().unwrap(), format!("rigger/u/{unit}"));
+        git_ok(
+            root,
+            &["worktree", "add", "-q", at, "-b", &branch, NO_SPEC_ITEM],
+        );
+    }
+    let (clone, host) = (clone_at(root).0, this_host());
+    let ours = ["r0", &clone, &host, "engine"];
+    let theirs = ["their-run", "/work/theirs", "their-host", "console"];
+    seed_run_events(root, &[]);
+    for (whose, unit) in [(ours, "u1"), (theirs, "u7")] {
+        let run = whose[0];
+        let start = format!(r#"{{"run":"{run}","criteria":["{run}"]}}"#);
+        let started = format!(r#"{{"id":"{unit}","branch":"rigger/u/{unit}"}}"#);
+        for (type_, body) in [("RunStarted", start), ("UnitStarted", started)] {
+            let event = rigger::eventstore::Event::new(type_, body.into_bytes());
+            seed_on_the_run(root, stamped(event, whose));
+        }
+    }
+
+    let (out, err, ok, _fake) = run_recording(root, &["run"], &scratch);
+
+    assert!(ok, "the run must succeed\nstderr: {err}\nstdout: {out}");
+    let swept: Vec<&str> = err
+        .lines()
+        .filter(|line| line.starts_with("rigger run: swept"))
+        .collect();
+    let scratch = scratch.display();
+    assert_eq!(
+        swept,
+        [format!(
+            "rigger run: swept 1 terminal worktree(s) from {scratch}"
+        )],
+        "stderr: {err}"
+    );
+}
+
 /// Plant the run-LEVEL shared scratch areas the terminal-state teardown (spec 34 c3) owns under
 /// `scratch`: the SHARED build cache (`cargo-target` + `target` directly under the root - the
 /// driver's `CARGO_TARGET_DIR`, the unbounded multi-GB leak), `agent-scratch` (probe repos +
@@ -16531,10 +16878,10 @@ fn assert_run_level_scratch_reclaimed(scratch: &Path, ctx: &str) {
     }
 }
 
-/// `rigger stats` reports the LATEST run by default and `rigger stats --all` reports the
-/// historical aggregate over every run (spec 06, unit 1). Two runs are seeded through the
-/// real `rigger emit` courier: run 1 lands one clean unit, run 2 escalates one unit. The
-/// default view sees only run 2 (1 of 1 escalated); `--all` sees both (1 of 2).
+/// Of runs from before spec 215, which name no clone, `rigger stats` reports the LATEST by default
+/// and `rigger stats --all` the historical aggregate over every run (spec 06, unit 1). Two are
+/// seeded: run 1 lands one clean unit, run 2 escalates one unit. The default view sees only run 2
+/// (1 of 1 escalated); `--all` sees both (1 of 2).
 #[test]
 fn stats_reports_the_latest_run_by_default_and_all_for_the_aggregate() {
     let dir = temp_store_project();
@@ -16575,6 +16922,129 @@ fn stats_reports_the_latest_run_by_default_and_all_for_the_aggregate() {
     assert!(!ok, "an unknown stats argument must be rejected");
 }
 
+/// RIGGER STATS IS OF THE CLONE IT IS STARTED FROM (spec 215): given a record holding this clone's
+/// run, another clone's or both, their records interleaved and their units named alike, when stats
+/// are asked for, then they are of this clone's own run whichever started last, a clone that started
+/// none is told so, and `--all` counts every run's own units.
+#[test]
+fn stats_are_of_the_clones_own_run_and_all_of_every_run() {
+    let ours = [
+        ("RunStarted", r#"{"run":"r1","criteria":["c"]}"#),
+        ("UnitStarted", r#"{"id":"u1","agent":"worker"}"#),
+        ("UnitIntegrated", r#"{"id":"u1","commit":"aaa"}"#),
+    ];
+    let theirs = [
+        ("RunStarted", r#"{"run":"r2","criteria":["c"]}"#),
+        ("UnitStarted", r#"{"id":"u1","agent":"worker"}"#),
+        ("UnitEscalated", r#"{"id":"u1"}"#),
+    ];
+    let counted = |clean: &str, escalated: &str| {
+        format!(
+            "run stats:\n  first-pass yield   {clean} units clean on the first pass)\n  \
+             escalation rate    {escalated} units escalated to a human)\n"
+        )
+    };
+    let of_ours = counted("100.0% (1/1", "0.0% (0/1");
+    let of_both = counted("50.0% (1/2", "50.0% (1/2");
+    let of_theirs = counted("0.0% (0/1", "100.0% (1/1");
+    let none_of_its_own = "# Rigger: this clone has started no run yet (run `rigger run` to start \
+                           one, then `rigger stats`; `rigger stats --all` reports every run on the \
+                           record).\n";
+    // (the case, whose runs the record holds in the order each step is taken, `stats`, `--all`)
+    let cases: [(&str, &[bool], &str, &str); 4] = [
+        ("ours alone", &[true], &of_ours, &of_ours),
+        ("ours, then another's", &[true, false], &of_ours, &of_both),
+        ("another's, then ours", &[false, true], &of_ours, &of_both),
+        ("another's alone", &[false], none_of_its_own, &of_theirs),
+    ];
+    for (case, runs, own, all) in cases {
+        let dir = temp_store_project();
+        let root = dir.path();
+        let (clone, host) = (common::cli::clone_at(root).0, common::cli::this_host());
+        for step in 0..ours.len() {
+            for &is_ours in runs {
+                let ((type_, body), whose) = if is_ours {
+                    (ours[step], ["r1", &clone, &host, "engine"])
+                } else {
+                    (theirs[step], ["r2", "/work/b", "host-b", "console"])
+                };
+                let event = rigger::eventstore::Event::new(type_, body.as_bytes().to_vec());
+                common::cli::seed_on_the_run(root, common::fixtures::stamped(event, whose));
+            }
+        }
+        for (args, expected) in [(&["stats"][..], own), (&["stats", "--all"], all)] {
+            let out = run_rigger_ok(root, args);
+            assert!(
+                out.starts_with(expected),
+                "{case}: {args:?} opens with\n{expected}got:\n{out}"
+            );
+            assert_eq!(
+                out == expected,
+                expected == none_of_its_own,
+                "{case}: {args:?}"
+            );
+        }
+    }
+}
+
+/// A CLONE'S OWN RUN KEEPS ITS NUMBERS ONCE IT IS ARCHIVED (spec 215): given this clone's run,
+/// another's started after it, and a gate verdict of each in the episode archive, where a reset made
+/// while a clone's directory is gone moves its run's, when stats are asked for, then this run's
+/// archived verdict is counted beside the one the log still holds, and the other run's is not.
+#[test]
+fn stats_of_a_run_another_followed_count_its_archived_episodes() {
+    use rigger::eventstore::{Event, EventStore, ExpectedRevision};
+    const GATE: &str = "the-gate";
+    let dir = temp_store_project();
+    let root = dir.path();
+    let (clone, host) = (common::cli::clone_at(root).0, common::cli::this_host());
+    let ours = |event| common::fixtures::stamped(event, ["r1", &clone, &host, "engine"]);
+    let theirs = |event| common::fixtures::stamped(event, ["r2", "/work/b", "host-b", "console"]);
+    let event = |type_: &str, body: &str| Event::new(type_, body.as_bytes().to_vec());
+    let verdict = || {
+        event(
+            "GateVerdict",
+            &format!(r#"{{"gate":"{GATE}","pass":true}}"#),
+        )
+    };
+    for seeded in [
+        ours(event("RunStarted", r#"{"run":"r1","criteria":["c"]}"#)),
+        theirs(event("RunStarted", r#"{"run":"r2","criteria":["c"]}"#)),
+        ours(verdict()),
+    ] {
+        common::cli::seed_on_the_run(root, seeded);
+    }
+    // The archive keeps each row's place on the log, so its verdicts stand past the log's rows.
+    let archive = common::cli::rigger_file(root, "episodes.db");
+    let archive = rigger::eventstore::sqlite::Store::open(archive.to_str().unwrap()).unwrap();
+    let placed = [
+        event("Before", "{}"),
+        event("Before", "{}"),
+        event("Before", "{}"),
+        ours(verdict()),
+        theirs(verdict()),
+    ];
+    archive
+        .append(rigger::conductor::STREAM, ExpectedRevision::Any, &placed)
+        .unwrap();
+
+    for (args, counted) in [
+        (&["stats"][..], "2 pass / 0 fail / 2 total"),
+        (&["stats", "--all"], "3 pass / 0 fail / 3 total"),
+    ] {
+        let out = run_rigger_ok(root, args);
+        let of_the_gate: Vec<&str> = out
+            .lines()
+            .filter_map(|l| l.trim().strip_prefix(GATE))
+            .collect();
+        assert_eq!(
+            of_the_gate,
+            [format!("{:<9}{counted}", "")],
+            "{args:?}; got:\n{out}"
+        );
+    }
+}
+
 /// Seed spawn-timing events (`SpawnRequested`/`SpawnResult`, built through the real
 /// `rigger::spawn` writer so the persisted bytes match production exactly) directly into the
 /// namespaced run stream, each row carrying an EXPLICIT, caller-controlled `recorded_at`
@@ -16599,11 +17069,20 @@ fn seed_spawn_events_at(root: &Path, project: &str, rows: &[(rigger::eventstore:
     let conn = rusqlite::Connection::open(&db).unwrap();
     for (i, (event, recorded_at_secs)) in rows.iter().enumerate() {
         let revision = (i + 1) as i64;
+        let meta = serde_json::to_string(&event.meta).unwrap();
         let nanos = recorded_at_secs * 1_000_000_000;
         conn.execute(
             "INSERT INTO events (stream, type, id, data, meta, valid_from, recorded_at, revision)
-             VALUES (?1, ?2, ?3, ?4, '{}', ?5, ?5, ?6)",
-            rusqlite::params![stream, event.type_, event.id, event.data, nanos, revision],
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?6, ?7)",
+            rusqlite::params![
+                stream,
+                event.type_,
+                event.id,
+                event.data,
+                meta,
+                nanos,
+                revision
+            ],
         )
         .unwrap();
     }
@@ -16714,7 +17193,7 @@ fn stats_cli_renders_exact_per_role_spawn_timing_and_unpaired_disclosure() {
 /// whole store spanning two runs. A textual spawn id is reused across two `RunStarted`
 /// boundaries - a re-proposed/relaunched unit reusing its auto-slugged id - with run 1's
 /// request never answered inside run 1, and run 2 genuinely reusing the same id with its own
-/// short-lived request/result pair. Before the run-windowed pairing key, this synthesized an
+/// short-lived request/result pair. Before the run was in the pairing key, this synthesized an
 /// ~11.6-day bogus duration (run 1's earliest request paired against run 2's latest result);
 /// the fixed binary must show run 2's genuine 5s pairing and disclose run 1's dangling
 /// request as unpaired, never a fabricated multi-day figure.
@@ -16769,6 +17248,57 @@ fn stats_all_flag_never_pairs_a_cross_run_spawn_id_collision_into_a_bogus_durati
         "run-a's request, never answered WITHIN run-a, must be disclosed as unpaired - not \
          silently absorbed by run-b's unrelated result; got:\n{out}"
     );
+}
+
+/// A LIVE RUN'S SPAWNS ARE TIMED FROM ITS OWN RECORDS (spec 215): given this clone's run and
+/// another's live at once, a spawn of each named alike and asked for before either is answered, when
+/// stats are asked for, then this clone's report times its own spawn alone, and `--all` pairs each
+/// request with the result of its own run.
+#[test]
+fn stats_time_each_live_runs_spawns_against_its_own_results() {
+    let dir = temp_store_project();
+    let root = dir.path();
+    let (clone, host) = (common::cli::clone_at(root).0, common::cli::this_host());
+    let ours = |event| common::fixtures::stamped(event, ["r1", &clone, &host, "engine"]);
+    let theirs = |event| common::fixtures::stamped(event, ["r2", "/work/b", "host-b", "console"]);
+    let started = |run: &str| {
+        let body = format!(r#"{{"run":"{run}"}}"#).into_bytes();
+        rigger::eventstore::Event::new(rigger::run::TYPE_RUN_STARTED, body)
+    };
+    let request = common::spawn_request("u1", "impl", "implementer", 0, "do it");
+    let requested = || request.to_event().unwrap();
+    let answered = || {
+        let result = rigger::spawn::SpawnResult::ok(&request.id, "done");
+        result.to_event().unwrap()
+    };
+    seed_spawn_events_at(
+        root,
+        "spawn-timing-live-runs-proj",
+        &[
+            (ours(started("r1")), 0),
+            (theirs(started("r2")), 1),
+            (ours(requested()), 10),
+            (theirs(requested()), 20),
+            (ours(answered()), 40),
+            (theirs(answered()), 100),
+        ],
+    );
+    for (args, timed) in [
+        (&["stats"][..], "30.0s avg / 1 spawns / 30.0s total"),
+        (&["stats", "--all"], "55.0s avg / 2 spawns / 110.0s total"),
+    ] {
+        let out = run_rigger_ok(root, args);
+        let of_the_role: Vec<&str> = out
+            .lines()
+            .filter_map(|l| l.trim().strip_prefix("implementer"))
+            .map(str::trim)
+            .collect();
+        assert_eq!(of_the_role, [timed], "{args:?}; got:\n{out}");
+        assert!(
+            !out.contains("unpaired spawn request"),
+            "{args:?}; got:\n{out}"
+        );
+    }
 }
 
 /// Round-3 regression: the SUSPECT non-positive-duration guard, at the compiled-binary
@@ -21520,14 +22050,15 @@ fn stats_and_replay_answer_the_same() {
     );
 
     let log = read_run_events(root);
-    let cut = rigger::run::episode_cut(&log).expect("two runs started");
+    let ended = rigger::run::live::ended_rows(&log, |_, _| false).expect("two runs started");
     let due = log
         .iter()
         .filter(|e| {
-            e.position < cut && rigger::retention::EPISODIC_TYPES.contains(&e.type_.as_str())
+            ended.contains(&e.position)
+                && rigger::retention::EPISODIC_TYPES.contains(&e.type_.as_str())
         })
         .count();
-    assert!(due > 0, "the first run holds episodic rows below the cut");
+    assert!(due > 0, "the first run holds episodic rows");
     let (out, _) = reset("the first reset");
     assert!(
         out.lines().any(|l| l == common::episodes::moved(due, due)),
@@ -21562,8 +22093,8 @@ fn stats_and_replay_answer_the_same() {
 /// spec 143, THE READERS, at the binary: `rigger stats --all` beside no archive creates none, and
 /// a `.rigger/episodes.db` that is no database fails the two readers that merge the archive,
 /// `rigger stats --all` and `rigger replay`, each with nothing on stdout and its last stderr line
-/// naming the file and how to read the log alone, while `rigger stats`, which folds the latest run
-/// only, answers as it did before the file was there.
+/// naming the file and how to read the log alone, while `rigger stats` of a run none has followed,
+/// whose episodes are never moved, answers as it did before the file was there.
 #[test]
 fn an_unreadable_episode_archive_fails_the_readers_that_merge_it_and_names_it() {
     let dir = temp_repoless_project();
@@ -21593,7 +22124,7 @@ fn an_unreadable_episode_archive_fails_the_readers_that_merge_it_and_names_it() 
     // (row, the command, its stdout and the line its stderr ends with when it fails)
     let cases = [
         (
-            "stats folds the latest run only",
+            "stats of the newest run reads the log alone",
             &["stats"] as &[&str],
             (latest.as_str(), None),
         ),
@@ -23999,19 +24530,6 @@ fn validate_warns_when_the_project_id_is_absent_and_is_silent_after_minting() {
         !err2.contains("project.id"),
         "validate is silent about identity once project.id exists; stderr:\n{err2}"
     );
-}
-
-/// Overwrite the worker agent's PROMPT body in the item's tree `tree` and commit it onto the
-/// item there (spec 13, unit 1), drifting the definition the run reads from what a prior
-/// `rigger run` pinned - the mid-campaign prompt edit that silently changes replay semantics,
-/// which pinning exists to catch.
-fn edit_worker_prompt(tree: &Path, new_body: &str) {
-    std::fs::write(
-        tree.join(".rigger").join("agents").join("worker.md"),
-        format!("---\nid: worker\nmodel: sonnet\ntools: [Read, Edit]\nisolation: none\n---\n{new_body}\n"),
-    )
-    .unwrap();
-    commit_definitions(tree);
 }
 
 /// A run whose first launch pinned its definition and escalated its one unit, so the run is still
@@ -26628,6 +27146,38 @@ fn canary_spawns_its_panel_with_the_composed_system_prompt_and_nothing_appended(
     assert_communication_once(&system);
 }
 
+/// A CANARY'S RECORDS SAY WHO RAN IT (spec 215): given a clone with a run at work, when a person runs
+/// `rigger canary`, then every record it leaves names the clone, its host and the orchestrator, and
+/// no run, since a canary is none.
+#[cfg(unix)]
+#[test]
+fn a_canarys_records_name_the_clone_and_its_orchestrator_and_no_run() {
+    use common::cli::{clone_at, seed_a_run, stamps, this_host, with_run_store};
+    use rigger::eventstore::Direction;
+    let dir = temp_store_project();
+    let root = dir.path();
+    seed_a_run(root);
+    write_one_item_canary_panel(root);
+    common::cli::run_capturing_system_prompt(root, &["canary", "--corpus", "corpus"]);
+    let events = with_run_store(root, |store| {
+        store.read_stream(rigger::canary::STREAM, 0, Direction::Forward)
+    })
+    .unwrap();
+    let status = |e: &rigger::eventstore::Event| {
+        e.decode::<serde_json::Value>().unwrap()["status"].to_string()
+    };
+    let recorded: std::collections::BTreeSet<String> = events.iter().map(status).collect();
+    assert_eq!(
+        recorded.into_iter().collect::<Vec<_>>(),
+        [r#""canary""#, r#""canary-header""#, r#""canary-run""#]
+    );
+    let ((clone, directory), host) = (clone_at(root), this_host());
+    for event in &events {
+        let expected = [None, Some(&*clone), Some(&*host), Some(&*directory)];
+        assert_eq!(stamps(event), expected, "the {}", status(event));
+    }
+}
+
 /// `rigger canary --jobs <n>` (spec 61 criterion 5, ITEM SHARDING AND THE JOBS CAP): the
 /// flag's validation is CLI glue this suite's sibling test above already pins for
 /// `--corpus`/`--if-model-changed`/an unknown flag, exercised here through the real binary
@@ -27078,17 +27628,18 @@ fn rigger_help_of_a_command_prints_only_its_usage_entry() {
         (
             "hold",
             concat!(
-                "  rigger hold --reason <text> hold the current run for the operator, the text its\n",
-                "                              reason: no probe ends this hold; `rigger release`, a\n",
-                "                              new run, or `rigger run` reaching done does. Refuses,\n",
-                "                              recording nothing, when no run is live\n",
+                "  rigger hold --reason <text> hold this clone's current run for the operator, the\n",
+                "                              text its reason: no probe ends this hold; `rigger\n",
+                "                              release`, a new run, or `rigger run` reaching done\n",
+                "                              does. Refuses, recording nothing, when no run is live\n",
             ),
         ),
         (
             "release",
             concat!(
-                "  rigger release              end the current run's hold, whichever writer declared\n",
-                "                              it; with no hold open it records nothing and says so\n",
+                "  rigger release              end the hold of this clone's current run, whichever\n",
+                "                              writer declared it; with no hold open it records nothing\n",
+                "                              and says so\n",
             ),
         ),
         (
@@ -33991,6 +34542,182 @@ fn while_serving_own_and_attached<T>(
         let attached = format!("{view}?instance={}", instance.id());
         [view.to_string(), attached].map(|view| served_ok_json(&view, http_get_path(port, &view)))
     })
+}
+
+/// THE DASHBOARD IS OF THE RUN OF ITS CLONE (spec 215): given two projects, each with its clone's run
+/// begun before another clone's live one, after it or never, its `u1` handed back and the other's at
+/// work beside a `u2`, when one `rigger dash` serves the state and the console's snapshot of its own
+/// project and of the other attached as an instance, and `rigger dash --export` writes its own, then
+/// each shows that clone's run alone, and no run where the clone has started none.
+#[test]
+fn a_dashboard_shows_the_run_of_the_clone_it_is_of_beside_another_clones() {
+    use common::cli::{clone_at, exported_state, seed_on_the_run, this_host};
+    use common::fixtures::{ev_value, stamped};
+    use serde_json::{json, Value};
+    let of = |whose: [&str; 4], type_: &str, body: Value| stamped(ev_value(type_, body), whose);
+    let project = |run: &str, ours_first: Option<bool>| {
+        let dir = temp_store_project();
+        let root = dir.path();
+        let (clone, host) = (clone_at(root).0, this_host());
+        let ours = [run, &clone, &host, "engine"];
+        let theirs = common::fixtures::OF_B;
+        let u1 = || json!({"id": "u1"});
+        let mut runs = [
+            vec![
+                of(ours, "RunStarted", json!({"run": run, "criteria": []})),
+                of(ours, "UnitStarted", u1()),
+                of(ours, "UnitEscalated", u1()),
+            ],
+            vec![
+                of(
+                    theirs,
+                    "RunStarted",
+                    json!({"run": "run-b", "criteria": []}),
+                ),
+                of(theirs, "UnitStarted", u1()),
+                of(theirs, "UnitStarted", json!({"id": "u2"})),
+            ],
+        ];
+        match ours_first {
+            Some(true) => (),
+            Some(false) => runs.reverse(),
+            None => runs[0].clear(),
+        }
+        for event in runs.concat() {
+            seed_on_the_run(root, event);
+        }
+        dir
+    };
+    let units = |state: &Value| -> Value {
+        let units = state["run"]["units"].as_array().unwrap().iter();
+        units
+            .map(|unit| json!([unit["id"], unit["status"]]))
+            .collect()
+    };
+    let feed = |snapshot: &Value| -> Value {
+        let events = snapshot["events"].as_array().unwrap().iter();
+        let types: Value = events.map(|event| event["type"].clone()).collect();
+        json!([snapshot["run_id"], types])
+    };
+    for ours_first in [Some(true), Some(false), None] {
+        let (own, attached) = (
+            project("run-own", ours_first),
+            project("run-at", ours_first),
+        );
+        let views = ["/api/state", "/api/console/snapshot"];
+        let [states, snapshots] = served_own_and_attached(own.path(), attached.path(), views);
+        let handed_back = match ours_first {
+            Some(_) => json!([["u1", "escalated"]]),
+            None => json!([]),
+        };
+        let [state, attached] = &states;
+        for (place, state) in [
+            ("the exported page", &exported_state(own.path())),
+            ("the served state", state),
+            ("the attached instance's state", attached),
+        ] {
+            assert_eq!(units(state), handed_back, "{place}, {ours_first:?}");
+        }
+        for (run, snapshot) in ["run-own", "run-at"].into_iter().zip(&snapshots) {
+            let of_the_clone = match ours_first {
+                Some(_) => json!([run, ["RunStarted", "UnitStarted", "UnitEscalated"]]),
+                None => json!(["", []]),
+            };
+            assert_eq!(feed(snapshot), of_the_clone, "{ours_first:?}");
+        }
+    }
+}
+
+/// THE DASHBOARD READS A PIECE'S QUESTIONS ACROSS RUNS (spec 215): given this clone's run, whose `u1`
+/// waits for its builder's question, and another clone's newer live run, whose own `u1` and builder of
+/// that name wait for another question, when this clone's question is still open and once it is
+/// answered in the other clone, then `rigger dash --export`, and a `rigger dash` serving its own project
+/// and an attached one, show `u1` waiting for its own question alone and then as answered, and the
+/// console's snapshot, own and attached, hands the page the other run's records of questions, each
+/// saying whose it is, beside a feed of this clone's run alone.
+#[test]
+fn a_dashboard_shows_a_piece_answered_in_another_clone_and_nothing_of_that_clones_own_piece() {
+    use common::cli::{clone_at, exported_state, seed_on_the_run, this_host};
+    use common::fixtures::{
+        a_harm, a_question, answering, claiming, decision, ev_value, raising, stamped,
+        what_an_answer_does,
+    };
+    use serde_json::{json, Value};
+    let dir = temp_store_project();
+    let root = dir.path();
+    let (clone, host) = (clone_at(root).0, this_host());
+    let ours = ["run-a", &clone, &host, "engine"];
+    let theirs = common::fixtures::OF_B;
+    let spawn = "u1/implementer#0";
+    for (whose, question, claim) in [(ours, "q-a", "c-a"), (theirs, "q-b", "c-b")] {
+        let start = json!({"run": whose[0], "criteria": [], "spec": "specs/x.md"});
+        for event in [
+            ev_value("RunStarted", start),
+            ev_value("DagRecorded", json!({"units": ["u1"]})),
+            ev_value("UnitStarted", json!({"id": "u1"})),
+            decision(raising(question, "wait?", &a_question())),
+            decision(claiming(claim, question, a_harm()))
+                .with_meta(rigger::spawn::META_SPAWN, spawn),
+            ev_value("UnitEscalated", json!({"id": "u1"})),
+        ] {
+            seed_on_the_run(root, stamped(event, whose));
+        }
+    }
+    let of_theirs = |id: &str, spawn: Value| json!([id, "run-b", "/work/b", "host-b", spawn]);
+    let mut asked = vec![
+        of_theirs("q-b", Value::Null),
+        of_theirs("c-b", json!(spawn)),
+    ];
+    let waits = format!("(left: q-a){}", what_an_answer_does("it"));
+    for (answered, then) in [
+        (false, &*waits),
+        (true, "(left: none), answered by no name given (q-a)"),
+    ] {
+        if answered {
+            let answer = decision(answering("a-1", "q-a", "go on"));
+            seed_on_the_run(root, stamped(answer, theirs));
+            asked.push(of_theirs("a-1", Value::Null));
+        }
+        let line = format!("handed back for question q-a {then}");
+        let [[own, attached], snapshots] =
+            served_own_and_attached(root, root, ["/api/state", "/api/console/snapshot"]);
+        for (place, state) in [
+            ("the exported page", exported_state(root)),
+            ("the served state", own),
+            ("the attached instance's state", attached),
+        ] {
+            assert_eq!(
+                said_of_pieces(&state),
+                [
+                    json!([["u1", line]]),
+                    json!([["waiting", format!("u1: {line}")]]),
+                    json!([["u1", "waiting", line]]),
+                ],
+                "{place}, answered: {answered}"
+            );
+        }
+        for (place, snapshot) in ["own", "attached"].into_iter().zip(&snapshots) {
+            let each = |list: &str, read: &dyn Fn(&Value) -> Value| -> Vec<Value> {
+                snapshot[list]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .map(read)
+                    .collect()
+            };
+            let whose = each("asked_before", &|event| {
+                let said = ["run", "clone", "host", "spawn"].map(|key| &event[key]);
+                json!([event["data"]["id"], said[0], said[1], said[2], said[3]])
+            });
+            assert_eq!(whose, asked, "{place}, answered: {answered}");
+            let feed = each("events", &|event| event["run"].clone());
+            assert_eq!(
+                feed,
+                vec![json!("run-a"); 6],
+                "{place}, answered: {answered}"
+            );
+        }
+    }
 }
 
 /// THE STATE ANSWERS EARLIER RUNS' RECORDS ABOUT THE CODE ITS RUN TOUCHES (spec 191), driven through

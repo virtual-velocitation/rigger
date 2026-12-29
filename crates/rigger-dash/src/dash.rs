@@ -886,9 +886,10 @@ pub type OpenQuestions = Box<dyn FnOnce() -> Option<Vec<questions::Asked>>>;
 
 /// What the log of questions, read beside the run's own events, says of the run: the questions
 /// open about its spec ([`OpenQuestions`]) and each piece waiting for a question that holds it,
-/// or going on with its answer ([`questions::waiting`], spec 202). Both read every run's questions, one asked before the
-/// run started included, which the run's own events do not hold; `asked_before` holds those records
-/// ([`questions::before_the_run`]), which the console page's own fold reads before the run's.
+/// or going on with its answer ([`questions::waiting`], spec 202). Both read every run's questions, one
+/// asked before the run started and one another live run's record is to included, which the run's own
+/// events do not hold; `asked_before` holds those records ([`questions::before_the_run`]), which the
+/// console page's own fold reads with the run's, each in its place on the log.
 pub struct Questions {
     pub open: OpenQuestions,
     pub waiting: BTreeMap<String, questions::Waiting>,
@@ -1362,8 +1363,8 @@ pub struct ConsoleSnapshotView {
     pub spec: String,
     pub base: String,
     pub events: Vec<serde_json::Value>,
-    /// The records of questions from before the run ([`Questions::asked_before`]) in the shape of
-    /// `events`, which the page hands `fold_reset` to read before them (spec 202).
+    /// The records of questions of other runs ([`Questions::asked_before`]) in the shape of `events`,
+    /// which the page hands `fold_reset` to read with them (spec 202).
     pub asked_before: Vec<serde_json::Value>,
     pub progress: Vec<ConsoleProgressView>,
     pub liveness: HashMap<String, u64>,
@@ -1416,8 +1417,8 @@ impl RunsView {
     }
 }
 
-/// The `/api/console/run` body (spec 301), the heading of an open run: whether it is the project's
-/// latest run, and the list of runs ([`RunsView`]) with that run alone, so its row and its heading
+/// The `/api/console/run` body (spec 301), the heading of an open run: whether it is its
+/// clone's latest run, and the list of runs ([`RunsView`]) with that run alone, so its row and its heading
 /// agree, but that the latest run's count never waits on the archive ([`OpenedRun::may_hold_more`]).
 #[derive(Debug, Serialize)]
 pub struct OpenedRunView {
@@ -1439,7 +1440,7 @@ impl OpenedRunView {
 }
 
 /// The `/api/console/run/account` body (spec 301): the short account of an open run
-/// ([`rigger_domain::run::opened::account`]), beside whether it is the project's latest run and what
+/// ([`rigger_domain::run::opened::account`]), beside whether it is its clone's latest run and what
 /// stands of the archive.
 #[derive(Debug, Serialize)]
 pub struct AccountView {
@@ -1483,7 +1484,7 @@ impl AccountView {
 }
 
 /// The `/api/console/run/story` body (spec 301): what happened in an open run, in order
-/// ([`story_of`]), with whether it is the project's latest run and what stands of the archive its
+/// ([`story_of`]), with whether it is its clone's latest run and what stands of the archive its
 /// records were read from.
 #[derive(Debug, Serialize)]
 pub struct RunStoryView {
@@ -1521,7 +1522,7 @@ impl RunStoryView {
 }
 
 /// The `/api/console/run/feed` body (spec 301): a part of an open run's feed ([`feed::part`]), beside
-/// whether the run is the project's latest and what stands of the archive.
+/// whether the run is its clone's latest and what stands of the archive.
 #[derive(Debug, Serialize)]
 pub struct FeedView {
     pub latest: bool,
@@ -3095,8 +3096,9 @@ fn is_console_event(e: &Event) -> bool {
 /// fields are `d-u94c2-wire-event-shape`; `recorded_at` is `d-u94c3-wire-event-recorded-at`'s
 /// additive fourth - the wall-clock second `console::scrub_track`'s hour ticks need, since a
 /// core-built `Event` has no clock of its own and reads its time off exactly this wire field),
-/// and, on a record a spawn stamped, `spawn`, its [`spawn::META_SPAWN`] stamp, which tells the
-/// page's fold the piece a claim holds (spec 202).
+/// and, each on a record that says it, `spawn`, its [`spawn::META_SPAWN`] stamp, which tells the page's
+/// fold the piece a claim holds (spec 202), and `run`, `clone` and `host`, whose the record is, which
+/// tell it another run's claim from this run's (spec 215).
 /// `data` is the event's own JSON body embedded whole (parsed once here, never re-derived into
 /// a truncated summary like [`event_view`]'s `EventView`) so the served page hands this value
 /// straight to `fold_reset`/`fold_push` with zero reshaping. A malformed body (never produced
@@ -3111,8 +3113,15 @@ fn console_event_wire(e: &Event) -> serde_json::Value {
         "position": e.position,
         "recorded_at": unix_seconds(e.recorded_at),
     });
-    if let Some(spawn) = e.meta.get(spawn::META_SPAWN) {
-        wire["spawn"] = serde_json::json!(spawn);
+    for (key, stamp) in [
+        ("spawn", spawn::META_SPAWN),
+        ("run", run::META_RUN_ID),
+        ("clone", run::stamp::META_CLONE),
+        ("host", run::stamp::META_HOST),
+    ] {
+        if let Some(said) = e.meta.get(stamp) {
+            wire[key] = serde_json::json!(said);
+        }
     }
     wire
 }
@@ -3222,7 +3231,7 @@ pub fn events_json(events: &[Event], since: Position) -> String {
 /// route); `base` is the serving command's env/default fallback, exactly like
 /// [`build_state`]'s own `effective_base` - the run's PERSISTED base
 /// ([`run::current_run_base`]) wins when this run recorded one. `asked_before` is
-/// [`Questions::asked_before`], the records of questions from before the run.
+/// [`Questions::asked_before`], the records of questions of other runs.
 pub fn console_snapshot_json(
     events: &[Event],
     asked_before: &[Event],
@@ -4508,7 +4517,8 @@ fn write_retained_window_gone(stream: &mut TcpStream, since: Position, floor: Po
 /// Carries `text/event-stream` frames, re-consulting the SAME per-request `provider` every
 /// other route already reads on a short poll (never a store subscription - a second, parallel
 /// read mechanism the rest of the dash does not have): `event` (one [`CONSOLE_EVENT_TYPES`]
-/// event past `since`, in position order), `progress` (one progress line past
+/// event past `since`, in position order, of the run or of the questions of other runs,
+/// [`Questions::asked_before`], so an answer given in another clone reaches the page as it lands), `progress` (one progress line past
 /// `progress_since`, in position order - the snapshot's own `progress_head`, the client's
 /// cursor into the SAME separate progress store, mirroring `since`/`head` exactly:
 /// `adj-u94c2-verdict-reject-progress-floor-race`. The floor is fixed HERE, at connect time,
@@ -4593,9 +4603,8 @@ fn serve_console_stream<F>(
     let mut last_heartbeat = Instant::now();
 
     loop {
-        if let Ok((events, progress_events, liveness_ages, ..)) = provider(instance) {
-            let mut new_events: Vec<&Event> = events
-                .iter()
+        if let Ok((events, progress_events, liveness_ages, questions, _)) = provider(instance) {
+            let mut new_events: Vec<&Event> = (events.iter().chain(&questions.asked_before))
                 .filter(|e| is_console_event(e) && e.position > last_event)
                 .collect();
             new_events.sort_by_key(|e| e.position);
@@ -7736,6 +7745,34 @@ mod tests {
                 want,
                 "{case}: {v}"
             );
+        }
+    }
+
+    /// `console_event_wire` carries whose a record is (spec 215): its run, its clone and its host, each
+    /// a record names, which console-core's `WireEvent` restores so the page's fold tells another run's
+    /// question, answer or claim from the run's own, and none a record does not.
+    #[test]
+    fn console_event_wire_carries_the_run_the_clone_and_the_host_a_record_names() {
+        let decided = || ev(crate::contextgraph::TYPE_DECISION_MADE, r#"{"id":"c-1"}"#);
+        let of_a_run = crate::test_support::stamped(decided(), ["r1", "/work/a", "host", "engine"]);
+        let of_a_clone = decided().with_meta(run::stamp::META_CLONE, "/work/a");
+        for (case, e, want) in [
+            (
+                "of a run",
+                of_a_run,
+                [Some("r1"), Some("/work/a"), Some("host")],
+            ),
+            (
+                "of a clone alone",
+                of_a_clone,
+                [None, Some("/work/a"), None],
+            ),
+            ("from before the stamps", decided(), [None; 3]),
+        ] {
+            let v = console_event_wire(&e);
+            let said = ["run", "clone", "host"].map(|key| v.get(key).cloned());
+            let want = want.map(|value| value.map(|value| serde_json::json!(value)));
+            assert_eq!(said, want, "{case}: {v}");
         }
     }
 

@@ -50,6 +50,9 @@ mod event_fixtures;
 // The composed view the shared graph fixtures read a record half through.
 #[cfg(test)]
 use rigger_domain::{code_facts, code_view, composed};
+// Whose the records of the shared event fixtures' stores are.
+#[cfg(test)]
+use rigger_domain::run;
 #[cfg(test)]
 #[allow(dead_code, unused_imports)]
 #[path = "../../../tests/common/fixtures/graph.rs"]

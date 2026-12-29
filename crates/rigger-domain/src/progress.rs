@@ -362,21 +362,20 @@ pub fn failed_closes_since(
         .count()
 }
 
-/// Every launch `progress_events` leave open, each with the run its record is stamped with (""
-/// for none), ordered by run, spawn and launch. PURE. The latest record of each (run, spawn,
+/// Every launch `progress_events` leave open, each with the event of the record that left it so,
+/// which says whose the launch is, ordered by run, spawn and launch. PURE. The latest record of each (run, spawn,
 /// launch) decides: a launch is open while its latest record carries no `ended`. A supervisor's
 /// start reads it over the whole progress store, every run's stream at once, to close each launch
 /// no live process still answers for.
-pub fn open_launches(progress_events: &[Event]) -> Vec<(String, SpawnLaunched)> {
+pub fn open_launches(progress_events: &[Event]) -> Vec<(&Event, SpawnLaunched)> {
     let mut latest = BTreeMap::new();
     for (event, record) in decoded_launches(progress_events) {
         let run = event.meta.get(META_RUN_ID).cloned().unwrap_or_default();
-        latest.insert((run, record.spawn.clone(), record.launch), record);
+        latest.insert((run, record.spawn.clone(), record.launch), (event, record));
     }
     latest
-        .into_iter()
+        .into_values()
         .filter(|(_, record)| record.is_open())
-        .map(|((run, _, _), record)| (run, record))
         .collect()
 }
 
@@ -1304,7 +1303,12 @@ mod tests {
                 .into_iter()
                 .map(|(run, launch)| (run.to_string(), launch))
                 .collect();
-            assert_eq!(open_launches(&events), expected, "{name}");
+            let run = |event: &Event| event.meta.get(META_RUN_ID).cloned().unwrap_or_default();
+            let open: Vec<(String, SpawnLaunched)> = open_launches(&events)
+                .into_iter()
+                .map(|(event, launch)| (run(event), launch))
+                .collect();
+            assert_eq!(open, expected, "{name}");
         }
     }
 

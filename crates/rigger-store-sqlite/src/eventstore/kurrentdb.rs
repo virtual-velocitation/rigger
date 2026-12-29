@@ -47,6 +47,7 @@ use kurrentdb::{
     ResolvedEvent, StreamPosition, StreamState, SubscribeToAllOptions, SubscribeToStreamOptions,
     SubscriptionFilter,
 };
+use rigger_domain::run::stamp::Stamp;
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
@@ -1076,6 +1077,10 @@ impl EventStore for Store {
     /// those that concern a question are handed back.
     fn read_question_records(&self, stream: &str) -> Result<Vec<Event>, Error> {
         rigger_domain::questions::question_records_by_type(self, stream)
+    }
+
+    fn whose(&self) -> Option<&Stamp> {
+        None
     }
 
     /// The newest-first read ([`Store::newest_first`]) of the identity's group stream, each link

@@ -20,6 +20,7 @@ use crate::ledger::{
 use crate::metrics::TYPE_BLAST_RADIUS_COMPUTED;
 use crate::questions::{stamp, stamped_by};
 use crate::retention::{class_of, Class};
+use crate::run::stamp::{clone_of, META_RIGGERS_OWN};
 use crate::run::{
     HOLD_BY_CONDUCTOR, HOLD_BY_HOST, HOLD_BY_PROBE, META_RUN_ID, TYPE_RUN_HELD, TYPE_RUN_RELEASED,
     TYPE_RUN_STARTED,
@@ -209,16 +210,21 @@ fn verdict_scope(e: &Event) -> Option<&str> {
 }
 
 /// Who made the record `e` of a type an agent or a person may write: the agent its stamps name
-/// ([`stamped_by`]), else `by`, the name its body gives. One with none of these
-/// is rigger's own only where it is the entry of what a session was told or carries the run id
-/// ([`META_RUN_ID`]), which only rigger's own writers stamp.
+/// ([`stamped_by`]), else `by`, the name its body gives. One with none of these is rigger's own only
+/// where it is the entry of what a session was told or carries what rigger's own writers alone stamp: a
+/// replay key ([`META_REPLAY_KEY`]), the mark of a record made with none ([`META_RIGGERS_OWN`]), or,
+/// from before every record of a run said whose it is ([`clone_of`]), the run id ([`META_RUN_ID`]).
 fn author<'a>(e: &'a Event, by: Option<&'a str>) -> Option<&'a str> {
     if is_a_telling(e) {
         return Some(RIGGER);
     }
-    stamped_by(e)
-        .or(by)
-        .or_else(|| e.meta.get(META_RUN_ID).map(|_| RIGGER))
+    stamped_by(e).or(by).or_else(|| {
+        let carries = |key| e.meta.contains_key(key);
+        let riggers = carries(META_REPLAY_KEY)
+            || carries(META_RIGGERS_OWN)
+            || (carries(META_RUN_ID) && clone_of(e).is_none());
+        riggers.then_some(RIGGER)
+    })
 }
 
 /// The text `body` holds under `name`, `None` when it is empty or no text.
@@ -302,6 +308,7 @@ mod tests {
     use crate::eventstore::{Event, META_REPLAY_KEY};
     use crate::retention::DERIVED_TYPES;
     use crate::run::list::Archive;
+    use crate::run::stamp::META_CLONE;
     use crate::run::META_RUN_ID;
     use crate::spawn::META_SPAWN;
     use crate::test_support::{at, ev, ev_at};
@@ -585,6 +592,27 @@ mod tests {
             ),
             (made, json!({}), &[], RUN, NONE),
             (made, json!({}), &[(META_RUN_ID, "r1")], RUN, "rigger"),
+            (
+                made,
+                json!({}),
+                &[(META_RUN_ID, "r1"), (META_CLONE, "/work/a")],
+                RUN,
+                NONE,
+            ),
+            (
+                made,
+                json!({}),
+                &[(META_CLONE, "/work/a"), (META_REPLAY_KEY, "lesson:l-1")],
+                RUN,
+                "rigger",
+            ),
+            (
+                made,
+                json!({}),
+                &[(META_CLONE, "/work/a"), (META_RIGGERS_OWN, "true")],
+                RUN,
+                "rigger",
+            ),
             (
                 &["DecisionMade"],
                 json!({"told": {"session": "s", "records": []}}),

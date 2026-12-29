@@ -76,7 +76,7 @@
 //!   is byte-for-byte identical text mint the SAME id (this repo's own corpus proves it
 //!   happens: several specs share boilerplate Done-when text). Fixed: a candidate only
 //!   counts when its own `RunStarted.spec`, stemmed through `ledger::spec_stem`, matches
-//!   the current unit's owning spec (the LAST `RunStarted` in the whole stream).
+//!   the current unit's owning spec (the one its own run's `RunStarted` records).
 //! - TEMPORAL (`adv-u88c2-r2-exclusion-set-permanent-blocks-a-genuine-redo-after-
 //!   integration`): the integrated-exclusion set only ever grew - once a unit integrated
 //!   for a criterion it was barred from adoption FOREVER, even after a later compensation
@@ -159,7 +159,7 @@ use std::process::Command;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use crate::common;
-use common::fixtures::{bare_deps, conductor_fault_hold, holds_in, physical};
+use common::fixtures::{bare_deps, conductor_fault_hold, holds_in, physical, stamped};
 use common::git::git_ok;
 
 use rigger::conductor::{
@@ -169,10 +169,12 @@ use rigger::conductor::{
 use rigger::conductor::{META_COMPENSATED, META_CONTRADICTION};
 use rigger::config::{AgentDef, Config, Stage};
 use rigger::contextgraph;
+use rigger::eventstore::namespace::Namespaced;
 use rigger::eventstore::sqlite::Store;
 use rigger::eventstore::{Direction, Error as StoreError, Event, EventStore, ExpectedRevision};
 use rigger::gate::ExecRunner;
 use rigger::ledger;
+use rigger::run::stamp::Stamp;
 use rigger::run_store::start_fresh;
 use rigger::worktree::{self, Worktree};
 use serde_json::{json, Value};
@@ -2886,4 +2888,256 @@ rigger::test_cases! {
     /// stage adopts it as before.
     a_criterion_less_stages_branch_with_no_recorded_owner_is_adopted:
         assert_a_criterion_less_stage_meets_an_earlier_branch(None, EarlierTip::AheadOfHead, None);
+}
+
+/// A record two clones share: `store` as the clone at `/work/ours` reads and appends to it, its
+/// records of the run `run`, or of none.
+fn our_record<'a>(store: &'a Store, run: Option<&str>) -> Namespaced<'a> {
+    let ours = Stamp::of_clone("/work/ours", "host", None);
+    let stamp = run.map_or(ours.clone(), |run| ours.of_run(run, &[]));
+    Namespaced::new(store, "project").stamped(Some(stamp))
+}
+
+/// `events` as the run `theirs` of another clone, of the spec at `spec`, recorded them after its
+/// start, and then that clone's start of its next run, of a spec no other run here is of: a run
+/// left, finished or not, so that this clone may start its spec.
+fn their_run(spec: &str, events: &[(&str, Value)]) -> Vec<Event> {
+    let start = |run: &str, spec: &str| {
+        let body = json!({"run": run, "spec": spec, "criteria": ["theirs"]});
+        (rigger::run::TYPE_RUN_STARTED, body)
+    };
+    let of = |run: &str, (type_, body): &(&str, Value)| {
+        let event = Event::new(*type_, serde_json::to_vec(body).unwrap());
+        stamped(event, [run, "/work/theirs", "their-host", "console"])
+    };
+    let mut record = vec![of("theirs", &start("theirs", spec))];
+    record.extend(events.iter().map(|event| of("theirs", event)));
+    record.push(of("theirs-next", &start("theirs-next", "specs/9-next.md")));
+    record
+}
+
+/// This clone's run of the spec at `spec` in `repo`, whose planner proposes `slug` for `criterion`
+/// and whose worker writes `file`: started on `store` and driven to its end under a gate running
+/// `gate`. The run's id, and `slug`'s status.
+fn drive_our_run(
+    store: &Store,
+    repo: &Path,
+    (spec, criterion): (&str, &str),
+    (slug, file, gate): (&str, &str, &str),
+) -> (String, ledger::Status) {
+    let criteria = [criterion.to_string()];
+    let run_id = start_fresh(&our_record(store, None), &criteria, "", "", "", spec).unwrap();
+    let driver = ProposesSlugDriver {
+        proposed_id: slug.to_string(),
+        criterion: criterion.to_string(),
+        worker_write: Some((file.to_string(), "work\n".to_string())),
+        gates: vec!["gate".to_string()],
+    };
+    let mut cfg = fresh_run_cfg(gate, repo);
+    cfg.workflow.defaults.max_retries = 1;
+    let record = our_record(store, Some(&run_id));
+    let state = run(&cfg, &deps(&record, &driver, repo, criterion)).unwrap();
+    (run_id, state.units[slug].status)
+}
+
+/// Every event on this clone's view of `store`, oldest first.
+fn whole_record(store: &Store) -> Vec<Event> {
+    our_record(store, None)
+        .read_stream(STREAM, 0, Direction::Forward)
+        .unwrap()
+}
+
+/// A commit in `repo` on no branch, as another clone's run branch would hold.
+fn off_branch_commit(repo: &Path) -> String {
+    let commit = ["commit-tree", "HEAD^{tree}", "-p", "HEAD", "-m", "theirs"];
+    git_answer(repo, &commit).unwrap()
+}
+
+/// ANOTHER CLONE'S RUN NEVER SETS THIS CLONE'S BRANCH ASIDE (spec 215), through whole runs: given a
+/// record two clones share, on which this clone's run left a unit's branch with committed work and
+/// another clone's run then started a unit, when this clone runs its spec again, then the unit for
+/// that criterion goes on with this clone's work and lands it, and no branch is set aside: whether
+/// the other clone's unit had the same name under another spec or was a later attempt at the same
+/// criterion of the same spec, left unfinished or landed on a branch this clone lacks.
+#[test]
+fn a_run_goes_on_with_its_own_clones_branch_whatever_another_clones_run_started_since() {
+    let (spec, criterion) = ("specs/7-ours.md", "the winch holds its load");
+    let ours = "our-slug";
+    // (the case, the other clone's unit and its run's spec, whether it serves our criterion, whether
+    // it landed, the slug this clone's next run proposes)
+    let rows = [
+        (
+            "a unit of the same name under another spec",
+            (ours, "specs/8-theirs.md"),
+            false,
+            false,
+            ours,
+        ),
+        (
+            "a later attempt at this criterion, left unfinished",
+            ("their-slug", spec),
+            true,
+            false,
+            "our-next-slug",
+        ),
+        (
+            "a later landing of this criterion on a branch this clone lacks",
+            ("their-slug", spec),
+            true,
+            true,
+            "our-next-slug",
+        ),
+    ];
+    for (case, (their_unit, their_spec), same_criterion, landed, next) in rows {
+        let repo = tempfile::tempdir().unwrap();
+        init_repo(repo.path());
+        let store = Store::open(":memory:").unwrap();
+        let first = (ours, "prior-work.txt", "false");
+        let (_, status) = drive_our_run(&store, repo.path(), (spec, criterion), first);
+        assert_eq!(status, ledger::Status::Escalated, "{case}: precondition");
+        let tip = git_answer(repo.path(), &["rev-parse", &format!("rigger/u/{ours}")]).unwrap();
+        let criterion_id = match same_criterion {
+            true => find_unit_started(&whole_record(&store), ours)["criterion_id"].clone(),
+            false => json!("c1-feedfacefeedface"),
+        };
+        let branch = format!("rigger/u/{their_unit}");
+        let started = json!({"id": their_unit, "branch": branch, "criterion_id": criterion_id});
+        let mut events = vec![(ledger::TYPE_UNIT_STARTED, started)];
+        if landed {
+            let landing = json!({"id": their_unit, "commit": off_branch_commit(repo.path())});
+            events.push((ledger::TYPE_UNIT_INTEGRATED, landing));
+        }
+        let theirs = their_run(their_spec, &events);
+        our_record(&store, None)
+            .append(STREAM, ExpectedRevision::Any, &theirs)
+            .unwrap();
+
+        let again = (next, "own-work.txt", "true");
+        let (_, status) = drive_our_run(&store, repo.path(), (spec, criterion), again);
+
+        let started = find_last_unit_started(&whole_record(&store), next);
+        let adopted = match next == ours {
+            true => Value::Null,
+            false => json!({"unit": ours, "tip": tip, "spec": "7-ours"}),
+        };
+        let aside = [
+            "for-each-ref",
+            "--format=%(refname)",
+            "refs/heads/rigger/orphaned/",
+        ];
+        assert_eq!(
+            (
+                status,
+                started["adopted_from"].clone(),
+                git_answer(repo.path(), &aside).unwrap_or_default(),
+                ["prior-work.txt", "own-work.txt"].map(|file| repo.path().join(file).exists()),
+            ),
+            (
+                ledger::Status::Integrated,
+                adopted,
+                String::new(),
+                [true, true]
+            ),
+            "{case}: (the unit's status, what it adopted, the branches set aside, whether the \
+             earlier and the new work landed)"
+        );
+    }
+}
+
+/// A CRITERION LANDED ON THIS RUN'S BRANCH IS NEVER BUILT AGAIN (spec 215), through whole runs: given
+/// a record on which this clone's run landed a criterion and another clone's run recorded a unit,
+/// when this clone runs its spec again, then the unit lands on the earlier landing, naming the run
+/// that made it, and no worker builds it: whether the other clone's unit, of the same name under
+/// another spec, started within this clone's, or was a later attempt at the criterion that is
+/// unfinished or landed on a branch this clone lacks. Another clone's landing on this run's branch
+/// is one to land on too.
+#[test]
+fn a_run_lands_on_a_landing_its_branch_holds_whatever_another_clones_run_recorded() {
+    let (spec, criterion) = ("specs/7-ours.md", "the winch reports its load");
+    let slug = "shared-slug";
+    let repo = tempfile::tempdir().unwrap();
+    init_repo(repo.path());
+    let alone = Store::open(":memory:").unwrap();
+    let first = (slug, "landed-work.txt", "true");
+    let (earlier, status) = drive_our_run(&alone, repo.path(), (spec, criterion), first);
+    assert_eq!(status, ledger::Status::Integrated, "precondition");
+    let ours = whole_record(&alone);
+    let commit = find_unit_integrated_commit(&ours, slug);
+    let criterion_id = find_unit_started(&ours, slug)["criterion_id"].clone();
+    let is_landing = |e: &Event| {
+        e.type_ == ledger::TYPE_UNIT_INTEGRATED && e.decode::<Value>().unwrap()["id"] == slug
+    };
+    let landing = ours.iter().position(is_landing).unwrap();
+
+    let started = |unit: &str, criterion_id: &Value| {
+        let body = json!({"id": unit, "criterion_id": criterion_id});
+        (ledger::TYPE_UNIT_STARTED, body)
+    };
+    let landed = |commit: &str| {
+        let body = json!({"id": "their-slug", "commit": commit});
+        (ledger::TYPE_UNIT_INTEGRATED, body)
+    };
+    let attempt = started("their-slug", &criterion_id);
+    let off_branch = off_branch_commit(repo.path());
+    let same_name = [started(slug, &json!("c1-feedfacefeedface"))];
+    // (the case, the record, the unit and the run the criterion lands on)
+    let rows = [
+        (
+            "a unit of the same name under another spec, started within this clone's",
+            [
+                &ours[..landing],
+                &their_run("specs/8-theirs.md", &same_name),
+                &ours[landing..],
+            ]
+            .concat(),
+            (slug, earlier.as_str()),
+        ),
+        (
+            "a later attempt at the criterion, left unfinished",
+            [&ours[..], &their_run(spec, std::slice::from_ref(&attempt))].concat(),
+            (slug, earlier.as_str()),
+        ),
+        (
+            "a later landing of the criterion on a branch this clone lacks",
+            [
+                &ours[..],
+                &their_run(spec, &[attempt.clone(), landed(&off_branch)]),
+            ]
+            .concat(),
+            (slug, earlier.as_str()),
+        ),
+        (
+            "the only landing of the criterion, on this run's branch",
+            their_run(spec, &[attempt, landed(&commit)]),
+            ("their-slug", "theirs"),
+        ),
+    ];
+    for (case, record, (unit, landed_in)) in rows {
+        let shared = Store::open(":memory:").unwrap();
+        our_record(&shared, Some(&earlier))
+            .append(STREAM, ExpectedRevision::Any, &record)
+            .unwrap();
+
+        let again = (slug, "built-again.txt", "true");
+        let (_, status) = drive_our_run(&shared, repo.path(), (spec, criterion), again);
+
+        let since = &whole_record(&shared)[record.len()..];
+        let landed_from: Vec<Value> = unit_bodies(since, ledger::TYPE_UNIT_INTEGRATED, slug)
+            .iter()
+            .map(|body| body["landed_from"].clone())
+            .collect();
+        assert_eq!(
+            (
+                status,
+                landed_from,
+                repo.path().join("built-again.txt").exists(),
+            ),
+            (
+                ledger::Status::Integrated,
+                vec![json!({"unit": unit, "run": landed_in, "spec": spec, "commit": commit})],
+                false,
+            ),
+            "{case}: (the unit's status, what its landing was taken from, whether it was built again)"
+        );
+    }
 }

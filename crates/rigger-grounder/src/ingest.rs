@@ -6,6 +6,7 @@ use crate::eventstore::{
     Appended, Error, Event, EventBatchSink, EventStore, ExpectedRevision, Filter, GroupHead,
     Position, Revision, Subscription, TypeSelection,
 };
+use rigger_domain::run::stamp::Stamp;
 
 pub use rigger_domain::ingest::*;
 
@@ -253,6 +254,10 @@ where
 
     fn read_question_records(&self, stream: &str) -> Result<Vec<Event>, Error> {
         self.store.read_question_records(stream)
+    }
+
+    fn whose(&self) -> Option<&Stamp> {
+        self.store.whose()
     }
 }
 

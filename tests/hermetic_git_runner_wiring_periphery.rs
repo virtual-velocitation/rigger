@@ -117,3 +117,31 @@ fn cargo_config_actually_wires_the_hermetic_runner_for_the_test_target() {
          silently defeats both proofs at once"
     );
 }
+
+/// A run started with `RIGGER_TMPDIR` set hands it to every agent and gate, and so to `cargo test`
+/// run from either: a test that then read it would build its fixtures in that live run's scratch
+/// root, and a fixture's sweep would delete the run's own files there. The runner takes it from
+/// every test process, so the code a test runs in-process never reads it either.
+#[test]
+fn no_test_process_inherits_the_scratch_root_of_a_run() {
+    assert_eq!(std::env::var_os(rigger::worktree::SCRATCH_ROOT_ENV), None);
+}
+
+/// The product, and a shell that starts it, inherit no scratch root from a test's environment
+/// either, however the test is run, and take the one a test sets on the prepared command.
+#[cfg(unix)]
+#[test]
+fn a_tests_rigger_takes_no_scratch_root_but_the_tests_own() {
+    let var = rigger::worktree::SCRATCH_ROOT_ENV;
+    let mut shell = std::process::Command::new("sh");
+    shell.args(["-c", &format!("printf %s \"${{{var}-unset}}\"")]);
+    let mut sees = |own: Option<&str>| {
+        let cmd = common::unfenced(shell.env(var, "/a/live/run"));
+        let out = cmd.envs(own.map(|own| (var, own))).output();
+        String::from_utf8(out.unwrap().stdout).unwrap()
+    };
+    assert_eq!([sees(None), sees(Some("/its/own"))], ["unset", "/its/own"]);
+    let courier = common::rigger_courier();
+    let taken = courier.get_envs().any(|set| set == (var.as_ref(), None));
+    assert!(taken, "a courier drops the inherited {var}");
+}

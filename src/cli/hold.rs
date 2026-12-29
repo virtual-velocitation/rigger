@@ -1,5 +1,6 @@
 //! `rigger hold --reason <text>` and `rigger release` (spec 105 RELEASE): the operator's own hold
-//! on the current run, which no probe ends, and the release that ends any hold. Both append
+//! on the current run, which no probe ends, and the release that ends any hold. The current run is
+//! the clone's own, whichever other runs are live on the record (spec 215). Both append
 //! through the run's folding store, on the compare-and-append every hold writer shares.
 
 use super::*;
@@ -7,7 +8,7 @@ use super::*;
 /// `rigger hold --reason <text>`: hold the current run for the operator, the text the hold's
 /// action, an empty text included, carrying the open hold's latest model forward, and name the
 /// run the hold landed on. Refuses, appending nothing, a malformed argv and a run the hold answers
-/// not live: none started, an empty store included, or one that is done. Liveness is decided on
+/// not live: none this clone started, an empty store included, or one that is done. Liveness is decided on
 /// the run the hold lands on, so a run minted or turning done behind the verb's read is
 /// re-decided rather than read stale.
 pub(crate) fn cmd_hold(args: &[String]) -> Res {

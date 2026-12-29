@@ -1037,11 +1037,14 @@ fn every_place_a_question_shows_says_what_a_claim_on_it_holds_in_that_run() {
 
     start_run(root, "r2", SPEC);
     seed_run_events(root, &owing);
-    let earlier = "it holds no piece, since it was made in an earlier run, and a claim holds only \
+    let anothers = "it holds no piece, since it was made in another run, and a claim holds only \
                    in the run it is made in";
-    reads(&[("c-1", earlier)], "a new run");
+    reads(&[("c-1", anothers)], "a new run");
     claim("c-2");
-    let line = reads(&[("c-1", earlier), ("c-2", "it holds u1")], "claimed again");
+    let line = reads(
+        &[("c-1", anothers), ("c-2", "it holds u1")],
+        "claimed again",
+    );
     run_rigger_ok(root, &["reset", "--runs"]);
     let logged = expected_site("c-1", None, &line, Some(rigger::sidecar::LOGGED_SITE_NOTE));
     assert_eq!(
