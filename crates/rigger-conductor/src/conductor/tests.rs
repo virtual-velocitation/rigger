@@ -43360,6 +43360,40 @@ fn a_conflict_resolved_before_a_hold_is_not_resolved_again() {
     assert_eq!(git_out(s.repo(), &["show", "HEAD:feature.rs"]), "work");
 }
 
+/// A conflict a sibling makes while a hold stands is new, whatever the landing before the hold
+/// spent: its rounds take ids no recorded result answers, and the whole
+/// [`CONFLICT_RESOLVE_BOUND`] of them before the piece is charged for it.
+#[test]
+fn a_conflict_met_after_a_hold_gets_its_own_resolver_rounds() {
+    let round = |n| spawn_retry_id("s", ROLE_IMPLEMENTER, 0, n);
+    let commits = [&["add", "-A"][..], &["commit", "-q", "-m", "resolved"]];
+    let commits = commits.map(|args| args.iter().map(|arg| arg.to_string()).collect::<Vec<_>>());
+    // The outage took the attempt's infra ordinals 0 to 2, so the next drive runs under 3.
+    let after = implementer_retry(3);
+    // (the round after the hold that resolves the new conflict, the rounds it takes, its charges)
+    for (resolves, rounds, charges) in [(1, 1, 0), (3, 3, 0), (4, 3, 1)] {
+        let mut s = LandingS::at(ON_ITS_APPROVE);
+        for id in [round(1), round(after + resolves)] {
+            (s.driver.git_by_spawn_id).insert(id, commits.to_vec());
+        }
+        s.held_by_an_outage(&[("feature.rs", "the sibling's\n"), ("sibling.rs", "work\n")]);
+        assert_eq!(resolvers_of(&s.driver), [round(1)], "premise: one round spent");
+
+        a_sibling_lands(s.repo(), &[("feature.rs", "a later sibling's\n")]);
+        let _ = s.drive(&ExecRunner);
+        let mut spawned = resolvers_of(&s.driver);
+        spawned.retain(|id| spawn::attempt_of(id) == 0);
+        let expected: Vec<String> = std::iter::once(1)
+            .chain(after + 1..=after + rounds)
+            .map(round)
+            .collect();
+        assert_eq!(spawned, expected, "resolved at round {resolves}");
+        let charged = payloads_of_type(&s.events(), ledger::TYPE_UNIT_FAILED);
+        let charged = charged.iter().filter(|e| e["attempts"] == 1).count();
+        assert_eq!(charged, charges, "resolved at round {resolves}");
+    }
+}
+
 /// When git refuses to take the merge back over an operator's edit, the hold still names the
 /// outage, the run says which merge stays unchecked and why, and the next drive checks that merge
 /// and integrates the piece at it, the edit kept.

@@ -1081,11 +1081,15 @@ rigger::test_cases! {
     the_gate_stops_at_the_first_removal_that_hangs: the_gate_stops_unanswered(
         SnippetHost {
             fault: "rm hang",
-            env: &[LIMIT_1, ("RIGGER_TEST_CONTAINER_MAX_AGE_S", "0")],
+            // Room for the listing, which the same limit bounds and which must answer first.
+            env: &[
+                ("RIGGER_TEST_CONTAINER_RUNTIME_LIMIT_S", "5"),
+                ("RIGGER_TEST_CONTAINER_MAX_AGE_S", "0"),
+            ],
             ..PODMAN_HOST
         },
         &[&labelled_listing(), "rm -f fresh"],
-        unanswered("podman", "`podman rm` took more than 1 s"),
+        unanswered("podman", "`podman rm` took more than 5 s"),
     );
     the_gate_stops_when_a_removal_cannot_connect: the_gate_stops_unanswered(
         SnippetHost { fault: &format!("rm {PODMAN_REFUSED}"), ..PODMAN_HOST },
@@ -1310,6 +1314,17 @@ rigger::test_cases! {
             &[&labelled_listing()],
             "Error response from daemon: failed to connect to containerd: unexpected EOF\n",
             None,
+        );
+    /// Podman prints its service's own error with no word saying whose it is.
+    the_gate_goes_on_when_podmans_service_answers_with_a_connection_error_of_its_own:
+        the_gate_goes_on(
+            SnippetHost {
+                fault: "ps say Error: failed to connect to the network backend: unexpected EOF",
+                ..PODMAN_HOST
+            },
+            &[&labelled_listing()],
+            "Error: failed to connect to the network backend: unexpected EOF\n",
+            Some("/podman/podman.sock"),
         );
     the_gate_goes_on_when_podman_meets_a_docker_service_that_answers: the_gate_goes_on(
         SnippetHost {
