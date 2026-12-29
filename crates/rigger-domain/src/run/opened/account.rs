@@ -230,6 +230,12 @@ mod tests {
             ),
             ("started", vec![started()], UnderWay, Some(3)),
             (
+                "started, by a record naming it twice as the conductor writes one",
+                vec![ev_value("UnitStarted", json!({"id": "u", "unit": "u"}))],
+                UnderWay,
+                Some(3),
+            ),
+            (
                 "its tests written",
                 vec![started(), status("u", "red")],
                 UnderWay,
