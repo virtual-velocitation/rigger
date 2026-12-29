@@ -1200,6 +1200,20 @@ rigger::test_cases! {
             "`docker ps` could not connect to unix://{work}/var/run/docker.sock",
         ),
     );
+    the_gate_stops_when_docker_loses_its_connection_during_the_listing: the_gate_stops_unanswered(
+        SnippetHost {
+            sockets: &[DOCKER_SOCKET],
+            clis: &["docker"],
+            fault: "ps say error during connect: Get \"http://%2Fvar%2Frun%2Fdocker.sock/v1.47/\
+                    containers/json?all=1\": EOF",
+            ..PODMAN_HOST
+        },
+        &[&labelled_listing()],
+        unanswered(
+            "docker",
+            "`docker ps` could not connect to unix://{work}/var/run/docker.sock",
+        ),
+    );
     the_gate_stops_when_podman_finds_no_service_behind_a_leftover_docker_socket:
         the_gate_stops_unanswered(
             SnippetHost {
@@ -1283,6 +1297,20 @@ rigger::test_cases! {
         "",
         None,
     );
+    /// The daemon's own error is its answer, though it tells of a connection or a reply it lost.
+    the_gate_goes_on_when_dockers_daemon_answers_with_a_connection_error_of_its_own:
+        the_gate_goes_on(
+            SnippetHost {
+                sockets: &[DOCKER_SOCKET],
+                clis: &["docker"],
+                fault: "ps say Error response from daemon: failed to connect to containerd: \
+                        unexpected EOF",
+                ..PODMAN_HOST
+            },
+            &[&labelled_listing()],
+            "Error response from daemon: failed to connect to containerd: unexpected EOF\n",
+            None,
+        );
     the_gate_goes_on_when_podman_meets_a_docker_service_that_answers: the_gate_goes_on(
         SnippetHost {
             sockets: &[DOCKER_SOCKET],
