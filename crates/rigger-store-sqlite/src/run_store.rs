@@ -2211,6 +2211,222 @@ mod tests {
         assert!(![ours, theirs, next].contains(&first));
     }
 
+    /// The start of the run `whose` names, theirs, of the spec at `spec`.
+    fn started_on(spec: &str, whose: [&str; 4]) -> Event {
+        let start = RunStarted {
+            run: whose[0].to_string(),
+            spec: spec.to_string(),
+            ..RunStarted::default()
+        };
+        stamped(start.to_event().unwrap(), whose)
+    }
+
+    /// The store of a driver in the clone at `/work/a`, whose run is not begun yet, over `backend`.
+    fn driver_in_a(backend: &dyn EventStore) -> Namespaced<'_> {
+        let stamp = Stamp::of_clone("/work/a", "host", None);
+        Namespaced::new(backend, "p").stamped(Some(stamp))
+    }
+
+    /// What a start of `specs/x.md` over `store` says when it is refused, `None` when it began a run.
+    fn refused_start_of_x(store: &dyn EventStore) -> Option<String> {
+        let begun = start_fresh(store, &[], "", "", "", "specs/x.md");
+        begun.err().map(|e| e.to_string())
+    }
+
+    /// The refusal of a start of `specs/x.md` while the clone `/work/b` on `host` has `run-b` live.
+    const BUILT_BY_B: &str = "event store: run run-b of the clone /work/b on host is live and builds \
+                              \"rigger/item/x\", so no second run of it is started; it is live until \
+                              it is done or that clone starts another run";
+
+    /// A SPEC ANOTHER LIVE RUN BUILDS IS NOT BUILT TWICE (spec 215): given what the record holds of
+    /// another clone's runs and of this one's, when this clone begins a run of a spec, then the start
+    /// is refused, naming the other's run, and records nothing, only while a live run of another
+    /// clone builds that spec's item; else it begins one.
+    #[test]
+    fn a_start_of_a_spec_another_clones_live_run_builds_is_refused_naming_that_run() {
+        const X: &str = "specs/x.md";
+        const OF_B2: [&str; 4] = ["run-b2", "/work/b", "host", "b"];
+        const OF_C: [&str; 4] = ["run-c", "/work/c", "host", "c"];
+        const OF_A_ELSEWHERE: [&str; 4] = ["run-a", "/work/a", "host-2", "a"];
+        let host = rigger_process::host::host_name();
+        let nothing_there = "/no/clone/stands/here";
+        let gone = ["run-g", nothing_there, &host, "g"];
+        let elsewhere = format!("not-{host}");
+        let unseen = ["run-g", nothing_there, &elsewhere, "g"];
+        let unseen_is_live = BUILT_BY_B.replace("run-b", "run-g").replace(
+            "/work/b on host",
+            &format!("{nothing_there} on {elsewhere}"),
+        );
+        let elsewhere_is_another = BUILT_BY_B
+            .replace("run-b", "run-a")
+            .replace("/work/b on host", "/work/a on host-2");
+        let hold = stamped(held("operator", HOLD_BY_OPERATOR, ""), OF_A);
+        let done = |whose| ["UnitStarted", "UnitIntegrated"].map(|type_| of_u1(type_, whose));
+        let old = |spec: &str| {
+            let mut start = started_on(spec, OF_B);
+            start.meta.clear();
+            start
+        };
+        /// A row: the case, the record, the spec started, and the refusal, `None` where it begins.
+        type Row<'a> = (&'a str, Vec<Event>, &'a str, Option<&'a str>);
+        let rows: [Row; 16] = [
+            ("no run", vec![], X, None),
+            ("theirs", vec![started_on(X, OF_B)], X, Some(BUILT_BY_B)),
+            (
+                "theirs at work",
+                vec![started_on(X, OF_B), of_u1("UnitStarted", OF_B)],
+                X,
+                Some(BUILT_BY_B),
+            ),
+            (
+                "theirs, this clone's own held run of another spec begun since",
+                vec![started_on(X, OF_B), started_on("specs/y.md", OF_A), hold],
+                X,
+                Some(BUILT_BY_B),
+            ),
+            (
+                "theirs, of a spec of that file name elsewhere",
+                vec![started_on("other/x.md", OF_B)],
+                X,
+                Some(BUILT_BY_B),
+            ),
+            (
+                "theirs, a third clone's of another spec begun before and since",
+                vec![
+                    started_on("specs/y.md", OF_C),
+                    started_on(X, OF_B),
+                    started_on("specs/z.md", OF_C),
+                ],
+                X,
+                Some(BUILT_BY_B),
+            ),
+            (
+                "theirs done",
+                [vec![started_on(X, OF_B)], done(OF_B).to_vec()].concat(),
+                X,
+                None,
+            ),
+            (
+                "theirs live, a third clone's of the spec before it done",
+                [
+                    vec![started_on(X, OF_C)],
+                    done(OF_C).to_vec(),
+                    vec![started_on(X, OF_B)],
+                ]
+                .concat(),
+                X,
+                Some(BUILT_BY_B),
+            ),
+            (
+                "theirs left for another spec",
+                vec![started_on(X, OF_B), started_on("specs/y.md", OF_B2)],
+                X,
+                None,
+            ),
+            (
+                "theirs of another spec",
+                vec![started_on("specs/y.md", OF_B)],
+                X,
+                None,
+            ),
+            (
+                "theirs of no spec, as this one",
+                vec![started_on("", OF_B)],
+                "",
+                None,
+            ),
+            ("this clone's own", vec![started_on(X, OF_A)], X, None),
+            (
+                "the run of a clone of this path on another machine",
+                vec![started_on(X, OF_A_ELSEWHERE)],
+                X,
+                Some(&elsewhere_is_another),
+            ),
+            ("a run from before the stamps", vec![old(X)], X, None),
+            (
+                "the run of a clone gone from here",
+                vec![started_on(X, gone)],
+                X,
+                None,
+            ),
+            (
+                "the run of a clone another machine cannot be asked about",
+                vec![started_on(X, unseen)],
+                X,
+                Some(&unseen_is_live),
+            ),
+        ];
+        for (case, log, spec, refusal) in rows {
+            let backend = Store::open(":memory:").unwrap();
+            let record = Namespaced::new(&backend, "p");
+            record.append(STREAM, ExpectedRevision::Any, &log).unwrap();
+            let begun = start_fresh(&driver_in_a(&backend), &[], "", "", "", spec);
+            let left = left_past(&record, log.len());
+            match refusal {
+                Some(refusal) => {
+                    let refused = begun.map_err(|e| e.to_string());
+                    assert_eq!(refused, Err(refusal.to_string()), "{case}");
+                    assert_eq!(left, [], "{case}: a refused start records nothing");
+                }
+                None => assert_eq!(
+                    left,
+                    [(TYPE_RUN_STARTED.to_string(), begun.unwrap())],
+                    "{case}"
+                ),
+            }
+        }
+    }
+
+    /// TWO CLONES STARTING AT ONCE (spec 215): given a start of a spec no run builds, when another
+    /// clone's start of it lands behind any one of the reads this start makes, the last before its own
+    /// append included, then this one is refused, naming that run, and that run's start is the record's
+    /// one; and where it lands between the release of the hold this start ends and its own start, the
+    /// same.
+    #[test]
+    fn of_two_clones_starting_one_spec_at_once_the_one_that_lands_second_is_refused() {
+        let theirs = || [started_on("specs/x.md", OF_B)];
+        let lands = move |inner: &dyn EventStore| {
+            let record = Namespaced::new(inner, "p");
+            record
+                .append(STREAM, ExpectedRevision::Any, &theirs())
+                .unwrap();
+        };
+        let alone = Store::open(":memory:").unwrap();
+        let counted = ReadCountingStore::new(&alone);
+        assert_eq!(refused_start_of_x(&driver_in_a(&counted)), None);
+        let reads = counted.reads().len();
+        assert!(reads > 1, "a start reads the record before it appends");
+        for at in 0..reads {
+            let backend = Store::open(":memory:").unwrap();
+            let store = ReadCountingStore::new(&backend);
+            store.after_call(at, lands);
+            let refused = refused_start_of_x(&driver_in_a(&store));
+            assert_eq!(refused.as_deref(), Some(BUILT_BY_B), "behind read {at}");
+            let record = Namespaced::new(&backend, "p");
+            assert_eq!(
+                left_past(&record, 0),
+                [(TYPE_RUN_STARTED.to_string(), "run-b".to_string())],
+                "behind read {at}"
+            );
+        }
+
+        let backend = Store::open(":memory:").unwrap();
+        let record = Namespaced::new(&backend, "p");
+        let hold = stamped(held("rate_limit", HOLD_BY_HOST, ""), OF_A);
+        let ours = [started_on("specs/y.md", OF_A), hold];
+        record.append(STREAM, ExpectedRevision::Any, &ours).unwrap();
+        let store = LandsBehind::new(&backend, TYPE_RUN_RELEASED, lands);
+        let refused = refused_start_of_x(&driver_in_a(&store));
+        assert_eq!(refused.as_deref(), Some(BUILT_BY_B));
+        assert_eq!(
+            left_past(&record, ours.len()),
+            [
+                (TYPE_RUN_RELEASED.to_string(), "run-a".to_string()),
+                (TYPE_RUN_STARTED.to_string(), "run-b".to_string()),
+            ]
+        );
+    }
+
     /// The head a launch close stamps: the newest revision of the run stream, none on an empty
     /// one.
     #[test]

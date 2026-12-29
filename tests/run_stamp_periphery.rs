@@ -15,10 +15,11 @@
 
 use crate::common;
 use common::cli::{
-    a_run_ended_mid_unit, clone_at, edit_worker_prompt, emit_decision, emit_unit_proposed,
-    handed_over, hold_step_lock, init_event_log, pin_identity, progress_events, read_run_events,
-    release_the_unit, rigger_command, run_on_arms_beside_with, run_rigger, run_rigger_envs_ok,
-    seed_on_the_run, spawn_launches, stamps, temp_store_project, this_host, unit_started,
+    a_run_ended_mid_unit, assert_stopped_at_the_grounder, clone_at, edit_worker_prompt,
+    emit_decision, emit_unit_proposed, failure_line, handed_over, hold_step_lock, init_event_log,
+    pin_identity, progress_events, read_run_events, refusal_line, release_the_unit, rigger_command,
+    run_on_arms_beside_with, run_rigger, run_rigger_envs, run_rigger_envs_ok, seed_on_the_run,
+    spawn_launches, stamps, stopping_at_the_grounder, temp_store_project, this_host, unit_started,
     widget_unit, write_spec_project, write_workflow_fixture, HOLDING_WORKER_ARM, ISOLATED_WORKER,
     NO_SPEC_ITEM, ORCHESTRATOR, REVIEWLESS_GIT_UNIT_WORKFLOW,
 };
@@ -784,6 +785,75 @@ fn a_clone_resumes_and_lands_its_own_run_beside_a_newer_one_of_another_clone() {
             .collect();
         landed.dedup();
         assert_eq!(landed, ["SpawnResult", "UnitIntegrated"], "{args:?}");
+    }
+}
+
+/// A SPEC ANOTHER CLONE'S LIVE RUN BUILDS IS NOT STARTED HERE (criterion 2): given another clone's
+/// live run of a spec, when a person here starts that spec, as it stands or afresh, then the start
+/// fails naming that run, its clone and its host, and records nothing; and where the run here is this
+/// clone's own, begun before the other's, starting it again takes it up.
+#[test]
+fn a_start_of_a_spec_another_clones_live_run_builds_is_refused_and_a_resume_is_not() {
+    let theirs = |root: &Path| {
+        let body = json!({"run": OF_B[0], "criteria": [WIDGET_CRITERION], "spec": SPEC});
+        let start = Event::new(TYPE_RUN_STARTED, body.to_string().into_bytes());
+        seed_on_the_run(root, stamped(start, OF_B));
+    };
+    // (the start, whether this clone began the spec before the other did)
+    let rows: [(&[&str], bool); 3] = [
+        (&["run", SPEC], false),
+        (&["run", SPEC, "--fresh"], false),
+        (&["run", SPEC], true),
+    ];
+    for (args, ours) in rows {
+        let dir = temp_git_project_with_commit();
+        let root = dir.path();
+        let spec = format!("# X\n\n## Done when\n\n- [ ] {WIDGET_CRITERION}\n");
+        let workflow = stopping_at_the_grounder(WORKFLOW);
+        let agents = ["planner", "worker", "judge"].map(|id| {
+            (
+                id,
+                ISOLATED_WORKER.replace("id: worker", &format!("id: {id}")),
+            )
+        });
+        let agents = agents.each_ref().map(|(id, text)| (*id, &**text));
+        write_spec_project(root, &agents, &workflow, SPEC, &spec);
+        commit_definitions(root);
+        init_event_log(root);
+        let scratch = tempfile::tempdir().unwrap();
+        let envs = [("RIGGER_TMPDIR", scratch.path().to_str().unwrap())];
+        if ours {
+            let output = run_rigger_envs(root, args, &envs);
+            assert_stopped_at_the_grounder(&output, "this clone's first start");
+        }
+        theirs(root);
+        let before = read_run_events(root).len();
+        let output = run_rigger_envs(root, args, &envs);
+        assert_eq!(read_run_events(root).len(), before, "{args:?}, {ours}");
+        if ours {
+            assert_stopped_at_the_grounder(&output, "this clone's resume");
+            continue;
+        }
+        let (out, err, ok) = output;
+        let item = "rigger/item/x";
+        let tree = common::fixtures::item_tree(root, scratch.path(), item);
+        let (tree, tip) = (
+            tree.display(),
+            common::git::git_out(root, &["rev-parse", item]),
+        );
+        let refusal = format!(
+            "run run-b of the clone /work/b on host-b is live and builds {item:?}, so no second run \
+             of it is started; it is live until it is done or that clone starts another run. The \
+             item {item:?} is at {tip}, in its tree {tree}: once nothing there is wanted, `git \
+             worktree remove {tree}` then `git branch -D {item}` remove them, and `git branch \
+             {item} {tip}` restores the item"
+        );
+        let said = failure_line(ok, &err);
+        assert_eq!(
+            said,
+            Some(refusal_line(&refusal)),
+            "{args:?}; stdout:\n{out}"
+        );
     }
 }
 
