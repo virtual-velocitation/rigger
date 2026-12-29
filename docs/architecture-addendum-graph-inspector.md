@@ -234,8 +234,8 @@ builds the two derivations the abstract lenses stand on, not only the dash surfa
 - The de-noise is a fold-level **scoping** change (what the projection includes), not a capability
   removal: the excluded machinery remains fully in the event log and the run-tree, and no functional
   consumer (grounding, pruning, metrics, blast-radius) reads the dropped nodes.
-- Both feature lanes stay green (fmt, clippy, test on default and no-default-features). The dash and
-  every route serve in both lanes; an unbuilt lens layer, an empty overlay, or an unresolved call hop
+- The default and core lanes stay green (fmt, clippy, test). The dash and every route serve in the
+  default build; an unbuilt lens layer, an empty overlay, or an unresolved call hop
   degrades to a documented state, never an error.
 - Hyphens, not em dashes. No references to any external tool or project in code, comments, docs, or
   commit messages.
