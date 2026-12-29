@@ -7,7 +7,8 @@
 //!
 //! Beside it, criterion 2 (EACH ITS OWN): over a record another clone's run is live on, that this
 //! clone's driver, `rigger status`, `rigger hold` and `rigger release` see and act on its own run
-//! alone.
+//! alone, and that a spec another clone's live run builds is not started here, two starting at once
+//! included.
 //!
 //! NOT OWNED HERE: a critique's records (`tests/spec_critique_periphery.rs`), a canary's
 //! (`tests/cli.rs`) and the units a reset closes
@@ -855,6 +856,84 @@ fn a_start_of_a_spec_another_clones_live_run_builds_is_refused_and_a_resume_is_n
             "{args:?}; stdout:\n{out}"
         );
     }
+}
+
+/// OF TWO CLONES STARTING ONE SPEC AT ONCE ONE BUILDS IT (criterion 2): given two clones on one record,
+/// when each starts the same spec at the same moment, then the record holds one start, of one of them,
+/// and the other is refused naming that run, its clone and its host; and once the first starts another
+/// spec, the refused one starts the spec it was refused.
+#[cfg(unix)]
+#[test]
+fn of_two_clones_starting_one_spec_at_once_one_begins_it_and_the_other_once_that_one_moves_on() {
+    const NEXT: &str = "specs/y.md";
+    let clones = [(); 2].map(|()| temp_git_project_with_commit());
+    let roots = clones.each_ref().map(|dir| dir.path());
+    let text = format!("# X\n\n## Done when\n\n- [ ] {WIDGET_CRITERION}\n");
+    let next = "# Y\n\n## Done when\n\n- [ ] the next thing works\n";
+    let agents = [("worker", REVIEWLESS_GIT_UNIT_WORKFLOW.worker)];
+    let workflow = stopping_at_the_grounder(REVIEWLESS_GIT_UNIT_WORKFLOW.body);
+    for root in roots {
+        write_spec_project(root, &agents, &workflow, SPEC, &text);
+        std::fs::write(root.join(NEXT), next).unwrap();
+        commit_definitions(root);
+        pin_identity(root, "one-record");
+    }
+    init_event_log(roots[0]);
+    let log = |root: &Path| root.join(".rigger/events.db");
+    std::os::unix::fs::symlink(log(roots[0]), log(roots[1])).unwrap();
+    let scratch = [(); 2].map(|()| tempfile::tempdir().unwrap());
+    let start = |at: usize, spec: &str| {
+        let envs = [("RIGGER_TMPDIR", scratch[at].path().to_str().unwrap())];
+        run_rigger_envs(roots[at], &["run", spec], &envs)
+    };
+    // Each start on the record: the clone it is of and the spec it is a run of.
+    let starts = || -> Vec<(String, String)> {
+        let events = read_run_events(roots[0]).into_iter();
+        let starts = events.filter(|event| event.type_ == TYPE_RUN_STARTED);
+        let of = |event: Event| {
+            let body: serde_json::Value = serde_json::from_slice(&event.data).unwrap();
+            let clone = event.meta["clone"].clone();
+            (clone, body["spec"].as_str().unwrap().to_string())
+        };
+        starts.map(of).collect()
+    };
+
+    let together = std::sync::Barrier::new(2);
+    let told = std::thread::scope(|scope| {
+        let at_once = [0, 1].map(|at| {
+            let (start, together) = (&start, &together);
+            scope.spawn(move || {
+                together.wait();
+                start(at, SPEC)
+            })
+        });
+        at_once.map(|started| started.join().unwrap())
+    });
+
+    let paths = roots.map(|root| clone_at(root).0);
+    let began = starts();
+    let first = usize::from(began[0].0 == paths[1]);
+    let second = 1 - first;
+    let of = |at: usize, spec: &str| (paths[at].clone(), spec.to_string());
+    assert_eq!(began, [of(first, SPEC)], "one start; told: {told:?}");
+    assert_stopped_at_the_grounder(&told[first], "the start that landed first");
+    let (_, err, ok) = &told[second];
+    let refusal = refusal_line(&format!(
+        "run {} of the clone {} on {} is live and builds \"rigger/item/x\", so no second run of it is \
+         started; it is live until it is done or that clone starts another run.",
+        first_run(&read_run_events(roots[0])),
+        paths[first],
+        this_host()
+    ));
+    let said = failure_line(*ok, err).expect("the start that landed second fails");
+    assert_eq!(said.get(..refusal.len()), Some(&*refusal), "{said}");
+
+    assert_stopped_at_the_grounder(&start(first, NEXT), "the first clone's next start");
+    assert_stopped_at_the_grounder(&start(second, SPEC), "the refused clone's start since");
+    assert_eq!(
+        starts(),
+        [of(first, SPEC), of(first, NEXT), of(second, SPEC)]
+    );
 }
 
 /// What one command tells the person who runs it: its stdout, its stderr and whether it succeeded.
