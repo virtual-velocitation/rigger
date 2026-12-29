@@ -40,8 +40,9 @@ happened?" views read these; the wording they follow is `docs/design/console-int
   - a run's closing account: `account` with `of: "run"`, `run` (the run's id) and `planned`,
     `delivered` and `changed` (each plain words, `changed` covering what was dropped), under its
     writer's stamp;
-  - a landing: `landed` with `run`, `base` (the ref), `commit` (the commit on the base that holds
-    the work) and `at` (that commit's time, Unix seconds), written by rigger.
+  - a landing: `landed` with `run`, `base` (the ref) and `commit` (the base's commit when the
+    work was found there), written by rigger. The record's own time is when it was found, and
+    that is the time a person is shown.
 - One read in the domain answers each fact for a run: its pieces' accounts, its closing account
   with whether and by whom it was checked, and its landing as found with its time, not found, or
   cannot tell yet with when this clone's base was last brought up to date. The terminal and the
@@ -52,8 +53,13 @@ happened?" views read these; the wording they follow is `docs/design/console-int
 - Review reads a piece's account with its change. A reviewer's disagreement with it is a finding
   like any other.
 - The closing account is written by the check-in stage, which has the goal, the plan and every
-  piece's account, and is checked by that stage's own review. For a run of one piece, that
-  piece's reviewed account serves.
+  piece's account, and is checked by that stage's own review. It is that stage's own account:
+  the stage owes no other, and its hand-back is refused without it, as any piece's is. Where a
+  workflow declares no check-in, a one-piece run's reviewed account serves, and any other run
+  reads "no closing account was written".
+- A step with no writer and no change, a review-only stage among them, owes no account.
+- rigger looks for every done run not yet found, on the base that run recorded, and records the
+  landing once the whole of the run's work is there.
 - Work once found on the main line stays found. A squash landing counts, as it does today.
 - A run from before this work reads "not recorded" for each of the three.
 - The mechanism is the builder's.
@@ -68,9 +74,9 @@ The three pieces can be built side by side.
 - [ ] When a run's last piece is in, its check-in records the run's closing account, and the
   record says who checked it, or that nobody did. A run that ended without one reads "no closing
   account was written".
-- [ ] The first time rigger finds a run's work on its base, it records the landing with the
-  commit that holds it and that commit's time. Until then the run reads "not found on the main
-  line" or "cannot tell yet", each with when this clone's base was last brought up to date.
+- [ ] The first time rigger finds the whole of a done run's work on its base, it records the
+  landing. Until then the run reads "not found on the main line" or "cannot tell yet", each with
+  when this clone's base was last brought up to date.
 
 ## Out
 
