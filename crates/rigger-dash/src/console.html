@@ -425,11 +425,13 @@ __CONSOLE_VIEWS__    <aside class="dock" id="dock"><p class="hint">The dock (Nex
   // this file names). A view reaches nothing else of the frame and nothing of another view, and
   // the frame asks for no view's data. What a view's start or a notice throws, or refuses a promise
   // it returns with, is said in the view's own place: return the promise of a request to have its
-  // failure said there.
+  // failure said there. One act given to several notices has one failure, which any of them clears.
   function pageFor(name) {
+    var acts = new Map(); // each act the view gave, and that act contained
     function on(notice) {
       return function (act) {
-        NOTICES.push({ view: name, notice: notice, act: contained(name, act) });
+        if (!acts.has(act)) acts.set(act, contained(name, act));
+        NOTICES.push({ view: name, notice: notice, act: acts.get(act) });
       };
     }
     return {
@@ -439,8 +441,9 @@ __CONSOLE_VIEWS__    <aside class="dock" id="dock"><p class="hint">The dock (Nex
       position: function () {
         return { at: STATE.cursor, live: STATE.live };
       },
-      // What the address names within this view, `["u1", "2"]` for `#/court/u1/2`. A view changes it
-      // as a link does, by setting the address, with `?at=<event>` to stay at a moment back in time.
+      // What the address names within this view, `["u1", "2"]` for `#/court/u1/2`, however it was
+      // opened. A view changes it as a link does, by setting the address, with `?at=<event>` to stay
+      // at a moment back in time.
       selection: function () {
         return STATE.view === name ? STATE.selection.slice() : [];
       },
@@ -585,6 +588,11 @@ __CONSOLE_VIEWS__    <aside class="dock" id="dock"><p class="hint">The dock (Nex
     }, REPLAY_MS);
   }
 
+  // The parts of an address's path, or of an id that stands in one.
+  function pathParts(path) {
+    return path.split("/").filter(Boolean);
+  }
+
   // THE URL HASH (Design: "The URL hash carries the view, the selection and the
   // position (`#/theater?at=N`, `#/court/<unit>/<round>?at=N`) and is restored on
   // load, so a moment is a link"), and is followed when it changes in an open page.
@@ -597,7 +605,7 @@ __CONSOLE_VIEWS__    <aside class="dock" id="dock"><p class="hint">The dock (Nex
     var path = queryIdx === -1 ? hash : hash.slice(0, queryIdx);
     var query = queryIdx === -1 ? "" : hash.slice(queryIdx + 1);
     var atMatch = query.match(/(?:^|&)at=(\d+)/);
-    var parts = path.split("/").filter(Boolean);
+    var parts = pathParts(path);
     return {
       view: parts[0] || "fleet",
       selection: parts.slice(1),
@@ -790,9 +798,9 @@ __CONSOLE_VIEWS__    <aside class="dock" id="dock"><p class="hint">The dock (Nex
     if (cmd.kind === "view") {
       openView(cmd.id, []);
     } else if (cmd.kind === "courtroom") {
-      openView("court", [cmd.id]);
+      openView("court", pathParts(cmd.id));
     } else if (cmd.kind === "agent") {
-      openView("agents", [cmd.id]);
+      openView("agents", pathParts(cmd.id));
     } else if (cmd.kind === "live") {
       jumpToLive();
     } else if (cmd.kind === "replay") {
