@@ -570,6 +570,24 @@ mod tests {
                 vec![(1, planned(&[])), (2, replanned(&["a"], &[]))],
             ),
             (
+                "the steps a run plans in are no piece of its plan, nor a change of it",
+                vec![
+                    record(
+                        TYPE_DAG_RECORDED,
+                        json!({"units": ["plan", "u"], "planning": ["plan"]}),
+                    ),
+                    record(
+                        TYPE_DAG_RECORDED,
+                        json!({"units": ["plan", "again", "u"], "planning": ["plan", "again"]}),
+                    ),
+                    record(
+                        TYPE_DAG_RECORDED,
+                        json!({"units": ["plan", "again", "v"], "planning": ["plan", "again"]}),
+                    ),
+                ],
+                vec![(1, planned(&["u"])), (3, replanned(&["v"], &["u"]))],
+            ),
+            (
                 "each failed attempt, the last of them, and the person it is handed to",
                 vec![failed(0, 1, 2), failed(1, 2, 2), of_u(TYPE_UNIT_ESCALATED)],
                 vec![
@@ -648,6 +666,17 @@ mod tests {
                 ],
             ),
             (
+                "a check's piece is named whole, whatever its id and the check's hold",
+                vec![
+                    verdict("a/b/gate:test#0", "test", false),
+                    verdict("a:b/postmerge-gate:x/y:z#0", "x/y:z", false),
+                ],
+                vec![
+                    (1, check_failed("test", Some("a/b"), false)),
+                    (2, check_failed("x/y:z", Some("a:b"), false)),
+                ],
+            ),
+            (
                 "a check that failed at the run's end is told once, from either of its records",
                 vec![
                     verdict("deferred/gate:scan", "scan", false),
@@ -713,6 +742,15 @@ mod tests {
                 vec![(3, Told::Landed { piece: u() })],
             ),
             (
+                "nor is one whose approval only the start of the checks it leads to records",
+                vec![
+                    result("u/adjudicator#1", REJECT),
+                    status("door-checks-start", "u/door-checks-start#1"),
+                    failed(1, 2, 3),
+                ],
+                vec![(3, u_failed(Some(2), Some(3), false, false))],
+            ),
+            (
                 "a rejection stands whatever else is recorded, a later attempt's approval included",
                 vec![
                     result(JUDGE, REJECT),
@@ -726,6 +764,7 @@ mod tests {
                     request("u/adjudicator#1~retry1"),
                     result("u/adjudicator#1~retry1", APPROVE),
                     status("reviewed", "u/reviewed#1"),
+                    status("door-checks-start", "u/door-checks-start#1"),
                 ],
                 vec![(1, rejected(false))],
             ),

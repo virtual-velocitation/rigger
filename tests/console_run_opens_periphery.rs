@@ -508,6 +508,25 @@ fn an_earlier_run_says_what_stands_of_the_archive_and_the_latest_does_not() {
     }
 }
 
+/// THE HEADING'S COUNT of a run with no plan in the log says that an archive which could not be read
+/// may hold it for an earlier run alone; what stands of the archive is answered either way.
+#[test]
+fn only_an_earlier_runs_count_waits_on_an_archive_that_cannot_be_read() {
+    let archive = Archive::Unreadable {
+        reason: "why".to_string(),
+    };
+    for (latest, kind) in [(false, "plan-unreadable"), (true, "plan-not-recorded")] {
+        let mut run = a_run(SPEC, archive.clone(), latest);
+        run.events.truncate(1);
+        let answer = json!(OpenedRunView::of(&run));
+        assert_eq!(
+            (&answer["runs"][0]["count"], &answer["archive"]),
+            (&json!({"kind": kind, "landed": 0}), &json!(archive)),
+            "latest: {latest}"
+        );
+    }
+}
+
 /// WHEN THE PAGE ASKS ABOUT THE OPEN RUN: as it is opened, once the stream is open, on each event
 /// that can change what it is headed by and on no other, and never behind another view; and the
 /// run stands while it is asked for again.

@@ -7618,7 +7618,7 @@ mod tests {
 
     /// Spec 94, criterion 2 (THE SNAPSHOT AND THE STREAM): the console-event allow-list
     /// admits exactly the run-lifecycle types the addendum §2 names, spec 105's `RunHeld`
-    /// and `RunReleased`, and `DagRecorded`, `SpecDefect` and `DeferredGateFailed`,
+    /// and `RunReleased`, and `DagRecorded`, `SpecDefect`, `DeferredGateFailed` and `ManualReview`,
     /// and excludes the graph-extraction types that share the same stream
     /// plus this project's own `AgentProgress` (a separate store regardless).
     #[test]
@@ -7647,6 +7647,7 @@ mod tests {
             "DagRecorded",
             "SpecDefect",
             "DeferredGateFailed",
+            "ManualReview",
         ] {
             assert!(
                 is_console_event(&ev(t, "{}")),
@@ -7666,6 +7667,15 @@ mod tests {
                 !is_console_event(&ev(t, "{}")),
                 "{t} must NOT count as a console event"
             );
+        }
+    }
+
+    /// Every type the Briefing asks one of its runs' readings again on is streamed to it.
+    #[test]
+    fn each_type_a_reading_of_a_run_is_told_from_is_a_console_event() {
+        use rigger_domain::run::{list::RUN_LIST_TYPES, opened::story::STORY_TYPES};
+        for t in RUN_LIST_TYPES.iter().chain(&STORY_TYPES) {
+            assert!(is_console_event(&ev(t, "{}")), "{t} must be streamed");
         }
     }
 

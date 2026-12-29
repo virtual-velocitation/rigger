@@ -401,7 +401,7 @@ mod tests {
                 vec![],
             ),
             (
-                "records that do not decode, no plan among them",
+                "records that do not decode, no plan among them, one of a type it is not told from",
                 vec![
                     plan(&["a"], &[]),
                     ev("UnitIntegrated", "{"),
@@ -410,8 +410,19 @@ mod tests {
                 ],
                 Archive::Read,
                 Plan::Recorded,
-                2,
+                1,
                 vec![piece("a", UnderWay, Some(5))],
+            ),
+            (
+                "a proposal that does not decode among those standing in for a plan",
+                vec![
+                    proposed("p", "a", "plan/implementer#0"),
+                    ev("UnitProposed", "{"),
+                ],
+                Archive::Read,
+                Plan::Recorded,
+                1,
+                vec![piece("p", NotStarted, None)],
             ),
             (
                 "a last plan that does not decode",
@@ -458,6 +469,20 @@ mod tests {
                 }
                 Count::Unreadable => assert_ne!(unread, 0, "{case}: the heading's count"),
             }
+        }
+    }
+
+    /// AN ARCHIVE THAT COULD NOT BE READ may hold an earlier run's plan and never the latest's, whose
+    /// records are all in the log.
+    #[test]
+    fn only_an_earlier_runs_plan_may_be_in_an_archive_that_cannot_be_read() {
+        for (latest, plan) in [(false, Plan::Unreadable), (true, Plan::NotRecorded)] {
+            let reason = "why".to_string();
+            let run = OpenedRun {
+                latest,
+                ..opened(vec![run_started("r", &[])], Archive::Unreadable { reason })
+            };
+            assert_eq!(account(&run).plan, plan, "latest: {latest}");
         }
     }
 

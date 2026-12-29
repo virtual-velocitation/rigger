@@ -465,7 +465,7 @@ fn the_briefing_lists_each_run_as_text_with_its_start_in_the_readers_zone() {
           [[{markup}], when({latest}), ["1 of 3 landed"]],
           [["spec not recorded", "the first <i>thing</i>", "the second"], when({latest} - 120), ["records could not be read"]],
           [["not recorded"], when({latest} - 300), ["1 landed, plan not recorded"]],
-          [["its start could not be read", "cannot be opened: no run id on record"], when({latest} - 360), ["0 landed, plan not recorded"]],
+          [["its start could not be read", "cannot be opened: its start names no run id that can be read"], when({latest} - 360), ["0 landed, plan not recorded"]],
         ], "the rows, latest first");
         same([note("runsToday"), note("runsArchive")], [null, null], "nothing to add to a whole, live list");
         "#,

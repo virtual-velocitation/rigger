@@ -540,7 +540,7 @@ fn typing_narrows_the_whole_feed() {
 
         await down(501); await type("<b>");
         await answer(true, {none});
-        same([ns(), el("feedTable").hidden, note("feedNone")], [[], true, 'No line of this feed holds "<b>".'], "none holds it");
+        same([ns(), el("feedTable").hidden, note("feedNone")], [[], true, 'No line holds "<b>" in its kind, its piece, who recorded it or its words.'], "none holds it");
         await type("");
         same(asks().slice(-1), ["r1"], "the box emptied"); await answer(true, {all});
         same([ns(), el("feedTable").hidden, note("feedNone")], [count(1, {LINES}), false, null], "the whole feed is back");
@@ -573,9 +573,9 @@ fn ones_at(nth: usize) -> usize {
         .unwrap()
 }
 
-/// THE FEED FOLLOWS THE RECORD: with its end shown, a record of any type is asked for past the last
-/// line and joins there, narrowed as the reader has it, while what is shown, a line read whole too,
-/// stays as it is; and behind another view nothing is asked for.
+/// THE FEED FOLLOWS THE RECORD: with its end shown, an event of any type the page is told of asks for
+/// what is past the last line, which joins there, narrowed as the reader has it, while what is shown,
+/// a line read whole too, stays as it is; and behind another view nothing is asked for.
 #[test]
 fn a_feed_shown_to_its_end_gains_what_is_recorded() {
     let drive = over_a_feed(&format!(

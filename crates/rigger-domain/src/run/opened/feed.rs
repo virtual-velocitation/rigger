@@ -541,6 +541,13 @@ mod tests {
             (
                 &["GateVerdict"],
                 json!({}),
+                &[(META_REPLAY_KEY, "a/b/gate-skip:fmt#0")],
+                "a/b",
+                "rigger",
+            ),
+            (
+                &["GateVerdict"],
+                json!({}),
                 &[(META_REPLAY_KEY, "deferred/gates-settled:0")],
                 RUN,
                 "rigger",
