@@ -5,7 +5,8 @@
 use std::collections::HashMap;
 use std::time::SystemTime;
 
-use serde::{Deserialize, Serialize};
+use serde::Serialize;
+use serde_json::Value;
 
 use crate::eventstore::Event;
 use crate::ledger::{
@@ -82,25 +83,16 @@ impl From<Status> for Stood {
     }
 }
 
-/// What a record of a piece's own lifecycle names it by.
-#[derive(Deserialize)]
-struct Named {
-    #[serde(alias = "unit")]
-    id: String,
-}
-
-/// The piece `e` is a lifecycle record of, `None` for any other record.
+/// The piece `e` is a lifecycle record of, named by the key [`RunState::apply`] reads for its type,
+/// `None` for any other record. A start carries both keys.
 fn piece_of(e: &Event) -> Option<String> {
-    let lifecycle = [
-        TYPE_UNIT_STARTED,
-        TYPE_UNIT_STATUS,
-        TYPE_UNIT_FAILED,
-        TYPE_UNIT_ESCALATED,
-        TYPE_UNIT_RESUMED,
-        TYPE_UNIT_INTEGRATED,
-    ];
-    let named = (lifecycle.contains(&e.type_.as_str())).then(|| e.decode::<Named>());
-    named.flatten().map(|named| named.id)
+    let key = match e.type_.as_str() {
+        TYPE_UNIT_RESUMED => "unit",
+        TYPE_UNIT_STARTED | TYPE_UNIT_STATUS | TYPE_UNIT_FAILED | TYPE_UNIT_ESCALATED
+        | TYPE_UNIT_INTEGRATED => "id",
+        _ => return None,
+    };
+    e.decode::<Value>()?[key].as_str().map(str::to_string)
 }
 
 /// The account of `run`. Its pieces and its plan are those its heading counts, but that a record
