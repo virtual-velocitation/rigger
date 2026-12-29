@@ -19,16 +19,16 @@ use crate::contextgraph::{TYPE_DECISION_MADE, TYPE_LESSON_LEARNED, TYPE_REVIEW_F
 use crate::eventstore::{Error, Event, EventStore, Revision, TypeSelection};
 use crate::hold_probe::{owed_probe, OwedProbe};
 use crate::ledger::{
-    self, Hold, RunState, TYPE_UNIT_FAILED, TYPE_UNIT_INTEGRATED, TYPE_UNIT_STARTED,
-    TYPE_UNIT_STATUS,
+    self, item_branch, spec_stem, Hold, RunState, TYPE_UNIT_FAILED, TYPE_UNIT_INTEGRATED,
+    TYPE_UNIT_STARTED, TYPE_UNIT_STATUS,
 };
 use crate::progress::{self, closed_after_release};
 use crate::questions::concerns_a_question;
 use crate::retention::PERCEPTION_TYPES;
 
 use super::live::{live_runs, own_and_carried, own_run, standing_starts, started_run};
-use super::stamp::Stamp;
-use super::{TYPE_RUN_HELD, TYPE_RUN_RELEASED, TYPE_RUN_STARTED};
+use super::stamp::{clone_of, Stamp};
+use super::{BuiltElsewhere, RunStarted, TYPE_RUN_HELD, TYPE_RUN_RELEASED, TYPE_RUN_STARTED};
 
 /// The CARRIED-OVER KNOWLEDGE: the event types a fold consults across runs - the decisions, the
 /// lessons (the playbooks distill from them) and the review findings - read by type over the
@@ -209,20 +209,63 @@ pub fn read_live_run_of(
 }
 
 /// THE STARTS OF THE RUNS LIVE ON THE RECORD ([`live_runs`]), whichever clone reads it, but those of a
-/// clone that is `gone`, asked by its path and host. The starts are read alone, then every run from
-/// the first of them no later start ends, perception refused; so no run its clone has followed since
-/// is read whole unless one that stands began before it.
+/// clone that is `gone`, asked by its path and host.
 pub fn read_live_starts(
     store: &dyn EventStore,
     stream: &str,
     gone: impl Fn(&str, &str) -> bool,
 ) -> Result<Vec<Event>, Error> {
+    read_live(store, stream, gone, |_| true)
+}
+
+/// THE RUN THAT BUILDS A SPEC ELSEWHERE: the first live run ([`live_runs`], a clone `gone` asked by
+/// its path and host) another clone than `clone` started on a spec of the item `spec` names, or `None`
+/// where there is none. A `spec` that names no item, as a run of no spec has, is built by nobody, and
+/// a run whose start names no clone is every clone's own, so no other's.
+pub fn read_run_building(
+    store: &dyn EventStore,
+    stream: &str,
+    spec: &str,
+    clone: &Stamp,
+    gone: impl Fn(&str, &str) -> bool,
+) -> Result<Option<BuiltElsewhere>, Error> {
+    let stem = spec_stem(spec);
+    if stem.is_empty() {
+        return Ok(None);
+    }
+    let elsewhere = |start: &Event| {
+        let (path, host) = clone_of(start).filter(|by| *by != clone.clone_id())?;
+        let RunStarted { run, spec, .. } = start.decode()?;
+        (spec_stem(&spec) == stem).then(|| BuiltElsewhere {
+            run,
+            clone: path.to_string(),
+            host: host.to_string(),
+            item: item_branch(&stem),
+        })
+    };
+    let live = read_live(store, stream, gone, |start| elsewhere(start).is_some())?;
+    Ok(live.first().and_then(elsewhere))
+}
+
+/// The starts of the live runs ([`live_runs`]) that `asked` picks. The starts are read alone, then
+/// every run from the first picked one no later start ends, to tell which are done, perception
+/// refused; so no run its clone has followed since is read whole unless one that stands began before
+/// it, and where none picked stands the starts are all that is read.
+fn read_live(
+    store: &dyn EventStore,
+    stream: &str,
+    gone: impl Fn(&str, &str) -> bool,
+    asked: impl Fn(&Event) -> bool,
+) -> Result<Vec<Event>, Error> {
     let starts = store.read_stream_typed(stream, 0, TypeSelection::Only(&[TYPE_RUN_STARTED]))?;
-    let Some(first) = standing_starts(&starts, &gone).first().map(|e| e.revision) else {
+    let standing = standing_starts(&starts, &gone);
+    let Some(first) = standing.into_iter().find(|start| asked(start)) else {
         return Ok(Vec::new());
     };
-    let runs = store.read_stream_typed(stream, first, TypeSelection::Except(&PERCEPTION_TYPES))?;
-    Ok(live_runs(&runs, gone).into_iter().cloned().collect())
+    let of_a_run = TypeSelection::Except(&PERCEPTION_TYPES);
+    let runs = store.read_stream_typed(stream, first.revision, of_a_run)?;
+    let live = live_runs(&runs, gone).into_iter();
+    Ok(live.filter(|start| asked(start)).cloned().collect())
 }
 
 /// THE RECORDS OF A CLONE'S OWN RUN, READ ONCE: [`read_current_run`]'s records for the clone `clone`

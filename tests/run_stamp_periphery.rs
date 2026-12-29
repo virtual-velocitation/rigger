@@ -7,7 +7,8 @@
 //!
 //! Beside it, criterion 2 (EACH ITS OWN): over a record another clone's run is live on, that this
 //! clone's driver, `rigger status`, `rigger hold`, `rigger release` and `rigger watch` see and act on
-//! its own run alone, and that its agents' tools and what is owed read what the runs share. The
+//! its own run alone, that its agents' tools and what is owed read what the runs share, and that a
+//! spec another clone's live run builds is not started here, two starting at once included. The
 //! dashboard, and an answer that frees another run's piece, are read in `tests/cli.rs`, and what a
 //! session at work is told in `tests/telling_periphery.rs`.
 //!
@@ -17,11 +18,12 @@
 
 use crate::common;
 use common::cli::{
-    a_run_ended_mid_unit, clone_at, edit_worker_prompt, emit_decision, emit_unit_proposed,
-    handed_over, hold_step_lock, init_event_log, pin_identity, printed_of_questions,
-    progress_events, question_lines, read_run_events, release_the_unit, rigger_command,
-    run_on_arms_beside_with, run_rigger, run_rigger_envs_ok, run_rigger_ok, seed_on_the_run,
-    spawn_launches, stamps, temp_store_project, this_host, unit_started, widget_unit,
+    a_run_ended_mid_unit, assert_stopped_at_the_grounder, clone_at, edit_worker_prompt,
+    emit_decision, emit_unit_proposed, failure_line, handed_over, hold_step_lock, init_event_log,
+    pin_identity, printed_of_questions, progress_events, question_lines, read_run_events,
+    refusal_line, release_the_unit, rigger_command, run_on_arms_beside_with, run_rigger,
+    run_rigger_envs, run_rigger_envs_ok, run_rigger_ok, seed_on_the_run, spawn_launches, stamps,
+    stopping_at_the_grounder, temp_store_project, this_host, unit_started, widget_unit,
     write_spec_project, write_workflow_fixture, HOLDING_WORKER_ARM, ISOLATED_WORKER, NO_SPEC_ITEM,
     ORCHESTRATOR, REVIEWLESS_GIT_UNIT_WORKFLOW,
 };
@@ -789,6 +791,153 @@ fn a_clone_resumes_and_lands_its_own_run_beside_a_newer_one_of_another_clone() {
         landed.dedup();
         assert_eq!(landed, ["SpawnResult", "UnitIntegrated"], "{args:?}");
     }
+}
+
+/// A SPEC ANOTHER CLONE'S LIVE RUN BUILDS IS NOT STARTED HERE (criterion 2): given another clone's
+/// live run of a spec, when a person here starts that spec, as it stands or afresh, then the start
+/// fails naming that run, its clone and its host, and records nothing; and where the run here is this
+/// clone's own, begun before the other's, starting it again takes it up.
+#[test]
+fn a_start_of_a_spec_another_clones_live_run_builds_is_refused_and_a_resume_is_not() {
+    let theirs = |root: &Path| {
+        let body = json!({"run": OF_B[0], "criteria": [WIDGET_CRITERION], "spec": SPEC});
+        let start = Event::new(TYPE_RUN_STARTED, body.to_string().into_bytes());
+        seed_on_the_run(root, stamped(start, OF_B));
+    };
+    // (the start, whether this clone began the spec before the other did)
+    let rows: [(&[&str], bool); 3] = [
+        (&["run", SPEC], false),
+        (&["run", SPEC, "--fresh"], false),
+        (&["run", SPEC], true),
+    ];
+    for (args, ours) in rows {
+        let dir = temp_git_project_with_commit();
+        let root = dir.path();
+        let spec = format!("# X\n\n## Done when\n\n- [ ] {WIDGET_CRITERION}\n");
+        let workflow = stopping_at_the_grounder(WORKFLOW);
+        let agents = ["planner", "worker", "judge"].map(|id| {
+            (
+                id,
+                ISOLATED_WORKER.replace("id: worker", &format!("id: {id}")),
+            )
+        });
+        let agents = agents.each_ref().map(|(id, text)| (*id, &**text));
+        write_spec_project(root, &agents, &workflow, SPEC, &spec);
+        commit_definitions(root);
+        init_event_log(root);
+        let scratch = tempfile::tempdir().unwrap();
+        let envs = [("RIGGER_TMPDIR", scratch.path().to_str().unwrap())];
+        if ours {
+            let output = run_rigger_envs(root, args, &envs);
+            assert_stopped_at_the_grounder(&output, "this clone's first start");
+        }
+        theirs(root);
+        let before = read_run_events(root).len();
+        let output = run_rigger_envs(root, args, &envs);
+        assert_eq!(read_run_events(root).len(), before, "{args:?}, {ours}");
+        if ours {
+            assert_stopped_at_the_grounder(&output, "this clone's resume");
+            continue;
+        }
+        let (out, err, ok) = output;
+        let item = "rigger/item/x";
+        let tree = common::fixtures::item_tree(root, scratch.path(), item);
+        let (tree, tip) = (
+            tree.display(),
+            common::git::git_out(root, &["rev-parse", item]),
+        );
+        let refusal = format!(
+            "run run-b of the clone /work/b on host-b is live and builds {item:?}, so no second run \
+             of it is started; it is live until it is done or that clone starts another run. The \
+             item {item:?} is at {tip}, in its tree {tree}: once nothing there is wanted, `git \
+             worktree remove {tree}` then `git branch -D {item}` remove them, and `git branch \
+             {item} {tip}` restores the item"
+        );
+        let said = failure_line(ok, &err);
+        assert_eq!(
+            said,
+            Some(refusal_line(&refusal)),
+            "{args:?}; stdout:\n{out}"
+        );
+    }
+}
+
+/// OF TWO CLONES STARTING ONE SPEC AT ONCE ONE BUILDS IT (criterion 2): given two clones on one record,
+/// when each starts the same spec at the same moment, then the record holds one start, of one of them,
+/// and the other is refused naming that run, its clone and its host; and once the first starts another
+/// spec, the refused one starts the spec it was refused.
+#[cfg(unix)]
+#[test]
+fn of_two_clones_starting_one_spec_at_once_one_begins_it_and_the_other_once_that_one_moves_on() {
+    const NEXT: &str = "specs/y.md";
+    let clones = [(); 2].map(|()| temp_git_project_with_commit());
+    let roots = clones.each_ref().map(|dir| dir.path());
+    let text = format!("# X\n\n## Done when\n\n- [ ] {WIDGET_CRITERION}\n");
+    let next = "# Y\n\n## Done when\n\n- [ ] the next thing works\n";
+    let agents = [("worker", REVIEWLESS_GIT_UNIT_WORKFLOW.worker)];
+    let workflow = stopping_at_the_grounder(REVIEWLESS_GIT_UNIT_WORKFLOW.body);
+    for root in roots {
+        write_spec_project(root, &agents, &workflow, SPEC, &text);
+        std::fs::write(root.join(NEXT), next).unwrap();
+        commit_definitions(root);
+        pin_identity(root, "one-record");
+    }
+    init_event_log(roots[0]);
+    let log = |root: &Path| root.join(".rigger/events.db");
+    std::os::unix::fs::symlink(log(roots[0]), log(roots[1])).unwrap();
+    let scratch = [(); 2].map(|()| tempfile::tempdir().unwrap());
+    let start = |at: usize, spec: &str| {
+        let envs = [("RIGGER_TMPDIR", scratch[at].path().to_str().unwrap())];
+        run_rigger_envs(roots[at], &["run", spec], &envs)
+    };
+    // Each start on the record: the clone it is of and the spec it is a run of.
+    let starts = || -> Vec<(String, String)> {
+        let events = read_run_events(roots[0]).into_iter();
+        let starts = events.filter(|event| event.type_ == TYPE_RUN_STARTED);
+        let of = |event: Event| {
+            let body: serde_json::Value = serde_json::from_slice(&event.data).unwrap();
+            let clone = event.meta["clone"].clone();
+            (clone, body["spec"].as_str().unwrap().to_string())
+        };
+        starts.map(of).collect()
+    };
+
+    let together = std::sync::Barrier::new(2);
+    let told = std::thread::scope(|scope| {
+        let at_once = [0, 1].map(|at| {
+            let (start, together) = (&start, &together);
+            scope.spawn(move || {
+                together.wait();
+                start(at, SPEC)
+            })
+        });
+        at_once.map(|started| started.join().unwrap())
+    });
+
+    let paths = roots.map(|root| clone_at(root).0);
+    let began = starts();
+    let first = usize::from(began[0].0 == paths[1]);
+    let second = 1 - first;
+    let of = |at: usize, spec: &str| (paths[at].clone(), spec.to_string());
+    assert_eq!(began, [of(first, SPEC)], "one start; told: {told:?}");
+    assert_stopped_at_the_grounder(&told[first], "the start that landed first");
+    let (_, err, ok) = &told[second];
+    let refusal = refusal_line(&format!(
+        "run {} of the clone {} on {} is live and builds \"rigger/item/x\", so no second run of it is \
+         started; it is live until it is done or that clone starts another run.",
+        first_run(&read_run_events(roots[0])),
+        paths[first],
+        this_host()
+    ));
+    let said = failure_line(*ok, err).expect("the start that landed second fails");
+    assert_eq!(said.get(..refusal.len()), Some(&*refusal), "{said}");
+
+    assert_stopped_at_the_grounder(&start(first, NEXT), "the first clone's next start");
+    assert_stopped_at_the_grounder(&start(second, SPEC), "the refused clone's start since");
+    assert_eq!(
+        starts(),
+        [of(first, SPEC), of(first, NEXT), of(second, SPEC)]
+    );
 }
 
 /// What one command tells the person who runs it: its stdout, its stderr and whether it succeeded.

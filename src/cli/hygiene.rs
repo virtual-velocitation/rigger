@@ -1,4 +1,5 @@
 use super::*;
+use rigger_process::host::clone_is_gone;
 use runscope::{superseded_edge_boundary, superseded_graph_nodes};
 
 /// `rigger reset` - the supported prunes, one flag per accumulation.
@@ -1261,7 +1262,9 @@ fn landed_units(
 /// then says one line why when an item exists. Otherwise it re-reads the whole run stream from
 /// `store`, so a unit [`close_landed_units`] just closed counts, and reaps over the main checkout
 /// and the scratch root its runs write under ([`marker_root`] of the top-level); only there, with
-/// or without an item, is a `rigger-item-` directory no item names judged (spec 169).
+/// or without an item, is a `rigger-item-` directory no item names judged (spec 169). The items are
+/// this clone's repository's, so the records of another clone's runs are left out of what judges them
+/// ([`runscope::stamp::is_from`], spec 215).
 fn reap_project_items(
     loc: &StoreLocation,
     store: &dyn EventStore,
@@ -1304,15 +1307,17 @@ fn reap_project_items(
         }
         return Ok(());
     }
-    let events = store.read_stream(conductor::STREAM, 0, Direction::Forward)?;
+    let clone = clone_stamp(loc);
+    let mut events = store.read_stream(conductor::STREAM, 0, Direction::Forward)?;
+    events.retain(|e| runscope::stamp::is_from(e, clone.clone_id()));
     reap_items(&desk, &marker_root(&toplevel, &env.workdir), &events, say);
     Ok(())
 }
 
 /// THE REAP (spec 163): every item branch of `desk`, the main checkout, in name order, is deleted
-/// when its last run is done on the base that run recorded ([`item_landed`], over `events`, the
-/// whole run stream), with its tree under `scratch` when git has the item checked out there,
-/// clean and held by no process ([`rigger::worktree::remove_clean_worktree_at`]). Its last step
+/// when its last run is done on the base that run recorded ([`item_landed`], over `events`, this
+/// clone's runs' part of the run stream), with its tree under `scratch` when git has the item
+/// checked out there, clean and held by no process ([`rigger::worktree::remove_clean_worktree_at`]). Its last step
 /// judges each `rigger-item-` directory under `scratch` that none of those items names
 /// ([`name_unnamed_item_dirs`], spec 169). `say` takes git's words alone when the items cannot
 /// be read, and nothing is judged then; every other line names an item, a `rigger-item-`

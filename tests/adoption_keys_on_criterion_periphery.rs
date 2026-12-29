@@ -2899,15 +2899,21 @@ fn our_record<'a>(store: &'a Store, run: Option<&str>) -> Namespaced<'a> {
 }
 
 /// `events` as the run `theirs` of another clone, of the spec at `spec`, recorded them after its
-/// start.
+/// start, and then that clone's start of its next run, of a spec no other run here is of: a run
+/// left, finished or not, so that this clone may start its spec.
 fn their_run(spec: &str, events: &[(&str, Value)]) -> Vec<Event> {
-    let start = json!({"run": "theirs", "spec": spec, "criteria": ["theirs"]});
-    [(rigger::run::TYPE_RUN_STARTED, start)]
-        .iter()
-        .chain(events)
-        .map(|(type_, body)| Event::new(*type_, serde_json::to_vec(body).unwrap()))
-        .map(|event| stamped(event, ["theirs", "/work/theirs", "their-host", "console"]))
-        .collect()
+    let start = |run: &str, spec: &str| {
+        let body = json!({"run": run, "spec": spec, "criteria": ["theirs"]});
+        (rigger::run::TYPE_RUN_STARTED, body)
+    };
+    let of = |run: &str, (type_, body): &(&str, Value)| {
+        let event = Event::new(*type_, serde_json::to_vec(body).unwrap());
+        stamped(event, [run, "/work/theirs", "their-host", "console"])
+    };
+    let mut record = vec![of("theirs", &start("theirs", spec))];
+    record.extend(events.iter().map(|event| of("theirs", event)));
+    record.push(of("theirs-next", &start("theirs-next", "specs/9-next.md")));
+    record
 }
 
 /// This clone's run of the spec at `spec` in `repo`, whose planner proposes `slug` for `criterion`
@@ -2968,7 +2974,7 @@ fn a_run_goes_on_with_its_own_clones_branch_whatever_another_clones_run_started_
             ours,
         ),
         (
-            "a later attempt at this criterion",
+            "a later attempt at this criterion, left unfinished",
             ("their-slug", spec),
             true,
             false,

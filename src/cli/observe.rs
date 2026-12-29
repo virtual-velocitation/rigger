@@ -1078,7 +1078,7 @@ mod tests {
         assert!(explicit, "an explicit --base is flagged explicit");
 
         // ...and that resolved base is stamped as `META_BASE` on the run's RunStarted, exactly
-        // as `start_fresh`/`ensure_started_pinned` now stamp it at mint. A done run follows.
+        // as `begin`/`ensure_started_pinned` now stamp it at mint. A done run follows.
         let events = [
             Event::new(
                 runscope::TYPE_RUN_STARTED,

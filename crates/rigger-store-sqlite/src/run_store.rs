@@ -24,6 +24,7 @@ use rigger_domain::progress::AtWork;
 use rigger_domain::run::live::run_of_each;
 use rigger_domain::run::stamp::marked_as;
 use rigger_domain::telling::{self, Due};
+use rigger_process::host::clone_is_gone;
 
 use crate::contextgraph::TYPE_DECISION_MADE;
 use crate::eventstore::{
@@ -31,13 +32,14 @@ use crate::eventstore::{
 };
 use crate::retention::PERCEPTION_TYPES;
 use crate::run::read::{
-    fold_holds, merged_by_position, read_landed, read_run, read_run_at_head, HOLD_TYPES,
+    fold_holds, merged_by_position, read_landed, read_run, read_run_at_head, read_run_building,
+    HOLD_TYPES,
 };
 use crate::run::{
     adopted_run, current_run, current_run_id, current_run_start, effective_definition,
-    fault_detail, RunHeld, RunReleased, RunStart, RunStarted, HOLD_BY_CONDUCTOR, HOLD_BY_HOST,
-    HOLD_BY_OPERATOR, HOLD_BY_PROBE, META_DEFINITION, META_DEFINITION_PRIOR, META_RUN_ID, STREAM,
-    TYPE_RUN_HELD, TYPE_RUN_RELEASED, TYPE_RUN_STARTED,
+    fault_detail, BuiltElsewhere, RunHeld, RunReleased, RunStart, RunStarted, HOLD_BY_CONDUCTOR,
+    HOLD_BY_HOST, HOLD_BY_OPERATOR, HOLD_BY_PROBE, META_DEFINITION, META_DEFINITION_PRIOR,
+    META_RUN_ID, STREAM, TYPE_RUN_HELD, TYPE_RUN_RELEASED, TYPE_RUN_STARTED,
 };
 
 /// Record a re-pin of the current run's definition from `old` to `new`, for `cause`: the
@@ -166,14 +168,17 @@ pub fn ensure_started(store: &dyn EventStore, criteria: &[String]) -> Result<Str
 /// - No matching run (a NEW campaign / empty store): a FRESH run is minted pinning
 ///   `definition` and returned as [`RunStart::Ready`]. New runs are always free - only a LIVE
 ///   run pins (R1's edit-to-reconfigure holds for run boundaries).
+/// - No matching run, and a live run of another clone builds the item `spec_path` names (spec 215):
+///   no run is begun ([`RunStart::BuiltElsewhere`], [`begin`]). A clone's own run is adopted whoever
+///   else builds its item.
 ///
 /// `base` is the resolved run-branch base to persist on a freshly-minted RunStarted (spec 38,
-/// criterion 3): it flows through to [`start_fresh`] and is stamped as `META_BASE` so
+/// criterion 3): it flows through to [`begin`] and is stamped as `META_BASE` so
 /// status/dash later name the run's actual base. It is used ONLY on the mint path - an ADOPTED
 /// run keeps the base its original start stamped, so a resume never re-stamps or overwrites it.
 ///
 /// `base_tip` is the run branch's tip commit sha AT THE MOMENT this run started: it
-/// flows through to [`start_fresh`] and is persisted in the RunStarted BODY as
+/// flows through to [`begin`] and is persisted in the RunStarted BODY as
 /// `RunStarted::base_tip`, read back by `current_run_base_tip` and exported as
 /// `$RIGGER_RUN_BASE` to every gate command and every spawn. Unlike `base` (an operator-chosen REF such as
 /// `origin/main`, meaningful only at anchor time), this is the resolved commit the run branch
@@ -183,7 +188,7 @@ pub fn ensure_started(store: &dyn EventStore, criteria: &[String]) -> Result<Str
 /// integrated). Mint-only, exactly like `base`: an ADOPTED run keeps its original stamp.
 ///
 /// `spec_path` is the spec file path this run was launched with (spec 82, criterion 1): it
-/// flows through to [`start_fresh`] and is persisted in the RunStarted body, mirroring `base`'s
+/// flows through to [`begin`] and is persisted in the RunStarted body, mirroring `base`'s
 /// mint-only persistence - an ADOPTED run keeps its original start's spec, never re-stamped.
 pub fn ensure_started_pinned(
     store: &dyn EventStore,
@@ -237,15 +242,15 @@ pub fn ensure_started_pinned(
             current: definition.to_string(),
         });
     }
-    // A new campaign / empty store: a fresh run is always free - it pins the current definition
+    // A new campaign / empty store: a fresh run is free of any pin - it pins the current definition
     // and persists the resolved run-branch base, its tip, and the spec path.
-    Ok(RunStart::Ready(start_fresh(
-        store, criteria, definition, base, base_tip, spec_path,
-    )?))
+    let begun = begin(store, criteria, definition, base, base_tip, spec_path)?;
+    Ok(begun.map_or_else(RunStart::BuiltElsewhere, RunStart::Ready))
 }
 
-/// Begin a FRESH run for `criteria`, UNCONDITIONALLY: mint a new uuid `RunStarted` and
-/// append it, returning the new run id.
+/// Begin a FRESH run for `criteria`, whatever run came before it: mint a new uuid `RunStarted` and
+/// append it, returning the new run id, or the live run of another clone that builds the item
+/// `spec_path` names, for which none is begun (spec 215).
 ///
 /// Unlike [`ensure_started`], this never adopts the latest run even when its criteria
 /// match. It is the operator's explicit "start over" (`rigger run --fresh`) - the evented
@@ -291,15 +296,30 @@ pub fn ensure_started_pinned(
 /// (spec 105), the release naming that run and whose it is (spec 215): every mint path comes through
 /// here, and the release and the `RunStarted` stay two appends, so a `rigger hold` landing between
 /// them stands in the slice it landed in, never swept by the release.
-pub fn start_fresh(
+///
+/// Whether another clone builds the item ([`read_run_building`], asked for the clone `store` says it
+/// is, so nobody does for a store that is no clone's) is decided inside the compare-and-append of
+/// each: it is read after the head the append is pinned to, so of two clones that start at once the
+/// one whose start lands second reads the first's and begins nothing. A start another run already
+/// holds off releases no hold; one that lands between the two appends leaves the release standing.
+pub fn begin(
     store: &dyn EventStore,
     criteria: &[String],
     definition: &str,
     base: &str,
     base_tip: &str,
     spec_path: &str,
-) -> Result<String, Error> {
+) -> Result<Result<String, BuiltElsewhere>, Error> {
+    let building = || match store.whose() {
+        Some(clone) => read_run_building(store, STREAM, spec_path, clone, clone_is_gone),
+        None => Ok(None),
+    };
+    let mut elsewhere = None;
     append_on_hold(store, TYPE_RUN_RELEASED, |read| {
+        elsewhere = building()?;
+        if elsewhere.is_some() {
+            return Ok(None);
+        }
         let release = released(read, HOLD_BY_HOST, SystemTime::now(), |_| true)?;
         Ok(release.map(|ev| match &read.start {
             Some(ended) => marked_as(ended, ev),
@@ -315,10 +335,28 @@ pub fn start_fresh(
         spec: spec_path.to_string(),
     };
     let ev = serialized(TYPE_RUN_STARTED, started.to_event())?;
-    store
-        .append(STREAM, ExpectedRevision::Any, std::slice::from_ref(&ev))?
-        .one(&format!("the {TYPE_RUN_STARTED} of run {}", started.run))?;
-    Ok(started.run)
+    if elsewhere.is_none() {
+        let what = format!("the {TYPE_RUN_STARTED} of run {}", started.run);
+        append_at_head(store, TypeSelection::Only(&HOLD_TYPES), &what, |_| {
+            elsewhere = building()?;
+            Ok(elsewhere.is_none().then(|| ev.clone()))
+        })?;
+    }
+    Ok(elsewhere.map_or(Ok(started.run), Err))
+}
+
+/// [`begin`] for a caller with one answer to a start that begins no run: a run of another clone that
+/// builds the item is the store's error, in that run's words.
+pub fn start_fresh(
+    store: &dyn EventStore,
+    criteria: &[String],
+    definition: &str,
+    base: &str,
+    base_tip: &str,
+    spec_path: &str,
+) -> Result<String, Error> {
+    begin(store, criteria, definition, base, base_tip, spec_path)?
+        .map_err(|elsewhere| Error::Backend(elsewhere.to_string()))
 }
 
 /// One sighting of a hold-class cause by a live launch (spec 105).
@@ -722,7 +760,7 @@ impl HoldRead {
 fn append_on_hold(
     store: &dyn EventStore,
     what: &str,
-    decide: impl Fn(&HoldRead) -> Result<Option<Event>, Error>,
+    mut decide: impl FnMut(&HoldRead) -> Result<Option<Event>, Error>,
 ) -> Result<bool, Error> {
     append_at_head(store, TypeSelection::Only(&HOLD_TYPES), what, |read| {
         let events = current_run(read);
@@ -2209,6 +2247,222 @@ mod tests {
 
         let first = ensure_started(&c, &criteria).unwrap();
         assert!(![ours, theirs, next].contains(&first));
+    }
+
+    /// The start of the run `whose` names, theirs, of the spec at `spec`.
+    fn started_on(spec: &str, whose: [&str; 4]) -> Event {
+        let start = RunStarted {
+            run: whose[0].to_string(),
+            spec: spec.to_string(),
+            ..RunStarted::default()
+        };
+        stamped(start.to_event().unwrap(), whose)
+    }
+
+    /// The store of a driver in the clone at `/work/a`, whose run is not begun yet, over `backend`.
+    fn driver_in_a(backend: &dyn EventStore) -> Namespaced<'_> {
+        let stamp = Stamp::of_clone("/work/a", "host", None);
+        Namespaced::new(backend, "p").stamped(Some(stamp))
+    }
+
+    /// What a start of `specs/x.md` over `store` says when it is refused, `None` when it began a run.
+    fn refused_start_of_x(store: &dyn EventStore) -> Option<String> {
+        let begun = start_fresh(store, &[], "", "", "", "specs/x.md");
+        begun.err().map(|e| e.to_string())
+    }
+
+    /// The refusal of a start of `specs/x.md` while the clone `/work/b` on `host` has `run-b` live.
+    const BUILT_BY_B: &str = "event store: run run-b of the clone /work/b on host is live and builds \
+                              \"rigger/item/x\", so no second run of it is started; it is live until \
+                              it is done or that clone starts another run";
+
+    /// A SPEC ANOTHER LIVE RUN BUILDS IS NOT BUILT TWICE (spec 215): given what the record holds of
+    /// another clone's runs and of this one's, when this clone begins a run of a spec, then the start
+    /// is refused, naming the other's run, and records nothing, only while a live run of another
+    /// clone builds that spec's item; else it begins one.
+    #[test]
+    fn a_start_of_a_spec_another_clones_live_run_builds_is_refused_naming_that_run() {
+        const X: &str = "specs/x.md";
+        const OF_B2: [&str; 4] = ["run-b2", "/work/b", "host", "b"];
+        const OF_C: [&str; 4] = ["run-c", "/work/c", "host", "c"];
+        const OF_A_ELSEWHERE: [&str; 4] = ["run-a", "/work/a", "host-2", "a"];
+        let host = rigger_process::host::host_name();
+        let nothing_there = "/no/clone/stands/here";
+        let gone = ["run-g", nothing_there, &host, "g"];
+        let elsewhere = format!("not-{host}");
+        let unseen = ["run-g", nothing_there, &elsewhere, "g"];
+        let unseen_is_live = BUILT_BY_B.replace("run-b", "run-g").replace(
+            "/work/b on host",
+            &format!("{nothing_there} on {elsewhere}"),
+        );
+        let elsewhere_is_another = BUILT_BY_B
+            .replace("run-b", "run-a")
+            .replace("/work/b on host", "/work/a on host-2");
+        let hold = stamped(held("operator", HOLD_BY_OPERATOR, ""), OF_A);
+        let done = |whose| ["UnitStarted", "UnitIntegrated"].map(|type_| of_u1(type_, whose));
+        let old = |spec: &str| {
+            let mut start = started_on(spec, OF_B);
+            start.meta.clear();
+            start
+        };
+        /// A row: the case, the record, the spec started, and the refusal, `None` where it begins.
+        type Row<'a> = (&'a str, Vec<Event>, &'a str, Option<&'a str>);
+        let rows: [Row; 16] = [
+            ("no run", vec![], X, None),
+            ("theirs", vec![started_on(X, OF_B)], X, Some(BUILT_BY_B)),
+            (
+                "theirs at work",
+                vec![started_on(X, OF_B), of_u1("UnitStarted", OF_B)],
+                X,
+                Some(BUILT_BY_B),
+            ),
+            (
+                "theirs, this clone's own held run of another spec begun since",
+                vec![started_on(X, OF_B), started_on("specs/y.md", OF_A), hold],
+                X,
+                Some(BUILT_BY_B),
+            ),
+            (
+                "theirs, of a spec of that file name elsewhere",
+                vec![started_on("other/x.md", OF_B)],
+                X,
+                Some(BUILT_BY_B),
+            ),
+            (
+                "theirs, a third clone's of another spec begun before and since",
+                vec![
+                    started_on("specs/y.md", OF_C),
+                    started_on(X, OF_B),
+                    started_on("specs/z.md", OF_C),
+                ],
+                X,
+                Some(BUILT_BY_B),
+            ),
+            (
+                "theirs done",
+                [vec![started_on(X, OF_B)], done(OF_B).to_vec()].concat(),
+                X,
+                None,
+            ),
+            (
+                "theirs live, a third clone's of the spec before it done",
+                [
+                    vec![started_on(X, OF_C)],
+                    done(OF_C).to_vec(),
+                    vec![started_on(X, OF_B)],
+                ]
+                .concat(),
+                X,
+                Some(BUILT_BY_B),
+            ),
+            (
+                "theirs left for another spec",
+                vec![started_on(X, OF_B), started_on("specs/y.md", OF_B2)],
+                X,
+                None,
+            ),
+            (
+                "theirs of another spec",
+                vec![started_on("specs/y.md", OF_B)],
+                X,
+                None,
+            ),
+            (
+                "theirs of no spec, as this one",
+                vec![started_on("", OF_B)],
+                "",
+                None,
+            ),
+            ("this clone's own", vec![started_on(X, OF_A)], X, None),
+            (
+                "the run of a clone of this path on another machine",
+                vec![started_on(X, OF_A_ELSEWHERE)],
+                X,
+                Some(&elsewhere_is_another),
+            ),
+            ("a run from before the stamps", vec![old(X)], X, None),
+            (
+                "the run of a clone gone from here",
+                vec![started_on(X, gone)],
+                X,
+                None,
+            ),
+            (
+                "the run of a clone another machine cannot be asked about",
+                vec![started_on(X, unseen)],
+                X,
+                Some(&unseen_is_live),
+            ),
+        ];
+        for (case, log, spec, refusal) in rows {
+            let backend = Store::open(":memory:").unwrap();
+            let record = Namespaced::new(&backend, "p");
+            record.append(STREAM, ExpectedRevision::Any, &log).unwrap();
+            let begun = start_fresh(&driver_in_a(&backend), &[], "", "", "", spec);
+            let left = left_past(&record, log.len());
+            match refusal {
+                Some(refusal) => {
+                    let refused = begun.map_err(|e| e.to_string());
+                    assert_eq!(refused, Err(refusal.to_string()), "{case}");
+                    assert_eq!(left, [], "{case}: a refused start records nothing");
+                }
+                None => assert_eq!(
+                    left,
+                    [(TYPE_RUN_STARTED.to_string(), begun.unwrap())],
+                    "{case}"
+                ),
+            }
+        }
+    }
+
+    /// TWO CLONES STARTING AT ONCE (spec 215): given a start of a spec no run builds, when another
+    /// clone's start of it lands behind any one of the reads this start makes, the last before its own
+    /// append included, then this one is refused, naming that run, and that run's start is the record's
+    /// one; and where it lands between the release of the hold this start ends and its own start, the
+    /// same.
+    #[test]
+    fn of_two_clones_starting_one_spec_at_once_the_one_that_lands_second_is_refused() {
+        let theirs = || [started_on("specs/x.md", OF_B)];
+        let lands = move |inner: &dyn EventStore| {
+            let record = Namespaced::new(inner, "p");
+            record
+                .append(STREAM, ExpectedRevision::Any, &theirs())
+                .unwrap();
+        };
+        let alone = Store::open(":memory:").unwrap();
+        let counted = ReadCountingStore::new(&alone);
+        assert_eq!(refused_start_of_x(&driver_in_a(&counted)), None);
+        let reads = counted.reads().len();
+        assert!(reads > 1, "a start reads the record before it appends");
+        for at in 0..reads {
+            let backend = Store::open(":memory:").unwrap();
+            let store = ReadCountingStore::new(&backend);
+            store.after_call(at, lands);
+            let refused = refused_start_of_x(&driver_in_a(&store));
+            assert_eq!(refused.as_deref(), Some(BUILT_BY_B), "behind read {at}");
+            let record = Namespaced::new(&backend, "p");
+            assert_eq!(
+                left_past(&record, 0),
+                [(TYPE_RUN_STARTED.to_string(), "run-b".to_string())],
+                "behind read {at}"
+            );
+        }
+
+        let backend = Store::open(":memory:").unwrap();
+        let record = Namespaced::new(&backend, "p");
+        let hold = stamped(held("rate_limit", HOLD_BY_HOST, ""), OF_A);
+        let ours = [started_on("specs/y.md", OF_A), hold];
+        record.append(STREAM, ExpectedRevision::Any, &ours).unwrap();
+        let store = LandsBehind::new(&backend, TYPE_RUN_RELEASED, lands);
+        let refused = refused_start_of_x(&driver_in_a(&store));
+        assert_eq!(refused.as_deref(), Some(BUILT_BY_B));
+        assert_eq!(
+            left_past(&record, ours.len()),
+            [
+                (TYPE_RUN_RELEASED.to_string(), "run-a".to_string()),
+                (TYPE_RUN_STARTED.to_string(), "run-b".to_string()),
+            ]
+        );
     }
 
     /// The head a launch close stamps: the newest revision of the run stream, none on an empty

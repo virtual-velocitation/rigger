@@ -1046,13 +1046,19 @@ fn reset_runs_deletes_an_item_its_done_run_landed_and_keeps_every_other() {
 }
 
 /// THE ITEM OF A LIVE RUN STAYS (spec 215): given this clone's run of [`ITEM_SPEC`] and a run of another
-/// clone whose unit has the same name, their records interleaved, whichever started first, when
-/// `rigger reset --runs` runs here, then the item goes with its tree only where this clone's own run
-/// landed the unit; where the other's alone did, both stay and the line says this run is not done.
+/// clone whose unit has the same name, of another spec or of one that names the same item, their
+/// records interleaved, whichever started first, when `rigger reset --runs` runs here, then the item
+/// goes with its tree only where this clone's own run landed the unit; where the other's alone did,
+/// both stay and the line says this run is not done.
 #[test]
 fn reset_runs_keeps_the_item_of_an_open_run_whose_unit_another_clones_run_landed() {
     const OF_ANOTHER: [&str; 4] = ["r2", "/work/b", "host-b", "console"];
-    for (ours_first, ours_landed) in [(false, false), (false, true), (true, false), (true, true)] {
+    let their_specs = ["specs/y.md", ITEM_SPEC];
+    let orders = [(false, false), (false, true), (true, false), (true, true)];
+    let rows = their_specs
+        .into_iter()
+        .flat_map(|spec| orders.map(|order| (spec, order)));
+    for (their_spec, (ours_first, ours_landed)) in rows {
         let dir = temp_git_project_with_commit();
         let root = dir.path();
         git_ok(root, &["checkout", "-q", "-b", "rigger-run"]);
@@ -1062,7 +1068,7 @@ fn reset_runs_keeps_the_item_of_an_open_run_whose_unit_another_clones_run_landed
         let ((clone, directory), host) = (clone_at(root), this_host());
         let ours = ["r1", &clone, &host, &directory];
         let mut mine = item_run("r1", ITEM_SPEC, "rigger-run", ours_landed).into_iter();
-        let mut theirs = item_run("r2", "specs/y.md", "rigger-run", !ours_landed).into_iter();
+        let mut theirs = item_run("r2", their_spec, "rigger-run", !ours_landed).into_iter();
         for _ in 0..3 {
             let mut pair = [(theirs.next(), OF_ANOTHER), (mine.next(), ours)];
             if ours_first {
@@ -1092,7 +1098,8 @@ fn reset_runs_keeps_the_item_of_an_open_run_whose_unit_another_clones_run_landed
         assert_eq!(
             (reap_lines(&out), item_and_tree(root)),
             (vec![line], (!ours_landed, !ours_landed)),
-            "this clone's run started first: {ours_first}, landed: {ours_landed}; stdout:\n{out}"
+            "theirs of {their_spec}, this clone's run started first: {ours_first}, landed: \
+             {ours_landed}; stdout:\n{out}"
         );
     }
 }

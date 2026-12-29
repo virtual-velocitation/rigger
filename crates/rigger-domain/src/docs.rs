@@ -352,7 +352,9 @@ fn discipline_body(ctx: &DocsContext) -> String {
          writer declared it, an outage hold included, so the next launch goes at once instead of \
          after the next probe. With no hold open it records nothing and says so. Where several \
          clones share a record, `rigger status`, `rigger hold` and `rigger release` show and act \
-         on the clone's own run alone, whichever run of another clone is live beside it. Any \
+         on the clone's own run alone, whichever run of another clone is live beside it, and a \
+         `rigger run` of a spec that a live run of another clone is building is refused, naming \
+         that run: it is live until it is done or its clone starts another. Any \
          error but a park that ends a run's drive, a step git refused over a unit's work and a spawn the API \
          refused included, holds the run for the orchestrator, the session that launched the \
          run and watches it, naming the fault, and its driver exits non-zero: `rigger watch` \
