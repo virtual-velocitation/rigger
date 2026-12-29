@@ -136,6 +136,21 @@ pub fn rigger_file(root: &Path, name: &str) -> PathBuf {
     root.join(RIGGER_DIR).join(name)
 }
 
+/// Write `<root>/.rigger/store.conn`, the per-machine file that names the project's record, holding
+/// `conn` and nothing else: a server's connection string, or `sqlite:` and a local record's path.
+/// Owner-only (`0o600`) on Unix, so the warning over an exposed secret stays out of every case but
+/// its own test.
+pub fn write_store_conn(root: &Path, conn: &str) {
+    let path = rigger_file(root, "store.conn");
+    std::fs::write(&path, conn).expect("write store.conn");
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600))
+            .expect("lock store.conn to owner-only");
+    }
+}
+
 /// Place a DIRECTORY where `<root>/.rigger/store.conn` should be a file, so reading it as the secret
 /// file yields an IO error DISTINCT from NotFound - the present-but-unreadable class. This mirrors
 /// the config rung's parity test exactly and is more portable than `chmod 000`, which a test running
@@ -1577,6 +1592,48 @@ pub fn stamps(event: &Event) -> [Option<&str>; 4] {
 pub fn this_host() -> String {
     let out = Command::new("uname").arg("-n").output().unwrap();
     String::from_utf8(out.stdout).unwrap().trim().to_string()
+}
+
+/// The clone that began each run `root`'s record holds and the spec it is a run of, in the order they
+/// began.
+pub fn run_starts(root: &Path) -> Vec<(String, String)> {
+    let events = read_run_events(root).into_iter();
+    let starts = events.filter(|event| event.type_ == rigger::run::TYPE_RUN_STARTED);
+    let of = |event: Event| {
+        let body: serde_json::Value = serde_json::from_slice(&event.data).unwrap();
+        let clone = event.meta["clone"].clone();
+        (clone, body["spec"].as_str().unwrap().to_string())
+    };
+    starts.map(of).collect()
+}
+
+/// What `start` answers for each of two starters, 0 and 1, let go at the same moment.
+pub fn two_at_once<T: Send>(start: impl Fn(usize) -> T + Sync) -> [T; 2] {
+    let together = std::sync::Barrier::new(2);
+    std::thread::scope(|scope| {
+        let at_once = [0, 1].map(|at| {
+            let (start, together) = (&start, &together);
+            scope.spawn(move || {
+                together.wait();
+                start(at)
+            })
+        });
+        at_once.map(|started| started.join().unwrap())
+    })
+}
+
+/// The refusal of `command` in the clone at `here` over the scratch root `scratch`, which the clone at
+/// `there` works under.
+pub fn scratch_of_another_clone(command: &str, here: &Path, there: &str, scratch: &Path) -> String {
+    let (host, root) = (this_host(), scratch.display());
+    refusal_line(&format!(
+        "{command}: refusing - the scratch root {root} is the one the clone {there} on {host} works \
+         under, and this is the clone {} on {host}: each would sweep the work of the other. Give \
+         this one a scratch root of its own, with RIGGER_TMPDIR or `defaults.workdir`, or remove \
+         {} once that clone uses another",
+        clone_at(here).0,
+        scratch.join("clone.lock").display()
+    ))
 }
 
 /// The clone at `root`: its full path, and its directory's name.

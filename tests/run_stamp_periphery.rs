@@ -22,10 +22,10 @@ use common::cli::{
     emit_decision, emit_unit_proposed, failure_line, handed_over, hold_step_lock, init_event_log,
     pin_identity, printed_of_questions, progress_events, question_lines, read_run_events,
     refusal_line, release_the_unit, rigger_command, run_on_arms_beside_with, run_rigger,
-    run_rigger_envs, run_rigger_envs_ok, run_rigger_ok, seed_on_the_run, spawn_launches, stamps,
-    stopping_at_the_grounder, temp_store_project, this_host, unit_started, widget_unit,
-    write_spec_project, write_workflow_fixture, HOLDING_WORKER_ARM, ISOLATED_WORKER, NO_SPEC_ITEM,
-    ORCHESTRATOR, REVIEWLESS_GIT_UNIT_WORKFLOW,
+    run_rigger_envs, run_rigger_envs_ok, run_rigger_ok, run_starts, seed_on_the_run,
+    spawn_launches, stamps, stopping_at_the_grounder, temp_store_project, this_host, two_at_once,
+    unit_started, widget_unit, write_spec_project, write_workflow_fixture, HOLDING_WORKER_ARM,
+    ISOLATED_WORKER, NO_SPEC_ITEM, ORCHESTRATOR, REVIEWLESS_GIT_UNIT_WORKFLOW,
 };
 use common::fixtures::{
     a_harm, a_question, answering, asking_about, claiming, commit_definitions, decision, ev_value,
@@ -890,29 +890,9 @@ fn of_two_clones_starting_one_spec_at_once_one_begins_it_and_the_other_once_that
         let envs = [("RIGGER_TMPDIR", scratch[at].path().to_str().unwrap())];
         run_rigger_envs(roots[at], &["run", spec], &envs)
     };
-    // Each start on the record: the clone it is of and the spec it is a run of.
-    let starts = || -> Vec<(String, String)> {
-        let events = read_run_events(roots[0]).into_iter();
-        let starts = events.filter(|event| event.type_ == TYPE_RUN_STARTED);
-        let of = |event: Event| {
-            let body: serde_json::Value = serde_json::from_slice(&event.data).unwrap();
-            let clone = event.meta["clone"].clone();
-            (clone, body["spec"].as_str().unwrap().to_string())
-        };
-        starts.map(of).collect()
-    };
+    let starts = || run_starts(roots[0]);
 
-    let together = std::sync::Barrier::new(2);
-    let told = std::thread::scope(|scope| {
-        let at_once = [0, 1].map(|at| {
-            let (start, together) = (&start, &together);
-            scope.spawn(move || {
-                together.wait();
-                start(at, SPEC)
-            })
-        });
-        at_once.map(|started| started.join().unwrap())
-    });
+    let told = two_at_once(|at| start(at, SPEC));
 
     let paths = roots.map(|root| clone_at(root).0);
     let began = starts();

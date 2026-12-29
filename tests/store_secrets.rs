@@ -35,6 +35,7 @@ use crate::common;
 use crate::store_courier;
 use common::cli::rigger_file;
 use common::cli::temp_rigger_project;
+use common::cli::write_store_conn;
 use store_courier::run_bare_result;
 
 /// A well-formed but unreachable server address CARRYING CREDENTIALS: nothing listens on this
@@ -45,21 +46,6 @@ const CREDENTIALED_UNREACHABLE: &str = "kurrentdb://spy:hunter2@127.0.0.1:65533?
 const SECRET_USER: &str = "spy";
 /// The password half of the credential in [`CREDENTIALED_UNREACHABLE`].
 const SECRET_PASSWORD: &str = "hunter2";
-
-/// Write `<root>/.rigger/store.conn` (rung 3, the per-machine secret file), one line: the full
-/// connection string, credentials included. Locked to owner-only (`0o600`) on Unix so the
-/// permission-hygiene warning stays OUT of the resolution/redaction cases (it has its own test);
-/// the default umask would otherwise make it group/other-readable and emit the nudge.
-fn write_store_conn(root: &Path, conn: &str) {
-    let path = root.join(".rigger").join("store.conn");
-    std::fs::write(&path, conn).expect("write store.conn");
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600))
-            .expect("lock store.conn to owner-only");
-    }
-}
 
 /// Assert the courier reached the SERVER backend (so the connection string it carries WAS surfaced
 /// on the failing path) yet leaked NO credential: the userinfo never prints, the scheme+host do,
