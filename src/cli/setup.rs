@@ -423,7 +423,7 @@ fn print_orientation() {
 ///
 /// - `.claude`: the machine-local Claude Code install.
 /// - `.rigger/*.db`, `.rigger/*.db-wal`, `.rigger/*.db-shm`: a store (the event log, the episode
-///   archive `rigger reset --runs` moves earlier runs' episodes to, the graph, the progress store)
+///   archive `rigger reset --runs` moves ended runs' episodes to, the graph, the progress store)
 ///   and its write-ahead log and shared memory.
 /// - `.rigger/*.db.*`: a store file's sidecar, named `<store file>.<role>` (the graph's rebuild
 ///   shadow `graph.db.rebuild` and swap copy `graph.db.pruned`), and the sidecar's own

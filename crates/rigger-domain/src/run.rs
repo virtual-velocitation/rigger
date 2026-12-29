@@ -277,7 +277,11 @@ pub fn adopted_run(
 /// Everything before that boundary - a prior run's events, or pre-run-id legacy events - is excluded
 /// and can never become live work. Borrowed where they stand together at the end of `events`.
 pub fn current_run(events: &[Event]) -> Cow<'_, [Event]> {
-    let places = current_run_places(events);
+    records_at(events, &current_run_places(events))
+}
+
+/// The records of `events` at `places`, in order: borrowed where they stand together at its end.
+pub(crate) fn records_at<'e>(events: &'e [Event], places: &[usize]) -> Cow<'e, [Event]> {
     let from = places.first().copied().unwrap_or(events.len());
     if places.len() == events.len() - from {
         return Cow::Borrowed(&events[from..]);
@@ -422,8 +426,8 @@ fn windows(events: &[Event]) -> impl Iterator<Item = (&Event, Option<String>)> +
     let mut current: Option<String> = None;
     events.iter().map(move |e| {
         if e.type_ == TYPE_RUN_STARTED {
-            if let Some(started) = e.decode::<RunStarted>() {
-                current = Some(started.run);
+            if let Some(run) = live::started_run(e) {
+                current = Some(run);
             }
         }
         (e, current.clone())

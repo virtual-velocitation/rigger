@@ -125,8 +125,9 @@ pub(crate) fn cmd_reset(args: &[String]) -> Res {
         // verifies nothing - the operator owns that risk once they pass it).
         //
         // The step lock the guard took is held until the delete returns, so its verdict that
-        // no `rigger run` is running stays true while the log is rewritten: a run started
-        // meanwhile refuses on the held lock.
+        // no `rigger run` of this clone is running stays true while the log is rewritten: one started
+        // meanwhile refuses on the held lock. Another clone on the record holds a lock of its own, so
+        // a run it starts meanwhile is not held back.
         let _step_lock = if modes.force_live {
             None
         } else {
@@ -436,9 +437,15 @@ fn reset_scratch_orphans() -> Res {
 /// Delegates the actual reclaim to [`reclaim_shared_build_cache`], the ONE mutation
 /// authority over this resource, and reports what happened via
 /// [`build_cache_reclaim_report`]: bytes reclaimed on success, or a loud, non-zero-exit
-/// refusal when a rigger-launched shared-cache build holds the guard.
+/// refusal when a rigger-launched shared-cache build holds the guard. A root another clone works
+/// under is refused before anything there is judged ([`super::run::refuse_anothers_scratch_root`]).
 fn reset_build_cache(loc: &StoreLocation, selection: &StoreSelection, env: &ResetEnv) -> Res {
     let scratch = PathBuf::from(&env.scratch_root);
+    // What is dead is told by this clone's runs alone, so a root another clone works under is its to
+    // sweep.
+    let command = "rigger reset --build-cache";
+    let _claim =
+        super::run::refuse_anothers_scratch_root(&loc.owner(), &env.scratch_root, command)?;
     // Every dead class the footprint accounting names with this verb first (gap 96), so a
     // busy shared cache below never keeps the rest from being reclaimed - unless the run log
     // cannot be read: then nothing says which units and spawns are live, and every
@@ -1166,7 +1173,7 @@ fn move_episodes(
             )
         })?;
     Ok(std::iter::once(format!(
-        "reset --runs: moved {} of {} episode row(s) of earlier runs to {archive}",
+        "reset --runs: moved {} of {} episode row(s) of ended runs to {archive}",
         archived.moved, archived.due
     ))
     .chain(reclamation_lines(
@@ -1333,7 +1340,7 @@ fn reap_project_items(
         return Ok(());
     }
     let clone = clone_stamp(loc);
-    let mut events = store.read_stream(conductor::STREAM, 0, Direction::Forward)?;
+    let mut events = the_run_log(store)?;
     events.retain(|e| runscope::stamp::is_from(e, clone.clone_id()));
     reap_items(&desk, &marker_root(&toplevel, &env.workdir), &events, say);
     Ok(())

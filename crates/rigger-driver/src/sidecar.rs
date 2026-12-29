@@ -104,11 +104,11 @@ pub trait Peer: DeserializeOwned {
     /// Whether a record of this kind supersedes the id its string `supersedes` names, the
     /// evidence of [`Label`]'s first rule; false for a kind whose `supersedes` names nothing.
     const SUPERSEDES: bool = false;
-    /// Whether a record of this kind recorded before the read's `RunStarted`, but by another run still
-    /// live, reads HISTORICAL, [`Label`]'s third rule; false for a kind that takes no label by its run.
+    /// Whether a record of this kind recorded before the read's `RunStarted` reads HISTORICAL, unless a
+    /// run still live recorded it, [`Label`]'s third rule; false for a kind that takes no label by its run.
     const LABELLED_BY_RUN: bool = false;
-    /// Whether a record of this kind recorded before the read's `RunStarted`, but by another run still
-    /// live, ranks below this run's records ([`Rank`]'s `earlier_run`); true unless the kind ranks as
+    /// Whether a record of this kind recorded before the read's `RunStarted` ranks below this run's
+    /// records, unless a run still live recorded it ([`Rank`]'s `earlier_run`); true unless the kind ranks as
     /// this run's record does whichever run recorded it.
     const RANKED_BY_RUN: bool = true;
 
@@ -464,6 +464,17 @@ impl Sidecar {
         let evidence = Evidence::gather(&seen);
         seen.retain(is_listed);
         Ok(Sidecar { seen, evidence })
+    }
+
+    /// [`Self::read`] [`beside`](Self::beside) the runs live on the record, whose clone is not `gone`
+    /// ([`run::read::read_live_starts`]): what every surface that lists the peers answers from.
+    pub fn read_beside_live_runs(
+        store: &dyn EventStore,
+        stream: &str,
+        gone: impl Fn(&str, &str) -> bool,
+    ) -> Result<Self, eventstore::Error> {
+        let live = || run::read::read_live_starts(store, stream, gone);
+        Self::read(store, stream)?.beside(live)
     }
 
     /// This read, told which runs are live on the record (spec 215): a finding or a decision one of

@@ -938,7 +938,18 @@ fn registry_store_identity(
     loc: &StoreLocation,
     root: &Path,
 ) -> rigger::registry::StoreIdentity {
-    store_identity(sel, loc.record_in(&root.join(RIGGER_DIR)))
+    let record = match &loc.named {
+        Some(record) => resolved_record(record),
+        None => loc.record_in(&root.join(RIGGER_DIR)),
+    };
+    store_identity(sel, record)
+}
+
+/// The path of the local record `record`, its directory as the filesystem resolves it, so that clones
+/// that spell one record differently register one store.
+fn resolved_record(record: &str) -> String {
+    let dir = Path::new(record).parent().map(canonical_or_spelled);
+    dir.map_or_else(|| record.to_string(), |dir| store_file(&dir, EVENT_LOG))
 }
 
 /// The CREDENTIAL-FREE identity of the store `sel` selects, its embedded log the file at
@@ -1808,8 +1819,9 @@ impl StoreLocation {
             if read_project_id(identity_base(&toplevel, &root)).is_none() {
                 return Err(format!(
                     "{}, which the clones of a project share by its \
-                     {RIGGER_DIR}/{PROJECT_ID_FILE}, and this clone has none: run `rigger setup` \
-                     here, or commit the one another clone has",
+                     {RIGGER_DIR}/{PROJECT_ID_FILE}, and this clone has none: copy the one \
+                     another clone has here, or, in the project's first clone, run `rigger \
+                     setup`, which makes one",
                     names_the_record(&root.join(RIGGER_DIR).join(STORE_CONN), record)
                 ));
             }
@@ -2173,14 +2185,36 @@ fn canonical_or_spelled(dir: &Path) -> PathBuf {
     std::fs::canonicalize(dir).unwrap_or_else(|_| dir.to_path_buf())
 }
 
+/// The clone at `dir` as it stands now: its full path and this machine's name.
+fn clone_at(dir: &Path) -> (String, String) {
+    let path = canonical_or_spelled(dir).to_string_lossy().into_owned();
+    (path, rigger_process::host::host_name())
+}
+
 /// Whose the records of the clone holding the store at `loc` are (spec 215), of no run yet: its
-/// full path, this machine and the orchestrator its environment names.
+/// full path, the host it is known by and the orchestrator its environment names. That host is this
+/// machine, or, where the machine was renamed since, the one its own records name ([`known_host`]),
+/// so its run stays its own to every reader.
 fn clone_stamp(loc: &StoreLocation) -> Stamp {
-    Stamp::of_clone(
-        &canonical_or_spelled(&loc.owner()).to_string_lossy(),
-        &rigger_process::host::host_name(),
-        std::env::var(ORCHESTRATOR_ENV).ok(),
-    )
+    let (path, host) = clone_at(&loc.owner());
+    let host = known_host(loc, &path).unwrap_or(host);
+    Stamp::of_clone(&path, &host, std::env::var(ORCHESTRATOR_ENV).ok())
+}
+
+/// The host the newest record of the progress store at `loc` names, where it names the clone at
+/// `path`: that store is the clone's own whatever record it is set to, and each driver writes to it as
+/// it starts to drive. `None` where the clone has no such store, which is never made here, and where
+/// it cannot be read.
+fn known_host(loc: &StoreLocation, path: &str) -> Option<String> {
+    let progress_db = loc.file("progress.db");
+    if !Path::new(&progress_db).exists() {
+        return None;
+    }
+    let store = Store::open(&progress_db).ok()?;
+    let before = store.log_head().ok()??.checked_sub(1)?;
+    let newest = store.read_all_page(before, &Filter::default(), 1).ok()?;
+    let (clone, host) = runscope::stamp::clone_of(newest.first()?)?;
+    (clone == path).then(|| host.to_string())
 }
 
 /// Whose this process's records are, as the run that launched the session it runs in handed it
@@ -2192,16 +2226,15 @@ fn handed_stamp() -> Option<Stamp> {
 
 /// The id of the run a session's own record is of: the run `handed` names, else, for a session
 /// handed none, its clone's current run's, empty when that clone has started none. It reads the
-/// run's `RunStarted` alone ([`runscope::read::read_current_run_id`]), never the run's events or the
+/// run's `RunStarted` alone ([`runscope::read::read_session_run_id`]), never the run's events or the
 /// knowledge carried into it, since the stop hook runs at every stop of every writer under a timeout.
 fn session_run_id(
     handed: Option<&Stamp>,
     run_store: &dyn EventStore,
 ) -> Result<String, Box<dyn std::error::Error>> {
-    if let Some(run) = handed.and_then(Stamp::run) {
-        return Ok(run.to_string());
-    }
-    Ok(runscope::read::read_current_run_id(run_store, conductor::STREAM)?.unwrap_or_default())
+    let handed = handed.and_then(Stamp::run);
+    let run = runscope::read::read_session_run_id(run_store, conductor::STREAM, handed);
+    Ok(run?)
 }
 
 /// `act` over this project's run store: the `events.db` log of the store [`require_store_dir`]
@@ -3058,9 +3091,7 @@ fn stats_lines(
     // of every run takes them from there, and so does one of a run another has followed, whose own
     // went there if a reset ran while its clone's directory was gone.
     let followed = || {
-        let newest = events
-            .iter()
-            .rfind(|e| e.type_ == runscope::TYPE_RUN_STARTED);
+        let newest = runscope::current_run_start(&events);
         runscope::live::own_run(&events, clone).is_some_and(|own| Some(own) != newest)
     };
     let events = if all || followed() {
@@ -4835,7 +4866,7 @@ fn reap_dead_run_branch(
 }
 
 /// The last run of `item` in `events`, with its records: the last `RunStarted` that decodes and
-/// whose spec gives `item` ([`ledger::item_branch`] of its [`ledger::spec_stem`]), and the records of
+/// whose spec gives `item` ([`ledger::item_of`]), and the records of
 /// that run alone though another clone's stand between them ([`runscope::live::records_of`]); or that
 /// no run names the item.
 fn item_last_run(item: &str, events: &[Event]) -> Result<(String, Vec<Event>), String> {
@@ -4844,7 +4875,7 @@ fn item_last_run(item: &str, events: &[Event]) -> Result<(String, Vec<Event>), S
         .rev()
         .filter(|e| e.type_ == runscope::TYPE_RUN_STARTED)
         .filter_map(Event::decode::<runscope::RunStarted>)
-        .find(|start| ledger::item_branch(&ledger::spec_stem(&start.spec)) == item)
+        .find(|start| ledger::item_of(&start.spec) == item)
         .map(|start| start.run)
         .ok_or("no run in the log names it")?;
     let records = runscope::live::records_of(events, &run);
@@ -5438,7 +5469,7 @@ fn scratch_footprint(
 /// one whose name contains `.bak` is a
 /// BACKUP (spec 77 Design, "the store and its backups"; every backup this codebase creates names
 /// itself `<store-file>.bak-<suffix>`), every other file whose name starts with
-/// [`rigger::retention::EPISODE_ARCHIVE`] (the archive `rigger reset --runs` moves earlier runs'
+/// [`rigger::retention::EPISODE_ARCHIVE`] (the archive `rigger reset --runs` moves ended runs'
 /// episodes to, with its `-wal` and `-shm`) is the EPISODE ARCHIVE, and every other file whose
 /// name starts with `events.db`, `graph.db`, or `progress.db` (covering each store file's own
 /// `-shm`/`-wal` sidecars) is the live STORE, as is the relaunched driver's output
@@ -5614,7 +5645,7 @@ fn classify_agent_scratch(
 /// alone. An eighth, "code facts memo", is the code store's facts memo under the project's
 /// `.rigger/store/code/`, which the store reaps within its cap and `rigger reset --derived`
 /// clears; none of it is dead. A ninth, "episode archive", is the file `rigger reset --runs`
-/// moves earlier runs' episodes to, with its `-wal` and `-shm` (spec 143); the operator deletes
+/// moves ended runs' episodes to, with its `-wal` and `-shm` (spec 143); the operator deletes
 /// it, so it has no dead bytes and no reclaim hint.
 ///
 /// Pure over its filesystem reads (every call is a plain `read_dir`/`metadata` walk with

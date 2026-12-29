@@ -674,14 +674,15 @@ pub fn project(events: &[Event]) -> Metrics {
     // Review-quality accumulators (spec 11, unit 1), resolved into `metrics.review_quality`
     // after the pass. Findings are folded as they are raised; the adjudicator verdicts that
     // uphold them and stamp a rejection `cause` arrive later in the same forward stream.
-    // finding id -> the actor that raised it (empty when unattributed).
-    let mut finding_actor: BTreeMap<String, String> = BTreeMap::new();
-    // finding id -> the files it concerns (for adversary-only attribution).
-    let mut finding_about: BTreeMap<String, Vec<String>> = BTreeMap::new();
+    // A finding, and a file one is about, is keyed by its run as a unit is.
+    // finding -> the actor that raised it (empty when unattributed).
+    let mut finding_actor: BTreeMap<OfRun, String> = BTreeMap::new();
+    // finding -> the files it concerns (for adversary-only attribution).
+    let mut finding_about: BTreeMap<OfRun, Vec<String>> = BTreeMap::new();
     // file -> the distinct non-empty actors that raised a finding about it (lens overlap).
-    let mut file_actors: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
-    // finding ids an adjudicator upheld (union across all verdicts).
-    let mut upheld: BTreeSet<String> = BTreeSet::new();
+    let mut file_actors: BTreeMap<OfRun, BTreeSet<String>> = BTreeMap::new();
+    // findings an adjudicator upheld (union across all of a run's verdicts).
+    let mut upheld: BTreeSet<OfRun> = BTreeSet::new();
     // review rejections split by adjudicator-declared cause.
     let mut rejections_by_cause: BTreeMap<String, u64> = BTreeMap::new();
     // per-unit rejection cause stashed by the adjudicator verdict, consumed by the
@@ -703,8 +704,8 @@ pub fn project(events: &[Event]) -> Metrics {
     // corrected re-record supersedes the earlier one). Paired by key after that.
     let mut spawn_requested_at: BTreeMap<OfRun, SystemTime> = BTreeMap::new();
     let mut spawn_results: BTreeMap<Option<String>, Vec<&Event>> = BTreeMap::new();
-    // A unit is keyed the same way where its run's start names a clone. The runs from before the
-    // stamps share one count of each unit id, as they always have.
+    // A unit and a finding are keyed the same way where their run's start names a clone. The runs from
+    // before the stamps share one count of each id, as they always have.
     let runs: Vec<Option<String>> = run_of_each(events).collect();
     let stamped: BTreeSet<&String> = (events.iter().zip(&runs))
         .filter(|(e, _)| e.type_ == TYPE_RUN_STARTED && clone_of(e).is_some())
@@ -712,7 +713,7 @@ pub fn project(events: &[Event]) -> Metrics {
         .collect();
 
     for (e, run) in events.iter().zip(&runs) {
-        let unit_key =
+        let of_its_run =
             |id: String| -> OfRun { (run.clone().filter(|run| stamped.contains(run)), id) };
         match e.type_.as_str() {
             TYPE_UNIT_STARTED => {
@@ -722,7 +723,7 @@ pub fn project(events: &[Event]) -> Metrics {
                 let Some(id) = field_str(e, "id") else {
                     continue;
                 };
-                let u = units.entry(unit_key(id)).or_default();
+                let u = units.entry(of_its_run(id)).or_default();
                 if !u.started {
                     u.started = true;
                     // Empty agent is the necessary (lossy) marker of a fan-out /
@@ -738,7 +739,7 @@ pub fn project(events: &[Event]) -> Metrics {
                 let Some(status) = field_str(e, "status") else {
                     continue;
                 };
-                let u = units.entry(unit_key(id)).or_default();
+                let u = units.entry(of_its_run(id)).or_default();
                 match status.as_str() {
                     // Per-unit review: `verified` means gates passed and the
                     // adjudicator is about to run; arm the reject detector so a
@@ -788,7 +789,7 @@ pub fn project(events: &[Event]) -> Metrics {
                 let Some(id) = field_str(e, "id") else {
                     continue;
                 };
-                let key = unit_key(id);
+                let key = of_its_run(id);
                 let u = units.entry(key.clone()).or_default();
                 u.failed = true;
                 // Classify the failure as a review reject on either review path,
@@ -822,7 +823,7 @@ pub fn project(events: &[Event]) -> Metrics {
                 let Some(id) = field_str(e, "id") else {
                     continue;
                 };
-                let u = units.entry(unit_key(id)).or_default();
+                let u = units.entry(of_its_run(id)).or_default();
                 if !u.escalated {
                     u.escalated = true;
                     metrics.units_escalated += 1;
@@ -841,7 +842,7 @@ pub fn project(events: &[Event]) -> Metrics {
                 let Some(id) = field_str(e, "id") else {
                     continue;
                 };
-                units.entry(unit_key(id)).or_default().integrated = true;
+                units.entry(of_its_run(id)).or_default().integrated = true;
             }
             TYPE_GATE_VERDICT => {
                 // Decode only the three fields this read-model needs. Artifact-tagged
@@ -868,7 +869,7 @@ pub fn project(events: &[Event]) -> Metrics {
                 // concerns for the lens-overlap and adversary-only folds, a `path:line`
                 // citation read as the file it cites ([`referenced_id`]). First sighting
                 // per id wins (a defensive dedup against a replayed finding).
-                let Some(id) = field_str(e, "id") else {
+                let Some(id) = field_str(e, "id").map(of_its_run) else {
                     continue;
                 };
                 if finding_actor.contains_key(&id) {
@@ -888,7 +889,7 @@ pub fn project(events: &[Event]) -> Metrics {
                 if !actor.is_empty() {
                     for f in &about {
                         file_actors
-                            .entry(f.clone())
+                            .entry(of_its_run(f.clone()))
                             .or_default()
                             .insert(actor.clone());
                     }
@@ -929,13 +930,13 @@ pub fn project(events: &[Event]) -> Metrics {
                     // the upheld-based folds have a numerator source to fold from.
                     metrics.review_quality.adjudications += 1;
                     for fid in adj.upheld {
-                        upheld.insert(fid);
+                        upheld.insert(of_its_run(fid));
                     }
                     // The cause rides only a REJECT verdict (contract); stash it for the
                     // matching review-reject UnitFailed, keyed by this spawn's unit.
                     if let Some(cause) = adj.cause {
                         let unit = res.id.split('/').next().unwrap_or(&res.id).to_string();
-                        pending_cause.insert(unit_key(unit), cause);
+                        pending_cause.insert(of_its_run(unit), cause);
                     }
                 }
             }
@@ -945,7 +946,7 @@ pub fn project(events: &[Event]) -> Metrics {
                 // read-model reacts to it. A `serialize` key an older log carries is ignored: only
                 // an overlap keeps two units apart.
                 if let Some((id, safe)) = recorded_radius(e) {
-                    blast_radii.insert(unit_key(id), safe);
+                    blast_radii.insert(of_its_run(id), safe);
                 }
                 let value = serde_json::from_slice::<serde_json::Value>(&e.data).ok();
                 if let Some(p) = value.and_then(|v| v.get("partitioned")?.as_bool()) {
@@ -1036,7 +1037,8 @@ pub fn project(events: &[Event]) -> Metrics {
         if actor_tier(actor) == crate::spawn::TIER_ADVERSARY {
             let files = finding_about.get(id).cloned().unwrap_or_default();
             let shared_with_a_lens = files.iter().any(|f| {
-                file_actors.get(f).is_some_and(|acts| {
+                let of_that_run = (id.0.clone(), f.clone());
+                file_actors.get(&of_that_run).is_some_and(|acts| {
                     acts.iter()
                         .any(|a| !a.is_empty() && actor_tier(a) == crate::spawn::TIER_LENS)
                 })

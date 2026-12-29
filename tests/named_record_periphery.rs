@@ -10,7 +10,7 @@
 //!
 //! Beside it, that two clones never work under one scratch root: the second to start is refused,
 //! naming both, on whatever record each is (`rigger critique`'s refusal is in
-//! `tests/spec_critique_periphery.rs`).
+//! `tests/spec_critique_periphery.rs`), and so is a sweep of its caches from the other.
 //!
 //! NOT OWNED HERE: the order the store selection reads its sources in (`tests/store_precedence.rs`),
 //! which rows a reset moves on a record two clones share (`tests/reset_two_clones_periphery.rs`),

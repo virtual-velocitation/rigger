@@ -358,6 +358,31 @@ pub(crate) fn claim_scratch_root(cwd: &Path, scratch: Option<&str>, command: &st
     let Some(root) = scratch else {
         return Ok(());
     };
+    let lock = scratch_root_of_no_other(cwd, root, command)?;
+    lock.replace(&serde_json::to_string(&clone_at(cwd))?)?;
+    Ok(())
+}
+
+/// [`scratch_root_of_no_other`] for a command that sweeps the scratch root `root` and starts no work
+/// under it: it claims nothing, and a root no clone claimed is read as nobody's and given no claim.
+pub(super) fn refuse_anothers_scratch_root(
+    cwd: &Path,
+    root: &str,
+    command: &str,
+) -> Result<Option<HeldLock>, Box<dyn std::error::Error>> {
+    if !Path::new(root).join(SCRATCH_CLAIM).exists() {
+        return Ok(None);
+    }
+    scratch_root_of_no_other(cwd, root, command).map(Some)
+}
+
+/// The claim of the scratch root `root`, its lock held, or `command`'s refusal where it names a clone
+/// other than the one at `cwd` that still stands.
+fn scratch_root_of_no_other(
+    cwd: &Path,
+    root: &str,
+    command: &str,
+) -> Result<HeldLock, Box<dyn std::error::Error>> {
     let file = Path::new(root).join(SCRATCH_CLAIM);
     let claim = HeldLock::take(&file)
         .and_then(|lock| Ok((lock.contents()?, lock)))
@@ -368,8 +393,7 @@ pub(crate) fn claim_scratch_root(cwd: &Path, scratch: Option<&str>, command: &st
             )
         });
     let (claimed, lock) = claim?;
-    let here = canonical_or_spelled(cwd).to_string_lossy().into_owned();
-    let host = rigger_process::host::host_name();
+    let (here, host) = clone_at(cwd);
     let claimed = serde_json::from_str::<(String, String)>(&claimed).ok();
     if let Some((clone, on)) = claimed
         .filter(|(clone, on)| *clone != here && !rigger_process::host::clone_is_gone(clone, on))
@@ -383,8 +407,7 @@ pub(crate) fn claim_scratch_root(cwd: &Path, scratch: Option<&str>, command: &st
         )
         .into());
     }
-    lock.replace(&serde_json::to_string(&(here, host))?)?;
-    Ok(())
+    Ok(lock)
 }
 
 /// The project scratch root `rigger run` and `rigger critique` work under: `None` in a project
@@ -1992,7 +2015,7 @@ fn refuse_an_adoption_it_cannot_make(
         )
         .into());
     }
-    let recorded = ledger::item_branch(&ledger::spec_stem(&state.spec_path));
+    let recorded = ledger::item_of(&state.spec_path);
     if !at.run_branch.is_empty() && recorded != at.run_branch {
         return Err(format!(
             "{command}: --adopt {wanted}: run {wanted} drives the item {recorded:?}, not the item \

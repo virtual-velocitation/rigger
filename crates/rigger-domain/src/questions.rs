@@ -70,7 +70,7 @@ use crate::prompt_surface::{
 use crate::review::spec_name;
 use crate::run::live::run_of_each;
 use crate::run::stamp::clone_of;
-use crate::run::{current_run, current_run_places, current_run_start, graph_node_id, META_RUN_ID};
+use crate::run::{current_run_places, current_run_start, graph_node_id, records_at, META_RUN_ID};
 use crate::spawn::{
     attempt_of, decides_review, has_ended_lenient, has_verdict_line, is_builder,
     latest_results_lenient, recorded_lenient, recorded_request_lenient, rejects_for_infra,
@@ -342,7 +342,7 @@ fn spend_the_answered(asked: &mut [Asked], piece: &str) {
     }
 }
 
-/// The current run of a read of the log ([`current_run`]), which says what a claim holds now: its
+/// The current run of a read of the log ([`crate::run::current_run`]), which says what a claim holds now: its
 /// `events`, the place the read holds each of them at, in order, the spawn about to be requested, if
 /// any, and what they fold to ([`Self::state`]), kept once folded.
 struct CurrentRun<'a> {
@@ -355,9 +355,10 @@ struct CurrentRun<'a> {
 impl<'a> CurrentRun<'a> {
     /// The current run of the read `events`, as it reads once `next`, if any, is requested.
     fn of(events: &'a [Event], next: Option<&'a str>) -> Self {
+        let places = current_run_places(events);
         CurrentRun {
-            events: current_run(events),
-            places: current_run_places(events),
+            events: records_at(events, &places),
+            places,
             next,
             state: OnceCell::new(),
         }
@@ -868,8 +869,8 @@ pub fn left_to_answer(read: &[Event]) -> Option<String> {
 
 /// The records of `read` that concern a question ([`concerns_a_question`]) and are none of its
 /// current run's ([`crate::run::current_run`]), another live run's that stand among them included:
-/// what a fold of the current run's events alone reads before them to tell what [`waiting`] tells of
-/// `read`. None when no run has started on `read`, but those that name one.
+/// what a fold of the current run's events alone reads with them, each in its place on the log, to tell
+/// what [`waiting`] tells of `read`. None when no run has started on `read`, but those that name one.
 pub fn before_the_run(read: &[Event]) -> Vec<Event> {
     let run = current_run_places(read);
     (read.iter().enumerate())

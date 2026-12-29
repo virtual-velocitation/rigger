@@ -19,7 +19,7 @@ use crate::contextgraph::{TYPE_DECISION_MADE, TYPE_LESSON_LEARNED, TYPE_REVIEW_F
 use crate::eventstore::{Error, Event, EventStore, Revision, TypeSelection};
 use crate::hold_probe::{owed_probe, OwedProbe};
 use crate::ledger::{
-    self, item_branch, spec_stem, Hold, RunState, TYPE_UNIT_FAILED, TYPE_UNIT_INTEGRATED,
+    self, item_of, spec_stem, Hold, RunState, TYPE_UNIT_FAILED, TYPE_UNIT_INTEGRATED,
     TYPE_UNIT_STARTED, TYPE_UNIT_STATUS,
 };
 use crate::progress::{self, closed_after_release};
@@ -135,7 +135,9 @@ pub fn read_run_at_head(
 /// `run`, a read of the run ([`read_run`]), with what landed on `stream` from the revision `from` on,
 /// read by `landed` alone: what the read would hand back now, as far as those types go. Another run's
 /// records among them are left out as the read leaves them, and a run the reader's clone started
-/// since, where `landed` admits its start, takes the place of the one before it.
+/// since, where `landed` admits its start, takes the place of the one before it. The one difference: a
+/// reader whose clone had started no run is handed no start by `run`, so where none is in `landed`
+/// either nothing says that others' runs did, and what landed is handed back whole.
 pub fn read_landed(
     store: &dyn EventStore,
     stream: &str,
@@ -193,6 +195,19 @@ pub fn read_current_run_id(store: &dyn EventStore, stream: &str) -> Result<Optio
     Ok(super::current_run_id(&start))
 }
 
+/// THE RUN A SESSION'S OWN RECORDS ARE OF: the one it was `handed`, else, for a session handed none, the
+/// reader's current run ([`read_current_run_id`]), empty when it has none.
+pub fn read_session_run_id(
+    store: &dyn EventStore,
+    stream: &str,
+    handed: Option<&str>,
+) -> Result<String, Error> {
+    match handed {
+        Some(run) => Ok(run.to_string()),
+        None => Ok(read_current_run_id(store, stream)?.unwrap_or_default()),
+    }
+}
+
 /// THE RUN LIVE IN A CLONE: the id of the own run ([`own_run`]) of the clone `clone` names while it is
 /// live ([`live_runs`]), `None` when it is not or the clone has started none. The clone asks for
 /// itself, so it is not gone.
@@ -221,7 +236,8 @@ pub fn read_live_starts(
 /// THE RUN THAT BUILDS A SPEC ELSEWHERE: the first live run ([`live_runs`], a clone `gone` asked by
 /// its path and host) another clone than `clone` started on a spec of the item `spec` names, or `None`
 /// where there is none. A `spec` that names no item, as a run of no spec has, is built by nobody, and
-/// a run whose start names no clone is every clone's own, so no other's.
+/// a run whose start names no clone is every clone's own, so no other's. Two specs whose file names
+/// give an item no name of its own ([`spec_stem`] is empty) are one only where their paths are.
 pub fn read_run_building(
     store: &dyn EventStore,
     stream: &str,
@@ -229,18 +245,20 @@ pub fn read_run_building(
     clone: &Stamp,
     gone: impl Fn(&str, &str) -> bool,
 ) -> Result<Option<BuiltElsewhere>, Error> {
-    let stem = spec_stem(spec);
-    if stem.is_empty() {
+    if spec.is_empty() {
         return Ok(None);
     }
+    let item = item_of(spec);
+    let is_named = !spec_stem(spec).is_empty();
+    let builds_it = |theirs: &str| theirs == spec || (is_named && item_of(theirs) == item);
     let elsewhere = |start: &Event| {
         let (path, host) = clone_of(start).filter(|by| *by != clone.clone_id())?;
         let RunStarted { run, spec, .. } = start.decode()?;
-        (spec_stem(&spec) == stem).then(|| BuiltElsewhere {
+        builds_it(&spec).then(|| BuiltElsewhere {
             run,
             clone: path.to_string(),
             host: host.to_string(),
-            item: item_branch(&stem),
+            item: item.clone(),
         })
     };
     let live = read_live(store, stream, gone, |start| elsewhere(start).is_some())?;
@@ -297,12 +315,12 @@ fn read_own(
 /// what `carried` reads of every run, read first, then the events `selection` picks from the
 /// boundary on, merged by position ([`merged_by_position`]). `selection` admits the run boundaries.
 ///
-/// The boundary is the start of the own run ([`own_run`]) of whoever `whose` names. The record's
-/// newest start ([`EventStore::last_position`]'s answer) is tried first, and is all that is read
-/// where that run is the reader's own, as on a record of one clone it always is. Where it is
-/// another clone's, the reader's own start is found among the starts and read from; where there is
-/// none, the starts alone are read, which say that others' runs did start. With no run started the
-/// whole stream is the run, and `carried` is not read.
+/// The boundary is the start of the own run ([`own_run`]) of whoever `whose` names, found over the
+/// starts alone, so the run of another clone is never read to learn that it is not the reader's. The
+/// record's newest start ([`EventStore::last_position`]'s answer) is tried first, and is the reader's
+/// own on a record of one clone. Where it is another clone's, the reader's own is found among them
+/// all; where there is none, the starts alone are read, which say that others' runs did start. With
+/// no run started the whole stream is the run, and `carried` is not read.
 fn read_from_boundary(
     store: &dyn EventStore,
     stream: &str,
@@ -314,13 +332,23 @@ fn read_from_boundary(
         return store.read_stream_typed(stream, 0, selection);
     };
     let carried = carried()?;
-    let mut run = store.read_stream_typed(stream, newest, selection)?;
-    if let Some(whose) = whose.filter(|whose| own_run(&run, whose).is_none()) {
-        run = store.read_stream_typed(stream, 0, TypeSelection::Only(&[TYPE_RUN_STARTED]))?;
-        if let Some(own) = own_run(&run, whose) {
-            run = store.read_stream_typed(stream, own.revision, selection)?;
-        }
+    let mut boundary = newest;
+    if let Some(whose) = whose {
+        let starts =
+            |from| store.read_stream_typed(stream, from, TypeSelection::Only(&[TYPE_RUN_STARTED]));
+        let own = |starts: &[Event]| own_run(starts, whose).map(|start| start.revision);
+        boundary = match own(&starts(newest)?) {
+            Some(own) => own,
+            None => {
+                let starts = starts(0)?;
+                match own(&starts) {
+                    Some(own) => own,
+                    None => return Ok(merged_by_position(carried, starts)),
+                }
+            }
+        };
     }
+    let run = store.read_stream_typed(stream, boundary, selection)?;
     Ok(merged_by_position(carried, run))
 }
 

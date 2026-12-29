@@ -203,6 +203,19 @@ pub fn stamped(event: Event, whose: [&str; 4]) -> Event {
     said.fold(event, |event, (key, value)| event.with_meta(key, value))
 }
 
+/// Whose the run `run-b` of another clone is: `console` started it on another machine.
+pub const OF_B: [&str; 4] = ["run-b", "/work/b", "host-b", "console"];
+
+/// The start of the run `whose` names, saying it is theirs.
+pub fn started(whose: [&str; 4]) -> Event {
+    stamped(run_started(whose[0], &[whose[0]]), whose)
+}
+
+/// A `type_` record of the unit `u1` of the run `whose` names.
+pub fn of_u1(type_: &str, whose: [&str; 4]) -> Event {
+    stamped(ev(type_, r#"{"id":"u1"}"#), whose)
+}
+
 /// Payloads of a record that are no JSON object, the first an array the fold reads by position.
 pub const NOT_OBJECTS: [&str; 4] = [r#"["d-1","an array"]"#, "null", "7", r#""d-1""#];
 
@@ -1501,6 +1514,20 @@ impl OneShotFixture {
                 materialized: self.run_events,
             },
         ]
+    }
+
+    /// The two calls ONE read of the current run's id alone on `stream` makes: the boundary lookup, and
+    /// that start.
+    pub fn read_id(&self, stream: &str) -> Vec<CountedRead> {
+        let mut calls = self.read_current(stream);
+        calls[1] = CountedRead::Typed {
+            stream: stream.to_string(),
+            from: self.boundary,
+            only: true,
+            types: vec!["RunStarted".to_string()],
+            materialized: 1,
+        };
+        calls
     }
 
     /// The three calls ONE read of the run with the carry-over makes on `stream`:

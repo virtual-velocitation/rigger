@@ -59,8 +59,10 @@ use rigger_domain::spawn::META_SPAWN;
 /// push.
 struct ConsoleSession {
     events: Vec<Event>,
-    /// The records of questions of other runs the last `fold_reset` was given (spec 202): every fold
-    /// reads them with `events` ([`ConsoleSession::fold`]), and nothing else does.
+    /// The records of questions of other runs the last `fold_reset` was given (spec 202), those made
+    /// since the run began included: every fold reads them with `events` ([`ConsoleSession::fold`]), and
+    /// nothing else does. One the stream carries afterwards joins `events`, so `scrub_track` ticks for
+    /// it too.
     asked_before: Vec<Event>,
     max_retries: u32,
     current: console::ConsoleState,

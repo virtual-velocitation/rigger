@@ -14,7 +14,8 @@ use crate::eventstore::Event;
 /// The metadata key naming the clone a record's run was started from, by its full path.
 pub const META_CLONE: &str = "clone";
 
-/// The metadata key naming the machine [`META_CLONE`]'s path is on.
+/// The metadata key naming the machine [`META_CLONE`]'s path is on, by the name the clone is known by:
+/// a machine renamed since keeps, for a clone that has run there, the one its records began with.
 pub const META_HOST: &str = "host";
 
 /// The metadata key naming the orchestrator a record is: a label, never an identity.

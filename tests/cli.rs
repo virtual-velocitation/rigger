@@ -9641,7 +9641,7 @@ fn an_answer_to_another_clones_question_records_the_answer_and_starts_nothing() 
     for theirs_is_newest in [true, false] {
         let (dir, record, own) = a_project_whose_driver_died();
         let root = dir.path();
-        let theirs = ["run-b", "/work/other", "host-b", "console"];
+        let theirs = common::fixtures::OF_B;
         let of_solo = |type_: &str| ev_value(type_, json!({"id": "solo"}));
         let claim = decision(claiming("c-1", "q-1", a_harm()));
         let waits = [
@@ -9665,7 +9665,7 @@ fn an_answer_to_another_clones_question_records_the_answer_and_starts_nothing() 
         let answer = answering("a-1", "q-1", "go on").to_string();
         let answered = invoke_over_record(root, &record, &["emit", "DecisionMade", &answer], &[]);
         let told = "the answer to q-1 is taken: claim c-1 is on solo of run run-b in the clone \
-                    /work/other: nothing here sets it going, and while that run is live its own \
+                    /work/b: nothing here sets it going, and while that run is live its own \
                     driver does, after `rigger release` there if the run is held";
         assert_eq!(answered.out.lines().last(), Some(told), "{}", answered.err);
         assert_eq!(
@@ -9689,12 +9689,8 @@ fn an_answer_to_another_clones_question_records_the_answer_and_starts_nothing() 
 #[test]
 fn an_answer_from_another_clone_sets_this_clones_piece_going_at_its_own_driver() {
     use common::cli::{current_run_id_of, read_run_events, seed_on_the_run, stamps};
-    use common::fixtures::{
-        a_harm, answering, claiming, decision, ev_value, stamped, waiting_hold, ANSWER_ID,
-        QUESTION_ID,
-    };
+    use common::fixtures::{a_harm, claiming, waiting_hold, QUESTION_ID};
     use rigger::ledger::{TYPE_UNIT_FAILED, TYPE_UNIT_INTEGRATED};
-    use serde_json::json;
     let project = reviewed_solo_project(1, "true");
     let root = project.path();
     let claim = [claiming("c-up", QUESTION_ID, a_harm())];
@@ -9714,13 +9710,8 @@ fn an_answer_from_another_clone_sets_this_clones_piece_going_at_its_own_driver()
     let record = ends_held_for(root, ran, "the orchestrator", &shown, &[hold]);
     let run = current_run_id_of(root).unwrap();
 
-    let theirs = ["run-b", "/work/other", "host-b", "console"];
-    for event in [
-        ev_value("RunStarted", json!({"run": "run-b", "criteria": []})),
-        ev_value("UnitStarted", json!({"id": "solo"})),
-        decision(answering(ANSWER_ID, QUESTION_ID, "keep the rows")),
-    ] {
-        seed_on_the_run(root, stamped(event, theirs));
+    for event in an_answer_from_another_clone() {
+        seed_on_the_run(root, event);
     }
     let status = run_rigger_ok(root, &["status"]);
     let line = "  solo: handed back for question q-x (left: none), answered by no name given (q-x)";
@@ -9740,6 +9731,18 @@ fn an_answer_from_another_clone_sets_this_clones_piece_going_at_its_own_driver()
     assert_eq!(ended, [landed], "{output}");
 }
 
+/// What another clone records as it begins its run, a unit `solo` at work in it, and answers the
+/// question [`QUESTION_ID`](common::fixtures::QUESTION_ID) from there.
+#[cfg(unix)]
+fn an_answer_from_another_clone() -> [rigger::eventstore::Event; 3] {
+    use common::fixtures::{
+        answering, decision, ev, stamped, started, ANSWER_ID, OF_B, QUESTION_ID,
+    };
+    let answer = decision(answering(ANSWER_ID, QUESTION_ID, "keep the rows"));
+    let solo = ev("UnitStarted", r#"{"id":"solo"}"#);
+    [started(OF_B), stamped(solo, OF_B), stamped(answer, OF_B)]
+}
+
 /// A GOING RUN TAKES AN ANSWER GIVEN IN ANOTHER CLONE (spec 215): given this clone's driver, `solo`
 /// handed back for its question while the builder of `other` is at work, when another clone's run, a
 /// unit `solo` of its own at work, begins and the answer lands from that clone, then the same driver
@@ -9748,11 +9751,8 @@ fn an_answer_from_another_clone_sets_this_clones_piece_going_at_its_own_driver()
 #[test]
 fn an_answer_from_another_clone_sets_a_piece_going_in_the_run_this_clones_driver_is_at() {
     use common::cli::{release_the_unit, seed_on_the_run, stamps};
-    use common::fixtures::{
-        a_harm, answering, claiming, decision, ev_value, stamped, ANSWER_ID, QUESTION_ID,
-    };
+    use common::fixtures::{a_harm, claiming, QUESTION_ID};
     use rigger::ledger::{TYPE_UNIT_ESCALATED, TYPE_UNIT_FAILED, TYPE_UNIT_INTEGRATED};
-    use serde_json::json;
     let claim = [claiming("c-up", QUESTION_ID, a_harm())];
     let arms = [
         claiming_arm("solo/implementer#0", &claim, &writes_work()),
@@ -9761,7 +9761,6 @@ fn an_answer_from_another_clone_sets_a_piece_going_in_the_run_this_clones_driver
         other_waits_arm(),
     ]
     .concat();
-    let theirs = ["run-b", "/work/other", "host-b", "console"];
     let mut answered = false;
     let project = reviewed_solo_project_beside("other", "needs: []");
     let run = drive_solo_in(project, &arms, |root, fake| {
@@ -9771,12 +9770,8 @@ fn an_answer_from_another_clone_sets_a_piece_going_in_the_run_this_clones_driver
                 .iter()
                 .any(|event| event.type_ == TYPE_UNIT_ESCALATED)
             {
-                for event in [
-                    ev_value("RunStarted", json!({"run": "run-b", "criteria": []})),
-                    ev_value("UnitStarted", json!({"id": "solo"})),
-                    decision(answering(ANSWER_ID, QUESTION_ID, "keep the rows")),
-                ] {
-                    seed_on_the_run(root, stamped(event, theirs));
+                for event in an_answer_from_another_clone() {
+                    seed_on_the_run(root, event);
                 }
                 answered = true;
             }
@@ -34565,7 +34560,7 @@ fn a_dashboard_shows_the_run_of_the_clone_it_is_of_beside_another_clones() {
         let root = dir.path();
         let (clone, host) = (clone_at(root).0, this_host());
         let ours = [run, &clone, &host, "engine"];
-        let theirs = ["run-b", "/work/other", "host-b", "console"];
+        let theirs = common::fixtures::OF_B;
         let u1 = || json!({"id": "u1"});
         let mut runs = [
             vec![
@@ -34652,7 +34647,7 @@ fn a_dashboard_shows_a_piece_answered_in_another_clone_and_nothing_of_that_clone
     let root = dir.path();
     let (clone, host) = (clone_at(root).0, this_host());
     let ours = ["run-a", &clone, &host, "engine"];
-    let theirs = ["run-b", "/work/other", "host-b", "console"];
+    let theirs = common::fixtures::OF_B;
     let spawn = "u1/implementer#0";
     for (whose, question, claim) in [(ours, "q-a", "c-a"), (theirs, "q-b", "c-b")] {
         let start = json!({"run": whose[0], "criteria": [], "spec": "specs/x.md"});
@@ -34668,7 +34663,7 @@ fn a_dashboard_shows_a_piece_answered_in_another_clone_and_nothing_of_that_clone
             seed_on_the_run(root, stamped(event, whose));
         }
     }
-    let of_theirs = |id: &str, spawn: Value| json!([id, "run-b", "/work/other", "host-b", spawn]);
+    let of_theirs = |id: &str, spawn: Value| json!([id, "run-b", "/work/b", "host-b", spawn]);
     let mut asked = vec![
         of_theirs("q-b", Value::Null),
         of_theirs("c-b", json!(spawn)),

@@ -358,11 +358,14 @@ fn discipline_body(ctx: &DocsContext) -> String {
          machine share a local record when each names it in its `.rigger/store.conn`, one line, \
          `sqlite:` and the whole path of the record's file, which is called `events.db`; then run \
          `rigger setup` in the clone, which builds its graph from that record, whether or not \
-         another clone's run is being driven on it. The clones are of \
+         another clone's run is being driven on it; in a clone that has run rigger but never \
+         `rigger setup`, delete its `.rigger/graph.db` first, since that graph does not say which \
+         record it was built from. The clones are of \
          one project, holding the same committed `.rigger/project.id`, and `rigger status` ends \
          its status line with the record a clone is set to. No two clones work under one scratch \
          root: a `rigger run` or `rigger critique` whose scratch root (`RIGGER_TMPDIR`, \
-         `defaults.workdir`) another clone works under is refused, naming both. Any \
+         `defaults.workdir`) another clone works under is refused, naming both, as is a `rigger \
+         reset --build-cache` there. Any \
          error but a park that ends a run's drive, a step git refused over a unit's work and a spawn the API \
          refused included, holds the run for the orchestrator, the session that launched the \
          run and watches it, naming the fault, and its driver exits non-zero: `rigger watch` \
@@ -1183,8 +1186,9 @@ fn render_reset_store_skill(_ctx: &DocsContext) -> String {
              `rigger reset --runs` moved there out of `events.db`. Nothing in rigger \
              deletes it: once you no longer want those runs' mechanics, delete it whole, \
              `episodes.db` with its `episodes.db-wal` and `episodes.db-shm`; `rigger replay`, \
-             `rigger stats --all` and the console's list of runs read those runs' mechanics from \
-             it, and once it is deleted they read `events.db` alone. It is valid only \
+             `rigger stats --all`, the console's list of runs and, once another clone's run has \
+             followed this clone's own, `rigger stats` read those runs' mechanics from it, and once \
+             it is deleted they read `events.db` alone. It is valid only \
              beside the log that wrote it: whoever deletes `events.db` deletes it too, and \
              whoever restores `events.db` from a backup first moves `episodes.db`, \
              `episodes.db-wal` and `episodes.db-shm` aside.",

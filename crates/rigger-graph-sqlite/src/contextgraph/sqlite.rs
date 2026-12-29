@@ -3017,7 +3017,7 @@ fn fold_event(tx: &Transaction, e: &Event, project: &str) -> Result<(), Error> {
             // De-noise (spec 43): a gate is run machinery, not the target project, so this arm is
             // a graph no-op - no KIND_GATE node, no REL_GATED_BY edge. The GateVerdict event stays
             // in the log, where metrics (per-gate remediation counts) and the run-tree read it,
-            // until `rigger reset --runs` moves an earlier run's to the episode archive.
+            // until `rigger reset --runs` moves an ended run's to the episode archive.
         }
         TYPE_UNIT_STARTED => {
             // De-noise (spec 43): a unit is run machinery, not the target project, so this arm is

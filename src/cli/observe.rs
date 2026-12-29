@@ -685,8 +685,8 @@ pub(crate) fn cmd_peers(args: &[String]) -> Res {
     // question about a spec, an answer to one and a claim on one, never the whole log.
     // The runs other clones have live are read only where one may have recorded a peer.
     let peers = over_the_run_store(|_, _, store| {
-        let live = || runscope::read::read_live_starts(store, conductor::STREAM, clone_is_gone);
-        Ok(Sidecar::read(store, conductor::STREAM)?.beside(live)?)
+        let read = Sidecar::read_beside_live_runs(store, conductor::STREAM, clone_is_gone);
+        Ok(read?)
     })?;
 
     let result = mcpserver::peers_json(&peers, &files, None);

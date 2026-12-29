@@ -21,7 +21,7 @@ use crate::sidecar::{Label, Peer, PeerDecision, PeerFinding, PeerLesson, RankedP
 use rigger_domain::code_view::{Tests, ViewFilter};
 use rigger_domain::lookup::Lookup;
 use rigger_domain::questions;
-use rigger_domain::run::{read::read_live_starts, stamp::STAMPS};
+use rigger_domain::run::{read::read_session_run_id, stamp::STAMPS};
 
 /// A tool's failure, carrying the JSON-RPC error code to report it with. Most
 /// failures are internal (`-32603`); a bad argument (e.g. an unknown spawn id)
@@ -456,22 +456,13 @@ impl<'a> Server<'a> {
         )
     }
 
-    /// The current run a tool folds and its id, read fresh from its boundary
-    /// ([`crate::run::read::read_current_run`], specs 101 and 190) - never the whole log.
-    fn read_current_run(&self) -> Result<(Vec<Event>, String), ToolError> {
-        crate::run::read::read_current_run(self.store, &self.stream)
-            .map_err(|e| ToolError::new(INTERNAL_ERROR, e.to_string()))
-    }
-
     /// The bound spawn's run, for the two spawn-bound tools ([`tool_progress`], [`tool_scratch`])
     /// that resolve a per-run record/path: the one its session was handed
     /// ([`with_run`](Server::with_run)), else the current run's id, resolved fresh from the run
     /// stream.
     fn current_run_id(&self) -> Result<String, ToolError> {
-        match &self.run {
-            Some(run) => Ok(run.clone()),
-            None => Ok(self.read_current_run()?.1),
-        }
+        read_session_run_id(self.store, &self.stream, self.run.as_deref())
+            .map_err(|e| ToolError::new(INTERNAL_ERROR, e.to_string()))
     }
 
     /// `rigger_progress` (spec 104's spawn MCP server, addendum §4.3): record one live
@@ -537,9 +528,7 @@ impl<'a> Server<'a> {
                     .collect()
             })
             .unwrap_or_default();
-        let live = || read_live_starts(self.store, &self.stream, self.gone);
-        let peers = Sidecar::read(self.store, &self.stream)
-            .and_then(|read| read.beside(live))
+        let peers = Sidecar::read_beside_live_runs(self.store, &self.stream, self.gone)
             .map_err(|e| ToolError::new(INTERNAL_ERROR, e.to_string()))?;
         Ok(peers_json(&peers, &files, self.spawn.as_deref()))
     }
@@ -1339,7 +1328,7 @@ mod tests {
     /// entries and two superseded runs before the boundary, every tool that reads the run costs
     /// exactly one read per call, asserted through the counting store double: `rigger_peers` the
     /// run's own events plus the typed carry-over, still answering from the whole carry-over, and
-    /// the spawn-bound `rigger_scratch` the run alone (spec 190).
+    /// the spawn-bound `rigger_scratch` the run's start alone, for the one id it wants.
     #[test]
     fn the_mcp_tools_read_the_run_from_its_boundary_and_the_carry_over_by_type() {
         use crate::test_support::{seed_one_shot_fixture, ReadCountingStore};
@@ -1377,9 +1366,9 @@ mod tests {
         );
         assert_eq!(
             store.reads(),
-            [fixture.read("run"), fixture.read_current("run")].concat()
+            [fixture.read("run"), fixture.read_id("run")].concat()
         );
-        assert_eq!(store.materialized(), fixture.cost() + fixture.run_events);
+        assert_eq!(store.materialized(), fixture.cost() + 1);
     }
 
     /// The `rigger_peers` call scoped to `a.rs`.

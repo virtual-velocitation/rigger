@@ -8,7 +8,8 @@
 //! Beside it, criterion 2 (EACH ITS OWN): over a record another clone's run is live on, that this
 //! clone's driver, `rigger status`, `rigger hold`, `rigger release` and `rigger watch` see and act on
 //! its own run alone, that its agents' tools and what is owed read what the runs share, and that a
-//! spec another clone's live run builds is not started here, two starting at once included. The
+//! spec another clone's live run builds is not started here, two starting at once included, while a
+//! clone whose machine was renamed goes on with its own. The
 //! dashboard, and an answer that frees another run's piece, are read in `tests/cli.rs`, and what a
 //! session at work is told in `tests/telling_periphery.rs`.
 //!
@@ -29,8 +30,8 @@ use common::cli::{
 };
 use common::fixtures::{
     a_harm, a_question, answering, asking_about, claiming, commit_definitions, decision, ev_value,
-    held_event, lens_finding, linked_worktree, on_piece, raising, run_held_event, stamped,
-    temp_git_project_with_commit, waiting_hold, STAMPS, WIDGET_CRITERION,
+    held_event, lens_finding, linked_worktree, of_u1, on_piece, raising, run_held_event, stamped,
+    started, temp_git_project_with_commit, waiting_hold, OF_B, STAMPS, WIDGET_CRITERION,
 };
 use common::mcp::{peer_listing, peer_surfaces, McpSession};
 
@@ -503,23 +504,10 @@ fn of_this_clone<'a>(run: &'a str, clone: &'a str, host: &'a str) -> [&'a str; 4
     [run, clone, host, "engine"]
 }
 
-/// Whose the run `run-b` of another clone is: `console` started it on another machine.
-const OF_B: [&str; 4] = ["run-b", "/work/b", "host-b", "console"];
-
-/// The start of the run `whose` names, saying it is theirs.
-fn started(whose: [&str; 4]) -> Event {
-    stamped(run_start(whose[0]), whose)
-}
-
 /// The start of `run` as a rigger from before the stamps recorded it.
 fn run_start(run: &str) -> Event {
     let body = json!({"run": run, "criteria": [run]});
     Event::new(TYPE_RUN_STARTED, body.to_string().into_bytes())
-}
-
-/// A `type_` record of the unit `u1`, which every run here has, of the run `whose` names.
-fn of_u1(type_: &str, whose: [&str; 4]) -> Event {
-    stamped(Event::new(type_, br#"{"id":"u1"}"#.to_vec()), whose)
 }
 
 /// Run `rigger <argv>` at `root` under `envs` and answer the one record it left on the run stream.

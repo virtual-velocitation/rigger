@@ -531,7 +531,8 @@ reads **historical** when a later decision's `supersedes` names its id, with the
 field, with the reason `restated later`. Failing both, a finding, the review of one run's
 diff, reads **historical** when it was recorded before the read's `RunStarted`, with the
 reason `recorded before this run`, unless the run that recorded it is still live beside this
-one, as another clone's may be. The rules are checked in that order, and every other
+one, as another clone's may be. In a clone that has started no run there is no such
+`RunStarted`, so no finding is labelled by its run. The rules are checked in that order, and every other
 record reads **live**. A lesson is labelled on the same evidence as a decision, and
 neither a decision nor a lesson takes a label by its run. The run boundary stays in the
 rank, below the label. Ceremony ranks last and the caller's own unit's records first;

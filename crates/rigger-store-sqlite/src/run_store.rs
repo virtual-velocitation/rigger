@@ -19,7 +19,7 @@ use rigger_domain::agent::{
     UNIT_WORK_REFUSED, WAITING_FOR_ANSWERS,
 };
 use rigger_domain::hold_probe::is_for_answers;
-use rigger_domain::ledger::{holds, item_branch, project, spec_stem, Hold, RunState};
+use rigger_domain::ledger::{holds, item_of, project, Hold, RunState};
 use rigger_domain::progress::AtWork;
 use rigger_domain::run::live::run_of_each;
 use rigger_domain::run::stamp::marked_as;
@@ -117,7 +117,8 @@ pub fn record_definition_move(
 
 /// Ensure a run is active for `criteria`, returning its run id.
 ///
-/// If the latest run in the store was started for the SAME criteria, that run is
+/// If the latest run of the clone `store` is for ([`EventStore::whose`]), the newest on the
+/// record for a store that is nobody's, was started for the SAME criteria, that run is
 /// ADOPTED (resumed): nothing is appended, so a resume, an idle re-run, and a replay
 /// step are all idempotent - no duplicate RunStarted fragments the run, and the
 /// driver's `done` detection is preserved. Otherwise a FRESH run BEGINS: a new uuid
@@ -200,12 +201,12 @@ pub fn ensure_started_pinned(
     spec_path: &str,
 ) -> Result<RunStart, Error> {
     let events = read_run(store, STREAM)?;
-    // THE MINT DECISION (spec 112): adopt the latest run when its criteria match and, for a run
+    // THE MINT DECISION (spec 112): adopt the clone's latest run when its criteria match and, for a run
     // entry naming a spec (it passes the spec path), it did not stop on a spec defect; else mint.
     if let Some(run) = adopted_run(&events, criteria, false, !spec_path.is_empty()) {
         if !base_tip.is_empty() {
-            let recorded = item_branch(&spec_stem(&run.spec));
-            let current = item_branch(&spec_stem(spec_path));
+            let recorded = item_of(&run.spec);
+            let current = item_of(spec_path);
             if recorded != current {
                 return Ok(RunStart::OnAnotherItem {
                     run: run.run,
@@ -814,8 +815,9 @@ mod tests {
         TYPE_RUN_HELD,
     };
     use crate::test_support::{
-        answering, asking_about, ev, insert_pre_ledger_rows, payloads_of_type, run_started,
-        seed_one_shot_fixture, stamped, types_of, CountedRead, LandsBehind, ReadCountingStore,
+        answering, asking_about, ev, insert_pre_ledger_rows, of_u1, payloads_of_type, run_started,
+        seed_one_shot_fixture, stamped, started, types_of, CountedRead, LandsBehind,
+        ReadCountingStore,
     };
     use rigger_domain::agent::API_UNSTABLE;
     use rigger_domain::retention::PERCEPTION_TYPES;
@@ -1976,16 +1978,6 @@ mod tests {
     /// Whose the runs `run-a` and `run-b` of two clones are.
     const OF_A: [&str; 4] = ["run-a", "/work/a", "host", "a"];
     const OF_B: [&str; 4] = ["run-b", "/work/b", "host", "b"];
-
-    /// The start of the run `whose` names, theirs.
-    fn started(whose: [&str; 4]) -> Event {
-        stamped(run_started(whose[0], &[]), whose)
-    }
-
-    /// A `type_` record of the unit `u1`, which every run here has, of the run `whose` names.
-    fn of_u1(type_: &str, whose: [&str; 4]) -> Event {
-        stamped(ev(type_, r#"{"id":"u1"}"#), whose)
-    }
 
     /// The store of a terminal in the clone at `clone`, over `backend`.
     fn terminal<'a>(backend: &'a dyn EventStore, clone: &str) -> Namespaced<'a> {

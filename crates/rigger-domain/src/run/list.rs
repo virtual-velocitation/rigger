@@ -21,7 +21,7 @@ use super::{RunStarted, META_RUN_ID, TYPE_RUN_STARTED};
 
 /// The run-stream types the list folds, and so the only ones a new event of can change a row: the
 /// starts, what started, landed and was taken back, and the two records of a plan. The two plan
-/// types are episodic, so `rigger reset --runs` moves an earlier run's to the episode archive.
+/// types are episodic, so `rigger reset --runs` moves an ended run's to the episode archive.
 pub const RUN_LIST_TYPES: [&str; 6] = [
     TYPE_RUN_STARTED,
     TYPE_UNIT_STARTED,

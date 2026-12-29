@@ -6,7 +6,8 @@
 //! keep-awake adapter behind the domain's
 //! `SleepHold` interface, the login-start adapter a run registers its relaunch with, the detached
 //! start of a process that outlives its starter, the trigger an interactive interrupt fires, and
-//! the one read each of the user's home directory and of the machine's name. They know
+//! the one read each of the user's home directory, of the machine's name and of whether a clone on it
+//! still stands. They know
 //! `std::process`, the filesystem, threads and the host's OS facilities; the root `rigger` crate
 //! re-exports every public module but `file_trust`, `home` and `host` under its own name.
 
