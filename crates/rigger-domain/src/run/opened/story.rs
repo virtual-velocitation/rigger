@@ -12,19 +12,21 @@ use serde_json::Value;
 use crate::contextgraph::TYPE_GATE_VERDICT;
 use crate::eventstore::{Event, META_REPLAY_KEY};
 use crate::ledger::{
-    deferred_gate_of, RunState, STATUS_ANSWERED, TYPE_DAG_RECORDED, TYPE_DEFERRED_GATE_FAILED,
-    TYPE_MANUAL_REVIEW, TYPE_UNIT_ESCALATED, TYPE_UNIT_FAILED, TYPE_UNIT_INTEGRATED,
-    TYPE_UNIT_RESUMED, TYPE_UNIT_STARTED, TYPE_UNIT_STATUS,
+    deferred_gate_of, RunState, Status, STATUS_ANSWERED, TYPE_DAG_RECORDED,
+    TYPE_DEFERRED_GATE_FAILED, TYPE_MANUAL_REVIEW, TYPE_UNIT_ESCALATED, TYPE_UNIT_FAILED,
+    TYPE_UNIT_INTEGRATED, TYPE_UNIT_RESUMED, TYPE_UNIT_STARTED, TYPE_UNIT_STATUS,
 };
 use crate::questions::{asked_before, waiting};
 use crate::run::{HOLD_BY_OPERATOR, TYPE_RUN_HELD, TYPE_RUN_RELEASED, TYPE_RUN_STARTED};
 use crate::spawn::{
-    rejects_for_infra, unit_of, verdict_approves, SpawnEvent, SpawnResult, TYPE_SPAWN_RESULT,
+    attempt_of, rejects_for_infra, respawns, unit_of, unit_role_of, verdict_approves, SpawnEvent,
+    SpawnResult, TYPE_SPAWN_REQUESTED, TYPE_SPAWN_RESULT,
 };
 
 /// The run-stream types the story is told from, and so the only ones a new event of can change it:
-/// of a start it takes only which run is the latest.
-pub const STORY_TYPES: [&str; 14] = [
+/// of a start it takes only which run is the latest, and of a spawn's request only that a review
+/// asked its judge again.
+pub const STORY_TYPES: [&str; 15] = [
     TYPE_RUN_STARTED,
     TYPE_DAG_RECORDED,
     TYPE_UNIT_STARTED,
@@ -36,6 +38,7 @@ pub const STORY_TYPES: [&str; 14] = [
     TYPE_MANUAL_REVIEW,
     TYPE_GATE_VERDICT,
     TYPE_DEFERRED_GATE_FAILED,
+    TYPE_SPAWN_REQUESTED,
     TYPE_SPAWN_RESULT,
     TYPE_RUN_HELD,
     TYPE_RUN_RELEASED,
@@ -118,7 +121,7 @@ pub enum Told {
         piece: Option<String>,
         at_end: bool,
     },
-    /// The ruling of a piece's review rejected it, blaming a fault outside its work or not.
+    /// A piece's review ended in rejecting it, blaming a fault outside its work or not.
     Rejected {
         piece: String,
         fault: bool,
@@ -202,7 +205,10 @@ impl Teller<'_> {
             TYPE_GATE_VERDICT => self.check_failed(e, Verdict::deserialize(&body)?),
             // Its verdict is a record of its own, which told the failure where it is on record.
             TYPE_DEFERRED_GATE_FAILED => self.failed_at_end(text("gate")),
-            TYPE_SPAWN_RESULT => rejected(&SpawnResult::from_event(e)?),
+            TYPE_SPAWN_RESULT => {
+                let result = SpawnResult::from_event(e)?;
+                rejected(&result).filter(|_| self.stood(&result.id, index))
+            }
             TYPE_RUN_HELD => self.held(),
             TYPE_RUN_RELEASED => Some(Told::Released { by: text("by") }),
             _ => None,
@@ -282,6 +288,29 @@ impl Teller<'_> {
         })
     }
 
+    /// Whether the rejection the spawn `judge` ruled at `index` is how its review ended. It is not
+    /// where that review asked its judge again, nor where it went on to record the piece reviewed,
+    /// nothing the rejection required being left to hold the piece back.
+    fn stood(&self, judge: &str, index: usize) -> bool {
+        let of_attempt = |id: &str| attempt_of(id) == attempt_of(judge);
+        let after = &self.events[index + 1..];
+        let ended = after.iter().find_map(|e| match e.type_.as_str() {
+            TYPE_SPAWN_REQUESTED | TYPE_SPAWN_RESULT => {
+                let next = e.decode::<Named>()?.id;
+                let again = next != judge && unit_role_of(&next) == unit_role_of(judge);
+                (again && of_attempt(&next)).then(|| !respawns(&next, judge))
+            }
+            TYPE_UNIT_STATUS => {
+                let key = e.meta.get(META_REPLAY_KEY).filter(|key| of_attempt(key));
+                let next = key.and_then(|_| e.decode::<Named>())?;
+                let reviewed = next.status == Status::Reviewed.as_str();
+                (reviewed && Some(&*next.id) == unit_of(judge)).then_some(false)
+            }
+            _ => None,
+        });
+        ended.unwrap_or(true)
+    }
+
     /// The hold just folded, by the reason the operator gave, or the one the run held itself for.
     fn held(&self) -> Option<Told> {
         let hold = self.state.hold.as_ref()?;
@@ -310,8 +339,15 @@ struct Verdict {
     artifact: String,
 }
 
-/// The rejection `result` rules, `None` for any other: only the ruling of a review that gave one
-/// tells how it ended.
+/// What [`Teller::stood`] reads of a spawn's request or result, and of a piece's status.
+#[derive(Deserialize)]
+struct Named {
+    id: String,
+    #[serde(default)]
+    status: String,
+}
+
+/// The rejection `result` rules, `None` for any other.
 fn rejected(result: &SpawnResult) -> Option<Told> {
     let ruled = !result.is_error() && result.adjudication()?.verdict.is_some();
     (ruled && !verdict_approves(&result.output)).then(|| Told::Rejected {
@@ -328,7 +364,7 @@ fn given(reason: &str) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::spawn::{META_SPAWN, TYPE_SPAWN_REQUESTED};
+    use crate::spawn::META_SPAWN;
     use crate::test_support::{a_question, at, ev, ev_at, raising, run_started};
     use serde_json::json;
 
