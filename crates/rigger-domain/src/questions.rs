@@ -5398,6 +5398,15 @@ mod tests {
                 earlier,
             ),
             (
+                "this clone's own earlier run's, the newest run from before the stamps",
+                vec![
+                    ask(),
+                    of("a-1", "/work/a", claim()),
+                    run_started("later", &[]),
+                ],
+                earlier,
+            ),
+            (
                 "one from before the stamps",
                 vec![
                     run_started("old", &[]),
@@ -5410,7 +5419,8 @@ mod tests {
         ];
         let answer = answering(ANSWER_ID, QUESTION_ID, "wait");
         for (case, mut log, told) in rows {
-            log.push(decided(answer.clone(), None));
+            // Given at a terminal of this clone, which marks it as the clone's.
+            log.push(of("a-2", "/work/a", decided(answer.clone(), None)));
             let log = positioned(log);
             let at = log.last().unwrap().position;
             let never = |_: &RunState, _: SystemTime| panic!("{case}: nothing is brought back");
