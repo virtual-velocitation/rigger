@@ -182,7 +182,7 @@ fn the_served_console_route_carries_every_named_shell_region_and_both_theme_bloc
 
 /// The Design states plainly: "Each view region is empty in this spec except for the
 /// sentence naming the spec that fills it." Proven over the real socket for each of the six
-/// views still empty (the Briefing lists the project's runs, spec 212) AND the dock, each pinned to ITS OWN region (not just "the word
+/// views still empty (the Briefing lists the project's runs, spec 212, and what is owed, spec 213) AND the dock, each pinned to ITS OWN region (not just "the word
 /// appears somewhere on the page") - so a later spec that fills the wrong view, or
 /// drops the naming while filling its own, is caught here rather than by a person
 /// reading the page.

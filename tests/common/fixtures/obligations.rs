@@ -5,7 +5,8 @@
 //! reply's own test and the peer surfaces' periphery both read, and the operator's log and the
 //! stamped rows the writer rule is judged over, which the emit core's own test and the stamped
 //! `rigger emit` periphery share, and an open obligation as the fold answers it, which the fold's
-//! own test and the watchdog's share, with the `owed` the fold's own test states by its owner.
+//! own test, the watchdog's and the console's owed list's share, with the `owed` the fold's own
+//! test states by its owner.
 
 use rigger_domain::prompt_surface::{
     fill, OBLIGATION_REFUSED_EMPTY, OBLIGATION_REFUSED_SHAPE, OBLIGATION_REFUSED_SPAWN,

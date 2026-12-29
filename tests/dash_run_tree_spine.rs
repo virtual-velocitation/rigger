@@ -220,6 +220,7 @@ fn run_tree_spine_crosses_the_http_state_boundary() {
             calls_provider,
             instances_provider,
             common::served::runs_unread,
+            common::served::owed_unread,
             3,
             |_, _| "rigger-run".to_string(),
             "origin/main",

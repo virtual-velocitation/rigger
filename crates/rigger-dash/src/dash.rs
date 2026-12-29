@@ -68,6 +68,7 @@ use crate::progress::{self, AgentActivity};
 use crate::{blocker, ledger, metrics, run, spawn};
 use rigger_domain::code_view::Tests;
 use rigger_domain::composed::Label;
+use rigger_domain::obligations::{self, Obligation};
 use rigger_domain::questions;
 use rigger_domain::run::list::{runs_of, Archive, Count, SetOut};
 /// The handle a child's process tree is ended through, re-exported from `rigger-process` under its
@@ -1391,6 +1392,58 @@ impl RunsView {
         RunsView {
             runs: runs.collect(),
             archive,
+        }
+    }
+}
+
+/// The `/api/console/owed` body (spec 213): the project's open obligations, oldest first, as they
+/// stood at `as_of`, in Unix seconds, `bound`, the line that says past what age one is overdue or
+/// why none is marked, and `questions`, how many questions about a spec are open.
+#[derive(Debug, Serialize)]
+pub struct OwedView {
+    pub as_of: u64,
+    pub bound: String,
+    pub questions: usize,
+    pub obligations: Vec<OwedRowView>,
+}
+
+/// One open obligation of [`OwedView`]: what is owed, by whom, why, what closes it, its age in
+/// whole seconds, and whether it is overdue.
+#[derive(Debug, Serialize)]
+pub struct OwedRowView {
+    pub id: String,
+    pub summary: String,
+    pub owner: String,
+    pub reason: String,
+    pub closes: String,
+    pub age: u64,
+    pub overdue: bool,
+}
+
+impl OwedView {
+    /// `open`, folded at `now`, each judged against `bound`, which `bound_line` says, beside
+    /// `questions` open.
+    pub fn of(
+        open: Vec<Obligation>,
+        questions: usize,
+        now: SystemTime,
+        bound: Option<Duration>,
+        bound_line: String,
+    ) -> Self {
+        let rows = open.into_iter().map(|obligation| OwedRowView {
+            overdue: obligations::overdue(obligation.age, bound),
+            age: obligation.age.as_secs(),
+            id: obligation.id,
+            summary: obligation.summary,
+            owner: obligation.owed.owner,
+            reason: obligation.owed.reason,
+            closes: obligation.owed.closes,
+        });
+        OwedView {
+            as_of: unix_seconds(now),
+            bound: bound_line,
+            questions,
+            obligations: rows.collect(),
         }
     }
 }
@@ -3183,6 +3236,14 @@ impl Response {
     fn store_unread(e: &str) -> Self {
         Self::text(500, &format!("dash: reading the store failed: {e}"))
     }
+    /// The JSON of the list `read` answers, or why the store it reads could not be read.
+    fn listed<T: Serialize>(read: Result<T, String>) -> Self {
+        let body = read.and_then(|list| serde_json::to_string(&list).map_err(|e| e.to_string()));
+        match body {
+            Ok(body) => Response::rendered(200, JSON_CONTENT_TYPE, body),
+            Err(e) => Response::store_unread(&e),
+        }
+    }
     /// A binary asset served verbatim (spec 93 criterion 3: `/console/core.wasm` as
     /// `application/wasm`). Takes a `&'static [u8]` (an embedded artifact, never a runtime-
     /// generated buffer) so the single `.to_vec()` copy this hand-rolled responder needs is
@@ -3805,7 +3866,8 @@ fn report_error(
 ///
 /// `runs_provider` reads every run of the dash's own project for the console's list (spec 212),
 /// consulted ONLY on a `/api/console/runs` request, which reads nothing else: no poll and no
-/// stream reads the runs before the current one.
+/// stream reads the runs before the current one. `owed_provider` reads what is owed across them
+/// (spec 213) the same way, consulted ONLY on a `/api/console/owed` request.
 ///
 /// `run_branch` answers a run's branch from the repository root its inputs were read at
 /// ([`DashInputs`]' last element) and its events (the first). A route that reads the branch -
@@ -3813,7 +3875,7 @@ fn report_error(
 /// own one `provider` call, never a second resolve of the attach, which could answer another root
 /// or none. No route that reads the branch is handed `""` for it.
 #[allow(clippy::too_many_arguments)]
-pub fn serve_on<F, S, M, G, R, H, L, I, C, B>(
+pub fn serve_on<F, S, M, G, R, H, L, O, I, C, B>(
     listener: TcpListener,
     provider: F,
     state_graph_provider: S,
@@ -3822,6 +3884,7 @@ pub fn serve_on<F, S, M, G, R, H, L, I, C, B>(
     calls_provider: I,
     instances_provider: H,
     runs_provider: L,
+    owed_provider: O,
     configured_max_retries: u32,
     run_branch: B,
     base: &str,
@@ -3834,6 +3897,7 @@ where
     R: Into<GraphRead>,
     H: Fn() -> Vec<InstanceView>,
     L: Fn() -> Result<RunsView, String>,
+    O: Fn() -> Result<OwedView, String>,
     I: Fn(Option<&str>, &[String], Direction, i64, &str, Tests) -> C,
     C: Into<CallsRead>,
     B: Fn(Option<&str>, &[Event]) -> String,
@@ -3855,6 +3919,7 @@ where
                     &calls_provider,
                     &instances_provider,
                     &runs_provider,
+                    &owed_provider,
                     configured_max_retries,
                     &run_branch,
                     base,
@@ -3900,15 +3965,16 @@ fn is_loopback_host(value: &str) -> bool {
 /// selector (spec 50, criterion 3): present, they open that registered instance's stores;
 /// absent, the dash's own local project. `/api/instances` is served from the separate
 /// `instances_provider` (the registry landing) and needs no store read at all. `/api/console/runs` is
-/// answered from `runs_provider` alone, before `provider` is consulted: the list of the dash's own
-/// project's runs, whatever instance the request names.
+/// answered from `runs_provider` alone, and `/api/console/owed` from `owed_provider` alone, before
+/// `provider` is consulted: the lists of the dash's own project's runs and of what is owed across
+/// them, whatever instance the request names.
 ///
 /// `run_branch` is called once, for `/api/state`, over the root and the run events the one
 /// `provider` call answered ([`serve_on`]). That route, and any later one acting on the branch,
 /// never resolves the attach again for it and is never handed `""`, which the other arms that
 /// hand a branch hand, to routes that read none.
 #[allow(clippy::too_many_arguments)]
-fn handle_conn<F, S, M, G, R, H, L, I, C, B>(
+fn handle_conn<F, S, M, G, R, H, L, O, I, C, B>(
     stream: TcpStream,
     provider: &Arc<F>,
     state_graph_provider: &S,
@@ -3917,6 +3983,7 @@ fn handle_conn<F, S, M, G, R, H, L, I, C, B>(
     calls_provider: &I,
     instances_provider: &H,
     runs_provider: &L,
+    owed_provider: &O,
     configured_max_retries: u32,
     run_branch: B,
     base: &str,
@@ -3929,6 +3996,7 @@ where
     R: Into<GraphRead>,
     H: Fn() -> Vec<InstanceView>,
     L: Fn() -> Result<RunsView, String>,
+    O: Fn() -> Result<OwedView, String>,
     I: Fn(Option<&str>, &[String], Direction, i64, &str, Tests) -> C,
     C: Into<CallsRead>,
     B: Fn(Option<&str>, &[Event]) -> String,
@@ -4060,12 +4128,9 @@ where
                 )
             } else if method == "GET" && path == "/api/console/runs" {
                 // Every run of the project, answered before the arm below reads the current one.
-                let listed = runs_provider()
-                    .and_then(|runs| serde_json::to_string(&runs).map_err(|e| e.to_string()));
-                match listed {
-                    Ok(body) => Response::rendered(200, JSON_CONTENT_TYPE, body),
-                    Err(e) => Response::store_unread(&e),
-                }
+                Response::listed(runs_provider())
+            } else if method == "GET" && path == "/api/console/owed" {
+                Response::listed(owed_provider())
             } else if method == "GET" && target.starts_with("/api/") {
                 // The DIRECTED-CALL views (spec 52 c4) dispatch to the store-side traversal through
                 // the SAME lazy provider - checked BEFORE the polled read so a `view=calls` request
@@ -5062,6 +5127,7 @@ mod tests {
                 calls_provider,
                 instances_provider,
                 runs_unread,
+                owed_unread,
                 3,
                 |_, _| "rigger-run".to_string(),
                 "origin/main",
@@ -11073,6 +11139,7 @@ mod tests {
                 &calls_provider,
                 &instances_provider,
                 &runs_unread,
+                &owed_unread,
                 3,
                 |_, _| "rigger-run".to_string(),
                 "origin/main",
@@ -11115,6 +11182,38 @@ mod tests {
         panic!("only the runs list reads the runs")
     }
 
+    /// An owed provider no request but the owed list's may consult.
+    fn owed_unread() -> Result<OwedView, String> {
+        panic!("only the owed list reads what is owed")
+    }
+
+    /// Each row says whether its obligation is past the bound, on both sides of it, at the age the
+    /// row carries in whole seconds; with no bound none is.
+    #[test]
+    fn an_owed_row_is_overdue_past_the_bound_alone() {
+        use crate::test_support::{at, open_obligation};
+        let hour = Duration::from_secs(3600);
+        // (the bound, each age and whether it is overdue under it)
+        let cases = [
+            (Some(hour), [(3599, false), (3600, false), (3601, true)]),
+            (None, [(3599, false), (3600, false), (3601, false)]),
+        ];
+        for (bound, ages) in cases {
+            let open = ages.map(|(age, _)| open_obligation("o-1", "s", "lead", age));
+            let view = OwedView::of(open.to_vec(), 2, at(1000), bound, "the line".to_string());
+            let rows = ages.map(|(age, overdue)| {
+                serde_json::json!({"id": "o-1", "summary": "s", "owner": "lead", "reason": "r",
+                                   "closes": "c", "age": age, "overdue": overdue})
+            });
+            assert_eq!(
+                serde_json::to_value(view).unwrap(),
+                serde_json::json!({"as_of": 1000, "bound": "the line", "questions": 2,
+                                   "obligations": rows}),
+                "{bound:?}"
+            );
+        }
+    }
+
     /// The status a dash whose run read fails answers to the request head `head`, sent whole.
     fn status_answering(head: &[u8]) -> Option<u16> {
         use std::io::{Read, Write};
@@ -11143,6 +11242,7 @@ mod tests {
                 &calls_provider,
                 &instances_provider,
                 &runs_unread,
+                &owed_unread,
                 3,
                 |_, _| "rigger-run".to_string(),
                 "origin/main",
@@ -11235,6 +11335,7 @@ mod tests {
                     &calls_provider,
                     &instances_provider,
                     &runs_unread,
+                    &owed_unread,
                     3,
                     |_, _| "rigger-run".to_string(),
                     "origin/main",
@@ -11376,6 +11477,7 @@ mod tests {
                     &calls_provider,
                     &Vec::new,
                     &runs_unread,
+                    &owed_unread,
                     3,
                     |_, _| "rigger-run".to_string(),
                     "origin/main",
@@ -11483,6 +11585,7 @@ mod tests {
                     &calls_provider,
                     &Vec::new,
                     &runs_unread,
+                    &owed_unread,
                     3,
                     |_, _| "rigger-run".to_string(),
                     "origin/main",
@@ -11581,6 +11684,7 @@ mod tests {
                     &calls_provider,
                     &Vec::new,
                     &runs_unread,
+                    &owed_unread,
                     3,
                     |_, _| "rigger-run".to_string(),
                     "origin/main",
@@ -11673,6 +11777,7 @@ mod tests {
                 &calls_provider,
                 &instances_provider,
                 &runs_unread,
+                &owed_unread,
                 3,
                 |_, _| "rigger-run".to_string(),
                 "origin/main",
@@ -11762,6 +11867,7 @@ mod tests {
                     &calls_provider,
                     &instances_provider,
                     &runs_unread,
+                    &owed_unread,
                     3,
                     |_, _| "rigger-run".to_string(),
                     "origin/main",
@@ -11900,6 +12006,7 @@ mod tests {
                         &calls_provider,
                         &instances_provider,
                         &runs_unread,
+                        &owed_unread,
                         3,
                         |_, _| "rigger-run".to_string(),
                         "origin/main",
@@ -11975,6 +12082,7 @@ mod tests {
             &calls_provider,
             &Vec::new,
             &runs_unread,
+            &owed_unread,
             3,
             |_, _| "rigger-run".to_string(),
             "origin/main",
