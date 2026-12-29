@@ -160,9 +160,10 @@ view("brief", function (page) {
   // What asks `path` about the open run, and nothing with none open. `place` is where the answer
   // goes: `draw` takes it, `none` is told that the project has no such run and `failed` why it
   // could not be read. `clear` empties the place as soon as another run is open or none is, so
-  // nothing of one run stands under the address of another, and an answer that comes later than
-  // that is dropped. A place read in parts has `from` too: given the address about the run, it gives
-  // that of the part it wants, or "" when it wants none.
+  // nothing of one run stands under the address of another, and an answer to what was asked before
+  // that is dropped, though the same run is open again by then. A place read in parts has `from`
+  // too: given the address about the run, it gives that of the part it wants, or "" when it wants
+  // none.
   function runAsker(path, place) {
     var asked = "";
     var shown = "";
@@ -184,6 +185,7 @@ view("brief", function (page) {
     return function () {
       if (shown !== openRun()) {
         shown = openRun();
+        asked = null;
         place.clear();
       }
       ask();
