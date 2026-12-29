@@ -1,0 +1,455 @@
+//! Periphery for spec 215, criterion 4 (THE SHARED LOCAL RECORD): several clones of one project on
+//! one machine name one local record, in their `.rigger/store.conn`, through the real compiled
+//! binary from each of them.
+//!
+//! The problem: an embedded record was always the clone's own `.rigger/events.db`, so two clones on
+//! one machine could share a record only through a server. A line `sqlite:<path>` in the
+//! per-machine file names another one, and everything the record holds is read and written there,
+//! its archive beside it, while what is the clone's own (its step lock, its graph, its progress
+//! store) stays under its `.rigger`. A line that could name two files, or none, is refused.
+//!
+//! Beside it, that two clones never work under one scratch root: the second to start is refused,
+//! naming both, on whatever record each is (`rigger critique`'s refusal is in
+//! `tests/spec_critique_periphery.rs`).
+//!
+//! NOT OWNED HERE: the order the store selection reads its sources in (`tests/store_precedence.rs`),
+//! which rows a reset moves on a record two clones share (`tests/reset_two_clones_periphery.rs`),
+//! and one spec started in two clones at once (`tests/run_stamp_periphery.rs`).
+
+use crate::common;
+
+use common::cli::{
+    assert_selected_server, assert_stopped_at_the_grounder, clone_at, emit_decision, failure_line,
+    init_event_log, pin_identity, read_run_events, refusal_line, rigger_file, run_payloads,
+    run_rigger, run_rigger_envs, run_rigger_envs_ok, run_rigger_ok, run_starts,
+    scratch_of_another_clone, scratch_store_fence, seed_on_the_run, stopping_at_the_grounder,
+    temp_rigger_project, this_host, two_at_once, write_spec_project, write_store_conn,
+    REVIEWLESS_GIT_UNIT_WORKFLOW, SPAWN,
+};
+use common::fixtures::{
+    commit_definitions, ev, linked_worktree, run_started, sorted_dir_names, stamped,
+    temp_git_project_with_commit,
+};
+use common::mcp::{peer_listing, peer_surfaces, McpSession};
+use rigger::retention::EPISODE_ARCHIVE;
+use serde_json::json;
+use std::path::{Path, PathBuf};
+use tempfile::TempDir;
+
+/// The spec each of the two clones builds.
+const SPECS: [&str; 2] = ["specs/x.md", "specs/y.md"];
+
+/// Two clones of one project on one machine, and the directory of the record they name.
+struct Clones {
+    clones: [TempDir; 2],
+    /// A directory of neither clone, whose `.rigger/events.db` is the record, so what reads a
+    /// project's own record reads this one.
+    shared: TempDir,
+    /// Each clone's scratch root.
+    scratch: [TempDir; 2],
+}
+
+impl Clones {
+    /// The two, each holding both of [`SPECS`] and naming the record, which nothing has written.
+    fn naming_one_record() -> Self {
+        let shared = temp_rigger_project();
+        pin_identity(shared.path(), "one-project");
+        let two = Self {
+            clones: [(); 2].map(|()| a_clone()),
+            shared,
+            scratch: [(); 2].map(|()| tempfile::tempdir().unwrap()),
+        };
+        for clone in &two.clones {
+            write_store_conn(clone.path(), &format!("sqlite:{}", two.record().display()));
+        }
+        two
+    }
+
+    fn roots(&self) -> [&Path; 2] {
+        self.clones.each_ref().map(TempDir::path)
+    }
+
+    /// The record's file, as the clones name it.
+    fn record(&self) -> PathBuf {
+        rigger_file(self.shared.path(), "events.db")
+    }
+
+    /// `rigger run <spec>` in the clone `at`, under its own scratch root.
+    fn start(&self, at: usize, spec: &str) -> (String, String, bool) {
+        start_under(self.roots()[at], spec, self.scratch[at].path())
+    }
+
+    /// Assert neither clone holds a record or an archive of its own.
+    fn assert_none_of_their_own(&self) {
+        for root in self.roots() {
+            for file in ["events.db", EPISODE_ARCHIVE] {
+                assert!(!rigger_file(root, file).exists(), "{file} in {root:?}");
+            }
+        }
+    }
+}
+
+/// A clone of the project `one-project`: a repository holding both of [`SPECS`] and a workflow
+/// that stops each run right after its start.
+fn a_clone() -> TempDir {
+    let clone = temp_git_project_with_commit();
+    let agents = [("worker", REVIEWLESS_GIT_UNIT_WORKFLOW.worker)];
+    let workflow = stopping_at_the_grounder(REVIEWLESS_GIT_UNIT_WORKFLOW.body);
+    for spec in SPECS {
+        let text = format!("# {spec}\n\n## Done when\n\n- [ ] what {spec} asks works\n");
+        write_spec_project(clone.path(), &agents, &workflow, spec, &text);
+    }
+    commit_definitions(clone.path());
+    pin_identity(clone.path(), "one-project");
+    clone
+}
+
+/// `rigger run <spec>` in `root` under the scratch root `scratch`.
+fn start_under(root: &Path, spec: &str, scratch: &Path) -> (String, String, bool) {
+    let envs = [("RIGGER_TMPDIR", scratch.to_str().unwrap())];
+    run_rigger_envs(root, &["run", spec], &envs)
+}
+
+/// The decision `id`, governing `src/<id>.rs`.
+fn a_decision(id: &str) -> serde_json::Value {
+    json!({"id": id, "summary": format!("chose {id}"), "governs": [format!("src/{id}.rs")]})
+}
+
+/// ONE RECORD (criterion 4): given two clones that name one local record, when each starts a run and
+/// records a decision, then both runs and both decisions are on that record, each clone lists and
+/// shows the decision the other recorded, each clone's status is of its own run and says which record
+/// it reads, and neither clone holds a record of its own.
+#[test]
+fn two_clones_that_name_one_local_record_write_it_and_read_each_others_decisions_from_it() {
+    let two = Clones::naming_one_record();
+    let roots = two.roots();
+    for (at, spec) in SPECS.into_iter().enumerate() {
+        assert_stopped_at_the_grounder(&two.start(at, spec), spec);
+    }
+    let of = |at: usize| (clone_at(roots[at]).0, SPECS[at].to_string());
+    assert_eq!(run_starts(two.shared.path()), [of(0), of(1)]);
+
+    let decided = ["d-0", "d-1"].map(a_decision);
+    // Each records only after the other's graph has folded the record as far as it stood.
+    for (root, decision) in roots.into_iter().zip(&decided) {
+        emit_decision(root, decision);
+    }
+    for (at, root) in roots.into_iter().enumerate() {
+        let lines = [
+            "decision d-1 | LIVE | chose d-1",
+            "decision d-0 | LIVE | chose d-0",
+        ];
+        assert_eq!(peer_surfaces(root, &[]), peer_listing(&lines), "clone {at}");
+        for id in ["d-0", "d-1"] {
+            let shown = run_rigger_ok(root, &["graph", "--show", id]);
+            assert!(
+                shown.contains(&format!("chose {id}")),
+                "clone {at} shows {id}: {shown}"
+            );
+            let mut mcp = McpSession::start(root);
+            let told = mcp.graph_tool(json!({"show": id})).to_string();
+            mcp.finish_cleanly();
+            assert!(
+                told.contains(&format!("chose {id}")),
+                "the tool of clone {at} shows {id}: {told}"
+            );
+        }
+    }
+    for root in roots {
+        let line = format!(
+            "- . 0/0 units . healthy . record {}",
+            two.record().display()
+        );
+        let polled = run_rigger_ok(root, &["status", "--line"]);
+        assert_eq!(polled, format!("{line}\n"));
+        let read = run_rigger_ok(root, &["status"]);
+        assert_eq!(read.lines().nth(1), Some(&*line), "{read}");
+    }
+    two.assert_none_of_their_own();
+}
+
+/// WHAT ANOTHER CLONE RECORDED SINCE IS READ: given a clone whose graph has folded the record to its
+/// head, when another clone records a decision, then the first clone's next graph read shows it, over
+/// the command and over a session's tool that read once before.
+#[test]
+fn a_graph_read_shows_what_another_clone_recorded_since_the_last_one() {
+    let two = Clones::naming_one_record();
+    let [reader, writer] = two.roots();
+    assert_stopped_at_the_grounder(&two.start(0, SPECS[0]), "the reader's run");
+    emit_decision(reader, &a_decision("d-own"));
+    let mut mcp = McpSession::start(reader);
+    let mut told = |id: &str| mcp.graph_tool(json!({"show": id})).to_string();
+    assert!(told("d-own").contains("chose d-own"));
+
+    emit_decision(writer, &a_decision("d-later"));
+
+    let heard = told("d-later");
+    assert!(heard.contains("chose d-later"), "{heard}");
+    mcp.finish_cleanly();
+    emit_decision(writer, &a_decision("d-last"));
+    let shown = run_rigger_ok(reader, &["graph", "--show", "d-last"]);
+    assert!(shown.contains("chose d-last"), "{shown}");
+}
+
+/// ONE NAME FROM EVERYWHERE IN THE CLONE: given a clone that names a record, when a command records
+/// from its root, from a directory below it and from a linked worktree of it, then each decision is on
+/// that record and none anywhere else.
+#[test]
+fn a_named_record_is_the_one_from_every_directory_of_the_clone() {
+    let two = Clones::naming_one_record();
+    let root = two.roots()[0];
+    init_event_log(two.shared.path());
+    let below = root.join("src/deep");
+    std::fs::create_dir_all(&below).unwrap();
+    let apart = tempfile::tempdir().unwrap();
+    let worktree = linked_worktree(root, apart.path().join("tree"));
+    let from = [
+        (root, "d-root"),
+        (below.as_path(), "d-below"),
+        (&worktree, "d-tree"),
+    ];
+    for (dir, id) in from {
+        emit_decision(dir, &a_decision(id));
+    }
+
+    let recorded = run_payloads(two.shared.path(), "DecisionMade");
+    let ids: Vec<_> = recorded.iter().map(|d| d["id"].clone()).collect();
+    assert_eq!(ids, ["d-root", "d-below", "d-tree"]);
+    assert!(!rigger_file(&worktree, "events.db").exists());
+    two.assert_none_of_their_own();
+}
+
+/// THE ARCHIVE STAYS BESIDE ITS RECORD: given two clones that name one record holding a run that ended,
+/// when either resets it, then the run's mechanics are in the archive beside the record, which the
+/// moved line names, none is under either clone, and every clone counts that run as it did before.
+#[test]
+fn a_reset_in_either_clone_leaves_the_archive_beside_the_record_both_read() {
+    for from in [0, 1] {
+        let two = Clones::naming_one_record();
+        let roots = two.roots();
+        let shared = two.shared.path();
+        init_event_log(shared);
+        let (clone, host) = (clone_at(roots[0]).0, this_host());
+        let request = json!({"id": SPAWN, "unit": "a", "stage": "implement", "prompt": "go"});
+        for (run, event) in [
+            ("r-1", run_started("r-1", &[])),
+            ("r-1", ev("SpawnRequested", &request.to_string())),
+            (
+                "r-1",
+                ev("GateVerdict", r#"{"gate":"test","unit":"a","pass":true}"#),
+            ),
+            ("r-2", run_started("r-2", &[])),
+        ] {
+            seed_on_the_run(shared, stamped(event, [run, &clone, &host, "orchestrator"]));
+        }
+        let counted = || roots.map(|root| run_rigger_ok(root, &["stats", "--all"]));
+        let before = counted();
+
+        let out = run_rigger_ok(roots[from], &["reset", "--runs"]);
+
+        let archive = rigger_file(shared, EPISODE_ARCHIVE);
+        let moved = format!(
+            "reset --runs: moved 2 of 2 episode row(s) of earlier runs to {}",
+            archive.display()
+        );
+        assert_eq!(out.lines().next(), Some(&*moved), "from clone {from}");
+        assert_eq!(counted(), before, "from clone {from}");
+        two.assert_none_of_their_own();
+        std::fs::remove_file(archive).unwrap();
+        assert_ne!(
+            counted(),
+            before,
+            "the archive beside the record is the one read"
+        );
+    }
+}
+
+/// A NAME THAT IS NOT ONE FILE IS REFUSED: given a line that is not a whole path, one whose directory is
+/// not there, one of a directory's other files, or one in a clone whose project has no name of its own,
+/// when a command records, then it is refused, saying what is wrong with the line, and no store is made.
+#[test]
+fn a_line_that_does_not_name_one_record_is_refused_and_makes_no_store() {
+    /// What the refusal says after naming the file and the record, given the shared directory.
+    type Says = fn(&Path) -> String;
+    let not_whole: Says = |_| {
+        ", which is not a whole path: name it from the root of its disk, as every command reads \
+         this line whatever directory it runs in"
+            .to_string()
+    };
+    let rows: [(&str, bool, Says); 6] = [
+        ("events.db", true, not_whole),
+        ("~/events.db", true, not_whole),
+        ("", true, not_whole),
+        ("{shared}/gone/events.db", true, |shared| {
+            format!(
+                ", whose directory {} is not there: make it, or mount the disk it is on; no \
+                 command makes it",
+                shared.join("gone").display()
+            )
+        }),
+        ("{shared}/other.db", true, |_| {
+            ", whose file is not events.db: a record's archive, episodes.db, lies beside it, so \
+             one directory holds one record, under that name"
+                .to_string()
+        }),
+        ("{shared}/events.db", false, |_| {
+            ", which the clones of a project share by its .rigger/project.id, and this clone has \
+             none: run `rigger setup` here, or commit the one another clone has"
+                .to_string()
+        }),
+    ];
+    for (named, identified, says) in rows {
+        let shared = tempfile::tempdir().unwrap();
+        let project = temp_rigger_project();
+        let root = project.path();
+        if identified {
+            pin_identity(root, "one-project");
+        } else {
+            init_event_log(shared.path());
+            let made = rigger_file(shared.path(), "events.db");
+            std::fs::rename(made, shared.path().join("events.db")).unwrap();
+        }
+        let named = named.replace("{shared}", shared.path().to_str().unwrap());
+        write_store_conn(root, &format!("sqlite:{named}"));
+        let before = sorted_dir_names(shared.path());
+
+        let decision = a_decision("d").to_string();
+        let (_, err, ok) = run_rigger(root, &["emit", "DecisionMade", &decision]);
+
+        let line = Path::new(&clone_at(root).0).join(".rigger/store.conn");
+        let refusal = format!(
+            "{} names the local record {named:?}{}",
+            line.display(),
+            says(shared.path())
+        );
+        assert_eq!(
+            failure_line(ok, &err),
+            Some(refusal_line(&refusal)),
+            "{err}"
+        );
+        assert!(!rigger_file(root, "events.db").exists(), "{named}");
+        assert_eq!(sorted_dir_names(shared.path()), before);
+    }
+}
+
+/// A RECORD NOTHING HAS WRITTEN YET: given a clone that names one, beside a record of its own from
+/// before, when a command would add to it, then it is refused, naming the record, and the clone's own
+/// is left alone; and the status says no run is recorded, and on which record.
+#[test]
+fn a_named_record_no_run_has_written_is_said_to_be_that_and_the_clones_own_is_not_read() {
+    let two = Clones::naming_one_record();
+    let root = two.roots()[0];
+    init_event_log(root);
+    seed_on_the_run(root, run_started("r-old", &[]));
+
+    let decision = a_decision("d").to_string();
+    let (_, err, ok) = run_rigger(root, &["emit", "DecisionMade", &decision]);
+
+    let refusal = format!(
+        "no rigger store found: {} names the local record {:?}, and no run has written it yet: \
+         `rigger run <spec>` starts one there; refusing to make an empty one",
+        Path::new(&clone_at(root).0)
+            .join(".rigger/store.conn")
+            .display(),
+        two.record()
+    );
+    assert_eq!(
+        failure_line(ok, &err),
+        Some(refusal_line(&refusal)),
+        "{err}"
+    );
+    let none = format!(
+        "no run recorded; start one with `rigger run <spec>` . record {}\n",
+        two.record().display()
+    );
+    for asked in [&["status"][..], &["status", "--line"]] {
+        assert_eq!(run_rigger_ok(root, asked), none, "{asked:?}");
+    }
+    assert_eq!(read_run_events(root).len(), 1, "the clone's own record");
+    assert!(!two.record().exists());
+}
+
+/// WHAT WINS OVER A NAMED RECORD: given a clone that names one, when a gate's own process records under
+/// its store fence, then the record is not touched; when the environment names a server, that server is
+/// the one reached; and when a start asks for the embedded store, the named record is the one it opens.
+#[test]
+fn a_fence_and_a_server_in_the_environment_win_over_a_named_record() {
+    let two = Clones::naming_one_record();
+    let root = two.roots()[0];
+    init_event_log(two.shared.path());
+    let (_fenced, fence) = scratch_store_fence();
+    std::fs::create_dir_all(&fence).unwrap();
+    std::fs::copy(two.record(), Path::new(&fence).join("events.db")).unwrap();
+    let decision = a_decision("d").to_string();
+    let emitted = ["emit", "DecisionMade", &decision];
+    let envs = [(rigger::gate::STORE_FENCE_ENV, fence.as_str())];
+    run_rigger_envs_ok(root, &emitted, &envs);
+    assert_eq!(read_run_events(two.shared.path()).len(), 0);
+
+    let state = tempfile::tempdir().unwrap();
+    let out = common::rigger_courier()
+        .args(emitted)
+        .current_dir(root)
+        .env("XDG_STATE_HOME", state.path())
+        .env("KURRENTDB_CONN", "kurrentdb://127.0.0.1:65533?tls=false")
+        .output()
+        .unwrap();
+    assert_selected_server(&out, root, "the environment's server");
+
+    let envs = [("RIGGER_TMPDIR", two.scratch[0].path().to_str().unwrap())];
+    let asked = ["run", SPECS[0], "--eventstore", "sqlite"];
+    assert_stopped_at_the_grounder(&run_rigger_envs(root, &asked, &envs), "an embedded start");
+    let started = (clone_at(root).0, SPECS[0].to_string());
+    assert_eq!(run_starts(two.shared.path()), [started]);
+    two.assert_none_of_their_own();
+}
+
+/// ONE CLONE TO A SCRATCH ROOT (criterion 4): given two clones, each on its own record, whose scratch
+/// root is one directory, when the second starts after the first, then it is refused, naming both, and
+/// wrote nothing: no store, no branch, nothing in the root; the first starts again; and once the first
+/// is gone the second starts.
+#[test]
+fn a_second_clone_on_a_scratch_root_is_refused_naming_both_until_the_first_is_gone() {
+    let [first, second] = [(); 2].map(|()| a_clone());
+    let scratch = tempfile::tempdir().unwrap();
+    let names = || sorted_dir_names(scratch.path());
+    let started = start_under(first.path(), SPECS[0], scratch.path());
+    assert_stopped_at_the_grounder(&started, "the first clone's start");
+    let before = names();
+
+    let (_, err, ok) = start_under(second.path(), SPECS[1], scratch.path());
+
+    let there = clone_at(first.path()).0;
+    let refusal = scratch_of_another_clone("rigger run", second.path(), &there, scratch.path());
+    assert_eq!(failure_line(ok, &err), Some(refusal), "{err}");
+    assert_eq!(names(), before, "nothing was written in the root");
+    assert!(!rigger_file(second.path(), "events.db").exists());
+    let items = ["branch", "--list", "rigger/*"];
+    assert_eq!(common::git::git_out(second.path(), &items), "");
+
+    let again = start_under(first.path(), SPECS[0], scratch.path());
+    assert_stopped_at_the_grounder(&again, "the first clone's next start");
+    first.close().unwrap();
+    let since = start_under(second.path(), SPECS[1], scratch.path());
+    assert_stopped_at_the_grounder(&since, "the second clone's start once the first is gone");
+}
+
+/// TWO CLONES THAT START UNDER ONE SCRATCH ROOT AT ONCE: given two clones on one record, when both start
+/// at the same moment under one scratch root, then one starts and the other is refused, naming both.
+#[test]
+fn of_two_clones_starting_under_one_scratch_root_at_once_one_is_refused() {
+    let two = Clones::naming_one_record();
+    let roots = two.roots();
+    let scratch = tempfile::tempdir().unwrap();
+    let told = two_at_once(|at| start_under(roots[at], SPECS[at], scratch.path()));
+
+    let began = run_starts(two.shared.path());
+    assert_eq!(began.len(), 1, "one start; told: {told:?}");
+    let first = usize::from(began[0].0 == clone_at(roots[1]).0);
+    let second = 1 - first;
+    assert_stopped_at_the_grounder(&told[first], "the start that has the root");
+    let there = clone_at(roots[first]).0;
+    let refusal = scratch_of_another_clone("rigger run", roots[second], &there, scratch.path());
+    let (_, err, ok) = &told[second];
+    assert_eq!(failure_line(*ok, err), Some(refusal), "{err}");
+}

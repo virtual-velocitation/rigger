@@ -21,11 +21,12 @@ use std::path::Path;
 
 use common::cli::{
     assert_selected_server, clone_at, critique_finding_id, declare_grep_guard, emit, emit_decision,
-    init_event_log, no_result_failure, pin_identity, progress_events, question_line,
+    failure_line, init_event_log, no_result_failure, pin_identity, progress_events, question_line,
     read_run_events, recorded_progress, resolve, rigger_file, run_payloads, run_rigger,
-    run_rigger_envs, run_rigger_envs_ok, run_rigger_ok, run_stream_identity, seed_a_run,
-    seed_critique, seed_critique_spawn, seed_on_the_run, seed_store, stamps, temp_project,
-    temp_repoless_project, this_host, told_lines, write_spec_project, ORCHESTRATOR,
+    run_rigger_envs, run_rigger_envs_ok, run_rigger_ok, run_stream_identity,
+    scratch_of_another_clone, seed_a_run, seed_critique, seed_critique_spawn, seed_on_the_run,
+    seed_store, stamps, temp_project, temp_repoless_project, this_host, told_lines,
+    write_spec_project, ORCHESTRATOR,
 };
 use common::fixtures::{
     already_asked, answering, asking_about, claiming_an_answer, composed_system_prompt, git_ok,
@@ -3220,4 +3221,34 @@ fn an_exhausted_critique_is_answered_with_no_notice_wherever_its_attempts_stand(
             "{name}: nothing copied"
         );
     }
+}
+
+/// A CRITIQUE UNDER ANOTHER CLONE'S SCRATCH ROOT (spec 215): given a clone that critiqued a spec under a
+/// scratch root, when another clone critiques under that root, then it is refused, naming both, its
+/// critic never started and no store made; and the first clone critiques there again.
+#[test]
+fn a_critique_under_a_scratch_root_another_clone_works_under_is_refused_naming_both() {
+    let [first, second] = [(); 2].map(|()| {
+        let clone = temp_git_project_with_commit();
+        scaffold(clone.path(), CRITIC_WORKFLOW);
+        clone
+    });
+    let scratch = tempfile::tempdir().unwrap();
+    let approved = "{\"verdict\":\"approve\"}\n".to_string();
+    let (work, path) = stub(CLEAN_CRITIQUE);
+    let (out, err, ok) = critique(first.path(), SPEC_REL, &path, scratch.path());
+    assert_eq!((out, ok), (approved.clone(), true), "{err}");
+    assert_eq!(critique_stub_spawns(work.path()), 1);
+
+    let (_, err, ok) = critique(second.path(), SPEC_REL, &path, scratch.path());
+
+    let there = clone_at(first.path()).0;
+    let refusal =
+        scratch_of_another_clone("rigger critique", second.path(), &there, scratch.path());
+    assert_eq!(failure_line(ok, &err), Some(refusal), "{err}");
+    assert_eq!(critique_stub_spawns(work.path()), 1, "no critic is started");
+    assert!(!rigger_file(second.path(), "events.db").exists());
+
+    let (out, err, ok) = critique(first.path(), SPEC_REL, &path, scratch.path());
+    assert_eq!((out, ok), (approved, true), "{err}");
 }
