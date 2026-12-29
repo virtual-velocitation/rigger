@@ -632,6 +632,71 @@ mod tests {
     use crate::eventstore::ExpectedRevision;
     use crate::test_support::{seed_one_shot_fixture, ReadCountingStore};
 
+    /// THE LIVE RUNS ARE READ ONLY WHERE A RECORD MAY BE OF ONE (spec 215): given a read whose records
+    /// from before its run are all of its own clone, or from before the stamps, or that holds no run, the
+    /// live runs are never asked for; given one another clone's run recorded before it, they are, a read
+    /// of them that fails is the read's error, and that record reads LIVE only while its run is one.
+    #[test]
+    fn the_live_runs_are_asked_for_only_beside_an_earlier_record_of_another_clones() {
+        use crate::test_support::{lens_finding, run_started, stamped as stamped_as};
+        let of =
+            |run: &str, clone: &str, event: Event| stamped_as(event, [run, clone, "host", "me"]);
+        let start = |run: &str, clone: &str| of(run, clone, run_started(run, &[]));
+        let label = |log: &[Event], live: &dyn Fn() -> Result<Vec<Event>, eventstore::Error>| {
+            let store = Store::open(":memory:").unwrap();
+            store.append("run", ExpectedRevision::Any, log).unwrap();
+            let sidecar = Sidecar::read(&store, "run").unwrap().beside(live)?;
+            let mut ranked = sidecar.ranked(&[], None);
+            Ok::<_, eventstore::Error>(ranked.remove(0).label)
+        };
+        let earlier = || Label::Historical("recorded before this run".to_string());
+        let never = || -> Result<Vec<Event>, eventstore::Error> { panic!("nothing asks") };
+        for (case, log, reads) in [
+            (
+                "this clone's earlier run's",
+                vec![
+                    start("a-1", "/work/a"),
+                    of("a-1", "/work/a", lens_finding("f-1")),
+                    start("a-2", "/work/a"),
+                ],
+                earlier(),
+            ),
+            (
+                "from before the stamps",
+                vec![lens_finding("f-1"), start("a-2", "/work/a")],
+                earlier(),
+            ),
+            (
+                "another clone's, recorded since",
+                vec![
+                    start("a-2", "/work/a"),
+                    of("b-1", "/work/b", lens_finding("f-1")),
+                ],
+                Label::Live,
+            ),
+            (
+                "no run",
+                vec![of("b-1", "/work/b", lens_finding("f-1"))],
+                Label::Live,
+            ),
+        ] {
+            assert_eq!(label(&log, &never).unwrap(), reads, "{case}");
+        }
+        let theirs = start("b-1", "/work/b");
+        let found = of("b-1", "/work/b", lens_finding("f-1"));
+        let log = [theirs.clone(), found, start("a-2", "/work/a")];
+        assert_eq!(
+            label(&log, &|| Ok(vec![theirs.clone()])).unwrap(),
+            Label::Live
+        );
+        assert_eq!(label(&log, &|| Ok(vec![])).unwrap(), earlier());
+        let failed = label(&log, &|| Err(eventstore::Error::Backend("no".to_string())));
+        assert!(
+            matches!(&failed, Err(eventstore::Error::Backend(why)) if why == "no"),
+            "{failed:?}"
+        );
+    }
+
     /// THE SIDECAR BEHIND `rigger peers` READS FROM THE BOUNDARY (spec 101): over a log holding
     /// 200,000 ledger entries and two superseded runs before the boundary, one read costs exactly
     /// the run's events plus the typed carry-over, and still surfaces every run's decisions,

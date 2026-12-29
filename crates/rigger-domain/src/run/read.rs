@@ -381,8 +381,9 @@ mod tests {
     use crate::retention::{GenerationIngested, TYPE_GENERATION_INGESTED};
     use crate::test_support::{
         a_harm, a_question, answering, asking_about, claiming, ev, ev_at, on_piece, plain_records,
-        positions_of, raising, run_started, types_of, CountedRead, HandBuiltLog, OneShotFixture,
-        ReadCountingStore, ReadsFailWhenArmed, SilentStore, ONE_SHOT_PERCEPTION_TYPES,
+        positions_of, raising, run_started, stamped, types_of, CountedRead, HandBuiltLog,
+        OneShotFixture, ReadCountingStore, ReadsFailWhenArmed, SilentStore,
+        ONE_SHOT_PERCEPTION_TYPES,
     };
     use std::sync::atomic::AtomicBool;
 
@@ -518,6 +519,58 @@ mod tests {
             None,
             "an empty record"
         );
+    }
+
+    /// THE STARTS OF THE LIVE RUNS: every clone's, whoever the store is for, read from the first start no
+    /// later start ends, so no run a clone has since followed is read; one that is done or whose clone is
+    /// gone is not among them, and where every clone is gone, or no run has started, the starts alone are
+    /// read. Perception is refused.
+    #[test]
+    fn the_live_runs_are_read_from_the_first_start_no_later_one_ends() {
+        let of = |run: &str, clone: &str, event: Event| stamped(event, [run, clone, "host", "me"]);
+        let start = |run: &str, clone: &str| of(run, clone, run_started(run, &[]));
+        let u1 = |run: &str, clone: &str, type_: &str| of(run, clone, ev(type_, r#"{"id":"u1"}"#));
+        let mut events = vec![
+            start("a-1", "/work/a"),
+            u1("a-1", "/work/a", "UnitStarted"),
+            start("b-1", "/work/b"),
+            start("a-2", "/work/a"),
+            start("c-1", "/work/c"),
+            u1("b-1", "/work/b", "UnitStarted"),
+            u1("c-1", "/work/c", "UnitStarted"),
+            u1("c-1", "/work/c", "UnitIntegrated"),
+        ];
+        events.extend(perception("h1"));
+        let log = HandBuiltLog::new(STREAM, events);
+        let reads = |only: bool, from, types: &[&str], materialized| CountedRead::Typed {
+            stream: STREAM.to_string(),
+            from,
+            only,
+            types: types.iter().map(|type_| type_.to_string()).collect(),
+            materialized,
+        };
+        let starts = reads(true, 0, &["RunStarted"], 4);
+        let runs = |from, materialized| reads(false, from, &PERCEPTION_TYPES, materialized);
+        // (the clones that are gone, the live runs, the reads that answered)
+        type Row<'a> = (&'a [&'a str], &'a [&'a str], Vec<CountedRead>);
+        let rows: [Row; 3] = [
+            (&[], &["b-1", "a-2"], vec![starts.clone(), runs(2, 6)]),
+            (&["/work/b"], &["a-2"], vec![starts.clone(), runs(3, 5)]),
+            (&["/work/a", "/work/b", "/work/c"], &[], vec![starts]),
+        ];
+        for (gone, live, reads) in rows {
+            let store = ReadCountingStore::new(&log);
+            let is_gone = |clone: &str, host: &str| host == "host" && gone.contains(&clone);
+            let starts = read_live_starts(&store, STREAM, is_gone).unwrap();
+            let runs: Vec<_> = starts
+                .iter()
+                .map(|e| &*e.meta[crate::run::META_RUN_ID])
+                .collect();
+            assert_eq!(runs, live, "gone: {gone:?}");
+            assert_eq!(store.reads(), reads, "gone: {gone:?}");
+        }
+        let none = read_live_starts(&SilentStore, STREAM, |_, _| false).unwrap();
+        assert_eq!(none, vec![], "an empty record");
     }
 
     /// READERS SKIP PERCEPTION, with a `RunStarted` before the entry: the run slice refuses the
