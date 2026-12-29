@@ -9667,6 +9667,30 @@ fn replay_trajectory_keeps_only_the_world_inputs_and_restrips_the_run_id() {
     );
 }
 
+/// A replayed trajectory says nothing of whose it was (spec 215): given a run's result and gate
+/// verdict stamped with the run, the clone, the host and the orchestrator that recorded them, when
+/// they are taken for a replay, then no event keeps any of the four, and each other stamp stands.
+#[test]
+fn replay_trajectory_strips_every_stamp_of_whose_the_run_was() {
+    let recorded = [spawn::TYPE_SPAWN_RESULT, contextgraph::TYPE_GATE_VERDICT].map(|type_| {
+        ["run_id", "clone", "host", "orchestrator"]
+            .into_iter()
+            .fold(Event::new(type_, b"{}".to_vec()), |event, key| {
+                event.with_meta(key, "theirs")
+            })
+            .with_meta(META_REPLAY_KEY, "s/gate:check#0")
+    });
+    let kept = std::collections::BTreeMap::from([(
+        META_REPLAY_KEY.to_string(),
+        "s/gate:check#0".to_string(),
+    )]);
+    let replayed: Vec<_> = replay_trajectory(&recorded)
+        .into_iter()
+        .map(|e| e.meta)
+        .collect();
+    assert_eq!(replayed, [kept.clone(), kept]);
+}
+
 /// Commit a file on a unit's DETERMINISTIC branch exactly as a prior window would:
 /// create the branch via a worktree, write+commit the file, then remove the
 /// transient worktree dir (the branch ref survives as the durable checkpoint).

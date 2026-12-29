@@ -1922,6 +1922,28 @@ mod tests {
         }
     }
 
+    /// The release a mint appends is the ended run's own (spec 215): it names the run whose hold it
+    /// ends, not the run the mint begins.
+    #[test]
+    fn a_mints_release_names_the_run_whose_hold_it_ends() {
+        let store = run_holding(vec![held("rate_limit", HOLD_BY_HOST, "")]);
+        let ended = current_run_id(&stream(&store)).unwrap();
+        let begun = start_fresh(&store, &[], "", "", "", "").unwrap();
+        assert_ne!(ended, begun);
+        let of: Vec<_> = stream(&store)
+            .into_iter()
+            .map(|mut e| (e.type_.to_string(), e.meta.remove(META_RUN_ID)))
+            .skip(2)
+            .collect();
+        assert_eq!(
+            of,
+            [
+                (TYPE_RUN_RELEASED.to_string(), Some(ended)),
+                (TYPE_RUN_STARTED.to_string(), Some(begun)),
+            ]
+        );
+    }
+
     /// A `rigger hold` landing between a mint's release and its `RunStarted` stands: the mint
     /// neither refuses it nor releases it, its two appends keep their order around it, and the
     /// hold stays on the log ahead of the new run's boundary, in the run it landed on.

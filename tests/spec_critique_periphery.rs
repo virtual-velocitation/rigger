@@ -20,12 +20,12 @@ use crate::common;
 use std::path::Path;
 
 use common::cli::{
-    assert_selected_server, critique_finding_id, declare_grep_guard, emit, emit_decision,
-    init_event_log, no_result_failure, pin_identity, question_line, read_run_events,
-    recorded_progress, resolve, rigger_file, run_payloads, run_rigger, run_rigger_envs,
-    run_rigger_envs_ok, run_rigger_ok, run_stream_identity, seed_a_run, seed_critique,
-    seed_critique_spawn, seed_on_the_run, seed_store, temp_project, temp_repoless_project,
-    told_lines, write_spec_project,
+    assert_selected_server, clone_at, critique_finding_id, declare_grep_guard, emit, emit_decision,
+    init_event_log, no_result_failure, pin_identity, progress_events, question_line,
+    read_run_events, recorded_progress, resolve, rigger_file, run_payloads, run_rigger,
+    run_rigger_envs, run_rigger_envs_ok, run_rigger_ok, run_stream_identity, seed_a_run,
+    seed_critique, seed_critique_spawn, seed_on_the_run, seed_store, stamps, temp_project,
+    temp_repoless_project, this_host, told_lines, write_spec_project, ORCHESTRATOR,
 };
 use common::fixtures::{
     already_asked, answering, asking_about, claiming_an_answer, composed_system_prompt, git_ok,
@@ -300,6 +300,39 @@ fn a_critique_launch_defines_the_helpers_from_the_operators_copies() {
              pre-approval adds only the host's own"
         );
     }
+}
+
+/// WHOSE A CRITIQUE IS (spec 215): given an orchestrator that named itself, when its critique
+/// records two passes and copies their findings, then every record of the critique, its stream's and
+/// its session's, names the critique, the clone, this host and that orchestrator, and each finding
+/// copied to the project's record names the clone, the host and the orchestrator and no run.
+#[cfg(unix)]
+#[test]
+fn everything_a_critique_records_says_its_clone_and_its_orchestrator() {
+    let dir = temp_project();
+    let root = std::fs::canonicalize(dir.path()).unwrap();
+    scaffold(&root, CRITIC_WORKFLOW);
+    let scratch = root.join("scratch");
+    let (_work, path) = stub(REJECT);
+    let envs = [
+        ("PATH", &*path),
+        ("RIGGER_TMPDIR", scratch.to_str().unwrap()),
+        (ORCHESTRATOR, "engine"),
+    ];
+    run_rigger_envs_ok(&root, &["critique", SPEC_REL], &envs);
+
+    let (clone, host) = (clone_at(&root).0, this_host());
+    let of_all = |events: &[Event], run: Option<&str>, times: usize, what: &str| {
+        let said: Vec<_> = events.iter().map(stamps).collect();
+        let whose = [run, Some(&*clone), Some(&*host), Some("engine")];
+        assert_eq!(said, vec![whose; times], "{what}");
+    };
+    let unit = critique_unit(&critique_hash(SPEC));
+    of_all(&critique_events(&root), Some(&unit), 4, "the two passes");
+    of_all(&read_run_events(&root), None, 2, "the findings copied");
+    let session = progress_events(&root);
+    assert!(!session.is_empty(), "the session left its launches");
+    of_all(&session, Some(&unit), session.len(), "the session");
 }
 
 /// Spec 105's stray record: given a project with a run, when a critic's session ends on an API

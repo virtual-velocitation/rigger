@@ -1509,6 +1509,43 @@ pub fn read_run_events(root: &Path) -> Vec<Event> {
     })
 }
 
+/// Every event of `root`'s on-disk progress store, oldest first.
+pub fn progress_events(root: &Path) -> Vec<Event> {
+    with_store_file(root, "progress.db", |store| {
+        store.read_all(
+            0,
+            Direction::Forward,
+            &rigger::eventstore::Filter::default(),
+        )
+    })
+    .unwrap()
+}
+
+/// The variable an orchestrator names itself with.
+pub const ORCHESTRATOR: &str = "RIGGER_ORCHESTRATOR";
+
+/// The metadata keys that say whose a record is: its run, its clone's path and host, and its
+/// orchestrator.
+pub const STAMPS: [&str; 4] = [rigger::run::META_RUN_ID, "clone", "host", "orchestrator"];
+
+/// What `event` says under each of [`STAMPS`], `None` where it says nothing.
+pub fn stamps(event: &Event) -> [Option<&str>; 4] {
+    STAMPS.map(|key| event.meta.get(key).map(String::as_str))
+}
+
+/// This machine's name, as its own tool gives it.
+pub fn this_host() -> String {
+    let out = Command::new("uname").arg("-n").output().unwrap();
+    String::from_utf8(out.stdout).unwrap().trim().to_string()
+}
+
+/// The clone at `root`: its full path, and its directory's name.
+pub fn clone_at(root: &Path) -> (String, String) {
+    let path = std::fs::canonicalize(root).unwrap();
+    let name = path.file_name().unwrap().to_str().unwrap().to_string();
+    (path.to_str().unwrap().to_string(), name)
+}
+
 /// When `root`'s on-disk run stream recorded the first event whose id is
 /// [`OBLIGATION_ID`](super::fixtures::OBLIGATION_ID).
 pub fn obligation_recorded_at(root: &Path) -> SystemTime {

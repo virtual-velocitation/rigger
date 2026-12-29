@@ -1566,6 +1566,33 @@ mod tests {
         }
     }
 
+    /// WHOSE A RECORD IS IS NOT THE CALLER'S TO SAY (spec 215): an emit whose `meta` names its run,
+    /// its clone, its host or its orchestrator, even as nothing, is refused by the shared emit core
+    /// and lands nothing, while any other key still rides.
+    #[test]
+    fn emit_event_refuses_a_meta_that_says_whose_the_record_is() {
+        let emitting = |key: &str, value: &str| {
+            let store = Store::open(":memory:").unwrap();
+            let args = json!({ "type": "DecisionMade", "data": {"id": "d"}, "meta": {key: value} });
+            let answer = emit_event(&store, "run", || wired(None), &args);
+            let landed = store.read_stream("run", 0, Direction::Forward).unwrap();
+            (
+                answer.map(drop),
+                landed.into_iter().map(|e| e.meta).collect::<Vec<_>>(),
+            )
+        };
+        for key in ["run_id", "clone", "host", "orchestrator"] {
+            let refused = format!(
+                "rigger_emit: meta may not name {key:?}: rigger stamps whose each record is"
+            );
+            for value in ["another", ""] {
+                assert_eq!(emitting(key, value), (Err(refused.clone()), Vec::new()));
+            }
+        }
+        let rode = std::collections::BTreeMap::from([("actor".to_string(), "a".to_string())]);
+        assert_eq!(emitting("actor", "a"), (Ok(()), vec![rode]));
+    }
+
     /// The same shape check guards the MCP `rigger_emit` tool, because both surfaces route
     /// through the one emit core: the tool answers an error naming the field and appends
     /// nothing.

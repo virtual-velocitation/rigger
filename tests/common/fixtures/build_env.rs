@@ -123,6 +123,26 @@ pub const REFUSED_DECLARATIONS: &[RefusedDeclaration] = &[
         "build.env: RIGGER_RUN_BRANCH is set by rigger itself; declare another name",
     ),
     refused(
+        "RIGGER_RUN",
+        "lit",
+        "build.env: RIGGER_RUN is set by rigger itself; declare another name",
+    ),
+    refused(
+        "RIGGER_CLONE",
+        "lit",
+        "build.env: RIGGER_CLONE is set by rigger itself; declare another name",
+    ),
+    refused(
+        "RIGGER_HOST",
+        "lit",
+        "build.env: RIGGER_HOST is set by rigger itself; declare another name",
+    ),
+    refused(
+        "RIGGER_ORCHESTRATOR",
+        "lit",
+        "build.env: RIGGER_ORCHESTRATOR is set by rigger itself; declare another name",
+    ),
+    refused(
         "RIGGER_SPAWN",
         "lit",
         "build.env: RIGGER_SPAWN is set by rigger itself; declare another name",
