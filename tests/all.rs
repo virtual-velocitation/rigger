@@ -84,6 +84,7 @@ mod console_map_explore_rail_wire_shape_periphery;
 mod console_map_frame_wire_shape_periphery;
 mod console_map_kind_colour_periphery;
 mod console_map_legend_wire_shape_periphery;
+mod console_fleet_list_periphery;
 mod console_owed_list_periphery;
 mod console_palette_periphery;
 mod console_position_model_periphery;
