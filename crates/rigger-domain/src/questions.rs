@@ -860,6 +860,37 @@ pub fn before_the_run(read: &[Event]) -> Vec<Event> {
         .collect()
 }
 
+/// THE QUESTIONS A RUN READ ALONE LEAVES OUT: a stand-in for each question a claim of `run` is made on
+/// that `run` does not ask, so asked before it, which put before `run` makes a read [`waiting`] tells
+/// the same of as of the whole log. It holds the question's id alone, its other parts a dash.
+// shortcut: a question answered before the run reads as open, so a claim made on it reads as holding
+// its piece; read the log's question records before the run if that is ever met.
+pub fn asked_before(run: &[Event]) -> Vec<Event> {
+    let mut asked = BTreeSet::new();
+    let mut before = BTreeSet::new();
+    for event in run {
+        let Some(payload) = payload(event) else {
+            continue;
+        };
+        if let Some(question) = read_question(event, &payload) {
+            asked.insert(question.id);
+        } else if let Some((question, _)) = claimed_on(event, &payload) {
+            if !asked.contains(&question) {
+                before.insert(question);
+            }
+        }
+    }
+    let stand_in = |id: String| {
+        let choices = [serde_json::json!({"choice": "-", "leads_to": "-"})];
+        let question = serde_json::json!({
+            "spec": "-", "quote": "-", "choices": choices, "recommends": "-"
+        });
+        let body = serde_json::json!({"id": id, "summary": "-", QUESTION_KEY: question});
+        Event::new(TYPE_DECISION_MADE, body.to_string().into_bytes())
+    };
+    before.into_iter().map(stand_in).collect()
+}
+
 /// Whether `asked` is about the spec at `spec`: both paths name one file of the project at `root`,
 /// however each is written ([`spec_name`]). A path outside `root` is compared as it was recorded.
 #[cfg(any(feature = "store", not(feature = "core")))]

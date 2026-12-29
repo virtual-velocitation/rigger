@@ -71,7 +71,9 @@ use rigger_domain::composed::Label;
 use rigger_domain::obligations::{self, Obligation};
 use rigger_domain::questions;
 use rigger_domain::run::list::{runs_of, Archive, Count, SetOut};
+use rigger_domain::run::opened::account::{account, Plan, Stood};
 use rigger_domain::run::opened::feed::{self, FeedLine};
+use rigger_domain::run::opened::story::{story_of, Told};
 use rigger_domain::run::opened::OpenedRun;
 /// The handle a child's process tree is ended through, re-exported from `rigger-process` under its
 /// historical path.
@@ -1429,6 +1431,87 @@ impl OpenedRunView {
         OpenedRunView {
             latest: run.latest,
             list: RunsView::of(&run.events, run.archive.clone()),
+        }
+    }
+}
+
+/// The `/api/console/run/account` body (spec 301): the short account of an open run
+/// ([`rigger_domain::run::opened::account`]), beside whether it is the project's latest run and what
+/// stands of the archive.
+#[derive(Debug, Serialize)]
+pub struct AccountView {
+    pub latest: bool,
+    pub archive: Archive,
+    pub asked: SetOut,
+    pub plan: Plan,
+    /// How many of the run's records do not decode, so that the account leaves them out.
+    pub unread: usize,
+    pub pieces: Vec<PieceView>,
+}
+
+/// One piece of [`AccountView`], its time in Unix seconds, `null` where nothing moved it.
+#[derive(Debug, Serialize)]
+pub struct PieceView {
+    pub id: String,
+    pub own_step: bool,
+    pub stood: Stood,
+    pub at: Option<u64>,
+}
+
+impl AccountView {
+    pub fn of(run: &OpenedRun) -> Self {
+        let account = account(run);
+        let pieces = account.pieces.into_iter().map(|piece| PieceView {
+            id: piece.id,
+            own_step: piece.own_step,
+            stood: piece.stood,
+            at: piece.at.map(unix_seconds),
+        });
+        AccountView {
+            latest: run.latest,
+            archive: run.archive.clone(),
+            asked: account.asked,
+            plan: account.plan,
+            unread: account.unread,
+            pieces: pieces.collect(),
+        }
+    }
+}
+
+/// The `/api/console/run/story` body (spec 301): what happened in an open run, in order
+/// ([`story_of`]), with whether it is the project's latest run and what stands of the archive its
+/// records were read from.
+#[derive(Debug, Serialize)]
+pub struct RunStoryView {
+    pub latest: bool,
+    pub archive: Archive,
+    pub plan_recorded: bool,
+    pub unread: usize,
+    pub lines: Vec<StoryLineView>,
+}
+
+/// One line of [`RunStoryView`], its time in Unix seconds, which the page reads out in its reader's
+/// own zone.
+#[derive(Debug, Serialize)]
+pub struct StoryLineView {
+    pub at: u64,
+    #[serde(flatten)]
+    pub told: Told,
+}
+
+impl RunStoryView {
+    pub fn of(run: &OpenedRun) -> Self {
+        let story = story_of(&run.events);
+        let lines = story.lines.into_iter().map(|line| StoryLineView {
+            at: unix_seconds(line.at),
+            told: line.told,
+        });
+        RunStoryView {
+            latest: run.latest,
+            archive: run.archive.clone(),
+            plan_recorded: story.plan_recorded,
+            unread: story.unread,
+            lines: lines.collect(),
         }
     }
 }
@@ -4058,8 +4141,8 @@ fn is_loopback_host(value: &str) -> bool {
 /// `instances_provider` (the registry landing) and needs no store read at all. `/api/console/runs` is
 /// answered from `runs_provider` alone, `/api/console/owed` from `owed_provider` alone, and
 /// `/api/console/run` and the paths under it from `run_provider` alone, before `provider` is
-/// consulted: the lists of the dash's own project's runs and of what is owed across them, and one
-/// of those runs, whatever instance the request names.
+/// consulted: the lists of the dash's own project's runs and of what is owed across them, and one of
+/// those runs, whatever instance the request names.
 ///
 /// `run_branch` is called once, for `/api/state`, over the root and the run events the one
 /// `provider` call answered ([`serve_on`]). That route, and any later one acting on the branch,
@@ -4227,6 +4310,10 @@ where
                 Response::listed(owed_provider())
             } else if method == "GET" && path == "/api/console/run" {
                 about_run(&target, run_provider, OpenedRunView::of)
+            } else if method == "GET" && path == "/api/console/run/account" {
+                about_run(&target, run_provider, AccountView::of)
+            } else if method == "GET" && path == "/api/console/run/story" {
+                about_run(&target, run_provider, RunStoryView::of)
             } else if method == "GET" && path == "/api/console/run/feed" {
                 let after = query_param(&target, "after").and_then(|v| v.parse().ok());
                 let text = query_param(&target, "text").map(percent_decode);

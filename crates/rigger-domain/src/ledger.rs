@@ -952,7 +952,7 @@ pub fn deferred_gate_verdict_key(gate: &str) -> String {
 /// [`deferred_gate_verdict_key`], re-verified or not, and `None` for a settle record's key and a
 /// unit's. For a unit named `deferred` the answer keeps the key's attempt (`late#0`), which is no
 /// gate's id.
-fn deferred_gate_of(key: &str) -> Option<&str> {
+pub(crate) fn deferred_gate_of(key: &str) -> Option<&str> {
     let gate = key.strip_prefix(DEFERRED_GATE_PREFIX)?;
     match gate.rsplit_once(REVERIFY_INFIX) {
         Some((gate, n)) if n.parse::<u32>().is_ok() => Some(gate),
