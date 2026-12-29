@@ -100,6 +100,7 @@ mod console_status_periphery;
 mod console_theater_periphery;
 mod console_views_periphery;
 mod console_wasm_build_periphery;
+mod console_words_periphery;
 mod contains_is_structure_periphery;
 mod core_lane_purity_audit;
 mod criteria_delivery_periphery;
