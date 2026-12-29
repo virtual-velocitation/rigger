@@ -7,8 +7,8 @@ the codebase is made of: its groups, a part with what it uses and what uses it, 
 fits the words they type.
 
 It serves "What is my system?" in `docs/design/console-intent.md`: "I can see the codebase as a
-map I can read", "For any part I can see everything in it, what it uses and what uses it", and
-"I can find a part by asking in my own words".
+map I can read", "what it uses and what uses it (the two directions told apart)", and "I can
+find a part by asking in my own words".
 
 ## What exists today
 
@@ -28,10 +28,13 @@ map I can read", "For any part I can see everything in it, what it uses and what
   `crates/rigger-domain/src/composed.rs:42`).
 - The console page asks for none of it. The old page draws a map from it.
 - The page's palette lists commands, not parts of the code (`openPalette`, `console.html:822`).
-- `rigger graph --lookup` finds parts by words (`cmd_graph_lookup`, `src/cli/graph.rs:291`). The
-  server has no way to ask it.
-- Nothing records what a part is for, or what the whole system is. `console-intent.md` lists both
-  among what rigger must start recording.
+- `rigger graph --lookup` finds parts by words (`cmd_graph_lookup`, `src/cli/graph.rs:291`): it
+  takes each word as a term of its own and answers the terms in turn, each with its matches in
+  the command's own order. The server has no way to ask it.
+- The graph reads the comment a definition carries in the code (`doc`,
+  `crates/rigger-domain/src/contextgraph.rs:1185`), and the lookup prints it under the part.
+- Nothing records a written account of what a file, a group or a concept is for, or of what the
+  whole system is. `console-intent.md` lists both among what rigger must start recording.
 
 ## Constraints
 
@@ -45,6 +48,8 @@ map I can read", "For any part I can see everything in it, what it uses and what
   many of how many.
 - It is drawn in the idiom the page already has. Exact words are the builder's.
 - Text from the graph is shown as text.
+- The four show the code as the graph describes it today. While the slider is stepped back they
+  still show today, and say so.
 - No command, flag or config key is added. The mechanism is the builder's.
 
 ## Done when
@@ -56,14 +61,17 @@ part's, the frame's palette, and the system line's), and none needs another's re
   parts it holds, and between two groups how many uses link them. The owner chooses to read it by
   files, by code or by concept, opens a group to see its parts, and opens a part from there. It
   says how many tests are left out and shows them when asked. With no graph built it says so.
-- [ ] A part opens at an address that names it, from any view: its name, its kind, where it is
-  defined, its group and its concepts, what it uses and what uses it told apart, the tests that
-  refer to it with where each does, and how many decisions and findings concern it. A hub is
-  marked. It says "nobody has said what this is for: not recorded". An address that names no
+- [ ] A part opens at the address `#/map/<the part's id>`, in the Knowledge view in place of the
+  groups, with a way back to them: its name, its kind, where it is defined, its group and its
+  concepts, what it uses and what uses it told apart, the tests that refer to it with where each
+  does, and how many decisions and findings concern it. A hub is marked. Where the code carries
+  a comment on the part, the page shows it, named as the code's own comment; where it carries
+  none, the page says "nobody has said what this is for: not recorded". An address that names no
   part says so.
-- [ ] Typing words into the palette lists the parts `rigger graph --lookup` names for those
-  words, best first, each with its kind and where it is defined, and choosing one opens it. When
-  nothing fits it says so, with the nearest names where there are any.
+- [ ] Typing words into the palette lists the parts `rigger graph --lookup` names when given
+  those words as its terms: under each word its parts in the command's order, each with its kind
+  and where it is defined. Choosing one goes to its address. A word that nothing fits says so,
+  with the nearest names where there are any.
 - [ ] The Knowledge view opens with one line about the whole system: "nobody has described this
   yet: not recorded", with how many files the graph holds in which languages, and what the
   graph's answer says of itself: the state of the code it describes, why it is behind where it
@@ -75,6 +83,7 @@ part's, the frame's palette, and the system line's), and none needs another's re
   it yet.
 - Asking for a part to be described or looked at again, and answering a question on a part.
 - An unmerged run's work marked on the map, and a part's history across runs.
+- What is inside a part, such as a type's fields, listed apart from what it uses.
 - The decisions, findings and lessons themselves: the next view spec shows them.
 - Files the graph cannot read into, and the share of the code nobody has described.
 - The Courtroom and the Plan views, and the old dashboard page.
