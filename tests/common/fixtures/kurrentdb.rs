@@ -63,8 +63,9 @@ pub enum StartFailure {
 /// start's first call to the runtime, the container's creation. Every other failure - a
 /// startup timeout, a pull the runtime refused, a broken pull on the last attempt, a port
 /// binding, any daemon error - fails the test, and so does every failure once DOCKER_HOST
-/// names a runtime: the snippet exports it exactly when it found one, so a test the gate runs
-/// never skips.
+/// names a runtime. The snippet exports it when it found podman's socket, and ends the gate when an
+/// installed runtime does not answer, so a test the gate runs skips only on a machine with no
+/// container runtime installed.
 pub fn start_failure(
     docker_host: Option<&str>,
     error: &TestcontainersError,
