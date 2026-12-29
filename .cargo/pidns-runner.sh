@@ -42,6 +42,11 @@ esac
 TMPDIR="${RIGGER_TEST_TMPDIR:-$cache_home/rigger/test-tmp}"
 export TMPDIR
 mkdir -p "$TMPDIR" 2>/dev/null || true
+# A run's scratch root never reaches a test (2026-12-28): a driver started with RIGGER_TMPDIR set
+# hands it to every agent and gate, and a suite either one starts then built its fixtures in that
+# live run's scratch root, where a fixture's sweep deleted the run's build cache, agent streams and
+# agent scratch. A test that drives a scratch root of its own sets it itself.
+unset RIGGER_TMPDIR
 # The runner owns TMPDIR's lifecycle (2026-09-15). A test binary stopped mid-run (a gate or
 # mutant timeout, a dead driver) never drops its tempdirs, and rigger's in-process unit tests
 # resolve the cache-home scratch root from the ambient environment, so every fixture repo
@@ -123,8 +128,6 @@ export GIT_CONFIG_COUNT GIT_CONFIG_KEY_0 GIT_CONFIG_VALUE_0 GIT_CONFIG_KEY_1 GIT
 # reaches the cap under load; two arenas keep the cap measuring what the tests really allocate.
 as_bytes="${RIGGER_TEST_AS_BYTES:-7516192768}"
 export MALLOC_ARENA_MAX=2
-# A test never resolves a live run's scratch root as its own; one that needs a root sets it.
-unset RIGGER_TMPDIR
 if [ "${RIGGER_PIDNS:-on}" = "off" ]; then
   # TERM here, not KILL: `timeout` forwards a TERM it receives to the test binary and exits;
   # a KILL would end only `timeout` and orphan the binary. The cap below still bounds a

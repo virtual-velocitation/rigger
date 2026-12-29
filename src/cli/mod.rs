@@ -36,6 +36,7 @@ use rigger::playbooks::fnv1a_64;
 use rigger::reap::reap_then_remove_dir;
 use rigger::run as runscope;
 use rigger::run::list::Archive;
+use rigger::run::stamp::{Stamp, ORCHESTRATOR_ENV};
 use rigger::run_store as runscope_store;
 use rigger::sidecar::{PeerDecision, Sidecar};
 use rigger::spawn::{SpawnEvent, CONN_ENV};
@@ -121,6 +122,12 @@ const DASH_ATTEMPT_FILE: &str = "dash.attempt";
 /// Gap 20): one trimmed line committed to git, so the identity survives directory renames
 /// and machine moves instead of tracking the volatile directory basename.
 const PROJECT_ID_FILE: &str = "project.id";
+
+/// The per-machine file under `.rigger/` that names the project's record ([`store_conn_file`]).
+const STORE_CONN: &str = "store.conn";
+
+/// The file name of an embedded event log, wherever it lies.
+pub(crate) const EVENT_LOG: &str = "events.db";
 
 /// The shared branch every run drove in the operator's checkout before a run drove its spec's
 /// own item ([`ledger::item_branch`]) in a tree of its own. No start drives it, and a start
@@ -234,7 +241,7 @@ struct RunArgs {
     /// `--fresh`: begin a NEW run for the spec's criteria even when the latest run in the
     /// store already matches them (which `ensure_started` would otherwise adopt). The
     /// evented recovery from a run wedged in a terminal state - e.g. a plan-critique
-    /// escalation - whose spec is unchanged; see [`rigger::run_store::start_fresh`].
+    /// escalation - whose spec is unchanged; see [`rigger::run_store::begin`].
     fresh: bool,
     /// `--rebase-definition` (spec 13, unit 1): on a live run whose definition, read from its
     /// item's tree in a repository, drifted from the hash pinned at start, record the
@@ -463,7 +470,7 @@ fn open_sqlite_store(path: &str) -> Result<Store, Box<dyn std::error::Error>> {
 /// Open the `graph.db` of `store` for write, under `project` (spec 124, WIRING): the one open
 /// that may write to a graph file, making it where none stands ([`Projector::open`]), with the
 /// catch-up wiring installed. Its log ([`Projector::with_log`]) is the store `selection` resolves
-/// for the `events.db` beside the file ([`resolve_store`]), scoped to `project`
+/// for this location's record ([`StoreLocation::record_in`], [`resolve_store`]), scoped to `project`
 /// ([`Namespaced::owning`]), opened at the projector's first catch-up and held for its life; an
 /// embedded log whose file does not exist yet is read as the empty one it is
 /// ([`StoreSelection::log_file`]), so no open makes `events.db`; the identity it records of that
@@ -475,10 +482,7 @@ fn open_graph_for_write(
     selection: &StoreSelection,
 ) -> Result<Projector, contextgraph::Error> {
     let graph_db = store.file("graph.db");
-    let (selection, events_db) = (
-        selection.clone(),
-        store_file(&store.absolute_dir(), "events.db"),
-    );
+    let (selection, events_db) = (selection.clone(), store.record_in(&store.absolute_dir()));
     let store = store_identity(&selection, events_db.clone()).log_identity();
     let scope = project.to_string();
     let log = move || {
@@ -603,11 +607,23 @@ fn env_conn() -> Option<String> {
     std::env::var(CONN_ENV).ok().filter(|s| !s.is_empty())
 }
 
-/// The connection string from the per-machine secret file `<rigger_dir>/store.conn` (§48 rung 3),
-/// treating an ABSENT file (or a blank one) as unset - `Ok(None)`, "no opinion", so the resolver
-/// falls through to the next rung. One line: the full connection string, credentials included - the
-/// gitignored developer-box fallback for a machine where exporting the env var every shell is
-/// friction. This is the READ that positions the secret file in the precedence chain (between the
+/// The record the per-machine file `store.conn` names.
+enum NamedRecord {
+    /// A server, by its connection string, credentials included.
+    Server(String),
+    /// An embedded log on this machine, by the whole path of its file.
+    Local(String),
+}
+
+/// What a `store.conn` line opens with where the rest of it is the path of an embedded log.
+const LOCAL_RECORD: &str = "sqlite:";
+
+/// The record the per-machine file `<rigger_dir>/store.conn` names (§48 rung 3), treating an ABSENT
+/// file (or a blank one) as unset - `Ok(None)`, "no opinion", so the resolver falls through to the
+/// next rung. One line: a server's full connection string, credentials included - the gitignored
+/// developer-box fallback for a machine where exporting the env var every shell is friction - or
+/// [`LOCAL_RECORD`] and the path of an embedded log, which several clones of the project on this
+/// machine may name ([`refuse_unless_one_record`]). This is the READ that positions the secret file in the precedence chain (between the
 /// environment and the committed config); the SECRETS criterion layers the `.gitignore` pattern, the
 /// world-readable-permission warning, and connection-string redaction ONTO this one reader rather
 /// than adding a second parallel one.
@@ -620,24 +636,61 @@ fn env_conn() -> Option<String> {
 /// default: a courier on a server-pinning box whose `store.conn` it cannot read - the different-user
 /// / permission edge §48 explicitly contemplates - would self-report to LOCAL sqlite while the
 /// conductor uses the server, fracturing the run's state across two stores.
-fn store_conn_file(rigger_dir: &Path) -> Result<Option<String>, Box<dyn std::error::Error>> {
-    let path = rigger_dir.join("store.conn");
+fn store_conn_file(rigger_dir: &Path) -> Result<Option<NamedRecord>, Box<dyn std::error::Error>> {
+    let path = rigger_dir.join(STORE_CONN);
     match std::fs::read_to_string(&path) {
         Ok(body) => {
             let conn = body.trim().to_string();
             if conn.is_empty() {
                 return Ok(None);
             }
+            if let Some(record) = conn.strip_prefix(LOCAL_RECORD) {
+                refuse_unless_one_record(&path, record)?;
+                return Ok(Some(NamedRecord::Local(record.to_string())));
+            }
             // A real connection string was read: nudge the operator if the secret file is exposed
             // to other users (a hygiene warning only - resolution proceeds regardless).
             warn_if_conn_file_is_exposed(&path);
-            Ok(Some(conn))
+            Ok(Some(NamedRecord::Server(conn)))
         }
         // ABSENT is "no opinion" (fall through); any OTHER IO error is a present-but-unreadable
         // secret file and surfaces LOUDLY - never the silent wrong-store fallback of the old `.ok()`.
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
         Err(e) => Err(format!("read store connection file: {e}").into()),
     }
+}
+
+/// How a message opens that is about the local record `record` the file `conn_file` names.
+fn names_the_record(conn_file: &Path, record: &str) -> String {
+    format!("{} names the local record {record:?}", conn_file.display())
+}
+
+/// Refuse the local record `record`, as the file `conn_file` names it, unless it is one file for
+/// every command and every clone: a whole path, in a directory that is there (a disk that is not
+/// mounted would read as a project with no run), under the one name its archive is found beside.
+fn refuse_unless_one_record(conn_file: &Path, record: &str) -> Result<(), String> {
+    let path = Path::new(record);
+    let dir = path.parent().unwrap_or(path);
+    let wrong = if !path.is_absolute() {
+        "which is not a whole path: name it from the root of its disk, as every command reads this \
+         line whatever directory it runs in"
+            .to_string()
+    } else if !dir.is_dir() {
+        format!(
+            "whose directory {} is not there: make it, or mount the disk it is on; no command \
+             makes it",
+            dir.display()
+        )
+    } else if path.file_name() != Some(std::ffi::OsStr::new(EVENT_LOG)) {
+        format!(
+            "whose file is not {EVENT_LOG}: a record's archive, {}, lies beside it, so one \
+             directory holds one record, under that name",
+            rigger::retention::EPISODE_ARCHIVE
+        )
+    } else {
+        return Ok(());
+    };
+    Err(format!("{}, {wrong}", names_the_record(conn_file, record)))
 }
 
 /// Whether a secret file's Unix `mode` grants READ to group or other - i.e. someone besides the
@@ -712,7 +765,8 @@ fn store_backend_kind(
 
 /// Resolve the server connection string from the available credential sources, in precedence order:
 /// the explicit `--conn` flag, then the `KURRENTDB_CONN` environment value, then the per-machine
-/// `.rigger/store.conn` secret file. When the server backend is selected with NONE of them, the
+/// `.rigger/store.conn` file, where it names a server. When the server backend is selected with
+/// NONE of them, the
 /// error names ALL THREE channels (§48 criterion 2) so the fix is unambiguous. `env_conn` is the
 /// already-resolved environment value (empty is treated as unset).
 fn resolve_conn(
@@ -729,7 +783,7 @@ fn resolve_conn(
     // The secret file, distinguishing absent (fall through to the error below) from
     // present-but-unreadable (a LOUD read error, propagated with `?` - never swallowed into the
     // "no connection string" case, which would misdiagnose an unreadable file as a missing one).
-    if let Some(conn) = store_conn_file(rigger_dir)? {
+    if let Some(NamedRecord::Server(conn)) = store_conn_file(rigger_dir)? {
         return Ok(conn);
     }
     Err(
@@ -750,7 +804,9 @@ fn resolve_conn(
 ///      non-empty `--conn` alone SELECTS the server addressed by it (a bare `--conn` is never
 ///      dropped to a lower rung); `--eventstore sqlite` wins outright even against a `--conn`;
 ///   2. the `KURRENTDB_CONN` environment value (`env_conn`, the full connection string);
-///   3. the local secret file `<rigger_dir>/store.conn` (the gitignored per-machine credential);
+///   3. the per-machine file `<rigger_dir>/store.conn` (gitignored): a server by its connection
+///      string, or an embedded log on this machine, whose file the store's location holds
+///      ([`StoreLocation::on_its_record`]);
 ///   4. the committed project config's `store:` selection (the CHOICE pinned in the repo, with an
 ///      optional non-secret host/port URL - credentials never ride the committed file);
 ///   5. the embedded sqlite store as the default when nothing selects otherwise (so a project that
@@ -798,8 +854,10 @@ fn store_selection_at(
     //    without exporting the env var every shell. An absent file is "no opinion" (fall through);
     //    a present-but-unreadable one surfaces LOUDLY here (`?`), never a silent drop to the sqlite
     //    default that would fracture a server-pinned run's store (d-u2-conn-file-unreadable-loud).
-    if let Some(conn) = store_conn_file(rigger_dir)? {
-        return Ok(StoreSelection::Server(conn));
+    match store_conn_file(rigger_dir)? {
+        Some(NamedRecord::Server(conn)) => return Ok(StoreSelection::Server(conn)),
+        Some(NamedRecord::Local(_)) => return Ok(StoreSelection::Sqlite),
+        None => {}
     }
     // 4. the committed project config: the CHOICE the team pins in the repo. Its optional
     //    non-secret URL is the address; absent, the address must come from a credential source -
@@ -875,8 +933,23 @@ fn resolve_store(
 /// not a second, weaker parser). The credential the shared store OPENS with never reaches the
 /// registry - the dash re-resolves it through the store-resolution authority exactly as every
 /// command does.
-fn registry_store_identity(sel: &StoreSelection, root: &Path) -> rigger::registry::StoreIdentity {
-    store_identity(sel, store_file(&root.join(RIGGER_DIR), "events.db"))
+fn registry_store_identity(
+    sel: &StoreSelection,
+    loc: &StoreLocation,
+    root: &Path,
+) -> rigger::registry::StoreIdentity {
+    let record = match &loc.named {
+        Some(record) => resolved_record(record),
+        None => loc.record_in(&root.join(RIGGER_DIR)),
+    };
+    store_identity(sel, record)
+}
+
+/// The path of the local record `record`, its directory as the filesystem resolves it, so that clones
+/// that spell one record differently register one store.
+fn resolved_record(record: &str) -> String {
+    let dir = Path::new(record).parent().map(canonical_or_spelled);
+    dir.map_or_else(|| record.to_string(), |dir| store_file(&dir, EVENT_LOG))
 }
 
 /// The CREDENTIAL-FREE identity of the store `sel` selects, its embedded log the file at
@@ -894,10 +967,11 @@ fn store_identity(sel: &StoreSelection, events_db: String) -> rigger::registry::
 }
 
 /// The machine-global instance registry's entry (spec 50) of `project`, whose store `selection`
-/// selects at `root`, written by `writer` and heard from now: the one home of how a store's entry
+/// selects at `root`, its record the one `loc` names, written by `writer` and heard from now: the one home of how a store's entry
 /// is keyed, which a run, a courier and the dash's mark of its own project share.
 fn registry_entry(
     project: String,
+    loc: &StoreLocation,
     root: &Path,
     selection: &StoreSelection,
     writer: rigger::registry::Writer,
@@ -905,7 +979,7 @@ fn registry_entry(
     rigger::registry::Instance {
         project,
         root: root.to_string_lossy().into_owned(),
-        store: registry_store_identity(selection, root),
+        store: registry_store_identity(selection, loc, root),
         heartbeat_ms: rigger::registry::now_ms(),
         writer,
     }
@@ -977,7 +1051,7 @@ fn refresh_registry_entry(loc: &StoreLocation, selection: &StoreSelection) {
     let writer = rigger::registry::Writer::Courier {
         driver_heartbeat_ms: None,
     };
-    let inst = registry_entry(project, &loc.owner(), selection, writer);
+    let inst = registry_entry(project, loc, &loc.owner(), selection, writer);
     if let Err(e) = rigger::registry::write(&dir, &inst) {
         skipped(&e);
     }
@@ -1011,16 +1085,22 @@ fn project_identity_at(root: &Path) -> Result<String, String> {
     Ok(project_identity_from(&git_repo_at(root)?, root))
 }
 
+/// The directory whose `.rigger` holds the project id of `root`: the git `toplevel` containing it,
+/// else `root` itself outside a repository.
+fn identity_base<'p>(toplevel: &'p str, root: &'p Path) -> &'p Path {
+    if toplevel.is_empty() {
+        root
+    } else {
+        Path::new(toplevel)
+    }
+}
+
 /// The project identity of `root` given the git `toplevel` containing it (empty outside a
 /// repository): the tracked id file under the top-level, else under `root` outside a repository,
 /// else the legacy basename identity ([`legacy_identity_from`]).
 fn project_identity_from(toplevel: &str, root: &Path) -> String {
-    let base: &Path = if toplevel.is_empty() {
-        root
-    } else {
-        Path::new(toplevel)
-    };
-    read_project_id(base).unwrap_or_else(|| legacy_identity_from(toplevel, root))
+    read_project_id(identity_base(toplevel, root))
+        .unwrap_or_else(|| legacy_identity_from(toplevel, root))
 }
 
 /// The LEGACY basename identity, anchored at an explicit `root`: the basename of the git
@@ -1105,12 +1185,14 @@ fn decide_migration(
 /// move as a `DecisionMade` (no new event types). Returns `Some((n, emitted))` with the stream
 /// count and what became of that decision (its position and fold) when it migrated, `None` when there was nothing to do (idempotent on re-open), and an
 /// `Err` naming BOTH identities when the store is ambiguous (history under both namespaces).
-/// Takes the identities as arguments so it is unit-testable against an in-memory store.
+/// Takes the identities as arguments so it is unit-testable against an in-memory store. `clone` says
+/// whose the decision is: the clone the move is made in, and the run live there.
 fn migrate_project_identity(
     backend: &Store,
     minted: &str,
     legacy: &str,
     graph: Option<&Projector>,
+    clone: Stamp,
 ) -> Result<Option<(usize, mcpserver::Emitted)>, Box<dyn std::error::Error>> {
     let legacy_ns = format!("proj-{legacy}-");
     let minted_ns = format!("proj-{minted}-");
@@ -1153,7 +1235,7 @@ fn migrate_project_identity(
             // migration is recorded with the existing DecisionMade, NO new event type) - old
             // identity, new identity, and stream count - so the audit trail carries it and a
             // re-open finds the legacy namespace already empty (a no-op).
-            let store = Namespaced::new(backend, minted);
+            let store = Namespaced::new(backend, minted).at_a_terminal(clone);
             let data = serde_json::json!({
                 "id": format!("identity-migration-{minted}"),
                 "summary": format!(
@@ -1199,7 +1281,7 @@ fn migrate_project_identity(
 /// tail the only one that folds the decision (spec 124, THE APPENDER); every other caller holds
 /// none.
 fn migrate_identity_at(loc: &StoreLocation, held: Option<&RebuildLock>) -> Res {
-    let store_path = loc.file("events.db");
+    let store_path = loc.record();
     if !Path::new(&store_path).is_file() {
         return Ok(()); // a fresh project: no history to migrate
     }
@@ -1214,7 +1296,8 @@ fn migrate_identity_at(loc: &StoreLocation, held: Option<&RebuildLock>) -> Res {
     let backend = open_sqlite_store(&store_path)?;
     let graph = open_graph_for_write(loc, &minted, &StoreSelection::Sqlite)?;
     let graph = graph.with_rebuild_lock(held);
-    if let Some((n, decision)) = migrate_project_identity(&backend, &minted, &legacy, Some(&graph))?
+    if let Some((n, decision)) =
+        migrate_project_identity(&backend, &minted, &legacy, Some(&graph), clone_stamp(loc))?
     {
         rigger::whole_line::say(format_args!(
             "rigger: migrated project identity - renamed {n} stream(s) from the legacy \
@@ -1291,7 +1374,7 @@ fn walk_stores_in(site: &Site) -> Result<StoreWalk, String> {
         let mut cur = Some(start);
         while let Some(dir) = cur {
             let rigger = dir.join(RIGGER_DIR);
-            if rigger.join("events.db").is_file() {
+            if rigger.join(EVENT_LOG).is_file() {
                 found.push(rigger);
             }
             // No git context: only `start` counts. Otherwise the bound is inclusive.
@@ -1305,12 +1388,12 @@ fn walk_stores_in(site: &Site) -> Result<StoreWalk, String> {
         // tracked-but-storeless `.rigger/`) and the boundary itself, nearest-first,
         // touching nothing in between.
         let start_rigger = start.join(RIGGER_DIR);
-        if start_rigger.join("events.db").is_file() {
+        if start_rigger.join(EVENT_LOG).is_file() {
             found.push(start_rigger);
         }
         if let Some(root) = &boundary {
             let root_rigger = root.join(RIGGER_DIR);
-            if root_rigger.join("events.db").is_file() {
+            if root_rigger.join(EVENT_LOG).is_file() {
                 found.push(root_rigger);
             }
         }
@@ -1617,7 +1700,8 @@ fn run_stream_of(identity: &str) -> String {
 
 /// A resolved rigger store, as a store-opening COURIER (`emit`/`result`/`peers`) must see
 /// it: the `.rigger` directory that actually holds the store (found
-/// by walking UP from the cwd, never fabricated), together with the identity that scopes
+/// by walking UP from the cwd, never fabricated), the record its clone names in place of that
+/// directory's own event log ([`record`](Self::record)), and the identity that scopes
 /// its namespaced streams - bound to the store's OWNING ROOT, not the process cwd.
 ///
 /// Binding identity to the owning root is the whole point of this type. Walking up already
@@ -1636,13 +1720,71 @@ struct StoreLocation {
     dir: PathBuf,
     /// The store's OWNING ROOT as the resolver found it, the directory `dir` lies in.
     owner: PathBuf,
+    /// The event log this clone's `store.conn` names, by its whole path, where it names one on this
+    /// machine and the embedded store is selected ([`StoreLocation::on_its_record`]); `None` where
+    /// the log is `dir`'s own. What else a clone keeps (its lock, its graph, its progress store) is
+    /// in `dir` whatever record it names.
+    named: Option<String>,
 }
 
 impl StoreLocation {
     /// The store at `dir`, as a resolver found it, owned by the directory it lies in.
     fn at(dir: PathBuf) -> Self {
         let owner = dir.parent().map_or_else(|| dir.clone(), Path::to_path_buf);
-        Self { dir, owner }
+        Self {
+            dir,
+            owner,
+            named: None,
+        }
+    }
+
+    /// This store on the record the `store.conn` in `conn_dir` names, where `selection` is the
+    /// embedded store: the one step from a location to the log a command opens.
+    fn on_its_record(
+        self,
+        conn_dir: &Path,
+        selection: &StoreSelection,
+    ) -> Result<Self, Box<dyn std::error::Error>> {
+        if !selection.is_sqlite() {
+            return Ok(self);
+        }
+        let named = match store_conn_file(conn_dir)? {
+            Some(NamedRecord::Local(record)) => Some(record),
+            _ => None,
+        };
+        Ok(Self { named, ..self })
+    }
+
+    /// The file of this store's event log: the one this clone names, else the one in its own
+    /// directory.
+    fn record(&self) -> String {
+        self.record_in(&self.dir)
+    }
+
+    /// [`record`](Self::record), a log in the clone's own directory spelled under `dir`.
+    fn record_in(&self, dir: &Path) -> String {
+        self.named
+            .clone()
+            .unwrap_or_else(|| store_file(dir, EVENT_LOG))
+    }
+
+    /// The episode archive as a report names it: under the clone's `.rigger`, or, beside a record
+    /// this clone names, by its whole path.
+    fn archive_named(&self) -> String {
+        match &self.named {
+            Some(record) => archive_beside(record),
+            None => format!("{RIGGER_DIR}/{}", rigger::retention::EPISODE_ARCHIVE),
+        }
+    }
+
+    /// The record this clone is set to in place of its own (spec 215), as its status says it: the
+    /// local one it names, or the server `selection` is, without its credentials; `None` for a clone
+    /// on its own.
+    fn set_to(&self, selection: &StoreSelection) -> Option<String> {
+        match selection {
+            StoreSelection::Sqlite => self.named.clone(),
+            StoreSelection::Server(conn) => Some(rigger::eventstore::endpoint_label(conn)),
+        }
     }
 
     /// This store's context graph, opened for one fold: the one opener every command that appends
@@ -1674,7 +1816,9 @@ impl StoreLocation {
     /// ROOT (the parent of the resolved `.rigger/`), NOT the process cwd - so a courier
     /// walked up from a nested git worktree records into the same `proj-<repo>-run` stream
     /// the conductor reads, never a `proj-<worktree>-run` misfile (spec 05). An error when git
-    /// refuses inside the repository holding the store ([`project_identity_at`]).
+    /// refuses inside the repository holding the store ([`project_identity_at`]), and where this
+    /// clone names a record and has no project id, since its directory's name would keep its runs
+    /// apart from every other clone's.
     fn identity(&self) -> Result<String, String> {
         self.identity_in(&Site::of(&self.owner()))
     }
@@ -1683,7 +1827,19 @@ impl StoreLocation {
     /// discovery of `site`, the site the store was resolved from ([`Site::toplevel_of`]).
     fn identity_in(&self, site: &Site) -> Result<String, String> {
         let root = self.owner();
-        Ok(project_identity_from(&site.toplevel_of(&root)?, &root))
+        let toplevel = site.toplevel_of(&root)?;
+        if let Some(record) = &self.named {
+            if read_project_id(identity_base(&toplevel, &root)).is_none() {
+                return Err(format!(
+                    "{}, which the clones of a project share by its \
+                     {RIGGER_DIR}/{PROJECT_ID_FILE}, and this clone has none: copy the one \
+                     another clone has here, or, in the project's first clone, run `rigger \
+                     setup`, which makes one",
+                    names_the_record(&root.join(RIGGER_DIR).join(STORE_CONN), record)
+                ));
+            }
+        }
+        Ok(project_identity_from(&toplevel, &root))
     }
 
     /// This store's directory under its owning root ([`owner`](Self::owner)), whichever way the
@@ -1774,7 +1930,8 @@ fn server_store_location(site: &Site) -> Result<StoreLocation, String> {
     Ok(StoreLocation::at(site.project_root()?.join(RIGGER_DIR)))
 }
 
-/// Marker error: [`require_store_dir`] found no `.rigger/events.db` at or above the cwd (spec
+/// Marker error: [`require_store_dir`] found no `.rigger/events.db` at or above the cwd, or nothing
+/// written yet at the record the clone names (spec
 /// 94 criterion 5 round 2 - the checkin adjudication reject on `adv-u94c5-setup-wires-a-
 /// command-that-hard-fails-with-no-run-yet`). `cmd_status`'s `--line` path downcasts on this
 /// SPECIFIC type, never a string match on the message it carries, to degrade to a graceful
@@ -1804,7 +1961,8 @@ struct NoStoreFound {
 /// `Store::open` a brand-new empty store there, record into that dead store, and print
 /// success while the real spawn stayed parked forever in the project's actual run stream.
 /// Walking up finds the real store when the cwd is a SUBDIRECTORY (or a nested worktree) of
-/// the project root; refusing (when no ancestor has one) surfaces the wrong-cwd mistake
+/// the project root, and a clone that names a record is on it from wherever in the clone the
+/// command runs, with no walk; refusing (when no ancestor has one) surfaces the wrong-cwd mistake
 /// instead of silently swallowing the write. The returned [`StoreLocation`] additionally
 /// binds identity to the resolved root, so a walked-up write lands in the stream the
 /// conductor reads (see [`StoreLocation::identity`]). The run driver (`rigger run`) is
@@ -1838,6 +1996,23 @@ fn require_store_dir_in(
     // scan's read resolves through, so write and read agree on the one server store.
     if !sel.is_sqlite() {
         return Ok((server_store_location(site)?, sel));
+    }
+    // A clone that names a record has none of its own to walk to: its location is its root's
+    // `.rigger`, from wherever in the clone the command runs.
+    let conn_dir = config_rigger_dir(site)?;
+    let naming = StoreLocation::at(conn_dir.clone()).on_its_record(&conn_dir, &sel)?;
+    if let Some(record) = &naming.named {
+        if sel.log_absent(record) {
+            return Err(Box::new(NoStoreFound {
+                message: format!(
+                    "no rigger store found: {}, and no run has written it yet: `rigger run \
+                     <spec>` starts one there; refusing to make an empty one",
+                    names_the_record(&conn_dir.join(STORE_CONN), record)
+                ),
+                root_store: Some(conn_dir),
+            }));
+        }
+        return Ok((naming, sel));
     }
     let walk = walk_stores_in(site)?;
     let Some(dir) = walk.dir else {
@@ -1938,6 +2113,7 @@ fn store_to_write_with(
         StoreLocation {
             dir,
             owner: here.to_path_buf(),
+            named: None,
         }
     } else if let Some(fenced) = fenced_store(site)? {
         return Ok(fenced);
@@ -1948,7 +2124,9 @@ fn store_to_write_with(
         }
         StoreLocation::at(dir)
     };
-    Ok((loc, store_selection_in(site, flag_store, flag_conn)?))
+    let selection = store_selection_in(site, flag_store, flag_conn)?;
+    let loc = loc.on_its_record(&config_rigger_dir(site)?, &selection)?;
+    Ok((loc, selection))
 }
 
 /// The store a command that only READS it opens, resolved from `site`: the store
@@ -1964,10 +2142,12 @@ fn store_to_read_in(
             .downcast_ref::<NoStoreFound>()
             .and_then(|n| n.root_store.clone())
         {
-            Some(dir) => Ok((
-                StoreLocation::at(dir),
-                store_selection_in(site, None, None)?,
-            )),
+            Some(dir) => {
+                let selection = store_selection_in(site, None, None)?;
+                let loc =
+                    StoreLocation::at(dir).on_its_record(&config_rigger_dir(site)?, &selection)?;
+                Ok((loc, selection))
+            }
             None => Err(e),
         },
         found => found,
@@ -2018,6 +2198,58 @@ fn canonical_or_spelled(dir: &Path) -> PathBuf {
     std::fs::canonicalize(dir).unwrap_or_else(|_| dir.to_path_buf())
 }
 
+/// The clone at `dir` as it stands now: its full path and this machine's name.
+fn clone_at(dir: &Path) -> (String, String) {
+    let path = canonical_or_spelled(dir).to_string_lossy().into_owned();
+    (path, rigger_process::host::host_name())
+}
+
+/// Whose the records of the clone holding the store at `loc` are (spec 215), of no run yet: its
+/// full path, the host it is known by and the orchestrator its environment names. That host is this
+/// machine, or, where the machine was renamed since, the one its own records name ([`known_host`]),
+/// so its run stays its own to every reader.
+fn clone_stamp(loc: &StoreLocation) -> Stamp {
+    let (path, host) = clone_at(&loc.owner());
+    let host = known_host(loc, &path).unwrap_or(host);
+    Stamp::of_clone(&path, &host, std::env::var(ORCHESTRATOR_ENV).ok())
+}
+
+/// The host the newest record of the progress store at `loc` names, where it names the clone at
+/// `path`: that store is the clone's own whatever record it is set to, and each driver writes to it as
+/// it starts to drive. `None` where the clone has no such store, which is never made here, and where
+/// it cannot be read.
+fn known_host(loc: &StoreLocation, path: &str) -> Option<String> {
+    let progress_db = loc.file("progress.db");
+    if !Path::new(&progress_db).exists() {
+        return None;
+    }
+    let store = Store::open(&progress_db).ok()?;
+    let before = store.log_head().ok()??.checked_sub(1)?;
+    let newest = store.read_all_page(before, &Filter::default(), 1).ok()?;
+    let (clone, host) = runscope::stamp::clone_of(newest.first()?)?;
+    (clone == path).then(|| host.to_string())
+}
+
+/// Whose this process's records are, as the run that launched the session it runs in handed it
+/// down ([`Stamp::handed_env`]), and `None` at a terminal. It is never worked out again here: a
+/// session's directory is its worktree, and the newest run on the record may be another clone's.
+fn handed_stamp() -> Option<Stamp> {
+    Stamp::handed(|var| std::env::var(var).ok())
+}
+
+/// The id of the run a session's own record is of: the run `handed` names, else, for a session
+/// handed none, its clone's current run's, empty when that clone has started none. It reads the
+/// run's `RunStarted` alone ([`runscope::read::read_session_run_id`]), never the run's events or the
+/// knowledge carried into it, since the stop hook runs at every stop of every writer under a timeout.
+fn session_run_id(
+    handed: Option<&Stamp>,
+    run_store: &dyn EventStore,
+) -> Result<String, Box<dyn std::error::Error>> {
+    let handed = handed.and_then(Stamp::run);
+    let run = runscope::read::read_session_run_id(run_store, conductor::STREAM, handed);
+    Ok(run?)
+}
+
 /// `act` over this project's run store: the `events.db` log of the store [`require_store_dir`]
 /// resolves, scoped by that store's identity, handed with the location and selection it was
 /// resolved at. The store borrows its backend, so it is handed to `act` rather than returned.
@@ -2033,14 +2265,20 @@ fn over_the_run_store<T>(
 }
 
 /// `act` over the run store at `loc`, opened as [`over_the_run_store`] opens it, for a caller that
-/// already holds the store's location and selection.
+/// already holds the store's location and selection. What is appended through it says whose it is
+/// (spec 215): a run's session's is its run's ([`handed_stamp`]), and what is made at a terminal is
+/// this clone's and of the run live in it as the record lands ([`Namespaced::at_a_terminal`]).
 fn over_the_run_store_at<T>(
     loc: &StoreLocation,
     selection: &StoreSelection,
     act: impl FnOnce(&dyn EventStore) -> Result<T, Box<dyn std::error::Error>>,
 ) -> Result<T, Box<dyn std::error::Error>> {
-    let backend = resolve_store(selection, &loc.file("events.db"))?;
-    act(&Namespaced::new(backend.as_ref(), &loc.identity()?))
+    let backend = resolve_store(selection, &loc.record())?;
+    let store = Namespaced::new(backend.as_ref(), &loc.identity()?);
+    act(&match handed_stamp() {
+        Some(handed) => store.stamped(Some(handed)),
+        None => store.at_a_terminal(clone_stamp(loc)),
+    })
 }
 
 /// `act` over this project's run stream, opened as [`over_the_run_store`] opens it, read through
@@ -2294,6 +2532,15 @@ fn open_head(site: &Site, worktree: &Path) -> Result<rigger_domain::code_view::H
     })
 }
 
+/// The episode archive of the event log at `record`: the file beside it, where a reset moves ended
+/// runs' episodes and every reader of a whole history finds them.
+fn archive_beside(record: &str) -> String {
+    Path::new(record)
+        .with_file_name(rigger::retention::EPISODE_ARCHIVE)
+        .to_string_lossy()
+        .into_owned()
+}
+
 /// The path to a database file (`events.db` / `graph.db`) inside a resolved store
 /// directory, as the `&str` the sqlite `Store` / `Projector` opens.
 fn store_file(dir: &Path, name: &str) -> String {
@@ -2400,7 +2647,8 @@ fn acquire_step_lock(rigger_dir: &Path) -> Result<HeldLock, Box<dyn std::error::
 }
 
 /// The run-start sweep's liveness decision (spec 64, criterion 4 fix): given the outcome of
-/// reading the CURRENT run's stream, decide the live branches `run_cli` hands to
+/// reading the records of this clone's own run ([`runscope::read::read_own_run`]), decide the live
+/// branches `run_cli` hands to
 /// `worktree::sweep_terminal` - or that the sweep must not run at all.
 ///
 /// Fails CLOSED (`None`) on an unreadable stream, mirroring the fail-closed convention
@@ -2413,10 +2661,10 @@ fn acquire_step_lock(rigger_dir: &Path) -> Result<HeldLock, Box<dyn std::error::
 /// conflating the two would silently revert to the ancestry-only rule that force-removes a
 /// live unit's empty-diff worktree mid-review.
 fn live_branches_for_sweep(
-    read: Result<Vec<Event>, rigger::eventstore::Error>,
+    read: &Result<Vec<Event>, rigger::eventstore::Error>,
 ) -> Option<std::collections::HashSet<String>> {
     match read {
-        Ok(events) => Some(current_run_units(&events).live_branches),
+        Ok(events) => Some(current_run_units(events).live_branches),
         Err(e) => {
             rigger::whole_line::say(format_args!(
                 "rigger run: scratch sweep skipped (liveness unreadable): {e}"
@@ -2478,7 +2726,7 @@ fn read_project_stream(
     stream: &str,
     sel: &StoreSelection,
 ) -> Result<Option<Vec<Event>>, Box<dyn std::error::Error>> {
-    with_project_store(path, project, sel, |store| {
+    with_project_store(path, project, sel, None, |store| {
         store.read_stream(stream, 0, Direction::Forward)
     })
 }
@@ -2524,7 +2772,7 @@ fn joined_with_archive(
     if !selection.is_sqlite() {
         return (live, Archive::Read);
     }
-    let archive = Path::new(db).with_file_name(rigger::retention::EPISODE_ARCHIVE);
+    let archive = PathBuf::from(archive_beside(db));
     let absent = match std::fs::metadata(&archive) {
         Ok(found) => !found.is_file(),
         Err(e) => e.kind() == std::io::ErrorKind::NotFound,
@@ -2550,18 +2798,21 @@ fn joined_with_archive(
 
 /// `read` over `project`'s namespaced view of the store `sel` resolves at `path` - `None` when
 /// that store is an embedded sqlite file that does not exist yet, checked BEFORE [`Store::open`],
-/// which would otherwise create the file and mask a never-run project as an empty one.
+/// which would otherwise create the file and mask a never-run project as an empty one. A read of the
+/// current run is of the run of the clone `whose` names (spec 215, [`EventStore::whose`]); a read of
+/// a whole stream names nobody.
 fn with_project_store<T>(
     path: &str,
     project: &str,
     sel: &StoreSelection,
+    whose: Option<Stamp>,
     read: impl FnOnce(&dyn EventStore) -> Result<T, rigger::eventstore::Error>,
 ) -> Result<Option<T>, Box<dyn std::error::Error>> {
     if sel.log_absent(path) {
         return Ok(None);
     }
     let backend = resolve_store(sel, path)?;
-    let store = Namespaced::new(backend.as_ref(), project);
+    let store = Namespaced::new(backend.as_ref(), project).stamped(whose);
     Ok(Some(read(&store)?))
 }
 
@@ -2818,10 +3069,11 @@ fn refuse_an_uncommitted_definition(
 }
 
 /// The pure read-model core of `rigger stats`: open the embedded `events.db` at `path`,
-/// read `project`'s `run` stream through the per-project [`Namespaced`] decorator (with `all`,
-/// merged with the episode archive beside it, [`with_archived_episodes`]), and
-/// fold it into the printable metric lines - returning `None` for the two "no runs yet"
-/// edges so [`cmd_stats`] prints one clear message for both (decision `d-stats-read-seam`).
+/// read `project`'s `run` stream through the per-project [`Namespaced`] decorator, and fold the
+/// records of the own run of the clone `clone` names ([`runscope::live::own_records`]), or with
+/// `all` every run's, into the printable metric lines - returning `None` for the two "no runs yet"
+/// edges so [`cmd_stats`] prints one clear message for both (decision `d-stats-read-seam`), and
+/// [`NO_OWN_RUN_MESSAGE`] for a clone that has started none of the runs on the record.
 ///
 /// Split out from [`cmd_stats`] so the namespace-scoped read and its empty/absent edges
 /// are unit-testable against any backing file and project name, without depending on the
@@ -2841,30 +3093,34 @@ fn stats_lines(
     project: &str,
     all: bool,
     sel: &StoreSelection,
+    clone: &Stamp,
 ) -> Result<Option<Vec<String>>, Box<dyn std::error::Error>> {
-    // The conductor projects its run state from STREAM read forward from revision 0
-    // (inclusive); read the same stream the same way so the metrics fold sees exactly
-    // the run the conductor drove, scoped to this project's namespace.
     let events = read_project_stream(path, project, conductor::STREAM, sel)?.unwrap_or_default();
     if events.is_empty() {
         return Ok(None);
     }
 
-    // Default to the LATEST run's slice; `--all` folds the whole stream for the
-    // historical aggregate (spec 06, unit 1), the earlier runs' episodes `reset --runs` moved
-    // to the archive included (spec 143). `metrics::project` stays a pure fold over
-    // whichever slice it is handed - the run choice lives here, at the read boundary.
-    let events = if all {
+    // `reset --runs` moves the episodes of the runs that ended to the archive (spec 143), so a read
+    // of every run takes them from there, and so does one of a run another has followed, whose own
+    // went there if a reset ran while its clone's directory was gone.
+    let followed = || {
+        let newest = runscope::current_run_start(&events);
+        runscope::live::own_run(&events, clone).is_some_and(|own| Some(own) != newest)
+    };
+    let events = if all || followed() {
         with_archived_episodes(path, sel, events)?
     } else {
         events
     };
     let scoped = if all {
-        &events[..]
+        events
     } else {
-        runscope::current_run(&events)
+        runscope::live::own_records(&events, clone)
     };
-    Ok(Some(format_stats(&metrics::project(scoped))))
+    if scoped.is_empty() {
+        return Ok(Some(vec![NO_OWN_RUN_MESSAGE.to_string()]));
+    }
+    Ok(Some(format_stats(&metrics::project(&scoped))))
 }
 
 /// The message printed when there is no run to report on - either the project has
@@ -2872,6 +3128,11 @@ fn stats_lines(
 /// edges in [`cmd_stats`] stay in lock-step.
 const NO_RUNS_MESSAGE: &str =
     "# Rigger: no runs recorded yet (run `rigger run` to start a run, then `rigger stats`).";
+
+/// What `rigger stats` prints in a clone that has started none of the runs on the record.
+const NO_OWN_RUN_MESSAGE: &str =
+    "# Rigger: this clone has started no run yet (run `rigger run` to start one, then `rigger \
+     stats`; `rigger stats --all` reports every run on the record).";
 
 /// The operator-facing parallelism-retention line for a run (spec 17 criterion 4c), or `None`
 /// when the metric was NOT measured: [`parallelism_retention`](Metrics::parallelism_retention) is
@@ -2964,8 +3225,8 @@ fn format_stats(m: &Metrics) -> Vec<String> {
 
 /// Render the spec-61 SPAWN TIMING panel: per-agent (spawn-role) wall-clock duration
 /// aggregates - count, total, and mean - derived from pairing each recorded spawn request
-/// with its result by `(run window, spawn id)`, plus how many recorded requests were
-/// excluded: a dead worker (no same-window result), or a paired result whose duration was
+/// with its result by `(run, spawn id)`, plus how many recorded requests were
+/// excluded: a dead worker (no result in its run), or a paired result whose duration was
 /// non-positive (suspect - a same-batch append or clock skew) - either way excluded from
 /// every aggregate above and reported here as its own count.
 fn append_spawn_timing(lines: &mut Vec<String>, m: &Metrics) {
@@ -3283,7 +3544,7 @@ pub(crate) fn cmd_replay(args: &[String]) -> Res {
     // 1. Lift the baseline: read (never write) this project's run stream, with the episodes
     //    `reset --runs` moved to the archive beside the log, and slice the requested run.
     //    `metrics::project` folds it into the recorded baseline.
-    let db = loc.file("events.db");
+    let db = loc.record();
     if selection.log_absent(&db) {
         return Err(format!(
             "rigger replay: no runs recorded yet for this project (no {db}); run `rigger run` first"
@@ -3303,7 +3564,7 @@ pub(crate) fn cmd_replay(args: &[String]) -> Res {
              `rigger stats`, or `latest`)"
         )
     })?;
-    let baseline_metrics = metrics::project(baseline);
+    let baseline_metrics = metrics::project(&baseline);
     // The baseline run's acceptance criteria: the SPEC the candidate config is re-driven
     // against, so the isolated run adopts the same campaign fingerprint. The resolved run id
     // (never the literal `latest`) names the baseline in the diff header.
@@ -3340,7 +3601,7 @@ pub(crate) fn cmd_replay(args: &[String]) -> Res {
     let replay_dir =
         Path::new(&scratch_root).join(format!("rigger-replay-{}", uuid::Uuid::new_v4().simple()));
     std::fs::create_dir_all(&replay_dir)?;
-    let replay_db = replay_dir.join("events.db");
+    let replay_db = replay_dir.join(EVENT_LOG);
 
     // The store (and everything borrowing it - the namespaced view, the driver, the deps)
     // is confined to this scope so it is DROPPED before the scratch subdir is removed: a
@@ -3355,7 +3616,7 @@ pub(crate) fn cmd_replay(args: &[String]) -> Res {
         // An offline replay re-fold over an isolated store: no run branch, no PR, so no base
         // or spec path to persist (spec 38, criterion 3; spec 82, criterion 1).
         runscope_store::start_fresh(&iso, &criteria, &candidate_definition, "", "", "")?;
-        let trajectory = conductor::replay_trajectory(baseline);
+        let trajectory = conductor::replay_trajectory(&baseline);
         iso.append(conductor::STREAM, ExpectedRevision::Any, &trajectory)?;
 
         // 4. Re-drive the candidate config over the isolated store. Repo-less and grounder-less
@@ -3394,7 +3655,7 @@ pub(crate) fn cmd_replay(args: &[String]) -> Res {
         //    unchanged, so only the gate column is re-scoped.
         let iso_events = iso.read_stream(conductor::STREAM, 0, Direction::Forward)?;
         let current = runscope::current_run(&iso_events);
-        let started = started_units(current);
+        let started = started_units(&current);
         let candidate_view: Vec<Event> = current
             .iter()
             .filter(|e| candidate_reaches_gate(e, &candidate_cfg, &started))
@@ -3537,32 +3798,23 @@ fn parse_replay_args(args: &[String]) -> Result<(String, String), Box<dyn std::e
     Ok((run_id, rev))
 }
 
-/// The slice of `events` belonging to `run_id`: the contiguous window from that run's
-/// `RunStarted` up to (but excluding) the next one, so a MIDDLE run in a multi-run store is
-/// sliced exactly like the current one - not just the latest. `latest` selects the current
-/// run ([`runscope::current_run`]). `None` when no such run exists (an unknown id, or an
-/// empty stream).
-fn baseline_run_slice<'a>(events: &'a [Event], run_id: &str) -> Option<&'a [Event]> {
-    if run_id == "latest" {
-        let slice = runscope::current_run(events);
-        return (!slice.is_empty()).then_some(slice);
-    }
-    let start = events.iter().position(|e| {
-        e.type_ == runscope::TYPE_RUN_STARTED && run_started_id(e).as_deref() == Some(run_id)
-    })?;
-    let end = events[start + 1..]
-        .iter()
-        .position(|e| e.type_ == runscope::TYPE_RUN_STARTED)
-        .map(|off| start + 1 + off)
-        .unwrap_or(events.len());
-    Some(&events[start..end])
-}
-
-/// The run id carried in a `RunStarted` event body, or `None` if it is malformed.
-fn run_started_id(e: &Event) -> Option<String> {
-    serde_json::from_slice::<runscope::RunStarted>(&e.data)
-        .ok()
-        .map(|r| r.run)
+/// The records of the run `run_id` among `events`, from its `RunStarted`
+/// ([`runscope::live::records_of`]): a MIDDLE run's as the newest one's, and a run's alone though
+/// another clone's stand between them. `latest` selects the newest run on the record, or the whole
+/// of a stream no run was started on. `None` when no such run exists (an unknown id, or an empty
+/// stream).
+fn baseline_run_slice(events: &[Event], run_id: &str) -> Option<Vec<Event>> {
+    let slice = match (run_id, runscope::current_run_id(events)) {
+        ("latest", None) => runscope::current_run(events).to_vec(),
+        ("latest", Some(newest)) => runscope::live::records_of(events, &newest),
+        (run, _) => {
+            let mut records = runscope::live::records_of(events, run);
+            let start = |e: &Event| e.type_ == runscope::TYPE_RUN_STARTED;
+            records.drain(..records.iter().position(start)?);
+            records
+        }
+    };
+    (!slice.is_empty()).then_some(slice)
 }
 
 /// Load the candidate [`Config`](config), its definition hash and the spawn host its defaults,
@@ -4245,14 +4497,16 @@ struct RunUnits {
     current_run_scratch_leaf: Option<String>,
 }
 
-/// Fold the CURRENT run's units AND spawns from `events`. Scoping to the current run's
+/// Fold the CURRENT run's units AND spawns from `events`, which a caller hands the records of its
+/// clone's own run alone ([`runscope::live::own_records`]), since the newest run on the record may be
+/// another clone's (spec 215). Scoping to the current run's
 /// slice via `runscope::current_run` BEFORE `ledger::project`/`spawn::recorded` (exactly as
 /// `conductor.rs` folds the run state it returns) is what makes a PRIOR run's abandoned
 /// non-terminal unit or spawn read as residue instead of live: this CONSUMES the one "what
 /// is live" authority rather than defining a parallel notion of liveness (spec 06 unit 1,
 /// Gap 11; spec 77 criterion 6).
 fn current_run_units(events: &[Event]) -> RunUnits {
-    let scoped = runscope::current_run(events);
+    let scoped = &runscope::current_run(events);
     let run = ledger::project(scoped).unwrap_or_default();
     let mut out = RunUnits {
         current_run_scratch_leaf: runscope::current_run_id(events)
@@ -4487,11 +4741,14 @@ fn reclaim_orphan_scratch(
 
 /// THE ARMS (spec 166): what the run-start orphan sweep does with the unit branch `branch`, at
 /// the `tip` the sweep read, which no tree git lists has checked out: the line to say of it, or
-/// `None` when it says nothing. `lifecycle` is every run's lifecycle events
+/// `None` when it says nothing. `own` are the records of the run this clone drives, the current run
+/// below, and `lifecycle` and `history` those of every run of this clone alone: a unit branch stands
+/// in one clone, so another clone's unit of the same name, or its run of the same spec, says nothing
+/// of it (spec 215). `lifecycle` is those runs' lifecycle events
 /// ([`runscope::read::ADOPTION_TYPES`]) or the error reading them gave. A branch a stage of the
 /// main checkout's workflow or of the item's declares (`declared_units`, the union of the two)
 /// and one the current run's units started are kept unsaid; one whose
-/// lifecycle could not be read, one no unit start records and one started before any run are
+/// lifecycle could not be read, one no unit start records and one started in no run are
 /// kept and named. Each other is judged on its item, [`ledger::item_branch`] of the spec its
 /// run's start recorded ([`conductor::branch_start`]), and kept and named unless an arm deletes
 /// it:
@@ -4501,7 +4758,7 @@ fn reclaim_orphan_scratch(
 ///    holding `tip` deletes it, under any spec.
 /// 3. The item is the current run's ([`conductor::current_run_item`]) and lacks `tip`: kept,
 ///    whatever that item's last run reads.
-/// 4. Any other item is judged over `history`, every run's events but perception with the
+/// 4. Any other item is judged over `history`, those runs' events but perception with the
 ///    episodes `rigger reset --runs` moved beside the log merged back, which the sweep reads only
 ///    when a branch first reaches this arm; an error reading it keeps the branch. An item that
 ///    exists must read landed ([`item_landed`]: its last run done, on the base that run recorded)
@@ -4516,6 +4773,7 @@ fn reap_dead_run_branch(
     repo: &str,
     branch: &str,
     tip: &str,
+    own: &[Event],
     lifecycle: &Result<Vec<Event>, rigger::eventstore::Error>,
     history: &impl std::ops::Deref<Target = Result<Vec<Event>, String>>,
     declared_units: &std::collections::HashSet<String>,
@@ -4538,7 +4796,7 @@ fn reap_dead_run_branch(
             "no unit start in the run log records it, so whose it is cannot be read".to_string(),
         );
     };
-    let current = runscope::current_run_id(events).unwrap_or_default();
+    let current = runscope::current_run_id(own).unwrap_or_default();
     if run.is_empty() || current.is_empty() {
         return kept("the run log does not say which run started it".to_string());
     }
@@ -4568,7 +4826,7 @@ fn reap_dead_run_branch(
             "earlier",
             format!(", whose tip {tip} its item {item} holds"),
         )
-    } else if item == conductor::current_run_item(events) {
+    } else if item == conductor::current_run_item(own) {
         return kept(format!(
             "its item {item} is this run's and lacks its tip {tip}"
         ));
@@ -4620,26 +4878,27 @@ fn reap_dead_run_branch(
     ))
 }
 
-/// The last run of `item` in `events`, with its window: the last `RunStarted` that decodes and
-/// whose spec gives `item` ([`ledger::item_branch`] of its [`ledger::spec_stem`]), and that run's
-/// events ([`baseline_run_slice`]); or that no run names the item.
-fn item_last_run<'a>(item: &str, events: &'a [Event]) -> Result<(String, &'a [Event]), String> {
+/// The last run of `item` in `events`, with its records: the last `RunStarted` that decodes and
+/// whose spec gives `item` ([`ledger::item_of`]), and the records of
+/// that run alone though another clone's stand between them ([`runscope::live::records_of`]); or that
+/// no run names the item.
+fn item_last_run(item: &str, events: &[Event]) -> Result<(String, Vec<Event>), String> {
     let run = events
         .iter()
         .rev()
         .filter(|e| e.type_ == runscope::TYPE_RUN_STARTED)
         .filter_map(Event::decode::<runscope::RunStarted>)
-        .find(|start| ledger::item_branch(&ledger::spec_stem(&start.spec)) == item)
+        .find(|start| ledger::item_of(&start.spec) == item)
         .map(|start| start.run)
         .ok_or("no run in the log names it")?;
-    let window = baseline_run_slice(events, &run).unwrap_or_default();
-    Ok((run, window))
+    let records = runscope::live::records_of(events, &run);
+    Ok((run, records))
 }
 
-/// Whether `run`, whose events are `window`, folds ([`ledger::project`]) to a done run; or why
+/// Whether `run`, whose events are `records`, folds ([`ledger::project`]) to a done run; or why
 /// it does not.
-fn run_done(run: &str, window: &[Event]) -> Result<(), String> {
-    let state = ledger::project(window)
+fn run_done(run: &str, records: &[Event]) -> Result<(), String> {
+    let state = ledger::project(records)
         .map_err(|e| format!("run {run}'s unit lifecycle could not be read: {e}"))?;
     if state.done() {
         Ok(())
@@ -4652,23 +4911,24 @@ fn run_done(run: &str, window: &[Event]) -> Result<(), String> {
 /// why it is not. It reads no base and no tip, so an item that is gone, and one whose last run
 /// recorded no base, is still judged.
 fn item_run_done(item: &str, events: &[Event]) -> Result<(), String> {
-    let (run, window) = item_last_run(item, events)?;
-    run_done(&run, window)
+    let (run, records) = item_last_run(item, events)?;
+    run_done(&run, &records)
 }
 
 /// Whether `item`, a branch of the repository at `desk`, has landed, judged over the `events` it
-/// is handed: the log's whole run stream from `rigger reset --runs`' reap, which deletes the item
-/// on this answer, and that stream with the episodes moved beside the log merged back from the
-/// run-start orphan sweep ([`reap_dead_run_branch`]). The answer is the item's tip, or why it is
-/// kept. Its last run's window ([`item_last_run`]) must record a base
+/// is handed: this clone's runs' part of the log's run stream, since an item is a branch of this
+/// clone alone, from `rigger reset --runs`' reap, which deletes the item on this answer, and with the
+/// episodes moved beside the log merged back from the run-start orphan sweep
+/// ([`reap_dead_run_branch`]). The answer is the item's
+/// tip, or why it is kept. Its last run's records ([`item_last_run`]) must name a base
 /// ([`runscope::current_run_base`]) naming no item ([`ledger::names_an_item`]) that resolves in
 /// `desk`, and fold to a done run ([`run_done`]); and the item's tip must be on that base
 /// ([`rigger::worktree::on_the_base`]). Every answer git gives in place of one is kept in git's
 /// words.
 fn item_landed(desk: &str, item: &str, events: &[Event]) -> Result<String, String> {
-    let (run, window) = item_last_run(item, events)?;
-    let base =
-        runscope::current_run_base(window).ok_or_else(|| format!("run {run} recorded no base"))?;
+    let (run, records) = item_last_run(item, events)?;
+    let base = runscope::current_run_base(&records)
+        .ok_or_else(|| format!("run {run} recorded no base"))?;
     if ledger::names_an_item(&base) {
         return Err(format!(
             "run {run} recorded the item {base} as its base, and a base naming an item lands nothing"
@@ -4677,7 +4937,7 @@ fn item_landed(desk: &str, item: &str, events: &[Event]) -> Result<String, Strin
     let base_commit = rigger::worktree::ref_commit(desk, &base)
         .map_err(|e| e.to_string())?
         .ok_or_else(|| format!("the base {base} run {run} recorded does not resolve"))?;
-    run_done(&run, window)?;
+    run_done(&run, &records)?;
     let tip = rigger::worktree::branch_tip(desk, item).map_err(|e| e.to_string())?;
     match rigger::worktree::on_the_base(desk, &tip, &base_commit) {
         Ok(true) => Ok(tip),
@@ -4827,7 +5087,7 @@ fn find_shadow_stores(root: &Path) -> Vec<PathBuf> {
                 if !pruned {
                     stack.push(entry.path());
                 }
-            } else if ft.is_file() && name == std::ffi::OsStr::new("events.db") {
+            } else if ft.is_file() && name == std::ffi::OsStr::new(EVENT_LOG) {
                 found.push(entry.path());
             }
         }
@@ -5216,11 +5476,13 @@ fn scratch_footprint(
     )
 }
 
-/// The `store`, `backups` and `episode archive` categories' total bytes: every regular file
-/// directly under `rigger_dir` (the `.rigger` store directory) whose name contains `.bak` is a
+/// The `store`, `backups` and `episode archive` categories' total bytes, over the regular files
+/// directly under `rigger_dir` (the `.rigger` store directory) and, where the clone's `record` is not
+/// there, the record's own files (its name's and its archive's) in the directory it lies in: every
+/// one whose name contains `.bak` is a
 /// BACKUP (spec 77 Design, "the store and its backups"; every backup this codebase creates names
 /// itself `<store-file>.bak-<suffix>`), every other file whose name starts with
-/// [`rigger::retention::EPISODE_ARCHIVE`] (the archive `rigger reset --runs` moves earlier runs'
+/// [`rigger::retention::EPISODE_ARCHIVE`] (the archive `rigger reset --runs` moves ended runs'
 /// episodes to, with its `-wal` and `-shm`) is the EPISODE ARCHIVE, and every other file whose
 /// name starts with `events.db`, `graph.db`, or `progress.db` (covering each store file's own
 /// `-shm`/`-wal` sidecars) is the live STORE, as is the relaunched driver's output
@@ -5229,14 +5491,19 @@ fn scratch_footprint(
 /// `dead_bytes` split or a reclaim command - spec 77 Global Constraint 4 forbids rigger from ever
 /// auto-deleting the store or a backup, and nothing in rigger deletes the archive (spec 143), so
 /// accounting only reports their size.
-fn store_and_backup_bytes(rigger_dir: &Path) -> (u64, u64, u64) {
+fn store_and_backup_bytes(rigger_dir: &Path, record: &Path) -> (u64, u64, u64) {
     let mut store = 0u64;
     let mut backups = 0u64;
     let mut episodes = 0u64;
-    let Ok(entries) = std::fs::read_dir(rigger_dir) else {
-        return (0, 0, 0);
-    };
-    for entry in entries.flatten() {
+    let files = |dir: &Path| std::fs::read_dir(dir).into_iter().flatten().flatten();
+    let apart = record
+        .parent()
+        .filter(|dir| canonical_or_spelled(dir) != canonical_or_spelled(rigger_dir));
+    let of_the_record = apart.into_iter().flat_map(files).filter(|entry| {
+        let name = entry.file_name().to_string_lossy().into_owned();
+        name.starts_with(EVENT_LOG) || name.starts_with(rigger::retention::EPISODE_ARCHIVE)
+    });
+    for entry in files(rigger_dir).chain(of_the_record) {
         let Ok(ft) = entry.file_type() else { continue };
         if !ft.is_file() {
             continue;
@@ -5247,7 +5514,7 @@ fn store_and_backup_bytes(rigger_dir: &Path) -> (u64, u64, u64) {
             backups += size;
         } else if name.starts_with(rigger::retention::EPISODE_ARCHIVE) {
             episodes += size;
-        } else if name.starts_with("events.db")
+        } else if name.starts_with(EVENT_LOG)
             || name.starts_with("graph.db")
             || name.starts_with("progress.db")
             || name == relaunch::DRIVER_OUTPUT_FILE
@@ -5391,7 +5658,7 @@ fn classify_agent_scratch(
 /// alone. An eighth, "code facts memo", is the code store's facts memo under the project's
 /// `.rigger/store/code/`, which the store reaps within its cap and `rigger reset --derived`
 /// clears; none of it is dead. A ninth, "episode archive", is the file `rigger reset --runs`
-/// moves earlier runs' episodes to, with its `-wal` and `-shm` (spec 143); the operator deletes
+/// moves ended runs' episodes to, with its `-wal` and `-shm` (spec 143); the operator deletes
 /// it, so it has no dead bytes and no reclaim hint.
 ///
 /// Pure over its filesystem reads (every call is a plain `read_dir`/`metadata` walk with
@@ -5399,7 +5666,7 @@ fn classify_agent_scratch(
 /// unit test - matching spec 77 criterion 6's own Done-when text ("on a fixture tree with
 /// seeded category sizes").
 fn footprint_report(
-    rigger_dir: &Path,
+    loc: &StoreLocation,
     scratch_root: &Path,
     live_slugs: &std::collections::HashSet<String>,
     dead_slugs: &std::collections::HashSet<String>,
@@ -5407,7 +5674,10 @@ fn footprint_report(
     live_spawn_leaf_names: &std::collections::HashSet<String>,
     live_critiques: &critique::LiveCritiques,
 ) -> Vec<FootprintCategory> {
-    let (store_bytes, backup_bytes, episode_bytes) = store_and_backup_bytes(rigger_dir);
+    let rigger_dir = loc.absolute_dir();
+    let record = loc.record_in(&rigger_dir);
+    let (store_bytes, backup_bytes, episode_bytes) =
+        store_and_backup_bytes(&rigger_dir, Path::new(&record));
     let (worktrees, unit_caches, build_cache) =
         scratch_footprint(scratch_root, live_slugs, dead_slugs);
     // Registered scratch roots (spec 34 `agent-scratch`): a spawn-keyed category, so its
@@ -8638,7 +8908,7 @@ mod tests {
     /// not a second one reimplemented here.
     #[test]
     fn live_branches_for_sweep_fails_closed_on_an_unreadable_stream_but_folds_a_readable_one() {
-        let err = live_branches_for_sweep(Err(rigger::eventstore::Error::Backend(
+        let err = live_branches_for_sweep(&Err(rigger::eventstore::Error::Backend(
             "simulated read failure (e.g. SQLITE_BUSY_SNAPSHOT under a concurrent writer)"
                 .to_string(),
         )));
@@ -8659,7 +8929,7 @@ mod tests {
             ),
         ];
         assert_eq!(
-            live_branches_for_sweep(Ok(events)),
+            live_branches_for_sweep(&Ok(events)),
             Some(slugs(["rigger/u/unit-6"])),
             "a readable stream decides Some(the current_run_units fold) - the sweep still runs"
         );
@@ -8985,7 +9255,8 @@ mod tests {
         write_file(&rigger_dir.join(format!("{archive}-shm")), &[0u8; 1]);
         write_file(&rigger_dir.join(format!("{archive}.bak-1")), &[0u8; 7]);
 
-        let (store, backups, episodes) = store_and_backup_bytes(rigger_dir);
+        let (store, backups, episodes) =
+            store_and_backup_bytes(rigger_dir, &rigger_dir.join(EVENT_LOG));
 
         assert_eq!(
             store,
@@ -9008,8 +9279,33 @@ mod tests {
     #[test]
     fn store_and_backup_bytes_is_zero_on_a_missing_directory() {
         let dir = tempfile::tempdir().unwrap();
-        let totals = store_and_backup_bytes(&dir.path().join("does-not-exist"));
+        let missing = dir.path().join("does-not-exist");
+        let totals = store_and_backup_bytes(&missing, &missing.join(EVENT_LOG));
         assert_eq!(totals, (0, 0, 0));
+    }
+
+    /// THE FOOTPRINT OF A CLONE ON ANOTHER RECORD (spec 215): given a clone's own files and a record
+    /// that lies elsewhere, among files that are not its own, then the record, its archive and their
+    /// backups are counted with the clone's, and nothing else of that directory.
+    #[test]
+    fn store_and_backup_bytes_counts_a_record_that_lies_elsewhere_with_the_clones_own_files() {
+        let (dir, shared) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+        let archive = rigger::retention::EPISODE_ARCHIVE;
+        write_file(&dir.path().join("graph.db"), &[0u8; 50]);
+        for (name, bytes) in [
+            (EVENT_LOG.to_string(), 100),
+            (format!("{EVENT_LOG}-wal"), 10),
+            (format!("{EVENT_LOG}.bak-1"), 200),
+            (archive.to_string(), 40),
+            ("graph.db".to_string(), 1000),
+            ("notes.bak".to_string(), 2000),
+        ] {
+            write_file(&shared.path().join(name), &vec![0u8; bytes]);
+        }
+
+        let totals = store_and_backup_bytes(dir.path(), &shared.path().join(EVENT_LOG));
+
+        assert_eq!(totals, (50 + 100 + 10, 200, 40));
     }
 
     #[test]
@@ -9120,7 +9416,7 @@ mod tests {
         );
 
         let categories = footprint_report(
-            &rigger_dir,
+            &StoreLocation::at(rigger_dir.clone()),
             &scratch,
             &slugs([]),
             &slugs(["unit-dead"]),
@@ -9200,7 +9496,7 @@ mod tests {
         live_leaf: &str,
     ) -> Vec<FootprintCategory> {
         footprint_report(
-            &root.join(".rigger"),
+            &StoreLocation::at(root.join(RIGGER_DIR)),
             scratch,
             &slugs([]),
             &slugs([]),
@@ -9441,7 +9737,7 @@ mod tests {
         );
         let none = std::collections::HashSet::new();
         let categories = footprint_report(
-            &root.path().join(".rigger"),
+            &StoreLocation::at(root.path().join(RIGGER_DIR)),
             &scratch,
             &none,
             &none,
@@ -11191,6 +11487,112 @@ mod tests {
         }
     }
 
+    /// A LOCAL RECORD IN STORE.CONN (spec 215): given a line that names one, over a committed config that
+    /// pins a server, then the embedded store is selected on that record, the environment's server
+    /// still wins and is on no local record, and a server asked for by its flag finds no address in
+    /// the line.
+    #[test]
+    fn a_local_record_in_store_conn_outranks_the_committed_config_and_is_no_servers_address() {
+        let dir = tempfile::tempdir().unwrap();
+        let conn_dir = dir.path().join(RIGGER_DIR);
+        std::fs::create_dir_all(&conn_dir).unwrap();
+        let pinned = "store:\n  backend: kurrentdb\n  url: kurrentdb://pinned:2113\n";
+        std::fs::write(conn_dir.join(WORKFLOW_FILE), pinned).unwrap();
+        let record = store_file(dir.path(), EVENT_LOG);
+        std::fs::write(conn_dir.join(STORE_CONN), format!("sqlite:{record}\n")).unwrap();
+        let select = |flag, env: Option<&str>| {
+            store_selection_at(flag, None, env.map(String::from), &conn_dir)
+        };
+        let located = |selection: &StoreSelection| {
+            let loc = StoreLocation::at(conn_dir.clone());
+            loc.on_its_record(&conn_dir, selection).unwrap()
+        };
+        let own = store_file(&conn_dir, EVENT_LOG);
+        let server = "kurrentdb://u:p@env:2113";
+        for (flag, env, record, set_to) in [
+            (None, None, &record, Some(record.as_str())),
+            (
+                Some(StoreKind::Sqlite),
+                Some(server),
+                &record,
+                Some(&*record),
+            ),
+            (None, Some(server), &own, Some("kurrentdb://env:2113")),
+        ] {
+            let selection = select(flag, env).unwrap();
+            let loc = located(&selection);
+            assert_eq!(&loc.record(), record, "{env:?}");
+            assert_eq!(loc.set_to(&selection).as_deref(), set_to, "{env:?}");
+        }
+        std::fs::remove_file(conn_dir.join(WORKFLOW_FILE)).unwrap();
+        let unaddressed = select(Some(StoreKind::KurrentDb), None).err().unwrap();
+        assert_eq!(
+            unaddressed.to_string(),
+            "the server event store is selected but no connection string is set - provide one via \
+             --conn <url>, the KURRENTDB_CONN environment variable, or the .rigger/store.conn \
+             secret file"
+        );
+    }
+
+    /// THE HOST A CLONE IS KNOWN BY (spec 215): given what a clone's own progress store last recorded, then
+    /// its stamp names the host that record does, whatever the machine is called now, only where the
+    /// record names this clone's path; else the machine's name. A clone with no such store is given none.
+    #[test]
+    fn a_clones_stamp_keeps_the_host_its_own_progress_store_names() {
+        let now = rigger_process::host::host_name();
+        let was = format!("was-{now}");
+        let dir = tempfile::tempdir().unwrap();
+        let here = canonical_or_spelled(dir.path());
+        let here = here.to_str().unwrap();
+        let of = |clone: &str, host: &str| Some(Stamp::of_clone(clone, host, None));
+        // (what the progress records say, in order, and the host the stamp names)
+        let rows = [
+            (vec![], &now),
+            (vec![None], &now),
+            (vec![of("/work/other", &was)], &now),
+            (vec![of(here, &was)], &was),
+            (vec![of(here, &now), of(here, &was)], &was),
+            (vec![of(here, &was), of("/work/other", &was)], &now),
+        ];
+        for (n, (records, host)) in rows.into_iter().enumerate() {
+            let loc = StoreLocation::at(dir.path().join(RIGGER_DIR));
+            let _ = std::fs::remove_dir_all(&loc.dir);
+            std::fs::create_dir_all(&loc.dir).unwrap();
+            let named = || clone_stamp(&loc).clone_id().1.to_string();
+            assert_eq!(named(), now, "{n}: no progress store");
+            assert!(!Path::new(&loc.file("progress.db")).exists(), "{n}");
+            let backend = open_progress_backend(&loc).unwrap();
+            for stamp in records {
+                let store = Namespaced::new(&backend, "p").stamped(stamp);
+                rigger::progress_store::record(&store, "r", "u/implementer#0", "x").unwrap();
+            }
+            assert_eq!(&named(), host, "{n}");
+        }
+    }
+
+    /// TWO SPELLINGS OF ONE RECORD (spec 215): given two clones that name one local record, one of them
+    /// through a link to its directory, then the instance registry knows both by one identity, so
+    /// each sees the other's driver.
+    #[cfg(unix)]
+    #[test]
+    fn clones_that_name_one_record_through_a_link_register_one_store() {
+        let dir = tempfile::tempdir().unwrap();
+        let [shared, link] = ["shared", "link"].map(|name| dir.path().join(name));
+        std::fs::create_dir(&shared).unwrap();
+        std::os::unix::fs::symlink(&shared, &link).unwrap();
+        let [one, other] = [(&shared, "one"), (&link, "other")].map(|(record, clone)| {
+            let root = dir.path().join(clone);
+            let conn_dir = root.join(RIGGER_DIR);
+            std::fs::create_dir_all(&conn_dir).unwrap();
+            let line = format!("sqlite:{}", store_file(record, EVENT_LOG));
+            std::fs::write(conn_dir.join(STORE_CONN), line).unwrap();
+            let loc = StoreLocation::at(conn_dir.clone());
+            let loc = loc.on_its_record(&conn_dir, &StoreSelection::Sqlite);
+            registry_store_identity(&StoreSelection::Sqlite, &loc.unwrap(), &root)
+        });
+        assert_eq!(one, other);
+    }
+
     /// KurrentDB is ALWAYS AVAILABLE (spec 47): the adapter is compiled into every
     /// build, not gated behind a cargo feature. Selecting it WITHOUT a connection
     /// string fails with the missing-`--conn` error - proving the real adapter is
@@ -11497,6 +11899,15 @@ mod tests {
         );
     }
 
+    /// The one-time move of `backend`'s history from `oldname` to `mint123`, made in some clone.
+    fn migrate(
+        backend: &Store,
+        graph: Option<&Projector>,
+    ) -> Result<Option<(usize, mcpserver::Emitted)>, Box<dyn std::error::Error>> {
+        let clone = Stamp::of_clone("/work/a", "host", None);
+        migrate_project_identity(backend, "mint123", "oldname", graph, clone)
+    }
+
     #[test]
     fn migrate_project_identity_renames_legacy_history_and_records_a_decision() {
         use rigger::eventstore::ExpectedRevision;
@@ -11510,7 +11921,7 @@ mod tests {
             )
             .unwrap();
 
-        let moved = migrate_project_identity(&backend, "mint123", "oldname", None).unwrap();
+        let moved = migrate(&backend, None).unwrap();
         assert_eq!(
             moved.map(|(n, decision)| (n, decision.fold)),
             Some((
@@ -11540,10 +11951,7 @@ mod tests {
         );
 
         // Idempotent: a second open sees the legacy namespace empty and does nothing.
-        assert_eq!(
-            migrate_project_identity(&backend, "mint123", "oldname", None).unwrap(),
-            None
-        );
+        assert_eq!(migrate(&backend, None).unwrap(), None);
     }
 
     #[test]
@@ -11565,7 +11973,7 @@ mod tests {
             )
             .unwrap();
 
-        let err = migrate_project_identity(&backend, "mint123", "oldname", None).unwrap_err();
+        let err = migrate(&backend, None).unwrap_err();
         let msg = err.to_string();
         assert!(
             msg.contains("mint123") && msg.contains("oldname"),
@@ -11620,7 +12028,7 @@ mod tests {
     /// assert it renamed the one legacy stream and folded its decision into `graph` (`why` names
     /// the scenario).
     fn migrates_one_stream_folding_into(backend: &Store, graph: &Projector, why: &str) {
-        let moved = migrate_project_identity(backend, "mint123", "oldname", Some(graph)).unwrap();
+        let moved = migrate(backend, Some(graph)).unwrap();
         assert_eq!(
             moved.map(|(n, decision)| (n, decision.fold)),
             Some((1, contextgraph::Fold::Folded)),
@@ -11726,8 +12134,7 @@ mod tests {
         apply_pre_d(&graph, 2, "other.rs");
 
         // The migration must ERROR (the re-key cannot complete)...
-        let err =
-            migrate_project_identity(&backend, "mint123", "oldname", Some(&graph)).unwrap_err();
+        let err = migrate(&backend, Some(&graph)).unwrap_err();
         assert!(
             !err.to_string().is_empty(),
             "the failed graph re-key surfaces an error"
@@ -13216,10 +13623,10 @@ mod tests {
 
     #[test]
     fn baseline_run_slice_selects_a_run_by_id_including_a_middle_run() {
-        // A multi-run store. An explicit id slices THAT run's window
-        // (RunStarted..next RunStarted) even for a MIDDLE run - so replaying an OLD run
-        // never folds the newer runs appended after it - while `latest` selects the
-        // current run and an unknown id (or empty stream) is None.
+        // A multi-run store. An explicit id answers THAT run's records even for a MIDDLE run - so
+        // replaying an OLD run never folds the newer runs appended after it, nor another clone's
+        // interleaved with it - while `latest` selects the newest run and an unknown id (or
+        // empty stream) is None.
         let rs = |run: &str| {
             Event::new(
                 runscope::TYPE_RUN_STARTED,
@@ -13260,6 +13667,22 @@ mod tests {
         assert!(String::from_utf8_lossy(&latest[1].data).contains("c1"));
         assert!(baseline_run_slice(&events, "run-Z").is_none(), "unknown id");
         assert!(baseline_run_slice(&[], "latest").is_none(), "empty stream");
+        let no_run = [unit("a1"), unit("a2")];
+        assert_eq!(baseline_run_slice(&no_run, "latest"), Some(no_run.to_vec()));
+
+        let of = |run: &str, event: Event| event.with_meta(runscope::META_RUN_ID, run);
+        let ours = [of("ours", rs("ours")), of("ours", unit("u1"))];
+        let theirs = [of("theirs", rs("theirs")), of("theirs", unit("u1"))];
+        let [[our_start, our_unit], [their_start, their_unit]] = [ours.clone(), theirs.clone()];
+        let interleaved = [our_start, their_start, our_unit, their_unit];
+        for (run, records) in [("ours", &ours), ("theirs", &theirs), ("latest", &theirs)] {
+            let slice = baseline_run_slice(&interleaved, run);
+            assert_eq!(
+                slice.as_deref(),
+                Some(&records[..]),
+                "{run} among the other's"
+            );
+        }
     }
 
     /// THE JUDGE (spec 163): an item's judged tip is answered only for a done run whose recorded
@@ -13321,6 +13744,28 @@ mod tests {
         early_open[1] =
             crate::test_support::ev(ledger::TYPE_UNIT_STARTED, r#"{"id":"u0","agent":"worker"}"#);
         early_open.extend(run("specs/landed.md", "main"));
+        // The item's run, its unit open, among the records of another clone's run, whose unit of the
+        // same name landed after the item's run started.
+        let [mine, theirs] = [("r1", "specs/x.md"), ("r2", "specs/y.md")].map(|(run, spec)| {
+            let clone = format!("/work/{run}");
+            crate::test_support::item_run(run, spec, "main", true)
+                .into_iter()
+                .map(|event| crate::test_support::of_run(event, run, &clone))
+                .collect::<Vec<Event>>()
+        });
+        let among_anothers = vec![
+            theirs[0].clone(),
+            mine[0].clone(),
+            theirs[1].clone(),
+            mine[1].clone(),
+            theirs[2].clone(),
+        ];
+        // The item's done run, its landing recorded after another clone's run started.
+        let landed = run("specs/landed.md", "main")
+            .into_iter()
+            .map(|event| crate::test_support::of_run(event, "r1", "/work/r1"));
+        let mut landed_among_anothers: Vec<Event> = landed.collect();
+        landed_among_anothers.insert(2, theirs[0].clone());
         // (row, desk, item, events, the answer)
         type Row<'a> = (
             &'a str,
@@ -13396,6 +13841,20 @@ mod tests {
                 "rigger/item/x",
                 redone,
                 Err("run r2 is not done".into()),
+            ),
+            (
+                "an open run among another clone's landing of a unit of the same name",
+                desk,
+                "rigger/item/x",
+                among_anothers,
+                Err("run r1 is not done".into()),
+            ),
+            (
+                "a done run whose landing follows another clone's start",
+                desk,
+                "rigger/item/landed",
+                landed_among_anothers,
+                Ok(main.clone()),
             ),
             (
                 "an item with no branch",
@@ -13579,6 +14038,11 @@ mod tests {
         assert!(NO_RUNS_MESSAGE.contains("no runs"), "{NO_RUNS_MESSAGE}");
     }
 
+    /// The clone the `stats_lines` reads here are made from. No log they read names one.
+    fn a_clone() -> Stamp {
+        Stamp::of_clone("/work/a", "host", None)
+    }
+
     /// Append `events` to `project`'s namespaced `run` stream in the sqlite db at
     /// `path` - the exact stream and namespace the conductor writes its run to, so a
     /// `stats_lines` read sees them exactly as it would a real run. Returns nothing;
@@ -13615,7 +14079,7 @@ mod tests {
         /// signal) and - critically - does NOT create the file. Opening would create it
         /// and mask a never-run project as an empty one, so the guard must precede the open.
         stats_lines_absent_db_returns_none_and_creates_no_file: assert_absent_db_reads_none(
-            |path| stats_lines(path, "proj-x", false, &StoreSelection::Sqlite),
+            |path| stats_lines(path, "proj-x", false, &StoreSelection::Sqlite, &a_clone()),
             "stats_lines",
             "no runs",
         );
@@ -13776,8 +14240,14 @@ mod tests {
         seed_run(path_str, "proj-me", &[]);
         assert!(path.exists(), "the db file must exist for this edge");
 
-        let out = stats_lines(path_str, "proj-me", false, &StoreSelection::Sqlite)
-            .expect("empty run stream is not an error");
+        let out = stats_lines(
+            path_str,
+            "proj-me",
+            false,
+            &StoreSelection::Sqlite,
+            &a_clone(),
+        )
+        .expect("empty run stream is not an error");
         assert!(
             out.is_none(),
             "an existing db with an empty run stream must read as no runs (None)"
@@ -13804,8 +14274,14 @@ mod tests {
         );
 
         // proj-me, reading the same file, sees its OWN (empty) namespace - no runs.
-        let mine = stats_lines(path_str, "proj-me", false, &StoreSelection::Sqlite)
-            .expect("read is not an error");
+        let mine = stats_lines(
+            path_str,
+            "proj-me",
+            false,
+            &StoreSelection::Sqlite,
+            &a_clone(),
+        )
+        .expect("read is not an error");
         assert!(
             mine.is_none(),
             "stats must be namespace-scoped: another project's run must not leak in"
@@ -13813,8 +14289,14 @@ mod tests {
 
         // Sanity: the other project's run IS visible to it, so the data really is there
         // and the None above is the namespace boundary, not a read failure.
-        let theirs = stats_lines(path_str, "proj-other", false, &StoreSelection::Sqlite)
-            .expect("read is not an error");
+        let theirs = stats_lines(
+            path_str,
+            "proj-other",
+            false,
+            &StoreSelection::Sqlite,
+            &a_clone(),
+        )
+        .expect("read is not an error");
         assert!(
             theirs.is_some(),
             "the project that owns the run must see its stats"
@@ -13841,9 +14323,15 @@ mod tests {
             ],
         );
 
-        let lines = stats_lines(path_str, "proj-me", false, &StoreSelection::Sqlite)
-            .expect("read is not an error")
-            .expect("a populated run must render lines, not None");
+        let lines = stats_lines(
+            path_str,
+            "proj-me",
+            false,
+            &StoreSelection::Sqlite,
+            &a_clone(),
+        )
+        .expect("read is not an error")
+        .expect("a populated run must render lines, not None");
         let out = lines.join("\n");
         assert!(
             out.contains("run stats:"),
@@ -13920,9 +14408,15 @@ mod tests {
             ],
         );
 
-        let lines = stats_lines(path_str, "proj-me", false, &StoreSelection::Sqlite)
-            .expect("read is not an error")
-            .expect("a populated run must render lines, not None");
+        let lines = stats_lines(
+            path_str,
+            "proj-me",
+            false,
+            &StoreSelection::Sqlite,
+            &a_clone(),
+        )
+        .expect("read is not an error")
+        .expect("a populated run must render lines, not None");
         let out = lines.join("\n");
         assert!(
             !out.contains("implementer"),

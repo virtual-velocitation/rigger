@@ -27,7 +27,7 @@ struct Seeded {
     alpha: Vec<Event>,
     /// The other project's (`beta`) run stream read through its view before any move.
     beta: Vec<Event>,
-    /// The owner's episodic events below the cut, in position order.
+    /// The owner's episodic events below the cut the table names, in position order.
     due: Vec<Event>,
     /// The position of the owner's episodic event seeded first AT the cut, one above a due one.
     cut: Position,
@@ -49,11 +49,12 @@ impl Seeded {
 /// (the due events in the archive, the rest in the log) or the log as seeded and no archive.
 type Step = (fn(&Seeded) -> Archived, bool);
 
-/// One row of the table: the case, the cut the move is handed and the steps in order.
+/// One row of the table: the case, the cut below which the move is handed every position, and the
+/// steps in order.
 type Case = (&'static str, fn(&Seeded) -> Position, Vec<Step>);
 
-/// Given a log shared by two projects, when the owner's episodes below a cut are moved, then the
-/// archive store reads back exactly the owner's due events under the bare stream name, the
+/// Given a log shared by two projects, when the owner's episodes at every position below a cut are
+/// moved, then the archive store reads back exactly the owner's due events under the bare stream name, the
 /// owner's view reads the rest and the other project's view reads what it read before; a rerun
 /// moves nothing, and a cut at the first due event finds nothing due and makes no file.
 #[test]
@@ -102,9 +103,10 @@ fn an_archived_episode_reads_back_through_the_event_interface_as_the_owners_view
             "{case}: seven owner events and three of the other project's"
         );
 
+        let handed: Vec<Position> = (0..cut(&s)).collect();
         for (i, (answer, moved)) in steps.into_iter().enumerate() {
             let answered =
-                log.archive_episodes(archive.to_str().unwrap(), "alpha", STREAM, cut(&s));
+                log.archive_episodes(archive.to_str().unwrap(), "alpha", STREAM, &handed);
             let archived = (archive.is_file())
                 .then(|| read(&Store::open(archive.to_str().unwrap()).unwrap()).unwrap());
             assert_eq!(

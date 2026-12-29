@@ -474,7 +474,7 @@ fn each_step_of_an_open_run_is_told_in_words_with_its_time() {
 fn what_a_story_lacks_is_said_beside_it() {
     const NO_PLAN: &str = "The run's plan is not recorded.";
     let gone = format!(
-        "The archive of earlier runs' checks, holds and plans (.rigger/{EPISODE_ARCHIVE}) is not there, so this shows what the log holds."
+        "The archive of earlier runs' checks, holds and plans ({EPISODE_ARCHIVE}, beside the event log) is not there, so this shows what the log holds."
     );
     let broken =
         "The archive of earlier runs' checks, holds and plans could not be read: why <b>not</b>";

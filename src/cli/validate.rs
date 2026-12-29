@@ -304,7 +304,7 @@ fn store_advisories(
     // A store-read failure just skips the advisory (never fails validate); git refusing inside a
     // repository fails it, as it does every advisory above.
     let identity = loc.identity_in(site)?;
-    let (events_db, graph_db) = (loc.file("events.db"), loc.file("graph.db"));
+    let (events_db, graph_db) = (loc.record(), loc.file("graph.db"));
     if let Ok(drift) = read_model_drift(&events_db, &identity) {
         if let Some(advisory) = model_drift_advisory(&drift) {
             eprintln!("{advisory}");
@@ -840,22 +840,23 @@ fn read_run_units_or_why(
     // The store `loc` is the one every reader resolves ([`store_to_read_in`]): for sqlite a local
     // file whose absence means no run ever happened => no live units; for the server backend the
     // shared [`server_store_location`], identity bound to the main repo root.
-    if sel.log_absent(&loc.file("events.db")) {
+    if sel.log_absent(&loc.record()) {
         return Ok(Ok(RunUnits::default()));
     }
     // A store-ACCESS miss (an unreachable configured server, a corrupt local log) degrades to no
     // live units - best-effort, distinct from the selection FAILURE surfaced above: the store WAS
     // resolved, it just cannot be reached, so the residue scan stays warning-only rather than
     // failing validate on a transient outage.
-    let backend = match resolve_store(sel, &loc.file("events.db")) {
+    let backend = match resolve_store(sel, &loc.record()) {
         Ok(backend) => backend,
         Err(e) => return Ok(Err(format!("the run log cannot be opened: {e}"))),
     };
     let store = Namespaced::new(backend.as_ref(), &loc.identity()?);
-    Ok(store
-        .read_stream(conductor::STREAM, 0, Direction::Forward)
-        .map(|events| current_run_units(&events))
-        .map_err(|e| format!("the run log cannot be read: {e}")))
+    Ok(
+        runscope::read::read_own_run(&store, conductor::STREAM, &clone_stamp(loc))
+            .map(|own| current_run_units(&own))
+            .map_err(|e| format!("the run log cannot be read: {e}")),
+    )
 }
 
 /// `rigger validate`'s unconditional FOOTPRINT report (spec 77 criterion 6): one line per
@@ -904,7 +905,6 @@ pub(super) fn measure_footprint(
     workdir: &str,
 ) -> Result<(Vec<FootprintCategory>, Option<String>), Box<dyn std::error::Error>> {
     let repo = loc.repo_root();
-    let rigger_dir = loc.absolute_dir();
     let scratch = PathBuf::from(rigger::worktree::scratch_root_path_from_env(&repo, workdir));
     let (run_units, liveness_unknown) = match read_run_units_or_why(loc, selection)? {
         Ok(units) => (units, None),
@@ -912,7 +912,7 @@ pub(super) fn measure_footprint(
     };
     let slugs = live_slugs(&run_units.live_branches);
     let categories = footprint_report(
-        &rigger_dir,
+        loc,
         &scratch,
         &slugs,
         &run_units.dead_slugs,
@@ -1067,6 +1067,42 @@ pub(crate) fn cmd_instructions(_args: &[String]) -> Res {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// THE LIVE UNITS ARE THIS CLONE'S: over a record on which another clone started its run since,
+    /// what `rigger validate` calls residue and `rigger reset --build-cache` reclaims is judged
+    /// against the units of this clone's own run, and against none for a clone that started none.
+    #[test]
+    fn the_live_units_are_those_of_this_clones_own_run() {
+        use rigger::eventstore::{EventStore, ExpectedRevision};
+        let started = |stamp: &Stamp, run: &str, unit: &str| {
+            let body = format!(r#"{{"id":"{unit}","branch":"rigger/u/{unit}"}}"#);
+            let started = crate::test_support::ev("UnitStarted", &body);
+            [crate::test_support::run_started(run, &[]), started]
+                .map(|event| stamp.of_run(run, &[]).mark(event))
+        };
+        for (ours_ran, live) in [(true, &["rigger/u/u1"][..]), (false, &[])] {
+            let project = tempfile::tempdir().unwrap();
+            let dir = project.path().join(RIGGER_DIR);
+            std::fs::create_dir_all(&dir).unwrap();
+            let loc = StoreLocation::at(dir);
+            let theirs = Stamp::of_clone("/work/theirs", "their-host", None);
+            let mut record = Vec::new();
+            if ours_ran {
+                record.extend(started(&clone_stamp(&loc), "ours", "u1"));
+            }
+            record.extend(started(&theirs, "theirs", "u2"));
+            let backend = Store::open(&loc.file("events.db")).unwrap();
+            Namespaced::new(&backend, &loc.identity().unwrap())
+                .append(conductor::STREAM, ExpectedRevision::Any, &record)
+                .unwrap();
+
+            let units = read_run_units(&loc, &StoreSelection::Sqlite).unwrap();
+
+            let live: std::collections::HashSet<String> =
+                live.iter().map(|branch| branch.to_string()).collect();
+            assert_eq!(units.live_branches, live, "this clone ran: {ours_ran}");
+        }
+    }
     use crate::test_support::git_ok_with_identity;
     use crate::test_support::git_out;
     use crate::test_support::tool_available;

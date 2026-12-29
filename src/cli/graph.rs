@@ -728,7 +728,7 @@ fn locate_definition_extent(
 fn cmd_graph_build(_args: &[String]) -> Res {
     let site = Site::here();
     let (loc, selection) = store_to_write_in(&site)?;
-    resolve_store(&selection, &loc.file("events.db"))?;
+    resolve_store(&selection, &loc.record())?;
     open_graph(&loc, &loc.identity_in(&site)?, &selection, "graph build")?;
     match open_project_code_store(rigger_store::code::Mode::Write)? {
         Some(opened) => {
@@ -921,8 +921,8 @@ pub(crate) fn cmd_ground(args: &[String]) -> Res {
 /// append (`rigger::contextgraph::check_emit`, whose doc lists what it refuses), is a clear error
 /// to stderr with a non-zero exit. After the emitted line, whoever claims that a question holds a
 /// piece, or answers one, is told what comes of it ([`rigger::questions::told_of_claim`],
-/// [`rigger::questions::told_of_answer`]), and an answer that leaves a piece no open question brings
-/// back a run that is not going ([`relaunch::bring_back`]).
+/// [`rigger::questions::told_of_answer`]), and an answer that leaves a piece of this clone's own run no
+/// open question brings that run back where it is not going ([`relaunch::bring_back`]).
 pub(crate) fn cmd_emit(args: &[String]) -> Res {
     // Optional `--spawn <id>`: stamp the emit with the EMITTING spawn's id
     // ([`META_SPAWN`](conductor::META_SPAWN)) at RECORD time. An agent's `rigger emit` is

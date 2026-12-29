@@ -188,7 +188,7 @@ fn a_run_started_during_a_look_is_found_by_the_next_look_alone() {
         let store = Store::open(dir.path().join("events.db").to_str().unwrap()).unwrap();
         append_run_events(&store, &SEED[..4]);
         let look = |through: &dyn EventStore| {
-            let place = find_run(through, STREAM, id).unwrap()?;
+            let place = find_run(through, STREAM, id, |_, _| false).unwrap()?;
             let run = place.read(through, STREAM).unwrap();
             Some((positions_of(&run), place.latest))
         };
@@ -222,7 +222,7 @@ fn a_run_opens_from_a_server_log_whose_positions_leave_gaps() {
             ("r3", 8..11, true),
         ];
         for (id, own, latest) in cases {
-            let place = find_run(&store, STREAM, id).unwrap().unwrap();
+            let place = find_run(&store, STREAM, id, |_, _| false).unwrap().unwrap();
             assert_eq!(place.latest, latest, "{id}");
             assert_eq!(place.read(&store, STREAM).unwrap(), log[own], "{id}");
         }
@@ -485,7 +485,7 @@ fn an_earlier_run_says_what_stands_of_the_archive_and_the_latest_does_not() {
         reason: "why <b>not</b>".to_string(),
     };
     let gone = format!(
-        "The archive of earlier runs' checks, holds and plans (.rigger/{EPISODE_ARCHIVE}) is not there, so this shows what the log holds."
+        "The archive of earlier runs' checks, holds and plans ({EPISODE_ARCHIVE}, beside the event log) is not there, so this shows what the log holds."
     );
     let broken =
         "The archive of earlier runs' checks, holds and plans could not be read: why <b>not</b>";

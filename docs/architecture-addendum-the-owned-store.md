@@ -270,9 +270,10 @@ Compaction is structural work: only the mount owner does it, under the machine-s
   records at their original positions. Positions are never renumbered.
 - **Snapshot**: the graph base is rewritten from the resident graph and the deltas removed.
 
-The embedded sqlite store's archive is `.rigger/episodes.db` (spec 143): with no driver alive,
-`rigger reset --runs` moves the run stream's episodic rows positioned before the current run's
-first start there, in two ordered commits, and the log keeps every other row.
+The embedded sqlite store's archive is the `episodes.db` beside the log (spec 143), under `.rigger/`
+unless the clone names a record elsewhere (spec 215): with no driver alive,
+`rigger reset --runs` moves the episodic rows of the runs that ended there, every run but the
+newest of each clone that still stands, in two ordered commits, and the log keeps every other row.
 
 Why whole segments: rewriting one immutable file into another and swapping the manifest
 is crash-safe by construction (either manifest names the old files or the new), and it

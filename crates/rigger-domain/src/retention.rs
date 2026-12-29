@@ -101,7 +101,7 @@ pub const DERIVED_TYPES: [&str; 8] = [
 ];
 
 /// EPISODIC: a run's mechanics. One cross-run fold reads any of these types, the console's list of
-/// runs, which reads an earlier run's plan ([`crate::run::list::RUN_LIST_TYPES`]) from the archive
+/// runs, which reads an ended run's plan ([`crate::run::list::RUN_LIST_TYPES`]) from the archive
 /// they move to as from the log. Folding one changes neither the live projection nor the fold
 /// state: it writes only its `applied` row.
 pub const EPISODIC_TYPES: [&str; 21] = [
@@ -129,7 +129,7 @@ pub const EPISODIC_TYPES: [&str; 21] = [
 ];
 
 /// The file beside the event log, in the same `.rigger/` directory, that `rigger reset --runs`
-/// moves the earlier runs' rows of [`EPISODIC_TYPES`] to (spec 143).
+/// moves the ended runs' rows of [`EPISODIC_TYPES`] to (specs 143 and 215).
 pub const EPISODE_ARCHIVE: &str = "episodes.db";
 
 /// What the log does with an event of a type, as far as any caller branches on it.
@@ -139,7 +139,7 @@ pub enum Class {
     /// accepts in an append.
     Derived,
     /// Every other type, which every store accepts: knowledge, a run's episodes (which `rigger
-    /// reset --runs` moves to [`EPISODE_ARCHIVE`] once a later run has started) and a type no
+    /// reset --runs` moves to [`EPISODE_ARCHIVE`] once the run has ended) and a type no
     /// list names.
     Kept,
 }

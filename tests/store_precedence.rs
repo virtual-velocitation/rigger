@@ -36,6 +36,7 @@ use crate::common;
 use common::cli::make_store_conn_unreadable;
 use common::cli::rigger_file;
 use common::cli::temp_rigger_project;
+use common::cli::write_store_conn;
 use common::cli::{assert_selected_server, assert_selected_sqlite};
 use common::workflow_probe::write_workflow;
 
@@ -43,11 +44,6 @@ use common::workflow_probe::write_workflow;
 /// eager connect (fail-fast) is refused immediately. We prove WHICH backend the authority selected,
 /// not that a server is up.
 const UNREACHABLE: &str = "kurrentdb://127.0.0.1:65533?tls=false";
-
-/// Write `<root>/.rigger/store.conn` (rung 3, the per-machine secret file).
-fn write_store_conn(root: &Path, conn: &str) {
-    std::fs::write(root.join(".rigger").join("store.conn"), conn).expect("write store.conn");
-}
 
 /// Run `rigger result <id> --error <msg>` in `root` with NO `--eventstore` flag and NO
 /// `KURRENTDB_CONN` in the environment - the exact bare-courier surface a worker's self-report

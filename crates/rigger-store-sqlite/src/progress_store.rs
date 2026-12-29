@@ -16,6 +16,7 @@ use crate::progress::{
     stop_check_unanswered_since_launch, stop_holds_since_launch, stream_of, AgentProgress,
     RunStamped, SpawnLaunched, StopFailure, TYPE_AGENT_PROGRESS, TYPE_SPAWN_LAUNCHED,
 };
+use rigger_domain::run::stamp::marked_as;
 
 /// Record one progress report to the progress `store`, stamped with `run_id`. Append-only
 /// and side-effect-free beyond the one event: a pure write, cheap to call after every
@@ -50,14 +51,31 @@ pub fn record_launch(
     run_id: &str,
     launch: &SpawnLaunched,
 ) -> Result<Position, Error> {
-    append_stamped(
+    append_stamped(store, run_id, launch, &launch_record(launch))
+}
+
+/// Record `close`, the close of the launch the record `opened` left open, on that record's stream
+/// and as whose it says it is ([`marked_as`]), whoever closes it: a start closes the launches of
+/// runs and critiques it did not begin.
+pub fn record_close_of(
+    store: &dyn EventStore,
+    opened: &Event,
+    close: &SpawnLaunched,
+) -> Result<Position, Error> {
+    let ev = built(close, "")?;
+    append_one(
         store,
-        run_id,
-        launch,
-        &format!(
-            "the launch record of {} (launch {})",
-            launch.spawn, launch.launch
-        ),
+        &opened.stream,
+        &marked_as(opened, ev),
+        &launch_record(close),
+    )
+}
+
+/// How a launch's record names itself when the store wrote nothing.
+fn launch_record(launch: &SpawnLaunched) -> String {
+    format!(
+        "the launch record of {} (launch {})",
+        launch.spawn, launch.launch
     )
 }
 
@@ -186,15 +204,25 @@ pub fn append_stamped<R: RunStamped>(
     report: &R,
     what: &str,
 ) -> Result<Position, Error> {
-    let ev = report
+    append_one(store, &stream_of(run_id), &built(report, run_id)?, what)
+}
+
+/// The event `report` appends as, stamped with `run_id`, its serialization failure the store's error.
+fn built<R: RunStamped>(report: &R, run_id: &str) -> Result<Event, Error> {
+    report
         .to_stamped_event(run_id)
-        .map_err(|e| Error::Backend(format!("serialize {}: {e}", R::EVENT_TYPE)))?;
+        .map_err(|e| Error::Backend(format!("serialize {}: {e}", R::EVENT_TYPE)))
+}
+
+/// Append `ev` alone to the progress stream `stream`, `what` naming it if the store wrote nothing.
+fn append_one(
+    store: &dyn EventStore,
+    stream: &str,
+    ev: &Event,
+    what: &str,
+) -> Result<Position, Error> {
     store
-        .append(
-            &stream_of(run_id),
-            ExpectedRevision::Any,
-            std::slice::from_ref(&ev),
-        )?
+        .append(stream, ExpectedRevision::Any, std::slice::from_ref(ev))?
         .one(what)
 }
 

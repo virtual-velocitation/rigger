@@ -187,7 +187,7 @@ mod tests {
         assert_eq!(
             told(),
             format!(
-                "it holds no piece, since it was made in an earlier run, and a claim holds only \
+                "it holds no piece, since it was made in another run, and a claim holds only \
                  in the run it is made in{harm}"
             )
         );

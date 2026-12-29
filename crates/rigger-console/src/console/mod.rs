@@ -25,6 +25,7 @@ pub mod map;
 /// The Theater's reading of a run (spec 302): its pieces in the stages of a declared workflow.
 pub mod theater;
 
+use std::borrow::Cow;
 use std::collections::BTreeMap;
 
 use crate::blocker::{self, Blocker};
@@ -229,7 +230,7 @@ pub struct ConsoleState {
 /// projection, what each piece that waits for its questions waits on, or went on with, and what
 /// each unfinished piece is at.
 struct RunRead<'a> {
-    events: &'a [Event],
+    events: Cow<'a, [Event]>,
     run: RunState,
     waiting: BTreeMap<String, Waiting>,
     blockers: Vec<Blocker>,
@@ -238,7 +239,7 @@ struct RunRead<'a> {
 impl<'a> RunRead<'a> {
     fn of(read: &'a [Event], configured_max_retries: u32) -> Result<Self, serde_json::Error> {
         let events = run::current_run(read);
-        let run = ledger::project(events)?;
+        let run = ledger::project(&events)?;
         let waiting = questions::waiting(read);
         let blockers = blocker::from_state(&run, configured_max_retries, &waiting);
         Ok(RunRead {
@@ -256,8 +257,8 @@ impl<'a> RunRead<'a> {
 /// dock's holds and the statusline fold its current run ([`run::current_run`]), and
 /// what a piece waiting for its questions waits on, or went on with
 /// ([`questions::waiting`]), folds the whole of it, since a question may have been asked before the run started
-/// (`rigger status` passes `read_run_with_questions`'s read; the page, its run's feed read after
-/// the records of questions from before the run). The run is projected and what waits is folded
+/// (`rigger status` passes `read_run_with_questions`'s read; the page, its run's feed and the records
+/// of questions of other runs, each in its place on the log). The run is projected and what waits is folded
 /// once each, for the blockers ([`blocker::from_state`]) and the dock alike.
 pub fn fold(
     read: &[Event],
@@ -269,7 +270,7 @@ pub fn fold(
         waiting,
         blockers,
     } = RunRead::of(read, configured_max_retries)?;
-    let dock = dock(&run, events, &waiting);
+    let dock = dock(&run, &events, &waiting);
     let statusline = statusline(&run, &blockers, &dock);
     let units = run
         .units

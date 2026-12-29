@@ -2,7 +2,10 @@
 //! that prefixes every stream a project writes and scopes every global read and
 //! subscription to that namespace, **stripping the prefix from returned events so
 //! callers see clean stream names**. One backend (a shared SQLite file or a shared
-//! KurrentDB instance) can hold many projects without their streams ever mixing.
+//! KurrentDB instance) can hold many projects without their streams ever mixing. The one
+//! composition every project store goes through, it is also where the appends of a run, and of a person
+//! at a terminal, are marked with whose they are ([`Namespaced::stamped`],
+//! [`Namespaced::at_a_terminal`]).
 //!
 //! Because it depends only on the interface, it is written once and wraps every
 //! backend - dependency inversion buying the single implementation.
@@ -11,12 +14,22 @@ use super::{
     Appended, Direction, Error, Event, EventBatchSink, EventStore, ExpectedRevision, Filter,
     GroupHead, Position, Revision, Subscription, TypeSelection,
 };
+use rigger_domain::run::stamp::Stamp;
+use rigger_domain::run::META_RUN_ID;
 
 /// Namespaced wraps an EventStore so all of its data is scoped to one project.
 pub struct Namespaced<'a> {
     inner: Inner<'a>,
     project: String,
+    /// Whose the events appended through this store are, `None` where nobody is named.
+    stamp: Option<Stamp>,
+    /// How the run live in the clone `stamp` names is read, `None` but at a terminal
+    /// ([`Namespaced::at_a_terminal`]).
+    live_run: Option<ReadLiveRun>,
 }
+
+/// The read of the run live in the clone a stamp names, `None` where none is.
+type ReadLiveRun = fn(&dyn EventStore, &Stamp) -> Result<Option<String>, Error>;
 
 /// The store a [`Namespaced`] scopes: borrowed for the wrapper's life ([`Namespaced::new`]), or
 /// held by it ([`Namespaced::owning`]).
@@ -57,7 +70,45 @@ impl<'a> Namespaced<'a> {
         Namespaced {
             inner,
             project: project.to_string(),
+            stamp: None,
+            live_run: None,
         }
+    }
+
+    /// This store with every event appended through it marked with `stamp` ([`Stamp::mark`]), none
+    /// for `None` (spec 215): the one place a run's records, whoever writes them, say whose they
+    /// are, but for one its writer says is another run's.
+    pub fn stamped(mut self, stamp: Option<Stamp>) -> Self {
+        self.stamp = stamp;
+        self
+    }
+
+    /// This store for a person at a terminal of the clone `clone` names (spec 215): every event
+    /// appended through it is marked with `clone` and, where its writer named no run, with the run
+    /// live in that clone as the append is made, none where none is
+    /// ([`rigger_domain::run::read::read_live_run_of`]). It is read again at each append, so a
+    /// compare-and-append sent back by a run that started or was done behind its read names the run
+    /// its event lands on.
+    #[cfg(any(feature = "store", not(feature = "core")))]
+    pub fn at_a_terminal(self, clone: Stamp) -> Self {
+        use rigger_domain::run::{read::read_live_run_of, STREAM};
+        Namespaced {
+            live_run: Some(|store, clone| read_live_run_of(store, STREAM, clone)),
+            ..self.stamped(Some(clone))
+        }
+    }
+
+    /// The stamp `events` are marked with: this store's, and at a terminal of the run live now unless
+    /// each of them names its own.
+    fn stamp_of(&self, events: &[Event]) -> Result<Option<Stamp>, Error> {
+        let named = |event: &Event| event.meta.contains_key(META_RUN_ID);
+        let live = match (&self.stamp, self.live_run) {
+            (Some(clone), Some(live_run)) if !events.iter().all(named) => {
+                live_run(self, clone)?.map(|run| clone.of_run(&run, &[]))
+            }
+            _ => None,
+        };
+        Ok(live.or_else(|| self.stamp.clone()))
     }
 
     /// The stream-name prefix that scopes `project`'s streams: the wire form of the namespace,
@@ -139,8 +190,15 @@ impl EventStore for Namespaced<'_> {
         events: &[Event],
     ) -> Result<Appended, Error> {
         // The report passes through untouched: it describes the events THIS caller
-        // handed in, in the same order, and namespacing renames the stream only.
-        self.inner.append(&self.scoped(stream), expected, events)
+        // handed in, in the same order, and namespacing renames the stream and marks each event.
+        let stream = self.scoped(stream);
+        match self.stamp_of(events)? {
+            Some(stamp) => {
+                let marked: Vec<Event> = events.iter().map(|e| stamp.mark(e.clone())).collect();
+                self.inner.append(&stream, expected, &marked)
+            }
+            None => self.inner.append(&stream, expected, events),
+        }
     }
 
     fn read_stream(
@@ -249,6 +307,10 @@ impl EventStore for Namespaced<'_> {
     fn read_question_records(&self, stream: &str) -> Result<Vec<Event>, Error> {
         let events = self.inner.read_question_records(&self.scoped(stream))?;
         Ok(self.strip(events))
+    }
+
+    fn whose(&self) -> Option<&Stamp> {
+        self.stamp.as_ref()
     }
 }
 
@@ -393,6 +455,256 @@ mod tests {
         let backend = Store::open(":memory:").unwrap();
         let scoped = Namespaced::new(&backend, "contract");
         crate::eventstore::contract::assert_contract(&scoped);
+    }
+
+    /// Every event of an append is marked with the stamp the store was composed with, under the
+    /// caller's expectation still, and a store composed with none leaves each as it was handed in.
+    #[test]
+    fn a_store_composed_with_a_stamp_marks_each_event_appended_through_it() {
+        use crate::test_support::ev;
+        let stamp = Stamp::of_clone("/work/a", "host-a", None).of_run("run-a", &[]);
+        for (case, stamp) in [("a stamp", Some(stamp)), ("none", None)] {
+            let backend = Store::open(":memory:").unwrap();
+            let scoped = Namespaced::new(&backend, "alpha").stamped(stamp.clone());
+            let handed = [ev("A", "{}"), ev("B", "{}").with_meta("actor", "b")];
+            scoped
+                .append("run", ExpectedRevision::NoStream, &handed)
+                .unwrap();
+            let meta = |events: Vec<Event>| events.into_iter().map(|e| e.meta).collect::<Vec<_>>();
+            let landed = meta(scoped.read_stream("run", 0, Direction::Forward).unwrap());
+            let marked = |e: Event| stamp.as_ref().map_or(e.clone(), |stamp| stamp.mark(e));
+            assert_eq!(landed, meta(handed.map(marked).to_vec()), "{case}");
+            assert!(
+                matches!(
+                    scoped.append("run", ExpectedRevision::NoStream, &[ev("C", "{}")]),
+                    Err(Error::Conflict { .. })
+                ),
+                "{case}: the expectation holds"
+            );
+        }
+    }
+
+    /// WHAT A TERMINAL'S STORE APPENDS IS OF THE RUN LIVE AS IT LANDS (spec 215): one store, given its
+    /// clone's stamp once, names no run before the clone starts one, that run while it is live and
+    /// none once it is done, the clone every time; and a batch whose writer named each record's run
+    /// keeps it, no run read for it.
+    #[test]
+    fn a_terminals_store_names_the_run_live_in_its_clone_at_each_append() {
+        use crate::test_support::{ev, run_started, ReadCountingStore};
+        let clone = Stamp::of_clone("/work/a", "host-a", None);
+        let backend = Store::open(":memory:").unwrap();
+        let counting = ReadCountingStore::new(&backend);
+        let terminal = Namespaced::new(&counting, "alpha").at_a_terminal(clone.clone());
+        let run = Namespaced::new(&backend, "alpha").stamped(Some(clone.of_run("run-a", &[])));
+        let append = |store: &Namespaced, event: Event| {
+            store
+                .append("run", ExpectedRevision::Any, &[event])
+                .unwrap();
+            store
+                .read_stream("run", 0, Direction::Forward)
+                .unwrap()
+                .pop()
+                .unwrap()
+                .meta
+        };
+        let unit = |type_: &str| ev(type_, r#"{"id":"u1"}"#);
+        let of_none = clone.mark(ev("Any", "{}")).meta;
+        let of_the_run = clone.of_run("run-a", &[]).mark(ev("Any", "{}")).meta;
+
+        assert_eq!(append(&terminal, ev("Any", "{}")), of_none, "before a run");
+        append(&run, run_started("run-a", &[]));
+        append(&run, unit("UnitStarted"));
+        assert_eq!(append(&terminal, ev("Any", "{}")), of_the_run, "a live run");
+        append(&run, unit("UnitIntegrated"));
+        assert_eq!(append(&terminal, ev("Any", "{}")), of_none, "a done run");
+
+        let read_so_far = counting.reads().len();
+        let named = ev("Any", "{}").with_meta(META_RUN_ID, "run-0");
+        terminal
+            .append("run", ExpectedRevision::Any, std::slice::from_ref(&named))
+            .unwrap();
+        assert_eq!(counting.reads().len(), read_so_far, "the writer said");
+        let landed = run.read_stream("run", 0, Direction::Forward).unwrap().pop();
+        assert_eq!(landed.unwrap().meta, clone.mark(named).meta);
+    }
+
+    /// What each read of the run hands back over one store: the log positions of the run with the
+    /// knowledge it carries over, with the questions it carries over, of the run alone, and of its
+    /// starts and notes; the run's id; and the revision its open hold stands at.
+    type RunReads = ([Vec<Position>; 4], String, Option<Revision>);
+
+    /// Every read of the run over `store`, each asked once.
+    fn reads_of(store: &dyn EventStore) -> RunReads {
+        use crate::test_support::positions_of;
+        use rigger_domain::run::read::*;
+        let (current, run) = read_current_run(store, "run").unwrap();
+        let id = read_current_run_id(store, "run").unwrap();
+        assert_eq!(id.unwrap_or_default(), run, "the id read alone");
+        let hold = read_current_hold(store, "run").unwrap();
+        let (at_head, _) = read_current_hold_at_head(store, "run").unwrap();
+        assert_eq!(at_head, hold, "the hold read at the head");
+        let typed = read_current_run_typed(store, "run", &["RunStarted", "RunNote"]);
+        let events = [
+            read_run(store, "run").unwrap(),
+            read_run_with_questions(store, "run").unwrap(),
+            current,
+            typed.unwrap(),
+        ];
+        let positions = events.each_ref().map(|events| positions_of(events));
+        (positions, run, hold.map(|hold| hold.revision))
+    }
+
+    /// The stamp of the run `run` of the clone at `clone`, of the clone alone where `run` is empty.
+    fn whose(run: &str, clone: &str) -> Option<Stamp> {
+        Some(Stamp::of_clone(clone, "host", None).of_run(run, &[]))
+    }
+
+    /// EVERY READ OF THE RUN IS OF THE READER'S OWN (spec 215): given two clones' runs live on one
+    /// record, their records interleaved and their units of one name, when each clone's driver and a
+    /// terminal in it read the run, then each read hands back that clone's run and, of the other,
+    /// only the knowledge it carries over; a clone that has started no run reads none, and a store
+    /// that names nobody the newest run.
+    #[test]
+    fn each_clone_reads_its_own_run_among_anothers_records() {
+        use crate::test_support::{
+            a_question, ev, ev_value, raising, run_started, CountedRead, ReadCountingStore,
+        };
+        let unit = || ev("UnitStarted", r#"{"id":"u1"}"#);
+        let asks = |id: &str| ev_value("DecisionMade", raising(id, "wait?", &a_question()));
+        let (a, b) = (whose("run-a", "/work/a"), whose("run-b", "/work/b"));
+        let backend = Store::open(":memory:").unwrap();
+        let log = [
+            (&a, run_started("run-a", &[])),
+            (&a, unit()),
+            (&b, run_started("run-b", &[])),
+            (&b, unit()),
+            (&b, ev("DecisionMade", r#"{"id":"d-b"}"#)),
+            (&a, asks("q-a")),
+            (&b, asks("q-b")),
+            (&b, ev("RunHeld", "{}")),
+            (&a, ev("RunNote", "{}")),
+            (&b, ev("RunNote", "{}")),
+            (
+                &whose("", "/work/a"),
+                ev("DecisionMade", r#"{"id":"d-project"}"#),
+            ),
+        ];
+        for (stamp, event) in log {
+            let store = Namespaced::new(&backend, "p").stamped(stamp.clone());
+            store
+                .append("run", ExpectedRevision::Any, &[event])
+                .unwrap();
+        }
+        let of_a = [
+            vec![1, 2, 5, 6, 7, 9, 11],
+            vec![1, 2, 6, 7, 9],
+            vec![1, 2, 6, 9],
+            vec![1, 9],
+        ];
+        let of_b = [
+            vec![3, 4, 5, 6, 7, 8, 10, 11],
+            vec![3, 4, 5, 6, 7, 8, 10],
+            vec![3, 4, 5, 7, 8, 10],
+            vec![3, 10],
+        ];
+        let of_c = [vec![5, 6, 7, 11], vec![6, 7], vec![], vec![]];
+        // (the reader, whose store it reads through, what it reads)
+        let rows: [(&str, Option<Stamp>, RunReads); 6] = [
+            ("a's driver", a, (of_a.clone(), "run-a".into(), None)),
+            (
+                "a's terminal",
+                whose("", "/work/a"),
+                (of_a, "run-a".into(), None),
+            ),
+            ("b's driver", b, (of_b.clone(), "run-b".into(), Some(7))),
+            (
+                "b's terminal",
+                whose("", "/work/b"),
+                (of_b.clone(), "run-b".into(), Some(7)),
+            ),
+            (
+                "a clone that started no run",
+                whose("", "/work/c"),
+                (of_c, String::new(), None),
+            ),
+            ("nobody", None, (of_b, "run-b".into(), Some(7))),
+        ];
+        for (reader, stamp, reads) in rows {
+            let store = Namespaced::new(&backend, "p").stamped(stamp);
+            assert_eq!(reads_of(&store), reads, "{reader}");
+        }
+
+        // What a hold's poll costs beside a newer run: the newest start, which is not its own, the starts
+        // that find its own, and the types it folds from there.
+        let counting = ReadCountingStore::new(&backend);
+        let store = Namespaced::new(&counting, "p").stamped(whose("run-a", "/work/a"));
+        rigger_domain::run::read::read_current_hold(&store, "run").unwrap();
+        let typed = |from, types: &[&str], materialized| CountedRead::Typed {
+            stream: "proj-p-run".to_string(),
+            from,
+            only: true,
+            types: types.iter().map(|t| t.to_string()).collect(),
+            materialized,
+        };
+        let hold = ["RunStarted", "RunHeld", "RunReleased"];
+        let newest = CountedRead::LastPosition {
+            stream: "proj-p-run".to_string(),
+            event_type: "RunStarted".to_string(),
+        };
+        assert_eq!(
+            counting.reads(),
+            [
+                newest,
+                typed(2, &["RunStarted"], 1),
+                typed(0, &["RunStarted"], 2),
+                typed(0, &hold, 3),
+            ]
+        );
+    }
+
+    /// A RUN FROM BEFORE THE STAMPS IS EVERY CLONE'S UNTIL A STAMPED ONE FOLLOWS IT (spec 215): given
+    /// one, live, then the same record once another clone's run starts, when a terminal, the driver
+    /// that resumed it and that other clone read the run, then all read it at first, and from then
+    /// on only its own driver does.
+    #[test]
+    fn a_run_from_before_the_stamps_is_every_clones_until_a_stamped_one_starts() {
+        use crate::test_support::{ev, run_started};
+        let backend = Store::open(":memory:").unwrap();
+        let old = [
+            ev("RunStarted", r#"{"run":"old"}"#),
+            ev("UnitStarted", r#"{"id":"u1"}"#),
+        ];
+        Namespaced::new(&backend, "p")
+            .append("run", ExpectedRevision::Any, &old)
+            .unwrap();
+        let readers = [
+            ("its driver", whose("old", "/work/a")),
+            ("a terminal", whose("", "/work/a")),
+            ("another clone", whose("", "/work/b")),
+            ("nobody", None),
+        ];
+        let current = |stamp: &Option<Stamp>| {
+            let store = Namespaced::new(&backend, "p").stamped(stamp.clone());
+            let ([_, _, current, _], run, _) = reads_of(&store);
+            (current, run)
+        };
+        for (reader, stamp) in &readers {
+            assert_eq!(current(stamp), (vec![1, 2], "old".into()), "{reader}");
+        }
+        Namespaced::new(&backend, "p")
+            .stamped(whose("run-b", "/work/b"))
+            .append("run", ExpectedRevision::Any, &[run_started("run-b", &[])])
+            .unwrap();
+        let theirs = || (vec![3], "run-b".to_string());
+        let after = [
+            (vec![1, 2], "old".to_string()),
+            (vec![], String::new()),
+            theirs(),
+            theirs(),
+        ];
+        for ((reader, stamp), read) in readers.iter().zip(after) {
+            assert_eq!(current(stamp), read, "{reader}, once b's started");
+        }
     }
 
     /// The owning form is a store of its own, held as the interface: it passes the contract, and it

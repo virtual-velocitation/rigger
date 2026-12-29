@@ -169,6 +169,9 @@ fn unreadable() -> StoreError {
 }
 
 impl EventStore for InterfaceDouble {
+    fn whose(&self) -> Option<&rigger::run::stamp::Stamp> {
+        None
+    }
     fn append(
         &self,
         _stream: &str,

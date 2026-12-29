@@ -201,6 +201,7 @@ mod metadata_card_periphery;
 mod model_pinning_periphery;
 mod mutation_runner_pdeathsig_periphery;
 mod name_filter_drops_a_nameless_definition_periphery;
+mod named_record_periphery;
 mod near_folds_qualified_callers_periphery;
 mod new_run_critique_refusal_periphery;
 mod no_os_kill_audit;
@@ -257,6 +258,9 @@ mod reset_derived_migration_periphery;
 mod reset_menu;
 mod reset_menu_identity_migration_periphery;
 mod reset_runs_closes_landed_run_periphery;
+// Unix only: one of its two clones reaches the record by a symlink made by std's unix call.
+#[cfg(unix)]
+mod reset_two_clones_periphery;
 mod revert_on_base_hook_bypass_periphery;
 mod review_roles_run_without_the_advisor_periphery;
 mod review_round_lenses_only_log_derived_resume_periphery;
@@ -271,6 +275,9 @@ mod run_branch_move_repin_periphery;
 mod run_hold_periphery;
 mod run_root_resolution_periphery;
 mod run_scoping_survives_periphery;
+// Unix only: its fake agent's arms are shell.
+#[cfg(unix)]
+mod run_stamp_periphery;
 mod rust_definitions_are_nodes_periphery;
 mod scaffold_grounder_resolves;
 mod scratch_workdir_config;

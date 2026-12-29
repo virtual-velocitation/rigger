@@ -324,7 +324,7 @@ view("brief", function (page) {
   // `so` says what is shown.
   function archiveText(archive, kept, so) {
     var said = "The archive of earlier runs' " + kept;
-    if (archive.state === "absent") return said + " (.rigger/episodes.db) is not there, so " + so;
+    if (archive.state === "absent") return said + " (episodes.db, beside the event log) is not there, so " + so;
     if (archive.state === "unreadable") return said + " could not be read: " + archive.reason;
     return "";
   }
@@ -336,7 +336,7 @@ view("brief", function (page) {
   }
 
   // What stands of the archive beside something read of the open run, of which `answer` says the
-  // archive's state and whether it is the latest run, whose records are all in the log.
+  // archive's state and whether it is its clone's latest run, whose records are all in the log.
   function openArchiveText(answer) {
     if (answer.latest) return "";
     return archiveText(answer.archive, "checks, holds and plans", "this shows what the log holds.");

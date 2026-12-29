@@ -252,7 +252,7 @@ fn records(reply: &Value) -> Vec<String> {
 /// Given a spawn-bound MCP server over the 200,000-note log, when an agent calls
 /// `rigger_peers` scoped to a file, a peer then records a decision about that file, and the agent
 /// calls `rigger_peers` again and reports progress, then every call is exactly one read of the
-/// run from its boundary - a peers call with the typed carry-over, a progress call the run alone -
+/// run from its boundary - a peers call with the typed carry-over, a progress call the run's start alone -
 /// the second peers call sees the new decision
 /// LIVE at the cost of one more carried-over event, and `rigger_progress` stamps its report with
 /// the run the boundary read names.
@@ -317,14 +317,11 @@ fn every_mcp_peers_and_progress_call_reads_the_run_afresh_from_its_boundary() {
         [
             fixture.read(STREAM),
             after.read(STREAM),
-            after.read_current(STREAM)
+            after.read_id(STREAM)
         ]
         .concat()
     );
-    assert_eq!(
-        store.materialized(),
-        fixture.cost() + after.cost() + after.run_events
-    );
+    assert_eq!(store.materialized(), fixture.cost() + after.cost() + 1);
     assert_eq!(progress.reads(), [], "recording progress reads nothing");
 
     let recorded = rigger::progress::read_run(&progress_inner, "run-c").unwrap();

@@ -105,7 +105,7 @@ fn register_run_instance(
         PathBuf::from(repo)
     };
     let writer = rigger::registry::Writer::Driver;
-    let inst = registry_entry(identity.to_string(), &root, selection, writer);
+    let inst = registry_entry(identity.to_string(), loc, &root, selection, writer);
     // The initial, synchronous registration. On failure, degrade to an inert guard rather than
     // spawn a heartbeat thread that could only fail the same way.
     if let Err(e) = rigger::registry::write(&dir, &inst) {
@@ -158,8 +158,9 @@ fn register_run_instance(
 ///
 /// `tree` is the item's tree the run anchored in, `""` with no repository. A drifted run's halt
 /// names it as where the run reads its definition. A run whose recorded spec names another item is
-/// refused before its pin is read (spec 165), the error naming both items, `tree`, `base_tip` and
-/// the commands that remove the new item and restore it; nothing is removed here.
+/// refused before its pin is read (spec 165), the error naming both items and what this start left of
+/// the new one ([`item_left`]). A run of an item another clone's live run builds is begun by nobody
+/// here ([`built_elsewhere`], spec 215).
 fn enforce_definition_pin(
     store: &dyn EventStore,
     criteria: &[String],
@@ -221,12 +222,34 @@ fn enforce_definition_pin(
         } => Err(format!(
             "run {run} drives the item {recorded:?}, not the item {current:?} this start drives, \
              so it refuses and did not adopt the run; start the run with its spec at the path the \
-             run recorded. The item {current:?} is at {base_tip}, in its tree {tree}: once \
-             nothing there is wanted, `git worktree remove {tree}` then `git branch -D {current}` \
-             remove them, and `git branch {current} {base_tip}` restores the item"
+             run recorded.{}",
+            item_left(&current, base_tip, tree)
         )
         .into()),
+        runscope::RunStart::BuiltElsewhere(other) => {
+            Err(built_elsewhere(&other, base_tip, tree).into())
+        }
     }
+}
+
+/// The refusal of a start that would begin a run of an item the live run `other` of another clone
+/// builds (spec 215), naming that run and what this start left of the item here ([`item_left`]).
+fn built_elsewhere(other: &runscope::BuiltElsewhere, base_tip: &str, tree: &str) -> String {
+    format!("{other}.{}", item_left(&other.item, base_tip, tree))
+}
+
+/// What a start that refuses once its item is anchored says it left: the item `item` at `base_tip` in
+/// its tree `tree`, with the commands that remove them and restore the item, since nothing is removed
+/// here; nothing with no repository, where `tree` is `""`.
+fn item_left(item: &str, base_tip: &str, tree: &str) -> String {
+    if tree.is_empty() {
+        return String::new();
+    }
+    format!(
+        " The item {item:?} is at {base_tip}, in its tree {tree}: once nothing there is wanted, \
+         `git worktree remove {tree}` then `git branch -D {item}` remove them, and `git branch \
+         {item} {base_tip}` restores the item"
+    )
 }
 
 /// EXACTLY ONE ROOT (spec 89, criterion 4): refuses BEFORE any scratch reclaim or scratch write
@@ -312,6 +335,74 @@ pub(crate) fn refuse_unless_one_root(
         }
     }
     Ok(())
+}
+
+/// The file in a scratch root that says which clone works under it ([`claim_scratch_root`]).
+const SCRATCH_CLAIM: &str = "clone.lock";
+
+/// Claim the scratch root `scratch` for the clone at `cwd` before `command` writes or sweeps anything
+/// (spec 215), refusing, naming both, where another clone that still stands works under it: each
+/// would sweep the other's trees and caches as its own leavings, and no record tells them apart,
+/// since two clones need not share one. The claim is the clone's path and host in [`SCRATCH_CLAIM`],
+/// read and written under that file's lock, so of two clones starting at once one is refused. It is
+/// not held past this call: it stays in the root it describes, for the clone's next start to find as
+/// its own. A clone is its path: a machine renamed since keeps its claim. A clone gone from its own
+/// host ([`rigger_process::host::clone_is_gone`]) gives the root up, and a claim that does not read,
+/// which only a write cut short leaves, is nobody's.
+pub(crate) fn claim_scratch_root(cwd: &Path, scratch: Option<&str>, command: &str) -> Res {
+    let Some(root) = scratch else {
+        return Ok(());
+    };
+    let lock = scratch_root_of_no_other(cwd, root, command)?;
+    lock.replace(&serde_json::to_string(&clone_at(cwd))?)?;
+    Ok(())
+}
+
+/// [`scratch_root_of_no_other`] for a command that sweeps the scratch root `root` and starts no work
+/// under it: it claims nothing, and a root no clone claimed is read as nobody's and given no claim.
+pub(super) fn refuse_anothers_scratch_root(
+    cwd: &Path,
+    root: &str,
+    command: &str,
+) -> Result<Option<HeldLock>, Box<dyn std::error::Error>> {
+    if !Path::new(root).join(SCRATCH_CLAIM).exists() {
+        return Ok(None);
+    }
+    scratch_root_of_no_other(cwd, root, command).map(Some)
+}
+
+/// The claim of the scratch root `root`, its lock held, or `command`'s refusal where it names a clone
+/// other than the one at `cwd` that still stands.
+fn scratch_root_of_no_other(
+    cwd: &Path,
+    root: &str,
+    command: &str,
+) -> Result<HeldLock, Box<dyn std::error::Error>> {
+    let file = Path::new(root).join(SCRATCH_CLAIM);
+    let claim = HeldLock::take(&file)
+        .and_then(|lock| Ok((lock.contents()?, lock)))
+        .map_err(|e| {
+            format!(
+                "{command}: the claim {} cannot be read: {e}",
+                file.display()
+            )
+        });
+    let (claimed, lock) = claim?;
+    let (here, host) = clone_at(cwd);
+    let claimed = serde_json::from_str::<(String, String)>(&claimed).ok();
+    if let Some((clone, on)) = claimed
+        .filter(|(clone, on)| *clone != here && !rigger_process::host::clone_is_gone(clone, on))
+    {
+        return Err(format!(
+            "{command}: refusing - the scratch root {root} is the one the clone {clone} on {on} \
+             works under, and this is the clone {here} on {host}: each would sweep the work of the \
+             other. Give this one a scratch root of its own, with RIGGER_TMPDIR or \
+             `defaults.workdir`, or remove {} once that clone uses another",
+            file.display()
+        )
+        .into());
+    }
+    Ok(lock)
 }
 
 /// The project scratch root `rigger run` and `rigger critique` work under: `None` in a project
@@ -466,8 +557,8 @@ pub(crate) fn cmd_resume_unit(args: &[String]) -> Res {
     on_the_run(|loc, store| {
         // The run with every decision carried over, so a question asked before it started holds.
         let read = runscope::read::read_run(store, conductor::STREAM)?;
-        let (run_events, run_id) = runscope::read::current_of(&read);
-        let rs = ledger::project(&run_events)?;
+        let run_events = &runscope::current_run(&read);
+        let rs = ledger::project(run_events)?;
         let sets_going =
             match rigger::questions::answered(&rigger::questions::asked(&read), unit_id) {
                 true => format!("; {}", what_sets_going(&loc.dir, &rs)),
@@ -497,7 +588,7 @@ pub(crate) fn cmd_resume_unit(args: &[String]) -> Res {
         }
         let branch = unit.branch.clone();
         if !branch.is_empty()
-            && !conductor::escalated_as_speculation_group(&run_events, unit_id)
+            && !conductor::escalated_as_speculation_group(run_events, unit_id)
             && !rigger::worktree::branch_exists(&loc.repo_root(), &branch)
         {
             return Err(format!(
@@ -509,15 +600,12 @@ pub(crate) fn cmd_resume_unit(args: &[String]) -> Res {
             .into());
         }
 
-        let mut ev = Event::new(
+        let ev = Event::new(
             ledger::TYPE_UNIT_RESUMED,
             serde_json::to_vec(
                 &serde_json::json!({"unit": unit_id, "attempts_granted": attempts_granted, "by": "operator"}),
             )?,
         );
-        if !run_id.is_empty() {
-            ev = ev.with_meta(runscope::META_RUN_ID, &run_id);
-        }
         // The folding store puts the resume on the log first and opens `graph.db` only after (spec
         // 101), so a graph that cannot be had costs the operator's recovery verb only the fold,
         // which it says.
@@ -1092,15 +1180,16 @@ fn pause_a_hold_poll() {
 
 /// A supervisor start's reconciliation (spec 105, RESUME BY SESSION): every launch the progress
 /// `store` holds open, of any run ([`progress::open_launches`]), is closed
-/// [`progress::ENDED_INTERRUPTED`] with no class on its own run's stream, so the close enters no
-/// fault count. The start holds the step lock, so no other `rigger run` is driving them; a live
-/// `rigger critique`'s launch is closed too, and that false close stands until its own close lands.
-/// Each launch is reaped before its close, so a crash between the two re-reaps at the next start:
-/// what is still rooted under its `dir`, when the project has a `scratch` root and the record names
-/// a dir, through `reap` called with that dir and the root; the composition root passes
-/// [`rigger::reap::reap_processes_rooted_under`], whose containment check refuses a dir outside
-/// the scratch root by name and reaps nothing there. A read or an append that fails ends the start
-/// with its error.
+/// [`progress::ENDED_INTERRUPTED`] with no class on its own run's stream, as whose its open record
+/// says it is ([`rigger::progress_store::record_close_of`]), so the close enters no fault count.
+/// The start holds the step lock, so no other `rigger run` is driving them; a live `rigger
+/// critique`'s launch is closed too, and that false close stands until its own close lands. Each
+/// launch is reaped before its close, so a crash between the two re-reaps at the next start: what
+/// is still rooted under its `dir`, when the project has a `scratch` root and the record names a
+/// dir, through `reap` called with that dir and the root; the composition root passes
+/// [`rigger::reap::reap_processes_rooted_under`], whose containment check refuses a dir outside the
+/// scratch root by name and reaps nothing there. A read or an append that fails ends the start with
+/// its error.
 fn reconcile_open_launches(
     store: &dyn EventStore,
     scratch: Option<&str>,
@@ -1110,7 +1199,7 @@ fn reconcile_open_launches(
         stream_prefix: Some(progress::STREAM.to_string()),
     };
     let events = store.read_all(0, Direction::Forward, &every_run)?;
-    for (run, open) in progress::open_launches(&events) {
+    for (opened, open) in progress::open_launches(&events) {
         if let Some(root) = scratch.filter(|_| !open.dir.is_empty()) {
             reap(Path::new(&open.dir), Path::new(root));
         }
@@ -1121,7 +1210,7 @@ fn reconcile_open_launches(
             progress::ENDED_INTERRUPTED,
             "",
         );
-        rigger::progress_store::record_launch(store, &run, &close)?;
+        rigger::progress_store::record_close_of(store, opened, &close)?;
     }
     Ok(())
 }
@@ -1194,6 +1283,9 @@ fn run_cli(
     // refused here, naming the migration, before the store is made or the lock taken.
     refuse_while_the_shared_run_branch_exists(&repo, command)?;
     let (criteria, text) = load_criteria(parsed.spec.as_deref())?;
+    // ONE CLONE TO A SCRATCH ROOT (spec 215): refused here, before the store is made or anything
+    // under the root is written or swept.
+    claim_scratch_root(&cwd, scratch.as_deref(), command)?;
     // The run's store is the root's, made where absent, through the one writer resolver
     // ([`store_to_write_with`]): the root check above keeps the run at the root.
     let (loc, selection) = store_to_write_with(&site, parsed.store, parsed.conn.as_deref())?;
@@ -1263,7 +1355,11 @@ fn run_cli(
     }
     let progress_backend = open_progress_backend(&loc)?;
     let identity = loc.identity_in(&site)?;
-    let progress = Namespaced::new(&progress_backend, &identity);
+    // Whose everything this driver appends is (spec 215): this clone's, and of no run until the
+    // run below is minted or adopted. What it records till then for a run or a launch it did not
+    // begin, a launch's close, a re-pin or the release of the run it ends, says whose that one is.
+    let stamp = clone_stamp(&loc);
+    let progress = Namespaced::new(&progress_backend, &identity).stamped(Some(stamp.clone()));
     // No launch the progress store holds open has a live driver now that this run holds the
     // step lock: each is reaped and closed before the base gates, so a start they refuse has
     // already reconciled. The reconciliation reads the progress store alone, so the run store
@@ -1369,8 +1465,8 @@ fn run_cli(
     // The boxed backend and its namespaced wrapper both live here, in this stack
     // frame, for the whole run: the decorator borrows the concrete store, and both
     // outlive the `conductor::run` call below.
-    let backend = resolve_store(&selection, &loc.file("events.db"))?;
-    let store = Namespaced::new(backend.as_ref(), &identity);
+    let backend = resolve_store(&selection, &loc.record())?;
+    let store = Namespaced::new(backend.as_ref(), &identity).stamped(Some(stamp.clone()));
     let graph = open_graph(&loc, &identity, &selection, "run")?;
     // Every appended event is folded into the graph as it lands, on `--fresh`'s mint and on the
     // results the host records alike.
@@ -1387,11 +1483,11 @@ fn run_cli(
     // Both sweeps spare the dirty tree of a unit a stage of either workflow declares.
     let declaring = [&desk.workflow, &cfg.workflow];
     if let Some((root, item, _)) = &item {
-        sweep_terminal_at_start(&repo, item, root, &declaring, &store);
+        sweep_terminal_at_start(&repo, item, root, &declaring, &store, &stamp);
     }
     // `--fresh`: begin a NEW run before driving, so the conductor's own `ensure_started`
     // adopts this just-minted boundary instead of the (possibly wedged) latest run. See
-    // `runscope_store::start_fresh` - the evented restart for a terminal escalation on an
+    // `runscope_store::begin` - the evented restart for a terminal escalation on an
     // unchanged spec.
     let spec_root = review::spec_root(&cwd, &repo);
     let run = fresh_run_if_requested(
@@ -1412,8 +1508,14 @@ fn run_cli(
             text: &text,
         },
     )?;
-    // The spec that run records, which each agent's first task names.
+    // From here every append, the conductor's, the host's and its sessions', is of that run: of the
+    // clone and the orchestrator that started it, whoever drives it now.
     let (started, _) = runscope::read::read_current_run(&store, conductor::STREAM)?;
+    let stamp = stamp.of_run(&run, &started);
+    let store = Namespaced::new(backend.as_ref(), &identity).stamped(Some(stamp.clone()));
+    let progress = Namespaced::new(&progress_backend, &identity).stamped(Some(stamp.clone()));
+    let folding = rigger::ingest::folding_into(&store, Some(&graph), &stderr_line);
+    // The spec that run records, which each agent's first task names.
     spawn_host.spec = run_spec(
         runscope::current_run_spec_path(&started),
         parsed.spec.as_deref(),
@@ -1428,8 +1530,8 @@ fn run_cli(
             root,
             &declaring,
             &store,
-            &loc.file("events.db"),
-            &selection,
+            &stamp,
+            &|log| with_archived_episodes(&loc.record(), &selection, log),
             &mut stderr_line,
         );
     }
@@ -1440,7 +1542,7 @@ fn run_cli(
         run_store: &folding,
         scratch_root: scratch.clone().unwrap_or_default(),
         stop_grace: claude_code::STOP_GRACE,
-        handed_env: selection.handed_env(),
+        handed_env: [selection.handed_env(), stamp.handed_env()].concat(),
         beat_source: Some(&progress),
         hold_sink: Some(&folding),
         containment: session_containment(),
@@ -1645,8 +1747,9 @@ fn declared_unit_branches(workflows: &[&config::Workflow]) -> std::collections::
 }
 
 /// Remove the terminal worktrees under `root` (integrated units, review scaffolding) that an
-/// earlier run left, sparing every unit still live in the current run, any branch whose latest
-/// spawn is still in flight and the dirty tree of a unit a stage of `workflows` declares
+/// earlier run left, sparing every unit still live in the own run of the clone `clone` names
+/// ([`runscope::read::read_own_run`]), whatever another clone has started since, any branch whose
+/// latest spawn is still in flight and the dirty tree of a unit a stage of `workflows` declares
 /// ([`rigger::worktree::sweep_terminal`], [`declared_unit_branches`]). An unreadable stream skips
 /// the sweep ([`live_branches_for_sweep`]), since liveness may be under- but never over-determined.
 /// Best-effort: a failure warns and never blocks the run.
@@ -1656,22 +1759,19 @@ fn sweep_terminal_at_start(
     root: &str,
     workflows: &[&config::Workflow],
     store: &dyn EventStore,
+    clone: &Stamp,
 ) {
-    let Some(live_branches) =
-        live_branches_for_sweep(runscope::read::read_run(store, conductor::STREAM))
-    else {
+    let own = runscope::read::read_own_run(store, conductor::STREAM, clone);
+    let Some(live_branches) = live_branches_for_sweep(&own) else {
         return;
     };
-    let fence_events = runscope::read::read_current_run(store, conductor::STREAM)
-        .map(|(run, _)| run)
-        .unwrap_or_default();
     match rigger::worktree::sweep_terminal(
         repo,
         root,
         run_branch,
         &live_branches,
         &declared_unit_branches(workflows),
-        &fence_events,
+        &own.unwrap_or_default(),
     ) {
         Ok(0) => {}
         Ok(n) => stderr_line(&format!(
@@ -1681,7 +1781,8 @@ fn sweep_terminal_at_start(
     }
 }
 
-/// Reclaim the scratch under `root` no live unit of the current run owns: an earlier run's
+/// Reclaim the scratch under `root` no live unit owns of the run driven, the own run of the clone
+/// `clone` names ([`runscope::read::read_own_run`]): an earlier run's
 /// stranded worktree or build cache, or a cache an agent wrote outside its assigned path
 /// ([`reclaim_orphan_scratch`]); the shared areas a running spawn may write into are spared, and
 /// so is the dirty tree of a unit a stage of `workflows` declares ([`declared_unit_branches`],
@@ -1692,9 +1793,10 @@ fn sweep_terminal_at_start(
 /// names ([`reap_dead_run_branch`]) and its line, when it has one, is said; a listing git refuses
 /// is one line and judges nothing. Each store read is made once, at its first use: every run's
 /// lifecycle before the first branch is judged, and the last-run read (every run's events but
-/// perception, with the episodes `rigger reset --runs` moved beside the log at `db` merged back,
-/// [`with_archived_episodes`] under `selection`) when a branch first reaches the arm that reads
-/// it, so a start with no unheld unit branch reads no more than `read_run` does. Best-effort: a
+/// perception, with the episodes `rigger reset --runs` moved beside the log merged back by
+/// `archived`, [`with_archived_episodes`] over that log) when a branch first reaches the arm that
+/// reads it, so a start with no unheld unit branch reads its own run alone. Of each, the records
+/// of another clone are left out ([`runscope::stamp::is_from`]). Best-effort: a
 /// failure warns and never blocks the run. `say` takes every line this sweep gives, in the order
 /// it gives them: the trees it keeps, its summary and its branch decisions.
 fn reclaim_orphans_at_start(
@@ -1702,15 +1804,19 @@ fn reclaim_orphans_at_start(
     root: &str,
     workflows: &[&config::Workflow],
     store: &dyn EventStore,
-    db: &str,
-    selection: &StoreSelection,
+    clone: &Stamp,
+    archived: &dyn Fn(Vec<Event>) -> Result<Vec<Event>, Box<dyn std::error::Error>>,
     say: &mut dyn FnMut(&str),
 ) {
-    match runscope::read::read_run(store, conductor::STREAM) {
-        Ok(events) => {
+    let of_this_clone = |mut events: Vec<Event>| {
+        events.retain(|e| runscope::stamp::is_from(e, clone.clone_id()));
+        events
+    };
+    match runscope::read::read_own_run(store, conductor::STREAM, clone) {
+        Ok(own) => {
             let declared = declared_unit_branches(workflows);
             let removed =
-                reclaim_orphan_scratch(repo, root, &current_run_units(&events), &declared, say);
+                reclaim_orphan_scratch(repo, root, &current_run_units(&own), &declared, say);
             if removed > 0 {
                 say(&format!(
                     "rigger run: reclaimed {removed} orphaned scratch entr{} under {root}",
@@ -1724,11 +1830,13 @@ fn reclaim_orphans_at_start(
                 Ok(branches)
             });
             let lifecycle = std::cell::LazyCell::new(|| {
-                store.read_stream_typed(
-                    conductor::STREAM,
-                    0,
-                    TypeSelection::Only(&runscope::read::ADOPTION_TYPES),
-                )
+                store
+                    .read_stream_typed(
+                        conductor::STREAM,
+                        0,
+                        TypeSelection::Only(&runscope::read::ADOPTION_TYPES),
+                    )
+                    .map(of_this_clone)
             });
             let history = std::cell::LazyCell::new(|| {
                 let live = store
@@ -1738,14 +1846,14 @@ fn reclaim_orphans_at_start(
                         TypeSelection::Except(&rigger::retention::PERCEPTION_TYPES),
                     )
                     .map_err(|e| e.to_string())?;
-                with_archived_episodes(db, selection, live).map_err(|e| e.to_string())
+                archived(live).map(of_this_clone).map_err(|e| e.to_string())
             });
             match unheld {
                 Ok(unheld) => {
                     for (branch, tip) in &unheld {
-                        if let Some(line) =
-                            reap_dead_run_branch(repo, branch, tip, &lifecycle, &history, &declared)
-                        {
+                        if let Some(line) = reap_dead_run_branch(
+                            repo, branch, tip, &own, &lifecycle, &history, &declared,
+                        ) {
                             say(&line);
                         }
                     }
@@ -1778,7 +1886,8 @@ fn ended_held(command: &str, run: &str, hold: Option<&ledger::Hold>, ended: &str
 /// caller hands `critique`, naming its own command).
 /// When `--fresh` is set it appends a new pinned `RunStarted` for `criteria` so the run starts
 /// a clean slice even if the latest run already matches (which `ensure_started` would adopt),
-/// printing the new run id. It then enforces the definition pin ([`enforce_definition_pin`]):
+/// printing the new run id, and refuses where another clone's live run builds the item
+/// ([`built_elsewhere`]). It then enforces the definition pin ([`enforce_definition_pin`]):
 /// a drifted live-run definition HALTS loudly unless `--rebase-definition` records the
 /// supersession and continues, and a run whose recorded spec names another item is refused
 /// (spec 165). A fresh or unchanged run continues silently.
@@ -1794,8 +1903,8 @@ fn ended_held(command: &str, run: &str, hold: Option<&ledger::Hold>, ended: &str
 /// live re-resolution. Persisted only on a mint, exactly like `base`; `""` from a repo-less path
 /// leaves the checkin stage (which never runs without a real repo anyway) nothing to diff.
 ///
-/// `tree` is the item's tree that anchor answered, which the refusal of another item's run and
-/// the halt on drift name; `""` from a repo-less path, which drives no item.
+/// `tree` is the item's tree that anchor answered, which the refusals of another item's run and of
+/// an item built elsewhere and the halt on drift name; `""` from a repo-less path, which drives no item.
 ///
 /// `--adopt <run>` was checked before this ([`refuse_an_adoption_it_cannot_make`]). It returns the
 /// id of the run it began or adopted.
@@ -1821,17 +1930,18 @@ fn fresh_run_if_requested(
             ));
         }
     }
-    critique.refuse_unless_clean(parsed.spec.as_deref(), criteria, parsed.fresh)?;
+    critique.refuse_unless_clean(store, parsed.spec.as_deref(), criteria, parsed.fresh)?;
     let definition = definition_hash(&critique.project.to_string_lossy(), critique.helpers)?;
     if parsed.fresh {
-        let run = runscope_store::start_fresh(
+        let run = runscope_store::begin(
             store,
             criteria,
             &definition,
             base,
             base_tip,
             parsed.spec.as_deref().unwrap_or(""),
-        )?;
+        )?
+        .map_err(|other| built_elsewhere(&other, base_tip, tree))?;
         println!("rigger: --fresh: began a new run {run} (the prior run stays in the log)");
     }
     enforce_definition_pin(store, criteria, &definition, parsed, base, base_tip, tree)
@@ -1870,7 +1980,8 @@ struct AdoptionSite<'a> {
 /// as it stands: the item's tree off the item ([`refuse_unless_on_branch`]), a start that would
 /// adopt another run or mint one ([`refuse_unless_adopting`]), a run already done, or, in a
 /// repository, a run whose recorded spec names another item (spec 165). The desk's own branch
-/// bounds nothing. It reads the run store as the run opens it later and writes nothing.
+/// bounds nothing. It reads the run store as the run opens it later, this clone's
+/// ([`clone_stamp`]), so the runs it judges are this clone's, and writes nothing.
 fn refuse_an_adoption_it_cannot_make(
     at: &AdoptionSite,
     criteria: &[String],
@@ -1886,8 +1997,9 @@ fn refuse_an_adoption_it_cannot_make(
             "changed nothing",
         )?;
     }
-    let backend = resolve_store(at.selection, &at.loc.file("events.db"))?;
-    let store = Namespaced::new(backend.as_ref(), &at.loc.identity_in(at.site)?);
+    let backend = resolve_store(at.selection, &at.loc.record())?;
+    let store = Namespaced::new(backend.as_ref(), &at.loc.identity_in(at.site)?)
+        .stamped(Some(clone_stamp(at.loc)));
     refuse_unless_adopting(&store, criteria, by_spec, wanted, command)?;
     let (events, _) = runscope::read::read_current_run(&store, conductor::STREAM)?;
     let state = ledger::project(&events)?;
@@ -1898,7 +2010,7 @@ fn refuse_an_adoption_it_cannot_make(
         )
         .into());
     }
-    let recorded = ledger::item_branch(&ledger::spec_stem(&state.spec_path));
+    let recorded = ledger::item_of(&state.spec_path);
     if !at.run_branch.is_empty() && recorded != at.run_branch {
         return Err(format!(
             "{command}: --adopt {wanted}: run {wanted} drives the item {recorded:?}, not the item \
@@ -1912,9 +2024,9 @@ fn refuse_an_adoption_it_cannot_make(
 }
 
 /// Refuse a `command` start with `--adopt <wanted>` unless the mint decision
-/// ([`runscope::adopted_run`] over the run stream's [`runscope::MINT_DECISION_TYPES`] events, as
-/// the store's own adopt-or-mint asks it for `criteria`, `by_spec` naming whether the start names
-/// a spec) adopts that very run. It writes nothing.
+/// ([`runscope::adopted_run`] over the [`runscope::MINT_DECISION_TYPES`] events of the own run of
+/// `store`'s clone, as the store's own adopt-or-mint asks it for `criteria`, `by_spec` naming
+/// whether the start names a spec) adopts that very run. It writes nothing.
 fn refuse_unless_adopting(
     store: &dyn EventStore,
     criteria: &[String],
@@ -1922,11 +2034,8 @@ fn refuse_unless_adopting(
     wanted: &str,
     command: &str,
 ) -> Res {
-    let started = store.read_stream_typed(
-        conductor::STREAM,
-        0,
-        TypeSelection::Only(&runscope::MINT_DECISION_TYPES),
-    )?;
+    let types = &runscope::MINT_DECISION_TYPES;
+    let started = runscope::read::read_current_run_typed(store, conductor::STREAM, types)?;
     let would = match runscope::adopted_run(&started, criteria, false, by_spec) {
         Some(run) if run.run == wanted => return Ok(()),
         Some(run) => format!("adopt run {}", run.run),
@@ -1946,10 +2055,10 @@ fn refuse_unless_adopting(
 struct RunStartCritique<'a> {
     /// The invoking command: the prefix of the refusal and of the no-critic line.
     command: &'a str,
-    /// The selected backend, which the project store and the critique's own store
-    /// ([`critique_store`]) are both namespaced over.
+    /// The selected backend, which the critique's own store ([`critique_store`]) is namespaced
+    /// over.
     backend: &'a dyn EventStore,
-    /// The project identity both stores are namespaced by.
+    /// The project identity that store is namespaced by.
     identity: &'a str,
     /// The main checkout's workflow, whose critic ([`rigger::wave::critic_of`]) decides whether
     /// the refusal applies and holds the ceiling the critique's attempt count is held to, as
@@ -1973,23 +2082,25 @@ struct RunStartCritique<'a> {
 impl RunStartCritique<'_> {
     /// Refuse a command that would begin a new run on `spec` unless the critique of its text is
     /// clean - the one decision every CLI run start makes before it appends anything. A command
-    /// with no spec, and one that adopts the latest run ([`runscope::adopted_run`] over the run
-    /// stream's [`runscope::MINT_DECISION_TYPES`] events, `criteria` and `fresh`, as a command
-    /// naming its spec), proceeds. Under a workflow naming no
+    /// with no spec, and one that adopts the latest run of `store`'s clone
+    /// ([`runscope::adopted_run`] over that run's [`runscope::MINT_DECISION_TYPES`] events,
+    /// `criteria` and `fresh`, as a command naming its spec), proceeds. Under a workflow naming no
     /// critic a new run proceeds after one line on stderr saying so. Otherwise a spec outside the
     /// repository is refused as not critiqued, and one inside it proceeds only while its critique
     /// is clean ([`Self::refusal`]); else the new run is refused in the shape that names, with the
     /// text [`new_run_refusal`] renders. It writes nothing.
-    fn refuse_unless_clean(&self, spec: Option<&str>, criteria: &[String], fresh: bool) -> Res {
+    fn refuse_unless_clean(
+        &self,
+        store: &dyn EventStore,
+        spec: Option<&str>,
+        criteria: &[String],
+        fresh: bool,
+    ) -> Res {
         let Some(spec) = spec else {
             return Ok(());
         };
-        let project = Namespaced::new(self.backend, self.identity);
-        let started = project.read_stream_typed(
-            conductor::STREAM,
-            0,
-            TypeSelection::Only(&runscope::MINT_DECISION_TYPES),
-        )?;
+        let types = &runscope::MINT_DECISION_TYPES;
+        let started = runscope::read::read_current_run_typed(store, conductor::STREAM, types)?;
         if runscope::adopted_run(&started, criteria, fresh, true).is_some() {
             return Ok(());
         }
@@ -2004,7 +2115,7 @@ impl RunStartCritique<'_> {
             return Ok(());
         };
         let refusal = match &path {
-            Some(path) => self.refusal(&project, path, &critic)?,
+            Some(path) => self.refusal(store, path, &critic)?,
             None => Some(NewRunRefusal::Outside),
         };
         match refusal {
@@ -3147,6 +3258,96 @@ mod tests {
         }
     }
 
+    /// EACH CLOSE IS WHOSE THE LAUNCH IT CLOSES IS (spec 215): a start that closes the launches two
+    /// runs and a critique left open closes each as whose its open record says it is, and one whose
+    /// record says nobody as the starter's.
+    #[test]
+    fn a_reconciliation_closes_each_launch_as_whose_its_open_record_says() {
+        use rigger::progress::SpawnLaunched;
+        use rigger::run::stamp::STAMPS;
+        let backend = Store::open(":memory:").unwrap();
+        let by =
+            |clone: &str, name: &str| Some(Stamp::of_clone(clone, "host", Some(name.to_string())));
+        let over = |stamp| Namespaced::new(&backend, "p").stamped(stamp);
+        // (the run, who launched it, whose its close is)
+        let rows = [
+            ("critique-1", by("/work/b", "team"), ["/work/b", "team"]),
+            ("run-a", by("/work/a", "engine"), ["/work/a", "engine"]),
+            ("run-b", by("/work/a", "max"), ["/work/a", "max"]),
+            ("run-old", None, ["/work/a", "console"]),
+        ];
+        for (run, launcher, _) in rows.clone() {
+            let open = SpawnLaunched {
+                spawn: "u/implementer#0".into(),
+                ..SpawnLaunched::default()
+            };
+            rigger::progress_store::record_launch(&over(launcher), run, &open).unwrap();
+        }
+
+        let progress = over(by("/work/a", "console"));
+        reconcile_open_launches(&progress, None, &|_, _| {}).unwrap();
+
+        for (run, _, [clone, name]) in rows {
+            let close = progress::read_run(&progress, run).unwrap().pop().unwrap();
+            let launch: SpawnLaunched = close.decode().unwrap();
+            assert_eq!(launch.ended.as_deref(), Some(progress::ENDED_INTERRUPTED));
+            let says = STAMPS.map(|(key, _)| close.meta.get(key).map(String::as_str));
+            assert_eq!(says, [run, clone, "host", name].map(Some), "{run}");
+        }
+    }
+
+    /// WHOSE A SCRATCH ROOT IS (spec 215): given what a root's claim says, when this clone claims it, then
+    /// it is refused only where the claim names another clone that may stand, and is this clone's
+    /// after, or stands as it was where it is refused; a project with no scratch root claims none.
+    #[test]
+    fn a_scratch_root_is_claimed_unless_another_clone_that_may_stand_claimed_it() {
+        let [here, other] = [(); 2].map(|()| tempfile::tempdir().unwrap());
+        let path = |dir: &Path| canonical_or_spelled(dir).to_string_lossy().into_owned();
+        let host = rigger_process::host::host_name();
+        let renamed = format!("was-{host}");
+        let claim = |clone: &str, on: &str| serde_json::to_string(&(clone, on)).unwrap();
+        let gone = path(&other.path().join("gone"));
+        let ours = claim(&path(here.path()), &host);
+        let rows = [
+            ("nobody's", None, true),
+            ("this clone's", Some(ours.clone()), true),
+            (
+                "this clone's under the machine's old name",
+                Some(claim(&path(here.path()), &renamed)),
+                true,
+            ),
+            (
+                "another clone's that stands",
+                Some(claim(&path(other.path()), &host)),
+                false,
+            ),
+            (
+                "a clone's that is gone from this machine",
+                Some(claim(&gone, &host)),
+                true,
+            ),
+            (
+                "a clone's on another machine",
+                Some(claim(&gone, &renamed)),
+                false,
+            ),
+            ("cut short", Some(ours[..ours.len() - 1].to_string()), true),
+        ];
+        for (case, claimed, taken) in rows {
+            let root = tempfile::tempdir().unwrap();
+            let file = root.path().join(SCRATCH_CLAIM);
+            if let Some(claimed) = &claimed {
+                std::fs::write(&file, claimed).unwrap();
+            }
+            let scratch = root.path().to_str();
+            let answer = claim_scratch_root(here.path(), scratch, "rigger run");
+            assert_eq!(answer.is_ok(), taken, "{case}: {answer:?}");
+            let left = if taken { Some(ours.clone()) } else { claimed };
+            assert_eq!(std::fs::read_to_string(&file).ok(), left, "{case}");
+        }
+        claim_scratch_root(here.path(), None, "rigger run").unwrap();
+    }
+
     /// Each reader handed the item `item-x` names `item-x`: `anchor_run_branch` puts `item-x` in
     /// its `item_tree_name` tree under the scratch root it is handed and answers that tree, the
     /// desk's branch as before and no `rigger-run` branch made; and an adoption handed a tree on a
@@ -3258,17 +3459,9 @@ mod tests {
         std::fs::remove_file(prunable.join(".git")).unwrap();
         let store = Store::open(":memory:").unwrap();
         let workflow = config::Workflow::default();
-        let log = root.join("events.db");
-        sweep_terminal_at_start(repo, RUN_BRANCH, repo, &[&workflow], &store);
-        reclaim_orphans_at_start(
-            repo,
-            repo,
-            &[&workflow],
-            &store,
-            log.to_str().unwrap(),
-            &StoreSelection::Sqlite,
-            &mut |_| {},
-        );
+        let clone = Stamp::of_clone(repo, "host", None);
+        sweep_terminal_at_start(repo, RUN_BRANCH, repo, &[&workflow], &store, &clone);
+        reclaim_orphans_at_start(repo, repo, &[&workflow], &store, &clone, &Ok, &mut |_| {});
         let listed = git_out(&root, &["worktree", "list", "--porcelain"]);
         let registered = |dir: &std::path::Path| {
             listed
@@ -3286,6 +3479,79 @@ mod tests {
         );
     }
 
+    /// THE RUN-START SWEEPS SPARE THIS CLONE'S LIVE UNITS, whatever another clone has started since on
+    /// the record they share: the merged, clean tree of a unit at work in this clone's own run stays
+    /// and one whose name only the other clone's run has at work goes, while on a record from before
+    /// the stamps the newest run's units are the live ones.
+    #[test]
+    fn the_run_start_sweeps_spare_the_live_units_of_this_clones_own_run() {
+        use crate::test_support::{ev, init_repo, run_started};
+        use rigger::eventstore::{EventStore, ExpectedRevision};
+        let ours = Stamp::of_clone("/work/ours", "host", None);
+        let theirs = Stamp::of_clone("/work/theirs", "host", None);
+        let at_work = |run: &str, unit: &str| {
+            let started = format!(r#"{{"id":"{unit}","branch":"rigger/u/{unit}"}}"#);
+            [run_started(run, &[]), ev("UnitStarted", &started)]
+        };
+        let by = |clone: &Stamp, run: &str, unit: &str| {
+            at_work(run, unit).map(|e| clone.of_run(run, &[]).mark(e))
+        };
+        // (the case, the record, the unit whose tree stays)
+        let rows = [
+            (
+                "another clone's run started since",
+                [by(&ours, "ours", "u1"), by(&theirs, "theirs", "u2")].concat(),
+                "u1",
+            ),
+            (
+                "a record from before the stamps",
+                [at_work("r0", "u1"), at_work("r1", "u2")].concat(),
+                "u2",
+            ),
+        ];
+        for (case, record, stays) in rows {
+            type Sweep<'a> = &'a dyn Fn(&str, &dyn EventStore);
+            let sweeps: [(&str, Sweep); 2] = [
+                ("the terminal sweep", &|repo, store| {
+                    let workflow = config::Workflow::default();
+                    sweep_terminal_at_start(repo, RUN_BRANCH, repo, &[&workflow], store, &ours)
+                }),
+                ("the orphan sweep", &|repo, store| {
+                    let workflow = config::Workflow::default();
+                    let say = &mut |_: &str| {};
+                    reclaim_orphans_at_start(repo, repo, &[&workflow], store, &ours, &Ok, say)
+                }),
+            ];
+            for (name, sweep) in sweeps {
+                let tmp = tempfile::tempdir().unwrap();
+                let root = tmp.path().canonicalize().unwrap();
+                init_repo(&root);
+                let repo = root.to_str().unwrap();
+                crate::test_support::git_ok(&root, &["checkout", "-q", "-b", RUN_BRANCH]);
+                let trees = ["u1", "u2"].map(|unit| {
+                    let dir = root.join(format!("rigger-wt-{unit}"));
+                    let branch = format!("rigger/u/{unit}");
+                    let at = dir.to_str().unwrap();
+                    rigger::worktree::Worktree::create(repo, at, &branch, "").unwrap();
+                    (unit, dir)
+                });
+                let store = Store::open(":memory:").unwrap();
+                store
+                    .append(conductor::STREAM, ExpectedRevision::Any, &record)
+                    .unwrap();
+
+                sweep(repo, &store);
+
+                let left: Vec<&str> = trees
+                    .iter()
+                    .filter(|(_, dir)| dir.exists())
+                    .map(|(unit, _)| *unit)
+                    .collect();
+                assert_eq!(left, [stays], "{case}: {name}");
+            }
+        }
+    }
+
     /// The run-start orphan sweep says every line it gives through the sink it is handed, in the
     /// order it gives them: the line keeping a tree git has on an item branch, then the count of
     /// what it reclaimed.
@@ -3301,15 +3567,14 @@ mod tests {
             .unwrap();
         std::fs::create_dir(root.join("rigger-wt-dead")).unwrap();
         let store = Store::open(":memory:").unwrap();
-        let log = root.join("events.db");
         let mut lines = Vec::new();
         reclaim_orphans_at_start(
             repo,
             repo,
             &[&config::Workflow::default()],
             &store,
-            log.to_str().unwrap(),
-            &StoreSelection::Sqlite,
+            &Stamp::of_clone(repo, "host", None),
+            &Ok,
             &mut |line| lines.push(line.to_string()),
         );
         assert_eq!(
@@ -3335,8 +3600,9 @@ mod tests {
     /// branches going to a last run are each judged, in name order whichever started first,
     /// on that one read of each kind. A deletion git refuses keeps the branch, a branch
     /// another tree holds is not judged, a repository with no unheld unit branch is read no
-    /// further than `read_run` reads it, and a directory holding no repository says the one
-    /// line that nothing was judged.
+    /// further than `read_own_run` reads it, and a directory holding no repository says the one
+    /// line that nothing was judged. Another clone's runs on the record say nothing of this one's
+    /// branches: not which run started a branch, nor whether its item's last run is done.
     #[test]
     fn the_orphan_sweep_reaps_a_dead_runs_unit_branch_with_its_stranded_tree() {
         use crate::test_support::{
@@ -3365,6 +3631,14 @@ mod tests {
             Escalated(&'static str),
             /// The `DagRecorded` owing the units.
             Owes(&'static [&'static str]),
+            /// The event as the run named recorded it in this clone.
+            Ours(&'static str, &'static Ev),
+            /// The event as the run `theirs` of another clone on the record recorded it.
+            Theirs(&'static Ev),
+        }
+        /// This clone, and another sharing its record.
+        fn clones() -> [Stamp; 2] {
+            ["/work/ours", "/work/theirs"].map(|clone| Stamp::of_clone(clone, "host", None))
         }
         impl Ev {
             fn event(self) -> Event {
@@ -3397,6 +3671,8 @@ mod tests {
                         })
                         .unwrap(),
                     ),
+                    Ev::Ours(run, ev) => clones()[0].of_run(run, &[]).mark(ev.event()),
+                    Ev::Theirs(ev) => clones()[1].of_run("theirs", &[]).mark(ev.event()),
                 }
             }
         }
@@ -3440,7 +3716,7 @@ mod tests {
             /// The one line that no unit branch was judged, in git's words.
             NotJudged,
         }
-        /// A store read the sweep makes beyond `read_run`'s.
+        /// A store read the sweep makes beyond `read_own_run`'s.
         #[derive(Clone, Copy)]
         enum Read {
             /// Every run's lifecycle events, by type.
@@ -3467,7 +3743,7 @@ mod tests {
             /// `{tip}` is the branch's tip, `{unreadable}` the error of an archive that is no
             /// database, `{refused}` git's words and `{restore}` [`RESTORE`].
             said: Said,
-            /// The reads made beyond `read_run`'s, in order.
+            /// The reads made beyond `read_own_run`'s, in order.
             reads: &'static [Read],
         }
         /// An unlanded branch in a listed tree, of which nothing is said and nothing read.
@@ -3661,6 +3937,62 @@ mod tests {
                 ..ROW
             },
             Row {
+                name:
+                    "a branch of this clone's own run, another clone's done since with a unit of \
+                       the same name",
+                events: &[
+                    Ev::Ours("r1", &NEW_RUN),
+                    Ev::Ours("r1", &START),
+                    Ev::Ours("r1", &Ev::Escalated("u1")),
+                    Ev::Theirs(&Ev::Run("theirs", GONE, BASE)),
+                    Ev::Theirs(&START),
+                    Ev::Theirs(&LANDED),
+                ],
+                reads: LIFECYCLE,
+                ..ROW
+            },
+            Row {
+                name: "an earlier run's branch, another clone's later run of that spec done",
+                events: &[
+                    Ev::Ours("r0", &OLD_RUN),
+                    Ev::Ours("r0", &START),
+                    Ev::Theirs(&Ev::Run("theirs", OLD, BASE)),
+                    Ev::Theirs(&Ev::Started("u2")),
+                    Ev::Theirs(&Ev::Integrated("u2")),
+                    Ev::Ours("r1", &NEW_RUN),
+                ],
+                said: Said::Kept(NOT_DONE),
+                reads: HISTORY,
+                ..ROW
+            },
+            Row {
+                name:
+                    "an earlier run's branch, done among another clone's unfinished run's records",
+                events: &[
+                    Ev::Ours("r0", &GONE_RUN),
+                    Ev::Theirs(&Ev::Run("theirs", OLD, BASE)),
+                    Ev::Ours("r0", &START),
+                    Ev::Theirs(&START),
+                    Ev::Ours("r0", &LANDED),
+                    Ev::Ours("r1", &NEW_RUN),
+                ],
+                said: Said::Deleted(GONE_AND_DONE),
+                reads: HISTORY,
+                ..ROW
+            },
+            Row {
+                name: "a branch only another clone's unit of the same name is recorded for",
+                events: &[
+                    Ev::Theirs(&Ev::Run("theirs", GONE, BASE)),
+                    Ev::Theirs(&START),
+                    Ev::Theirs(&LANDED),
+                    Ev::Ours("r1", &NEW_RUN),
+                ],
+                said: Said::Kept(NO_UNIT_START_RECORDS_IT),
+                reads: LIFECYCLE,
+                ..ROW
+            },
+            Row {
                 name: "a branch another tree still has checked out",
                 events: &[OLD_RUN, START, NEW_RUN],
                 tree: Tree::AlsoElsewhere,
@@ -3766,7 +4098,12 @@ mod tests {
                         .unwrap()
                         .position;
                     let moved = backend
-                        .archive_episodes(archive.to_str().unwrap(), "proj", conductor::STREAM, cut)
+                        .archive_episodes(
+                            archive.to_str().unwrap(),
+                            "proj",
+                            conductor::STREAM,
+                            &(0..cut).collect::<Vec<_>>(),
+                        )
                         .unwrap();
                     assert_eq!(
                         (moved.moved, moved.due),
@@ -3783,8 +4120,8 @@ mod tests {
                     .stages
                     .insert("u1".to_string(), config::Stage::default());
             }
-            let read_run_alone = ReadCountingStore::new(&store);
-            runscope::read::read_run(&read_run_alone, conductor::STREAM).unwrap();
+            let own_run_alone = ReadCountingStore::new(&store);
+            runscope::read::read_own_run(&own_run_alone, conductor::STREAM, &clones()[0]).unwrap();
             if row.ref_locked {
                 write_file(&root.join(".git/refs/heads/rigger/u/u1.lock"), b"");
             }
@@ -3796,8 +4133,10 @@ mod tests {
                 repo,
                 &[&workflow],
                 &counted,
-                log.to_str().unwrap(),
-                &StoreSelection::Sqlite,
+                &clones()[0],
+                &|live| {
+                    with_archived_episodes(log.to_str().unwrap(), &StoreSelection::Sqlite, live)
+                },
                 &mut |line| lines.push(line.to_string()),
             );
 
@@ -3867,7 +4206,7 @@ mod tests {
                         .chain(beside)
                         .chain(said)
                         .collect::<Vec<_>>(),
-                    uncounted(read_run_alone.reads())
+                    uncounted(own_run_alone.reads())
                         .into_iter()
                         .chain(beyond)
                         .collect::<Vec<_>>()

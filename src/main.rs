@@ -218,12 +218,13 @@ re-parks its implementer there. Refuses, recording\n                            
 nothing, when the unit is not escalated or its branch\n                              \
 is gone; a speculation group re-enters on fresh lane\n                              \
 worktrees, so its deleted branches are no refusal\n  \
-rigger hold --reason <text> hold the current run for the operator, the text its\n                              \
-reason: no probe ends this hold; `rigger release`, a\n                              \
-new run, or `rigger run` reaching done does. Refuses,\n                              \
-recording nothing, when no run is live\n  \
-rigger release              end the current run's hold, whichever writer declared\n                              \
-it; with no hold open it records nothing and says so\n  \
+rigger hold --reason <text> hold this clone's current run for the operator, the\n                              \
+text its reason: no probe ends this hold; `rigger\n                              \
+release`, a new run, or `rigger run` reaching done\n                              \
+does. Refuses, recording nothing, when no run is live\n  \
+rigger release              end the hold of this clone's current run, whichever\n                              \
+writer declared it; with no hold open it records nothing\n                              \
+and says so\n  \
 rigger graph --lookup <term>... answer each term from the graph, your tree and its prose\n  \
 rigger graph --around <id>  print the context subgraph around a node\n  \
 rigger graph --show <entity> print an entity's definition site + line-numbered body\n                              \
@@ -234,10 +235,12 @@ rigger graph communities    print the code store's coupling communities, read-on
 [--resolution <r>]          (stored at the default r=1.0; any other r is computed)\n  \
 rigger graph concepts       print the code store's intent-layer concepts, read-only\n                              \
 [--resolution <r>]          (stored at the default r=1.0; any other r is computed)\n  \
-rigger stats                print the run's operator metrics: first-pass yield,\n                              \
-per-gate remediation counts, escalation rate, and\n                              \
-review approve/reject counts. --canary reports the\n                              \
-latest canary run's judge-the-judges recall scorecard\n  \
+rigger stats                print the operator metrics of this clone's own run:\n                              \
+first-pass yield, per-gate remediation counts,\n                              \
+escalation rate, and review approve/reject counts.\n                              \
+--all reports every run on the record. --canary\n                              \
+reports the latest canary run's judge-the-judges\n                              \
+recall scorecard\n  \
 rigger canary               run the review panel against the seeded-defect corpus\n            \
 [--corpus <dir>]         (default ./canaries) and score per-tier catch rate,\n                              \
 adjudicator correctness, and verdict stability under\n                              \
@@ -261,12 +264,14 @@ isolated scratch namespace, and print the stats diff\n                          
 vs the recorded baseline. Never writes the real run\n                              \
 stream - past runs become a regression corpus for a\n                              \
 config edit (\"did that change regress first-pass yield?\")\n  \
-rigger status [--json|--line] present the live per-agent view of the current run: for\n                              \
-each in-flight agent, what it is doing (latest progress),\n                              \
+rigger status [--json|--line] present the live per-agent view of this clone's\n                              \
+current run, the newest it started: for each in-flight\n                              \
+agent, what it is doing (latest progress),\n                              \
 its heartbeat age, and how long since its last store event\n                              \
 (the blackout). --json prints the dash machine shape;\n                              \
 --line prints only the one-line statusline (the same line\n                              \
-`rigger setup` registers as the editor's status bar)\n  \
+`rigger setup` registers as the editor's status bar), with\n                              \
+the record a clone set to another than its own reads\n  \
 rigger dash [--port <n>]    serve the read-only observability page on 127.0.0.1\n                              \
 (default port 7420) with live past/present/future views;\n                              \
 --export <path> writes the equivalent static snapshot\n  \
@@ -326,18 +331,18 @@ obligation overdue, never a question\n                              \
 alone\n  \
 rigger reset --runs         drop every superseded / dead run's decisions and\n                              \
 findings from the context graph, keeping every lesson and\n                              \
-the active run's own decisions/findings. Sheds dead-run\n                              \
+those of each clone's newest run. Sheds dead-run\n                              \
 grounding noise without wiping the store: its prune\n                              \
 deletes no event. reset itself does write the log once,\n                              \
 on a store still under the legacy basename namespace: the\n                              \
 one-time identity migration renames those streams and\n                              \
 records one DecisionMade before either mode prunes. When\n                              \
 no driver is alive and every spawn of the run has ended\n                              \
-on a real result, it also closes the current run's units\n                              \
-whose branch work is landed on its run's item, appending the\n                              \
-UnitIntegrated a hand landing never recorded; a dead run's\n                              \
-hung spawn (answered only by its liveness fault)\n                              \
-keeps them open and is named with its remedy,\n                              \
+on a real result, it also closes the units of this clone's\n                              \
+own run whose branch work is landed on its run's item,\n                              \
+appending the UnitIntegrated a hand landing never\n                              \
+recorded; a dead run's hung spawn (answered only by its\n                              \
+liveness fault) keeps them open and is named with its remedy,\n                              \
 `rigger result <id>`. The item is checked out in its tree\n                              \
 under the scratch root, which `git worktree list` names,\n                              \
 where a hand landing merges the unit without squashing\n                              \
@@ -345,8 +350,9 @@ where a hand landing merges the unit without squashing\n                        
 reset prints and removes what a session's keeper left\n                              \
 running (`.rigger/keeper.out`).\n                              \
 With no driver alive, on the embedded store, it moves\n                              \
-the log's episodic rows of every run before the current\n                              \
-one to .rigger/episodes.db and reclaims the space they\n                              \
+the log's episodic rows of every ended run, each but the\n                              \
+newest of a clone that still stands, to\n                              \
+.rigger/episodes.db and reclaims the space they\n                              \
 held; rigger never deletes that file, so delete it,\n                              \
 with its -wal and -shm, once you no longer want those\n                              \
 runs' mechanics. With no driver alive, it also deletes\n                              \
@@ -371,11 +377,13 @@ facts memo (a cache reads refill); a refused --derived\n                        
 removes nothing.\n                              \
 Every other event survives;\n                              \
 composes with --runs (each sheds its own accumulation).\n                              \
-Refuses while the run is live (a held step lock, an\n                              \
-in-flight spawn's marker inside its wall-clock bound,\n                              \
-or a driver registration's heartbeat inside the idle\n                              \
-window), naming what is live (a dead driver's run is\n                              \
-not): the delete\n                              \
+Refuses while a driver is at work here (a held step\n                              \
+lock, an in-flight spawn's marker inside its wall-clock\n                              \
+bound, or a driver registration's heartbeat inside the\n                              \
+idle window) or any run on the record is live, its\n                              \
+driver alive or dead (until it is done, its clone starts\n                              \
+another or its clone is gone), naming what it found: the\n                              \
+delete\n                              \
 leaves revision gaps by design, and a stale writer can\n                              \
 reissue one and reorder the log - the corruption this\n                              \
 guard exists to prevent. --force-live skips the check\n                              \
@@ -444,11 +452,12 @@ rigger help [<command>]     print this text, or given a command, only its entry:
 one `rigger <command> --help` prints for each command\n                              \
 whose arguments are its own flags\n\n\
 run options:\n  \
---eventstore <sqlite|kurrentdb>  sqlite (default): embedded file in .rigger/;\n                                   \
+--eventstore <sqlite|kurrentdb>  sqlite (default): embedded file in .rigger/,\n                                   \
+or the one .rigger/store.conn names (`sqlite:<path>`);\n                                   \
 kurrentdb: shared server backend, always available\n  \
 --conn <url>                     KurrentDB connection url (or set KURRENTDB_CONN)\n  \
---fresh                          begin a NEW run even if the latest run matches this\n                                   \
-spec (which is otherwise adopted/resumed). The evented\n                                   \
+--fresh                          begin a NEW run even if this clone's latest run matches\n                                   \
+this spec (which is otherwise adopted/resumed). The evented\n                                   \
 restart for a run wedged in a terminal state (e.g. an\n                                   \
 escalated plan-critique) whose spec is unchanged; the\n                                   \
 prior run stays in the log as history and context\n  \
@@ -473,7 +482,8 @@ no relaunch is owed. Takes no other argument\n  \
 --adopt <run>                    adopt that run and no other: refuse, recording\n                                   \
 nothing, when the start would adopt another or begin a\n                                   \
 new one. What a relaunch after a driver died passes\n\n\
-storage and graph live in ./.rigger/ (per project, like .git/), scoped to the\n\
+storage and graph live in ./.rigger/ (per project, like .git/), the event log and its\n\
+archive where .rigger/store.conn names a local record, scoped to the\n\
 project identity so one backend can hold many projects without their data mixing.\n";
 
 fn usage() {

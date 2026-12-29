@@ -778,7 +778,7 @@ fn a_run_opened_again_shows_its_feed_from_the_start() {
 /// kept there, and never beside the latest run's.
 #[test]
 fn an_earlier_runs_feed_says_what_stands_of_the_archive() {
-    let gone = format!("The archive of earlier runs' checks, holds and plans (.rigger/{EPISODE_ARCHIVE}) is not there, so this shows what the log holds.");
+    let gone = format!("The archive of earlier runs' checks, holds and plans ({EPISODE_ARCHIVE}, beside the event log) is not there, so this shows what the log holds.");
     let broken =
         "The archive of earlier runs' checks, holds and plans could not be read: <b>why</b>";
     let unreadable = || Archive::Unreadable {

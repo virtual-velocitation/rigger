@@ -17,7 +17,7 @@ use rigger::lockfile::HeldLock;
 use rigger::run::{RunHeld, RunReleased, TYPE_RUN_HELD, TYPE_RUN_RELEASED};
 
 pub use super::fixtures::keyed;
-use super::fixtures::{dated_ago, run_held_event, OwnedChild, CLEAN_CRITIQUE};
+use super::fixtures::{dated_ago, run_held_event, OwnedChild, CLEAN_CRITIQUE, STAMPS};
 
 /// A throwaway project directory that is its own (commit-less) git repo, so the project
 /// identity the binary resolves for it is its basename, stable across every call a test makes.
@@ -134,6 +134,21 @@ pub fn temp_repoless_project() -> tempfile::TempDir {
 /// the state directory of a project rooted at `root`.
 pub fn rigger_file(root: &Path, name: &str) -> PathBuf {
     root.join(RIGGER_DIR).join(name)
+}
+
+/// Write `<root>/.rigger/store.conn`, the per-machine file that names the project's record, holding
+/// `conn` and nothing else: a server's connection string, or `sqlite:` and a local record's path.
+/// Owner-only (`0o600`) on Unix, so the warning over an exposed secret stays out of every case but
+/// its own test.
+pub fn write_store_conn(root: &Path, conn: &str) {
+    let path = rigger_file(root, "store.conn");
+    std::fs::write(&path, conn).expect("write store.conn");
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600))
+            .expect("lock store.conn to owner-only");
+    }
 }
 
 /// Place a DIRECTORY where `<root>/.rigger/store.conn` should be a file, so reading it as the secret
@@ -1219,6 +1234,50 @@ pub fn pin_identity(root: &Path, identity: &str) {
     std::fs::write(rigger_file(root, "project.id"), format!("{identity}\n")).unwrap();
 }
 
+/// The decision, finding and lesson node ids the `graph.db` of `root` holds, sorted.
+pub fn provenance_nodes(root: &Path) -> Vec<String> {
+    let graph = Projector::open(
+        rigger_file(root, "graph.db").to_str().unwrap(),
+        &run_stream_identity(root),
+    )
+    .unwrap();
+    let mut ids: Vec<String> = graph
+        .whole()
+        .unwrap()
+        .nodes
+        .into_iter()
+        .filter(|n| ["decision", "finding", "lesson"].contains(&n.kind.as_str()))
+        .map(|n| n.id)
+        .collect();
+    ids.sort();
+    ids
+}
+
+/// Replace the `graph.db` of `root` with an empty one, which owes its rebuild from the log.
+pub fn lose_graph(root: &Path) {
+    let graph_db = rigger_file(root, "graph.db");
+    std::fs::remove_file(&graph_db).unwrap();
+    drop(Projector::open(graph_db.to_str().unwrap(), &run_stream_identity(root)).unwrap());
+}
+
+/// The reset menu's `--runs` line counting `nodes` dead-run nodes and `edges` superseded edges.
+pub fn runs_prunable(nodes: usize, edges: usize) -> String {
+    format!(
+        "--runs: {nodes} dead-run node(s) and {edges} superseded edge(s) prunable from the context \
+         graph; rerun `rigger reset --runs` to reclaim them"
+    )
+}
+
+/// The `--runs` line of the `rigger reset` menu of `root`: what the context graph holds to prune.
+pub fn menus_runs_prune(root: &Path) -> String {
+    let (out, err, ok) = run_rigger(root, &["reset"]);
+    assert!(ok, "the reset menu answers; stdout: {out} stderr: {err}");
+    out.lines()
+        .find(|l| l.starts_with("--runs:"))
+        .unwrap_or_else(|| panic!("the menu names --runs; stdout: {out}"))
+        .to_string()
+}
+
 /// The fold rule a `graph.db` records (its `user_version`).
 pub fn user_version(db: &Path) -> i64 {
     super::fixtures::pragma_i64(db, "user_version")
@@ -1412,6 +1471,26 @@ pub fn idle_window_secs() -> u64 {
     rigger::registry::DEFAULT_IDLE_MS / 1000
 }
 
+/// The reason a live-writer refusal names one driver registration by, heartbeating inside the idle
+/// window.
+pub fn one_registration_reason() -> String {
+    format!(
+        "1 driver registration(s) for this project's store in the machine-global instance \
+         registry (spec 50) heartbeat within the last {}s - a `rigger run` may be \
+         advancing this run elsewhere on this machine",
+        idle_window_secs()
+    )
+}
+
+/// The line `rigger setup` ends its stderr with when it refuses a new rebuild beside a run live
+/// for `reasons`.
+pub fn live_run_refusal_line(reasons: &str) -> String {
+    refusal_line(&format!(
+        "rigger setup: refusing to rebuild graph.db while the run is live - {reasons}; \
+         stop the run's driver, run rigger setup, then relaunch the run by adoption"
+    ))
+}
+
 /// `f` over `root`'s own project namespace of its on-disk `.rigger/events.db` - the store the
 /// binary writes, opened through the same composition the binary opens it through.
 pub fn with_run_store<R>(root: &Path, f: impl FnOnce(&dyn EventStore) -> R) -> R {
@@ -1513,6 +1592,81 @@ pub fn read_run_events(root: &Path) -> Vec<Event> {
             .read_stream(rigger::conductor::STREAM, 0, Direction::Forward)
             .unwrap()
     })
+}
+
+/// Every event of `root`'s on-disk progress store, oldest first.
+pub fn progress_events(root: &Path) -> Vec<Event> {
+    with_store_file(root, "progress.db", |store| {
+        store.read_all(
+            0,
+            Direction::Forward,
+            &rigger::eventstore::Filter::default(),
+        )
+    })
+    .unwrap()
+}
+
+/// The variable an orchestrator names itself with.
+pub const ORCHESTRATOR: &str = "RIGGER_ORCHESTRATOR";
+
+/// What `event` says under each of [`STAMPS`], `None` where it says nothing.
+pub fn stamps(event: &Event) -> [Option<&str>; 4] {
+    STAMPS.map(|key| event.meta.get(key).map(String::as_str))
+}
+
+/// This machine's name, as its own tool gives it.
+pub fn this_host() -> String {
+    let out = Command::new("uname").arg("-n").output().unwrap();
+    String::from_utf8(out.stdout).unwrap().trim().to_string()
+}
+
+/// The clone that began each run `root`'s record holds and the spec it is a run of, in the order they
+/// began.
+pub fn run_starts(root: &Path) -> Vec<(String, String)> {
+    let events = read_run_events(root).into_iter();
+    let starts = events.filter(|event| event.type_ == rigger::run::TYPE_RUN_STARTED);
+    let of = |event: Event| {
+        let body: serde_json::Value = serde_json::from_slice(&event.data).unwrap();
+        let clone = event.meta["clone"].clone();
+        (clone, body["spec"].as_str().unwrap().to_string())
+    };
+    starts.map(of).collect()
+}
+
+/// What `start` answers for each of two starters, 0 and 1, let go at the same moment.
+pub fn two_at_once<T: Send>(start: impl Fn(usize) -> T + Sync) -> [T; 2] {
+    let together = std::sync::Barrier::new(2);
+    std::thread::scope(|scope| {
+        let at_once = [0, 1].map(|at| {
+            let (start, together) = (&start, &together);
+            scope.spawn(move || {
+                together.wait();
+                start(at)
+            })
+        });
+        at_once.map(|started| started.join().unwrap())
+    })
+}
+
+/// The refusal of `command` in the clone at `here` over the scratch root `scratch`, which the clone at
+/// `there` works under.
+pub fn scratch_of_another_clone(command: &str, here: &Path, there: &str, scratch: &Path) -> String {
+    let (host, root) = (this_host(), scratch.display());
+    refusal_line(&format!(
+        "{command}: refusing - the scratch root {root} is the one the clone {there} on {host} works \
+         under, and this is the clone {} on {host}: each would sweep the work of the other. Give \
+         this one a scratch root of its own, with RIGGER_TMPDIR or `defaults.workdir`, or remove \
+         {} once that clone uses another",
+        clone_at(here).0,
+        scratch.join("clone.lock").display()
+    ))
+}
+
+/// The clone at `root`: its full path, and its directory's name.
+pub fn clone_at(root: &Path) -> (String, String) {
+    let path = std::fs::canonicalize(root).unwrap();
+    let name = path.file_name().unwrap().to_str().unwrap().to_string();
+    (path.to_str().unwrap().to_string(), name)
 }
 
 /// When `root`'s on-disk run stream recorded the first event whose id is
@@ -3067,6 +3221,19 @@ stages:
     on_pass: merge
 "#,
 };
+
+/// Overwrite the worker agent's PROMPT body in the item's tree `tree` and commit it onto the
+/// item there (spec 13, unit 1), drifting the definition the run reads from what a prior
+/// `rigger run` pinned - the mid-campaign prompt edit that silently changes replay semantics,
+/// which pinning exists to catch.
+pub fn edit_worker_prompt(tree: &Path, new_body: &str) {
+    std::fs::write(
+        tree.join(".rigger").join("agents").join("worker.md"),
+        format!("---\nid: worker\nmodel: sonnet\ntools: [Read, Edit]\nisolation: none\n---\n{new_body}\n"),
+    )
+    .unwrap();
+    super::fixtures::commit_definitions(tree);
+}
 
 /// The escalating twin of [`REVIEWLESS_GIT_UNIT_WORKFLOW`]: the same shape, but its one gate
 /// always fails and `defaults.max_retries: 1` means `safety::remediate(1, 1)` escalates on the

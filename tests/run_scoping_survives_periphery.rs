@@ -147,8 +147,8 @@ fn a_prior_runs_recorded_lifecycle_keys_do_not_suppress_the_next_runs_own_emits(
          with"
     );
     let after_one = run_log(&store);
-    let first_started = keys_of(current_run(&after_one), TYPE_UNIT_STARTED);
-    let first_verdict = keys_of(current_run(&after_one), TYPE_GATE_VERDICT);
+    let first_started = keys_of(&current_run(&after_one), TYPE_UNIT_STARTED);
+    let first_verdict = keys_of(&current_run(&after_one), TYPE_GATE_VERDICT);
     assert_eq!(
         first_started.len(),
         1,
@@ -182,10 +182,10 @@ fn a_prior_runs_recorded_lifecycle_keys_do_not_suppress_the_next_runs_own_emits(
     ] {
         let key = &first_keys[0];
         assert!(
-            keys_of(second, type_).contains(key),
+            keys_of(&second, type_).contains(key),
             "a {type_} key recorded by a PRIOR run must not suppress this run's own keyed emit: \
              the second run emitted no {type_} under {key}; it recorded {:?}",
-            keys_of(second, type_)
+            keys_of(&second, type_)
         );
         assert_eq!(
             keys_of(&after_two, type_)

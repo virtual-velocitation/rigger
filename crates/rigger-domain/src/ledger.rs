@@ -703,6 +703,11 @@ pub fn item_branch(stem: &str) -> String {
     format!("{ITEM_BRANCHES}{stem}")
 }
 
+/// The item branch of the spec at `spec_path`: [`item_branch`] of its [`spec_stem`].
+pub fn item_of(spec_path: &str) -> String {
+    item_branch(&spec_stem(spec_path))
+}
+
 /// Whether the ref name `base` names an item, by name alone, whether or not it resolves: it
 /// starts with [`ITEM_BRANCHES`] or holds `/` followed by it, so `refs/heads/`, `heads/`,
 /// `origin/` and `refs/remotes/origin/` before an item's name all count. A run whose recorded
@@ -2410,7 +2415,7 @@ mod tests {
         };
         for (name, log, want) in cases {
             assert_eq!(
-                project(current_run(&log_of(log))).unwrap().hold,
+                project(&current_run(&log_of(log))).unwrap().hold,
                 want,
                 "{name}"
             );
