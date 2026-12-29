@@ -22,11 +22,12 @@ use common::cli::{
     assert_selected_server, assert_stopped_at_the_grounder, clone_at, declare_default,
     emit_decision, exported_state, failure_line, init_event_log, live_run_refusal_line,
     one_registration_reason, pin_identity, provenance_nodes, read_run_events, refusal_line,
-    rigger_file, run_on_arms_beside_with, run_payloads, run_rigger, run_rigger_envs,
-    run_rigger_envs_ok, run_rigger_ok, run_starts, run_stream_identity, scratch_of_another_clone,
-    scratch_store_fence, seed_derived_duplicates, seed_on_the_run, setup_ok, stamps,
-    stopping_at_the_grounder, temp_rigger_project, this_host, two_at_once, write_spec_project,
-    write_store_conn, REVIEWLESS_GIT_UNIT_WORKFLOW, SPAWN,
+    release_the_unit, rigger_file, run_on_arms_beside_with, run_payloads, run_rigger,
+    run_rigger_envs, run_rigger_envs_ok, run_rigger_ok, run_starts, run_stream_identity,
+    scratch_of_another_clone, scratch_store_fence, seed_derived_duplicates, seed_on_the_run,
+    setup_ok, stamps, stopping_at_the_grounder, temp_rigger_project, this_host, two_at_once,
+    unit_started, write_spec_project, write_store_conn, HOLDING_WORKER_ARM,
+    REVIEWLESS_GIT_UNIT_WORKFLOW, SPAWN,
 };
 use common::fixtures::{
     commit_definitions, ev, git_ok, git_ok_with_identity, linked_worktree, registry_entries,
@@ -122,6 +123,12 @@ fn write_the_specs(root: &Path, workflow: &str) {
     commit_definitions(root);
 }
 
+/// The workflow that drives a run of `spec` to its landing.
+fn landing(spec: &str) -> String {
+    let body = REVIEWLESS_GIT_UNIT_WORKFLOW.body;
+    format!("{body}    coverage: what {spec} asks works\n")
+}
+
 /// `rigger run <spec>` in `root` under the scratch root `scratch`.
 fn start_under(root: &Path, spec: &str, scratch: &Path) -> (String, String, bool) {
     let envs = [("RIGGER_TMPDIR", scratch.to_str().unwrap())];
@@ -196,12 +203,8 @@ fn two_clones_drive_their_runs_to_a_landing_at_once_on_one_local_record() {
     let roots = two.roots();
     let meeting = tempfile::tempdir().unwrap();
     let meets = meeting.path().display();
-    let body = REVIEWLESS_GIT_UNIT_WORKFLOW.body;
     for (root, spec) in roots.into_iter().zip(SPECS) {
-        write_the_specs(
-            root,
-            &format!("{body}    coverage: what {spec} asks works\n"),
-        );
+        write_the_specs(root, &landing(spec));
     }
 
     let told = two_at_once(|at| {
@@ -473,6 +476,58 @@ fn setup_joins_a_record_beside_another_clones_live_driver_and_waits_for_its_own(
             assert_eq!(out.lines().next(), Some(&*kept), "{out}");
         }
     }
+}
+
+/// A JOIN WHILE ANOTHER CLONE'S AGENT IS AT WORK: given a clone's `rigger run` with its agent at work on
+/// the record and a decision made during that run, when another clone, with a graph of its own record,
+/// names that record and runs `rigger setup`, then its graph is built from it there and then; the run
+/// goes on to land its unit, neither held nor failed; and what the joined clone records next is folded
+/// beside what it joined.
+#[test]
+fn a_clone_joins_the_record_while_another_clones_agent_is_at_work_and_that_run_still_lands() {
+    let two = Clones::naming_one_record();
+    let [driving, joining] = two.roots();
+    write_the_specs(driving, &landing(SPECS[0]));
+    init_event_log(two.shared.path());
+    two.join_from_its_own_record(joining);
+    let state = tempfile::tempdir().unwrap();
+    let registry = [("XDG_STATE_HOME", state.path().to_str().unwrap())];
+    let (args, scratch) = (["run", SPECS[0]], two.scratch[0].path());
+    let mut joined = None;
+
+    let (out, err, ok, _fake) = run_on_arms_beside_with(
+        driving,
+        &args,
+        &registry,
+        scratch,
+        HOLDING_WORKER_ARM,
+        |fake| {
+            if joined.is_none() && unit_started(fake).exists() {
+                emit_decision(driving, &a_decision("d-shared"));
+                let told = run_rigger_envs(joining, &["setup"], &registry);
+                joined = Some((told, provenance_nodes(joining)));
+                release_the_unit(fake);
+            }
+        },
+    );
+
+    let ((_, told, set_up), nodes) = joined.expect("the agent was at work");
+    assert!(set_up, "the join beside the live run; stderr:\n{told}");
+    assert_eq!(nodes, ["d-shared"]);
+    assert!(ok, "the run lands; stderr:\n{err}\nstdout:\n{out}");
+    let kinds = [
+        "RunStarted",
+        "SpawnResult",
+        "UnitIntegrated",
+        "UnitFailed",
+        "RunHeld",
+    ];
+    let events = read_run_events(two.shared.path());
+    let left: Vec<_> = events.iter().map(|event| &*event.type_).collect();
+    let left: Vec<_> = left.into_iter().filter(|t| kinds.contains(t)).collect();
+    assert_eq!(left, kinds[..3]);
+    emit_decision(joining, &a_decision("d-since"));
+    assert_eq!(provenance_nodes(joining), ["d-shared", "d-since"]);
 }
 
 /// A NAME THAT IS NOT ONE FILE IS REFUSED: given a line that is not a whole path, one whose directory is
