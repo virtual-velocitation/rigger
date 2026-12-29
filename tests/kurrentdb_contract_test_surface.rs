@@ -6,7 +6,7 @@
 //! backend-agnostic contract test `passes_the_contract` in
 //! `crates/rigger-store-sqlite/src/eventstore/kurrentdb.rs`, which drives `eventstore::contract::assert_contract`
 //! against a real KurrentDB container. That test now compiles into EVERY lane's
-//! `cargo test`, and it must keep three properties, none of which any other test pins:
+//! `cargo test`, and it must keep four properties, none of which any other test pins:
 //!
 //!   1. UN-GATED IN EVERY LANE. The adapter file carries no `#[cfg(feature = ...)]`
 //!      gate, so both the adapter AND its contract test compile and run in the default
@@ -36,7 +36,12 @@
 //!      test runner hides a passing test's stderr. These guards fail at `cargo test` time
 //!      instead.
 //!
-//!   3. A PINNED SERVER IMAGE. The fixture's image (`KURRENTDB_IMAGE`) carries a release tag,
+//!   3. ONE START AT A TIME ON THE MACHINE. Each start of a container runs in the machine's one turn
+//!      (`in_turn` on the lock file `START_TURN`), whichever clone, gate or test binary asks, and a
+//!      test waits for its turn however long the starts before it take. The turn covers the start
+//!      alone, never a backoff or a test's body, so the tests themselves still run side by side.
+//!
+//!   4. A PINNED SERVER IMAGE. The fixture's image (`KURRENTDB_IMAGE`) carries a release tag,
 //!      never a floating one such as `latest`: a floating tag proves the contract against
 //!      whatever the registry serves that day, and a failed pull of it turns the suite red with
 //!      no change in the tree.
@@ -52,8 +57,14 @@ use crate::common;
 // Unix only: the runtime stand-ins below are unix sockets.
 #[cfg(unix)]
 use common::fixtures::container_runtime;
-use common::fixtures::{start_failure, StartFailure, KURRENTDB_IMAGE, START_ATTEMPTS};
+use common::fixtures::{
+    in_turn, start_failure, StartFailure, KURRENTDB_IMAGE, START_ATTEMPTS, START_TURN,
+};
+#[cfg(unix)]
+use common::fixtures::{lock_holder, OwnedChild};
 use common::repo::repo_text;
+use std::sync::mpsc::{channel, RecvTimeoutError};
+use std::time::Duration;
 use testcontainers::bollard::errors::Error as BollardError;
 #[cfg(unix)]
 use testcontainers::bollard::{Docker, API_DEFAULT_VERSION};
@@ -121,7 +132,8 @@ fn the_contract_test_is_present_and_never_gated_on_a_cargo_feature() {
 
 /// CRITERION 3, part two - the contract test SKIPS ONLY WITHOUT A CONTAINER RUNTIME. Every
 /// KurrentDB-backed test runs through the one shared fixture `with_kurrentdb`, which boots its
-/// server through `start_kurrentdb` (tests/common/fixtures/kurrentdb.rs): the start is never
+/// server through `start_kurrentdb` (tests/common/fixtures/kurrentdb.rs): the start is the
+/// fixture's only one, runs alone in the machine's one turn (`in_turn`) and is never
 /// force-unwrapped, a failed one goes to `start_failure` with the DOCKER_HOST the process sees and
 /// the attempt it was, that decision's `Retry` arm starts again, its `Skip` arm is the fixture's
 /// ONLY skip - the one no-runtime notice and the one `None` - and its `Fail` arm panics with the
@@ -145,7 +157,7 @@ fn the_contract_test_skips_only_without_a_container_runtime() {
 
     // The start result must be handled, never force-unwrapped: `.expect(` / `.unwrap(`
     // applied to the start would PANIC a runtime-less box instead of skipping it.
-    for forced in ["image.start()).unwrap", "image.start()).expect"] {
+    for forced in ["image.start())).unwrap", "image.start())).expect"] {
         assert!(
             !fixture.contains(forced),
             "`start_kurrentdb` must not force-unwrap the container start ({forced}...): a box \
@@ -153,12 +165,25 @@ fn the_contract_test_skips_only_without_a_container_runtime() {
         );
     }
 
+    // The start is the fixture's only one, and it runs in the machine's one turn, which covers
+    // nothing else: the closure handed to `in_turn` is the start alone.
+    assert_eq!(
+        source.matches(".start()").count(),
+        1,
+        "the fixture must start a container in one place, the one that takes the turn"
+    );
+    assert!(
+        fixture[..start_at].ends_with("matchin_turn(Path::new(START_TURN),||rt.block_on("),
+        "the container start must run in the machine's one turn; what precedes it is:\n{}",
+        &fixture[..start_at]
+    );
+
     // Within the loop around the start, the start's error - from every failed start, none
     // dropped - goes straight to the one decision with the DOCKER_HOST the process sees and the
     // attempt it was; from there to the `};` that closes the loop, its `Retry` arm waits and
     // starts again, its `Skip` arm prints the no-runtime notice and returns `None`, and its
     // `Fail` arm panics with the error.
-    let handled = "image.start()){Ok(c)=>breakc,Err(e)=>e,};";
+    let handled = "image.start())){Ok(c)=>breakc,Err(e)=>e,};";
     let decision = "matchstart_failure(std::env::var(\"DOCKER_HOST\").ok().as_deref(),&e,attempt){";
     let rest = &fixture[start_at..];
     assert!(
@@ -249,6 +274,203 @@ fn the_contract_test_skips_only_without_a_container_runtime() {
         "`passes_the_contract` must run through the shared `with_kurrentdb` fixture, which skips \
          when no container runtime is reachable (spec 47 criterion 3); its body is:\n{contract}"
     );
+}
+
+/// The turn's lock file is one path for every clone, gate and test binary on the machine: spelled
+/// whole here, since a tree that names another path no longer waits for the others' starts, and a
+/// constant, since the test runner gives a test binary its own temporary and cache directories.
+#[test]
+fn the_turn_to_start_a_container_is_one_file_for_the_whole_machine() {
+    let file = if cfg!(windows) {
+        r"C:\ProgramData\rigger-test-container-start.lock"
+    } else {
+        "/tmp/rigger-test-container-start.lock"
+    };
+    assert_eq!(START_TURN, file);
+}
+
+/// While `hold` keeps the turn on the file it is handed, a start asked for on another thread does
+/// not run; once `hold`'s answer is dropped it runs, and hands back what the start returned.
+fn a_start_waits_for<H>(hold: impl FnOnce(&std::path::Path) -> H) {
+    let dir = tempfile::tempdir().unwrap();
+    let turn = dir.path().join("start.lock");
+    let held = hold(&turn);
+    let (asking, asked) = channel();
+    let (starting, started) = channel();
+    std::thread::scope(|scope| {
+        let waiter = scope.spawn(|| {
+            asking.send(()).unwrap();
+            in_turn(&turn, || {
+                starting.send(()).unwrap();
+                "started"
+            })
+        });
+        asked.recv().unwrap();
+        assert_eq!(
+            started.recv_timeout(Duration::from_millis(200)),
+            Err(RecvTimeoutError::Timeout),
+            "a start must not run while another holds the turn"
+        );
+        drop(held);
+        assert_eq!(waiter.join().unwrap(), "started");
+        assert_eq!(started.try_recv(), Ok(()));
+    });
+}
+
+/// Another test of the same process holds the turn: its start is running on another thread, and
+/// ends when the sender handed back is dropped.
+#[test]
+fn a_start_waits_for_the_start_of_another_test_in_its_process() {
+    a_start_waits_for(|turn| {
+        let turn = turn.to_path_buf();
+        let (running, runs) = channel();
+        let (end, ends) = channel::<()>();
+        std::thread::spawn(move || {
+            in_turn(&turn, || {
+                running.send(()).unwrap();
+                let _ = ends.recv();
+            });
+        });
+        runs.recv().unwrap();
+        end
+    });
+}
+
+/// Another process holds the turn, and gives it up by ending, however it ends.
+// Unix only: the holder is a shell.
+#[cfg(unix)]
+#[test]
+fn a_start_waits_for_the_start_of_another_process() {
+    a_start_waits_for(|turn| OwnedChild::new(lock_holder(turn)));
+}
+
+/// What the stand-in runtime below answers a start with.
+#[cfg(unix)]
+const STAND_IN_ANSWER: &str = "the stand-in runtime starts nothing";
+
+/// THE OTHER PROCESS: the shared fixture's own start, run by the test below against the runtime it
+/// names in DOCKER_HOST. It is ignored because it asserts nothing by itself.
+#[cfg(unix)]
+#[test]
+#[ignore = "driven as a subprocess by the_fixture_starts_no_container_while_another_start_holds_the_machines_turn"]
+fn the_fixture_starts_a_container_in_a_process_of_its_own() {
+    println!("asking");
+    common::fixtures::with_kurrentdb(|_| ());
+}
+
+/// The fixture itself, in another test process with another clone's working directory, home,
+/// temporary and cache directories, asks its runtime for nothing while a start here holds the
+/// machine's turn, and makes its start once the turn is given up: what it then reports is that
+/// runtime's answer, never the wait.
+// Unix only: the stand-in runtime is a unix socket.
+#[cfg(unix)]
+#[test]
+fn the_fixture_starts_no_container_while_another_start_holds_the_machines_turn() {
+    use std::io::{BufRead, BufReader, ErrorKind, Read, Write};
+    use std::process::{Command, Stdio};
+
+    let clone = tempfile::tempdir().unwrap();
+    let socket = clone.path().join("runtime.sock");
+    let runtime = std::os::unix::net::UnixListener::bind(&socket).unwrap();
+    runtime.set_nonblocking(true).unwrap();
+
+    let mut other = in_turn(std::path::Path::new(START_TURN), || {
+        let mut other = OwnedChild::new(
+            Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", "--ignored", "--nocapture"])
+                .arg("kurrentdb_contract_test_surface::the_fixture_starts_a_container_in_a_process_of_its_own")
+                .current_dir(clone.path())
+                .env("DOCKER_HOST", format!("unix://{}", socket.display()))
+                .env("HOME", clone.path())
+                .env("TMPDIR", clone.path())
+                .env("XDG_CACHE_HOME", clone.path())
+                .stdout(Stdio::piped())
+                .stderr(Stdio::piped())
+                .spawn()
+                .unwrap(),
+        );
+        let said = BufReader::new(other.child().stdout.take().unwrap());
+        assert!(
+            said.lines().any(|line| line.unwrap().ends_with("asking")),
+            "the other process must reach the fixture"
+        );
+        // A connection waits in the socket's queue until it is taken, so one made at any moment of
+        // the pause is seen here.
+        std::thread::sleep(Duration::from_millis(500));
+        assert_eq!(
+            runtime.accept().map(|_| ()).map_err(|e| e.kind()),
+            Err(ErrorKind::WouldBlock),
+            "the fixture must not reach the runtime while another start holds the turn"
+        );
+        other
+    });
+
+    // The turn is given up: the start waits only for those queued before it.
+    let mut start = loop {
+        match runtime.accept() {
+            Ok((start, _)) => break start,
+            Err(e) => assert_eq!(e.kind(), ErrorKind::WouldBlock),
+        }
+        assert_eq!(
+            other.child().try_wait().unwrap(),
+            None,
+            "the other process ended without making its start"
+        );
+        std::thread::sleep(Duration::from_millis(20));
+    };
+    start.set_nonblocking(false).unwrap();
+    assert_ne!(start.read(&mut [0; 4096]).unwrap(), 0);
+    let body = format!("{{\"message\":\"{STAND_IN_ANSWER}\"}}");
+    write!(
+        start,
+        "HTTP/1.1 500 Internal Server Error\r\nContent-Type: application/json\r\n\
+         Content-Length: {}\r\nConnection: close\r\n\r\n{body}",
+        body.len()
+    )
+    .unwrap();
+    let ended = other.into_child().wait_with_output().unwrap();
+    let reported = String::from_utf8_lossy(&ended.stderr);
+    assert!(
+        reported.lines().any(|line| {
+            line.starts_with("the KurrentDB container did not start: ")
+                && line.ends_with(STAND_IN_ANSWER)
+        }),
+        "the other process must report the runtime's answer to its start:\n{reported}"
+    );
+}
+
+/// Nextest, which the mutation gate runs the suite under, ends no single test: a limit on one test
+/// would count its wait for the turn, which grows with every start queued on the machine.
+#[test]
+fn nextest_ends_no_test_that_waits_for_its_turn() {
+    let config = repo_text(".config/nextest.toml");
+    let settings: Vec<&str> = config
+        .lines()
+        .filter(|line| !line.is_empty() && !line.starts_with('#'))
+        .collect();
+    assert_eq!(
+        settings,
+        ["[profile.default]", "slow-timeout = { period = \"60s\" }"]
+    );
+}
+
+/// The first start makes the turn's file for every user of the machine to lock, and leaves it for
+/// the next, whose turn needs no right to write it: one another user made is taken the same way.
+// Unix only: the file's mode is what opens it to another user.
+#[cfg(unix)]
+#[test]
+fn the_turns_file_is_made_once_for_every_user_and_never_removed() {
+    use std::os::unix::fs::{MetadataExt, PermissionsExt};
+    let dir = tempfile::tempdir().unwrap();
+    let turn = dir.path().join("start.lock");
+    let after_a_start = || {
+        in_turn(&turn, || ());
+        let file = std::fs::metadata(&turn).unwrap();
+        (file.ino(), file.permissions().mode() & 0o777)
+    };
+    let made = after_a_start();
+    assert_eq!(made.1, 0o444);
+    assert_eq!(after_a_start(), made);
 }
 
 /// The fixture's server image is a pinned release, a dotted numeric version tag: a floating tag

@@ -45,6 +45,7 @@ use common::fixtures::{
 use common::git::commit_definitions;
 use common::repo::{critique_stub_spawns, stub_path, write_critique_stub_then};
 use rigger::eventstore::Event;
+use rigger::ledger::TYPE_UNIT_STARTED;
 use rigger::review::{critique_hash, critique_unit};
 use rigger::run::TYPE_RUN_RELEASED;
 use rigger::spawn::{TYPE_SPAWN_REQUESTED, TYPE_SPAWN_RESULT};
@@ -369,8 +370,9 @@ struct BesideAHold {
 /// every launch is put on record ([`RECORD_EACH_LAUNCH`]) and answers so the run drives to done:
 /// the planner proposes the widget unit, the adjudicator approves, and every other agent reports
 /// its work done. It runs beside the run ([`run_on_arms_beside_with`]) so a run left waiting is
-/// ended and fails its test instead of hanging it. Given `release_after`, the operator runs `rigger release` once that long has passed
-/// while the run is still going.
+/// ended and fails its test instead of hanging it. Given `release_after`, the operator runs
+/// `rigger release` once that long has passed since the run started its first unit, which it does
+/// only once it has read its hold: however slow the machine, no release lands ahead of that read.
 /// It commits the project's definitions first (`commit_definitions`).
 fn run_beside_a_hold(root: &Path, extra: &[&str], release_after: Option<Duration>) -> BesideAHold {
     let args: Vec<&str> = ["run", SPEC_REL]
@@ -391,12 +393,18 @@ fn run_beside_a_hold(root: &Path, extra: &[&str], release_after: Option<Duration
 "#,
         propose = emit_unit_proposed(&widget_unit("planner")),
     );
-    let started = Instant::now();
+    let mut unit_started_at = None;
     let mut released = None;
     commit_definitions(root);
     let (out, err, ok, fake) =
         run_on_arms_beside_with(root, &args, &[], &root.join("scratch"), &arms, |fake| {
-            if release_after.is_some_and(|after| started.elapsed() >= after) && released.is_none() {
+            let Some(after) = release_after.filter(|_| released.is_none()) else {
+                return;
+            };
+            if unit_started_at.is_none() && !run_payloads(root, TYPE_UNIT_STARTED).is_empty() {
+                unit_started_at = Some(Instant::now());
+            }
+            if unit_started_at.is_some_and(|at| at.elapsed() >= after) {
                 let launched = fake.join("bin/launches").exists();
                 released = Some((run_rigger(root, &["release"]).0, launched));
             }
@@ -431,8 +439,8 @@ enum HeldRun<'a> {
 /// The spawn of the plan stage's planner, the first agent a run drives.
 const PLANNER_SPAWN: &str = "plan/implementer#0";
 
-/// How long the operator lets a run wait on its hold before releasing it: past the time a run
-/// that never waits takes to end.
+/// How long the operator lets a run wait on its hold, from its first unit's start, before releasing
+/// it: past the time a run that never waits takes to launch that unit's agent.
 const WAITED: Duration = Duration::from_secs(2);
 
 /// Spec 105, HELD MEANS NO LAUNCH AND NO CHARGE, beside the refusal: given an operator hold on the

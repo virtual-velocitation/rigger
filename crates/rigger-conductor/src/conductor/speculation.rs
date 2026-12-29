@@ -167,13 +167,15 @@ impl RunCtx<'_> {
     }
 
     /// What the error `e` of `unit`'s speculation lane at `attempt` means ([`LaneError::of`]),
-    /// with one guard: git refusing the lane's merge after its work landed on the run branch is
+    /// with one guard: git refusing the lane's merge while the run branch holds a landing of it is
     /// no lost candidate, as a later lane winning would land a second lane's work over it, so
-    /// the drive ends on it as on a fault.
+    /// the drive ends on it as on a fault. A landing a hold took back ([`Self::take_back`]) is no
+    /// such landing.
     pub(super) fn lane_error(&self, unit: &str, attempt: u32, e: &Error) -> LaneError {
         match LaneError::of(e) {
             LaneError::Refused
-                if cached(&self.landed, &conflict_regenerate_key(unit, attempt)).is_some() =>
+                if cached(&self.landed, &conflict_regenerate_key(unit, attempt))
+                    .is_some_and(|(_, sha, _)| !self.was_taken_back(&sha)) =>
             {
                 LaneError::Fault
             }

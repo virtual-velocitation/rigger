@@ -269,6 +269,8 @@
 //! the unit's own work and the out-of-band mover's content land on the run branch (the
 //! documented recovery folds the mover in, never discards it), and the repo ends up clean -
 //! `land`'s own "the repo is untouched" half of its contract, checked at the whole-run level.
+//! `a_landing_after_a_hold_took_one_back_has_the_whole_bound_of_passes`: that bound counts one
+//! landing's passes, never those of a landing a hold on its merge's gates took back.
 //!
 //! GAP 12, `unit_integrated_records_the_landed_sha_on_every_merge_loop_path`. A mixed conflict
 //! whose resolver commits the regenerated artifact itself leaves the conductor's owed
@@ -313,7 +315,7 @@ use common::git::trimmed_stdout;
 use rigger::conductor::{
     parked_spawn, run, AgentDriver, AgentResult, Error, SpawnOpts, META_REPLAY_KEY, STREAM,
 };
-use rigger::config::{AgentDef, Config, RegenerateRule};
+use rigger::config::{AgentDef, Config, FailureRuleDef, RegenerateRule};
 use rigger::config_store;
 use rigger::eventstore::sqlite::Store;
 use rigger::eventstore::{
@@ -3380,4 +3382,58 @@ fn a_run_tip_moved_under_every_landing_pass_halts_with_no_lesson_and_holds_the_r
     );
 
     drop(repo);
+}
+
+/// A landing a hold took back spends no pass of the one that replaces it: under a run branch that
+/// moves under every pass, the next drive's landing halts at the same `TIP_MOVED_PASS_BOUND` as a
+/// unit's first landing, and says that many passes.
+#[test]
+fn a_landing_after_a_hold_took_one_back_has_the_whole_bound_of_passes() {
+    let repo = temp_git_project_with_commit();
+    let repo_path = repo.path().to_str().unwrap().to_string();
+    let mut cfg = gated_scratch_cfg(&repo_path);
+    cfg.workflow
+        .stages
+        .insert("unit-a".into(), mk_stage("unit-a", "g"));
+    // Red on the landed merge alone, and every red an outage that is never rerun.
+    cfg.workflow.gates.insert(
+        "g".into(),
+        gate_def("case \"$(basename \"$(pwd -P)\")\" in rigger-postmerge-*) exit 1;; esac"),
+    );
+    cfg.workflow.defaults.failure_rules = vec![FailureRuleDef {
+        class: "infra".into(),
+        ..Default::default()
+    }];
+    let store = Store::open(":memory:").unwrap();
+    let ends_on = |moves: u32| {
+        let moving_store = MoveRunTipOnLandingIntents {
+            inner: &store,
+            repo: repo_path.clone(),
+            moves: Mutex::new(moves),
+        };
+        let driver = A_WORK_DRIVER;
+        let deps = bare_deps(
+            &moving_store,
+            &driver,
+            &rigger::gate::ExecRunner,
+            &repo_path,
+        );
+        run(&cfg, &deps).err().expect("the drive halts").0
+    };
+
+    let held = ends_on(1);
+    assert!(
+        held.starts_with("infra: unit \"unit-a\" failed on infrastructure (infra:gate)"),
+        "premise: the first drive lands at its second pass and holds on its merge's gate: {held}"
+    );
+    assert_eq!(
+        ends_on(u32::MAX),
+        "integrate unit-a: the run branch moved under every one of 8 landing passes"
+    );
+    let events = store.read_stream(STREAM, 0, Direction::Forward).unwrap();
+    assert_eq!(
+        count_status_marker(&events, "integrate-tip-moved"),
+        9,
+        "the first drive's one and the second's eight"
+    );
 }

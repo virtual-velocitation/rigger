@@ -46,11 +46,33 @@ impl RunCtx<'_> {
         })
     }
 
+    /// Whether the gates of `unit` at `attempt` that ended as `outcome` run again: an all-infra red
+    /// is an outage and says nothing of the tree it ran on (F3), so it is recorded uncharged and
+    /// `infra` moves to the next retry ordinal, for the caller to rerun those gates under. Any
+    /// other outcome stands. Past the taxonomy's infra limit the outage is the error that halts the
+    /// step ([`Self::retry_infra_failure`]).
+    pub(super) fn gates_rerun(
+        &self,
+        unit: &str,
+        attempt: u32,
+        infra: &mut InfraRetries,
+        outcome: &GateOutcome,
+    ) -> Result<bool, Error> {
+        if outcome.pass || !outcome.infra {
+            return Ok(false);
+        }
+        let evidence = outcome.evidence.join(" | ");
+        *infra =
+            self.retry_infra_failure(unit, attempt, *infra, &outcome.cause(), &evidence, None)?;
+        Ok(true)
+    }
+
     /// Land `st` at `attempts` under `approval` ([`Self::land`]), rerunning the merge uncharged on a
     /// [`spawn_crash`] its conflict resolver returned (a store fault before a round's launch):
     /// each crash records an infra-retry mark under `infra`'s ordinal ([`CAUSE_INFRA_SPAWN`]),
     /// spends no resolver round and blocks nothing, and past the taxonomy's infra limit the
-    /// [`infra_halt`] error halts the step. Every other result returns as it was.
+    /// [`infra_halt`] error halts the step. An outage of the landed merge's gates counts on the same
+    /// `infra`, and the landing reruns those itself. Every other result returns as it was.
     pub(super) fn integrate_under_infra_retry(
         &self,
         wt: Option<&Worktree>,
@@ -60,7 +82,7 @@ impl RunCtx<'_> {
         infra: &mut InfraRetries,
     ) -> Result<Integration, Error> {
         loop {
-            match infra_crash(self.land(wt, st, attempts, approval))? {
+            match infra_crash(self.land(wt, st, attempts, approval, infra))? {
                 Ok(integration) => return Ok(integration),
                 Err(crash) => {
                     *infra = self.retry_infra_failure(

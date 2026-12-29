@@ -42910,6 +42910,559 @@ fn a_rollback_over_an_operator_edit_halts_and_completes_once_the_edit_is_stashed
     assert!(!git_out(&repo_path, &["stash", "list"]).is_empty());
 }
 
+/// Files a sibling lands, each with its contents.
+type SiblingFiles<'a> = &'a [(&'a str, &'a str)];
+
+/// Commit each of `files` on the run branch checked out in `repo`, as a sibling landing it does.
+fn a_sibling_lands(repo: &str, files: SiblingFiles<'_>) {
+    for (file, contents) in files {
+        std::fs::write(Path::new(repo).join(file), contents).unwrap();
+        crate::test_support::git_commit_all(repo, file);
+    }
+}
+
+/// A gate runner over the run checkout `repo`. While the first checks ahead of a landing run, a
+/// sibling lands `sibling` ([`a_sibling_lands`]), so what lands is a merge no check has seen. Run
+/// `n` of a gate on such a merge is red with the evidence `red` answers for it, and green on
+/// `None`; every other run is green.
+struct ChecksOnTheMerge<'a> {
+    repo: &'a str,
+    sibling: SiblingFiles<'a>,
+    lands: std::sync::Once,
+    runs: AtomicU32,
+    red: &'a (dyn Fn(&str, u32) -> Option<&'static str> + Sync),
+}
+impl<'a> ChecksOnTheMerge<'a> {
+    fn new(
+        repo: &'a str,
+        sibling: SiblingFiles<'a>,
+        red: &'a (dyn Fn(&str, u32) -> Option<&'static str> + Sync),
+    ) -> Self {
+        ChecksOnTheMerge {
+            repo,
+            sibling,
+            lands: std::sync::Once::new(),
+            runs: AtomicU32::new(0),
+            red,
+        }
+    }
+}
+impl gate::Runner for ChecksOnTheMerge<'_> {
+    fn run(
+        &self,
+        g: &Gate,
+        dir: &str,
+        _target: &str,
+        _gate_scratch: &str,
+        _build_cache_dir: &str,
+        _build_cache_guard: &str,
+        _store_fence: &str,
+        _build_env: &gate::BuildEnv,
+        _budget: &BuildBudget,
+    ) -> Result<gate::GateResult, gate::ProbeFault> {
+        let red = if dir_name(dir).starts_with("rigger-postmerge-") {
+            (self.red)(&g.id, self.runs.fetch_add(1, Ordering::SeqCst))
+        } else {
+            (self.lands).call_once(|| a_sibling_lands(self.repo, self.sibling));
+            None
+        };
+        Ok(gate::GateResult {
+            pass: red.is_none(),
+            evidence: red.unwrap_or("PASS").into(),
+            ..Default::default()
+        })
+    }
+}
+
+/// How unit `s` comes to a landing.
+#[derive(Clone, Copy)]
+struct Landing {
+    row: &'static str,
+    /// How many lanes `s` runs, the review rejecting every one before the `attempt` that lands.
+    lanes: u32,
+    attempt: u32,
+    /// Whether an earlier run stopped between the review's approve and the merge.
+    stopped: bool,
+}
+
+/// `s` lands on the approve of the review that just ended.
+const ON_ITS_APPROVE: Landing = Landing {
+    row: "its review approved it",
+    lanes: 1,
+    attempt: 0,
+    stopped: false,
+};
+
+/// Every way unit `s` comes to a landing.
+const LANDINGS: [Landing; 4] = [
+    ON_ITS_APPROVE,
+    Landing {
+        row: "a stopped run had approved it",
+        stopped: true,
+        ..ON_ITS_APPROVE
+    },
+    Landing {
+        row: "its first lane won",
+        lanes: 2,
+        ..ON_ITS_APPROVE
+    },
+    Landing {
+        row: "its second lane won",
+        lanes: 2,
+        attempt: 1,
+        ..ON_ITS_APPROVE
+    },
+];
+
+/// Unit `s`, its author writing `feature.rs`, over its own repository and log, at the door of the
+/// [`Landing`] it was made for.
+struct LandingS {
+    cfg: Config,
+    repo: tempfile::TempDir,
+    store: Store,
+    driver: Stub,
+}
+impl LandingS {
+    fn at(landing: Landing) -> Self {
+        let mut cfg = spec_cfg(landing.lanes);
+        cfg.workflow.defaults.failure_rules = no_space_is_infra();
+        let repo = temp_git_project_with_commit();
+        let store = Store::open(":memory:").unwrap();
+        if landing.stopped {
+            let approved = ["verified", "reviewed"].map(lane_status);
+            seed_prior_window_s(repo.path().to_str().unwrap(), &store, approved.into());
+        }
+        let mut driver = approving_speculation_stub();
+        for lane in 0..landing.attempt {
+            driver.output_by_spawn_id.insert(
+                spawn_id("s", "adjudicator", lane),
+                r#"{"verdict":"reject","issues":["another lane is better"]}"#.into(),
+            );
+        }
+        LandingS {
+            cfg,
+            repo,
+            store,
+            driver,
+        }
+    }
+
+    fn repo(&self) -> &str {
+        self.repo.path().to_str().unwrap()
+    }
+
+    /// Drive the run under `gates`, its events going to `store`, and return the lines it said.
+    fn drive_on(
+        &self,
+        store: &dyn EventStore,
+        gates: &dyn gate::Runner,
+    ) -> (Result<RunState, Error>, Vec<String>) {
+        let said = Mutex::new(Vec::new());
+        let log = |line: &str| said.lock().unwrap().push(line.to_string());
+        let deps = Deps {
+            run_branch: branch_of(self.repo()),
+            repo: self.repo().to_string(),
+            gates,
+            log: &log,
+            ..stub_deps(store, &self.driver, Vec::new())
+        };
+        let ended = run_isolated(&self.cfg, &deps);
+        drop(deps);
+        (ended, said.into_inner().unwrap())
+    }
+
+    fn drive(&self, gates: &dyn gate::Runner) -> Result<RunState, Error> {
+        self.drive_on(&self.store, gates).0
+    }
+
+    /// Drive the run while a sibling lands `sibling` and the disk stays full under the checks on
+    /// the merge, asserting as the premise that the outage ends the drive.
+    fn held_by_an_outage(&self, sibling: SiblingFiles<'_>) {
+        let gates = ChecksOnTheMerge::new(self.repo(), sibling, &|_, _| Some(NO_SPACE));
+        assert_eq!(ended_by(self.drive(&gates)), the_outages_halt(0));
+    }
+
+    fn events(&self) -> Vec<Event> {
+        (self.store)
+            .read_stream(STREAM, 0, Direction::Forward)
+            .unwrap()
+    }
+
+    /// The run branch's tip.
+    fn tip(&self) -> String {
+        git_out(self.repo(), &["rev-parse", "HEAD"])
+    }
+
+    /// The files the run branch's tip holds, in name order.
+    fn landed_files(&self) -> Vec<String> {
+        git_out(self.repo(), &["ls-tree", "--name-only", "HEAD"])
+            .lines()
+            .map(str::to_string)
+            .collect()
+    }
+
+    /// The key and verdict of each check on a merge, in log order.
+    fn checks_on_the_merge(&self) -> Vec<(String, bool)> {
+        (self.events().iter())
+            .filter(|e| e.type_ == contextgraph::TYPE_GATE_VERDICT)
+            .filter_map(|e| Some((e.meta.get(META_REPLAY_KEY)?.clone(), e)))
+            .filter(|(key, _)| key.starts_with("s/postmerge-gate:"))
+            .map(|(key, e)| {
+                let said: Value = e.decode().unwrap();
+                (key, said["pass"] == json!(true))
+            })
+            .collect()
+    }
+
+    /// Assert, for `row`, that `s` integrated at the run branch's tip with no attempt counted.
+    fn assert_integrated_at_the_tip(&self, row: &str, ended: Result<RunState, Error>) {
+        let unit = &ended.unwrap_or_else(|e| panic!("{row}: {e}")).units["s"];
+        assert_eq!(
+            (unit.status, unit.attempts, unit.commit.as_str()),
+            (ledger::Status::Integrated, 0, self.tip().as_str()),
+            "{row}"
+        );
+        assert_eq!(
+            count_of_type(&self.events(), ledger::TYPE_UNIT_FAILED),
+            0,
+            "{row}: an outage is charged to no attempt"
+        );
+    }
+}
+
+/// The error a full disk under `s`'s checks at `attempt` ends the run with past the infra limit.
+fn the_outages_halt(attempt: u32) -> String {
+    let red = format!("ok: {NO_SPACE}");
+    without_halt_markers(infra_halt("s", attempt, CAUSE_INFRA_GATE, &red)).0
+}
+
+/// The error `drive` ended on, or how `s` stood when it ended on none.
+fn ended_by(drive: Result<RunState, Error>) -> String {
+    drive.map_or_else(
+        |e| e.0,
+        |rs| format!("no error: {:?}", rs.units["s"].status),
+    )
+}
+
+/// An outage under the checks on a landed merge is not the piece's: however the piece came to its
+/// landing, those checks run again under the next retry ordinal, on the same merge, and their green
+/// integrates it with no attempt counted.
+#[test]
+fn an_outage_under_the_checks_on_a_landed_merge_reruns_them_and_counts_no_attempt() {
+    for landing in LANDINGS {
+        let Landing { row, attempt, .. } = landing;
+        let s = LandingS::at(landing);
+        // Red for the first round's run and both of its reruns in place, green from then on.
+        let gates = ChecksOnTheMerge::new(s.repo(), &[("sibling.rs", "work\n")], &|_, n| {
+            (n < 3).then_some(NO_SPACE)
+        });
+        s.assert_integrated_at_the_tip(row, s.drive(&gates));
+        assert_eq!(gates.runs.load(Ordering::SeqCst), 4, "{row}");
+        assert_eq!(
+            s.checks_on_the_merge(),
+            [
+                (format!("s/postmerge-gate:ok#{attempt}"), false),
+                (format!("s/postmerge-gate:ok#{attempt}~retry1"), true),
+            ],
+            "{row}"
+        );
+        let events = s.events();
+        assert_eq!(
+            status_mark_keys(&events, "infra-retry"),
+            [format!("s/infra-retry#{attempt}~0")],
+            "{row}"
+        );
+        assert_eq!(
+            status_mark_keys(&events, "infra-halt"),
+            Vec::<String>::new(),
+            "{row}"
+        );
+        assert_eq!(
+            status_mark_keys(&events, STATUS_INTEGRATE_LANDED),
+            [format!("s/landed#{attempt}~1")],
+            "{row}: the merge landed once"
+        );
+    }
+}
+
+/// An outage that outlasts the infra limit under the checks on a landed merge holds the run as any
+/// other gate's does, and leaves no merge no check has passed on the run branch, where a sibling
+/// would land over it. The next drive merges what the run branch holds by then, checks that merge
+/// under a fresh bound, and integrates the piece at it with no attempt counted.
+#[test]
+fn an_outage_that_stays_under_the_checks_on_a_landed_merge_holds_the_run_and_takes_the_merge_back()
+{
+    for landing in LANDINGS {
+        let Landing { row, attempt, .. } = landing;
+        let s = LandingS::at(landing);
+        let gates = ChecksOnTheMerge::new(s.repo(), &[("sibling.rs", "work\n")], &|_, _| {
+            Some(NO_SPACE)
+        });
+        let held = ended_by(s.drive(&gates));
+        assert_eq!(held, the_outages_halt(attempt), "{row}");
+        assert_eq!(
+            gates.runs.load(Ordering::SeqCst),
+            9,
+            "{row}: three rounds of a run and two reruns in place"
+        );
+        let events = s.events();
+        assert_eq!(
+            holds_in(&events),
+            [conductor_fault_hold(&held)],
+            "{row}: held once, for the orchestrator"
+        );
+        for charge in [
+            ledger::TYPE_UNIT_FAILED,
+            ledger::TYPE_UNIT_ESCALATED,
+            contextgraph::TYPE_LESSON_LEARNED,
+        ] {
+            assert_eq!(count_of_type(&events, charge), 0, "{row}: {charge}");
+        }
+        assert_eq!(
+            status_mark_keys(&events, "infra-retry"),
+            [0, 1, 2].map(|n| format!("s/infra-retry#{attempt}~{n}")),
+            "{row}"
+        );
+        assert_eq!(
+            status_mark_keys(&events, "infra-halt"),
+            [format!("s/infra-halt#{attempt}~2")],
+            "{row}"
+        );
+        assert_eq!(
+            git_out(s.repo(), &["log", "-1", "--format=%s"]),
+            "sibling.rs",
+            "{row}: the run branch is where the sibling left it"
+        );
+        let scratch = crate::worktree::scratch_root_from_env(&physical(s.repo()), "");
+        let (dir, branch) = Throwaway::POSTMERGE.dir_and_branch(&scratch, "s", attempt);
+        assert!(!Path::new(&dir).exists(), "{row}: {dir} is left");
+        assert!(
+            !branch_present(s.repo(), &branch),
+            "{row}: {branch} is left"
+        );
+
+        // A second sibling lands before the piece does, and the outage passes after one more round.
+        a_sibling_lands(s.repo(), &[("later.rs", "work\n")]);
+        let gates = ChecksOnTheMerge::new(s.repo(), &[], &|_, n| (n < 3).then_some(NO_SPACE));
+        s.assert_integrated_at_the_tip(row, s.drive(&gates));
+        let landed = s.landed_files();
+        for file in ["feature.rs", "later.rs", "sibling.rs"] {
+            assert!(landed.contains(&file.to_string()), "{row}: {landed:?}");
+        }
+        assert_eq!(
+            s.checks_on_the_merge()[3..],
+            [
+                (format!("s/postmerge-gate:ok#{attempt}~retry3"), false),
+                (format!("s/postmerge-gate:ok#{attempt}~retry4"), true),
+            ],
+            "{row}: the next drive's checks take the ordinals after the hold's"
+        );
+        assert_eq!(
+            status_mark_keys(&s.events(), STATUS_INTEGRATE_LANDED),
+            [1, 2].map(|pass| format!("s/landed#{attempt}~{pass}")),
+            "{row}: each landing is on the log"
+        );
+    }
+}
+
+/// A merge whose checks are red for an outage and for the merge itself is broken, whatever the
+/// disk did: it is charged as the conflict it is, its evidence naming both reds, and rerun as no
+/// outage.
+#[test]
+fn a_merge_one_check_finds_broken_is_a_conflict_even_when_an_outage_reds_another() {
+    let mut s = LandingS::at(ON_ITS_APPROVE);
+    s.cfg.workflow.gates.insert("fits".into(), gate_def("true"));
+    let gates_of_s = &mut s.cfg.workflow.stages.get_mut("s").unwrap().gates;
+    gates_of_s.push("fits".into());
+    // The first merge's checks: a full disk under `ok` and its two reruns in place, and `fits`
+    // finding the merge broken. The next attempt's are green.
+    let gates = ChecksOnTheMerge::new(
+        s.repo(),
+        &[("sibling.rs", "work\n")],
+        &|gate, n| match gate {
+            "ok" => (n < 3).then_some(NO_SPACE),
+            _ => (n < 4).then_some("FAIL: the merge does not fit"),
+        },
+    );
+    let unit = &s.drive(&gates).unwrap().units["s"];
+    assert_eq!(
+        (unit.status, unit.attempts, unit.cause.as_str()),
+        (ledger::Status::Integrated, 1, CAUSE_INTEGRATE_CONFLICT)
+    );
+    assert_eq!(
+        unit.gate_evidence,
+        [
+            format!("ok: {NO_SPACE}"),
+            "fits: FAIL: the merge does not fit".to_string()
+        ]
+    );
+    let events = s.events();
+    assert_eq!(count_of_type(&events, ledger::TYPE_UNIT_FAILED), 1);
+    assert_eq!(
+        status_mark_keys(&events, "infra-retry"),
+        Vec::<String>::new()
+    );
+}
+
+/// The landing a hold took back is not the one a later drive goes on with: a run that stops while
+/// it checks the second landing goes on at that one, and integrates the piece at it.
+#[test]
+fn a_run_stopped_in_the_checks_on_a_second_landing_goes_on_at_that_landing() {
+    let s = LandingS::at(ON_ITS_APPROVE);
+    s.held_by_an_outage(&[("sibling.rs", "work\n")]);
+    let stops = crate::test_support::FailAppendMetaContaining {
+        inner: &s.store,
+        needle: "postmerge-gate:",
+    };
+    a_sibling_lands(s.repo(), &[("later.rs", "work\n")]);
+    assert!(
+        s.drive_on(&stops, &ExecRunner).0.is_err(),
+        "premise: the run stops before the second landing's checks are recorded"
+    );
+    let second = s.tip();
+    s.assert_integrated_at_the_tip("the second landing", s.drive(&ExecRunner));
+    assert_eq!(s.tip(), second, "nothing more landed");
+}
+
+/// Work a sibling landed too leaves a merge that changes no file. Once a hold took that merge back,
+/// the next drive lands it again: the piece never integrates at a commit the run branch lost.
+#[test]
+fn a_merge_that_changes_nothing_lands_again_after_a_hold_took_it_back() {
+    let s = LandingS::at(ON_ITS_APPROVE);
+    s.held_by_an_outage(&[("feature.rs", "work\n"), ("sibling.rs", "work\n")]);
+    let sibling = s.tip();
+    s.assert_integrated_at_the_tip("a merge that changes nothing", s.drive(&ExecRunner));
+    assert_ne!(
+        s.tip(),
+        sibling,
+        "premise: the merge is a commit of its own"
+    );
+}
+
+/// A conflict resolved before a hold took the merge back is not resolved again: the piece's own
+/// branch keeps the merge, so the next drive lands the resolution its agent made and starts none.
+#[test]
+fn a_conflict_resolved_before_a_hold_is_not_resolved_again() {
+    let mut s = LandingS::at(ON_ITS_APPROVE);
+    let resolver = spawn_retry_id("s", ROLE_IMPLEMENTER, 0, 1);
+    let commits = [&["add", "-A"][..], &["commit", "-q", "-m", "resolved"]];
+    let commits = commits.map(|args| args.iter().map(|arg| arg.to_string()).collect());
+    (s.driver.git_by_spawn_id).insert(resolver.clone(), commits.into());
+    s.held_by_an_outage(&[("feature.rs", "the sibling's\n"), ("sibling.rs", "work\n")]);
+    let resolved = || {
+        (s.driver.spawn_ids().iter())
+            .filter(|id| **id == resolver)
+            .count()
+    };
+    assert_eq!(resolved(), 1, "premise: an agent resolved the conflict");
+    s.assert_integrated_at_the_tip("a resolved conflict", s.drive(&ExecRunner));
+    assert_eq!(resolved(), 1);
+    assert_eq!(git_out(s.repo(), &["show", "HEAD:feature.rs"]), "work");
+}
+
+/// A conflict a sibling makes while a hold stands is new, whatever the landing before the hold
+/// spent: its rounds take ids no recorded result answers, and the whole
+/// [`CONFLICT_RESOLVE_BOUND`] of them before the piece is charged for it.
+#[test]
+fn a_conflict_met_after_a_hold_gets_its_own_resolver_rounds() {
+    let round = |n| spawn_retry_id("s", ROLE_IMPLEMENTER, 0, n);
+    let commits = [&["add", "-A"][..], &["commit", "-q", "-m", "resolved"]];
+    let commits = commits.map(|args| args.iter().map(|arg| arg.to_string()).collect::<Vec<_>>());
+    // The outage took the attempt's infra ordinals 0 to 2, so the next drive runs under 3.
+    let after = implementer_retry(3);
+    // (the round after the hold that resolves the new conflict, the rounds it takes, its charges)
+    for (resolves, rounds, charges) in [(1, 1, 0), (3, 3, 0), (4, 3, 1)] {
+        let mut s = LandingS::at(ON_ITS_APPROVE);
+        for id in [round(1), round(after + resolves)] {
+            (s.driver.git_by_spawn_id).insert(id, commits.to_vec());
+        }
+        s.held_by_an_outage(&[("feature.rs", "the sibling's\n"), ("sibling.rs", "work\n")]);
+        assert_eq!(
+            resolvers_of(&s.driver),
+            [round(1)],
+            "premise: one round spent"
+        );
+
+        a_sibling_lands(s.repo(), &[("feature.rs", "a later sibling's\n")]);
+        let _ = s.drive(&ExecRunner);
+        let mut spawned = resolvers_of(&s.driver);
+        spawned.retain(|id| spawn::attempt_of(id) == 0);
+        let expected: Vec<String> = std::iter::once(1)
+            .chain(after + 1..=after + rounds)
+            .map(round)
+            .collect();
+        assert_eq!(spawned, expected, "resolved at round {resolves}");
+        let charged = payloads_of_type(&s.events(), ledger::TYPE_UNIT_FAILED);
+        let charged = charged.iter().filter(|e| e["attempts"] == 1).count();
+        assert_eq!(charged, charges, "resolved at round {resolves}");
+    }
+}
+
+/// When git refuses to take the merge back over an operator's edit, the hold still names the
+/// outage, the run says which merge stays unchecked and why, and the next drive checks that merge
+/// and integrates the piece at it, the edit kept.
+#[test]
+fn a_merge_git_will_not_take_back_is_said_and_checked_by_the_next_drive() {
+    let s = LandingS::at(ON_ITS_APPROVE);
+    let edited = Path::new(s.repo()).join("feature.rs");
+    let red = |_: &str, _: u32| {
+        std::fs::write(&edited, "operator\n").unwrap();
+        Some(NO_SPACE)
+    };
+    let gates = ChecksOnTheMerge::new(s.repo(), &[("sibling.rs", "work\n")], &red);
+    let (ended, said) = s.drive_on(&s.store, &gates);
+    assert_eq!(ended_by(ended), the_outages_halt(0));
+    let merge = s.tip();
+    let landed = payloads_of_type(&s.events(), ledger::TYPE_UNIT_STATUS)
+        .into_iter()
+        .filter(|said| said["status"] == STATUS_INTEGRATE_LANDED)
+        .map(|said| said["evidence"]["sha"].clone())
+        .collect::<Vec<_>>();
+    assert_eq!(landed, [json!(merge)], "the merge stays on the run branch");
+    let told: Vec<&String> = said.iter().filter(|line| line.contains(&merge)).collect();
+    let lead = format!(
+        "rigger: the run branch keeps {merge}, unit \"s\"'s merge, which an outage left ungated; \
+         the next drive gates it: "
+    );
+    assert_eq!(told.len(), 1, "{said:?}");
+    assert!(
+        told[0].starts_with(&lead) && told[0].contains("uncommitted edits to feature.rs"),
+        "{told:?}"
+    );
+    s.assert_integrated_at_the_tip("the merge that stayed", s.drive(&ExecRunner));
+    assert_eq!(s.tip(), merge);
+    assert_eq!(std::fs::read_to_string(&edited).unwrap(), "operator\n");
+}
+
+/// Git refusing a lane's merge is a fault only while the lane's landing stands on the run branch:
+/// one a hold took back left nothing there for a later lane to land over.
+#[test]
+fn a_lanes_refusal_is_a_fault_only_while_its_landing_is_on_the_run_branch() {
+    let repo = temp_git_project_with_commit();
+    let repo_path = repo.path().to_str().unwrap();
+    commit_on_unit_branch(repo_path, "s", "feature.rs", "work\n");
+    let landed = git_out(repo_path, &["rev-parse", &unit_branch("s")]);
+    let before = git_out(repo_path, &["rev-parse", "HEAD"]);
+    let store = Store::open(":memory:").unwrap();
+    let driver = Stub::new();
+    let deps = Deps {
+        run_branch: branch_of(repo_path),
+        repo: repo_path.to_string(),
+        ..stub_deps(&store, &driver, Vec::new())
+    };
+    let cfg = Config::default();
+    let ctx = RunCtx::for_test(&cfg, &deps);
+    let refusal = marked(CONTENT_REFUSAL_MARKER, "worktree: refusing to commit");
+    ctx.record_landed("s", 0, 1, &landed, &before).unwrap();
+    for (row, tip, class) in [
+        ("taken back", &before, LaneError::Refused),
+        ("on the run branch", &landed, LaneError::Fault),
+    ] {
+        git_ok(repo_path, &["reset", "-q", "--hard", tip]);
+        assert_eq!(ctx.lane_error("s", 0, &refusal), class, "{row}");
+    }
+}
+
 #[test]
 fn the_post_merge_re_gate_runs_in_its_own_scratch_worktree_never_the_repo() {
     // Spec 103, criterion 7 (POST-MERGE GATES RUN ON THE LANDED TREE): the second of two

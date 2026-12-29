@@ -15662,6 +15662,127 @@ stages:
     assert_the_resumed_unit_failed_at_the_restored_sha(root, &expected_sha, "post-merge re-gate");
 }
 
+/// GIVEN a unit whose merge combines with a commit that landed on the item beside it, and a
+/// container runtime that stops answering once the merge has landed, WHEN `rigger run` checks that
+/// merge, THEN the check is rerun to the infrastructure limit, the run is held for the
+/// orchestrator with the gate's line, the unit is charged nothing and its merge is off the item;
+/// and WHEN the runtime answers again and `rigger release` lets the run go on, THEN the same work
+/// lands with no second author session.
+#[cfg(unix)]
+#[test]
+fn an_outage_under_a_landed_merges_gate_holds_the_run_uncharged_and_the_unit_lands_after_release() {
+    const OUTAGE: &str = "container-env: podman did not answer (resource temporarily unavailable)";
+    let dir = temp_git_project_with_commit();
+    let root = dir.path();
+    let scratch = tempfile::tempdir().unwrap();
+    let (checks, down) = (
+        scratch.path().join("merge-checks"),
+        scratch.path().join("runtime-is-down"),
+    );
+    std::fs::write(&down, "").unwrap();
+    let body = format!(
+        r#"defaults:
+  grounder: nop
+gates:
+  ok:
+    kind: core
+    run: |
+      if ! [ -e work.rs ] || ! [ -e beside.txt ]; then exit 0; fi
+      echo checked >> "{checks}"
+      if [ -e "{down}" ]; then echo "{OUTAGE}"; exit 1; fi
+stages:
+  solo:
+    agent: worker
+    gates: [ok]
+    on_pass: merge
+"#,
+        checks = checks.display(),
+        down = down.display(),
+    );
+    write_scaffold(root, &[("worker", ISOLATED_WORKER)], &body);
+    commit_definitions(root);
+    let tree = common::fixtures::item_tree(root, scratch.path(), NO_SPEC_ITEM);
+    // The author's session lands the commit beside its own work, so only the merge holds both
+    // files, and the gate says nothing of any other tree.
+    let arm = format!(
+        r#"  *"Do the unit."*)
+    echo "pub fn work() {{}}" > work.rs
+    if ! [ -e "{tree}/beside.txt" ]; then
+      echo beside > "{tree}/beside.txt"
+      git -C "{tree}" add beside.txt
+      git -C "{tree}" commit -q -m beside
+    fi
+    ;;
+"#,
+        tree = tree.display(),
+    );
+    let checked = || std::fs::read_to_string(&checks).unwrap_or_default();
+    let marks =
+        |status: &str| common::fixtures::count_status_marker(&read_run_events(root), status);
+    let charges = || common::cli::run_payloads(root, rigger::ledger::TYPE_UNIT_FAILED);
+
+    let (out, err, ok, _fake) = run_on_arms_beside(root, &["run"], scratch.path(), &arm, |_| {});
+    assert!(!ok, "the held run fails; stdout: {out}\nstderr: {err}");
+    // The taxonomy's infra limit is two reruns: of the gate in place, and of the merge's checks.
+    assert_eq!(checked(), "checked\n".repeat(9), "stderr: {err}");
+    assert_eq!(
+        (marks("infra-retry"), marks("infra-halt"), charges()),
+        (3, 1, vec![]),
+        "a mark per red round, the halt and the charges; stderr: {err}"
+    );
+    let holds = run_holds(root);
+    let detail = holds.first().map(|h| h.detail.clone()).unwrap_or_default();
+    assert_eq!(holds, [common::fixtures::conductor_fault_hold(&detail)]);
+    let fault = "infra: unit \"solo\" failed on infrastructure (infra:gate) at attempt 0 ";
+    assert!(
+        detail.starts_with(fault) && detail.lines().last() == Some(OUTAGE),
+        "the hold names the unit, the class and the gate's line: {detail}"
+    );
+    assert!(err.contains(fault) && err.contains(OUTAGE), "{err}");
+    assert_eq!(
+        git_out(root, &["log", "-1", "--format=%s", NO_SPEC_ITEM]),
+        "beside",
+        "the unchecked merge is off the item, the commit beside it kept"
+    );
+    assert!(!tree.join("work.rs").exists(), "nor is it in its tree");
+
+    std::fs::remove_file(&down).unwrap();
+    let record = common::cli::driver_record(root);
+    let released = invoke_over_record(root, &record, &["release"], &[]);
+    assert!(released.err.contains(RELAUNCHED), "{}", released.err);
+    let (out, err, ok, _fake) = run_on_arms_beside(root, &["run"], scratch.path(), &arm, |_| {});
+    assert!(
+        ok && out.lines().nth(2) == Some("done: every unit integrated"),
+        "stdout: {out}\nstderr: {err}"
+    );
+    assert_eq!(
+        checked(),
+        "checked\n".repeat(10),
+        "the merge is checked once more, green"
+    );
+    assert_eq!(charges(), Vec::<serde_json::Value>::new());
+    let landed = common::cli::run_payloads(root, rigger::ledger::TYPE_UNIT_INTEGRATED);
+    assert_eq!(landed.len(), 1, "{landed:?}");
+    assert_eq!(
+        landed[0]["commit"],
+        git_out(root, &["rev-parse", NO_SPEC_ITEM])
+    );
+    let files = git_out(root, &["ls-tree", "--name-only", NO_SPEC_ITEM]);
+    for file in ["beside.txt", "work.rs"] {
+        assert!(files.lines().any(|f| f == file), "{file}: {files}");
+    }
+    assert_eq!(
+        closed_launches(root),
+        [(
+            "solo/implementer#0".to_string(),
+            0,
+            "completed".to_string(),
+            None
+        )],
+        "the author's session is not run again; stderr: {err}"
+    );
+}
+
 /// Spec 64, criterion 3, adjudication round 5 finding
 /// `adv-u3c3r5-two-more-unguarded-empty-sha-siblings` (UPHELD; fixed round 6 with
 /// `candidates[i].wt.ensure_present()` immediately before the `failed_sha` read at
