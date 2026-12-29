@@ -1,6 +1,7 @@
 //! Periphery tests for spec 301, the short account of an open run. The built binary's dash is asked
 //! for the account of a project's runs by id, before and after `rigger reset --runs` moved the
-//! earlier run's plan to the episode archive, with that archive gone or unreadable; the route is
+//! earlier runs' plans to the episode archive, with that archive gone or unreadable, and for the
+//! account of a run it drove itself, as its piece is handed back, resumed or landed; the route is
 //! proven to read that run alone; and the served page's own script is run under node, over the
 //! stand-in browser of `console_page`, from an address alone, for what a person reads of an account,
 //! when the page asks for it, and that it stands or fails apart from the run's heading.
@@ -8,21 +9,30 @@
 use crate::common;
 use crate::console_page::{dash_over, drive_page, json_at};
 
-use common::cli::{rigger_file, run_rigger_envs, seed_run_events, temp_project};
-use common::fixtures::{at, unreadable_archive, NOT_A_DATABASE, NOT_A_DATABASE_BYTES};
+use common::cli::{
+    escalate_solo_unit, read_run_events, rigger_file, run_on_arms, run_rigger, run_rigger_envs,
+    seed_run_events, temp_project, write_workflow_fixture, REVIEWLESS_GIT_UNIT_WORKFLOW,
+};
+use common::fixtures::{
+    at, commit_definitions, temp_git_project_with_commit, unreadable_archive, NOT_A_DATABASE,
+    NOT_A_DATABASE_BYTES,
+};
 use common::served::{get_raw_reading_run, split_response};
+use rigger::console::unix_seconds;
 use rigger::dash::AccountView;
 use rigger::retention::EPISODE_ARCHIVE;
 use rigger::run::list::Archive;
 use rigger::run::opened::OpenedRun;
+use rigger::run::RunStarted;
 use serde_json::{json, Value};
+use std::path::Path;
 
 /// The route the page asks for the account of a run, the run named by `id`.
 const ACCOUNT: &str = "/api/console/run/account";
 
-/// Two runs, the first of which planned a piece it never started, handed one back and landed one
-/// beside a step of its own.
-const SEED: [(&str, &str); 12] = [
+/// Three runs: one that planned a piece it never started, handed one back and landed one beside a
+/// step of its own, one planned by its proposals alone, and the latest.
+const SEED: [(&str, &str); 16] = [
     ("RunStarted", r#"{"run":"r1","spec":"specs/1-a.md"}"#),
     (
         "DagRecorded",
@@ -35,15 +45,20 @@ const SEED: [(&str, &str); 12] = [
     ("UnitIntegrated", r#"{"id":"u1"}"#),
     ("UnitFailed", r#"{"id":"u2","attempts":1}"#),
     ("UnitEscalated", r#"{"id":"u2"}"#),
+    ("RunStarted", r#"{"run":"proposed","criteria":["d","e"]}"#),
+    ("UnitProposed", r#"{"id":"p1","criterion":"d"}"#),
+    ("UnitProposed", r#"{"id":"p2","criterion":"e"}"#),
+    ("UnitIntegrated", r#"{"id":"p1"}"#),
     ("RunStarted", r#"{"run":"r2","criteria":["b","c"]}"#),
     ("DagRecorded", r#"{"units":["u4"]}"#),
     ("UnitStarted", r#"{"id":"u4"}"#),
 ];
 
-/// GIVEN a project of two runs, WHEN its dash is asked for the account of each before `rigger reset
-/// --runs`, after it, with the archive it wrote gone, and with that file no database, THEN the
-/// earlier run's account holds the planned piece it never started for as long as its plan can be
-/// read, says what stands of the plan once it cannot, and the latest run's never changes.
+/// GIVEN a project of three runs, WHEN its dash is asked for the account of each before `rigger reset
+/// --runs`, after it, with the archive it wrote gone, and with that file no database, THEN an
+/// earlier run's account holds the planned piece it never started for as long as its plan, or the
+/// proposals standing in for one, can be read, says what stands of the plan once it cannot, and the
+/// latest run's never changes.
 #[test]
 fn the_built_dash_answers_the_account_of_a_run_by_its_id() {
     let project = temp_project();
@@ -68,7 +83,13 @@ fn the_built_dash_answers_the_account_of_a_run_by_its_id() {
             "pieces": [piece("u4", false, "under-way")]});
         let earlier = json!({"latest": false, "archive": state_of, "plan": plan, "unread": 0,
             "asked": {"kind": "spec", "spec": "specs/1-a.md"}, "pieces": pieces});
-        for (id, account) in [("r1", earlier), ("r2", latest)] {
+        let mut by_proposals = vec![piece("p1", false, "landed")];
+        if plan == "recorded" {
+            by_proposals.push(piece("p2", false, "not-started"));
+        }
+        let proposed = json!({"latest": false, "archive": state_of, "plan": plan, "unread": 0,
+            "asked": {"kind": "criteria", "criteria": ["d", "e"]}, "pieces": by_proposals});
+        for (id, account) in [("r1", earlier), ("proposed", proposed), ("r2", latest)] {
             let mut answer = json_at(&served, &format!("{ACCOUNT}?id={id}"));
             for piece in answer["pieces"].as_array_mut().unwrap() {
                 *piece = json!([
@@ -112,6 +133,52 @@ fn the_built_dash_answers_the_account_of_a_run_by_its_id() {
     let reason = unreadable_archive(archive.canonicalize().unwrap().display(), NOT_A_DATABASE);
     let unreadable = json!({"state": "unreadable", "reason": reason});
     told(&unreadable, "unreadable", without(), "unreadable");
+}
+
+/// Fails unless the built dash's account of the one run of the project at `root` holds just its piece
+/// `solo`, which `stood` there since the last record of `type_` on the run's log.
+fn solo_stood(root: &Path, stood: &str, type_: &str) {
+    let events = read_run_events(root);
+    let run = (events.iter())
+        .find_map(|e| {
+            e.decode::<RunStarted>()
+                .filter(|start| !start.run.is_empty())
+        })
+        .expect("the run's start is on its log")
+        .run;
+    let record = (events.iter()).rfind(|e| e.type_ == type_);
+    let since = unix_seconds(record.expect(type_).valid_from);
+    let state = tempfile::tempdir().unwrap();
+    let (_dash, served) = dash_over(root, state.path());
+    let account = json!({"latest": true, "archive": {"state": "absent"}, "plan": "recorded",
+        "unread": 0, "asked": {"kind": "not-recorded"},
+        "pieces": [{"id": "solo", "own_step": false, "stood": stood, "at": since}]});
+    let answer = json_at(&served, &format!("{ACCOUNT}?id={run}"));
+    assert_eq!(answer, account, "{type_}");
+}
+
+/// THE ACCOUNT READS WHAT A RUN ITSELF RECORDS: GIVEN runs the built binary drove over a git
+/// project, WHEN one hands its piece back and is granted more attempts, and another lands its piece,
+/// THEN the account says so of the piece, dated by the record that moved it.
+#[test]
+fn the_account_of_a_run_rigger_drove_says_where_its_piece_stood_last() {
+    let escalated = temp_git_project_with_commit();
+    let root = escalated.path();
+    escalate_solo_unit(root);
+    solo_stood(root, "handed-back", "UnitEscalated");
+    let (out, err, ok) = run_rigger(root, &["resume-unit", "solo"]);
+    assert!(ok, "the piece is granted an attempt: {out}\n{err}");
+    solo_stood(root, "resumed", "UnitResumed");
+
+    let landed = temp_git_project_with_commit();
+    let root = landed.path();
+    write_workflow_fixture(root, &REVIEWLESS_GIT_UNIT_WORKFLOW);
+    commit_definitions(root);
+    let arm = "  *\"Do the unit.\"*)\n    echo \"pub fn work() {}\" >> work.rs\n    ;;\n";
+    let scratch = common::default_scratch_root(root);
+    let (out, err, ok, _fake) = run_on_arms(root, &["run"], &scratch, arm);
+    assert!(ok, "the run lands its piece: {out}\n{err}");
+    solo_stood(root, "landed", "UnitIntegrated");
 }
 
 /// THE ACCOUNT IS ASKED FOR BY ITSELF: its route answers from the opened run's provider, handed the
