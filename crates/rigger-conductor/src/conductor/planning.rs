@@ -1022,7 +1022,7 @@ impl RunCtx<'_> {
     /// The criteria are DISPLAYED to the planner as `- [<id>] <text>` (`plan_protocol`),
     /// so a planner that echoes "the id shown next to that criterion" naturally copies
     /// the surrounding display brackets and emits `[c<pos>-<hex>]` while the baseline
-    /// stores the UN-bracketed id; [`normalize_criterion_id`] strips the brackets so a
+    /// stores the UN-bracketed id; [`served_criterion`] strips the brackets so a
     /// compliant echo (either form) resolves. The prose fallback keeps a hand-authored
     /// proposal (or an older planner) that copies a criterion VERBATIM with no id working:
     /// it resolves to the longest criterion the text opens with ([`criterion_remainder`]),
@@ -1039,24 +1039,12 @@ impl RunCtx<'_> {
         coverage: &str,
         criterion_id: &str,
     ) -> Option<(String, String)> {
-        if coverage.trim().is_empty() {
-            return None;
-        }
-        let echoed_id = normalize_criterion_id(criterion_id);
-        self.deps
-            .criteria
-            .iter()
-            .enumerate()
-            .find(|(i, c)| !echoed_id.is_empty() && echoed_id == criterion_stable_id(i + 1, c))
-            .or_else(|| {
-                self.deps
-                    .criteria
-                    .iter()
-                    .enumerate()
-                    .filter(|(_, c)| criterion_remainder(c, coverage).is_some())
-                    .min_by_key(|(_, c)| std::cmp::Reverse(normalize_ws(c).len()))
-            })
-            .map(|(i, c)| (criterion_stable_id(i + 1, c), part_coverage(c, coverage)))
+        let at = served_criterion(&self.deps.criteria, coverage, criterion_id)?;
+        let criterion = &self.deps.criteria[at];
+        Some((
+            criterion_stable_id(at + 1, criterion),
+            part_coverage(criterion, coverage),
+        ))
     }
 }
 
