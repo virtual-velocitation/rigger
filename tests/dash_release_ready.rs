@@ -120,6 +120,7 @@ where
             common::served::owed_unread,
             common::served::run_unread,
             common::served::workflow_unread,
+            common::served::words_unread,
             3,
             run_branch,
             "origin/main",

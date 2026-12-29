@@ -11,9 +11,9 @@ use common::cli::{
     build_head, from_lookup_heading, open_graph, rigger_file, run_rigger_ok, temp_project,
 };
 use common::fixtures::{git_out, owe_a_rebuild, write_files, QUALIFIED};
-use common::served::{body_of, http_probe};
+use common::served::{body_of, get_raw_reading_words, http_probe, split_response};
 use rigger::code_view::tests_hidden_line;
-use rigger::lookup::nearest_line;
+use rigger::lookup::{nearest_line, Parts};
 use serde_json::{json, Value};
 use std::path::Path;
 
@@ -218,6 +218,36 @@ fn the_built_dash_says_why_it_names_no_part() {
             {"word": "parse_config", "parts": [], "reached": 0, "nearest": [], "tests_hidden": 0},
         ]})
     );
+}
+
+/// THE WORDS ARE ASKED FOR BY THEMSELVES: the route answers from the provider of the parts words name
+/// with every other provider refusing to be asked, and hands it the typed text split where it holds
+/// blanks, decoded, none for a request that names no text.
+#[test]
+fn the_words_route_reads_the_parts_alone() {
+    // (the request, the words the provider is handed)
+    let cases: [(&str, &[&str]); 3] = [
+        ("a%20%20b%3A%3Ac%0Ad+e", &["a", "b::c", "d+e"]),
+        ("%20", &[]),
+        ("", &[]),
+    ];
+    for (text, words) in cases {
+        let words = words.to_vec();
+        let raw = get_raw_reading_words(&format!("{WORDS}{text}"), move |asked| {
+            assert_eq!(asked, words);
+            Ok(Parts {
+                words: vec![],
+                withheld: None,
+            })
+        });
+        let (headers, body) = split_response(&raw);
+        assert_eq!(headers.lines().next(), Some("HTTP/1.1 200 OK"), "{text}");
+        assert_eq!(
+            serde_json::from_slice::<Value>(body).unwrap(),
+            json!({"words": [], "withheld": null}),
+            "{text}"
+        );
+    }
 }
 
 /// `drive` with `open`, which opens the palette, `type`, which types a text into it, `press`, which
