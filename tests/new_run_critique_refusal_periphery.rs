@@ -30,17 +30,17 @@ use std::time::{Duration, Instant};
 
 use common::cli::Refusal::{self, BelowCeiling, Outside, Settled, Unexhausted};
 use common::cli::{
-    assert_stopped_at_the_grounder, critique_finding_id, emit, emit_unit_proposed, failure_line,
-    printed_decision, read_run_events, record_clean_critique, record_critique, refusal_line,
-    refused_new_run, resolve, run_on_arms_beside_with, run_payloads, run_rigger, run_rigger_envs,
-    seed_a_hold_no_fold_applies, seed_critique, seed_critique_request, seed_critique_spawn,
-    seed_on_the_run, seed_run_events, stopping_at_the_grounder, temp_repoless_project, widget_unit,
-    write_scaffold, write_spec_project, CRITIQUE_ROUTE, RESOLUTION_ROUTE,
-    UNREADABLE_CRITIQUE_REQUEST,
+    assert_stopped_at_the_grounder, clone_at, critique_finding_id, emit, emit_unit_proposed,
+    failure_line, printed_decision, read_run_events, record_clean_critique, record_critique,
+    refusal_line, refused_new_run, resolve, run_on_arms_beside_with, run_payloads, run_rigger,
+    run_rigger_envs, seed_a_hold_no_fold_applies, seed_critique, seed_critique_request,
+    seed_critique_spawn, seed_on_the_run, seed_run_events, stopping_at_the_grounder,
+    temp_repoless_project, this_host, widget_unit, write_scaffold, write_spec_project,
+    CRITIQUE_ROUTE, RESOLUTION_ROUTE, UNREADABLE_CRITIQUE_REQUEST,
 };
 use common::fixtures::{
-    git_ok, git_out, hold_naming, run_held_event, stand_in_launches, temp_git_project_with_commit,
-    ADVISORY, CLEAN_CRITIQUE, NO_VERDICT, RECORD_EACH_LAUNCH,
+    git_ok, git_out, hold_naming, run_held_event, stamped, stand_in_launches,
+    temp_git_project_with_commit, ADVISORY, CLEAN_CRITIQUE, NO_VERDICT, RECORD_EACH_LAUNCH,
 };
 use common::git::commit_definitions;
 use common::repo::{critique_stub_spawns, stub_path, write_critique_stub_then};
@@ -1556,6 +1556,34 @@ fn a_spec_returned_to_after_a_later_run_on_other_criteria_needs_a_clean_critique
     assert_run_refused(root, (SPEC_REL, &[]), SPEC_REL, Unexhausted, 2);
     record_clean_critique(root, SPEC_REL);
     assert_run_proceeds(root, (SPEC_REL, &[]), SPEC_REL, (0, 3));
+}
+
+/// A clone's own run of the spec is adopted whatever another has started since (spec 215): given
+/// this clone's run of the spec and, after it on the record, another clone's on other criteria,
+/// when this clone runs the spec, then it adopts its own run, which needs no critique.
+#[test]
+fn a_clone_adopts_its_own_run_of_the_spec_past_a_later_run_of_another_clone() {
+    let dir = temp_git_project_with_commit();
+    let root = dir.path();
+    write_project(root, &PERSONAS, SKEPTIC_WORKFLOW);
+    let ((clone, _), host) = (clone_at(root), this_host());
+    let runs = [
+        (
+            json!({"run": "r-spec", "criteria": rigger::spec::extract_criteria(SPEC),
+                   "spec": SPEC_REL}),
+            ["r-spec", &clone, &host, "engine"],
+        ),
+        (
+            json!({"run": "r-other", "criteria": ["another spec's criterion"],
+                   "spec": "specs/8-other.md"}),
+            ["r-other", "/work/b", "host-b", "console"],
+        ),
+    ];
+    for (body, whose) in runs {
+        let start = Event::new("RunStarted", body.to_string().into_bytes());
+        seed_on_the_run(root, stamped(start, whose));
+    }
+    assert_run_proceeds(root, (SPEC_REL, &[]), SPEC_REL, (0, 2));
 }
 
 /// Existing data, an item holding another copy of the spec: the critique is judged on the bytes

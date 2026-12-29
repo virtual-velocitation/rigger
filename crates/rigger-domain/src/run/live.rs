@@ -290,6 +290,31 @@ mod tests {
         }
     }
 
+    /// A STAMP THAT NAMES A RUN HAS THAT ONE FOR ITS OWN: the driver of a run and the agents it hands
+    /// its stamp have that run, whichever clone started another after it, its own included, and none
+    /// where its start is not on the record.
+    #[test]
+    fn a_stamp_that_names_a_run_has_that_run_for_its_own() {
+        let log = [
+            old_start("old"),
+            start("a-1", A),
+            start("b-1", B),
+            start("a-2", A),
+        ];
+        // (the run the stamp names, the runs that are its own)
+        let rows: [(&str, &[&str]); 5] = [
+            ("old", &["old"]),
+            ("a-1", &["a-1"]),
+            ("b-1", &["b-1"]),
+            ("a-2", &["a-2"]),
+            ("gone", &[]),
+        ];
+        for (run, own) in rows {
+            let stamp = at(A).of_run(run, &[]);
+            assert_eq!(ids(own_run(&log, &stamp)), own, "{run}");
+        }
+    }
+
     /// A RUN WHOSE CLONE IS GONE IS NOT LIVE: the caller says of each start's clone, by its path and
     /// host, whether it is gone, and is asked nothing of a start that names none.
     #[test]

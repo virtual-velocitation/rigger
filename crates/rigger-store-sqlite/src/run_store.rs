@@ -779,6 +779,7 @@ fn held_for_s(since: SystemTime, now: SystemTime) -> u64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::eventstore::namespace::Namespaced;
     use crate::eventstore::sqlite::Store;
     use crate::eventstore::Direction;
     use crate::run::read::CARRY_OVER_TYPES;
@@ -790,10 +791,11 @@ mod tests {
     };
     use crate::test_support::{
         answering, asking_about, ev, insert_pre_ledger_rows, payloads_of_type, run_started,
-        seed_one_shot_fixture, types_of, CountedRead, LandsBehind, ReadCountingStore,
+        seed_one_shot_fixture, stamped, types_of, CountedRead, LandsBehind, ReadCountingStore,
     };
     use rigger_domain::agent::API_UNSTABLE;
     use rigger_domain::retention::PERCEPTION_TYPES;
+    use rigger_domain::run::stamp::Stamp;
     use std::time::{Duration, UNIX_EPOCH};
 
     const LOGIN: &str = "run claude auth login";
@@ -1927,8 +1929,6 @@ mod tests {
     /// hold that lands says it is of that next run, and answers its id.
     #[test]
     fn a_terminals_hold_names_the_run_it_lands_on() {
-        use crate::eventstore::namespace::Namespaced;
-        use rigger_domain::run::stamp::Stamp;
         let clone = Stamp::of_clone("/work/a", "host", None);
         for (case, behind) in [("the hold's read", 2), ("the read of whose it is", 4)] {
             let backend = Store::open(":memory:").unwrap();
@@ -1947,6 +1947,282 @@ mod tests {
             assert_eq!(types_of(&events), ["RunStarted", "RunStarted", "RunHeld"]);
             assert_eq!(events[2].meta[META_RUN_ID], "r2", "{case}");
         }
+    }
+
+    /// Whose the runs `run-a` and `run-b` of two clones are.
+    const OF_A: [&str; 4] = ["run-a", "/work/a", "host", "a"];
+    const OF_B: [&str; 4] = ["run-b", "/work/b", "host", "b"];
+
+    /// The start of the run `whose` names, theirs.
+    fn started(whose: [&str; 4]) -> Event {
+        stamped(run_started(whose[0], &[]), whose)
+    }
+
+    /// A `type_` record of the unit `u1`, which every run here has, of the run `whose` names.
+    fn of_u1(type_: &str, whose: [&str; 4]) -> Event {
+        stamped(ev(type_, r#"{"id":"u1"}"#), whose)
+    }
+
+    /// The store of a terminal in the clone at `clone`, over `backend`.
+    fn terminal<'a>(backend: &'a dyn EventStore, clone: &str) -> Namespaced<'a> {
+        Namespaced::new(backend, "p").at_a_terminal(Stamp::of_clone(clone, "host", None))
+    }
+
+    /// What one writer of a run's hold did over a store, as its answer reads.
+    type HoldWrite = fn(&dyn EventStore) -> String;
+
+    /// `rigger hold`: the run it held, else why it held none.
+    fn holds_it(store: &dyn EventStore) -> String {
+        let held = hold_by_operator(store, "pausing").unwrap();
+        held.unwrap_or_else(|why| why.to_string())
+    }
+
+    /// `rigger release`: whether it released a hold.
+    fn releases_it(store: &dyn EventStore) -> String {
+        let released = release_hold(store, HOLD_BY_OPERATOR, SystemTime::now());
+        released.unwrap().to_string()
+    }
+
+    /// A session's sighting of a rate limit, which says nothing to a hold of that cause.
+    fn sights_a_limit(store: &dyn EventStore) -> String {
+        record_hold_sighting(store, &sighting("rate_limit")).unwrap();
+        String::new()
+    }
+
+    /// The type and the run of each event of `store` past its first `seeded`.
+    fn left_past(store: &dyn EventStore, seeded: usize) -> Vec<(String, String)> {
+        (stream(store).into_iter().skip(seeded))
+            .map(|mut e| {
+                let run = e.meta.remove(META_RUN_ID);
+                (e.type_.to_string(), run.unwrap_or_default())
+            })
+            .collect()
+    }
+
+    /// A CLONE HOLDS AND RELEASES ITS OWN RUN ALONE (spec 215): given two clones' runs on one record,
+    /// the second started after the first and their unit of one name, when a person at a terminal
+    /// of either, or of a third that has started no run, holds or releases the run, then only that
+    /// clone's own run is held or released, whatever stands on the other's.
+    #[test]
+    fn a_terminal_holds_and_releases_its_own_clones_run_alone() {
+        let hold = |whose| stamped(held("rate_limit", HOLD_BY_HOST, ""), whose);
+        let (a, b, c) = ("/work/a", "/work/b", "/work/c");
+        let no_run = "this clone has started no run";
+        /// A row: the case, what the record holds past the two starts, the clone, the write, its
+        /// answer, and the type and run of what it left.
+        type Row<'a> = (
+            &'a str,
+            Vec<Event>,
+            &'a str,
+            HoldWrite,
+            &'a str,
+            Option<(&'a str, &'a str)>,
+        );
+        let rows: [Row; 9] = [
+            (
+                "a hold in the clone that started first",
+                vec![],
+                a,
+                holds_it,
+                "run-a",
+                Some(("RunHeld", "run-a")),
+            ),
+            (
+                "a hold in the clone that started last",
+                vec![],
+                b,
+                holds_it,
+                "run-b",
+                Some(("RunHeld", "run-b")),
+            ),
+            (
+                "a hold in a clone that has started no run",
+                vec![],
+                c,
+                holds_it,
+                no_run,
+                None,
+            ),
+            (
+                "a hold of a done run, the other's same unit at work",
+                vec![of_u1("UnitIntegrated", OF_A)],
+                a,
+                holds_it,
+                "run run-a is done",
+                None,
+            ),
+            (
+                "a hold of a live run, the other's same unit landed",
+                vec![of_u1("UnitIntegrated", OF_B)],
+                a,
+                holds_it,
+                "run-a",
+                Some(("RunHeld", "run-a")),
+            ),
+            (
+                "a release, both held",
+                vec![hold(OF_A), hold(OF_B)],
+                a,
+                releases_it,
+                "true",
+                Some(("RunReleased", "run-a")),
+            ),
+            (
+                "a release, the other alone held",
+                vec![hold(OF_B)],
+                a,
+                releases_it,
+                "false",
+                None,
+            ),
+            (
+                "a release, the other's hold ended",
+                vec![hold(OF_A), hold(OF_B), stamped(released(), OF_B)],
+                a,
+                releases_it,
+                "true",
+                Some(("RunReleased", "run-a")),
+            ),
+            (
+                "a release in a clone that has started no run",
+                vec![hold(OF_A), hold(OF_B)],
+                c,
+                releases_it,
+                "false",
+                None,
+            ),
+        ];
+        for (case, past, clone, write, answer, left) in rows {
+            let backend = Store::open(":memory:").unwrap();
+            let units = [OF_A, OF_B].map(|whose| of_u1("UnitStarted", whose));
+            let log = [vec![started(OF_A), started(OF_B)], units.to_vec(), past].concat();
+            let store = terminal(&backend, clone);
+            Namespaced::new(&backend, "p")
+                .append(STREAM, ExpectedRevision::Any, &log)
+                .unwrap();
+            assert_eq!(write(&store), answer, "{case}");
+            let left: Vec<_> = (left.into_iter())
+                .map(|(type_, run)| (type_.to_string(), run.to_string()))
+                .collect();
+            assert_eq!(left_past(&store, log.len()), left, "{case}");
+        }
+    }
+
+    /// WHAT ANOTHER RUN LANDS BEHIND A WRITE'S READ DECIDES NOTHING OF IT (spec 215): given this run
+    /// and another live on one record, when the other's hold, release, landing or start lands
+    /// between a hold write's read and its append, then the write is sent back and still lands on
+    /// this run, as it would have alone.
+    #[test]
+    fn what_another_run_lands_behind_a_hold_writes_read_leaves_the_write_as_it_was() {
+        let hold = |whose| stamped(held("rate_limit", HOLD_BY_HOST, ""), whose);
+        const OF_C: [&str; 4] = ["run-c", "/work/c", "host", "c"];
+        /// A row: the case, what this run holds, the write, what lands behind its read, the
+        /// write's answer, and the type of what it left.
+        type Row<'a> = (&'a str, Vec<Event>, HoldWrite, Event, &'a str, &'a str);
+        let rows: [Row; 5] = [
+            (
+                "a sighting, the other's hold of the same cause",
+                vec![],
+                sights_a_limit,
+                hold(OF_B),
+                "",
+                "RunHeld",
+            ),
+            (
+                "a release, the other's release",
+                vec![hold(OF_A)],
+                releases_it,
+                stamped(released(), OF_B),
+                "true",
+                "RunReleased",
+            ),
+            (
+                "a release, another clone's start",
+                vec![hold(OF_A)],
+                releases_it,
+                started(OF_C),
+                "true",
+                "RunReleased",
+            ),
+            (
+                "a hold, the other's same unit landed",
+                vec![],
+                holds_it,
+                of_u1("UnitIntegrated", OF_B),
+                "run-a",
+                "RunHeld",
+            ),
+            (
+                "a hold, another clone's start",
+                vec![],
+                holds_it,
+                started(OF_C),
+                "run-a",
+                "RunHeld",
+            ),
+        ];
+        for (case, ours, write, lands, answer, left) in rows {
+            let backend = Store::open(":memory:").unwrap();
+            let runs = [OF_B, OF_A].map(|whose| [started(whose), of_u1("UnitStarted", whose)]);
+            let log = [runs.concat(), ours].concat();
+            Namespaced::new(&backend, "p")
+                .append(STREAM, ExpectedRevision::Any, &log)
+                .unwrap();
+            let store = ReadCountingStore::new(&backend);
+            store.after_call(2, move |inner| {
+                let record = Namespaced::new(inner, "p");
+                (record.append(STREAM, ExpectedRevision::Any, &[lands])).unwrap();
+            });
+            let terminal = terminal(&store, "/work/a");
+            assert_eq!(write(&terminal), answer, "{case}");
+            assert_eq!(
+                left_past(&terminal, log.len() + 1),
+                [(left.to_string(), "run-a".to_string())],
+                "{case}"
+            );
+        }
+    }
+
+    /// A CLONE'S START IS OVER ITS OWN RUN (spec 215): given two clones that each began a run on the
+    /// same criteria, when the first resumes, lands a definition change and starts afresh while both
+    /// runs are held, then it adopts, re-pins and ends its own run, and the other's stands held;
+    /// and a third clone, which has started none, begins one.
+    #[test]
+    fn a_clones_start_adopts_re_pins_and_ends_its_own_run_alone() {
+        use crate::run::read::read_current_hold;
+        let criteria = ["one".to_string()];
+        let backend = Store::open(":memory:").unwrap();
+        let of = |clone: &str| {
+            let stamp = Stamp::of_clone(clone, "host", None);
+            Namespaced::new(&backend, "p").stamped(Some(stamp))
+        };
+        let (a, b, c) = (of("/work/a"), of("/work/b"), of("/work/c"));
+        let ours = start_fresh(&a, &criteria, "A", "", "", "").unwrap();
+        let theirs = start_fresh(&b, &criteria, "B", "", "", "").unwrap();
+        assert_eq!(ensure_started(&a, &criteria).unwrap(), ours);
+        assert_eq!(ensure_started(&b, &criteria).unwrap(), theirs);
+
+        assert!(record_definition_move(&a, &ours, "A", "A2").unwrap());
+        let resumed = ensure_started_pinned(&a, &criteria, "A2", false, "", "", "").unwrap();
+        assert_eq!(resumed, RunStart::Ready(ours.clone()));
+
+        for clone in ["/work/a", "/work/b"] {
+            sights_a_limit(&terminal(&backend, clone));
+        }
+        let seeded = stream(&a).len();
+        let next = start_fresh(&a, &criteria, "A2", "", "", "").unwrap();
+        assert_eq!(
+            left_past(&a, seeded),
+            [
+                (TYPE_RUN_RELEASED.to_string(), ours.clone()),
+                (TYPE_RUN_STARTED.to_string(), next.clone()),
+            ]
+        );
+        let held = |store| read_current_hold(store, STREAM).unwrap().is_some();
+        assert_eq!((held(&a), held(&b)), (false, true));
+
+        let first = ensure_started(&c, &criteria).unwrap();
+        assert!(![ours, theirs, next].contains(&first));
     }
 
     /// The head a launch close stamps: the newest revision of the run stream, none on an empty
@@ -2038,15 +2314,14 @@ mod tests {
     /// new run's start says the starter, and a run whose start says nothing takes the starter.
     #[test]
     fn a_start_records_for_a_run_as_whose_that_run_is() {
-        use crate::eventstore::namespace::Namespaced;
-        use rigger_domain::run::stamp::{Stamp, STAMPS};
-        let of = |clone: &str, name: &str| Stamp::of_clone(clone, "host", Some(name.to_string()));
+        use rigger_domain::run::stamp::STAMPS;
+        let of = |name: &str| Stamp::of_clone("/work/a", "host", Some(name.to_string()));
         let engine = ["/work/a", "host", "engine"];
-        let console = ["/work/b", "host", "console"];
+        let console = ["/work/a", "host", "console"];
         let rows = [
             (
                 "a stamped run",
-                Some(of("/work/a", "engine")),
+                Some(of("engine")),
                 engine.map(Some),
                 engine,
             ),
@@ -2056,13 +2331,13 @@ mod tests {
             let backend = Store::open(":memory:").unwrap();
             let theirs_store = Namespaced::new(&backend, "p").stamped(starter);
             let ended = start_fresh(&theirs_store, &[], "A", "", "", "").unwrap();
-            let store = Namespaced::new(&backend, "p").stamped(Some(of("/work/b", "console")));
+            let store = Namespaced::new(&backend, "p").stamped(Some(of("console")));
             ensure_started_pinned(&store, &[], "B", true, "", "", "").unwrap();
             theirs_store
                 .append(
                     STREAM,
                     ExpectedRevision::Any,
-                    &[held("rate_limit", HOLD_BY_HOST, "")],
+                    &[held("rate_limit", HOLD_BY_HOST, "").with_meta(META_RUN_ID, &*ended)],
                 )
                 .unwrap();
             let begun = start_fresh(&store, &[], "B", "", "", "").unwrap();

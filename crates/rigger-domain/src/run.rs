@@ -753,7 +753,7 @@ mod tests {
     }
 
     use super::*;
-    use crate::test_support::ev;
+    use crate::test_support::{ev, stamped};
 
     fn run_started(run: &str, criteria: &[&str]) -> Event {
         RunStarted {
@@ -1075,6 +1075,47 @@ mod tests {
         assert_eq!(slice.len(), 2);
         assert_eq!(current_run_id(&events).as_deref(), Some("r2"));
         assert!(String::from_utf8_lossy(&slice[1].data).contains("r2-unit"));
+    }
+
+    /// THE CURRENT RUN IS THE NEWEST RUN'S OWN RECORDS (spec 215): another live run's records that
+    /// stand among them are not its, by the run each names, nor is the project's own, which names a
+    /// clone and no run; and with no run started, what names one is of a run whose start is not
+    /// there to read.
+    #[test]
+    fn current_run_leaves_out_the_records_of_other_runs_that_stand_among_its_own() {
+        let of = |run: &str, event: Event| stamped(event, [run, "/work", "host", "me"]);
+        let (a, b) = (|| of("a", ev("Any", "{}")), || of("b", ev("Any", "{}")));
+        let start = |run: &str| of(run, run_started(run, &[]));
+        let projects = || ev("Any", "{}").with_meta(stamp::META_CLONE, "/work");
+        let unsaid = || ev("Any", "{}");
+        // (the case, the log, the places of the current run's records in it)
+        let rows: [(&str, Vec<Event>, &[usize]); 5] = [
+            (
+                "another live run's records after its start",
+                vec![start("a"), a(), start("b"), b(), a(), b()],
+                &[2, 3, 5],
+            ),
+            (
+                "another live run's records after its last",
+                vec![start("b"), start("a"), a(), b()],
+                &[1, 2],
+            ),
+            (
+                "the project's own record, and one that says nothing of whose it is",
+                vec![start("a"), projects(), unsaid(), a()],
+                &[0, 2, 3],
+            ),
+            (
+                "no run started, one named",
+                vec![unsaid(), a(), unsaid()],
+                &[0, 2],
+            ),
+            ("no run started, one named alone", vec![a()], &[]),
+        ];
+        for (case, log, places) in rows {
+            let own: Vec<Event> = places.iter().map(|at| log[*at].clone()).collect();
+            assert_eq!(current_run(&log).to_vec(), own, "{case}");
+        }
     }
 
     /// A log with no `RunStarted` has no closed run, so nothing in it is dead: the run-closure

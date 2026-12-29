@@ -62,7 +62,7 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant, SystemTime};
 
 use common::fixtures::{
-    drop_the_log, fallback_line, fixture_script, host_hold, no_emit, payloads_of_type,
+    drop_the_log, fallback_line, fixture_script, host_hold, no_emit, payloads_of_type, stamped,
     test_spawn_host, types_of, wait_until_for, CwdGuard, FailAppendContaining, LandsBehind,
     RETRIES_BY_ITSELF,
 };
@@ -2777,6 +2777,8 @@ enum Step {
     Completed,
     /// A release of the open hold, with no launch.
     Release,
+    /// A release another live run on the record records, with no launch.
+    AnothersRelease,
 }
 
 impl Fixture {
@@ -2826,6 +2828,13 @@ impl Fixture {
             )
             .map(drop)
             .unwrap(),
+            Step::AnothersRelease => {
+                let release = Event::new(rigger::run::TYPE_RUN_RELEASED, b"{}".to_vec());
+                let release = stamped(release, ["run-b", "/work/b", "host-b", "console"]);
+                (self.run_store)
+                    .append(rigger::conductor::STREAM, ExpectedRevision::Any, &[release])
+                    .unwrap();
+            }
         }
     }
 }
@@ -2833,12 +2842,15 @@ impl Fixture {
 /// The third consecutive fault or stream-silence stop holds the run `api-unstable`, before the
 /// host returns its error, once per hold: a `completed` close or a `RunReleased` restarts the
 /// count, and a hold released is held again by three more. A launch the API refused is the
-/// conductor's fault, never the API's: it neither counts nor restarts the count.
+/// conductor's fault, never the API's: it neither counts nor restarts the count, and nor does the
+/// `RunReleased` of another run live on the record (spec 215).
 #[cfg(unix)]
 #[test]
 fn a_third_consecutive_failed_close_holds_the_run() {
-    use Step::{Completed as C, Fault as F, Refused as X, Release as R, Stop as S};
-    let rows: [(&str, Vec<Step>, usize); 13] = [
+    use Step::{
+        AnothersRelease as A, Completed as C, Fault as F, Refused as X, Release as R, Stop as S,
+    };
+    let rows: [(&str, Vec<Step>, usize); 14] = [
         ("two faults", vec![F, F], 0),
         ("three faults", vec![F, F, F], 1),
         ("a stop between faults", vec![F, S, F], 1),
@@ -2852,6 +2864,11 @@ fn a_third_consecutive_failed_close_holds_the_run() {
         ("three refused launches", vec![X, X, X], 0),
         ("a refused launch between faults", vec![F, X, F], 0),
         ("a refused launch restarts nothing", vec![F, F, X, F], 1),
+        (
+            "another run's release restarts nothing",
+            vec![F, F, A, F],
+            1,
+        ),
     ];
     for (name, steps, expected) in rows {
         let fx = Fixture::started(&[]);

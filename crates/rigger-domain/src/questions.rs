@@ -1739,14 +1739,15 @@ mod tests {
         TYPE_UNIT_RESUMED, TYPE_UNIT_STARTED, TYPE_UNIT_STATUS,
     };
     use crate::prompt_surface::{CLAIM_LACKS_GROUND, CLAIM_LACKS_HARM};
+    use crate::run::stamp::META_CLONE;
     use crate::run::TYPE_RUN_STARTED;
     use crate::spawn::{SpawnEvent, SpawnRequest, SpawnResult};
     use crate::test_support::{
         a_harm, a_question, already_asked, an_owed, an_unclear, answer_held_id_rows, answer_rows,
         answering, asking_about, at, broken_answer, claim_rows, claiming, claiming_an_answer,
         ev_at, ev_value, ground_rows, held_id_rows, named, not_knowing, obligation, on_piece,
-        question_rows, raising, told_line, waiting_hold, what_an_answer_does, ANSWER_ID, AS_SPACES,
-        BREAKS_AND_CONTROLS, CLAIM_ID, QUESTION_ID,
+        question_rows, raising, run_started, stamped, told_line, waiting_hold, what_an_answer_does,
+        ANSWER_ID, AS_SPACES, BREAKS_AND_CONTROLS, CLAIM_ID, QUESTION_ID,
     };
     use serde_json::json;
     use std::time::Duration;
@@ -3565,6 +3566,71 @@ mod tests {
             claims_of(&log),
             [(u1(), earlier), (u1(), ClaimState::Holds)]
         );
+    }
+
+    /// WHAT ANOTHER LIVE RUN CLAIMS OR GOES ON WITH IS ITS OWN (spec 215): given two runs live on one
+    /// record, each with a piece and an agent of one name, when the other run claims this run's
+    /// question among this run's records and goes on with its answer, then its claim holds nothing
+    /// here, this run's own claim holds its piece still, and a reader of this run alone reads the
+    /// other's claim with the records of other runs.
+    #[test]
+    fn another_live_runs_claim_and_its_going_on_touch_nothing_of_this_run() {
+        let of = |run: &str, event: Event| stamped(event, [run, "/work", "host", "me"]);
+        let start = |run: &str| of(run, ev_value(TYPE_RUN_STARTED, json!({"run": run})));
+        let ask = decided(raising(QUESTION_ID, "wait?", &a_question()), None);
+        let claim = |id: &str| {
+            let claims = claiming(id, QUESTION_ID, a_harm());
+            decided(claims, Some("u1/implementer#0"))
+        };
+        let says = decided(answering("a-1", QUESTION_ID, "wait"), None);
+        let went_on = json!({"id": "u1", "status": "answered", "attempt": 1});
+        let log = [
+            start("theirs"),
+            start("ours"),
+            of("ours", ask),
+            of("theirs", claim("c-theirs")),
+            of("ours", claim("c-ours")),
+            of("ours", says),
+            of("theirs", ev_value(TYPE_UNIT_STATUS, went_on)),
+        ];
+        let [question] = &asked(&log)[..] else {
+            panic!("one question");
+        };
+        let holds: Vec<(&str, bool)> = (question.claims.iter())
+            .map(|claim| (claim.id.as_str(), claim.state == ClaimState::Holds))
+            .collect();
+        assert_eq!(holds, [("c-theirs", false), ("c-ours", true)]);
+        assert_eq!(before_the_run(&log), [log[3].clone()]);
+    }
+
+    /// A CLAIM OF NO RUN IS READ IN ITS CLONE'S LAST (spec 215): given a claim a terminal recorded
+    /// while its clone had no live run, whose record names the clone and no run, when it follows the
+    /// start of that clone's run, or of one from before the stamps, then it is read in that run; made
+    /// before that start, or by another clone, it holds nothing there.
+    #[test]
+    fn a_claim_of_no_run_is_read_in_the_run_its_clone_started_last() {
+        let from = |clone: Option<&str>, event: Event| match clone {
+            Some(clone) => event.with_meta(META_CLONE, clone),
+            None => event,
+        };
+        let start = |of| from(of, run_started("r1", &[]));
+        let claim = || from(Some("/work/a"), claimed(a_harm(), Some("u1/implementer#0")));
+        let ask = decided(raising(QUESTION_ID, "wait?", &a_question()), None);
+        // (the case, the start's clone, whether the claim follows the start, what it holds)
+        let rows = [
+            ("its clone's run", Some("/work/a"), true, true),
+            ("a run from before the stamps", None, true, true),
+            ("before its clone's run", Some("/work/a"), false, false),
+            ("another clone's run", Some("/work/b"), true, false),
+        ];
+        for (case, of, follows, holds) in rows {
+            let log = match follows {
+                true => [ask.clone(), start(of), claim()],
+                false => [ask.clone(), claim(), start(of)],
+            };
+            let state = asked(&log)[0].claims[0].state == ClaimState::Holds;
+            assert_eq!(state, holds, "{case}");
+        }
     }
 
     /// A REVIEWER'S CLAIM IS UNDECIDED UNTIL THE FINAL VERDICT of the review it is in, where its

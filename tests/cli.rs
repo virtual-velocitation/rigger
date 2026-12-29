@@ -7614,8 +7614,8 @@ const HOLD_REASON: &str = "pausing for a deploy";
 /// What `rigger hold` refuses a malformed argv with.
 const HOLD_USAGE: &str = "rigger: hold: usage: rigger hold --reason <text>\n";
 
-/// What `rigger hold` refuses a store with no run started with.
-const NO_RUN_STARTED: &str = "rigger: hold: no run is live: no run has started\n";
+/// What `rigger hold` refuses in a clone that has started no run with.
+const NO_RUN_STARTED: &str = "rigger: hold: no run is live: this clone has started no run\n";
 
 /// What `rigger release` says on a run with no hold open.
 const NOTHING_TO_RELEASE: &str = "nothing to release: no hold is open\n";

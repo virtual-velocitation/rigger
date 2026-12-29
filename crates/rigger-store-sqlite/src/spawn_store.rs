@@ -463,6 +463,54 @@ mod tests {
         );
     }
 
+    /// A RESULT IS ITS RUN'S OWN (spec 215): given two runs live on one record, each with an agent of
+    /// one name, when one run's agent has reported before the other run's result is written, or
+    /// reports between that write's read and its append, then the write lands beside it, and each
+    /// run reads back its own agent's result.
+    #[test]
+    fn a_result_of_another_runs_agent_of_the_same_name_keeps_none_of_this_runs() {
+        use crate::eventstore::namespace::Namespaced;
+        use crate::run::read::read_current_run;
+        use crate::test_support::{run_started, stamped};
+        use rigger_domain::run::stamp::Stamp;
+        const AGENT: &str = "u1/implementer#0";
+        let whose = |run: &str, clone: &str| Stamp::of_clone(clone, "host", None).of_run(run, &[]);
+        let (ours, theirs) = (whose("run-a", "/work/a"), whose("run-b", "/work/b"));
+        let their_result = || {
+            let result = SpawnResult::ok(AGENT, "theirs").to_event().unwrap();
+            stamped(result, ["run-b", "/work/b", "host", "b"])
+        };
+        type Write = fn(&dyn EventStore, &SpawnResult) -> Result<Option<Position>, Error>;
+        let writes: [Write; 2] = [record_result_if_absent, record_result_unless_ended];
+        for (write, races) in writes.into_iter().flat_map(|w| [(w, false), (w, true)]) {
+            let backend = Store::open(":memory:").unwrap();
+            for (whose, run) in [(&ours, "run-a"), (&theirs, "run-b")] {
+                let store = Namespaced::new(&backend, "p").stamped(Some(whose.clone()));
+                let start = [run_started(run, &[])];
+                store.append(STREAM, ExpectedRevision::Any, &start).unwrap();
+            }
+            let racing = races.then(their_result);
+            if !races {
+                Namespaced::new(&backend, "p")
+                    .append(STREAM, ExpectedRevision::Any, &[their_result()])
+                    .unwrap();
+            }
+            let backend = RaceOnFirstAppend {
+                inner: backend,
+                racing: std::sync::Mutex::new(racing),
+            };
+            let store = Namespaced::new(&backend, "p").stamped(Some(ours.clone()));
+            let landed = write(&store, &SpawnResult::ok(AGENT, "ours")).unwrap();
+            assert_eq!(landed, Some(4), "races: {races}");
+            for (whose, output) in [(&ours, "ours"), (&theirs, "theirs")] {
+                let store = Namespaced::new(&backend, "p").stamped(Some(whose.clone()));
+                let (run, _) = read_current_run(&store, STREAM).unwrap();
+                let read = result_of(&run, AGENT).unwrap().map(|result| result.output);
+                assert_eq!(read.as_deref(), Some(output), "races: {races}");
+            }
+        }
+    }
+
     #[test]
     fn record_result_if_absent_is_atomic_across_two_connections() {
         // The criterion on the REAL topology: the absent-only writer runs in a SEPARATE

@@ -5,6 +5,10 @@
 //! `progress`, the tell hook), in the trees the run gives them, which are never the clone's own. What
 //! a person records at a terminal is read the same way, over a record two clones share.
 //!
+//! Beside it, criterion 2 (EACH ITS OWN): over a record another clone's run is live on, that this
+//! clone's driver, `rigger status`, `rigger hold` and `rigger release` see and act on its own run
+//! alone.
+//!
 //! NOT OWNED HERE: a critique's records (`tests/spec_critique_periphery.rs`), a canary's
 //! (`tests/cli.rs`) and the units a reset closes
 //! (`tests/reset_runs_closes_landed_run_periphery.rs`).
@@ -13,14 +17,14 @@ use crate::common;
 use common::cli::{
     a_run_ended_mid_unit, clone_at, edit_worker_prompt, emit_decision, emit_unit_proposed,
     handed_over, hold_step_lock, init_event_log, pin_identity, progress_events, read_run_events,
-    release_the_unit, rigger_command, run_on_arms_beside_with, run_rigger_envs_ok, seed_on_the_run,
-    spawn_launches, stamped, stamps, temp_store_project, this_host, widget_unit,
+    release_the_unit, rigger_command, run_on_arms_beside_with, run_rigger, run_rigger_envs_ok,
+    seed_on_the_run, spawn_launches, stamps, temp_store_project, this_host, widget_unit,
     write_spec_project, write_workflow_fixture, ISOLATED_WORKER, NO_SPEC_ITEM, ORCHESTRATOR,
-    REVIEWLESS_GIT_UNIT_WORKFLOW, STAMPS,
+    REVIEWLESS_GIT_UNIT_WORKFLOW,
 };
 use common::fixtures::{
     a_harm, a_question, answering, claiming, commit_definitions, held_event, linked_worktree,
-    on_piece, raising, run_held_event, temp_git_project_with_commit, waiting_hold,
+    on_piece, raising, run_held_event, stamped, temp_git_project_with_commit, waiting_hold, STAMPS,
     WIDGET_CRITERION,
 };
 use common::mcp::McpSession;
@@ -350,7 +354,7 @@ fn an_agents_tool_refuses_a_record_that_says_whose_it_is() {
 
 /// A project whose run `engine` started, interrupted mid-unit, and `rigger <args>` of a shell naming
 /// `console` then drove to its end, once `meanwhile` acted on the project and its scratch root; and
-/// the id of the run `engine` started.
+/// the id of the run `engine` started, which `{run}` stands for in `args`.
 fn started_again_by_another(
     args: &[&str],
     meanwhile: impl FnOnce(&Path, &Path),
@@ -372,7 +376,9 @@ fn started_again_by_another(
     meanwhile(root, scratch);
     let arm = "  *\"Do the unit.\"*) echo \"pub fn work() {}\" > work.rs ;;\n";
     let by = [(ORCHESTRATOR, "console")];
-    let (out, err, ok, _fake) = run_on_arms_beside_with(root, args, &by, scratch, arm, |_| {});
+    let args: Vec<String> = args.iter().map(|arg| arg.replace("{run}", &run)).collect();
+    let args: Vec<&str> = args.iter().map(String::as_str).collect();
+    let (out, err, ok, _fake) = run_on_arms_beside_with(root, &args, &by, scratch, arm, |_| {});
     assert!(
         ok && out.contains("done: every unit integrated"),
         "{args:?}: the run lands; stderr:\n{err}\nstdout:\n{out}"
@@ -743,4 +749,133 @@ fn an_answer_at_a_terminal_and_the_release_it_makes_say_whose_they_are() {
         said,
         [("DecisionMade", expected), ("RunReleased", expected)]
     );
+}
+
+/// A CLONE DRIVES ITS OWN RUN BESIDE ANOTHER'S (criterion 2): given this clone's run, interrupted
+/// while its agent worked, and another clone's run begun since on the same criteria, whose unit and
+/// agent of the same names have reported and landed, when this clone starts again, as it stands or
+/// by its run's id, then it takes up its own run and lands that run's unit from its own agent's
+/// work, and records nothing of the other's.
+#[test]
+fn a_clone_resumes_and_lands_its_own_run_beside_a_newer_one_of_another_clone() {
+    for args in [&["run"][..], &["run", "--adopt", "{run}"]] {
+        let theirs = [
+            (TYPE_RUN_STARTED, json!({"run": "run-b", "criteria": []})),
+            ("UnitStarted", json!({"id": "solo"})),
+            (
+                "SpawnResult",
+                json!({"id": "solo/implementer#0", "output": "theirs"}),
+            ),
+            ("UnitIntegrated", json!({"id": "solo", "commit": "abc"})),
+        ];
+        let mut before = 0;
+        let (dir, run) = started_again_by_another(args, |root, _| {
+            for (type_, body) in theirs {
+                let event = Event::new(type_, body.to_string().into_bytes());
+                seed_on_the_run(root, stamped(event, OF_B));
+            }
+            before = read_run_events(root).len();
+        });
+        let after = read_run_events(dir.path()).split_off(before);
+        assert_all_are_of(&after, &run, dir.path(), "engine", &format!("{args:?}"));
+        let mut landed: Vec<&str> = (after.iter())
+            .map(|event| &*event.type_)
+            .filter(|type_| ["RunStarted", "SpawnResult", "UnitIntegrated"].contains(type_))
+            .collect();
+        landed.dedup();
+        assert_eq!(landed, ["SpawnResult", "UnitIntegrated"], "{args:?}");
+    }
+}
+
+/// What a person at this clone's terminal is told, as (stdout, stderr, whether it succeeded), by the
+/// status in each form, a hold and two releases, and whose each record they leave is: over a record
+/// holding this clone's run, begun `ours_first` or last, or none, and, `beside` it, another clone's
+/// live one, held, with an agent at work on its unit of the same name.
+fn told_at_a_terminal(
+    ours_first: Option<bool>,
+    beside: bool,
+) -> (Vec<(String, String, bool)>, Vec<(String, String)>) {
+    let dir = temp_store_project();
+    let root = dir.path();
+    let (clone, host) = (clone_at(root).0, this_host());
+    let whose = of_this_clone("run-a", &clone, &host);
+    let ours = [
+        started(whose),
+        of_u1("UnitStarted", whose),
+        of_u1("UnitEscalated", whose),
+    ];
+    let request = json!({"id": OF_A_SPAWN, "unit": "u1", "stage": "u1", "prompt": "p"});
+    let request = Event::new("SpawnRequested", request.to_string().into_bytes());
+    let theirs = [
+        started(OF_B),
+        of_u1("UnitStarted", OF_B),
+        stamped(request, OF_B),
+        stamped(held_event("rate_limit", "host"), OF_B),
+    ];
+    let ours = ours.into_iter().filter(|_| ours_first.is_some()).map(Some);
+    let theirs = theirs.into_iter().filter(|_| beside).map(Some);
+    // The two runs' records alternate, in the order the runs began.
+    let mut runs = [ours.collect::<Vec<_>>(), theirs.collect()];
+    if ours_first != Some(true) {
+        runs.reverse();
+    }
+    let [mut first, mut then] = runs;
+    first.resize(4, None);
+    then.resize(4, None);
+    let log = first.into_iter().zip(then).flat_map(|(a, b)| [a, b]);
+    for event in log.flatten() {
+        seed_on_the_run(root, event);
+    }
+    let before = read_run_events(root).len();
+    let asks: [&[&str]; 6] = [
+        &["status"],
+        &["status", "--line"],
+        &["status", "--json"],
+        &["hold", "--reason", "look"],
+        &["release"],
+        &["release"],
+    ];
+    let told = asks.map(|argv| run_rigger(root, argv)).to_vec();
+    let left = read_run_events(root).split_off(before);
+    let left = left.iter().map(|event| {
+        let run = event.meta.get(META_RUN_ID).cloned().unwrap_or_default();
+        (event.type_.to_string(), run)
+    });
+    (told, left.collect())
+}
+
+/// A CLONE'S COMMANDS SEE AND ACT ON ITS OWN RUN ALONE (criterion 2): given another clone's run live
+/// on this clone's record, when a person in this clone, whose own run began before it, after it or
+/// never, reads the status, holds and releases, then each command says what it says with this
+/// clone's own records alone on the record, and what it records is of this clone's run.
+#[test]
+fn a_clones_status_hold_and_release_are_of_its_own_run_alone() {
+    for ours_first in [Some(true), Some(false), None] {
+        let (told, left) = told_at_a_terminal(ours_first, true);
+        let (alone, left_alone) = told_at_a_terminal(ours_first, false);
+        assert_eq!(told, alone, "begun first: {ours_first:?}");
+        assert_eq!(left, left_alone, "begun first: {ours_first:?}");
+        let (hold, records) = match ours_first {
+            Some(_) => (
+                (
+                    "held run run-a for the operator; `rigger release` ends the hold\n",
+                    "",
+                    true,
+                ),
+                vec![("RunHeld", "run-a"), ("RunReleased", "run-a")],
+            ),
+            None => (
+                (
+                    "",
+                    "rigger: hold: no run is live: this clone has started no run\n",
+                    false,
+                ),
+                vec![],
+            ),
+        };
+        let (out, err, ok) = &told[3];
+        assert_eq!((&**out, &**err, *ok), hold, "begun first: {ours_first:?}");
+        let left: Vec<_> = left.iter().map(|(type_, run)| (&**type_, &**run)).collect();
+        assert_eq!(left, records, "begun first: {ours_first:?}");
+    }
 }

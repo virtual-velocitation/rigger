@@ -524,6 +524,185 @@ mod tests {
         assert_eq!(landed.unwrap().meta, clone.mark(named).meta);
     }
 
+    /// What each read of the run hands back over one store: the log positions of the run with the
+    /// knowledge it carries over, with the questions it carries over, of the run alone, and of its
+    /// starts and notes; the run's id; and the revision its open hold stands at.
+    type RunReads = ([Vec<Position>; 4], String, Option<Revision>);
+
+    /// Every read of the run over `store`, each asked once.
+    fn reads_of(store: &dyn EventStore) -> RunReads {
+        use crate::test_support::positions_of;
+        use rigger_domain::run::read::*;
+        let (current, run) = read_current_run(store, "run").unwrap();
+        let id = read_current_run_id(store, "run").unwrap();
+        assert_eq!(id.unwrap_or_default(), run, "the id read alone");
+        let hold = read_current_hold(store, "run").unwrap();
+        let (at_head, _) = read_current_hold_at_head(store, "run").unwrap();
+        assert_eq!(at_head, hold, "the hold read at the head");
+        let typed = read_current_run_typed(store, "run", &["RunStarted", "RunNote"]);
+        let events = [
+            read_run(store, "run").unwrap(),
+            read_run_with_questions(store, "run").unwrap(),
+            current,
+            typed.unwrap(),
+        ];
+        let positions = events.each_ref().map(|events| positions_of(events));
+        (positions, run, hold.map(|hold| hold.revision))
+    }
+
+    /// The stamp of the run `run` of the clone at `clone`, of the clone alone where `run` is empty.
+    fn whose(run: &str, clone: &str) -> Option<Stamp> {
+        Some(Stamp::of_clone(clone, "host", None).of_run(run, &[]))
+    }
+
+    /// EVERY READ OF THE RUN IS OF THE READER'S OWN (spec 215): given two clones' runs live on one
+    /// record, their records interleaved and their units of one name, when each clone's driver and a
+    /// terminal in it read the run, then each read hands back that clone's run and, of the other,
+    /// only the knowledge it carries over; a clone that has started no run reads none, and a store
+    /// that names nobody the newest run.
+    #[test]
+    fn each_clone_reads_its_own_run_among_anothers_records() {
+        use crate::test_support::{
+            a_question, ev, ev_value, raising, run_started, CountedRead, ReadCountingStore,
+        };
+        let unit = || ev("UnitStarted", r#"{"id":"u1"}"#);
+        let asks = |id: &str| ev_value("DecisionMade", raising(id, "wait?", &a_question()));
+        let (a, b) = (whose("run-a", "/work/a"), whose("run-b", "/work/b"));
+        let backend = Store::open(":memory:").unwrap();
+        let log = [
+            (&a, run_started("run-a", &[])),
+            (&a, unit()),
+            (&b, run_started("run-b", &[])),
+            (&b, unit()),
+            (&b, ev("DecisionMade", r#"{"id":"d-b"}"#)),
+            (&a, asks("q-a")),
+            (&b, asks("q-b")),
+            (&b, ev("RunHeld", "{}")),
+            (&a, ev("RunNote", "{}")),
+            (&b, ev("RunNote", "{}")),
+            (
+                &whose("", "/work/a"),
+                ev("DecisionMade", r#"{"id":"d-project"}"#),
+            ),
+        ];
+        for (stamp, event) in log {
+            let store = Namespaced::new(&backend, "p").stamped(stamp.clone());
+            store
+                .append("run", ExpectedRevision::Any, &[event])
+                .unwrap();
+        }
+        let of_a = [
+            vec![1, 2, 5, 6, 7, 9, 11],
+            vec![1, 2, 6, 7, 9],
+            vec![1, 2, 6, 9],
+            vec![1, 9],
+        ];
+        let of_b = [
+            vec![3, 4, 5, 6, 7, 8, 10, 11],
+            vec![3, 4, 5, 6, 7, 8, 10],
+            vec![3, 4, 5, 7, 8, 10],
+            vec![3, 10],
+        ];
+        let of_c = [vec![5, 6, 7, 11], vec![6, 7], vec![], vec![]];
+        // (the reader, whose store it reads through, what it reads)
+        let rows: [(&str, Option<Stamp>, RunReads); 6] = [
+            ("a's driver", a, (of_a.clone(), "run-a".into(), None)),
+            (
+                "a's terminal",
+                whose("", "/work/a"),
+                (of_a, "run-a".into(), None),
+            ),
+            ("b's driver", b, (of_b.clone(), "run-b".into(), Some(7))),
+            (
+                "b's terminal",
+                whose("", "/work/b"),
+                (of_b.clone(), "run-b".into(), Some(7)),
+            ),
+            (
+                "a clone that started no run",
+                whose("", "/work/c"),
+                (of_c, String::new(), None),
+            ),
+            ("nobody", None, (of_b, "run-b".into(), Some(7))),
+        ];
+        for (reader, stamp, reads) in rows {
+            let store = Namespaced::new(&backend, "p").stamped(stamp);
+            assert_eq!(reads_of(&store), reads, "{reader}");
+        }
+
+        // What a hold's poll costs beside a newer run: the types it folds from the newest start, the
+        // starts that find its own, and those types from there.
+        let counting = ReadCountingStore::new(&backend);
+        let store = Namespaced::new(&counting, "p").stamped(whose("run-a", "/work/a"));
+        rigger_domain::run::read::read_current_hold(&store, "run").unwrap();
+        let typed = |from, types: &[&str], materialized| CountedRead::Typed {
+            stream: "proj-p-run".to_string(),
+            from,
+            only: true,
+            types: types.iter().map(|t| t.to_string()).collect(),
+            materialized,
+        };
+        let hold = ["RunStarted", "RunHeld", "RunReleased"];
+        let newest = CountedRead::LastPosition {
+            stream: "proj-p-run".to_string(),
+            event_type: "RunStarted".to_string(),
+        };
+        assert_eq!(
+            counting.reads(),
+            [
+                newest,
+                typed(2, &hold, 2),
+                typed(0, &["RunStarted"], 2),
+                typed(0, &hold, 3),
+            ]
+        );
+    }
+
+    /// A RUN FROM BEFORE THE STAMPS IS EVERY CLONE'S UNTIL A STAMPED ONE FOLLOWS IT (spec 215): given
+    /// one, live, then the same record once another clone's run starts, when a terminal, the driver
+    /// that resumed it and that other clone read the run, then all read it at first, and from then
+    /// on only its own driver does.
+    #[test]
+    fn a_run_from_before_the_stamps_is_every_clones_until_a_stamped_one_starts() {
+        use crate::test_support::{ev, run_started};
+        let backend = Store::open(":memory:").unwrap();
+        let old = [
+            ev("RunStarted", r#"{"run":"old"}"#),
+            ev("UnitStarted", r#"{"id":"u1"}"#),
+        ];
+        Namespaced::new(&backend, "p")
+            .append("run", ExpectedRevision::Any, &old)
+            .unwrap();
+        let readers = [
+            ("its driver", whose("old", "/work/a")),
+            ("a terminal", whose("", "/work/a")),
+            ("another clone", whose("", "/work/b")),
+            ("nobody", None),
+        ];
+        let current = |stamp: &Option<Stamp>| {
+            let store = Namespaced::new(&backend, "p").stamped(stamp.clone());
+            let ([_, _, current, _], run, _) = reads_of(&store);
+            (current, run)
+        };
+        for (reader, stamp) in &readers {
+            assert_eq!(current(stamp), (vec![1, 2], "old".into()), "{reader}");
+        }
+        Namespaced::new(&backend, "p")
+            .stamped(whose("run-b", "/work/b"))
+            .append("run", ExpectedRevision::Any, &[run_started("run-b", &[])])
+            .unwrap();
+        let theirs = || (vec![3], "run-b".to_string());
+        let after = [
+            (vec![1, 2], "old".to_string()),
+            (vec![], String::new()),
+            theirs(),
+            theirs(),
+        ];
+        for ((reader, stamp), read) in readers.iter().zip(after) {
+            assert_eq!(current(stamp), read, "{reader}, once b's started");
+        }
+    }
+
     /// The owning form is a store of its own, held as the interface: it passes the contract, and it
     /// scopes to the namespace the borrowing form writes, reading its project's events alone.
     #[test]
