@@ -801,12 +801,11 @@ fn snippet_under(work: &Path) -> String {
 
 #[cfg(unix)]
 impl SnippetHost<'_> {
-    /// `/bin/sh` on this machine, standing in `work`, with `args` to run.
-    fn sh(&self, work: &Path, args: &[&OsStr]) -> Command {
-        let bin = ambient_tools_bin(&work.join("bin"), SNIPPET_TOOLS);
+    /// Puts this machine's sockets under `work` and its CLIs in `work/bin`, and returns the
+    /// environment the CLIs read.
+    fn stand_in(&self, work: &Path) -> [(&'static str, String); 3] {
         for cli in self.clis {
-            let stand_in = repo_root().join("tests/fixtures/recording-podman.sh");
-            std::os::unix::fs::symlink(stand_in, bin.join(cli)).unwrap();
+            stub_path(work, cli, Some("recording-podman.sh"));
         }
         for socket in self.sockets {
             let at = work.join(socket);
@@ -814,14 +813,23 @@ impl SnippetHost<'_> {
             // The bound file outlives its listener, so the stand-in CLI alone says who answers.
             drop(std::os::unix::net::UnixListener::bind(at).unwrap());
         }
+        let log = work.join("podman.log").display().to_string();
+        [
+            ("RECORDING_PODMAN_LOG", log),
+            ("RECORDING_PODMAN_CONTAINERS", "fresh:5 old:3600".into()),
+            ("RECORDING_PODMAN_FAULT", self.fault.into()),
+        ]
+    }
+
+    /// `/bin/sh` on this machine, standing in `work`, with `args` to run.
+    fn sh(&self, work: &Path, args: &[&OsStr]) -> Command {
+        let bin = ambient_tools_bin(&work.join("bin"), SNIPPET_TOOLS);
         let mut cmd = Command::new("/bin/sh");
         cmd.args(args)
             .current_dir(work)
             .env("PATH", &bin)
             .env("HOME", work.join("home"))
-            .env("RECORDING_PODMAN_LOG", work.join("podman.log"))
-            .env("RECORDING_PODMAN_CONTAINERS", "fresh:5 old:3600")
-            .env("RECORDING_PODMAN_FAULT", self.fault);
+            .envs(self.stand_in(work));
         for unset in [
             "DOCKER_HOST",
             "CONTAINER_HOST",
@@ -1391,11 +1399,7 @@ fn the_test_gate_starts_no_test_when_the_container_runtime_does_not_answer() {
         ..PODMAN_HOST
     };
     let mut gate = host.sh(work, &[script.as_ref()]);
-    std::os::unix::fs::symlink(
-        repo_root().join("tests/fixtures/recording-cargo.sh"),
-        work.join("bin/cargo"),
-    )
-    .unwrap();
+    stub_path(work, "cargo", Some("recording-cargo.sh"));
     gate.current_dir(tree)
         .env("RECORDING_CARGO_DUMP_FILE", &dump);
     assert_eq!(
@@ -1493,35 +1497,27 @@ fn a_run_reruns_then_holds_uncharged_when_its_gates_container_runtime_does_not_a
     git_ok(root, &["commit", "-qm", "gates"]);
     commit_definitions(root);
 
-    std::fs::create_dir_all(host.join("podman")).unwrap();
-    drop(std::os::unix::net::UnixListener::bind(host.join(PODMAN_SOCKET)).unwrap());
-    let bin = host.join("bin");
-    std::fs::create_dir_all(&bin).unwrap();
-    for (tool, stand_in) in [
-        ("podman", "recording-podman.sh"),
-        ("cargo", "recording-cargo.sh"),
-    ] {
-        let stand_in = repo_root().join("tests/fixtures").join(stand_in);
-        std::os::unix::fs::symlink(stand_in, bin.join(tool)).unwrap();
-    }
+    let machine = SnippetHost {
+        fault: &format!("ps {PODMAN_REFUSED}"),
+        ..PODMAN_HOST
+    };
+    let stand_in = machine.stand_in(host);
+    stub_path(host, "cargo", Some("recording-cargo.sh"));
     let (_fake, fake_path) = install_fake_claude(RECORDING_WORKER_ARM);
-    let path = format!("{}:{fake_path}", bin.display());
+    let path = format!("{}:{fake_path}", host.join("bin").display());
     let scratch = tempfile::tempdir().unwrap();
     let (host_dir, calls, dump) = (
         host.to_str().unwrap(),
         host.join("podman.log"),
         host.join("cargo.dump"),
     );
-    let fault = format!("ps {PODMAN_REFUSED}");
     let mut envs = fake_claude_env(&path, scratch.path()).to_vec();
     envs.extend([
         ("XDG_RUNTIME_DIR", host_dir),
         ("DOCKER_HOST", ""), // as unset: the gate running this suite exports its own
-        ("RECORDING_PODMAN_LOG", calls.to_str().unwrap()),
-        ("RECORDING_PODMAN_CONTAINERS", ""),
-        ("RECORDING_PODMAN_FAULT", &fault),
         ("RECORDING_CARGO_DUMP_FILE", dump.to_str().unwrap()),
     ]);
+    envs.extend(stand_in.iter().map(|(name, value)| (*name, value.as_str())));
     let (out, err, ok) = run_rigger_envs(root, &["run"], &envs);
 
     assert!(!ok, "the held run fails; stdout: {out}\nstderr: {err}");
