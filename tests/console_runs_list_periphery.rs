@@ -9,10 +9,9 @@
 use crate::common;
 use crate::vm_harness::vm_harness;
 
-use common::cli::temp_project;
 use common::cli::{
     append_run_events, read_run_events, rigger_command, rigger_file, run_rigger_envs,
-    seed_run_events, start_run,
+    seed_run_events, start_run, temp_project, temp_rigger_project,
 };
 use common::fixtures::{at, ev, ev_at, unreadable_archive, NOT_A_DATABASE, NOT_A_DATABASE_BYTES};
 use common::served::{
@@ -263,6 +262,58 @@ fn a_running_dash_answers_no_runs_or_why_the_store_cannot_be_read() {
     assert_eq!(runs_at(&served, RUNS), none, "no run of this project");
     seed_run_events(root, &[("UnitStarted", r#"{"id":"u1"}"#)]);
     assert_eq!(runs_at(&served, RUNS), none, "a record and no start");
+}
+
+/// A LOG OR AN ARCHIVE THAT CANNOT BE LOOKED AT is not an absent one: each stands as a link to
+/// itself, which no user can follow, and the list says it cannot be read. A link to a file that
+/// is not there is an absent log.
+#[cfg(unix)]
+#[test]
+fn a_log_or_archive_that_cannot_be_looked_at_is_unreadable_and_not_absent() {
+    use std::os::unix::fs::symlink;
+    let project = temp_rigger_project();
+    let root = project.path();
+    let state = tempfile::tempdir().unwrap();
+    let (_dash, served) = dash_over(root, state.path());
+    let log = rigger_file(root, "events.db");
+
+    symlink("nowhere.db", &log).unwrap();
+    let none = json!({"archive": {"state": "absent"}, "runs": []});
+    assert_eq!(runs_at(&served, RUNS), none, "a link to no file");
+    std::fs::remove_file(&log).unwrap();
+
+    symlink("events.db", &log).unwrap();
+    let why = |path: &Path| {
+        let opened = Store::open(path.to_str().unwrap()).err();
+        opened.expect("no user can follow the link").to_string()
+    };
+    let named = |file: &str| root.canonicalize().unwrap().join(".rigger").join(file);
+    let answer = http_probe(&served, RUNS).expect("the dash answers");
+    let reason = why(&named("events.db"));
+    assert_eq!(
+        (answer.lines().next(), body_of(&answer)),
+        (
+            Some("HTTP/1.1 500 Internal Server Error"),
+            format!("dash: reading the store failed: {reason}").as_str()
+        ),
+        "the log"
+    );
+    std::fs::remove_file(&log).unwrap();
+
+    start_run(root, "r1", "specs/1-a.md");
+    symlink(EPISODE_ARCHIVE, rigger_file(root, EPISODE_ARCHIVE)).unwrap();
+    let archive = named(EPISODE_ARCHIVE);
+    let sqlite = why(&archive);
+    let sqlite = sqlite.strip_prefix("event store: ").unwrap();
+    let list = runs_at(&served, RUNS);
+    assert_eq!(
+        (&list["archive"], &list["runs"][0]["count"]),
+        (
+            &json!({"state": "unreadable", "reason": unreadable_archive(archive.display(), sqlite)}),
+            &json!({"kind": "plan-unreadable", "landed": 0})
+        ),
+        "the archive"
+    );
 }
 
 /// THE LIST IS ASKED FOR BY ITSELF: its route answers from the runs provider with every other
@@ -584,6 +635,23 @@ fn the_page_asks_for_the_runs_when_the_tab_shows_and_when_a_row_can_change() {
         &drive,
         "the page asks for the runs when a row can change",
     );
+}
+
+/// AN EVENT BETWEEN THE FIRST ANSWER AND THE STREAM is not lost: opened on the tab, the page asks
+/// for the runs before its stream is open, so it asks once more when the stream is.
+#[test]
+fn a_page_opened_on_the_tab_asks_again_once_its_stream_is_open() {
+    let drive = over_the_lists(
+        r#"
+        same([asked.length, source], [1, null], "the tab asks before the stream is open");
+        asked[0](true, ONE); await settle();
+        same([source.url, asked.length], ["/api/console/stream?since=5", 2], "the open stream asks once more");
+        asked[1](true, LIST); await settle();
+        same([asked.length, rows().length], [2, 4], "that answer stands and nothing waits");
+        "#,
+    );
+    let claim = "a page opened on the tab asks again once its stream is open";
+    drive_page("#/brief", "UTC", true, &drive, claim);
 }
 
 /// ONE REQUEST UNDER WAY AND ONE WAITING: a burst of events asks once more when the answer under
