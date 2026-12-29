@@ -163,14 +163,19 @@ fn decision_row(id: &str, at: &str, record: &str) -> String {
     )
 }
 
+/// The latest record under `id` in `events`.
+fn recorded<'a>(events: &'a [Event], id: &str) -> &'a Event {
+    let holds = |e: &&Event| e.decode::<Value>().is_some_and(|data| data["id"] == id);
+    events.iter().rfind(holds).expect("a recorded id")
+}
+
 /// The words telling an agent the latest records of `ids` on `root`'s log: an answer as an agent
 /// that starts later is given its question, a decision as its own record.
 fn words(root: &Path, ids: &[&str]) -> String {
     let events = read_run_events(root);
     let asked = rigger::questions::asked(&events);
     let row = |id: &&str| {
-        let holds = |e: &&Event| e.decode::<Value>().is_some_and(|data| data["id"] == **id);
-        let event = events.iter().rfind(holds).expect("a recorded id");
+        let event = recorded(&events, id);
         let data: Value = event.decode().unwrap();
         match data["answer"]["question"].as_str() {
             Some(question) => {
@@ -408,10 +413,7 @@ fn what_a_session_was_told_is_one_entry_on_the_runs_log() {
     operator(root, answering("a-1", "q", "wait"));
     operator(root, governing("d-1", SPEC));
     let before = read_run_events(root);
-    let at = |id: &str| {
-        let holds = |e: &&Event| e.decode::<Value>().is_some_and(|data| data["id"] == id);
-        before.iter().find(holds).unwrap().position
-    };
+    let at = |id: &str| recorded(&before, id).position;
     let (answer, ruling) = (at("a-1"), at("d-1"));
     call(root, BUILDER, "both due");
     call(root, BUILDER, "nothing due");
@@ -472,10 +474,7 @@ fn a_person_reads_which_session_was_given_which_record() {
     let unheard = governing("delta-unheard", SPEC).to_string();
     run_rigger_ok(root, &["emit", TYPE_DECISION_MADE, &unheard]);
     let events = read_run_events(root);
-    let at = |id: &str| {
-        let holds = |e: &&Event| e.decode::<Value>().is_some_and(|data| data["id"] == id);
-        events.iter().find(holds).expect("a recorded id").position
-    };
+    let at = |id: &str| recorded(&events, id).position;
     let (ruling, answer) = (at("alpha-ruling"), at("bravo-answer"));
     let builders = format!("told-s-{ruling}");
     let reviewers = format!("told-r-{answer}");
