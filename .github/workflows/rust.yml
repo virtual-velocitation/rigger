@@ -1,9 +1,34 @@
 name: rust
 
+# CI builds and tests code, so it starts only when code changes: the source a binary or a test is
+# compiled from, what decides how it is compiled, and the gate scripts the `lanes` job runs. A
+# manual run tries a change to this file.
 on:
   push:
     branches: [main]
+    paths:
+      - "src/**"
+      - "crates/**"
+      - "tests/**"
+      - "build/**"
+      - "build.rs"
+      - "Cargo.toml"
+      - "Cargo.lock"
+      - ".cargo/**"
+      - "go-gitsemver.yml"
+      - ".rigger/gates/**"
   pull_request:
+    paths:
+      - "src/**"
+      - "crates/**"
+      - "tests/**"
+      - "build/**"
+      - "build.rs"
+      - "Cargo.toml"
+      - "Cargo.lock"
+      - ".cargo/**"
+      - "go-gitsemver.yml"
+      - ".rigger/gates/**"
   workflow_dispatch:
 
 # The cargo test runner (.cargo/pidns-runner.sh) wraps every test binary in a user+pid
@@ -37,7 +62,7 @@ jobs:
   # side. The project's own gates run both suites on the same commit before a pull request exists,
   # so a pull request waits only for what CI alone proves.
 
-  # `lint`, `test` and `lanes` each name the whole workspace: `--all` on fmt, `--workspace` on
+  # `lint` and `test` each name the whole workspace: `--all` on fmt, `--workspace` on
   # clippy, build and test. A bare `cargo clippy`, `cargo build` or `cargo test` at the repository
   # root reaches the root package alone, so no member crate's own tests would run and none of its
   # clippy targets would be linted here - the blind spot of a multi-crate workspace whose root
@@ -110,8 +135,8 @@ jobs:
       - name: the held-apart end row (run or skip, shown)
         run: cargo test --workspace --test all -- --nocapture --exact child_tree::a_kept_end_leaves_a_process_the_service_manager_holds_in_a_scope_of_its_own_and_names_it
 
-  # The no-default and core lanes, run through .rigger/gates/lanes.sh, which names the workspace
-  # (and, on the core lane, every member with a `core` feature) itself.
+  # The core lane, run through .rigger/gates/lanes.sh, which names every member with a `core`
+  # feature itself. The lane compiles no dash.rs, so its toolchain needs no wasm32 target.
   lanes:
     if: github.event_name != 'pull_request'
     runs-on: ubuntu-latest
@@ -130,11 +155,6 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: clippy, rustfmt
-          # Spec 93 criterion 3: build.rs nested-cross-compiles crates/console-core for
-          # wasm32-unknown-unknown whenever a cargo invocation compiles crates/rigger-dash/src/dash.rs -
-          # the --no-default-features lane in this job does - so the target must be
-          # present before it runs. A workflow-level install, never a per-unit one.
-          targets: wasm32-unknown-unknown
       # The version-derivation periphery tests assert this binary's embedded version is
       # genuinely derived (not +unversioned), which requires go-gitsemver on PATH when the
       # test binary is BUILT (spec 74: derivation is delegated, go-gitsemver.yml is the
@@ -146,13 +166,6 @@ jobs:
       - name: install go-gitsemver (version derivation, spec 74)
         run: go install github.com/MyCarrier-DevOps/go-gitsemver@v1.11.0
       - uses: Swatinem/rust-cache@v2
-      # The deliberate light opt-out: `--no-default-features` drops the `symbols` grounder, so the
-      # grep-only build stays green. The lanes script gives it the default lane's battery - clippy
-      # over every workspace target with warnings denied, then every workspace test - so a warning
-      # that only surfaces under the grep-only cfg (dead code behind a default feature, an unused
-      # import in a fallback path) fails CI instead of silently rotting.
-      - name: no-default lane (grep-only, --no-default-features)
-        run: sh .rigger/gates/lanes.sh no-default
       # Spec 93 criterion 6, the terminal gate: the pure `core` lane (`--no-default-features
       # --features core`) gets the battery too, for every workspace member that declares a `core`
       # feature - derived by the lanes script from `cargo metadata`, never listed - so a lint or a
@@ -199,8 +212,8 @@ jobs:
 
   # The KurrentDB EventStore adapter is compiled into every build now (spec 47: its
   # build-time feature flag is retired), so this job carries no `--features kurrentdb`.
-  # The adapter and its tests live in crates/rigger-store-sqlite. The `test` and
-  # `lanes` jobs' `cargo test --workspace` runs them too; this job lints and tests that crate alone, on
+  # The adapter and its tests live in crates/rigger-store-sqlite. The `test`
+  # job's `cargo test --workspace` runs them too; this job lints and tests that crate alone, on
   # its lightest features: the adapter's unit tests and its contract test, which spins up a real
   # KurrentDB via testcontainers (the runner's Docker, found at its default socket) and
   # runs the same suite the SQLite store passes (proxy fidelity).

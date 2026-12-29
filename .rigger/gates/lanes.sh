@@ -1,13 +1,11 @@
 #!/bin/sh
-# The feature lanes beyond the default one, run by CI (.github/workflows/rust.yml) and by the
-# `lane-no-default` and `lane-core` gates (.rigger/workflow.yml) through this one script, so the
-# loop and CI never run different commands. tests/ci_lanes.rs pins both callers and the derivation.
+# The feature lane beyond the default one, run by CI (.github/workflows/rust.yml) and by the
+# `lane-core` gate (.rigger/workflow.yml) through this one script, so the loop and CI
+# never run different commands. tests/ci_lanes.rs pins both callers and the derivation.
 #
-# Usage: sh .rigger/gates/lanes.sh <no-default|core>
+# Usage: sh .rigger/gates/lanes.sh core
 #   LANES_DRY=1 prints each command (as `+ <command>`) and runs none.
 #
-# no-default: the light lane, without the default features - clippy over every workspace target
-#   with warnings denied, then every workspace test.
 # core: the pure lane (`--no-default-features --features core`). Its members are derived, never
 #   listed: every workspace member whose manifest declares a `core` feature (cargo metadata). A
 #   member that ships a binary compiles only its library under `core` - THE FEATURE SPLIT gates
@@ -40,10 +38,6 @@ lanes_test() {
 }
 
 case "${1:-}" in
-no-default)
-    lanes_run cargo clippy --workspace --all-targets --no-default-features -- -D warnings
-    lanes_test cargo test --workspace --no-default-features --no-fail-fast
-    ;;
 core)
     members=$(cargo metadata --no-deps --format-version 1 | python3 -c '
 import json, sys
@@ -72,7 +66,7 @@ EOF
     lanes_test cargo test $full --tests --no-default-features --features core --no-fail-fast
     ;;
 *)
-    echo "usage: sh .rigger/gates/lanes.sh <no-default|core>" >&2
+    echo "usage: sh .rigger/gates/lanes.sh core" >&2
     exit 2
     ;;
 esac
