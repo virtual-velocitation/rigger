@@ -5,9 +5,11 @@
 
 use std::ops::Range;
 
-use crate::eventstore::{Error, Event, EventStore, Position};
+use crate::eventstore::{Error, Event, EventStore, Filter, Position, TypeSelection};
+use crate::retention::PERCEPTION_TYPES;
 
 use super::list::Archive;
+use super::{RunStarted, META_RUN_ID, TYPE_RUN_STARTED};
 
 /// The most events one page of a run's read holds.
 const PAGE: usize = 1024;
@@ -22,7 +24,7 @@ pub struct RunPlace {
 }
 
 /// One run of the project: what it recorded, in log order from its start, but for perception
-/// ([`crate::retention::PERCEPTION_TYPES`]).
+/// ([`PERCEPTION_TYPES`]).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct OpenedRun {
     pub events: Vec<Event>,
@@ -32,28 +34,63 @@ pub struct OpenedRun {
     pub latest: bool,
 }
 
-/// Where the run `id` lies on `stream`.
-pub fn find_run(
-    _store: &dyn EventStore,
-    _stream: &str,
-    _id: &str,
-) -> Result<Option<RunPlace>, Error> {
-    Ok(None)
+/// Where the run `id` lies on `stream`, `None` when no start on it carries that id. A run started
+/// more than once is one run, a later start that does not decode naming it by its stamp, as the
+/// list reads it ([`runs_of`](super::list::runs_of)); an id that is only stamped opens nothing.
+pub fn find_run(store: &dyn EventStore, stream: &str, id: &str) -> Result<Option<RunPlace>, Error> {
+    // The head is read first, so every start up to it is among those read next.
+    let end = store.log_head()?.map_or(0, |head| head + 1);
+    let mut starts =
+        store.read_stream_typed(stream, 0, TypeSelection::Only(&[TYPE_RUN_STARTED]))?;
+    starts.retain(|start| start.position < end);
+    let mut carried = false;
+    let mut latest = false;
+    let mut spans = Vec::new();
+    for (at, start) in starts.iter().enumerate() {
+        let named = start.decode::<RunStarted>().map(|started| started.run);
+        carried |= !id.is_empty() && named.as_deref() == Some(id);
+        latest = named
+            .as_ref()
+            .or(start.meta.get(META_RUN_ID))
+            .map(String::as_str)
+            == Some(id);
+        if latest {
+            let next = starts.get(at + 1).map_or(end, |next| next.position);
+            spans.push(start.position..next);
+        }
+    }
+    Ok(carried.then_some(RunPlace { spans, latest }))
 }
 
 impl RunPlace {
-    /// The run's records on `stream` of `store`.
-    pub fn read(&self, _store: &dyn EventStore, _stream: &str) -> Result<Vec<Event>, Error> {
-        Ok(Vec::new())
+    /// The run's records on `stream` of `store`, the log it was found in or the archive beside it,
+    /// a page at a time and no page past the one that reaches its end.
+    pub fn read(&self, store: &dyn EventStore, stream: &str) -> Result<Vec<Event>, Error> {
+        let filter = Filter {
+            stream_prefix: Some(stream.to_string()),
+        };
+        let mut events = Vec::new();
+        for span in &self.spans {
+            let mut past = span.start.saturating_sub(1);
+            while past + 1 < span.end {
+                let page = store.read_all_page(past, &filter, PAGE)?;
+                let Some(last) = page.last() else { break };
+                past = last.position;
+                events.extend(page.into_iter().filter(|e| {
+                    span.contains(&e.position)
+                        && e.stream == stream
+                        && !PERCEPTION_TYPES.contains(&e.type_.as_str())
+                }));
+            }
+        }
+        Ok(events)
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::super::list::runs_of;
-    use super::super::{META_RUN_ID, TYPE_RUN_STARTED};
     use super::*;
-    use crate::retention::PERCEPTION_TYPES;
     use crate::test_support::{
         ev, ev_at, positions_of, run_started, CountedRead, HandBuiltLog, ReadCountingStore,
     };
