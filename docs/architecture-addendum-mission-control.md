@@ -274,6 +274,11 @@ never perceptibly late. A frame of the map at full extent stays under 8 ms of co
                                                `usage` frame per spawn as its totals grow,
                                                `liveness` every 5 s, `attention` when an
                                                entry first appears, `heartbeat` every 15 s
+   GET /api/console/agents              --->  each agent at work now in the current run: what
+                                               `rigger status --json` prints of it, its sign of life
+                                               aged outside the run's holds, with its role, and the
+                                               moment that is of, asked for every few seconds while
+                                               the Agents view is shown
    GET /api/console/runs                --->  every run of the dash's own project, latest first,
                                                and whether the episode archive was read, asked
                                                for only while the Briefing shows its lists
@@ -305,6 +310,10 @@ never perceptibly late. A frame of the map at full extent stays under 8 ms of co
    GET /api/console/run/feed/words?id=&at=
                                         --->  all the words of that run's record at the position
                                                `at`, asked for when a line cut to fit is opened
+   GET /api/console/workflow            --->  the workflow the dash's own project declares today:
+                                               each stage with its needs and whether it is the one
+                                               that fans out, or why it could not be read, asked for
+                                               when the Theater is shown and when a run starts
    GET /api/console/transcript?spawn=   --->  the spawn's recorded turns (paged by index)
    GET /api/graph?payload=map           --->  the whole graph for the map (entities, kinds,
                                                files, typed edges, communities, concepts,
@@ -314,13 +323,16 @@ never perceptibly late. A frame of the map at full extent stays under 8 ms of co
                                                resolved through the unit's lineage ref when
                                                the sha is no longer on any live branch
    GET /api/console/fleet               --->  one small fold per registered instance
-   GET /api/instances                   --->  the registry (unchanged)
+   GET /api/instances                   --->  each project the registry heard from in the last
+                                              fifteen minutes, and whether it is the dash's own,
+                                              asked for by the Fleet only while it shows
    POST /api/actions/resume-unit        --->  guarded action (section 7)
    POST /api/actions/ruling             --->  guarded action (section 7)
 ```
 
 The server does no folding for the console page but its lists of runs and of what is owed and what
-it answers about one run opened by its id, which span records the page is never sent. Its job is
+it answers about one run opened by its id, which span records the page is never sent, and its list
+of the agents at work now, which is the fold `rigger status` prints. Its job is
 to hand the page the raw materials (events, progress, usage, transcripts on demand, ages, the
 graph payload, code windows) and to keep the stream open. Transcripts are large, so the snapshot
 carries only per-spawn usage totals and turn counts; the Agents view fetches a spawn's turns when
@@ -333,6 +345,13 @@ turns, usage) and the liveness markers. The snapshot carries the first two at on
 renders before the stream connects; the stream then carries deltas only. A dropped stream
 reconnects with `since=` the last position received and is shown on the health strip (`dash`
 turns amber while disconnected); the page never fabricates events while offline.
+
+What needs a person is drawn beside every view, above it in a narrow window, from the fold at the
+head that the core answers each snapshot and each new event with, so it says what stands now
+whatever position is shown. While the stream is down it also says since when the page has not been
+updated, and when the snapshot cannot be read or the run cannot be folded it says why, never that
+nothing needs anyone. A read that fails under an open stream is tried again without a word: the list
+stands as it was until one succeeds.
 
 ### 6. The views
 
@@ -371,6 +390,15 @@ Fold inputs: `UnitStarted`/`UnitProposed` (lanes, needs), `SpawnRequested`/`Spaw
 text), `GateVerdict` (the gate badges), `UnitFailed` with cause `reject` and the adjudicator's
 verdict record (the round pile), `UnitIntegrated` (merged), `UnitEscalated` (the lane turns
 critical), `StepTaken` (the drive lane).
+
+Of this section the tab draws the run's pieces alone today, in the workflow the project declares
+today: its stages in the order their needs give, a piece named for a stage in that stage and
+every other piece in the stage that fans out, each with its state in the words `rigger status`
+uses and the attempt it is at, a planned piece that has not started among them, at the moment the
+slider shows. A run does not record the workflow it set out with, so the tab says that the
+project's is drawn as it stands today. The pieces no stage of it holds stand after the stages.
+Where the workflow cannot be read the tab says why and lists the pieces with their states, and with
+no run it says so.
 
 #### 6.2 Agents
 
@@ -528,6 +556,13 @@ project's console. Opening a card routes the console to that instance (`?instanc
 convention the API already uses), where the full console - every view - renders from that
 instance's log. Attention entries from every project reach the inbox and, when the person
 has allowed it once, a browser notification, so nobody watches a board to be tapped.
+
+The tab lists those projects today: each with its name, its folder, the store it is read from and
+when it was last heard from in the reader's own zone, the dash's own marked as the open project, by
+its folder and store and not by its name. It says that a project not heard from in the last fifteen
+minutes is not listed. It asks again by itself while it shows. In the list's place it says that no
+project has a live rigger, or why the list could not be read. Of this section the tab draws that
+list and those words alone today.
 
 #### 6.8 The dock, the health strip and the statusline
 

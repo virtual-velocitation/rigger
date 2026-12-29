@@ -22,7 +22,10 @@
 /// The code lens's map engine (spec 84, criterion 1: "THE MAP LANDS LABELLED" - districts,
 /// semantic zoom, label placement). `core`, like this module itself - see [`map`]'s own doc.
 pub mod map;
+/// The Theater's reading of a run (spec 302): its pieces in the stages of a declared workflow.
+pub mod theater;
 
+use std::borrow::Cow;
 use std::collections::BTreeMap;
 
 use crate::blocker::{self, Blocker};
@@ -65,6 +68,25 @@ impl Dock {
     pub fn lines(&self) -> Vec<String> {
         self.needs_you.iter().map(AttentionEntry::line).collect()
     }
+
+    /// The needs-you list as the console page is sent it, in the order of [`Self::lines`].
+    pub fn entries(&self) -> Vec<DockEntry<'_>> {
+        (self.needs_you.iter())
+            .map(|entry| DockEntry {
+                entry,
+                subject: entry.subject(),
+            })
+            .collect()
+    }
+}
+
+/// One entry of the dock as the console page is sent it: the entry, with the subject its line
+/// names ([`AttentionEntry::subject`]).
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+pub struct DockEntry<'a> {
+    #[serde(flatten)]
+    pub entry: &'a AttentionEntry,
+    pub subject: &'a str,
 }
 
 /// Derive the dock's needs-you list from a projected [`RunState`] plus the raw
@@ -204,6 +226,31 @@ pub struct ConsoleState {
     pub hold: Option<ledger::Hold>,
 }
 
+/// What every reading here of a run-stream read starts from: its current run's events, their
+/// projection, what each piece that waits for its questions waits on, or went on with, and what
+/// each unfinished piece is at.
+struct RunRead<'a> {
+    events: Cow<'a, [Event]>,
+    run: RunState,
+    waiting: BTreeMap<String, Waiting>,
+    blockers: Vec<Blocker>,
+}
+
+impl<'a> RunRead<'a> {
+    fn of(read: &'a [Event], configured_max_retries: u32) -> Result<Self, serde_json::Error> {
+        let events = run::current_run(read);
+        let run = ledger::project(&events)?;
+        let waiting = questions::waiting(read);
+        let blockers = blocker::from_state(&run, configured_max_retries, &waiting);
+        Ok(RunRead {
+            events,
+            run,
+            waiting,
+            blockers,
+        })
+    }
+}
+
 /// Fold a recorded run stream into the [`ConsoleState`] both `rigger status`
 /// and the console page render (spec 93 Design, "ONE FOLD" - "so the terminal
 /// and the page are one authority"). `read` is a run-stream read: the units, the
@@ -217,10 +264,12 @@ pub fn fold(
     read: &[Event],
     configured_max_retries: u32,
 ) -> Result<ConsoleState, serde_json::Error> {
-    let events = run::current_run(read);
-    let run = ledger::project(&events)?;
-    let waiting = questions::waiting(read);
-    let blockers = blocker::from_state(&run, configured_max_retries, &waiting);
+    let RunRead {
+        events,
+        run,
+        waiting,
+        blockers,
+    } = RunRead::of(read, configured_max_retries)?;
     let dock = dock(&run, &events, &waiting);
     let statusline = statusline(&run, &blockers, &dock);
     let units = run

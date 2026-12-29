@@ -104,13 +104,8 @@ fn register_run_instance(
     } else {
         PathBuf::from(repo)
     };
-    let inst = rigger::registry::Instance {
-        project: identity.to_string(),
-        root: root.to_string_lossy().into_owned(),
-        store: registry_store_identity(selection, loc, &root),
-        heartbeat_ms: rigger::registry::now_ms(),
-        writer: rigger::registry::Writer::Driver,
-    };
+    let writer = rigger::registry::Writer::Driver;
+    let inst = registry_entry(identity.to_string(), loc, &root, selection, writer);
     // The initial, synchronous registration. On failure, degrade to an inert guard rather than
     // spawn a heartbeat thread that could only fail the same way.
     if let Err(e) = rigger::registry::write(&dir, &inst) {

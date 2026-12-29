@@ -63,11 +63,15 @@ pub(crate) fn cmd_dash(args: &[String]) -> Res {
     // The store every reader reads ([`store_to_read_in`]): from a subdirectory or a linked
     // worktree, the root's own.
     let site = Site::here();
-    let (loc, _selection) = store_to_read_in(&site)?;
+    let (loc, selection) = store_to_read_in(&site)?;
     let events_db = loc.record();
     let graph_db = loc.file("graph.db");
     let progress_db = loc.file("progress.db");
     let identity = loc.identity()?;
+    // The open project is the entry a run or courier of this store writes: the registry's id is
+    // over the folder and the store, never the name, which two projects may share.
+    let writer = rigger::registry::Writer::Driver;
+    let open = registry_entry(identity.clone(), &loc, &loc.owner(), &selection, writer).id();
     // The dashboard only reads the graph: one that owes its rebuild is served as it stands, and
     // the dash says so once at start (spec 101).
     if let Some(note) = graph_rebuild_owed_note(&graph_db, &identity) {
@@ -281,6 +285,16 @@ pub(crate) fn cmd_dash(args: &[String]) -> Res {
         move |id: &str| dash_read_opened_run(&events_db, &identity, id).map_err(|e| e.to_string())
     };
 
+    // The workflow that project declares today (spec 302), read only when it is asked for.
+    let workflow_provider = {
+        let root = loc.repo_root();
+        move || match config_store::load_project_workflow(Path::new(&root)) {
+            Ok(Some(workflow)) => Ok(dash::WorkflowView::of(&workflow)),
+            Ok(None) => Err("there is no .rigger/workflow.yml in this project".to_string()),
+            Err(why) => Err(why.0),
+        }
+    };
+
     // Fresh projection inputs on every request. Reading (not holding an open handle) is
     // what lets the dash start before the store exists and pick the run up once it does. The
     // selected instance (spec 50, criterion 3) chooses WHICH store is opened per request: the
@@ -330,7 +344,7 @@ pub(crate) fn cmd_dash(args: &[String]) -> Res {
                         now,
                         rigger::registry::DEFAULT_IDLE_MS,
                     );
-                    dash::instance_views(&live, now)
+                    dash::instance_views(&live, now, &open)
                 }
                 None => Vec::new(),
             }
@@ -439,6 +453,7 @@ pub(crate) fn cmd_dash(args: &[String]) -> Res {
                         runs_provider,
                         owed_provider,
                         run_provider,
+                        workflow_provider,
                         max_retries,
                         run_branch_at,
                         &release_base,

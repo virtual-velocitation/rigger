@@ -239,7 +239,7 @@ impl Teller<'_> {
         Told::Failed {
             attempt: is_counted.then_some(unit.attempts),
             of: (unit.max_retries > 0).then_some(unit.max_retries),
-            last: unit.max_retries > 0 && unit.attempts >= unit.max_retries,
+            last: unit.out_of_attempts(),
             answered: !is_counted && unit.free_attempt.is_some(),
             piece,
         }

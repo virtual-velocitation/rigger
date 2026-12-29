@@ -21,12 +21,15 @@
 //! pointer's low 32 bits alongside the reply length - see [`pack`]'s own doc for why only the
 //! LENGTH half of that packing is treated as meaningful on a native host.
 
+use std::borrow::Cow;
 use std::cell::RefCell;
 
 use rigger_console::console;
+use rigger_console::console::theater::{theater, DeclaredStage, Theater};
 use rigger_domain::contextgraph::query::{graph_load, graph_query};
 use rigger_domain::contextgraph::Graph;
 use rigger_domain::eventstore::Event;
+use rigger_domain::run::current_run_start;
 use rigger_domain::run::stamp::{META_CLONE, META_HOST};
 use rigger_domain::run::META_RUN_ID;
 use rigger_domain::spawn::META_SPAWN;
@@ -64,6 +67,9 @@ struct ConsoleSession {
     /// nothing else does. One the stream carries afterwards joins `events`, so `scrub_track` ticks for
     /// it too.
     asked_before: Vec<Event>,
+    /// Why the session does not hold the run it was last given: none was yet, or the last
+    /// `fold_reset` failed. A view that would say there is no run says this instead.
+    unloaded: Option<String>,
     max_retries: u32,
     current: console::ConsoleState,
     graph: Option<Graph>,
@@ -83,6 +89,7 @@ impl ConsoleSession {
         ConsoleSession {
             events: Vec::new(),
             asked_before: Vec::new(),
+            unloaded: Some("the run is not loaded yet".to_string()),
             max_retries: 0,
             current: console::fold(&[], 0).unwrap_or_default(),
             graph: None,
@@ -103,23 +110,27 @@ impl ConsoleSession {
     }
 }
 
-/// `console::fold` of `events` and `asked_before`, the records of questions of other runs, each once
-/// and in its place on the log, so a piece a claim of the run holds for a question asked before it
-/// reads as waiting (spec 202), and an answer another run recorded since counts from there on (spec
-/// 215).
+/// `console::fold` of `events` read beside `asked_before` ([`read_beside`]).
 fn fold_beside(
     asked_before: &[Event],
     events: &[Event],
     max_retries: u32,
 ) -> Result<console::ConsoleState, serde_json::Error> {
+    console::fold(&read_beside(asked_before, events), max_retries)
+}
+
+/// `events` and `asked_before`, the records of questions of other runs, each once and in its place
+/// on the log, so a piece a claim of the run holds for a question asked before it reads as waiting
+/// (spec 202), and an answer another run recorded since counts from there on (spec 215).
+fn read_beside<'a>(asked_before: &[Event], events: &'a [Event]) -> Cow<'a, [Event]> {
     if asked_before.is_empty() {
-        return console::fold(events, max_retries);
+        return Cow::Borrowed(events);
     }
     // Stable, so records a caller gave no position keep the order they came in.
     let mut read = [asked_before, events].concat();
     read.sort_by_key(|event| event.position);
     read.dedup_by(|event, last| event.position == last.position && event.position != 0);
-    console::fold(&read, max_retries)
+    Cow::Owned(read)
 }
 
 thread_local! {
@@ -214,7 +225,7 @@ fn fold_state_reply(state: &console::ConsoleState) -> serde_json::Value {
     serde_json::json!({
         "units": state.units,
         "blockers": state.blockers,
-        "dock": state.dock.needs_you,
+        "dock": state.dock.entries(),
         "statusline": state.statusline,
     })
 }
@@ -231,10 +242,18 @@ struct FoldResetInput {
 }
 
 fn op_fold_reset(session: &mut ConsoleSession, input: &[u8]) -> Vec<u8> {
-    let parsed: FoldResetInput = match serde_json::from_slice(input) {
-        Ok(v) => v,
-        Err(e) => return error_reply(format!("fold_reset: malformed input: {e}")),
-    };
+    let loaded = load(session, input).map_err(|why| format!("fold_reset: {why}"));
+    session.unloaded = loaded.err();
+    match &session.unloaded {
+        None => ok_json(fold_state_reply(&session.current)),
+        Some(why) => error_reply(why),
+    }
+}
+
+/// Take the run `input` gives in the place of the one `session` holds, which a failure leaves.
+fn load(session: &mut ConsoleSession, input: &[u8]) -> Result<(), String> {
+    let parsed: FoldResetInput =
+        serde_json::from_slice(input).map_err(|e| format!("malformed input: {e}"))?;
     let events: Vec<Event> = parsed
         .events
         .into_iter()
@@ -244,16 +263,12 @@ fn op_fold_reset(session: &mut ConsoleSession, input: &[u8]) -> Vec<u8> {
         .map(WireEvent::into_event)
         .collect();
     let max_retries = parsed.max_retries.unwrap_or(session.max_retries);
-    match fold_beside(&asked_before, &events, max_retries) {
-        Ok(state) => {
-            session.events = events;
-            session.asked_before = asked_before;
-            session.max_retries = max_retries;
-            session.current = state;
-            ok_json(fold_state_reply(&session.current))
-        }
-        Err(e) => error_reply(format!("fold_reset: {e}")),
-    }
+    session.current =
+        fold_beside(&asked_before, &events, max_retries).map_err(|e| e.to_string())?;
+    session.events = events;
+    session.asked_before = asked_before;
+    session.max_retries = max_retries;
+    Ok(())
 }
 
 fn op_fold_push(session: &mut ConsoleSession, input: &[u8]) -> Vec<u8> {
@@ -322,15 +337,6 @@ struct ViewInput {
     name: String,
 }
 
-/// `view` answers a NAMED facet of the last computed fold (`fold_reset`/`fold_push`/
-/// `fold_at`'s own `current`), a generic, extensible accessor so a later spec (94-98) adds a
-/// view NAME without ever changing this op's own shape. Only the facets `console::fold`
-/// (spec 93 criterion 4) actually computes today (`units`, `blockers`, `dock`, `statusline`)
-/// answer with real data; every other name (`theater`/`courtroom`/`plan`/`brief`/`health`/
-/// `next_steps`, specs 94-98's own view models, per this spec's Notes: "consumed by specs
-/// 94-98") is a documented `{"error": ...}` reply, the same "not yet available" disposition
-/// this crate uses for the map ops (see [`dispatch`]'s own doc), never a stall or a stub
-/// return shaped like real data.
 /// `scrub_track()` (spec 94 c3, THE POSITION MODEL): the session's accumulated event log's
 /// marks and hour ticks, straight from `console::scrub_track` - not a second, independently
 /// derived copy. Takes no input (like `map_legend`) and never errors: an empty/fresh session
@@ -388,6 +394,13 @@ fn op_palette_commands(session: &ConsoleSession, input: &[u8]) -> Vec<u8> {
     ok_json(serde_json::json!({ "commands": commands }))
 }
 
+/// `view` answers a NAMED facet of the last computed fold (`fold_reset`/`fold_push`/
+/// `fold_at`'s own `current`), a generic, extensible accessor so a later spec adds a view NAME
+/// without ever changing this op's own shape: `units`, `blockers`, `dock` and `statusline`, which
+/// `console::fold` computes. `theater` is no facet of that fold: it is drawn at the position its
+/// input names ([`op_theater`]). Every other name (`courtroom`/`plan`/`brief`/`health`/
+/// `next_steps`) is a documented `{"error": ...}` reply, never a stall or a stub return shaped
+/// like real data.
 fn op_view(session: &ConsoleSession, input: &[u8]) -> Vec<u8> {
     let v: ViewInput = match serde_json::from_slice(input) {
         Ok(v) => v,
@@ -396,10 +409,57 @@ fn op_view(session: &ConsoleSession, input: &[u8]) -> Vec<u8> {
     match v.name.as_str() {
         "units" => ok_json(serde_json::json!({ "units": session.current.units })),
         "blockers" => ok_json(serde_json::json!({ "blockers": session.current.blockers })),
-        "dock" => ok_json(serde_json::json!({ "dock": session.current.dock.needs_you })),
+        "dock" => ok_json(serde_json::json!({ "dock": session.current.dock.entries() })),
         "statusline" => ok_json(serde_json::json!({ "statusline": session.current.statusline })),
+        "theater" => op_theater(session, input),
         other => error_reply(format!("view: {other:?} is not yet available")),
     }
+}
+
+/// The Theater's input beside its name: the position it is drawn at, explicit as
+/// [`PaletteCommandsInput`]'s is but never left out, and the stages the project declares, none
+/// where they could not be read.
+#[derive(serde::Deserialize)]
+struct TheaterInput {
+    position: u64,
+    stages: Vec<DeclaredStage>,
+}
+
+/// What stands of the run at the position asked of.
+#[derive(serde::Serialize)]
+#[serde(tag = "run", rename_all = "kebab-case")]
+enum TheaterReply {
+    /// The log holds no run.
+    None,
+    /// The log holds a run, which had not started by then, whatever run came before it.
+    NotStarted,
+    Started(Theater),
+}
+
+/// `view("theater")` (spec 302): the run at the position asked of in the stages asked with, or an
+/// error saying why the session holds none to draw.
+fn op_theater(session: &ConsoleSession, input: &[u8]) -> Vec<u8> {
+    let asked: TheaterInput = match serde_json::from_slice(input) {
+        Ok(v) => v,
+        Err(e) => return error_reply(format!("view: malformed input: {e}")),
+    };
+    if let Some(why) = &session.unloaded {
+        return error_reply(why);
+    }
+    let reply = match current_run_start(&session.events) {
+        None => TheaterReply::None,
+        Some(start) if asked.position < start.position => TheaterReply::NotStarted,
+        Some(_) => {
+            let events = events_up_to(&session.events, Some(asked.position));
+            let asked_before = events_up_to(&session.asked_before, Some(asked.position));
+            let read = read_beside(&asked_before, &events);
+            match theater(&read, session.max_retries, asked.stages) {
+                Ok(drawn) => TheaterReply::Started(drawn),
+                Err(e) => return error_reply(format!("view: {e}")),
+            }
+        }
+    };
+    serde_json::to_value(reply).map_or_else(|e| error_reply(format!("view: {e}")), ok_json)
 }
 
 #[derive(serde::Deserialize)]
@@ -1111,8 +1171,154 @@ mod dispatch_tests {
     #[test]
     fn view_of_an_unbuilt_view_model_answers_with_an_error_reply() {
         let mut s = ConsoleSession::new();
-        let v = call(&mut s, "view", r#"{"name":"theater"}"#);
-        assert!(v.get("error").is_some(), "{v:?}");
+        let v = call(&mut s, "view", r#"{"name":"courtroom"}"#);
+        let why = "view: \"courtroom\" is not yet available";
+        assert_eq!(v, serde_json::json!({ "error": why }));
+    }
+
+    /// A run of one planned piece `u` beside its planning, as the page is given it: started at 5,
+    /// planned at 6, `u` under way at 8 and landed at 9.
+    const A_RUN: &str = r#"{"events":[
+        {"type":"RunStarted","data":{"run":"r1"},"position":5},
+        {"type":"DagRecorded","data":{"units":["plan","u"],"planning":["plan"]},"position":6},
+        {"type":"UnitStarted","data":{"id":"plan"},"position":7},
+        {"type":"UnitStarted","data":{"id":"u"},"position":8},
+        {"type":"UnitIntegrated","data":{"id":"u"},"position":9}
+    ]}"#;
+
+    /// The Theater's view of `s` at `position`, in a workflow of two stages.
+    fn theater_at(s: &mut ConsoleSession, position: u64) -> serde_json::Value {
+        let stages = r#"[{"name":"implement","needs":["plan"],"fans_out":true},
+            {"name":"plan","needs":[],"fans_out":false}]"#;
+        let input = format!(r#"{{"name":"theater","position":{position},"stages":{stages}}}"#);
+        call(s, "view", &input)
+    }
+
+    /// THE THEATER FOLLOWS THE POSITION IT IS ASKED AT (spec 302), each of its stages in order with
+    /// its pieces: before the run set out it says so, and a record pushed or a scrub made since
+    /// changes nothing of an earlier moment.
+    #[test]
+    fn the_theater_is_drawn_at_the_position_it_is_asked_at() {
+        let mut s = ConsoleSession::new();
+        call(&mut s, "fold_reset", A_RUN);
+        let not_started = || serde_json::json!(["not started", null]);
+        let building = || serde_json::json!(["building (attempt 1)", 1]);
+        let landed = || serde_json::json!(["integrated", 1]);
+        let drawn = |plan: Option<serde_json::Value>, u: Option<serde_json::Value>| {
+            let pieces = |id: &str, stands: Option<serde_json::Value>| -> Vec<serde_json::Value> {
+                let piece = |stands: serde_json::Value| serde_json::json!({"id": id, "state": stands[0], "attempt": stands[1]});
+                stands.map(piece).into_iter().collect()
+            };
+            serde_json::json!({"run": "started", "unplaced": [], "stages": [
+                {"name": "plan", "needs": [], "fans_out": false, "pieces": pieces("plan", plan)},
+                {"name": "implement", "needs": ["plan"], "fans_out": true, "pieces": pieces("u", u)},
+            ]})
+        };
+        // (the position, what is drawn there)
+        let cases = [
+            (0, serde_json::json!({"run": "not-started"})),
+            (4, serde_json::json!({"run": "not-started"})),
+            (5, drawn(None, None)),
+            (6, drawn(Some(not_started()), Some(not_started()))),
+            (7, drawn(Some(building()), Some(not_started()))),
+            (8, drawn(Some(building()), Some(building()))),
+            (9, drawn(Some(building()), Some(landed()))),
+            (99, drawn(Some(building()), Some(landed()))),
+        ];
+        let later = r#"{"type":"UnitIntegrated","data":{"id":"plan"},"position":100}"#;
+        for (op, input) in [("fold_at", r#"{"position":6}"#), ("fold_push", later)] {
+            call(&mut s, op, input);
+            for (position, want) in &cases {
+                assert_eq!(
+                    &theater_at(&mut s, *position),
+                    want,
+                    "{position}, after {op}"
+                );
+            }
+        }
+        let now = theater_at(&mut s, 100);
+        assert_eq!(now, drawn(Some(landed()), Some(landed())), "{now}");
+
+        // A run that starts while the page is open is the current one: at a moment before its start
+        // it had not started, as the page loaded again says, and the earlier run is not drawn.
+        let next = r#"{"type":"RunStarted","data":{"run":"r2"},"position":101}"#;
+        call(&mut s, "fold_push", next);
+        let not_started = serde_json::json!({"run": "not-started"});
+        for (position, want) in [
+            (9, &not_started),
+            (100, &not_started),
+            (101, &drawn(None, None)),
+        ] {
+            assert_eq!(&theater_at(&mut s, position), want, "{position}, r2 begun");
+        }
+    }
+
+    /// WHAT NEEDS A PERSON NOW comes with each new record though the slider is stepped back (spec
+    /// 302): `fold_push` answers the dock at the head, whatever `fold_at` answered last, and a record
+    /// held already is answered with the moment that was asked for.
+    #[test]
+    fn a_push_answers_what_needs_a_person_at_the_head_after_a_scrub() {
+        let mut s = ConsoleSession::new();
+        let nothing = serde_json::json!([]);
+        let given_up = serde_json::json!([{"kind": "escalated", "unit": "v", "subject": "v",
+            "detail": "escalated after exhausting remediation"}]);
+        let escalated = r#"{"type":"UnitEscalated","data":{"id":"v"},"position":10}"#;
+        let back = r#"{"position":6}"#;
+        // (the operation, its input, the dock it answers with)
+        for (op, input, dock) in [
+            ("fold_reset", A_RUN, &nothing),
+            ("fold_at", back, &nothing),
+            ("fold_push", escalated, &given_up),
+            ("fold_at", back, &nothing),
+            ("fold_push", escalated, &nothing),
+            ("fold_at", r#"{"position":10}"#, &given_up),
+        ] {
+            assert_eq!(&call(&mut s, op, input)["dock"], dock, "{op} {input}");
+        }
+        assert_eq!(call(&mut s, "view", r#"{"name":"dock"}"#)["dock"], given_up);
+    }
+
+    /// WHERE NO RUN IS DRAWN (spec 302) the Theater says which: none on a log that holds none, and,
+    /// before a log is loaded or once one could not be, an error with why, never that there is no
+    /// run.
+    #[test]
+    fn the_theater_tells_no_run_from_a_run_that_is_not_loaded() {
+        let undecoded = r#"{"events":[{"type":"DagRecorded","data":null,"position":1}]}"#;
+        let undecodable =
+            "fold_reset: invalid type: null, expected struct DagRecorded at line 1 column 4";
+        let malformed = "fold_reset: malformed input: expected ident at line 1 column 2";
+        let decision = r#"{"events":[{"type":"DecisionMade","data":{"id":"d-1"},"position":1}]}"#;
+        let none = serde_json::json!({"run": "none"});
+        // (what the session was reset to, in order, what the Theater then answers at position 1)
+        let cases: [(&[&str], serde_json::Value); 6] = [
+            (
+                &[],
+                serde_json::json!({"error": "the run is not loaded yet"}),
+            ),
+            (&[r#"{"events":[]}"#], none.clone()),
+            (&[decision], none.clone()),
+            (&[undecoded], serde_json::json!({"error": undecodable})),
+            (&[A_RUN, "not"], serde_json::json!({"error": malformed})),
+            (&[undecoded, r#"{"events":[]}"#], none),
+        ];
+        for (resets, want) in cases {
+            let mut s = ConsoleSession::new();
+            for reset in resets {
+                call(&mut s, "fold_reset", reset);
+            }
+            assert_eq!(theater_at(&mut s, 1), want, "{resets:?}");
+        }
+    }
+
+    /// The Theater asked without the position it is to be drawn at is refused, never drawn live.
+    #[test]
+    fn the_theater_is_never_drawn_at_a_position_it_was_not_given() {
+        let mut s = ConsoleSession::new();
+        call(&mut s, "fold_reset", A_RUN);
+        let v = call(&mut s, "view", r#"{"name":"theater","stages":[]}"#);
+        let why = v["error"].as_str().unwrap_or_default();
+        let asked = "view: malformed input: missing field `position`";
+        assert!(why.starts_with(asked), "{v:?}");
     }
 
     /// `statusline` is a direct shortcut to the SAME field `view("statusline")` answers -
@@ -2016,7 +2222,7 @@ mod dispatch_tests {
             let mut s = ConsoleSession::new();
             let want = (
                 serde_json::json!([blocker]),
-                serde_json::json!([{"kind": "escalated", "unit": "u", "detail": detail}]),
+                serde_json::json!([{"kind": "escalated", "unit": "u", "subject": "u", "detail": detail}]),
             );
             for (op, v) in [
                 ("fold_reset", call(&mut s, "fold_reset", &input)),
@@ -2026,6 +2232,14 @@ mod dispatch_tests {
                 let got = (v["blockers"].clone(), v["dock"].clone());
                 assert_eq!(got, want, "{case}, {op}: {v}");
             }
+            let theater = call(
+                &mut s,
+                "view",
+                r#"{"name":"theater","position":5,"stages":[]}"#,
+            );
+            let state = theater["unplaced"][0]["state"].as_str();
+            let line = want.0[0].as_str().and_then(|line| line.strip_prefix("u: "));
+            assert_eq!(state, line, "{case}, the Theater: {theater}");
         }
     }
 

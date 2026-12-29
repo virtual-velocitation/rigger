@@ -460,7 +460,8 @@ fn status_reads_a_marker_silent_across_a_released_17_h_hold_as_minutes() {
     );
 }
 
-/// Spec 105's LIVENESS keeps every marker-age reader but `rigger status` on wall clock: the marker
+/// Spec 105's LIVENESS keeps every marker-age reader but `rigger status` and the console's Agents
+/// view on wall clock: the marker
 /// `rigger status --json` reads as the 10 min outside a 17 h hold reads its whole age through
 /// `rigger dash --export`, with that hold in the log it reads.
 #[test]

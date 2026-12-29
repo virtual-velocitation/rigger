@@ -94,9 +94,20 @@ nav.tabs .health{margin-left:auto;display:flex;align-items:center;gap:14px;font-
 .sig.warn i{background:var(--warn)} .sig.crit i{background:var(--crit)} .sig.stale i{background:var(--stale)}
 
 main.body{display:grid;grid-template-columns:1fr 300px;min-height:0}
-@media (max-width:1100px){main.body{grid-template-columns:1fr}.dock{display:none}}
 section.view{min-width:0;min-height:0;overflow:auto;padding:18px 20px 24px}
 aside.dock{border-left:1px solid var(--line);background:var(--surface);min-height:0;overflow:auto;padding:16px}
+.dock h2{font-family:var(--ui);font-weight:600;font-size:13px;margin:0 0 8px}
+.dock p{margin:0 0 8px;overflow-wrap:anywhere}
+.dock ul{list-style:none;margin:0;padding:0;font-size:13.5px}
+.dock li{padding:8px 0;border-top:1px solid var(--line);overflow-wrap:anywhere}
+#needsStopped{color:var(--crit);font-size:12.5px}
+/* Too narrow for the dock beside the view: it stands above the view, within the window. */
+@media (max-width:1100px){
+  #app{grid-template-columns:minmax(0,1fr)}
+  header.top,nav.tabs{flex-wrap:wrap}
+  main.body{grid-template-columns:minmax(0,1fr);grid-template-rows:auto minmax(0,1fr)}
+  aside.dock{order:-1;max-height:30vh;padding:10px 18px;border-left:0;border-bottom:1px solid var(--line)}
+}
 
 /* ---------- a list, in any view ---------- */
 .runs{width:100%;border-collapse:collapse;font-size:13.5px}
@@ -178,7 +189,12 @@ function view(name, start) {
   </nav>
 
   <main class="body">
-__CONSOLE_VIEWS__    <aside class="dock" id="dock"><p class="hint">The dock (Next, Needs you, Run) renders in spec 95.</p></aside>
+__CONSOLE_VIEWS__    <aside class="dock" id="dock" aria-label="What needs you now">
+      <h2>Needs you now</h2>
+      <p id="needsStopped" hidden></p>
+      <p class="hint" id="needsNone">Cannot tell yet what needs you: the page is loading</p>
+      <ul id="needs"></ul>
+    </aside>
   </main>
 
   <footer class="scrub">
@@ -349,6 +365,38 @@ __CONSOLE_VIEWS__    <aside class="dock" id="dock"><p class="hint">The dock (Nex
   // page-only render state, never sent back to the core.
   var PALETTE = { commands: [], filtered: [], highlight: 0 };
 
+  // WHAT NEEDS A PERSON NOW (spec 302), beside every view and whatever moment the slider is at: the
+  // list `rigger status` prints under "needs you", which the core answers fold_reset and fold_push
+  // with at the head. `entries` is null until a run was folded, and once one cannot be; `stopped`
+  // is what is said of the page having stopped updating, "" while it has not.
+  var NEEDS = { entries: null, stopped: "" };
+
+  // Keep the list a fold at the head answers with, or why it could not be folded.
+  function keepNeeds(fold) {
+    var entries = fold.error ? null : fold.dock;
+    NEEDS.entries = entries;
+    var list = document.getElementById("needs");
+    list.replaceChildren();
+    (entries || []).forEach(function (entry) {
+      var item = document.createElement("li");
+      item.appendChild(textEl("b", "mono", entry.subject));
+      item.appendChild(textEl("div", "", entry.detail));
+      list.appendChild(item);
+    });
+    var none = document.getElementById("needsNone");
+    none.textContent = entries
+      ? "Nothing needs you"
+      : "Cannot tell what needs you: " + fold.error;
+    none.hidden = !!entries && entries.length > 0;
+  }
+
+  function sayStopped(words) {
+    NEEDS.stopped = words;
+    var stopped = document.getElementById("needsStopped");
+    stopped.textContent = words;
+    stopped.hidden = words === "";
+  }
+
   function render() {
     var state = callOp("fold_at", { position: STATE.cursor });
     var statusEl = document.getElementById("statusline");
@@ -467,8 +515,42 @@ __CONSOLE_VIEWS__    <aside class="dock" id="dock"><p class="hint">The dock (Nex
           on("recorded " + type)(act);
         });
       },
+      // Ask `url` whenever the view is shown, and again `everyMs` after each answer for as long as
+      // it stays shown: for what changes with no event recorded here. One request is under way, or
+      // one wait, however often it is shown. The answer goes to `draw`, and why there is none to
+      // `failed`.
+      keepAsked: function (url, everyMs, draw, failed) {
+        var asking = false;
+        var wait = null;
+        function ask() {
+          clearTimeout(wait);
+          if (asking) return;
+          asking = true;
+          fetch(url)
+            .then(function (r) {
+              if (r.ok) return r.json().then(draw);
+              return r.text().then(function (why) {
+                throw new Error(why);
+              });
+            })
+            .catch(function (err) {
+              failed(err.message);
+            })
+            .then(function () {
+              asking = false;
+              wait = setTimeout(function () {
+                if (STATE.shown === name) ask();
+              }, everyMs);
+            });
+        }
+        on("shown")(ask);
+      },
+      // `words` stand in the place of a list, or with "" the list shows (sayInPlaceOf, below).
+      sayInPlaceOf: sayInPlaceOf,
       // An element holding `text` from the record as text, never as markup.
       textEl: textEl,
+      // The time `seconds` after the epoch in the reader's own zone and format.
+      whenText: whenText,
     };
   }
 
@@ -514,6 +596,23 @@ __CONSOLE_VIEWS__    <aside class="dock" id="dock"><p class="hint">The dock (Nex
     el.className = className;
     el.textContent = text;
     return el;
+  }
+
+  // `words` stand in the place of `list`, whose table's id is `<list>Table` and whose words' is
+  // `<list>None`; with none, the list shows.
+  function sayInPlaceOf(list, words) {
+    var said = document.getElementById(list + "None");
+    said.textContent = words;
+    said.hidden = words === "";
+    document.getElementById(list + "Table").hidden = words !== "";
+  }
+
+  // A time in the reader's own zone and format.
+  function whenText(seconds) {
+    return new Date(seconds * 1000).toLocaleString(undefined, {
+      dateStyle: "medium",
+      timeStyle: "short",
+    });
   }
 
   function goTo(position, live) {
@@ -680,13 +779,42 @@ __CONSOLE_VIEWS__    <aside class="dock" id="dock"><p class="hint">The dock (Nex
     goToAddress(parsed.at);
   }
 
+  // Read the run as the store holds it into the core and the page. An answer that is no snapshot
+  // fails with its words, so a store that cannot be read is never folded as an empty run.
+  function readSnapshot() {
+    return fetch("/api/console/snapshot")
+      .then(function (r) {
+        if (r.ok) return r.json();
+        return r.text().then(function (why) {
+          throw new Error(why);
+        });
+      })
+      .then(function (snapshot) {
+        var events = snapshot.events || [];
+        keepNeeds(
+          callOp("fold_reset", { events: events, asked_before: snapshot.asked_before || [] })
+        );
+        STATE.head = snapshot.head || 0;
+        STATE.positions = events
+          .map(function (e) {
+            return e.position;
+          })
+          .sort(function (a, b) {
+            return a - b;
+          });
+      });
+  }
+
   function connectStream(since) {
     var source = new EventSource("/api/console/stream?since=" + since);
     source.addEventListener("event", function (evt) {
       var wire = JSON.parse(evt.data);
-      callOp("fold_push", wire);
+      var fold = callOp("fold_push", wire);
       STATE.head = Math.max(STATE.head, wire.position);
       if (STATE.positions.indexOf(wire.position) === -1) {
+        // An event sent twice is answered with the moment the slider shows, so only a new one is
+        // read; and one the core could not fold is missing from every later fold, so none is.
+        if (NEEDS.entries) keepNeeds(fold);
         STATE.positions.push(wire.position);
         STATE.positions.sort(function (a, b) {
           return a - b;
@@ -718,37 +846,32 @@ __CONSOLE_VIEWS__    <aside class="dock" id="dock"><p class="hint">The dock (Nex
     // dropped connection closes the socket with NO HTTP response, which a real
     // EventSource treats as a network error - readyState goes to CONNECTING and the
     // browser's OWN retry reopens this same URL automatically, needing nothing from
-    // this handler (the case above). A stale since/Last-Event-ID the store can no
+    // this handler (the case above) but to say that the page stopped updating, until the
+    // stream opens again. A stale since/Last-Event-ID the store can no
     // longer serve instead gets a REAL, distinct HTTP response
     // (write_retained_window_gone, crates/rigger-dash/src/dash.rs) - which is a definitive server
     // refusal, so the spec sets readyState to CLOSED and fires error exactly ONCE,
     // with no further auto-retry at the same stale position. That CLOSED state is
-    // the one signal this handler acts on: re-fetch the snapshot, fold_reset onto
+    // the one signal this handler recovers from: re-fetch the snapshot, fold_reset onto
     // whatever the store currently holds, and reopen the stream from the fresh
     // head - rather than doing nothing and leaving a closed EventSource that never
     // reconnects at all.
     source.onerror = function () {
+      if (!NEEDS.stopped) sayStopped("The page stopped updating " + whenText(Date.now() / 1000) + ".");
       if (source.readyState !== EventSource.CLOSED) return;
-      fetch("/api/console/snapshot")
-        .then(function (r) {
-          return r.json();
-        })
-        .then(function (snapshot) {
-          var events = snapshot.events || [];
-          callOp("fold_reset", { events: events, asked_before: snapshot.asked_before || [] });
-          STATE.head = snapshot.head || 0;
-          STATE.positions = events
-            .map(function (e) {
-              return e.position;
-            })
-            .sort(function (a, b) {
-              return a - b;
-            });
+      readSnapshot()
+        .then(function () {
           renderTrack();
           if (STATE.live) goTo(STATE.head, true);
           connectStream(STATE.head);
           tell("shown");
+        })
+        .catch(function (err) {
+          sayStopped(NEEDS.stopped + " It could not be read again: " + err.message + ". Reload the page.");
         });
+    };
+    source.onopen = function () {
+      sayStopped("");
     };
   }
 
@@ -951,23 +1074,8 @@ __CONSOLE_VIEWS__    <aside class="dock" id="dock"><p class="hint">The dock (Nex
     var opened = parseHash();
     openView(opened.view, opened.selection);
     loadCore()
+      .then(readSnapshot)
       .then(function () {
-        return fetch("/api/console/snapshot");
-      })
-      .then(function (r) {
-        return r.json();
-      })
-      .then(function (snapshot) {
-        var events = snapshot.events || [];
-        callOp("fold_reset", { events: events, asked_before: snapshot.asked_before || [] });
-        STATE.head = snapshot.head || 0;
-        STATE.positions = events
-          .map(function (e) {
-            return e.position;
-          })
-          .sort(function (a, b) {
-            return a - b;
-          });
         STATE.loaded = true;
         wireControls();
         connectStream(STATE.head);
@@ -977,6 +1085,7 @@ __CONSOLE_VIEWS__    <aside class="dock" id="dock"><p class="hint">The dock (Nex
         tell("shown");
       })
       .catch(function (err) {
+        keepNeeds({ error: err.message });
         var statusEl = document.getElementById("statusline");
         if (statusEl) {
           statusEl.textContent = "console core failed to load: " + err;

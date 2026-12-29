@@ -34,6 +34,7 @@ use std::time::{Duration, Instant, SystemTime};
 use rigger_process::whole_line;
 use serde::Serialize;
 
+use crate::console::theater::DeclaredStage;
 use crate::console::unix_seconds;
 use crate::contextgraph::{
     CallGraph, Direction, Graph, Node, KIND_CODE_ENTITY, KIND_DECISION, KIND_FINDING,
@@ -68,6 +69,7 @@ use crate::progress::{self, AgentActivity};
 use crate::{blocker, ledger, metrics, run, spawn};
 use rigger_domain::code_view::Tests;
 use rigger_domain::composed::Label;
+use rigger_domain::config::Workflow;
 use rigger_domain::obligations::{self, Obligation};
 use rigger_domain::questions;
 use rigger_domain::run::list::{runs_of, Archive, Count, SetOut};
@@ -75,6 +77,8 @@ use rigger_domain::run::opened::account::{account, Plan, Stood};
 use rigger_domain::run::opened::feed::{self, FeedLine};
 use rigger_domain::run::opened::story::{story_of, Told};
 use rigger_domain::run::opened::OpenedRun;
+use rigger_domain::wave::{first_stage_named, is_fan_out_template};
+use rigger_driver::liveness;
 /// The handle a child's process tree is ended through, re-exported from `rigger-process` under its
 /// historical path.
 pub use rigger_process::child_tree::ReapedChild;
@@ -955,6 +959,8 @@ pub struct InstanceView {
     /// Whole seconds since this instance last heartbeat (0 when the stamp is in the future under
     /// clock skew) - the page shows it as freshness / sorts the live ones first.
     pub age_secs: u64,
+    /// Whether this is the dash's own project, the one its console shows.
+    pub open: bool,
 }
 
 /// Project the live registry entries into the landing view's rows (spec 50, criterion 3), sorted
@@ -962,7 +968,13 @@ pub struct InstanceView {
 /// [`crate::registry::read_live_no_prune`] (like its pruning sibling `read_live`) returns entries
 /// in an unspecified filesystem order. Pure and credential-free: every field is copied from the
 /// already-redacted [`crate::registry::Instance`], so no connection secret can reach the view.
-pub fn instance_views(instances: &[crate::registry::Instance], now_ms: u64) -> Vec<InstanceView> {
+/// `open` is the [`id`](crate::registry::Instance::id) of the dash's own project, over its folder
+/// and store; no row is [`open`](InstanceView::open) where none of these entries has it.
+pub fn instance_views(
+    instances: &[crate::registry::Instance],
+    now_ms: u64,
+    open: &str,
+) -> Vec<InstanceView> {
     use crate::registry::StoreIdentity;
     let mut views: Vec<InstanceView> = instances
         .iter()
@@ -971,8 +983,10 @@ pub fn instance_views(instances: &[crate::registry::Instance], now_ms: u64) -> V
                 StoreIdentity::Local { path } => ("local", path.clone()),
                 StoreIdentity::Shared { endpoint } => ("shared", endpoint.clone()),
             };
+            let id = i.id();
             InstanceView {
-                id: i.id(),
+                open: id == open,
+                id,
                 project: i.project.clone(),
                 root: i.root.clone(),
                 kind: kind.to_string(),
@@ -1382,6 +1396,55 @@ pub struct ConsoleSnapshotView {
     pub progress_head: Position,
 }
 
+/// The `/api/console/agents` body (spec 302): the agents at work now in the current run, as
+/// `rigger status` lists them, and the moment their ages are counted back from, in Unix seconds.
+#[derive(Debug, Serialize)]
+pub struct AgentsView {
+    pub as_of: u64,
+    pub agents: Vec<AgentView>,
+}
+
+/// One agent of [`AgentsView`]: what `rigger status --json` prints of it, and the role its id names
+/// ([`spawn::spawn_role`]), which its `stage` need not say.
+#[derive(Debug, Serialize)]
+pub struct AgentView {
+    pub role: String,
+    #[serde(flatten)]
+    pub activity: AgentActivity,
+}
+
+impl AgentsView {
+    /// The agents at work at `now` in the run of `events`, by the fold `rigger status` prints
+    /// ([`progress::consolidate`]). `liveness_ages` are the wall-clock ages the dash's provider
+    /// reads ([`DashInputs`]); each is shown as status shows it, the part of it outside the run's
+    /// holds.
+    pub fn of(
+        events: &[Event],
+        progress_events: &[Event],
+        liveness_ages: &HashMap<String, u64>,
+        now: SystemTime,
+    ) -> Result<Self, serde_json::Error> {
+        let holds = liveness::hold_intervals(events, now);
+        let outside_holds = (liveness_ages.iter())
+            .map(|(id, age)| {
+                let touched = now - Duration::from_secs(*age);
+                let silent = liveness::silent_time(touched, now, &holds, &[], None);
+                (id.clone(), silent.as_secs())
+            })
+            .collect();
+        let agents = progress::consolidate(events, progress_events, &outside_holds, now)?;
+        Ok(AgentsView {
+            as_of: unix_seconds(now),
+            agents: (agents.into_iter())
+                .map(|activity| AgentView {
+                    role: spawn::spawn_role(&activity.id).to_string(),
+                    activity,
+                })
+                .collect(),
+        })
+    }
+}
+
 /// The `/api/console/runs` body (spec 212): the project's runs, latest first, and what stands of
 /// the episode archive their plans were read from.
 #[derive(Debug, Serialize)]
@@ -1414,6 +1477,28 @@ impl RunsView {
             runs: runs.collect(),
             archive,
         }
+    }
+}
+
+/// The `/api/console/workflow` body (spec 302): the workflow the project declares, as much of it as
+/// the Theater draws a run in, its stages in the order of their names.
+#[derive(Debug, PartialEq, Eq, Serialize)]
+pub struct WorkflowView {
+    pub stages: Vec<DeclaredStage>,
+}
+
+impl WorkflowView {
+    /// `workflow`, the stage that fans out being the one the conductor expands into pieces.
+    pub fn of(workflow: &Workflow) -> Self {
+        let template = first_stage_named(&workflow.stages, is_fan_out_template);
+        let stages = (workflow.stages.iter())
+            .map(|(name, stage)| DeclaredStage {
+                name: name.clone(),
+                needs: stage.needs.clone(),
+                fans_out: template.as_ref() == Some(name),
+            })
+            .collect();
+        WorkflowView { stages }
     }
 }
 
@@ -3407,11 +3492,13 @@ impl Response {
     }
     /// The JSON of the list or the run `read` answers, or why the store it reads could not be read.
     fn listed<T: Serialize>(read: Result<T, String>) -> Self {
-        let body = read.and_then(|list| serde_json::to_string(&list).map_err(|e| e.to_string()));
-        match body {
-            Ok(body) => Response::rendered(200, JSON_CONTENT_TYPE, body),
-            Err(e) => Response::store_unread(&e),
-        }
+        Self::json_of(read).unwrap_or_else(|e| Self::store_unread(&e))
+    }
+    /// The JSON of what `read` answers, or why there is none.
+    fn json_of<T: Serialize>(read: Result<T, String>) -> Result<Self, String> {
+        let body =
+            read.and_then(|answer| serde_json::to_string(&answer).map_err(|e| e.to_string()));
+        body.map(|body| Self::rendered(200, JSON_CONTENT_TYPE, body))
     }
     /// A binary asset served verbatim (spec 93 criterion 3: `/console/core.wasm` as
     /// `application/wasm`). Takes a `&'static [u8]` (an embedded artifact, never a runtime-
@@ -3702,6 +3789,11 @@ fn route_hiding(
                 Err(e) => Response::text(500, &format!("dash: console snapshot failed: {e}")),
             }
         }
+        // WHO IS AT WORK NOW (spec 302), read by the same inputs as the snapshot.
+        "/api/console/agents" => Response::listed(
+            AgentsView::of(events, progress_events, liveness_ages, SystemTime::now())
+                .map_err(|e| e.to_string()),
+        ),
         "/api/state" => {
             match state_json(
                 events,
@@ -4053,7 +4145,9 @@ fn report_error(
 /// stream reads the runs before the current one. `owed_provider` reads what is owed across them
 /// (spec 213) the same way, consulted ONLY on a `/api/console/owed` request. `run_provider` reads the
 /// one run of that project with the id it is handed (spec 301), or none, consulted ONLY on a request
-/// about one run (`/api/console/run` and the paths under it).
+/// about one run (`/api/console/run` and the paths under it). `workflow_provider` reads the workflow
+/// the project declares today (spec 302), or why there is none to read, consulted ONLY on a
+/// `/api/console/workflow` request.
 ///
 /// `run_branch` answers a run's branch from the repository root its inputs were read at
 /// ([`DashInputs`]' last element) and its events (the first). A route that reads the branch -
@@ -4061,7 +4155,7 @@ fn report_error(
 /// own one `provider` call, never a second resolve of the attach, which could answer another root
 /// or none. No route that reads the branch is handed `""` for it.
 #[allow(clippy::too_many_arguments)]
-pub fn serve_on<F, S, M, G, R, H, L, O, P, I, C, B>(
+pub fn serve_on<F, S, M, G, R, H, L, O, P, W, I, C, B>(
     listener: TcpListener,
     provider: F,
     state_graph_provider: S,
@@ -4072,6 +4166,7 @@ pub fn serve_on<F, S, M, G, R, H, L, O, P, I, C, B>(
     runs_provider: L,
     owed_provider: O,
     run_provider: P,
+    workflow_provider: W,
     configured_max_retries: u32,
     run_branch: B,
     base: &str,
@@ -4086,6 +4181,7 @@ where
     L: Fn() -> Result<RunsView, String>,
     O: Fn() -> Result<OwedView, String>,
     P: Fn(&str) -> Result<Option<OpenedRun>, String>,
+    W: Fn() -> Result<WorkflowView, String>,
     I: Fn(Option<&str>, &[String], Direction, i64, &str, Tests) -> C,
     C: Into<CallsRead>,
     B: Fn(Option<&str>, &[Event]) -> String,
@@ -4109,6 +4205,7 @@ where
                     &runs_provider,
                     &owed_provider,
                     &run_provider,
+                    &workflow_provider,
                     configured_max_retries,
                     &run_branch,
                     base,
@@ -4154,17 +4251,18 @@ fn is_loopback_host(value: &str) -> bool {
 /// selector (spec 50, criterion 3): present, they open that registered instance's stores;
 /// absent, the dash's own local project. `/api/instances` is served from the separate
 /// `instances_provider` (the registry landing) and needs no store read at all. `/api/console/runs` is
-/// answered from `runs_provider` alone, `/api/console/owed` from `owed_provider` alone, and
-/// `/api/console/run` and the paths under it from `run_provider` alone, before `provider` is
-/// consulted: the lists of the dash's own project's runs and of what is owed across them, and one of
-/// those runs, whatever instance the request names.
+/// answered from `runs_provider` alone, `/api/console/owed` from `owed_provider` alone,
+/// `/api/console/run` and the paths under it from `run_provider` alone, and
+/// `/api/console/workflow` from `workflow_provider` alone, before `provider` is consulted: the lists
+/// of the dash's own project's runs and of what is owed across them, one of those runs, and that
+/// project's workflow, whatever instance the request names.
 ///
 /// `run_branch` is called once, for `/api/state`, over the root and the run events the one
 /// `provider` call answered ([`serve_on`]). That route, and any later one acting on the branch,
 /// never resolves the attach again for it and is never handed `""`, which the other arms that
 /// hand a branch hand, to routes that read none.
 #[allow(clippy::too_many_arguments)]
-fn handle_conn<F, S, M, G, R, H, L, O, P, I, C, B>(
+fn handle_conn<F, S, M, G, R, H, L, O, P, W, I, C, B>(
     stream: TcpStream,
     provider: &Arc<F>,
     state_graph_provider: &S,
@@ -4175,6 +4273,7 @@ fn handle_conn<F, S, M, G, R, H, L, O, P, I, C, B>(
     runs_provider: &L,
     owed_provider: &O,
     run_provider: &P,
+    workflow_provider: &W,
     configured_max_retries: u32,
     run_branch: B,
     base: &str,
@@ -4189,6 +4288,7 @@ where
     L: Fn() -> Result<RunsView, String>,
     O: Fn() -> Result<OwedView, String>,
     P: Fn(&str) -> Result<Option<OpenedRun>, String>,
+    W: Fn() -> Result<WorkflowView, String>,
     I: Fn(Option<&str>, &[String], Direction, i64, &str, Tests) -> C,
     C: Into<CallsRead>,
     B: Fn(Option<&str>, &[Event]) -> String,
@@ -4323,6 +4423,9 @@ where
                 Response::listed(runs_provider())
             } else if method == "GET" && path == "/api/console/owed" {
                 Response::listed(owed_provider())
+            } else if method == "GET" && path == "/api/console/workflow" {
+                Response::json_of(workflow_provider())
+                    .unwrap_or_else(|why| Response::text(500, &why))
             } else if method == "GET" && path == "/api/console/run" {
                 about_run(&target, run_provider, OpenedRunView::of)
             } else if method == "GET" && path == "/api/console/run/account" {
@@ -4527,7 +4630,8 @@ fn write_retained_window_gone(stream: &mut TcpStream, since: Position, floor: Po
 /// silently and permanently lost, in neither the snapshot (already fetched) nor the stream
 /// (floored away)), `liveness` (all marker ages, every [`DASH_STREAM_LIVENESS_MS_ENV`] while
 /// any spawn is live), and `heartbeat` (every [`DASH_STREAM_HEARTBEAT_MS_ENV`]
-/// unconditionally). A `provider` failure degrades to a silent retry on the next poll - the
+/// unconditionally). One comment line comes with the headers, since a browser says that the
+/// stream opened only at the first byte of its body. A `provider` failure degrades to a silent retry on the next poll - the
 /// same best-effort discipline every other `/api/*` route keeps, never a torn-down
 /// connection with no explanation (the client's own health strip reads staleness from the
 /// frame cadence, not from a socket close). BEFORE any of that: the retained-window guard
@@ -4580,7 +4684,7 @@ fn serve_console_stream<F>(
 
     let header = format!(
         "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nCache-Control: no-cache\r\n\
-         {}: {}\r\nConnection: close\r\n\r\n",
+         {}: {}\r\nConnection: close\r\n\r\n:\n",
         DASH_HEADER,
         env!("CARGO_PKG_VERSION"),
     );
@@ -4785,7 +4889,12 @@ mod tests {
             local_instance("beta", "/home/dev/beta", 5_000),
             shared.clone(),
         ];
-        let views = instance_views(&insts, 9_000);
+        let views = instance_views(&insts, 9_000, &shared.id());
+        assert_eq!(
+            views.iter().map(|v| v.open).collect::<Vec<_>>(),
+            vec![true, false],
+            "only the open project's entry is marked"
+        );
 
         assert_eq!(
             views.iter().map(|v| v.project.as_str()).collect::<Vec<_>>(),
@@ -4830,7 +4939,7 @@ mod tests {
     fn instance_view_age_floors_at_zero_for_a_future_heartbeat() {
         // heartbeat_ms strictly AFTER now (now=1_000ms, heartbeat=9_000ms - 8s in the future).
         let insts = vec![local_instance("alpha", "/home/dev/alpha", 9_000)];
-        let views = instance_views(&insts, 1_000);
+        let views = instance_views(&insts, 1_000, "");
         assert_eq!(
             views[0].age_secs, 0,
             "a future heartbeat floors age at 0 (saturating_sub), never an underflow"
@@ -4849,6 +4958,7 @@ mod tests {
                 local_instance("beta", "/home/dev/beta", 1_000),
             ],
             1_000,
+            "",
         );
         let r = route(
             "GET",
@@ -5338,6 +5448,7 @@ mod tests {
                 runs_unread,
                 owed_unread,
                 run_unread,
+                workflow_unread,
                 3,
                 |_, _| "rigger-run".to_string(),
                 "origin/main",
@@ -7951,6 +8062,110 @@ mod tests {
             body.contains("grep #12: conductor.rs"),
             "the live activity appears in the emitted state"
         );
+    }
+
+    /// `/api/console/agents` holds each agent at work as `rigger status --json` prints it, in that
+    /// order, with the role its id names and the moment the ages are counted back from: an agent
+    /// that reported something, and one still starting. An answered spawn is not at work.
+    #[test]
+    fn the_agents_view_holds_each_agent_at_work_with_its_role() {
+        let now = SystemTime::UNIX_EPOCH + Duration::from_secs(10_000);
+        let ago = |secs: u64| now - Duration::from_secs(secs);
+        let implementer = crate::spawn::test_request("u", "build", "implementer", 0, "do it");
+        let mut lens = crate::spawn::test_request("v", "build", "lens:sdet", 1, "judge it");
+        lens.id = "v/lens:sdet#1~retry2".to_string();
+        let done = crate::spawn::test_request("w", "build", "adjudicator", 0, "rule on it");
+        let mut started = ev("UnitStarted", r#"{"id":"u"}"#);
+        started.recorded_at = ago(300);
+        let events = positioned(vec![
+            started,
+            implementer.to_event().unwrap(),
+            lens.to_event().unwrap(),
+            done.to_event().unwrap(),
+            spawn::SpawnResult::ok(&done.id, "ruled")
+                .to_event()
+                .unwrap(),
+        ]);
+        let report = progress::AgentProgress {
+            id: implementer.id.clone(),
+            activity: "ran <b>the tests</b>".into(),
+            revision: None,
+        };
+        let mut reported = Event::new(
+            progress::TYPE_AGENT_PROGRESS,
+            serde_json::to_vec(&report).unwrap(),
+        );
+        reported.recorded_at = ago(45);
+        let liveness = HashMap::from([(implementer.id.clone(), 15)]);
+
+        let view = AgentsView::of(&events, &[reported], &liveness, now).unwrap();
+        assert_eq!(
+            serde_json::to_value(&view).unwrap(),
+            serde_json::json!({"as_of": 10_000, "agents": [
+                {"id": "u/implementer#0", "unit": "u", "stage": "build", "role": "implementer",
+                 "latest_activity": "ran <b>the tests</b>", "activity_age_s": 45,
+                 "liveness_age_s": 15, "last_milestone": "UnitStarted", "milestone_age_s": 300},
+                {"id": "v/lens:sdet#1~retry2", "unit": "v", "stage": "build", "role": "lens:sdet",
+                 "latest_activity": "starting"},
+            ]})
+        );
+
+        let none = AgentsView::of(&[], &[], &HashMap::new(), now).unwrap();
+        assert_eq!(
+            serde_json::to_value(&none).unwrap(),
+            serde_json::json!({"as_of": 10_000, "agents": []})
+        );
+    }
+
+    /// A sign of life on `/api/console/agents` is aged outside the run's holds, as `rigger status`
+    /// ages it, where the ages the dash reads are wall clock.
+    #[test]
+    fn the_agents_view_ages_a_sign_of_life_outside_the_runs_holds() {
+        let now = SystemTime::UNIX_EPOCH + Duration::from_secs(10_000);
+        let request = crate::spawn::test_request("u", "u", "implementer", 0, "do it");
+        // (the case, each hold's start and its release in seconds ago, the marker's wall-clock age,
+        // the age shown)
+        type Case<'a> = (&'a str, &'a [(u64, Option<u64>)], Option<u64>, Option<u64>);
+        let cases: [Case; 7] = [
+            ("no hold", &[], Some(100), Some(100)),
+            ("a released hold", &[(80, Some(30))], Some(100), Some(50)),
+            ("an open hold", &[(60, None)], Some(100), Some(40)),
+            (
+                "a released hold and an open one",
+                &[(80, Some(60)), (30, None)],
+                Some(100),
+                Some(50),
+            ),
+            ("touched in an open hold", &[(60, None)], Some(20), Some(0)),
+            (
+                "touched after a hold",
+                &[(300, Some(200))],
+                Some(100),
+                Some(100),
+            ),
+            ("no marker", &[(60, None)], None, None),
+        ];
+        for (case, holds, wall_clock, shown) in cases {
+            let at =
+                |ty: &str, ago: u64| ev(ty, "{}").with_valid_from(now - Duration::from_secs(ago));
+            let mut events = vec![request.to_event().unwrap()];
+            for (held, released) in holds {
+                events.push(at(run::TYPE_RUN_HELD, *held));
+                events.extend(released.map(|ago| at(run::TYPE_RUN_RELEASED, ago)));
+            }
+            let liveness = wall_clock.map(|age| (request.id.clone(), age));
+            let view = AgentsView::of(
+                &positioned(events),
+                &[],
+                &liveness.into_iter().collect(),
+                now,
+            )
+            .unwrap();
+            let ages: Vec<Option<u64>> = (view.agents.iter())
+                .map(|agent| agent.activity.liveness_age_s)
+                .collect();
+            assert_eq!(ages, [shown], "{case}");
+        }
     }
 
     #[test]
@@ -11393,6 +11608,7 @@ mod tests {
                 &runs_unread,
                 &owed_unread,
                 &run_unread,
+                &workflow_unread,
                 3,
                 |_, _| "rigger-run".to_string(),
                 "origin/main",
@@ -11443,6 +11659,11 @@ mod tests {
     /// A provider of one run that no request but one about a run may consult.
     fn run_unread(_: &str) -> Result<Option<OpenedRun>, String> {
         panic!("only a request about one run reads that run")
+    }
+
+    /// A workflow provider no request but the workflow's may consult.
+    fn workflow_unread() -> Result<WorkflowView, String> {
+        panic!("only the workflow's request reads the workflow")
     }
 
     /// Each row says whether its obligation is past the bound, on both sides of it, at the age the
@@ -11502,6 +11723,7 @@ mod tests {
                 &runs_unread,
                 &owed_unread,
                 &run_unread,
+                &workflow_unread,
                 3,
                 |_, _| "rigger-run".to_string(),
                 "origin/main",
@@ -11596,6 +11818,7 @@ mod tests {
                     &runs_unread,
                     &owed_unread,
                     &run_unread,
+                    &workflow_unread,
                     3,
                     |_, _| "rigger-run".to_string(),
                     "origin/main",
@@ -11739,6 +11962,7 @@ mod tests {
                     &runs_unread,
                     &owed_unread,
                     &run_unread,
+                    &workflow_unread,
                     3,
                     |_, _| "rigger-run".to_string(),
                     "origin/main",
@@ -11848,6 +12072,7 @@ mod tests {
                     &runs_unread,
                     &owed_unread,
                     &run_unread,
+                    &workflow_unread,
                     3,
                     |_, _| "rigger-run".to_string(),
                     "origin/main",
@@ -11948,6 +12173,7 @@ mod tests {
                     &runs_unread,
                     &owed_unread,
                     &run_unread,
+                    &workflow_unread,
                     3,
                     |_, _| "rigger-run".to_string(),
                     "origin/main",
@@ -12042,6 +12268,7 @@ mod tests {
                 &runs_unread,
                 &owed_unread,
                 &run_unread,
+                &workflow_unread,
                 3,
                 |_, _| "rigger-run".to_string(),
                 "origin/main",
@@ -12133,6 +12360,7 @@ mod tests {
                     &runs_unread,
                     &owed_unread,
                     &run_unread,
+                    &workflow_unread,
                     3,
                     |_, _| "rigger-run".to_string(),
                     "origin/main",
@@ -12210,7 +12438,7 @@ mod tests {
         use std::sync::atomic::{AtomicUsize, Ordering};
 
         // (target, polled run reads, run-seeded graph draws)
-        let cases: [(&str, usize, usize); 9] = [
+        let cases: [(&str, usize, usize); 10] = [
             ("/api/graph", 0, 0),
             ("/api/graph?tests=include", 0, 0),
             ("/api/graph?tests=only", 0, 0),
@@ -12220,6 +12448,7 @@ mod tests {
             ("/api/state?instance=x", 1, 1),
             ("/api/events", 1, 0),
             ("/api/console/snapshot", 1, 0),
+            ("/api/console/agents", 1, 0),
         ];
         for (target, expected, expected_drawn) in cases {
             let polled = Arc::new(AtomicUsize::new(0));
@@ -12273,6 +12502,7 @@ mod tests {
                         &runs_unread,
                         &owed_unread,
                         &run_unread,
+                        &workflow_unread,
                         3,
                         |_, _| "rigger-run".to_string(),
                         "origin/main",
@@ -12350,6 +12580,7 @@ mod tests {
             &runs_unread,
             &owed_unread,
             &run_unread,
+            &workflow_unread,
             3,
             |_, _| "rigger-run".to_string(),
             "origin/main",

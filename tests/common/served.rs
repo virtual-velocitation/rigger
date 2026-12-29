@@ -2,7 +2,7 @@
 //! socket, raw HTTP responses, and the served page's script run under node.
 
 use std::collections::HashMap;
-use std::io::{Read, Write};
+use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{SocketAddr, TcpListener, TcpStream};
 use std::ops::ControlFlow;
 use std::process::{Command, Stdio};
@@ -10,7 +10,7 @@ use std::time::{Duration, Instant};
 
 use rigger::contextgraph::{CallGraph, Direction, Graph};
 use rigger::dash::{
-    self, route, DashInputs, GraphRead, InstanceView, OwedView, Response, RunsView,
+    self, route, DashInputs, GraphRead, InstanceView, OwedView, Response, RunsView, WorkflowView,
 };
 use rigger::eventstore::Event;
 use rigger::run::opened::OpenedRun;
@@ -38,6 +38,11 @@ pub fn owed_unread() -> Result<OwedView, String> {
 /// A provider of one run that no request but one about a run may consult.
 pub fn run_unread(_: &str) -> Result<Option<OpenedRun>, String> {
     panic!("only a request about one run reads that run")
+}
+
+/// A workflow provider no request but the workflow's may consult.
+pub fn workflow_unread() -> Result<WorkflowView, String> {
+    panic!("only the workflow's request reads the workflow")
 }
 
 /// `GET target` through the in-process dash router over `graph` (no events, no liveness),
@@ -70,7 +75,13 @@ pub fn served_json(graph: &Graph, target: &str) -> serde_json::Value {
 /// The raw bytes of `GET target` against a real dash served on an ephemeral loopback port
 /// whose providers all panic - the routes under test read no store, graph or registry.
 pub fn get_raw(target: &str) -> Vec<u8> {
-    get_raw_reading(target, runs_unread, owed_unread, run_unread)
+    get_raw_reading(
+        target,
+        runs_unread,
+        owed_unread,
+        run_unread,
+        workflow_unread,
+    )
 }
 
 /// [`get_raw`] against a dash whose runs provider alone answers, with `runs`.
@@ -78,7 +89,7 @@ pub fn get_raw_reading_runs(
     target: &str,
     runs: impl Fn() -> Result<RunsView, String> + Send + 'static,
 ) -> Vec<u8> {
-    get_raw_reading(target, runs, owed_unread, run_unread)
+    get_raw_reading(target, runs, owed_unread, run_unread, workflow_unread)
 }
 
 /// [`get_raw`] against a dash whose owed provider alone answers, with `owed`.
@@ -86,7 +97,7 @@ pub fn get_raw_reading_owed(
     target: &str,
     owed: impl Fn() -> Result<OwedView, String> + Send + 'static,
 ) -> Vec<u8> {
-    get_raw_reading(target, runs_unread, owed, run_unread)
+    get_raw_reading(target, runs_unread, owed, run_unread, workflow_unread)
 }
 
 /// [`get_raw`] against a dash whose provider of an opened run alone answers, with `run`.
@@ -94,16 +105,25 @@ pub fn get_raw_reading_run(
     target: &str,
     run: impl Fn(&str) -> Result<Option<OpenedRun>, String> + Send + 'static,
 ) -> Vec<u8> {
-    get_raw_reading(target, runs_unread, owed_unread, run)
+    get_raw_reading(target, runs_unread, owed_unread, run, workflow_unread)
 }
 
-/// [`get_raw`] against a dash whose runs provider is `runs`, whose owed provider is `owed` and whose
-/// provider of an opened run is `run`.
+/// [`get_raw`] against a dash whose workflow provider alone answers, with `workflow`.
+pub fn get_raw_reading_workflow(
+    target: &str,
+    workflow: impl Fn() -> Result<WorkflowView, String> + Send + 'static,
+) -> Vec<u8> {
+    get_raw_reading(target, runs_unread, owed_unread, run_unread, workflow)
+}
+
+/// [`get_raw`] against a dash whose runs provider is `runs`, whose owed provider is `owed`, whose
+/// provider of an opened run is `run` and whose workflow provider is `workflow`.
 fn get_raw_reading(
     target: &str,
     runs: impl Fn() -> Result<RunsView, String> + Send + 'static,
     owed: impl Fn() -> Result<OwedView, String> + Send + 'static,
     run: impl Fn(&str) -> Result<Option<OpenedRun>, String> + Send + 'static,
+    workflow: impl Fn() -> Result<WorkflowView, String> + Send + 'static,
 ) -> Vec<u8> {
     let provider = |_instance: Option<&str>| -> Result<DashInputs, String> {
         panic!("the served route reads no run-scoped store input")
@@ -144,6 +164,7 @@ fn get_raw_reading(
             runs,
             owed,
             run,
+            workflow,
             3,
             |_, _| "rigger-run".to_string(),
             "origin/main",
@@ -221,6 +242,7 @@ where
             runs_unread,
             owed_unread,
             run_unread,
+            workflow_unread,
             3,
             |_, _| "rigger-run".to_string(),
             "origin/main",
@@ -440,6 +462,143 @@ pub fn connect_with_retry(addr: SocketAddr) -> TcpStream {
         std::thread::sleep(Duration::from_millis(20));
     }
     panic!("the dash server never became reachable on {addr}");
+}
+
+/// One SSE frame as a test reads it off the wire: the `event:` name, the optional `id:`
+/// line (only the server's `event` frames carry one - `adj-u94c3-verdict-reject-stream-
+/// reconnect-duplicate-events`'s fix, the one signal a real `EventSource` needs to send a
+/// meaningful `Last-Event-ID` on its own native reconnect) and the `data:` line's raw text
+/// (never re-parsed here beyond what a real `EventSource` client itself would see).
+#[derive(Debug)]
+pub struct Frame {
+    pub event: String,
+    pub id: Option<String>,
+    pub data: String,
+}
+
+/// Read exactly one SSE frame (`event: <name>\nid: <id>\ndata: <json>\n\n`, the `id:` line
+/// optional) off `r`, or `None` on EOF.
+pub fn read_frame(r: &mut impl BufRead) -> Option<Frame> {
+    let mut event = None;
+    let mut id = None;
+    let mut data = None;
+    loop {
+        let mut line = String::new();
+        if r.read_line(&mut line).ok()? == 0 {
+            return None; // EOF mid-frame: the connection closed.
+        }
+        let line = line.trim_end_matches(['\r', '\n']);
+        if line.is_empty() {
+            break;
+        }
+        if let Some(v) = line.strip_prefix("event: ") {
+            event = Some(v.to_string());
+        } else if let Some(v) = line.strip_prefix("id: ") {
+            id = Some(v.to_string());
+        } else if let Some(v) = line.strip_prefix("data: ") {
+            data = Some(v.to_string());
+        }
+    }
+    Some(Frame {
+        event: event.unwrap_or_default(),
+        id,
+        data: data.unwrap_or_default(),
+    })
+}
+
+/// Open a `GET /api/console/stream?since=<since>` connection and hand back a buffered reader
+/// positioned right after the response headers, having asserted the framing headers a real
+/// `EventSource` cares about.
+pub fn open_stream(addr: SocketAddr, since: u64) -> BufReader<TcpStream> {
+    open_stream_with_progress_since(addr, since, 0)
+}
+
+/// Like [`open_stream`], but also names `progress_since` - the snapshot's own
+/// `progress_head` cursor a real client threads through so the stream's progress floor is
+/// fixed at connect time from it, never from whatever the stream's own first live poll
+/// happens to observe (`adj-u94c2-verdict-reject-progress-floor-race`).
+pub fn open_stream_with_progress_since(
+    addr: SocketAddr,
+    since: u64,
+    progress_since: u64,
+) -> BufReader<TcpStream> {
+    open_stream_with_query(
+        addr,
+        &format!("since={since}&progress_since={progress_since}"),
+    )
+}
+
+/// Open a `GET /api/console/stream?<query>` connection with an arbitrary raw query string
+/// (e.g. to name `instance=` alongside `since=`/`progress_since=`), asserting the same
+/// framing headers [`open_stream`] does. The one place that builds the stream request,
+/// so `open_stream`/`open_stream_with_progress_since` and any test naming its own extra
+/// param share this exact header handling rather than each re-implementing it.
+pub fn open_stream_with_query(addr: SocketAddr, query: &str) -> BufReader<TcpStream> {
+    open_stream_with_query_and_headers(addr, query, &[])
+}
+
+/// Connect to `GET /api/console/stream?<query>` and read back the raw status line and a
+/// `BufReader` positioned right after the response headers - the one place that
+/// builds the stream request, so every opener below (200-asserting or not) shares this
+/// exact connect/write/status-line handling rather than re-implementing it.
+pub fn send_stream_request(
+    addr: SocketAddr,
+    query: &str,
+    extra_headers: &[(&str, &str)],
+) -> (String, BufReader<TcpStream>) {
+    let mut client = TcpStream::connect(addr).expect("connect to the served dash");
+    client
+        .set_read_timeout(Some(Duration::from_secs(5)))
+        .expect("set a read timeout on the client");
+    let mut req = format!("GET /api/console/stream?{query} HTTP/1.1\r\nHost: localhost\r\n");
+    for (name, value) in extra_headers {
+        req.push_str(&format!("{name}: {value}\r\n"));
+    }
+    req.push_str("\r\n");
+    client.write_all(req.as_bytes()).expect("write the request");
+    let mut reader = BufReader::new(client);
+
+    let mut status = String::new();
+    reader.read_line(&mut status).expect("read the status line");
+    (status.trim_end_matches(['\r', '\n']).to_string(), reader)
+}
+
+/// Like [`open_stream_with_query`], but also names extra request headers (e.g. a real
+/// `EventSource`'s own native `Last-Event-ID` on its automatic reconnect - never a value a
+/// test picks in place of the server's own `id:` line). Asserts the framing headers a real
+/// `EventSource` cares about: every stream opened through here is expected to
+/// answer 200; a case that is not (the retained-window guard's `410`) reads the status
+/// line directly through [`send_stream_request`] instead.
+pub fn open_stream_with_query_and_headers(
+    addr: SocketAddr,
+    query: &str,
+    extra_headers: &[(&str, &str)],
+) -> BufReader<TcpStream> {
+    let (status, mut reader) = send_stream_request(addr, query, extra_headers);
+    assert!(
+        status.starts_with("HTTP/1.1 200"),
+        "the stream must answer 200: {status}"
+    );
+    let mut content_type = None;
+    loop {
+        let mut line = String::new();
+        reader.read_line(&mut line).expect("read a header line");
+        let line = line.trim_end_matches(['\r', '\n']);
+        if line.is_empty() {
+            break;
+        }
+        if let Some((k, v)) = line.split_once(':') {
+            if k.trim().eq_ignore_ascii_case("content-type") {
+                content_type = Some(v.trim().to_string());
+            }
+        }
+    }
+    assert_eq!(
+        content_type.as_deref(),
+        Some("text/event-stream"),
+        "the stream's Content-Type must be text/event-stream"
+    );
+    reader
 }
 
 /// What each `<tag>` block of a served page holds, in the page's order.

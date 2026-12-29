@@ -78,8 +78,8 @@ pub struct Unit {
     /// red / green / verify / review summaries.
     pub evidence: BTreeMap<String, String>,
     /// How many attempts are counted against this unit, as its most recent `UnitFailed` recorded
-    /// it: what every surface shows and every bound is held to. Not which attempt it is at
-    /// ([`Self::at_attempt`]).
+    /// it: what every bound is held to, and what the words of a piece's state number it by. Not which
+    /// attempt it is at ([`Self::at_attempt`]), which the console's Theater shows beside those words.
     pub attempts: u32,
     /// The number of the attempt this unit is at, which every record of that attempt is keyed by:
     /// one past the attempt its most recent `UnitFailed` ended, or the one its most recent answer
@@ -180,6 +180,13 @@ impl Unit {
     /// Whether an attempt of this unit has failed, one that is not counted included.
     pub fn has_failed(&self) -> bool {
         self.attempts > 0 || !self.cause.is_empty()
+    }
+
+    /// Whether the attempts counted against this unit are all it may have: its latest failure is
+    /// stamped with the bound it escalates at, and they reach it and any an operator's grant raised
+    /// since ([`Self::resume_bound`]).
+    pub fn out_of_attempts(&self) -> bool {
+        self.max_retries > 0 && self.attempts >= self.max_retries.max(self.resume_bound)
     }
 
     /// How many attempts are counted against this unit before the attempt numbered `number`, one it
@@ -568,16 +575,20 @@ impl AttentionEntry {
     }
 
     /// The one-line render (spec 93, criterion 4): `"<subject>: <detail>"`, where a
-    /// run-scoped entry's subject is the literal `"run"` - the same "subject: prose"
-    /// shape [`crate::blocker::Blocker::full_line`] already uses, so the dock's
+    /// run-scoped entry's subject is the literal `"run"` ([`Self::subject`]) - the same
+    /// "subject: prose" shape [`crate::blocker::Blocker::full_line`] already uses, so the dock's
     /// needs-you lines and the current-blocker lines read as one family.
     pub fn line(&self) -> String {
-        let subject = if self.unit.is_empty() {
+        format!("{}: {}", self.subject(), self.detail)
+    }
+
+    /// What the entry is about: its unit, or `"run"` for a run-scoped one.
+    pub fn subject(&self) -> &str {
+        if self.unit.is_empty() {
             "run"
         } else {
             self.unit.as_str()
-        };
-        format!("{subject}: {}", self.detail)
+        }
     }
 }
 

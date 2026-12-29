@@ -681,7 +681,8 @@ pub struct AgentActivity {
     pub activity_age_s: Option<u64>,
     /// Whole seconds the spawn's spec-10 liveness marker has stayed untouched (rigger reads
     /// the marker in Rust and PRESENTS this, so no consumer stats the file): outside the
-    /// run's holds on `rigger status`, wall clock on every other view.
+    /// run's holds on `rigger status` and the console's Agents view, wall clock on every other
+    /// view.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub liveness_age_s: Option<u64>,
     /// The type of the most recent run-stream milestone for this spawn's unit.

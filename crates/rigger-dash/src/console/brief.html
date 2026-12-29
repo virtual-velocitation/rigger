@@ -65,6 +65,8 @@ view("brief", function (page) {
   "use strict";
 
   var textEl = page.textEl;
+  var whenText = page.whenText;
+  var sayInPlaceOf = page.sayInPlaceOf;
 
   // THE BRIEFING'S LISTS: the project's runs (spec 212) and what is owed across them (spec 213).
   // Each is asked for by itself: it needs neither the core, the snapshot nor the other list, and
@@ -293,14 +295,6 @@ view("brief", function (page) {
     };
   }
 
-  // `words` stand in the place of `list`; with none, the list shows.
-  function sayInPlaceOf(list, words) {
-    var said = document.getElementById(list + "None");
-    said.textContent = words;
-    said.hidden = words === "";
-    document.getElementById(list + "Table").hidden = words !== "";
-  }
-
   function setOutTexts(setOut) {
     if (setOut.kind === "spec") return [textEl("div", "mono", setOut.spec)];
     if (setOut.kind === "criteria") {
@@ -324,14 +318,6 @@ view("brief", function (page) {
     if (count.kind === "plan-not-recorded") return count.landed + " landed, plan not recorded";
     if (count.kind === "plan-unreadable") return count.landed + " landed, plan could not be read";
     return "records could not be read";
-  }
-
-  // A time in the reader's own zone and format.
-  function whenText(seconds) {
-    return new Date(seconds * 1000).toLocaleString(undefined, {
-      dateStyle: "medium",
-      timeStyle: "short",
-    });
   }
 
   // What stands of an archive that was not read, which keeps earlier runs' `kept`; with none there,

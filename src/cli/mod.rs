@@ -966,6 +966,25 @@ fn store_identity(sel: &StoreSelection, events_db: String) -> rigger::registry::
     }
 }
 
+/// The machine-global instance registry's entry (spec 50) of `project`, whose store `selection`
+/// selects at `root`, its record the one `loc` names, written by `writer` and heard from now: the one home of how a store's entry
+/// is keyed, which a run, a courier and the dash's mark of its own project share.
+fn registry_entry(
+    project: String,
+    loc: &StoreLocation,
+    root: &Path,
+    selection: &StoreSelection,
+    writer: rigger::registry::Writer,
+) -> rigger::registry::Instance {
+    rigger::registry::Instance {
+        project,
+        root: root.to_string_lossy().into_owned(),
+        store: registry_store_identity(selection, loc, root),
+        heartbeat_ms: rigger::registry::now_ms(),
+        writer,
+    }
+}
+
 /// Refresh THIS invocation's entry in the machine-global instance registry (spec 50) as a
 /// ONE-SHOT re-stamp - the courier counterpart to [`register_run_instance`]'s heartbeat thread
 /// (spec 62, "couriers count as activity"). A courier command (`progress`, `emit`, `result`)
@@ -1017,7 +1036,6 @@ fn refresh_registry_entry(loc: &StoreLocation, selection: &StoreSelection) {
     let Some(dir) = rigger::registry::default_dir() else {
         return; // homeless environment: degrade to a no-op, exactly like register_run_instance
     };
-    let root = loc.owner();
     let skipped = |e: &dyn std::fmt::Display| {
         rigger::whole_line::say(format_args!(
             "rigger: instance registry refresh skipped ({e}); discovery is unaffected"
@@ -1030,15 +1048,10 @@ fn refresh_registry_entry(loc: &StoreLocation, selection: &StoreSelection) {
             return;
         }
     };
-    let inst = rigger::registry::Instance {
-        project,
-        root: root.to_string_lossy().into_owned(),
-        store: registry_store_identity(selection, loc, &root),
-        heartbeat_ms: rigger::registry::now_ms(),
-        writer: rigger::registry::Writer::Courier {
-            driver_heartbeat_ms: None,
-        },
+    let writer = rigger::registry::Writer::Courier {
+        driver_heartbeat_ms: None,
     };
+    let inst = registry_entry(project, loc, &loc.owner(), selection, writer);
     if let Err(e) = rigger::registry::write(&dir, &inst) {
         skipped(&e);
     }

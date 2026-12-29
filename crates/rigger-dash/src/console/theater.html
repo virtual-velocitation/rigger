@@ -1,1 +1,156 @@
-    <section class="view" data-view="theater" hidden><p class="hint">Theater renders in spec 95.</p></section>
+    <style>
+    /* The run in the project's workflow (spec 302), over the shared list. */
+    #theaterRun h3{font-size:13px;font-weight:600;margin:20px 0 4px;overflow-wrap:anywhere}
+    #theaterRun p{margin:0 0 4px;overflow-wrap:anywhere}
+    #theaterRun .runs{table-layout:fixed}
+    #theaterRun td+td{white-space:normal}
+    #theaterRun th:first-child{width:35%}
+    #theaterRun th:last-child{width:7em}
+    </style>
+    <section class="view" data-view="theater" hidden>
+      <div id="theaterRun"></div>
+    </section>
+    <script>
+view("theater", function (page) {
+  "use strict";
+
+  var textEl = page.textEl;
+  var place = document.getElementById("theaterRun");
+
+  // THE CURRENT RUN IN THE PROJECT'S WORKFLOW (spec 302). The server says what workflow the project
+  // declares today, and the core places the run's pieces in its stages at the moment the slider is
+  // at. `workflow` is the latest answer, with `why` there are no stages where it could not be read,
+  // and null before the first; `asked` counts the requests, so an older answer is dropped.
+  var workflow = null;
+  var asked = 0;
+
+  function ask() {
+    var mine = ++asked;
+    return fetch("/api/console/workflow")
+      .then(function (r) {
+        if (r.ok) return r.json();
+        return r.text().then(function (why) {
+          throw new Error(why);
+        });
+      })
+      .catch(function (err) {
+        return { stages: [], why: err.message };
+      })
+      .then(function (answer) {
+        if (mine !== asked) return;
+        workflow = answer;
+        draw();
+      });
+  }
+
+  function hint(words) {
+    return textEl("p", "hint", words);
+  }
+
+  function draw() {
+    if (!workflow) return;
+    place.replaceChildren.apply(place, drawing());
+  }
+
+  // What the core says of the run at the moment the slider is at, or why it says nothing.
+  function runNow() {
+    try {
+      return page.callOp("view", {
+        name: "theater",
+        position: page.position().at,
+        stages: workflow.stages,
+      });
+    } catch (err) {
+      return { error: err.message };
+    }
+  }
+
+  function drawing() {
+    var now = runNow();
+    if (now.error) return [hint("The run is not drawn: " + now.error)];
+    if (now.run === "none") {
+      return [hint("No run recorded; start one with rigger run <spec>.")];
+    }
+    if (now.run === "not-started") {
+      return [hint("The run had not started at the moment the slider shows.")];
+    }
+    var drawn = [
+      hint(
+        "The run's own workflow was not recorded" +
+          (workflow.why === undefined
+            ? ". The project's workflow is drawn, as it stands today."
+            : ", and the project's could not be read: " + workflow.why)
+      ),
+    ];
+    now.stages.forEach(function (stage) {
+      drawn.push(textEl("h3", "", stage.name));
+      var words = placeWords(stage);
+      if (words) drawn.push(hint(words));
+      drawn.push(
+        stage.pieces.length
+          ? piecesTable(stage.name, stage.pieces)
+          : hint("No piece of the run stands in this stage.")
+      );
+    });
+    if (now.unplaced.length) {
+      if (workflow.why === undefined) {
+        drawn.push(
+          textEl(
+            "h3",
+            "",
+            "Pieces of the run that no stage of the workflow, as it stands today, holds"
+          )
+        );
+      }
+      drawn.push(piecesTable("no stage", now.unplaced));
+    } else if (!now.stages.length) {
+      drawn.push(hint("The run has no piece yet."));
+    }
+    return drawn;
+  }
+
+  // What the workflow says of the stage's place, or "" of one that runs once and needs none.
+  function placeWords(stage) {
+    var needs = stage.needs.join(", ");
+    if (stage.fans_out) {
+      return "Fans out into the pieces of the work" + (needs && ", after " + needs) + ".";
+    }
+    return needs && "After " + needs + ".";
+  }
+
+  function row(tag, cells) {
+    var tr = document.createElement("tr");
+    cells.forEach(function (cell) {
+      tr.appendChild(textEl(tag, "", cell));
+    });
+    return tr;
+  }
+
+  // The words of a state number a piece's attempts by those counted against it, as `rigger status`
+  // does, so the heading says that the number beside them leaves none out.
+  function piecesTable(where, pieces) {
+    var table = textEl("table", "runs", "");
+    table.setAttribute("aria-label", "The pieces of the run in " + where);
+    var head = table.appendChild(document.createElement("thead"));
+    head.appendChild(row("th", ["Piece", "State", "Attempt, counted or not"]));
+    head.querySelectorAll("th").forEach(function (th) {
+      th.setAttribute("scope", "col");
+    });
+    var body = table.appendChild(document.createElement("tbody"));
+    pieces.forEach(function (piece) {
+      var attempt = piece.attempt === null ? "none yet" : String(piece.attempt);
+      body.appendChild(row("td", [piece.id, piece.state, attempt]));
+    });
+    return table;
+  }
+
+  // The workflow is asked for when the tab is shown and when a run starts. What is drawn follows
+  // the slider and, live, each event, with no request.
+  page.onShown(function () {
+    draw();
+    return ask();
+  });
+  page.onMoved(draw);
+  page.onRecorded(["RunStarted"], ask);
+});
+    </script>

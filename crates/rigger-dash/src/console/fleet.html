@@ -1,1 +1,45 @@
-    <section class="view" data-view="fleet"><p class="hint">Fleet renders in spec 97.</p></section>
+    <style>
+    /* The live projects (spec 302), over the shared list: a long folder or store wraps, so when the
+       project was last heard from stays in sight, and the name keeps its words whole. */
+    #fleet td:first-child{overflow-wrap:break-word}
+    #fleet td:nth-child(2),#fleet td:nth-child(3){white-space:normal}
+    </style>
+    <section class="view" data-view="fleet">
+      <p class="hint" id="fleetBound">Projects with a live rigger on this machine. A project not heard from in the last fifteen minutes is not listed.</p>
+      <p class="hint" id="fleetNone" hidden></p>
+      <table class="runs" id="fleetTable" aria-label="Projects with a live rigger on this machine" hidden>
+        <thead><tr><th scope="col">Project</th><th scope="col">Folder</th><th scope="col">Read from</th><th scope="col">Last heard from</th></tr></thead>
+        <tbody id="fleet"></tbody>
+      </table>
+    </section>
+    <script>
+view("fleet", function (page) {
+  "use strict";
+
+  var textEl = page.textEl;
+  // The list moves with no event recorded here, so it is asked for again this long after each answer.
+  var AGAIN_MS = 10000;
+
+  function draw(answer) {
+    var none = answer.instances.length === 0;
+    page.sayInPlaceOf("fleet", none ? "No project has a live rigger on this machine." : "");
+    var list = document.getElementById("fleet");
+    list.replaceChildren.apply(list, answer.instances.map(row));
+  }
+
+  function row(instance) {
+    var line = document.createElement("tr");
+    var name = line.appendChild(document.createElement("td"));
+    name.appendChild(textEl("div", "", instance.project));
+    if (instance.open) name.appendChild(textEl("div", "hint", "the open project"));
+    line.appendChild(textEl("td", "mono", instance.root));
+    line.appendChild(textEl("td", "mono", instance.store));
+    line.appendChild(textEl("td", "", page.whenText(Date.now() / 1000 - instance.age_secs)));
+    return line;
+  }
+
+  page.keepAsked("/api/instances", AGAIN_MS, draw, function (why) {
+    page.sayInPlaceOf("fleet", "The projects could not be read: " + why);
+  });
+});
+    </script>
