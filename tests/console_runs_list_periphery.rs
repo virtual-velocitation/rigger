@@ -4,7 +4,8 @@
 //! while runs are recorded beside another project's; the route is proven to be asked for by
 //! itself; and the served page's own script is run under node, over a stand-in browser built from
 //! the served markup, for what a person reads in the tab and when the page asks again. A project
-//! with no run and a store that cannot be read each say so in the place of the list.
+//! with no run and a store that cannot be read each say so in the place of the list. A row opens
+//! its run at the run's address by its id, or says that it cannot be opened (spec 301).
 
 use crate::common;
 use crate::console_page::{dash_over, drive_page, json_at};
@@ -24,7 +25,7 @@ use rigger::eventstore::sqlite::Store;
 use rigger::eventstore::Event;
 use rigger::retention::EPISODE_ARCHIVE;
 use rigger::run::list::{Archive, RUN_LIST_TYPES};
-use rigger::run::TYPE_RUN_STARTED;
+use rigger::run::{META_RUN_ID, TYPE_RUN_STARTED};
 use serde_json::{json, Value};
 use std::path::Path;
 
@@ -84,10 +85,10 @@ fn the_built_dash_lists_the_runs_with_the_plans_the_archive_holds() {
     let list = |archive: Value, [r1, r2, r3]: [Value; 3]| {
         let current = json!({"kind": "counted", "landed": 0, "planned": 2});
         json!({"archive": archive, "runs": [
-            {"set_out": {"kind": "spec", "spec": "specs/4-d.md"}, "started": starts[3], "count": current},
-            {"set_out": {"kind": "not-recorded"}, "started": starts[2], "count": r3},
-            {"set_out": {"kind": "criteria", "criteria": ["b", "c"]}, "started": starts[1], "count": r2},
-            {"set_out": {"kind": "spec", "spec": "specs/1-a.md"}, "started": starts[0], "count": r1},
+            {"id": "r4", "set_out": {"kind": "spec", "spec": "specs/4-d.md"}, "started": starts[3], "count": current},
+            {"id": "r3", "set_out": {"kind": "not-recorded"}, "started": starts[2], "count": r3},
+            {"id": "r2", "set_out": {"kind": "criteria", "criteria": ["b", "c"]}, "started": starts[1], "count": r2},
+            {"id": "r1", "set_out": {"kind": "spec", "spec": "specs/1-a.md"}, "started": starts[0], "count": r1},
         ]})
     };
     let counted =
@@ -386,6 +387,71 @@ fn over_the_lists(drive: &str) -> String {
     )
 }
 
+/// THE ID ON A ROW is the one its start names, and none where it names none: a start that does not
+/// decode names none, whatever run id is stamped on its record.
+#[test]
+fn a_row_carries_the_id_its_start_names_and_none_where_it_names_none() {
+    // (the start's body, the run id stamped on its record, the row's id)
+    let cases = [
+        (r#"{"run":"r1"}"#, "r2", json!("r1")),
+        (r#"{"run":""}"#, "r2", Value::Null),
+        ("{}", "r2", Value::Null),
+        ("{", "r2", Value::Null),
+        ("{", "", Value::Null),
+    ];
+    for (body, stamped, id) in cases {
+        let start = ev(TYPE_RUN_STARTED, body).with_meta(META_RUN_ID, stamped);
+        let answer = json!(RunsView::of(&[start], Archive::Read));
+        assert_eq!(answer["runs"][0]["id"], id, "{body} stamped {stamped:?}");
+    }
+}
+
+/// EACH ROW OPENS ITS RUN: a row whose run has an id holds a link to the run's address by that id,
+/// which a keyboard reaches, and a click anywhere on the row goes there, at the moment the slider
+/// is at; a click held for the browser to open elsewhere is left to it; and a row with no id says
+/// it cannot be opened and goes nowhere.
+#[test]
+fn a_row_of_the_runs_list_opens_its_run_at_its_address() {
+    let drive = over_the_lists(
+        r##"
+        asked[0](true, LIST); await settle();
+        const trs = function(){ return el("runs").kids; };
+        const link = function(tr){ const first = tr.kids[0].kids[0]; return first.tagName === "A" ? first.href : null; };
+        same(trs().map(link), ["#/brief/r4", "#/brief/r3", "#/brief/r2", null], "a link on each row with an id");
+        same(trs().map(function(tr){ return tr.className; }), ["opens", "opens", "opens", ""], "drawn as opening");
+        let stopped = 0;
+        const click = async function(row, held){
+          trs()[row].fire("click", Object.assign({ preventDefault: function(){ stopped += 1; } }, held));
+          await settle(); };
+        // (what is done, the row clicked, what is held, the address after, clicks taken from the browser)
+        const steps = [
+          ["a row", 0, {}, "#/brief/r4", 1],
+          ["another row", 1, {}, "#/brief/r3", 2],
+          ["held for a new tab", 2, { ctrlKey: true }, "#/brief/r3", 2],
+          ["held for a new tab on a mac", 2, { metaKey: true }, "#/brief/r3", 2],
+          ["held for a new window", 2, { shiftKey: true }, "#/brief/r3", 2],
+          ["a row with no id", 3, {}, "#/brief/r3", 2],
+        ];
+        for (const [what, row, held, at, taken] of steps) {
+          await click(row, held);
+          same([location.hash, stopped], [at, taken], what);
+        }
+        slide(1); await click(2, {});
+        same(location.hash, "#/brief/r2?at=1", "a moment back in time is kept");
+        cursor("event 1/5 . replay", "and the page stays at it");
+        key("End"); await click(0, {});
+        same(location.hash, "#/brief/r4", "live again");
+        "##,
+    );
+    drive_page(
+        "#/brief",
+        "UTC",
+        true,
+        &drive,
+        "a row of the runs list opens its run",
+    );
+}
+
 /// WHAT A ROW READS, in two zones: what the run set out to do as text, its start in the reader's
 /// own zone, and its count, or what is not recorded or could not be read.
 #[test]
@@ -399,7 +465,7 @@ fn the_briefing_lists_each_run_as_text_with_its_start_in_the_readers_zone() {
           [[{markup}], when({latest}), ["1 of 3 landed"]],
           [["spec not recorded", "the first <i>thing</i>", "the second"], when({latest} - 120), ["records could not be read"]],
           [["not recorded"], when({latest} - 300), ["1 landed, plan not recorded"]],
-          [["its start could not be read"], when({latest} - 360), ["0 landed, plan not recorded"]],
+          [["its start could not be read", "cannot be opened: its start names no run id that can be read"], when({latest} - 360), ["0 landed, plan not recorded"]],
         ], "the rows, latest first");
         same([note("runsToday"), note("runsArchive")], [null, null], "nothing to add to a whole, live list");
         "#,
@@ -666,15 +732,16 @@ fn the_briefing_reads_the_built_dashs_own_answers_with_no_runs_and_with_an_unrea
     let unreadable = answered();
 
     let drive = format!(
-        r#"
+        r##"
         const read = async function([ok, body]){{
           asked[asked.length - 1](ok, ok ? JSON.parse(body) : body); await settle();
           const saw = el("runsTable").hidden ? note("runsNone") : [note("runsNone"), rows().map(function(row){{ return row[0]; }})];
           tab("brief"); return saw; }};
         same(await read({none}), "no runs yet", "no log");
         same(await read({first}), [null, [["specs/1-a.md"]]], "the first run");
+        same(el("runs").kids[0].kids[0].kids[0].href, "#/brief/r1", "which opens by its id");
         same(await read({unreadable}), "The runs could not be read: dash: reading the store failed: event store: unable to open database file: " + {log}, "an unreadable log");
-        "#,
+        "##,
         log = json!(rigger_file(root, "events.db").canonicalize().unwrap()),
     );
     let claim = "the Briefing reads the built dash's answers";

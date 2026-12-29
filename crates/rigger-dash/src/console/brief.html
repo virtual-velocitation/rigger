@@ -5,21 +5,60 @@
     .owed td:nth-child(2){overflow-wrap:break-word}
     .owed td:last-child{white-space:nowrap}
     .overdue{color:var(--crit);font-weight:600}
+    /* The open run (spec 301). */
+    #open a{color:var(--accent)}
+    #open h2{font-size:15px;font-weight:600;margin:12px 0 4px;overflow-wrap:anywhere}
+    #open h3{font-size:13px;font-weight:600;margin:16px 0 4px}
+    .story{list-style:none;margin:8px 0;padding:0;font-size:13.5px}
+    .story li{display:flex;flex-wrap:wrap;gap:0 14px;padding:4px 0}
+    .story time{flex:0 0 12em;color:var(--muted)}
+    .story span{flex:1 1 20em;min-width:0;overflow-wrap:anywhere}
+    /* The open run's feed (spec 301), over the shared list. */
+    #openFeed input{width:min(100%,420px);margin:4px 0 8px;padding:5px 8px;font:inherit;color:var(--ink);background:var(--surface);border:1px solid var(--line2);border-radius:8px}
+    #openFeed button{padding:0;color:var(--accent)}
+    .feed td div{display:inline;margin-right:8px}
+    .feed td:first-child{white-space:nowrap}
+    .feed td:last-child{white-space:normal}
+    .feed td .whole{display:block;white-space:pre-wrap}
+    /* A row of the runs list that opens its run (spec 301). */
+    .runs tr.opens{cursor:pointer}
+    .runs tr.opens a{display:block;color:inherit}
     </style>
     <section class="view" data-view="brief" hidden>
-      <p class="hint" id="owedBound" hidden></p>
-      <p class="hint" id="owedNone" hidden></p>
-      <table class="runs owed" id="owedTable" aria-label="What is owed, oldest first">
-        <thead><tr><th scope="col">Still owed</th><th scope="col">Owed by</th><th scope="col">Why</th><th scope="col">What closes it</th><th scope="col">Open for</th></tr></thead>
-        <tbody id="owed"></tbody>
-      </table>
-      <p class="hint" id="runsToday" hidden>As of today: the time slider does not move this list.</p>
-      <p class="hint" id="runsArchive" hidden></p>
-      <p class="hint" id="runsNone" hidden></p>
-      <table class="runs" id="runsTable" aria-label="The project's runs, latest first">
-        <thead><tr><th scope="col">Set out to do</th><th scope="col">Started</th><th scope="col">Pieces</th></tr></thead>
-        <tbody id="runs"></tbody>
-      </table>
+      <div id="lists">
+        <p class="hint" id="owedBound" hidden></p>
+        <p class="hint" id="owedNone" hidden></p>
+        <table class="runs owed" id="owedTable" aria-label="What is owed, oldest first">
+          <thead><tr><th scope="col">Still owed</th><th scope="col">Owed by</th><th scope="col">Why</th><th scope="col">What closes it</th><th scope="col">Open for</th></tr></thead>
+          <tbody id="owed"></tbody>
+        </table>
+        <p class="hint" id="runsToday" hidden>As of today: the time slider does not move this list.</p>
+        <p class="hint" id="runsArchive" hidden></p>
+        <p class="hint" id="runsNone" hidden></p>
+        <table class="runs" id="runsTable" aria-label="The project's runs, latest first">
+          <thead><tr><th scope="col">Set out to do</th><th scope="col">Started</th><th scope="col">Pieces</th></tr></thead>
+          <tbody id="runs"></tbody>
+        </table>
+      </div>
+      <div id="open" hidden>
+        <a id="openBack" href="#/brief">Back to the runs</a>
+        <p class="hint" id="openToday" hidden>As of today: the time slider does not move this run.</p>
+        <div id="openHeading"></div>
+        <div id="openAccount"></div>
+        <div id="openStory"></div>
+        <div id="openFeed" hidden>
+          <h3>Feed</h3>
+          <p class="hint" id="feedOut">Everything the run recorded, in order. Left out: the agents' progress lines and the code index entries rigger derives.</p>
+          <p class="hint" id="feedArchive" hidden></p>
+          <input type="search" id="feedText" aria-label="Narrow the feed" placeholder="Narrow by kind, piece, who or words">
+          <table class="runs feed" id="feedTable" aria-label="The run's feed, in order">
+            <thead><tr><th scope="col">When</th><th scope="col">Kind</th><th scope="col">Piece</th><th scope="col">Recorded by</th><th scope="col">Words</th></tr></thead>
+            <tbody id="feedLines"></tbody>
+          </table>
+          <p class="hint" id="feedNone" hidden></p>
+          <button type="button" id="feedMore" hidden>More of the feed</button>
+        </div>
+      </div>
     </section>
     <script>
 view("brief", function (page) {
@@ -41,19 +80,188 @@ view("brief", function (page) {
     "DagRecorded",
     "UnitProposed",
   ];
-  var askRuns = asker("/api/console/runs", drawRuns, function (why) {
+  var askRuns = listAsker("/api/console/runs", drawRuns, function (why) {
     document.getElementById("runsArchive").hidden = true;
     sayInPlaceOf("runs", "The runs could not be read: " + why);
   });
-  var askOwed = asker("/api/console/owed", drawOwed, function (why) {
+  var askOwed = listAsker("/api/console/owed", drawOwed, function (why) {
     document.getElementById("owedBound").hidden = true;
     sayInPlaceOf("owed", "What is owed could not be read: " + why);
   });
 
-  // What asks `url` for its list: the answer goes to `draw`, and why there is none to `sayWhy`.
-  // One request is under way at most and one waits, so a burst of events is one more request and
-  // an older answer never overwrites a newer one.
-  function asker(url, draw, sayWhy) {
+  // THE OPEN RUN (spec 301): the run the address names stands in the place of the two lists. Its
+  // heading counts what the run's row of the list counts, so the same RUN_TYPES can change it.
+  var openHeading = document.getElementById("openHeading");
+  function sayInHeading(words) {
+    openHeading.replaceChildren(textEl("p", "hint", words));
+  }
+  var askHeading = runAsker("/api/console/run", {
+    clear: function () {
+      openHeading.replaceChildren();
+    },
+    draw: drawHeading,
+    none: function () {
+      sayInHeading("No run of this project has the id " + openRun() + ".");
+    },
+    failed: function (why) {
+      sayInHeading("The run could not be read: " + why);
+    },
+  });
+
+  // ITS SHORT ACCOUNT, asked for by itself: ACCOUNT_TYPES are the event types it is told from
+  // (rigger_domain::run::opened::account::ACCOUNT_TYPES), each record of a piece's own lifecycle too.
+  var openAccount = document.getElementById("openAccount");
+  var ACCOUNT_TYPES = RUN_TYPES.concat(["UnitStatus", "UnitEscalated", "UnitResumed"]);
+  function clearAccount() {
+    openAccount.replaceChildren();
+  }
+  var askAccount = runAsker("/api/console/run/account", {
+    clear: clearAccount,
+    draw: drawAccount,
+    // The heading says that the project has no such run.
+    none: clearAccount,
+    failed: function (why) {
+      openAccount.replaceChildren(textEl("p", "hint", "The account could not be read: " + why));
+    },
+  });
+
+  // The open run's story. STORY_TYPES are the event types it is told from
+  // (rigger_domain::run::opened::story::STORY_TYPES), so the only ones that can change it.
+  var STORY_TYPES = [
+    "RunStarted",
+    "DagRecorded",
+    "UnitStarted",
+    "UnitIntegrated",
+    "UnitFailed",
+    "UnitEscalated",
+    "UnitResumed",
+    "UnitStatus",
+    "ManualReview",
+    "GateVerdict",
+    "DeferredGateFailed",
+    "SpawnRequested",
+    "SpawnResult",
+    "RunHeld",
+    "RunReleased",
+  ];
+  var openStory = document.getElementById("openStory");
+  function clearStory() {
+    openStory.replaceChildren();
+  }
+  var askStory = runAsker("/api/console/run/story", {
+    clear: clearStory,
+    draw: drawStory,
+    none: clearStory,
+    failed: function (why) {
+      openStory.replaceChildren(textEl("p", "hint", "The story could not be read: " + why));
+    },
+  });
+
+  // THE OPEN RUN'S FEED (spec 301), read a part at a time: `feed` is what is drawn of it, the text
+  // it is narrowed to, the position of its last line, null with none drawn, and whether more follow;
+  // and `feedAsked` is the text and the position the request under way asks for. What is drawn is
+  // only added to, at its end, until the text changes, so nothing the reader is looking at moves.
+  var feedText = document.getElementById("feedText");
+  var feedLines = document.getElementById("feedLines");
+  var feedMore = document.getElementById("feedMore");
+  var brief = document.querySelector('section.view[data-view="brief"]');
+  var feed;
+  var feedAsked;
+  var askFeed = runAsker("/api/console/run/feed", {
+    clear: function () {
+      feedText.value = "";
+      emptyFeed();
+    },
+    from: function (about) {
+      var text = feedText.value;
+      var after = text === feed.text ? feed.last : null;
+      if (after !== null && feed.more && !nearFeedEnd()) return "";
+      feedAsked = { text: text, after: after };
+      if (after !== null) about += "&after=" + after;
+      return text ? about + "&text=" + encodeURIComponent(text) : about;
+    },
+    draw: drawFeed,
+    none: emptyFeed,
+    failed: function (why) {
+      if (feedAsked.text !== feedText.value) return;
+      // Lines of another text do not stand under the one that could not be read.
+      if (feedAsked.after === null) emptyFeed();
+      document.getElementById("openFeed").hidden = false;
+      sayInPlaceOf("feed", "The feed could not be read: " + why);
+      document.getElementById("feedTable").hidden = feed.last === null;
+    },
+  });
+
+  // Nothing of a feed is drawn, and its place is hidden.
+  function emptyFeed() {
+    feed = { text: "", last: null, more: false };
+    feedLines.replaceChildren();
+    feedMore.hidden = true;
+    document.getElementById("openFeed").hidden = true;
+  }
+
+  // Whether less than one more view of the Briefing is left below the reader, whose end is the feed's.
+  function nearFeedEnd() {
+    return brief.scrollHeight - brief.scrollTop - brief.clientHeight <= brief.clientHeight;
+  }
+
+  // The id of the run the address names, or "" with none open.
+  function openRun() {
+    return page.selection().join("/");
+  }
+
+  // What asks `path` about the open run, and nothing with none open. `place` is where the answer
+  // goes: `draw` takes it, `none` is told that the project has no such run and `failed` why it
+  // could not be read. `clear` empties the place as soon as another run is open or none is, so
+  // nothing of one run stands under the address of another, and an answer to what was asked before
+  // that is dropped, though the same run is open again by then. A place read in parts has `from`
+  // too: given the address about the run, it gives that of the part it wants, or "" when it wants
+  // none.
+  function runAsker(path, place) {
+    var asked = "";
+    var shown = "";
+    function whileOpen(act) {
+      return function (given) {
+        if (asked === openRun()) act(given);
+      };
+    }
+    var ask = asker(
+      function () {
+        asked = openRun();
+        var about = asked && path + "?id=" + encodeURIComponent(asked);
+        return about && place.from ? place.from(about) : about;
+      },
+      whileOpen(place.draw),
+      whileOpen(place.failed),
+      whileOpen(place.none)
+    );
+    return function () {
+      if (shown !== openRun()) {
+        shown = openRun();
+        asked = null;
+        place.clear();
+      }
+      ask();
+    };
+  }
+
+  // What asks `url` for its list, which is asked for only while no run is open in its place.
+  function listAsker(url, draw, sayWhy) {
+    return asker(
+      function () {
+        return openRun() ? "" : url;
+      },
+      draw,
+      sayWhy,
+      sayWhy
+    );
+  }
+
+  // What asks the address `url` gives when asked, or nothing when it gives "": the answer goes to
+  // `draw`, why there is none to `sayWhy`, and a 404 to `none`. One request is under way at most
+  // and one waits, so a burst of events is one more request and an older answer never overwrites a
+  // newer one.
+  function asker(url, draw, sayWhy, none) {
     var asking = false;
     var again = false;
     return function ask() {
@@ -61,10 +269,13 @@ view("brief", function (page) {
         again = true;
         return;
       }
+      var target = url();
+      if (!target) return;
       asking = true;
-      fetch(url)
+      fetch(target)
         .then(function (r) {
           if (r.ok) return r.json().then(draw);
+          if (r.status === 404) return r.text().then(none);
           return r.text().then(function (why) {
             throw new Error(why);
           });
@@ -123,26 +334,289 @@ view("brief", function (page) {
     });
   }
 
-  function archiveText(archive, noRuns) {
-    if (archive.state === "absent") {
-      // With no run there is no plan an absent archive could have held.
-      if (noRuns) return "";
-      return (
-        "The archive of earlier runs' plans (.rigger/episodes.db) is not there, " +
-        "so the plans are those the log holds."
-      );
-    }
-    if (archive.state === "unreadable") {
-      return "The archive of earlier runs' plans could not be read: " + archive.reason;
-    }
+  // What stands of an archive that was not read, which keeps earlier runs' `kept`; with none there,
+  // `so` says what is shown.
+  function archiveText(archive, kept, so) {
+    var said = "The archive of earlier runs' " + kept;
+    if (archive.state === "absent") return said + " (.rigger/episodes.db) is not there, so " + so;
+    if (archive.state === "unreadable") return said + " could not be read: " + archive.reason;
     return "";
+  }
+
+  function runsArchiveText(archive, noRuns) {
+    // With no run there is no plan an absent archive could have held.
+    if (noRuns && archive.state === "absent") return "";
+    return archiveText(archive, "plans", "the plans are those the log holds.");
+  }
+
+  // What stands of the archive beside something read of the open run, of which `answer` says the
+  // archive's state and whether it is the latest run, whose records are all in the log.
+  function openArchiveText(answer) {
+    if (answer.latest) return "";
+    return archiveText(answer.archive, "checks, holds and plans", "this shows what the log holds.");
+  }
+
+  // The answer is the list of runs with the open run alone.
+  function drawHeading(answer) {
+    var run = answer.runs[0];
+    var setOut = document.createElement("h2");
+    setOut.replaceChildren.apply(setOut, setOutTexts(run.set_out));
+    openHeading.replaceChildren(
+      setOut,
+      textEl("div", "", "Started " + whenText(run.started)),
+      textEl("div", "", countText(run.count))
+    );
+    var archive = openArchiveText(answer);
+    if (archive) openHeading.appendChild(textEl("p", "hint", archive));
+  }
+
+  // Where a piece stood last, in words.
+  var STOOD = {
+    "not-started": "not started",
+    "under-way": "under way",
+    built: "built",
+    "checks-passed": "its checks passed",
+    approved: "approved in review, not landed",
+    landed: "landed",
+    "attempt-failed": "an attempt failed",
+    "handed-back": "handed back without landing",
+    resumed: "given more attempts",
+  };
+
+  // What is said over the pieces of an account, "" where its plan is on record and names some.
+  function planText(plan, noPieces) {
+    if (plan === "recorded") return noPieces ? "The plan names no piece." : "";
+    return (
+      (plan === "unreadable" ? "The plan could not be read" : "The plan is not recorded") +
+      (noPieces
+        ? ", and the rest of the record names no piece."
+        : ": these are the pieces the rest of the record names.")
+    );
+  }
+
+  function piecesTable(pieces) {
+    var table = textEl("table", "runs", "");
+    table.setAttribute("aria-label", "The run's pieces");
+    var head = table.appendChild(document.createElement("thead"));
+    var titles = head.appendChild(document.createElement("tr"));
+    ["Piece", "Where it stood last", "When"].forEach(function (title) {
+      titles.appendChild(textEl("th", "", title)).setAttribute("scope", "col");
+    });
+    var body = table.appendChild(document.createElement("tbody"));
+    pieces.forEach(function (piece) {
+      var row = body.appendChild(document.createElement("tr"));
+      var id = row.appendChild(document.createElement("td"));
+      id.appendChild(textEl("div", "mono", piece.id));
+      if (piece.own_step) {
+        id.appendChild(textEl("div", "hint", "the run's own step, not a piece of the work"));
+      }
+      row.appendChild(textEl("td", "", STOOD[piece.stood]));
+      row.appendChild(textEl("td", "", piece.at === null ? "" : whenText(piece.at)));
+    });
+    return table;
+  }
+
+  function drawAccount(answer) {
+    var noPieces = answer.pieces.length === 0;
+    function said(words) {
+      return words === "" ? [] : [textEl("p", "hint", words)];
+    }
+    openAccount.replaceChildren.apply(
+      openAccount,
+      [].concat(
+        said("From the facts on record: no closing account was written."),
+        said(openArchiveText(answer)),
+        textEl("h3", "", "What was asked"),
+        setOutTexts(answer.asked),
+        textEl("h3", "", "What came of it"),
+        said(planText(answer.plan, noPieces)),
+        said(
+          answer.unread === 0
+            ? ""
+            : "Records of this run that could not be read, and are left out: " + answer.unread + "."
+        ),
+        noPieces ? [] : piecesTable(answer.pieces)
+      )
+    );
+  }
+
+  // Who did what a record tells, by the name it gives.
+  function byText(by) {
+    return by ? " by " + by : ", by whom is not recorded";
+  }
+
+  // What each kind of line of a story says (rigger_domain::run::opened::story::Told).
+  var STORY_WORDS = {
+    planned: function (line) {
+      return line.pieces.length ? "The plan: " + line.pieces.join(", ") : "The plan names no piece";
+    },
+    replanned: function (line) {
+      var changes = [["added ", line.added], ["dropped ", line.dropped]];
+      return (
+        "The plan changed: " +
+        changes
+          .filter(function (change) {
+            return change[1].length;
+          })
+          .map(function (change) {
+            return change[0] + change[1].join(", ");
+          })
+          .join("; ")
+      );
+    },
+    started: function (line) {
+      return line.piece + " started";
+    },
+    landed: function (line) {
+      return line.piece + " landed";
+    },
+    failed: function (line) {
+      var attempt = line.answered ? "the attempt its answer gave it" : "an attempt";
+      if (line.attempt !== null) {
+        attempt = "attempt " + line.attempt + (line.of === null ? "" : " of " + line.of);
+      }
+      return line.piece + ": " + attempt + " failed" + (line.last ? ", the last it had" : "");
+    },
+    "handed-over": function (line) {
+      return line.piece + " was handed to a person" + (line.reason ? ": " + line.reason : "");
+    },
+    waits: function (line) {
+      if (!line.left.length) return line.piece + " waits to go on, its questions answered";
+      return line.piece + " waits for an answer to " + line.left.join(", ");
+    },
+    "awaits-review": function (line) {
+      return line.piece + " waits for a person to review it";
+    },
+    resumed: function (line) {
+      var more = line.attempts + " more attempt" + (line.attempts === 1 ? "" : "s");
+      return line.piece + " was resumed" + byText(line.by) + ", with " + more;
+    },
+    "went-on": function (line) {
+      return line.piece + " went on once answered";
+    },
+    "check-failed": function (line) {
+      if (line.piece !== null) return line.piece + ": the check " + line.check + " failed";
+      return "The check " + line.check + " failed" + (line.at_end ? " at the run's end" : "");
+    },
+    rejected: function (line) {
+      var fault = line.fault ? ", blaming a fault outside its work" : "";
+      return "The review of " + line.piece + " rejected it" + fault;
+    },
+    held: function (line) {
+      return "The run was held" + byText(line.by) + ": " + (line.reason || "no reason given");
+    },
+    released: function (line) {
+      return "The run was released" + byText(line.by);
+    },
+  };
+
+  // What happened in the open run, in order, below what is said of what the story lacks. A plan is
+  // not said to be missing where an archive that could not be read may hold it.
+  function drawStory(answer) {
+    var beside = [openArchiveText(answer)];
+    if (!answer.plan_recorded && (answer.latest || answer.archive.state !== "unreadable")) {
+      beside.push("The run's plan is not recorded.");
+    }
+    if (answer.unread) {
+      var records = answer.unread === 1 ? " record" : " records";
+      beside.push(answer.unread + records + " the story is told from could not be read.");
+    }
+    if (!answer.lines.length) beside.push("Nothing of the story is on record.");
+    var said = beside.filter(Boolean).map(function (words) {
+      return textEl("p", "hint", words);
+    });
+    openStory.replaceChildren.apply(openStory, [textEl("h3", "", "The story")].concat(said));
+    if (!answer.lines.length) return;
+    var list = document.createElement("ol");
+    list.className = "story";
+    list.replaceChildren.apply(
+      list,
+      answer.lines.map(function (line) {
+        var item = document.createElement("li");
+        item.appendChild(textEl("time", "", whenText(line.at)));
+        item.appendChild(textEl("span", "", STORY_WORDS[line.kind](line)));
+        return item;
+      })
+    );
+    openStory.appendChild(list);
+  }
+
+  // What comes for a text no longer typed is dropped, an answer here and a failure above: the
+  // request for the one that is typed waits for it.
+  function drawFeed(answer) {
+    if (feedAsked.text !== feedText.value) return;
+    if (feedAsked.after === null) feedLines.replaceChildren();
+    answer.lines.forEach(function (line) {
+      feedLines.appendChild(feedRow(line));
+    });
+    var last = answer.lines[answer.lines.length - 1];
+    feed = {
+      text: feedAsked.text,
+      last: last ? last.position : feedAsked.after,
+      more: answer.more,
+    };
+    document.getElementById("openFeed").hidden = false;
+    feedMore.hidden = !feed.more;
+    var none = 'No line holds "' + feed.text + '" in its kind, its piece, who recorded it or its words.';
+    sayInPlaceOf("feed", feed.last === null ? none : "");
+    var archive = document.getElementById("feedArchive");
+    archive.textContent = openArchiveText(answer);
+    archive.hidden = archive.textContent === "";
+    // The lines drawn may leave the reader near the end still.
+    if (feed.more) askFeed();
+  }
+
+  function feedRow(line) {
+    var row = document.createElement("tr");
+    [whenText(line.at), line.kind, line.piece, line.by].forEach(function (text) {
+      row.appendChild(textEl("td", "", text));
+    });
+    var words = document.createElement("td");
+    var said = textEl("div", "", line.said);
+    words.appendChild(said);
+    if (line.cut) words.appendChild(wholeButton(line, said));
+    row.appendChild(words);
+    return row;
+  }
+
+  // What shows all the words of `line` in the place of those it was cut to, in `said`, and puts them
+  // away again. They are asked for when they are opened, since one record may hold very many.
+  function wholeButton(line, said) {
+    var button = textEl("button", "hint", "");
+    function show(words, whole) {
+      said.textContent = words;
+      said.className = whole ? "whole" : "";
+      button.textContent = whole ? "show less" : "show it whole";
+      button.setAttribute("aria-expanded", String(whole));
+    }
+    function sayWhy(why) {
+      show("It could not be read whole: " + why, true);
+    }
+    var address =
+      "/api/console/run/feed/words?id=" + encodeURIComponent(openRun()) + "&at=" + line.position;
+    var ask = asker(
+      function () {
+        return address;
+      },
+      function (words) {
+        show(words === null ? "It is no longer on record." : words, true);
+      },
+      sayWhy,
+      sayWhy
+    );
+    button.addEventListener("click", function () {
+      if (said.className === "whole") show(line.said, false);
+      else ask();
+    });
+    show(line.said, false);
+    return button;
   }
 
   function drawRuns(answer) {
     var none = answer.runs.length === 0;
     sayInPlaceOf("runs", none ? "no runs yet" : "");
     var note = document.getElementById("runsArchive");
-    note.textContent = archiveText(answer.archive, none);
+    note.textContent = runsArchiveText(answer.archive, none);
     note.hidden = note.textContent === "";
     var list = document.getElementById("runs");
     list.replaceChildren.apply(
@@ -150,13 +624,36 @@ view("brief", function (page) {
       answer.runs.map(function (run) {
         var row = document.createElement("tr");
         var setOut = document.createElement("td");
-        setOut.replaceChildren.apply(setOut, setOutTexts(run.set_out));
+        var said = setOutTexts(run.set_out);
+        if (run.id === null) {
+          said.push(textEl("div", "hint", "cannot be opened: its start names no run id that can be read"));
+        } else {
+          var link = opening(row, run.id);
+          link.replaceChildren.apply(link, said);
+          said = [link];
+        }
+        setOut.replaceChildren.apply(setOut, said);
         row.appendChild(setOut);
         row.appendChild(textEl("td", "", whenText(run.started)));
         row.appendChild(textEl("td", "", countText(run.count)));
         return row;
       })
     );
+  }
+
+  // `row` leads to the address of the run `id`, and what is returned is the link to it, which a
+  // keyboard reaches. A click anywhere on the row goes there, staying at a moment the slider is back
+  // at; one held for a new tab or window is the browser's, and follows the link alone.
+  function opening(row, id) {
+    var link = document.createElement("a");
+    link.href = "#/brief/" + id;
+    row.className = "opens";
+    row.addEventListener("click", function (e) {
+      if (e.ctrlKey || e.metaKey || e.shiftKey) return;
+      e.preventDefault();
+      location.hash = page.address([id]);
+    });
+    return link;
   }
 
   // An age in its largest unit and the one below it, a zero one left out.
@@ -207,17 +704,36 @@ view("brief", function (page) {
     );
   }
 
-  // The list of runs is no part of the run the slider moves through: it stays as of today, and says so
-  // for as long as the slider is back.
-  function sayRunsAreAsOfToday() {
-    document.getElementById("runsToday").hidden = page.position().live;
+  // Neither the list of runs nor an open run is moved by the slider: each stays as of today, and says
+  // so for as long as the slider is back. The way back to the lists keeps the slider where it is.
+  function sayAsOfToday() {
+    var live = page.position().live;
+    document.getElementById("runsToday").hidden = live;
+    document.getElementById("openToday").hidden = live;
+    document.getElementById("openBack").setAttribute("href", page.address([]));
   }
 
-  page.onShown(sayRunsAreAsOfToday);
-  page.onMoved(sayRunsAreAsOfToday);
-  page.onShown(askOwed);
-  page.onShown(askRuns);
+  function showRunOrLists() {
+    document.getElementById("lists").hidden = openRun() !== "";
+    document.getElementById("open").hidden = openRun() === "";
+  }
+
+  page.onShown(sayAsOfToday);
+  page.onMoved(sayAsOfToday);
+  [showRunOrLists, askOwed, askRuns, askHeading, askAccount, askStory, askFeed].forEach(function (act) {
+    page.onShown(act);
+    page.onSelected(act);
+  });
   page.onRecorded(RUN_TYPES, askRuns);
+  page.onRecorded(RUN_TYPES, askHeading);
+  page.onRecorded(ACCOUNT_TYPES, askAccount);
+  page.onRecorded(STORY_TYPES, askStory);
   page.onRecorded(["DecisionMade"], askOwed);
+  page.onRecorded(null, askFeed);
+  feedText.addEventListener("input", askFeed);
+  feedMore.addEventListener("click", askFeed);
+  brief.addEventListener("scroll", function () {
+    if (feed && feed.more) askFeed();
+  });
 });
     </script>

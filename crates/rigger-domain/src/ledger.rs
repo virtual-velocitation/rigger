@@ -735,6 +735,11 @@ pub const STATUS_ANSWERED: &str = "answered";
 /// is done on it by itself until then, whatever [`Status`] it last recorded. Not a [`Status`]: it
 /// leaves the unit's as it was.
 pub const STATUS_ENDED_UNMERGED: &str = "ended-unmerged";
+/// The `UnitStatus.status` token of the mark that starts the checks an attempt's approve leads to,
+/// before its landing. It is also the log's record that the attempt's review is over, approved,
+/// where the review renders no verdict, and for a group's lane, which records its statuses once it
+/// wins. Not a [`Status`]: it leaves the unit's as it was.
+pub const STATUS_DOOR_CHECKS_START: &str = "door-checks-start";
 /// Spec 88, criterion 3 (ESCALATION RESUMES): `rigger resume-unit <unit> [--attempts
 /// N]` (default 1) appends this - the one new event type the criterion introduces -
 /// so an operator can grant an escalated unit more remediation depth without
@@ -935,7 +940,7 @@ pub fn recorded_dag(events: &[Event]) -> Result<DagRecorded, serde_json::Error> 
 }
 
 /// What [`deferred_gate_verdict_key`] puts before the gate's id.
-const DEFERRED_GATE_PREFIX: &str = "deferred/gate:";
+pub(crate) const DEFERRED_GATE_PREFIX: &str = "deferred/gate:";
 
 /// What a gate verdict's replay key gains, before its number, when the gate ran again because the
 /// recorded pass could not be vouched for (signed verdicts).
@@ -952,12 +957,23 @@ pub fn deferred_gate_verdict_key(gate: &str) -> String {
 /// [`deferred_gate_verdict_key`], re-verified or not, and `None` for a settle record's key and a
 /// unit's. For a unit named `deferred` the answer keeps the key's attempt (`late#0`), which is no
 /// gate's id.
-fn deferred_gate_of(key: &str) -> Option<&str> {
+pub(crate) fn deferred_gate_of(key: &str) -> Option<&str> {
     let gate = key.strip_prefix(DEFERRED_GATE_PREFIX)?;
     match gate.rsplit_once(REVERIFY_INFIX) {
         Some((gate, n)) if n.parse::<u32>().is_ok() => Some(gate),
         _ => Some(gate),
     }
+}
+
+/// The unit, or `deferred` for the run's end, whose gate record `key` is the replay key of, whichever
+/// kind of record it is: every one is keyed `{unit}/{infix}:...`, the infix naming the gate or gates
+/// it records. `None` for a key of another shape.
+#[cfg(any(feature = "store", not(feature = "core")))]
+pub(crate) fn scope_of_gate_record(key: &str) -> Option<&str> {
+    key.match_indices(':').find_map(|(at, _)| {
+        let (scope, infix) = key[..at].rsplit_once('/')?;
+        infix.contains("gate").then_some(scope)
+    })
 }
 
 /// The outcome a deferred gate's verdict carries.

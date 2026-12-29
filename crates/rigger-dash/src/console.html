@@ -442,10 +442,13 @@ __CONSOLE_VIEWS__    <aside class="dock" id="dock"><p class="hint">The dock (Nex
         return { at: STATE.cursor, live: STATE.live };
       },
       // What the address names within this view, `["u1", "2"]` for `#/court/u1/2`, however it was
-      // opened. A view changes it as a link does, by setting the address, with `?at=<event>` to stay
-      // at a moment back in time.
+      // opened. A view changes it as a link does, by setting the address.
       selection: function () {
         return STATE.view === name ? STATE.selection.slice() : [];
+      },
+      // The address of `selection` within this view, at the moment the slider is at.
+      address: function (selection) {
+        return addressOf(name, selection);
       },
       // A view is told these while it is shown, and nothing while it is hidden.
       // It is shown: ask for the view's data and draw what stands now. Told again when its tab is
@@ -456,9 +459,11 @@ __CONSOLE_VIEWS__    <aside class="dock" id="dock"><p class="hint">The dock (Nex
       onMoved: on("moved"),
       // The selection changed with the view staying shown.
       onSelected: on("selected"),
-      // An event of one of `types` was recorded, whatever moment the slider is at.
+      // An event of one of `types` was recorded, or of any type where `types` is null, whatever
+      // moment the slider is at. The stream sends the console's own event types alone
+      // (CONSOLE_EVENT_TYPES in dash.rs), so a view is told of no other.
       onRecorded: function (types, act) {
-        types.forEach(function (type) {
+        (types || [ANY_TYPE]).forEach(function (type) {
           on("recorded " + type)(act);
         });
       },
@@ -466,6 +471,9 @@ __CONSOLE_VIEWS__    <aside class="dock" id="dock"><p class="hint">The dock (Nex
       textEl: textEl,
     };
   }
+
+  // Stands for every type in the notice of a recorded event; no event is of a type so named.
+  var ANY_TYPE = "";
 
   // Everything the views asked to be told, in the order they asked.
   var NOTICES = [];
@@ -613,11 +621,14 @@ __CONSOLE_VIEWS__    <aside class="dock" id="dock"><p class="hint">The dock (Nex
     };
   }
 
+  // The address of `view` with `selection`, at the moment the slider is at.
+  function addressOf(view, selection) {
+    return "#/" + [view].concat(selection).join("/") + (STATE.live ? "" : "?at=" + STATE.cursor);
+  }
+
   function updateHash() {
     if (!STATE.loaded) return; // the address still says what the page is to open at
-    var path = "#/" + [STATE.view].concat(STATE.selection).join("/");
-    var query = STATE.live ? "" : "?at=" + STATE.cursor;
-    var next = path + query;
+    var next = addressOf(STATE.view, STATE.selection);
     if (location.hash !== next) {
       history.replaceState(null, "", next);
     }
@@ -687,6 +698,7 @@ __CONSOLE_VIEWS__    <aside class="dock" id="dock"><p class="hint">The dock (Nex
         renderTrack();
       }
       tell("recorded " + wire.type);
+      tell("recorded " + ANY_TYPE);
     });
     // THE STREAM's own reconnect-with-since= contract (spec 94 criterion 2),
     // fixed at the root by adj-u94c3-verdict-reject-stream-reconnect-duplicate-events:
