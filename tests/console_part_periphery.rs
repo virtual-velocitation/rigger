@@ -304,7 +304,9 @@ fn a_parts_users_and_its_hub_mark_are_those_the_lookup_prints() {
 
 /// THE TESTS THAT REFER TO A PART ARE THOSE THE LOOKUP PRINTS OF IT, each with where it does: a test
 /// that reads a constant, names a type or reads a field refers to it as one that calls a function
-/// does, and what no test refers to lists none.
+/// does, and so does a test file that imports it. They stand in the order of the files and their
+/// lines. One the lookup marks `?`, since several parts fit it, is in no part's list, and what no
+/// test refers to lists none.
 #[cfg(feature = "symbols")]
 #[test]
 fn the_tests_that_refer_to_a_part_are_those_the_lookup_prints() {
@@ -332,13 +334,17 @@ fn the_tests_that_refer_to_a_part_are_those_the_lookup_prints() {
         ),
         (
             "tests/it.rs",
-            "#[test]\n\
+            "use made::Canvas;\n\
+             #[test]\n\
              fn whole() {\n\
-             \x20   let drawn: made::Canvas = made::blank;\n\
+             \x20   let drawn: Canvas = made::blank;\n\
              \x20   let wide = drawn.width;\n\
              \x20   made::area();\n\
+             \x20   let either = EITHER;\n\
              }\n",
         ),
+        ("src/a.rs", "pub const EITHER: usize = 1;\n"),
+        ("src/b.rs", "pub const EITHER: usize = 2;\n"),
     ];
     write_files(root, &files);
     git_commit_all(root, "source");
@@ -347,49 +353,74 @@ fn the_tests_that_refer_to_a_part_are_those_the_lookup_prints() {
     let (_dash, served) = dash_over(root, state.path());
 
     let (reads, whole) = ("src/lib.rs::tests::it_reads", "tests/it.rs::whole");
-    type Row<'a> = (&'a str, &'a str, &'a [(&'a str, &'a str)]);
-    // (the part, the name the lookup is asked for, each test that refers to it and where)
-    let rows: [Row<'_>; 5] = [
+    let it = "tests/it.rs";
+    type Places<'a> = &'a [(&'a str, &'a str)];
+    // (the part, the name the lookup is asked for, each test that refers to it and where, each the
+    // lookup marks `?` and where)
+    let rows: [(&str, &str, Places<'_>, Places<'_>); 6] = [
         (
             "src/lib.rs::area",
             "area",
-            &[(reads, "src/lib.rs:14"), (whole, "tests/it.rs:5")],
+            &[(reads, "src/lib.rs:14"), (whole, "tests/it.rs:6")],
+            &[],
         ),
-        ("src/lib.rs::LIMIT", "LIMIT", &[(reads, "src/lib.rs:13")]),
-        ("src/lib.rs::Canvas", "Canvas", &[(whole, "tests/it.rs:3")]),
+        (
+            "src/lib.rs::LIMIT",
+            "LIMIT",
+            &[(reads, "src/lib.rs:13")],
+            &[],
+        ),
+        (
+            "src/lib.rs::Canvas",
+            "Canvas",
+            &[(it, "tests/it.rs:1"), (whole, "tests/it.rs:4")],
+            &[],
+        ),
         (
             "src/lib.rs::Canvas.width",
             "width",
-            &[(whole, "tests/it.rs:4")],
+            &[(whole, "tests/it.rs:5")],
+            &[],
         ),
-        ("src/lib.rs::SPARE", "SPARE", &[]),
+        (
+            "src/a.rs::EITHER",
+            "EITHER",
+            &[],
+            &[(whole, "tests/it.rs:7")],
+        ),
+        ("src/lib.rs::SPARE", "SPARE", &[], &[]),
     ];
-    let mut wrong = Vec::new();
-    for (id, term, want) in rows {
-        let want: Vec<(String, String)> = (want.iter())
-            .map(|(test, at)| (test.to_string(), at.to_string()))
+    for (id, term, sure, unsure) in rows {
+        let printed = entries(root, term, "include", id);
+        let marked = |unsure: bool| -> Vec<(&str, &str)> {
+            let mut places: Vec<_> = (printed.iter())
+                .filter(|entry| entry.test && entry.unsure == unsure)
+                .map(|entry| (entry.site.as_str(), entry.at.as_str()))
+                .collect();
+            places.sort_unstable();
+            places
+        };
+        assert_eq!(
+            (marked(false), marked(true)),
+            (sure.to_vec(), unsure.to_vec()),
+            "{id}: the lookup"
+        );
+        let shown: Vec<Value> = (sure.iter())
+            .map(|(test, at)| json!({"test": test, "at": at}))
             .collect();
-        let printed: Vec<(String, String)> = (entries(root, term, "include", id).into_iter())
-            .filter(|entry| entry.test && !entry.unsure)
-            .map(|entry| (entry.site, entry.at))
-            .collect();
-        assert_eq!(printed, want, "{id}: the lookup");
-        let tests = part_at(&served, id)["tests"].clone();
-        let mut shown: Vec<(String, String)> = (tests["shown"].as_array().unwrap().iter())
-            .map(|entry| ["test", "at"].map(|key| entry[key].as_str().unwrap().to_string()))
-            .map(|[test, at]| (test, at))
-            .collect();
-        shown.sort();
-        if (&tests["total"], &shown) != (&json!(want.len()), &want) {
-            wrong.push(format!("{id}: want {want:?}, its page lists {tests}"));
-        }
+        assert_eq!(
+            part_at(&served, id)["tests"],
+            json!({"total": shown.len(), "shown": shown}),
+            "{id}: its page"
+        );
     }
-    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
 }
 
 /// ITS GROUP AND ITS CONCEPTS ARE THE BUILT GRAPH'S, and each concept leads on: a definition says the
 /// group and the concept it is in by their names, one no document names says no concept, the concept
-/// opens on the document and the code that make it up, and a file on what it holds.
+/// opens on the document and the code that make it up, and a file on what it holds. What the document
+/// cites and the graph holds nothing for is no part: the concept does not list it, and its address
+/// names none.
 #[cfg(feature = "symbols")]
 #[test]
 fn a_part_s_group_and_concepts_are_those_the_built_graph_gives_it() {
@@ -398,7 +429,7 @@ fn a_part_s_group_and_concepts_are_those_the_built_graph_gives_it() {
     let files = [
         (
             "docs/run-design.md",
-            "# How it runs\n\nThe code is `src/a.rs`, and `src/a.rs::run` starts it.\n",
+            "# How it runs\n\nThe code is `src/a.rs`, and `src/a.rs::run` starts it, as `src/gone.rs:9` did.\n",
         ),
         (
             "src/a.rs",
@@ -460,6 +491,10 @@ fn a_part_s_group_and_concepts_are_those_the_built_graph_gives_it() {
         let said = ["name", "kind", "file", "group", "concepts", "holds"].map(|key| &read[key]);
         assert_eq!(json!(said), want, "{id}");
     }
+    let cited = "src/gone.rs:9";
+    let seen = run_rigger_ok(root, &["graph", "--show", cited]);
+    assert!(seen.contains("kind artifact"), "the graph holds it: {seen}");
+    assert_eq!(part_at(&served, cited), json!({"found": "nothing"}));
 }
 
 /// A READ THAT FAILS IS A 500 CARRYING ITS REASON ALONE, and stops no other: where no graph was
