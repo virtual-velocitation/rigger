@@ -307,7 +307,8 @@ mod tests {
         let landed = ("UnitIntegrated", r#"{"id":"u"}"#);
         let person = "escalated (awaiting a human)";
         // (the records after the plan, the state, the attempt)
-        let cases: Vec<(Vec<(&str, &str)>, &str, Option<u32>)> = vec![
+        type Case<'a> = (Vec<(&'a str, &'a str)>, &'a str, Option<u32>);
+        let cases: Vec<Case> = vec![
             (vec![], "not started", None),
             (vec![started], "building (attempt 1)", Some(1)),
             (vec![started, green], "building (attempt 1)", Some(1)),
