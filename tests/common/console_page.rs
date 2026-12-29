@@ -60,8 +60,9 @@ fn page_elements(page: &str) -> Value {
 
 /// The stand-in browser, over the page's own elements (`__PAGE__`): an element the page does not
 /// have is not found, markup set on any element is refused, and each request for the runs waits in
-/// `asked`, each for what is owed in `askedOwed`, and each about one run in `askedRun` with its `url`,
-/// until the driver answers it. An address set on `location`, or by a click on a link, is told as a
+/// `asked`, each for what is owed in `askedOwed`, for the projects in `askedFleet`, and each about one run in `askedRun`
+/// with its `url`, until the driver answers it. A wait set with `setTimeout` stands in `__waits`
+/// until the driver runs it. An address set on `location`, or by a click on a link, is told as a
 /// browser tells it, and one written through `history` is not. The core
 /// answers an operation with what the driver put in `CORE` for it, or with nothing. `BOOTS` says
 /// whether the console's core and snapshot load, and `snapshotRefused`, once the driver sets it, is what
@@ -120,6 +121,9 @@ const history = { replaceState: function(a, b, hash){ location.at = hash; } };
 let __tick = null;
 const setInterval = function(f){ __tick = f; return 1; };
 const clearInterval = function(){ __tick = null; };
+const __waits = [];
+const setTimeout = function(f, ms){ const wait = { f: f, ms: ms }; __waits.push(wait); return wait; };
+const clearTimeout = function(wait){ const at = __waits.indexOf(wait); if (at !== -1) __waits.splice(at, 1); };
 class TextEncoder { encode(s){ return Uint8Array.from(s, function(c){ return c.charCodeAt(0) & 255; }); } }
 class TextDecoder { decode(b){ return String.fromCharCode.apply(null, b); } }
 const CORE = {};
@@ -138,7 +142,7 @@ const WebAssembly = { instantiate: function(){
 } };
 const SNAPSHOT = { events: [{ position: 1 }, { position: 5 }], head: 5 };
 let snapshotRefused = null;
-const asked = [], askedOwed = [], askedRun = [];
+const asked = [], askedOwed = [], askedRun = [], askedFleet = [];
 const fetch = function(url){ return new Promise(function(resolve, reject){
   const answer = function(ok, body, status){ resolve({ ok: ok, status: status || (ok ? 200 : 500),
     json: function(){ return Promise.resolve(body); }, arrayBuffer: function(){ return Promise.resolve(body); },
@@ -147,6 +151,7 @@ const fetch = function(url){ return new Promise(function(resolve, reject){
   answer.lost = function(why){ reject(new TypeError(why)); };
   if (url === "/api/console/runs") asked.push(answer);
   else if (url === "/api/console/owed") askedOwed.push(answer);
+  else if (url === "/api/instances") askedFleet.push(answer);
   else if (/^\/api\/console\/run[?/]/.test(url)) askedRun.push(answer);
   else if (!BOOTS) reject(new Error("down"));
   else if (url === "/api/console/snapshot" && snapshotRefused !== null) answer(false, snapshotRefused);
