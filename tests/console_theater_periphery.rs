@@ -4,17 +4,24 @@
 //! workflow alone; and the served page's own script is run under node, over a stand-in browser
 //! built from the served markup, for what a person reads in the tab and when the page asks again.
 //! What the core answers the page here is the fold's own drawing (`rigger::console::theater`) of
-//! the records each case names.
+//! the records each case names, or of those the built dash sends of a real project.
 
 use crate::common;
 use crate::console_page::{dash_over, drive_page, json_at};
 
-use common::cli::{rigger_file, temp_rigger_project};
-use common::fixtures::{ev, run_started};
+use common::cli::{
+    init_event_log, rigger_file, run_rigger_ok, seed_run_events, start_run, temp_rigger_project,
+};
+use common::fixtures::{
+    a_harm, a_question, claiming, ev, ev_at, on_piece, raising, run_started, subdirectory_of,
+    temp_git_project_with_commit, waiting_on,
+};
+use common::git::{nested_worktree, relocated_worktree};
 use common::served::{body_of, get_raw_reading_workflow, header_value, http_probe, split_response};
 use rigger::console::theater::{theater, DeclaredStage};
 use rigger::dash::WorkflowView;
 use serde_json::{json, Value};
+use std::path::{Path, PathBuf};
 
 /// The route the page asks for the project's workflow.
 const WORKFLOW: &str = "/api/console/workflow";
@@ -355,4 +362,139 @@ fn the_theater_says_in_its_place_that_the_core_did_not_load() {
     );
     let claim = "the Theater says that the core did not load";
     drive_page("#/theater", "UTC", false, &drive, claim);
+}
+
+/// THE OPEN PROJECT'S CURRENT RUN IN THAT PROJECT'S WORKFLOW, over what the built dash itself sends:
+/// from wherever in the project the dash is opened, each piece stands in its stage with the state
+/// `rigger status` prints of it, one held by a question from before the run among them and none of
+/// an earlier run; and stepped back to the plan, the same pieces stand there not started.
+#[test]
+fn the_theater_draws_the_built_dashs_own_run_in_the_words_of_rigger_status() {
+    // (where the dash is opened, the directory that placement makes)
+    type Placement = (&'static str, fn(&Path) -> PathBuf);
+    let placements: [Placement; 4] = [
+        ("the root", Path::to_path_buf),
+        ("a subdirectory", subdirectory_of),
+        ("a nested worktree", |root| {
+            nested_worktree(root, "rigger-wt-theater")
+        }),
+        ("a relocated worktree", |root| {
+            relocated_worktree(root, "rigger-wt-theater")
+        }),
+    ];
+    let workflow = "stages:
+  checkin: {agent: c, needs: [implement]}
+  implement: {agent: i, strategy: fan-out, needs: [plan-critique]}
+  plan: {agent: p, strategy: fan-out, produces: dag}
+  plan-critique: {agent: a, needs: [plan]}
+";
+    for (placement, place) in placements {
+        let repo = temp_git_project_with_commit();
+        let root = &repo.path().canonicalize().unwrap();
+        init_event_log(root);
+        std::fs::write(rigger_file(root, "workflow.yml"), workflow).unwrap();
+
+        let asked = raising("q-1", "wait?", &a_question()).to_string();
+        let claim = claiming("c-1", "q-1", on_piece(a_harm(), "u-waits")).to_string();
+        start_run(root, "r1", "specs/old.md");
+        seed_run_events(
+            root,
+            &[
+                ("UnitStarted", r#"{"id":"u-old"}"#),
+                ("DecisionMade", &asked),
+            ],
+        );
+        start_run(root, "r2", "specs/x.md");
+        seed_run_events(
+            root,
+            &[
+                (
+                    "DagRecorded",
+                    r#"{"units":["plan","plan-critique","u-done","u-fail","u-next","u-waits","checkin"],
+                        "planning":["plan","plan-critique"]}"#,
+                ),
+                ("UnitStarted", r#"{"id":"plan"}"#),
+                ("UnitIntegrated", r#"{"id":"plan"}"#),
+                ("UnitStarted", r#"{"id":"plan-critique"}"#),
+                ("UnitIntegrated", r#"{"id":"plan-critique"}"#),
+                ("UnitStarted", r#"{"id":"u-done"}"#),
+                ("UnitIntegrated", r#"{"id":"u-done"}"#),
+                ("UnitStarted", r#"{"id":"u-fail"}"#),
+                (
+                    "UnitFailed",
+                    r#"{"id":"u-fail","attempts":1,"attempt":0,"cause":"gate:<i>fmt</i>","max_retries":2}"#,
+                ),
+                ("UnitStarted", r#"{"id":"u-waits"}"#),
+                ("DecisionMade", &claim),
+                ("UnitEscalated", r#"{"id":"u-waits"}"#),
+            ],
+        );
+        let (failed, waits) = (
+            "reject-recurrence #1/2 (gate:<i>fmt</i>)",
+            waiting_on("q-1"),
+        );
+        let printed = run_rigger_ok(root, &["status"]);
+        let (_, blockers) = printed.split_once("current blockers:\n").expect(&printed);
+        let said: Vec<&str> = (blockers.lines())
+            .map_while(|line| line.strip_prefix("  "))
+            .collect();
+        assert_eq!(
+            said,
+            [format!("u-fail: {failed}"), format!("u-waits: {waits}")],
+            "rigger status"
+        );
+
+        let state = tempfile::tempdir().unwrap();
+        let (_dash, served) = dash_over(&place(root), state.path());
+        let snapshot = json_at(&served, "/api/console/snapshot");
+        let answer = json_at(&served, WORKFLOW);
+        // What the core answers at each position the page can show: the fold's drawing of what the
+        // snapshot sends up to it, after the records of questions from before the run.
+        let sent = |list: &str| -> Vec<_> {
+            (snapshot[list].as_array().unwrap().iter())
+                .map(|sent| {
+                    let position = sent["position"].as_u64().unwrap();
+                    ev_at(
+                        position,
+                        sent["type"].as_str().unwrap(),
+                        sent["data"].clone(),
+                    )
+                })
+                .collect()
+        };
+        let (asked_before, run) = (sent("asked_before"), sent("events"));
+        let stages: Vec<DeclaredStage> = serde_json::from_value(answer["stages"].clone()).unwrap();
+        let answers: Value = (1..=run.len())
+            .map(|records| {
+                let read = [&asked_before, &run[..records]].concat();
+                let mut drawn = json!(theater(&read, 0, stages.clone()).unwrap());
+                drawn["run"] = json!("started");
+                json!([run[records - 1].position, drawn])
+            })
+            .collect();
+        let drive = over_the_theater(&format!(
+            r#"
+            const REAL = {answer}, ANSWERS = {answers};
+            Object.assign(SNAPSHOT, {snapshot});
+            CORE.view = function(given){{ same(given.stages, REAL.stages, "the stages the core is handed");
+              return ANSWERS.filter(function(a){{ return a[0] <= given.position; }}).pop()[1]; }};
+            const stands = function(plan, critique, pieces){{ return [DRAWN,
+              "plan", [HEAD, [["plan"].concat(plan)]],
+              "plan-critique", "After plan.", [HEAD, [["plan-critique"].concat(critique)]],
+              "implement", "Fans out into the pieces of the work, after plan-critique.", [HEAD, pieces],
+              "checkin", "After implement.", [HEAD, [["checkin", "not started", "none yet"]]]]; }};
+            const WAITS = ["not started", "none yet"], LANDED = ["integrated", "1"];
+            await settle(); askedWorkflow.forEach(function(ask){{ ask(true, REAL); }}); await settle();
+            same(shown(), stands(LANDED, LANDED, [["u-done"].concat(LANDED), ["u-fail", {failed}, "2"],
+              ["u-next"].concat(WAITS), ["u-waits", {waits}, "1"]]), "live");
+            slide(SNAPSHOT.events[1].position); await settle();
+            same(shown(), stands(WAITS, WAITS, ["u-done", "u-fail", "u-next", "u-waits"].map(function(id){{
+              return [id].concat(WAITS); }})), "stepped back to the plan");
+            "#,
+            failed = json!(failed),
+            waits = json!(waits),
+        ));
+        let claim = format!("the Theater draws the run of the project opened from {placement}");
+        drive_page("#/theater", "UTC", true, &drive, &claim);
+    }
 }
