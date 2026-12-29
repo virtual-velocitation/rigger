@@ -948,9 +948,39 @@ impl<'v> Resolver<'v> {
         referrers
     }
 
-    /// What the code entity or the code file `id` uses ([`crate::contextgraph::ContextGraph::uses`]).
-    pub fn uses(&self, _id: &str) -> Vec<Use> {
-        Vec::new()
+    /// What the code entity or the code file `id` uses, one per mention it is the site of
+    /// ([`site_of`]) and a referrer is made of ([`Self::file_referrers`]), in mention order: tied to
+    /// the one definition the mention is listed under, to several when it gives them no single edge,
+    /// or to nothing when it is listed under none ([`Self::listed`]). None for an id of no code file.
+    pub fn uses(&self, id: &str) -> Vec<Use> {
+        let path = split_id(id).0;
+        let facts = (self.is_code_file(path))
+            .then(|| self.view.file(path))
+            .flatten();
+        let Some(facts) = facts else {
+            return Vec::new();
+        };
+        let own = |m: &&Mention| {
+            referrer_label(&m.kind).is_some() && site_of(&facts, m.enclosing).0 == id
+        };
+        let tied = |m: &Mention| {
+            let test = self.mention_is_test(&facts, m);
+            let (listed, ambiguous) = self.listed(&facts, m, test);
+            let candidates = self.candidates(&m.leaf);
+            let one = (candidates.iter()).find(|c| !ambiguous && listed == [c.id.as_str()]);
+            let tie = match one {
+                Some(c) => Tie::One {
+                    id: c.id.clone(),
+                    kind: c.kind.to_string(),
+                    test: c.test,
+                },
+                None if listed.is_empty() => Tie::Nothing,
+                None => Tie::Several,
+            };
+            let name = m.name.clone();
+            Use { name, test, tie }
+        };
+        facts.mentions.iter().filter(own).map(tied).collect()
     }
 
     /// The leaves of the definitions settling the code entity `id` ([`def_leaves`]); none for any

@@ -1512,6 +1512,14 @@ pub fn node_rationale(graph: &Graph, node: &str) -> Vec<RationaleLeaf> {
     leaves
 }
 
+/// The display label of the concept `node`: its derived `label`, its id when the fold recorded none.
+pub(crate) fn concept_label(node: &Node) -> String {
+    (node.attrs.get("label"))
+        .filter(|l| !l.is_empty())
+        .unwrap_or(&node.id)
+        .clone()
+}
+
 /// One CONCEPT a memory-rail subject REALIZES (spec 63 c5, spec 54's `REALIZES` edge read in the
 /// MEMBER's own direction: `<member> --REALIZES--> <concept>`). Content only, like
 /// [`RationaleLeaf`]: the concept's id and its derived display `label` (falling back to the id
@@ -1582,12 +1590,7 @@ pub fn memory_rail_of(graph: &Graph, seeds: &[String]) -> MemoryRail {
                 .entry(target.id.clone())
                 .or_insert_with(|| ConceptRef {
                     id: target.id.clone(),
-                    label: target
-                        .attrs
-                        .get("label")
-                        .filter(|l| !l.is_empty())
-                        .cloned()
-                        .unwrap_or_else(|| target.id.clone()),
+                    label: concept_label(target),
                 });
         }
     }

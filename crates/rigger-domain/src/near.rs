@@ -30,7 +30,7 @@ use crate::contextgraph::query::{
     split_id, split_path,
 };
 use crate::contextgraph::{
-    edges_to, holds_attachment, Edge, Error, Graph, Neighbors, Node, Referrer, KIND_ARTIFACT,
+    edges_to, holds_attachment, Edge, Error, Graph, Neighbors, Node, Referrer, Use, KIND_ARTIFACT,
     KIND_CODE_ENTITY, KIND_COMMUNITY, KIND_CONCEPT, KIND_FILE, PLACEHOLDER_SIGIL, REL_IN_COMMUNITY,
     REL_REALIZES, REL_TESTS, TIER_INFERRED,
 };
@@ -1238,6 +1238,10 @@ impl CodeHalf for Near<'_> {
     fn referrers(&self, id: &str) -> Vec<Referrer> {
         self.state().graph.resolver().referrers(id)
     }
+    /// Read from the facts of the id's file and the definitions its mentions name.
+    fn uses(&self, id: &str) -> Vec<Use> {
+        self.state().graph.resolver().uses(id)
+    }
     fn summarised_files(&self, id: &str) -> Vec<String> {
         let (members, tests) = {
             let mut state = self.state();
@@ -1635,7 +1639,8 @@ mod tests {
     /// apart in one fact, what a path-qualified term's qualifier keeps, and so in its two reads:
     /// the term's locate, `a_qualified_term_locates_what_its_qualifier_keeps`'s, and the hidden
     /// tests its show counts, `tests/graph_show_periphery.rs`'s
-    /// `a_qualified_term_answers_what_its_qualifier_keeps_under_every_filter`'s.
+    /// `a_qualified_term_answers_what_its_qualifier_keeps_under_every_filter`'s. What a part uses is
+    /// no search, and is answered near it alone ([`Composed::near`]).
     #[test]
     fn composed_near_answers_every_search_as_composed_whole() {
         let view = view();

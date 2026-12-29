@@ -29,9 +29,9 @@ use crate::contextgraph::query::{
 use crate::contextgraph::{
     entity_site, holds_attachment, is_call_target, CallEdge, CallGraph, CallNode, Candidate,
     ContextGraph, Direction, Edge, EntitySite, Error, Graph, Located, Neighbors, Node, Referrer,
-    Rows, KIND_ARTIFACT, KIND_CODE_ENTITY, KIND_COMMUNITY, KIND_CONCEPT, KIND_DECISION, KIND_FILE,
-    KIND_FINDING, REL_CALLS, REL_GOVERNS, REL_IN_COMMUNITY, REL_REALIZES, REL_REFERENCES,
-    REL_SUPERSEDES, TIER_AMBIGUOUS, TIER_EXTRACTED, TIER_INFERRED,
+    Rows, Use, KIND_ARTIFACT, KIND_CODE_ENTITY, KIND_COMMUNITY, KIND_CONCEPT, KIND_DECISION,
+    KIND_FILE, KIND_FINDING, REL_CALLS, REL_GOVERNS, REL_IN_COMMUNITY, REL_REALIZES,
+    REL_REFERENCES, REL_SUPERSEDES, TIER_AMBIGUOUS, TIER_EXTRACTED, TIER_INFERRED,
 };
 use crate::groupings::computed_at;
 use crate::resolve::{ProofCall, INTENT_KINDS};
@@ -505,6 +505,12 @@ pub trait CodeHalf: Neighbors {
     /// Every referrer of the code entity `id`, test ones too, in path then mention order
     /// ([`crate::resolve::Resolver::referrers`]).
     fn referrers(&self, id: &str) -> Vec<Referrer>;
+    /// What the code entity or the file `id` uses, test mentions too, in mention order
+    /// ([`crate::resolve::Resolver::uses`]); none here, since no production read asks a half
+    /// resolved whole what a part uses.
+    fn uses(&self, _id: &str) -> Vec<Use> {
+        Vec::new()
+    }
     /// The files the attributes of the grouping `id` summarise, by [`fact_file`]: its members'
     /// (its label and hash) and its attached tests' (its test count); none when `id` names no
     /// grouping.
@@ -1123,7 +1129,8 @@ impl<'r> Composed<'r> {
     /// of a neighbourhood reads. Its answers are [`Self::new`]'s but for one fact, what a
     /// path-qualified term's qualifier keeps ([`ContextGraph::qualified_ids`]), which it alone
     /// answers, and the two reads of it: the term's locate and the hidden tests its show counts;
-    /// and it alone gives a node's doc, read through `docs` when given ([`ContextGraph::doc`]).
+    /// and it alone gives what a part uses ([`ContextGraph::uses`]) and a node's doc, read through
+    /// `docs` when given ([`ContextGraph::doc`]).
     pub fn near(
         records: &'r dyn Neighbors,
         view: &'r dyn CodeView,
@@ -1790,6 +1797,12 @@ impl<C: CodeHalf> ContextGraph for Composed<'_, C> {
         let mut referrers = self.code.referrers(id);
         referrers.retain(|r| !r.test || tests.admits(true));
         referrers
+    }
+    fn uses(&self, id: &str) -> Vec<Use> {
+        match self.stale {
+            true => Vec::new(),
+            false => self.code.uses(id),
+        }
     }
     fn nodes_of_kind(&self, kind: &str) -> Result<Vec<Node>, Error> {
         self.of_kind(kind)

@@ -6,11 +6,14 @@
 //! it to exactly one definition, however sure the edge is, and unsure when several fit it
 //! ([`crate::contextgraph::Referrer::ambiguous`]), as `rigger graph --lookup` marks it.
 
+use std::collections::{BTreeMap, BTreeSet};
+
 use serde::Serialize;
 
+use super::query::{card, concept_label, member_set, memory_rail, node_name, split_id};
 use super::query::{ConceptRef, GOD_NODE_DEGREE_THRESHOLD};
-use super::{ContextGraph, Error};
-#[cfg(test)]
+use super::{entity_site, ContextGraph, Error, Graph, Node, Referrer, Tie, Use};
+use super::{KIND_ARTIFACT, KIND_CODE_ENTITY, KIND_COMMUNITY, KIND_CONCEPT, KIND_FILE};
 use crate::code_view::Tests;
 
 /// The most entries of any one list a part's page shows.
@@ -38,6 +41,15 @@ pub enum Found {
 pub struct Listed<T> {
     pub total: usize,
     pub shown: Vec<T>,
+}
+
+impl<T> Listed<T> {
+    fn of(items: impl IntoIterator<Item = T>) -> Self {
+        let mut shown: Vec<T> = items.into_iter().collect();
+        let total = shown.len();
+        shown.truncate(LISTED);
+        Listed { total, shown }
+    }
 }
 
 /// One part, as its page shows it.
@@ -126,8 +138,161 @@ pub struct TestCall {
 }
 
 /// What `graph`, opened with tests shown, answers of `id`.
-pub fn part(_graph: &dyn ContextGraph, _id: &str) -> Result<Found, Error> {
-    Ok(Found::Nothing)
+pub fn part(graph: &dyn ContextGraph, id: &str) -> Result<Found, Error> {
+    let near = graph.subgraph(&[id.to_string()], 1)?;
+    let node = near.nodes.iter().find(|n| n.id == id);
+    let (Some(node), Some(card)) = (node, card(&near, id)) else {
+        let label = graph.stamp_label();
+        return Ok(match label.withheld {
+            0 => Found::Nothing,
+            _ => Found::Withheld {
+                why: label.to_string(),
+            },
+        });
+    };
+    let definition = node.kind == KIND_CODE_ENTITY;
+    if node.kind == KIND_COMMUNITY || (definition && node_name(node).is_none()) {
+        return Ok(Found::Nothing);
+    }
+    let test = is_test(node);
+    let is_file = node.kind == KIND_FILE;
+    let site = entity_site(node, 0);
+    // A path only a record names is no file the tree holds.
+    let file = site.file.filter(|_| node.kind != KIND_ARTIFACT);
+    let referrers = match definition {
+        true => graph.referrers(id, Tests::Include),
+        false => Vec::new(),
+    };
+    let file_records = match file.as_deref().filter(|file| *file != id) {
+        Some(file) => {
+            let near_file = graph.subgraph(&[file.to_string()], 1)?;
+            Some(Records::naming(&near_file, file))
+        }
+        None => None,
+    };
+    let comment = match graph.doc(node) {
+        Some(text) => Comment::Carried { text },
+        None if definition && test => Comment::Unread,
+        None => Comment::None,
+    };
+    Ok(Found::Part(Box::new(Part {
+        id: id.to_string(),
+        name: match node.kind == KIND_CONCEPT {
+            true => concept_label(node),
+            false => card.label,
+        },
+        kind: site.kind,
+        test,
+        file,
+        line: Some(site.line).filter(|line| *line > 0),
+        group: card.community,
+        concepts: Listed::of(card.concepts),
+        comment,
+        records: Records::naming(&near, id),
+        file_records,
+        uses: (definition || is_file).then(|| uses(id, test, graph.uses(id))),
+        used_by: definition.then(|| used_by(id, test, &referrers)),
+        tests: (definition && !test).then(|| test_calls(card.proof_evidence, &referrers)),
+        holds: (is_file || node.kind == KIND_CONCEPT).then(|| holds(&near, id)),
+    })))
+}
+
+impl Records {
+    /// How many of `graph`'s decisions and findings name `id`.
+    fn naming(graph: &Graph, id: &str) -> Self {
+        let rail = memory_rail(graph, id);
+        Records {
+            decisions: rail.decisions.len(),
+            findings: rail.findings.len(),
+        }
+    }
+}
+
+fn is_test(node: &Node) -> bool {
+    node.attrs.contains_key("test")
+}
+
+/// What the part `id` uses: the test mentions of a part that is not test code, a test twin's, are
+/// no use of its own.
+fn uses(id: &str, test: bool, all: Vec<Use>) -> Uses {
+    let mut sure = BTreeMap::new();
+    let (mut unsure, mut undefined) = (BTreeSet::new(), BTreeSet::new());
+    for u in all.into_iter().filter(|u| test || !u.test) {
+        match u.tie {
+            Tie::One { id: to, .. } if to == id => {}
+            Tie::One { id, kind, test } => {
+                sure.insert(id.clone(), PartRef { id, kind, test });
+            }
+            Tie::Several => {
+                unsure.insert(u.name);
+            }
+            Tie::Nothing => {
+                undefined.insert(u.name);
+            }
+        }
+    }
+    Uses {
+        sure: Listed::of(sure.into_values()),
+        unsure: Listed::of(unsure),
+        undefined: Listed::of(undefined),
+    }
+}
+
+/// What uses the part `id`: test code only when the part is test code, which nothing else can use.
+fn used_by(id: &str, test: bool, referrers: &[Referrer]) -> UsedBy {
+    let users = |ambiguous: bool| -> BTreeMap<&str, PartRef> {
+        (referrers.iter())
+            .filter(|r| r.ambiguous == ambiguous && r.site != id && (test || !r.test))
+            .map(|r| {
+                let user = PartRef {
+                    id: r.site.clone(),
+                    kind: r.kind.clone(),
+                    test: r.test,
+                };
+                (r.site.as_str(), user)
+            })
+            .collect()
+    };
+    let (sure, mut unsure) = (users(false), users(true));
+    unsure.retain(|site, _| !sure.contains_key(site));
+    UsedBy {
+        hub_above: (sure.len() > HUB_USED_BY).then_some(HUB_USED_BY),
+        sure: Listed::of(sure.into_values()),
+        unsure: Listed::of(unsure.into_values()),
+    }
+}
+
+/// The test calls at `evidence`, each `file:line`, with the test the referrer there names, else
+/// its file.
+fn test_calls(evidence: Vec<String>, referrers: &[Referrer]) -> Listed<TestCall> {
+    let by: BTreeMap<String, &str> = (referrers.iter().filter(|r| r.test))
+        .map(|r| {
+            (
+                format!("{}:{}", split_id(&r.site).0, r.line),
+                r.site.as_str(),
+            )
+        })
+        .collect();
+    Listed::of(evidence.into_iter().map(|at| {
+        let file = at.rsplit_once(':').map_or(at.as_str(), |(file, _)| file);
+        TestCall {
+            test: by.get(&at).copied().unwrap_or(file).to_string(),
+            at,
+        }
+    }))
+}
+
+/// The parts the file or concept `id` holds, by id, test code after the rest.
+fn holds(near: &Graph, id: &str) -> Listed<PartRef> {
+    let mut held: Vec<PartRef> = (member_set(near, id).into_iter())
+        .map(|n| PartRef {
+            id: n.id.clone(),
+            kind: entity_site(n, 0).kind,
+            test: is_test(n),
+        })
+        .collect();
+    held.sort_by_key(|p| p.test);
+    Listed::of(held)
 }
 
 #[cfg(test)]
