@@ -2305,6 +2305,18 @@ mod tests {
             a(spawn_result_at(IMPLEMENTER, 12)),
             // Before any review of its own: no review reject, whatever stands of the other's u1.
             b(failed("u1")),
+            b(started("u3", "impl")),
+            b(status("u3", "verified")),
+            b(adjudication(
+                "u3",
+                0,
+                &reject.replace("genuine-defect", "flaky-gate"),
+            )),
+            a(started("u3", "impl")),
+            a(status("u3", "verified")),
+            a(adjudication("u3", 0, reject)),
+            b(failed("u3")),
+            a(failed("u3")),
             b(spawn_result_at(IMPLEMENTER, 30)),
             b(escalated("u1")),
             a(failed("u1")),
@@ -2324,12 +2336,43 @@ mod tests {
         );
         assert_eq!(m.unpaired_spawns, 0);
         let counted = (m.units_started, m.first_pass_clean, m.units_escalated);
-        assert_eq!(counted, (4, 1, 1), "started, clean, escalated");
-        assert_eq!(m.review_reject, 1);
-        let of_the_cause = BTreeMap::from([("genuine-defect".to_string(), 1)]);
-        assert_eq!(m.review_quality.rejections_by_cause, of_the_cause);
+        assert_eq!(counted, (6, 1, 1), "started, clean, escalated");
+        assert_eq!(m.review_reject, 3);
+        let causes = [("flaky-gate", 1), ("genuine-defect", 2)];
+        let by_cause = BTreeMap::from(causes.map(|(cause, n)| (cause.to_string(), n)));
+        assert_eq!(m.review_quality.rejections_by_cause, by_cause);
         assert_eq!(m.review_quality.escalations_by_cause, BTreeMap::new());
         assert_eq!(m.grounded_units, 2);
+    }
+
+    /// A FINDING IS OF THE RUN THAT RAISED IT (spec 215): given two clones' live runs whose reviews
+    /// raise findings of one id about one file, when both are folded, then what one run's judge
+    /// upheld is credited to that run's reviewer alone, and one run's flag on a file is no overlap
+    /// with, and takes no unique catch from, the other's.
+    #[test]
+    fn two_live_runs_findings_of_one_id_and_file_are_each_their_own_runs() {
+        let a = |event| of("run-a", "/work/a", event);
+        let b = |event| of("run-b", "/work/b", event);
+        let upholds = r#"{"verdict":"reject","upheld":["f1"],"discarded":[]}"#;
+        let m = project(&[
+            a(run_started("run-a")),
+            b(run_started("run-b")),
+            a(finding("f1", "lens:sdet", &["a.rs"])),
+            b(finding("f1", "adversary", &["a.rs"])),
+            b(adjudication("u1", 0, upholds)),
+        ]);
+        let quality = m.review_quality;
+        let survival = |raised, upheld| FindingCounts { raised, upheld };
+        assert_eq!(
+            quality.finding_survival,
+            BTreeMap::from([
+                ("adversary".to_string(), survival(1, 1)),
+                ("lens:sdet".to_string(), survival(1, 0)),
+            ])
+        );
+        assert_eq!(quality.adversary_only, survival(1, 1));
+        assert_eq!((quality.finding_files, quality.overlap_files), (2, 0));
+        assert_eq!(quality.upheld_unattributed, 0);
     }
 
     crate::test_cases! {

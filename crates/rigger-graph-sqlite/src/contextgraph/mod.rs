@@ -450,7 +450,7 @@ mod tests {
     /// AN ID ANOTHER CLONE'S RUN HOLDS IS HELD (spec 215): given two clones' runs interleaved on one
     /// log, when an agent of the newest run emits under an id, then it is refused while a record of
     /// the other clone's newest run holds it, though that run started before the newest, and passes
-    /// once that clone has started another run.
+    /// once that clone has started another run, and once the emitter's own later record holds it.
     #[test]
     fn an_id_a_record_of_another_clones_newest_run_holds_is_refused() {
         use crate::test_support::{of_run, run_started};
@@ -477,6 +477,7 @@ mod tests {
                     "run",
                     &ours
                 ),
+                check_emit(&log(vec![start("b-1", "/b"), ours.clone()]), "run", &ours),
             ],
             [
                 Err(
@@ -486,6 +487,7 @@ mod tests {
                      that replaces that record names it in `supersedes`."
                         .to_string()
                 ),
+                Ok(()),
                 Ok(()),
             ]
         );

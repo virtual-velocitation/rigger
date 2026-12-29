@@ -246,6 +246,32 @@ fn a_reset_in_either_clone_takes_the_ended_runs_alone() {
     }
 }
 
+/// THE RUNS ARE JUDGED IN THE ORDER THE LOG RECORDED THEM: given a log on which a writer reissued low
+/// revisions, so that by revision a clone's newest start stands before the one it followed, when
+/// `rigger reset --runs` runs, then it moves the followed run's mechanics and none of the newest's.
+#[test]
+fn a_reset_judges_a_log_whose_revisions_were_reissued_by_position() {
+    let clones = Clones::sharing(|two| {
+        let [asked, judged, _] = two.round("a-1", At::A);
+        let [asked_next, judged_next, _] = two.round("a-2", At::A);
+        let (first, next) = (two.start("a-1", At::A), two.start("a-2", At::A));
+        vec![first, asked, judged, next, asked_next, judged_next]
+    });
+    let root = clones.roots()[0];
+    let log = rusqlite::Connection::open(rigger_file(root, "events.db")).unwrap();
+    let reissued = "UPDATE events SET revision = -revision;
+                    UPDATE events SET revision =
+                      (SELECT max(-revision) + min(-revision) FROM events) + revision;";
+    log.execute_batch(reissued).unwrap();
+    drop(log);
+
+    let (out, err, ok) = run_rigger_envs(root, &["reset", "--runs"], &[]);
+
+    assert!(ok, "the reset succeeds; stderr: {err}");
+    assert_eq!(out.lines().next(), Some(&*moved(2, 2)));
+    assert_eq!(positions(read_run_events(root)), [1, 4, 5, 6]);
+}
+
 /// A REBUILD KEEPS WHAT A RESET KEEPS: given a record two clones share, one clone's run followed by its
 /// next while the other's records go on after that start, and no reset run, when either clone's graph
 /// is lost and `rigger setup` rebuilds it from the record, then it holds the decisions of each

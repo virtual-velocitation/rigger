@@ -2307,7 +2307,10 @@ mod tests {
         };
         /// A row: the case, the record, the spec started, and the refusal, `None` where it begins.
         type Row<'a> = (&'a str, Vec<Event>, &'a str, Option<&'a str>);
-        let rows: [Row; 16] = [
+        // A file name that gives a run's item no name of its own.
+        const NAMELESS: &str = "specs/\u{8a2d}\u{8a08}.md";
+        let nameless_is_built = BUILT_BY_B.replace("rigger/item/x", "rigger/item/-no-spec");
+        let rows: [Row; 18] = [
             ("no run", vec![], X, None),
             ("theirs", vec![started_on(X, OF_B)], X, Some(BUILT_BY_B)),
             (
@@ -2371,6 +2374,18 @@ mod tests {
                 "theirs of no spec, as this one",
                 vec![started_on("", OF_B)],
                 "",
+                None,
+            ),
+            (
+                "theirs of a spec whose file name names no item, as this one",
+                vec![started_on(NAMELESS, OF_B)],
+                NAMELESS,
+                Some(&nameless_is_built),
+            ),
+            (
+                "theirs of another such spec",
+                vec![started_on("specs/\u{4ed5}\u{69d8}.md", OF_B)],
+                NAMELESS,
                 None,
             ),
             ("this clone's own", vec![started_on(X, OF_A)], X, None),

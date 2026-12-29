@@ -506,10 +506,11 @@ mod tests {
         }
     }
 
-    /// THE RUN LIVE IN A CLONE, AND THE RECORDS OF A CLONE'S OWN RUN: each is read from the record's
-    /// newest boundary where that run is the clone's own, and only where it is another's from the
-    /// clone's own start, found among the starts. No read hands back an earlier run's events or
-    /// perception, and the records are the clone's own run's alone, live or not.
+    /// THE RUN LIVE IN A CLONE, AND THE RECORDS OF A CLONE'S OWN RUN: each is read once, from the
+    /// clone's own start, which is the record's newest or, where that is another's, is found among the
+    /// starts; so another clone's later run is read only as far as it stands behind the own start. No
+    /// read hands back an earlier run's events or perception, and the records are the clone's own
+    /// run's alone, live or not.
     #[test]
     fn the_run_live_in_a_clone_and_its_records_are_read_from_its_own_start() {
         use super::super::stamp::{META_CLONE, META_HOST};
@@ -543,26 +544,36 @@ mod tests {
             types: PERCEPTION_TYPES.map(String::from).to_vec(),
             materialized,
         };
-        let starts = CountedRead::Typed {
+        let starts = |from, materialized| CountedRead::Typed {
             stream: STREAM.to_string(),
-            from: 0,
+            from,
             only: true,
             types: vec!["RunStarted".to_string()],
-            materialized: 3,
+            materialized,
         };
-        let newest = [boundary, run_from(3, 4)];
+        let newest = [boundary, starts(3, 1)];
         // (the clone, the run live in it, the positions of its own run's records, the reads that
         // answered)
         type Row<'a> = (&'a str, Option<&'a str>, &'a [Position], Vec<CountedRead>);
         let rows: [Row; 3] = [
-            ("/work/b", None, &[4, 6, 7], newest.to_vec()),
+            (
+                "/work/b",
+                None,
+                &[4, 6, 7],
+                [&newest[..], &[run_from(3, 4)]].concat(),
+            ),
             (
                 "/work/a",
                 Some("a-2"),
                 &[3, 5],
-                [&newest[..], &[starts.clone(), run_from(2, 5)]].concat(),
+                [&newest[..], &[starts(0, 3), run_from(2, 5)]].concat(),
             ),
-            ("/work/c", None, &[], [&newest[..], &[starts]].concat()),
+            (
+                "/work/c",
+                None,
+                &[],
+                [&newest[..], &[starts(0, 3)]].concat(),
+            ),
         ];
         for (clone, live, own, reads) in rows {
             let store = ReadCountingStore::new(&log);

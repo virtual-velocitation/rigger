@@ -35,6 +35,7 @@ use common::fixtures::{
 };
 use common::mcp::{peer_listing, peer_surfaces, McpSession};
 use rigger::retention::EPISODE_ARCHIVE;
+use rigger::worktree::SHARED_BUILD_CACHE_NAME;
 use serde_json::json;
 use std::path::{Path, PathBuf};
 use tempfile::TempDir;
@@ -386,7 +387,7 @@ fn a_reset_in_either_clone_leaves_the_archive_beside_the_record_both_read() {
 
         let archive = rigger_file(shared, EPISODE_ARCHIVE);
         let moved = format!(
-            "reset --runs: moved 2 of 2 episode row(s) of earlier runs to {}",
+            "reset --runs: moved 2 of 2 episode row(s) of ended runs to {}",
             archive.display()
         );
         assert_eq!(out.lines().next(), Some(&*moved), "from clone {from}");
@@ -560,7 +561,8 @@ fn a_line_that_does_not_name_one_record_is_refused_and_makes_no_store() {
         }),
         ("{shared}/events.db", false, |_| {
             ", which the clones of a project share by its .rigger/project.id, and this clone has \
-             none: run `rigger setup` here, or commit the one another clone has"
+             none: copy the one another clone has here, or, in the project's first clone, run \
+             `rigger setup`, which makes one"
                 .to_string()
         }),
     ];
@@ -698,6 +700,42 @@ fn a_second_clone_on_a_scratch_root_is_refused_naming_both_until_the_first_is_go
     first.close().unwrap();
     let since = start_under(second.path(), SPECS[1], scratch.path());
     assert_stopped_at_the_grounder(&since, "the second clone's start once the first is gone");
+}
+
+/// A SCRATCH ROOT IS SWEPT BY THE CLONE THAT WORKS UNDER IT: given a scratch root one clone works under,
+/// holding a build cache, when `rigger reset --build-cache` runs with that root in another clone, then
+/// it is refused, naming both, and the cache stands; and in the clone that works there it goes. A root
+/// no clone has started under is nobody's, and stays so.
+#[test]
+fn a_reset_of_the_build_cache_leaves_a_scratch_root_another_clone_works_under() {
+    let [first, second] = [(); 2].map(|()| a_clone());
+    for clone in [&first, &second] {
+        init_event_log(clone.path());
+    }
+    let scratch = tempfile::tempdir().unwrap();
+    let envs = [("RIGGER_TMPDIR", scratch.path().to_str().unwrap())];
+    let reset = |clone: &TempDir| {
+        let args = ["reset", "--build-cache"];
+        let (_, err, ok) = run_rigger_envs(clone.path(), &args, &envs);
+        failure_line(ok, &err)
+    };
+    assert_eq!(reset(&second), None, "nobody's");
+    assert!(
+        !scratch.path().join("clone.lock").exists(),
+        "nobody's still"
+    );
+    let started = start_under(first.path(), SPECS[0], scratch.path());
+    assert_stopped_at_the_grounder(&started, "the first clone's start");
+    let cache = scratch.path().join(SHARED_BUILD_CACHE_NAME);
+    std::fs::create_dir_all(cache.join("debug")).unwrap();
+
+    let there = clone_at(first.path()).0;
+    let command = "rigger reset --build-cache";
+    let refusal = scratch_of_another_clone(command, second.path(), &there, scratch.path());
+    assert_eq!(reset(&second), Some(refusal));
+    assert!(cache.join("debug").exists());
+    assert_eq!(reset(&first), None);
+    assert!(!cache.exists());
 }
 
 /// TWO CLONES THAT START UNDER ONE SCRATCH ROOT AT ONCE: given two clones on one record, when both start

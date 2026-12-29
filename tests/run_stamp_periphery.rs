@@ -21,8 +21,8 @@ use common::cli::{
     a_run_ended_mid_unit, assert_stopped_at_the_grounder, clone_at, edit_worker_prompt,
     emit_decision, emit_unit_proposed, failure_line, handed_over, hold_step_lock, init_event_log,
     pin_identity, printed_of_questions, progress_events, question_lines, read_run_events,
-    refusal_line, release_the_unit, rigger_command, run_on_arms_beside_with, run_rigger,
-    run_rigger_envs, run_rigger_envs_ok, run_rigger_ok, run_starts, seed_on_the_run,
+    refusal_line, release_the_unit, rigger_command, rigger_file, run_on_arms_beside_with,
+    run_rigger, run_rigger_envs, run_rigger_envs_ok, run_rigger_ok, run_starts, seed_on_the_run,
     spawn_launches, stamps, stopping_at_the_grounder, temp_store_project, this_host, two_at_once,
     unit_started, widget_unit, write_spec_project, write_workflow_fixture, HOLDING_WORKER_ARM,
     ISOLATED_WORKER, NO_SPEC_ITEM, ORCHESTRATOR, REVIEWLESS_GIT_UNIT_WORKFLOW,
@@ -427,6 +427,50 @@ fn a_resumed_run_keeps_the_orchestrator_that_started_it() {
     }
 }
 
+/// A RENAMED MACHINE'S CLONE IS STILL THAT CLONE: given a run of this clone, interrupted mid-unit or
+/// stopped as it began, whose machine has another name since, when a person here starts it again, then
+/// the start takes that run up, or, afresh, ends it and begins the next, and is not refused its spec as
+/// another clone's; and every record since is of the clone as the run's start names it.
+#[test]
+fn a_clone_starts_its_own_run_again_after_its_machine_is_renamed() {
+    let renamed = format!("was-{}", this_host());
+    let rows: [(&[&str], usize); 2] = [(&["run"], 1), (&["run", "--fresh"], 2)];
+    for (args, runs) in rows {
+        let (dir, _) = started_again_by_another(args, |root, _| recorded_on(root, &renamed));
+        let root = dir.path();
+        assert_eq!(run_starts(root).len(), runs, "{args:?}");
+        for event in [read_run_events(root), progress_events(root)].concat() {
+            assert_eq!(event.meta["host"], renamed, "{args:?}: {}", event.type_);
+        }
+    }
+
+    let project = a_project_stopping_as_its_run_begins();
+    let (root, scratch) = (project.0.path(), project.1.path().to_str().unwrap());
+    let start = |args: &[&str]| run_rigger_envs(root, args, &[("RIGGER_TMPDIR", scratch)]);
+    assert_stopped_at_the_grounder(&start(&["run", SPEC]), "the first start");
+    // What a run that got to its agents leaves in the clone's own progress store.
+    run_rigger_ok(root, &["progress", OF_A_SPAWN, "did a thing"]);
+    recorded_on(root, &renamed);
+    assert_stopped_at_the_grounder(&start(&["run", SPEC]), "the resume since");
+    assert_eq!(run_starts(root).len(), 1);
+    assert_stopped_at_the_grounder(&start(&["run", SPEC, "--fresh"]), "the fresh start since");
+    assert_eq!(run_starts(root).len(), 2);
+}
+
+/// Say of every record in `root`'s log and progress store that it was made on `host`, as each stands
+/// once a machine that had that name has another.
+fn recorded_on(root: &Path, host: &str) {
+    let (was, is) = (
+        format!(r#""host":"{}""#, this_host()),
+        format!(r#""host":"{host}""#),
+    );
+    for file in ["events.db", "progress.db"] {
+        let db = rusqlite::Connection::open(rigger_file(root, file)).unwrap();
+        let rename = "UPDATE events SET meta = replace(meta, ?1, ?2) WHERE instr(meta, ?1)";
+        assert_ne!(db.execute(rename, [&was, &is]).unwrap(), 0, "{file}");
+    }
+}
+
 /// A START THAT ENDS ANOTHER'S RUN LEAVES IT THEIRS: given a held run a named orchestrator started,
 /// whose driver was interrupted, when a shell that names another starts afresh, then the release and
 /// the launch's close that start records for the run it ends name the one that started that run, and
@@ -793,6 +837,26 @@ fn a_clone_resumes_and_lands_its_own_run_beside_a_newer_one_of_another_clone() {
     }
 }
 
+/// A clone holding [`SPEC`], with a log, whose every run stops as soon as it is begun or taken up, and
+/// a scratch root for it.
+fn a_project_stopping_as_its_run_begins() -> (tempfile::TempDir, tempfile::TempDir) {
+    let dir = temp_git_project_with_commit();
+    let root = dir.path();
+    let spec = format!("# X\n\n## Done when\n\n- [ ] {WIDGET_CRITERION}\n");
+    let workflow = stopping_at_the_grounder(WORKFLOW);
+    let agents = ["planner", "worker", "judge"].map(|id| {
+        (
+            id,
+            ISOLATED_WORKER.replace("id: worker", &format!("id: {id}")),
+        )
+    });
+    let agents = agents.each_ref().map(|(id, text)| (*id, &**text));
+    write_spec_project(root, &agents, &workflow, SPEC, &spec);
+    commit_definitions(root);
+    init_event_log(root);
+    (dir, tempfile::tempdir().unwrap())
+}
+
 /// A SPEC ANOTHER CLONE'S LIVE RUN BUILDS IS NOT STARTED HERE (criterion 2): given another clone's
 /// live run of a spec, when a person here starts that spec, as it stands or afresh, then the start
 /// fails naming that run, its clone and its host, and records nothing; and where the run here is this
@@ -811,21 +875,8 @@ fn a_start_of_a_spec_another_clones_live_run_builds_is_refused_and_a_resume_is_n
         (&["run", SPEC], true),
     ];
     for (args, ours) in rows {
-        let dir = temp_git_project_with_commit();
+        let (dir, scratch) = a_project_stopping_as_its_run_begins();
         let root = dir.path();
-        let spec = format!("# X\n\n## Done when\n\n- [ ] {WIDGET_CRITERION}\n");
-        let workflow = stopping_at_the_grounder(WORKFLOW);
-        let agents = ["planner", "worker", "judge"].map(|id| {
-            (
-                id,
-                ISOLATED_WORKER.replace("id: worker", &format!("id: {id}")),
-            )
-        });
-        let agents = agents.each_ref().map(|(id, text)| (*id, &**text));
-        write_spec_project(root, &agents, &workflow, SPEC, &spec);
-        commit_definitions(root);
-        init_event_log(root);
-        let scratch = tempfile::tempdir().unwrap();
         let envs = [("RIGGER_TMPDIR", scratch.path().to_str().unwrap())];
         if ours {
             let output = run_rigger_envs(root, args, &envs);
@@ -860,6 +911,20 @@ fn a_start_of_a_spec_another_clones_live_run_builds_is_refused_and_a_resume_is_n
             "{args:?}; stdout:\n{out}"
         );
     }
+
+    // With no repository no item was anchored, so the refusal tells of none left.
+    let dir = tempfile::tempdir().unwrap();
+    let spec = format!("# X\n\n## Done when\n\n- [ ] {WIDGET_CRITERION}\n");
+    let agents = [("worker", REVIEWLESS_GIT_UNIT_WORKFLOW.worker)];
+    let workflow = stopping_at_the_grounder(REVIEWLESS_GIT_UNIT_WORKFLOW.body);
+    write_spec_project(dir.path(), &agents, &workflow, SPEC, &spec);
+    init_event_log(dir.path());
+    theirs(dir.path());
+    let (_, err, ok) = run_rigger(dir.path(), &["run", SPEC]);
+    let refusal = "run run-b of the clone /work/b on host-b is live and builds \"rigger/item/x\", so \
+                   no second run of it is started; it is live until it is done or that clone starts \
+                   another run.";
+    assert_eq!(failure_line(ok, &err), Some(refusal_line(refusal)));
 }
 
 /// OF TWO CLONES STARTING ONE SPEC AT ONCE ONE BUILDS IT (criterion 2): given two clones on one record,

@@ -60,7 +60,7 @@ impl Episodes {
 /// The line `rigger reset --runs` prints when it moved `moved` of `due` episode rows.
 pub fn moved(moved: usize, due: usize) -> String {
     format!(
-        "reset --runs: moved {moved} of {due} episode row(s) of earlier runs to .rigger/episodes.db"
+        "reset --runs: moved {moved} of {due} episode row(s) of ended runs to .rigger/episodes.db"
     )
 }
 

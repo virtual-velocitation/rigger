@@ -11490,6 +11490,65 @@ mod tests {
         );
     }
 
+    /// THE HOST A CLONE IS KNOWN BY (spec 215): given what a clone's own progress store last recorded, then
+    /// its stamp names the host that record does, whatever the machine is called now, only where the
+    /// record names this clone's path; else the machine's name. A clone with no such store is given none.
+    #[test]
+    fn a_clones_stamp_keeps_the_host_its_own_progress_store_names() {
+        let now = rigger_process::host::host_name();
+        let was = format!("was-{now}");
+        let dir = tempfile::tempdir().unwrap();
+        let here = canonical_or_spelled(dir.path());
+        let here = here.to_str().unwrap();
+        let of = |clone: &str, host: &str| Some(Stamp::of_clone(clone, host, None));
+        // (what the progress records say, in order, and the host the stamp names)
+        let rows = [
+            (vec![], &now),
+            (vec![None], &now),
+            (vec![of("/work/other", &was)], &now),
+            (vec![of(here, &was)], &was),
+            (vec![of(here, &now), of(here, &was)], &was),
+            (vec![of(here, &was), of("/work/other", &was)], &now),
+        ];
+        for (n, (records, host)) in rows.into_iter().enumerate() {
+            let loc = StoreLocation::at(dir.path().join(RIGGER_DIR));
+            let _ = std::fs::remove_dir_all(&loc.dir);
+            std::fs::create_dir_all(&loc.dir).unwrap();
+            let named = || clone_stamp(&loc).clone_id().1.to_string();
+            assert_eq!(named(), now, "{n}: no progress store");
+            assert!(!Path::new(&loc.file("progress.db")).exists(), "{n}");
+            let backend = open_progress_backend(&loc).unwrap();
+            for stamp in records {
+                let store = Namespaced::new(&backend, "p").stamped(stamp);
+                rigger::progress_store::record(&store, "r", "u/implementer#0", "x").unwrap();
+            }
+            assert_eq!(&named(), host, "{n}");
+        }
+    }
+
+    /// TWO SPELLINGS OF ONE RECORD (spec 215): given two clones that name one local record, one of them
+    /// through a link to its directory, then the instance registry knows both by one identity, so
+    /// each sees the other's driver.
+    #[cfg(unix)]
+    #[test]
+    fn clones_that_name_one_record_through_a_link_register_one_store() {
+        let dir = tempfile::tempdir().unwrap();
+        let [shared, link] = ["shared", "link"].map(|name| dir.path().join(name));
+        std::fs::create_dir(&shared).unwrap();
+        std::os::unix::fs::symlink(&shared, &link).unwrap();
+        let [one, other] = [(&shared, "one"), (&link, "other")].map(|(record, clone)| {
+            let root = dir.path().join(clone);
+            let conn_dir = root.join(RIGGER_DIR);
+            std::fs::create_dir_all(&conn_dir).unwrap();
+            let line = format!("sqlite:{}", store_file(record, EVENT_LOG));
+            std::fs::write(conn_dir.join(STORE_CONN), line).unwrap();
+            let loc = StoreLocation::at(conn_dir.clone());
+            let loc = loc.on_its_record(&conn_dir, &StoreSelection::Sqlite);
+            registry_store_identity(&StoreSelection::Sqlite, &loc.unwrap(), &root)
+        });
+        assert_eq!(one, other);
+    }
+
     /// KurrentDB is ALWAYS AVAILABLE (spec 47): the adapter is compiled into every
     /// build, not gated behind a cargo feature. Selecting it WITHOUT a connection
     /// string fails with the missing-`--conn` error - proving the real adapter is

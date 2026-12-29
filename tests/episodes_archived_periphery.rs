@@ -36,7 +36,7 @@ const PRUNE: &str = "reset --runs: pruned # dead-run node(s) and reclaimed # sup
 
 /// The moved line, masked ([`moved`] gives it whole).
 const MOVED: &str =
-    "reset --runs: moved # of # episode row(s) of earlier runs to .rigger/episodes.db";
+    "reset --runs: moved # of # episode row(s) of ended runs to .rigger/episodes.db";
 
 /// The reclamation of a log file a move freed pages in, masked.
 const RECLAIMED: &str = "reset --runs: compacted the log file and reclaimed # byte(s) on disk";
