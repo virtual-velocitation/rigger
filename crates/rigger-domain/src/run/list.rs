@@ -293,6 +293,14 @@ mod tests {
         .with_meta(META_SPAWN, spawn)
     }
 
+    /// `event`, a proposal, naming `episode` in its body as the planning pass that made it.
+    fn in_episode(mut event: Event, episode: &str) -> Event {
+        let mut body: serde_json::Value = event.decode().unwrap();
+        body["episode"] = json!(episode);
+        event.data = body.to_string().into_bytes();
+        event
+    }
+
     const FIRST: &str = "plan/implementer#0";
     const REPLAN: &str = "plan/replan#1";
 
@@ -392,6 +400,23 @@ mod tests {
                     proposed("d", two, ""),
                 ],
                 counted(0, 3),
+            ),
+            (
+                "an unstamped proposal is of the pass its body names",
+                vec![
+                    in_episode(proposed("a", one, ""), FIRST),
+                    in_episode(proposed("b", one, ""), REPLAN),
+                    in_episode(proposed("c", one, ""), REPLAN),
+                ],
+                counted(0, 2),
+            ),
+            (
+                "a stamp outranks the pass the body names",
+                vec![
+                    in_episode(proposed("a", one, FIRST), REPLAN),
+                    in_episode(proposed("b", one, REPLAN), REPLAN),
+                ],
+                counted(0, 1),
             ),
             (
                 "proposals serving no criterion of the run are replaced by none",
