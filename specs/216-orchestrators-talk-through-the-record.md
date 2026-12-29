@@ -1,0 +1,67 @@
+# 216: Orchestrators talk through the record
+
+## Goal
+
+Several orchestrators work one project, each driving its own fleet from its own clone, all on one
+record (spec 215). Today they cannot talk through rigger: nothing on the record is addressed to
+an orchestrator, nothing tells an orchestrator's own session what another one said, and no clone
+can see what another clone's run is working on. They coordinate through a file outside rigger.
+An orchestrator says something to another, or to all of them, and it reaches the other's session
+within seconds whether that session is at work or waiting; and every orchestrator can see who
+else is at work and on which files.
+
+## What exists today
+
+- A question, an answer, an obligation and a record of what an agent was told are all a
+  `DecisionMade` carrying one more key (`crates/rigger-domain/src/questions.rs:91-103`,
+  `crates/rigger-domain/src/obligations.rs:29`, `crates/rigger-domain/src/telling.rs:155-177`).
+  None has an addressee. A question must name a spec, a quote and choices (`questions.rs:1695`).
+- `rigger emit DecisionMade` records one from a terminal (`src/cli/graph.rs:926`). The id is the
+  caller's to invent.
+- The telling hook gives an agent at work the operator's answers and governing decisions, once
+  each, and records what it told (`crates/rigger-domain/src/telling.rs:93-143`). It is installed
+  in spawned sessions only (`crates/rigger-driver/src/hooks.rs:361`) and answers nothing outside
+  one (`src/cli/guard.rs:738-741`). `rigger setup` installs a lookup guard and the session-start
+  text in a clone's own session settings, and not this hook (`src/cli/setup.rs:244`).
+- `rigger watch` prints what changed every 180 seconds (`src/cli/observe.rs:584`,
+  `crates/rigger-domain/src/watch.rs:169-193`). Nothing another orchestrator recorded is among
+  its signals.
+- The files each piece of a run names are recorded (`crates/rigger-domain/src/metrics.rs:208`).
+  Only the conductor reads them, for its own run
+  (`crates/rigger-conductor/src/conductor.rs:4615`).
+- Spec 215 stamps every record with its run, clone and orchestrator, and makes `rigger status`
+  show a clone its own run only.
+
+## Constraints
+
+- A message is a record like any other: no event type is added, and `rigger peers` lists it.
+- Only a record made at a terminal is a message. An agent of a fleet cannot send one.
+- A message reaches each orchestrator it is addressed to once, one recorded while that
+  orchestrator had no session open included.
+- One command is added, to send a message. Nothing else is added: reading is `rigger watch`, the
+  session hook and `rigger status`.
+- A claim made before a run exists is an obligation whose owner is the orchestrator's name, as
+  obligations are today. Nothing is built for it.
+- The seat text says how to send a message and that an orchestrator keeps `rigger watch` running.
+- The mechanism is the builder's.
+
+## Done when
+
+The two pieces can be built side by side. Both build on spec 215.
+
+- [ ] `rigger say <orchestrator|all> <text>` records a message from the orchestrator of the clone
+  it is run in. In each clone it is addressed to, a running `rigger watch` prints it, with who
+  sent it, within five seconds of its being recorded; and a session at work there, set up by
+  `rigger setup`, is given it at its next tool call.
+  - No clone it is not addressed to is given it, and the sender's own clone is not given it.
+  - A name no record on the project carries is refused, naming the orchestrators the record does
+    hold.
+- [ ] `rigger status` in any clone names each other run live on the record: its orchestrator, its
+  spec, and the files its pieces name.
+
+## Out
+
+- An agent of one fleet hearing what an agent of another fleet decided while both work.
+- Refusing or reordering a run because its files overlap another run's.
+- Messages to a person, and anything on the dashboard.
+- Threads, replies and read receipts.
