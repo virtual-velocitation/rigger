@@ -18,16 +18,16 @@ use crate::contextgraph::{TYPE_DECISION_MADE, TYPE_LESSON_LEARNED, TYPE_REVIEW_F
 use crate::eventstore::{Error, Event, EventStore, Revision, TypeSelection};
 use crate::hold_probe::{owed_probe, OwedProbe};
 use crate::ledger::{
-    self, Hold, RunState, TYPE_UNIT_FAILED, TYPE_UNIT_INTEGRATED, TYPE_UNIT_STARTED,
-    TYPE_UNIT_STATUS,
+    self, item_branch, spec_stem, Hold, RunState, TYPE_UNIT_FAILED, TYPE_UNIT_INTEGRATED,
+    TYPE_UNIT_STARTED, TYPE_UNIT_STATUS,
 };
 use crate::progress::{self, closed_after_release};
 use crate::questions::concerns_a_question;
 use crate::retention::PERCEPTION_TYPES;
 
 use super::live::{live_runs, own_and_carried, own_run, started_run};
-use super::stamp::Stamp;
-use super::{TYPE_RUN_HELD, TYPE_RUN_RELEASED, TYPE_RUN_STARTED};
+use super::stamp::{clone_of, Stamp};
+use super::{BuiltElsewhere, RunStarted, TYPE_RUN_HELD, TYPE_RUN_RELEASED, TYPE_RUN_STARTED};
 
 /// The CARRIED-OVER KNOWLEDGE: the event types a fold consults across runs - the decisions, the
 /// lessons (the playbooks distill from them) and the review findings - read by type over the
@@ -205,6 +205,46 @@ pub fn read_live_run_of(
     let live = live_runs(&since, |_, _| false);
     let own = own_run(&since, clone).filter(|own| live.contains(own));
     Ok(own.and_then(started_run))
+}
+
+/// THE RUN THAT BUILDS A SPEC ELSEWHERE: the first live run ([`live_runs`], a clone `gone` asked by
+/// its path and host) another clone than `clone` started on a spec of the item `spec` names, or `None`
+/// where there is none. A `spec` that names no item, as a run of no spec has, is built by nobody, and
+/// a run whose start names no clone is every clone's own, so no other's.
+///
+/// The starts are read alone, and the records of the runs since only from the start of one that is
+/// not over by them, to tell whether it is done.
+pub fn read_run_building(
+    store: &dyn EventStore,
+    stream: &str,
+    spec: &str,
+    clone: &Stamp,
+    gone: impl Fn(&str, &str) -> bool,
+) -> Result<Option<BuiltElsewhere>, Error> {
+    let stem = spec_stem(spec);
+    if stem.is_empty() {
+        return Ok(None);
+    }
+    let elsewhere = |log: &[Event]| {
+        live_runs(log, &gone).into_iter().find_map(|start| {
+            let (path, host) = clone_of(start).filter(|by| *by != clone.clone_id())?;
+            let RunStarted { run, spec, .. } = start.decode()?;
+            let found = BuiltElsewhere {
+                run,
+                clone: path.to_string(),
+                host: host.to_string(),
+                item: item_branch(&stem),
+            };
+            (spec_stem(&spec) == stem).then_some((start.revision, found))
+        })
+    };
+    let starts = TypeSelection::Only(&[TYPE_RUN_STARTED]);
+    let Some((first, _)) = elsewhere(&store.read_stream_typed(stream, 0, starts)?) else {
+        return Ok(None);
+    };
+    let of_a_run = TypeSelection::Except(&PERCEPTION_TYPES);
+    let since = store.read_stream_typed(stream, first, of_a_run)?;
+    Ok(elsewhere(&since).map(|(_, found)| found))
 }
 
 /// THE RECORDS OF A CLONE'S OWN RUN, READ ONCE: [`read_current_run`]'s records for the clone `clone`

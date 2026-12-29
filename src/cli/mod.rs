@@ -235,7 +235,7 @@ struct RunArgs {
     /// `--fresh`: begin a NEW run for the spec's criteria even when the latest run in the
     /// store already matches them (which `ensure_started` would otherwise adopt). The
     /// evented recovery from a run wedged in a terminal state - e.g. a plan-critique
-    /// escalation - whose spec is unchanged; see [`rigger::run_store::start_fresh`].
+    /// escalation - whose spec is unchanged; see [`rigger::run_store::begin`].
     fresh: bool,
     /// `--rebase-definition` (spec 13, unit 1): on a live run whose definition, read from its
     /// item's tree in a repository, drifted from the hash pinned at start, record the
@@ -2018,13 +2018,6 @@ fn clone_stamp(loc: &StoreLocation) -> Stamp {
         &rigger_process::host::host_name(),
         std::env::var(ORCHESTRATOR_ENV).ok(),
     )
-}
-
-/// Whether the clone at `path` on the machine `host` is gone, so that its runs can never go on
-/// (spec 215): only where `host` is this machine and nothing stands at `path`. One on another
-/// machine, and one whose path cannot be read, may stand.
-fn clone_is_gone(path: &str, host: &str) -> bool {
-    host == rigger_process::host::host_name() && matches!(Path::new(path).try_exists(), Ok(false))
 }
 
 /// Whose this process's records are, as the run that launched the session it runs in handed it
@@ -4704,9 +4697,10 @@ fn item_run_done(item: &str, events: &[Event]) -> Result<(), String> {
 }
 
 /// Whether `item`, a branch of the repository at `desk`, has landed, judged over the `events` it
-/// is handed: the log's whole run stream from `rigger reset --runs`' reap, which deletes the item
-/// on this answer, and this clone's runs' part of that stream, with the episodes moved beside the log
-/// merged back, from the run-start orphan sweep ([`reap_dead_run_branch`]). The answer is the item's
+/// is handed: this clone's runs' part of the log's run stream, since an item is a branch of this
+/// clone alone, from `rigger reset --runs`' reap, which deletes the item on this answer, and with the
+/// episodes moved beside the log merged back from the run-start orphan sweep
+/// ([`reap_dead_run_branch`]). The answer is the item's
 /// tip, or why it is kept. Its last run's records ([`item_last_run`]) must name a base
 /// ([`runscope::current_run_base`]) naming no item ([`ledger::names_an_item`]) that resolves in
 /// `desk`, and fold to a done run ([`run_done`]); and the item's tip must be on that base
@@ -13327,42 +13321,6 @@ mod tests {
                 Some(&records[..]),
                 "{run} among the other's"
             );
-        }
-    }
-
-    /// A CLONE THAT IS GONE (spec 215): given the path and the host a run's start names, then its clone
-    /// is gone only where that host is this machine and nothing stands at the path: one on another
-    /// host, and one whose path this machine cannot ask about, stand.
-    #[test]
-    fn a_clone_is_gone_only_where_its_own_host_finds_nothing_at_its_path() {
-        let dir = tempfile::tempdir().unwrap();
-        let file = dir.path().join("a-file");
-        write_file(&file, b"");
-        let here = rigger_process::host::host_name();
-        let elsewhere = format!("not-{here}");
-        let rows = [
-            (
-                "a clone that stands",
-                dir.path().to_path_buf(),
-                &here,
-                false,
-            ),
-            ("nothing at its path", dir.path().join("gone"), &here, true),
-            (
-                "nothing here at another host's path",
-                dir.path().join("gone"),
-                &elsewhere,
-                false,
-            ),
-            (
-                "a path that cannot be asked",
-                file.join("under"),
-                &here,
-                false,
-            ),
-        ];
-        for (case, path, host, gone) in rows {
-            assert_eq!(clone_is_gone(path.to_str().unwrap(), host), gone, "{case}");
         }
     }
 

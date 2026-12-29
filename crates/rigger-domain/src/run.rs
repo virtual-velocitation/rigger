@@ -173,7 +173,7 @@ impl RunStarted {
     /// [`META_RUN_ID`] so the RunStarted itself belongs to its own run's slice, and the
     /// resolved run-branch base stamped in [`META_BASE`] (only when non-empty) so status/dash
     /// can name the run's actual base (spec 38, criterion 3). `pub` because its one caller
-    /// outside this module, the impure mint path (`run_store::start_fresh`), lives in the
+    /// outside this module, the impure mint path (`run_store::begin`), lives in the
     /// `rigger-store-sqlite` adapter crate.
     #[cfg_attr(all(feature = "core", not(feature = "store")), allow(dead_code))] // only called from the *_store sibling under core-only
     pub fn to_event(&self) -> Result<Event, serde_json::Error> {
@@ -454,6 +454,33 @@ pub fn effective_definition(run_slice: &[Event]) -> String {
     pinned
 }
 
+/// The live run of another clone that builds the item a start's spec names, so that the start begins
+/// no second one (spec 215): its id, the clone it was started from by its path and host, and the item
+/// ([`crate::ledger::item_branch`]).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct BuiltElsewhere {
+    pub run: String,
+    pub clone: String,
+    pub host: String,
+    pub item: String,
+}
+
+impl std::fmt::Display for BuiltElsewhere {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let BuiltElsewhere {
+            run,
+            clone,
+            host,
+            item,
+        } = self;
+        write!(
+            f,
+            "run {run} of the clone {clone} on {host} is live and builds {item:?}, so no second run \
+             of it is started; it is live until it is done or that clone starts another run"
+        )
+    }
+}
+
 /// The outcome of ensuring a definition-pinned run (spec 13, unit 1).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum RunStart {
@@ -484,16 +511,22 @@ pub enum RunStart {
         recorded: String,
         current: String,
     },
+    /// The start would begin a run of an item another clone's live run builds (spec 215): the caller
+    /// must refuse, and nothing was appended but, where that run began as this start ended a held
+    /// run of its own, that hold's release.
+    BuiltElsewhere(BuiltElsewhere),
 }
 
 impl RunStart {
-    /// The run id, whichever outcome this is.
+    /// The id of the run the outcome names, whichever this is: the other clone's for
+    /// [`RunStart::BuiltElsewhere`].
     pub fn run(&self) -> &str {
         match self {
             RunStart::Ready(run) => run,
             RunStart::Drifted { run, .. }
             | RunStart::Rebased { run, .. }
-            | RunStart::OnAnotherItem { run, .. } => run,
+            | RunStart::OnAnotherItem { run, .. }
+            | RunStart::BuiltElsewhere(BuiltElsewhere { run, .. }) => run,
         }
     }
 }

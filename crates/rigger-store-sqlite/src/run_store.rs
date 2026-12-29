@@ -24,6 +24,7 @@ use rigger_domain::progress::AtWork;
 use rigger_domain::run::live::run_of_each;
 use rigger_domain::run::stamp::marked_as;
 use rigger_domain::telling::{self, Due};
+use rigger_process::host::clone_is_gone;
 
 use crate::contextgraph::TYPE_DECISION_MADE;
 use crate::eventstore::{
@@ -31,13 +32,14 @@ use crate::eventstore::{
 };
 use crate::retention::PERCEPTION_TYPES;
 use crate::run::read::{
-    fold_holds, merged_by_position, read_landed, read_run, read_run_at_head, HOLD_TYPES,
+    fold_holds, merged_by_position, read_landed, read_run, read_run_at_head, read_run_building,
+    HOLD_TYPES,
 };
 use crate::run::{
     adopted_run, current_run, current_run_id, current_run_start, effective_definition,
-    fault_detail, RunHeld, RunReleased, RunStart, RunStarted, HOLD_BY_CONDUCTOR, HOLD_BY_HOST,
-    HOLD_BY_OPERATOR, HOLD_BY_PROBE, META_DEFINITION, META_DEFINITION_PRIOR, META_RUN_ID, STREAM,
-    TYPE_RUN_HELD, TYPE_RUN_RELEASED, TYPE_RUN_STARTED,
+    fault_detail, BuiltElsewhere, RunHeld, RunReleased, RunStart, RunStarted, HOLD_BY_CONDUCTOR,
+    HOLD_BY_HOST, HOLD_BY_OPERATOR, HOLD_BY_PROBE, META_DEFINITION, META_DEFINITION_PRIOR,
+    META_RUN_ID, STREAM, TYPE_RUN_HELD, TYPE_RUN_RELEASED, TYPE_RUN_STARTED,
 };
 
 /// Record a re-pin of the current run's definition from `old` to `new`, for `cause`: the
@@ -166,14 +168,17 @@ pub fn ensure_started(store: &dyn EventStore, criteria: &[String]) -> Result<Str
 /// - No matching run (a NEW campaign / empty store): a FRESH run is minted pinning
 ///   `definition` and returned as [`RunStart::Ready`]. New runs are always free - only a LIVE
 ///   run pins (R1's edit-to-reconfigure holds for run boundaries).
+/// - No matching run, and a live run of another clone builds the item `spec_path` names (spec 215):
+///   no run is begun ([`RunStart::BuiltElsewhere`], [`begin`]). A clone's own run is adopted whoever
+///   else builds its item.
 ///
 /// `base` is the resolved run-branch base to persist on a freshly-minted RunStarted (spec 38,
-/// criterion 3): it flows through to [`start_fresh`] and is stamped as `META_BASE` so
+/// criterion 3): it flows through to [`begin`] and is stamped as `META_BASE` so
 /// status/dash later name the run's actual base. It is used ONLY on the mint path - an ADOPTED
 /// run keeps the base its original start stamped, so a resume never re-stamps or overwrites it.
 ///
 /// `base_tip` is the run branch's tip commit sha AT THE MOMENT this run started: it
-/// flows through to [`start_fresh`] and is persisted in the RunStarted BODY as
+/// flows through to [`begin`] and is persisted in the RunStarted BODY as
 /// `RunStarted::base_tip`, read back by `current_run_base_tip` and exported as
 /// `$RIGGER_RUN_BASE` to every gate command and every spawn. Unlike `base` (an operator-chosen REF such as
 /// `origin/main`, meaningful only at anchor time), this is the resolved commit the run branch
@@ -183,7 +188,7 @@ pub fn ensure_started(store: &dyn EventStore, criteria: &[String]) -> Result<Str
 /// integrated). Mint-only, exactly like `base`: an ADOPTED run keeps its original stamp.
 ///
 /// `spec_path` is the spec file path this run was launched with (spec 82, criterion 1): it
-/// flows through to [`start_fresh`] and is persisted in the RunStarted body, mirroring `base`'s
+/// flows through to [`begin`] and is persisted in the RunStarted body, mirroring `base`'s
 /// mint-only persistence - an ADOPTED run keeps its original start's spec, never re-stamped.
 pub fn ensure_started_pinned(
     store: &dyn EventStore,
@@ -237,15 +242,15 @@ pub fn ensure_started_pinned(
             current: definition.to_string(),
         });
     }
-    // A new campaign / empty store: a fresh run is always free - it pins the current definition
+    // A new campaign / empty store: a fresh run is free of any pin - it pins the current definition
     // and persists the resolved run-branch base, its tip, and the spec path.
-    Ok(RunStart::Ready(start_fresh(
-        store, criteria, definition, base, base_tip, spec_path,
-    )?))
+    let begun = begin(store, criteria, definition, base, base_tip, spec_path)?;
+    Ok(begun.map_or_else(RunStart::BuiltElsewhere, RunStart::Ready))
 }
 
-/// Begin a FRESH run for `criteria`, UNCONDITIONALLY: mint a new uuid `RunStarted` and
-/// append it, returning the new run id.
+/// Begin a FRESH run for `criteria`, whatever run came before it: mint a new uuid `RunStarted` and
+/// append it, returning the new run id, or the live run of another clone that builds the item
+/// `spec_path` names, for which none is begun (spec 215).
 ///
 /// Unlike [`ensure_started`], this never adopts the latest run even when its criteria
 /// match. It is the operator's explicit "start over" (`rigger run --fresh`) - the evented
@@ -291,15 +296,30 @@ pub fn ensure_started_pinned(
 /// (spec 105), the release naming that run and whose it is (spec 215): every mint path comes through
 /// here, and the release and the `RunStarted` stay two appends, so a `rigger hold` landing between
 /// them stands in the slice it landed in, never swept by the release.
-pub fn start_fresh(
+///
+/// Whether another clone builds the item ([`read_run_building`], asked for the clone `store` says it
+/// is, so nobody does for a store that is no clone's) is decided inside the compare-and-append of
+/// each: it is read after the head the append is pinned to, so of two clones that start at once the
+/// one whose start lands second reads the first's and begins nothing. A start another run already
+/// holds off releases no hold; one that lands between the two appends leaves the release standing.
+pub fn begin(
     store: &dyn EventStore,
     criteria: &[String],
     definition: &str,
     base: &str,
     base_tip: &str,
     spec_path: &str,
-) -> Result<String, Error> {
+) -> Result<Result<String, BuiltElsewhere>, Error> {
+    let building = || match store.whose() {
+        Some(clone) => read_run_building(store, STREAM, spec_path, clone, clone_is_gone),
+        None => Ok(None),
+    };
+    let mut elsewhere = None;
     append_on_hold(store, TYPE_RUN_RELEASED, |read| {
+        elsewhere = building()?;
+        if elsewhere.is_some() {
+            return Ok(None);
+        }
         let release = released(read, HOLD_BY_HOST, SystemTime::now(), |_| true)?;
         Ok(release.map(|ev| match &read.start {
             Some(ended) => marked_as(ended, ev),
@@ -315,10 +335,28 @@ pub fn start_fresh(
         spec: spec_path.to_string(),
     };
     let ev = serialized(TYPE_RUN_STARTED, started.to_event())?;
-    store
-        .append(STREAM, ExpectedRevision::Any, std::slice::from_ref(&ev))?
-        .one(&format!("the {TYPE_RUN_STARTED} of run {}", started.run))?;
-    Ok(started.run)
+    if elsewhere.is_none() {
+        let what = format!("the {TYPE_RUN_STARTED} of run {}", started.run);
+        append_at_head(store, TypeSelection::Only(&HOLD_TYPES), &what, |_| {
+            elsewhere = building()?;
+            Ok(elsewhere.is_none().then(|| ev.clone()))
+        })?;
+    }
+    Ok(elsewhere.map_or(Ok(started.run), Err))
+}
+
+/// [`begin`] for a caller with one answer to a start that begins no run: a run of another clone that
+/// builds the item is the store's error, in that run's words.
+pub fn start_fresh(
+    store: &dyn EventStore,
+    criteria: &[String],
+    definition: &str,
+    base: &str,
+    base_tip: &str,
+    spec_path: &str,
+) -> Result<String, Error> {
+    begin(store, criteria, definition, base, base_tip, spec_path)?
+        .map_err(|elsewhere| Error::Backend(elsewhere.to_string()))
 }
 
 /// One sighting of a hold-class cause by a live launch (spec 105).
@@ -722,7 +760,7 @@ impl HoldRead {
 fn append_on_hold(
     store: &dyn EventStore,
     what: &str,
-    decide: impl Fn(&HoldRead) -> Result<Option<Event>, Error>,
+    mut decide: impl FnMut(&HoldRead) -> Result<Option<Event>, Error>,
 ) -> Result<bool, Error> {
     append_at_head(store, TypeSelection::Only(&HOLD_TYPES), what, |read| {
         let events = current_run(read);

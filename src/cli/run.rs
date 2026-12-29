@@ -163,8 +163,9 @@ fn register_run_instance(
 ///
 /// `tree` is the item's tree the run anchored in, `""` with no repository. A drifted run's halt
 /// names it as where the run reads its definition. A run whose recorded spec names another item is
-/// refused before its pin is read (spec 165), the error naming both items, `tree`, `base_tip` and
-/// the commands that remove the new item and restore it; nothing is removed here.
+/// refused before its pin is read (spec 165), the error naming both items and what this start left of
+/// the new one ([`item_left`]). A run of an item another clone's live run builds is begun by nobody
+/// here ([`built_elsewhere`], spec 215).
 fn enforce_definition_pin(
     store: &dyn EventStore,
     criteria: &[String],
@@ -226,12 +227,34 @@ fn enforce_definition_pin(
         } => Err(format!(
             "run {run} drives the item {recorded:?}, not the item {current:?} this start drives, \
              so it refuses and did not adopt the run; start the run with its spec at the path the \
-             run recorded. The item {current:?} is at {base_tip}, in its tree {tree}: once \
-             nothing there is wanted, `git worktree remove {tree}` then `git branch -D {current}` \
-             remove them, and `git branch {current} {base_tip}` restores the item"
+             run recorded.{}",
+            item_left(&current, base_tip, tree)
         )
         .into()),
+        runscope::RunStart::BuiltElsewhere(other) => {
+            Err(built_elsewhere(&other, base_tip, tree).into())
+        }
     }
+}
+
+/// The refusal of a start that would begin a run of an item the live run `other` of another clone
+/// builds (spec 215), naming that run and what this start left of the item here ([`item_left`]).
+fn built_elsewhere(other: &runscope::BuiltElsewhere, base_tip: &str, tree: &str) -> String {
+    format!("{other}.{}", item_left(&other.item, base_tip, tree))
+}
+
+/// What a start that refuses once its item is anchored says it left: the item `item` at `base_tip` in
+/// its tree `tree`, with the commands that remove them and restore the item, since nothing is removed
+/// here; nothing with no repository, where `tree` is `""`.
+fn item_left(item: &str, base_tip: &str, tree: &str) -> String {
+    if tree.is_empty() {
+        return String::new();
+    }
+    format!(
+        " The item {item:?} is at {base_tip}, in its tree {tree}: once nothing there is wanted, \
+         `git worktree remove {tree}` then `git branch -D {item}` remove them, and `git branch \
+         {item} {base_tip}` restores the item"
+    )
 }
 
 /// EXACTLY ONE ROOT (spec 89, criterion 4): refuses BEFORE any scratch reclaim or scratch write
@@ -1398,7 +1421,7 @@ fn run_cli(
     }
     // `--fresh`: begin a NEW run before driving, so the conductor's own `ensure_started`
     // adopts this just-minted boundary instead of the (possibly wedged) latest run. See
-    // `runscope_store::start_fresh` - the evented restart for a terminal escalation on an
+    // `runscope_store::begin` - the evented restart for a terminal escalation on an
     // unchanged spec.
     let spec_root = review::spec_root(&cwd, &repo);
     let run = fresh_run_if_requested(
@@ -1797,7 +1820,8 @@ fn ended_held(command: &str, run: &str, hold: Option<&ledger::Hold>, ended: &str
 /// caller hands `critique`, naming its own command).
 /// When `--fresh` is set it appends a new pinned `RunStarted` for `criteria` so the run starts
 /// a clean slice even if the latest run already matches (which `ensure_started` would adopt),
-/// printing the new run id. It then enforces the definition pin ([`enforce_definition_pin`]):
+/// printing the new run id, and refuses where another clone's live run builds the item
+/// ([`built_elsewhere`]). It then enforces the definition pin ([`enforce_definition_pin`]):
 /// a drifted live-run definition HALTS loudly unless `--rebase-definition` records the
 /// supersession and continues, and a run whose recorded spec names another item is refused
 /// (spec 165). A fresh or unchanged run continues silently.
@@ -1813,8 +1837,8 @@ fn ended_held(command: &str, run: &str, hold: Option<&ledger::Hold>, ended: &str
 /// live re-resolution. Persisted only on a mint, exactly like `base`; `""` from a repo-less path
 /// leaves the checkin stage (which never runs without a real repo anyway) nothing to diff.
 ///
-/// `tree` is the item's tree that anchor answered, which the refusal of another item's run and
-/// the halt on drift name; `""` from a repo-less path, which drives no item.
+/// `tree` is the item's tree that anchor answered, which the refusals of another item's run and of
+/// an item built elsewhere and the halt on drift name; `""` from a repo-less path, which drives no item.
 ///
 /// `--adopt <run>` was checked before this ([`refuse_an_adoption_it_cannot_make`]). It returns the
 /// id of the run it began or adopted.
@@ -1843,14 +1867,15 @@ fn fresh_run_if_requested(
     critique.refuse_unless_clean(store, parsed.spec.as_deref(), criteria, parsed.fresh)?;
     let definition = definition_hash(&critique.project.to_string_lossy(), critique.helpers)?;
     if parsed.fresh {
-        let run = runscope_store::start_fresh(
+        let run = runscope_store::begin(
             store,
             criteria,
             &definition,
             base,
             base_tip,
             parsed.spec.as_deref().unwrap_or(""),
-        )?;
+        )?
+        .map_err(|other| built_elsewhere(&other, base_tip, tree))?;
         println!("rigger: --fresh: began a new run {run} (the prior run stays in the log)");
     }
     enforce_definition_pin(store, criteria, &definition, parsed, base, base_tip, tree)
