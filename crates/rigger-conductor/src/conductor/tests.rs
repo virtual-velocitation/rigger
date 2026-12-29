@@ -516,7 +516,7 @@ fn prior_criterion_unit_finds_a_prior_un_integrated_units_id() {
     // never integrated - it is the candidate regardless of the planner's slug.
     let events = vec![started_with_criterion("old-slug", "c1-aaa")];
     assert_eq!(
-        prior_criterion_unit(&events, "c1-aaa", "new-slug"),
+        prior_criterion_unit(&events, &events, "c1-aaa", "new-slug"),
         Some("old-slug".to_string())
     );
 }
@@ -531,7 +531,7 @@ fn prior_criterion_unit_never_returns_an_integrated_units_id_and_never_falls_bac
         integrated("solo-attempt"),
     ];
     assert_eq!(
-        prior_criterion_unit(&events, "c1-aaa", "new-slug"),
+        prior_criterion_unit(&events, &events, "c1-aaa", "new-slug"),
         None,
         "an integrated prior unit is never adopted"
     );
@@ -544,7 +544,7 @@ fn prior_criterion_unit_never_returns_an_integrated_units_id_and_never_falls_bac
     events.push(started_with_criterion("attempt-2", "c2-bbb"));
     events.push(integrated("attempt-2"));
     assert_eq!(
-        prior_criterion_unit(&events, "c2-bbb", "new-slug"),
+        prior_criterion_unit(&events, &events, "c2-bbb", "new-slug"),
         None,
         "must not fall back to the older non-integrated attempt-1 once attempt-2 (the latest) integrated"
     );
@@ -565,13 +565,13 @@ fn prior_criterion_unit_integration_of_one_criterion_never_masks_an_abandoned_si
         integrated("cleanup"),
     ];
     assert_eq!(
-        prior_criterion_unit(&events, "c1-aaa", "other-unit"),
+        prior_criterion_unit(&events, &events, "c1-aaa", "other-unit"),
         Some("cleanup".to_string()),
         "cleanup's abandoned c1-aaa attempt must still be adoptable - only its \
          c2-bbb attempt integrated"
     );
     assert_eq!(
-        prior_criterion_unit(&events, "c2-bbb", "other-unit"),
+        prior_criterion_unit(&events, &events, "c2-bbb", "other-unit"),
         None,
         "cleanup's c2-bbb attempt is the one that actually integrated"
     );
@@ -587,7 +587,7 @@ fn prior_criterion_unit_tie_break_prefers_the_most_recent_of_two_non_integrated_
         started_with_criterion("attempt-2", "c1-aaa"),
     ];
     assert_eq!(
-        prior_criterion_unit(&events, "c1-aaa", "new-slug"),
+        prior_criterion_unit(&events, &events, "c1-aaa", "new-slug"),
         Some("attempt-2".to_string()),
         "the more recent of two non-integrated prior attempts wins the tie-break"
     );
@@ -598,7 +598,10 @@ fn prior_criterion_unit_excludes_this_unit_itself() {
     // A unit's own (already-recorded) UnitStarted must never be read as a "prior"
     // unit to adopt from.
     let events = vec![started_with_criterion("new-slug", "c1-aaa")];
-    assert_eq!(prior_criterion_unit(&events, "c1-aaa", "new-slug"), None);
+    assert_eq!(
+        prior_criterion_unit(&events, &events, "c1-aaa", "new-slug"),
+        None
+    );
 }
 
 #[test]
@@ -612,8 +615,11 @@ fn prior_criterion_unit_ignores_a_different_criterion_and_an_empty_one() {
             serde_json::to_vec(&json!({"id": "legacy-unit"})).unwrap(),
         ),
     ];
-    assert_eq!(prior_criterion_unit(&events, "c1-aaa", "new-slug"), None);
-    assert_eq!(prior_criterion_unit(&events, "", "new-slug"), None);
+    assert_eq!(
+        prior_criterion_unit(&events, &events, "c1-aaa", "new-slug"),
+        None
+    );
+    assert_eq!(prior_criterion_unit(&events, &events, "", "new-slug"), None);
 }
 
 /// A compensation revert's `UnitFailed` (spec 12, unit 4): the exact shape
@@ -644,7 +650,7 @@ fn assert_prior_criterion_unit(
     why: &str,
 ) {
     assert_eq!(
-        prior_criterion_unit(events, criterion_id, unit),
+        prior_criterion_unit(events, crate::run::current_run(events), criterion_id, unit),
         expected.map(str::to_string),
         "{why}"
     );
@@ -703,6 +709,25 @@ crate::test_cases! {
             Some("attempt-1"),
             "a compensation-reverted integration must clear the exclusion so the genuine redo \
              can still adopt the reverted unit's branch",
+        );
+    /// A compensation reverts what its own run landed: one in another run, of another spec, whose
+    /// unit has the same name leaves the landed criterion closed to adoption.
+    prior_criterion_unit_another_runs_compensation_never_reopens_a_landed_criterion:
+        assert_prior_criterion_unit(
+            &[
+                recorded_by(OURS, "ours-0", &[run_on_spec("ours-0", OUR_SPEC)]),
+                recorded_by(OURS, "ours-0", &[started_with_criterion("attempt-1", "c1-aaa")]),
+                recorded_by(THEIRS, "theirs", &[run_on_spec("theirs", THEIR_SPEC)]),
+                recorded_by(THEIRS, "theirs", &[started_with_criterion("attempt-1", "c1-aaa")]),
+                recorded_by(OURS, "ours-0", &[integrated("attempt-1")]),
+                recorded_by(THEIRS, "theirs", &[compensated("attempt-1")]),
+                recorded_by(OURS, "ours-1", &[run_on_spec("ours-1", OUR_SPEC)]),
+            ]
+            .concat(),
+            "c1-aaa",
+            "new-slug",
+            None,
+            "another run's compensation of its own unit reverts nothing this one landed",
         );
     /// The control for the same fix: an ORDINARY `UnitFailed` (no META_COMPENSATED) must never
     /// be mistaken for a compensation revert - an integrated unit stays excluded from adoption
@@ -5349,6 +5374,434 @@ crate::test_cases! {
             lands: false,
             ..LANDS
         });
+}
+
+/// `events` as the clone at `clone` recorded them in its run `run`, the start of that run among them.
+fn recorded_by(clone: &str, run: &str, events: &[Event]) -> Vec<Event> {
+    let stamp = crate::run::stamp::Stamp::of_clone(clone, "host", None).of_run(run, &[]);
+    events.iter().map(|e| stamp.mark(e.clone())).collect()
+}
+
+/// The start of `run` on `spec`.
+fn run_on_spec(run: &str, spec: &str) -> Event {
+    let start = crate::run::RunStarted {
+        run: run.to_string(),
+        spec: spec.to_string(),
+        ..Default::default()
+    };
+    start.to_event().unwrap()
+}
+
+/// The clones the tables below are of: this one, and another sharing its record.
+const OURS: &str = "/work/ours";
+const THEIRS: &str = "/work/theirs";
+/// The spec this clone's runs are of, and one another clone's is.
+const OUR_SPEC: &str = "specs/7-ours.md";
+const THEIR_SPEC: &str = "specs/8-theirs.md";
+
+/// THE BRANCH A UNIT TAKES OVER IS ITS OWN CLONE'S: on a record another clone shares, this clone's
+/// earlier run left a unit's branch with work HEAD lacks, and its next run of the same spec starts
+/// `u-1` on the same criterion. Whatever the other clone recorded of a unit of the same name or
+/// criterion, before that run or since it started, the unit goes on with this clone's work: on its
+/// own branch when it has the name, adopted when it has another. Nothing of this clone's is set
+/// aside, and a start of the other clone's never decides which spec this run is of. Only the other
+/// clone's landing of the criterion on this run's branch ends that: older work is not adopted over it.
+#[test]
+fn a_unit_takes_over_its_own_clones_branch_whatever_another_clone_recorded() {
+    let cid = "c1-deadbeefcafefeed";
+    let started = |unit: &str| started_with_criterion(unit, cid);
+    let landed_at = |unit: &str, commit: &str| {
+        unit_event(ledger::TYPE_UNIT_INTEGRATED, unit, ("commit", commit))
+    };
+    let elsewhere = "deadbeefdeadbeefdeadbeefdeadbeefdeadbeef";
+    let adoption = adoption_status(
+        "u-1",
+        STATUS_ADOPTION_RECORDED,
+        cid,
+        "7-ours",
+        json!({"unit": "their-slug", "tip": elsewhere, "spec": "7-ours"}),
+    );
+    let mut quarantine = adoption_status(
+        "old-slug",
+        STATUS_BRANCH_QUARANTINED,
+        cid,
+        "7-ours",
+        json!(null),
+    );
+    let mut body: Value = serde_json::from_slice(&quarantine.data).unwrap();
+    body["quarantined_to"] = json!({"branch": "rigger/orphaned/theirs", "tip": elsewhere});
+    quarantine.data = serde_json::to_vec(&body).unwrap();
+    /// What becomes of this clone's earlier work.
+    #[derive(Clone, Copy, PartialEq, Debug)]
+    enum Work {
+        /// `u-1` goes on with it: its branch is at the work's tip.
+        TakenOver,
+        /// `u-1` starts off HEAD.
+        LeftAlone,
+    }
+    use Work::{LeftAlone, TakenOver};
+    // (the case, this clone's earlier unit, whether its branch still stands, the other clone's
+    // record before this run started and since, what becomes of the work)
+    type Row<'a> = (&'a str, &'a str, bool, Vec<Event>, Vec<Event>, Work);
+    let rows: Vec<Row> = vec![
+        (
+            "no other clone",
+            "old-slug",
+            true,
+            vec![],
+            vec![],
+            TakenOver,
+        ),
+        (
+            "a unit of the same name under another spec, since",
+            "u-1",
+            true,
+            vec![],
+            vec![
+                run_on_spec("theirs", THEIR_SPEC),
+                started_with_criterion("u-1", "c2-feedfacefeedface"),
+            ],
+            TakenOver,
+        ),
+        (
+            "a run of another spec, since",
+            "old-slug",
+            true,
+            vec![],
+            vec![run_on_spec("theirs", THEIR_SPEC)],
+            TakenOver,
+        ),
+        (
+            "a run of another spec that started before the earlier unit did",
+            "u-1",
+            true,
+            vec![run_on_spec("theirs", THEIR_SPEC)],
+            vec![],
+            TakenOver,
+        ),
+        (
+            "a later attempt at the criterion, left unfinished",
+            "old-slug",
+            true,
+            vec![run_on_spec("theirs", OUR_SPEC), started("their-slug")],
+            vec![],
+            TakenOver,
+        ),
+        (
+            "an adoption of its own by a unit of the same name",
+            "old-slug",
+            true,
+            vec![run_on_spec("theirs", OUR_SPEC), adoption],
+            vec![],
+            TakenOver,
+        ),
+        (
+            "a branch it set aside, of a unit named as the earlier one, whose own is gone",
+            "old-slug",
+            false,
+            vec![run_on_spec("theirs", OUR_SPEC), quarantine],
+            vec![],
+            LeftAlone,
+        ),
+        (
+            "a later attempt at the criterion, landed on a branch this clone does not hold",
+            "old-slug",
+            true,
+            vec![
+                run_on_spec("theirs", OUR_SPEC),
+                started("their-slug"),
+                landed_at("their-slug", elsewhere),
+            ],
+            vec![],
+            TakenOver,
+        ),
+        (
+            "a later attempt at the criterion, landed on this run's branch",
+            "old-slug",
+            true,
+            vec![
+                run_on_spec("theirs", OUR_SPEC),
+                started("their-slug"),
+                // (each row's repository is its own, so the commit is named by its tip)
+                landed_at("their-slug", "HEAD"),
+            ],
+            vec![],
+            LeftAlone,
+        ),
+    ];
+    for (case, earlier, stands, before, since, work) in rows {
+        let repo = temp_git_project_with_commit();
+        let at = repo.path().to_str().unwrap();
+        let branch = unit_branch(earlier);
+        let commit = ["commit-tree", "HEAD^{tree}", "-p", "HEAD", "-m", "work"];
+        let tip = git_out(at, &commit);
+        if stands {
+            git_ok(at, &["branch", &branch, &tip]);
+        }
+        let store = Store::open(":memory:").unwrap();
+        // The other clone's start stands before this clone's earlier unit started, so a reader by
+        // place takes that unit for the other run's.
+        let (their_start, their_rest) = before.split_at(before.len().min(1));
+        let log = [
+            recorded_by(OURS, "ours-0", &[run_on_spec("ours-0", OUR_SPEC)]),
+            recorded_by(THEIRS, "theirs", their_start),
+            recorded_by(OURS, "ours-0", &[started(earlier)]),
+            recorded_by(THEIRS, "theirs", their_rest),
+            recorded_by(OURS, "ours-1", &[run_on_spec("ours-1", OUR_SPEC)]),
+            recorded_by(THEIRS, "theirs", &since),
+        ]
+        .concat();
+        store.append(STREAM, ExpectedRevision::Any, &log).unwrap();
+        let driver = Stub::new();
+        let deps = Deps {
+            repo: at.to_string(),
+            ..stub_deps(&store, &driver, Vec::new())
+        };
+        let cfg = Config::default();
+        let mut ctx = RunCtx::for_test(&cfg, &deps);
+        ctx.run_id = "ours-1".to_string();
+        let stage = Stage {
+            name: "u-1".to_string(),
+            criterion_id: cid.to_string(),
+            ..Default::default()
+        };
+
+        let adopted = ctx.adopt_prior_criterion_branch(&stage).unwrap();
+
+        let expected = (work == TakenOver && earlier != "u-1")
+            .then(|| (earlier.to_string(), tip.clone(), "7-ours".to_string()));
+        assert_eq!(adopted, expected, "{case}: the earlier attempt adopted");
+        let mut left: Vec<String> = Vec::new();
+        if stands {
+            left.push(format!("{branch} {tip}"));
+        }
+        if expected.is_some() {
+            left.push(format!("rigger/u/u-1 {tip}"));
+        }
+        let format = "--format=%(refname:short) %(objectname)";
+        assert_eq!(
+            git_out(at, &["for-each-ref", format, "refs/heads/rigger/"]),
+            left.join("\n"),
+            "{case}: rigger's branches in this clone"
+        );
+    }
+}
+
+/// A CRITERION LANDED BY A RUN IS READ FROM THAT RUN'S OWN RECORDS: this clone's earlier run landed the
+/// criterion as `u-a-1`, and its next run of the same spec comes to `u-a` for it. Another clone's run
+/// of another spec, wherever its records stand between this clone's and whatever its units are named,
+/// neither hides that landing nor makes one. Each clone's latest attempt at the criterion decides for
+/// that clone alone: a later one of another clone's, unfinished or landed off this run's branch, hides
+/// no landing, and another clone's landing counts while its commit is on this run's branch.
+#[test]
+fn a_landed_criterion_is_read_from_the_records_of_the_run_that_landed_it() {
+    let cid = "c1-deadbeefcafefeed";
+    let repo = temp_git_project_with_commit();
+    let at = repo.path().to_str().unwrap();
+    let head = git_out(at, &["rev-parse", "HEAD"]);
+    let started = |unit: &str| started_with_criterion(unit, cid);
+    let landed_at = |unit: &str, commit: &str| {
+        unit_event(ledger::TYPE_UNIT_INTEGRATED, unit, ("commit", commit))
+    };
+    let landed = |unit: &str| landed_at(unit, &head);
+    let off_branch = git_out(
+        at,
+        &["commit-tree", "HEAD^{tree}", "-p", "HEAD", "-m", "theirs"],
+    );
+    let ours = |run: &str, events: &[Event]| recorded_by(OURS, run, events);
+    let theirs = |events: &[Event]| recorded_by(THEIRS, "theirs", events);
+    let ours_0 = || ours("ours-0", &[run_on_spec("ours-0", OUR_SPEC)]);
+    let ours_1 = || ours("ours-1", &[run_on_spec("ours-1", OUR_SPEC)]);
+    let their_run = || theirs(&[run_on_spec("theirs", THEIR_SPEC)]);
+    let ours_0_landed = || {
+        [
+            ours_0(),
+            ours("ours-0", &[started("u-a-1"), landed("u-a-1")]),
+        ]
+        .concat()
+    };
+    let their_attempt = || theirs(&[run_on_spec("theirs", OUR_SPEC), started("their-slug")]);
+    let their_landing = || [their_attempt(), theirs(&[landed("their-slug")])].concat();
+    // An attempt of a second run of the same spec that never ends.
+    let unfinished = |clone: &str, run: &str| {
+        recorded_by(clone, run, &[run_on_spec(run, OUR_SPEC), started("u-a-2")])
+    };
+    // What `ours_0_landed` recorded, by a run from before the stamps.
+    let unstamped_landed = || {
+        vec![
+            run_on_spec("before", OUR_SPEC),
+            started("u-a-1"),
+            landed("u-a-1"),
+        ]
+    };
+    // (the case, the record, the unit and the run `u-a` lands on, none where it is built)
+    type Row<'a> = (&'a str, Vec<Vec<Event>>, Option<(&'a str, &'a str)>);
+    let rows: [Row; 15] = [
+        (
+            "no other clone",
+            vec![
+                ours_0(),
+                ours("ours-0", &[started("u-a-1"), landed("u-a-1")]),
+                ours_1(),
+            ],
+            Some(("u-a-1", "ours-0")),
+        ),
+        (
+            "another run started before the unit did",
+            vec![
+                ours_0(),
+                their_run(),
+                ours("ours-0", &[started("u-a-1"), landed("u-a-1")]),
+                ours_1(),
+            ],
+            Some(("u-a-1", "ours-0")),
+        ),
+        (
+            "another run's unit of the same name started before this one landed",
+            vec![
+                ours_0(),
+                ours("ours-0", &[started("u-a-1")]),
+                their_run(),
+                theirs(&[started("u-a-1")]),
+                ours("ours-0", &[landed("u-a-1")]),
+                ours_1(),
+            ],
+            Some(("u-a-1", "ours-0")),
+        ),
+        (
+            "another run has started since, and a unit of this one's name in it",
+            vec![
+                ours_0(),
+                ours("ours-0", &[started("u-a-1"), landed("u-a-1")]),
+                ours_1(),
+                their_run(),
+                theirs(&[started("u-a")]),
+            ],
+            Some(("u-a-1", "ours-0")),
+        ),
+        (
+            "another run's unit of the same name landed, and this one's never did",
+            vec![
+                ours_0(),
+                their_run(),
+                theirs(&[started("u-a-1")]),
+                ours("ours-0", &[started("u-a-1")]),
+                theirs(&[landed("u-a-1")]),
+                ours_1(),
+            ],
+            None,
+        ),
+        (
+            "another clone's run of this spec landed it",
+            vec![
+                theirs(&[
+                    run_on_spec("theirs", OUR_SPEC),
+                    started("their-slug"),
+                    landed("their-slug"),
+                ]),
+                ours_1(),
+            ],
+            Some(("their-slug", "theirs")),
+        ),
+        (
+            "another clone's later attempt at it, left unfinished",
+            vec![ours_0_landed(), their_attempt(), ours_1()],
+            Some(("u-a-1", "ours-0")),
+        ),
+        (
+            "another clone's later landing of it, off this run's branch",
+            vec![
+                ours_0_landed(),
+                their_attempt(),
+                theirs(&[landed_at("their-slug", &off_branch)]),
+                ours_1(),
+            ],
+            Some(("u-a-1", "ours-0")),
+        ),
+        (
+            "another clone's later attempt at it, left unfinished for a run of another spec",
+            vec![
+                ours_0_landed(),
+                their_attempt(),
+                recorded_by(
+                    THEIRS,
+                    "theirs-1",
+                    &[run_on_spec("theirs-1", THEIR_SPEC), started("their-other")],
+                ),
+                ours_1(),
+            ],
+            Some(("u-a-1", "ours-0")),
+        ),
+        (
+            "another clone's later landing of it, on this run's branch too",
+            vec![ours_0_landed(), their_landing(), ours_1()],
+            Some(("their-slug", "theirs")),
+        ),
+        (
+            "another clone's landing before this clone's own attempt, left unfinished",
+            vec![their_landing(), unfinished(OURS, "ours-0"), ours_1()],
+            Some(("their-slug", "theirs")),
+        ),
+        (
+            "this clone's own later attempt, left unfinished",
+            vec![ours_0_landed(), unfinished(OURS, "ours-00"), ours_1()],
+            None,
+        ),
+        (
+            "another clone's landing, and its own later attempt left unfinished",
+            vec![their_landing(), unfinished(THEIRS, "theirs-1"), ours_1()],
+            None,
+        ),
+        (
+            "a landing from before the stamps, and another clone's later attempt left unfinished",
+            vec![unstamped_landed(), their_attempt(), ours_1()],
+            Some(("u-a-1", "before")),
+        ),
+        (
+            "a landing from before the stamps, and this clone's later attempt left unfinished",
+            vec![unstamped_landed(), unfinished(OURS, "ours-0"), ours_1()],
+            None,
+        ),
+    ];
+    for (case, record, from) in rows {
+        let store = Store::open(":memory:").unwrap();
+        let log = record.concat();
+        store.append(STREAM, ExpectedRevision::Any, &log).unwrap();
+        let driver = Stub::new();
+        let deps = Deps {
+            repo: at.to_string(),
+            ..stub_deps(&store, &driver, Vec::new())
+        };
+        let cfg = Config::default();
+        let mut ctx = RunCtx::for_test(&cfg, &deps);
+        ctx.run_id = "ours-1".to_string();
+        let stage = Stage {
+            name: "u-a".to_string(),
+            criterion_id: cid.to_string(),
+            ..Default::default()
+        };
+
+        let lands = ctx.land_if_landed(&stage, &mut None).unwrap();
+
+        let events = store.read_stream(STREAM, 0, Direction::Forward).unwrap();
+        let recorded: Vec<(String, Value)> = events[log.len()..]
+            .iter()
+            .map(|e| (e.type_.clone(), serde_json::from_slice(&e.data).unwrap()))
+            .map(|(type_, body): (String, Value)| (type_, body["landed_from"].clone()))
+            .collect();
+        let expected = from.map(|(unit, run)| {
+            let landed_from = json!({"unit": unit, "run": run, "spec": OUR_SPEC, "commit": head});
+            vec![
+                (ledger::TYPE_UNIT_STARTED.to_string(), Value::Null),
+                (ledger::TYPE_UNIT_INTEGRATED.to_string(), landed_from),
+            ]
+        });
+        assert_eq!(
+            (lands, recorded),
+            (from.is_some(), expected.unwrap_or_default()),
+            "{case}"
+        );
+    }
 }
 
 /// Two planner proposals for `criterion` - `u-ep1` from an earlier episode, then `u-ep2` from

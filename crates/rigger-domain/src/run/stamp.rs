@@ -126,6 +126,12 @@ pub fn clone_of(record: &Event) -> Option<(&str, &str)> {
     Some((said(META_CLONE)?, said(META_HOST).unwrap_or_default()))
 }
 
+/// Whether `record` is of the clone `clone` names by its path and its host: it names that clone, or
+/// none, from before the stamps, when a record was every clone's own.
+pub fn is_from(record: &Event, clone: (&str, &str)) -> bool {
+    clone_of(record).is_none_or(|made_by| made_by == clone)
+}
+
 /// `event` saying it is whose `record` is, under each of [`STAMPS`] `record` carries: how a process
 /// records what it does to a run or a launch it did not begin.
 pub fn marked_as(record: &Event, event: Event) -> Event {
@@ -163,6 +169,22 @@ mod tests {
         ];
         for (meta, clone) in rows {
             assert_eq!(clone_of(&event("Any", meta)), clone, "{meta:?}");
+        }
+    }
+
+    /// GIVEN a clone, WHEN a record is asked whether it is of that clone, THEN one naming its path on
+    /// its host is, one naming either otherwise is not, and one naming no clone is.
+    #[test]
+    fn a_record_is_of_the_clone_it_names_and_one_naming_none_is_of_every_clone() {
+        let rows = [
+            (vec![(META_CLONE, "/work/a"), (META_HOST, "host-a")], true),
+            (vec![(META_CLONE, "/work/b"), (META_HOST, "host-a")], false),
+            (vec![(META_CLONE, "/work/a"), (META_HOST, "host-b")], false),
+            (vec![(META_RUN_ID, "run-a")], true),
+        ];
+        for (meta, is) in rows {
+            let record = event("Any", &meta);
+            assert_eq!(is_from(&record, engine().clone_id()), is, "{meta:?}");
         }
     }
 

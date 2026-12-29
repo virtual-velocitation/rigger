@@ -7,7 +7,7 @@
 
 use std::collections::BTreeSet;
 
-use super::stamp::{clone_of, Stamp, META_CLONE};
+use super::stamp::{clone_of, is_from, Stamp, META_CLONE};
 use super::{windows, RunStarted, META_RUN_ID, TYPE_RUN_STARTED};
 use crate::eventstore::{Event, Position};
 use crate::ledger::RunState;
@@ -31,20 +31,29 @@ pub(super) fn said_run(record: &Event) -> Option<Option<&str>> {
 /// The start of the own run of the clone `clone` names, live or not: the newest start on the record
 /// where that names no clone, else the newest this clone made; `None` for a clone that started none.
 pub fn own_run<'e>(events: &'e [Event], clone: &Stamp) -> Option<&'e Event> {
-    let own = |start: &&Event| clone_of(start).is_none_or(|made_by| made_by == clone.clone_id());
+    let own = |start: &&Event| is_from(start, clone.clone_id());
     last_starts(events).into_iter().rfind(own)
+}
+
+/// The records of the run `run` among `events` ([`run_of_each`]), in their order, wherever another
+/// run's stand between them. A start that does not decode is left out: it says nothing of the run it
+/// stands in, and a reader of that run's start would find it in place of the run's own.
+pub fn records_of(events: &[Event], run: &str) -> Vec<Event> {
+    let of_each = events.iter().zip(run_of_each(events));
+    let its = of_each.filter(|(e, of)| {
+        of.as_deref() == Some(run) && (e.type_ != TYPE_RUN_STARTED || started_run(e).is_some())
+    });
+    its.map(|(e, _)| e.clone()).collect()
 }
 
 /// The records of the own run ([`own_run`]) of the clone `clone` names, or every one of `events` where
 /// no run has started.
 pub fn own_records(events: &[Event], clone: &Stamp) -> Vec<Event> {
-    let own = own_run(events, clone).and_then(started_run);
-    if own.is_none() && events.iter().any(|e| e.type_ == TYPE_RUN_STARTED) {
-        return Vec::new();
+    match own_run(events, clone).and_then(started_run) {
+        Some(run) => records_of(events, &run),
+        None if events.iter().any(|e| e.type_ == TYPE_RUN_STARTED) => Vec::new(),
+        None => events.to_vec(),
     }
-    let of_each = events.iter().zip(run_of_each(events));
-    let its = of_each.filter(|(_, run)| own.is_none() || *run == own);
-    its.map(|(e, _)| e.clone()).collect()
 }
 
 /// The starts of the live runs, in log order: each the last of its clone, its run not proved done and
@@ -392,6 +401,11 @@ mod tests {
             landed,
         ];
         assert_eq!(own_records(&log, &at(A)), ours);
+        assert_eq!(records_of(&log, "a-2"), ours);
+        assert_eq!(records_of(&log, "c-1"), []);
+        let (old, note) = (old_start("old"), u1("Any"));
+        let unread = [old.clone(), ev("RunStarted", "not a start"), note.clone()];
+        assert_eq!(records_of(&unread, "old"), [old, note]);
         assert_eq!(own_records(&log, &at("/work/c")), []);
         let before_any = [u1("UnitStarted"), u1("UnitIntegrated")];
         assert_eq!(own_records(&before_any, &at(A)), before_any);
