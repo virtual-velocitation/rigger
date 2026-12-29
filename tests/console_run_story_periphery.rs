@@ -32,10 +32,14 @@ use std::time::{SystemTime, UNIX_EPOCH};
 const STORY: &str = "/api/console/run/story";
 
 /// Two runs, oldest first: the first with a record of each kind `rigger reset --runs` moves among
-/// those its story is told from, and with some it leaves.
+/// those its story is told from, its plan with a step the run plans in, which is no piece of it, and
+/// with some it leaves.
 const SEED: [(&str, &str); 10] = [
     (TYPE_RUN_STARTED, r#"{"run":"r1","spec":"specs/1-a.md"}"#),
-    ("DagRecorded", r#"{"units":["u1"]}"#),
+    (
+        "DagRecorded",
+        r#"{"units":["plan","u1"],"planning":["plan"]}"#,
+    ),
     ("UnitStarted", r#"{"id":"u1"}"#),
     ("GateVerdict", r#"{"gate":"test","pass":false}"#),
     ("RunHeld", r#"{"by":"operator","cause":"operator"}"#),
