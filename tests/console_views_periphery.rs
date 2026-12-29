@@ -90,7 +90,7 @@ fn each_view_is_one_file_and_the_page_holds_the_seven_in_the_order_of_the_tabs()
 /// its start, on being shown, on the position moving, on the selection changing and on an event
 /// being recorded, and what its request fails with, each with its reason. Through all of it another
 /// view is shown and told what it follows, the slider moves and the palette runs a command; and
-/// each failure but the start's goes when that same notice next runs whole.
+/// each failure but the start's goes when the act that failed next runs whole.
 #[test]
 fn a_view_that_fails_says_why_in_its_own_place_and_the_rest_of_the_page_goes_on() {
     let faults = r#"
@@ -200,10 +200,70 @@ fn a_view_failing_at_every_notice_stops_no_replay_and_no_recovery_of_the_stream(
         same([source !== closed, source.url], [true, "/api/console/stream?since=5"], "a closed stream is opened anew");
         cursor("LIVE . event 5/5", "at what the store holds");
         push("UnitStarted"); cursor("LIVE . event 6/6", "and moves the page"); await settle();
-        same(failures("theater"), Array(3).fill("This view failed: Error: always"), "shown, moved and recorded");
+        same(failures("theater"), ["This view failed: Error: always"], "the one act that fails says so once");
     "#;
     let claim = "a view that always fails stops no replay and no stream";
     drive_this_page(&page, "#/theater", "UTC", true, drive, claim);
+}
+
+/// ONE ACT, ONE FAILURE: an act a view gives to several notices, and to several types of event, says
+/// its failure once, and the next of any of them to run it whole takes that failure away.
+#[test]
+fn an_act_given_to_several_notices_says_one_failure_until_any_of_them_runs_it_whole() {
+    let load = r#"
+    const load = function(){ return window.down ? Promise.reject(new TypeError("Failed to fetch")) : Promise.resolve(); };
+    window.down = true;
+    page.onShown(load); page.onMoved(load); page.onSelected(load); page.onRecorded(["UnitStarted", "UnitFailed"], load);
+    "#;
+    let page = with_a_script_in(&served_console_body(), &["theater"], load);
+    let drive = r##"
+        const down = function(){ window.down = true; tab("theater"); slide(1); push("UnitStarted"); push("UnitFailed"); };
+        const said = function(want, when){ same(failures("theater"), want, when); };
+        await settle();
+        for (const [when, notice] of [
+          ["shown", function(){ tab("theater"); }],
+          ["moved", function(){ slide(5); }],
+          ["selected", function(){ location.hash = "#/theater/" + location.hash.length + "?at=1"; }],
+          ["the first type recorded", function(){ push("UnitStarted"); }],
+          ["the second type recorded", function(){ push("UnitFailed"); }],
+        ]) {
+          down(); await settle(); said(["This view failed: TypeError: Failed to fetch"], "failed before " + when);
+          window.down = false; notice(); await settle(); said([], when);
+        }
+    "##;
+    let claim = "one act says one failure";
+    drive_this_page(&page, "#/theater", "UTC", true, drive, claim);
+}
+
+/// WHAT THE ADDRESS NAMES IS ONE THING HOWEVER IT WAS OPENED: a courtroom or an agent the palette
+/// opens gives its view the selection its address gives when it is followed, so following that
+/// address to another moment changes no selection.
+#[test]
+fn a_selection_is_the_same_from_the_palette_and_from_its_address() {
+    let page = with_a_script_in(&served_console_body(), &["court", "agents"], WITNESS);
+    for (kind, view, id, selection) in [
+        ("courtroom", "court", "u-x", json!(["u-x"])),
+        (
+            "agent",
+            "agents",
+            "u-x/implementer#0",
+            json!(["u-x", "implementer#0"]),
+        ),
+    ] {
+        let command = json!({"kind": kind, "id": id, "label": id});
+        let drive = format!(
+            r##"{TOLD}
+            CORE.palette_commands = function(){{ return {{ commands: [{command}] }}; }};
+            await settle(); pick();
+            told([["{view}", "shown", 5, true, {selection}]], "opened by the palette");
+            same(location.hash, "#/{view}/{id}", "its address");
+            location.hash += "?at=1"; await settle();
+            told([["{view}", "moved", 1, false, {selection}]], "its address followed");
+            "##
+        );
+        let claim = format!("one selection for the {kind} {id}");
+        drive_this_page(&page, "#/plan", "UTC", true, &drive, &claim);
+    }
 }
 
 /// WHAT IS SAID IS OF THE LATEST NOTICE: a request that ends after a newer one of the same notice
