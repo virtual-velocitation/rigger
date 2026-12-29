@@ -14,9 +14,8 @@ use super::{
     Appended, Direction, Error, Event, EventBatchSink, EventStore, ExpectedRevision, Filter,
     GroupHead, Position, Revision, Subscription, TypeSelection,
 };
-use rigger_domain::run::read::read_live_run_of;
 use rigger_domain::run::stamp::Stamp;
-use rigger_domain::run::{META_RUN_ID, STREAM};
+use rigger_domain::run::META_RUN_ID;
 
 /// Namespaced wraps an EventStore so all of its data is scoped to one project.
 pub struct Namespaced<'a> {
@@ -24,10 +23,13 @@ pub struct Namespaced<'a> {
     project: String,
     /// Whose the events appended through this store are, `None` where nobody is named.
     stamp: Option<Stamp>,
-    /// Whether they are made at a terminal of the clone `stamp` names
+    /// How the run live in the clone `stamp` names is read, `None` but at a terminal
     /// ([`Namespaced::at_a_terminal`]).
-    at_a_terminal: bool,
+    live_run: Option<ReadLiveRun>,
 }
+
+/// The read of the run live in the clone a stamp names, `None` where none is.
+type ReadLiveRun = fn(&dyn EventStore, &Stamp) -> Result<Option<String>, Error>;
 
 /// The store a [`Namespaced`] scopes: borrowed for the wrapper's life ([`Namespaced::new`]), or
 /// held by it ([`Namespaced::owning`]).
@@ -69,7 +71,7 @@ impl<'a> Namespaced<'a> {
             inner,
             project: project.to_string(),
             stamp: None,
-            at_a_terminal: false,
+            live_run: None,
         }
     }
 
@@ -83,12 +85,15 @@ impl<'a> Namespaced<'a> {
 
     /// This store for a person at a terminal of the clone `clone` names (spec 215): every event
     /// appended through it is marked with `clone` and, where its writer named no run, with the run
-    /// live in that clone as the append is made, none where none is ([`read_live_run_of`]). It is read
-    /// again at each append, so a compare-and-append sent back by a run that started or was done
-    /// behind its read names the run its event lands on.
+    /// live in that clone as the append is made, none where none is
+    /// ([`rigger_domain::run::read::read_live_run_of`]). It is read again at each append, so a
+    /// compare-and-append sent back by a run that started or was done behind its read names the run
+    /// its event lands on.
+    #[cfg(any(feature = "store", not(feature = "core")))]
     pub fn at_a_terminal(self, clone: Stamp) -> Self {
+        use rigger_domain::run::{read::read_live_run_of, STREAM};
         Namespaced {
-            at_a_terminal: true,
+            live_run: Some(|store, clone| read_live_run_of(store, STREAM, clone)),
             ..self.stamped(Some(clone))
         }
     }
@@ -97,9 +102,9 @@ impl<'a> Namespaced<'a> {
     /// each of them names its own.
     fn stamp_of(&self, events: &[Event]) -> Result<Option<Stamp>, Error> {
         let named = |event: &Event| event.meta.contains_key(META_RUN_ID);
-        let live = match &self.stamp {
-            Some(clone) if self.at_a_terminal && !events.iter().all(named) => {
-                read_live_run_of(self, STREAM, clone)?.map(|run| clone.of_run(&run, &[]))
+        let live = match (&self.stamp, self.live_run) {
+            (Some(clone), Some(live_run)) if !events.iter().all(named) => {
+                live_run(self, clone)?.map(|run| clone.of_run(&run, &[]))
             }
             _ => None,
         };
