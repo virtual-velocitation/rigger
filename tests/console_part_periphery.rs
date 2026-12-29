@@ -1,9 +1,10 @@
 //! Periphery tests for spec 303: a part of the project's code opens at the address of its id, in the
 //! console's Knowledge view. The built binary's dash is asked for parts over a real project whose
-//! graph was built, not built, and cannot be compared or read; a part's users and its hub mark are
-//! held against what `rigger graph --lookup` prints; the route is proven to read the part alone; and
-//! the served page's own script is run under node, over a stand-in browser built from the served
-//! markup, for what a person reads of a part, which address leads to it, and when the page asks.
+//! graph was built, not built, and cannot be compared or read; a part's users, its hub mark and the
+//! tests that refer to it are held against what `rigger graph --lookup` prints; the route is proven
+//! to read the part alone; and the served page's own script is run under node, over a stand-in
+//! browser built from the served markup, for what a person reads of a part, which address leads to
+//! it, and when the page asks.
 
 use crate::common;
 use crate::console_page::{dash_over, drive_page, json_at};
@@ -197,27 +198,50 @@ fn the_built_dash_answers_a_part_by_its_id() {
     );
 }
 
-/// The entries `rigger graph --lookup` prints of what refers to `id`, each its site and whether it
-/// is marked `?`, less the part itself, each site once and marked only when no entry of it is not.
-fn looked_up(root: &Path, term: &str, id: &str) -> Vec<(String, bool)> {
-    let printed = run_rigger_ok(root, &["graph", "--lookup", term]);
+/// One entry `rigger graph --lookup` prints of what refers to a part: the site's id, its
+/// `file:line`, whether it is marked as test code and whether it is marked `?`.
+struct Entry {
+    site: String,
+    at: String,
+    test: bool,
+    unsure: bool,
+}
+
+/// The entries `rigger graph --lookup <term>`, asked with `tests` as its tests filter, prints of
+/// what refers to `id`.
+fn entries(root: &Path, term: &str, tests: &str, id: &str) -> Vec<Entry> {
+    let printed = run_rigger_ok(root, &["graph", "--lookup", term, "--tests", tests]);
     let of_id = (printed.lines())
         .skip_while(|line| !(line.starts_with("- ") && line.contains(&format!(" {id} ("))))
         .skip(1)
         .take_while(|line| line.starts_with("  "));
-    let mut sites = std::collections::BTreeMap::new();
+    let mut found = Vec::new();
     for line in of_id {
         let of_label = |(_, label): &(_, &str)| line.strip_prefix(&format!("  {label}: "));
-        let Some(entries) = REFERRER_LABELS.iter().find_map(of_label) else {
+        let Some(listed) = REFERRER_LABELS.iter().find_map(of_label) else {
             continue; // the comment's first line
         };
-        for entry in entries.split("; ") {
-            // `<file>:<line> <site> (<kind>)[ ?]`
-            let (_, site) = entry.split_once(' ').unwrap();
+        for entry in listed.split("; ") {
+            // `<file>:<line> <site> (<kind>)[ [test]][ ?]`
+            let (at, site) = entry.split_once(' ').unwrap();
             let (site, rest) = site.rsplit_once(" (").unwrap();
-            let unsure = sites.entry(site.to_string()).or_insert(true);
-            *unsure &= rest.ends_with(" ?");
+            found.push(Entry {
+                site: site.to_string(),
+                at: at.to_string(),
+                test: rest.contains(" [test]"),
+                unsure: rest.ends_with(" ?"),
+            });
         }
+    }
+    found
+}
+
+/// What `rigger graph --lookup` prints that uses `id`, less the part itself and the tests: each site
+/// once, and whether it is marked `?`, which it is only when no entry of it is not.
+fn looked_up(root: &Path, term: &str, id: &str) -> Vec<(String, bool)> {
+    let mut sites = std::collections::BTreeMap::new();
+    for entry in entries(root, term, "exclude", id) {
+        *sites.entry(entry.site).or_insert(true) &= entry.unsure;
     }
     sites.remove(id);
     sites.into_iter().collect()
@@ -275,6 +299,165 @@ fn a_parts_users_and_its_hub_mark_are_those_the_lookup_prints() {
                 "{user} uses {id}"
             );
         }
+    }
+}
+
+/// THE TESTS THAT REFER TO A PART ARE THOSE THE LOOKUP PRINTS OF IT, each with where it does: a test
+/// that reads a constant, names a type or reads a field refers to it as one that calls a function
+/// does, and what no test refers to lists none.
+#[cfg(feature = "symbols")]
+#[test]
+fn the_tests_that_refer_to_a_part_are_those_the_lookup_prints() {
+    let project = temp_project();
+    let root = project.path();
+    let files = [
+        (
+            "src/lib.rs",
+            "pub const LIMIT: usize = 3;\n\
+             pub const SPARE: usize = 4;\n\
+             pub struct Canvas {\n\
+             \x20   pub width: usize,\n\
+             }\n\
+             pub fn area() -> usize {\n\
+             \x20   LIMIT + SPARE\n\
+             }\n\
+             #[cfg(test)]\n\
+             mod tests {\n\
+             \x20   #[test]\n\
+             \x20   fn it_reads() {\n\
+             \x20       let read = super::LIMIT;\n\
+             \x20       super::area();\n\
+             \x20   }\n\
+             }\n",
+        ),
+        (
+            "tests/it.rs",
+            "#[test]\n\
+             fn whole() {\n\
+             \x20   let drawn: made::Canvas = made::blank;\n\
+             \x20   let wide = drawn.width;\n\
+             \x20   made::area();\n\
+             }\n",
+        ),
+    ];
+    write_files(root, &files);
+    git_commit_all(root, "source");
+    run_rigger_ok(root, &["graph", "build"]);
+    let state = tempfile::tempdir().unwrap();
+    let (_dash, served) = dash_over(root, state.path());
+
+    let (reads, whole) = ("src/lib.rs::tests::it_reads", "tests/it.rs::whole");
+    // (the part, the name the lookup is asked for, each test that refers to it and where)
+    let rows: [(&str, &str, &[(&str, &str)]); 5] = [
+        (
+            "src/lib.rs::area",
+            "area",
+            &[(reads, "src/lib.rs:14"), (whole, "tests/it.rs:5")],
+        ),
+        ("src/lib.rs::LIMIT", "LIMIT", &[(reads, "src/lib.rs:13")]),
+        ("src/lib.rs::Canvas", "Canvas", &[(whole, "tests/it.rs:3")]),
+        (
+            "src/lib.rs::Canvas.width",
+            "width",
+            &[(whole, "tests/it.rs:4")],
+        ),
+        ("src/lib.rs::SPARE", "SPARE", &[]),
+    ];
+    let mut wrong = Vec::new();
+    for (id, term, want) in rows {
+        let want: Vec<(String, String)> = (want.iter())
+            .map(|(test, at)| (test.to_string(), at.to_string()))
+            .collect();
+        let printed: Vec<(String, String)> = (entries(root, term, "include", id).into_iter())
+            .filter(|entry| entry.test && !entry.unsure)
+            .map(|entry| (entry.site, entry.at))
+            .collect();
+        assert_eq!(printed, want, "{id}: the lookup");
+        let tests = part_at(&served, id)["tests"].clone();
+        let mut shown: Vec<(String, String)> = (tests["shown"].as_array().unwrap().iter())
+            .map(|entry| ["test", "at"].map(|key| entry[key].as_str().unwrap().to_string()))
+            .map(|[test, at]| (test, at))
+            .collect();
+        shown.sort();
+        if (&tests["total"], &shown) != (&json!(want.len()), &want) {
+            wrong.push(format!("{id}: want {want:?}, its page lists {tests}"));
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+/// ITS GROUP AND ITS CONCEPTS ARE THE BUILT GRAPH'S, and each concept leads on: a definition says the
+/// group and the concept it is in by their names, one no document names says no concept, the concept
+/// opens on the document and the code that make it up, and a file on what it holds.
+#[cfg(feature = "symbols")]
+#[test]
+fn a_part_s_group_and_concepts_are_those_the_built_graph_gives_it() {
+    let project = temp_project();
+    let root = project.path();
+    let files = [
+        (
+            "docs/run-design.md",
+            "# How it runs\n\nThe code is `src/a.rs`, and `src/a.rs::run` starts it.\n",
+        ),
+        (
+            "src/a.rs",
+            "//! The runner.\npub struct Kind;\npub fn run() {\n    help();\n}\n",
+        ),
+        ("src/b.rs", "pub fn help() {}\n"),
+    ];
+    write_files(root, &files);
+    git_commit_all(root, "source");
+    run_rigger_ok(root, &["graph", "build"]);
+    let state = tempfile::tempdir().unwrap();
+    let (_dash, served) = dash_over(root, state.path());
+
+    let list = |shown: &[Value]| json!({"total": shown.len(), "shown": shown});
+    let runs = || list(&[json!({"id": "concept/1/0", "label": "How it runs"})]);
+    let part = |id: &str, kind: &str| json!({"id": id, "kind": kind, "test": false});
+    // (the part, its name, kind, file, group, concepts and what it holds)
+    let rows = [
+        (
+            "src/a.rs::run",
+            json!(["run", "function", "src/a.rs", "run", runs(), null]),
+        ),
+        (
+            "src/b.rs::help",
+            json!(["help", "function", "src/b.rs", "run", list(&[]), null]),
+        ),
+        (
+            "concept/1/0",
+            json!([
+                "How it runs",
+                "concept",
+                null,
+                null,
+                list(&[]),
+                list(&[
+                    part("docs/run-design.md", "design-doc"),
+                    part("src/a.rs", "file"),
+                    part("src/a.rs::run", "function"),
+                ]),
+            ]),
+        ),
+        (
+            "src/a.rs",
+            json!([
+                "src/a.rs",
+                "file",
+                "src/a.rs",
+                "src/a.rs",
+                runs(),
+                list(&[
+                    part("src/a.rs::Kind", "type"),
+                    part("src/a.rs::run", "function")
+                ]),
+            ]),
+        ),
+    ];
+    for (id, want) in rows {
+        let read = part_at(&served, id);
+        let said = ["name", "kind", "file", "group", "concepts", "holds"].map(|key| &read[key]);
+        assert_eq!(json!(said), want, "{id}");
     }
 }
 
