@@ -304,7 +304,7 @@ fn store_advisories(
     // A store-read failure just skips the advisory (never fails validate); git refusing inside a
     // repository fails it, as it does every advisory above.
     let identity = loc.identity_in(site)?;
-    let (events_db, graph_db) = (loc.file("events.db"), loc.file("graph.db"));
+    let (events_db, graph_db) = (loc.record(), loc.file("graph.db"));
     if let Ok(drift) = read_model_drift(&events_db, &identity) {
         if let Some(advisory) = model_drift_advisory(&drift) {
             eprintln!("{advisory}");
@@ -840,14 +840,14 @@ fn read_run_units_or_why(
     // The store `loc` is the one every reader resolves ([`store_to_read_in`]): for sqlite a local
     // file whose absence means no run ever happened => no live units; for the server backend the
     // shared [`server_store_location`], identity bound to the main repo root.
-    if sel.log_absent(&loc.file("events.db")) {
+    if sel.log_absent(&loc.record()) {
         return Ok(Ok(RunUnits::default()));
     }
     // A store-ACCESS miss (an unreachable configured server, a corrupt local log) degrades to no
     // live units - best-effort, distinct from the selection FAILURE surfaced above: the store WAS
     // resolved, it just cannot be reached, so the residue scan stays warning-only rather than
     // failing validate on a transient outage.
-    let backend = match resolve_store(sel, &loc.file("events.db")) {
+    let backend = match resolve_store(sel, &loc.record()) {
         Ok(backend) => backend,
         Err(e) => return Ok(Err(format!("the run log cannot be opened: {e}"))),
     };
@@ -905,7 +905,6 @@ pub(super) fn measure_footprint(
     workdir: &str,
 ) -> Result<(Vec<FootprintCategory>, Option<String>), Box<dyn std::error::Error>> {
     let repo = loc.repo_root();
-    let rigger_dir = loc.absolute_dir();
     let scratch = PathBuf::from(rigger::worktree::scratch_root_path_from_env(&repo, workdir));
     let (run_units, liveness_unknown) = match read_run_units_or_why(loc, selection)? {
         Ok(units) => (units, None),
@@ -913,7 +912,7 @@ pub(super) fn measure_footprint(
     };
     let slugs = live_slugs(&run_units.live_branches);
     let categories = footprint_report(
-        &rigger_dir,
+        loc,
         &scratch,
         &slugs,
         &run_units.dead_slugs,

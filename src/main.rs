@@ -270,7 +270,8 @@ agent, what it is doing (latest progress),\n                              \
 its heartbeat age, and how long since its last store event\n                              \
 (the blackout). --json prints the dash machine shape;\n                              \
 --line prints only the one-line statusline (the same line\n                              \
-`rigger setup` registers as the editor's status bar)\n  \
+`rigger setup` registers as the editor's status bar), with\n                              \
+the record a clone set to another than its own reads\n  \
 rigger dash [--port <n>]    serve the read-only observability page on 127.0.0.1\n                              \
 (default port 7420) with live past/present/future views;\n                              \
 --export <path> writes the equivalent static snapshot\n  \
@@ -451,7 +452,8 @@ rigger help [<command>]     print this text, or given a command, only its entry:
 one `rigger <command> --help` prints for each command\n                              \
 whose arguments are its own flags\n\n\
 run options:\n  \
---eventstore <sqlite|kurrentdb>  sqlite (default): embedded file in .rigger/;\n                                   \
+--eventstore <sqlite|kurrentdb>  sqlite (default): embedded file in .rigger/,\n                                   \
+or the one .rigger/store.conn names (`sqlite:<path>`);\n                                   \
 kurrentdb: shared server backend, always available\n  \
 --conn <url>                     KurrentDB connection url (or set KURRENTDB_CONN)\n  \
 --fresh                          begin a NEW run even if this clone's latest run matches\n                                   \
@@ -480,7 +482,8 @@ no relaunch is owed. Takes no other argument\n  \
 --adopt <run>                    adopt that run and no other: refuse, recording\n                                   \
 nothing, when the start would adopt another or begin a\n                                   \
 new one. What a relaunch after a driver died passes\n\n\
-storage and graph live in ./.rigger/ (per project, like .git/), scoped to the\n\
+storage and graph live in ./.rigger/ (per project, like .git/), the event log and its\n\
+archive where .rigger/store.conn names a local record, scoped to the\n\
 project identity so one backend can hold many projects without their data mixing.\n";
 
 fn usage() {

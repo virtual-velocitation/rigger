@@ -625,7 +625,7 @@ fn the_briefing_says_what_stands_of_the_archive() {
         r#"
         const read = async function(answer){{ asked[asked.length - 1](true, answer); await settle();
           const saw = [note("runsArchive"), rows()[0][2]]; tab("brief"); return saw; }};
-        same(await read({absent}), ["The archive of earlier runs' plans (.rigger/{EPISODE_ARCHIVE}) is not there, so the plans are those the log holds.", ["1 landed, plan not recorded"]], "absent");
+        same(await read({absent}), ["The archive of earlier runs' plans ({EPISODE_ARCHIVE}, beside the event log) is not there, so the plans are those the log holds.", ["1 landed, plan not recorded"]], "absent");
         same(await read({unreadable}), ["The archive of earlier runs' plans could not be read: why <b>not</b>", ["1 landed, plan could not be read"]], "unreadable");
         same(await read({read}), [null, ["1 landed, plan not recorded"]], "read");
         "#,
@@ -804,7 +804,7 @@ fn the_briefing_says_no_runs_yet_or_why_they_could_not_be_read_in_place_of_the_l
     };
     let drive = over_the_lists(&format!(
         r#"
-        const NOT_THERE = "The archive of earlier runs' plans (.rigger/{EPISODE_ARCHIVE}) is not there, so the plans are those the log holds.";
+        const NOT_THERE = "The archive of earlier runs' plans ({EPISODE_ARCHIVE}, beside the event log) is not there, so the plans are those the log holds.";
         const BROKEN = "dash: reading the store failed: <b>why</b>";
         // [the words in the list's place, how many rows the table shows, the archive's note]
         const place = function(){{ return [note("runsNone"), el("runsTable").hidden ? null : rows().length, note("runsArchive")]; }};

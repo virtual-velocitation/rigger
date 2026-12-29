@@ -1,7 +1,8 @@
 //! THE LOCK FILE: the one guard every rigger advisory lock is held through - the step lock
-//! `rigger run` holds for its whole life and the graph rebuild lock alike.
+//! `rigger run` holds for its whole life, the graph rebuild lock and a scratch root's claim alike.
 //!
-//! A lock is the OS advisory lock on a lock file, taken without waiting, and released when its
+//! A lock is the OS advisory lock on a lock file, taken without waiting ([`HeldLock::try_take`]) or,
+//! where every holder has it for a moment only, waited for ([`HeldLock::take`]), and released when its
 //! [`HeldLock`] drops - explicitly, never by closing its descriptor alone - or when its process
 //! ends however it ends, so a holder that dies never leaves a stale lock.
 //!
@@ -26,17 +27,20 @@ impl HeldLock {
     /// absent and never truncated. `Ok(None)` while another holder has it; a failure to open or to
     /// lock the file is the error, never read as "held".
     pub fn try_take(path: &Path) -> io::Result<Option<HeldLock>> {
-        let file = OpenOptions::new()
-            .read(true)
-            .write(true)
-            .create(true)
-            .truncate(false)
-            .open(path)?;
+        let file = lock_file(path)?;
         match file.try_lock() {
             Ok(()) => Ok(Some(HeldLock { file })),
             Err(TryLockError::WouldBlock) => Ok(None),
             Err(TryLockError::Error(e)) => Err(e),
         }
+    }
+
+    /// [`try_take`](Self::try_take), waiting for a holder that has the lock to release it: only for a
+    /// lock no holder keeps longer than it takes to read and write its file.
+    pub fn take(path: &Path) -> io::Result<HeldLock> {
+        let file = lock_file(path)?;
+        file.lock()?;
+        Ok(HeldLock { file })
     }
 
     /// The locked file, for a caller that needs a copy of its descriptor.
@@ -63,6 +67,16 @@ impl HeldLock {
         file.write_all(text.as_bytes())?;
         file.sync_data()
     }
+}
+
+/// The lock file at `path`, created if absent and never truncated, not yet locked.
+fn lock_file(path: &Path) -> io::Result<File> {
+    OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(path)
 }
 
 impl Drop for HeldLock {
@@ -104,6 +118,28 @@ mod tests {
             next.is_some(),
             "the dropped lock is released, whatever other descriptor shares its description"
         );
+    }
+
+    /// A take that waits gets the lock once its holder has dropped it, and reads what that holder
+    /// left: the holder releases only after the waiter began, so a take that did not wait for it
+    /// would read the empty file.
+    #[test]
+    fn a_take_that_waits_has_the_lock_once_its_holder_drops_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("a.lock");
+        let held = HeldLock::try_take(&path).unwrap().unwrap();
+        let (began, begins) = std::sync::mpsc::channel();
+        std::thread::scope(|scope| {
+            let waiter = scope.spawn(|| {
+                began.send(()).unwrap();
+                HeldLock::take(&path).unwrap().contents().unwrap()
+            });
+            begins.recv().unwrap();
+            std::thread::sleep(std::time::Duration::from_millis(50));
+            held.replace("left by the holder").unwrap();
+            drop(held);
+            assert_eq!(waiter.join().unwrap(), "left by the holder");
+        });
     }
 
     /// What a holder writes through its lock is what the next holder reads, a shorter text leaving

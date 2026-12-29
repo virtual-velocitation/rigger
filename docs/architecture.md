@@ -577,8 +577,9 @@ highest first:
    which selects the server addressed verbatim by it. `--eventstore sqlite` wins outright.
 2. **The `KURRENTDB_CONN` environment variable** - the full connection string, so a bare
    command in a shell or CI configured for the server resolves it with no flag.
-3. **The per-machine secret file `.rigger/store.conn`** - one line, the full connection
-   string (credentials included). It is `.gitignore`-d (per-developer, never committed),
+3. **The per-machine file `.rigger/store.conn`** - one line: a server's full connection
+   string (credentials included), or `sqlite:<whole path>/events.db`, an embedded log on this
+   machine that several clones may name. It is `.gitignore`-d (per-developer, never committed),
    its world-readable permission is warned about, and any connection string that surfaces
    in a message is scrubbed through the crate's single redaction authority (`redact_conn`
    / `endpoint_label`), which masks `user:password@` userinfo while keeping the host.
@@ -593,6 +594,17 @@ Selecting the server by any rung without a resolvable connection string is a cle
 that names all three credential channels. A present-but-unreadable secret file or config
 surfaces LOUDLY, never a silent fall-through to the sqlite default (a silent wrong-store
 fallback is the exact fracture this authority guards against).
+
+**Several clones on one machine may name one local record.** A `store.conn` line
+`sqlite:<path>/events.db` moves the event log, and the episode archive beside it, to that
+directory; the clone's lock, graph, progress store and driver files stay in its own `.rigger/`.
+The path is whole, its directory exists and the file is called `events.db`, or every command
+refuses: a line that could name two files, or an unmounted disk, never reads as a project with no
+run. The clones share the project's streams through their committed `.rigger/project.id`, so a
+clone without one is refused too. A gate's store fence still wins over the file. On either store,
+a `rigger run` or `rigger critique` claims its scratch root for its clone, in `clone.lock` there,
+before it writes or sweeps anything, and is refused, naming both clones, where another clone that
+still stands holds that root.
 
 **Projections stay local and rebuildable regardless of backend.** The knowledge graph and
 the progress view are folds Rigger maintains locally under `.rigger/` from the resolved
@@ -624,7 +636,7 @@ stream that has only ever been appended to, the two always agree - whichever eve
 a later position also holds a higher revision. The delete of the derived events (`rigger reset
 --derived`, which `rigger setup` also runs once its migrated graph is in place) and the episode
 move of `rigger reset --runs` (which deletes the ended runs' episodic rows from the log once
-`.rigger/episodes.db` holds them) are the two things that delete rows from a live stream, and
+the `episodes.db` beside it holds them) are the two things that delete rows from a live stream, and
 deleting rows opens
 **revision holes**: numbers a surviving row no longer occupies. A write that computes its
 next revision from something other than the stream's current maximum (a build predating the
@@ -1093,6 +1105,8 @@ structurally.
 | Projector falls behind / crashes | The graph is a *pure projection*: its record half is rebuilt by refolding the log from position 0 (idempotent), and the code store by one advance from HEAD |
 | Superseded decision still in the graph | Bi-temporal `valid_to` set on supersession; `subgraph` filters live edges by default |
 | Store selected but no connection string | The store resolver errors and names all three credential channels (`--conn`, `KURRENTDB_CONN`, `.rigger/store.conn`) |
+| `store.conn` names a local record by a relative path, in a directory that is not there, or by another file name | Every command refuses, naming the line and what is wrong with it; no store is made |
+| Two clones would work under one scratch root | The second `rigger run` or `rigger critique` refuses, naming both clones, before it writes anything |
 | An unreadable secret file or config | Surfaces LOUDLY; never a silent fall-through to the sqlite default that would fracture the run's store |
 | Server backend unreachable | Fail fast at startup with a clear (redacted) error; the `sqlite` default never has this failure mode |
 | Gate command itself errors (not just fails) | Gate engine wraps the run; a throwing command -> `{pass:false, evidence:"gate errored: ..."}`; never crashes the loop |
@@ -1169,10 +1183,10 @@ rigger validate                     # load + validate the workflow + agents
 
 The server event-store backend is compiled into every build and chosen by **store
 resolution** (section 5.1.1: a flag, the `KURRENTDB_CONN` environment variable, the
-`.rigger/store.conn` secret file, or the committed `store:` selection), never a recompile.
+`.rigger/store.conn` file, or the committed `store:` selection), never a recompile.
 The structural grounder is a cargo feature. Library use (embed the harness)
 imports the same modules from the `rigger` crate directly. Storage and the graph live under
-`./.rigger/` (per project, like `.git/`), scoped to the project identity so one backend can
+`./.rigger/` (per project, like `.git/`) unless the clone names a record elsewhere, scoped to the project identity so one backend can
 hold many projects without their data mixing.
 
 ---

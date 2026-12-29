@@ -354,7 +354,14 @@ fn discipline_body(ctx: &DocsContext) -> String {
          clones share a record, `rigger status`, `rigger hold` and `rigger release` show and act \
          on the clone's own run alone, whichever run of another clone is live beside it, and a \
          `rigger run` of a spec that a live run of another clone is building is refused, naming \
-         that run: it is live until it is done or its clone starts another. Any \
+         that run: it is live until it is done or its clone starts another. Several clones on one \
+         machine share a local record when each names it in its `.rigger/store.conn`, one line, \
+         `sqlite:` and the whole path of the record's file, which is called `events.db`; then run \
+         `rigger setup` in the clone, which builds its graph from that record. The clones are of \
+         one project, holding the same committed `.rigger/project.id`, and `rigger status` ends \
+         its status line with the record a clone is set to. No two clones work under one scratch \
+         root: a `rigger run` or `rigger critique` whose scratch root (`RIGGER_TMPDIR`, \
+         `defaults.workdir`) another clone works under is refused, naming both. Any \
          error but a park that ends a run's drive, a step git refused over a unit's work and a spawn the API \
          refused included, holds the run for the orchestrator, the session that launched the \
          run and watches it, naming the fault, and its driver exits non-zero: `rigger watch` \
@@ -1167,7 +1174,10 @@ fn render_reset_store_skill(_ctx: &DocsContext) -> String {
              and run milestone rigger has ever recorded, in the order it happened, and each \
              run's mechanics (spawn requests, gate verdicts) until `rigger reset \
              --runs` moves an ended run's to the episode archive. Nothing else derives it; it \
-             derives everything else.",
+             derives everything else. Where `.rigger/store.conn` names a local record \
+             (`sqlite:<path>/events.db`), the event log and the episode archive beside it are the \
+             two files in that directory, shared by every clone that names them, and the other \
+             two files are this clone's own under its `.rigger/`.",
             "- `episodes.db` - the episode archive: the mechanics of the ended runs, which \
              `rigger reset --runs` moved there out of `events.db`. Nothing in rigger \
              deletes it: once you no longer want those runs' mechanics, delete it whole, \

@@ -63,7 +63,7 @@ pub(crate) fn cmd_dash(args: &[String]) -> Res {
     // worktree, the root's own.
     let site = Site::here();
     let (loc, _selection) = store_to_read_in(&site)?;
-    let events_db = loc.file("events.db");
+    let events_db = loc.record();
     let graph_db = loc.file("graph.db");
     let progress_db = loc.file("progress.db");
     let identity = loc.identity()?;
@@ -932,8 +932,9 @@ fn dash_attach_run(inst: &rigger::registry::Instance) -> Vec<Event> {
                 // store. The instance's own secret file / committed choice (rungs 3-4) is the
                 // authority for reading THAT instance (adv-u50c3-uphold-sdet-env-precedence).
                 let sel = store_selection_at(None, None, None, &rigger_dir)?;
-                let events_db = rigger_dir.join("events.db");
-                let events_db_path = events_db.to_string_lossy();
+                let events_db_path = StoreLocation::at(rigger_dir.clone())
+                    .on_its_record(&rigger_dir, &sel)?
+                    .record();
                 match sel {
                     // The instance registered as Shared but its own config no longer resolves a
                     // server (its secret file / config is gone): a Sqlite DEGRADE. Guard existence

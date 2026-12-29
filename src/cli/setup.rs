@@ -435,8 +435,8 @@ fn print_orientation() {
 ///   rewrites.
 /// - `.rigger/keeper.out`: the lines a session's keeper appends when it could not tell its driver
 ///   what its end left running, which `rigger status` and `rigger reset --runs` print and remove.
-/// - `.rigger/store.conn`: the store resolver's secret file, which carries the connection
-///   string's credentials, so they never ride a commit.
+/// - `.rigger/store.conn`: the file that names this machine's record, a server's connection string
+///   with its credentials or a local path, so neither rides a commit.
 /// - `.rigger/store`: the code store's snapshots and facts memo, a projection of the tree each
 ///   graph read rewrites.
 /// - `.rigger/*.bak-*`: a store file's backup, named `<store file>.bak-<suffix>`.
@@ -1263,7 +1263,7 @@ fn rebuild_owed_graph(
         sqlite @ StoreSelection::Sqlite => {
             // A project with no run recorded has no log file: its log is read as the empty one it
             // is, so setup never makes `events.db`.
-            let events_db = loc.file("events.db");
+            let events_db = loc.record();
             let store = open_sqlite_store(sqlite.log_file(&events_db))?;
             let prefix = Namespaced::prefix_for(&project);
             let identity = rigger::ingest::derived_index_identity();
@@ -1330,7 +1330,7 @@ fn rebuild_owed_graph(
         // taken on the server's clock, not this host's, so the seeding is handed none: the
         // server's skew moves nothing, and every position the file misses counts old.
         selection => {
-            let backend = resolve_store(selection, &loc.file("events.db"))?;
+            let backend = resolve_store(selection, &loc.record())?;
             let store = Namespaced::new(backend.as_ref(), &project);
             let mut positions =
                 contextgraph::sqlite::stream_positions(&store, conductor::STREAM, REBUILD_BATCH);

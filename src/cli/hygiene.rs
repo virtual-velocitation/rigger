@@ -8,7 +8,7 @@ use runscope::{superseded_edge_boundary, superseded_graph_nodes};
 /// invocation.
 ///
 ///   - `--runs` (spec 21, unit 2) prunes the CONTEXT GRAPH, and with no driver alive first moves
-///     the ended runs' episodes from the EVENT LOG to `.rigger/episodes.db` (spec 143) and
+///     the ended runs' episodes from the EVENT LOG to the archive beside it (spec 143) and
 ///     deletes every item whose last run is done on the base that run recorded, with its clean,
 ///     unheld tree, naming each item it keeps and why (spec 163); it also judges each
 ///     `rigger-item-` directory under the scratch root that no item names, removing one at which
@@ -247,7 +247,7 @@ fn reset_menu(loc: &StoreLocation, selection: &StoreSelection) -> Res {
     // --derived: the delete is a mechanic of the embedded sqlite store (see `reset_derived`'s
     // own doc) - honest per backend rather than a count of a store it does not run on.
     if selection.is_sqlite() {
-        let es = open_sqlite_store(&loc.file("events.db"))?;
+        let es = open_sqlite_store(&loc.record())?;
         let counted = es.count_derived(&loc.run_stream()?)?;
         println!("{}", derived_menu_line(selection, Some(counted)));
     } else {
@@ -556,7 +556,7 @@ fn reset_derived(loc: &StoreLocation) -> Res {
             "reset --derived",
         )?;
     }
-    let store = open_sqlite_store(&loc.file("events.db"))?;
+    let store = open_sqlite_store(&loc.record())?;
     for line in delete_derived_events(&store, &loc.run_stream()?)? {
         println!("{line}");
     }
@@ -929,7 +929,7 @@ fn live_writer_facts(
         .registry_dir
         .as_deref()
         .map(|dir| {
-            let expected = registry_store_identity(selection, &loc.owner());
+            let expected = registry_store_identity(selection, loc, &loc.owner());
             live_driver_registrations(dir, &expected, env.now_ms)
         })
         .unwrap_or(0);
@@ -975,7 +975,7 @@ fn live_driver_registrations(
 /// THE EPISODE MOVE (spec 143), before the prune and while the probe's step lock is held: with no
 /// driver alive and an embedded log, every episodic row of the runs that ended
 /// ([`runscope::live::ended_rows`]: all but the newest of each clone that still stands, by the run
-/// each row names) moves to `.rigger/episodes.db` and the log's file gives back the space they held
+/// each row names) moves to the archive beside the log and the log's file gives back the space they held
 /// ([`move_episodes`]); every lesson, decision and finding, and every row of a live run, whichever
 /// clone started it, stay in the log. A live run, or a server-backed log, moves nothing and
 /// says why ([`episode_move_refusal`]), and the prune goes on either way.
@@ -1110,7 +1110,7 @@ fn episode_move_refusal(selection: &StoreSelection, facts: &LiveWriterFacts) -> 
 }
 
 /// Move the episodic rows of the run stream at the positions `ended`, the ended runs' rows
-/// ([`runscope::live::ended_rows`]), from the log to its [`EPISODE_ARCHIVE`] file
+/// ([`runscope::live::ended_rows`]), from the log to its [`EPISODE_ARCHIVE`] file, beside it wherever the clone's record is
 /// ([`Store::archive_episodes`](rigger::eventstore::sqlite::Store::archive_episodes)), then
 /// reclaim the space the log's file holds free against its size on disk before the move, and
 /// answer the moved line and [`reclamation_lines`]. A move that stops is the error that ends the
@@ -1121,11 +1121,12 @@ fn move_episodes(
     loc: &StoreLocation,
     ended: &[rigger::eventstore::Position],
 ) -> Result<Vec<String>, Box<dyn std::error::Error>> {
-    let store = open_sqlite_store(&loc.file("events.db"))?;
+    let store = open_sqlite_store(&loc.record())?;
     let before = store.bytes_on_disk();
+    let archive = loc.archive_named();
     let archived = store
         .archive_episodes(
-            &loc.file(rigger::retention::EPISODE_ARCHIVE),
+            &archive_beside(&loc.record()),
             &loc.identity()?,
             conductor::STREAM,
             ended,
@@ -1133,16 +1134,13 @@ fn move_episodes(
         .map_err(|e| {
             format!(
                 "reset --runs: the episode move stopped: {e}. Each due row is in the log, in \
-                 {RIGGER_DIR}/{} or in both, and rerunning the reset once the fault named above \
-                 is cleared completes the move",
-                rigger::retention::EPISODE_ARCHIVE
+                 {archive} or in both, and rerunning the reset once the fault named above is \
+                 cleared completes the move"
             )
         })?;
     Ok(std::iter::once(format!(
-        "reset --runs: moved {} of {} episode row(s) of earlier runs to {RIGGER_DIR}/{}",
-        archived.moved,
-        archived.due,
-        rigger::retention::EPISODE_ARCHIVE
+        "reset --runs: moved {} of {} episode row(s) of earlier runs to {archive}",
+        archived.moved, archived.due
     ))
     .chain(reclamation_lines(
         "reset --runs",
@@ -2264,7 +2262,9 @@ mod tests {
         let root = "/home/dev/proj";
         let (state, _entry) = seed_registry("proj", root, heartbeat_ms, writer);
         let dir = rigger::registry::instances_dir(state.path());
-        let store = registry_store_identity(&StoreSelection::Sqlite, Path::new(root));
+        let root = Path::new(root);
+        let loc = StoreLocation::at(root.join(RIGGER_DIR));
+        let store = registry_store_identity(&StoreSelection::Sqlite, &loc, root);
         LiveWriterFacts {
             step_lock_held: false,
             live_spawns: Vec::new(),

@@ -20,11 +20,11 @@ use crate::common;
 
 use common::cli::{
     assert_selected_server, assert_stopped_at_the_grounder, clone_at, emit_decision, failure_line,
-    init_event_log, pin_identity, read_run_events, refusal_line, rigger_file, run_payloads,
-    run_rigger, run_rigger_envs, run_rigger_envs_ok, run_rigger_ok, run_starts,
-    scratch_of_another_clone, scratch_store_fence, seed_on_the_run, stopping_at_the_grounder,
-    temp_rigger_project, this_host, two_at_once, write_spec_project, write_store_conn,
-    REVIEWLESS_GIT_UNIT_WORKFLOW, SPAWN,
+    init_event_log, pin_identity, provenance_nodes, read_run_events, refusal_line, rigger_file,
+    run_payloads, run_rigger, run_rigger_envs, run_rigger_envs_ok, run_rigger_ok, run_starts,
+    run_stream_identity, scratch_of_another_clone, scratch_store_fence, seed_on_the_run, setup_ok,
+    stopping_at_the_grounder, temp_rigger_project, this_host, two_at_once, write_spec_project,
+    write_store_conn, REVIEWLESS_GIT_UNIT_WORKFLOW, SPAWN,
 };
 use common::fixtures::{
     commit_definitions, ev, linked_worktree, run_started, sorted_dir_names, stamped,
@@ -262,6 +262,36 @@ fn a_reset_in_either_clone_leaves_the_archive_beside_the_record_both_read() {
             "the archive beside the record is the one read"
         );
     }
+}
+
+/// A CLONE THAT JOINS A RECORD: given a clone with a graph of its own record, when it names the record
+/// another clone writes and `rigger setup` runs, then its graph holds the decisions of that record and
+/// none of its own old one's, which stands unread; and a clone with no project id is given one there.
+#[test]
+fn setup_builds_the_graph_of_a_clone_from_the_record_it_now_names() {
+    let two = Clones::naming_one_record();
+    let [joining, writer] = two.roots();
+    init_event_log(two.shared.path());
+    emit_decision(writer, &a_decision("d-shared"));
+    std::fs::remove_file(rigger_file(joining, "store.conn")).unwrap();
+    init_event_log(joining);
+    setup_ok(joining, &[]);
+    emit_decision(joining, &a_decision("d-own"));
+    assert_eq!(provenance_nodes(joining), ["d-own"]);
+
+    write_store_conn(joining, &format!("sqlite:{}", two.record().display()));
+    setup_ok(joining, &[]);
+
+    assert_eq!(provenance_nodes(joining), ["d-shared"]);
+    let own: Vec<_> = run_payloads(joining, "DecisionMade")
+        .iter()
+        .map(|d| d["id"].clone())
+        .collect();
+    assert_eq!(own, ["d-own"], "the clone's old record stands");
+
+    std::fs::remove_file(rigger_file(joining, "project.id")).unwrap();
+    setup_ok(joining, &[]);
+    assert_ne!(run_stream_identity(joining), clone_at(joining).1);
 }
 
 /// A NAME THAT IS NOT ONE FILE IS REFUSED: given a line that is not a whole path, one whose directory is

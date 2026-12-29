@@ -123,6 +123,12 @@ const DASH_ATTEMPT_FILE: &str = "dash.attempt";
 /// and machine moves instead of tracking the volatile directory basename.
 const PROJECT_ID_FILE: &str = "project.id";
 
+/// The per-machine file under `.rigger/` that names the project's record ([`store_conn_file`]).
+const STORE_CONN: &str = "store.conn";
+
+/// The file name of an embedded event log, wherever it lies.
+pub(crate) const EVENT_LOG: &str = "events.db";
+
 /// The shared branch every run drove in the operator's checkout before a run drove its spec's
 /// own item ([`ledger::item_branch`]) in a tree of its own. No start drives it, and a start
 /// refuses while it exists ([`refuse_while_the_shared_run_branch_exists`]). A reporting surface
@@ -464,7 +470,7 @@ fn open_sqlite_store(path: &str) -> Result<Store, Box<dyn std::error::Error>> {
 /// Open the `graph.db` of `store` for write, under `project` (spec 124, WIRING): the one open
 /// that may write to a graph file, making it where none stands ([`Projector::open`]), with the
 /// catch-up wiring installed. Its log ([`Projector::with_log`]) is the store `selection` resolves
-/// for the `events.db` beside the file ([`resolve_store`]), scoped to `project`
+/// for this location's record ([`StoreLocation::record_in`], [`resolve_store`]), scoped to `project`
 /// ([`Namespaced::owning`]), opened at the projector's first catch-up and held for its life; an
 /// embedded log whose file does not exist yet is read as the empty one it is
 /// ([`StoreSelection::log_file`]), so no open makes `events.db`; the identity it records of that
@@ -476,10 +482,7 @@ fn open_graph_for_write(
     selection: &StoreSelection,
 ) -> Result<Projector, contextgraph::Error> {
     let graph_db = store.file("graph.db");
-    let (selection, events_db) = (
-        selection.clone(),
-        store_file(&store.absolute_dir(), "events.db"),
-    );
+    let (selection, events_db) = (selection.clone(), store.record_in(&store.absolute_dir()));
     let store = store_identity(&selection, events_db.clone()).log_identity();
     let scope = project.to_string();
     let log = move || {
@@ -604,11 +607,23 @@ fn env_conn() -> Option<String> {
     std::env::var(CONN_ENV).ok().filter(|s| !s.is_empty())
 }
 
-/// The connection string from the per-machine secret file `<rigger_dir>/store.conn` (§48 rung 3),
-/// treating an ABSENT file (or a blank one) as unset - `Ok(None)`, "no opinion", so the resolver
-/// falls through to the next rung. One line: the full connection string, credentials included - the
-/// gitignored developer-box fallback for a machine where exporting the env var every shell is
-/// friction. This is the READ that positions the secret file in the precedence chain (between the
+/// The record the per-machine file `store.conn` names.
+enum NamedRecord {
+    /// A server, by its connection string, credentials included.
+    Server(String),
+    /// An embedded log on this machine, by the whole path of its file.
+    Local(String),
+}
+
+/// What a `store.conn` line opens with where the rest of it is the path of an embedded log.
+const LOCAL_RECORD: &str = "sqlite:";
+
+/// The record the per-machine file `<rigger_dir>/store.conn` names (§48 rung 3), treating an ABSENT
+/// file (or a blank one) as unset - `Ok(None)`, "no opinion", so the resolver falls through to the
+/// next rung. One line: a server's full connection string, credentials included - the gitignored
+/// developer-box fallback for a machine where exporting the env var every shell is friction - or
+/// [`LOCAL_RECORD`] and the path of an embedded log, which several clones of the project on this
+/// machine may name ([`refuse_unless_one_record`]). This is the READ that positions the secret file in the precedence chain (between the
 /// environment and the committed config); the SECRETS criterion layers the `.gitignore` pattern, the
 /// world-readable-permission warning, and connection-string redaction ONTO this one reader rather
 /// than adding a second parallel one.
@@ -621,24 +636,61 @@ fn env_conn() -> Option<String> {
 /// default: a courier on a server-pinning box whose `store.conn` it cannot read - the different-user
 /// / permission edge §48 explicitly contemplates - would self-report to LOCAL sqlite while the
 /// conductor uses the server, fracturing the run's state across two stores.
-fn store_conn_file(rigger_dir: &Path) -> Result<Option<String>, Box<dyn std::error::Error>> {
-    let path = rigger_dir.join("store.conn");
+fn store_conn_file(rigger_dir: &Path) -> Result<Option<NamedRecord>, Box<dyn std::error::Error>> {
+    let path = rigger_dir.join(STORE_CONN);
     match std::fs::read_to_string(&path) {
         Ok(body) => {
             let conn = body.trim().to_string();
             if conn.is_empty() {
                 return Ok(None);
             }
+            if let Some(record) = conn.strip_prefix(LOCAL_RECORD) {
+                refuse_unless_one_record(&path, record)?;
+                return Ok(Some(NamedRecord::Local(record.to_string())));
+            }
             // A real connection string was read: nudge the operator if the secret file is exposed
             // to other users (a hygiene warning only - resolution proceeds regardless).
             warn_if_conn_file_is_exposed(&path);
-            Ok(Some(conn))
+            Ok(Some(NamedRecord::Server(conn)))
         }
         // ABSENT is "no opinion" (fall through); any OTHER IO error is a present-but-unreadable
         // secret file and surfaces LOUDLY - never the silent wrong-store fallback of the old `.ok()`.
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
         Err(e) => Err(format!("read store connection file: {e}").into()),
     }
+}
+
+/// How a message opens that is about the local record `record` the file `conn_file` names.
+fn names_the_record(conn_file: &Path, record: &str) -> String {
+    format!("{} names the local record {record:?}", conn_file.display())
+}
+
+/// Refuse the local record `record`, as the file `conn_file` names it, unless it is one file for
+/// every command and every clone: a whole path, in a directory that is there (a disk that is not
+/// mounted would read as a project with no run), under the one name its archive is found beside.
+fn refuse_unless_one_record(conn_file: &Path, record: &str) -> Result<(), String> {
+    let path = Path::new(record);
+    let dir = path.parent().unwrap_or(path);
+    let wrong = if !path.is_absolute() {
+        "which is not a whole path: name it from the root of its disk, as every command reads this \
+         line whatever directory it runs in"
+            .to_string()
+    } else if !dir.is_dir() {
+        format!(
+            "whose directory {} is not there: make it, or mount the disk it is on; no command \
+             makes it",
+            dir.display()
+        )
+    } else if path.file_name() != Some(std::ffi::OsStr::new(EVENT_LOG)) {
+        format!(
+            "whose file is not {EVENT_LOG}: a record's archive, {}, lies beside it, so one \
+             directory holds one record, under that name",
+            rigger::retention::EPISODE_ARCHIVE
+        )
+    } else {
+        return Ok(());
+    };
+    Err(format!("{}, {wrong}", names_the_record(conn_file, record)))
 }
 
 /// Whether a secret file's Unix `mode` grants READ to group or other - i.e. someone besides the
@@ -713,7 +765,8 @@ fn store_backend_kind(
 
 /// Resolve the server connection string from the available credential sources, in precedence order:
 /// the explicit `--conn` flag, then the `KURRENTDB_CONN` environment value, then the per-machine
-/// `.rigger/store.conn` secret file. When the server backend is selected with NONE of them, the
+/// `.rigger/store.conn` file, where it names a server. When the server backend is selected with
+/// NONE of them, the
 /// error names ALL THREE channels (§48 criterion 2) so the fix is unambiguous. `env_conn` is the
 /// already-resolved environment value (empty is treated as unset).
 fn resolve_conn(
@@ -730,7 +783,7 @@ fn resolve_conn(
     // The secret file, distinguishing absent (fall through to the error below) from
     // present-but-unreadable (a LOUD read error, propagated with `?` - never swallowed into the
     // "no connection string" case, which would misdiagnose an unreadable file as a missing one).
-    if let Some(conn) = store_conn_file(rigger_dir)? {
+    if let Some(NamedRecord::Server(conn)) = store_conn_file(rigger_dir)? {
         return Ok(conn);
     }
     Err(
@@ -751,7 +804,9 @@ fn resolve_conn(
 ///      non-empty `--conn` alone SELECTS the server addressed by it (a bare `--conn` is never
 ///      dropped to a lower rung); `--eventstore sqlite` wins outright even against a `--conn`;
 ///   2. the `KURRENTDB_CONN` environment value (`env_conn`, the full connection string);
-///   3. the local secret file `<rigger_dir>/store.conn` (the gitignored per-machine credential);
+///   3. the per-machine file `<rigger_dir>/store.conn` (gitignored): a server by its connection
+///      string, or an embedded log on this machine, whose file the store's location holds
+///      ([`StoreLocation::on_its_record`]);
 ///   4. the committed project config's `store:` selection (the CHOICE pinned in the repo, with an
 ///      optional non-secret host/port URL - credentials never ride the committed file);
 ///   5. the embedded sqlite store as the default when nothing selects otherwise (so a project that
@@ -799,8 +854,10 @@ fn store_selection_at(
     //    without exporting the env var every shell. An absent file is "no opinion" (fall through);
     //    a present-but-unreadable one surfaces LOUDLY here (`?`), never a silent drop to the sqlite
     //    default that would fracture a server-pinned run's store (d-u2-conn-file-unreadable-loud).
-    if let Some(conn) = store_conn_file(rigger_dir)? {
-        return Ok(StoreSelection::Server(conn));
+    match store_conn_file(rigger_dir)? {
+        Some(NamedRecord::Server(conn)) => return Ok(StoreSelection::Server(conn)),
+        Some(NamedRecord::Local(_)) => return Ok(StoreSelection::Sqlite),
+        None => {}
     }
     // 4. the committed project config: the CHOICE the team pins in the repo. Its optional
     //    non-secret URL is the address; absent, the address must come from a credential source -
@@ -876,8 +933,12 @@ fn resolve_store(
 /// not a second, weaker parser). The credential the shared store OPENS with never reaches the
 /// registry - the dash re-resolves it through the store-resolution authority exactly as every
 /// command does.
-fn registry_store_identity(sel: &StoreSelection, root: &Path) -> rigger::registry::StoreIdentity {
-    store_identity(sel, store_file(&root.join(RIGGER_DIR), "events.db"))
+fn registry_store_identity(
+    sel: &StoreSelection,
+    loc: &StoreLocation,
+    root: &Path,
+) -> rigger::registry::StoreIdentity {
+    store_identity(sel, loc.record_in(&root.join(RIGGER_DIR)))
 }
 
 /// The CREDENTIAL-FREE identity of the store `sel` selects, its embedded log the file at
@@ -961,7 +1022,7 @@ fn refresh_registry_entry(loc: &StoreLocation, selection: &StoreSelection) {
     let inst = rigger::registry::Instance {
         project,
         root: root.to_string_lossy().into_owned(),
-        store: registry_store_identity(selection, &root),
+        store: registry_store_identity(selection, loc, &root),
         heartbeat_ms: rigger::registry::now_ms(),
         writer: rigger::registry::Writer::Courier {
             driver_heartbeat_ms: None,
@@ -1000,16 +1061,22 @@ fn project_identity_at(root: &Path) -> Result<String, String> {
     Ok(project_identity_from(&git_repo_at(root)?, root))
 }
 
+/// The directory whose `.rigger` holds the project id of `root`: the git `toplevel` containing it,
+/// else `root` itself outside a repository.
+fn identity_base<'p>(toplevel: &'p str, root: &'p Path) -> &'p Path {
+    if toplevel.is_empty() {
+        root
+    } else {
+        Path::new(toplevel)
+    }
+}
+
 /// The project identity of `root` given the git `toplevel` containing it (empty outside a
 /// repository): the tracked id file under the top-level, else under `root` outside a repository,
 /// else the legacy basename identity ([`legacy_identity_from`]).
 fn project_identity_from(toplevel: &str, root: &Path) -> String {
-    let base: &Path = if toplevel.is_empty() {
-        root
-    } else {
-        Path::new(toplevel)
-    };
-    read_project_id(base).unwrap_or_else(|| legacy_identity_from(toplevel, root))
+    read_project_id(identity_base(toplevel, root))
+        .unwrap_or_else(|| legacy_identity_from(toplevel, root))
 }
 
 /// The LEGACY basename identity, anchored at an explicit `root`: the basename of the git
@@ -1190,7 +1257,7 @@ fn migrate_project_identity(
 /// tail the only one that folds the decision (spec 124, THE APPENDER); every other caller holds
 /// none.
 fn migrate_identity_at(loc: &StoreLocation, held: Option<&RebuildLock>) -> Res {
-    let store_path = loc.file("events.db");
+    let store_path = loc.record();
     if !Path::new(&store_path).is_file() {
         return Ok(()); // a fresh project: no history to migrate
     }
@@ -1283,7 +1350,7 @@ fn walk_stores_in(site: &Site) -> Result<StoreWalk, String> {
         let mut cur = Some(start);
         while let Some(dir) = cur {
             let rigger = dir.join(RIGGER_DIR);
-            if rigger.join("events.db").is_file() {
+            if rigger.join(EVENT_LOG).is_file() {
                 found.push(rigger);
             }
             // No git context: only `start` counts. Otherwise the bound is inclusive.
@@ -1297,12 +1364,12 @@ fn walk_stores_in(site: &Site) -> Result<StoreWalk, String> {
         // tracked-but-storeless `.rigger/`) and the boundary itself, nearest-first,
         // touching nothing in between.
         let start_rigger = start.join(RIGGER_DIR);
-        if start_rigger.join("events.db").is_file() {
+        if start_rigger.join(EVENT_LOG).is_file() {
             found.push(start_rigger);
         }
         if let Some(root) = &boundary {
             let root_rigger = root.join(RIGGER_DIR);
-            if root_rigger.join("events.db").is_file() {
+            if root_rigger.join(EVENT_LOG).is_file() {
                 found.push(root_rigger);
             }
         }
@@ -1609,7 +1676,8 @@ fn run_stream_of(identity: &str) -> String {
 
 /// A resolved rigger store, as a store-opening COURIER (`emit`/`result`/`peers`) must see
 /// it: the `.rigger` directory that actually holds the store (found
-/// by walking UP from the cwd, never fabricated), together with the identity that scopes
+/// by walking UP from the cwd, never fabricated), the record its clone names in place of that
+/// directory's own event log ([`record`](Self::record)), and the identity that scopes
 /// its namespaced streams - bound to the store's OWNING ROOT, not the process cwd.
 ///
 /// Binding identity to the owning root is the whole point of this type. Walking up already
@@ -1628,13 +1696,71 @@ struct StoreLocation {
     dir: PathBuf,
     /// The store's OWNING ROOT as the resolver found it, the directory `dir` lies in.
     owner: PathBuf,
+    /// The event log this clone's `store.conn` names, by its whole path, where it names one on this
+    /// machine and the embedded store is selected ([`StoreLocation::on_its_record`]); `None` where
+    /// the log is `dir`'s own. What else a clone keeps (its lock, its graph, its progress store) is
+    /// in `dir` whatever record it names.
+    named: Option<String>,
 }
 
 impl StoreLocation {
     /// The store at `dir`, as a resolver found it, owned by the directory it lies in.
     fn at(dir: PathBuf) -> Self {
         let owner = dir.parent().map_or_else(|| dir.clone(), Path::to_path_buf);
-        Self { dir, owner }
+        Self {
+            dir,
+            owner,
+            named: None,
+        }
+    }
+
+    /// This store on the record the `store.conn` in `conn_dir` names, where `selection` is the
+    /// embedded store: the one step from a location to the log a command opens.
+    fn on_its_record(
+        self,
+        conn_dir: &Path,
+        selection: &StoreSelection,
+    ) -> Result<Self, Box<dyn std::error::Error>> {
+        if !selection.is_sqlite() {
+            return Ok(self);
+        }
+        let named = match store_conn_file(conn_dir)? {
+            Some(NamedRecord::Local(record)) => Some(record),
+            _ => None,
+        };
+        Ok(Self { named, ..self })
+    }
+
+    /// The file of this store's event log: the one this clone names, else the one in its own
+    /// directory.
+    fn record(&self) -> String {
+        self.record_in(&self.dir)
+    }
+
+    /// [`record`](Self::record), a log in the clone's own directory spelled under `dir`.
+    fn record_in(&self, dir: &Path) -> String {
+        self.named
+            .clone()
+            .unwrap_or_else(|| store_file(dir, EVENT_LOG))
+    }
+
+    /// The episode archive as a report names it: under the clone's `.rigger`, or, beside a record
+    /// this clone names, by its whole path.
+    fn archive_named(&self) -> String {
+        match &self.named {
+            Some(record) => archive_beside(record),
+            None => format!("{RIGGER_DIR}/{}", rigger::retention::EPISODE_ARCHIVE),
+        }
+    }
+
+    /// The record this clone is set to in place of its own (spec 215), as its status says it: the
+    /// local one it names, or the server `selection` is, without its credentials; `None` for a clone
+    /// on its own.
+    fn set_to(&self, selection: &StoreSelection) -> Option<String> {
+        match selection {
+            StoreSelection::Sqlite => self.named.clone(),
+            StoreSelection::Server(conn) => Some(rigger::eventstore::endpoint_label(conn)),
+        }
     }
 
     /// This store's context graph, opened for one fold: the one opener every command that appends
@@ -1666,7 +1792,9 @@ impl StoreLocation {
     /// ROOT (the parent of the resolved `.rigger/`), NOT the process cwd - so a courier
     /// walked up from a nested git worktree records into the same `proj-<repo>-run` stream
     /// the conductor reads, never a `proj-<worktree>-run` misfile (spec 05). An error when git
-    /// refuses inside the repository holding the store ([`project_identity_at`]).
+    /// refuses inside the repository holding the store ([`project_identity_at`]), and where this
+    /// clone names a record and has no project id, since its directory's name would keep its runs
+    /// apart from every other clone's.
     fn identity(&self) -> Result<String, String> {
         self.identity_in(&Site::of(&self.owner()))
     }
@@ -1675,7 +1803,18 @@ impl StoreLocation {
     /// discovery of `site`, the site the store was resolved from ([`Site::toplevel_of`]).
     fn identity_in(&self, site: &Site) -> Result<String, String> {
         let root = self.owner();
-        Ok(project_identity_from(&site.toplevel_of(&root)?, &root))
+        let toplevel = site.toplevel_of(&root)?;
+        if let Some(record) = &self.named {
+            if read_project_id(identity_base(&toplevel, &root)).is_none() {
+                return Err(format!(
+                    "{}, which the clones of a project share by its \
+                     {RIGGER_DIR}/{PROJECT_ID_FILE}, and this clone has none: run `rigger setup` \
+                     here, or commit the one another clone has",
+                    names_the_record(&root.join(RIGGER_DIR).join(STORE_CONN), record)
+                ));
+            }
+        }
+        Ok(project_identity_from(&toplevel, &root))
     }
 
     /// This store's directory under its owning root ([`owner`](Self::owner)), whichever way the
@@ -1766,7 +1905,8 @@ fn server_store_location(site: &Site) -> Result<StoreLocation, String> {
     Ok(StoreLocation::at(site.project_root()?.join(RIGGER_DIR)))
 }
 
-/// Marker error: [`require_store_dir`] found no `.rigger/events.db` at or above the cwd (spec
+/// Marker error: [`require_store_dir`] found no `.rigger/events.db` at or above the cwd, or nothing
+/// written yet at the record the clone names (spec
 /// 94 criterion 5 round 2 - the checkin adjudication reject on `adv-u94c5-setup-wires-a-
 /// command-that-hard-fails-with-no-run-yet`). `cmd_status`'s `--line` path downcasts on this
 /// SPECIFIC type, never a string match on the message it carries, to degrade to a graceful
@@ -1796,7 +1936,8 @@ struct NoStoreFound {
 /// `Store::open` a brand-new empty store there, record into that dead store, and print
 /// success while the real spawn stayed parked forever in the project's actual run stream.
 /// Walking up finds the real store when the cwd is a SUBDIRECTORY (or a nested worktree) of
-/// the project root; refusing (when no ancestor has one) surfaces the wrong-cwd mistake
+/// the project root, and a clone that names a record is on it from wherever in the clone the
+/// command runs, with no walk; refusing (when no ancestor has one) surfaces the wrong-cwd mistake
 /// instead of silently swallowing the write. The returned [`StoreLocation`] additionally
 /// binds identity to the resolved root, so a walked-up write lands in the stream the
 /// conductor reads (see [`StoreLocation::identity`]). The run driver (`rigger run`) is
@@ -1830,6 +1971,23 @@ fn require_store_dir_in(
     // scan's read resolves through, so write and read agree on the one server store.
     if !sel.is_sqlite() {
         return Ok((server_store_location(site)?, sel));
+    }
+    // A clone that names a record has none of its own to walk to: its location is its root's
+    // `.rigger`, from wherever in the clone the command runs.
+    let conn_dir = config_rigger_dir(site)?;
+    let naming = StoreLocation::at(conn_dir.clone()).on_its_record(&conn_dir, &sel)?;
+    if let Some(record) = &naming.named {
+        if sel.log_absent(record) {
+            return Err(Box::new(NoStoreFound {
+                message: format!(
+                    "no rigger store found: {}, and no run has written it yet: `rigger run \
+                     <spec>` starts one there; refusing to make an empty one",
+                    names_the_record(&conn_dir.join(STORE_CONN), record)
+                ),
+                root_store: Some(conn_dir),
+            }));
+        }
+        return Ok((naming, sel));
     }
     let walk = walk_stores_in(site)?;
     let Some(dir) = walk.dir else {
@@ -1930,6 +2088,7 @@ fn store_to_write_with(
         StoreLocation {
             dir,
             owner: here.to_path_buf(),
+            named: None,
         }
     } else if let Some(fenced) = fenced_store(site)? {
         return Ok(fenced);
@@ -1940,7 +2099,9 @@ fn store_to_write_with(
         }
         StoreLocation::at(dir)
     };
-    Ok((loc, store_selection_in(site, flag_store, flag_conn)?))
+    let selection = store_selection_in(site, flag_store, flag_conn)?;
+    let loc = loc.on_its_record(&config_rigger_dir(site)?, &selection)?;
+    Ok((loc, selection))
 }
 
 /// The store a command that only READS it opens, resolved from `site`: the store
@@ -1956,10 +2117,12 @@ fn store_to_read_in(
             .downcast_ref::<NoStoreFound>()
             .and_then(|n| n.root_store.clone())
         {
-            Some(dir) => Ok((
-                StoreLocation::at(dir),
-                store_selection_in(site, None, None)?,
-            )),
+            Some(dir) => {
+                let selection = store_selection_in(site, None, None)?;
+                let loc =
+                    StoreLocation::at(dir).on_its_record(&config_rigger_dir(site)?, &selection)?;
+                Ok((loc, selection))
+            }
             None => Err(e),
         },
         found => found,
@@ -2064,7 +2227,7 @@ fn over_the_run_store_at<T>(
     selection: &StoreSelection,
     act: impl FnOnce(&dyn EventStore) -> Result<T, Box<dyn std::error::Error>>,
 ) -> Result<T, Box<dyn std::error::Error>> {
-    let backend = resolve_store(selection, &loc.file("events.db"))?;
+    let backend = resolve_store(selection, &loc.record())?;
     let store = Namespaced::new(backend.as_ref(), &loc.identity()?);
     act(&match handed_stamp() {
         Some(handed) => store.stamped(Some(handed)),
@@ -2323,6 +2486,15 @@ fn open_head(site: &Site, worktree: &Path) -> Result<rigger_domain::code_view::H
     })
 }
 
+/// The episode archive of the event log at `record`: the file beside it, where a reset moves ended
+/// runs' episodes and every reader of a whole history finds them.
+fn archive_beside(record: &str) -> String {
+    Path::new(record)
+        .with_file_name(rigger::retention::EPISODE_ARCHIVE)
+        .to_string_lossy()
+        .into_owned()
+}
+
 /// The path to a database file (`events.db` / `graph.db`) inside a resolved store
 /// directory, as the `&str` the sqlite `Store` / `Projector` opens.
 fn store_file(dir: &Path, name: &str) -> String {
@@ -2554,7 +2726,7 @@ fn joined_with_archive(
     if !selection.is_sqlite() {
         return (live, Archive::Read);
     }
-    let archive = Path::new(db).with_file_name(rigger::retention::EPISODE_ARCHIVE);
+    let archive = PathBuf::from(archive_beside(db));
     let absent = match std::fs::metadata(&archive) {
         Ok(found) => !found.is_file(),
         Err(e) => e.kind() == std::io::ErrorKind::NotFound,
@@ -3328,7 +3500,7 @@ pub(crate) fn cmd_replay(args: &[String]) -> Res {
     // 1. Lift the baseline: read (never write) this project's run stream, with the episodes
     //    `reset --runs` moved to the archive beside the log, and slice the requested run.
     //    `metrics::project` folds it into the recorded baseline.
-    let db = loc.file("events.db");
+    let db = loc.record();
     if selection.log_absent(&db) {
         return Err(format!(
             "rigger replay: no runs recorded yet for this project (no {db}); run `rigger run` first"
@@ -3385,7 +3557,7 @@ pub(crate) fn cmd_replay(args: &[String]) -> Res {
     let replay_dir =
         Path::new(&scratch_root).join(format!("rigger-replay-{}", uuid::Uuid::new_v4().simple()));
     std::fs::create_dir_all(&replay_dir)?;
-    let replay_db = replay_dir.join("events.db");
+    let replay_db = replay_dir.join(EVENT_LOG);
 
     // The store (and everything borrowing it - the namespaced view, the driver, the deps)
     // is confined to this scope so it is DROPPED before the scratch subdir is removed: a
@@ -4871,7 +5043,7 @@ fn find_shadow_stores(root: &Path) -> Vec<PathBuf> {
                 if !pruned {
                     stack.push(entry.path());
                 }
-            } else if ft.is_file() && name == std::ffi::OsStr::new("events.db") {
+            } else if ft.is_file() && name == std::ffi::OsStr::new(EVENT_LOG) {
                 found.push(entry.path());
             }
         }
@@ -5260,8 +5432,10 @@ fn scratch_footprint(
     )
 }
 
-/// The `store`, `backups` and `episode archive` categories' total bytes: every regular file
-/// directly under `rigger_dir` (the `.rigger` store directory) whose name contains `.bak` is a
+/// The `store`, `backups` and `episode archive` categories' total bytes, over the regular files
+/// directly under `rigger_dir` (the `.rigger` store directory) and, where the clone's `record` is not
+/// there, the record's own files (its name's and its archive's) in the directory it lies in: every
+/// one whose name contains `.bak` is a
 /// BACKUP (spec 77 Design, "the store and its backups"; every backup this codebase creates names
 /// itself `<store-file>.bak-<suffix>`), every other file whose name starts with
 /// [`rigger::retention::EPISODE_ARCHIVE`] (the archive `rigger reset --runs` moves earlier runs'
@@ -5273,14 +5447,19 @@ fn scratch_footprint(
 /// `dead_bytes` split or a reclaim command - spec 77 Global Constraint 4 forbids rigger from ever
 /// auto-deleting the store or a backup, and nothing in rigger deletes the archive (spec 143), so
 /// accounting only reports their size.
-fn store_and_backup_bytes(rigger_dir: &Path) -> (u64, u64, u64) {
+fn store_and_backup_bytes(rigger_dir: &Path, record: &Path) -> (u64, u64, u64) {
     let mut store = 0u64;
     let mut backups = 0u64;
     let mut episodes = 0u64;
-    let Ok(entries) = std::fs::read_dir(rigger_dir) else {
-        return (0, 0, 0);
-    };
-    for entry in entries.flatten() {
+    let files = |dir: &Path| std::fs::read_dir(dir).into_iter().flatten().flatten();
+    let apart = record
+        .parent()
+        .filter(|dir| canonical_or_spelled(dir) != canonical_or_spelled(rigger_dir));
+    let of_the_record = apart.into_iter().flat_map(files).filter(|entry| {
+        let name = entry.file_name().to_string_lossy().into_owned();
+        name.starts_with(EVENT_LOG) || name.starts_with(rigger::retention::EPISODE_ARCHIVE)
+    });
+    for entry in files(rigger_dir).chain(of_the_record) {
         let Ok(ft) = entry.file_type() else { continue };
         if !ft.is_file() {
             continue;
@@ -5291,7 +5470,7 @@ fn store_and_backup_bytes(rigger_dir: &Path) -> (u64, u64, u64) {
             backups += size;
         } else if name.starts_with(rigger::retention::EPISODE_ARCHIVE) {
             episodes += size;
-        } else if name.starts_with("events.db")
+        } else if name.starts_with(EVENT_LOG)
             || name.starts_with("graph.db")
             || name.starts_with("progress.db")
             || name == relaunch::DRIVER_OUTPUT_FILE
@@ -5443,7 +5622,7 @@ fn classify_agent_scratch(
 /// unit test - matching spec 77 criterion 6's own Done-when text ("on a fixture tree with
 /// seeded category sizes").
 fn footprint_report(
-    rigger_dir: &Path,
+    loc: &StoreLocation,
     scratch_root: &Path,
     live_slugs: &std::collections::HashSet<String>,
     dead_slugs: &std::collections::HashSet<String>,
@@ -5451,7 +5630,10 @@ fn footprint_report(
     live_spawn_leaf_names: &std::collections::HashSet<String>,
     live_critiques: &critique::LiveCritiques,
 ) -> Vec<FootprintCategory> {
-    let (store_bytes, backup_bytes, episode_bytes) = store_and_backup_bytes(rigger_dir);
+    let rigger_dir = loc.absolute_dir();
+    let record = loc.record_in(&rigger_dir);
+    let (store_bytes, backup_bytes, episode_bytes) =
+        store_and_backup_bytes(&rigger_dir, Path::new(&record));
     let (worktrees, unit_caches, build_cache) =
         scratch_footprint(scratch_root, live_slugs, dead_slugs);
     // Registered scratch roots (spec 34 `agent-scratch`): a spawn-keyed category, so its
@@ -9029,7 +9211,8 @@ mod tests {
         write_file(&rigger_dir.join(format!("{archive}-shm")), &[0u8; 1]);
         write_file(&rigger_dir.join(format!("{archive}.bak-1")), &[0u8; 7]);
 
-        let (store, backups, episodes) = store_and_backup_bytes(rigger_dir);
+        let (store, backups, episodes) =
+            store_and_backup_bytes(rigger_dir, &rigger_dir.join(EVENT_LOG));
 
         assert_eq!(
             store,
@@ -9052,8 +9235,33 @@ mod tests {
     #[test]
     fn store_and_backup_bytes_is_zero_on_a_missing_directory() {
         let dir = tempfile::tempdir().unwrap();
-        let totals = store_and_backup_bytes(&dir.path().join("does-not-exist"));
+        let missing = dir.path().join("does-not-exist");
+        let totals = store_and_backup_bytes(&missing, &missing.join(EVENT_LOG));
         assert_eq!(totals, (0, 0, 0));
+    }
+
+    /// THE FOOTPRINT OF A CLONE ON ANOTHER RECORD (spec 215): given a clone's own files and a record
+    /// that lies elsewhere, among files that are not its own, then the record, its archive and their
+    /// backups are counted with the clone's, and nothing else of that directory.
+    #[test]
+    fn store_and_backup_bytes_counts_a_record_that_lies_elsewhere_with_the_clones_own_files() {
+        let (dir, shared) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+        let archive = rigger::retention::EPISODE_ARCHIVE;
+        write_file(&dir.path().join("graph.db"), &[0u8; 50]);
+        for (name, bytes) in [
+            (EVENT_LOG.to_string(), 100),
+            (format!("{EVENT_LOG}-wal"), 10),
+            (format!("{EVENT_LOG}.bak-1"), 200),
+            (archive.to_string(), 40),
+            ("graph.db".to_string(), 1000),
+            ("notes.bak".to_string(), 2000),
+        ] {
+            write_file(&shared.path().join(name), &vec![0u8; bytes]);
+        }
+
+        let totals = store_and_backup_bytes(dir.path(), &shared.path().join(EVENT_LOG));
+
+        assert_eq!(totals, (50 + 100 + 10, 200, 40));
     }
 
     #[test]
@@ -9164,7 +9372,7 @@ mod tests {
         );
 
         let categories = footprint_report(
-            &rigger_dir,
+            &StoreLocation::at(rigger_dir.clone()),
             &scratch,
             &slugs([]),
             &slugs(["unit-dead"]),
@@ -9244,7 +9452,7 @@ mod tests {
         live_leaf: &str,
     ) -> Vec<FootprintCategory> {
         footprint_report(
-            &root.join(".rigger"),
+            &StoreLocation::at(root.join(RIGGER_DIR)),
             scratch,
             &slugs([]),
             &slugs([]),
@@ -9485,7 +9693,7 @@ mod tests {
         );
         let none = std::collections::HashSet::new();
         let categories = footprint_report(
-            &root.path().join(".rigger"),
+            &StoreLocation::at(root.path().join(RIGGER_DIR)),
             &scratch,
             &none,
             &none,
@@ -11233,6 +11441,53 @@ mod tests {
                 "{name}: the replay's candidate is the definition a run at the rev pins"
             );
         }
+    }
+
+    /// A LOCAL RECORD IN STORE.CONN (spec 215): given a line that names one, over a committed config that
+    /// pins a server, then the embedded store is selected on that record, the environment's server
+    /// still wins and is on no local record, and a server asked for by its flag finds no address in
+    /// the line.
+    #[test]
+    fn a_local_record_in_store_conn_outranks_the_committed_config_and_is_no_servers_address() {
+        let dir = tempfile::tempdir().unwrap();
+        let conn_dir = dir.path().join(RIGGER_DIR);
+        std::fs::create_dir_all(&conn_dir).unwrap();
+        let pinned = "store:\n  backend: kurrentdb\n  url: kurrentdb://pinned:2113\n";
+        std::fs::write(conn_dir.join(WORKFLOW_FILE), pinned).unwrap();
+        let record = store_file(dir.path(), EVENT_LOG);
+        std::fs::write(conn_dir.join(STORE_CONN), format!("sqlite:{record}\n")).unwrap();
+        let select = |flag, env: Option<&str>| {
+            store_selection_at(flag, None, env.map(String::from), &conn_dir)
+        };
+        let located = |selection: &StoreSelection| {
+            let loc = StoreLocation::at(conn_dir.clone());
+            loc.on_its_record(&conn_dir, selection).unwrap()
+        };
+        let own = store_file(&conn_dir, EVENT_LOG);
+        let server = "kurrentdb://u:p@env:2113";
+        for (flag, env, record, set_to) in [
+            (None, None, &record, Some(record.as_str())),
+            (
+                Some(StoreKind::Sqlite),
+                Some(server),
+                &record,
+                Some(&*record),
+            ),
+            (None, Some(server), &own, Some("kurrentdb://env:2113")),
+        ] {
+            let selection = select(flag, env).unwrap();
+            let loc = located(&selection);
+            assert_eq!(&loc.record(), record, "{env:?}");
+            assert_eq!(loc.set_to(&selection).as_deref(), set_to, "{env:?}");
+        }
+        std::fs::remove_file(conn_dir.join(WORKFLOW_FILE)).unwrap();
+        let unaddressed = select(Some(StoreKind::KurrentDb), None).err().unwrap();
+        assert_eq!(
+            unaddressed.to_string(),
+            "the server event store is selected but no connection string is set - provide one via \
+             --conn <url>, the KURRENTDB_CONN environment variable, or the .rigger/store.conn \
+             secret file"
+        );
     }
 
     /// KurrentDB is ALWAYS AVAILABLE (spec 47): the adapter is compiled into every

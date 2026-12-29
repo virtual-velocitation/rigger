@@ -50,7 +50,7 @@ pub(crate) fn cmd_stats(args: &[String]) -> Res {
     // only the I/O boundary (which file, which project, and the printing); the read-model edges
     // live in the testable seam below.
     let (loc, selection) = store_to_read_in(&Site::here())?;
-    let (db, clone) = (loc.file("events.db"), clone_stamp(&loc));
+    let (db, clone) = (loc.record(), clone_stamp(&loc));
     match stats_lines(&db, &loc.identity()?, all, &selection, &clone)? {
         Some(lines) => {
             for line in lines {
@@ -75,7 +75,7 @@ const NO_CANARY_MESSAGE: &str =
 /// stability - folded from the project's DISTINCT canary stream (never the run stream).
 fn cmd_stats_canary() -> Res {
     let (loc, selection) = store_to_read_in(&Site::here())?;
-    match canary_stats_lines(&loc.file("events.db"), &loc.identity()?, &selection)? {
+    match canary_stats_lines(&loc.record(), &loc.identity()?, &selection)? {
         Some(lines) => {
             for line in lines {
                 println!("{line}");
@@ -225,7 +225,8 @@ const NO_RUN_RECORDED_LINE: &str = "no run recorded; start one with `rigger run 
 /// run-stream milestone, the latest progress report, and the liveness-marker age it reads in
 /// Rust here (so no consumer stats a file) - into one view: what each agent is at, what it is
 /// doing, how long since its last activity and heartbeat, and how long since its last store
-/// event (the blackout this closes). `--json` prints the machine shape the dash also consumes; `--line` prints ONLY the core's one-line statusline (spec 94, criterion 5 -
+/// event (the blackout this closes). `--json` prints the machine shape the dash also consumes; `--line` prints ONLY the core's one-line statusline, and beside it the record of a clone set to
+/// another than its own ([`on_its_record`]; spec 94, criterion 5 -
 /// the same command `rigger setup` registers as the editor's status bar); the default is a
 /// readable table. Read-only over the run store, the separate progress store, and the
 /// liveness markers. Once it has found a run's store, and before it reads the run store, the
@@ -236,7 +237,7 @@ const NO_RUN_RECORDED_LINE: &str = "no run recorded; start one with `rigger run 
 pub(crate) fn cmd_status(args: &[String]) -> Res {
     let mut json = false;
     // Spec 94, criterion 5 (THE STATUSLINE COMMAND): `--line` prints ONLY the core's
-    // `console::statusline` text - the same line the human-readable path below prints over its
+    // `console::statusline` text, with the clone's record where it is set to another - the same line the human-readable path below prints over its
     // table - for an editor's status bar (`rigger setup` registers this exact
     // command; see `install_status_line`). Mutually exclusive with `--json`: the two are
     // different output modes for the same command, never composed.
@@ -276,7 +277,13 @@ pub(crate) fn cmd_status(args: &[String]) -> Res {
         store_to_report()?
     };
     let Some((loc, selection)) = found else {
-        println!("{}", if json { "[]" } else { NO_RUN_RECORDED_LINE });
+        if json {
+            println!("[]");
+            return Ok(());
+        }
+        let named = store_to_read_in(&Site::here()).ok();
+        let record = named.and_then(|(loc, selection)| loc.set_to(&selection));
+        println!("{}", on_its_record(NO_RUN_RECORDED_LINE, record));
         return Ok(());
     };
     let mut left_running = if relaunch::status_read_by_a_person(args) {
@@ -287,6 +294,15 @@ pub(crate) fn cmd_status(args: &[String]) -> Res {
     let shown = status_over(&loc, &selection, json, line, &mut left_running);
     relaunch::print_left_running(&mut left_running);
     shown
+}
+
+/// The status line `line` of a clone, saying beside it which record it is read from where the clone is
+/// set to another than its own (spec 215), `record` ([`StoreLocation::set_to`]).
+fn on_its_record(line: &str, record: Option<String>) -> String {
+    match record {
+        Some(record) => format!("{line} . record {record}"),
+        None => line.to_string(),
+    }
 }
 
 /// [`cmd_status`] over the run store it found at `loc`: `json` and `line` choose its output, and
@@ -323,7 +339,8 @@ fn status_over(
     if line {
         let (_, max_retries) = scratch_defaults(loc);
         let console_state = console::fold(&read, max_retries)?;
-        println!("{}", console_state.statusline);
+        let record = loc.set_to(selection);
+        println!("{}", on_its_record(&console_state.statusline, record));
         return Ok(());
     }
 
@@ -457,7 +474,8 @@ fn status_over(
     // --line` prints alone for an editor status bar, so the terminal table and that one-liner
     // are never two derivations. Printed unconditionally, even for a run holding no units at
     // all, so the line is always there to anchor the table under it.
-    println!("{}", console_state.statusline);
+    let record = loc.set_to(selection);
+    println!("{}", on_its_record(&console_state.statusline, record));
 
     // The per-agent "doing" detail: one block per in-flight spawn, an agent with nothing reported
     // yet reading as starting. The blackout is visible as `last store event` age >> activity age.

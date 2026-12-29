@@ -107,7 +107,7 @@ fn register_run_instance(
     let inst = rigger::registry::Instance {
         project: identity.to_string(),
         root: root.to_string_lossy().into_owned(),
-        store: registry_store_identity(selection, &root),
+        store: registry_store_identity(selection, loc, &root),
         heartbeat_ms: rigger::registry::now_ms(),
         writer: rigger::registry::Writer::Driver,
     };
@@ -339,6 +339,51 @@ pub(crate) fn refuse_unless_one_root(
             }
         }
     }
+    Ok(())
+}
+
+/// The file in a scratch root that says which clone works under it ([`claim_scratch_root`]).
+const SCRATCH_CLAIM: &str = "clone.lock";
+
+/// Claim the scratch root `scratch` for the clone at `cwd` before `command` writes or sweeps anything
+/// (spec 215), refusing, naming both, where another clone that still stands works under it: each
+/// would sweep the other's trees and caches as its own leavings, and no record tells them apart,
+/// since two clones need not share one. The claim is the clone's path and host in [`SCRATCH_CLAIM`],
+/// read and written under that file's lock, so of two clones starting at once one is refused. It is
+/// not held past this call: it stays in the root it describes, for the clone's next start to find as
+/// its own. A clone is its path: a machine renamed since keeps its claim. A clone gone from its own
+/// host ([`rigger_process::host::clone_is_gone`]) gives the root up, and a claim that does not read,
+/// which only a write cut short leaves, is nobody's.
+pub(crate) fn claim_scratch_root(cwd: &Path, scratch: Option<&str>, command: &str) -> Res {
+    let Some(root) = scratch else {
+        return Ok(());
+    };
+    let file = Path::new(root).join(SCRATCH_CLAIM);
+    let claim = HeldLock::take(&file)
+        .and_then(|lock| Ok((lock.contents()?, lock)))
+        .map_err(|e| {
+            format!(
+                "{command}: the claim {} cannot be read: {e}",
+                file.display()
+            )
+        });
+    let (claimed, lock) = claim?;
+    let here = canonical_or_spelled(cwd).to_string_lossy().into_owned();
+    let host = rigger_process::host::host_name();
+    let claimed = serde_json::from_str::<(String, String)>(&claimed).ok();
+    if let Some((clone, on)) = claimed
+        .filter(|(clone, on)| *clone != here && !rigger_process::host::clone_is_gone(clone, on))
+    {
+        return Err(format!(
+            "{command}: refusing - the scratch root {root} is the one the clone {clone} on {on} \
+             works under, and this is the clone {here} on {host}: each would sweep the work of the \
+             other. Give this one a scratch root of its own, with RIGGER_TMPDIR or \
+             `defaults.workdir`, or remove {} once that clone uses another",
+            file.display()
+        )
+        .into());
+    }
+    lock.replace(&serde_json::to_string(&(here, host))?)?;
     Ok(())
 }
 
@@ -1220,6 +1265,9 @@ fn run_cli(
     // refused here, naming the migration, before the store is made or the lock taken.
     refuse_while_the_shared_run_branch_exists(&repo, command)?;
     let (criteria, text) = load_criteria(parsed.spec.as_deref())?;
+    // ONE CLONE TO A SCRATCH ROOT (spec 215): refused here, before the store is made or anything
+    // under the root is written or swept.
+    claim_scratch_root(&cwd, scratch.as_deref(), command)?;
     // The run's store is the root's, made where absent, through the one writer resolver
     // ([`store_to_write_with`]): the root check above keeps the run at the root.
     let (loc, selection) = store_to_write_with(&site, parsed.store, parsed.conn.as_deref())?;
@@ -1399,7 +1447,7 @@ fn run_cli(
     // The boxed backend and its namespaced wrapper both live here, in this stack
     // frame, for the whole run: the decorator borrows the concrete store, and both
     // outlive the `conductor::run` call below.
-    let backend = resolve_store(&selection, &loc.file("events.db"))?;
+    let backend = resolve_store(&selection, &loc.record())?;
     let store = Namespaced::new(backend.as_ref(), &identity).stamped(Some(stamp.clone()));
     let graph = open_graph(&loc, &identity, &selection, "run")?;
     // Every appended event is folded into the graph as it lands, on `--fresh`'s mint and on the
@@ -1465,7 +1513,7 @@ fn run_cli(
             &declaring,
             &store,
             &stamp,
-            &|log| with_archived_episodes(&loc.file("events.db"), &selection, log),
+            &|log| with_archived_episodes(&loc.record(), &selection, log),
             &mut stderr_line,
         );
     }
@@ -1931,7 +1979,7 @@ fn refuse_an_adoption_it_cannot_make(
             "changed nothing",
         )?;
     }
-    let backend = resolve_store(at.selection, &at.loc.file("events.db"))?;
+    let backend = resolve_store(at.selection, &at.loc.record())?;
     let store = Namespaced::new(backend.as_ref(), &at.loc.identity_in(at.site)?)
         .stamped(Some(clone_stamp(at.loc)));
     refuse_unless_adopting(&store, criteria, by_spec, wanted, command)?;
@@ -3228,6 +3276,58 @@ mod tests {
             let says = STAMPS.map(|(key, _)| close.meta.get(key).map(String::as_str));
             assert_eq!(says, [run, clone, "host", name].map(Some), "{run}");
         }
+    }
+
+    /// WHOSE A SCRATCH ROOT IS (spec 215): given what a root's claim says, when this clone claims it, then
+    /// it is refused only where the claim names another clone that may stand, and is this clone's
+    /// after, or stands as it was where it is refused; a project with no scratch root claims none.
+    #[test]
+    fn a_scratch_root_is_claimed_unless_another_clone_that_may_stand_claimed_it() {
+        let [here, other] = [(); 2].map(|()| tempfile::tempdir().unwrap());
+        let path = |dir: &Path| canonical_or_spelled(dir).to_string_lossy().into_owned();
+        let host = rigger_process::host::host_name();
+        let renamed = format!("was-{host}");
+        let claim = |clone: &str, on: &str| serde_json::to_string(&(clone, on)).unwrap();
+        let gone = path(&other.path().join("gone"));
+        let ours = claim(&path(here.path()), &host);
+        let rows = [
+            ("nobody's", None, true),
+            ("this clone's", Some(ours.clone()), true),
+            (
+                "this clone's under the machine's old name",
+                Some(claim(&path(here.path()), &renamed)),
+                true,
+            ),
+            (
+                "another clone's that stands",
+                Some(claim(&path(other.path()), &host)),
+                false,
+            ),
+            (
+                "a clone's that is gone from this machine",
+                Some(claim(&gone, &host)),
+                true,
+            ),
+            (
+                "a clone's on another machine",
+                Some(claim(&gone, &renamed)),
+                false,
+            ),
+            ("cut short", Some(ours[..ours.len() - 1].to_string()), true),
+        ];
+        for (case, claimed, taken) in rows {
+            let root = tempfile::tempdir().unwrap();
+            let file = root.path().join(SCRATCH_CLAIM);
+            if let Some(claimed) = &claimed {
+                std::fs::write(&file, claimed).unwrap();
+            }
+            let scratch = root.path().to_str();
+            let answer = claim_scratch_root(here.path(), scratch, "rigger run");
+            assert_eq!(answer.is_ok(), taken, "{case}: {answer:?}");
+            let left = if taken { Some(ours.clone()) } else { claimed };
+            assert_eq!(std::fs::read_to_string(&file).ok(), left, "{case}");
+        }
+        claim_scratch_root(here.path(), None, "rigger run").unwrap();
     }
 
     /// Each reader handed the item `item-x` names `item-x`: `anchor_run_branch` puts `item-x` in

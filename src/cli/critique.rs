@@ -84,13 +84,11 @@ impl LiveCritiques {
         scratch_root: &str,
         now: std::time::SystemTime,
     ) -> Self {
-        if selection.log_absent(&loc.file("events.db")) {
+        if selection.log_absent(&loc.record()) {
             return Self::Named(HashSet::new());
         }
-        let (Ok(backend), Ok(identity)) = (
-            resolve_store(selection, &loc.file("events.db")),
-            loc.identity(),
-        ) else {
+        let (Ok(backend), Ok(identity)) = (resolve_store(selection, &loc.record()), loc.identity())
+        else {
             return Self::Unread;
         };
         Self::on(
@@ -150,7 +148,8 @@ fn parse_critique_args(args: &[String]) -> Result<CritiqueArgs, Box<dyn std::err
 ///
 /// Its refusals run in one order and only the first one reached is printed: a linked worktree,
 /// a workflow with no critic (whether or not the text was critiqued before), a root mismatch,
-/// a spec outside the repository, a spec with no Done-when criteria; then it selects, migrates
+/// a spec outside the repository, a spec with no Done-when criteria, a scratch root another clone
+/// works under ([`claim_scratch_root`]); then it selects, migrates
 /// and opens the store and opens the graph (a graph that owes its rebuild refuses here, naming
 /// `rigger setup`). Then it reads the hash's recorded union and attempt count:
 ///
@@ -196,6 +195,11 @@ pub(crate) fn cmd_critique(args: &[String]) -> Res {
     })?;
     let (_, text) = load_criteria(Some(&spec))?;
     let hash = review::critique_hash(&text);
+    claim_scratch_root(
+        &cwd,
+        Some(scratch_root.as_str()).filter(|root| !root.is_empty()),
+        COMMAND,
+    )?;
 
     // The critique's store is the root's, made where absent, through the one writer resolver
     // ([`store_to_write_with`]): the root check above keeps the critique at the root.
@@ -203,7 +207,7 @@ pub(crate) fn cmd_critique(args: &[String]) -> Res {
     if selection.is_sqlite() {
         migrate_identity_at(&loc, None)?;
     }
-    let backend = resolve_store(&selection, &loc.file("events.db"))?;
+    let backend = resolve_store(&selection, &loc.record())?;
     let identity = loc.identity_in(&site)?;
     // A critique is no run: what it leaves on the project's record names its clone and its
     // orchestrator alone (spec 215), and its own stream names the critique beside them.
