@@ -341,14 +341,17 @@ fn discipline_body(ctx: &DocsContext) -> String {
     let _ = writeln!(s, "## Holding a run\n");
     let _ = writeln!(
         s,
-        "`rigger hold --reason <text>` holds the current run for you, the text recorded as the \
-         hold's reason: a run driven by `rigger run` launches no agent while a \
+        "`rigger hold --reason <text>` holds the current run for you, the newest this clone \
+         started, the text recorded as the hold's reason: a run driven by `rigger run` launches \
+         no agent while a \
          hold stands, a session already running finishes, and no probe ends your hold. It \
-         refuses, recording nothing, when no run is live: none has started, or the current run \
-         is done. `rigger release` ends the current run's hold, whichever \
+         refuses, recording nothing, when no run is live: this clone has started none, or the \
+         current run is done. `rigger release` ends the current run's hold, whichever \
          writer declared it, an outage hold included, so the next launch goes at once instead of \
-         after the next probe. With no hold open it records nothing and says so. Any error but a \
-         park that ends a run's drive, a step git refused over a unit's work and a spawn the API \
+         after the next probe. With no hold open it records nothing and says so. Where several \
+         clones share a record, `rigger status`, `rigger hold` and `rigger release` show and act \
+         on the clone's own run alone, whichever run of another clone is live beside it. Any \
+         error but a park that ends a run's drive, a step git refused over a unit's work and a spawn the API \
          refused included, holds the run for the orchestrator, the session that launched the \
          run and watches it, naming the fault, and its driver exits non-zero: `rigger watch` \
          reports the hold, `rigger status` prints the fault under it, and once the cause is \

@@ -218,10 +218,10 @@ pub fn fold(
     configured_max_retries: u32,
 ) -> Result<ConsoleState, serde_json::Error> {
     let events = run::current_run(read);
-    let run = ledger::project(events)?;
+    let run = ledger::project(&events)?;
     let waiting = questions::waiting(read);
     let blockers = blocker::from_state(&run, configured_max_retries, &waiting);
-    let dock = dock(&run, events, &waiting);
+    let dock = dock(&run, &events, &waiting);
     let statusline = statusline(&run, &blockers, &dock);
     let units = run
         .units

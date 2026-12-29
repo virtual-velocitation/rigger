@@ -26,6 +26,7 @@
 //! with ([`went_on_with`]), and an adjudicator of the claims its verdict decides ([`to_decide`]). It reads no clock, and is pure and compiles in the `core`
 //! lane but for those that read a store or a spec's path, as [`crate::review`] does.
 
+use std::borrow::Cow;
 use std::cell::OnceCell;
 use std::collections::{BTreeMap, BTreeSet};
 #[cfg(any(feature = "store", not(feature = "core")))]
@@ -54,9 +55,9 @@ use crate::prompt_surface::{
     ANY_ANSWER_DOES, CLAIMS_TO_DECIDE, CLAIMS_TO_DECIDE_ROW, CLAIM_AWAITS_LANDING,
     CLAIM_AWAITS_VERDICT, CLAIM_CONTRADICTION, CLAIM_FORCES, CLAIM_HARM, CLAIM_HOLDS,
     CLAIM_HOLDS_NONE, CLAIM_LACKS_CONTRADICTION, CLAIM_LACKS_GROUND, CLAIM_LACKS_HARM,
-    CLAIM_LACKS_UNCLEAR, CLAIM_LINE, CLAIM_NONE_ANSWERED, CLAIM_NONE_EARLIER_RUN,
-    CLAIM_NONE_LANDED, CLAIM_NONE_NOT_BUILDER, CLAIM_NONE_NO_GROUND, CLAIM_NONE_NO_PIECE,
-    CLAIM_NONE_ON_NO_PIECE, CLAIM_NONE_TURNED_DOWN, CLAIM_NONE_WENT_ON, CLAIM_NOT_MENTIONED,
+    CLAIM_LACKS_UNCLEAR, CLAIM_LINE, CLAIM_NONE_ANSWERED, CLAIM_NONE_LANDED,
+    CLAIM_NONE_NOT_BUILDER, CLAIM_NONE_NO_GROUND, CLAIM_NONE_NO_PIECE, CLAIM_NONE_ON_NO_PIECE,
+    CLAIM_NONE_OTHER_RUN, CLAIM_NONE_TURNED_DOWN, CLAIM_NONE_WENT_ON, CLAIM_NOT_MENTIONED,
     CLAIM_PIECE, CLAIM_READING, CLAIM_REFUSED_HELD, CLAIM_REFUSED_LACKS, CLAIM_REFUSED_NO_QUESTION,
     CLAIM_REFUSED_RULES, CLAIM_TEXT, CLAIM_TOLD, CLAIM_UNCLEAR, CLAIM_UNREAD, CLAIM_UPHELD,
     QUESTIONS_ASKED, QUESTIONS_ASKED_OPEN, QUESTIONS_ASKED_ROW, QUESTIONS_ASKED_STANDS,
@@ -67,7 +68,9 @@ use crate::prompt_surface::{
 };
 #[cfg(any(feature = "store", not(feature = "core")))]
 use crate::review::spec_name;
-use crate::run::{current_run, current_run_start, graph_node_id};
+use crate::run::live::run_of_each;
+use crate::run::stamp::clone_of;
+use crate::run::{current_run, current_run_places, current_run_start, graph_node_id};
 use crate::spawn::{
     attempt_of, decides_review, has_ended_lenient, has_verdict_line, is_builder,
     latest_results_lenient, recorded_lenient, recorded_request_lenient, rejects_for_infra,
@@ -210,8 +213,8 @@ pub const STATUS_LANDING_OVER: &str = "landing-over";
 pub enum Unheld {
     /// It does not show its ground: what it lacks, a `CLAIM_LACKS_` text.
     NoGround(&'static str),
-    /// It was made before the current run started.
-    EarlierRun,
+    /// It was made in another run: one before the current run, or one live beside it.
+    OtherRun,
     /// An answer stood for its question when it was made.
     Answered,
     /// It claims unclear words, and no builder of its piece made it ([`is_builder`]).
@@ -340,11 +343,11 @@ fn spend_the_answered(asked: &mut [Asked], piece: &str) {
 }
 
 /// The current run of a read of the log ([`current_run`]), which says what a claim holds now: its
-/// `events`, the index the read holds the first of them at, the spawn about to be requested, if
+/// `events`, the place the read holds each of them at, in order, the spawn about to be requested, if
 /// any, and what they fold to ([`Self::state`]), kept once folded.
 struct CurrentRun<'a> {
-    events: &'a [Event],
-    from: usize,
+    events: Cow<'a, [Event]>,
+    places: Vec<usize>,
     next: Option<&'a str>,
     state: OnceCell<RunState>,
 }
@@ -352,10 +355,9 @@ struct CurrentRun<'a> {
 impl<'a> CurrentRun<'a> {
     /// The current run of the read `events`, as it reads once `next`, if any, is requested.
     fn of(events: &'a [Event], next: Option<&'a str>) -> Self {
-        let run = current_run(events);
         CurrentRun {
-            events: run,
-            from: events.len() - run.len(),
+            events: current_run(events),
+            places: current_run_places(events),
             next,
             state: OnceCell::new(),
         }
@@ -366,11 +368,25 @@ impl<'a> CurrentRun<'a> {
     fn state(&self) -> &RunState {
         self.state.get_or_init(|| {
             let mut state = RunState::new();
-            for event in self.events {
+            for event in &*self.events {
                 let _ = state.apply(event);
             }
             state
         })
+    }
+
+    /// The index in [`Self::events`] of `event`, the read's record at `index`, or that it would stand
+    /// at when it names no run and follows the start of the last run of its clone, as a claim made at
+    /// a terminal once that run is done does; `None` for one of another run.
+    fn own_index(&self, event: &Event, index: usize) -> Option<usize> {
+        let at = match self.places.binary_search(&index) {
+            Ok(at) => return Some(at),
+            Err(at) => at,
+        };
+        let start = self.events.first().filter(|_| at > 0)?;
+        let of_the_clone = clone_of(start).is_none_or(|clone| clone_of(event) == Some(clone));
+        let mut names = run_of_each(std::slice::from_ref(event)).flatten();
+        (of_the_clone && names.next().is_none()).then_some(at)
     }
 
     /// The [`Claim`] that `event`, a `DecisionMade` of `payload` at `index` of the read, makes by
@@ -392,12 +408,12 @@ impl<'a> CurrentRun<'a> {
         let id = said(payload, "id").unwrap_or_default();
         let ground = parse_ground(claim);
         let none = |why| (ClaimState::HoldsNone(why), None);
-        let (state, judged) = match &ground {
+        let (state, judged) = match (&ground, self.own_index(event, index)) {
             _ if spawn.is_some() && piece.is_none() => none(Unheld::OnNoPiece),
-            Err(lacks) => none(Unheld::NoGround(lacks)),
-            Ok(_) if index < self.from => none(Unheld::EarlierRun),
-            Ok(_) if answered => none(Unheld::Answered),
-            Ok(ground) => self.state_of(ground, spawn, piece, (&id, index - self.from)),
+            (Err(lacks), _) => none(Unheld::NoGround(lacks)),
+            (Ok(_), None) => none(Unheld::OtherRun),
+            (Ok(_), Some(_)) if answered => none(Unheld::Answered),
+            (Ok(ground), Some(at)) => self.state_of(ground, spawn, piece, (&id, at)),
         };
         Claim {
             id,
@@ -451,7 +467,7 @@ impl<'a> CurrentRun<'a> {
     /// The piece `event`, at `index` of the read, says went on with the answers it waited for in
     /// this run ([`STATUS_ANSWERED`]), `None` for any other event.
     fn went_on(&self, event: &Event, index: usize) -> Option<String> {
-        if index < self.from || event.type_ != TYPE_UNIT_STATUS {
+        if event.type_ != TYPE_UNIT_STATUS || self.own_index(event, index).is_none() {
             return None;
         }
         let mark = event.decode::<Value>()?;
@@ -480,8 +496,8 @@ impl<'a> CurrentRun<'a> {
                 return waits;
             }
         };
-        let at_work: Vec<String> = (recorded_lenient(self.events).keys())
-            .filter(|id| unit_of(id) == Some(piece) && !has_ended_lenient(self.events, id))
+        let at_work: Vec<String> = (recorded_lenient(&self.events).keys())
+            .filter(|id| unit_of(id) == Some(piece) && !has_ended_lenient(&self.events, id))
             .map(|id| finish(id))
             .collect();
         match at_work.is_empty() {
@@ -539,12 +555,12 @@ impl<'a> CurrentRun<'a> {
     /// review a single lane runs again, is the final one only when the review then ends with no
     /// other. A result recorded again under its id replaces the one before it.
     fn review(&self, spawn: &str, piece: &str, (id, made): (&str, usize)) -> Review {
-        let follows = recorded_request_lenient(self.events, spawn)
+        let follows = recorded_request_lenient(&self.events, spawn)
             .is_some_and(|request| request.verdict_follows);
         if !follows {
             return Review::Over(None);
         }
-        let latest = latest_results_lenient(self.events);
+        let latest = latest_results_lenient(&self.events);
         let mut set_aside = None;
         for (at, event) in self.events.iter().enumerate() {
             if ends_review(event, piece, attempt_of(spawn)) {
@@ -849,14 +865,15 @@ pub fn left_to_answer(read: &[Event]) -> Option<String> {
     Some(unbroken(&fill(WAITING_HOLD, &asks)))
 }
 
-/// The records of `read` from before its current run ([`crate::run::current_run`]) that concern a
-/// question ([`concerns_a_question`]): what a fold of the current run's events alone reads before
-/// them to tell what [`waiting`] tells of `read`. None when no run has started.
+/// The records of `read` that concern a question ([`concerns_a_question`]) and are none of its
+/// current run's ([`crate::run::current_run`]), another live run's that stand among them included:
+/// what a fold of the current run's events alone reads before them to tell what [`waiting`] tells of
+/// `read`. None when no run has started on `read`, but those that name one.
 pub fn before_the_run(read: &[Event]) -> Vec<Event> {
-    let before = read.len() - crate::run::current_run(read).len();
-    (read[..before].iter())
-        .filter(|event| concerns_a_question(event))
-        .cloned()
+    let run = current_run_places(read);
+    (read.iter().enumerate())
+        .filter(|(at, event)| run.binary_search(at).is_err() && concerns_a_question(event))
+        .map(|(_, event)| event.clone())
         .collect()
 }
 
@@ -1077,7 +1094,7 @@ fn claim_holds(claim: &Claim) -> String {
     };
     let why = match unheld {
         Unheld::NoGround(lacks) => fill(CLAIM_NONE_NO_GROUND, &[("lacks", lacks)]),
-        Unheld::EarlierRun => CLAIM_NONE_EARLIER_RUN.to_string(),
+        Unheld::OtherRun => CLAIM_NONE_OTHER_RUN.to_string(),
         Unheld::Answered => CLAIM_NONE_ANSWERED.to_string(),
         Unheld::NotBuilder => CLAIM_NONE_NOT_BUILDER.to_string(),
         Unheld::NoPiece => CLAIM_NONE_NO_PIECE.to_string(),
@@ -1167,7 +1184,7 @@ pub struct Freed {
 /// What the answer the `DecisionMade` payload `record`, recorded at the position `at`, carries met:
 /// for each piece its question held then, or could come to hold, that the piece is going or what it
 /// still waits for ([`piece_told`]), or, of a claim that holds none now or is not yet decided, its
-/// [`claim_state`], with any other open question on its piece. Of a claim an earlier run made,
+/// [`claim_state`], with any other open question on its piece. Of a claim another run made,
 /// whoever answers its question first is told that nothing sets that run's piece going
 /// ([`ANSWER_OTHER_RUN`]). `None` for a record that answers nothing, `read` not called, and for a
 /// question no piece waited for.
@@ -1216,7 +1233,7 @@ pub fn met_by_answer(
         };
         let left = left_open(&now, piece);
         let told = match (met.state, claim.state) {
-            (ClaimState::HoldsNone(Unheld::EarlierRun), _) if first => {
+            (ClaimState::HoldsNone(Unheld::OtherRun), _) if first => {
                 let slots = [("claim", &*claim.id), ("piece", piece)];
                 vec![fill(ANSWER_OTHER_RUN, &slots)]
             }
@@ -3555,7 +3572,7 @@ mod tests {
     fn a_claim_holds_only_in_the_run_it_is_made_in() {
         let builder = Some("u1/implementer#0");
         let u1 = || Some("u1".to_string());
-        let earlier = ClaimState::HoldsNone(Unheld::EarlierRun);
+        let earlier = ClaimState::HoldsNone(Unheld::OtherRun);
         let mut log = run_of(vec![
             claimed(a_harm(), builder),
             ev_value(TYPE_RUN_STARTED, json!({"run": "r2"})),
@@ -4599,9 +4616,9 @@ mod tests {
             ),
             (
                 Some("u1"),
-                ClaimState::HoldsNone(Unheld::EarlierRun),
+                ClaimState::HoldsNone(Unheld::OtherRun),
                 None,
-                "it holds no piece, since it was made in an earlier run, and a claim holds only \
+                "it holds no piece, since it was made in another run, and a claim holds only \
                  in the run it is made in"
                     .to_string(),
             ),

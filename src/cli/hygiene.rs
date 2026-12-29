@@ -871,7 +871,7 @@ fn live_writer_facts(
     // The current run's spawns under the one live-spawn rule the halted-spawn checkpoint also
     // applies: no real result, and a marker inside the spawn's own bound.
     let live_spawns = rigger::liveness::live_spawns(
-        runscope::current_run(events),
+        &runscope::current_run(events),
         &env.scratch_root,
         &runscope::current_run_id(events).unwrap_or_default(),
         std::time::UNIX_EPOCH + std::time::Duration::from_millis(env.now_ms),

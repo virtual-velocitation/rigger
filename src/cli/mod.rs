@@ -2028,9 +2028,9 @@ fn handed_stamp() -> Option<Stamp> {
 }
 
 /// The id of the run a session's own record is of: the run `handed` names, else, for a session
-/// handed none, the current run's, empty when no run has started. It reads the run's `RunStarted`
-/// alone ([`runscope::read::read_current_run_id`]), never the run's events or the knowledge carried
-/// into it, since the stop hook runs at every stop of every writer under a timeout.
+/// handed none, its clone's current run's, empty when that clone has started none. It reads the
+/// run's `RunStarted` alone ([`runscope::read::read_current_run_id`]), never the run's events or the
+/// knowledge carried into it, since the stop hook runs at every stop of every writer under a timeout.
 fn session_run_id(
     handed: Option<&Stamp>,
     run_store: &dyn EventStore,
@@ -2889,11 +2889,11 @@ fn stats_lines(
         events
     };
     let scoped = if all {
-        &events[..]
+        events.into()
     } else {
         runscope::current_run(&events)
     };
-    Ok(Some(format_stats(&metrics::project(scoped))))
+    Ok(Some(format_stats(&metrics::project(&scoped))))
 }
 
 /// The message printed when there is no run to report on - either the project has
@@ -3332,7 +3332,7 @@ pub(crate) fn cmd_replay(args: &[String]) -> Res {
              `rigger stats`, or `latest`)"
         )
     })?;
-    let baseline_metrics = metrics::project(baseline);
+    let baseline_metrics = metrics::project(&baseline);
     // The baseline run's acceptance criteria: the SPEC the candidate config is re-driven
     // against, so the isolated run adopts the same campaign fingerprint. The resolved run id
     // (never the literal `latest`) names the baseline in the diff header.
@@ -3384,7 +3384,7 @@ pub(crate) fn cmd_replay(args: &[String]) -> Res {
         // An offline replay re-fold over an isolated store: no run branch, no PR, so no base
         // or spec path to persist (spec 38, criterion 3; spec 82, criterion 1).
         runscope_store::start_fresh(&iso, &criteria, &candidate_definition, "", "", "")?;
-        let trajectory = conductor::replay_trajectory(baseline);
+        let trajectory = conductor::replay_trajectory(&baseline);
         iso.append(conductor::STREAM, ExpectedRevision::Any, &trajectory)?;
 
         // 4. Re-drive the candidate config over the isolated store. Repo-less and grounder-less
@@ -3423,7 +3423,7 @@ pub(crate) fn cmd_replay(args: &[String]) -> Res {
         //    unchanged, so only the gate column is re-scoped.
         let iso_events = iso.read_stream(conductor::STREAM, 0, Direction::Forward)?;
         let current = runscope::current_run(&iso_events);
-        let started = started_units(current);
+        let started = started_units(&current);
         let candidate_view: Vec<Event> = current
             .iter()
             .filter(|e| candidate_reaches_gate(e, &candidate_cfg, &started))
@@ -3571,9 +3571,9 @@ fn parse_replay_args(args: &[String]) -> Result<(String, String), Box<dyn std::e
 /// sliced exactly like the current one - not just the latest. `latest` selects the current
 /// run ([`runscope::current_run`]). `None` when no such run exists (an unknown id, or an
 /// empty stream).
-fn baseline_run_slice<'a>(events: &'a [Event], run_id: &str) -> Option<&'a [Event]> {
+fn baseline_run_slice(events: &[Event], run_id: &str) -> Option<Vec<Event>> {
     if run_id == "latest" {
-        let slice = runscope::current_run(events);
+        let slice = runscope::current_run(events).into_owned();
         return (!slice.is_empty()).then_some(slice);
     }
     let start = events.iter().position(|e| {
@@ -3584,7 +3584,7 @@ fn baseline_run_slice<'a>(events: &'a [Event], run_id: &str) -> Option<&'a [Even
         .position(|e| e.type_ == runscope::TYPE_RUN_STARTED)
         .map(|off| start + 1 + off)
         .unwrap_or(events.len());
-    Some(&events[start..end])
+    Some(events[start..end].to_vec())
 }
 
 /// The run id carried in a `RunStarted` event body, or `None` if it is malformed.
@@ -4281,7 +4281,7 @@ struct RunUnits {
 /// is live" authority rather than defining a parallel notion of liveness (spec 06 unit 1,
 /// Gap 11; spec 77 criterion 6).
 fn current_run_units(events: &[Event]) -> RunUnits {
-    let scoped = runscope::current_run(events);
+    let scoped = &runscope::current_run(events);
     let run = ledger::project(scoped).unwrap_or_default();
     let mut out = RunUnits {
         current_run_scratch_leaf: runscope::current_run_id(events)
@@ -4652,7 +4652,7 @@ fn reap_dead_run_branch(
 /// The last run of `item` in `events`, with its window: the last `RunStarted` that decodes and
 /// whose spec gives `item` ([`ledger::item_branch`] of its [`ledger::spec_stem`]), and that run's
 /// events ([`baseline_run_slice`]); or that no run names the item.
-fn item_last_run<'a>(item: &str, events: &'a [Event]) -> Result<(String, &'a [Event]), String> {
+fn item_last_run(item: &str, events: &[Event]) -> Result<(String, Vec<Event>), String> {
     let run = events
         .iter()
         .rev()
@@ -4661,8 +4661,8 @@ fn item_last_run<'a>(item: &str, events: &'a [Event]) -> Result<(String, &'a [Ev
         .find(|start| ledger::item_branch(&ledger::spec_stem(&start.spec)) == item)
         .map(|start| start.run)
         .ok_or("no run in the log names it")?;
-    let window = baseline_run_slice(events, &run).unwrap_or_default();
-    Ok((run, window))
+    let records = baseline_run_slice(events, &run).unwrap_or_default();
+    Ok((run, records))
 }
 
 /// Whether `run`, whose events are `window`, folds ([`ledger::project`]) to a done run; or why
@@ -4681,8 +4681,8 @@ fn run_done(run: &str, window: &[Event]) -> Result<(), String> {
 /// why it is not. It reads no base and no tip, so an item that is gone, and one whose last run
 /// recorded no base, is still judged.
 fn item_run_done(item: &str, events: &[Event]) -> Result<(), String> {
-    let (run, window) = item_last_run(item, events)?;
-    run_done(&run, window)
+    let (run, records) = item_last_run(item, events)?;
+    run_done(&run, &records)
 }
 
 /// Whether `item`, a branch of the repository at `desk`, has landed, judged over the `events` it
@@ -4695,9 +4695,9 @@ fn item_run_done(item: &str, events: &[Event]) -> Result<(), String> {
 /// ([`rigger::worktree::on_the_base`]). Every answer git gives in place of one is kept in git's
 /// words.
 fn item_landed(desk: &str, item: &str, events: &[Event]) -> Result<String, String> {
-    let (run, window) = item_last_run(item, events)?;
-    let base =
-        runscope::current_run_base(window).ok_or_else(|| format!("run {run} recorded no base"))?;
+    let (run, records) = item_last_run(item, events)?;
+    let base = runscope::current_run_base(&records)
+        .ok_or_else(|| format!("run {run} recorded no base"))?;
     if ledger::names_an_item(&base) {
         return Err(format!(
             "run {run} recorded the item {base} as its base, and a base naming an item lands nothing"
@@ -4706,7 +4706,7 @@ fn item_landed(desk: &str, item: &str, events: &[Event]) -> Result<String, Strin
     let base_commit = rigger::worktree::ref_commit(desk, &base)
         .map_err(|e| e.to_string())?
         .ok_or_else(|| format!("the base {base} run {run} recorded does not resolve"))?;
-    run_done(&run, window)?;
+    run_done(&run, &records)?;
     let tip = rigger::worktree::branch_tip(desk, item).map_err(|e| e.to_string())?;
     match rigger::worktree::on_the_base(desk, &tip, &base_commit) {
         Ok(true) => Ok(tip),

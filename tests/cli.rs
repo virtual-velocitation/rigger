@@ -27098,17 +27098,18 @@ fn rigger_help_of_a_command_prints_only_its_usage_entry() {
         (
             "hold",
             concat!(
-                "  rigger hold --reason <text> hold the current run for the operator, the text its\n",
-                "                              reason: no probe ends this hold; `rigger release`, a\n",
-                "                              new run, or `rigger run` reaching done does. Refuses,\n",
-                "                              recording nothing, when no run is live\n",
+                "  rigger hold --reason <text> hold this clone's current run for the operator, the\n",
+                "                              text its reason: no probe ends this hold; `rigger\n",
+                "                              release`, a new run, or `rigger run` reaching done\n",
+                "                              does. Refuses, recording nothing, when no run is live\n",
             ),
         ),
         (
             "release",
             concat!(
-                "  rigger release              end the current run's hold, whichever writer declared\n",
-                "                              it; with no hold open it records nothing and says so\n",
+                "  rigger release              end the hold of this clone's current run, whichever\n",
+                "                              writer declared it; with no hold open it records nothing\n",
+                "                              and says so\n",
             ),
         ),
         (

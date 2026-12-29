@@ -260,7 +260,7 @@ fn a_spec_ambiguity_reject_after_a_re_plan_that_did_not_clear_it_halts_the_run()
     );
     assert_eq!(
         (
-            requested(rigger::run::current_run(&events)),
+            requested(&rigger::run::current_run(&events)),
             rigger::run::current_run_spec_path(&events),
         ),
         (
@@ -367,7 +367,9 @@ fn an_earlier_runs_spec_ambiguity_reject_is_never_read_across_the_run_boundary()
     let events = read_run_events(root);
     assert_eq!(
         (
-            requested(rigger::run::current_run(&events)).last().cloned(),
+            requested(&rigger::run::current_run(&events))
+                .last()
+                .cloned(),
             stop_records(&events),
             ran.out.contains("halted:"),
         ),
@@ -390,7 +392,9 @@ fn a_re_plannable_reject_after_a_spec_ambiguity_one_re_plans_again() {
     let events = read_run_events(dir.path());
     assert_eq!(
         (
-            requested(rigger::run::current_run(&events)).last().cloned(),
+            requested(&rigger::run::current_run(&events))
+                .last()
+                .cloned(),
             stop_records(&events),
             ran.out.contains("halted:"),
         ),
@@ -459,14 +463,14 @@ fn assert_the_relaunch_begins_a_clean_run_once_critiqued(
     let events = read_run_events(root);
     assert_eq!(
         (
-            requested(rigger::run::current_run(&events)),
+            requested(&rigger::run::current_run(&events)),
             (ok, out.contains("halted:"), out.contains(DONE)),
             run_payloads(root, "RunStarted")
                 .iter()
                 .map(|run| (run["spec"].clone(), run["criteria"].clone()))
                 .collect::<Vec<_>>(),
             stop_records(&events),
-            stop_records(rigger::run::current_run(&events)),
+            stop_records(&rigger::run::current_run(&events)),
         ),
         (
             [

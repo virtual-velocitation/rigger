@@ -471,7 +471,7 @@ pub(crate) fn cmd_resume_unit(args: &[String]) -> Res {
     on_the_run(|loc, store| {
         // The run with every decision carried over, so a question asked before it started holds.
         let read = runscope::read::read_run(store, conductor::STREAM)?;
-        let run_events = runscope::current_run(&read);
+        let run_events = &runscope::current_run(&read);
         let rs = ledger::project(run_events)?;
         let sets_going =
             match rigger::questions::answered(&rigger::questions::asked(&read), unit_id) {
@@ -1834,7 +1834,7 @@ fn fresh_run_if_requested(
             ));
         }
     }
-    critique.refuse_unless_clean(parsed.spec.as_deref(), criteria, parsed.fresh)?;
+    critique.refuse_unless_clean(store, parsed.spec.as_deref(), criteria, parsed.fresh)?;
     let definition = definition_hash(&critique.project.to_string_lossy(), critique.helpers)?;
     if parsed.fresh {
         let run = runscope_store::start_fresh(
@@ -1883,7 +1883,8 @@ struct AdoptionSite<'a> {
 /// as it stands: the item's tree off the item ([`refuse_unless_on_branch`]), a start that would
 /// adopt another run or mint one ([`refuse_unless_adopting`]), a run already done, or, in a
 /// repository, a run whose recorded spec names another item (spec 165). The desk's own branch
-/// bounds nothing. It reads the run store as the run opens it later and writes nothing.
+/// bounds nothing. It reads the run store as the run opens it later, this clone's
+/// ([`clone_stamp`]), so the runs it judges are this clone's, and writes nothing.
 fn refuse_an_adoption_it_cannot_make(
     at: &AdoptionSite,
     criteria: &[String],
@@ -1900,7 +1901,8 @@ fn refuse_an_adoption_it_cannot_make(
         )?;
     }
     let backend = resolve_store(at.selection, &at.loc.file("events.db"))?;
-    let store = Namespaced::new(backend.as_ref(), &at.loc.identity_in(at.site)?);
+    let store = Namespaced::new(backend.as_ref(), &at.loc.identity_in(at.site)?)
+        .stamped(Some(clone_stamp(at.loc)));
     refuse_unless_adopting(&store, criteria, by_spec, wanted, command)?;
     let (events, _) = runscope::read::read_current_run(&store, conductor::STREAM)?;
     let state = ledger::project(&events)?;
@@ -1925,9 +1927,9 @@ fn refuse_an_adoption_it_cannot_make(
 }
 
 /// Refuse a `command` start with `--adopt <wanted>` unless the mint decision
-/// ([`runscope::adopted_run`] over the run stream's [`runscope::MINT_DECISION_TYPES`] events, as
-/// the store's own adopt-or-mint asks it for `criteria`, `by_spec` naming whether the start names
-/// a spec) adopts that very run. It writes nothing.
+/// ([`runscope::adopted_run`] over the [`runscope::MINT_DECISION_TYPES`] events of the own run of
+/// `store`'s clone, as the store's own adopt-or-mint asks it for `criteria`, `by_spec` naming
+/// whether the start names a spec) adopts that very run. It writes nothing.
 fn refuse_unless_adopting(
     store: &dyn EventStore,
     criteria: &[String],
@@ -1935,11 +1937,8 @@ fn refuse_unless_adopting(
     wanted: &str,
     command: &str,
 ) -> Res {
-    let started = store.read_stream_typed(
-        conductor::STREAM,
-        0,
-        TypeSelection::Only(&runscope::MINT_DECISION_TYPES),
-    )?;
+    let types = &runscope::MINT_DECISION_TYPES;
+    let started = runscope::read::read_current_run_typed(store, conductor::STREAM, types)?;
     let would = match runscope::adopted_run(&started, criteria, false, by_spec) {
         Some(run) if run.run == wanted => return Ok(()),
         Some(run) => format!("adopt run {}", run.run),
@@ -1959,10 +1958,10 @@ fn refuse_unless_adopting(
 struct RunStartCritique<'a> {
     /// The invoking command: the prefix of the refusal and of the no-critic line.
     command: &'a str,
-    /// The selected backend, which the project store and the critique's own store
-    /// ([`critique_store`]) are both namespaced over.
+    /// The selected backend, which the critique's own store ([`critique_store`]) is namespaced
+    /// over.
     backend: &'a dyn EventStore,
-    /// The project identity both stores are namespaced by.
+    /// The project identity that store is namespaced by.
     identity: &'a str,
     /// The main checkout's workflow, whose critic ([`rigger::wave::critic_of`]) decides whether
     /// the refusal applies and holds the ceiling the critique's attempt count is held to, as
@@ -1986,23 +1985,25 @@ struct RunStartCritique<'a> {
 impl RunStartCritique<'_> {
     /// Refuse a command that would begin a new run on `spec` unless the critique of its text is
     /// clean - the one decision every CLI run start makes before it appends anything. A command
-    /// with no spec, and one that adopts the latest run ([`runscope::adopted_run`] over the run
-    /// stream's [`runscope::MINT_DECISION_TYPES`] events, `criteria` and `fresh`, as a command
-    /// naming its spec), proceeds. Under a workflow naming no
+    /// with no spec, and one that adopts the latest run of `store`'s clone
+    /// ([`runscope::adopted_run`] over that run's [`runscope::MINT_DECISION_TYPES`] events,
+    /// `criteria` and `fresh`, as a command naming its spec), proceeds. Under a workflow naming no
     /// critic a new run proceeds after one line on stderr saying so. Otherwise a spec outside the
     /// repository is refused as not critiqued, and one inside it proceeds only while its critique
     /// is clean ([`Self::refusal`]); else the new run is refused in the shape that names, with the
     /// text [`new_run_refusal`] renders. It writes nothing.
-    fn refuse_unless_clean(&self, spec: Option<&str>, criteria: &[String], fresh: bool) -> Res {
+    fn refuse_unless_clean(
+        &self,
+        store: &dyn EventStore,
+        spec: Option<&str>,
+        criteria: &[String],
+        fresh: bool,
+    ) -> Res {
         let Some(spec) = spec else {
             return Ok(());
         };
-        let project = Namespaced::new(self.backend, self.identity);
-        let started = project.read_stream_typed(
-            conductor::STREAM,
-            0,
-            TypeSelection::Only(&runscope::MINT_DECISION_TYPES),
-        )?;
+        let types = &runscope::MINT_DECISION_TYPES;
+        let started = runscope::read::read_current_run_typed(store, conductor::STREAM, types)?;
         if runscope::adopted_run(&started, criteria, fresh, true).is_some() {
             return Ok(());
         }
@@ -2017,7 +2018,7 @@ impl RunStartCritique<'_> {
             return Ok(());
         };
         let refusal = match &path {
-            Some(path) => self.refusal(&project, path, &critic)?,
+            Some(path) => self.refusal(store, path, &critic)?,
             None => Some(NewRunRefusal::Outside),
         };
         match refusal {

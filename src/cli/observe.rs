@@ -299,8 +299,8 @@ fn status_over(
 ) -> Res {
     let now = std::time::SystemTime::now();
 
-    // One read of the run stream: the current run's slice of it with its id, and beside them the
-    // questions of every earlier run with their answers and claims, which the open questions about
+    // One read of the run stream: the records of this clone's own run with its id, and beside them
+    // the questions of every other run with their answers and claims, which the open questions about
     // the run's spec fold over, and none of those runs' other records (spec 206).
     let read = over_the_run_store_at(loc, selection, |run_store| {
         Ok(runscope::read::read_run_with_questions(

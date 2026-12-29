@@ -30,7 +30,9 @@ use crate::eventstore::{
     Error, Event, EventStore, ExpectedRevision, Position, Revision, TypeSelection,
 };
 use crate::retention::PERCEPTION_TYPES;
-use crate::run::read::{fold_holds, merged_by_position, read_run, read_run_at_head, HOLD_TYPES};
+use crate::run::read::{
+    fold_holds, merged_by_position, read_landed, read_run, read_run_at_head, HOLD_TYPES,
+};
 use crate::run::{
     adopted_run, current_run, current_run_id, current_run_start, effective_definition,
     fault_detail, RunHeld, RunReleased, RunStart, RunStarted, HOLD_BY_CONDUCTOR, HOLD_BY_HOST,
@@ -103,7 +105,7 @@ pub fn record_definition_move(
     if current_run_id(&events).as_deref() != Some(run) {
         return Ok(false);
     }
-    let pinned = effective_definition(current_run(&events));
+    let pinned = effective_definition(&current_run(&events));
     if pinned.is_empty() || pinned != before {
         return Ok(false);
     }
@@ -207,7 +209,7 @@ pub fn ensure_started_pinned(
                 });
             }
         }
-        let pinned = effective_definition(current_run(&events));
+        let pinned = effective_definition(&current_run(&events));
         // Free when pinning is disabled (`definition` empty), the run is unpinned
         // (`pinned` empty - a legacy start), or the pin agrees with what is on disk.
         if definition.is_empty() || pinned.is_empty() || pinned == definition {
@@ -482,21 +484,10 @@ fn held_on(row: DispositionRow, cause: &str, detail: &str, by: &str, model: &str
     }
 }
 
-/// Add `read`, what one read of [`append_at_head`] handed its `decide`, to `read_so_far`, the run
-/// read so far: the first read whole, a re-read only past the revisions already read, since it
-/// starts at the pinned revision the read before it holds.
-fn accumulate(read_so_far: &mut Vec<Event>, read: &[Event]) {
-    let seen = read_so_far.last().map(|e| e.revision);
-    let landed = read
-        .iter()
-        .filter(|e| seen.is_none_or(|seen| e.revision > seen));
-    read_so_far.extend(landed.cloned());
-}
-
 /// Why `rigger hold` holds nothing (spec 105): the current run is not live.
 #[derive(Debug, PartialEq, Eq)]
 pub enum NotLive {
-    /// No run has started, an empty store included.
+    /// The clone has started no run: an empty store, and one other clones' runs alone are on.
     NoRun,
     /// The current run, named by its id, is done.
     Done(String),
@@ -505,7 +496,7 @@ pub enum NotLive {
 impl std::fmt::Display for NotLive {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            NotLive::NoRun => f.write_str("no run has started"),
+            NotLive::NoRun => f.write_str("this clone has started no run"),
             NotLive::Done(run) => write!(f, "run {run} is done"),
         }
     }
@@ -523,17 +514,15 @@ pub fn hold_by_operator(
     store: &dyn EventStore,
     reason: &str,
 ) -> Result<Result<String, NotLive>, Error> {
-    let mut read_so_far: Vec<Event> = Vec::new();
     let mut live = Err(NotLive::NoRun);
     append_at_head(
         store,
         TypeSelection::Except(&PERCEPTION_TYPES),
         TYPE_RUN_HELD,
         |read| {
-            accumulate(&mut read_so_far, read);
-            let events = current_run(&read_so_far);
-            let run = project(events).map_err(|e| Error::Backend(format!("fold the run: {e}")))?;
-            live = match current_run_id(events) {
+            let events = current_run(read);
+            let run = project(&events).map_err(|e| Error::Backend(format!("fold the run: {e}")))?;
+            live = match current_run_id(&events) {
                 None => Err(NotLive::NoRun),
                 Some(run_id) if run.done() => Err(NotLive::Done(run_id)),
                 Some(run_id) => Ok(run_id),
@@ -631,11 +620,12 @@ pub fn run_stream_head(store: &dyn EventStore) -> Result<Option<Revision>, Error
 }
 
 /// THE ONE COMPARE-AND-APPEND every conditional run-stream writer goes through: append what
-/// `decide` makes of the current run's slice ([`read_run_at_head`]) at the revision that slice
-/// was read at. A conflict sends `decide` back over what landed from the pinned revision on, read
-/// by `landed` alone, re-pinned to the conflict's actual revision, so a concurrent writer's event
-/// of those types is never missed and an event of any other type landing behind the read costs
-/// one retry. `what` names the append for the store's report of an append it did not write.
+/// `decide` makes of the run read ([`read_run_at_head`]) at the revision it was read at. A conflict
+/// sends `decide` back over that read with what landed from the pinned revision on, read
+/// by `landed` alone ([`read_landed`]), re-pinned to the conflict's actual revision, so a concurrent
+/// writer's event of those types is never missed, and an event of any other type or of another live
+/// run landing behind the read costs one retry. `what` names the append for the store's report of an
+/// append it did not write.
 /// Answers the appended event's position, `None` when `decide` left it nothing to say.
 pub(crate) fn append_at_head(
     store: &dyn EventStore,
@@ -655,7 +645,7 @@ pub(crate) fn append_at_head(
         match store.append(STREAM, expected, std::slice::from_ref(&ev)) {
             Ok(appended) => return appended.one(what).map(Some),
             Err(Error::Conflict { actual, .. }) => {
-                read = store.read_stream_typed(STREAM, head.unwrap_or(0), landed)?;
+                read = read_landed(store, STREAM, read, head.unwrap_or(0), landed)?;
                 head = Some(actual);
             }
             Err(e) => return Err(e),
@@ -689,11 +679,9 @@ pub fn tell(
     if due.is_empty() {
         return Ok(due);
     }
-    let mut read_so_far: Vec<Event> = Vec::new();
     let landed = TypeSelection::Except(&PERCEPTION_TYPES);
     append_at_head(store, landed, "what a session at work was told", |read| {
-        accumulate(&mut read_so_far, read);
-        due = telling::due(&read_so_far, at, spec, root);
+        due = telling::due(read, at, spec, root);
         Ok(telling::entry(&due, spawn, at))
     })?;
     Ok(due)
@@ -736,13 +724,11 @@ fn append_on_hold(
     what: &str,
     decide: impl Fn(&HoldRead) -> Result<Option<Event>, Error>,
 ) -> Result<bool, Error> {
-    let mut read_so_far: Vec<Event> = Vec::new();
     append_at_head(store, TypeSelection::Only(&HOLD_TYPES), what, |read| {
-        accumulate(&mut read_so_far, read);
-        let events = current_run(&read_so_far);
+        let events = current_run(read);
         let mut state = RunState::new();
-        fold_holds(&mut state, events)?;
-        let released = holds(events)
+        fold_holds(&mut state, &events)?;
+        let released = holds(&events)
             .into_iter()
             .filter_map(|span| span.release.map(|release| span.first..release.revision))
             .flat_map(|span| {
@@ -757,9 +743,9 @@ fn append_on_hold(
             open.is_some_and(|hold| hold.revision == e.revision)
         });
         decide(&HoldRead {
-            start: current_run_start(events).cloned(),
+            start: current_run_start(&events).cloned(),
             open: state.hold,
-            held_run: held.and_then(|at| run_of_each(events).nth(at).flatten()),
+            held_run: held.and_then(|at| run_of_each(&events).nth(at).flatten()),
             released,
         })
     })
@@ -2396,7 +2382,7 @@ mod tests {
             payloads_of_type(&events, TYPE_RUN_HELD)[1]["by"],
             "operator"
         );
-        let new_run = rigger_domain::ledger::project(current_run(&events)).unwrap();
+        let new_run = rigger_domain::ledger::project(&current_run(&events)).unwrap();
         assert_eq!(
             new_run.hold, None,
             "the hold stands in the slice it landed in"
@@ -2939,7 +2925,7 @@ mod tests {
             started.definition, "hash-A",
             "the RunStarted pins the current definition hash"
         );
-        assert_eq!(effective_definition(current_run(&events)), "hash-A");
+        assert_eq!(effective_definition(&current_run(&events)), "hash-A");
     }
 
     #[test]
@@ -3089,7 +3075,7 @@ mod tests {
             "a rebase does NOT append a second RunStarted (the run boundary is unchanged)"
         );
         assert_eq!(
-            effective_definition(current_run(&events)),
+            effective_definition(&current_run(&events)),
             "hash-B",
             "the effective pin advances to the rebased-to hash"
         );
@@ -3147,7 +3133,7 @@ mod tests {
         record_rebase(&store, &[], &run, "hash-A", "hash-B", CAUSE_REBASE_FLAG).unwrap();
         record_rebase(&store, &[], &run, "hash-B", "hash-C", CAUSE_REBASE_FLAG).unwrap();
         let events = store.read_stream(STREAM, 0, Direction::Forward).unwrap();
-        assert_eq!(effective_definition(current_run(&events)), "hash-C");
+        assert_eq!(effective_definition(&current_run(&events)), "hash-C");
     }
 
     /// A move of the run branch re-pins the run only when it is the run's own change: the
@@ -3224,7 +3210,7 @@ mod tests {
             assert_eq!(got, recorded, "{name}: what each move recorded");
             let events = read_run(&store, STREAM).unwrap();
             assert_eq!(
-                effective_definition(current_run(&events)),
+                effective_definition(&current_run(&events)),
                 pinned,
                 "{name}: the pin"
             );
@@ -3254,7 +3240,7 @@ mod tests {
             "the new campaign appended its own pinned RunStarted"
         );
         assert_eq!(
-            effective_definition(current_run(&events)),
+            effective_definition(&current_run(&events)),
             "hash-B",
             "the current run's pin is the fresh boundary's, not run 1's"
         );

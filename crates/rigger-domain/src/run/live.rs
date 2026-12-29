@@ -20,23 +20,51 @@ pub fn run_of_each(events: &[Event]) -> impl Iterator<Item = Option<String>> + '
     })
 }
 
-/// The start of the own run of the clone `clone` names, live or not: the newest start on the record
-/// where that names no clone, else the newest this clone made; `None` for a clone that started none.
-pub fn own_run<'e>(events: &'e [Event], clone: &Stamp) -> Option<&'e Event> {
-    let own = |start: &&Event| clone_of(start).is_none_or(|made_by| made_by == clone.clone_id());
-    last_starts(events).into_iter().rfind(own)
+/// The start of the own run of whoever `whose` names, live or not: that of the run it names, for a
+/// run's driver and its agents; else, for its clone, the newest start on the record where that names
+/// no clone and the newest that clone made where it does. `None` where there is no such start.
+pub fn own_run<'e>(events: &'e [Event], whose: &Stamp) -> Option<&'e Event> {
+    let Some(run) = whose.run() else {
+        let own =
+            |start: &&Event| clone_of(start).is_none_or(|made_by| made_by == whose.clone_id());
+        return last_starts(events).into_iter().rfind(own);
+    };
+    let mut starts = events.iter().filter(|e| e.type_ == TYPE_RUN_STARTED);
+    starts.rfind(|start| started_run(start).as_deref() == Some(run))
 }
 
 /// The records of the own run ([`own_run`]) of the clone `clone` names, or every one of `events` where
 /// no run has started.
 pub fn own_records(events: &[Event], clone: &Stamp) -> Vec<Event> {
-    let own = own_run(events, clone).and_then(started_run);
-    if own.is_none() && events.iter().any(|e| e.type_ == TYPE_RUN_STARTED) {
-        return Vec::new();
-    }
-    let of_each = events.iter().zip(run_of_each(events));
-    let its = of_each.filter(|(_, run)| own.is_none() || *run == own);
-    its.map(|(e, _)| e.clone()).collect()
+    own_and_carried(events.to_vec(), Some(clone), |_| false)
+}
+
+/// What whoever `whose` names reads of `log`: the records of its own run ([`own_run`]), the newest
+/// run's for a `whose` of nobody, and of what is of another run or of none only what `carried` says
+/// every run reads, never another run's start, so the one start a fold finds in it is the own run's.
+/// Every one of `log` where no run has started on it, as on a critique's own stream.
+pub(super) fn own_and_carried(
+    mut log: Vec<Event>,
+    whose: Option<&Stamp>,
+    carried: impl Fn(&Event) -> bool,
+) -> Vec<Event> {
+    let starts = |e: &Event| e.type_ == TYPE_RUN_STARTED;
+    let Some(newest) = log.iter().rfind(|e| starts(e)) else {
+        return log;
+    };
+    let own = match whose {
+        Some(whose) => own_run(&log, whose),
+        None => Some(newest),
+    };
+    let has_own = own.is_some();
+    let own = own.and_then(started_run);
+    let of_each = log.iter().zip(run_of_each(&log));
+    let mut keeps = of_each
+        .map(|(e, of)| (has_own && of == own) || (carried(e) && !starts(e)))
+        .collect::<Vec<_>>()
+        .into_iter();
+    log.retain(|_| keeps.next() == Some(true));
+    log
 }
 
 /// The starts of the live runs, in log order: each the last of its clone, its run not proved done and
@@ -63,7 +91,7 @@ fn last_starts(events: &[Event]) -> Vec<&Event> {
 }
 
 /// The id of the run `start` starts, `None` for a start that does not decode.
-fn started_run(start: &Event) -> Option<String> {
+pub(super) fn started_run(start: &Event) -> Option<String> {
     Some(start.decode::<RunStarted>()?.run)
 }
 

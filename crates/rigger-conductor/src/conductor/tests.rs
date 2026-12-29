@@ -8876,7 +8876,7 @@ fn a_prior_runs_non_ingest_replay_key_never_suppresses_this_runs_keyed_emit() {
         ),
     ] {
         assert_eq!(
-            keyed(second_slice, key, type_),
+            keyed(&second_slice, key, type_),
             1,
             "{what} recorded by a PRIOR run must not suppress this run's own keyed emit: the \
              second run emitted no {type_} under {key}"

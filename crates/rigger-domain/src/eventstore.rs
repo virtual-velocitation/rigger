@@ -834,7 +834,7 @@ pub trait EventStore: Send + Sync {
     /// The per-stream revision of the NEWEST event of type `event_type` on `stream`, or `None`
     /// when the stream holds no such event (or does not exist). The answer is the inclusive
     /// `from` [`read_stream`](EventStore::read_stream) takes, so a read from it starts AT that
-    /// event: with `RunStarted` it is the current run's boundary (spec 101).
+    /// event: with `RunStarted` it is the newest run's boundary (spec 101).
     ///
     /// A backend answers from its own index, or by a backward read that stops at the first
     /// match - never by reading the stream forward, and never by materializing it.
@@ -905,11 +905,17 @@ pub trait EventStore: Send + Sync {
     /// The events on `stream` that concern a question about a spec
     /// ([`crate::questions::concerns_a_question`]): each question, answer and claim, whichever run
     /// recorded it, in log (position) order, and nothing else - what a reader that shows the
-    /// current run folds of the runs before it (spec 206). A backend answers from an index of its
+    /// current run folds of the other runs (spec 206). A backend answers from an index of its
     /// own where it keeps one, so the read costs those records and never the other decisions; one
     /// that keeps none reads every decision by type
     /// ([`crate::questions::question_records_by_type`]).
     fn read_question_records(&self, stream: &str) -> Result<Vec<Event>, Error>;
+
+    /// Whose this store's appends are: the stamp it marks each event with, by which a read of the
+    /// run finds the reader's own ([`crate::run::read`], spec 215), or `None` for a store that marks
+    /// nothing, as a backend is. A store that wraps another and marks nothing itself answers the
+    /// wrapped one's.
+    fn whose(&self) -> Option<&crate::run::stamp::Stamp>;
 }
 
 /// The RECORD ID an event's data holds: the string under the top-level `"id"` key of a data that

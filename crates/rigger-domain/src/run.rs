@@ -1,6 +1,7 @@
-//! Run scoping (spec 06, unit 1 - Gap 11): a run is the slice of the append-only
-//! `run` stream that begins with a [`TYPE_RUN_STARTED`] event carrying a fresh run id.
-//! The conductor folds ready work from ONLY the current run's slice, so a fresh run
+//! Run scoping (spec 06, unit 1 - Gap 11): a run is the records of the append-only
+//! `run` stream that are its own, from the [`TYPE_RUN_STARTED`] event carrying its fresh run id on;
+//! any number of runs may be live there at once (spec 215), so other runs' stand among them.
+//! The conductor folds ready work from ONLY the current run's records, so a fresh run
 //! never resurrects the non-terminal residue of an aborted prior run; prior runs stay
 //! visible as memory (decisions, findings, `rigger peers`) but can never become live
 //! work.
@@ -13,6 +14,7 @@
 //! orchestrator [`stamp`] names) lives here so those modules share one source of truth rather than
 //! re-declaring it.
 
+use std::borrow::Cow;
 use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
@@ -257,35 +259,46 @@ pub fn adopted_run(
         return None;
     }
     let stopped = || {
-        crate::ledger::project(current_run(events))
+        crate::ledger::project(&current_run(events))
             .is_ok_and(|run| run.spec_defect_reason().is_some())
     };
     latest(events).filter(|run| run.criteria == criteria && !(by_spec && stopped()))
 }
 
-/// The current run's slice of `events`: the contiguous suffix from the LAST
-/// [`TYPE_RUN_STARTED`] onward. When no run has started (a legacy store, or one this
-/// feature has never scoped), the WHOLE slice is returned - so a store predating run
-/// scoping folds exactly as before, and every fold that runs directly over raw events
-/// is unchanged until a run actually begins.
+/// The current run's records of `events`: those from the LAST [`TYPE_RUN_STARTED`] on that are of the
+/// run it starts ([`live::run_of_each`]). Another live run's records stand among them on a record
+/// clones share (spec 215), and are none of its. Over a read of the run ([`read`]), whose one start
+/// is the own run's, the current run is the reader's own; over a whole log it is the newest. When no
+/// run has started (a legacy store, or one this feature has never scoped), it is every record
+/// that names no run - so a store predating run scoping folds exactly as before, and what a clone that
+/// has started none reads of others' runs is no run of its own.
 ///
-/// A run's events are exactly this suffix: events are appended in order and a new run's
-/// `RunStarted` is always appended after every prior run's events, so scoping by the
-/// last boundary is scoping by run. Everything before that boundary - a prior run's
-/// events, or pre-run-id legacy events - is excluded and can never become live work.
-pub fn current_run(events: &[Event]) -> &[Event] {
-    match events.iter().rposition(|e| e.type_ == TYPE_RUN_STARTED) {
-        Some(i) => &events[i..],
-        None => events,
+/// Everything before that boundary - a prior run's events, or pre-run-id legacy events - is excluded
+/// and can never become live work. Borrowed where they stand together at the end of `events`.
+pub fn current_run(events: &[Event]) -> Cow<'_, [Event]> {
+    let places = current_run_places(events);
+    let from = places.first().copied().unwrap_or(events.len());
+    if places.len() == events.len() - from {
+        return Cow::Borrowed(&events[from..]);
     }
+    places.iter().map(|place| events[*place].clone()).collect()
+}
+
+/// The places in `events` of the current run's records ([`current_run`]), in order.
+pub(crate) fn current_run_places(events: &[Event]) -> Vec<usize> {
+    let start = events.iter().rposition(|e| e.type_ == TYPE_RUN_STARTED);
+    let run = start.and_then(|start| live::started_run(&events[start]));
+    let from = start.unwrap_or(0);
+    (live::run_of_each(&events[from..]).enumerate())
+        .filter(|(_, of)| *of == run)
+        .map(|(at, _)| from + at)
+        .collect()
 }
 
 /// The current run's boundary: the LAST [`TYPE_RUN_STARTED`] in `events`, the first event of
-/// [`current_run`]'s slice, or `None` when no run has started.
+/// [`current_run`]'s records, or `None` when no run has started.
 pub fn current_run_start(events: &[Event]) -> Option<&Event> {
-    current_run(events)
-        .first()
-        .filter(|e| e.type_ == TYPE_RUN_STARTED)
+    events.iter().rfind(|e| e.type_ == TYPE_RUN_STARTED)
 }
 
 /// Where `rigger reset --runs` cuts the log's episodes (spec 143, THE CUT), read from positions

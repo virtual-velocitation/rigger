@@ -218,12 +218,13 @@ re-parks its implementer there. Refuses, recording\n                            
 nothing, when the unit is not escalated or its branch\n                              \
 is gone; a speculation group re-enters on fresh lane\n                              \
 worktrees, so its deleted branches are no refusal\n  \
-rigger hold --reason <text> hold the current run for the operator, the text its\n                              \
-reason: no probe ends this hold; `rigger release`, a\n                              \
-new run, or `rigger run` reaching done does. Refuses,\n                              \
-recording nothing, when no run is live\n  \
-rigger release              end the current run's hold, whichever writer declared\n                              \
-it; with no hold open it records nothing and says so\n  \
+rigger hold --reason <text> hold this clone's current run for the operator, the\n                              \
+text its reason: no probe ends this hold; `rigger\n                              \
+release`, a new run, or `rigger run` reaching done\n                              \
+does. Refuses, recording nothing, when no run is live\n  \
+rigger release              end the hold of this clone's current run, whichever\n                              \
+writer declared it; with no hold open it records nothing\n                              \
+and says so\n  \
 rigger graph --lookup <term>... answer each term from the graph, your tree and its prose\n  \
 rigger graph --around <id>  print the context subgraph around a node\n  \
 rigger graph --show <entity> print an entity's definition site + line-numbered body\n                              \
@@ -261,8 +262,9 @@ isolated scratch namespace, and print the stats diff\n                          
 vs the recorded baseline. Never writes the real run\n                              \
 stream - past runs become a regression corpus for a\n                              \
 config edit (\"did that change regress first-pass yield?\")\n  \
-rigger status [--json|--line] present the live per-agent view of the current run: for\n                              \
-each in-flight agent, what it is doing (latest progress),\n                              \
+rigger status [--json|--line] present the live per-agent view of this clone's\n                              \
+current run, the newest it started: for each in-flight\n                              \
+agent, what it is doing (latest progress),\n                              \
 its heartbeat age, and how long since its last store event\n                              \
 (the blackout). --json prints the dash machine shape;\n                              \
 --line prints only the one-line statusline (the same line\n                              \
@@ -447,8 +449,8 @@ run options:\n  \
 --eventstore <sqlite|kurrentdb>  sqlite (default): embedded file in .rigger/;\n                                   \
 kurrentdb: shared server backend, always available\n  \
 --conn <url>                     KurrentDB connection url (or set KURRENTDB_CONN)\n  \
---fresh                          begin a NEW run even if the latest run matches this\n                                   \
-spec (which is otherwise adopted/resumed). The evented\n                                   \
+--fresh                          begin a NEW run even if this clone's latest run matches\n                                   \
+this spec (which is otherwise adopted/resumed). The evented\n                                   \
 restart for a run wedged in a terminal state (e.g. an\n                                   \
 escalated plan-critique) whose spec is unchanged; the\n                                   \
 prior run stays in the log as history and context\n  \

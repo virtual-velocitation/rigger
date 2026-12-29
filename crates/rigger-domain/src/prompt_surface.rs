@@ -334,9 +334,10 @@ pub const CLAIM_AWAITS_LANDING: &str = "whether it holds {piece} is not yet deci
 /// `CLAIM_LACKS_` texts (spec 202).
 pub const CLAIM_NONE_NO_GROUND: &str = "it does not show its ground: {lacks}";
 
-/// FRAMING: why a claim an earlier run made holds none (spec 202).
-pub const CLAIM_NONE_EARLIER_RUN: &str =
-    "it was made in an earlier run, and a claim holds only in the run it is made in";
+/// FRAMING: why a claim another run made, an earlier one or one live beside it, holds none (spec
+/// 202).
+pub const CLAIM_NONE_OTHER_RUN: &str =
+    "it was made in another run, and a claim holds only in the run it is made in";
 
 /// FRAMING: why a claim on a question already answered holds none (spec 202).
 pub const CLAIM_NONE_ANSWERED: &str = "its question already had an answer when it was made";
@@ -642,7 +643,7 @@ pub fn prompt_groups() -> &'static [Group] {
             CLAIM_AWAITS_VERDICT,
             CLAIM_AWAITS_LANDING,
             CLAIM_NONE_NO_GROUND,
-            CLAIM_NONE_EARLIER_RUN,
+            CLAIM_NONE_OTHER_RUN,
             CLAIM_NONE_ANSWERED,
             CLAIM_NONE_NOT_BUILDER,
             CLAIM_NONE_NO_PIECE,
@@ -753,7 +754,7 @@ mod tests {
         ("CLAIM_LACKS_UNCLEAR", "FRAMING"),
         ("CLAIM_LINE", "FRAMING"),
         ("CLAIM_NONE_ANSWERED", "FRAMING"),
-        ("CLAIM_NONE_EARLIER_RUN", "FRAMING"),
+        ("CLAIM_NONE_OTHER_RUN", "FRAMING"),
         ("CLAIM_NONE_LANDED", "FRAMING"),
         ("CLAIM_NONE_NOT_BUILDER", "FRAMING"),
         ("CLAIM_NONE_NO_GROUND", "FRAMING"),

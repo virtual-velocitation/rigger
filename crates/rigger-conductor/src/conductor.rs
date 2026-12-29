@@ -3163,10 +3163,10 @@ fn drive(
 ) -> Result<RunState, Error> {
     // Resume by replay (§4.2): seed integrated/terminal from the existing log so a
     // crashed or re-run conductor skips work that already landed instead of
-    // re-spawning every agent from scratch. Only the CURRENT run's slice is folded
-    // (`crate::run::current_run`): a prior run's non-terminal residue sits before this
-    // run's `RunStarted` and so can never seed ready work (the Gap 11 zombie fix), while
-    // its decisions/findings stay visible as memory through the whole-stream graph.
+    // re-spawning every agent from scratch. Only the CURRENT run's records are folded
+    // (`crate::run::read::read_current_run`): a prior run's non-terminal residue, and the work of
+    // a run live beside this one, can never seed ready work (the Gap 11 zombie fix), while
+    // their decisions/findings stay visible as memory through the whole-stream graph.
     let (prior_events, _) = crate::run::read::read_current_run(deps.store, STREAM)?;
     let prior_events = prior_events.as_slice();
     let prior = ledger::project(prior_events).map_err(|e| Error(e.to_string()))?;
@@ -10819,7 +10819,10 @@ fn landed_criterion_unit(
     if started_here {
         return None;
     }
-    let earlier = &events[..events.len() - this_run.len()];
+    let start = events
+        .iter()
+        .rposition(|e| e.type_ == crate::run::TYPE_RUN_STARTED);
+    let earlier = &events[..start.unwrap_or(events.len())];
     let history = criterion_history(earlier, criterion_id, &spec);
     let (unit, run) = history.starts.last()?.clone();
     let commits = history

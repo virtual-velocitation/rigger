@@ -331,7 +331,7 @@ pub fn positioned(mut events: Vec<Event>) -> Vec<Event> {
 }
 
 /// The read, subscribe and boundary-lookup methods of an `EventStore` decorator that intercepts only
-/// `append`, each forwarded unchanged to the decorator's `inner` store - expanded inside that
+/// `append`, and whose the store is, each forwarded unchanged to the decorator's `inner` store - expanded inside that
 /// decorator's `impl EventStore` block. `(untyped)` expands every one of them but the typed stream
 /// read, for a decorator that intercepts that read; `(stream)` expands every one of them but the
 /// typed stream read and the group lookup, for a decorator that also intercepts
@@ -407,6 +407,9 @@ macro_rules! delegate_event_store_reads {
         $crate::delegate_event_store_reads!(rest);
     };
     (rest) => {
+        fn whose(&self) -> Option<&rigger::run::stamp::Stamp> {
+            self.inner.whose()
+        }
         fn read_all(
             &self,
             from: rigger::eventstore::Position,
@@ -574,6 +577,9 @@ impl EventStore for SilentStore {
     fn read_question_records(&self, _stream: &str) -> Result<Vec<Event>, Error> {
         Ok(Vec::new())
     }
+    fn whose(&self) -> Option<&rigger::run::stamp::Stamp> {
+        None
+    }
 }
 
 /// The interface methods a double REFUSES, each panicking with `$why` and what the caller tried -
@@ -712,6 +718,9 @@ impl EventStore for GroupLookupOnly {
         read_by_record_id,
         read_question_records,
     );
+    fn whose(&self) -> Option<&rigger::run::stamp::Stamp> {
+        None
+    }
     fn latest_in_group(&self, stream: &str, group: &str) -> Result<Option<GroupHead>, Error> {
         self.asked
             .lock()
@@ -754,6 +763,9 @@ impl EventStore for ReadsFailWhenArmed<'_> {
         read_by_record_id,
         read_question_records,
     );
+    fn whose(&self) -> Option<&rigger::run::stamp::Stamp> {
+        self.inner.whose()
+    }
     crate::delegate_event_store_reads!(append);
     fn last_position(&self, stream: &str, event_type: &str) -> Result<Option<Revision>, Error> {
         self.read_allowed()?;
@@ -819,6 +831,9 @@ impl EventStore for HandBuiltLog {
         latest_in_group,
         read_by_record_id,
     );
+    fn whose(&self) -> Option<&rigger::run::stamp::Stamp> {
+        None
+    }
     fn read_question_records(&self, stream: &str) -> Result<Vec<Event>, Error> {
         rigger_domain::questions::question_records_by_type(self, stream)
     }
@@ -1270,6 +1285,9 @@ impl<'a> ReadCountingStore<'a> {
 
 impl EventStore for ReadCountingStore<'_> {
     crate::delegate_event_store_reads!(append);
+    fn whose(&self) -> Option<&rigger::run::stamp::Stamp> {
+        self.inner.whose()
+    }
     fn read_stream(
         &self,
         stream: &str,

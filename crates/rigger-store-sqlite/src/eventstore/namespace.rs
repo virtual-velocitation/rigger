@@ -308,6 +308,10 @@ impl EventStore for Namespaced<'_> {
         let events = self.inner.read_question_records(&self.scoped(stream))?;
         Ok(self.strip(events))
     }
+
+    fn whose(&self) -> Option<&Stamp> {
+        self.stamp.as_ref()
+    }
 }
 
 /// Wrap a subscription so each delivered event has the namespace prefix stripped

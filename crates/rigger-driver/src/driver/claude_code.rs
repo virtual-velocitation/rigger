@@ -41,9 +41,10 @@ use crate::progress_store;
 use crate::prompt_surface::{
     RESUME_CLASS, RESUME_HELD, RESUME_NOTE, RESUME_RESTARTED, STREAM_PROGRESS_VERB,
 };
-use crate::run;
-use crate::run::read::{read_current_hold_at_head, read_current_run, released_past};
-use crate::run::STREAM;
+use crate::run::read::{
+    read_current_hold_at_head, read_current_run, read_current_run_typed, released_past,
+};
+use crate::run::{STREAM, TYPE_RUN_RELEASED, TYPE_RUN_STARTED};
 use crate::run_store;
 use crate::spawn::SpawnResult;
 use crate::spawn_store;
@@ -1349,16 +1350,18 @@ impl Driver<'_> {
     }
 
     /// Re-read this run's failed closes, this launch's own already written, and sight
-    /// `api-unstable` at the third in a row (spec 105): concurrent closes each re-read, and the
+    /// `api-unstable` at the third in a row (spec 105), a release of this run alone starting the
+    /// count over (spec 215): concurrent closes each re-read, and the
     /// hold's writer leaves one `RunHeld` between them. A read that fails is a progress line and
     /// counts nothing, the next close re-reads.
     fn sight_unstable(&self, opts: &SpawnOpts, id: LaunchId) {
         let Some(sink) = self.hold_sink else {
             return;
         };
-        let count = sink
-            .last_position(run::STREAM, run::TYPE_RUN_RELEASED)
-            .and_then(|released| {
+        let count = read_current_run_typed(sink, STREAM, &[TYPE_RUN_STARTED, TYPE_RUN_RELEASED])
+            .and_then(|own| {
+                let released = own.iter().rfind(|e| e.type_ == TYPE_RUN_RELEASED);
+                let released = released.map(|e| e.revision);
                 let events = progress::read_run(self.progress_store, &opts.run_id)?;
                 Ok(progress::failed_closes_since(&events, released, |class| {
                     AgentFailure::from_category(class).is_rejected()
@@ -2334,10 +2337,10 @@ mod tests {
     use super::*;
     use crate::agent::{store_fault, AgentFailure};
     use crate::eventstore::sqlite::Store;
-    use crate::eventstore::{Direction, EventStore, SilentStore};
+    use crate::eventstore::{Direction, EventStore, ExpectedRevision, SilentStore};
     use crate::test_support::implementer_opts as opts;
     use crate::test_support::{
-        captured, exec_hook, fixture_script, no_emit, operator_helpers_agents_json,
+        captured, exec_hook, fixture_script, no_emit, operator_helpers_agents_json, run_started,
         spawn_result_rows, take_chosen, PROMPT_CAPTURE_DIR,
     };
     use std::io::Read;
@@ -2427,6 +2430,9 @@ mod tests {
         }
     }
     impl EventStore for FailingReadStore {
+        fn whose(&self) -> Option<&crate::run::stamp::Stamp> {
+            None
+        }
         fn append(
             &self,
             _stream: &str,
@@ -2920,10 +2926,10 @@ mod tests {
     /// The probe owed to the open hold of `cause` on `model`, bounded by `delay`.
     fn owed(cause: &str, model: &str, delay: Duration) -> crate::hold_probe::OwedProbe {
         crate::hold_probe::OwedProbe {
-            held: run::RunHeld {
+            held: crate::run::RunHeld {
                 cause: cause.to_string(),
                 model: model.to_string(),
-                ..run::RunHeld::default()
+                ..crate::run::RunHeld::default()
             },
             revision: 7,
             delay,
@@ -3751,8 +3757,8 @@ mod tests {
         let hold_sink = Store::open(":memory:").unwrap();
         run_store::ensure_started(&hold_sink, &["c".to_string()]).unwrap();
         let hold = [
-            held_event("{reason}", run::HOLD_BY_HOST),
-            released_event(run::HOLD_BY_HOST, 42),
+            held_event("{reason}", crate::run::HOLD_BY_HOST),
+            released_event(crate::run::HOLD_BY_HOST, 42),
         ];
         hold_sink
             .append(STREAM, ExpectedRevision::Any, &hold)
@@ -4433,12 +4439,15 @@ mod tests {
             o.run_id = "run-1".to_string();
             o.resumed_from = row.resumed_from.to_string();
             let request = crate::agent::spawn_request(&AgentDef::default(), "do the thing", &o);
-            run_store::ensure_started(&run_store, &["prior".to_string()]).unwrap();
+            let start = |run: &str| {
+                (run_store.append(STREAM, ExpectedRevision::Any, &[run_started(run, &[])])).unwrap()
+            };
+            start("run-0");
             for res in &row.prior_run {
                 spawn_store::park_in_run(&run_store, &request, "run-0", "").unwrap();
                 spawn_store::record_result(&run_store, res).unwrap();
             }
-            run_store::ensure_started(&run_store, &["current".to_string()]).unwrap();
+            start("run-1");
             if row.requested {
                 spawn_store::park_in_run(&run_store, &request, "run-1", "").unwrap();
             }

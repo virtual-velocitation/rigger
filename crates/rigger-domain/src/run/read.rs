@@ -1,9 +1,16 @@
 //! THE RUN READS A ONE-SHOT COMMAND FOLDS (spec 101): the current run's own events, with the
-//! knowledge a fold carries over from earlier runs only where the command folds it (spec 190), and
+//! knowledge a fold carries over from other runs only where the command folds it (spec 190), and
 //! their questions alone where it shows no more of them (spec 206), read through the
 //! [`EventStore`] interface so the store - never the caller - refuses what a command must not materialize. [`crate::run`] folds
 //! the slice this hands back ([`crate::run::current_run`] and friends); this module decides which
 //! events reach it. A use case over the interface only: it names no adapter and touches no file.
+//!
+//! THE CURRENT RUN IS THE READER'S OWN (spec 215): the one whoever the store is for has
+//! ([`EventStore::whose`], [`own_run`]), whichever other runs are live on the record: a driver's and
+//! its agents' the run they were started for, a person's the newest their clone started, and for a
+//! store that names nobody the newest on the record. A clone that has started none on a record others
+//! did reads no run. No read hands back another run's start, nor any of its records but the
+//! knowledge the read carries over ([`own_and_carried`]).
 
 use std::time::SystemTime;
 
@@ -15,11 +22,12 @@ use crate::ledger::{
     TYPE_UNIT_STATUS,
 };
 use crate::progress::{self, closed_after_release};
+use crate::questions::concerns_a_question;
 use crate::retention::PERCEPTION_TYPES;
 
-use super::live::{live_runs, own_run};
+use super::live::{live_runs, own_and_carried, own_run, started_run};
 use super::stamp::Stamp;
-use super::{RunStarted, TYPE_RUN_HELD, TYPE_RUN_RELEASED, TYPE_RUN_STARTED};
+use super::{TYPE_RUN_HELD, TYPE_RUN_RELEASED, TYPE_RUN_STARTED};
 
 /// The CARRIED-OVER KNOWLEDGE: the event types a fold consults across runs - the decisions, the
 /// lessons (the playbooks distill from them) and the review findings - read by type over the
@@ -42,9 +50,9 @@ pub const ADOPTION_TYPES: [&str; 5] = [
 ];
 
 /// The types a run's HOLD folds from ([`read_current_hold`], and every hold writer's re-read of
-/// what landed behind it): the hold events, and the run boundaries, so a run started between the
-/// hold read's two store calls still slices the read to the newest run. A boundary leaves the
-/// hold a fold carries untouched.
+/// what landed behind it): the hold events, and the run boundaries, which tell the reader's own run
+/// and slice the read to it, one its clone started between the hold read's store calls included. A
+/// boundary leaves the hold a fold carries untouched.
 pub const HOLD_TYPES: [&str; 3] = [TYPE_RUN_STARTED, TYPE_RUN_HELD, TYPE_RUN_RELEASED];
 
 /// The current run's own events, from its boundary forward, with perception
@@ -57,50 +65,32 @@ pub const HOLD_TYPES: [&str; 3] = [TYPE_RUN_STARTED, TYPE_RUN_HELD, TYPE_RUN_REL
 /// own decisions, lessons and findings too. Every carried-over event at or after the boundary was
 /// committed before the slice read began, so the slice holds it as well, and merging the two
 /// reads by position and dropping the repeated positions leaves exactly every non-perception event
-/// of the run up to the slice's head plus the carried-over events before the boundary: an event
+/// of the run up to the slice's head plus the other runs' carried-over events up to it: an event
 /// appended between the two reads is in the slice, never missing beside a later one.
-///
-/// The two reads are merged by [`merged_by_position`].
 ///
 /// The run slice starts at the boundary's POSITION ([`EventStore::read_stream_typed`] anchors
 /// `from` on the event at that revision), so a row a stale writer reissued after the boundary at a
 /// low revision is read where the log recorded it, and a fold over this sees the disorder. A
-/// command that folds [`crate::run::current_run`] over this sees exactly the slice it saw over the
-/// whole stream, and a cross-run fold of decisions, lessons and findings sees every one of them;
-/// what it never materializes is a prior run's other events or any perception event.
+/// command that folds [`crate::run::current_run`] over this sees exactly the run's own records, and
+/// a cross-run fold of decisions, lessons and findings sees every one of them; what it is never
+/// handed is another run's other events or any perception event.
 ///
-/// The boundary is [`EventStore::last_position`]'s answer for the run's `RunStarted`. With no
-/// run started yet the whole stream is the run, so everything but the perception types is read.
+/// The boundary is the own run's `RunStarted` (`read_from_boundary`). With no run started yet the
+/// whole stream is the run, so everything but the perception types is read.
 pub fn read_run(store: &dyn EventStore, stream: &str) -> Result<Vec<Event>, Error> {
-    read_run_after(store, stream, || {
-        store.read_stream_typed(stream, 0, TypeSelection::Only(&CARRY_OVER_TYPES))
-    })
+    Ok(read_run_at_head(store, stream)?.0)
 }
 
-/// [`read_run`] with only the questions, answers and claims of the runs before the current one in
+/// [`read_run`] with only the questions, answers and claims of the other runs in
 /// place of all their knowledge ([`EventStore::read_question_records`], spec 206), a log prefix as
 /// it is: what `rigger status` and the dashboard fold, which show the run and the questions about
 /// it. The question folds ([`crate::questions::asked`] and those over it) answer the same over
 /// either read.
 pub fn read_run_with_questions(store: &dyn EventStore, stream: &str) -> Result<Vec<Event>, Error> {
-    read_run_after(store, stream, || store.read_question_records(stream))
-}
-
-/// The current run's own events, from its boundary, merged with what `carried` reads of every run,
-/// read before them: the composition [`read_run`] documents, which [`read_run_with_questions`]
-/// shares. With no run started the whole stream is the run, and `carried` is not read.
-fn read_run_after(
-    store: &dyn EventStore,
-    stream: &str,
-    carried: impl FnOnce() -> Result<Vec<Event>, Error>,
-) -> Result<Vec<Event>, Error> {
-    let Some(boundary) = store.last_position(stream, TYPE_RUN_STARTED)? else {
-        return store.read_stream_typed(stream, 0, TypeSelection::Except(&PERCEPTION_TYPES));
-    };
-    let carried = carried()?;
-    let slice =
-        store.read_stream_typed(stream, boundary, TypeSelection::Except(&PERCEPTION_TYPES))?;
-    Ok(merged_by_position(carried, slice))
+    let of_a_run = TypeSelection::Except(&PERCEPTION_TYPES);
+    let carried = || store.read_question_records(stream);
+    let read = read_from_boundary(store, stream, store.whose(), of_a_run, carried)?;
+    Ok(own_and_carried(read, store.whose(), concerns_a_question))
 }
 
 /// THE RECORDS OF ONE ID: each decision, lesson and finding ([`CARRY_OVER_TYPES`]) on `stream`
@@ -110,8 +100,8 @@ pub fn read_records(store: &dyn EventStore, stream: &str, id: &str) -> Result<Ve
 }
 
 /// Two reads of one stream merged into one, in position order with one event per position:
-/// where both hold a position, `preferred`'s copy is kept. [`read_run`] and
-/// [`read_run_with_questions`] merge what they carry over with the run slice through it, and `rigger
+/// where both hold a position, `preferred`'s copy is kept. Every read of the run merges what it
+/// carries over with the run slice through it, a write what landed behind its read, and `rigger
 /// replay`, `rigger stats --all` and the console's list of runs ([`crate::run::list`]) the log's
 /// read (preferred) with the episode archive's, so a row both files hold after a move stopped
 /// between its two commits is read once.
@@ -125,92 +115,135 @@ pub fn merged_by_position(preferred: Vec<Event>, other: Vec<Event>) -> Vec<Event
     events
 }
 
-/// [`read_run`]'s read and the newest revision in it, `None` on an empty stream: the head a
-/// compare-and-append over that read pins to, and the revision a launch close stamps. Perception
-/// events stay out of the read, so it can lag the stream's true head, and a close orders against
-/// `RunHeld` and `RunReleased` alone.
+/// [`read_run`]'s read and the newest revision it read of the stream, `None` on an empty one: the
+/// head a compare-and-append over that read pins to, and the revision a launch close stamps.
+/// Perception events stay out of the read, so it can lag the stream's true head, and a close orders
+/// against `RunHeld` and `RunReleased` alone. Another run's records past the boundary count, though
+/// the read hands them back only where they are carried over.
 pub fn read_run_at_head(
     store: &dyn EventStore,
     stream: &str,
 ) -> Result<(Vec<Event>, Option<Revision>), Error> {
-    let run = read_run(store, stream)?;
-    let head = run.iter().map(|e| e.revision).max();
-    Ok((run, head))
+    let of_a_run = TypeSelection::Except(&PERCEPTION_TYPES);
+    let carried = || store.read_stream_typed(stream, 0, TypeSelection::Only(&CARRY_OVER_TYPES));
+    let read = read_from_boundary(store, stream, store.whose(), of_a_run, carried)?;
+    let head = read.iter().map(|e| e.revision).max();
+    Ok((own_and_carried(read, store.whose(), is_carried), head))
 }
 
-/// THE CURRENT RUN, READ ONCE: [`current_of`] over the run from its boundary with the perception
-/// types refused (`read_from_boundary`, spec 190) - the one composition every command, tool and
-/// step that folds the current run alone shares, materializing no earlier run's events.
+/// `run`, a read of the run ([`read_run`]), with what landed on `stream` from the revision `from` on,
+/// read by `landed` alone: what the read would hand back now, as far as those types go. Another run's
+/// records among them are left out as the read leaves them, and a run the reader's clone started
+/// since, where `landed` admits its start, takes the place of the one before it.
+pub fn read_landed(
+    store: &dyn EventStore,
+    stream: &str,
+    run: Vec<Event>,
+    from: Revision,
+    landed: TypeSelection<'_>,
+) -> Result<Vec<Event>, Error> {
+    let landed = store.read_stream_typed(stream, from, landed)?;
+    let log = merged_by_position(run, landed);
+    Ok(own_and_carried(log, store.whose(), is_carried))
+}
+
+/// Whether `event` is of the carried-over knowledge ([`CARRY_OVER_TYPES`]).
+fn is_carried(event: &Event) -> bool {
+    CARRY_OVER_TYPES.contains(&event.type_.as_str())
+}
+
+/// THE CURRENT RUN, READ ONCE: its records from its boundary with the perception types refused
+/// (`read_own`, spec 190), and its id, empty when the reader has none - the one read every command,
+/// tool and step that folds the current run alone shares, materializing no earlier run's events.
 pub fn read_current_run(
     store: &dyn EventStore,
     stream: &str,
 ) -> Result<(Vec<Event>, String), Error> {
-    let run = read_from_boundary(store, stream, TypeSelection::Except(&PERCEPTION_TYPES))?;
-    Ok(current_of(&run))
+    let run = read_own(store, stream, TypeSelection::Except(&PERCEPTION_TYPES))?;
+    let id = super::current_run_id(&run).unwrap_or_default();
+    Ok((run, id))
 }
 
 /// A run-stream read's slice of the current run ([`crate::run::current_run`]) and the run's id
 /// ([`crate::run::current_run_id`], empty when no run has started): what [`read_current_run`]
-/// answers, for a caller that folds the same read over more than the current run too, as
+/// answers, for a caller that folds one read over more than the current run too, as
 /// `rigger watch`'s poll folds the open obligations over it.
 pub fn current_of(read: &[Event]) -> (Vec<Event>, String) {
     let run_id = super::current_run_id(read).unwrap_or_default();
-    (super::current_run(read).to_vec(), run_id)
+    (super::current_run(read).into_owned(), run_id)
 }
 
 /// THE CURRENT RUN'S ID, READ ALONE: [`crate::run::current_run_id`] of the run's `RunStarted`,
-/// read from its boundary by `read_from_boundary`, `None` when no run has started - the read a
+/// read from its boundary by `read_own`, `None` when the reader has none - the read a
 /// supervisor beat stamps its run by every interval, which wants one id and never the runs
 /// before it or the run's other events.
 pub fn read_current_run_id(store: &dyn EventStore, stream: &str) -> Result<Option<String>, Error> {
-    let boundary = read_from_boundary(store, stream, TypeSelection::Only(&[TYPE_RUN_STARTED]))?;
-    Ok(super::current_run_id(&boundary))
+    let start = read_own(store, stream, TypeSelection::Only(&[TYPE_RUN_STARTED]))?;
+    Ok(super::current_run_id(&start))
 }
 
 /// THE RUN LIVE IN A CLONE: the id of the own run ([`own_run`]) of the clone `clone` names while it is
 /// live ([`live_runs`]), `None` when it is not or the clone has started none. The clone asks for
-/// itself, so it is not gone. The newest run is read alone where it is the clone's own; where it is
-/// another's, the clone's own is found among the starts and read from its own.
+/// itself, so it is not gone.
 pub fn read_live_run_of(
     store: &dyn EventStore,
     stream: &str,
     clone: &Stamp,
 ) -> Result<Option<String>, Error> {
-    let mut since = read_from_boundary(store, stream, TypeSelection::Except(&PERCEPTION_TYPES))?;
-    if own_run(&since, clone).is_none() {
-        let starts =
-            store.read_stream_typed(stream, 0, TypeSelection::Only(&[TYPE_RUN_STARTED]))?;
-        let Some(own) = own_run(&starts, clone) else {
-            return Ok(None);
-        };
-        let of_a_run = TypeSelection::Except(&PERCEPTION_TYPES);
-        since = store.read_stream_typed(stream, own.revision, of_a_run)?;
-    }
+    let of_a_run = TypeSelection::Except(&PERCEPTION_TYPES);
+    let since = read_from_boundary(store, stream, Some(clone), of_a_run, || Ok(Vec::new()))?;
     let live = live_runs(&since, |_, _| false);
     let own = own_run(&since, clone).filter(|own| live.contains(own));
-    Ok(own
-        .and_then(Event::decode::<RunStarted>)
-        .map(|start| start.run))
+    Ok(own.and_then(started_run))
 }
 
-/// THE ONE NARROW RUN READ: the events `selection` picks from the current run's boundary
-/// ([`EventStore::last_position`]'s answer for the run's `RunStarted`; the whole stream with no
-/// run started), which the current-run read, the hold read and the run-id read take, so none of
-/// them materializes the runs before the current one or the types it does not fold.
-fn read_from_boundary(
+/// The own run's events of `selection` alone: the read the current-run read, the hold read and the
+/// run-id read take, so none of them materializes the runs before the current one or the types it
+/// does not fold.
+fn read_own(
     store: &dyn EventStore,
     stream: &str,
     selection: TypeSelection<'_>,
 ) -> Result<Vec<Event>, Error> {
-    let boundary = store.last_position(stream, TYPE_RUN_STARTED)?.unwrap_or(0);
-    store.read_stream_typed(stream, boundary, selection)
+    let read = read_from_boundary(store, stream, store.whose(), selection, || Ok(Vec::new()))?;
+    Ok(own_and_carried(read, store.whose(), |_| false))
+}
+
+/// THE ONE READ OF THE RUN, every other in this module the records [`own_and_carried`] keeps of it:
+/// what `carried` reads of every run, read first, then the events `selection` picks from the
+/// boundary on, merged by position ([`merged_by_position`]). `selection` admits the run boundaries.
+///
+/// The boundary is the start of the own run ([`own_run`]) of whoever `whose` names. The record's
+/// newest start ([`EventStore::last_position`]'s answer) is tried first, and is all that is read
+/// where that run is the reader's own, as on a record of one clone it always is. Where it is
+/// another clone's, the reader's own start is found among the starts and read from; where there is
+/// none, the starts alone are read, which say that others' runs did start. With no run started the
+/// whole stream is the run, and `carried` is not read.
+fn read_from_boundary(
+    store: &dyn EventStore,
+    stream: &str,
+    whose: Option<&Stamp>,
+    selection: TypeSelection<'_>,
+    carried: impl FnOnce() -> Result<Vec<Event>, Error>,
+) -> Result<Vec<Event>, Error> {
+    let Some(newest) = store.last_position(stream, TYPE_RUN_STARTED)? else {
+        return store.read_stream_typed(stream, 0, selection);
+    };
+    let carried = carried()?;
+    let mut run = store.read_stream_typed(stream, newest, selection)?;
+    if let Some(whose) = whose.filter(|whose| own_run(&run, whose).is_none()) {
+        run = store.read_stream_typed(stream, 0, TypeSelection::Only(&[TYPE_RUN_STARTED]))?;
+        if let Some(own) = own_run(&run, whose) {
+            run = store.read_stream_typed(stream, own.revision, selection)?;
+        }
+    }
+    Ok(merged_by_position(carried, run))
 }
 
 /// THE RUN'S HOLD, READ ONCE (spec 105): the hold the current run leaves open, the read every
 /// launch gate and every poll through a hold decides on; an ending, whose close carries the run
 /// stream's head, reads [`read_current_hold_at_head`] instead. It reads only [`HOLD_TYPES`] from
-/// the run's boundary (`read_from_boundary`), and folds the hold from
-/// [`crate::run::current_run`] of that read, so a read made
+/// the run's boundary (`read_own`), so a read made
 /// at every launch decision and through the whole of a hold never materializes the carried-over
 /// knowledge or the run's other events. `None` proves the run unheld; a read or a fold that fails
 /// answers the store's error, a fold's through [`fold_holds`] naming the run's hold, since a run
@@ -236,17 +269,15 @@ fn read_current_hold_events(store: &dyn EventStore, stream: &str) -> Result<Vec<
     read_current_run_typed(store, stream, &HOLD_TYPES)
 }
 
-/// The current run's events of `types` alone, read from its boundary (`read_from_boundary`) and
-/// sliced to the newest run by [`crate::run::current_run`]: the read a step takes when it looks up
-/// a few types of the run and never its other events. `types` names [`TYPE_RUN_STARTED`], so a
-/// run started between the read's two store calls still slices it to the newest run.
+/// The current run's events of `types` alone, read from its boundary (`read_own`): the read a step
+/// takes when it looks up a few types of the run and never its other events. `types` names
+/// [`TYPE_RUN_STARTED`], which tells the reader's own run.
 pub fn read_current_run_typed(
     store: &dyn EventStore,
     stream: &str,
     types: &[&str],
 ) -> Result<Vec<Event>, Error> {
-    let events = read_from_boundary(store, stream, TypeSelection::Only(types))?;
-    Ok(super::current_run(&events).to_vec())
+    read_own(store, stream, TypeSelection::Only(types))
 }
 
 /// THE ONE HOLD FOLD: the [`HOLD_TYPES`] among `events` folded into `state` by
@@ -271,7 +302,7 @@ pub fn read_current_hold_at_head(
     stream: &str,
 ) -> Result<(Option<Hold>, Option<Revision>), crate::agent::Error> {
     let (read, head) = read_run_at_head(store, stream)?;
-    Ok((ledger::project(super::current_run(&read))?.hold, head))
+    Ok((ledger::project(&super::current_run(&read))?.hold, head))
 }
 
 /// THE PROBE THE CURRENT RUN'S OPEN HOLD IS OWED (spec 105 RELEASE), read for every poll of the

@@ -2383,7 +2383,7 @@ mod tests {
         };
         for (name, log, want) in cases {
             assert_eq!(
-                project(current_run(&log_of(log))).unwrap().hold,
+                project(&current_run(&log_of(log))).unwrap().hold,
                 want,
                 "{name}"
             );

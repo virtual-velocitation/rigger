@@ -12,6 +12,7 @@ use std::time::{Duration, SystemTime};
 use rigger_domain::contextgraph::TYPE_DECISION_MADE;
 use rigger_domain::questions::{concerns_a_question, RECORD_KEYS};
 use rigger_domain::quoting::single_quoted;
+use rigger_domain::run::stamp::Stamp;
 use rusqlite::{params, Connection, OptionalExtension, TransactionBehavior};
 
 use crate::sqlite::{open_connection, truncate_log};
@@ -1504,6 +1505,10 @@ impl EventStore for Store {
             queried_events(&conn, &question_read_sql(indexed), params![stream]).map_err(be)?;
         events.retain(concerns_a_question);
         Ok(events)
+    }
+
+    fn whose(&self) -> Option<&Stamp> {
+        None
     }
 }
 
