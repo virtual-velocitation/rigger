@@ -493,8 +493,9 @@ the core; the page draws.
 The tab draws the code as groups today, read by code until the owner chooses files or concepts: a
 table of the groups, each with its name and how many parts it holds, and a table of the pairs of
 groups with a link between them, each with how many links there are, of any kind. A name the code
-uses that no definition of its own answers to is not a part, and the definitions a reading puts in no
-group are counted apart. A group opens on its parts, the most linked first, and a part's name leads
+uses that no definition of its own answers to is not a part, nor is a citation in a document that the
+graph holds nothing for, such as a line of a file, though its links count; the definitions a reading
+puts in no group are counted apart. A group opens on its parts, the most linked first, and a part's name leads
 to its address, `#/map/<id>`; the way back from there finds the reading and the group as they were
 left. The tab says how many tests are left out, and with the tests shown each group says how many it
 has beside its parts. A list longer than a hundred says how many of how many it shows. The code is

@@ -1,9 +1,9 @@
 //! The code as groups (spec 303): the graph read by files, by code or by concept, as the groups the
 //! console's Knowledge view draws, the links between them, and one group opened on its parts. It is
 //! the overview's own fold ([`super::query`]'s [`whole_graph_lens_key`] and [`fold_buckets`]) told
-//! for a person who asks what the code is made of: a name no definition answers to is no part, a
-//! group's tests stand apart from its parts, and every list is cut at one bound and says how many it
-//! has. A pure read of the graph it is handed.
+//! for a person who asks what the code is made of: a name no definition answers to is no part, nor is
+//! a citation the graph holds nothing for, a group's tests stand apart from its parts, and every list
+//! is cut at one bound and says how many it has. A pure read of the graph it is handed.
 
 use std::cmp::Reverse;
 use std::collections::{BTreeMap, BTreeSet};
@@ -14,7 +14,7 @@ use super::query::{
     bucket_label_index, fold_buckets, is_test, memory_rail, most_linked_first, node_label,
     node_name, whole_graph_lens_key, Buckets, Lens,
 };
-use super::{Graph, Node, KIND_CODE_ENTITY, REL_TESTS};
+use super::{Graph, Node, KIND_ARTIFACT, KIND_CODE_ENTITY, REL_TESTS};
 
 /// The most rows a list of this module holds.
 pub const LISTED: usize = 100;
@@ -97,9 +97,14 @@ pub struct Part {
 }
 
 /// Whether `node` is a part a person can open, and not a name the code uses that no definition of
-/// its own answers to: that one only carries the links its users make.
+/// its own answers to, nor a citation the graph holds nothing for, such as a line of a file: those
+/// only carry the links of what uses or cites them.
 fn is_part(node: &Node) -> bool {
-    node.kind != KIND_CODE_ENTITY || node_name(node).is_some()
+    match node.kind.as_str() {
+        KIND_CODE_ENTITY => node_name(node).is_some(),
+        KIND_ARTIFACT => false,
+        _ => true,
+    }
 }
 
 /// The groups `lens` reads a graph as: which one holds each node, and what each is called.
@@ -145,8 +150,8 @@ impl<'g> Reading<'g> {
 }
 
 /// `graph` read by `lens` as groups. The links between two are the overview's
-/// ([`super::query::clustered_overview`]): every live link of any relation, a link to a name that is
-/// no part counted with the group that name stands in.
+/// ([`super::query::clustered_overview`]): every live link of any relation, a link to a name or
+/// a citation that is no part counted with the group it stands in, where that group has a part.
 pub fn code_groups(graph: &Graph, lens: &Lens) -> CodeGroups {
     let reading = Reading::new(graph, lens);
     let mut held: BTreeMap<String, Held> = BTreeMap::new();
@@ -244,9 +249,9 @@ fn part(graph: &Graph, reading: &Reading, key: &str, node: &Node) -> Part {
 mod tests {
     use super::*;
     use crate::contextgraph::{
-        Edge, KIND_ARTIFACT, KIND_COMMUNITY, KIND_CONCEPT, KIND_DECISION, KIND_DESIGN_DOC,
-        KIND_FILE, REL_CALLS, REL_GOVERNS, REL_IN_COMMUNITY, REL_REALIZES, REL_REFERENCES,
-        REL_SPECIFIES, TIER_EXTRACTED, TIER_INFERRED,
+        Edge, KIND_COMMUNITY, KIND_CONCEPT, KIND_DECISION, KIND_DESIGN_DOC, KIND_FILE, REL_CALLS,
+        REL_GOVERNS, REL_IN_COMMUNITY, REL_REALIZES, REL_REFERENCES, REL_SPECIFIES, TIER_EXTRACTED,
+        TIER_INFERRED,
     };
     use crate::test_support::{edge, edge_valid_to, kinded_def_node, node_with_attrs, plain};
     use serde_json::{json, Value};
