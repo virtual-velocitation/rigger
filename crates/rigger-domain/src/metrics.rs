@@ -2304,8 +2304,7 @@ mod tests {
     /// RunCtx's append chokepoint or `spawn_store::park_in_run`) but its `TYPE_SPAWN_RESULT` carries
     /// NONE - what every result recorded before spec 215 carries, and what `rigger result <id>` at a
     /// terminal, outside any run's session, still produces. Keying the pairing fold on event
-    /// METADATA instead of
-    /// stream position would make this production shape unpairable - every
+    /// METADATA instead of stream position would make this production shape unpairable - every
     /// genuinely-answered spawn would misreport as a dead worker. The window-based key must
     /// still pair them, since it never reads either event's own metadata.
     #[test]

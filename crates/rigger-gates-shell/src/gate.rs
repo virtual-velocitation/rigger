@@ -138,8 +138,9 @@ enum Piece {
 /// The names rigger sets itself on a gate or a spawn, which a `build.env` declaration may not
 /// take in any letter case: the gate store fence, the gate scratch root, the run base, the run
 /// branch, the spawn marker, whose a spawn's records are (its run, clone, host and orchestrator),
-/// the gate socket, the event store connection and the two agent credential names. A host whose variable names ignore case (Windows) reads any spelling as the
-/// variable rigger sets, and one workflow means the same on every host.
+/// the gate socket, the event store connection and the two agent credential names. A host whose
+/// variable names ignore case (Windows) reads any spelling as the variable rigger sets, and one
+/// workflow means the same on every host.
 const RESERVED_ENV: [&str; 13] = [
     STORE_FENCE_ENV,
     GATE_SCRATCH_ENV,

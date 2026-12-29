@@ -271,9 +271,9 @@ pub fn ensure_started_pinned(
 /// the run-short-id alone.
 ///
 /// A hold open on the run it ends, an operator hold included, is released first, by the host
-/// (spec 105), the release naming that run (spec 215): every mint path comes through here, and the release and the `RunStarted` stay two
-/// appends, so a `rigger hold` landing between them stands in the slice it landed in, never swept
-/// by the release.
+/// (spec 105), the release naming that run (spec 215): every mint path comes through here, and the
+/// release and the `RunStarted` stay two appends, so a `rigger hold` landing between them stands in
+/// the slice it landed in, never swept by the release.
 pub fn start_fresh(
     store: &dyn EventStore,
     criteria: &[String],
@@ -284,7 +284,10 @@ pub fn start_fresh(
 ) -> Result<String, Error> {
     append_on_hold(store, TYPE_RUN_RELEASED, |read| {
         let release = released(read, HOLD_BY_HOST, SystemTime::now(), |_| true)?;
-        Ok(release.map(|ev| ev.with_meta(META_RUN_ID, &read.run)))
+        Ok(release.map(|ev| match &read.run {
+            Some(ended) => ev.with_meta(META_RUN_ID, ended),
+            None => ev,
+        }))
     })?;
     let started = RunStarted {
         run: uuid::Uuid::new_v4().to_string(),
@@ -678,8 +681,8 @@ pub fn tell(
 
 /// The current run's hold as one read of [`append_on_hold`] folds it.
 struct HoldRead {
-    /// The current run's id, empty when no run has started.
-    run: String,
+    /// The current run's id, `None` when no run has started.
+    run: Option<String>,
     /// The hold open now, `None` when the run is unheld.
     open: Option<Hold>,
     /// Every `RunHeld` of every hold the current run released, in log order. A `RunHeld` that does
@@ -727,7 +730,7 @@ fn append_on_hold(
             })
             .collect();
         decide(&HoldRead {
-            run: current_run_id(events).unwrap_or_default(),
+            run: current_run_id(events),
             open: state.hold,
             released,
         })
@@ -1937,6 +1940,20 @@ mod tests {
                 assert_eq!(body["by"], HOLD_BY_HOST, "{name}");
             }
         }
+    }
+
+    /// A hold on a stream no run was started on is released by the first mint in no run's name.
+    #[test]
+    fn a_first_mints_release_of_a_hold_before_any_run_names_none() {
+        let store = Store::open(":memory:").unwrap();
+        let hold = held("rate_limit", HOLD_BY_HOST, "");
+        store
+            .append(STREAM, ExpectedRevision::Any, &[hold])
+            .unwrap();
+        start_fresh(&store, &[], "", "", "", "").unwrap();
+        let events = stream(&store);
+        assert_eq!(types_of(&events), ["RunHeld", "RunReleased", "RunStarted"]);
+        assert!(!events[1].meta.contains_key(META_RUN_ID));
     }
 
     /// The release a mint appends is the ended run's own (spec 215): it names the run whose hold it
