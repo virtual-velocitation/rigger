@@ -37,7 +37,7 @@ use serde::Serialize;
 use crate::console::theater::DeclaredStage;
 use crate::console::unix_seconds;
 use crate::contextgraph::{
-    CallGraph, Direction, Graph, Node, KIND_CODE_ENTITY, KIND_DECISION, KIND_FINDING,
+    CallGraph, Direction, Graph, Node, KIND_CODE_ENTITY, KIND_DECISION, KIND_FILE, KIND_FINDING,
     REL_SUPERSEDES, TIER_INFERRED,
 };
 // THE QUERY ENGINE MOVES WITH THE OPS (spec 93 criterion 5): every one of these lived in this
@@ -68,6 +68,7 @@ pub use crate::contextgraph::query::{
 use crate::eventstore::{Event, Position};
 use crate::progress::{self, AgentActivity};
 use crate::{blocker, ledger, metrics, run, spawn};
+use rigger_domain::code_graph::LANG_ATTR;
 use rigger_domain::code_view::{Compared, Tests};
 use rigger_domain::composed::Label;
 use rigger_domain::config::Workflow;
@@ -125,6 +126,12 @@ const CONSOLE_VIEWS: [&str; 7] = [
     include_str!("console/plan.html"),
     include_str!("console/brief.html"),
 ];
+
+/// The opening tag of the Knowledge view's section, in its own file.
+const CONSOLE_MAP_OPENING: &str = "<section class=\"view\" data-view=\"map\" hidden>";
+
+/// The line about the whole system (spec 303), put first inside the Knowledge view's section.
+const CONSOLE_SYSTEM_LINE: &str = include_str!("console/system.html");
 
 /// One embedded console asset (spec 94 criterion 1, THE ASSETS): a
 /// `(route suffix, content type, bytes)` triple served at `/console/fonts/<suffix>`,
@@ -3385,10 +3392,16 @@ pub fn live_page() -> String {
 }
 
 /// The Mission Control page as one document (spec 94 criterion 1, spec 300): [`CONSOLE_PAGE`]
-/// with each of [`CONSOLE_VIEWS`] in its place. All of it is embedded at compile time, and unlike
+/// with each of [`CONSOLE_VIEWS`] in its place and [`CONSOLE_SYSTEM_LINE`] inside the Knowledge
+/// view. All of it is embedded at compile time, and unlike
 /// [`live_page`] it carries no state.
 pub fn console_page() -> String {
-    CONSOLE_PAGE.replace(CONSOLE_VIEWS_PLACEHOLDER, &CONSOLE_VIEWS.concat())
+    let views = CONSOLE_VIEWS.concat().replacen(
+        CONSOLE_MAP_OPENING,
+        &format!("{CONSOLE_MAP_OPENING}{CONSOLE_SYSTEM_LINE}"),
+        1,
+    );
+    CONSOLE_PAGE.replace(CONSOLE_VIEWS_PLACEHOLDER, &views)
 }
 
 /// The `--export` page: the template with the snapshot (including its event feed) inlined,
@@ -3685,6 +3698,64 @@ impl<'a> From<&'a GraphRead> for LabelledGraph<'a> {
         LabelledGraph {
             graph: &read.graph,
             label: read.label.as_ref(),
+        }
+    }
+}
+
+/// What `GET /api/console/system` answers (spec 303): what a whole-graph read without tests says
+/// of the whole system.
+#[derive(Serialize)]
+struct SystemView {
+    /// How many code files the graph holds in each language; `None` where that cannot be told,
+    /// since no graph was read or its code is withheld.
+    languages: Option<BTreeMap<String, usize>>,
+    /// Why no graph was read.
+    unread: Option<String>,
+    /// What the read says of itself.
+    label: Option<SystemLabel>,
+}
+
+/// The fields of a read's [`Label`], as the page words them.
+#[derive(Serialize)]
+struct SystemLabel {
+    describes: String,
+    worktree: String,
+    /// How many of the worktree's differing files are taken over the state described; `None` when
+    /// the worktree cannot be compared with it.
+    overlaid: Option<usize>,
+    behind: Option<String>,
+    withheld: usize,
+}
+
+impl SystemView {
+    fn of(read: &GraphRead) -> Self {
+        let (label, unread) = match read.label.clone() {
+            Some(GraphLabel::Read(label)) => (Some(label), None),
+            Some(GraphLabel::Unread(why)) => (None, Some(why)),
+            None => (None, None),
+        };
+        let code_withheld = (label.as_ref()).is_some_and(|l| l.compared.withholds_code());
+        let languages = (unread.is_none() && !code_withheld).then(|| {
+            let mut languages = BTreeMap::new();
+            let files = read.graph.nodes.iter().filter(|n| n.kind == KIND_FILE);
+            for language in files.filter_map(|file| file.attrs.get(LANG_ATTR)) {
+                *languages.entry(language.clone()).or_insert(0) += 1;
+            }
+            languages
+        });
+        SystemView {
+            languages,
+            unread,
+            label: label.map(|label| SystemLabel {
+                overlaid: match label.compared {
+                    Compared::Overlaid(files) => Some(files),
+                    Compared::Uncomparable => None,
+                },
+                describes: label.describes,
+                worktree: label.worktree,
+                behind: label.behind,
+                withheld: label.withheld,
+            }),
         }
     }
 }
@@ -4167,7 +4238,8 @@ fn report_error(
 /// from those events for `/api/state` alone, `merged_provider` says for `/api/state` whether a done
 /// run's work is merged into its base, and `graph_provider` opens the projection and reads
 /// the whole graph LAZILY, consulted ONLY on a `/api/graph` request and on one for the console's
-/// groups (`/api/console/groups`, spec 303). So no poll but the state
+/// groups or its line about the whole system (`/api/console/groups` and `/api/console/system`,
+/// spec 303). So no poll but the state
 /// poll reads a graph, and none reads the whole one.
 ///
 /// One connection at a time, synchronously: loopback single-operator traffic needs no
@@ -4288,7 +4360,8 @@ fn is_loopback_host(value: &str) -> bool {
 /// a `/api/graph` request opens the whole-graph projection
 /// through `graph_provider` (consulted HERE and nowhere else), so the state poll never rides a
 /// whole-graph read, and reads `provider` only for a unit seed it re-points. A request for the
-/// console's groups opens it too, and nothing else.
+/// console's groups, or for its line about the whole system (`/api/console/system`), opens it too,
+/// and nothing else.
 ///
 /// Which STORE the run/graph providers read is chosen HERE from the request's `?instance=<id>`
 /// selector (spec 50, criterion 3): present, they open that registered instance's stores;
@@ -4467,6 +4540,12 @@ where
                 Response::listed(runs_provider())
             } else if method == "GET" && path == "/api/console/owed" {
                 Response::listed(owed_provider())
+            } else if method == "GET" && path == "/api/console/system" {
+                let resolution = rigger_domain::community::DEFAULT_RESOLUTION;
+                let read: GraphRead = graph_provider(instance, Tests::Exclude, resolution).into();
+                let answer = Response::listed(Ok(SystemView::of(&read)));
+                drawn = read.graph;
+                answer
             } else if method == "GET" && path == "/api/console/workflow" {
                 Response::json_of(workflow_provider())
                     .unwrap_or_else(|why| Response::text(500, &why))

@@ -21,6 +21,9 @@ use crate::contextgraph::{
 };
 use crate::resolve::{Entity, Hop, IntentLink, IntentNode, Pool, ProofCall, Resolver};
 
+/// The attribute naming the language of a code file's node and of its entities' nodes.
+pub const LANG_ATTR: &str = "lang";
+
 /// The attribute naming the file a design or workflow node's facts came from.
 pub(crate) const DOC_ATTR: &str = "doc";
 
@@ -219,7 +222,7 @@ pub struct Resolved {
 fn entity_attrs(facts: &FileFacts, e: Entity) -> [(&'static str, String); 4] {
     [
         ("kind", e.kind),
-        ("lang", facts.lang.clone()),
+        (LANG_ATTR, facts.lang.clone()),
         ("line", e.line.to_string()),
         ("name", e.name),
     ]
@@ -369,7 +372,7 @@ impl<'v> CodeGraph<'v> {
             b.node(
                 &facts.path,
                 KIND_FILE,
-                [("lang", facts.lang.clone())],
+                [(LANG_ATTR, facts.lang.clone())],
                 file_test,
             );
             if facts.partial {

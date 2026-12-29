@@ -62,8 +62,9 @@ fn page_elements(page: &str) -> Value {
 /// have is not found, markup set on any element is refused, and each request for the runs waits in
 /// `asked`, each for what is owed in `askedOwed`, for the agents in `askedAgents`, for the projects in
 /// `askedFleet`, each about one run in `askedRun` with its `url`, each for the project's workflow in
-/// `askedWorkflow` and each for the code as groups in `askedGroups` with its `url`, until the driver
-/// answers it. A wait set with `setTimeout` stands in `__waits`
+/// `askedWorkflow`, each for the code as groups in `askedGroups` with its `url` and each for the line
+/// about the whole system in `askedSystem`, until the driver answers it. A wait set with `setTimeout`
+/// stands in `__waits`
 /// until the driver runs it, by itself or with every other by `elapse`. An address set on `location`,
 /// or by a click on a link, is told as a browser tells it, and one written through `history` is not.
 /// The core answers an operation with what the driver put in `CORE` for it, or with nothing. `BOOTS`
@@ -145,7 +146,7 @@ const WebAssembly = { instantiate: function(){
 const SNAPSHOT = { events: [{ position: 1 }, { position: 5 }], head: 5 };
 let snapshotRefused = null;
 const asked = [], askedOwed = [], askedAgents = [], askedFleet = [], askedRun = [], askedWorkflow = [],
-  askedGroups = [];
+  askedGroups = [], askedSystem = [];
 const fetch = function(url){ return new Promise(function(resolve, reject){
   const answer = function(ok, body, status){ resolve({ ok: ok, status: status || (ok ? 200 : 500),
     json: function(){ return Promise.resolve(body); }, arrayBuffer: function(){ return Promise.resolve(body); },
@@ -159,6 +160,7 @@ const fetch = function(url){ return new Promise(function(resolve, reject){
   else if (/^\/api\/console\/run[?/]/.test(url)) askedRun.push(answer);
   else if (url === "/api/console/workflow") askedWorkflow.push(answer);
   else if (url.startsWith("/api/console/groups?")) askedGroups.push(answer);
+  else if (url === "/api/console/system") askedSystem.push(answer);
   else if (!BOOTS) reject(new Error("down"));
   else if (url === "/api/console/snapshot" && snapshotRefused !== null) answer(false, snapshotRefused);
   else answer(true, url === "/api/console/snapshot" ? SNAPSHOT : null);
