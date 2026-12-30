@@ -6,9 +6,9 @@ Several orchestrators work one project, each driving its own fleet from its own 
 record (spec 215). Today they cannot talk through rigger: nothing on the record is addressed to
 an orchestrator, nothing tells an orchestrator's own session what another one said, and no clone
 can see what another clone's run is working on. They coordinate through a file outside rigger.
-An orchestrator says something to another, or to all of them, and it reaches the other's session
-within seconds whether that session is at work or waiting; and every orchestrator can see who
-else is at work and on which files.
+An orchestrator posts a message and every other orchestrator on the record gets it in its
+session within seconds, whether that session is at work or waiting, as a post reaches everyone
+who reads one board; and every orchestrator can see who else is at work and on which files.
 
 ## What exists today
 
@@ -36,10 +36,12 @@ else is at work and on which files.
 
 - A message is a record like any other: no event type is added, and `rigger peers` lists it.
 - Only a record made at a terminal is a message. An agent of a fleet cannot send one.
-- A name addresses every clone whose orchestrator carries it, apart from the clone the message
-  was sent from. `all` addresses every clone that had recorded on the project by then.
-- The session hook is the delivery: each clone addressed is given a message once, at the next
-  tool call of a session there. A second session in that clone is not given it again, and one
+- A message is a broadcast. It is addressed to no one: every clone that had recorded on the
+  project when it was sent is given it, apart from the clone it was sent from. Whom it is meant
+  for is said in its own words. Nothing checks who will hear it and nothing tells the sender it
+  was heard.
+- The session hook is the delivery: each clone is given a message once, at the next tool call of
+  a session there. A second session in that clone is not given it again, and one
   recorded while no session was open is given to the next.
 - `rigger watch` is the bell, not the delivery: it prints each message as it arrives, whether or
   not a session has been given it, and a watch that is started prints those no session in its
@@ -59,13 +61,10 @@ else is at work and on which files.
 
 The two pieces can be built side by side. Both build on spec 215.
 
-- [ ] `rigger say <orchestrator|all> <text>` records a message from the orchestrator of the clone
-  it is run in. In each clone it is addressed to, a running `rigger watch` prints it, with who
-  sent it, within five seconds of its being recorded; and a session at work there, set up by
-  `rigger setup`, is given it at its next tool call.
-  - No clone it is not addressed to is given it, and the sender's own clone is not given it.
-  - A name no record on the project carries is refused, naming the orchestrators the record does
-    hold.
+- [ ] `rigger say <text>` records a message from the orchestrator of the clone it is run in. In
+  every other clone that has recorded on the project, a running `rigger watch` prints it, with
+  who sent it, within five seconds of its being recorded; and a session at work there, set up by
+  `rigger setup`, is given it at its next tool call. The sender's own clone is not given it.
 - [ ] `rigger status` in any clone names each other run live on the record: its orchestrator, its
   spec, and the files its pieces name.
 
@@ -75,3 +74,5 @@ The two pieces can be built side by side. Both build on spec 215.
 - Refusing or reordering a run because its files overlap another run's.
 - Messages to a person, and anything on the dashboard.
 - Threads, replies and read receipts.
+- A message for one orchestrator alone, and boards or topics beside the project's one: every
+  orchestrator on a record hears every message.

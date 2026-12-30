@@ -2027,7 +2027,7 @@ fn spec_lint_self_clean_over_the_committed_corpus() {
          or a regression in the heuristic, minus 1 hit removed by the redraft of specs/99 (its criterion 6 is gone), minus 1 net once specs/95 is redrafted and specs/173, 174 and 183 to 187 are added, minus 3 hits removed by the redrafts of specs/96 to 98 (one each), plus 51 hits added by specs/199, 201 and 202 and the replacement of specs/130 (17, 13, 15 and 6: criteria that name an observable result and carry no OWNS sentence; specs/200 adds none), plus 10 hits added by specs/203 and 204 (5 each: checkboxes that name a piece of work and carry no OWNS sentence), minus 10 net once specs/201 is cut to the channel in three pieces of work (3 hits where its sixteen criteria had 13), minus 11 once specs/202 is rewritten as four pieces of work (4 hits where its fifteen criteria had 15), plus 3 hits added by specs/205 (its three pieces of work carry no OWNS sentence)"
     );
     assert_eq!(
-        shape_total, 264,
+        shape_total, 263,
         "F2 bundling / F6 copyability's corpus-wide total is pinned as a regression guard \
          (spot-checked legitimate by the round-5 adversary sweep), plus 8 hits added by \
          specs/80-criteria-survive-extraction.md, specs/81-deflake-held-port-contract.md and \
