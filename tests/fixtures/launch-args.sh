@@ -139,13 +139,35 @@ session_told() {
     printf '%s' "$st_told"
 }
 
-# Prints the handover line, after a blank line, when the task `$1` asks for it: the author
+# Records the account of the piece `$1`, in the same words each time, as this launch's spawn,
+# `RIGGER_SPAWN`, through the rigger under test, whose binary `RIGGER_TEST_BIN` names
+# (`tests/common/mod.rs::rigger_courier`): a piece handed back without one is not taken. A
+# stand-in whose task does not say again what the session it goes on with was asked calls it itself.
+record_account() {
+    own_account=1
+    "$RIGGER_TEST_BIN" emit DecisionMade '{"id":"account-'"$1"'","summary":"The system behaves as before.","account":{"of":"piece","unit":"'"$1"'","not_done":""}}' > /dev/null
+}
+
+# Records the account the task `$1`, plain or as the JSON of a first user message, asks a piece's
+# writer for (`AUTHOR_ACCOUNT`). A task asking for none records nothing, and neither does a stand-in
+# whose `own_account` is set, which recorded its own or hands back none, nor one under a conductor the
+# test runs itself, which names no rigger and records it there (`Accounting`).
+account_for() {
+    [ -z "${own_account-}" ] && [ -n "${RIGGER_TEST_BIN-}" ] || return 0
+    af_unit=$(printf '%s\n' "$1" |
+        sed -n 's/.*account\\*":{\\*"of\\*":\\*"piece\\*",\\*"unit\\*":\\*"\([^"\\]*\).*/\1/p' | head -n 1)
+    [ -z "$af_unit" ] || record_account "$af_unit"
+}
+
+# Hands over what the task `$1` asks an author to: records its account (`account_for`), then
+# prints the handover line, after a blank line, when the task asks for it: the author
 # handover contract the conductor appends to an author's task (`AUTHOR_HANDOVER`) asks the
 # session's final message to end with `RIGGER-HANDOVER`, and a session ending without it is
 # rerun as stopped mid-work. A stand-in prints it last, so its output hands over as a real
 # session that finished its work does; a task with no contract (a reviewer's, a planner's)
 # gets nothing.
 hand_over() {
+    account_for "$1"
     case "$1" in
         *"alone on the last line: RIGGER-HANDOVER"*) printf '\nRIGGER-HANDOVER\n' ;;
     esac

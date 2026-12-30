@@ -1,4 +1,5 @@
 use super::*;
+use crate::conductor::review::account_block;
 use crate::config;
 use crate::eventstore::namespace::Namespaced;
 use crate::eventstore::sqlite::Store;
@@ -65,6 +66,7 @@ use crate::test_support::{
     TWO_LOST_GROUPS_SPLIT_BY_A_GRANT, TWO_WINNING_GROUPS_SPLIT_BY_A_COMPENSATION,
 };
 use crate::test_support::{host_model, host_models};
+use crate::test_support::{piece_account, Accounting, SAME_AS_BEFORE};
 use crate::test_support::{MergeBreakDriver, MERGE_BREAK_BASE, REJECT_FEATURE};
 use std::path::Path;
 use std::sync::atomic::AtomicU32;
@@ -14874,10 +14876,11 @@ fn a_lane_whose_keep_fails_holds_the_run_only_when_no_lane_wins() {
     }
 }
 
-/// A store that fails the run's spawn read a missed handover takes
+/// A store that, when `fails`, fails the run's read a hand-over's check takes
 /// ([`RunCtx::handover_miss`]), counting each failure, and forwards every other call.
 struct HandoverReadFails<'a> {
     inner: &'a dyn EventStore,
+    fails: bool,
     failed: AtomicU32,
 }
 impl EventStore for HandoverReadFails<'_> {
@@ -14893,8 +14896,10 @@ impl EventStore for HandoverReadFails<'_> {
             crate::run::TYPE_RUN_STARTED,
             spawn::TYPE_SPAWN_REQUESTED,
             spawn::TYPE_SPAWN_RESULT,
+            crate::contextgraph::TYPE_DECISION_MADE,
         ];
-        if matches!(selection, crate::eventstore::TypeSelection::Only(types) if *types == spawn_read)
+        if self.fails
+            && matches!(selection, crate::eventstore::TypeSelection::Only(types) if *types == spawn_read)
         {
             self.failed.fetch_add(1, Ordering::SeqCst);
             return Err(crate::eventstore::Error::Backend(
@@ -14922,11 +14927,12 @@ fn a_speculation_lane_fault_holds_the_run_and_keeps_the_lanes_tree() {
         let repo = temp_git_project_with_commit();
         let repo_path = repo.path().to_str().unwrap().to_string();
         let real = Store::open(":memory:").unwrap();
+        let reads = fault == Fault::HandoverRead;
         let store = HandoverReadFails {
             inner: &real,
+            fails: reads,
             failed: AtomicU32::new(0),
         };
-        let reads = fault == Fault::HandoverRead;
         let driver = Stub {
             write_file: Some("feature.rs".into()),
             output: r#"{"verdict":"approve"}"#.into(),
@@ -18755,6 +18761,8 @@ enum RoundZero {
 enum AttemptOne {
     /// The tree round 0 judged.
     Unchanged,
+    /// That tree, handed back with an account in other words than the one round 0 judged.
+    ToldOtherwise,
     /// That tree and the `fix1.rs` attempt 1's implementer writes.
     Fixed,
     /// That tree and a gitlink a later commit on the unit's branch adds, which the
@@ -18804,8 +18812,8 @@ fn hide_a_gitlink_on(repo: &str, branch: &str, commit: &str) {
     );
 }
 
-/// The log a [`ReuseRow`] seeds for unit `s`, whose branch's tip is `tip`: the unit started,
-/// round 0's start mark when the row has one, the review tier it recorded, its verdict, and
+/// The log a [`ReuseRow`] seeds for unit `s`, whose branch's tip is `tip`: the unit started, the
+/// account attempt 0 was handed back with, round 0's start mark when the row has one, the review tier it recorded, its verdict, and
 /// the failure that sent the unit back to attempt 1.
 fn reuse_row_log(row: &ReuseRow, tip: &str) -> Vec<Event> {
     let status = |key: &str, payload: Value, metas: &[(&str, &str)]| {
@@ -18847,7 +18855,14 @@ fn reuse_row_log(row: &ReuseRow, tip: &str) -> Vec<Event> {
             .unwrap(),
         )
     };
-    let mut log = vec![started_on_branch("s")];
+    let told = match row.attempt_one {
+        AttemptOne::ToldOtherwise => "It said something else.",
+        _ => SAME_AS_BEFORE,
+    };
+    let account = piece_account("s", told, "");
+    let account = crate::test_support::ev_value(contextgraph::TYPE_DECISION_MADE, account)
+        .with_meta(META_SPAWN, spawn_id("s", ROLE_IMPLEMENTER, 0));
+    let mut log = vec![started_on_branch("s"), account];
     if row.started {
         log.push(status(
             &review_round_start_key("s", 0),
@@ -18881,7 +18896,8 @@ fn reuse_row_log(row: &ReuseRow, tip: &str) -> Vec<Event> {
 /// attempt 1 after round 0, and attempt 1's review reuses round 0's approve - no reviewer
 /// spawned, its `reviewed` evidence naming the round it reuses above that round's verdict,
 /// that round's adjudicator model and the sha it judged - only when round 0 approved the very
-/// tree attempt 1 judges under the same review tier and nothing condemned that approve since.
+/// tree attempt 1 judges under the same review tier, attempt 1's account says what round 0's did
+/// (spec 218) and nothing condemned that approve since.
 /// Every other log runs the whole panel. The unit integrates either way.
 #[test]
 fn a_later_round_reuses_the_approve_of_an_unchanged_tree_and_fails_closed() {
@@ -18901,6 +18917,14 @@ fn a_later_round_reuses_the_approve_of_an_unchanged_tree_and_fails_closed() {
             None,
             AttemptOne::Unchanged,
             true,
+        ),
+        row(
+            "an account that says something else runs the panel",
+            true,
+            RoundZero::ApprovedAtTip,
+            None,
+            AttemptOne::ToldOtherwise,
+            false,
         ),
         row(
             "a changed tree runs the panel",
@@ -21992,7 +22016,7 @@ fn the_attempt_after_an_answer_tells_each_of_its_agents_what_the_piece_waited_fo
             driver.resume_of(&builder(row.gives)),
             Some((
                 format!("sess-{}", builder(0)),
-                told_builder + &author_handover()
+                told_builder + &writers_contract("implement")
             )),
             "{name}: its builder goes on in its own session"
         );
@@ -29704,8 +29728,9 @@ fn review_identity(review: crate::config::ReviewPanel) -> (Vec<String>, String) 
 /// protocols spec 121 cut, the adjudicator's rows for its silent members, the next
 /// attempt's protocol, choice and models block spec 136 tells the adjudicator, the task
 /// block's words spec 200 changed, the blank line spec 201 put ahead of the findings protocol
-/// where no evidence and no packet stand between it and the text before, and the marks spec 202
-/// records before the checks start and as the stage, which does not merge, ends.
+/// where no evidence and no packet stand between it and the text before, the marks spec 202
+/// records before the checks start and as the stage, which does not merge, ends, and the writer's
+/// account spec 218 gives every reviewer.
 fn assert_review_identity(review: crate::config::ReviewPanel, golden: &[&str]) {
     let (lines, prompts) = review_identity(review);
     assert_eq!(lines, golden, "the review task prompts:\n{prompts}");
@@ -29731,17 +29756,18 @@ fn tiered_review_panel(high_risk_paths: &[&str]) -> crate::config::ReviewPanel {
 // adjudicator's again once it was told each member of its roster that recorded no finding,
 // and again once it was told the next attempt's protocol, its own attempt's choice and the
 // host's models (spec 136), and every review prompt's once the task block called the criterion
-// what the unit must deliver (spec 200), with the marks that the checks started and that the stage ended unmerged (spec 202): each
+// what the unit must deliver (spec 200), with the marks that the checks started and that the stage ended unmerged (spec 202), and again once
+// each opened on the writer's account (spec 218): each
 // review spawn, then each status stamp.
-const ARCHITECTURE_LENS_SPAWN: &str = r#"s/lens:architecture-reviewer#0 [] d7ea9ebabb649b9e"#;
-const SDET_LENS_SPAWN: &str = r#"s/lens:sdet#0 [] 756f9d2c4ba034aa"#;
+const ARCHITECTURE_LENS_SPAWN: &str = r#"s/lens:architecture-reviewer#0 [] 59e90fc96c1be789"#;
+const SDET_LENS_SPAWN: &str = r#"s/lens:sdet#0 [] 6eb4ae7736f5afe5"#;
 const ADVERSARY_SPAWN: &str =
-    r#"s/adversary#0 ["lens:architecture-reviewer", "lens:sdet"] a384be681315edfc"#;
+    r#"s/adversary#0 ["lens:architecture-reviewer", "lens:sdet"] 1d291046b3fd79fb"#;
 const ADJUDICATOR_AFTER_LENSES_AND_ADVERSARY_SPAWN: &str =
-    r#"s/adjudicator#0 ["lens:architecture-reviewer", "lens:sdet", "adversary"] 9b486d1ffeff7746"#;
+    r#"s/adjudicator#0 ["lens:architecture-reviewer", "lens:sdet", "adversary"] be78d88daa18d209"#;
 const ADJUDICATOR_AFTER_LENSES_SPAWN: &str =
-    r#"s/adjudicator#0 ["lens:architecture-reviewer", "lens:sdet"] 2d74fd653967ca3b"#;
-const ADJUDICATOR_AFTER_SDET_SPAWN: &str = r#"s/adjudicator#0 ["lens:sdet"] ee18963a6cc04c36"#;
+    r#"s/adjudicator#0 ["lens:architecture-reviewer", "lens:sdet"] 5ce5ab44ffdcdb1e"#;
+const ADJUDICATOR_AFTER_SDET_SPAWN: &str = r#"s/adjudicator#0 ["lens:sdet"] 650472277b9fa84f"#;
 const GREEN_STAMP: &str = r#""green" {"green":"implemented by worker"} Some("worker-model")"#;
 const CHECKS_START_STAMP: &str = r#""checks-start" null None"#;
 const VERIFIED_STAMP: &str = r#""verified" {} Some("worker-model")"#;
@@ -33596,6 +33622,7 @@ fn run_wave_hands_each_freed_slot_to_the_next_ready_stage_under_max_parallel_uni
     }
     let store = Store::open(":memory:").unwrap();
     let driver = Stub::new();
+    let driver = Accounting::of(&driver);
     let deps = stub_deps(&store, &driver, Vec::new());
     let ctx = RunCtx::for_test(&cfg, &deps);
     let stages = cfg.workflow.stages.clone();
@@ -33700,6 +33727,7 @@ fn run_wave_leaves_a_stage_the_width_refuses_neither_terminal_nor_integrated_acr
     }
     let store = Store::open(":memory:").unwrap();
     let driver = Stub::new();
+    let driver = Accounting::of(&driver);
     let deps = stub_deps(&store, &driver, Vec::new());
     let ctx = RunCtx::for_test(&cfg, &deps);
     let stages = cfg.workflow.stages.clone();
@@ -33857,11 +33885,12 @@ fn a_step_that_does_not_ingest_costs_the_run_and_the_typed_carry_over_per_read()
 
 /// The same step under the production replay driver while it parks a stage's spawn and then
 /// replays the recorded result: every read it makes is a read of the run from the boundary,
-/// with the carried-over knowledge by type or without it (spec 190) - never the whole stream,
-/// never a derived event - however many events the step appends between its reads.
+/// with the carried-over knowledge by type or without it (spec 190), or the read by type of what a
+/// hand-back is checked against - never the whole stream, never a derived event - however many
+/// events the step appends between its reads.
 #[test]
 fn a_step_that_parks_and_replays_reads_only_the_run_and_the_typed_carry_over() {
-    use crate::test_support::{seed_one_shot_fixture, ReadCountingStore};
+    use crate::test_support::{seed_one_shot_fixture, CountedRead, ReadCountingStore};
 
     let mut cfg = Config::default();
     cfg.agents.insert("worker".into(), agent("worker"));
@@ -33875,12 +33904,22 @@ fn a_step_that_parks_and_replays_reads_only_the_run_and_the_typed_carry_over() {
     );
     let inner = Store::open(":memory:").unwrap();
     let fixture = seed_one_shot_fixture(&inner, STREAM, &[]);
-    let step = |why: &str| {
+    let step = |why: &str, hand_backs: usize| {
         let store = ReadCountingStore::new(&inner);
         let driver = crate::driver::replay::ReplayDriver::new(&store);
         let rs =
             run_isolated(&cfg, &stub_deps(&store, &driver, Vec::new())).expect("the step runs");
-        let reads = store.reads();
+        let mut reads = store.reads();
+        // The one read narrower than the run: a hand-back's check, by type from the boundary.
+        let of_a_hand_back = |r: &CountedRead| {
+            matches!(r, CountedRead::Typed { from, only: true, types, .. }
+                if *from == fixture.boundary && types[1] == spawn::TYPE_SPAWN_REQUESTED)
+        };
+        let checked = reads.iter().filter(|r| of_a_hand_back(r)).count();
+        assert_eq!(checked, hand_backs, "{why}: one read checks each hand-back");
+        while let Some(at) = reads.iter().position(of_a_hand_back) {
+            reads.drain(at - 1..=at);
+        }
         assert!(!reads.is_empty(), "{why}: the step reads the run");
         assert!(
             fixture.reads_of_the_run(STREAM, &reads).is_some(),
@@ -33896,14 +33935,14 @@ fn a_step_that_parks_and_replays_reads_only_the_run_and_the_typed_carry_over() {
         rs
     };
 
-    let rs = step("the step that parks the spawn");
+    let rs = step("the step that parks the spawn", 0);
     assert_eq!(rs.units["s"].status, ledger::Status::Grounding);
     crate::spawn_store::record_result(
         &inner,
         &crate::spawn::SpawnResult::ok(spawn_id("s", ROLE_IMPLEMENTER, 0), "done"),
     )
     .unwrap();
-    let rs = step("the step that replays the result");
+    let rs = step("the step that replays the result", 1);
     assert_eq!(rs.units["s"].status, ledger::Status::Integrated);
 }
 
@@ -40413,9 +40452,10 @@ fn probe_wave(
     }
     let store = Store::open(":memory:").unwrap();
     record_radii(&store, recorded);
+    let probe = Accounting::of(probe);
     let deps = Deps {
         grounder: Some(grounder),
-        ..stub_deps(&store, probe, Vec::new())
+        ..stub_deps(&store, &probe, Vec::new())
     };
     let ctx = RunCtx::for_test(&cfg, &deps);
     let ready: Vec<String> = units.iter().map(|(n, _)| n.to_string()).collect();
@@ -40521,9 +40561,10 @@ fn run_wave_schedules_proposed_units_under_their_templates_partition() {
             OverlapProbe::new(&[])
         };
         let grounder = stub_radii(&[]);
+        let accounting = Accounting::of(&probe);
         let deps = Deps {
             grounder: Some(&grounder),
-            ..stub_deps(&store, &probe, criteria)
+            ..stub_deps(&store, &accounting, criteria)
         };
         let ctx = RunCtx::for_test(&cfg, &deps);
         ctx.harvest_proposed(
@@ -43074,11 +43115,11 @@ fn a_checkout_switched_between_drives_refuses_the_next_drives_landing() {
         run_branch: Some(branch.clone()),
         ..stub_deps(&store, &driver, Vec::new())
     };
-    let first = run(&cfg, &deps).expect("a parked drive is no failure");
+    let first = run_isolated(&cfg, &deps).expect("a parked drive is no failure");
     assert_ne!(first.units["unit-a"].status, ledger::Status::Integrated);
     let tip = git_out(&repo_path, &["rev-parse", "HEAD"]);
     run_git(&repo_path, &["checkout", "-q", "-b", "elsewhere"]);
-    let Err(refused) = run(&cfg, &deps) else {
+    let Err(refused) = run_isolated(&cfg, &deps) else {
         panic!("the landing refuses")
     };
     assert!(
@@ -43155,7 +43196,7 @@ fn a_rollback_over_an_operator_edit_halts_and_completes_once_the_edit_is_stashed
         repo: repo_path.clone(),
         ..stub_deps(&store, &driver, Vec::new())
     };
-    let Err(halted) = run(&cfg, &deps) else {
+    let Err(halted) = run_isolated(&cfg, &deps) else {
         panic!("the rollback halts over the operator's edit")
     };
     let merge = git_out(&repo_path, &["rev-parse", "HEAD"]);
@@ -43173,7 +43214,7 @@ fn a_rollback_over_an_operator_edit_halts_and_completes_once_the_edit_is_stashed
     let work = Path::new(&repo_path).join("work.rs");
     assert_eq!(std::fs::read_to_string(&work).unwrap(), "operator\n");
     run_git(&repo_path, &["stash", "-q"]);
-    let rs = run(&cfg, &deps).expect("the resumed drive completes the rollback");
+    let rs = run_isolated(&cfg, &deps).expect("the resumed drive completes the rollback");
     assert_ne!(rs.units["unit-a"].status, ledger::Status::Integrated);
     assert_eq!(git_out(&repo_path, &["rev-parse", "HEAD"]), operator);
     assert!(!work.exists(), "the rolled-back merge's file is gone");
@@ -50434,6 +50475,53 @@ fn handover_contract() -> String {
     fill(AUTHOR_HANDOVER, &[("line", AUTHOR_HANDOVER_LINE)])
 }
 
+/// What closes the task of the writer of the piece `unit`: the ask for its account, then the
+/// handover contract.
+fn writers_contract(unit: &str) -> String {
+    author_account(unit) + &handover_contract()
+}
+
+/// The account of the piece `unit` that says `summary` and that `not_done` was not done.
+fn an_account_of(unit: &str, summary: &str, not_done: &str) -> accounts::PieceAccount {
+    accounts::PieceAccount {
+        unit: unit.to_string(),
+        summary: summary.to_string(),
+        not_done: not_done.to_string(),
+    }
+}
+
+/// A miss of the session `sess-m`, which owed an account of its piece and recorded none when
+/// `no_account`.
+fn missed(no_account: bool) -> Missed {
+    Missed {
+        session: "sess-m".to_string(),
+        no_account,
+    }
+}
+
+/// Run `cfg` in a real repo under `driver`, each writer's account recorded but those of the spawns
+/// `withheld`, over a log `seeded` first: the run's own result and the whole log.
+fn run_withholding_accounts(
+    cfg: &Config,
+    driver: &Stub,
+    withheld: &[String],
+    seeded: impl FnOnce(&Store),
+) -> RunAndLog {
+    let repo = temp_git_project_with_commit();
+    let st = Store::open(":memory:").unwrap();
+    seeded(&st);
+    let accounting = Accounting {
+        inner: driver,
+        withheld: withheld.to_vec(),
+    };
+    let deps = Deps {
+        run_branch: branch_of(repo.path().to_str().unwrap()),
+        repo: repo.path().to_str().unwrap().to_string(),
+        ..stub_deps(&st, &accounting, Vec::new())
+    };
+    (run(cfg, &deps), run_log(&st))
+}
+
 /// The commits subjected `subject` across every ref of `repo`, each with the paths it
 /// changed.
 fn commits_subjected(repo: &Path, subject: &str) -> Vec<Vec<String>> {
@@ -50796,9 +50884,13 @@ fn assert_a_handover_miss_continues_the_session_that_missed(
         format!("sess-{missed}"),
         "the rerun continues the session that missed: {why}"
     );
+    let contract = match withheld {
+        ROLE_IMPLEMENTER => writers_contract("s"),
+        _ => handover_contract(),
+    };
     assert_eq!(
         task,
-        format!("{MISSED_HANDOVER}{}", handover_contract()),
+        format!("{MISSED_HANDOVER}{contract}"),
         "the rerun's task says the last result ended without the line: {why}"
     );
     let prompts = driver.prompts_for(author);
@@ -50888,7 +50980,8 @@ fn an_author_that_keeps_missing_the_handover_halts_naming_the_handover() {
     };
     assert!(
         halt.contains(&format!(
-            "ended without its hand-over line ({AUTHOR_HANDOVER_LINE}) at attempt 0"
+            "ended without its hand-over line ({AUTHOR_HANDOVER_LINE}) or the account of its piece \
+             at attempt 0"
         )) && halt.contains("\nIt ended so 3 times. "),
         "the halt names the hand-over and the count: {halt}"
     );
@@ -50905,6 +50998,468 @@ fn an_author_that_keeps_missing_the_handover_halts_naming_the_handover() {
         ["s/infra-halt#0~2"],
         "one halt at the third miss"
     );
+}
+
+/// A piece handed back with no account of it is not taken, whether or not its driver runs sessions:
+/// the hand-back is refused saying what is missing, the piece is charged nothing and checked by no
+/// gate, and its writer is run again, in the session that missed where there is one, told what it
+/// missed and asked for the account again; the piece lands once a hand-back carries its own.
+#[test]
+fn a_piece_handed_back_with_no_account_is_refused_saying_what_is_missing() {
+    let first = spawn_id("s", ROLE_IMPLEMENTER, 0);
+    let again = spawn_retry_id("s", ROLE_IMPLEMENTER, 0, implementer_retry(1));
+    let no_line = format!("no {AUTHOR_HANDOVER_LINE} line");
+    // (the case, the driver runs sessions, the line and the account are withheld, what the refusal
+    // says is missing, what the session run again is told first)
+    let cases = [
+        ("both given", true, false, false, None, None),
+        ("both given, no session", false, false, false, None, None),
+        (
+            "no account",
+            true,
+            false,
+            true,
+            Some("no account of its piece".to_string()),
+            Some(MISSED_ACCOUNT),
+        ),
+        (
+            "no line",
+            true,
+            true,
+            false,
+            Some(no_line.clone()),
+            Some(MISSED_HANDOVER),
+        ),
+        (
+            "neither",
+            true,
+            true,
+            true,
+            Some(format!("{no_line} and no account of its piece")),
+            Some(MISSED_ACCOUNT),
+        ),
+        (
+            "no account, no session",
+            false,
+            false,
+            true,
+            Some("no account of its piece".to_string()),
+            None,
+        ),
+    ];
+    for (case, sessions, no_line, no_account, missing, told) in cases {
+        let mut driver = sdet_lane_driver();
+        driver.sessions = sessions;
+        driver
+            .withhold_handover_ids
+            .extend(no_line.then(|| first.clone()));
+        let withheld: Vec<String> = no_account.then(|| first.clone()).into_iter().collect();
+        let (run, events) =
+            run_withholding_accounts(&sdet_lane_cfg(false), &driver, &withheld, |_| ());
+        let unit = &run.expect(case).units["s"];
+        assert_eq!(unit.status, ledger::Status::Integrated, "{case}");
+        assert_eq!(unit.attempts, 0, "{case}: nothing is charged");
+        let mut builders = vec![first.clone()];
+        builders.extend(missing.is_some().then(|| again.clone()));
+        assert_eq!(driver.spawn_ids(), builders, "{case}");
+        let refused = unit.evidence.get("infra-retry").map(|said| {
+            let (_, said) = said
+                .split_once("the session ended without handing over (")
+                .unwrap();
+            said.split_once("); its last line").unwrap().0.to_string()
+        });
+        assert_eq!(refused, missing, "{case}: what the refusal says is missing");
+        let gate = if missing.is_some() {
+            "s/gate:ok#0~retry1"
+        } else {
+            "s/gate:ok#0"
+        };
+        let gates = unit_gate_verdict_keys(&events, "s");
+        assert!(gates.iter().all(|key| key == gate), "{case}: {gates:?}");
+        let resumed = driver
+            .resume_of(&again)
+            .filter(|(from, _)| !from.is_empty());
+        let resumes = told.map(|told| {
+            let task = format!("{told}{}", writers_contract("s"));
+            (format!("sess-{first}"), task)
+        });
+        assert_eq!(
+            resumed, resumes,
+            "{case}: what the session run again is told"
+        );
+        let prompts = driver.prompts_for("worker");
+        for prompt in &prompts {
+            assert!(prompt.ends_with(&writers_contract("s")), "{case}: {prompt}");
+        }
+        let by = if missing.is_some() { &again } else { &first };
+        let account = Some(an_account_of("s", SAME_AS_BEFORE, ""));
+        assert_eq!(accounts::account_of(&events, by), account, "{case}");
+    }
+}
+
+/// A hand-back answers for itself: a piece sent back by review and handed over again with no account
+/// is refused though the one it was first handed over with stands, and one handed back with none at
+/// every try halts the run, uncharged, at the bound a missed hand-over halts at.
+#[test]
+fn every_hand_back_needs_an_account_of_its_own() {
+    let tries = |attempt: u32, tries: std::ops::RangeInclusive<u32>| -> Vec<String> {
+        let id = |n| spawn_retry_id("s", ROLE_IMPLEMENTER, attempt, implementer_retry(n));
+        tries.map(id).collect()
+    };
+    let driver = || {
+        let mut driver = approving_panel_stub(&["lens"]);
+        let judge = spawn_id("s", ROLE_ADJUDICATOR, 0);
+        (driver.output_by_spawn_id).insert(judge, REJECT_FEATURE.to_string());
+        driver.write_file = Some("feature.rs".into());
+        driver
+    };
+    let marks = |events: &[Event]| status_mark_keys(events, STATUS_INFRA_RETRY);
+
+    let landed = driver();
+    let (run, events) = run_withholding_accounts(
+        &reviewed_merge_cfg(false),
+        &landed,
+        &tries(1, 0..=0),
+        |_| (),
+    );
+    let rs = run.expect("the piece lands on the account of its own hand-back");
+    assert_eq!(rs.units["s"].status, ledger::Status::Integrated);
+    assert_eq!(
+        rs.units["s"].attempts, 1,
+        "the review's reject alone is charged"
+    );
+    assert_eq!(marks(&events), ["s/infra-retry#1~0"]);
+
+    let halted = driver();
+    let (run, events) = run_withholding_accounts(
+        &reviewed_merge_cfg(false),
+        &halted,
+        &tries(0, 0..=2),
+        |_| (),
+    );
+    let Err(Error(halt)) = run else {
+        panic!("the run halts at the infra limit");
+    };
+    assert!(halt.contains("\nIt ended so 3 times. "), "{halt}");
+    assert!(halt.contains("(no account of its piece)"), "{halt}");
+    assert_eq!(halted.spawn_ids(), tries(0, 0..=2), "nobody reviews it");
+    assert_eq!(
+        status_mark_keys(&events, STATUS_INFRA_HALT),
+        ["s/infra-halt#0~2"]
+    );
+    assert_eq!(count_of_type(&events, ledger::TYPE_UNIT_FAILED), 0);
+}
+
+/// Only a session that was asked for an account is refused for want of one: a hand-back of a session
+/// launched before any prompt asked is taken as it was, whether the log holds the request it was
+/// launched with or its result alone.
+#[test]
+fn a_session_its_prompt_asked_for_no_account_is_not_refused_for_want_of_one() {
+    let first = spawn_id("s", ROLE_IMPLEMENTER, 0);
+    let asked = writers_contract("s");
+    let told = handover_contract();
+    // (the case, the prompt its recorded request carries, a result is recorded, it is refused)
+    let cases = [
+        ("asked", Some(&asked), false, true),
+        ("asked, and answered", Some(&asked), true, true),
+        (
+            "launched before any prompt asked",
+            Some(&told),
+            false,
+            false,
+        ),
+        ("its result alone", None, true, false),
+        ("nothing recorded", None, false, true),
+    ];
+    for (case, prompt, answered, refused) in cases {
+        let driver = sdet_lane_driver();
+        let seeded = |st: &Store| {
+            crate::run_store::ensure_started(st, &[]).unwrap();
+            if let Some(prompt) = prompt {
+                let request = crate::spawn::test_request("s", "s", ROLE_IMPLEMENTER, 0, prompt);
+                spawn_store::park_in_run(st, &request, "", "").unwrap();
+            }
+            if answered {
+                let result = crate::spawn::SpawnResult::ok(&first, "");
+                spawn_store::record_result(st, &result).unwrap();
+            }
+        };
+        let withheld = [first.clone()];
+        let (run, events) =
+            run_withholding_accounts(&sdet_lane_cfg(false), &driver, &withheld, seeded);
+        assert_eq!(
+            run.expect(case).units["s"].status,
+            ledger::Status::Integrated,
+            "{case}"
+        );
+        let marks = status_mark_keys(&events, STATUS_INFRA_RETRY);
+        let expected: &[&str] = if refused { &["s/infra-retry#0~0"] } else { &[] };
+        assert_eq!(marks, expected, "{case}");
+    }
+}
+
+/// An account is asked of a piece's writer alone. The planner that decomposes the work, the test
+/// author, a reviewer and the check-in stage are asked for none, and the run lands with none of
+/// theirs.
+#[test]
+fn an_account_is_asked_of_a_pieces_writer_alone() {
+    let mut cfg = reviewed_checkin_cfg();
+    declare_test_author(&mut cfg, ROLE_SDET_AUTHOR);
+    cfg.agents.insert("planner".into(), agent("planner"));
+    let plan = Stage {
+        name: "plan".into(),
+        agent: "planner".into(),
+        produces: "dag".into(),
+        ..Default::default()
+    };
+    cfg.workflow.stages.insert("plan".into(), plan);
+    let implement = cfg.workflow.stages.get_mut("implement").unwrap();
+    implement.needs = vec!["plan".into()];
+    let driver = approving_panel_stub(&["lens", "planner"]);
+    let repo = temp_git_project_with_commit();
+    let st = Store::open(":memory:").unwrap();
+    let deps = Deps {
+        run_branch: branch_of(repo.path().to_str().unwrap()),
+        repo: repo.path().to_str().unwrap().to_string(),
+        ..stub_deps(&st, &driver, vec!["the first slice lands".into()])
+    };
+    let rs = run_isolated(&cfg, &deps).unwrap();
+    let piece = &rs
+        .units
+        .values()
+        .find(|u| !u.spec_criterion.is_empty())
+        .unwrap()
+        .id;
+    for unit in [piece.as_str(), "checkin"] {
+        assert_eq!(rs.units[unit].status, ledger::Status::Integrated, "{unit}");
+    }
+    let ids = driver.spawn_ids();
+    let agents = driver.call_order.lock().unwrap().clone();
+    let mut nth: HashMap<String, usize> = HashMap::new();
+    let mut asked = Vec::new();
+    for (id, agent) in ids.iter().zip(agents) {
+        let n = nth.entry(agent.clone()).or_default();
+        if driver.prompts_for(&agent)[*n].contains(ACCOUNT_SHAPE) {
+            asked.push(id.clone());
+        }
+        *n += 1;
+    }
+    assert_eq!(asked, [spawn_id(piece, ROLE_IMPLEMENTER, 0)], "of {ids:?}");
+    let roles: BTreeSet<&str> = ids.iter().map(|id| spawn::spawn_role(id)).collect();
+    let lens = lens_role("lens");
+    let expected = [ROLE_ADJUDICATOR, ROLE_IMPLEMENTER, &lens, ROLE_SDET_AUTHOR];
+    assert_eq!(roles, BTreeSet::from(expected), "premise: each of them ran");
+    let told = accounts::pieces(&run_log(&st));
+    assert_eq!(told, Some(vec![an_account_of(piece, SAME_AS_BEFORE, "")]));
+}
+
+/// A driver whose builder `worker` hands back each of `accounts`, a spawn's id and the account of
+/// `s` it records, over a panel of `lens`, `adversary` and a `judge` that rejects attempt 0.
+fn accounting_panel(accounts: &[(String, &str, &str)]) -> Stub {
+    let mut driver = approving_panel_stub(&["lens", "adversary"]);
+    let judge = spawn_id("s", ROLE_ADJUDICATOR, 0);
+    (driver.output_by_spawn_id).insert(judge, REJECT_FEATURE.to_string());
+    for (id, summary, not_done) in accounts {
+        let account = piece_account("s", summary, not_done);
+        let emits = vec![(contextgraph::TYPE_DECISION_MADE.to_string(), account)];
+        driver.emits_by_spawn_id.insert(id.clone(), emits);
+        (driver.write_files_by_spawn_id).insert(id.clone(), vec![format!("{}.rs", attempt_of(id))]);
+    }
+    driver
+}
+
+/// The last account in the task each reviewer of `driver` read, by spawn id: the resumed session's,
+/// else the prompt's.
+fn accounts_read(driver: &Stub, reviewers: &[(&str, String)]) -> BTreeMap<String, Vec<String>> {
+    let mut read = BTreeMap::new();
+    for (agent, role) in reviewers {
+        for (n, prompt) in driver.prompts_for(agent).into_iter().enumerate() {
+            let id = spawn_id("s", role, n as u32);
+            let (from, task) = driver.resume_of(&id).expect("the reviewer ran");
+            let task = if from.is_empty() { prompt } else { task };
+            let blocks = task.split("THE WRITER'S ACCOUNT of ").skip(1);
+            let block = |said: &str| {
+                said.split("\nJudge the account")
+                    .next()
+                    .unwrap()
+                    .to_string()
+            };
+            read.insert(id, blocks.map(block).collect());
+        }
+    }
+    read
+}
+
+/// Every reviewer of a piece, the adversary and the adjudicator among them, reads the account its
+/// writer handed it back with beside the change, in a first round and in a later one, in a session of
+/// its own or one that goes on, and whether or not the piece has a worktree: each round the newest
+/// account alone, with what it says was not done.
+#[test]
+fn every_reviewer_reads_the_newest_account_in_every_round() {
+    let builder = |attempt| spawn_id("s", ROLE_IMPLEMENTER, attempt);
+    let handed_back = [
+        (builder(0), "It reads faster.", ""),
+        (
+            builder(1),
+            "It reads\nfaster, and closes what it opens.",
+            "The docs.",
+        ),
+    ];
+    let rounds = [
+        "s, recorded with the change under review for a person who does not read code: It reads \
+         faster.\nAsked and not done, by that account: nothing.",
+        "s, recorded with the change under review for a person who does not read code: It reads \
+         faster, and closes what it opens.\nAsked and not done, by that account: The docs.",
+    ];
+    let reviewers = [
+        ("lens", lens_role("lens")),
+        ("adversary", ROLE_ADVERSARY.to_string()),
+        ("judge", ROLE_ADJUDICATOR.to_string()),
+    ];
+    for (worktree, sessions) in [(true, true), (true, false), (false, true)] {
+        let case = format!("a worktree: {worktree}, sessions: {sessions}");
+        let mut driver = accounting_panel(&handed_back);
+        driver.sessions = sessions;
+        let repo = temp_git_project_with_commit();
+        let scratch = tempfile::tempdir().unwrap();
+        let mut cfg = reviewed_merge_cfg(true);
+        cfg.workflow.defaults.workdir = scratch.path().to_str().unwrap().to_string();
+        let st = Store::open(":memory:").unwrap();
+        let repo = match worktree {
+            true => repo.path().to_str().unwrap().to_string(),
+            false => String::new(),
+        };
+        let deps = Deps {
+            run_branch: branch_of(&repo),
+            repo,
+            ..stub_deps(&st, &driver, Vec::new())
+        };
+        let rs = run(&cfg, &deps).expect(&case);
+        assert_eq!(rs.units["s"].status, ledger::Status::Integrated, "{case}");
+        let expected: BTreeMap<String, Vec<String>> = (reviewers.iter())
+            .flat_map(|(_, role)| {
+                let read = |n: u32| (spawn_id("s", role, n), vec![rounds[n as usize].to_string()]);
+                [read(0), read(1)]
+            })
+            .collect();
+        assert_eq!(accounts_read(&driver, &reviewers), expected, "{case}");
+    }
+}
+
+/// Lanes that race for a piece each hand back an account of their own: a lane's reviewers read that
+/// lane's, a lane that hands back none is lost, and the piece's is that of the lane that lands.
+#[test]
+fn a_racing_lane_is_reviewed_on_its_own_account_and_the_winners_is_the_pieces() {
+    let lane = |n| spawn_id("s", ROLE_IMPLEMENTER, n);
+    let both = [(lane(0), "Lane 0.", ""), (lane(1), "Lane 1.", "")];
+    // (the case, the accounts handed back, what each lane's judge says, the piece's account, and the
+    // reviewers' ids with the lane each read of)
+    let approve = r#"{"verdict":"approve"}"#;
+    let cases = [
+        (
+            "the first lands",
+            &both[..],
+            [approve, approve],
+            "Lane 0.",
+            vec![0],
+        ),
+        (
+            "the second lands",
+            &both[..],
+            [REJECT_FEATURE, approve],
+            "Lane 1.",
+            vec![0, 1],
+        ),
+        (
+            "the first has none",
+            &both[1..],
+            [approve, approve],
+            "Lane 1.",
+            vec![1],
+        ),
+    ];
+    for (case, handed_back, says, wins, reviewed) in cases {
+        let mut driver = accounting_panel(handed_back);
+        driver.output_by_agent.insert("adj".into(), approve.into());
+        for (n, says) in says.into_iter().enumerate() {
+            let judge = spawn_id("s", ROLE_ADJUDICATOR, n as u32);
+            driver.output_by_spawn_id.insert(judge, says.to_string());
+        }
+        for n in [0, 1] {
+            (driver.write_files_by_spawn_id).insert(lane(n), vec![format!("{n}.rs")]);
+        }
+        let repo = temp_git_project_with_commit();
+        let st = Store::open(":memory:").unwrap();
+        let deps = Deps {
+            run_branch: branch_of(repo.path().to_str().unwrap()),
+            repo: repo.path().to_str().unwrap().to_string(),
+            ..stub_deps(&st, &driver, Vec::new())
+        };
+        let rs = run(&spec_cfg(2), &deps).expect(case);
+        assert_eq!(rs.units["s"].status, ledger::Status::Integrated, "{case}");
+        let told = accounts::pieces(&run_log(&st));
+        assert_eq!(told, Some(vec![an_account_of("s", wins, "")]), "{case}");
+        for agent in ["lens", "adj"] {
+            let read: Vec<Option<String>> = (driver.prompts_for(agent).iter())
+                .map(|prompt| {
+                    let (_, said) = prompt.split_once("does not read code: ")?;
+                    said.split_once('\n').map(|(said, _)| said.to_string())
+                })
+                .collect();
+            let lanes: Vec<Option<String>> = reviewed
+                .iter()
+                .map(|n| Some(format!("Lane {n}.")))
+                .collect();
+            assert_eq!(read, lanes, "{case}: {agent}");
+        }
+    }
+}
+
+/// A stage that only reviews reads the account of every piece that landed in what it reviews, beside
+/// no piece that did not.
+#[test]
+fn a_review_stage_reads_the_accounts_of_the_pieces_that_landed() {
+    let mut cfg = reviewed_merge_cfg(false);
+    let piece = cfg.workflow.stages.remove("s").unwrap();
+    for (name, on_pass) in [("a", "merge"), ("b", "merge"), ("c", "none")] {
+        let stage = Stage {
+            name: name.into(),
+            on_pass: on_pass.into(),
+            review: Default::default(),
+            ..piece.clone()
+        };
+        cfg.workflow.stages.insert(name.into(), stage);
+    }
+    let review = Stage {
+        name: "review".into(),
+        agents: vec!["lens".into()],
+        adjudicator: "judge".into(),
+        needs: vec!["a".into(), "b".into()],
+        ..Default::default()
+    };
+    cfg.workflow.stages.insert("review".into(), review);
+    let driver = approving_panel_stub(&["lens"]);
+    let (_, events) = run_logged(&cfg, &driver);
+    assert_eq!(
+        accounts::pieces(&events).unwrap().len(),
+        3,
+        "premise: each told its own"
+    );
+    let landed = ["a", "b"].map(|unit| an_account_of(unit, SAME_AS_BEFORE, ""));
+    for agent in ["lens", "judge"] {
+        let prompts = driver.prompts_for(agent);
+        assert_eq!(prompts.len(), 1, "{agent}");
+        assert!(
+            prompts[0].contains(&account_block(&landed)),
+            "{agent}: {}",
+            prompts[0]
+        );
+        assert!(
+            !prompts[0].contains("ACCOUNT of c"),
+            "{agent}: {}",
+            prompts[0]
+        );
+    }
 }
 
 crate::test_cases! {
@@ -51069,7 +51624,7 @@ fn a_test_authors_records_carry_the_sdet_author_token_as_their_actor() {
         run.expect("the unit integrates");
         let actors: Vec<&str> = events
             .iter()
-            .filter(|e| e.type_ == contextgraph::TYPE_DECISION_MADE)
+            .filter(|e| e.type_ == contextgraph::TYPE_DECISION_MADE && !accounts::is_an_account(e))
             .map(|e| e.meta[contextgraph::META_ACTOR].as_str())
             .collect();
         assert_eq!(actors, [ROLE_SDET_AUTHOR], "test_author {declared:?}");
@@ -51111,7 +51666,7 @@ fn a_test_authors_and_a_speculation_lanes_records_carry_their_spawn() {
         run.expect("the unit integrates");
         let stamps: Vec<Option<&String>> = events
             .iter()
-            .filter(|e| e.type_ == contextgraph::TYPE_DECISION_MADE)
+            .filter(|e| e.type_ == contextgraph::TYPE_DECISION_MADE && !accounts::is_an_account(e))
             .map(|e| e.meta.get(META_SPAWN))
             .collect();
         assert_eq!(
@@ -54980,6 +55535,71 @@ fn the_conductor_protocols_are_their_groups_on_each_branch() {
                     &picks.rendered("conductor::author_handover", &["AUTHOR_HANDOVER_LINE"]),
                 )],
             ),
+        ),
+        (
+            "the ask for a writer's account of a piece whose name holds a quote",
+            author_account("a\"b"),
+            fill(
+                &picks.rendered("conductor::author_account", &["AUTHOR_ACCOUNT"]),
+                &[
+                    (
+                        "shape",
+                        &picks.rendered("conductor::author_account", &["ACCOUNT_SHAPE"]),
+                    ),
+                    ("unit", r#"a\"b"#),
+                ],
+            ),
+        ),
+        (
+            "the accounts given to a reviewer, one with a part not done, over several lines",
+            account_block(&[
+                an_account_of("u-1", "It says\n  more.", " the docs\n"),
+                an_account_of("u-2", "As before.", " \n"),
+            ]),
+            [
+                ("u-1", "It says more.", "the docs".to_string()),
+                (
+                    "u-2",
+                    "As before.",
+                    picks.rendered("conductor::account_block", &["REVIEW_ACCOUNT_ALL_DONE"]),
+                ),
+            ]
+            .map(|(unit, summary, not_done)| {
+                fill(
+                    &picks.rendered("conductor::account_block", &["REVIEW_ACCOUNT"]),
+                    &[
+                        ("unit", unit),
+                        ("summary", summary),
+                        ("not_done", &not_done),
+                    ],
+                )
+            })
+            .concat(),
+        ),
+        (
+            "no account to give a reviewer",
+            account_block(&[]),
+            String::new(),
+        ),
+        (
+            "the task of a session that handed back no account",
+            resume_missed(
+                SpawnOpts::new(test_spawn_host()),
+                &missed(true),
+                "{handover}",
+            )
+            .resume_task,
+            picks.rendered("conductor::resume_missed", &["MISSED_ACCOUNT"]) + "{handover}",
+        ),
+        (
+            "the task of a session that ended with no hand-over line",
+            resume_missed(
+                SpawnOpts::new(test_spawn_host()),
+                &missed(false),
+                "{handover}",
+            )
+            .resume_task,
+            picks.rendered("conductor::resume_missed", &["MISSED_HANDOVER"]) + "{handover}",
         ),
         (
             "the peers pointer",

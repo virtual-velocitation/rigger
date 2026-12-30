@@ -304,6 +304,7 @@ use common::fixtures::holds_in;
 use common::fixtures::mk_stage;
 use common::fixtures::payloads_of_type;
 use common::fixtures::review_or_adjudicate;
+use common::fixtures::run_isolated as run;
 use common::fixtures::scratch_cfg;
 use common::fixtures::wave_lessons;
 use common::fixtures::FailAppendContaining;
@@ -313,7 +314,7 @@ use common::git::git_commit_all;
 use common::git::temp_git_project_with_commit;
 use common::git::trimmed_stdout;
 use rigger::conductor::{
-    parked_spawn, run, AgentDriver, AgentResult, Error, SpawnOpts, META_REPLAY_KEY, STREAM,
+    parked_spawn, AgentDriver, AgentResult, Error, SpawnOpts, META_REPLAY_KEY, STREAM,
 };
 use rigger::config::{AgentDef, Config, FailureRuleDef, RegenerateRule};
 use rigger::config_store;

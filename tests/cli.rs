@@ -8259,11 +8259,12 @@ const WORK: &str = "pub fn work() {}";
 #[cfg(unix)]
 const LANE_1: &str = "pub fn other() {}";
 
-/// The shell that writes [`WORK`] to `work.rs` and hands the turn over.
+/// The shell that writes [`WORK`] to `work.rs`, records its account of its piece, which a session gone
+/// on with is not asked for again, and hands the turn over.
 #[cfg(unix)]
 fn writes_work() -> String {
     format!(
-        "echo \"{WORK}\" > work.rs; echo '{}'",
+        "echo \"{WORK}\" > work.rs; record_account \"${{RIGGER_SPAWN%%/*}}\"; echo '{}'",
         common::cli::handed_over("done")
     )
 }
@@ -8283,6 +8284,14 @@ fn claiming_arm(spawn: &str, claims: &[serde_json::Value], then: &str) -> String
         claims = claims.join(" "),
         bin = common::rigger_bin().display(),
     )
+}
+
+/// What `status` prints ahead of what each piece of the run changed (spec 218), whose lines name
+/// their piece as its state's do.
+#[cfg(unix)]
+fn ahead_of_the_accounts(status: &str) -> &str {
+    let (ahead, _) = status.split_once("what each piece changed:").expect(status);
+    ahead
 }
 
 /// The shell in which the operator answers the question [`QUESTION_ID`](common::fixtures::QUESTION_ID)
@@ -8639,7 +8648,7 @@ fn a_piece_a_question_holds_is_handed_back_for_it_and_waits_with_its_work_kept()
         );
         let status = run_rigger_ok(root, &["status"]);
         assert_eq!(
-            shown(&status, "  solo: "),
+            shown(ahead_of_the_accounts(&status), "  solo: "),
             [waits.as_str(); 2],
             "{case}: {status}"
         );
@@ -8691,7 +8700,7 @@ fn a_piece_a_question_holds_is_handed_back_for_it_and_waits_with_its_work_kept()
         );
         let status = run_rigger_ok(root, &["status"]);
         assert_eq!(
-            shown(&status, "  solo: "),
+            shown(ahead_of_the_accounts(&status), "  solo: "),
             [waits.as_str(); 2],
             "{again}\n{status}"
         );
@@ -10484,7 +10493,7 @@ fn an_answer_sets_a_handed_back_piece_going_while_another_is_built_and_an_i_dont
         "{output}"
     );
     let status = run.left("status");
-    let shown: Vec<&str> = (status.lines())
+    let shown: Vec<&str> = (ahead_of_the_accounts(&status).lines())
         .filter(|line| line.starts_with("  solo: "))
         .collect();
     assert_eq!(
@@ -13280,11 +13289,11 @@ fn a_re_attempt_resumes_the_recorded_session_framed_and_the_progress_log_holds_e
         recorded_task(&fake.path().join("bin/first-message")),
         format!(
             "{RED_GATE_RETRY_TASK}{}{}",
-            common::cli::handover_contract(),
+            common::cli::writers_contract("solo"),
             headless_progress_frame()
         ),
-        "the resumed launch's first message is the retry task and the handover contract, framed \
-         once"
+        "the resumed launch's first message is the retry task, the ask for its account and the \
+         handover contract, framed once"
     );
 }
 
@@ -14394,7 +14403,7 @@ fn the_attempt_after_a_fallback_resumes_the_fresh_session() {
              \"supersedes\":\"<prior-id-or-empty>\"}}\n\
              This writes it to the shared event log live, so other agents see it immediately.\
              {}{}",
-            common::cli::handover_contract(),
+            common::cli::writers_contract("solo"),
             headless_progress_frame()
         ),
         "the fallback's launch carries the whole prompt, not the resumed session's short task"

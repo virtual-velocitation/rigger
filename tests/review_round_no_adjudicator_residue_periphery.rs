@@ -39,9 +39,10 @@ use crate::common;
 
 use common::fixtures::agent;
 use common::fixtures::gate_def;
+use common::fixtures::run_isolated as run;
 use common::fixtures::test_spawn_host;
 use common::git::temp_git_project_with_commit;
-use rigger::conductor::{run, AgentDriver, AgentResult, Deps, Error, SpawnOpts, STREAM};
+use rigger::conductor::{AgentDriver, AgentResult, Deps, Error, SpawnOpts, STREAM};
 use rigger::config::{self, AgentDef, Config, Stage};
 use rigger::contextgraph;
 use rigger::eventstore::sqlite::Store;

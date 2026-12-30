@@ -50,6 +50,7 @@ use common::cli::{
 use common::cli::{declare_grep_guard, run_rigger_envs};
 #[cfg(feature = "symbols")]
 use common::cli::{edge_lines, run_around};
+use common::fixtures::run_isolated as run;
 use common::fixtures::test_spawn_host;
 use common::fixtures::{
     adversary_first_steps, agent_with_its_own_alias, count_status_marker, declaring, lenses,
@@ -72,7 +73,7 @@ use common::repo::{
     flag_value, grep_guard_hook, handed_helpers_agents_json, hook_words, launch_helpers, stub_path,
     EMBEDDED_HELPER_TOOLS,
 };
-use rigger::conductor::{run, Deps, META_REPLAY_KEY, STREAM};
+use rigger::conductor::{Deps, META_REPLAY_KEY, STREAM};
 use rigger::config::ReviewPanel;
 use rigger::config::ReviewStep::{self, Adjudicator, Adversary};
 use rigger::config_store::parse_workflow;

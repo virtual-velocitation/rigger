@@ -11,7 +11,7 @@ use std::path::{Path, PathBuf};
 
 use serde_json::Value;
 
-use rigger::conductor::{run, Deps, STREAM};
+use rigger::conductor::{Deps, STREAM};
 use rigger::config::{AgentDef, BuildConfig, Config, Gate, Stage};
 use rigger::contextgraph::TYPE_GATE_VERDICT;
 use rigger::eventstore::sqlite::Store;
@@ -19,6 +19,7 @@ use rigger::eventstore::{Direction, EventStore};
 use rigger::gate::ExecRunner;
 
 use super::real_driver_spy::RealDriverSpy;
+use crate::common::fixtures::run_isolated as run;
 use crate::common::fixtures::test_spawn_host;
 
 const UNIT: &str = "a";

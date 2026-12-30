@@ -7,13 +7,14 @@ use crate::common;
 use common::cli::{
     head_of, repository_code_store, run_rigger, run_rigger_ok, source_repository, SOURCE,
 };
+use common::fixtures::run_isolated as run;
 use common::fixtures::{
     assert_outside_any_repository, git_commit_all, git_out, init_repo, review_or_adjudicate,
     test_spawn_host, write_files, MergeBreakDriver, MERGE_BREAK_BASE,
 };
 
 use rigger::code_store::CodeStore;
-use rigger::conductor::{run, AgentDriver, AgentResult, Deps, Error, SpawnOpts};
+use rigger::conductor::{AgentDriver, AgentResult, Deps, Error, SpawnOpts};
 use rigger::config::{AgentDef, Config, Gate, ReviewPanel, Stage};
 use rigger::eventstore::sqlite::Store;
 use rigger::gate::ExecRunner;

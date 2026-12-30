@@ -200,9 +200,10 @@ use common::git::{commit_at_fixed_date, git_ok, git_out, init_repo as init_repo_
 
 use common::fixtures::agent;
 use common::fixtures::plan_stage;
+use common::fixtures::run_isolated as run;
 use common::fixtures::test_spawn_host;
 use rigger::conductor::{
-    run, AgentDriver, AgentResult, Deps, Error, SpawnHost, SpawnOpts, META_COMPENSATED,
+    AgentDriver, AgentResult, Deps, Error, SpawnHost, SpawnOpts, META_COMPENSATED,
     META_COMPENSATE_TARGET, REVIEW_ONLY_NO_ARTIFACT, STREAM,
 };
 use rigger::config::{AgentDef, Config, Gate, ReviewPanel, Stage};

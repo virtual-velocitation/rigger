@@ -13,12 +13,13 @@ use crate::common;
 use crate::real_driver_spy::RealDriverSpy;
 use crate::real_gate_run::write_agent_running;
 use common::cli::{run_rigger, seed_store, with_run_store};
+use common::fixtures::run_isolated as run;
 use common::fixtures::{
     agent, branch_of, failed_keys_beside, gate_def, run_log, test_spawn_host, the_compensation,
     the_grant, TWO_LOST_GROUPS_SPLIT_BY_A_GRANT, TWO_WINNING_GROUPS_SPLIT_BY_A_COMPENSATION,
 };
 use common::git::temp_git_project_with_commit;
-use rigger::conductor::{run, Deps};
+use rigger::conductor::Deps;
 use rigger::config::{Config, ReviewPanel, Stage};
 use rigger::eventstore::Event;
 use rigger::gate::ExecRunner;

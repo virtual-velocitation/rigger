@@ -28,11 +28,12 @@
 use std::path::{Path, PathBuf};
 
 use crate::common;
+use common::fixtures::run_isolated as run;
 use common::fixtures::test_spawn_host;
 use common::fixtures::{fan_out_stage, workflow_cfg, NoopDriver};
 use common::git::temp_git_project_with_commit;
 
-use rigger::conductor::{run, Deps};
+use rigger::conductor::Deps;
 use rigger::config::Config;
 use rigger::eventstore::sqlite::Store;
 use rigger::gate::ExecRunner;

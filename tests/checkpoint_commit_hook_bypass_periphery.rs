@@ -34,10 +34,11 @@
 use crate::common;
 
 use common::fixtures::mk_stage;
+use common::fixtures::run_isolated as run;
 use common::fixtures::test_spawn_host;
 use common::fixtures::A_WORK_DRIVER;
 use common::fixtures::{repo_with_refusing_hook, workflow_cfg};
-use rigger::conductor::{run, Deps};
+use rigger::conductor::Deps;
 use rigger::eventstore::sqlite::Store;
 use rigger::ledger;
 use std::path::Path;

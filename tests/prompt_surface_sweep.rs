@@ -91,7 +91,7 @@ const ALLOW_LIST: &[Allowed] = &[
             "landing {unit:?} was refused: local content at {} would be o",
             "conductor invariant violated: fan-out unit '{name}' has an e",
             "conductor invariant violated: fan-out unit '{name}' (an unma",
-            "{}: the session ended without handing over (no {AUTHOR_HANDO",
+            "{}: the session ended without handing over ({}); its last li",
             "rigger: the run landed a definition change; re-pinned run {}",
             "rigger run: the run stopped, and its hold could not be recor",
             "refusing to move the run branch: the checkout at {repo} hold",
