@@ -159,7 +159,9 @@ impl Bell {
                 Err(e) => e.to_string(),
             };
             if !why.is_empty() && why != unread {
-                eprintln!("rigger: watch: messages not read, will retry: {why}");
+                rigger::whole_line::say(format_args!(
+                    "rigger: watch: messages not read, will retry: {why}"
+                ));
             }
             unread = why;
             std::thread::sleep(LOOK_EVERY);
