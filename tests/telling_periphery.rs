@@ -12,7 +12,7 @@
 
 use crate::common;
 use common::cli::{
-    courier_project, read_run_events, run_rigger_ok, setup_ok, stamps, with_store_file,
+    courier_project, read_run_events, rigger_db, run_rigger_ok, setup_ok, stamps, with_store_file,
     ORCHESTRATOR,
 };
 use common::fixtures::{
@@ -155,6 +155,34 @@ fn call(root: &Path, spawn: &str, case: &str) -> Value {
         .unwrap();
     assert_eq!(String::from_utf8_lossy(&out.stderr), "", "{case}: stderr");
     printed(case, &out)
+}
+
+/// NOTHING IS TOLD FROM A FILE WHOSE RECORD MOVED (spec 217): given a session at work on a local record
+/// that has moved onto a server, when its agent calls a tool, then the call goes ahead with nothing
+/// told, since that file could not keep that it was, and the hook says on stderr where the record went.
+#[test]
+fn a_session_on_the_old_file_of_a_record_that_moved_is_told_nothing_and_says_where_it_went() {
+    let project = a_run();
+    let root = project.path();
+    builder_starts(root);
+    operator(root, answering("a", "q", "go on"));
+    let mark = "CREATE TABLE moved (server TEXT NOT NULL);
+                INSERT INTO moved VALUES ('kurrentdb://db.example:2113')";
+    rigger_db(root, "events.db").execute_batch(mark).unwrap();
+    let before = read_run_events(root).len();
+
+    let out = hook(root, Some(BUILDER), json!({}))
+        .wait_with_output()
+        .unwrap();
+
+    assert_eq!(printed("a moved record", &out), json!({}));
+    assert_eq!(
+        String::from_utf8_lossy(&out.stderr),
+        "rigger hook tell: this local record has moved onto kurrentdb://db.example:2113 and takes no \
+         more records: run `rigger reset --onto <connection string>` in this clone, naming that \
+         server, to record there; the call goes ahead\n"
+    );
+    assert_eq!(read_run_events(root).len(), before);
 }
 
 /// The answer of a hook that adds `words` to the call and leaves whether it runs to the host.

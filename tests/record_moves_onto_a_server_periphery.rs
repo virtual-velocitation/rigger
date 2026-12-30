@@ -26,8 +26,8 @@ use crate::common;
 use crate::console_page::{dash_over, json_at};
 
 use common::cli::{
-    clone_at, emit_decision, failure_line, hold_step_lock, one_registration_reason, pin_identity,
-    progress_events, recorded_on, refusal_line, rigger_db, rigger_file, run_rigger,
+    clone_at, driver_record, emit_decision, failure_line, hold_step_lock, one_registration_reason,
+    pin_identity, progress_events, recorded_on, refusal_line, rigger_db, rigger_file, run_rigger,
     run_rigger_envs, run_rigger_ok, seed_a_supervisor_beat, seed_critique_spawn,
     seed_derived_duplicates, seed_on_the_run, setup_ok, temp_rigger_project, temp_store_project,
     this_host, usage_entry_lines, with_run_store, with_store_file, write_spec_project,
@@ -629,10 +629,14 @@ fn standing(root: &Path, conn: Option<&str>) -> impl PartialEq + std::fmt::Debug
 }
 
 /// The refusal of a move onto `conn` whose server holds, as its record number `at` of this project,
-/// `theirs`, where the local record holds `ours` or ends.
-fn another_history(conn: &str, at: usize, theirs: &Event, ours: Option<&Event>) -> String {
+/// `theirs`, where the local record holds the first of `ours`, which differs from it in the second, or
+/// ends.
+fn another_history(conn: &str, at: usize, theirs: &Event, ours: Option<(&Event, &str)>) -> String {
     let said = |e: &Event| format!("a {} recorded at {}", e.type_, utc(e.recorded_at));
-    let (theirs, ours) = (said(theirs), ours.map_or("there is none".to_string(), said));
+    let ours = ours.map_or("there is none".to_string(), |(ours, differs)| {
+        format!("{}: the two differ in their {differs}", said(ours))
+    });
+    let theirs = said(theirs);
     unmoved(&format!(
         "refusing to copy this clone's record onto {}: the records of this project that server \
          holds are not the start of it. Record {at} there is {theirs}, and here {ours}",
@@ -643,7 +647,7 @@ fn another_history(conn: &str, at: usize, theirs: &Event, ours: Option<&Event>) 
 /// ANOTHER HISTORY IS NEVER JOINED: given a server that holds records of this project the local record
 /// does not open with - another history, one that parts from it after a start they share, or any at
 /// all where the local record is empty - when a move is asked for, then it is refused naming the first
-/// record the two differ in, and nothing changes on either side.
+/// record the two differ in and what of it differs, and nothing changes on either side.
 #[test]
 fn a_move_onto_another_history_of_the_project_is_refused_naming_where_they_part() {
     with_kurrentdb(|conn| {
@@ -667,10 +671,15 @@ fn a_move_onto_another_history_of_the_project_is_refused_naming_where_they_part(
 
         let there = events_on(conn, PROJECT);
         assert_eq!(there.len(), 2);
-        for (case, root, at) in [
-            ("parted after a start they share", root, 2),
-            ("the same words at another time", elsewhere.path(), 1),
-            ("an empty local record", empty.path(), 1),
+        for (case, root, at, differs) in [
+            ("parted after a start they share", root, 2, "type"),
+            (
+                "the same words of another clone",
+                elsewhere.path(),
+                1,
+                "metadata",
+            ),
+            ("an empty local record", empty.path(), 1, ""),
         ] {
             let local = with_run_store(root, |store| {
                 store.read_stream("run", 0, Direction::Forward)
@@ -678,7 +687,8 @@ fn a_move_onto_another_history_of_the_project_is_refused_naming_where_they_part(
             let local = local.unwrap();
             let before = standing(root, Some(conn));
             let refused = onto(root, conn, &[]);
-            let expected = another_history(conn, at, &there[at - 1], local.get(at - 1));
+            let ours = local.get(at - 1).map(|ours| (ours, differs));
+            let expected = another_history(conn, at, &there[at - 1], ours);
             assert_eq!(refused, Err(expected), "{case}");
             assert_eq!(standing(root, Some(conn)), before, "{case}");
         }
@@ -803,6 +813,26 @@ fn a_move_onto_a_server_that_does_not_answer_fails_naming_it_and_changes_nothing
     assert!(said.starts_with(opens), "{said}");
     assert!(said.ends_with(". Nothing was changed"), "{said}");
     assert!(!format!("{out}{err}").contains("hunter2"), "{out}{err}");
+    assert_eq!(standing(root, None), before);
+}
+
+/// A CREDENTIAL IS NOT REPEATED: given a connection string that names no scheme, when a move onto it is
+/// asked for, then it is refused saying so, no word of it is printed, and nothing changes.
+#[test]
+fn a_move_onto_a_connection_string_with_no_scheme_is_refused_and_repeats_none_of_it() {
+    let dir = a_clone_of(PROJECT);
+    let root = dir.path();
+    record_the_first_run(root, 10);
+    let before = standing(root, None);
+    let (out, err, ok) = run_rigger(root, &["reset", "--onto", "mover:hunter2@127.0.0.1:1"]);
+    let refused = unmoved(
+        "event store: kurrentdb: the connection string names no scheme, as \
+         kurrentdb://<host>:<port> does",
+    );
+    assert_eq!(failure_line(ok, &err), Some(refused));
+    for word in ["mover", "hunter2"] {
+        assert!(!format!("{out}{err}").contains(word), "{out}{err}");
+    }
     assert_eq!(standing(root, None), before);
 }
 
@@ -951,6 +981,42 @@ fn each_command_that_reads_the_old_file_of_a_record_that_moved_says_it_moved() {
             assert_eq!(said, 1, "{args:?}: {err}");
             assert_eq!(files(), before, "{args:?}");
         }
+    });
+}
+
+/// A RUN IS NOT BROUGHT BACK ON THE OLD FILE: given a record that moved and a clone still on its old file
+/// whose driver died, when a person asks for its status there, then rigger says it relaunched nothing
+/// and that the record moved, and the dead driver's record stands as it was.
+#[test]
+fn a_run_whose_driver_died_is_not_relaunched_on_the_old_file_of_a_record_that_moved() {
+    with_kurrentdb(|conn| {
+        let dir = a_clone_that_could_run();
+        let root = dir.path();
+        record_the_first_run(root, 10);
+        assert!(onto(root, conn, &[]).is_ok());
+        stopped_before_the_switch(root);
+        let kept = json!({
+            "dir": root.canonicalize().unwrap().join(".rigger"),
+            "cwd": root, "args": ["run", "--adopt", "r1"], "run": "r1",
+        })
+        .to_string();
+        std::fs::write(rigger_file(root, "step.lock"), &kept).unwrap();
+
+        let (out, err, ok) = run_rigger(root, &["status"]);
+
+        assert!(ok, "{out}{err}");
+        let line = format!(
+            "rigger: no driver is alive for run r1, and rigger relaunched nothing: {}",
+            moved_away(conn)
+        );
+        let said = format!("{out}{err}");
+        assert_eq!(
+            said.lines().filter(|said| *said == line).count(),
+            1,
+            "{said}"
+        );
+        assert_eq!(driver_record(root), kept);
+        assert!(!rigger_file(root, "driver.out").exists());
     });
 }
 

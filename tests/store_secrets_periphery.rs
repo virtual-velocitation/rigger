@@ -205,6 +205,30 @@ fn redact_conn_scrubs_a_userinfo_that_carries_an_unencoded_reserved_char() {
     }
 }
 
+/// A CONNECTION STRING WITH NO SCHEME IS NOT REPEATED: nothing in it says where a credential ends, so
+/// the refusal of one says what is missing and holds no word of what was given.
+#[test]
+fn open_with_no_scheme_says_so_and_repeats_none_of_the_connection_string() {
+    for conn in [
+        "",
+        "spy:hunter2@db.internal:2113",
+        "://spy:hunter2@db.internal:2113",
+        "kurrentdb:/spy:hunter2@db.internal:2113",
+        "spy:hunt://er2@db.internal:2113",
+    ] {
+        let refused = rigger::eventstore::kurrentdb::Store::open(conn).map(drop);
+        assert_eq!(
+            refused.map_err(|e| e.to_string()),
+            Err(
+                "event store: kurrentdb: the connection string names no scheme, as \
+                 kurrentdb://<host>:<port> does"
+                    .to_string()
+            ),
+            "{conn:?}"
+        );
+    }
+}
+
 /// THE PARSE-ERROR BOUNDARY with a SPECIAL-CHAR credential. `spy:s3cr#et` carries a raw `#`, so the
 /// connection string is rejected at PARSE (before any runtime or network) and the resulting error
 /// double-embeds the whole string - once in the diagnostic `open` adds and once more in the backend

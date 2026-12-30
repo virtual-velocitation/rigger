@@ -2341,7 +2341,8 @@ mod tests {
             "the two local files stand as they were. The log's file takes no more records once it \
              has moved, nor any the server does not get while it moves: a command that would record \
              on it, from any clone, is refused, saying the record has moved and where, and one that \
-             reads it answers from it and says the same",
+             reads it answers from it and says the same on stderr, `rigger mcp` and `rigger dash` \
+             once, as they start",
             "one still on the old file is set to it by the same `rigger reset --onto`, which finds \
              nothing left to copy",
             "It refuses, changing nothing, while a driver is alive on the record, and where the \
