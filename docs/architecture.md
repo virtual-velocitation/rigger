@@ -379,13 +379,24 @@ follow, with what was asked and not done: a `DecisionMade` whose `account` is `o
 the piece, under the writer's own stamp, which no other session may record
 (`run::accounts::refuse_emit`, behind the emit guard). A hand-back whose own session recorded none is
 refused saying so and its writer run again, uncharged, as one without its hand-over line is; the
-test author, the planner, a stage that only reviews, a conflict's resolver and the check-in stage are
-asked for none. Every reviewer reads the newest account ahead of the review packet, in every round,
+test author, the planner, a stage that only reviews and a conflict's resolver are asked for none, and
+the check-in stage for the run's instead. Every reviewer reads the newest account ahead of the review packet, in every round,
 and a stage that only reviews reads those of the pieces that landed; a speculation lane is reviewed on
 its own, and the winning lane's is the piece's. An approve of an unchanged tree is reused only when the
 account says what the approved one said. `run::accounts` is the one read of them, and `rigger status`
 prints what each piece changed; a run started before accounts were recorded reads "not recorded" for
 good, since its `RunStarted` does not say it records them.
+
+**A run leaves a closing account, and the record says who checked it.** The check-in stage, whose
+prompt gives it what the run set out to do and every piece with its account, records it: a
+`DecisionMade` whose `account` is `of: "run"`, names the run and says what was `planned`, `delivered`
+and `changed`, what was dropped included. Only that run's check-in may record it, it owes one even
+where it had nothing to change, and a hand-back without one is refused as a piece's is. The stage's own
+review reads it with the change and the run it is of, and its adjudicator's verdict on that hand-back
+is who checked or refused it: no second record says so. `run::accounts::closing` is the one read of it,
+and `rigger status` prints it with who checked it, who refused it, or that nobody did. Where the
+workflow declares no check-in, the reviewed account of a run's one piece serves; any other run that
+ended without one reads "no closing account was written", and one from before accounts "not recorded".
 
 ```mermaid
 flowchart LR
@@ -1176,7 +1187,7 @@ structurally.
 | A conceptual criterion covered only by a mechanical gate | `coverage` proxy-gap guard => NOT covered; demands a real (LLM-judge) verifier |
 | Two concurrent units edit the same file | Where the workflow declares `partition: by-blast-radius` for both, wave admission starts one only while its blast radius shares no file with the other in flight; either way they never share a worktree |
 | Agent crashes / hits usage limit mid-spawn | headless host: a session that ends without a result is never a `remediate` charge. The host records no `SpawnResult` for it; on `rigger run` the held-run decorator (`HeldDriver`) records the error as the spawn's result, so a restarted run answers that spawn from the log instead of launching it again. A HOLD- or WAIT-class category holds the run: the launch ends `interrupted` and resumes uncharged once the hold ends. Any other failed launch reruns the stage uncharged as infra, up to the failure taxonomy's infra limit, where the step halts, with two exceptions: an unmarked error of a launched conflict-resolver spawn spends a conflict round, bounded by `CONFLICT_RESOLVE_BOUND`, and a crashed speculation candidate is never rerun: it loses its lane, and the remaining candidates race on |
-| A piece's writer hands back no account of it | The hand-back is refused naming what is missing and the writer's session goes on, told to record it, charged nothing, up to the failure taxonomy's infra limit, where the step halts; a speculation candidate loses its lane. A session launched before its prompt asked for an account is not refused |
+| A piece's writer hands back no account of it, or a check-in none of its run | The hand-back is refused naming what is missing and the writer's session goes on, told to record it, charged nothing, up to the failure taxonomy's infra limit, where the step halts; a speculation candidate loses its lane. A session launched before its prompt asked for an account is not refused |
 | A reviewer spawn is killed externally (no verdict) | Reviewer re-park (section 4.4): discard the dead spawn, re-park a fresh attempt, bounded - never a bogus remediation charge on the reviewed unit |
 | A leftover / stale worktree dir blocks a fresh one | Self-healing worktree (section 4.4): reconcile from the deterministic branch, never wedge the next window |
 | Stale base (a peer landed while I ran) | Integrate does `pull --rebase` + re-runs gates; the graph's `TOUCHES` edges flag the overlap pre-merge |

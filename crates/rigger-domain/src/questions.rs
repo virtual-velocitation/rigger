@@ -650,7 +650,7 @@ fn landing_mark(event: &Event, piece: &str) -> Option<LandingMark> {
 }
 
 /// What the lifecycle record `event` says, when it is of the piece `piece`.
-fn said_of(event: &Event, piece: &str) -> Option<Value> {
+pub(crate) fn said_of(event: &Event, piece: &str) -> Option<Value> {
     event.decode::<Value>().filter(|said| said["id"] == piece)
 }
 

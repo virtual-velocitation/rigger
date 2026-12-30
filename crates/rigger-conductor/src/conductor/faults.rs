@@ -488,7 +488,7 @@ pub(super) fn handover_halt(unit: &str, attempt: u32, misses: u32, evidence: &st
     Error(fault_text(
         format!(
             "{INFRA_MARKER}infra: unit {unit:?}'s author session ended without its hand-over line \
-             ({AUTHOR_HANDOVER_LINE}) or the account of its piece at attempt {attempt}, past the \
+             ({AUTHOR_HANDOVER_LINE}) or the account it owes at attempt {attempt}, past the \
              failure taxonomy's infra limit, so the step halts and the unit is charged no attempt"
         ),
         format!(
@@ -596,15 +596,14 @@ impl InfraRetries {
 ///   unit's own tree or on its landed merge alike;
 ///   [`CAUSE_INFRA_REVIEW`] an adjudicator reject blaming infrastructure
 ///   ([`spawn::rejects_for_infra`]); [`CAUSE_INFRA_HANDOVER`] an author session (the
-///   implementer or the sdet-author) that ended without its handover line, or a piece's writer
-///   that recorded no account of it ([`RunCtx::handover_miss`]), whose rerun continues that
-///   session.
+///   implementer or the sdet-author) that ended without its handover line, or a writer that
+///   recorded no account it owes ([`RunCtx::handover_miss`]), whose rerun continues that session.
 /// - [`CAUSE_GIT_REFUSED`]: a content step refused the unit's own work after its session ended
 ///   (git refusing a checkpoint commit or the merge of the run branch into its worktree, or
 ///   the conflict-marker guard refusing the commit before git ran): the unit's failure,
 ///   charged with the refusal as its evidence ([`RunCtx::charge_refused_work`]), never an
 ///   outage.
-pub(super) const CAUSE_REJECT: &str = "reject";
+pub(super) use ledger::CAUSE_REJECT;
 pub(super) const CAUSE_INTEGRATE_CONFLICT: &str = "integrate-conflict";
 pub(super) const CAUSE_INFRA_SPAWN: &str = "infra:spawn";
 pub(super) const CAUSE_INFRA_GATE: &str = "infra:gate";

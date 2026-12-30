@@ -150,6 +150,42 @@ pub const AUTHOR_ACCOUNT: &str = "\n\nBefore you hand your work over, record you
 /// conductor tells a prompt that asked for one from a prompt recorded before any did.
 pub const ACCOUNT_SHAPE: &str = "\"account\":{\"of\":\"piece\"";
 
+/// CONTRACT: how the check-in records its run's closing account before it hands its work over (spec
+/// 218), where [`AUTHOR_ACCOUNT`] stands for a piece's writer, `{shape}` holding [`CLOSING_SHAPE`] and
+/// `{run}` the run's id.
+pub const CLOSING_ACCOUNT: &str = "\n\nBefore you hand your work over, record the run's closing \
+     account by calling the rigger_emit tool with type \"DecisionMade\" and data:\n{\"id\":\
+     \"closing-account-{run}\",\"summary\":\"<the whole run in a few sentences>\",{shape},\"run\":\
+     \"{run}\",\"planned\":\"<what the run set out to do>\",\"delivered\":\"<what of it is done>\",\
+     \"changed\":\"<what was changed or dropped on the way, or that nothing was>\"}}\nIt says, in \
+     plain sentences for a person who does not read code, what this run as a whole does to the \
+     system and why, never which files or functions changed. Write it from what the run set out to \
+     do, its pieces with their accounts, and what you changed yourself, and write it where you had \
+     nothing to change. It is the one account you owe. Your reviewers check it, and the record says \
+     who did. Every hand-back needs its own: record it again in this session where an earlier one \
+     stands, in the same words where nothing it says has changed. Work handed over without one is \
+     not taken, and you are run again.";
+
+/// CONTRACT: how a run's closing account opens in the data [`CLOSING_ACCOUNT`] shows, as
+/// [`ACCOUNT_SHAPE`] for a piece's.
+pub const CLOSING_SHAPE: &str = "\"account\":{\"of\":\"run\"";
+
+/// FRAMING: what the check-in and its reviewers are given of the run whose closing account it is (spec
+/// 218): what the run set out to do in `{criteria}`, one line each or [`PLAN_NO_CRITERIA`], and one
+/// [`RUN_PLAN_PIECE`] each piece of its plan in `{pieces}`.
+pub const RUN_PLAN: &str = "\n\nTHIS RUN, which its closing account is of, set out to do:\n\
+     {criteria}Its plan's pieces, each with its writer's account:\n{pieces}";
+
+/// FRAMING: one piece of [`RUN_PLAN`]: its id in `{unit}`, whether it landed in `{stands}`, what it
+/// serves in `{serves}` and [`RUN_PLAN_ACCOUNT`] or [`RUN_PLAN_NO_ACCOUNT`] in `{account}`.
+pub const RUN_PLAN_PIECE: &str = "- {unit} ({stands}), for: {serves}\n  {account}\n";
+
+/// FRAMING: a piece's account in [`RUN_PLAN_PIECE`], its slots [`REVIEW_ACCOUNT`]'s.
+pub const RUN_PLAN_ACCOUNT: &str = "{summary} Asked and not done: {not_done}";
+
+/// FRAMING: what [`RUN_PLAN_PIECE`] says of a piece that has no account.
+pub const RUN_PLAN_NO_ACCOUNT: &str = "No account of it is recorded.";
+
 /// FRAMING: the task a rerun continues an author session with after that session's last result
 /// ended without its hand-over line, before [`AUTHOR_HANDOVER`].
 pub const MISSED_HANDOVER: &str = "Your last result ended without the hand-over line, so rigger \
@@ -159,6 +195,13 @@ pub const MISSED_HANDOVER: &str = "Your last result ended without the hand-over 
 /// account of its work, before [`AUTHOR_ACCOUNT`].
 pub const MISSED_ACCOUNT: &str = "Your last result came with no account of your work, so rigger \
      has not taken it. Finish the work if it is unfinished, record its account, then hand it over.";
+
+/// FRAMING: the task a rerun continues a check-in's session with after it handed back with no closing
+/// account of its run, before [`CLOSING_ACCOUNT`].
+pub const MISSED_CLOSING_ACCOUNT: &str =
+    "Your last result came with no closing account of the run, \
+     so rigger has not taken it. Finish the work if it is unfinished, record the closing account, \
+     then hand it over.";
 
 /// FRAMING: what a rerun's fresh prompt says, read when the session that missed its hand-over
 /// cannot be continued: the worktree holds that session's partial work.
@@ -429,6 +472,16 @@ pub const REVIEW_ACCOUNT: &str =
 
 /// FRAMING: what fills [`REVIEW_ACCOUNT`]'s `{not_done}` where the account names nothing.
 pub const REVIEW_ACCOUNT_ALL_DONE: &str = "nothing.";
+
+/// FRAMING: the closing account of its run a check-in recorded with the change a review round judges
+/// (spec 218), where [`REVIEW_ACCOUNT`] stands for a piece's, ahead of the run it is of
+/// ([`RUN_PLAN`]), each of its words on one line.
+pub const REVIEW_CLOSING_ACCOUNT: &str =
+    "\n\nTHE RUN'S CLOSING ACCOUNT, recorded by the check-in under \
+     review for a person who does not read code: {summary}\nPlanned: {planned}\nDelivered: \
+     {delivered}\nChanged or dropped: {changed}\nYour round checks it, and the record says so: where \
+     it disagrees with what the run set out to do, its pieces' accounts or the change, or leaves out \
+     something its reader would want to know, that is a finding like any other.\n";
 
 /// FRAMING: the review packet's header: the range `{base}..{head}` a review round judges, read
 /// from git when the round started.
@@ -768,6 +821,15 @@ pub fn prompt_groups() -> &'static [rigger_domain::prompt_surface::Group] {
         "conductor::round_findings_block" => [ROUND_FINDINGS_YOURS, ROUND_FINDINGS_ALL, ROUND_NO_FINDING],
         "conductor::gate_evidence_block" => [GATE_EVIDENCE_HEADER, GATE_EVIDENCE_ROW],
         "conductor::account_block" => [REVIEW_ACCOUNT, REVIEW_ACCOUNT_ALL_DONE],
+        "conductor::closing_block" => [REVIEW_CLOSING_ACCOUNT],
+        "conductor::run_plan_block" => [
+            RUN_PLAN,
+            PLAN_NO_CRITERIA,
+            RUN_PLAN_PIECE,
+            RUN_PLAN_ACCOUNT,
+            REVIEW_ACCOUNT_ALL_DONE,
+            RUN_PLAN_NO_ACCOUNT,
+        ],
         "conductor::ReviewPacket::block" => [
             REVIEW_PACKET_HEADER,
             PACKET_UNREADABLE,
@@ -793,8 +855,9 @@ pub fn prompt_groups() -> &'static [rigger_domain::prompt_surface::Group] {
         ],
         "conductor::doc_only_round" => [DOC_ONLY_ROUND],
         "conductor::author_account" => [AUTHOR_ACCOUNT, ACCOUNT_SHAPE],
+        "conductor::closing_account" => [CLOSING_ACCOUNT, CLOSING_SHAPE],
         "conductor::author_handover" => [AUTHOR_HANDOVER, AUTHOR_HANDOVER_LINE],
-        "conductor::resume_missed" => [MISSED_HANDOVER, MISSED_ACCOUNT],
+        "conductor::resume_missed" => [MISSED_HANDOVER, MISSED_ACCOUNT, MISSED_CLOSING_ACCOUNT],
         "conductor::missed_handover_note" => [PRIOR_PARTIAL_WORK],
         "conductor::write_peers_pointer" => [PEERS_POINTER, LOOKUP_LEAD_IN, LOOKUP_VERBS],
         "conductor::write_lookup_pointer" => [LOOKUP_LEAD_IN, LOOKUP_VERBS],

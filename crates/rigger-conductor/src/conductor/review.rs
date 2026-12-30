@@ -493,16 +493,26 @@ impl RunCtx<'_> {
         }
         // THE REVIEW PACKET every step reads: the change this round judges, read from git once,
         // here, when the round starts.
-        // It opens with the account the piece's writer recorded with that change (spec 218), so a
-        // unit with no worktree gives it too: a speculation lane's own, else the piece's newest.
+        // It opens with the account its writer recorded with that change (spec 218), so a unit with
+        // no worktree gives it too: a speculation lane's own, else the newest. The check-in's is the
+        // run's closing account, given with the run it is of.
         let events = self.read_current_run()?;
-        let account = if defer_reviewed {
-            accounts::account_of(&events, &spawn_id(&st.name, ROLE_IMPLEMENTER, attempt))
+        let lane = defer_reviewed.then(|| spawn_id(&st.name, ROLE_IMPLEMENTER, attempt));
+        let account = if self.owes_account(st) == Some(AccountOf::Run) {
+            let account = match &lane {
+                Some(lane) => accounts::closing_of(&events, lane),
+                None => accounts::of_run(&events),
+            };
+            let block = |account| closing_block(&account) + &self.run_plan(st, &events);
+            account.map(block).unwrap_or_default()
         } else {
-            accounts::of_piece(&events, &st.name)
+            let account = match &lane {
+                Some(lane) => accounts::account_of(&events, lane),
+                None => accounts::of_piece(&events, &st.name),
+            };
+            account_block(account.as_slice())
         };
-        let packet = account_block(account.as_slice())
-            + &self.review_packet(st, wt, &round_start_sha, round.as_ref());
+        let packet = account + &self.review_packet(st, wt, &round_start_sha, round.as_ref());
         // THE STEP LOOP: the panel's review sequence ([`ReviewPanel::steps`]) runs in step order,
         // each step grounding AFTER every step before it, so `graph_context` surfaces their
         // findings, each step spawning under its [`review_step_role`] token, computed from
@@ -1900,23 +1910,38 @@ pub(super) fn rejects_without_required(output: &str) -> bool {
 }
 
 /// What a reviewer is given of the `accounts` of the pieces it reviews (spec 218), one
-/// [`REVIEW_ACCOUNT`] each; empty for none, as a check-in stage's and a piece handed back under a
-/// prompt that asked for none are.
+/// [`REVIEW_ACCOUNT`] each; empty for none, as a piece handed back under a prompt that asked for none
+/// is.
 pub(super) fn account_block(accounts: &[accounts::PieceAccount]) -> String {
     let block = |account: &accounts::PieceAccount| {
-        let not_done = normalize_ws(&account.not_done);
-        let not_done = match not_done.is_empty() {
-            true => REVIEW_ACCOUNT_ALL_DONE,
-            false => &not_done,
-        };
         let slots = [
             ("unit", &*account.unit),
             ("summary", &normalize_ws(&account.summary)),
-            ("not_done", not_done),
+            ("not_done", &not_done(account)),
         ];
         fill(REVIEW_ACCOUNT, &slots)
     };
     accounts.iter().map(block).collect()
+}
+
+/// What `account` says was asked and not done, on one line, or [`REVIEW_ACCOUNT_ALL_DONE`].
+pub(super) fn not_done(account: &accounts::PieceAccount) -> String {
+    match normalize_ws(&account.not_done) {
+        said if said.is_empty() => REVIEW_ACCOUNT_ALL_DONE.to_string(),
+        said => said,
+    }
+}
+
+/// What the reviewers of a check-in are given of the closing `account` of its run, which their verdict
+/// checks (spec 218).
+pub(super) fn closing_block(account: &accounts::RunAccount) -> String {
+    let slots = [
+        ("summary", &*normalize_ws(&account.summary)),
+        ("planned", &normalize_ws(&account.planned)),
+        ("delivered", &normalize_ws(&account.delivered)),
+        ("changed", &normalize_ws(&account.changed)),
+    ];
+    fill(REVIEW_CLOSING_ACCOUNT, &slots)
 }
 
 /// The first line of the `reviewed` evidence of a later round's reject that converged: every
@@ -1940,8 +1965,8 @@ pub(super) fn approve_reused(key: &str, sha: &str) -> String {
 /// routes to (`None` for both with no depth policy); and what sent the unit back since is one
 /// or more merges the post-merge gates blocked ([`CAUSE_INTEGRATE_CONFLICT`]), never a reject
 /// or a red gate, which condemns the approve; and the account the unit's writer recorded for this
-/// round says what the one that round judged said, since an account no reviewer read is not approved
-/// (spec 218).
+/// round, or a check-in's for its run, says what the one that round judged said, since an account no
+/// reviewer read is not approved (spec 218).
 pub(super) fn reusable_approve<'a>(
     events: &'a [Event],
     unit: &'a str,
@@ -1965,7 +1990,8 @@ pub(super) fn reusable_approve<'a>(
     // Read at the approve, not at its round's start: a lane's round is judged before the race names
     // its winner, whose account is the one it read.
     let judged = &events[..events.partition_point(|e| e.position < approve.position)];
-    if accounts::of_piece(judged, unit) != accounts::of_piece(events, unit) {
+    let told = |events| (accounts::of_piece(events, unit), accounts::of_run(events));
+    if told(judged) != told(events) {
         return None;
     }
     let recorded = recorded_review_tier(events, unit, k);

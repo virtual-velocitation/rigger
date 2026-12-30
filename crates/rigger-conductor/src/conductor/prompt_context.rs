@@ -310,8 +310,8 @@ impl RunCtx<'_> {
     /// same way; the `by`-carried `actor` also lets the review-quality folds attribute the
     /// finding on the out-of-process path (see [`review_protocol`]). On a later review round
     /// it ends with that round's block ([`ReviewRound::block`]). `packet` is the account of
-    /// what the round judges ([`review::account_block`]) and its review packet ([`Self::review_packet`]),
-    /// read after the gate evidence.
+    /// what the round judges ([`review::account_block`], a check-in's [`review::closing_block`] and the
+    /// run it is of) and its review packet ([`Self::review_packet`]), read after the gate evidence.
     pub(super) fn build_review_prompt(
         &self,
         st: &Stage,

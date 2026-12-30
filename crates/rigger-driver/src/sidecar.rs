@@ -350,7 +350,7 @@ fn is_ceremony(e: &Event) -> bool {
 /// question's recommendation would read as a ruling, and an answer or a claim reads with its
 /// question; and the entry saying what a session at work was told ([`telling::is_a_telling`], spec
 /// 211), a clone's choice of what it listens to ([`listening::is_a_listening`], spec 223) and a
-/// piece's account ([`accounts::is_an_account`], spec 218), which rule nothing. The one rule the
+/// piece's or a run's account ([`accounts::is_an_account`], spec 218), which rule nothing. The one rule the
 /// peer reads and `rigger prime` leave a record out by.
 pub fn is_listed(e: &Event) -> bool {
     (!obligations::is_obligation(e) || messages::message(e).is_some())
@@ -543,7 +543,7 @@ pub struct Sidecar {
 
 impl Sidecar {
     /// Read the peer records of the current run on `stream`, leaving out what [`is_listed`] does,
-    /// every obligation but an ask, every question, answer to one and claim, and every piece's
+    /// every obligation but an ask, every question, answer to one and claim, and every
     /// account among them. One pass first gathers the evidence each record's [`Label`] reads
     /// over the whole read, those included, so an obligation's `supersedes` and its id are
     /// evidence: the superseding decisions' positions, the latest position of each id's carrier,

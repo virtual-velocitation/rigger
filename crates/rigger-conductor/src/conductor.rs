@@ -295,14 +295,7 @@ const STATUS_SPECULATION_CANCELLED: &str = "speculation-cancelled";
 
 pub use crate::metrics::STATUS_SPECULATION_REJECTED;
 
-/// The `UnitStatus.status` token a review-tier ROUTING marker carries (spec 03
-/// "adaptive review depth", spec 13 unit 4 "risk-tiered review depth"). Like
-/// [`STATUS_COMPENSATION_QUEUED`] it is deliberately NOT a [`ledger::Status`] variant,
-/// so the ledger fold leaves the unit's status untouched (`Status::parse` returns
-/// `None`) and the metrics fold ignores it - the marker exists ONLY to LOG which tier a
-/// unit's review was routed to, with the inputs that decided it, riding the existing
-/// `UnitStatus` vocabulary so no new event type is added (spec 13 global constraint).
-const STATUS_REVIEW_TIER: &str = "review-tier";
+use crate::ledger::STATUS_REVIEW_TIER;
 /// The `UnitStatus.status` token a durable REVIEW-ROUND-START mark carries (spec 103,
 /// criterion 6, round 3, closing
 /// sdet-u103c6-r3-round-start-sha-live-not-log-derived-across-a-park): [`RunCtx::
@@ -4228,17 +4221,45 @@ impl RunCtx<'_> {
             .map_err(infra_fault)
     }
 
-    /// Whether the implementer of `st`, on its one lane or on each it is raced in, owes an account of
-    /// a piece (spec 218): a producer writes none, and the check-in stage writes no piece.
-    fn owes_account(&self, st: &Stage) -> bool {
-        !is_producer(st) && !is_check_in(st, &self.cfg.workflow.stages)
+    /// The account the implementer of `st`, on its one lane or on each it is raced in, owes with its
+    /// work (spec 218): of its piece, or, for the check-in, of the whole run; `None` for a producer,
+    /// which writes neither.
+    fn owes_account(&self, st: &Stage) -> Option<AccountOf> {
+        if is_producer(st) {
+            None
+        } else if accounts::closes_its_run(st, &self.cfg.workflow.stages) {
+            Some(AccountOf::Run)
+        } else {
+            Some(AccountOf::Piece)
+        }
+    }
+
+    /// What the prompt of the writer of `st` closes with ahead of its hand-over contract, for the
+    /// account it `owes` (spec 218): the ask for it, after what this run planned and what each of its
+    /// pieces says of itself ([`run_plan_block`]), which `run` holds, where it is the run's. The first
+    /// is what its prompt alone opens on, the second what its resumed task repeats.
+    fn account_ask(&self, st: &Stage, owes: Option<AccountOf>, run: &[Event]) -> (String, String) {
+        match owes {
+            None => (String::new(), String::new()),
+            Some(AccountOf::Piece) => (String::new(), author_account(&st.name)),
+            Some(AccountOf::Run) => (self.run_plan(st, run), closing_account(&self.run_id)),
+        }
+    }
+
+    /// What this run set out to do and its pieces, for the check-in `st` and its reviewers
+    /// ([`run_plan_block`]).
+    fn run_plan(&self, st: &Stage, run: &[Event]) -> String {
+        let mut pieces = accounts::plan(run);
+        // A run whose workflow is not on record cannot tell its check-in from a piece.
+        pieces.retain(|piece| piece.unit != st.name);
+        run_plan_block(&self.deps.criteria, &pieces)
     }
 
     /// The missed handover of author spawn `id`'s `result`, naming the author `who`, when it did
-    /// not hand its work over ([`author_handed_over`]), or when it `owes_account` of its piece
-    /// (spec 218) and itself recorded none ([`accounts::account_of`]), read against the request the
-    /// current run recorded for `id`, if any: the ONE handover check the implementer, the test
-    /// author and each speculation lane take. A session told of no account owes none: one whose
+    /// not hand its work over ([`author_handed_over`]), or when it `owes` an account, of its piece or
+    /// of the run (spec 218), and itself recorded none ([`AccountOf::is_told`]), read against the
+    /// request the current run recorded for `id`, if any: the ONE handover check the implementer, the
+    /// test author and each speculation lane take. A session told of no account owes none: one whose
     /// recorded prompt asked for none, launched before any did, or whose result the log holds
     /// without its request. A driver that runs no session has no hand-over line to miss and an
     /// account to record as any other. The miss says what is missing, and carries the result's last
@@ -4250,9 +4271,9 @@ impl RunCtx<'_> {
         who: &str,
         id: &str,
         result: &AgentResult,
-        owes_account: bool,
+        owes: Option<AccountOf>,
     ) -> Result<Option<HandoverMiss>, Error> {
-        if !owes_account && author_handed_over(result, None) {
+        if owes.is_none() && author_handed_over(result, None) {
             return Ok(None);
         }
         let events = crate::run::read::read_current_run_typed(
@@ -4271,10 +4292,11 @@ impl RunCtx<'_> {
         // A result body that cannot be read leaves the count unknown: the miss is the finding,
         // the count only its context.
         let answered = spawn::result_of(&events, id).ok().flatten();
-        let asked = told.map_or(answered.is_none(), |told| told.contains(ACCOUNT_SHAPE));
+        let asked =
+            |of: &AccountOf| told.map_or(answered.is_none(), |told| told.contains(of.shape()));
         let missing = Missing {
             line: !author_handed_over(result, told),
-            account: owes_account && asked && accounts::account_of(&events, id).is_none(),
+            account: owes.filter(|of| asked(of) && !of.is_told(&events, id)),
         };
         if missing == Missing::default() {
             return Ok(None);
@@ -5160,7 +5182,7 @@ impl RunCtx<'_> {
                 &st.name,
                 ROLE_SDET_AUTHOR,
                 attempt,
-                false,
+                None,
             )
         } else {
             None
@@ -5239,7 +5261,7 @@ impl RunCtx<'_> {
                         &opts.id,
                         &result,
                         // The test author writes no piece, so it owes no account of one.
-                        false,
+                        None,
                     )
                 }
                 // A PARKED spawn (its driver reached an unrecorded frontier, [`is_parked`]):
@@ -5625,8 +5647,7 @@ impl RunCtx<'_> {
                 // The check-in stage's attempts are the run's note sweep until one fails: such a
                 // prompt ends with the notes the run's review upheld, read from the log at stage
                 // entry. An attempt after a failure answers its gates, as every stage's does.
-                let checks_in = is_check_in(st, &self.cfg.workflow.stages);
-                if !failed_before && checks_in {
+                if !failed_before && is_check_in(st, &self.cfg.workflow.stages) {
                     let notes = run_notes(&events).map_err(infra_fault)?;
                     prompt.push_str(&notes_block(&notes));
                 }
@@ -5634,11 +5655,10 @@ impl RunCtx<'_> {
                 // handover contract, which its result is checked against below, after the ask for
                 // its account where it owes one ([`Self::owes_account`]). A producer writes no
                 // attempt to check, so it carries neither.
-                let owes_account = self.owes_account(st);
-                let mut handover = String::new();
-                if owes_account {
-                    handover.push_str(&author_account(&st.name));
-                }
+                // The check-in's prompt gives it the run its account is of on every attempt.
+                let owes = self.owes_account(st);
+                let (plan, mut handover) = self.account_ask(st, owes, &events);
+                prompt.push_str(&plan);
                 if !is_producer(st) {
                     handover.push_str(&author_handover());
                 }
@@ -5651,7 +5671,7 @@ impl RunCtx<'_> {
                         &st.name,
                         ROLE_IMPLEMENTER,
                         attempts,
-                        owes_account,
+                        owes,
                     )
                 } else {
                     None
@@ -5761,14 +5781,14 @@ impl RunCtx<'_> {
                         &format!("agent {:?}: the implementer", st.agent),
                         &opts.id,
                         result,
-                        owes_account,
+                        owes,
                     )?,
                     _ => None,
                 };
                 match spawned {
                     // An implementer session that ended without handing over (a denied
                     // command, a turn that ended mid-work) stopped before its work was done, and
-                    // one with no account of its piece is not taken: it
+                    // one that told no account it owes is not taken: it
                     // takes the crash arm's disposition below, before any `green` stamp or
                     // checkpoint, and reruns uncharged over the tree it left, continuing the
                     // session that missed.
@@ -6455,10 +6475,10 @@ impl RunCtx<'_> {
             // A lane's implementer is an author: its prompt ends with the ask for its account, where
             // it owes one ([`Self::owes_account`]), and the handover contract, and a session that
             // ended without either loses the lane as a crash does.
-            let owes_account = self.owes_account(st);
-            if owes_account {
-                prompt.push_str(&author_account(&st.name));
-            }
+            let owes = self.owes_account(st);
+            let (plan, ask) = self.account_ask(st, owes, &run);
+            prompt.push_str(&plan);
+            prompt.push_str(&ask);
             prompt.push_str(&author_handover());
             let emit = |t: &str, v: Value| self.emit_agent(t, v, &st.agent, &impl_id);
             let isolation_check = self.assert_isolated_cwd("implementer", &st.agent, &dir);
@@ -6527,7 +6547,7 @@ impl RunCtx<'_> {
                         "the speculation lane's implementer",
                         &impl_id,
                         &result,
-                        owes_account,
+                        owes,
                     )? {
                         None => Ok(result),
                         Some(miss) => Err(Error(miss.evidence())),
@@ -11444,6 +11464,46 @@ fn author_account(unit: &str) -> String {
     fill(AUTHOR_ACCOUNT, &slots)
 }
 
+/// The ask for the closing account the check-in of the run `run` owes with its work (spec 218), which
+/// stands where [`author_account`] does for a piece's writer.
+fn closing_account(run: &str) -> String {
+    let slots = [("shape", CLOSING_SHAPE), ("run", &debug_escaped(run))];
+    fill(CLOSING_ACCOUNT, &slots)
+}
+
+/// What the check-in and its reviewers are given of the run its closing account is of (spec 218): the
+/// `criteria` it set out to meet and each of the `pieces` of its plan, with what it serves, whether it
+/// landed and its writer's account of it.
+fn run_plan_block(criteria: &[String], pieces: &[accounts::Planned]) -> String {
+    let asked: String = match criteria {
+        [] => format!("{PLAN_NO_CRITERIA}\n"),
+        _ => (criteria.iter())
+            .map(|criterion| format!("- {}\n", normalize_ws(criterion)))
+            .collect(),
+    };
+    let piece = |piece: &accounts::Planned| {
+        let account = match &piece.account {
+            None => RUN_PLAN_NO_ACCOUNT.to_string(),
+            Some(account) => fill(
+                RUN_PLAN_ACCOUNT,
+                &[
+                    ("summary", &normalize_ws(&account.summary)),
+                    ("not_done", &review::not_done(account)),
+                ],
+            ),
+        };
+        let slots = [
+            ("unit", &*piece.unit),
+            ("serves", &normalize_ws(&piece.serves)),
+            ("stands", if piece.landed { "landed" } else { "not landed" }),
+            ("account", &account),
+        ];
+        fill(RUN_PLAN_PIECE, &slots)
+    };
+    let pieces: String = pieces.iter().map(piece).collect();
+    fill(RUN_PLAN, &[("criteria", &asked), ("pieces", &pieces)])
+}
+
 /// The handover contract that closes the prompt and the resumed task the conductor writes every
 /// author spawn: the single-lane implementer that is not a producer, each speculation lane's
 /// implementer and the test author. At the launch the questions already asked about the run's spec
@@ -11473,25 +11533,68 @@ fn author_handed_over(result: &AgentResult, recorded: Option<&str>) -> bool {
             == Some(AUTHOR_HANDOVER_LINE)
 }
 
-/// What a hand-back lacks: its [`AUTHOR_HANDOVER_LINE`], the account of its piece, or both.
+/// The account a writer owes with its work (spec 218), by what it is of.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum AccountOf {
+    /// Its own piece.
+    Piece,
+    /// The whole run, which the check-in closes.
+    Run,
+}
+
+impl AccountOf {
+    /// How the ask for one shows it, by which a prompt that asked is told from one that did not.
+    fn shape(self) -> &'static str {
+        match self {
+            AccountOf::Piece => ACCOUNT_SHAPE,
+            AccountOf::Run => CLOSING_SHAPE,
+        }
+    }
+
+    /// Whether the session `spawn` recorded its own among the `events` of its run.
+    fn is_told(self, events: &[Event], spawn: &str) -> bool {
+        match self {
+            AccountOf::Piece => accounts::account_of(events, spawn).is_some(),
+            AccountOf::Run => accounts::closing_of(events, spawn).is_some(),
+        }
+    }
+
+    /// What a hand-back without one lacks, as [`HandoverMiss::evidence`] names it.
+    fn lacking(self) -> &'static str {
+        match self {
+            AccountOf::Piece => "no account of its piece",
+            AccountOf::Run => "no closing account of the run",
+        }
+    }
+
+    /// What the session that handed back without one is told first.
+    fn missed(self) -> &'static str {
+        match self {
+            AccountOf::Piece => MISSED_ACCOUNT,
+            AccountOf::Run => MISSED_CLOSING_ACCOUNT,
+        }
+    }
+}
+
+/// What a hand-back lacks: its [`AUTHOR_HANDOVER_LINE`], the account it owes, or both.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 struct Missing {
     line: bool,
-    account: bool,
+    account: Option<AccountOf>,
 }
 
 impl Missing {
     /// What is missing, as [`HandoverMiss::evidence`] names it.
     fn named(self) -> String {
         let line = (self.line).then(|| format!("no {AUTHOR_HANDOVER_LINE} line"));
-        let account = (self.account).then(|| "no account of its piece".to_string());
+        let account = self.account.map(|of| of.lacking().to_string());
         let missing: Vec<String> = line.into_iter().chain(account).collect();
         missing.join(" and ")
     }
 }
 
 /// An author session whose work is not taken: it ended without handing it over, or with no account
-/// of its piece ([`RunCtx::handover_miss`]).
+/// it owes ([`RunCtx::handover_miss`]).
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct HandoverMiss {
     /// The author, as its arm names it.
@@ -11546,20 +11649,20 @@ struct Missed {
     /// The session that missed, empty when it recorded none: a rerun that cannot be continued,
     /// whose fresh prompt then says the tree holds that session's partial work.
     session: String,
-    /// Whether it owed an account of its piece and recorded none.
-    no_account: bool,
+    /// The account it owed and did not record, if any.
+    no_account: Option<AccountOf>,
 }
 
 /// The missed handover `role`'s rerun at `attempt` of `unit` follows: `Some` when `unit`'s latest
 /// infra-retry mark at `attempt` records a miss of a `role` spawn ([`META_SPAWN`]), which
-/// `owes_account` of its piece or does not; `None` when the latest rerun at `attempt` was no miss
+/// `owes` an account or does not; `None` when the latest rerun at `attempt` was no miss
 /// of `role`'s.
 fn missed_handover(
     events: &[Event],
     unit: &str,
     role: &str,
     attempt: u32,
-    owes_account: bool,
+    owes: Option<AccountOf>,
 ) -> Option<Missed> {
     let missed = unit_status_marks(events, unit, &[STATUS_INFRA_RETRY])
         .filter(|(_, at, _)| *at == u64::from(attempt))
@@ -11575,7 +11678,7 @@ fn missed_handover(
             .last()
             .and_then(|(_, _, e)| e.meta.get(META_SESSION_ID).cloned())
             .unwrap_or_default(),
-        no_account: owes_account && accounts::account_of(events, &missed).is_none(),
+        no_account: owes.filter(|of| !of.is_told(events, &missed)),
     })
 }
 
@@ -11590,14 +11693,10 @@ fn missed_handover_note(missed: Option<&Missed>) -> &'static str {
 }
 
 /// `opts` continuing the author session that `missed` its handover, sent what it missed
-/// ([`MISSED_ACCOUNT`] or [`MISSED_HANDOVER`]) and the `handover` contract, the ask for its account
+/// ([`AccountOf::missed`] or [`MISSED_HANDOVER`]) and the `handover` contract, the ask for its account
 /// included where it owes one: the rerun finishes that session's work.
 fn resume_missed(opts: SpawnOpts, missed: &Missed, handover: &str) -> SpawnOpts {
-    let lacked = if missed.no_account {
-        MISSED_ACCOUNT
-    } else {
-        MISSED_HANDOVER
-    };
+    let lacked = missed.no_account.map_or(MISSED_HANDOVER, AccountOf::missed);
     SpawnOpts {
         resumed_from: missed.session.clone(),
         resume_task: format!("{lacked}{handover}"),

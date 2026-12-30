@@ -4,7 +4,7 @@ use rigger::obligations;
 use rigger::prompt_surface::{NOTHING_OWED, OWED_BOUND, OWED_BOUND_UNREADABLE, OWED_NO_BOUND};
 use rigger_domain::prompt_surface::fill;
 use rigger_domain::reply::normalize_ws;
-use rigger_domain::run::accounts;
+use rigger_domain::run::accounts::{self, Checked, Closing};
 use rigger_process::host::{clone_is_gone, is_this_machine};
 use std::time::{Duration, SystemTime};
 
@@ -530,6 +530,9 @@ fn status_over(
     for line in piece_account_lines(run_events) {
         println!("{line}");
     }
+    for line in closing_account_lines(run_events) {
+        println!("{line}");
+    }
     let alive = |run: &runscope::LiveElsewhere| {
         let store = Path::new(&run.clone).join(RIGGER_DIR);
         is_this_machine(&run.host).then(|| relaunch::driver_at_work(&store))
@@ -559,6 +562,36 @@ fn piece_account_lines(events: &[Event]) -> Vec<String> {
     });
     let heading = (!pieces.is_empty()).then(|| "what each piece changed:".to_string());
     heading.into_iter().chain(of_each).collect()
+}
+
+/// What `rigger status` says of the closing account of the run of `events` (spec 218): its words, with
+/// who checked or refused it or that nobody did; which piece's account serves for one; that none was
+/// written, once the run ended without; that it is not recorded for a run from before accounts were;
+/// and nothing while the run goes on without one.
+fn closing_account_lines(events: &[Event]) -> Vec<String> {
+    let only = |said: String| vec![format!("the run's closing account: {said}")];
+    let by = |checked| match checked {
+        Checked::By(agent) => format!("checked by {agent}"),
+        Checked::RefusedBy(agent) => format!("refused by {agent}"),
+        Checked::Nobody => "checked by nobody".to_string(),
+    };
+    let (account, checked) = match accounts::closing(events) {
+        Closing::NotYet => return Vec::new(),
+        Closing::NotRecorded => return only("not recorded".to_string()),
+        Closing::NotWritten => return only("no closing account was written".to_string()),
+        Closing::OnePiece(piece, agent) => {
+            let (of, checked) = (piece.unit, by(Checked::By(agent)));
+            return only(format!("that of its one piece, {of}, {checked}"));
+        }
+        Closing::Written(account, checked) => (account, checked),
+    };
+    vec![
+        format!("the run's closing account, {}:", by(checked)),
+        format!("  {}", normalize_ws(&account.summary)),
+        format!("      planned: {}", normalize_ws(&account.planned)),
+        format!("      delivered: {}", normalize_ws(&account.delivered)),
+        format!("      changed: {}", normalize_ws(&account.changed)),
+    ]
 }
 
 /// What `rigger status` says, ahead of a done run's hand-over, of the runs other clones have live on the
