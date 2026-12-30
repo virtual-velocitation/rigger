@@ -811,3 +811,71 @@ fn the_page_draws_the_built_dashs_own_answers() {
     let claim = "the page draws the built dash's own answers of the memory";
     drive_page("#/map/memory", "UTC", true, &drive, claim);
 }
+
+/// GIVEN more records than two answers hold, all of one run whose id holds what an address must escape,
+/// the oldest of them replaced, and newer records that each miss one of the choices, WHEN the owner opens
+/// the address that narrows the list to that run, a kind and a folder with the historical records shown,
+/// and asks the built dash for more until there is no more, THEN each answer to just what the page asks
+/// holds the newest that fit, never one that does not, and the page says how many of how many each time.
+#[test]
+fn the_owner_asks_the_built_dash_for_more_until_every_record_that_fits_is_shown() {
+    const RUN: &str = "r+1/é 100%";
+    let project = temp_project();
+    let root = project.path();
+    init_event_log(root);
+    let ours = [RUN, OF_B[1], OF_B[2], OF_B[3]];
+    let named = |id: &str, place: &str| json!({"id": id, "summary": id, "governs": [place]});
+    for n in 1..=201 {
+        let mut body = named(&format!("d-{n}"), "src/a.rs::T");
+        if n == 2 {
+            body["supersedes"] = json!("d-1");
+        }
+        seed_on_the_run(root, stamped(decision(body), ours));
+    }
+    let lesson = json!({"id": "l-1", "summary": "s", "about": ["src/a.rs"]});
+    for missing in [
+        stamped(ev_value(TYPE_LESSON_LEARNED, lesson), ours),
+        stamped(decision(named("d-elsewhere", "srcs/a.rs")), ours),
+        stamped(decision(named("d-of-another-run", "src/a.rs")), OF_B),
+    ] {
+        seed_on_the_run(root, missing);
+    }
+    let state = tempfile::tempdir().unwrap();
+    let (_dash, served) = dash_over(root, state.path());
+    let asks = "?historical=yes&kind=decision&run=r%2B1%2F%C3%A9%20100%25&part=src%2F";
+    // (what the page asks, how many it then lists, what it says of them, whether there is no more)
+    let steps = [
+        ("", 100, " The newest 100 of the 201 are shown.", false),
+        (
+            "&shown=100",
+            200,
+            " The newest 200 of the 201 are shown.",
+            false,
+        ),
+        ("&shown=200", 201, "", true),
+    ]
+    .map(|(more, listed, cut, whole)| {
+        let asks = format!("{asks}{more}");
+        let answer = json_at(&served, &format!("{MEMORY}{asks}"));
+        let ids: Vec<String> = (0..listed).map(|n| format!("d-{}", 201 - n)).collect();
+        let says = format!("Records that fit, in force or historical: 201 of 204.{cut}");
+        json!([asks, answer, ids, says, whole])
+    });
+    let drive = over_the_memory(&format!(
+        r##"
+        await settle();
+        const read = function(){{ return lines(at("memoryRead").kids[0]).slice(1).map(function(row){{ return row[1]; }}); }};
+        for (const [asked, given, ids, says, whole] of {steps}) {{
+          same(asks(), asked, "what the page asks"); await answer(true, given);
+          same(read().map(function(cell){{ return cell[0]; }}), ids, asked);
+          same([counted(), at("memoryMore").hidden], [says, whole], asked);
+          at("memoryMore").click(); await settle();
+        }}
+        same(read()[200], ["d-1", "d-1", "Historical: ", "superseded by d-2"], "the oldest, last");
+        "##,
+        steps = json!(steps),
+    ));
+    let hash = "#/map/memory/historical/decision/run/r%252B1%252F%25C3%25A9%2520100%2525/part/src/";
+    let claim = "the owner asks the built dash for more until every record is shown";
+    drive_page(hash, "UTC", true, &drive, claim);
+}
