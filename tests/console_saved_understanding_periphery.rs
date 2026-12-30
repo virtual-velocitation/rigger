@@ -27,6 +27,7 @@ use rigger::eventstore::Event;
 use rigger::run::list::Archive;
 use rigger::spawn::META_SPAWN;
 use rigger_domain::code_graph::LANG_ATTR;
+use rigger_domain::composed::Label;
 use serde_json::{json, Map, Value};
 use std::net::SocketAddr;
 use std::sync::{mpsc, Arc, Mutex};
@@ -128,6 +129,11 @@ fn serving_memory(reads: Reads, records: Vec<Event>) -> (SocketAddr, Arc<Mutex<V
         memory: kept,
         places: stand,
     } = reads;
+    // Why no place can be told, while the code is withheld.
+    let untold = match &label {
+        GraphLabel::Read(label) if label.compared.withholds_code() => Some(label.to_string()),
+        _ => None,
+    };
     // Recorded once, so each read of it tells the same times.
     let log = Mutex::new(log_of(&records));
     let addr = serving_understanding(
@@ -173,9 +179,10 @@ fn serving_memory(reads: Reads, records: Vec<Event>) -> (SocketAddr, Arc<Mutex<V
         },
         move |ids| {
             places(&ids.join(" "));
-            let standing = |id: &String| match id.as_str() {
-                "src/gone.rs" => Standing::Gone,
-                _ => Standing::Part,
+            let standing = |id: &String| match (&untold, id.as_str()) {
+                (Some(why), _) => Standing::Untold { why: why.clone() },
+                (None, "src/gone.rs") => Standing::Gone,
+                (None, _) => Standing::Part,
             };
             stand.clone().map(|()| ids.iter().map(standing).collect())
         },
@@ -220,9 +227,18 @@ fn every_answer(ask: impl Fn(&str) -> Value) -> Map<String, Value> {
     held
 }
 
+/// `held`, what a dash answers, as the file it makes holds it: the system's account names the project's
+/// folder, at `path`, by its `name` alone.
+fn named_by_folder(mut held: Map<String, Value>, path: &str, name: &str) -> Map<String, Value> {
+    let worktree = &mut held[SYSTEM]["label"]["worktree"];
+    assert_eq!(worktree, path);
+    *worktree = json!(name);
+    held
+}
+
 /// GIVEN a memory longer than its list first shows, WHEN the dash is asked for the project's
 /// understanding, THEN the answer is one page whose length is said, of the project and of this moment
-/// and of no run, that holds just what each part's own route answers, each list of the memory whole and
+/// and of no run, that holds just what each part's own route answers, its folder by name, each list of the memory whole and
 /// the page of every record of it; and each part was read once for it, the places of all its records
 /// together.
 #[test]
@@ -255,6 +271,7 @@ fn the_file_holds_what_each_parts_route_answers_from_one_read_of_each() {
         [listed(MEMORY), listed(HISTORICAL)],
         [IN_FORCE, IN_FORCE + 1]
     );
+    let held = named_by_folder(held, "the worktree", PROJECT);
     assert_eq!(copy["answers"], Value::Object(held));
 }
 
@@ -315,23 +332,54 @@ fn an_understanding_with_a_part_that_cannot_be_read_makes_no_file() {
     }
 }
 
-/// WHAT IS AN ANSWER IS SAVED THOUGH IT TELLS OF SOMETHING UNREAD: the code withheld is held as each
-/// route says it, and an archive of earlier runs that could not be read is held as that, without the
-/// reason, which says where the project is on this machine, and reads well without it.
+/// NO PATH ON THIS MACHINE STANDS IN THE FILE OUTSIDE THE WORDS OF A RECORD: wherever an answer gives the
+/// path of the project's folder, the file has that folder's name in its place and all else as answered:
+/// in the system's account, in why the code is withheld and in why it cannot be told where a record's
+/// place stands. The answers themselves go on giving it. A read that names no folder leaves every other
+/// word as it is.
 #[test]
-fn withheld_code_and_an_unreadable_archive_are_held_as_such() {
-    let withheld = Reads {
-        graph: read_label(Compared::Uncomparable, 3),
-        ..whole()
+fn the_file_names_the_projects_folder_where_an_answer_gives_its_path() {
+    const PATH: &str = "/home/mia/kept/a project";
+    let behind = format!("cannot write the code store: {PATH}/.rigger/store is read-only");
+    let reads = |worktree: &str| {
+        let GraphLabel::Read(label) = read_label(Compared::Uncomparable, 3) else {
+            unreachable!("a read's label");
+        };
+        Reads {
+            graph: GraphLabel::Read(Label {
+                worktree: worktree.to_string(),
+                behind: Some(behind.clone()),
+                ..label
+            }),
+            ..whole()
+        }
     };
-    let (addr, _) = serving(withheld);
-    let copy = copy_in(file_in(&raw_answer(addr, FILE)));
-    for part in [SYSTEM, GROUPS] {
-        assert_eq!(copy["answers"][part], answer(addr, part), "{part}");
+    let (addr, _) = serving(reads(PATH));
+    let file = file_in(&raw_answer(addr, FILE)).to_string();
+    assert!(!file.contains("/home/mia/kept"), "where it is");
+    let held = &copy_in(&file)["answers"];
+    let odd = [ODD.to_string(), escaped(ODD)].map(|id| format!("{RECORD}{id}"));
+    for (part, target) in [(SYSTEM, SYSTEM), (GROUPS, GROUPS), (&odd[0], &odd[1])] {
+        let told = answer(addr, target).to_string();
+        assert!(told.contains(PATH), "{part}");
+        assert_eq!(held[part].to_string(), told.replace(PATH, PROJECT));
     }
-    let said = "describes abc; the worktree cannot be compared; 3 withheld";
-    assert_eq!(copy["answers"][GROUPS]["code_withheld"], said);
+    let store = format!("cannot write the code store: {PROJECT}/.rigger/store is read-only");
+    let withheld = format!("describes abc; {PROJECT} cannot be compared; 3 withheld; {store}");
+    assert_eq!(held[GROUPS]["code_withheld"], withheld);
 
+    let label = &copy_in(&file_of(reads("")))["answers"][SYSTEM]["label"];
+    assert_eq!(
+        json!([label["worktree"], label["behind"]]),
+        json!([PROJECT, behind])
+    );
+}
+
+/// WHAT IS AN ANSWER IS SAVED THOUGH IT TELLS OF SOMETHING UNREAD: an archive of earlier runs that could
+/// not be read is held as that, without the reason, which says where the project is on this machine, and
+/// reads well without it.
+#[test]
+fn an_unreadable_archive_is_held_as_such() {
     let reason = "/home/mia/other/episodes.db is no database".to_string();
     let file = file_of(Reads {
         runs: Ok(Archive::Unreadable { reason }),
@@ -379,7 +427,9 @@ fn the_dash_answers_others_while_it_makes_the_file() {
 /// GIVEN a project with code, runs, a memory and an obligation, WHEN its built dash is asked for its
 /// understanding before its graph is built, THEN it says why there is no file; WHEN the graph is built,
 /// THEN the file holds what that dash answers of each part, is of the project's folder by name, and
-/// opens on it with nothing to ask; and the page the dash serves holds no copy, before and after.
+/// opens on it with nothing to ask; WHEN a file of the project then differs from what its graph describes,
+/// THEN the file made anew says so of that folder by its name and has its path nowhere; and the page the
+/// dash serves holds no copy, before and after.
 #[cfg(feature = "symbols")]
 #[test]
 fn the_built_dash_makes_the_projects_understanding_into_one_file() {
@@ -439,8 +489,10 @@ fn the_built_dash_makes_the_projects_understanding_into_one_file() {
         owed["obligations"][0]["age"].take();
         owed["as_of"].take();
     }
-    assert_eq!(copy["answers"], Value::Object(held));
     let folder = root.file_name().unwrap().to_str().unwrap();
+    let at = root.canonicalize().unwrap();
+    let held = named_by_folder(held, at.to_str().unwrap(), folder);
+    assert_eq!(copy["answers"], Value::Object(held));
     assert_eq!(json!([copy["project"], copy["run"]]), json!([folder, null]));
     let drive = format!(
         r##"
@@ -458,6 +510,16 @@ fn the_built_dash_makes_the_projects_understanding_into_one_file() {
     );
     let claim = "a file the built dash made opens on its project's understanding";
     drive_this_page(file, "", "UTC", false, &drive, claim);
+
+    write_files(root, &[("src/a.rs", "pub fn f() {}\npub fn g() {}\n")]);
+    let raw = http_probe(&served, FILE).unwrap();
+    let file = file_in(raw.as_bytes());
+    let label = &copy_in(file)["answers"][SYSTEM]["label"];
+    assert_eq!(
+        json!([label["worktree"], label["overlaid"]]),
+        json!([folder, 1])
+    );
+    assert!(!file.contains(at.to_str().unwrap()), "where it is");
     let after = http_probe(&served, "/console").unwrap();
     assert!(after == page, "the served page is as it was");
 }
