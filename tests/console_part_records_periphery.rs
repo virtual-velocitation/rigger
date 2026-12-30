@@ -51,7 +51,9 @@ fn listed(answer: &Value) -> Vec<(&str, bool)> {
 /// naming a place inside it or the file it is defined in, each group the newest first: for a function,
 /// for a type of which only a method and a field are named, for a file, a folder, a concept and a
 /// decision, and for a file since removed, which the graph holds no part for. A path written from the
-/// project's folder, `./` before it, is the same path. A historical record is
+/// project's folder, `./` before it, is the same path. A record that names only a section of a document
+/// or a rationale line is among its file's records, a file's without an extension too, and the memory's
+/// list narrowed to the file's path or to a folder above it keeps it. A historical record is
 /// marked as `rigger peers` marks it. Where the part's code is withheld, or the project has no graph,
 /// it lists the same records.
 #[cfg(feature = "symbols")]
@@ -93,6 +95,9 @@ fn the_built_dash_lists_the_records_of_a_part() {
         ruling("d-placeless", &[]),
         ruling("d-of-d", &["d-file"]),
         ruling("d-dot", &["./notes/a.rs"]),
+        ruling("d-section", &["docs/run-design.md#how-it-runs"]),
+        ruling("d-line", &["src/a.rs#L2"]),
+        ruling("d-make", &["Makefile#L2"]),
         decision(
             json!({"id": "d-new", "summary": "again", "governs": ["src/a.rs::run"],
                         "supersedes": "d-old"}),
@@ -105,29 +110,35 @@ fn the_built_dash_lists_the_records_of_a_part() {
     let (_dash, served) = dash_over(root, state.path());
 
     // (the part, the records naming it, the rest)
-    let cases: [(&str, &[&str], &[&str]); 12] = [
+    let cases: [(&str, &[&str], &[&str]); 17] = [
         (
             "src/a.rs::run",
             &["d-new", "l-both", "d-old"],
-            &["f-line", "d-file"],
+            &["d-line", "f-line", "d-file"],
         ),
         (
             "src/a.rs::Kind",
             &[],
-            &["d-name", "l-both", "d-draw", "f-line", "d-file"],
+            &["d-line", "d-name", "l-both", "d-draw", "f-line", "d-file"],
         ),
         (
             "src/a.rs",
             &["l-both", "f-line", "d-file"],
-            &["d-new", "d-name", "d-draw", "d-old"],
+            &["d-new", "d-line", "d-name", "d-draw", "d-old"],
         ),
         (
             "src",
             &["d-src"],
             &[
-                "d-new", "d-gone", "d-name", "l-both", "d-draw", "d-old", "f-line", "d-file",
+                "d-new", "d-line", "d-gone", "d-name", "l-both", "d-draw", "d-old", "f-line",
+                "d-file",
             ],
         ),
+        ("docs/run-design.md", &[], &["d-section"]),
+        ("docs/run-design.md#how-it-runs", &["d-section"], &[]),
+        ("docs/run-design.md#another", &[], &["d-section"]),
+        ("docs/run-design", &[], &[]),
+        ("Makefile", &[], &["d-make"]),
         ("concept/1/0", &["d-concept"], &[]),
         ("d-file", &["d-of-d"], &[]),
         ("src/gone.rs", &[], &["d-gone"]),
@@ -144,6 +155,24 @@ fn the_built_dash_lists_the_records_of_a_part() {
             .collect();
         assert_eq!(listed(&answer), want, "{id}");
         assert_eq!(answer["total"], want.len(), "{id}");
+    }
+
+    // (the path the memory's list is narrowed to, the records it keeps)
+    let narrowed: [(&str, &[&str]); 4] = [
+        ("docs%2Frun-design.md", &["d-section"]),
+        ("docs", &["d-section"]),
+        (
+            "src%2Fa.rs",
+            &["d-new", "d-line", "d-name", "l-both", "d-draw", "d-file"],
+        ),
+        ("docs%2Frun-design", &[]),
+    ];
+    for (path, kept) in narrowed {
+        let answer = json_at(&served, &format!("/api/console/memory?part={path}"));
+        let ids: Vec<&str> = (answer["records"].as_array().unwrap().iter())
+            .map(|row| row["id"].as_str().unwrap())
+            .collect();
+        assert_eq!(ids, kept, "{path}");
     }
 
     let answer = records_at(&served, "src/a.rs::run", 0);
@@ -165,7 +194,7 @@ fn the_built_dash_lists_the_records_of_a_part() {
                "mark": {"reason": "superseded by d-new", "by": by}, "names_part": true})
     );
     assert_eq!(
-        row(3),
+        row(4),
         json!({"kind": "finding", "id": "f-line", "summary": "slow", "at": null,
                "run": {"kind": "run", "id": "run-1"},
                "mark": {"reason": "recorded before this run", "by": null}, "names_part": false})

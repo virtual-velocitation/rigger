@@ -3292,11 +3292,12 @@ mod line_citation_tests {
         assert_eq!(kept.map(referenced_id), kept);
     }
 
-    /// A PLACE IS WITHIN A PART when it is the part, or is inside it: a definition within its file, a
-    /// method or a field within its type, a file within each folder above it, whatever line it cites. A
-    /// name that only begins as the part's does is another part, a dot after a file's or a folder's name
-    /// begins no field, and a part is within nothing it holds. The part is read as the place is: a line
-    /// it cites and a slash it ends with are no part of its name.
+    /// A PLACE IS WITHIN A PART when it is the part, or is inside it: a definition, a section or a
+    /// rationale line within its file, a method or a field within its type, a file within each folder
+    /// above it, whatever line it cites. A name that only begins as the part's does is another part, a
+    /// dot after a file's or a folder's name begins no field, a `#` counts after a file alone, and a part
+    /// is within nothing it holds. The part is read as the place is: a line it cites and a slash it ends
+    /// with are no part of its name.
     #[test]
     fn a_place_is_within_a_part_it_is_or_is_inside() {
         // (the place a record names, the part, whether it is within it)
@@ -3338,6 +3339,27 @@ mod line_citation_tests {
             ("./src/a.rs", "././src/a.rs", true),
             ("../src/a.rs", "src", false),
             (".src/a.rs", "src", false),
+            // A section of a document and a rationale line are written with `#` after their file.
+            ("docs/d.md#why", "docs/d.md", true),
+            ("docs/d.md#why", "docs", true),
+            ("docs/d.md#Type::new", "docs/d.md", true),
+            ("src/a.rs#L2", "src/a.rs", true),
+            ("./src/a.rs#L2", "src/a.rs:7", true),
+            ("docs/d.md#why", "docs/d.md#why", true),
+            // Only a file has lines, so a line's anchor counts after a name with no extension too.
+            ("Makefile#L2", "Makefile", true),
+            ("Makefile#why", "Makefile", false),
+            ("Makefile#L", "Makefile", false),
+            ("Makefile#L2a", "Makefile", false),
+            ("docs/d.md2#why", "docs/d.md", false),
+            ("docs/d.md#", "docs/d.md", false),
+            ("docs#why", "docs", false),
+            ("src/a.rs::T#why", "src/a.rs::T", false),
+            ("src/a.rs::T#L2", "src/a.rs::T", false),
+            ("docs/d.md#how", "docs/d.md#why", false),
+            ("docs/d.md#why#more", "docs/d.md#why", false),
+            ("docs/d.md#why#L2", "docs/d.md#why", false),
+            ("docs/d.md", "docs/d.md#why", false),
         ];
         for (place, part, within) in cases {
             assert_eq!(is_within(place, part), within, "{place} within {part}");
