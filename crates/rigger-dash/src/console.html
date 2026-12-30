@@ -119,9 +119,12 @@ aside.dock{border-left:1px solid var(--line);background:var(--surface);min-heigh
 .runs td{overflow-wrap:anywhere}
 .runs td+td{white-space:nowrap}
 /* The memory's records: a summary keeps to three lines, and is whole on the record's own page. */
+.runs.records td:first-child{white-space:nowrap}
 .runs.records td:nth-child(2){width:70%;white-space:normal}
+.runs.records td:last-child{min-width:8em;white-space:normal}
 .records a{color:var(--accent)}
 .records .summary{display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:3;overflow:hidden}
+@media (max-width:600px){.runs.records td:nth-child(3){white-space:normal}.runs.records td:last-child{min-width:5em}}
 
 /* ---------- scrubber ---------- */
 footer.scrub{display:grid;grid-template-columns:auto 1fr auto;gap:14px;align-items:center;padding:10px 18px 8px;border-top:1px solid var(--line);background:var(--surface)}
