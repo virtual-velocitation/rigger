@@ -8,7 +8,7 @@
 //! the identical answer wherever it runs (spec 93 Design, "THE PURITY RULE").
 //!
 //! [`fold`] delegates to the SAME authorities `rigger status` and the
-//! dashboard already share for two of its five facts - [`ledger::project`]
+//! dashboard already share for two of its six facts - [`ledger::project`]
 //! for unit statuses, [`blocker::from_state`]/[`blocker::lines`] for the
 //! current-blocker lines (already the one classifier both surfaces render,
 //! spec 19a) - reads the run's open hold (spec 105) from that same projection,
@@ -17,7 +17,8 @@
 //! binary) calls [`fold`] directly and prints its hold's HELD line, its
 //! `statusline` over its table and its dock's needs-you lines,
 //! rather than composing its own copy of any of these five facts - the "CLI's
-//! use of the core" half of this criterion.
+//! use of the core" half of this criterion. The sixth, the [`RunName`] of the run they are of
+//! (spec 308), is the console page's: its header says it.
 
 /// The code lens's map engine (spec 84, criterion 1: "THE MAP LANDS LABELLED" - districts,
 /// semantic zoom, label placement). `core`, like this module itself - see [`map`]'s own doc.
@@ -210,9 +211,18 @@ pub fn statusline(run: &RunState, blockers: &[Blocker], dock: &Dock) -> String {
     format!("{focus} . {landed}/{total} units . {health}")
 }
 
+/// The run a fold is of, as the console page's header names it (spec 308).
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+pub struct RunName {
+    /// Its id as `rigger status` prints it ([`ledger::short_run_id`]).
+    pub id: String,
+    /// The spec it was started from as recorded, empty where its start records none.
+    pub spec: String,
+}
+
 /// The whole console fold (spec 93, criterion 4): unit statuses, the
 /// current-blocker lines, the dock, the statusline and the run's open hold -
-/// everything `rigger status` prints, from one call over one projected
+/// what `rigger status` prints of it - and the run's name, from one call over one projected
 /// [`RunState`]. Pure over a run-stream read plus the configured remediation bound - no
 /// clock, no store, no process.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -224,6 +234,8 @@ pub struct ConsoleState {
     /// The run's open hold (spec 105), [`RunState::hold`] of the same projection: `rigger
     /// status` prints its HELD line from it.
     pub hold: Option<ledger::Hold>,
+    /// The run all of these are of, `None` where none has started.
+    pub run: Option<RunName>,
 }
 
 /// What every reading here of a run-stream read starts from: its current run's events, their
@@ -277,12 +289,17 @@ pub fn fold(
         .iter()
         .map(|(id, u)| (id.clone(), u.status.as_str()))
         .collect();
+    let name = run::current_run_id(&events).map(|id| RunName {
+        id: ledger::short_run_id(&id),
+        spec: run::current_run_spec_path(&events),
+    });
     Ok(ConsoleState {
         units,
         blockers: blocker::lines(&blockers),
         dock,
         statusline,
         hold: run.hold,
+        run: name,
     })
 }
 

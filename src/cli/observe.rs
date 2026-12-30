@@ -471,7 +471,7 @@ fn status_over(
     // `RunStarted` is on the stream, so a legacy or run-less read stays exactly as bare as the
     // statusline below leaves it. Kept as ITS OWN line, separate from the statusline, so the
     // statusline's text - the SAME text a later criterion's `rigger status --line` and the
-    // console page print - never carries a run id the page's own instance selector already
+    // console page print - never carries a run id the page's own header already
     // shows.
     if !run_id.is_empty() {
         println!("run {}", ledger::short_run_id(&run_id));
