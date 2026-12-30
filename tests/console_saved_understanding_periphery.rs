@@ -524,6 +524,72 @@ fn the_built_dash_makes_the_projects_understanding_into_one_file() {
     assert!(after == page, "the served page is as it was");
 }
 
+/// GIVEN a project whose code store cannot be written and whose graph is behind its last commit, WHEN its
+/// dash, started in its folder or in a worktree of it elsewhere, is asked for its understanding, THEN the
+/// file says why the graph is behind with the project's folder by its name, as it does where the worktree
+/// cannot be compared and the code is withheld, and names no place on this machine but the one a record's
+/// words hold.
+#[cfg(feature = "symbols")]
+#[test]
+fn the_built_dash_names_no_place_on_this_machine_where_its_code_store_cannot_be_written() {
+    use crate::console_page::{dash_over, json_at};
+    use common::cli::{build_head, identified_git_project, seed_on_the_run, start_run};
+    use common::fixtures::{commit_tree, write_files};
+    use common::git::relocated_worktree;
+    use common::served::http_probe;
+
+    let project = identified_git_project();
+    let root = project.path().canonicalize().unwrap();
+    let path = root.to_str().unwrap();
+    let folder = root.file_name().unwrap().to_str().unwrap();
+    write_files(&root, &[("src/a.rs", "pub fn f() {}\n")]);
+    start_run(&root, "r1", "specs/1-a.md");
+    let words = format!("see {path}/a.rs");
+    let told = json!({"id": "d-1", "summary": words, "governs": ["src/a.rs"]});
+    seed_on_the_run(&root, decision(told));
+    build_head(&root);
+    let elsewhere = relocated_worktree(&root, "rigger-wt-understanding");
+
+    // A directory where the lock of the store stands, so that no commit after this is written there.
+    let lock = rigger_store::code::Store::new(&root).lock_path();
+    std::fs::remove_file(&lock).unwrap();
+    std::fs::create_dir(&lock).unwrap();
+    write_files(&root, &[("src/b.rs", "pub fn g() {}\n")]);
+    commit_tree(&root);
+
+    let made = |at: &std::path::Path| {
+        let state = tempfile::tempdir().unwrap();
+        let (_dash, served) = dash_over(at, state.path());
+        let raw = http_probe(&served, FILE).unwrap();
+        let file = file_in(raw.as_bytes()).to_string();
+        (json_at(&served, SYSTEM), copy_in(&file), file)
+    };
+    for comparable in [true, false] {
+        if !comparable {
+            std::fs::write(root.join(".git/index"), "not an index").unwrap();
+        }
+        for at in [&root, &elsewhere] {
+            let (system, copy, file) = made(at);
+            let case = format!("comparable: {comparable}, started at {}", at.display());
+            let behind = system["label"]["behind"].as_str().expect(&case);
+            assert!(behind.contains(path), "premise, {case}: {behind}");
+            let label = &copy["answers"][SYSTEM]["label"];
+            assert_eq!(
+                json!([label["worktree"], label["behind"]]),
+                json!([folder, behind.replace(path, folder)]),
+                "{case}"
+            );
+            let withheld = copy["answers"][GROUPS]["code_withheld"].as_str();
+            assert_eq!(withheld.is_some(), !comparable, "{case}: {withheld:?}");
+            // The words stand in each list of the memory and on the record's own page.
+            let places = file.matches(path).count();
+            assert_eq!(places, file.matches(&words).count(), "{case}");
+            assert_eq!(places, 3, "{case}");
+            assert!(!file.contains(elsewhere.to_str().unwrap()), "{case}");
+        }
+    }
+}
+
 /// OPENED WITH NOTHING THERE TO ANSWER IT, whatever zone it is read in and however much later, the file
 /// shows the account of the system and the map as the Knowledge view first draws it, the memory with its
 /// records in force and then its historical ones too, every one of them listed, the page of each, the
@@ -646,6 +712,13 @@ fn an_address_in_a_saved_understanding_opens_there_or_is_named_as_not_in_it() {
             "part",
             lacks("The part of the code src/a.rs::f"),
             moment(0),
+        ),
+        (
+            "#/map/docs/d.md#why",
+            "map",
+            "part",
+            lacks("The part of the code docs/d.md#why"),
+            none(),
         ),
         (
             "#/map/memory/record/no/one",
@@ -828,8 +901,9 @@ fn the_file_reads_as_the_page_did_at_every_address() {
 }
 
 /// WHERE THE FILE'S OWN LINKS LEAD, with the core it holds and no stand-in for it: it opens at the map,
-/// a record of the memory's list opens on its page and the way back leads to the list, and a run of the
-/// list of runs is named as not in the copy, with the way back to that list.
+/// a record of the memory's list opens on its page, a part of the code that page names is named as not in
+/// the copy, and the way back leads to the list, and a run of the list of runs is named as not in the
+/// copy, with the way back to that list.
 #[test]
 fn the_links_of_a_saved_understanding_lead_where_they_did_on_the_page() {
     let drive = over_its_own_core(
@@ -847,6 +921,11 @@ fn the_links_of_a_saved_understanding_lead_where_they_did_on_the_page() {
         await follow("memoryRead", "d-1");
         same([location.hash, texts(by("recordRead")).slice(0, 2), saidBy(["addressHeld"])],
           ["#/map/memory/record/d-1", ["d-1", "d-1 is so"], [null]], "a record");
+        await follow("recordRead", "src/a.rs");
+        same([location.hash, by("record").hidden, by("part").hidden, saidBy(["addressHeld"])],
+          ["#/map/src/a.rs", true, false, ["The part of the code src/a.rs is not in this copy."]], "a part it names");
+        location.hash = "#/map/memory/record/d-1"; await settle();
+        same([by("part").hidden, saidBy(["addressHeld"])], [true, [null]], "the record again");
         await follow("recordBack", "Back to the memory");
         same([location.hash, by("memory").hidden, by("record").hidden], ["#/map/memory", false, true], "back to the memory");
         tab("brief"); await settle();
@@ -902,6 +981,35 @@ fn what_needs_the_dashboard_says_so_in_place_of_its_control() {
     );
     let claim = "the served page draws its controls";
     drive_page("#/map", "UTC", true, &served, claim);
+}
+
+/// NO COMMAND OF THE COPY ACTS OR LEADS TO A MOMENT: over the core the file holds, its palette offers the
+/// seven views, each of which opens, and beside them saving alone, and the page's own keys for the slider
+/// move nothing.
+#[test]
+fn the_palette_of_a_saved_understanding_offers_its_views_and_nothing_that_acts() {
+    let drive = over_its_own_core(&over_the_palette(
+        r##"
+        const VIEWS = [["fleet", "Fleet"], ["theater", "Theater"], ["agents", "Agents"], ["court", "Courtroom"],
+          ["map", "Knowledge"], ["plan", "Plan"], ["brief", "Briefing"]];
+        open();
+        const offered = items().map(function(li){ return li.kids.map(function(k){ return k.textContent; }); });
+        same(offered.filter(function(entry){ return entry[1] !== "save"; }),
+          VIEWS.map(function(view){ return [view[1], "view"]; }), "what it offers beside saving");
+        press("Escape");
+        for (const [i, [id, label]] of VIEWS.entries()) {
+          open();
+          for (let down = 0; down < i; down++) press("ArrowDown");
+          press("Enter"); await settle();
+          for (const pressed of [" ", "ArrowLeft", "End"]) key(pressed);
+          await settle();
+          same([overlay.hidden, shownViews(), location.hash], [true, [id], "#/" + id], label);
+        }
+        same([fetched, source], [[], null], "nothing is asked");
+        "##,
+    ));
+    let claim = "a saved understanding's own core offers its views and nothing that acts";
+    drive_this_page(&file_of(whole()), "", "UTC", false, &drive, claim);
 }
 
 /// WHERE THE ADDRESS OF A NARROWED MEMORY LEADS: to the records in force, every one of them, under the
