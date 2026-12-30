@@ -291,6 +291,7 @@ fn an_address_in_a_copy_opens_there_or_says_what_the_copy_lacks() {
     // the run, and what is said of its view, of what it names and of its moment)
     let run = format!("#/brief/{ID}");
     let run_at = format!("{run}?at=0");
+    let run_escaped = format!("#/brief/{ID_ASKED}");
     let (brief, map) = (Some("brief"), Some("map"));
     let no_view = "No view of this page is named nowhere.";
     let cases = [
@@ -299,6 +300,21 @@ fn an_address_in_a_copy_opens_there_or_says_what_the_copy_lacks() {
         ("#/brief", brief, true, nothing()),
         (&run, brief, true, nothing()),
         (&run_at, brief, true, json!([null, null, moment(0)])),
+        // As a browser gives an address back, wholly escaped, and with an escape that is none.
+        ("#/brief/r%202/%C3%A9&id=r1", brief, true, nothing()),
+        (&run_escaped, brief, true, nothing()),
+        (
+            "#/brief/100%",
+            brief,
+            false,
+            json!([null, lacks("The run 100%"), null]),
+        ),
+        (
+            "#/map/a%20b.rs%3A%3A%3Cc%3E",
+            map,
+            false,
+            json!([null, lacks("The part of the code a b.rs::<c>"), null]),
+        ),
         (
             "#/brief/r9",
             brief,
@@ -404,6 +420,58 @@ fn the_palette_of_a_copy_offers_its_views_and_looks_nothing_up() {
     );
     let claim = "a saved copy's palette offers nothing it cannot do";
     drive_this_page(&file, "#/plan", "UTC", false, &drive, claim);
+}
+
+/// GIVEN a file the built dash made of a run with a piece and an agent on record, WHEN it is opened
+/// with the core it holds and no stand-in for it, THEN that core loads from the file's own bytes, its
+/// palette offers the seven views and no command that leads to a moment, and each entry opens its
+/// view: the run in the Briefing, a sentence in every other.
+#[test]
+fn the_core_a_copy_holds_offers_its_views_alone() {
+    let project = temp_project();
+    let state = tempfile::tempdir().unwrap();
+    let spawned = json!({"id": "u1/implementer#0", "role": "implementer"}).to_string();
+    seed_run_events(
+        project.path(),
+        &[
+            ("RunStarted", r#"{"run":"r1","spec":"specs/1-a.md"}"#),
+            ("DagRecorded", r#"{"units":["u1"]}"#),
+            ("UnitStarted", r#"{"id":"u1"}"#),
+            ("SpawnRequested", &spawned),
+        ],
+    );
+    let (_dash, served) = dash_over(project.path(), state.path());
+    let raw = http_probe(&served, &format!("{FILE}?id=r1")).unwrap();
+    let drive = over_the_palette(
+        r##"
+        same([saidBy(["statusline"]), location.hash], [[null], "#/brief"], "the core loaded");
+        const VIEWS = [["fleet", "Fleet"], ["theater", "Theater"], ["agents", "Agents"], ["court", "Courtroom"],
+          ["map", "Knowledge"], ["plan", "Plan"], ["brief", "Briefing"]];
+        const entries = VIEWS.map(function(view){ return [view[1], "view"]; });
+        open();
+        same(shown(), [picked(entries[0])].concat(entries.slice(1)), "what it offers");
+        press("Escape");
+        for (const [i, [id, label]] of VIEWS.entries()) {
+          open();
+          for (let down = 0; down < i; down++) press("ArrowDown");
+          press("Enter"); await settle();
+          same([overlay.hidden, shownViews()], [true, [id]], label);
+          if (id === "brief") same([texts(el("openHeading"))[0], rows("feedLines").length], ["specs/1-a.md", 4], "the run");
+          else same(failures(id), ["The " + label + " view needs the dashboard."], "in " + id);
+        }
+        same([fetched, source], [[], null], "nothing is asked");
+        "##,
+    );
+    // The stand-in core steps aside for node's own, which takes turns of the event loop to answer.
+    let real = format!(
+        r##"
+        WebAssembly.instantiate = globalThis.WebAssembly.instantiate;
+        const turn = process.mainModule.require("timers").setImmediate;
+        for (let i = 0; i < 10000 && location.hash === ""; i++) await new Promise(function(done){{ turn(done); }});
+        {drive}"##
+    );
+    let claim = "a saved copy's own core offers its views and nothing that acts";
+    drive_this_page(file_in(raw.as_bytes()), "", "UTC", false, &real, claim);
 }
 
 /// NOTHING IN A COPY READS AS HAPPENING NOW: the list of what needs a person, the health lights, the

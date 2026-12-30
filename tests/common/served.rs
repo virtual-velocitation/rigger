@@ -834,6 +834,8 @@ pub fn run_page_harness(page: &str, harness_src: &str) -> (bool, String, String)
     std::fs::write(&script_path, script).expect("write the served page script");
 
     let out = Command::new("node")
+        // Without it a wasm memory reserves more address space than the test runner's cap allows.
+        .arg("--disable-wasm-trap-handler")
         .arg(&harness_path)
         .arg(&script_path)
         .output()
