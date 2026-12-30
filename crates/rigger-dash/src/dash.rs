@@ -16,8 +16,9 @@
 //!     no new dependency at all. Every request is answered one at a time on the accept
 //!     loop's own thread, with TWO exceptions: `GET /api/console/stream` (spec 94, criterion
 //!     2) is a long-lived `text/event-stream` connection a console tab holds open for as long
-//!     as it is open, and `GET /api/console/run/file` (spec 305) makes a whole run into one
-//!     file, however long that run is. `handle_conn` hands each to its own plain
+//!     as it is open, and `GET /api/console/run/file` (spec 305) and
+//!     `GET /api/console/understanding/file` (spec 306) each make one file of a whole run or of
+//!     the project's understanding, however large. `handle_conn` hands each to its own plain
 //!     `std::thread` (never an async task - the hard line above is unaffected) and returns
 //!     immediately, so the accept loop keeps answering every other request - including a
 //!     second open stream - without waiting on it.
@@ -120,7 +121,7 @@ const CONSOLE_PAGE: &str = include_str!("console.html");
 /// The token in [`CONSOLE_PAGE`] that [`CONSOLE_VIEWS`] take the place of.
 const CONSOLE_VIEWS_PLACEHOLDER: &str = "__CONSOLE_VIEWS__";
 
-/// The token in [`CONSOLE_PAGE`] that stands for the saved run the page holds ([`saved_copy`]), on the
+/// The token in [`CONSOLE_PAGE`] that stands for the saved copy the page holds ([`saved_copy`]), on the
 /// right of a JS assignment: `null` in the page the dash serves.
 const CONSOLE_COPY_PLACEHOLDER: &str = "__CONSOLE_COPY__";
 
@@ -129,6 +130,18 @@ const RUN_ROUTE: &str = "/api/console/run";
 const RUN_ACCOUNT_ROUTE: &str = "/api/console/run/account";
 const RUN_STORY_ROUTE: &str = "/api/console/run/story";
 const RUN_FEED_ROUTE: &str = "/api/console/run/feed";
+
+/// The routes that answer about the project, a saved copy of whose understanding holds each answer under
+/// what the page asks for it.
+const RUNS_ROUTE: &str = "/api/console/runs";
+const OWED_ROUTE: &str = "/api/console/owed";
+const SYSTEM_ROUTE: &str = "/api/console/system";
+const MEMORY_ROUTE: &str = "/api/console/memory";
+const RECORD_ROUTE: &str = "/api/console/memory/record";
+
+/// What the Knowledge view asks for its map as it first draws it: read by code, tests left out and no
+/// group opened.
+const FIRST_GROUPS: &str = "/api/console/groups?lens=code&tests=exclude";
 
 /// Where the page asks for its fonts, each a suffix of [`CONSOLE_FONTS`].
 const CONSOLE_FONTS_ROUTE: &str = "/console/fonts/";
@@ -1911,19 +1924,42 @@ impl RecordView {
         let all = memory.memory();
         let held: HashSet<String> = all.iter().map(|r| r.peer.id.clone()).collect();
         let records: Vec<Remembered> = all.into_iter().filter(|r| r.peer.id == id).collect();
-        let mut asked: Vec<String> = Vec::new();
-        for place in records.iter().flat_map(places_of) {
-            let place = referenced_id(place);
-            if !held.contains(place) && !asked.iter().any(|asked| asked == place) {
-                asked.push(place.to_string());
-            }
+        let asked = places_to_tell(&records, &held);
+        let stand = standings_of(&asked, places)
+            .unwrap_or_else(|why| vec![Standing::Untold { why }; asked.len()]);
+        let stand = asked.into_iter().zip(stand).collect();
+        Self::told(memory, &held, &stand, id.to_string(), records)
+    }
+
+    /// The records of every id `memory` holds, each as [`Self::of`] answers them. `places` is asked once
+    /// for all of them; where it cannot tell, why is the answer.
+    fn of_each(
+        memory: &Sidecar,
+        places: impl FnOnce(&[String]) -> Result<Vec<Standing>, String>,
+    ) -> Result<Vec<Self>, String> {
+        let all = memory.memory();
+        let held: HashSet<String> = all.iter().map(|r| r.peer.id.clone()).collect();
+        let asked = places_to_tell(&all, &held);
+        let stand = standings_of(&asked, places)?;
+        let stand = asked.into_iter().zip(stand).collect();
+        let mut of_id: BTreeMap<String, Vec<Remembered>> = BTreeMap::new();
+        for record in all {
+            let of_its_id = of_id.entry(record.peer.id.clone()).or_default();
+            of_its_id.push(record);
         }
-        let stand = match asked.is_empty() {
-            true => Ok(Vec::new()),
-            false => places(&asked),
-        };
-        let stand = stand.unwrap_or_else(|why| vec![Standing::Untold { why }; asked.len()]);
-        let stand: HashMap<String, Standing> = asked.into_iter().zip(stand).collect();
+        let told = |(id, records)| Self::told(memory, &held, &stand, id, records);
+        Ok(of_id.into_iter().map(told).collect())
+    }
+
+    /// `records`, those of `memory` whose id is `id`: `held` are the ids it holds, and `stand` says where
+    /// each place they name that is none of those stands in the code.
+    fn told(
+        memory: &Sidecar,
+        held: &HashSet<String>,
+        stand: &HashMap<String, Standing>,
+        id: String,
+        records: Vec<Remembered>,
+    ) -> Self {
         let refer = |id: String| RecordRefView {
             listed: held.contains(&id),
             id,
@@ -1948,9 +1984,30 @@ impl RecordView {
             }
         };
         RecordView {
-            id: id.to_string(),
+            id,
             records: records.into_iter().map(recorded).collect(),
         }
+    }
+}
+
+/// The ids `records` name as places that are none of `held`, the ids of the memory's records, each once.
+fn places_to_tell(records: &[Remembered], held: &HashSet<String>) -> Vec<String> {
+    let mut named = HashSet::new();
+    (records.iter().flat_map(places_of))
+        .map(referenced_id)
+        .filter(|place| !held.contains(*place) && named.insert(*place))
+        .map(str::to_string)
+        .collect()
+}
+
+/// Where `asked` stand, as `places` says, which is not asked where there is none.
+fn standings_of(
+    asked: &[String],
+    places: impl FnOnce(&[String]) -> Result<Vec<Standing>, String>,
+) -> Result<Vec<Standing>, String> {
+    match asked.is_empty() {
+        true => Ok(Vec::new()),
+        false => places(asked),
     }
 }
 
@@ -3687,12 +3744,12 @@ pub fn console_page() -> String {
     console_page_unfilled().replacen(CONSOLE_COPY_PLACEHOLDER, "null", 1)
 }
 
-/// The run `id`, read as `run`, as one file (spec 305): [`console_page`] with its core, its fonts and
-/// the answers of the run's routes inside it, which says it is of `project` and was saved at `saved`.
+/// The run `id`, read as `run`, as one file (spec 305): the answers of the run's routes, saved
+/// ([`saved_copy`]) as of `project` at `saved`.
 /// An earlier run whose archive could not be read is not saved: `Err` is why it could not. The latest
 /// run lacks nothing for want of the archive ([`OpenedRun::may_hold_more`]), and why that could not be
 /// read names where the project is on disk, so the file holds that it was.
-fn saved_copy(
+fn saved_run(
     mut run: OpenedRun,
     id: &str,
     project: &str,
@@ -3704,17 +3761,77 @@ fn saved_copy(
     if let Archive::Unreadable { .. } = run.archive {
         run.archive = Archive::Read;
     }
+    let answers = serde_json::json!({
+        RUN_ROUTE: OpenedRunView::of(&run),
+        RUN_ACCOUNT_ROUTE: AccountView::of(&run),
+        RUN_STORY_ROUTE: RunStoryView::of(&run),
+        RUN_FEED_ROUTE: FeedView::whole(&run),
+    });
+    Ok(saved_copy(Some(id), project, saved, answers))
+}
+
+/// The understanding of `project` as one file (spec 306), as the dash's providers of the whole graph, the
+/// runs, what is owed, the memory and where places stand in the code read it, each of them once: what the
+/// page asks of each part, saved ([`saved_copy`]) under the address it asks for it, its escapes undone.
+/// Each list of the memory is whole, not cut as the page asks for it. A part that cannot be read is why
+/// there is no file, in the answer its own route gives.
+fn understanding_file(
+    graph: impl FnOnce(Option<&str>, Tests, f64) -> GraphRead,
+    runs: impl FnOnce() -> Result<RunsView, String>,
+    owed: impl FnOnce() -> Result<OwedView, String>,
+    memory: impl FnOnce() -> Result<Sidecar, String>,
+    places: impl FnOnce(&[String]) -> Result<Vec<Standing>, String>,
+    project: &str,
+) -> Result<String, Response> {
+    let unread = |e: String| Response::store_unread(&e);
+    let why = |why: String| Response::text(500, &why);
+    let (system, groups) = {
+        let read = graph(None, Tests::Exclude, request_resolution(FIRST_GROUPS));
+        let groups = GroupsView::of(FIRST_GROUPS, &read).map_err(why)?;
+        (SystemView::of(&read), groups)
+    };
+    let mut runs = runs().map_err(unread)?;
+    // The reason names where the project is on disk.
+    if let Archive::Unreadable { reason } = &mut runs.archive {
+        reason.clear();
+    }
+    let owed = owed().map_err(unread)?;
+    let memory = memory().map_err(unread)?;
+    let mut answers = serde_json::json!({
+        SYSTEM_ROUTE: system,
+        FIRST_GROUPS: groups,
+        RUNS_ROUTE: runs,
+        OWED_ROUTE: owed,
+    });
+    for list in ["", "?historical=yes"].map(|asked| format!("{MEMORY_ROUTE}{asked}")) {
+        let whole = MemoryAsked {
+            shown: usize::MAX,
+            ..MemoryAsked::of(&list)
+        };
+        answers[list] = serde_json::json!(MemoryView::of(&memory, &whole));
+    }
+    for record in RecordView::of_each(&memory, places).map_err(why)? {
+        let asked = format!("{RECORD_ROUTE}?id={}", record.id);
+        answers[asked] = serde_json::json!(record);
+    }
+    Ok(saved_copy(None, project, SystemTime::now(), answers))
+}
+
+/// [`console_page`] as one file that opens with no server: its core, its fonts and `answers`, what the
+/// page finds in the place of asking for it, inside it. It says it is of `project`, of its run `run` or
+/// with none of its understanding, and was saved at `saved`.
+fn saved_copy(
+    run: Option<&str>,
+    project: &str,
+    saved: SystemTime,
+    answers: serde_json::Value,
+) -> String {
     let copy = serde_json::json!({
         "project": project,
-        "run": id,
+        "run": run,
         "saved": unix_seconds(saved),
         "core": base64(CONSOLE_CORE_WASM),
-        "answers": {
-            RUN_ROUTE: OpenedRunView::of(&run),
-            RUN_ACCOUNT_ROUTE: AccountView::of(&run),
-            RUN_STORY_ROUTE: RunStoryView::of(&run),
-            RUN_FEED_ROUTE: FeedView::whole(&run),
-        },
+        "answers": answers,
     });
     let mut page = console_page_unfilled();
     for (name, content_type, bytes) in CONSOLE_FONTS {
@@ -3722,11 +3839,11 @@ fn saved_copy(
         page = page.replace(&format!("url(\"{CONSOLE_FONTS_ROUTE}{name}\")"), &inside);
     }
     // Last, so nothing a record says is taken for a part of the page.
-    Ok(page.replacen(
+    page.replacen(
         CONSOLE_COPY_PLACEHOLDER,
         &escape_for_script(&copy.to_string()),
         1,
-    ))
+    )
 }
 
 /// `bytes` in base64 (RFC 4648), padded, as a `data:` address and the page's `atob` read it.
@@ -4448,24 +4565,28 @@ enum GroupsRead {
     One(OpenGroup),
 }
 
-/// The answer to `target`, a request for the code as groups, over the whole-graph read `read`: the
-/// groups of the reading its `lens=` names ([`code_groups`]), or the one its `group=` names, opened
-/// ([`open_group`]). A graph that was not read answers why, never as a graph with no group.
-fn groups_route(target: &str, read: &GraphRead) -> Response {
-    let code_withheld = match &read.label {
-        Some(GraphLabel::Unread(why)) => return Response::text(500, why),
-        Some(GraphLabel::Read(label)) if label.compared.withholds_code() => Some(label.to_string()),
-        _ => None,
-    };
-    let (graph, lens) = (&read.graph, request_lens(target));
-    Response::listed(Ok(GroupsView {
-        read: match query_param(target, "group").map(percent_decode) {
-            Some(key) => GroupsRead::One(open_group(graph, &key, &lens)),
-            None => GroupsRead::All(code_groups(graph, &lens)),
-        },
-        tests_hidden: read.tests_hidden,
-        code_withheld,
-    }))
+impl GroupsView {
+    /// What `read`, a whole-graph read, holds of what `target`, a request for the code as groups, asks:
+    /// the groups of the reading its `lens=` names ([`code_groups`]), or the one its `group=` names,
+    /// opened ([`open_group`]). A graph that was not read answers why, never as a graph with no group.
+    fn of(target: &str, read: &GraphRead) -> Result<Self, String> {
+        let code_withheld = match &read.label {
+            Some(GraphLabel::Unread(why)) => return Err(why.clone()),
+            Some(GraphLabel::Read(label)) if label.compared.withholds_code() => {
+                Some(label.to_string())
+            }
+            _ => None,
+        };
+        let (graph, lens) = (&read.graph, request_lens(target));
+        Ok(GroupsView {
+            read: match query_param(target, "group").map(percent_decode) {
+                Some(key) => GroupsRead::One(open_group(graph, &key, &lens)),
+                None => GroupsRead::All(code_groups(graph, &lens)),
+            },
+            tests_hidden: read.tests_hidden,
+            code_withheld,
+        })
+    }
 }
 
 /// The `tests` filter a request names: `exclude` when it carries none, else the one
@@ -4514,7 +4635,7 @@ fn run_file(
     project: &str,
 ) -> Response {
     of_run(target, run_provider, |id, run| {
-        match saved_copy(run, id, project, SystemTime::now()) {
+        match saved_run(run, id, project, SystemTime::now()) {
             Ok(file) => Response::rendered(200, HTML_CONTENT_TYPE, file),
             Err(e) => Response::store_unread(&e),
         }
@@ -4626,11 +4747,11 @@ fn report_error(
 /// run's work is merged into its base, and `graph_provider` opens the projection and reads
 /// the whole graph LAZILY, consulted ONLY on a `/api/graph` request and on one for the console's
 /// groups or its line about the whole system (`/api/console/groups` and `/api/console/system`,
-/// spec 303). So no poll but the state
+/// spec 303), and for the project's understanding as one file (below). So no poll but the state
 /// poll reads a graph, and none reads the whole one.
 ///
-/// One connection at a time, synchronously, but for the console's stream and a run made into one
-/// file, each on a thread of its own: loopback single-operator traffic needs no more
+/// One connection at a time, synchronously, but for the console's stream, a run made into one file
+/// and the project's understanding made into one, each on a thread of its own: loopback single-operator traffic needs no more
 /// concurrency, and a serial loop keeps the sqlite reads and the whole server free of any
 /// async runtime. Only the `/api/*` paths consult a provider; the static page and the
 /// method/not-found guards need no store read, so the page still serves before a run has
@@ -4659,6 +4780,10 @@ fn report_error(
 /// records (`/api/console/part/records`) and on one for the records of an id (`/api/console/memory/record`). `places_provider` says
 /// where each of the ids it is handed stands in that project's code as it is now (spec 304), or why
 /// none can be told, consulted ONLY on that last request.
+///
+/// `/api/console/understanding/file` makes that project's understanding into one file (spec 306), which
+/// says it is of `project` too, and consults `graph_provider`, `runs_provider`, `owed_provider`,
+/// `memory_provider` and `places_provider` beside the requests above, each once.
 ///
 /// `run_branch` answers a run's branch from the repository root its inputs were read at
 /// ([`DashInputs`]' last element) and its events (the first). A route that reads the branch -
@@ -4691,27 +4816,33 @@ where
     F: Fn(Option<&str>) -> Result<DashInputs, String> + Send + Sync + 'static,
     S: Fn(Option<&str>, &[Event]) -> GraphRead,
     M: Fn(Option<&str>, &[Event], &str) -> bool,
-    G: Fn(Option<&str>, Tests, f64) -> R,
+    G: Fn(Option<&str>, Tests, f64) -> R + Send + Sync + 'static,
     R: Into<GraphRead>,
     H: Fn() -> Vec<InstanceView>,
-    L: Fn() -> Result<RunsView, String>,
-    O: Fn() -> Result<OwedView, String>,
+    L: Fn() -> Result<RunsView, String> + Send + Sync + 'static,
+    O: Fn() -> Result<OwedView, String> + Send + Sync + 'static,
     P: Fn(&str) -> Result<Option<OpenedRun>, String> + Send + Sync + 'static,
     W: Fn() -> Result<WorkflowView, String>,
     D: Fn(&[String]) -> Result<Parts, String>,
     K: Fn(&str) -> Result<Found, String>,
-    E: Fn() -> Result<Sidecar, String>,
-    A: Fn(&[String]) -> Result<Vec<Standing>, String>,
+    E: Fn() -> Result<Sidecar, String> + Send + Sync + 'static,
+    A: Fn(&[String]) -> Result<Vec<Standing>, String> + Send + Sync + 'static,
     I: Fn(Option<&str>, &[String], Direction, i64, &str, Tests) -> C,
     C: Into<CallsRead>,
     B: Fn(Option<&str>, &[Event]) -> String,
 {
     announce_serving(&mut io::stderr().lock(), listener.local_addr()?)?;
-    // Shared so THE STREAM (spec 94 c2) and a run made into one file (spec 305) can each clone a
-    // handle onto its own thread per connection (`d-u94c2-stream-threading`) without cloning `F`
-    // or `P` itself, which is not generally `Clone` - see `handle_conn`'s own doc.
+    // Shared so THE STREAM (spec 94 c2), a run made into one file (spec 305) and the project's
+    // understanding made into one (spec 306) can each clone a handle onto its own thread per
+    // connection (`d-u94c2-stream-threading`) without cloning a provider itself, which is not
+    // generally `Clone` - see `handle_conn`'s own doc.
     let provider = Arc::new(provider);
     let run_provider = Arc::new(run_provider);
+    let graph_provider = Arc::new(graph_provider);
+    let runs_provider = Arc::new(runs_provider);
+    let owed_provider = Arc::new(owed_provider);
+    let memory_provider = Arc::new(memory_provider);
+    let places_provider = Arc::new(places_provider);
     for stream in listener.incoming() {
         match stream {
             Ok(s) => {
@@ -4772,7 +4903,8 @@ fn is_loopback_host(value: &str) -> bool {
 /// a `/api/graph` request opens the whole-graph projection through `graph_provider`, so the state
 /// poll never rides a whole-graph read, and reads `provider` only for a unit seed it re-points. A
 /// request for the console's groups, or for its line about the whole system (`/api/console/system`), opens it too,
-/// and nothing else.
+/// and nothing else. A request for the project's understanding as one file opens it once, on a thread
+/// of its own ([`understanding_file`]).
 ///
 /// Which STORE the run/graph providers read is chosen HERE from the request's `?instance=<id>`
 /// selector (spec 50, criterion 3): present, they open that registered instance's stores;
@@ -4787,7 +4919,8 @@ fn is_loopback_host(value: &str) -> bool {
 /// before `provider` is consulted: the lists of the dash's own project's runs and of what is owed across
 /// them, one of those runs, that project's workflow, the parts of its code that words name, one part of
 /// its code, its memory, the records of one part, the records of one id, and its code as groups,
-/// whatever instance the request names.
+/// whatever instance the request names. So is `/api/console/understanding/file`, from the providers
+/// [`serve_on`] names.
 ///
 /// `run_branch` is called once, for `/api/state`, over the root and the run events the one
 /// `provider` call answered ([`serve_on`]). That route, and any later one acting on the branch,
@@ -4799,17 +4932,17 @@ fn handle_conn<F, S, M, G, R, H, L, O, P, W, D, K, E, A, I, C, B>(
     provider: &Arc<F>,
     state_graph_provider: &S,
     merged_provider: &M,
-    graph_provider: &G,
+    graph_provider: &Arc<G>,
     calls_provider: &I,
     instances_provider: &H,
-    runs_provider: &L,
-    owed_provider: &O,
+    runs_provider: &Arc<L>,
+    owed_provider: &Arc<O>,
     run_provider: &Arc<P>,
     workflow_provider: &W,
     words_provider: &D,
     part_provider: &K,
-    memory_provider: &E,
-    places_provider: &A,
+    memory_provider: &Arc<E>,
+    places_provider: &Arc<A>,
     configured_max_retries: u32,
     run_branch: B,
     base: &str,
@@ -4819,17 +4952,17 @@ where
     F: Fn(Option<&str>) -> Result<DashInputs, String> + Send + Sync + 'static,
     S: Fn(Option<&str>, &[Event]) -> GraphRead,
     M: Fn(Option<&str>, &[Event], &str) -> bool,
-    G: Fn(Option<&str>, Tests, f64) -> R,
+    G: Fn(Option<&str>, Tests, f64) -> R + Send + Sync + 'static,
     R: Into<GraphRead>,
     H: Fn() -> Vec<InstanceView>,
-    L: Fn() -> Result<RunsView, String>,
-    O: Fn() -> Result<OwedView, String>,
+    L: Fn() -> Result<RunsView, String> + Send + Sync + 'static,
+    O: Fn() -> Result<OwedView, String> + Send + Sync + 'static,
     P: Fn(&str) -> Result<Option<OpenedRun>, String> + Send + Sync + 'static,
     W: Fn() -> Result<WorkflowView, String>,
     D: Fn(&[String]) -> Result<Parts, String>,
     K: Fn(&str) -> Result<Found, String>,
-    E: Fn() -> Result<Sidecar, String>,
-    A: Fn(&[String]) -> Result<Vec<Standing>, String>,
+    E: Fn() -> Result<Sidecar, String> + Send + Sync + 'static,
+    A: Fn(&[String]) -> Result<Vec<Standing>, String> + Send + Sync + 'static,
     I: Fn(Option<&str>, &[String], Direction, i64, &str, Tests) -> C,
     C: Into<CallsRead>,
     B: Fn(Option<&str>, &[Event]) -> String,
@@ -4937,13 +5070,44 @@ where
             });
             return Ok(());
         }
+        // THE PROJECT'S UNDERSTANDING AS ONE FILE (spec 306), on a thread of its own likewise.
+        if method == "GET" && path == "/api/console/understanding/file" {
+            let (graph, runs) = (Arc::clone(graph_provider), Arc::clone(runs_provider));
+            let (owed, memory) = (Arc::clone(owed_provider), Arc::clone(memory_provider));
+            let places = Arc::clone(places_provider);
+            let project = project.to_string();
+            std::thread::spawn(move || {
+                let graph = |instance: Option<&str>, tests, resolution| {
+                    graph(instance, tests, resolution).into()
+                };
+                let made = understanding_file(
+                    graph,
+                    runs.as_ref(),
+                    owed.as_ref(),
+                    memory.as_ref(),
+                    places.as_ref(),
+                    &project,
+                );
+                let file = made.map_or_else(
+                    |refused| refused,
+                    |file| Response::rendered(200, HTML_CONTENT_TYPE, file),
+                );
+                if let Err(e) = file.write_to(&mut stream) {
+                    whole_line::on_stderr(|err| report_error(err, "connection", &e));
+                }
+            });
+            return Ok(());
+        }
     }
 
     // Every other path reads through the plain `&F` the pre-existing dispatch below always
     // expected - shadowed here so that body stays byte-identical to before this criterion - and
-    // through the plain `&P` likewise.
+    // through each other plain provider likewise.
     let provider = provider.as_ref();
     let run_provider = run_provider.as_ref();
+    let (graph_provider, runs_provider) = (graph_provider.as_ref(), runs_provider.as_ref());
+    let (owed_provider, memory_provider) = (owed_provider.as_ref(), memory_provider.as_ref());
+    let places_provider = places_provider.as_ref();
     // The graph a whole-graph read drew, freed once the answer is written and its connection
     // closed, so the answer never waits on the freeing. It is freed here, before the next
     // connection is read, not on a thread of its own: a freeing beside the next read contends
@@ -4974,12 +5138,12 @@ where
                     base,
                     &instances,
                 )
-            } else if method == "GET" && path == "/api/console/runs" {
+            } else if method == "GET" && path == RUNS_ROUTE {
                 // Every run of the project, answered before the arm below reads the current one.
                 Response::listed(runs_provider())
-            } else if method == "GET" && path == "/api/console/owed" {
+            } else if method == "GET" && path == OWED_ROUTE {
                 Response::listed(owed_provider())
-            } else if method == "GET" && path == "/api/console/system" {
+            } else if method == "GET" && path == SYSTEM_ROUTE {
                 let resolution = rigger_domain::community::DEFAULT_RESOLUTION;
                 let read: GraphRead = graph_provider(instance, Tests::Exclude, resolution).into();
                 let answer = Response::listed(Ok(SystemView::of(&read)));
@@ -4999,10 +5163,10 @@ where
                         PartRecordView::listed(&memory, &id, shown.unwrap_or_default())
                     }),
                 )
-            } else if method == "GET" && path == "/api/console/memory" {
+            } else if method == "GET" && path == MEMORY_ROUTE {
                 let asked = MemoryAsked::of(&target);
                 Response::listed(memory_provider().map(|memory| MemoryView::of(&memory, &asked)))
-            } else if method == "GET" && path == "/api/console/memory/record" {
+            } else if method == "GET" && path == RECORD_ROUTE {
                 let id = query_param(&target, "id").map(percent_decode);
                 let id = id.unwrap_or_default();
                 let read = memory_provider();
@@ -5020,7 +5184,7 @@ where
                     Ok(tests) => {
                         let read: GraphRead =
                             graph_provider(None, tests, request_resolution(&target)).into();
-                        let answer = groups_route(&target, &read);
+                        let answer = Response::json_or_why(GroupsView::of(&target, &read));
                         drawn = read.graph;
                         answer
                     }
@@ -12225,17 +12389,17 @@ mod tests {
                 &provider,
                 &no_state_graph,
                 &unmerged,
-                &graph_provider,
+                &Arc::new(graph_provider),
                 &calls_provider,
                 &instances_provider,
-                &runs_unread,
-                &owed_unread,
+                &Arc::new(runs_unread),
+                &Arc::new(owed_unread),
                 &Arc::new(run_unread),
                 &workflow_unread,
                 &words_unread,
                 &part_unread,
-                &memory_unread,
-                &places_unread,
+                &Arc::new(memory_unread),
+                &Arc::new(places_unread),
                 3,
                 |_, _| "rigger-run".to_string(),
                 "origin/main",
@@ -12674,17 +12838,17 @@ mod tests {
                 &provider,
                 &no_state_graph,
                 &unmerged,
-                &graph_provider,
+                &Arc::new(graph_provider),
                 &calls_provider,
                 &instances_provider,
-                &runs_unread,
-                &owed_unread,
+                &Arc::new(runs_unread),
+                &Arc::new(owed_unread),
                 &Arc::new(run_unread),
                 &workflow_unread,
                 &words_unread,
                 &part_unread,
-                &memory_unread,
-                &places_unread,
+                &Arc::new(memory_unread),
+                &Arc::new(places_unread),
                 3,
                 |_, _| "rigger-run".to_string(),
                 "origin/main",
@@ -12774,17 +12938,17 @@ mod tests {
                     &provider,
                     &no_state_graph,
                     &unmerged,
-                    &graph_provider,
+                    &Arc::new(graph_provider),
                     &calls_provider,
                     &instances_provider,
-                    &runs_unread,
-                    &owed_unread,
+                    &Arc::new(runs_unread),
+                    &Arc::new(owed_unread),
                     &Arc::new(run_unread),
                     &workflow_unread,
                     &words_unread,
                     &part_unread,
-                    &memory_unread,
-                    &places_unread,
+                    &Arc::new(memory_unread),
+                    &Arc::new(places_unread),
                     3,
                     |_, _| "rigger-run".to_string(),
                     "origin/main",
@@ -12923,17 +13087,17 @@ mod tests {
                     &provider,
                     &no_state_graph,
                     &unmerged,
-                    &graph_provider,
+                    &Arc::new(graph_provider),
                     &calls_provider,
                     &Vec::new,
-                    &runs_unread,
-                    &owed_unread,
+                    &Arc::new(runs_unread),
+                    &Arc::new(owed_unread),
                     &Arc::new(run_unread),
                     &workflow_unread,
                     &words_unread,
                     &part_unread,
-                    &memory_unread,
-                    &places_unread,
+                    &Arc::new(memory_unread),
+                    &Arc::new(places_unread),
                     3,
                     |_, _| "rigger-run".to_string(),
                     "origin/main",
@@ -13038,17 +13202,17 @@ mod tests {
                     &provider,
                     &state_graph,
                     &unmerged,
-                    &graph_provider,
+                    &Arc::new(graph_provider),
                     &calls_provider,
                     &Vec::new,
-                    &runs_unread,
-                    &owed_unread,
+                    &Arc::new(runs_unread),
+                    &Arc::new(owed_unread),
                     &Arc::new(run_unread),
                     &workflow_unread,
                     &words_unread,
                     &part_unread,
-                    &memory_unread,
-                    &places_unread,
+                    &Arc::new(memory_unread),
+                    &Arc::new(places_unread),
                     3,
                     |_, _| "rigger-run".to_string(),
                     "origin/main",
@@ -13144,17 +13308,17 @@ mod tests {
                     &provider,
                     &no_state_graph,
                     &unmerged,
-                    &graph_provider,
+                    &Arc::new(graph_provider),
                     &calls_provider,
                     &Vec::new,
-                    &runs_unread,
-                    &owed_unread,
+                    &Arc::new(runs_unread),
+                    &Arc::new(owed_unread),
                     &Arc::new(run_unread),
                     &workflow_unread,
                     &words_unread,
                     &part_unread,
-                    &memory_unread,
-                    &places_unread,
+                    &Arc::new(memory_unread),
+                    &Arc::new(places_unread),
                     3,
                     |_, _| "rigger-run".to_string(),
                     "origin/main",
@@ -13244,17 +13408,17 @@ mod tests {
                 &provider,
                 &no_state_graph,
                 &unmerged,
-                &graph_provider,
+                &Arc::new(graph_provider),
                 &calls_provider,
                 &instances_provider,
-                &runs_unread,
-                &owed_unread,
+                &Arc::new(runs_unread),
+                &Arc::new(owed_unread),
                 &Arc::new(run_unread),
                 &workflow_unread,
                 &words_unread,
                 &part_unread,
-                &memory_unread,
-                &places_unread,
+                &Arc::new(memory_unread),
+                &Arc::new(places_unread),
                 3,
                 |_, _| "rigger-run".to_string(),
                 "origin/main",
@@ -13318,6 +13482,7 @@ mod tests {
                 edges: Vec::new(),
             }
         };
+        let graph_provider = Arc::new(graph_provider);
 
         // A call view is not exercised here (no request carries `view=calls`), so the calls
         // provider must never be consulted; a plain empty walk keeps the wiring complete.
@@ -13344,14 +13509,14 @@ mod tests {
                     &graph_provider,
                     &calls_provider,
                     &instances_provider,
-                    &runs_unread,
-                    &owed_unread,
+                    &Arc::new(runs_unread),
+                    &Arc::new(owed_unread),
                     &Arc::new(run_unread),
                     &workflow_unread,
                     &words_unread,
                     &part_unread,
-                    &memory_unread,
-                    &places_unread,
+                    &Arc::new(memory_unread),
+                    &Arc::new(places_unread),
                     3,
                     |_, _| "rigger-run".to_string(),
                     "origin/main",
@@ -13488,17 +13653,17 @@ mod tests {
                         &provider,
                         &state_graph,
                         &unmerged,
-                        &graph_provider,
+                        &Arc::new(graph_provider),
                         &calls_provider,
                         &instances_provider,
-                        &runs_unread,
-                        &owed_unread,
+                        &Arc::new(runs_unread),
+                        &Arc::new(owed_unread),
                         &Arc::new(run_unread),
                         &workflow_unread,
                         &words_unread,
                         &part_unread,
-                        &memory_unread,
-                        &places_unread,
+                        &Arc::new(memory_unread),
+                        &Arc::new(places_unread),
                         3,
                         |_, _| "rigger-run".to_string(),
                         "origin/main",
@@ -13571,17 +13736,17 @@ mod tests {
             &provider,
             &state_graph,
             &unmerged,
-            &graph_provider,
+            &Arc::new(graph_provider),
             &calls_provider,
             &Vec::new,
-            &runs_unread,
-            &owed_unread,
+            &Arc::new(runs_unread),
+            &Arc::new(owed_unread),
             &Arc::new(run_unread),
             &workflow_unread,
             &words_unread,
             &part_unread,
-            &memory_unread,
-            &places_unread,
+            &Arc::new(memory_unread),
+            &Arc::new(places_unread),
             3,
             |_, _| "rigger-run".to_string(),
             "origin/main",

@@ -195,10 +195,12 @@ footer.scrub{display:grid;grid-template-columns:auto 1fr auto;gap:14px;align-ite
 @media (prefers-reduced-motion: reduce){*{animation:none!important;transition:none!important}}
 </style>
 <script>
-// THE SAVED RUN (spec 305) this page is a copy of, null in the page the dash serves: the `project`
-// it is of, the `run`'s id, when it was `saved` in seconds after the epoch, the console's `core` in
-// base64, and what the dash answered of that run, in `answers`, each under the path of its address.
-// The feed there is whole, and each line of it that is cut has all its `words`.
+// WHAT THIS PAGE IS A SAVED COPY OF, null in the page the dash serves: the `project` it is of, the id
+// of the `run` it is of (spec 305), null in a copy of the project's understanding (spec 306), when it
+// was `saved` in seconds after the epoch, the console's `core` in base64, and what the dash answered,
+// in `answers`: of a run each under the path of its address, the feed whole and each line of it that is
+// cut with all its `words`; of the understanding each under the whole address, its escapes undone, the
+// lists of the memory whole.
 var COPY = __CONSOLE_COPY__;
 // A view's script is one call of this, with its `data-view` and what runs when the page
 // starts it, handed the `page` that `pageFor` makes: all a view may use of the frame.
@@ -413,8 +415,15 @@ __CONSOLE_VIEWS__    <aside class="dock" id="dock" aria-label="What needs you no
     return readReply(packed);
   }
 
-  // The view shown where none is named: in a saved copy the Briefing, the one whose data it holds.
-  var HOME = COPY ? "brief" : "fleet";
+  // Whether this page is a saved copy of the project's understanding.
+  var IS_UNDERSTANDING = COPY !== null && COPY.run === null;
+
+  // The views a saved copy holds the data of: of a run the Briefing, and of the project's
+  // understanding the Knowledge view too.
+  var HELD_VIEWS = IS_UNDERSTANDING ? ["map", "brief"] : ["brief"];
+
+  // The view shown where none is named: in a saved copy the first it holds.
+  var HOME = COPY ? HELD_VIEWS[0] : "fleet";
 
   // THE CURSOR (Design: "The cursor is a position among console events; its range is
   // the run's first console event to the head"). `positions` is every console-event
@@ -465,9 +474,14 @@ __CONSOLE_VIEWS__    <aside class="dock" id="dock" aria-label="What needs you no
   // dash made of the run, under the `name` it is handed over by, null while there is none to accept.
   var SAVING = { run: "", asked: 0, file: null, name: "" };
 
-  // What a saved copy holds, as it is told before one is handed over and in the copy itself.
+  // What a saved copy of a run holds, as it is told before one is handed over and in the copy itself.
   var COPY_HOLDS =
     "It holds the run's account, its story and its feed with the whole words of every line.";
+
+  // And what one of the project's understanding holds.
+  var UNDERSTANDING_HOLDS =
+    "It holds the account of the system, the map of the code, every record of the memory, the list" +
+    " of runs and what is owed.";
 
   // What nobody did for it, said in both places too.
   var UNCHECKED = "nobody has checked this for secrets";
@@ -643,9 +657,11 @@ __CONSOLE_VIEWS__    <aside class="dock" id="dock" aria-label="What needs you no
       };
     }
     return {
-      // Whether this page is a saved copy (spec 305): it holds one run as it stood when it was saved,
-      // and nothing in it asks a server.
+      // Whether this page is a saved copy: it holds one run (spec 305) or the project's understanding
+      // (spec 306) as it stood when it was saved, and nothing in it asks a server.
       isCopy: COPY !== null,
+      // Whether it is one of a run, which holds nothing beside that run.
+      isCopyOfRun: COPY !== null && !IS_UNDERSTANDING,
       // What is said there in the place of what needs the dashboard (needsDashboard, below).
       needsDashboard: needsDashboard,
       // The core's answer to operation `op` over `input`. It throws until the core has loaded.
@@ -1069,9 +1085,11 @@ __CONSOLE_VIEWS__    <aside class="dock" id="dock" aria-label="What needs you no
     if (view !== "map" || !id) return "";
     if (selection[0] !== "memory") return notInCopy("The part of the code " + id);
     if (selection[1] === "record" && selection.length > 2) {
-      return notInCopy("The record " + selection.slice(2).join("/"));
+      var record = selection.slice(2).join("/");
+      var asked = "/api/console/memory/record?id=" + encodeURIComponent(record);
+      return held(asked) ? "" : notInCopy("The record " + record);
     }
-    return notInCopy("The project's memory");
+    return IS_UNDERSTANDING ? "" : notInCopy("The project's memory");
   }
 
   // What a saved copy says of `what` it does not hold, and `more` of the copy where that is given.
@@ -1158,12 +1176,20 @@ __CONSOLE_VIEWS__    <aside class="dock" id="dock" aria-label="What needs you no
     goToAddress(parsed.at);
   }
 
-  // What a saved copy holds of the answer to `url`, which is about its run. What it does not hold fails
-  // as what is not on record does, with a 404.
-  function heldAnswer(url) {
+  // The answer to `url` a saved copy holds, or nothing. One of the project's understanding holds each
+  // under what the page asks, its escapes undone; one of a run holds those about its run, each under
+  // what comes before the run's id.
+  function held(url) {
+    if (IS_UNDERSTANDING) return COPY.answers[decodeURIComponent(url)];
     var asked = url.split("?id=");
-    var held = asked[1] === encodeURIComponent(COPY.run) && COPY.answers[asked[0]];
-    if (held) return Promise.resolve(held);
+    return asked[1] === encodeURIComponent(COPY.run) ? COPY.answers[asked[0]] : undefined;
+  }
+
+  // The promise of that answer. What a copy does not hold fails as what is not on record does, with a
+  // 404.
+  function heldAnswer(url) {
+    var answer = held(url);
+    if (answer) return Promise.resolve(answer);
     return Promise.reject(Object.assign(new Error(notInCopy(url)), { status: 404 }));
   }
 
@@ -1437,11 +1463,11 @@ __CONSOLE_VIEWS__    <aside class="dock" id="dock" aria-label="What needs you no
   }
 
   // The id of the run the address opens in the Briefing, "" where it opens none. The run the other
-  // views follow is not opened by that. A saved copy has no list to show where none is named: its own
-  // run is open.
+  // views follow is not opened by that. A saved copy of a run has no list to show where none is named:
+  // its own run is open.
   function openRun() {
     var named = STATE.view === "brief" ? STATE.selection.join("/") : "";
-    return named || (COPY ? COPY.run : "");
+    return named || (COPY && COPY.run) || "";
   }
 
   // Ask the owner whether to save the open run: the dash makes its file once, and they are told how
@@ -1658,13 +1684,15 @@ __CONSOLE_VIEWS__    <aside class="dock" id="dock" aria-label="What needs you no
   }
 
   // Over every view of a saved copy: what it is, of which project, when it was saved, what it holds
-  // and that nobody checked it. What the page fills from the live record goes, and each view but its
-  // own says that it needs the dashboard, in the place of all that view would draw.
+  // and that nobody checked it. What the page fills from the live record goes, and each view whose
+  // data it does not hold says that it needs the dashboard, in the place of all that view would draw.
   function sayCopy() {
     var line = document.getElementById("copyLine");
+    var what = IS_UNDERSTANDING ? "the understanding" : "a run";
+    var holds = IS_UNDERSTANDING ? UNDERSTANDING_HOLDS : COPY_HOLDS;
     line.textContent =
-      "A saved copy of a run of " + COPY.project + ", saved " + whenText(COPY.saved) +
-      ". " + COPY_HOLDS + " " + UNCHECKED[0].toUpperCase() + UNCHECKED.slice(1) + ".";
+      "A saved copy of " + what + " of " + COPY.project + ", saved " + whenText(COPY.saved) +
+      ". " + holds + " " + UNCHECKED[0].toUpperCase() + UNCHECKED.slice(1) + ".";
     line.hidden = false;
     document.getElementById("app").className = "copy";
     ["projsel", "runid", "health", "dock", "scrub", "statusline"].forEach(function (id) {
@@ -1673,7 +1701,7 @@ __CONSOLE_VIEWS__    <aside class="dock" id="dock" aria-label="What needs you no
     document.getElementById("paletteInput").placeholder = "Jump to a view";
     document.querySelectorAll("nav.tabs button[data-view]").forEach(function (tab) {
       var view = tab.getAttribute("data-view");
-      if (view === HOME) return;
+      if (HELD_VIEWS.indexOf(view) !== -1) return;
       document
         .querySelector('section.view[data-view="' + view + '"]')
         .replaceChildren(textEl("p", "hint", needsDashboard("The " + tab.textContent + " view")));
@@ -1683,7 +1711,7 @@ __CONSOLE_VIEWS__    <aside class="dock" id="dock" aria-label="What needs you no
   function boot() {
     if (COPY) sayCopy();
     VIEWS.forEach(function (view) {
-      if (COPY && view.name !== HOME) return;
+      if (COPY && HELD_VIEWS.indexOf(view.name) === -1) return;
       contained(view.name, function () {
         return view.start(pageFor(view.name));
       })();

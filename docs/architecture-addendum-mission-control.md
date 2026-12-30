@@ -321,6 +321,16 @@ never perceptibly late. A frame of the map at full extent stays under 8 ms of co
                                                so the dash answers other requests meanwhile;
                                                asked for when the palette's command to save the
                                                open run is chosen
+   GET /api/console/understanding/file  --->  the project's understanding as one HTML file of the
+                                               same kind: inside it is what the rows of this table
+                                               answer of the list of runs, what is owed, the whole
+                                               system, the code as groups by code with tests left
+                                               out, the memory in force and with its historical
+                                               records, each list whole, and every record of it. An
+                                               archive that could not be read is held as that,
+                                               without the reason; where any part cannot be read,
+                                               why, and no file. Each part is read once, on a
+                                               thread of its own
    GET /api/console/workflow            --->  the workflow the dash's own project declares today:
                                                each stage with its needs and whether it is the one
                                                that fans out, or why it could not be read, asked for

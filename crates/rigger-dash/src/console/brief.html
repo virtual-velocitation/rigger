@@ -295,11 +295,13 @@ view("brief", function (page) {
   }
 
   // What stands of an archive that was not read, which keeps earlier runs' `kept`; with none there,
-  // `so` says what is shown.
+  // `so` says what is shown. A saved copy holds no reason why one could not be read.
   function archiveText(archive, kept, so) {
     var said = "The archive of earlier runs' " + kept;
     if (archive.state === "absent") return said + " (episodes.db, beside the event log) is not there, so " + so;
-    if (archive.state === "unreadable") return said + " could not be read: " + archive.reason;
+    if (archive.state === "unreadable") {
+      return said + " could not be read" + (archive.reason ? ": " + archive.reason : ".");
+    }
     return "";
   }
 
@@ -680,8 +682,8 @@ view("brief", function (page) {
     document.getElementById("open").hidden = openRun() === "";
   }
 
-  // A saved copy holds no list of runs to go back to, and no server narrows its feed.
-  document.getElementById("openBack").hidden = page.isCopy;
+  // A saved copy of a run holds no list of runs to go back to, and no server narrows the feed of one.
+  document.getElementById("openBack").hidden = page.isCopyOfRun;
   feedText.hidden = page.isCopy;
   var feedNarrow = document.getElementById("feedNarrow");
   feedNarrow.textContent = page.needsDashboard("Narrowing the feed");

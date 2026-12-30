@@ -248,6 +248,8 @@ view("map", function (page) {
   testsButton.addEventListener("click", function () {
     choose(reading, !tests, opened);
   });
+  // A saved copy shows the code as it was, and has no slider.
+  document.getElementById("groupsNow").hidden = page.isCopy;
   mark();
   say("Reading the code.");
   page.onShown(ask);
