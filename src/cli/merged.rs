@@ -1,11 +1,12 @@
-//! Whether the current run's work is merged into its base (spec 206): the one judgement `rigger
-//! status` and the dashboard take the release-ready handoff back on.
+//! What git shows of a run's work on its base (spec 218), and whether that is merged (spec 206): the
+//! one judgement `rigger status` and the dashboard take the release-ready handoff back on.
 
 use crate::cli::*;
+use rigger::worktree::Landing;
 use std::cell::RefCell;
 use std::collections::HashMap;
 
-/// What decides whether a run's work is merged into its base: the run's item, the commit it was at
+/// What decides what git shows of a run's work on its base: the run's item, the commit it was at
 /// when the run started, its tip, and the commit its base is at.
 #[derive(Debug, PartialEq, Eq)]
 struct ItemAt {
@@ -19,8 +20,7 @@ impl ItemAt {
     /// Where the item of the run whose events are `run` stands in the repository at `repo`, and
     /// where `base` does as last fetched: at the item's branch, or, once that is deleted, at the
     /// last commit the run landed ([`conductor::last_landed_commit`]). A run that recorded no start
-    /// reads as started at its tip. `None` when `base` names an item ([`ledger::names_an_item`]),
-    /// which merges nothing, or when the repository does not hold the base or the tip.
+    /// reads as started at its tip. `None` when the repository does not hold the base or the tip.
     fn of(
         repo: &str,
         run: &[Event],
@@ -28,9 +28,6 @@ impl ItemAt {
     ) -> Result<Option<ItemAt>, rigger::worktree::Error> {
         let commit = |rev: &str| rigger::worktree::ref_commit(repo, rev);
         let item = conductor::current_run_item(run);
-        if ledger::names_an_item(base) {
-            return Ok(None);
-        }
         let tip = match commit(&format!("refs/heads/{item}"))? {
             Some(tip) => Some(tip),
             None => match conductor::last_landed_commit(run) {
@@ -50,30 +47,44 @@ impl ItemAt {
         }))
     }
 
-    /// Whether the item's work was ever on its base in the repository at `repo`: its run's own
+    /// What git shows of the item's work on its base in the repository at `repo`: of its run's own
     /// ([`rigger::worktree::landed_since`]), or, for a run that added nothing to an item already
     /// moved or recorded no start, whatever moved the item
     /// ([`rigger::worktree::landed_branch_tip`]).
-    fn merged(&self, repo: &str) -> Result<bool, rigger::worktree::Error> {
-        Ok(
-            rigger::worktree::landed_since(repo, &self.start, &self.tip, &self.base)?
-                || rigger::worktree::landed_branch_tip(repo, &self.item, &self.base).is_some(),
-        )
+    fn landing(&self, repo: &str) -> Result<Landing, rigger::worktree::Error> {
+        let own = rigger::worktree::landed_since(repo, &self.start, &self.tip, &self.base)?;
+        let moved = || rigger::worktree::landed_branch_tip(repo, &self.item, &self.base);
+        Ok(match own {
+            Landing::NotThere | Landing::CannotTell if moved().is_some() => Landing::There,
+            own => own,
+        })
     }
 }
 
 /// The last answer for each repository and where the item and the base stood when it was given, so
 /// a dashboard polled every 1.5 s walks a base's history again only once one of them moved.
 #[derive(Default)]
-pub(crate) struct Landings(RefCell<HashMap<String, (ItemAt, bool)>>);
+pub(crate) struct Landings(RefCell<HashMap<String, (ItemAt, Landing)>>);
 
 impl Landings {
     /// Whether the work of the run whose events are `run` is merged into `base` in the repository
-    /// at `repo`. A question git cannot answer is a no, so the run is offered as it always was.
+    /// at `repo` ([`Self::landing`]). What git cannot tell is a no, so the run is offered as it
+    /// always was.
     pub(crate) fn merged(&self, repo: &str, run: &[Event], base: &str) -> bool {
+        self.landing(repo, run, base) == Landing::There
+    }
+
+    /// What git shows of the work of the run whose events are `run` on `base` in the repository at
+    /// `repo`. A `base` that names an item ([`ledger::names_an_item`]) is no main line, so the work
+    /// is not there; and git cannot tell where the repository does not hold the base or the work, or
+    /// git fails.
+    fn landing(&self, repo: &str, run: &[Event], base: &str) -> Landing {
+        if ledger::names_an_item(base) {
+            return Landing::NotThere;
+        }
         match ItemAt::of(repo, run, base) {
-            Ok(Some(at)) => self.judged(repo, at, |at| at.merged(repo)),
-            Ok(None) | Err(_) => false,
+            Ok(Some(at)) => self.judged(repo, at, |at| at.landing(repo)),
+            Ok(None) | Err(_) => Landing::CannotTell,
         }
     }
 
@@ -83,17 +94,17 @@ impl Landings {
         &self,
         repo: &str,
         at: ItemAt,
-        judge: impl FnOnce(&ItemAt) -> Result<bool, rigger::worktree::Error>,
-    ) -> bool {
+        judge: impl FnOnce(&ItemAt) -> Result<Landing, rigger::worktree::Error>,
+    ) -> Landing {
         let mut held = self.0.borrow_mut();
-        if let Some((_, merged)) = held.get(repo).filter(|(stood, _)| *stood == at) {
-            return *merged;
+        if let Some((_, landing)) = held.get(repo).filter(|(stood, _)| *stood == at) {
+            return *landing;
         }
-        let Ok(merged) = judge(&at) else {
-            return false;
+        let Ok(landing) = judge(&at) else {
+            return Landing::CannotTell;
         };
-        held.insert(repo.to_string(), (at, merged));
-        merged
+        held.insert(repo.to_string(), (at, landing));
+        landing
     }
 }
 
