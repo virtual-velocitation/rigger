@@ -2294,6 +2294,7 @@ fn a_session_of_a_run_takes_part_by_no_tool() {
                     an orchestrator at its terminal";
     let calls = [
         ("rigger_say", json!({"text": "hi"}), a_say),
+        ("rigger_say", json!({"owner": true}), a_say),
         ("rigger_messages", json!({}), a_say),
         ("rigger_listen", json!({}), a_listen),
         ("rigger_listen", json!({"label": "tag:a"}), a_listen),
@@ -2652,6 +2653,14 @@ fn owners(root: &Path, at: &str) -> String {
     format!("the owner's word, typed {at} in {clone} on {host} | ")
 }
 
+/// Why a line of the owner's that the message `first` passed on is not posted again.
+fn passed_on_already(first: &str) -> String {
+    format!(
+        "say: the line is on the record already, as {first}, so nothing was sent; `rigger graph --show \
+         {first}` reads it"
+    )
+}
+
 /// THE OWNER'S NEWEST LINE, WORD FOR WORD (spec 227): given three clones and a session whose host's log
 /// holds lines a person typed, one of them last though it is written ahead of an older one, and, later than
 /// all, what a notification, a tool, an agent, a compaction and a shell command wrote, and a torn row, when
@@ -2867,10 +2876,7 @@ fn what_is_no_new_line_of_the_owners_is_refused_and_recorded_nowhere() {
     let not_known =
         "say: rigger finds no record by this session's host of who began each turn, so it \
                      knows no line in it as a person's; it reads the one Claude Code keeps";
-    let passed_on = format!(
-        "say: the line is on the record already, as {first}, so nothing was sent; `rigger graph --show \
-         {first}` reads it"
-    );
+    let passed_on = passed_on_already(first);
     /// A row: what follows `say`, the session it is run in, what else is in its environment, and why it is
     /// refused.
     type Row<'a> = (&'a [&'a str], &'a str, &'a [(&'a str, &'a str)], String);
@@ -3020,4 +3026,82 @@ fn a_session_passes_on_the_owners_word_by_the_tool() {
         assert_eq!(refused(&mut session, arguments), why);
     }
     session.finish_cleanly();
+}
+
+/// THE OWNER'S WORD IS THE CLONE'S, WHEREVER HE TYPED IT (spec 227): given a host that keeps its record in
+/// `.claude` of the home, no other directory named, when a session in a folder of a clone, or in a linked
+/// worktree outside it, runs `rigger say --owner`, then the word says he typed it in the clone, by its root;
+/// and the same line asked for in another clone, where that session was taken up again, is refused, naming
+/// the first message, and nothing is recorded.
+#[test]
+fn the_owners_word_from_a_folder_or_a_worktree_is_typed_in_its_clone_and_posted_once() {
+    let two = Clones::on_one_record(2, 2);
+    let home = tempfile::tempdir().unwrap();
+    let mut claude = tempfile::Builder::new();
+    let claude = claude.prefix(".claude").rand_bytes(0);
+    let host = HostsRecord(claude.tempdir_in(home.path()).unwrap());
+    let seat = two.root(0);
+    let folder = seat.join("src/deep");
+    std::fs::create_dir_all(&folder).unwrap();
+    let apart = tempfile::tempdir().unwrap();
+    let worktree = linked_worktree(seat, apart.path().join("tree"));
+
+    for (place, session, at) in [
+        (&folder, "in-folder", "2026-12-30T10:50:07Z"),
+        (&worktree, "in-worktree", "2026-12-30T10:51:07Z"),
+    ] {
+        host.writes(session, &[typed(session, at, session)]);
+        let envs = [
+            (ORCHESTRATOR, "engine"),
+            ("CLAUDE_CONFIG_DIR", ""),
+            ("HOME", home.path().to_str().unwrap()),
+            ("CLAUDE_CODE_SESSION_ID", session),
+        ];
+        run_rigger_envs_ok(place, &["say", "--owner"], &envs);
+        let sent = messages_on(two.shared.path());
+        let first = sent.last().unwrap();
+        let summary = format!("{}{session}", owners(seat, at));
+        assert_eq!(first["summary"], summary);
+
+        let (out, err, ok) = run_rigger_envs(two.root(1), &["say", "--owner"], &envs);
+        let why = refusal_line(&passed_on_already(first["id"].as_str().unwrap()));
+        assert_eq!((&*out, failure_line(ok, &err)), ("", Some(why)));
+        assert_eq!(messages_on(two.shared.path()).len(), sent.len());
+    }
+}
+
+/// THE OWNER'S WORD ON A SERVER, AND ACROSS A MOVE ONTO ONE (spec 227): given a line passed on a local
+/// record, when the record is moved onto a server, then the line is refused there as on the record already,
+/// and one he types later is posted there, and the other clone reads both, word for word.
+#[test]
+fn a_line_passed_on_before_a_move_onto_a_server_is_not_posted_again_and_a_new_one_is() {
+    with_kurrentdb(|conn| {
+        let two = Clones::on_one_record(2, 2);
+        let (seat, host) = (two.root(0), HostsRecord::new());
+        let pass_on = || run_rigger_envs(seat, &["say", "--json", "--owner"], &host.hands("s-1"));
+        let posted = || {
+            let (out, err, ok) = pass_on();
+            assert!(ok, "{out}{err}");
+            serde_json::from_str::<Value>(&out).unwrap()["id"].take()
+        };
+        host.writes("s-1", &[typed("l-1", "2026-12-30T10:50:07Z", "hold\n it")]);
+        let first = posted();
+        for at in [0, 1] {
+            let (out, err, ok) = run_rigger(two.root(at), &["reset", "--onto", conn]);
+            assert!(ok, "{out}{err}");
+        }
+        let (out, err, ok) = pass_on();
+        let why = refusal_line(&passed_on_already(first.as_str().unwrap()));
+        assert_eq!((&*out, failure_line(ok, &err)), ("", Some(why)));
+        host.writes("s-1", &[typed("l-2", "2026-12-30T10:51:07Z", "go on")]);
+        let second = posted();
+
+        let read = printed_json(two.root(1), &["say", "--read", "--json"]);
+        let read = read.as_array().unwrap().iter();
+        let read: Vec<_> = read.map(|m| [&m["id"], &m["text"]]).collect();
+        assert_eq!(
+            read,
+            [[&first, &json!("hold\n it")], [&second, &json!("go on")]]
+        );
+    });
 }
