@@ -3615,7 +3615,7 @@ pub(crate) fn cmd_replay(args: &[String]) -> Res {
         let iso = Namespaced::new(iso_backend.as_ref(), "rigger-replay");
         // An offline replay re-fold over an isolated store: no run branch, no PR, so no base
         // or spec path to persist (spec 38, criterion 3; spec 82, criterion 1).
-        runscope_store::start_fresh(&iso, &criteria, &candidate_definition, "", "", "")?;
+        runscope_store::start_fresh(&iso, &criteria, candidate_definition.as_str(), "", "", "")?;
         let trajectory = conductor::replay_trajectory(&baseline);
         iso.append(conductor::STREAM, ExpectedRevision::Any, &trajectory)?;
 

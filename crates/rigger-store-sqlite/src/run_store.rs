@@ -37,9 +37,9 @@ use crate::run::read::{
 };
 use crate::run::{
     adopted_run, current_run, current_run_id, current_run_start, effective_definition,
-    fault_detail, BuiltElsewhere, RunHeld, RunReleased, RunStart, RunStarted, HOLD_BY_CONDUCTOR,
-    HOLD_BY_HOST, HOLD_BY_OPERATOR, HOLD_BY_PROBE, META_DEFINITION, META_DEFINITION_PRIOR,
-    META_RUN_ID, STREAM, TYPE_RUN_HELD, TYPE_RUN_RELEASED, TYPE_RUN_STARTED,
+    fault_detail, BuiltElsewhere, Definition, RunHeld, RunReleased, RunStart, RunStarted,
+    HOLD_BY_CONDUCTOR, HOLD_BY_HOST, HOLD_BY_OPERATOR, HOLD_BY_PROBE, META_DEFINITION,
+    META_DEFINITION_PRIOR, META_RUN_ID, STREAM, TYPE_RUN_HELD, TYPE_RUN_RELEASED, TYPE_RUN_STARTED,
 };
 
 /// Record a re-pin of the current run's definition from `old` to `new`, for `cause`: the
@@ -56,9 +56,10 @@ fn record_rebase(
     run_events: &[Event],
     run: &str,
     old: &str,
-    new: &str,
+    new: Definition,
     cause: &str,
 ) -> Result<(), Error> {
+    let new = new.hash;
     let decision = serde_json::json!({
         "id": format!("definition-rebase-{new}"),
         "summary": format!("{cause} on run {run}; re-pinned {old} -> {new}"),
@@ -99,9 +100,9 @@ pub fn record_definition_move(
     store: &dyn EventStore,
     run: &str,
     before: &str,
-    after: &str,
+    after: Definition,
 ) -> Result<bool, Error> {
-    if before == after {
+    if before == after.hash {
         return Ok(false);
     }
     let events = read_run(store, STREAM)?;
@@ -192,15 +193,16 @@ pub fn ensure_started(store: &dyn EventStore, criteria: &[String]) -> Result<Str
 /// `spec_path` is the spec file path this run was launched with (spec 82, criterion 1): it
 /// flows through to [`begin`] and is persisted in the RunStarted body, mirroring `base`'s
 /// mint-only persistence - an ADOPTED run keeps its original start's spec, never re-stamped.
-pub fn ensure_started_pinned(
+pub fn ensure_started_pinned<'a>(
     store: &dyn EventStore,
     criteria: &[String],
-    definition: &str,
+    definition: impl Into<Definition<'a>>,
     rebase: bool,
     base: &str,
     base_tip: &str,
     spec_path: &str,
 ) -> Result<RunStart, Error> {
+    let definition = definition.into();
     let events = read_run(store, STREAM)?;
     // THE MINT DECISION (spec 112): adopt the clone's latest run when its criteria match and, for a run
     // entry naming a spec (it passes the spec path), it did not stop on a spec defect; else mint.
@@ -219,7 +221,7 @@ pub fn ensure_started_pinned(
         let pinned = effective_definition(&current_run(&events));
         // Free when pinning is disabled (`definition` empty), the run is unpinned
         // (`pinned` empty - a legacy start), or the pin agrees with what is on disk.
-        if definition.is_empty() || pinned.is_empty() || pinned == definition {
+        if definition.hash.is_empty() || pinned.is_empty() || pinned == definition.hash {
             return Ok(RunStart::Ready(run.run));
         }
         // Definition drift on a LIVE run.
@@ -235,13 +237,13 @@ pub fn ensure_started_pinned(
             return Ok(RunStart::Rebased {
                 run: run.run,
                 pinned,
-                current: definition.to_string(),
+                current: definition.hash.to_string(),
             });
         }
         return Ok(RunStart::Drifted {
             run: run.run,
             pinned,
-            current: definition.to_string(),
+            current: definition.hash.to_string(),
         });
     }
     // A new campaign / empty store: a fresh run is free of any pin - it pins the current definition
@@ -307,7 +309,7 @@ pub fn ensure_started_pinned(
 pub fn begin(
     store: &dyn EventStore,
     criteria: &[String],
-    definition: &str,
+    definition: Definition,
     base: &str,
     base_tip: &str,
     spec_path: &str,
@@ -331,7 +333,8 @@ pub fn begin(
     let started = RunStarted {
         run: uuid::Uuid::new_v4().to_string(),
         criteria: criteria.to_vec(),
-        definition: definition.to_string(),
+        definition: definition.hash.to_string(),
+        workflow: definition.workflow.to_string(),
         base: base.to_string(),
         base_tip: base_tip.to_string(),
         spec: spec_path.to_string(),
@@ -349,14 +352,15 @@ pub fn begin(
 
 /// [`begin`] for a caller with one answer to a start that begins no run: a run of another clone that
 /// builds the item is the store's error, in that run's words.
-pub fn start_fresh(
+pub fn start_fresh<'a>(
     store: &dyn EventStore,
     criteria: &[String],
-    definition: &str,
+    definition: impl Into<Definition<'a>>,
     base: &str,
     base_tip: &str,
     spec_path: &str,
 ) -> Result<String, Error> {
+    let definition = definition.into();
     begin(store, criteria, definition, base, base_tip, spec_path)?
         .map_err(|elsewhere| Error::Backend(elsewhere.to_string()))
 }
@@ -2219,7 +2223,7 @@ mod tests {
         assert_eq!(ensure_started(&a, &criteria).unwrap(), ours);
         assert_eq!(ensure_started(&b, &criteria).unwrap(), theirs);
 
-        assert!(record_definition_move(&a, &ours, "A", "A2").unwrap());
+        assert!(record_definition_move(&a, &ours, "A", "A2".into()).unwrap());
         let resumed = ensure_started_pinned(&a, &criteria, "A2", false, "", "", "").unwrap();
         assert_eq!(resumed, RunStart::Ready(ours.clone()));
 
@@ -3392,8 +3396,24 @@ mod tests {
         // rebase record in the slice - so a run rebased A->B->C is effectively pinned at C.
         let store = Store::open(":memory:").unwrap();
         let run = start_fresh(&store, &["crit".to_string()], "hash-A", "", "", "").unwrap();
-        record_rebase(&store, &[], &run, "hash-A", "hash-B", CAUSE_REBASE_FLAG).unwrap();
-        record_rebase(&store, &[], &run, "hash-B", "hash-C", CAUSE_REBASE_FLAG).unwrap();
+        record_rebase(
+            &store,
+            &[],
+            &run,
+            "hash-A",
+            "hash-B".into(),
+            CAUSE_REBASE_FLAG,
+        )
+        .unwrap();
+        record_rebase(
+            &store,
+            &[],
+            &run,
+            "hash-B",
+            "hash-C".into(),
+            CAUSE_REBASE_FLAG,
+        )
+        .unwrap();
         let events = store.read_stream(STREAM, 0, Direction::Forward).unwrap();
         assert_eq!(effective_definition(&current_run(&events)), "hash-C");
     }
@@ -3467,7 +3487,9 @@ mod tests {
             }
             let got: Vec<bool> = moves
                 .iter()
-                .map(|(before, after)| record_definition_move(&store, &run, before, after).unwrap())
+                .map(|&(before, after)| {
+                    record_definition_move(&store, &run, before, after.into()).unwrap()
+                })
                 .collect();
             assert_eq!(got, recorded, "{name}: what each move recorded");
             let events = read_run(&store, STREAM).unwrap();
@@ -3477,6 +3499,32 @@ mod tests {
                 "{name}: the pin"
             );
         }
+    }
+
+    /// EVERY PIN CARRIES THE WORKFLOW IT PUTS IN FORCE (spec 220): the start's, the operator's re-pin
+    /// and the run's own landing, each as its record's `workflow` metadata, and none on a record whose
+    /// writer had none. An adopted run and one that halts on drift record nothing.
+    #[test]
+    fn a_start_and_each_re_pin_carry_the_workflow_they_put_in_force() {
+        let store = Store::open(":memory:").unwrap();
+        let of = |hash, workflow| Definition { hash, workflow };
+        let ensure = |definition, rebase| {
+            ensure_started_pinned(&store, &[], definition, rebase, "", "", "").unwrap()
+        };
+        let run = ensure(of("A", "one"), false).run().to_string();
+        ensure(of("A", "unread"), false);
+        ensure(of("B", "unread"), false);
+        ensure(of("B", "two"), true);
+        for (before, after) in [("B", of("C", "three")), ("C", of("D", ""))] {
+            assert!(record_definition_move(&store, &run, before, after).unwrap());
+        }
+        start_fresh(&store, &[], of("E", "four"), "", "", "").unwrap();
+        let events = store.read_stream(STREAM, 0, Direction::Forward).unwrap();
+        let carried: Vec<Option<&str>> = (events.iter())
+            .map(|e| e.meta.get("workflow").map(String::as_str))
+            .collect();
+        let each = [Some("one"), Some("two"), Some("three"), None, Some("four")];
+        assert_eq!(carried, each);
     }
 
     #[test]
@@ -3541,8 +3589,15 @@ mod tests {
             "and names the event whose write was lost: {message}"
         );
 
-        let err = record_rebase(&silent, &[], "run-1", "hash-A", "hash-B", CAUSE_REBASE_FLAG)
-            .expect_err("a supersession nobody can locate has not superseded anything");
+        let err = record_rebase(
+            &silent,
+            &[],
+            "run-1",
+            "hash-A",
+            "hash-B".into(),
+            CAUSE_REBASE_FLAG,
+        )
+        .expect_err("a supersession nobody can locate has not superseded anything");
         let message = err.to_string();
         assert!(
             message.contains("nothing") && message.contains("run-1"),

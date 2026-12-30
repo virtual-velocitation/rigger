@@ -164,7 +164,7 @@ fn register_run_instance(
 fn enforce_definition_pin(
     store: &dyn EventStore,
     criteria: &[String],
-    definition: &str,
+    definition: runscope::Definition,
     parsed: &RunArgs,
     base: &str,
     base_tip: &str,
@@ -1504,6 +1504,7 @@ fn run_cli(
             workflow: &desk.workflow,
             root: &spec_root,
             project: Path::new(&cfg.dir),
+            drives: &cfg.workflow,
             helpers: &spawn_host.helpers,
             text: &text,
         },
@@ -1931,12 +1932,16 @@ fn fresh_run_if_requested(
         }
     }
     critique.refuse_unless_clean(store, parsed.spec.as_deref(), criteria, parsed.fresh)?;
-    let definition = definition_hash(&critique.project.to_string_lossy(), critique.helpers)?;
+    let hash = definition_hash(&critique.project.to_string_lossy(), critique.helpers)?;
+    let definition = runscope::Definition {
+        hash: &hash,
+        workflow: &rigger::wave::recorded_workflow(critique.drives),
+    };
     if parsed.fresh {
         let run = runscope_store::begin(
             store,
             criteria,
-            &definition,
+            definition,
             base,
             base_tip,
             parsed.spec.as_deref().unwrap_or(""),
@@ -1944,7 +1949,7 @@ fn fresh_run_if_requested(
         .map_err(|other| built_elsewhere(&other, base_tip, tree))?;
         println!("rigger: --fresh: began a new run {run} (the prior run stays in the log)");
     }
-    enforce_definition_pin(store, criteria, &definition, parsed, base, base_tip, tree)
+    enforce_definition_pin(store, criteria, definition, parsed, base, base_tip, tree)
 }
 
 /// What the run tells its agents of the spec it records at `recorded`, a path in the project at
@@ -2051,7 +2056,8 @@ fn refuse_unless_adopting(
 /// What the spec-critique refusal ([`RunStartCritique::refuse_unless_clean`]) reads beside the
 /// run a command is about to begin or adopt (spec 112, A NEW RUN IS REFUSED UNTIL ITS CRITIQUE IS
 /// CLEAN): every input but the spec, its criteria and `--fresh`, which the run entry holds. It
-/// carries too what the definition a run pins is hashed from: `project` and `helpers`.
+/// carries too what the definition a run pins is hashed from, `project` and `helpers`, and the
+/// workflow in it, `drives`.
 struct RunStartCritique<'a> {
     /// The invoking command: the prefix of the refusal and of the no-critic line.
     command: &'a str,
@@ -2071,6 +2077,8 @@ struct RunStartCritique<'a> {
     /// and pins ([`definition_hash`]): the item's tree in a repository, and with none the
     /// project ([`instruction_layer_root`]).
     project: &'a Path,
+    /// The workflow of that configuration, which a run records where it pins that definition.
+    drives: &'a config::Workflow,
     /// The fan-out helpers the caller's spawn host resolved, so the definition a minted run pins
     /// folds the same helper copies its spawns carry ([`definition_hash`]).
     helpers: &'a [conductor::HelperCopy],
@@ -2838,10 +2846,17 @@ mod tests {
             let store = Store::open(":memory:").unwrap();
             let criteria = ["c".to_string()];
             let run = runscope_store::start_fresh(&store, &criteria, "old", "", "", "").unwrap();
-            let halted =
-                enforce_definition_pin(&store, &criteria, "new", &RunArgs::default(), "", "", tree)
-                    .unwrap_err()
-                    .to_string();
+            let halted = enforce_definition_pin(
+                &store,
+                &criteria,
+                "new".into(),
+                &RunArgs::default(),
+                "",
+                "",
+                tree,
+            )
+            .unwrap_err()
+            .to_string();
             assert_eq!(
                 halted,
                 format!(

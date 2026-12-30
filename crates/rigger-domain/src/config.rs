@@ -482,7 +482,7 @@ impl FailureRuleDef {
 /// (the neutral verdict that gates integration), each optional, and runs them in that canonical
 /// order; the LIST form sets `steps` and runs its entries in the order they are declared, at
 /// most one adjudicator step and that one last ([`Self::validate_steps`]).
-#[derive(Clone, Debug, Default, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ReviewPanel {
     #[serde(default)]
@@ -515,7 +515,7 @@ pub struct ReviewPanel {
 
 /// The members of a panel a LATER review round of a unit re-runs: a round whose unit an earlier
 /// round judged and sent back.
-#[derive(Clone, Copy, Debug, Default, Deserialize, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "lowercase")]
 pub enum LaterRounds {
     /// Every member, as on the unit's first round.
@@ -530,7 +530,7 @@ pub enum LaterRounds {
 
 /// One entry of a panel's `steps` list, which names its step by the key of that step's kind. A
 /// key is set when non-empty; an entry sets exactly one ([`ReviewPanel::validate_steps`]).
-#[derive(Clone, Debug, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ReviewStepDecl {
     #[serde(default)]
@@ -845,7 +845,7 @@ impl ReviewPanel {
 /// gates FLAPPED (it needed remediation to reach green). The adjudicator and the full
 /// gate suite stay mandatory on every tier - only the adversary and the extra lenses
 /// flex - so the light route still gates integration.
-#[derive(Clone, Debug, Default, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ReviewDepth {
     /// The reduced roster a LOW-RISK unit reviews itself with (typically fewer lenses
@@ -1015,7 +1015,7 @@ impl Defaults {
 const FALLBACK_PLACES: usize = 3;
 
 /// Stage is one node of the workflow DAG.
-#[derive(Clone, Debug, Default, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Stage {
     #[serde(skip)]

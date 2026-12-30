@@ -4062,7 +4062,7 @@ impl RunCtx<'_> {
                 &self.deps.folding(),
                 &self.run_id,
                 &before,
-                &after,
+                after.as_str().into(),
             )
             .map_err(infra_fault)?
             {

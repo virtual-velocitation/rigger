@@ -278,6 +278,7 @@ mod run_scoping_survives_periphery;
 // Unix only: its fake agent's arms are shell.
 #[cfg(unix)]
 mod run_stamp_periphery;
+mod run_workflow_record_periphery;
 mod rust_definitions_are_nodes_periphery;
 mod scaffold_grounder_resolves;
 mod scratch_workdir_config;

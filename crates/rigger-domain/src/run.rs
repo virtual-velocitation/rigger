@@ -34,6 +34,9 @@ pub mod read;
 pub mod list;
 pub mod opened;
 
+/// The workflows a run records and the one read of them (spec 220).
+pub mod workflow;
+
 /// Whose a record is (spec 215): its run, its clone and its orchestrator.
 pub mod stamp;
 
@@ -111,6 +114,27 @@ pub const META_DEFINITION_PRIOR: &str = "definition_prior";
 /// (a legacy start), where the reader falls back to the live env/default resolution.
 pub const META_BASE: &str = "base";
 
+/// The metadata key carrying the workflow a run is driven by (spec 220), on the records that pin a
+/// definition: the run's [`TYPE_RUN_STARTED`] and each re-pin since. Its value is the text
+/// `wave::recorded_workflow` writes and [`workflow::workflows_of`] reads. Absent where the writer had
+/// no workflow to record, as on every record from before it was kept.
+pub const META_WORKFLOW: &str = "workflow";
+
+/// The definition a record pins a run to: its hash, and the workflow in it as [`META_WORKFLOW`]
+/// carries it, empty where there is none to record.
+#[derive(Clone, Copy, Debug)]
+pub struct Definition<'a> {
+    pub hash: &'a str,
+    pub workflow: &'a str,
+}
+
+/// A hash alone, from a caller with no workflow to record.
+impl<'a> From<&'a str> for Definition<'a> {
+    fn from(hash: &'a str) -> Self {
+        Definition { hash, workflow: "" }
+    }
+}
+
 /// The body of a [`TYPE_RUN_STARTED`] event: the run id, the criteria fingerprint, and the
 /// pinned definition hash.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -139,6 +163,10 @@ pub struct RunStarted {
     /// base into [`Self::to_event`] at mint and is left empty (`#[serde(skip)]`) on decode.
     #[serde(skip)]
     pub base: String,
+    /// The workflow this run started with (spec 220), stamped as [`META_WORKFLOW`] metadata and
+    /// write-only as [`Self::base`] is: read back through [`workflow::workflows_of`].
+    #[serde(skip)]
+    pub workflow: String,
     /// The run branch's tip commit sha AT THE MOMENT this run started: stamped
     /// once, at mint, from the same anchored run branch `base` was resolved against - never
     /// re-derived later. Persisted in the BODY (unlike `base`, which is metadata-only so it
