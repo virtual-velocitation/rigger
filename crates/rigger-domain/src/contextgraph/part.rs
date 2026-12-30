@@ -487,6 +487,11 @@ mod tests {
 
     /// What the graph of `view`, compared with its worktree as `compared` says, answers of `id`.
     fn read(view: &Grouped, compared: Compared, id: &str) -> Found {
+        asked(view, compared, |graph| part(graph, id).unwrap())
+    }
+
+    /// What `ask` answers from the graph of `view`, compared with its worktree as `compared` says.
+    fn asked<T>(view: &Grouped, compared: Compared, ask: impl FnOnce(&dyn ContextGraph) -> T) -> T {
         let lines = Lines(vec![
             ("src/a.rs", (1, 1), "//! The runner."),
             ("src/a.rs", (3, 3), "/// Runs."),
@@ -502,7 +507,7 @@ mod tests {
         };
         let records = records();
         let near = Composed::near(&records, view, filter, honest(compared), Some(docs)).unwrap();
-        part(&near, id).unwrap()
+        ask(&near)
     }
 
     /// The part `id` of the tree of [`files`], read from a worktree that matches it.
@@ -993,5 +998,69 @@ mod tests {
             let got = read(&tree(files()), Compared::Uncomparable, id);
             assert_eq!(got, want, "{id}: not compared");
         }
+    }
+
+    /// WHERE A PLACE STANDS IN THE CODE (spec 304): a part the graph holds is one, whatever its kind;
+    /// what it holds none for is unmapped where the project's folder holds it, or holds the file it is
+    /// in and the graph holds nothing of that file, and gone elsewhere, a definition or a section of a
+    /// file the graph reads among those. Nothing asked is nothing answered.
+    #[test]
+    fn a_place_is_a_part_or_unmapped_or_gone() {
+        use Standing::{Gone, Part, Unmapped};
+        let folder = ["src", "src/a.rs", "docs/d.md", "Cargo.toml", "page.html"];
+        let rows = [
+            ("src/a.rs", Part),
+            ("src/a.rs::run", Part),
+            ("src/a.rs::tests::checks", Part),
+            ("docs/d.md", Part),
+            ("docs/d.md#why", Part),
+            ("concept/1/0", Part),
+            ("dec-1", Part),
+            ("page.html#L7", Part),
+            ("src", Unmapped),
+            ("Cargo.toml", Unmapped),
+            ("Cargo.toml::dependencies", Unmapped),
+            ("page.html", Unmapped),
+            ("page.html#L9", Unmapped),
+            ("src/a.rs::Nope", Gone),
+            ("src/a.rs::%draw", Gone),
+            ("docs/d.md#old", Gone),
+            ("docs/gone.md", Gone),
+            ("src/gone.rs", Gone),
+            ("src/gone.rs::f", Gone),
+            ("runner.rs:9", Gone),
+            ("a remark", Gone),
+        ];
+        let ids: Vec<String> = rows.iter().map(|(id, _)| id.to_string()).collect();
+        let stand = |ids: &[String]| {
+            let in_project = |place: &str| folder.contains(&place);
+            asked(&tree(files()), Compared::Overlaid(0), |graph| {
+                standings(graph, ids, in_project).unwrap()
+            })
+        };
+        let read: Vec<(&str, Standing)> = ids.iter().map(String::as_str).zip(stand(&ids)).collect();
+        assert_eq!(read, rows);
+        assert_eq!(stand(&[]), []);
+    }
+
+    /// While the graph withholds its code, where a place stands cannot be told, for the reason its label
+    /// gives, whether it is withheld, in the project's folder or in neither; a part that is no code is
+    /// still one.
+    #[test]
+    fn a_place_cannot_be_told_while_the_code_is_withheld() {
+        let untold = || Standing::Untold {
+            why: "describes t; W cannot be compared; 1 withheld".into(),
+        };
+        let rows = [
+            ("src/a.rs::run", untold()),
+            ("dec-1", Standing::Part),
+            ("src", untold()),
+            ("src/gone.rs", untold()),
+        ];
+        let ids = rows.each_ref().map(|(id, _)| id.to_string());
+        let read = asked(&tree(files()), Compared::Uncomparable, |graph| {
+            standings(graph, &ids, |place| place == "src").unwrap()
+        });
+        assert_eq!(read, rows.map(|(_, standing)| standing));
     }
 }

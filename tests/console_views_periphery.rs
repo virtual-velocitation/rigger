@@ -43,10 +43,11 @@ const told = function(want, when){ same((window.told || []).splice(0), want, whe
 
 /// The files that stand in a view's place beside the view's own, as `(the view, the file, whether it
 /// is put first inside the view's section or last)`.
-const INSIDE: [(&str, &str, bool); 3] = [
+const INSIDE: [(&str, &str, bool); 4] = [
     ("map", "system.html", true),
     ("map", "part.html", false),
     ("map", "memory.html", false),
+    ("map", "record.html", false),
 ];
 
 /// ONE FILE A VIEW: the directory holds the seven views' files and those of [`INSIDE`] and nothing

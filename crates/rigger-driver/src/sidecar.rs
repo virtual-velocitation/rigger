@@ -1776,6 +1776,257 @@ mod tests {
         assert_eq!(read, expected);
     }
 
+    /// THE STEPS FROM A RECORD TO ITS LATEST REPLACEMENT (spec 304): each is the earliest decision
+    /// recorded after the one before it that supersedes that one's id, an obligation among them, so a
+    /// decision recorded before the one it names is no step and an id that comes round again ends. Every
+    /// decision beside the steps that supersedes the record's own id is told apart from them, once however
+    /// often it was recorded, and each decision says what it replaces.
+    #[test]
+    fn a_records_steps_lead_to_its_latest_replacement() {
+        use crate::test_support::decision;
+        use serde_json::json;
+        // (the id of a decision, what it supersedes, whether it is an obligation), oldest first
+        type Log = &'static [(&'static str, &'static str, bool)];
+        // of each listed record, oldest first: its steps, the others that supersede it
+        type Told = &'static [(&'static [&'static str], &'static [&'static str])];
+        let rows: [(&str, Log, Told); 9] = [
+            (
+                "a chain of three",
+                &[("a", "", false), ("b", "a", false), ("c", "b", false)],
+                &[(&["b", "c"], &[]), (&["c"], &[]), (&[], &[])],
+            ),
+            (
+                "several replacing one",
+                &[
+                    ("a", "", false),
+                    ("b", "a", false),
+                    ("c", "a", false),
+                    ("d", "b", false),
+                    ("e", "a", false),
+                ],
+                &[
+                    (&["b", "d"], &["c", "e"]),
+                    (&["d"], &[]),
+                    (&[], &[]),
+                    (&[], &[]),
+                    (&[], &[]),
+                ],
+            ),
+            (
+                "one that replaces it and its replacement",
+                &[
+                    ("a", "", false),
+                    ("b", "a", false),
+                    ("c", "b", false),
+                    ("c", "a", false),
+                ],
+                &[(&["b", "c"], &[]), (&["c"], &[]), (&[], &[]), (&[], &[])],
+            ),
+            (
+                "a replacement recorded twice",
+                &[("a", "", false), ("b", "a", false), ("b", "a", false)],
+                &[(&["b"], &[]), (&[], &[]), (&[], &[])],
+            ),
+            (
+                "one recorded before what it names",
+                &[("a", "", false), ("c", "b", false), ("b", "a", false)],
+                &[(&["b"], &[]), (&[], &[]), (&[], &[])],
+            ),
+            (
+                "an id restated between two",
+                &[
+                    ("a", "", false),
+                    ("b", "a", false),
+                    ("a", "", false),
+                    ("c", "a", false),
+                ],
+                &[(&["b"], &["c"]), (&[], &[]), (&["c"], &[]), (&[], &[])],
+            ),
+            (
+                "one that names itself",
+                &[("a", "", false), ("a", "a", false)],
+                &[(&["a"], &[]), (&[], &[])],
+            ),
+            (
+                "an id that comes round again",
+                &[("a", "", false), ("b", "a", false), ("a", "b", false)],
+                &[(&["b", "a"], &[]), (&["a"], &[]), (&[], &[])],
+            ),
+            (
+                "an obligation among them",
+                &[("a", "", false), ("o", "a", true), ("d", "o", false)],
+                &[(&["o", "d"], &[]), (&[], &[])],
+            ),
+        ];
+        for (case, log, told) in rows {
+            let event = |&(id, supersedes, owed): &(&str, &str, bool)| {
+                let mut body = json!({"id": id, "summary": "s", "supersedes": supersedes});
+                if owed {
+                    body["owed"] = json!({"owner": "op", "reason": "r", "closes": "c"});
+                }
+                decision(body)
+            };
+            let events: Vec<Event> = log.iter().map(event).collect();
+            let store = Store::open(":memory:").unwrap();
+            store.append("run", ExpectedRevision::Any, &events).unwrap();
+            let sidecar = Sidecar::read(&store, "run").unwrap();
+            let mut memory = sidecar.memory();
+            memory.reverse();
+            let listed = log.iter().filter(|(.., owed)| !owed);
+            let named: Vec<Option<&str>> = (listed)
+                .map(|&(_, supersedes, _)| Some(supersedes).filter(|id| !id.is_empty()))
+                .collect();
+            let replaces: Vec<Option<&str>> =
+                memory.iter().map(|r| r.replaces.as_deref()).collect();
+            assert_eq!(replaces, named, "{case}: what each replaces");
+            let read: Vec<Replacements> = memory.iter().map(|r| sidecar.replacements(r)).collect();
+            let strings = |ids: &[&str]| ids.iter().map(|id| id.to_string()).collect();
+            let want: Vec<Replacements> = (told.iter())
+                .map(|(steps, others)| Replacements {
+                    steps: strings(steps),
+                    others: strings(others),
+                })
+                .collect();
+            assert_eq!(read, want, "{case}");
+        }
+    }
+
+    /// ONLY A DECISION REPLACES (spec 304): what a lesson or a finding names in a `supersedes` of its
+    /// own is replaced by nothing, as the label reads it, and neither is what a decision of no id names.
+    #[test]
+    fn a_record_that_supersedes_nothing_replaces_nothing() {
+        use contextgraph::{
+            TYPE_DECISION_MADE as DECISION, TYPE_LESSON_LEARNED as LESSON,
+            TYPE_REVIEW_FINDING as FINDING,
+        };
+        use serde_json::json;
+        // (the kind, its id, what it says it supersedes, what it replaces)
+        for (kind, id, supersedes, replaces) in [
+            (DECISION, "r", json!("a"), Some("a")),
+            (DECISION, "", json!("a"), None),
+            (DECISION, "r", json!(["a"]), None),
+            (LESSON, "r", json!("a"), None),
+            (FINDING, "r", json!("a"), None),
+        ] {
+            let events = [
+                stamped(DECISION, json!({"id": "a", "summary": "s"}), &[]),
+                stamped(kind, json!({"id": id, "supersedes": supersedes}), &[]),
+            ];
+            let store = Store::open(":memory:").unwrap();
+            store.append("run", ExpectedRevision::Any, &events).unwrap();
+            let sidecar = Sidecar::read(&store, "run").unwrap();
+            let memory = sidecar.memory();
+            assert_eq!(memory[0].replaces.as_deref(), replaces, "{kind} {id:?}");
+            let steps = sidecar.replacements(&memory[1]).steps;
+            assert_eq!(steps.len(), replaces.iter().len(), "{kind} {id:?}");
+        }
+    }
+
+    /// WHO RECORDED A RECORD (spec 304): the reviewer a finding names, and beside it the agent its
+    /// stamps name where that is another; else the name the body gives, before the agent its stamps
+    /// name, the actor before the spawn's role; else rigger, of what rigger's own writers alone stamp;
+    /// and nobody where none of these stands, the orchestrator a stamp names never among them.
+    #[test]
+    fn a_record_says_who_recorded_it_in_one_order() {
+        use crate::eventstore::META_REPLAY_KEY;
+        use contextgraph::{
+            META_ACTOR, TYPE_DECISION_MADE as DECISION, TYPE_LESSON_LEARNED as LESSON,
+            TYPE_REVIEW_FINDING as FINDING,
+        };
+        use run::stamp::{META_CLONE, META_RIGGERS_OWN};
+        use serde_json::json;
+        type Stamps = &'static [(&'static str, &'static str)];
+        const SPAWN: Stamps = &[(META_SPAWN, "u1/lens:sdet#0~retry1")];
+        const BOTH: Stamps = &[
+            (META_ACTOR, "implementer"),
+            (META_SPAWN, "u1/lens:sdet#0"),
+            ("orchestrator", "console"),
+        ];
+        const OWN: Stamps = &[(META_CLONE, "/work/a"), (META_RIGGERS_OWN, "true")];
+        const KEYED: Stamps = &[(META_CLONE, "/work/a"), (META_REPLAY_KEY, "lesson:l-1")];
+        const TERMINAL: Stamps = &[(META_CLONE, "/work/a"), ("orchestrator", "console")];
+        // (the kinds, the name in the body, the stamps, the reviewer, who else recorded it)
+        type Row = (
+            &'static [&'static str],
+            Option<&'static str>,
+            Stamps,
+            Option<&'static str>,
+            Option<&'static str>,
+        );
+        let rows: [Row; 13] = [
+            (&[FINDING], Some("lens:sdet"), &[], Some("lens:sdet"), None),
+            (
+                &[FINDING],
+                Some("lens:sdet"),
+                SPAWN,
+                Some("lens:sdet"),
+                None,
+            ),
+            (&[FINDING], Some("me"), SPAWN, Some("me"), Some("lens:sdet")),
+            (&[FINDING], Some("me"), OWN, Some("me"), None),
+            (&[FINDING], Some(""), SPAWN, None, Some("lens:sdet")),
+            (
+                &[DECISION, LESSON],
+                Some("byran"),
+                SPAWN,
+                None,
+                Some("byran"),
+            ),
+            (&[DECISION, LESSON], Some("byran"), OWN, None, Some("byran")),
+            (
+                &[DECISION, LESSON],
+                Some(""),
+                SPAWN,
+                None,
+                Some("lens:sdet"),
+            ),
+            (
+                &[DECISION, LESSON, FINDING],
+                None,
+                BOTH,
+                None,
+                Some("implementer"),
+            ),
+            (
+                &[DECISION, LESSON, FINDING],
+                None,
+                OWN,
+                None,
+                Some("rigger"),
+            ),
+            (
+                &[DECISION, LESSON, FINDING],
+                None,
+                KEYED,
+                None,
+                Some("rigger"),
+            ),
+            (&[DECISION, LESSON, FINDING], None, TERMINAL, None, None),
+            (&[DECISION, LESSON, FINDING], None, &[], None, None),
+        ];
+        for (kinds, by, stamps, reviewer, other) in rows {
+            for kind in kinds {
+                let mut body = json!({"id": "r", "summary": "s"});
+                if let Some(by) = by {
+                    body["by"] = json!(by);
+                }
+                let store = Store::open(":memory:").unwrap();
+                let events = [stamped(kind, body, stamps)];
+                store.append("run", ExpectedRevision::Any, &events).unwrap();
+                let sidecar = Sidecar::read(&store, "run").unwrap();
+                let want = Recorder {
+                    reviewer: reviewer.map(str::to_string),
+                    by: other.map(str::to_string),
+                };
+                assert_eq!(
+                    sidecar.memory()[0].recorder(),
+                    want,
+                    "{kind} {by:?} {stamps:?}"
+                );
+            }
+        }
+    }
+
     /// RESTATED BY A LATER RECORD (spec 145, rule (b)): a record reads `HISTORICAL: restated later`
     /// when a record of any kind recorded after it, obligation or not, carries its id in its own
     /// `id` field and decodes as its kind's peer type, and an empty id is never evidence. Its rows,

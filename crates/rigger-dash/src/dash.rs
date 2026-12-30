@@ -5715,6 +5715,7 @@ mod tests {
                 words_unread,
                 part_unread,
                 memory_unread,
+                places_unread,
                 3,
                 |_, _| "rigger-run".to_string(),
                 "origin/main",
@@ -11878,6 +11879,7 @@ mod tests {
                 &words_unread,
                 &part_unread,
                 &memory_unread,
+                &places_unread,
                 3,
                 |_, _| "rigger-run".to_string(),
                 "origin/main",
@@ -11948,6 +11950,11 @@ mod tests {
     /// A provider of the project's memory that no test of this module's routes may consult.
     fn memory_unread() -> Result<Sidecar, String> {
         panic!("only the memory's requests read the memory")
+    }
+
+    /// A provider of where places stand in the code that no test of this module's routes may consult.
+    fn places_unread(_: &[String]) -> Result<Vec<Standing>, String> {
+        panic!("only a record's request reads where its places stand")
     }
 
     /// Each row says whether its obligation is past the bound, on both sides of it, at the age the
@@ -12077,6 +12084,7 @@ mod tests {
                 &words_unread,
                 &part_unread,
                 &memory_unread,
+                &places_unread,
                 3,
                 |_, _| "rigger-run".to_string(),
                 "origin/main",
@@ -12175,6 +12183,7 @@ mod tests {
                     &words_unread,
                     &part_unread,
                     &memory_unread,
+                    &places_unread,
                     3,
                     |_, _| "rigger-run".to_string(),
                     "origin/main",
@@ -12322,6 +12331,7 @@ mod tests {
                     &words_unread,
                     &part_unread,
                     &memory_unread,
+                    &places_unread,
                     3,
                     |_, _| "rigger-run".to_string(),
                     "origin/main",
@@ -12435,6 +12445,7 @@ mod tests {
                     &words_unread,
                     &part_unread,
                     &memory_unread,
+                    &places_unread,
                     3,
                     |_, _| "rigger-run".to_string(),
                     "origin/main",
@@ -12539,6 +12550,7 @@ mod tests {
                     &words_unread,
                     &part_unread,
                     &memory_unread,
+                    &places_unread,
                     3,
                     |_, _| "rigger-run".to_string(),
                     "origin/main",
@@ -12637,6 +12649,7 @@ mod tests {
                 &words_unread,
                 &part_unread,
                 &memory_unread,
+                &places_unread,
                 3,
                 |_, _| "rigger-run".to_string(),
                 "origin/main",
@@ -12732,6 +12745,7 @@ mod tests {
                     &words_unread,
                     &part_unread,
                     &memory_unread,
+                    &places_unread,
                     3,
                     |_, _| "rigger-run".to_string(),
                     "origin/main",
@@ -12877,6 +12891,7 @@ mod tests {
                         &words_unread,
                         &part_unread,
                         &memory_unread,
+                        &places_unread,
                         3,
                         |_, _| "rigger-run".to_string(),
                         "origin/main",
@@ -12958,6 +12973,7 @@ mod tests {
             &words_unread,
             &part_unread,
             &memory_unread,
+            &places_unread,
             3,
             |_, _| "rigger-run".to_string(),
             "origin/main",

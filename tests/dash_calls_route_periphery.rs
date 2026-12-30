@@ -199,6 +199,7 @@ where
             common::served::words_unread,
             common::served::part_unread,
             common::served::memory_unread,
+            common::served::places_unread,
             3,
             |_, _| "rigger-run".to_string(),
             "origin/main",
