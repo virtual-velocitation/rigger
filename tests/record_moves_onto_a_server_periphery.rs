@@ -37,6 +37,7 @@ use common::fixtures::{
     asking_about, commit_definitions, ev, ev_value, git_out, init_repo, lens_finding, obligation,
     of_u1, stamped, started, with_kurrentdb, CLEAN_CRITIQUE, OF_B,
 };
+use common::mcp::McpSession;
 
 use rigger::eventstore::namespace::Namespaced;
 use rigger::eventstore::{
@@ -1032,6 +1033,43 @@ fn a_move_stopped_before_or_after_the_old_file_was_marked_is_finished_with_no_re
         assert_eq!(decides(root, "d-there"), None);
         assert_eq!(on_the_server(conn, PROJECT).len(), whole.len() + 1);
         assert_eq!(local_record(root, PROJECT), whole);
+    });
+}
+
+/// AN AGENT'S OWN SERVER TAKES NO MORE EITHER: given an agent's MCP server at work on the local file and
+/// one started there once the record moved, when each is asked to record a decision, then the one at work
+/// records it before the move and not after, both answer with the refusal saying the record moved and
+/// where, and the file and the server hold what they held when the move ended.
+#[test]
+fn an_agents_mcp_server_records_nothing_on_the_old_file_of_a_record_that_moved() {
+    with_kurrentdb(|conn| {
+        let dir = a_clone_of(PROJECT);
+        let root = dir.path();
+        record_the_first_run(root, 10);
+        let serve = || McpSession::start_with(root, &["mcp", "--spawn", SPAWN]);
+        let decide = |agent: &mut McpSession, id: &str| {
+            let decision = json!({"id": id, "summary": "an agent's"});
+            let asked = json!({"type": "DecisionMade", "data": decision});
+            agent.tool_call("rigger_emit", asked)
+        };
+        let mut at_work = serve();
+        let taken = decide(&mut at_work, "d-before");
+        assert_eq!(taken.get("error"), None, "{taken}");
+        let whole = local_record(root, PROJECT);
+        assert_eq!(whole.len(), 11);
+
+        assert_eq!(onto(root, conn, &[]), Ok(moved(conn, whole.len(), 0)));
+        stopped_before_the_switch(root);
+
+        for (case, mut agent) in [("at work", at_work), ("started since", serve())] {
+            let answer = decide(&mut agent, "d-late");
+            assert_eq!(answer.get("result"), None, "{case}: {answer}");
+            let said = answer["error"]["message"].as_str().unwrap_or_default();
+            assert_eq!(said, format!("event store: {}", moved_away(conn)), "{case}");
+            agent.finish_cleanly();
+        }
+        assert_eq!(local_record(root, PROJECT), whole);
+        assert_eq!(on_the_server(conn, PROJECT), whole);
     });
 }
 
