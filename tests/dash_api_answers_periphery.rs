@@ -304,7 +304,8 @@ fn neighborhood_of_d1() -> Value {
 
 /// THE FOUR ANSWERS OF ONE RECORD, each status, type and body whole: no key gained or lost and no
 /// value changed, so `/api/state` carries no `events` key. `/api/events` is asked from the start,
-/// from inside the record and from its end, and `/api/graph` as its overview and from one seed.
+/// from inside the record, from its end and from no position, and `/api/graph` as its overview and
+/// from one seed.
 #[test]
 fn each_api_answer_of_a_fixed_record_is_what_it_was() {
     let base = temp_project();
@@ -339,6 +340,10 @@ fn each_api_answer_of_a_fixed_record_is_what_it_was() {
         ),
         ("/api/events?since=9", json!({"events": feed(&[10, 11])})),
         ("/api/events?since=11", json!({"events": []})),
+        (
+            "/api/events?since=x",
+            json!({"events": feed(&[1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11])}),
+        ),
         (
             "/api/graph",
             json!({
