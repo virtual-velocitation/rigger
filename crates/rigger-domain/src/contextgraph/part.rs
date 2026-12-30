@@ -10,10 +10,10 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use serde::Serialize;
 
-use super::query::{card, concept_label, member_set, memory_rail, node_name, split_id};
+use super::query::{card, concept_label, is_part, is_test, member_set, memory_rail, split_id};
 use super::query::{ConceptRef, GOD_NODE_DEGREE_THRESHOLD};
-use super::{entity_site, ContextGraph, Error, Graph, Node, Referrer, Tie, Use};
-use super::{KIND_ARTIFACT, KIND_CODE_ENTITY, KIND_COMMUNITY, KIND_CONCEPT, KIND_FILE};
+use super::{entity_site, ContextGraph, Error, Graph, Referrer, Tie, Use};
+use super::{KIND_CODE_ENTITY, KIND_CONCEPT, KIND_FILE};
 use crate::code_view::Tests;
 
 /// The most entries of any one list a part's page shows.
@@ -61,6 +61,8 @@ pub struct Part {
     pub test: bool,
     /// The file it is defined in, itself for a file; none for a part no file defines.
     pub file: Option<String>,
+    /// Whether that file is a part of its own, which its id opens; false for a file itself.
+    pub file_opens: bool,
     pub line: Option<u32>,
     /// The name of the group of the code it is in.
     pub group: Option<String>,
@@ -161,12 +163,13 @@ pub fn part(graph: &dyn ContextGraph, id: &str) -> Result<Found, Error> {
         true => graph.referrers(id, Tests::Include),
         false => Vec::new(),
     };
-    let file_records = match site.file.as_deref().filter(|file| *file != id) {
+    let (file_records, file_opens) = match site.file.as_deref().filter(|file| *file != id) {
         Some(file) => {
             let near_file = graph.subgraph(&[file.to_string()], 1)?;
-            Some(Records::naming(&near_file, file))
+            let opens = (near_file.nodes.iter()).any(|n| n.id == file && is_part(n));
+            (Some(Records::naming(&near_file, file)), opens)
         }
-        None => None,
+        None => (None, false),
     };
     let comment = match graph.doc(node) {
         Some(text) => Comment::Carried { text },
@@ -183,6 +186,7 @@ pub fn part(graph: &dyn ContextGraph, id: &str) -> Result<Found, Error> {
         kind: site.kind,
         test,
         file: site.file,
+        file_opens,
         line: Some(site.line).filter(|line| *line > 0),
         group: card.community,
         concepts: Listed::of(card.concepts),
@@ -205,20 +209,6 @@ impl Records {
             findings: rail.findings.len(),
         }
     }
-}
-
-/// Whether `node` is a part, and not a placeholder, which stands for a use tied to no one definition,
-/// a citation the graph holds nothing for, or a community, which is a group of parts.
-fn is_part(node: &Node) -> bool {
-    match node.kind.as_str() {
-        KIND_CODE_ENTITY => node_name(node).is_some(),
-        KIND_ARTIFACT | KIND_COMMUNITY => false,
-        _ => true,
-    }
-}
-
-fn is_test(node: &Node) -> bool {
-    node.attrs.contains_key("test")
 }
 
 /// What the part `id` uses: the test mentions of a part that is not test code, a test twin's, are

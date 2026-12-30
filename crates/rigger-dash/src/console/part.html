@@ -42,13 +42,7 @@ view("map", function (page) {
       put([hint("Reading this part.")]);
     }
     if (id === "") return;
-    return fetch("/api/console/part?id=" + encodeURIComponent(id))
-      .then(function (r) {
-        if (r.ok) return r.json();
-        return r.text().then(function (why) {
-          throw new Error(why);
-        });
-      })
+    return page.askJson("/api/console/part?id=" + encodeURIComponent(id))
       .catch(function (err) {
         return { found: "unread", why: err.message };
       })
@@ -145,8 +139,8 @@ view("map", function (page) {
 
   function defined(part) {
     if (part.file === null) return ["not recorded"];
-    if (part.file === part.id) return [part.file];
-    return [link(part.file, part.file), part.line === null ? "" : ", line " + part.line];
+    var file = part.file_opens ? link(part.file, part.file) : part.file;
+    return [file, part.line === null ? "" : ", line " + part.line];
   }
 
   function concepts(list) {

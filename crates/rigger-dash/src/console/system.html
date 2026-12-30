@@ -77,13 +77,7 @@ view("map", function (page) {
 
   function ask() {
     var mine = ++asked;
-    return fetch("/api/console/system")
-      .then(function (r) {
-        if (r.ok) return r.json();
-        return r.text().then(function (why) {
-          throw new Error(why);
-        });
-      })
+    return page.askJson("/api/console/system")
       .then(function (answer) {
         return (
           "nobody has described this yet: not recorded. " + files(answer) + ofItself(answer.label)

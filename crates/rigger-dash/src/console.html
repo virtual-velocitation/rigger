@@ -152,13 +152,16 @@ footer.scrub{display:grid;grid-template-columns:auto 1fr auto;gap:14px;align-ite
 .palette-list li{padding:8px 10px;border-radius:8px;font-size:13.5px;color:var(--ink2);cursor:pointer;display:flex;justify-content:space-between;align-items:center;gap:10px}
 .palette-list li[aria-selected="true"]{background:var(--accent-soft);color:var(--ink)}
 .palette-list li .kind{color:var(--faint);font-family:var(--mono);font-size:11px;text-transform:uppercase;letter-spacing:.04em;flex:none}
-.palette-list li .at{margin-left:auto;color:var(--muted);font-family:var(--mono);font-size:12px;text-align:right}
-.palette-list li span{min-width:0;overflow-wrap:anywhere}
+.palette-list li .at{min-width:0;margin-left:auto;color:var(--muted);font-family:var(--mono);font-size:12px;text-align:right}
+.palette-list li span{overflow-wrap:anywhere}
+/* A name gives no room to a long place: it breaks only past its own share of the row. */
+.palette-list li span:first-child{flex:none;max-width:60%}
 .palette-list li.palette-word{padding:12px 10px 2px;color:var(--ink);font-family:var(--mono);cursor:default}
 .palette-list li.palette-note{padding:4px 10px;color:var(--muted);font-size:12.5px;overflow-wrap:anywhere;cursor:default}
 /* Too narrow for a part's name and its place on one line: the place stands under them. */
 @media (max-width:600px){
   .palette-list li{flex-wrap:wrap}
+  .palette-list li span:first-child{max-width:100%}
   .palette-list li .at{order:1;flex-basis:100%;text-align:left}
 }
 .palette-empty{padding:14px 16px;color:var(--muted);font-size:13px}
@@ -233,7 +236,7 @@ __CONSOLE_VIEWS__    <aside class="dock" id="dock" aria-label="What needs you no
       type="text"
       autocomplete="off"
       spellcheck="false"
-      placeholder="Jump to a view, a unit's courtroom, an agent, live, replay, or a part of the code..."
+      placeholder="Jump to a view, a courtroom, an agent or a part of the code"
       aria-label="Command palette"
       role="combobox"
       aria-expanded="true"
@@ -527,6 +530,10 @@ __CONSOLE_VIEWS__    <aside class="dock" id="dock" aria-label="What needs you no
       address: function (selection) {
         return addressOf(name, selection);
       },
+      // That address with no moment in it, which opens live.
+      liveAddress: function (selection) {
+        return liveAddressOf(name, selection);
+      },
       // A view is told these while it is shown, and nothing while it is hidden.
       // It is shown: ask for the view's data and draw what stands now. Told again when its tab is
       // clicked again, when the stream first opens and when a closed one is recovered, since an
@@ -544,6 +551,8 @@ __CONSOLE_VIEWS__    <aside class="dock" id="dock" aria-label="What needs you no
           on("recorded " + type)(act);
         });
       },
+      // The promise of the JSON `url` answers, which fails with the answer's own words.
+      askJson: askJson,
       // Ask `url` whenever the view is shown, and again `everyMs` after each answer for as long as
       // it stays shown: for what changes with no event recorded here. One request is under way, or
       // one wait, however often it is shown. The answer goes to `draw`, and why there is none to
@@ -755,11 +764,15 @@ __CONSOLE_VIEWS__    <aside class="dock" id="dock" aria-label="What needs you no
     };
   }
 
-  // The address of `view` with `selection`, at the moment the slider is at. What would end the
-  // selection there, or be read as an escape, is escaped.
+  // The address of `view` with `selection`, naming no moment. What would end the selection there, or
+  // be read as an escape, is escaped.
+  function liveAddressOf(view, selection) {
+    return "#/" + [view].concat(selection).join("/").replace(/[%?]/g, encodeURIComponent);
+  }
+
+  // That address at the moment the slider is at.
   function addressOf(view, selection) {
-    var path = [view].concat(selection).join("/").replace(/[%?]/g, encodeURIComponent);
-    return "#/" + path + (STATE.live ? "" : "?at=" + STATE.cursor);
+    return liveAddressOf(view, selection) + (STATE.live ? "" : "?at=" + STATE.cursor);
   }
 
   // The address the page last wrote, and what the browser gives it back as, with its spaces and
@@ -980,6 +993,9 @@ __CONSOLE_VIEWS__    <aside class="dock" id="dock" aria-label="What needs you no
     if ("failed" in found) return note("The parts of the code cannot be listed: " + found.failed);
     if (found.withheld) {
       note("Some of the code is withheld and not shown: the graph " + found.withheld);
+    }
+    if (found.words.length < found.asked) {
+      note(found.words.length + " of " + found.asked + " words looked up; type fewer to see the rest");
     }
     found.words.forEach(function (word) {
       say("palette-word", word.word);

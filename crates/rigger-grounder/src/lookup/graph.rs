@@ -18,7 +18,7 @@ use super::names::{Held, Names, Resolved, Tier, NEAREST};
 #[cfg(feature = "symbols")]
 use super::normalise;
 #[cfg(feature = "symbols")]
-use crate::contextgraph::query::{node_file, node_name, split_id};
+use crate::contextgraph::query::{is_test, node_file, node_name, split_id};
 #[cfg(feature = "symbols")]
 use crate::contextgraph::{
     entity_site, CallGraph, Direction, Located, Node, Referrer, KIND_CODE_ENTITY, REFERRER_LABELS,
@@ -264,7 +264,7 @@ fn site(node: &Node) -> Site {
         id: site.id,
         kind: site.kind,
         file: site.file.map(|file| (file, site.line)),
-        test: node.attrs.contains_key("test"),
+        test: is_test(node),
     }
 }
 

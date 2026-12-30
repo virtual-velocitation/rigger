@@ -315,7 +315,8 @@ never perceptibly late. A frame of the map at full extent stays under 8 ms of co
                                                that fans out, or why it could not be read, asked for
                                                when the Theater is shown and when a run starts
    GET /api/console/words?text=         --->  the parts of the dash's own project's code each word of
-                                               the text names, as `rigger graph --lookup` names them:
+                                               the text names, as `rigger graph --lookup` names them,
+                                               of its first twelve words, with how many it has:
                                                at most eight a word, each with its kind and where it
                                                is defined, how many fit in all, the nearest names
                                                where none does, how many tests fit, and what is

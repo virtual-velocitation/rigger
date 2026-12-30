@@ -48,7 +48,7 @@ view("map", function (page) {
     code: {
       button: document.getElementById("groupsByCode"),
       means:
-        "Each group is code that is closely linked together. It has the name of a part with many links in it, which does not say what the group is for.",
+        "Each group is code that is closely linked together. It has the name of a part or a file with many links in it. The group is not that part or file, and the name does not say what the group is for.",
       tests: "Tests that call its parts",
     },
     files: {
@@ -96,13 +96,7 @@ view("map", function (page) {
         act(given);
       };
     }
-    return fetch(target)
-      .then(function (r) {
-        if (r.ok) return r.json();
-        return r.text().then(function (why) {
-          throw new Error(why);
-        });
-      })
+    return page.askJson(target)
       .then(
         latest(draw),
         latest(function (err) {

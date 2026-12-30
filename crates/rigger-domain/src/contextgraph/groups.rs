@@ -11,10 +11,10 @@ use std::collections::{BTreeMap, BTreeSet};
 use serde::Serialize;
 
 use super::query::{
-    bucket_label_index, fold_buckets, is_test, memory_rail, most_linked_first, node_label,
-    node_name, whole_graph_lens_key, Buckets, Lens,
+    bucket_label_index, fold_buckets, is_part, is_test, memory_rail, most_linked_first, node_label,
+    whole_graph_lens_key, Buckets, Lens,
 };
-use super::{Graph, Node, KIND_ARTIFACT, KIND_CODE_ENTITY, REL_TESTS};
+use super::{Graph, Node, KIND_CODE_ENTITY, REL_TESTS};
 
 /// The most rows a list of this module holds.
 pub const LISTED: usize = 100;
@@ -94,17 +94,6 @@ pub struct Part {
     pub name: String,
     pub kind: String,
     pub also_in: Vec<String>,
-}
-
-/// Whether `node` is a part a person can open, and not a name the code uses that no definition of
-/// its own answers to, nor a citation the graph holds nothing for, such as a line of a file: those
-/// only carry the links of what uses or cites them.
-fn is_part(node: &Node) -> bool {
-    match node.kind.as_str() {
-        KIND_CODE_ENTITY => node_name(node).is_some(),
-        KIND_ARTIFACT => false,
-        _ => true,
-    }
 }
 
 /// The groups `lens` reads a graph as: which one holds each node, and what each is called.
@@ -249,9 +238,9 @@ fn part(graph: &Graph, reading: &Reading, key: &str, node: &Node) -> Part {
 mod tests {
     use super::*;
     use crate::contextgraph::{
-        Edge, KIND_COMMUNITY, KIND_CONCEPT, KIND_DECISION, KIND_DESIGN_DOC, KIND_FILE, REL_CALLS,
-        REL_GOVERNS, REL_IN_COMMUNITY, REL_REALIZES, REL_REFERENCES, REL_SPECIFIES, TIER_EXTRACTED,
-        TIER_INFERRED,
+        Edge, KIND_ARTIFACT, KIND_COMMUNITY, KIND_CONCEPT, KIND_DECISION, KIND_DESIGN_DOC,
+        KIND_FILE, REL_CALLS, REL_GOVERNS, REL_IN_COMMUNITY, REL_REALIZES, REL_REFERENCES,
+        REL_SPECIFIES, TIER_EXTRACTED, TIER_INFERRED,
     };
     use crate::test_support::{edge, edge_valid_to, kinded_def_node, node_with_attrs, plain};
     use serde_json::{json, Value};

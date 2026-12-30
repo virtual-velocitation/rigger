@@ -353,6 +353,19 @@ pub fn node_name(node: &Node) -> Option<&str> {
     attrs_name(&node.attrs)
 }
 
+/// Whether `node` is a name the code uses that no definition of its own answers to: a code entity
+/// with no name ([`node_name`]).
+pub fn is_placeholder(node: &Node) -> bool {
+    node.kind == KIND_CODE_ENTITY && node_name(node).is_none()
+}
+
+/// Whether `node` is a part a person can open (spec 303), and not a placeholder ([`is_placeholder`]),
+/// a citation the graph holds nothing for, such as a line of a file, or a community, which is a group
+/// of parts: those only carry the links of what uses, cites or holds them.
+pub(crate) fn is_part(node: &Node) -> bool {
+    !is_placeholder(node) && ![KIND_ARTIFACT, KIND_COMMUNITY].contains(&node.kind.as_str())
+}
+
 /// Whether `node` is test code: the code graph marks a test entity's node, and a test file's, with a
 /// `test` attribute.
 pub fn is_test(node: &Node) -> bool {
@@ -856,7 +869,8 @@ pub fn clustered_overview(graph: &Graph, lens: &Lens) -> ClusterOverview {
 
 /// The WHOLE-GRAPH lens fold key for one node (spec 63 c1/c3/c4, CODE-LENS, FILES-LENS, and
 /// CONCEPTS-LENS PURITY - the subjects-only rule): layered on top of the shared [`Buckets::key`]
-/// authority, used ONLY by [`clustered_overview`] and [`cluster_detail`]. Under [`Lens::Code`] a node
+/// authority, used by [`clustered_overview`], [`cluster_detail`] and the console's groups
+/// ([`super::groups`]). Under [`Lens::Code`] a node
 /// outside [`KIND_CODE_ENTITY`] is excluded outright (`None`), and a membership-less code entity gets
 /// NO bucket either (unlike [`Buckets::key`]'s own fallback). Under [`Lens::Concepts`] a node with NO
 /// live `REALIZES` membership at this grain gets NO bucket either, REGARDLESS of its own kind. Under

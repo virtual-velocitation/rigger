@@ -53,8 +53,8 @@ use crate::contextgraph::{
 // them.
 use crate::contextgraph::groups::{code_groups, open_group, CodeGroups, OpenGroup};
 use crate::contextgraph::query::{
-    bucket_label_index, count_tests, defs_by_entity_suffix, fold_buckets, is_test, member_set,
-    memory_rail_of, neighborhood_of, node_file, node_label, node_name, placeholder_candidates,
+    bucket_label_index, count_tests, defs_by_entity_suffix, fold_buckets, is_placeholder, is_test,
+    member_set, memory_rail_of, neighborhood_of, node_file, node_label, placeholder_candidates,
     referenced_id, withheld_reached, Buckets,
 };
 pub use crate::contextgraph::query::{
@@ -2098,8 +2098,7 @@ fn reproject_files(graph: &Graph, subject: &str, members: &[&Node]) -> Reproject
     let mut unresolved: Vec<UnresolvedMember> = Vec::new();
     let mut stand_ins: BTreeSet<&str> = BTreeSet::new();
     for m in members {
-        let is_bare = m.kind == KIND_CODE_ENTITY && node_name(m).is_none();
-        if is_bare {
+        if is_placeholder(m) {
             // A bare placeholder resolves by its leaf, keeping those its down-hop keeps when it
             // is keyed by a qualified name; the honesty rule decides.
             let cands = placeholder_candidates(m, &defs_by_suffix);
@@ -4105,9 +4104,7 @@ enum GroupsRead {
 fn groups_route(target: &str, read: &GraphRead) -> Response {
     let code_withheld = match &read.label {
         Some(GraphLabel::Unread(why)) => return Response::text(500, why),
-        Some(GraphLabel::Read(label)) if label.compared == Compared::Uncomparable => {
-            Some(label.to_string())
-        }
+        Some(GraphLabel::Read(label)) if label.compared.withholds_code() => Some(label.to_string()),
         _ => None,
     };
     let (graph, lens) = (&read.graph, request_lens(target));
@@ -4380,10 +4377,9 @@ fn is_loopback_host(value: &str) -> bool {
 /// The graph is sourced by need (spec 45, criterion 1): every other `/api/*` path reads the
 /// run-scoped inputs from `provider`, and of those only `/api/state` draws the run-seeded graph
 /// through `state_graph_provider`, and asks `merged_provider` whether a done run's work is merged;
-/// a `/api/graph` request opens the whole-graph projection
-/// through `graph_provider` (consulted HERE and nowhere else), so the state poll never rides a
-/// whole-graph read, and reads `provider` only for a unit seed it re-points. A request for the
-/// console's groups, or for its line about the whole system (`/api/console/system`), opens it too,
+/// a `/api/graph` request opens the whole-graph projection through `graph_provider`, so the state
+/// poll never rides a whole-graph read, and reads `provider` only for a unit seed it re-points. A
+/// request for the console's groups, or for its line about the whole system (`/api/console/system`), opens it too,
 /// and nothing else.
 ///
 /// Which STORE the run/graph providers read is chosen HERE from the request's `?instance=<id>`

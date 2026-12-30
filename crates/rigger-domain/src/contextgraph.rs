@@ -622,7 +622,7 @@ pub fn capped<T>(items: &[T], cap: usize, sep: &str, text: impl Fn(&T) -> String
 /// `around` drops `summary`); an attr outside it is never printed.
 const SITE_ATTRS: [&str; 9] = [
     "name",
-    "lang",
+    crate::code_graph::LANG_ATTR,
     "title",
     "doc",
     "by",

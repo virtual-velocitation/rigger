@@ -9,11 +9,17 @@ use crate::contextgraph::query::{node_file, split_id};
 use crate::contextgraph::{place_text, ContextGraph};
 use rigger_domain::code_view::Tests;
 
+/// The most words one answer looks up: each is a read of the graph, and the dash answers one request
+/// at a time.
+const WORDS: usize = 12;
+
 /// What the graph half answers of a list of words.
 #[derive(Debug, PartialEq, Eq, Serialize)]
 pub struct Parts {
-    /// Each word once, in the order given.
+    /// The first [`WORDS`] words, each once, in the order given.
     pub words: Vec<WordParts>,
+    /// How many words were given, each counted once.
+    pub asked: usize,
     /// The graph's label, which counts what the whole answer withheld, when it withheld any.
     pub withheld: Option<String>,
 }
@@ -44,9 +50,11 @@ pub struct Part {
     pub at: Option<String>,
 }
 
-/// The parts each of `words` names in `graph`, or why it names none.
+/// The parts each of the first [`WORDS`] of `words` names in `graph`, or why it names none.
 pub fn parts(words: &[String], graph: &dyn ContextGraph) -> Result<Parts, String> {
-    let words = super::distinct_terms(words);
+    let mut words = super::distinct_terms(words);
+    let asked = words.len();
+    words.truncate(WORDS);
     let answered = graph::answer(&words, graph, Tests::default())?;
     let label = answered.label;
     Ok(Parts {
@@ -67,6 +75,7 @@ pub fn parts(words: &[String], graph: &dyn ContextGraph) -> Result<Parts, String
                 }
             })
             .collect(),
+        asked,
         withheld: (label.withheld > 0).then(|| label.to_string()),
     })
 }

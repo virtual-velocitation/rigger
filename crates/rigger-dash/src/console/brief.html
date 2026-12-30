@@ -627,12 +627,12 @@ view("brief", function (page) {
     );
   }
 
-  // `row` leads to the address of the run `id`, and what is returned is the link to it, which a
+  // `row` leads to the address of the run `id`, and what is returned is the link to it, live, which a
   // keyboard reaches. A click anywhere on the row goes there, staying at a moment the slider is back
   // at; one held for a new tab or window is the browser's, and follows the link alone.
   function opening(row, id) {
     var link = document.createElement("a");
-    link.href = "#/brief/" + id;
+    link.href = page.liveAddress([id]);
     row.className = "opens";
     row.addEventListener("click", function (e) {
       if (e.ctrlKey || e.metaKey || e.shiftKey) return;
