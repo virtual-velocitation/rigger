@@ -41,10 +41,11 @@ fn reset_derived_on_a_backend_that_cannot_compact_fails_loudly_naming_the_backen
     // Deleting rows and reclaiming the file is a mechanic of the embedded log. Configured for the
     // server-backed store, `--derived` must FAIL - never silently report a delete that did not
     // happen, which is the one outcome an operator cannot detect. Composed with `--runs` it is
-    // refused before the server is asked for anything.
+    // refused before the server is asked for anything, and before any other mode in the command.
     for args in [
         &["reset", "--derived"][..],
         &["reset", "--runs", "--derived"],
+        &["reset", "--runs", "--build-cache", "--derived"],
     ] {
         let (out, err, ok) = run_rigger_envs(root, args, &[("KURRENTDB_CONN", UNANSWERED_SERVER)]);
         assert_eq!(
