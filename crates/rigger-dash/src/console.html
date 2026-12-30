@@ -19,11 +19,10 @@
    core and the faces inside it, and the asking for that file is this file's too. What a view may use of
    this file is the `page` its script is handed (`pageFor`, below) and the styles here:
    the colour variables, `.mono`, `.ui`, `.hint`, the `.runs` table and the `.records`
-   one. Until a run is
-   loaded this file renders the spec's own "empty store" constraint (a run: "no run
-   recorded; start one with `rigger run <spec>`", the scrubber disabled, the health
-   strip showing dash and store only); the snapshot, the stream and the
-   position-addressed fold of the script below replace it, never this file re-deriving
+   one. Until the
+   first read is answered the header and the footer say nothing of a run, the scrubber
+   is disabled and the health strip shows dash and store only; the snapshot, the stream
+   and the position-addressed fold of the script below replace it, never this file re-deriving
    it. */
 :root{
   --bg:#F2F5F7; --surface:#FFFFFF; --surface2:#E9EEF2; --line:#D3DCE3; --line2:#BFCAD3;
@@ -258,9 +257,9 @@ __CONSOLE_VIEWS__    <aside class="dock" id="dock" aria-label="What needs you no
       <div class="knob" id="knob" hidden></div>
       <input type="range" id="range" min="1" max="1" value="1" aria-label="Time scrubber" disabled>
     </div>
-    <div class="cursor mono" id="cursor">no run recorded; start one with rigger run &lt;spec&gt;</div>
+    <div class="cursor mono" id="cursor"></div>
   </footer>
-  <div class="statusline mono" id="statusline">no run recorded; start one with rigger run &lt;spec&gt;</div>
+  <div class="statusline mono" id="statusline"></div>
 </div>
 
 <!-- THE PALETTE (spec 94 c4): entries come from the core's own palette_commands op -
@@ -502,6 +501,18 @@ __CONSOLE_VIEWS__    <aside class="dock" id="dock" aria-label="What needs you no
   // What nobody did for a file, said before it is handed over and in the copy itself.
   var UNCHECKED = "nobody has checked this for secrets";
 
+  // What is said where no run is recorded, ahead of the command that starts one.
+  var NO_RUN = "no run recorded; start one with ";
+  var RUN_COMMAND = "rigger run <spec>";
+
+  // What stands for the spec of a run whose start records none.
+  var NO_SPEC = "spec not recorded";
+
+  // `words` as a sentence of their own.
+  function sentence(words) {
+    return words[0].toUpperCase() + words.slice(1) + ".";
+  }
+
   // How long a file handed over is kept for the browser, which may read it after the click returns.
   var HANDED_OVER_MS = 60000;
 
@@ -515,16 +526,11 @@ __CONSOLE_VIEWS__    <aside class="dock" id="dock" aria-label="What needs you no
   // one a fold at the head holds, null where none is recorded and undefined while that was not read.
   var RUN = { shown: null, head: undefined };
 
-  // Keep what a fold at the head says of the run. Where it could not be folded, a run already known
-  // stays and that none is recorded is no longer said.
-  function keepHeadRun(fold) {
+  // Keep the list a fold at the head answers with, or why it could not be folded, and its run. Where
+  // it could not be, a run already known stays and that none is recorded is no longer said.
+  function keepNeeds(fold) {
     RUN.head = fold.error ? RUN.head || undefined : fold.run;
     sayRun();
-  }
-
-  // Keep the list a fold at the head answers with, or why it could not be folded, and its run.
-  function keepNeeds(fold) {
-    keepHeadRun(fold);
     var entries = fold.error ? null : fold.dock;
     NEEDS.entries = entries;
     var list = document.getElementById("needs");
@@ -545,6 +551,7 @@ __CONSOLE_VIEWS__    <aside class="dock" id="dock" aria-label="What needs you no
   function sayStopped(words) {
     NEEDS.stopped = words;
     sayAt("needsStopped", words);
+    sayRun();
   }
 
   // `words` show in the element `id`, or with "" it is hidden.
@@ -567,15 +574,16 @@ __CONSOLE_VIEWS__    <aside class="dock" id="dock" aria-label="What needs you no
   }
 
   // The header names the run shown. With none shown it says that none is recorded or that the run
-  // could not be read, and nothing at a moment before the start of the head's run.
+  // could not be read, as while the page has stopped updating, and nothing at a moment before the
+  // start of the head's run.
   function sayRun() {
     var el = document.getElementById("runid");
     var run = RUN.shown;
     if (run) {
-      el.textContent = "run " + run.id + " . " + (run.spec || "spec not recorded");
-    } else if (RUN.head === null) {
-      el.textContent = "no run recorded; start one with ";
-      el.appendChild(textEl("span", "mono", "rigger run <spec>"));
+      el.textContent = "run " + run.id + " . " + (run.spec || NO_SPEC);
+    } else if (RUN.head === null && !NEEDS.stopped) {
+      el.textContent = NO_RUN;
+      el.appendChild(textEl("span", "mono", RUN_COMMAND));
     } else {
       el.textContent = RUN.head ? "" : "the run could not be read";
     }
@@ -707,6 +715,9 @@ __CONSOLE_VIEWS__    <aside class="dock" id="dock" aria-label="What needs you no
       isCopy: COPY !== null,
       // Whether it is one of a run, which holds nothing beside that run.
       isCopyOfRun: COPY_OF === SAVES.run,
+      // What a view says where no run is recorded, and for the spec of a run that records none.
+      noRunText: sentence(NO_RUN + RUN_COMMAND),
+      noSpecText: NO_SPEC,
       // Says there, in the place of controls it cannot answer, what needs the dashboard (sayNeeds,
       // below).
       sayNeeds: sayNeeds,
@@ -1351,7 +1362,6 @@ __CONSOLE_VIEWS__    <aside class="dock" id="dock" aria-label="What needs you no
           tell("shown");
         })
         .catch(function (err) {
-          keepHeadRun({ error: err.message });
           sayStopped(NEEDS.stopped + " It could not be read again: " + err.message + ". Reload the page.");
         });
     };
@@ -1759,7 +1769,7 @@ __CONSOLE_VIEWS__    <aside class="dock" id="dock" aria-label="What needs you no
     var line = document.getElementById("copyLine");
     line.textContent =
       "A saved copy of " + COPY_OF.of + " of " + COPY.project + ", saved " + whenText(COPY.saved) +
-      ". " + COPY_OF.holds + " " + UNCHECKED[0].toUpperCase() + UNCHECKED.slice(1) + ".";
+      ". " + COPY_OF.holds + " " + sentence(UNCHECKED);
     line.hidden = false;
     document.getElementById("app").className = "copy";
     ["projsel", "runid", "health", "dock", "scrub", "statusline"].forEach(function (id) {

@@ -726,6 +726,8 @@ line the editor shows under the conversation and the line the console shows are 
 The page's **header** names the run that line describes: its id as `rigger status` prints it and
 the spec it was started from, or "spec not recorded". A spec recorded by its whole path is told by
 its place in the project or, outside it, by its file's name, so no path on this machine stands there.
+It says that no run is recorded only where a read answered so and the page is still updating;
+otherwise it says that the run could not be read.
 
 #### 6.9 The scrubber, replay and the palette
 

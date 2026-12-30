@@ -3,13 +3,14 @@
 //! reaper that ends processes rooted inside a directory, the read-only check for a process still
 //! holding a directory, the machine-wide
 //! build-slot budget, the ordered parallel map, the whole-line writer for a stream other processes share, the
-//! keep-awake adapter behind the domain's
+//! escaping of text for XML and HTML, the keep-awake adapter behind the domain's
 //! `SleepHold` interface, the login-start adapter a run registers its relaunch with, the detached
 //! start of a process that outlives its starter, the trigger an interactive interrupt fires, and
 //! the one read each of the user's home directory, of the machine's name and of whether a clone on it
 //! still stands. They know
 //! `std::process`, the filesystem, threads and the host's OS facilities; the root `rigger` crate
-//! re-exports every public module but `file_trust`, `home` and `host` under its own name.
+//! re-exports every public module but `file_trust`, `home`, `host` and `xml_text` under
+//! its own name.
 
 #[cfg(any(feature = "store", not(feature = "core")))]
 pub mod budget;
@@ -45,6 +46,8 @@ pub mod whole_line;
 /// The Win32 conversions the Windows adapters of `gate_socket` and `os_process` share.
 #[cfg(all(windows, any(feature = "store", not(feature = "core"))))]
 mod win32;
+#[cfg(any(feature = "store", not(feature = "core")))]
+pub mod xml_text;
 
 pub use home::home_dir;
 

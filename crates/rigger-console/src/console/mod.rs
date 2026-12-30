@@ -14,11 +14,10 @@
 //! spec 19a) - reads the run's open hold (spec 105) from that same projection,
 //! and adds the two new ones this criterion introduces: [`dock`] (the
 //! needs-you list) and [`statusline`] (the one-line summary). `rigger status` (`cmd_status` in the
-//! binary) calls [`fold`] directly and prints its hold's HELD line, its
-//! `statusline` over its table and its dock's needs-you lines,
-//! rather than composing its own copy of any of these five facts - the "CLI's
-//! use of the core" half of this criterion. The sixth, the [`RunName`] of the run they are of
-//! (spec 308), is the console page's: its header says it.
+//! binary) calls [`fold`] directly and prints its hold's HELD line, the id of the
+//! run they are all of ([`RunName`], spec 308), its `statusline` over its table and its dock's
+//! needs-you lines, rather than composing its own copy of any of these six facts - the "CLI's
+//! use of the core" half of this criterion.
 
 /// The code lens's map engine (spec 84, criterion 1: "THE MAP LANDS LABELLED" - districts,
 /// semantic zoom, label placement). `core`, like this module itself - see [`map`]'s own doc.
@@ -211,7 +210,7 @@ pub fn statusline(run: &RunState, blockers: &[Blocker], dock: &Dock) -> String {
     format!("{focus} . {landed}/{total} units . {health}")
 }
 
-/// The run a fold is of, as the console page's header names it (spec 308).
+/// The run a fold is of, as `rigger status` and the console page's header name it (spec 308).
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
 pub struct RunName {
     /// Its id as `rigger status` prints it ([`ledger::short_run_id`]).
@@ -222,8 +221,8 @@ pub struct RunName {
 }
 
 /// The whole console fold (spec 93, criterion 4): unit statuses, the
-/// current-blocker lines, the dock, the statusline and the run's open hold -
-/// what `rigger status` prints of it - and the run's name, from one call over one projected
+/// current-blocker lines, the dock, the statusline, the run's open hold and
+/// the run's name - what `rigger status` prints of it - from one call over one projected
 /// [`RunState`]. Pure over a run-stream read plus the configured remediation bound - no
 /// clock, no store, no process.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]

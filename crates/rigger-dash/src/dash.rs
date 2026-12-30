@@ -33,8 +33,8 @@ use std::path::Path;
 use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime};
 
-use rigger_process::login_start::xml_text;
 use rigger_process::whole_line;
+use rigger_process::xml_text::xml_text;
 use serde::Serialize;
 
 use crate::console::theater::DeclaredStage;
@@ -4414,11 +4414,6 @@ fn route_hiding(
         // embedded at compile time by `build.rs`'s nested cross-compile - served verbatim,
         // never generated or read from disk per request.
         "/console/core.wasm" => Response::binary(200, "application/wasm", CONSOLE_CORE_WASM),
-        // THE PAGE (spec 94 criterion 1): the Mission Control shell, served at `/console` -
-        // NOT `/`, which the old dashboard keeps until spec 98 retires it and moves the
-        // console there. No run/graph/liveness input. No project is told to this router, so its
-        // header names none; the server answers this path itself, with its own project's name.
-        "/console" => Response::rendered(200, HTML_CONTENT_TYPE, console_page("")),
         // THE ASSETS (spec 94 criterion 1): the embedded fonts and their OFL license
         // text, matched against the fixed [`CONSOLE_FONTS`] table - never a filesystem
         // read, so a path-traversal attempt is just an unmatched suffix (a 404).
@@ -5398,6 +5393,10 @@ where
                     }
                 }
             } else if method == "GET" && path == "/console" {
+                // THE PAGE (spec 94 criterion 1): the Mission Control shell, served at `/console` -
+                // NOT `/`, which the old dashboard keeps until spec 98 retires it and moves the
+                // console there. Answered here alone, since its header names this dash's project
+                // (spec 308), which the router is not told.
                 Response::rendered(200, HTML_CONTENT_TYPE, console_page(project))
             } else {
                 // The old page, the console's assets, 404, and the 405 read-only guard need no
@@ -5691,7 +5690,7 @@ mod tests {
     }
 
     /// A `GET target` against the router with no run, graph, progress or instances - the
-    /// static routes (the page, the console shell and its assets, an unknown path).
+    /// static routes (the old page, the console's assets, an unknown path).
     fn get_static(target: &str) -> Response {
         route(
             "GET",
@@ -5707,10 +5706,10 @@ mod tests {
         )
     }
 
-    /// The served `/console` page, asserted to carry each `(needle, why)` - returned so a
+    /// The console page of a project, asserted to carry each `(needle, why)` - returned so a
     /// caller can check further.
     fn assert_console_page_carries(needles: &[(&str, &str)]) -> String {
-        let body = String::from_utf8(get_static("/console").body).unwrap();
+        let body = console_page("rigger");
         for (needle, why) in needles {
             assert!(body.contains(needle), "{why}: {body}");
         }
@@ -5931,21 +5930,16 @@ mod tests {
         );
     }
 
-    /// Spec 94 criterion 1, THE PAGE IS THE MOCK'S SHELL: the served `/console` page
+    /// Spec 94 criterion 1, THE PAGE IS THE MOCK'S SHELL: the console page
     /// carries every named region (header, tab bar, health strip, the seven views, dock,
     /// scrubber, statusline) with the mock's own class names, plus the light-theme tokens
     /// on bare `:root` and the dark-theme tokens verbatim under BOTH the system media
     /// query and an explicit `[data-theme="dark"]` override (so a person's own choice
-    /// always wins over the system default, in both directions). The route reads no
-    /// store/graph/liveness input at all - every provider below panics if consulted, the
-    /// same "never touches inputs it does not need" shape `console_core_wasm_route_...`
-    /// already proves for the sibling static route.
+    /// always wins over the system default, in both directions). How the
+    /// server answers it is `tests/console_shell_periphery.rs`'s.
     #[test]
-    fn console_route_serves_the_shell_page_with_mock_regions_and_both_theme_token_blocks() {
-        let r = get_static("/console");
-        assert_eq!(r.status, 200);
-        assert_eq!(r.content_type, "text/html; charset=utf-8");
-        let body = String::from_utf8(r.body).unwrap();
+    fn the_console_page_is_the_shell_with_mock_regions_and_both_theme_token_blocks() {
+        let body = console_page("rigger");
 
         for region in [
             "id=\"app\"",
