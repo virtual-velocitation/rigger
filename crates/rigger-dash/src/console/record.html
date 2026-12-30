@@ -106,7 +106,7 @@ view("map", function (page) {
     }
     fact("Kind", [record.kind]);
     fact("Recorded", [page.whenText(record.at)]);
-    fact("Run", [page.runOf(record.run)]);
+    fact("Run", [page.runText(record.run)]);
     if (record.reviewer !== null) fact("Reviewer", [record.reviewer]);
     if (record.by !== null) fact("Recorded by", [record.by]);
     fact("Standing", [record.mark ? page.markOf(record.mark, lead) : "in force"]);
