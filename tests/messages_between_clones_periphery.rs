@@ -3,7 +3,9 @@
 //! say`; each other clone that had recorded is given the message once, by the hook `rigger setup`
 //! installed in its session settings or by `rigger say --read`, and a running `rigger watch` there
 //! prints it. And for spec 223, criterion 1 (WHAT A MESSAGE IS ABOUT): one sent with `--about` goes to
-//! the clones that listen to one of its labels alone, and is shown with them.
+//! the clones that listen to one of its labels alone, and is shown with them. And for criterion 3 (ASKED
+//! FOR BY LABEL): `rigger peers` and the `rigger_peers` tool given labels list what meets one of them, in
+//! any clone.
 //!
 //! NOT OWNED HERE: what an agent of a run is told by the same hook (`tests/telling_periphery.rs`), and
 //! how each backend finds a message, which the store crate's contract suite asks of it.
@@ -19,6 +21,7 @@ use common::fixtures::{
     ev_value, stamped, temp_git_project_with_commit, with_kurrentdb, OwnedChild,
 };
 use common::git::linked_worktree;
+use common::mcp::{peer_listing, peer_surfaces};
 use common::repo::hook_words;
 
 use std::io::{BufRead, Read};
@@ -569,6 +572,78 @@ fn peers_lists_a_message_and_the_session_start_text_does_not() {
         let primed = run_rigger_ok(two.root(at), &["prime"]);
         assert!(primed.ends_with("(none yet)\n"), "clone {at}: {primed}");
         assert_eq!(call(two.root(at)), json!({}), "clone {at}");
+    }
+}
+
+/// WHAT IS ASKED FOR BY LABEL (spec 223): given messages about labels of every kind, one about none, and
+/// records that say what they are about by their files, the spec they govern and their run, when either
+/// clone asks `rigger peers` or `rigger_peers` for labels, then it lists what meets one of them, whatever
+/// that clone listens to: what meets more of them first, then the newest. A file and its `file:` label
+/// are one thing, and a topic lists those that lie under it.
+#[test]
+fn peers_given_labels_lists_what_meets_one_of_them_in_any_clone() {
+    let two = Clones::on_one_record(2, 0);
+    let about = |labels: &[&str], text: &str| {
+        let id = say_about(two.root(0), "engine", labels, text);
+        let labels = labels.join(", ");
+        format!("decision {id} | LIVE | about {labels} | {text}")
+    };
+    let topic = about(&["topic:release/notes"], "the notes");
+    let both = about(&["tag:b", "to:docs"], "the docs");
+    let file = about(&["file:src/a.rs"], "the file");
+    let spec = about(&["spec:223"], "the spec");
+    let run = about(&["run:run-x"], "the run");
+    let id = say(two.root(0), "engine", "no label");
+    let plain = format!("decision {id} | LIVE | no label");
+    let decides = |id: &str, governs: &str| {
+        let decision = json!({"id": id, "summary": "chose", "governs": [governs]});
+        emit_decision(two.root(0), &decision);
+        format!("decision {id} | LIVE | chose")
+    };
+    let on_the_file = decides("d-file", "src/a.rs:3");
+    let on_the_spec = decides("d-spec", "specs/223-a-message.md");
+    let on_a_plan = decides("d-plan", "docs/plans/223-plan.md");
+    let learned =
+        json!({"id": "l-spec", "summary": "learned", "about": ["specs/223-a-message.md:4"]});
+    let found = json!({"id": "f-run", "by": "sdet", "summary": "found", "about": ["src/b.rs"]});
+    let of_the_run = [("LessonLearned", learned), ("ReviewFinding", found)];
+    two.run_records(0, "run-x", "engine", &of_the_run);
+    let lesson = "lesson l-spec | LIVE | learned".to_string();
+    let finding = "finding f-run | LIVE | by sdet | found".to_string();
+
+    let all = vec![
+        &finding,
+        &lesson,
+        &on_a_plan,
+        &on_the_spec,
+        &on_the_file,
+        &plain,
+        &run,
+        &spec,
+        &file,
+        &both,
+        &topic,
+    ];
+    let several: &[&str] = &["tag:b", "to:docs", "topic:release", "src/b.rs"];
+    let rows: [(&[&str], Vec<&String>); 11] = [
+        (&[], all),
+        (&["topic:release"], vec![&topic]),
+        (&["topic:release/notes/en"], vec![]),
+        (&["tag:b"], vec![&both]),
+        (&["to:docs"], vec![&both]),
+        (&["file:src/a.rs"], vec![&on_the_file, &file]),
+        (&["src/a.rs"], vec![&on_the_file, &file]),
+        (&["spec:0223"], vec![&lesson, &on_the_spec, &spec]),
+        (&["run:run-x"], vec![&finding, &lesson, &run]),
+        (&["tag:nobodys"], vec![]),
+        (several, vec![&both, &finding, &topic]),
+    ];
+    for at in [0, 1] {
+        for (asked, lines) in &rows {
+            let lines: Vec<&str> = lines.iter().map(|line| line.as_str()).collect();
+            let listed = peer_surfaces(two.root(at), asked);
+            assert_eq!(listed, peer_listing(&lines), "clone {at} asks {asked:?}");
+        }
     }
 }
 

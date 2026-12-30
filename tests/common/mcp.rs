@@ -203,7 +203,7 @@ pub fn node_ids(answer: &serde_json::Value) -> Vec<&str> {
 /// What [`peer_surfaces`] returns when both surfaces list exactly `lines`.
 pub fn peer_listing(lines: &[&str]) -> (String, serde_json::Value) {
     (
-        format!("{}\n", lines.join("\n")),
+        lines.iter().map(|line| format!("{line}\n")).collect(),
         serde_json::json!({ "records": lines }),
     )
 }
