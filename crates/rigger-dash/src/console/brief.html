@@ -685,9 +685,7 @@ view("brief", function (page) {
   // A saved copy of a run holds no list of runs to go back to, and no server narrows the feed of one.
   document.getElementById("openBack").hidden = page.isCopyOfRun;
   feedText.hidden = page.isCopy;
-  var feedNarrow = document.getElementById("feedNarrow");
-  feedNarrow.textContent = page.needsDashboard("Narrowing the feed");
-  feedNarrow.hidden = !page.isCopy;
+  page.sayNeeds("feedNarrow", ["Narrowing the feed"]);
 
   page.onShown(sayAsOfToday);
   page.onMoved(sayAsOfToday);

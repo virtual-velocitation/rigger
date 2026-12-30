@@ -54,6 +54,7 @@ view("map", function (page) {
     return page.askJson("/api/console/memory/record?id=" + encodeURIComponent(id)).then(
       latest(drawing),
       latest(function (err) {
+        if (page.isCopy) return []; // the page says that the copy does not hold it
         return [hint("This record could not be read: " + err.message)];
       })
     );
@@ -152,7 +153,7 @@ view("map", function (page) {
     }
     var why = {
       unmapped: "the map holds no part for this",
-      gone: "not in the code today",
+      gone: "not in the code " + (page.isCopy ? "when this was saved" : "today"),
       untold: "whether the code holds this cannot be told: " + place.code.why,
     }[place.code.stands];
     return [textEl("span", "mono", place.named), textEl("span", "hint", ": " + why)];

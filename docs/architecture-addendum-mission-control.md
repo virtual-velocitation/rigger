@@ -597,6 +597,14 @@ stands. With no record it says that nothing is learned yet, with none in force h
 with none that fits that none does, and it says why where it could not be read. Of this section the tab
 draws those groups, that memory and those words alone today.
 
+A saved copy of the project's understanding draws the tab from what the file holds: the groups by code
+with tests left out, the memory in force or with its historical records, and each record's page. In the
+place of what it cannot answer it says that another reading, the tests, opening a group and narrowing
+the memory each need the dashboard. The address of a narrowed list shows the records in force. A part,
+a run, a record or a moment the file does not hold is named as not in the copy, and in the place of the
+first three stands only the way back. A place that was gone reads as not in the code when the copy was
+saved.
+
 #### 6.5 Plan
 
 The unit DAG (needs edges, the critical path - the longest chain of unlanded units - drawn in

@@ -28,6 +28,7 @@ view("map", function (page) {
   // asked for when the view is shown and when another part is opened, by no timer. `shown` is the id
   // whose answer stands, or is awaited, in the place, so nothing of one part stands under another's
   // address; `asked` counts the requests, so an older answer is dropped. `links` are the links drawn.
+  // A saved copy holds no part: the page names it as not there, and only the way back stands here.
   var shown = "";
   var asked = 0;
   var links = page.links();
@@ -39,9 +40,9 @@ view("map", function (page) {
     document.getElementById("part").hidden = id === "";
     if (id !== shown) {
       shown = id;
-      put([hint("Reading this part.")]);
+      put(page.isCopy ? [] : [hint("Reading this part.")]);
     }
-    if (id === "") return;
+    if (id === "" || page.isCopy) return;
     return page.askJson("/api/console/part?id=" + encodeURIComponent(id))
       .catch(function (err) {
         return { found: "unread", why: err.message };

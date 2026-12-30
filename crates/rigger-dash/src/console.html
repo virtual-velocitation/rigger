@@ -662,8 +662,9 @@ __CONSOLE_VIEWS__    <aside class="dock" id="dock" aria-label="What needs you no
       isCopy: COPY !== null,
       // Whether it is one of a run, which holds nothing beside that run.
       isCopyOfRun: COPY !== null && !IS_UNDERSTANDING,
-      // What is said there in the place of what needs the dashboard (needsDashboard, below).
-      needsDashboard: needsDashboard,
+      // Says there, in the place of controls it cannot answer, what needs the dashboard (sayNeeds,
+      // below).
+      sayNeeds: sayNeeds,
       // The core's answer to operation `op` over `input`. It throws until the core has loaded.
       callOp: callOp,
       // The event the slider is at and whether that is live. `at` is 0 until the run has loaded.
@@ -1102,6 +1103,11 @@ __CONSOLE_VIEWS__    <aside class="dock" id="dock" aria-label="What needs you no
     return what + " needs the dashboard.";
   }
 
+  // In a saved copy the element `id`, which the page keeps hidden, says so of each of `whats`.
+  function sayNeeds(id, whats) {
+    if (COPY) sayAt(id, whats.map(needsDashboard).join(" "));
+  }
+
   // Take the selection of the address's view.
   function select(selection) {
     var changed = selection.join("/") !== STATE.selection.join("/");
@@ -1144,11 +1150,12 @@ __CONSOLE_VIEWS__    <aside class="dock" id="dock" aria-label="What needs you no
   // says so of any.
   function goToAddress(at) {
     if (COPY) {
+      var holds = IS_UNDERSTANDING ? "the understanding" : "its run";
       sayAt(
         "addressMoment",
         at === null
           ? ""
-          : notInCopy("Moment " + at, ", which holds its run as it stood when it was saved")
+          : notInCopy("Moment " + at, ", which holds " + holds + " as it stood when it was saved")
       );
       return updateHash();
     }
