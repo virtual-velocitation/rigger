@@ -12147,9 +12147,10 @@ mod tests {
         ]);
         let told = |file: &str| Ok(Some(file.to_string()));
         let named = ["new", "both", "old"];
+        type File = Result<Option<String>, String>;
         type Ids<'a> = &'a [&'a str];
         // (the part, the file it is defined in, the records naming it, the rest, why its file's cannot be told)
-        let cases: [(&str, Result<Option<String>, String>, Ids, Ids, Option<&str>); 7] = [
+        let cases: [(&str, File, Ids, Ids, Option<&str>); 7] = [
             (
                 "src/a.rs::T",
                 told("src/a.rs"),
