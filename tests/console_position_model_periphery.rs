@@ -16,6 +16,7 @@ use crate::console_page::drive_page;
 
 use common::served::assert_console_body_carries;
 use common::served::{assert_served_console_page_carries, served_console_body};
+use serde_json::{json, Value};
 
 rigger::test_cases! {
     /// THE POSITION MODEL loads the wasm core and drives it through the three fold ops named
@@ -107,4 +108,177 @@ fn the_served_console_page_recovers_from_a_closed_stream_by_refetching_the_snaps
             "missing {needle:?} in the served console page: {body}"
         );
     }
+}
+
+/// The driver's `shows`, which fails unless the page says `said` of the address (of its view, of its
+/// moment, each null where nothing is said), shows just the view `view`, has the cursor at `at` and
+/// keeps the address `kept`.
+const SHOWS: &str = r#"
+const said = function(){ return ["addressView", "addressMoment"].map(function(id){
+  const e = document.getElementById(id); return e.hidden ? null : e.textContent; }); };
+const shows = function(want, view, at, kept, when){
+  same(said(), want, when + ", what is said");
+  same(document.querySelectorAll("section.view[data-view]").filter(function(e){ return !e.hidden; })
+    .map(function(e){ return e.view; }), [view], when + ", the view");
+  cursor(at, when);
+  same(location.hash, kept, when + ", the address");
+};
+"#;
+
+/// What is said of a view the page does not have.
+fn no_view(name: &str) -> Value {
+    json!(format!("No view of this page is named {name}."))
+}
+
+/// What is said of the moment `named`, past the last, 5.
+fn past_last(named: u32) -> Value {
+    json!(format!(
+        "The address named moment {named}, past the last; moment 5 is shown."
+    ))
+}
+
+/// AN ADDRESS THAT NAMES WHAT THE PAGE DOES NOT HAVE SAYS SO (spec 305), opened at or followed in
+/// an open page: a view it has none of, with the name the address gave, and a moment past the last,
+/// which shows the last. Every other address says nothing of itself.
+#[test]
+fn an_address_that_names_no_view_or_a_moment_past_the_last_says_so() {
+    let (live, at_last) = ("LIVE . event 5/5", "event 5/5 . replay");
+    let null = Value::Null;
+    // (the address, what is said of its view and of its moment, the view it names where the page
+    // has it, the cursor, the address then kept)
+    let cases = [
+        (
+            "#/plan?at=4",
+            [null.clone(), null.clone()],
+            Some("plan"),
+            "event 4/5 . replay",
+            "#/plan?at=4",
+        ),
+        (
+            "#/plan?at=5",
+            [null.clone(), null.clone()],
+            Some("plan"),
+            at_last,
+            "#/plan?at=5",
+        ),
+        (
+            "#/plan?at=6",
+            [null.clone(), past_last(6)],
+            Some("plan"),
+            at_last,
+            "#/plan?at=5",
+        ),
+        (
+            "#/plan?at=0",
+            [null.clone(), null.clone()],
+            Some("plan"),
+            "event 0/5 . replay",
+            "#/plan?at=0",
+        ),
+        (
+            "#/brief/nope?at=1",
+            [null.clone(), null.clone()],
+            Some("brief"),
+            "event 1/5 . replay",
+            "#/brief/nope?at=1",
+        ),
+        (
+            "#/nowhere/x",
+            [no_view("nowhere"), null.clone()],
+            None,
+            live,
+            "#/nowhere/x",
+        ),
+        (
+            "#/Plan",
+            [no_view("Plan"), null.clone()],
+            None,
+            live,
+            "#/Plan",
+        ),
+        (
+            "#/nowhere?at=99",
+            [no_view("nowhere"), past_last(99)],
+            None,
+            at_last,
+            "#/nowhere?at=5",
+        ),
+        (
+            "#/%3Cb%3E%20x",
+            [no_view("<b> x"), null.clone()],
+            None,
+            live,
+            "#/<b> x",
+        ),
+    ];
+    for (address, said, view, at, kept) in cases {
+        for (how, opened, standing) in [
+            ("opened at", address, "fleet"),
+            ("sent to", "#/theater", "theater"),
+        ] {
+            let follow = if opened == address {
+                String::new()
+            } else {
+                format!("await settle(); location.hash = {};", json!(address))
+            };
+            let drive = format!(
+                "{SHOWS}{follow} await settle(); shows({said}, {view}, {at}, {kept}, {how});",
+                said = json!(said),
+                view = json!(view.unwrap_or(standing)),
+                at = json!(at),
+                kept = json!(kept),
+                how = json!(how),
+            );
+            let claim = format!("a page {how} {address} says what it does not have of it");
+            drive_page(opened, "UTC", true, &drive, &claim);
+        }
+    }
+}
+
+/// WHAT IS SAID OF AN ADDRESS GOES once the person is led somewhere: an address the page has, a
+/// tab, or, for a moment, the slider. A view is judged before the run has loaded, a moment only
+/// once it has.
+#[test]
+fn what_is_said_of_an_address_goes_once_the_page_is_led_elsewhere() {
+    let drive = format!(
+        r##"{SHOWS}
+        same(said(), [{nowhere}, null], "before the run has loaded");
+        await settle();
+        const go = async function(address){{ location.hash = address; await settle(); }};
+        const both = [{nowhere}, {past}], moment = [null, {past}], none = [null, null];
+        shows(both, "fleet", "event 5/5 . replay", "#/nowhere?at=5", "once it has, its own rewrite followed by nothing");
+        await go("#/plan");
+        shows(none, "plan", "LIVE . event 5/5", "#/plan", "an address the page has");
+        await go("#/nowhere"); tab("court");
+        shows(none, "court", "LIVE . event 5/5", "#/court", "a tab");
+        await go("#/plan?at=99"); await go("#/plan/x?at=1");
+        shows(none, "plan", "event 1/5 . replay", "#/plan/x?at=1", "another address of the same view");
+        await go("#/plan?at=99"); tab("court");
+        shows(none, "court", "event 5/5 . replay", "#/court?at=5", "a tab after a moment");
+        await go("#/court?at=99");
+        shows(moment, "court", "event 5/5 . replay", "#/court?at=5", "said again");
+        slide(1);
+        shows(none, "court", "event 1/5 . replay", "#/court?at=1", "the slider");
+        "##,
+        nowhere = no_view("nowhere"),
+        past = past_last(99),
+    );
+    let claim = "what is said of an address goes once the page is led elsewhere";
+    drive_page("#/nowhere?at=99", "UTC", true, &drive, claim);
+}
+
+/// WITH NO MOMENT RECORDED there is no last to show: a moment the address names is said to name
+/// nothing.
+#[test]
+fn a_moment_named_where_none_is_recorded_says_so() {
+    let drive = format!(
+        r##"{SHOWS}
+        SNAPSHOT.events = []; SNAPSHOT.head = 0;
+        await settle();
+        shows([null, "The address named moment 3, and no moment was recorded."], "plan",
+          "event 0/0 . replay", "#/plan?at=0", "no run recorded");
+        "##
+    );
+    let claim = "a moment named where none is recorded says so";
+    drive_page("#/plan?at=3", "UTC", true, &drive, claim);
 }
