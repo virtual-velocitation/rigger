@@ -1,7 +1,8 @@
 //! LABELS (spec 223): what a message says it is about, and what a clone listens to. A [`Label`] is
 //! written `<kind>:<value>`, of one of six kinds, and is read here alone; [`Label::meets`] is the one
-//! rule by which what a message is about is what a clone listens to.
+//! rule by which what a message is about is what a clone listens to, which [`Listens`] holds.
 
+use std::collections::BTreeSet;
 use std::fmt;
 use std::path::Path;
 use std::str::FromStr;
@@ -56,6 +57,10 @@ impl Label {
         }
     }
 
+    pub fn kind(&self) -> Kind {
+        self.kind
+    }
+
     /// The label of the spec whose file is at `path`, `None` for a path that names no file, as a run of
     /// no spec has.
     pub fn of_spec(path: &str) -> Option<Self> {
@@ -89,6 +94,21 @@ impl Label {
             self.kind == Kind::Topic && below.is_some_and(|below| below.starts_with('/'))
         };
         self.kind == listening.kind && (self.value == listening.value || is_under())
+    }
+}
+
+/// What one clone listens to: the labels it chose, and those its work gives it. One may be both.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Listens {
+    pub chosen: BTreeSet<Label>,
+    pub given: BTreeSet<Label>,
+}
+
+impl Listens {
+    /// Those by which a message about `label` is one for the clone ([`Label::meets`]).
+    pub fn covering<'a>(&'a self, label: &'a Label) -> impl Iterator<Item = &'a Label> {
+        let all = self.chosen.iter().chain(&self.given);
+        all.filter(|listening| label.meets(listening))
     }
 }
 

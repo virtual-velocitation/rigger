@@ -403,8 +403,11 @@ fn discipline_body(ctx: &DocsContext) -> String {
          orchestrator's name, `run:` and a run's id, `spec:` and a spec's number, `file:` and a \
          path, `topic:` and a path whose parts narrow it, or `tag:` and a word. With nothing asked \
          of it a clone listens to the name its orchestrator carries, to its live run, to that run's \
-         spec and to each file the criteria of its started, unlanded pieces name; so far no clone \
-         listens to a topic or a tag. Nobody is told who heard it, and `rigger peers` lists it in \
+         spec and to each file the criteria of its started, unlanded pieces name. \
+         `rigger listen <label>` has yours listen to one more from then on, in every session, and \
+         `rigger listen --stop <label>` ends that; `rigger listen` prints what your clone listens to \
+         and every label in use with the orchestrators that chose it, so look there for a topic or a \
+         tag before you name a new one. Nobody is told who heard it, and `rigger peers` lists it in \
          every clone, or with labels what is about one of them. In each clone it goes to a \
          session set up by `rigger setup` is given it at its next tool call, once, or with \
          none open, the next session is; it comes as one line with an id and its labels, and `rigger graph \

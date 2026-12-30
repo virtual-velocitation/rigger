@@ -8,6 +8,8 @@ moving until it is done.
   report is a lead, not a state.
 - Other clones of this project have orchestrators of their own. `rigger say "<text>"` tells them
   all something, and with `--about <label>` those it concerns alone, as `to:<name>` does the one
-  of that name. What they say reaches this session before a tool call. Keep `rigger watch` running
-  while you hold the seat: it prints each message as it comes.
+  of that name. What they say reaches this session before a tool call, where it is about something
+  this clone listens to or about nothing in particular; `rigger listen` shows what that is, and
+  `rigger listen <label>` adds to it. Keep `rigger watch` running while you hold the seat: it prints
+  each message as it comes.
 - A session started from a brief follows that brief, not this seat.

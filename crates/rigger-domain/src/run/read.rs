@@ -14,17 +14,18 @@
 //! ([`read_live_starts`]), what the ones other clones have are at work on ([`read_live_elsewhere`]) and
 //! what each makes its clone listen to ([`read_listening`]).
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 use std::time::SystemTime;
 
 use crate::contextgraph::{TYPE_DECISION_MADE, TYPE_LESSON_LEARNED, TYPE_REVIEW_FINDING};
 use crate::eventstore::{Error, Event, EventStore, Revision, TypeSelection};
 use crate::hold_probe::{owed_probe, OwedProbe};
-use crate::labels::{Kind, Label};
+use crate::labels::{Kind, Label, Listens};
 use crate::ledger::{
     self, item_of, spec_stem, Hold, RunState, TYPE_UNIT_FAILED, TYPE_UNIT_INTEGRATED,
     TYPE_UNIT_STARTED, TYPE_UNIT_STATUS,
 };
+use crate::listening::{self, Chosen};
 use crate::progress::{self, closed_after_release};
 use crate::questions::concerns_a_question;
 use crate::retention::PERCEPTION_TYPES;
@@ -304,19 +305,32 @@ pub fn read_live_elsewhere(
     Ok(live.into_iter().flatten().collect())
 }
 
+/// WHAT EACH CLONE CHOSE TO LISTEN TO (spec 223), read from the choices alone ([`listening::chosen`]).
+pub fn read_chosen(store: &dyn EventStore, stream: &str) -> Result<Chosen, Error> {
+    let choices = store.read_group(stream, listening::GROUP, 0)?;
+    Ok(listening::chosen(&choices))
+}
+
 /// WHAT EACH CLONE LISTENS TO (spec 223), of the clones `named`, each beside the name its orchestrator
-/// carries: that name, and what each run live in it makes it listen to ([`listened_to`]). A clone `gone`,
-/// asked by its path and host, has no live run.
+/// carries: what it chose, by `chosen` ([`read_chosen`]), and what its work gives it, that name and what
+/// each run live in it makes it listen to ([`listened_to`]). A clone `gone`, asked by its path and host,
+/// has no live run.
 pub fn read_listening(
     store: &dyn EventStore,
     stream: &str,
     named: &BTreeMap<CloneId, String>,
+    chosen: &Chosen,
     gone: impl Fn(&str, &str) -> bool,
-) -> Result<BTreeMap<CloneId, BTreeSet<Label>>, Error> {
-    let to = |name: &String| BTreeSet::from([Label::new(Kind::To, name)]);
-    let mut listening: BTreeMap<_, _> = (named.iter())
-        .map(|(clone, name)| (clone.clone(), to(name)))
-        .collect();
+) -> Result<BTreeMap<CloneId, Listens>, Error> {
+    let of_each = |(clone, name): (&CloneId, &String)| {
+        let its = chosen.iter().filter(|(_, by)| by.contains(clone));
+        let listens = Listens {
+            chosen: its.map(|(label, _)| label.clone()).collect(),
+            given: [Label::new(Kind::To, name)].into(),
+        };
+        (clone.clone(), listens)
+    };
+    let mut listening: BTreeMap<_, _> = named.iter().map(of_each).collect();
     let any = |_: &Event| true;
     let live = read_live(store, stream, gone, any, |start, runs| {
         let RunStarted { run, spec, .. } = start.decode()?;
@@ -326,7 +340,7 @@ pub fn read_listening(
     for (start, labels) in live.into_iter().flatten() {
         for ((path, host), listens) in &mut listening {
             if is_from(&start, (path, host)) {
-                listens.extend(labels.iter().cloned());
+                listens.given.extend(labels.iter().cloned());
             }
         }
     }
@@ -827,9 +841,10 @@ mod tests {
         assert_eq!(none, [], "an empty record");
     }
 
-    /// WHAT EACH CLONE LISTENS TO (spec 223): its orchestrator's name, and its own live run, that run's
-    /// spec and the file its piece at work names; never another clone's, nor those of a run that is done
-    /// or whose clone is gone; and a run whose start names no clone is every clone's while none follows.
+    /// WHAT EACH CLONE LISTENS TO (spec 223): the label it chose, though its work gives it that one too;
+    /// and, apart, its orchestrator's name, and its own live run, that run's spec and the file its piece
+    /// at work names; never another clone's, nor those of a run that is done or whose clone is gone; and a
+    /// run whose start names no clone is every clone's while none follows.
     #[test]
     fn a_clone_listens_to_its_orchestrators_name_and_to_its_own_live_run() {
         let of = |event: Event, [run, clone]: [&str; 2]| stamped(event, [run, clone, "host", "x"]);
@@ -871,11 +886,18 @@ mod tests {
             let clone = |name: &str| (format!("/work/{name}"), "host".to_string());
             let named = names.map(|name| (clone(name), format!("{name}'s"))).into();
             let gone = |path: &str, _: &str| path == "/work/c";
-            let listening = read_listening(&log, STREAM, &named, gone).unwrap();
+            let spec: Label = "spec:1".parse().unwrap();
+            let chosen = [(spec.clone(), [clone("a"), clone("c"), clone("d")].into())].into();
+            let listening = read_listening(&log, STREAM, &named, &chosen, gone).unwrap();
             for (name, of_run) in names.into_iter().zip([of_a, of_others, of_others]) {
-                let listens = listening[&clone(name)]
-                    .iter()
-                    .map(|label| label.to_string());
+                let chose = (name != "b").then(|| spec.clone());
+                let of_clone = &listening[&clone(name)];
+                assert_eq!(
+                    of_clone.chosen,
+                    chose.into_iter().collect(),
+                    "{case}, {name}"
+                );
+                let listens = of_clone.given.iter().map(|label| label.to_string());
                 let name = format!("to:{name}'s");
                 let expected: Vec<_> = of_run.iter().copied().chain([&*name]).collect();
                 assert_eq!(listens.collect::<Vec<_>>(), expected, "{case}, {name}");

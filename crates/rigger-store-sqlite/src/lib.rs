@@ -1,13 +1,16 @@
 //! Rigger's persistence adapters, ring 3 of the workspace: the event-store backends behind the
 //! `EventStore` interface, the one SQLite opener every store connection goes through, the write
-//! halves of the run, spawn, progress and message vocabularies, and the machine-global instance
-//! registry. They know rusqlite, the filesystem, the domain, the user's home directory
+//! halves of the run, spawn, progress, message and listening vocabularies, and the machine-global
+//! instance registry. They know rusqlite, the filesystem, the domain, the user's home directory
 //! (`rigger_process::home_dir`), whether a registry temp's writer is still alive
 //! (`rigger_process::os_process::start_time`) and whether the clone another run was started from still
 //! stands (`rigger_process::host::clone_is_gone`); the root `rigger` crate re-exports every module
 //! under its historical path.
 
 pub mod eventstore;
+/// What a clone chose to listen to (spec 223), written and listed: see that module's own doc.
+#[cfg(any(feature = "store", not(feature = "core")))]
+pub mod listening_store;
 /// The one advisory lock-file guard every rigger lock is held through: see that module's own doc.
 #[cfg(any(feature = "store", not(feature = "core")))]
 pub mod lockfile;

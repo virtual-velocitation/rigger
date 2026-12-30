@@ -18,7 +18,7 @@ use crate::run::{
     META_RUN_ID,
 };
 use crate::spawn::{review_step_of, spawn_role, unit_of, META_SPAWN};
-use rigger_domain::{labels, messages, obligations, questions, telling};
+use rigger_domain::{labels, listening, messages, obligations, questions, telling};
 
 pub mod memory;
 
@@ -348,11 +348,13 @@ fn is_ceremony(e: &Event) -> bool {
 /// a spec, an answer to one or a claim on one ([`questions::concerns_a_question`], spec 201): a
 /// question's recommendation would read as a ruling, and an answer or a claim reads with its
 /// question; and the entry saying what a session at work was told ([`telling::is_a_telling`], spec
-/// 211), which rules nothing. The one rule the peer reads and `rigger prime` leave a record out by.
+/// 211) and a clone's choice of what it listens to ([`listening::is_a_listening`], spec 223), which
+/// rule nothing. The one rule the peer reads and `rigger prime` leave a record out by.
 pub fn is_listed(e: &Event) -> bool {
     !obligations::is_obligation(e)
         && !questions::concerns_a_question(e)
         && !telling::is_a_telling(e)
+        && !listening::is_a_listening(e)
 }
 
 /// `site` with the question its id raised, answered or claimed on among the records `seen`

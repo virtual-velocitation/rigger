@@ -2,10 +2,10 @@
 //! project on one record, through the real compiled binary from each of them. One sends with `rigger
 //! say`; each other clone that had recorded is given the message once, by the hook `rigger setup`
 //! installed in its session settings or by `rigger say --read`, and a running `rigger watch` there
-//! prints it. And for spec 223, criterion 1 (WHAT A MESSAGE IS ABOUT): one sent with `--about` goes to
-//! the clones that listen to one of its labels alone, and is shown with them. And for criterion 3 (ASKED
-//! FOR BY LABEL): `rigger peers` and the `rigger_peers` tool given labels list what meets one of them, in
-//! any clone.
+//! prints it. And for spec 223: one sent with `--about` goes to the clones that listen to one of its
+//! labels alone, and is shown with them (criterion 1), a clone chooses what it listens to with
+//! `rigger listen` (criterion 2), and `rigger peers` and the `rigger_peers` tool given labels list what
+//! meets one of them, in any clone (criterion 3).
 //!
 //! NOT OWNED HERE: what an agent of a run is told by the same hook (`tests/telling_periphery.rs`), and
 //! how each backend finds a message, which the store crate's contract suite asks of it.
@@ -135,6 +135,12 @@ fn say_about(root: &Path, who: &str, labels: &[&str], text: &str) -> String {
         .and_then(|id| id.strip_suffix('\n'));
     id.unwrap_or_else(|| panic!("the message's id: {said:?}"))
         .to_string()
+}
+
+/// What `rigger listen <args>` prints in `root`, run by the orchestrator `who`.
+fn listen(root: &Path, who: &str, args: &[&str]) -> String {
+    let args = [&["listen"], args].concat();
+    run_rigger_envs_ok(root, &args, &[(ORCHESTRATOR, who)])
 }
 
 /// What the hook prints for a tool call of a session in `root` whose environment is `handed`, `extra`
@@ -857,6 +863,346 @@ fn a_label_is_read_before_the_text_or_after_it() {
         assert_eq!(call(three.root(1)), given(&[line]), "{args:?}");
         assert_eq!(call(three.root(2)), json!({}), "{args:?}");
     }
+}
+
+/// A CLONE CHOOSES WHAT IT LISTENS TO (spec 223): given three clones, when one says it listens to a topic
+/// and a tag, then what another says about either, or about a topic under that one, is given to it and
+/// not to the third, by the hook and by the watch; what was said about them before is not; and once it
+/// stops, what is said about that label is given to it no more while the other's still is. The choice is
+/// on the record under no new type, and neither `rigger peers` nor `rigger prime` lists it.
+#[test]
+fn a_clone_is_given_what_is_about_a_label_it_chose_until_it_stops() {
+    const DOCS: usize = 1;
+    let three = Clones::on_one_record(3, 3);
+    let docs = three.root(DOCS);
+    let said = |label: &str, text: &str| {
+        let id = say_about(three.root(0), "engine", &[label], text);
+        three.line(0, "engine", &id, &format!("about {label} | {text}"))
+    };
+    said("topic:release", "before");
+    for label in ["topic:release", "tag:docs"] {
+        let listens = listen(docs, "docs", &[label]);
+        assert_eq!(listens, format!("this clone listens to {label}\n"));
+    }
+    let due = [
+        said("topic:release", "the topic"),
+        said("topic:release/notes", "one under it"),
+        said("tag:docs", "the tag"),
+    ];
+    said("topic:released", "another topic");
+    let rung = run_rigger_ok(docs, &["watch", "--once"]);
+    assert_eq!(rung, due.join("\n") + "\n", "the watch");
+    assert_eq!(call(docs), given(&due));
+
+    let stopped = listen(docs, "docs", &["--stop", "topic:release"]);
+    let ended =
+        "ended this clone's choice to listen to topic:release; none of its listenings covers it\n";
+    assert_eq!(stopped, ended);
+    said("topic:release/notes", "after");
+    let tagged = said("tag:docs", "still");
+    assert_eq!(call(docs), given(&[tagged]));
+    assert_eq!(call(three.root(2)), json!({}), "a clone that chose nothing");
+
+    let recorded = read_run_events(three.shared.path());
+    let of_docs = |event: &&rigger::eventstore::Event| {
+        event.meta.get("orchestrator").map(String::as_str) == Some("docs")
+    };
+    let of_docs: Vec<&str> = recorded
+        .iter()
+        .filter(of_docs)
+        .map(|event| event.type_.as_str())
+        .collect();
+    assert_eq!(of_docs, ["DecisionMade"; 3]);
+    let listed = run_rigger_ok(docs, &["peers"]);
+    let primed = run_rigger_ok(docs, &["prime"]);
+    for shown in [listed, primed] {
+        assert!(!shown.contains("listening-"), "{shown}");
+    }
+}
+
+/// WHAT A CLONE LISTENS TO, AND WHO CHOSE WHAT (spec 223): given a console with a run live, whose piece
+/// names a file, that chose two labels, one of them its run's own spec, and a docs clone that chose one
+/// of the same, ended another and was named in a message, when `rigger listen` is run in each, then it
+/// prints what that clone chose, apart from that what its work gives it, and every label a message or a
+/// listening has named, an ended one included, with the orchestrators that chose that label now. What
+/// only the run gives the console is in its own list alone. A run with no files on record says so, and
+/// a clone that never recorded listens to nothing.
+#[test]
+fn listen_alone_prints_what_the_clone_listens_to_and_who_chose_each_label() {
+    const CONSOLE: usize = 1;
+    const DOCS: usize = 2;
+    let four = Clones::on_one_record(4, 3);
+    let of_the_run = [
+        (
+            "RunStarted",
+            json!({"run": "run-c", "spec": "specs/042-the-page.md"}),
+        ),
+        ("UnitStarted", json!({"id": "u1"})),
+    ];
+    four.run_records(CONSOLE, "run-c", "console", &of_the_run);
+    let before = listen(four.root(CONSOLE), "console", &[]);
+    assert_eq!(
+        before,
+        "this clone chose to listen to: nothing\n\
+         its work has it listen to:\n\
+         - spec:42\n\
+         - run:run-c\n\
+         - to:console\n\
+         - its run's files: not known yet\n\
+         labels named so far, each with the orchestrators that chose it: none\n"
+    );
+
+    let radius = json!({"id": "u1", "precise": ["src/page.rs"], "safe": ["src/wider.rs"]});
+    four.run_records(
+        CONSOLE,
+        "run-c",
+        "console",
+        &[("BlastRadiusComputed", radius)],
+    );
+    for label in ["topic:release", "spec:042"] {
+        listen(four.root(CONSOLE), "console", &[label]);
+    }
+    for args in [&["topic:release"][..], &["tag:old"], &["--stop", "tag:old"]] {
+        listen(four.root(DOCS), "docs", args);
+    }
+    say_about(
+        four.root(0),
+        "engine",
+        &["to:docs", "topic:release/notes"],
+        "hi",
+    );
+    let every_label = "labels named so far, each with the orchestrators that chose it:\n\
+                       - topic:release | console, docs\n\
+                       - topic:release/notes | no orchestrator\n\
+                       - tag:old | no orchestrator\n\
+                       - spec:42 | console\n\
+                       - to:docs | no orchestrator\n";
+    let rows = [
+        (
+            CONSOLE,
+            "this clone chose to listen to:\n\
+             - topic:release\n\
+             - spec:42\n\
+             its work has it listen to:\n\
+             - file:src/page.rs\n\
+             - spec:42\n\
+             - run:run-c\n\
+             - to:console\n",
+        ),
+        (
+            DOCS,
+            "this clone chose to listen to:\n\
+             - topic:release\n\
+             its work has it listen to:\n\
+             - to:docs\n",
+        ),
+        (
+            3,
+            "this clone chose to listen to: nothing\n\
+             its work has it listen to: nothing\n",
+        ),
+    ];
+    let recorded = read_run_events(four.shared.path()).len();
+    for (at, own) in rows {
+        let printed = listen(four.root(at), "whoever asks", &[]);
+        assert_eq!(printed, format!("{own}{every_label}"), "clone {at}");
+    }
+    assert_eq!(read_run_events(four.shared.path()).len(), recorded);
+}
+
+/// ONLY A CHOICE IS ENDED, BY THAT VERY LABEL (spec 223): given a clone that chose a topic, one under it
+/// and its own orchestrator's name, when it ends each of the last two, then it is told what still covers
+/// the label, its choice or its work; and when it ends one it did not choose, or chose no more, it is
+/// refused with what covers that, or that nothing does, and nothing is recorded. A label chosen twice is
+/// recorded once.
+#[test]
+fn stop_ends_a_label_the_clone_chose_and_says_what_still_covers_it() {
+    let two = Clones::on_one_record(2, 2);
+    let root = two.root(1);
+    let recorded = || read_run_events(two.shared.path()).len();
+    for label in ["topic:a", "topic:a/b", "to:docs"] {
+        listen(root, "docs", &[label]);
+    }
+    let before = recorded();
+    let again = listen(root, "docs", &["topic:a"]);
+    assert_eq!(again, "this clone already chose to listen to topic:a\n");
+    assert_eq!(recorded(), before);
+
+    let refused = |label: &str, covered: &str| {
+        let args = ["listen", "--stop", label];
+        let (out, err, ok) = run_rigger_envs(root, &args, &[(ORCHESTRATOR, "docs")]);
+        let why = format!("listen: this clone has not chosen to listen to {label}; {covered}");
+        assert_eq!(
+            (out.as_str(), failure_line(ok, &err)),
+            ("", Some(refusal_line(&why)))
+        );
+    };
+    refused(
+        "topic:a/b/c",
+        "covered by topic:a (chosen), topic:a/b (chosen)",
+    );
+    refused("tag:a", "none of its listenings covers it");
+    refused("to:engine", "none of its listenings covers it");
+    assert_eq!(recorded(), before);
+
+    for (label, covered) in [
+        ("topic:a/b", "covered by topic:a (chosen)"),
+        ("to:docs", "covered by to:docs (given by its work)"),
+        ("topic:a", "none of its listenings covers it"),
+    ] {
+        let stopped = listen(root, "docs", &["--stop", label]);
+        let ended = format!("ended this clone's choice to listen to {label}; {covered}\n");
+        assert_eq!(stopped, ended);
+    }
+    refused("to:docs", "covered by to:docs (given by its work)");
+    refused("topic:a", "none of its listenings covers it");
+}
+
+/// ONLY AN ORCHESTRATOR AT A TERMINAL CHOOSES: given a clone, when an agent's session or a gate runs
+/// `rigger listen`, when anyone emits a decision carrying `listening`, or when `rigger listen` is given
+/// what is no label, more than one, a flag it does not know or no label after `--stop`, then it is
+/// refused and nothing is recorded.
+#[test]
+fn a_listening_is_an_orchestrators_and_of_one_label() {
+    const USAGE: &str = "rigger listen | rigger listen [--stop] <label>";
+    let one = Clones::on_one_record(1, 1);
+    let agent: &[(&str, &str)] = &[(SPAWN_ENV, "u/worker#0")];
+    let gate: &[(&str, &str)] = &[(rigger::gate::STORE_FENCE_ENV, "/fence")];
+    let agents =
+        "listen: a session of a run listens to nothing of its own: `rigger listen` is for \
+                  an orchestrator at its terminal"
+            .to_string();
+    let forged = r#"{"id":"l","summary":"s","listening":{"label":"tag:a","chosen":true}}"#;
+    let not_emitted = "rigger_emit: refusing to emit DecisionMade \"l\": it carries `listening`, \
+                       and what a clone listens to is chosen by `rigger listen` alone, run at an \
+                       orchestrator's terminal"
+        .to_string();
+    let usage = |why: &str| format!("listen: {why}: {USAGE}");
+    /// A row: what is run, its environment, and why it is refused.
+    type Row<'a> = (&'a [&'a str], &'a [(&'a str, &'a str)], String);
+    let rows: [Row; 9] = [
+        (&["listen", "tag:a"], agent, agents.clone()),
+        (&["listen"], gate, agents.clone()),
+        (&["listen", "--stop", "tag:a"], agent, agents),
+        (&["emit", "DecisionMade", forged], &[], not_emitted),
+        (
+            &["listen", "release"],
+            &[],
+            usage(
+                "\"release\" is no label: one is `<kind>:<value>`, its kind one of topic, tag, \
+                 file, spec, run, to",
+            ),
+        ),
+        (
+            &["listen", "tag:a", "tag:b"],
+            &[],
+            usage("expected one label, got 2 arguments"),
+        ),
+        (&["listen", "--stop"], &[], usage("--stop expects a label")),
+        (
+            &["listen", "--all"],
+            &[],
+            usage("unknown argument \"--all\""),
+        ),
+        (
+            &["listen", "--stop", "--all"],
+            &[],
+            usage("unknown argument \"--all\""),
+        ),
+    ];
+    let before = read_run_events(one.shared.path()).len();
+    for (args, envs, why) in rows {
+        let (out, err, ok) = run_rigger_envs(one.root(0), args, envs);
+        assert_eq!(
+            (out.as_str(), failure_line(ok, &err)),
+            ("", Some(refusal_line(&why))),
+            "{args:?} {envs:?}"
+        );
+    }
+    assert_eq!(read_run_events(one.shared.path()).len(), before);
+}
+
+/// A CHOICE IS THE CLONE'S, WHEREVER AND BY WHOMEVER IT IS MADE (spec 223): given a clone that has recorded
+/// nothing, when a topic is chosen in its linked worktree and one under it in a folder of it, then a
+/// message both cover is given to its root once; its orchestrator going by another name keeps both
+/// choices, listed under the new name alone; and what was said before it stops is given to it after,
+/// while what is said after is not.
+#[test]
+fn a_choice_is_the_clones_own_whoever_works_there_and_wherever() {
+    let two = Clones::on_one_record(2, 1);
+    let root = two.root(1);
+    let apart = tempfile::tempdir().unwrap();
+    let worktree = linked_worktree(root, apart.path().join("tree"));
+    let folder = root.join("src/deep");
+    std::fs::create_dir_all(&folder).unwrap();
+    let said = |text: &str| {
+        let id = say_about(two.root(0), "engine", &["topic:a/b"], text);
+        two.line(0, "engine", &id, &format!("about topic:a/b | {text}"))
+    };
+    listen(&worktree, "docs", &["topic:a"]);
+    listen(&folder, "docs", &["topic:a/b"]);
+    let both = said("both cover it");
+    assert_eq!(call(root), given(&[both]));
+    assert_eq!(call(&worktree), json!({}), "given once");
+
+    two.records_as(1, "pages");
+    for place in [root, &folder, &worktree] {
+        assert_eq!(
+            listen(place, "whoever asks", &[]),
+            "this clone chose to listen to:\n\
+             - topic:a\n\
+             - topic:a/b\n\
+             its work has it listen to:\n\
+             - to:pages\n\
+             labels named so far, each with the orchestrators that chose it:\n\
+             - topic:a | pages\n\
+             - topic:a/b | pages\n",
+            "{place:?}"
+        );
+    }
+
+    let before = said("before it stops");
+    listen(&folder, "pages", &["--stop", "topic:a"]);
+    listen(root, "pages", &["--stop", "topic:a/b"]);
+    said("after it stops");
+    assert_eq!(call(root), given(&[before]));
+}
+
+/// A CHOICE HOLDS ON A SERVER, AND ACROSS A MOVE ONTO ONE (spec 223): given a clone that chose a label on a
+/// local record, when the record is moved onto a server, then the clone listens to it there, and to one
+/// it chooses there, until it ends each.
+#[test]
+fn a_choice_holds_across_a_move_onto_a_server_and_is_made_and_ended_there() {
+    with_kurrentdb(|conn| {
+        let two = Clones::on_one_record(2, 2);
+        let (engine, docs) = (two.root(0), two.root(1));
+        listen(docs, "docs", &["tag:moved"]);
+        for root in [engine, docs] {
+            let (out, err, ok) = run_rigger(root, &["reset", "--onto", conn]);
+            assert!(ok, "{out}{err}");
+        }
+        listen(docs, "docs", &["tag:there"]);
+        let listed = listen(engine, "engine", &[]);
+        let labels = "labels named so far, each with the orchestrators that chose it:\n\
+                      - tag:moved | docs\n\
+                      - tag:there | docs\n";
+        assert!(listed.ends_with(labels), "{listed}");
+
+        let given_there = || {
+            for label in ["tag:moved", "tag:there", "tag:other"] {
+                say_about(engine, "engine", &[label], label);
+            }
+            let printed = run_rigger_ok(docs, &["say", "--read", "--json"]);
+            let printed: Value = serde_json::from_str(&printed).unwrap();
+            let texts = printed.as_array().unwrap().iter();
+            texts.map(|m| m["text"].clone()).collect::<Vec<_>>()
+        };
+        assert_eq!(given_there(), ["tag:moved", "tag:there"]);
+        listen(docs, "docs", &["--stop", "tag:moved"]);
+        assert_eq!(given_there(), ["tag:there"]);
+        listen(docs, "docs", &["--stop", "tag:there"]);
+        assert_eq!(given_there(), [""; 0]);
+    });
 }
 
 /// ON A SERVER, AND ACROSS A MOVE ONTO ONE: given a clone on a local record that was given one message

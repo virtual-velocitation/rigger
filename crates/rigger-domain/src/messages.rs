@@ -6,8 +6,9 @@
 //! them. This module holds who has recorded, by name ([`note`]), the event that sends a message
 //! ([`sent`]), its reading back ([`message`]), the one rule of which clones it is given to
 //! ([`Message::is_for`]), the words it is told in ([`line`], [`words`], [`view`]) and the emit guard's
-//! refusal of one ([`refuse_emit`]). Nothing here reads whom its words name. It is pure and reads no
-//! clock: the store crate's `message_store` appends a message and keeps what each clone was given.
+//! refusal of one, and of a choice to listen ([`refuse_emit`]). Nothing here reads whom its words name.
+//! It is pure and reads no clock: the store crate's `message_store` appends a message and keeps what
+//! each clone was given.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::time::SystemTime;
@@ -17,11 +18,13 @@ use serde_json::{json, Value};
 
 use crate::contextgraph::{LIST_SEP, TYPE_DECISION_MADE};
 use crate::eventstore::{utc, Event, Revision, META_GROUP};
-use crate::labels::Label;
+use crate::labels::{Label, Listens};
+use crate::listening::LISTENING_KEY;
 use crate::prompt_surface::{
-    debug_escaped, fill, MESSAGES, MESSAGE_ABOUT, MESSAGE_LINE, MESSAGE_REFUSED_EMIT, MESSAGE_ROW,
+    debug_escaped, fill, LISTENING_REFUSED_EMIT, MESSAGES, MESSAGE_ABOUT, MESSAGE_LINE,
+    MESSAGE_REFUSED_EMIT, MESSAGE_ROW,
 };
-use crate::questions::{stamp, stamped_by};
+use crate::questions::{made_at_a_terminal, stamped_by};
 use crate::reply::one_line;
 use crate::run::read::CARRY_OVER_TYPES;
 use crate::run::stamp::{clone_of, owned, riggers_own, CloneId, META_ORCHESTRATOR};
@@ -99,19 +102,19 @@ impl Message {
 }
 
 /// The event that sends `text`, whole, about the labels `about`, and the id of its own it is under. It
-/// goes to each clone that listens to one of them ([`Label::meets`]), by `listening`, what each listens
-/// to; with no label, to every clone `named`.
+/// goes to each clone that listens to one of them ([`Listens::covering`]), by `listening`, what each
+/// listens to; with no label, to every clone `named`.
 pub fn sent(
     text: &str,
     about: &BTreeSet<Label>,
     named: &Named,
-    listening: &BTreeMap<CloneId, BTreeSet<Label>>,
+    listening: &BTreeMap<CloneId, Listens>,
 ) -> (String, Event) {
     let mut event = Event::new(TYPE_DECISION_MADE, Vec::new()).with_meta(META_GROUP, GROUP);
     let id = format!("message-{}", event.id);
-    let hears = |listens: &BTreeSet<Label>| {
-        let meets = |label: &Label| listens.iter().any(|listened| label.meets(listened));
-        about.iter().any(meets)
+    let hears = |listens: &Listens| {
+        let mut about = about.iter();
+        about.any(|label| listens.covering(label).next().is_some())
     };
     let hearing = listening.iter().filter(|(_, listens)| hears(listens));
     let labelled = (!about.is_empty()).then(|| Labelled {
@@ -136,10 +139,7 @@ pub fn sent(
 /// The message `event` is, `None` for any other record. A spawn's record is none: only an
 /// orchestrator sends one.
 pub fn message(event: &Event) -> Option<Message> {
-    if event.type_ != TYPE_DECISION_MADE || stamp(event).is_some() {
-        return None;
-    }
-    let mut data: Value = event.decode()?;
+    let mut data = made_at_a_terminal(event)?;
     let sent: Sent = serde_json::from_value(data.get_mut(MESSAGE_KEY)?.take()).ok()?;
     let Labelled { about, to, text } = match sent.labelled {
         Some(labelled) => labelled,
@@ -209,15 +209,21 @@ pub fn view(message: &Message) -> Value {
     })
 }
 
-/// Refuse an emitted decision that carries [`MESSAGE_KEY`], whoever emits it: `rigger say` is the one
-/// way to send a message, so no agent sends one and none names its own recipients.
+/// Refuse an emitted decision that carries [`MESSAGE_KEY`] or [`LISTENING_KEY`], whoever emits it:
+/// `rigger say` is the one way to send a message, so no agent sends one and none names its own
+/// recipients, and `rigger listen` the one way a clone chooses what it listens to.
 pub fn refuse_emit(event: &Event) -> Result<(), String> {
-    let carries = |data: Value| data.get(MESSAGE_KEY).is_some();
-    if event.type_ != TYPE_DECISION_MADE || !event.decode().is_some_and(carries) {
+    let data = (event.type_ == TYPE_DECISION_MADE).then(|| event.decode::<Value>());
+    let data = data.flatten().unwrap_or_default();
+    let refusal = if data.get(MESSAGE_KEY).is_some() {
+        MESSAGE_REFUSED_EMIT
+    } else if data.get(LISTENING_KEY).is_some() {
+        LISTENING_REFUSED_EMIT
+    } else {
         return Ok(());
-    }
+    };
     let id = debug_escaped(&graph_node_id(event).unwrap_or_default());
-    Err(fill(MESSAGE_REFUSED_EMIT, &[("id", &id)]))
+    Err(fill(refusal, &[("id", &id)]))
 }
 
 #[cfg(test)]
@@ -248,7 +254,13 @@ mod tests {
 
     /// [`said`], about `about`, where `a` and `b` each listen to `tag:both` and to a tag of their name.
     fn said_about(about: &[&str], text: &str) -> Event {
-        let listens = |name: &str| (clone(name), labels(&["tag:both", &format!("tag:{name}")]));
+        let listens = |name: &str| {
+            let listens = Listens {
+                chosen: labels(&[&format!("tag:{name}")]),
+                given: labels(&["tag:both"]),
+            };
+            (clone(name), listens)
+        };
         let listening = ["a", "b"].map(listens).into();
         let engine = Stamp::of_clone("/work/a", "host", Some("engine".to_string()));
         let mut event = engine.mark(sent(text, &labels(about), &a_and_b(), &listening).1);
@@ -404,9 +416,10 @@ mod tests {
         }
     }
 
-    /// Every decision emitted with the key is refused, whatever the key holds, and no other record.
+    /// Every decision emitted with the key of a message or of a choice to listen is refused, whatever the
+    /// key holds, and no other record.
     #[test]
-    fn no_emit_carries_a_message() {
+    fn no_emit_carries_a_message_or_a_choice_to_listen() {
         let emitted = |type_: &str, data: &str| {
             refuse_emit(&Event::new(type_, data.as_bytes().to_vec())).err()
         };
@@ -424,6 +437,15 @@ mod tests {
                 refused("a\\\"b"),
             ),
             (TYPE_DECISION_MADE, r#"{"message":{}}"#, refused("")),
+            (
+                TYPE_DECISION_MADE,
+                r#"{"id":"d","listening":null}"#,
+                Some(
+                    "refusing to emit DecisionMade \"d\": it carries `listening`, and what a clone \
+                     listens to is chosen by `rigger listen` alone, run at an orchestrator's terminal"
+                        .to_string(),
+                ),
+            ),
             ("LessonLearned", r#"{"id":"l","message":{}}"#, None),
         ] {
             assert_eq!(emitted(type_, data), why, "{type_} {data}");

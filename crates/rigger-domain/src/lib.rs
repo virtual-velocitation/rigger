@@ -51,6 +51,8 @@ pub mod instructions;
 /// What a message is about and what a clone listens to (spec 223): see that module's own doc.
 pub mod labels;
 pub mod ledger;
+/// What a clone chose to listen to (spec 223): see that module's own doc.
+pub mod listening;
 /// The combined lookup interface: the `Lookup` trait one call answers graph, text and prose through.
 #[cfg(any(feature = "store", not(feature = "core")))]
 pub mod lookup;
