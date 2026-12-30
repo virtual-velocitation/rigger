@@ -59,6 +59,7 @@ mod child_tree;
 mod ci_lanes;
 mod claude_code_spawn_config_periphery;
 mod cli;
+mod closing_account_periphery;
 mod code_entity_test_exclusion_periphery;
 mod code_lens_map_real_store_periphery;
 mod code_lens_overview_collapse_viz;

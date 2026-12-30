@@ -1,0 +1,426 @@
+//! Periphery for spec 218's closing account of a run: the built binary drives a run whose check-in
+//! hands back with no closing account, then with one its review sends back, then with one it approves,
+//! over the stand-in session host, and is read for what the check-in and its reviewers are given and
+//! what a person then reads in `rigger status`; runs whose closing account was refused, was checked by
+//! nobody or never came, or whose one piece's account serves for one. `rigger emit` and a session's own
+//! `rigger_emit` tool are asked to record closing accounts no session may, and `rigger status` for a
+//! run from before accounts were recorded and for runs still at work.
+
+use crate::common;
+use common::cli::{
+    append_whole_events, courier_project, loaded_config, project_of_agents, read_run_events,
+    run_on_arms, run_rigger_envs, run_rigger_ok, started_run,
+};
+use common::fixtures::{closing_account, ev_value, recorded_task, status_markers};
+use common::mcp::McpSession;
+
+use rigger::contextgraph::{TYPE_DECISION_MADE, TYPE_UNIT_INTEGRATED};
+use rigger::driver::SPAWN_ENV;
+use rigger::run::TYPE_RUN_STARTED;
+use rigger::spawn::META_SPAWN;
+use rigger::wave::{recorded_workflow, unit_slug};
+use serde_json::{json, Value};
+use std::path::Path;
+
+/// A piece for each criterion, which `judge` judges, then a check-in, which `inspector` does.
+const CHECKS_IN: &str = r#"defaults:
+  grounder: nop
+  max_retries: 2
+gates:
+  ok: { run: "true", kind: core }
+  bad: { run: "false", kind: core }
+stages:
+  implement:
+    agent: worker
+    strategy: fan-out
+    gates: [ok]
+    on_pass: merge
+    review: { lenses: [lens], adjudicator: judge }
+  checkin:
+    agent: closer
+    needs: [implement]
+    gates: [ok]
+    on_pass: merge
+    review: { lenses: [lens], adjudicator: inspector }
+"#;
+
+/// The agents of [`CHECKS_IN`], each with its persona.
+const AGENTS: [(&str, &str); 5] = [
+    ("worker", "Do the unit."),
+    ("closer", "Close the run."),
+    ("lens", "Review it."),
+    ("judge", "Judge it."),
+    ("inspector", "Inspect it."),
+];
+
+/// The arms of every agent of [`CHECKS_IN`] but the closer, the inspector sending back the first
+/// `sent_back` hand-backs of the check-in; the check-in's two reviewers leave what they were told in the
+/// directory of the stand-in, named for each and its attempt.
+fn reviewing(sent_back: u32) -> String {
+    let reject = r#"{"verdict":"reject","required":[{"finding":"say what was dropped","path":"work.rs","correctness":true}]}"#;
+    format!(
+        r#"  *"Do the unit."*)
+    echo "pub fn work() {{}}" > "$(printf '%s' "$RIGGER_SPAWN" | tr -c 'a-z0-9' _).rs"
+    ;;
+  *"Review it."*)
+    case "$RIGGER_SPAWN" in
+        checkin/*) attempt=${{RIGGER_SPAWN##*#}}; printf '%s\n' "$first" > "$here/lens-${{attempt%%~*}}" ;;
+    esac
+    echo "no blocker"
+    ;;
+  *"Judge it."*)
+    echo '{{"verdict":"approve"}}'
+    ;;
+  *"Inspect it."*)
+    attempt=${{RIGGER_SPAWN##*#}}
+    attempt=${{attempt%%~*}}
+    printf '%s\n' "$first" > "$here/inspector-$attempt"
+    if [ "$attempt" -lt {sent_back} ]; then
+        echo '{reject}'
+    else
+        echo '{{"verdict":"approve"}}'
+    fi
+    ;;
+"#
+    )
+}
+
+/// The closer changes nothing. It records a closing account at every launch but its first, which hands
+/// back none; each launch leaves what it was told in the directory of the stand-in.
+const CLOSES_ON_ITS_SECOND_TRY: &str = r#"  *"Close the run."*)
+    own_account=1
+    try=1
+    while [ -e "$here/closer-$try" ]; do try=$((try + 1)); done
+    printf '%s\n' "$first" > "$here/closer-$try"
+    run=$(account_asked "$first" run run)
+    [ "$try" = 1 ] || "$RIGGER_TEST_BIN" emit DecisionMade '{"id":"closing-account-'"$run"'","summary":"Work can be\nasked for, told '"$try"'.","account":{"of":"run","run":"'"$run"'","planned":"To let\nwork in.","delivered":"All of it.","changed":"The docs\nwere dropped."}}' >&2 || :
+    ;;
+"#;
+
+/// The closer changes nothing, and records the closing account it is asked for as every stand-in does.
+const CLOSES: &str = r#"  *"Close the run."*)
+    echo "nothing to change"
+    ;;
+"#;
+
+/// A committed project that declares `workflow` and [`AGENTS`], with a spec, `spec.md`, of `criteria`.
+fn project(workflow: &str, criteria: &[&str]) -> tempfile::TempDir {
+    let project = project_of_agents(&AGENTS, workflow);
+    let done_when: String = criteria.iter().map(|c| format!("- [ ] {c}\n")).collect();
+    let text = format!("# Spec\n\n## Done when\n\n{done_when}");
+    std::fs::write(project.path().join("spec.md"), text).unwrap();
+    project
+}
+
+/// [`CHECKS_IN`] as the start of a run it drives records it.
+fn recorded() -> String {
+    let declared = project_of_agents(&AGENTS, CHECKS_IN);
+    recorded_workflow(&loaded_config(declared.path()).workflow)
+}
+
+/// What `rigger status` says of the closing account of the run in `root`: its line and the indented
+/// lines under it.
+fn told_of_the_run(root: &Path) -> Vec<String> {
+    let out = run_rigger_ok(root, &["status"]);
+    out.lines()
+        .skip_while(|line| !line.starts_with("the run's closing account"))
+        .enumerate()
+        .take_while(|(n, line)| *n == 0 || line.starts_with(' '))
+        .map(|(_, line)| line.to_string())
+        .collect()
+}
+
+/// GIVEN a run whose pieces have landed and whose check-in finds nothing to change, WHEN it hands back
+/// with no closing account, THEN the hand-back is refused saying so and the same session goes on, told
+/// that and how to record one; WHEN its review sends the account back, THEN it is asked for another; and
+/// once that is approved the run lands and `rigger status` tells the newest and who checked it. The
+/// check-in, and each time both its reviewers, were given what the run set out to do and every piece's
+/// account, and the reviewers the closing account of that hand-back alone.
+#[test]
+fn a_check_in_lands_only_with_a_closing_account_its_reviewers_read_and_a_person_is_told() {
+    let criteria = ["work can be asked for", "work is answered"];
+    let project = project(CHECKS_IN, &criteria);
+    let root = project.path();
+    let scratch = tempfile::tempdir().unwrap();
+    let arms = reviewing(1) + CLOSES_ON_ITS_SECOND_TRY;
+    let (out, err, ok, fake) = run_on_arms(root, &["run", "spec.md"], scratch.path(), &arms);
+    assert!(ok, "the run lands: {out}\n{err}");
+    let told = |launch: &str| recorded_task(&fake.path().join("bin").join(launch));
+    let events = read_run_events(root);
+    let start = events.iter().find(|e| e.type_ == TYPE_RUN_STARTED).unwrap();
+    let run = start.decode::<Value>().unwrap()["run"].clone();
+    let run = run.as_str().unwrap();
+
+    let pieces: String = [1, 2]
+        .map(|n| {
+            let serves = criteria[n - 1];
+            let unit = unit_slug(n, serves);
+            format!(
+                "- {unit} (landed), for: {serves}\n  The system behaves as before. Asked and not \
+                 done: nothing.\n"
+            )
+        })
+        .concat();
+    let given = format!(
+        "\n\nTHIS RUN, which its closing account is of, set out to do:\n- work can be asked for\n- \
+         work is answered\nIts plan's pieces, each with its writer's account:\n{pieces}"
+    );
+    let asked = format!(
+        "\n\nBefore you hand your work over, record the run's closing account by calling the \
+         rigger_emit tool with type \"DecisionMade\" and data:\n{{\"id\":\"closing-account-{run}\",\
+         \"summary\":\"<the whole run in a few sentences>\",\"account\":{{\"of\":\"run\",\"run\":\
+         \"{run}\",\"planned\":\"<what the run set out to do>\",\"delivered\":\"<what of it is \
+         done>\",\"changed\":\"<what was changed or dropped on the way, or that nothing was>\"}}}}\n"
+    );
+    let first = told("closer-1");
+    assert!(first.contains(&(given.clone() + &asked)), "{first}");
+    // Its session goes on, which still holds what the run set out to do.
+    let sent_back = told("closer-3");
+    assert!(sent_back.contains(&asked), "{sent_back}");
+    let again = told("closer-2");
+    let missed = "Your last result came with no closing account of the run, so rigger has not taken \
+                  it. Finish the work if it is unfinished, record the closing account, then hand it \
+                  over.";
+    assert!(again.starts_with(&format!("{missed}{asked}")), "{again}");
+    assert!(!fake.path().join("bin").join("closer-4").exists());
+
+    let refusals: Vec<String> = status_markers(&events, "infra-retry")
+        .map(|mark| mark.decode::<Value>().unwrap()["evidence"]["infra-retry"].to_string())
+        .collect();
+    assert_eq!(refusals.len(), 1, "{refusals:?}");
+    let missing =
+        "the session ended without handing over (no closing account of the run); its last \
+                   line \\\"RIGGER-HANDOVER\\\"";
+    assert!(refusals[0].contains(missing), "{refusals:?}");
+
+    for (attempt, telling) in [(0, 2), (1, 3)] {
+        let account = format!(
+            "THE RUN'S CLOSING ACCOUNT, recorded by the check-in under review for a person who does \
+             not read code: Work can be asked for, told {telling}.\nPlanned: To let work in.\n\
+             Delivered: All of it.\nChanged or dropped: The docs were dropped.\n"
+        );
+        for reviewer in ["lens", "inspector"] {
+            let told = told(&format!("{reviewer}-{attempt}"));
+            assert!(told.contains(&account), "{reviewer}-{attempt}: {told}");
+            assert!(told.contains(&given), "{reviewer}-{attempt}: {told}");
+            let tellings = told.matches(", told ").count();
+            assert_eq!(tellings, 1, "{reviewer}-{attempt}: {told}");
+        }
+    }
+
+    let expected = [
+        "the run's closing account, checked by inspector:",
+        "  Work can be asked for, told 3.",
+        "      planned: To let work in.",
+        "      delivered: All of it.",
+        "      changed: The docs were dropped.",
+    ];
+    assert_eq!(told_of_the_run(root), expected);
+    for listing in [&["peers"][..], &["prime"]] {
+        let listed = run_rigger_ok(root, listing);
+        assert!(!listed.contains("Work can be"), "{listing:?}");
+    }
+}
+
+/// GIVEN runs that ended, WHEN a person asks `rigger status`, THEN it tells the closing account with who
+/// refused it or that nobody checked it, says that none was written where the run never reached its
+/// check-in or declares none, and names the reviewed account of the one piece that serves for one.
+#[test]
+fn rigger_status_tells_how_a_run_that_ended_was_accounted_for() {
+    let written = |checked: &'static str| {
+        let account = [
+            checked,
+            "  The system behaves as before.",
+            "      planned: What was asked.",
+            "      delivered: All of it.",
+            "      changed: Nothing.",
+        ];
+        account.to_vec()
+    };
+    let reviewed_by = "    review: { lenses: [lens], adjudicator: inspector }\n";
+    let unreviewed = CHECKS_IN.replace(reviewed_by, "");
+    let breaking = CHECKS_IN.replacen("gates: [ok]", "gates: [bad]", 1);
+    let (no_check_in, _) = CHECKS_IN.split_once("  checkin:").unwrap();
+    let nobody_reads =
+        no_check_in.replace("    review: { lenses: [lens], adjudicator: judge }\n", "");
+    let none = "the run's closing account: no closing account was written";
+    let piece = unit_slug(1, "work can be asked for");
+    let serves =
+        format!("the run's closing account: that of its one piece, {piece}, checked by judge");
+    let one = &["work can be asked for"][..];
+    // (the case, the workflow, the spec's criteria, what `rigger status` tells)
+    let cases = [
+        (
+            "refused at its last try",
+            CHECKS_IN,
+            one,
+            written("the run's closing account, refused by inspector:"),
+        ),
+        (
+            "reviewed by nobody",
+            &unreviewed,
+            one,
+            written("the run's closing account, checked by nobody:"),
+        ),
+        ("its piece never landed", &breaking, one, vec![none]),
+        ("one piece, reviewed", no_check_in, one, vec![&*serves]),
+        ("one piece, not reviewed", &nobody_reads, one, vec![none]),
+        (
+            "two pieces and no check-in",
+            no_check_in,
+            &["work can be asked for", "work is answered"],
+            vec![none],
+        ),
+    ];
+    for (case, workflow, criteria, told) in cases {
+        let project = project(workflow, criteria);
+        let root = project.path();
+        let scratch = tempfile::tempdir().unwrap();
+        let arms = reviewing(2) + CLOSES;
+        let (out, err, ok, _fake) = run_on_arms(root, &["run", "spec.md"], scratch.path(), &arms);
+        assert!(ok, "{case}: {out}\n{err}");
+        assert_eq!(told_of_the_run(root), told, "{case}");
+    }
+}
+
+/// GIVEN a run from before accounts were recorded and runs of this build still at work, WHEN a person
+/// asks `rigger status`, THEN the first says its closing account is not recorded, a run whose check-in
+/// has not told one yet says nothing of it, nor tells that of the run before it, and one whose check-in
+/// has says it, checked by nobody yet.
+#[test]
+fn rigger_status_tells_the_closing_account_of_a_run_from_before_or_still_at_work() {
+    let workflow = recorded();
+    let new = |run: &str| started_run(run, &workflow);
+    let closes = |run: &str| {
+        ev_value(
+            TYPE_DECISION_MADE,
+            closing_account(run, "It reads\nfaster."),
+        )
+        .with_meta(META_SPAWN, "checkin/implementer#0")
+    };
+    let landed = || ev_value(TYPE_UNIT_INTEGRATED, json!({"id": "u-1"}));
+    let status = |id: &str| ev_value("UnitStarted", json!({"id": id}));
+    let old = ev_value(TYPE_RUN_STARTED, json!({"run": "old"}));
+    let told = &[
+        "the run's closing account, checked by nobody:",
+        "  It reads faster.",
+        "      planned: What was asked.",
+        "      delivered: All of it.",
+        "      changed: Nothing.",
+    ][..];
+    // (the case, the run's records, what `rigger status` tells)
+    let cases = [
+        (
+            "from before",
+            vec![old],
+            &["the run's closing account: not recorded"][..],
+        ),
+        (
+            "its check-in at work",
+            vec![new("r"), landed(), status("checkin")],
+            &[],
+        ),
+        (
+            "its check-in told it",
+            vec![new("r"), landed(), status("checkin"), closes("r")],
+            told,
+        ),
+        (
+            "after a run that told its own",
+            vec![new("r"), closes("r"), new("next"), status("u-1")],
+            &[],
+        ),
+    ];
+    for (case, records, lines) in cases {
+        let project = courier_project();
+        append_whole_events(project.path(), &records);
+        assert_eq!(told_of_the_run(project.path()), lines, "{case}");
+    }
+}
+
+/// GIVEN a run with a check-in, WHEN `rigger emit`, or a session's own `rigger_emit` tool, is given a
+/// closing account by anyone but the writer of that check-in, of another run, or one that leaves out
+/// what it owes, THEN it refuses, saying why, and records nothing; the check-in's own is recorded.
+#[test]
+fn a_closing_account_is_recorded_from_its_runs_own_check_in_alone() {
+    let workflow = recorded();
+    let project = courier_project();
+    let root = project.path();
+    append_whole_events(root, &[started_run("r", &workflow)]);
+    let refused = "refusing to emit DecisionMade \"closing-account-";
+    let closer = |run: &str| {
+        format!(
+            "{refused}{run}\": its `account` is of the run \"{run}\", and a run's closing account is \
+             recorded within that run by the session that writes its check-in alone"
+        )
+    };
+    let shape = |why: &str| {
+        format!(
+            "{refused}r\": its `account` is not a run's closing account, an object whose of is \
+             \"run\", whose run is the run's id and whose planned, delivered and changed each say in \
+             words what the run set out to do, what of it is done and what was changed or dropped, \
+             or that nothing was: {why}"
+        )
+    };
+    let whole = |run: &str| closing_account(run, "It reads faster.");
+    let mut dropped_unsaid = whole("r");
+    let account = dropped_unsaid["account"].as_object_mut().unwrap();
+    account.remove("changed");
+    let mut nothing_planned = whole("r");
+    nothing_planned["account"]["planned"] = json!(" ");
+    let check_in = Some("checkin/implementer#0");
+    // (the case, the spawn that emits, the record, why it is refused)
+    let cases = [
+        ("made at a terminal", None, whole("r"), Some(closer("r"))),
+        (
+            "a piece's writer's",
+            Some("u-1/implementer#0"),
+            whole("r"),
+            Some(closer("r")),
+        ),
+        (
+            "its reviewer's",
+            Some("checkin/adjudicator#0"),
+            whole("r"),
+            Some(closer("r")),
+        ),
+        ("of another run", check_in, whole("q"), Some(closer("q"))),
+        (
+            "saying nothing of what was dropped",
+            check_in,
+            dropped_unsaid,
+            Some(shape("missing field `changed`")),
+        ),
+        (
+            "planning nothing",
+            check_in,
+            nothing_planned,
+            Some(shape("`planned` is empty")),
+        ),
+        ("the check-in's", check_in, whole("r"), None),
+    ];
+    for (case, spawn, record, refused) in &cases {
+        let before = read_run_events(root).len();
+        let envs: Vec<(&str, &str)> = spawn.map(|spawn| (SPAWN_ENV, spawn)).into_iter().collect();
+        let emitted = record.to_string();
+        let (_, err, ok) = run_rigger_envs(root, &["emit", TYPE_DECISION_MADE, &emitted], &envs);
+        assert_eq!(ok, refused.is_none(), "{case}: {err}");
+        assert!(
+            err.contains(refused.as_deref().unwrap_or_default()),
+            "{case}: {err}"
+        );
+        if let Some(spawn) = spawn {
+            let mut mcp = McpSession::start_with(root, &["mcp", "--spawn", spawn]);
+            let data = json!({"type": TYPE_DECISION_MADE, "data": record});
+            let answer = mcp.tool_call("rigger_emit", data);
+            mcp.finish_cleanly();
+            let said = answer["error"]["message"].as_str().map(String::from);
+            let expected = refused
+                .as_ref()
+                .map(|refused| format!("rigger_emit: {refused}"));
+            assert_eq!(said, expected, "{case}: {answer}");
+        }
+        let recorded = 2 * usize::from(refused.is_none());
+        assert_eq!(read_run_events(root).len(), before + recorded, "{case}");
+    }
+}

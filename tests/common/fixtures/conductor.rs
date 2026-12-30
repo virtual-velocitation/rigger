@@ -445,8 +445,9 @@ impl AgentDriver for FifoAtLandingDriver {
 }
 
 /// `inner` under a persona that records the account it is asked for (spec 218): once `inner` hands
-/// back the work of a spawn whose task asks its writer for one, the account of its piece is
-/// recorded as that spawn, in the same words each time, unless the spawn is `withheld` from.
+/// back the work of a spawn whose task asks its writer for one, the account of its piece, or the
+/// closing account of its run, is recorded as that spawn, in the same words each time, unless the
+/// spawn is `withheld` from.
 /// [`isolated`] runs every driver so, withholding none.
 pub struct Accounting<'a> {
     pub inner: &'a dyn AgentDriver,
@@ -472,10 +473,15 @@ impl AgentDriver for Accounting<'_> {
         emit: &dyn Fn(&str, serde_json::Value) -> Result<(), Error>,
     ) -> Result<AgentResult, Error> {
         let result = self.inner.spawn(agent, prompt, opts, emit)?;
-        let asks = |task: &str| task.contains(r#""account":{"of":"piece""#);
-        let asked = asks(prompt) && (opts.resume_task.is_empty() || asks(&opts.resume_task));
-        if asked && !self.withheld.contains(&opts.id) {
-            let account = piece_account(&opts.unit, SAME_AS_BEFORE, "");
+        let asks = |of: &str| {
+            let shape = format!(r#""account":{{"of":"{of}""#);
+            let asks = |task: &str| task.contains(&shape);
+            asks(prompt) && (opts.resume_task.is_empty() || asks(&opts.resume_task))
+        };
+        let of_the_piece = || piece_account(&opts.unit, SAME_AS_BEFORE, "");
+        let of_the_run = || closing_account(&opts.run_id, SAME_AS_BEFORE);
+        let account = (asks("piece").then(of_the_piece)).or_else(|| asks("run").then(of_the_run));
+        if let Some(account) = account.filter(|_| !self.withheld.contains(&opts.id)) {
             emit(rigger::contextgraph::TYPE_DECISION_MADE, account)?;
         }
         Ok(result)
@@ -495,12 +501,28 @@ pub fn piece_account(unit: &str, summary: &str, not_done: &str) -> serde_json::V
     })
 }
 
+/// The body of the closing account of the run `run` its check-in records: `summary` in its words, what
+/// was planned, delivered and changed the same words each time.
+pub fn closing_account(run: &str, summary: &str) -> serde_json::Value {
+    serde_json::json!({
+        "id": format!("closing-account-{run}"),
+        "summary": summary,
+        "account": {
+            "of": "run",
+            "run": run,
+            "planned": "What was asked.",
+            "delivered": "All of it.",
+            "changed": "Nothing.",
+        },
+    })
+}
+
 /// [`rigger::conductor::run`] with a repo-less run's scratch root pinned under a temporary
 /// directory that lives for the call. Without a repo the scratch root (and the shared gate
 /// build-cache lock inside it) resolves relative to the current directory, and the test runner
 /// runs a package's tests from that package's source directory, so an unpinned run writes
 /// `.rigger/tmp` into the source tree. A run over a repo already resolves its scratch root from
-/// the repo. Each writer of a piece records its account ([`Accounting`]).
+/// the repo. Each writer records the account it owes ([`Accounting`]).
 pub fn run_isolated(cfg: &Config, deps: &Deps) -> Result<RunState, Error> {
     isolated(cfg, deps, rigger::conductor::run)
 }

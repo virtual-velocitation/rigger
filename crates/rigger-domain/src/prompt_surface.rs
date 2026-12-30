@@ -831,6 +831,8 @@ mod tests {
 
     /// THE CLASS TABLE's domain rows: each const and the class its doc comment opens with.
     const CLASS_TABLE: &[(&str, &str)] = &[
+        ("ACCOUNT_REFUSED_CLOSER", "FRAMING"),
+        ("ACCOUNT_REFUSED_CLOSING_SHAPE", "FRAMING"),
         ("ACCOUNT_REFUSED_EMPTY", "FRAMING"),
         ("ACCOUNT_REFUSED_SHAPE", "FRAMING"),
         ("ACCOUNT_REFUSED_WRITER", "FRAMING"),

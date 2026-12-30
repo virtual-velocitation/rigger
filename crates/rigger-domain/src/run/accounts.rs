@@ -153,11 +153,14 @@ pub fn pieces(run: &[Event]) -> Option<Vec<PieceAccount>> {
 mod tests {
     use super::*;
     use crate::contextgraph::{TYPE_DECISION_MADE, TYPE_LESSON_LEARNED, TYPE_UNIT_INTEGRATED};
-    use crate::ledger::TYPE_UNIT_STATUS;
-    use crate::run::RunStarted;
-    use crate::spawn::META_SPAWN;
+    use crate::ledger::{
+        TYPE_DAG_RECORDED, TYPE_UNIT_ESCALATED, TYPE_UNIT_RESUMED, TYPE_UNIT_STARTED,
+    };
+    use crate::run::workflow::RecordedStage;
+    use crate::run::{RunStarted, META_DEFINITION, TYPE_RUN_HELD};
+    use crate::spawn::{SpawnEvent, SpawnRequest, META_SPAWN};
     use crate::test_support::ev_value;
-    use serde_json::{json, Value};
+    use serde_json::json;
 
     /// The `DecisionMade` `d` of `summary` carrying `account`, recorded by the session `spawn`.
     fn carrying(spawn: &str, summary: &str, account: Value) -> Event {
@@ -288,7 +291,7 @@ mod tests {
                 "of something else",
                 (
                     of(json!("stage")),
-                    shape("`of`: unknown variant `stage`, expected `piece`"),
+                    shape("`of`: unknown variant `stage`, expected `piece` or `run`"),
                     false,
                 ),
             ),
@@ -339,7 +342,7 @@ mod tests {
             ),
         ];
         for (case, (event, guarded, account)) in cases {
-            assert_eq!(refuse_emit(&event), guarded, "{case}");
+            assert_eq!(refuse_emit(&event, None), guarded, "{case}");
             assert_eq!(is_an_account(&event), account, "{case}");
         }
     }
@@ -479,5 +482,584 @@ mod tests {
             assert_eq!(is_from_before(&run), before, "{case}");
             assert_eq!(pieces(&run), told, "{case}");
         }
+    }
+
+    /// The panel of `judge`, or, routed light, of `clerk`.
+    fn judged() -> Value {
+        let light = json!({"adjudicator": "clerk"});
+        json!({"adjudicator": "judge", "tiers": {"threshold": 1, "light": light}})
+    }
+
+    /// The record of a workflow of the template `implement`, whose pieces [`judged`] reviews, and the
+    /// stages `more`, each its name and what it declares.
+    fn building(more: &[(&str, Value)]) -> String {
+        let template = json!({"agent": "worker", "strategy": "fan-out", "review": judged()});
+        let recorded = |(name, stage): &(&str, Value)| RecordedStage {
+            name: name.to_string(),
+            stage: serde_json::from_value(stage.clone()).expect(name),
+            test_author: String::new(),
+        };
+        let stages = [&[("implement", template)], more].concat();
+        let stages: Vec<RecordedStage> = stages.iter().map(recorded).collect();
+        json!(stages).to_string()
+    }
+
+    /// The stage `audit`, which reviews what was built and writes nothing, so is no check-in though it
+    /// needs what one does.
+    fn an_audit() -> (&'static str, Value) {
+        ("audit", json!({"agents": ["lens"], "needs": ["implement"]}))
+    }
+
+    /// The check-in `checkin`, which `review` reviews.
+    fn a_check_in(review: Value) -> (&'static str, Value) {
+        let stage = json!({"agent": "worker", "needs": ["implement"], "review": review});
+        ("checkin", stage)
+    }
+
+    /// [`building`] with an audit and a check-in that `inspector` judges.
+    fn checking_in() -> String {
+        building(&[a_check_in(json!({"adjudicator": "inspector"})), an_audit()])
+    }
+
+    /// The start of the run `r`, driven by `workflow`, none where it is empty.
+    fn started(workflow: &str) -> Event {
+        let start = RunStarted {
+            run: "r".to_string(),
+            workflow: workflow.to_string(),
+            ..Default::default()
+        };
+        start.to_event().unwrap()
+    }
+
+    /// The `account` of the closing account of `run` whose words are `words`, each key's its own.
+    fn of_the_run(run: &str, words: &str) -> Value {
+        let said = |key: &str| format!("{words} {key}");
+        json!({"of": "run", "run": run, "planned": said("planned"),
+               "delivered": said("delivered"), "changed": said("changed")})
+    }
+
+    /// The closing account of `r` whose words are `words`, recorded by the session `spawn`.
+    fn closes(spawn: &str, words: &str) -> Event {
+        carrying(spawn, words, of_the_run("r", words))
+    }
+
+    /// What [`closes`] reads as.
+    fn closed(words: &str) -> RunAccount {
+        RunAccount {
+            run: "r".to_string(),
+            summary: words.to_string(),
+            planned: format!("{words} planned"),
+            delivered: format!("{words} delivered"),
+            changed: format!("{words} changed"),
+        }
+    }
+
+    /// A closing account names the run it closes and says what was planned, delivered and changed, each
+    /// in words, and is recorded by the writer of that run's check-in; anything else is refused saying
+    /// why, and closes the run to no reader. Where the run's workflow is not on record, any writer's
+    /// stands.
+    #[test]
+    fn a_closing_account_is_a_well_shaped_record_of_its_runs_own_check_in() {
+        let shape = |why: &str| {
+            Err(format!(
+                "refusing to emit DecisionMade \"d\": its `account` is not a run's closing \
+                 account, an object whose of is \"run\", whose run is the run's id and whose \
+                 planned, delivered and changed each say in words what the run set out to do, what of \
+                 it is done and what was changed or dropped, or that nothing was: {why}"
+            ))
+        };
+        let closer = |run: &str| {
+            Err(format!(
+                "refusing to emit DecisionMade \"d\": its `account` is of the run \"{run}\", and a \
+                 run's closing account is recorded within that run by the session that writes its \
+                 check-in alone"
+            ))
+        };
+        let empty =
+            "refusing to emit DecisionMade \"d\": it carries an `account` and its summary is \
+                     empty, and the summary is the account: what the change does and why, in plain \
+                     words";
+        let with = |key: &str, value: Option<Value>| {
+            let mut account = of_the_run("r", "All");
+            let keys = account.as_object_mut().unwrap();
+            match value {
+                Some(value) => keys.insert(key.to_string(), value),
+                None => keys.remove(key),
+            };
+            carrying("checkin/implementer#0", "All", account)
+        };
+        let recorded = checking_in();
+        let mine = || closes("checkin/implementer#0", "All");
+        let unstamped = json!({"id": "d", "summary": "All", "account": of_the_run("r", "All")});
+        // (the case, the run's workflow, the record, what the emit guard says)
+        let cases = [
+            ("the check-in's", &recorded, mine(), Ok(())),
+            (
+                "a later try's",
+                &recorded,
+                closes("checkin/implementer#1~retry4", "All"),
+                Ok(()),
+            ),
+            (
+                "any writer's, the workflow not on record",
+                &String::new(),
+                closes("u/implementer#0", "All"),
+                Ok(()),
+            ),
+            (
+                "no run",
+                &recorded,
+                with("run", None),
+                shape("missing field `run`"),
+            ),
+            (
+                "nothing planned",
+                &recorded,
+                with("planned", None),
+                shape("missing field `planned`"),
+            ),
+            (
+                "nothing delivered",
+                &recorded,
+                with("delivered", None),
+                shape("missing field `delivered`"),
+            ),
+            (
+                "nothing of what changed",
+                &recorded,
+                with("changed", None),
+                shape("missing field `changed`"),
+            ),
+            (
+                "a blank plan",
+                &recorded,
+                with("planned", Some(json!(""))),
+                shape("`planned` is empty"),
+            ),
+            (
+                "a blank delivery",
+                &recorded,
+                with("delivered", Some(json!(" "))),
+                shape("`delivered` is empty"),
+            ),
+            (
+                "a blank change",
+                &recorded,
+                with("changed", Some(json!("\n"))),
+                shape("`changed` is empty"),
+            ),
+            (
+                "a change that is no words",
+                &recorded,
+                with("changed", Some(json!([]))),
+                shape("`changed`: invalid type: sequence, expected a string"),
+            ),
+            (
+                "a blank summary",
+                &recorded,
+                carrying("checkin/implementer#0", " ", of_the_run("r", "All")),
+                Err(empty.to_string()),
+            ),
+            (
+                "of another run",
+                &recorded,
+                with("run", Some(json!("r-2"))),
+                closer("r-2"),
+            ),
+            (
+                "by a piece's writer",
+                &recorded,
+                closes("u/implementer#0", "All"),
+                closer("r"),
+            ),
+            (
+                "by a review of what was built",
+                &recorded,
+                closes("audit/implementer#0", "All"),
+                closer("r"),
+            ),
+            (
+                "by the check-in's adjudicator",
+                &recorded,
+                closes("checkin/adjudicator#0", "All"),
+                closer("r"),
+            ),
+            (
+                "by the check-in's test author",
+                &recorded,
+                closes("checkin/sdet-author#0", "All"),
+                closer("r"),
+            ),
+            (
+                "made at a terminal",
+                &recorded,
+                ev_value(TYPE_DECISION_MADE, unstamped),
+                closer("r"),
+            ),
+        ];
+        for (case, workflow, event, guarded) in cases {
+            let run = [started(workflow), event.clone()];
+            let taken = guarded.is_ok().then(|| closed("All"));
+            assert_eq!(refuse_emit(&event, Some(&run[..1])), guarded, "{case}");
+            assert_eq!(of_run(&run), taken, "{case}");
+            assert_eq!(account_of(&run, "checkin/implementer#0"), None, "{case}");
+        }
+        assert!(is_an_account(&mine()), "it rules nothing");
+        assert_eq!(refuse_emit(&mine(), None), closer("r"), "of no run");
+    }
+
+    /// A check-in's hand-back carries the newest closing account its own session recorded and no other
+    /// session's, and the run's is the newest any did, or that of the lane that won a race for it. A
+    /// piece's account beside it is neither.
+    #[test]
+    fn a_check_in_hands_back_its_own_sessions_closing_account_alone() {
+        let run = [
+            started(&checking_in()),
+            an_account("u/implementer#0", "u", "a piece", ""),
+            closes("checkin/implementer#0", "first"),
+            closes("checkin/implementer#0", "again"),
+            closes("checkin/implementer#1", "lane 1"),
+        ];
+        let cases = [
+            ("checkin/implementer#0", Some(closed("again"))),
+            ("checkin/implementer#1", Some(closed("lane 1"))),
+            ("checkin/implementer#1~retry4", None),
+            ("u/implementer#0", None),
+        ];
+        for (spawn, account) in cases {
+            assert_eq!(closing_of(&run, spawn), account, "{spawn}");
+        }
+        assert_eq!(of_run(&run[..2]), None);
+        assert_eq!(of_run(&run), Some(closed("lane 1")));
+        let won = [&run[..], &[won_by("checkin", "checkin/implementer#0")]].concat();
+        assert_eq!(of_run(&won), Some(closed("again")));
+    }
+
+    /// The plan `DagRecorded` holds of `units`, those `planning` its own steps, each unit of `needs`
+    /// needing the one beside it.
+    fn dag(units: &[&str], planning: &[&str], needs: &[(&str, &str)]) -> Event {
+        let needs: BTreeMap<&str, [&str; 1]> = needs.iter().map(|(of, on)| (*of, [*on])).collect();
+        let body = json!({"units": units, "planning": planning, "needs": needs});
+        ev_value(TYPE_DAG_RECORDED, body)
+    }
+
+    /// The `UnitStatus` of `unit` that says `status`.
+    fn status(unit: &str, status: &str) -> Event {
+        ev_value(TYPE_UNIT_STATUS, json!({"id": unit, "status": status}))
+    }
+
+    /// The failure of an attempt at `unit` charged to `cause`.
+    fn failed(unit: &str, cause: &str) -> Event {
+        let body = json!({"id": unit, "attempts": 1, "max_retries": 2, "cause": cause});
+        ev_value(TYPE_UNIT_FAILED, body)
+    }
+
+    /// `unit` handed back.
+    fn escalated(unit: &str) -> Event {
+        ev_value(TYPE_UNIT_ESCALATED, json!({"id": unit}))
+    }
+
+    /// The request of the spawn `id`.
+    fn requested(id: &str) -> Event {
+        let request = SpawnRequest {
+            id: id.to_string(),
+            ..Default::default()
+        };
+        request.to_event().unwrap()
+    }
+
+    /// WHO CHECKED IT is the adjudicator whose verdict ended the review of the hand-back the account was
+    /// made for, by its agent on the panel that review was routed to: checked by the one that approved
+    /// it, refused by the one that sent it back, and by nobody where no verdict was given on it.
+    #[test]
+    fn a_closing_account_names_who_checked_or_refused_it_or_that_nobody_did() {
+        let mine = |n: u32| closes(&format!("checkin/implementer#{n}"), "All");
+        let judge = |n: u32| requested(&format!("checkin/adjudicator#{n}"));
+        let rejected = || failed("checkin", CAUSE_REJECT);
+        let approved = || status("checkin", "reviewed");
+        let by = |agent: &str| Checked::By(agent.to_string());
+        let refused = |agent: &str| Checked::RefusedBy(agent.to_string());
+        // (the case, the run's records after its start, who checked the newest closing account)
+        let cases = [
+            ("not reviewed yet", vec![mine(0)], Checked::Nobody),
+            ("under review", vec![mine(0), judge(0)], Checked::Nobody),
+            (
+                "approved",
+                vec![mine(0), judge(0), approved()],
+                by("inspector"),
+            ),
+            (
+                "approved, its last checks failed since",
+                vec![mine(0), judge(0), approved(), failed("checkin", "gate:ok")],
+                by("inspector"),
+            ),
+            (
+                "a panel that gives no verdict",
+                vec![mine(0), landed("checkin")],
+                Checked::Nobody,
+            ),
+            (
+                "sent back",
+                vec![mine(0), judge(0), rejected()],
+                refused("inspector"),
+            ),
+            (
+                "sent back and handed back to the operator",
+                vec![mine(0), judge(0), rejected(), escalated("checkin")],
+                refused("inspector"),
+            ),
+            (
+                "sent back, and told again",
+                vec![mine(0), judge(0), rejected(), mine(1)],
+                Checked::Nobody,
+            ),
+            (
+                "sent back, told again and approved",
+                vec![mine(0), judge(0), rejected(), mine(1), judge(1), approved()],
+                by("inspector"),
+            ),
+            (
+                "failed its checks before any review",
+                vec![mine(0), failed("checkin", "gate:ok"), approved()],
+                Checked::Nobody,
+            ),
+            (
+                "a record of its writer's refused, no adjudicator asked",
+                vec![mine(0), rejected()],
+                Checked::Nobody,
+            ),
+            (
+                "sent back in another lane",
+                vec![mine(1), judge(0), rejected()],
+                Checked::Nobody,
+            ),
+            (
+                "another unit's verdict",
+                vec![mine(0), status("u", "reviewed"), failed("u", CAUSE_REJECT)],
+                Checked::Nobody,
+            ),
+            (
+                "approved before it was told",
+                vec![approved(), mine(0)],
+                Checked::Nobody,
+            ),
+        ];
+        for (case, records, checked) in cases {
+            let run = [vec![started(&checking_in())], records].concat();
+            let written = Closing::Written(closed("All"), checked);
+            assert_eq!(closing(&run), written, "{case}");
+        }
+        // (the case, the workflow, the tier its review was routed to, the agent that checked it)
+        let tiered = || building(&[a_check_in(judged())]);
+        let named = [
+            ("the whole panel", tiered(), "full", "judge"),
+            ("the light panel", tiered(), "light", "clerk"),
+            (
+                "a workflow not on record",
+                String::new(),
+                "full",
+                "adjudicator",
+            ),
+        ];
+        for (case, workflow, tier, agent) in named {
+            let routed = json!({"id": "checkin", "status": STATUS_REVIEW_TIER,
+                                "evidence": {"review-tier": tier}});
+            let routed = ev_value(TYPE_UNIT_STATUS, routed);
+            let run = [started(&workflow), mine(0), routed, approved()];
+            let written = Closing::Written(closed("All"), by(agent));
+            assert_eq!(closing(&run), written, "{case}");
+        }
+    }
+
+    /// NO CLOSING ACCOUNT WAS WRITTEN is said of a run that ended without one, all of it landed or
+    /// nothing left that can go on, and of none still at work or held. Where no check-in is declared, the
+    /// reviewed account of the run's one piece serves, its own steps and a review of what was built being
+    /// no pieces; any other run without one reads as unwritten. A run from before accounts reads as not
+    /// recorded, whatever it holds.
+    #[test]
+    fn a_run_that_ended_without_a_closing_account_says_so_unless_its_one_piece_serves() {
+        let piece = |unit: &str| an_account(&format!("{unit}/implementer#0"), unit, "One", "");
+        let one_piece = || Closing::OnePiece(said("u", "One", ""), "judge".to_string());
+        let reviewed = |unit: &str| vec![piece(unit), status(unit, "reviewed"), landed(unit)];
+        let (alone, closes_in) = (building(&[]), checking_in());
+        let audited = building(&[an_audit()]);
+        let planned = |units: &[&str]| dag(units, &["plan"], &[]);
+        let held = || ev_value(TYPE_RUN_HELD, json!({"by": "conductor", "reason": "asks"}));
+        let resumed = ev_value(
+            TYPE_UNIT_RESUMED,
+            json!({"unit": "u", "attempts_granted": 1}),
+        );
+        let chain = || {
+            let needs = [("checkin", "u"), ("last", "checkin")];
+            dag(&["u", "checkin", "last"], &[], &needs)
+        };
+        // (the case, the run's workflow, its records after its start, its closing account)
+        let cases = [
+            ("nothing started", &closes_in, vec![], Closing::NotYet),
+            (
+                "a piece at work",
+                &closes_in,
+                vec![landed("u"), ev_value(TYPE_UNIT_STARTED, json!({"id": "v"}))],
+                Closing::NotYet,
+            ),
+            (
+                "its check-in still to come",
+                &closes_in,
+                vec![chain(), landed("u")],
+                Closing::NotYet,
+            ),
+            (
+                "all landed, its check-in with none",
+                &closes_in,
+                vec![landed("u"), landed("checkin")],
+                Closing::NotWritten,
+            ),
+            (
+                "a piece handed back, which the rest needs",
+                &closes_in,
+                vec![chain(), escalated("u")],
+                Closing::NotWritten,
+            ),
+            (
+                "a piece handed back beside one at work",
+                &closes_in,
+                vec![escalated("u"), status("v", "green")],
+                Closing::NotYet,
+            ),
+            (
+                "a piece handed back for a question, the run held",
+                &closes_in,
+                vec![chain(), escalated("u"), held()],
+                Closing::NotYet,
+            ),
+            (
+                "a piece handed back and resumed",
+                &closes_in,
+                vec![chain(), escalated("u"), resumed],
+                Closing::NotYet,
+            ),
+            ("one reviewed piece", &alone, reviewed("u"), one_piece()),
+            (
+                "one reviewed piece beside a planning step and a review of it",
+                &audited,
+                [
+                    vec![planned(&["plan", "u", "audit"]), landed("plan")],
+                    reviewed("u"),
+                    vec![landed("audit")],
+                ]
+                .concat(),
+                one_piece(),
+            ),
+            (
+                "one reviewed piece that never merges",
+                &alone,
+                vec![
+                    piece("u"),
+                    status("u", "reviewed"),
+                    status("u", "ended-unmerged"),
+                ],
+                one_piece(),
+            ),
+            (
+                "one piece that never merges, set going again",
+                &alone,
+                vec![
+                    piece("u"),
+                    status("u", "ended-unmerged"),
+                    status("u", "green"),
+                ],
+                Closing::NotYet,
+            ),
+            (
+                "one reviewed piece still to land",
+                &alone,
+                vec![piece("u"), status("u", "reviewed")],
+                Closing::NotYet,
+            ),
+            (
+                "one piece nobody reviewed",
+                &alone,
+                vec![piece("u"), landed("u")],
+                Closing::NotWritten,
+            ),
+            (
+                "one piece with no account",
+                &alone,
+                vec![status("u", "reviewed"), landed("u")],
+                Closing::NotWritten,
+            ),
+            (
+                "two reviewed pieces",
+                &alone,
+                [reviewed("u"), reviewed("v")].concat(),
+                Closing::NotWritten,
+            ),
+            (
+                "one reviewed piece, a check-in declared",
+                &closes_in,
+                reviewed("u"),
+                Closing::NotWritten,
+            ),
+            (
+                "one reviewed piece, the workflow not on record",
+                &String::new(),
+                reviewed("u"),
+                Closing::NotWritten,
+            ),
+        ];
+        for (case, workflow, records, told) in cases {
+            let run = [vec![started(workflow)], records].concat();
+            assert_eq!(closing(&run), told, "{case}");
+        }
+        let old = ev_value(TYPE_RUN_STARTED, json!({"run": "r"}));
+        let run = [old, closes("checkin/implementer#0", "All"), landed("u")];
+        assert_eq!(closing(&run), Closing::NotRecorded);
+    }
+
+    /// The workflow that says whose the closing account is, is the one in force: a landing of the run's
+    /// own that gave it a check-in is read.
+    #[test]
+    fn a_check_in_the_run_was_given_on_the_way_closes_it() {
+        let pin = crate::run::carrying_workflow(
+            ev_value(TYPE_DECISION_MADE, json!({"id": "pin"})).with_meta(META_DEFINITION, "h2"),
+            &checking_in(),
+        );
+        let mine = closes("checkin/implementer#0", "All");
+        let before = [started(&building(&[])), mine.clone()];
+        assert_eq!(of_run(&before), None);
+        let since = [started(&building(&[])), pin, mine];
+        assert_eq!(of_run(&since), Some(closed("All")));
+    }
+
+    /// The plan is each piece, with what it serves, whether it landed and its account; the run's own
+    /// steps, a review of what was built and the check-in are none.
+    #[test]
+    fn the_plan_lists_the_pieces_with_their_accounts() {
+        let started_for = |unit: &str, serves: &str| {
+            ev_value(
+                TYPE_UNIT_STARTED,
+                json!({"id": unit, "spec_criterion": serves}),
+            )
+        };
+        let run = [
+            started(&checking_in()),
+            dag(&["plan", "b", "a", "c", "audit", "checkin"], &["plan"], &[]),
+            started_for("a", "the first"),
+            an_account("a/implementer#0", "a", "It reads.", "The docs."),
+            landed("a"),
+            started_for("b", "the second"),
+        ];
+        let piece = |unit: &str, serves: &str, account: Option<PieceAccount>| Planned {
+            unit: unit.to_string(),
+            serves: serves.to_string(),
+            landed: account.is_some(),
+            account,
+        };
+        let expected = [
+            piece("a", "the first", Some(said("a", "It reads.", "The docs."))),
+            piece("b", "the second", None),
+            piece("c", "", None),
+        ];
+        assert_eq!(plan(&run), expected);
     }
 }

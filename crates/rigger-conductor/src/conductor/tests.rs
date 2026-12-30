@@ -1,5 +1,5 @@
 use super::*;
-use crate::conductor::review::account_block;
+use crate::conductor::review::{account_block, closing_block};
 use crate::config;
 use crate::eventstore::namespace::Namespaced;
 use crate::eventstore::sqlite::Store;
@@ -50,6 +50,9 @@ use crate::test_support::GHOST_TEST_AUTHOR_REFUSAL;
 use crate::test_support::{assert_communication_once, COMMUNICATION_SECTION};
 use crate::test_support::{assert_winner_reviewed_sha_is_round_start, speculation_regen_door_cfg};
 use crate::test_support::{
+    closing_account as closing_body, piece_account, Accounting, SAME_AS_BEFORE,
+};
+use crate::test_support::{
     critique_reject, dag_critique_prompt, dag_critique_prompt_stating,
     dag_critique_verdict_paragraph, host_models_lead, keyed_index, keyed_payload,
     next_attempt_text, payloads_of_type, plan_protocol_text, policy_counts, run_log,
@@ -66,7 +69,6 @@ use crate::test_support::{
     TWO_LOST_GROUPS_SPLIT_BY_A_GRANT, TWO_WINNING_GROUPS_SPLIT_BY_A_COMPENSATION,
 };
 use crate::test_support::{host_model, host_models};
-use crate::test_support::{piece_account, Accounting, SAME_AS_BEFORE};
 use crate::test_support::{MergeBreakDriver, MERGE_BREAK_BASE, REJECT_FEATURE};
 use std::path::Path;
 use std::sync::atomic::AtomicU32;
@@ -3170,6 +3172,16 @@ fn run_sweep(
     (rs, driver)
 }
 
+/// The pieces of a note-sweep run's plan once both landed, each on the account [`Accounting`] tells.
+fn sweep_plan() -> [accounts::Planned; 2] {
+    [1, 2].map(|n| accounts::Planned {
+        unit: sweep_unit(n),
+        serves: SWEEP_CRITERIA[n - 1].into(),
+        landed: true,
+        account: Some(an_account_of(&sweep_unit(n), SAME_AS_BEFORE, "")),
+    })
+}
+
 /// The prompt the check-in stage's agent was first spawned with: the last `worker`
 /// prompt, since the check-in stage runs once every unit has integrated.
 fn checkin_prompt(driver: &Stub) -> String {
@@ -3281,16 +3293,25 @@ fn the_checkin_prompt_carries_each_upheld_note_of_an_integrated_unit_once() {
         rs.units[&u2].attempts, 1,
         "premise: the second unit's second round converged, charged nothing more"
     );
+    let ghost = accounts::Planned {
+        unit: "ghost-unit".into(),
+        serves: String::new(),
+        landed: false,
+        account: None,
+    };
+    let mut pieces = vec![ghost];
+    pieces.extend(sweep_plan());
     assert_eq!(
         checkin_prompt(&driver),
         format!(
-            "{}{}{}",
+            "{}{}{}{}",
             emit_protocol(),
             notes_block(&want),
-            author_handover()
+            run_plan_block(&SWEEP_CRITERIA.map(String::from), &pieces),
+            closers_contract(&rs.run_id)
         ),
-        "the check-in prompt is today's, then each upheld note once, then the handover \
-         contract every author prompt ends with"
+        "the check-in prompt is today's, then each upheld note once, then the run its closing \
+         account is of, the ask for it and the handover contract every author prompt ends with"
     );
     let judged = driver.prompts_for("adj");
     assert_eq!(judged.len(), 4, "premise: four review rounds were judged");
@@ -3305,12 +3326,12 @@ fn the_checkin_prompt_carries_each_upheld_note_of_an_integrated_unit_once() {
 #[test]
 fn a_run_with_no_upheld_note_runs_its_checkin_stage_as_before() {
     // No adjudicator upholds anything, though a lens raised a finding: the check-in stage's
-    // prompt is byte-for-byte the prompt it had before the sweep, and the run spawns
+    // prompt says nothing of notes, only the run its closing account is of, and the run spawns
     // exactly the agents it spawned before - each unit's implementer, lens and adjudicator,
     // then the check-in stage's.
     let (u1, u2) = (sweep_unit(1), sweep_unit(2));
     let lens = lens_role("lens");
-    let (_, driver) = run_sweep(
+    let (rs, driver) = run_sweep(
         vec![(
             spawn_id(&u1, &lens, 0),
             vec![lens_finding("n-one", &["src/a.rs:3"], "name the bound")],
@@ -3320,7 +3341,12 @@ fn a_run_with_no_upheld_note_runs_its_checkin_stage_as_before() {
     );
     assert_eq!(
         checkin_prompt(&driver),
-        format!("{}{}", emit_protocol(), author_handover())
+        format!(
+            "{}{}{}",
+            emit_protocol(),
+            run_plan_block(&SWEEP_CRITERIA.map(String::from), &sweep_plan()),
+            closers_contract(&rs.run_id)
+        )
     );
     let mut want = Vec::new();
     for unit in [u1.as_str(), u2.as_str(), "checkin"] {
@@ -10047,6 +10073,9 @@ fn resume_skips_already_integrated_units() {
     );
 }
 
+/// The id of the run [`seed_events_in_run`] starts.
+const SEEDED_RUN: &str = "test-run";
+
 /// Append events into the run stream as if a prior window had emitted them, so a
 /// resumed `run` folds them and continues from the recorded phase.
 fn seed_events_in_run(st: &Store, criteria: &[&str], events: &[Event]) {
@@ -10057,7 +10086,7 @@ fn seed_events_in_run(st: &Store, criteria: &[&str], events: &[Event]) {
     // boundary. `criteria` must match the `Deps::criteria` the test drives `run` with.
     let started = Event::new(
         crate::run::TYPE_RUN_STARTED,
-        serde_json::to_vec(&json!({ "run": "test-run", "criteria": criteria })).unwrap(),
+        serde_json::to_vec(&json!({ "run": SEEDED_RUN, "criteria": criteria })).unwrap(),
     );
     st.append(
         STREAM,
@@ -18763,6 +18792,11 @@ enum AttemptOne {
     Unchanged,
     /// That tree, handed back with an account in other words than the one round 0 judged.
     ToldOtherwise,
+    /// That tree, handed back, as round 0's was, with a closing account of the run, in the words of
+    /// the one round 0 judged.
+    ClosedTheSame,
+    /// That tree, handed back with a closing account in other words than the one round 0 judged.
+    ClosedOtherwise,
     /// That tree, which round 0 judged as the lane that won a race, handed back in the words of
     /// the lane that lost, told after the winner's.
     ToldAsTheLostLane,
@@ -18815,10 +18849,20 @@ fn hide_a_gitlink_on(repo: &str, branch: &str, commit: &str) {
     );
 }
 
+/// The words attempt 1 closes its run in, where it does.
+fn closed_by_attempt_one(tree: AttemptOne) -> Option<&'static str> {
+    match tree {
+        AttemptOne::ClosedTheSame => Some(SAME_AS_BEFORE),
+        AttemptOne::ClosedOtherwise => Some("It closed otherwise."),
+        _ => None,
+    }
+}
+
 /// The log a [`ReuseRow`] seeds for unit `s`, whose branch's tip is `tip`: the unit started, the
 /// account attempt 0 was handed back with, and the lost lane's where it raced one, round 0's start
 /// mark when the row has one, the review tier it recorded, the lane that won where it raced, its
-/// verdict, and the failure that sent the unit back to attempt 1.
+/// verdict, and the failure that sent the unit back to attempt 1. Attempt 0 closed the run
+/// ([`SEEDED_RUN`]) too where attempt 1 does.
 fn reuse_row_log(row: &ReuseRow, tip: &str) -> Vec<Event> {
     let status = |key: &str, payload: Value, metas: &[(&str, &str)]| {
         let mut e = Event::new(
@@ -18874,6 +18918,11 @@ fn reuse_row_log(row: &ReuseRow, tip: &str) -> Vec<Event> {
     if raced {
         log.push(account(1, SAME_AS_BEFORE));
     }
+    if closed_by_attempt_one(row.attempt_one).is_some() {
+        let closing = closing_body(SEEDED_RUN, SAME_AS_BEFORE);
+        let closing = crate::test_support::ev_value(contextgraph::TYPE_DECISION_MADE, closing);
+        log.push(closing.with_meta(META_SPAWN, lane(0)));
+    }
     if row.started {
         log.push(status(
             &review_round_start_key("s", 0),
@@ -18914,8 +18963,8 @@ fn reuse_row_log(row: &ReuseRow, tip: &str) -> Vec<Event> {
 /// attempt 1 after round 0, and attempt 1's review reuses round 0's approve - no reviewer
 /// spawned, its `reviewed` evidence naming the round it reuses above that round's verdict,
 /// that round's adjudicator model and the sha it judged - only when round 0 approved the very
-/// tree attempt 1 judges under the same review tier, attempt 1's account says what round 0's did
-/// (spec 218) and nothing condemned that approve since.
+/// tree attempt 1 judges under the same review tier, attempt 1's account, and the closing account of
+/// its run where it owes one, says what round 0's did (spec 218) and nothing condemned that approve since.
 /// Every other log runs the whole panel. The unit integrates either way.
 #[test]
 fn a_later_round_reuses_the_approve_of_an_unchanged_tree_and_fails_closed() {
@@ -18942,6 +18991,22 @@ fn a_later_round_reuses_the_approve_of_an_unchanged_tree_and_fails_closed() {
             RoundZero::ApprovedAtTip,
             None,
             AttemptOne::ToldOtherwise,
+            false,
+        ),
+        row(
+            "a closing account in the same words reuses the approve",
+            true,
+            RoundZero::ApprovedAtTip,
+            None,
+            AttemptOne::ClosedTheSame,
+            true,
+        ),
+        row(
+            "a closing account that says something else runs the panel",
+            true,
+            RoundZero::ApprovedAtTip,
+            None,
+            AttemptOne::ClosedOtherwise,
             false,
         ),
         row(
@@ -19033,6 +19098,12 @@ fn a_later_round_reuses_the_approve_of_an_unchanged_tree_and_fails_closed() {
         let st = Store::open(":memory:").unwrap();
         seed_events_in_run(&st, &[], &reuse_row_log(&row, &tip));
         let mut driver = approving_panel_stub(&["lens"]);
+        if let Some(words) = closed_by_attempt_one(row.attempt_one) {
+            let closing = closing_body(SEEDED_RUN, words);
+            let emits = vec![(contextgraph::TYPE_DECISION_MADE.to_string(), closing)];
+            let writer = spawn_id("s", ROLE_IMPLEMENTER, 1);
+            driver.emits_by_spawn_id.insert(writer, emits);
+        }
         if row.attempt_one == AttemptOne::Fixed {
             driver.write_files_by_spawn_id.insert(
                 spawn_id("s", ROLE_IMPLEMENTER, 1),
@@ -50507,6 +50578,23 @@ fn writers_contract(unit: &str) -> String {
     author_account(unit) + &handover_contract()
 }
 
+/// What closes the task of the check-in of the run `run`: the ask for the closing account, then the
+/// handover contract.
+fn closers_contract(run: &str) -> String {
+    closing_account(run) + &handover_contract()
+}
+
+/// The closing account of the run `run` that says `summary`, as [`closing_body`] tells it.
+fn a_closing_account_of(run: &str, summary: &str) -> accounts::RunAccount {
+    accounts::RunAccount {
+        run: run.to_string(),
+        summary: summary.to_string(),
+        planned: "What was asked.".to_string(),
+        delivered: "All of it.".to_string(),
+        changed: "Nothing.".to_string(),
+    }
+}
+
 /// The account of the piece `unit` that says `summary` and that `not_done` was not done.
 fn an_account_of(unit: &str, summary: &str, not_done: &str) -> accounts::PieceAccount {
     accounts::PieceAccount {
@@ -50516,19 +50604,19 @@ fn an_account_of(unit: &str, summary: &str, not_done: &str) -> accounts::PieceAc
     }
 }
 
-/// A miss of the session `sess-m`, which owed an account of its piece and recorded none when
-/// `no_account`.
-fn missed(no_account: bool) -> Missed {
+/// A miss of the session `sess-m`, which owed the account `no_account` and recorded none.
+fn missed(no_account: Option<AccountOf>) -> Missed {
     Missed {
         session: "sess-m".to_string(),
         no_account,
     }
 }
 
-/// Run `cfg` in a real repo under `driver`, each writer's account recorded but those of the spawns
-/// `withheld`, over a log `seeded` first: the run's own result and the whole log.
+/// Run `cfg` for the `criteria` in a real repo under `driver`, each writer's account recorded but
+/// those of the spawns `withheld`, over a log `seeded` first: the run's own result and the whole log.
 fn run_withholding_accounts(
     cfg: &Config,
+    criteria: &[&str],
     driver: &Stub,
     withheld: &[String],
     seeded: impl FnOnce(&Store),
@@ -50543,7 +50631,11 @@ fn run_withholding_accounts(
     let deps = Deps {
         run_branch: branch_of(repo.path().to_str().unwrap()),
         repo: repo.path().to_str().unwrap().to_string(),
-        ..stub_deps(&st, &accounting, Vec::new())
+        ..stub_deps(
+            &st,
+            &accounting,
+            criteria.iter().map(|c| c.to_string()).collect(),
+        )
     };
     (run(cfg, &deps), run_log(&st))
 }
@@ -51006,8 +51098,8 @@ fn an_author_that_keeps_missing_the_handover_halts_naming_the_handover() {
     };
     assert!(
         halt.contains(&format!(
-            "ended without its hand-over line ({AUTHOR_HANDOVER_LINE}) or the account of its piece \
-             at attempt 0"
+            "ended without its hand-over line ({AUTHOR_HANDOVER_LINE}) or the account it owes at \
+             attempt 0"
         )) && halt.contains("\nIt ended so 3 times. "),
         "the halt names the hand-over and the count: {halt}"
     );
@@ -51026,14 +51118,42 @@ fn an_author_that_keeps_missing_the_handover_halts_naming_the_handover() {
     );
 }
 
-/// A piece handed back with no account of it is not taken, whether or not its driver runs sessions:
-/// the hand-back is refused saying what is missing, the piece is charged nothing and checked by no
-/// gate, and its writer is run again, in the session that missed where there is one, told what it
-/// missed and asked for the account again; the piece lands once a hand-back carries its own.
+/// A piece handed back with no account of it is not taken.
 #[test]
 fn a_piece_handed_back_with_no_account_is_refused_saying_what_is_missing() {
-    let first = spawn_id("s", ROLE_IMPLEMENTER, 0);
-    let again = spawn_retry_id("s", ROLE_IMPLEMENTER, 0, implementer_retry(1));
+    a_hand_back_without_its_account_is_refused(AccountOf::Piece);
+}
+
+/// A check-in handed back with no closing account of its run is not taken, though it changed nothing.
+#[test]
+fn a_check_in_handed_back_with_no_closing_account_is_refused_saying_what_is_missing() {
+    a_hand_back_without_its_account_is_refused(AccountOf::Run);
+}
+
+/// Work handed back without the account `of` what it owes one is not taken, whether or not its driver
+/// runs sessions: the hand-back is refused saying what is missing, the unit is charged nothing and
+/// checked by no gate, and its writer is run again, in the session that missed where there is one,
+/// told what it missed and asked for the account again; the unit lands once a hand-back carries its
+/// own.
+fn a_hand_back_without_its_account_is_refused(of: AccountOf) {
+    let (unit, cfg, criteria, lacks, told_none) = match of {
+        AccountOf::Piece => (
+            "s",
+            sdet_lane_cfg(false),
+            &[][..],
+            "no account of its piece",
+            MISSED_ACCOUNT,
+        ),
+        AccountOf::Run => (
+            "checkin",
+            fan_out_checkin_cfg("ok", "ok"),
+            &SWEEP_CRITERIA[..1],
+            "no closing account of the run",
+            MISSED_CLOSING_ACCOUNT,
+        ),
+    };
+    let first = spawn_id(unit, ROLE_IMPLEMENTER, 0);
+    let again = spawn_retry_id(unit, ROLE_IMPLEMENTER, 0, implementer_retry(1));
     let no_line = format!("no {AUTHOR_HANDOVER_LINE} line");
     // (the case, the driver runs sessions, the line and the account are withheld, what the refusal
     // says is missing, what the session run again is told first)
@@ -51045,8 +51165,8 @@ fn a_piece_handed_back_with_no_account_is_refused_saying_what_is_missing() {
             true,
             false,
             true,
-            Some("no account of its piece".to_string()),
-            Some(MISSED_ACCOUNT),
+            Some(lacks.to_string()),
+            Some(told_none),
         ),
         (
             "no line",
@@ -51061,15 +51181,15 @@ fn a_piece_handed_back_with_no_account_is_refused_saying_what_is_missing() {
             true,
             true,
             true,
-            Some(format!("{no_line} and no account of its piece")),
-            Some(MISSED_ACCOUNT),
+            Some(format!("{no_line} and {lacks}")),
+            Some(told_none),
         ),
         (
             "no account, no session",
             false,
             false,
             true,
-            Some("no account of its piece".to_string()),
+            Some(lacks.to_string()),
             None,
         ),
     ];
@@ -51080,33 +51200,38 @@ fn a_piece_handed_back_with_no_account_is_refused_saying_what_is_missing() {
             .withhold_handover_ids
             .extend(no_line.then(|| first.clone()));
         let withheld: Vec<String> = no_account.then(|| first.clone()).into_iter().collect();
-        let (run, events) =
-            run_withholding_accounts(&sdet_lane_cfg(false), &driver, &withheld, |_| ());
-        let unit = &run.expect(case).units["s"];
-        assert_eq!(unit.status, ledger::Status::Integrated, "{case}");
-        assert_eq!(unit.attempts, 0, "{case}: nothing is charged");
+        let (run, events) = run_withholding_accounts(&cfg, criteria, &driver, &withheld, |_| ());
+        let rs = run.expect(case);
+        let contract = match of {
+            AccountOf::Piece => writers_contract(unit),
+            AccountOf::Run => closers_contract(&rs.run_id),
+        };
+        let left = &rs.units[unit];
+        assert_eq!(left.status, ledger::Status::Integrated, "{case}");
+        assert_eq!(left.attempts, 0, "{case}: nothing is charged");
         let mut builders = vec![first.clone()];
         builders.extend(missing.is_some().then(|| again.clone()));
-        assert_eq!(driver.spawn_ids(), builders, "{case}");
-        let refused = unit.evidence.get("infra-retry").map(|said| {
+        let mut spawned = driver.spawn_ids();
+        spawned.retain(|id| spawn::unit_of(id) == Some(unit));
+        assert_eq!(spawned, builders, "{case}");
+        let refused = left.evidence.get("infra-retry").map(|said| {
             let (_, said) = said
                 .split_once("the session ended without handing over (")
                 .unwrap();
             said.split_once("); its last line").unwrap().0.to_string()
         });
         assert_eq!(refused, missing, "{case}: what the refusal says is missing");
-        let gate = if missing.is_some() {
-            "s/gate:ok#0~retry1"
-        } else {
-            "s/gate:ok#0"
+        let gate = match &missing {
+            Some(_) => format!("{unit}/gate:ok#0~retry1"),
+            None => format!("{unit}/gate:ok#0"),
         };
-        let gates = unit_gate_verdict_keys(&events, "s");
-        assert!(gates.iter().all(|key| key == gate), "{case}: {gates:?}");
+        let gates = unit_gate_verdict_keys(&events, unit);
+        assert!(gates.iter().all(|key| *key == gate), "{case}: {gates:?}");
         let resumed = driver
             .resume_of(&again)
             .filter(|(from, _)| !from.is_empty());
         let resumes = told.map(|told| {
-            let task = format!("{told}{}", writers_contract("s"));
+            let task = format!("{told}{contract}");
             (format!("sess-{first}"), task)
         });
         assert_eq!(
@@ -51114,12 +51239,20 @@ fn a_piece_handed_back_with_no_account_is_refused_saying_what_is_missing() {
             "{case}: what the session run again is told"
         );
         let prompts = driver.prompts_for("worker");
-        for prompt in &prompts {
-            assert!(prompt.ends_with(&writers_contract("s")), "{case}: {prompt}");
+        for prompt in &prompts[prompts.len() - builders.len()..] {
+            assert!(prompt.ends_with(&contract), "{case}: {prompt}");
         }
         let by = if missing.is_some() { &again } else { &first };
-        let account = Some(an_account_of("s", SAME_AS_BEFORE, ""));
-        assert_eq!(accounts::account_of(&events, by), account, "{case}");
+        match of {
+            AccountOf::Piece => {
+                let account = Some(an_account_of(unit, SAME_AS_BEFORE, ""));
+                assert_eq!(accounts::account_of(&events, by), account, "{case}");
+            }
+            AccountOf::Run => {
+                let account = Some(a_closing_account_of(&rs.run_id, SAME_AS_BEFORE));
+                assert_eq!(accounts::closing_of(&events, by), account, "{case}");
+            }
+        }
     }
 }
 
@@ -51144,6 +51277,7 @@ fn every_hand_back_needs_an_account_of_its_own() {
     let landed = driver();
     let (run, events) = run_withholding_accounts(
         &reviewed_merge_cfg(false),
+        &[],
         &landed,
         &tries(1, 0..=0),
         |_| (),
@@ -51159,6 +51293,7 @@ fn every_hand_back_needs_an_account_of_its_own() {
     let halted = driver();
     let (run, events) = run_withholding_accounts(
         &reviewed_merge_cfg(false),
+        &[],
         &halted,
         &tries(0, 0..=2),
         |_| (),
@@ -51212,7 +51347,7 @@ fn a_session_its_prompt_asked_for_no_account_is_not_refused_for_want_of_one() {
         };
         let withheld = [first.clone()];
         let (run, events) =
-            run_withholding_accounts(&sdet_lane_cfg(false), &driver, &withheld, seeded);
+            run_withholding_accounts(&sdet_lane_cfg(false), &[], &driver, &withheld, seeded);
         assert_eq!(
             run.expect(case).units["s"].status,
             ledger::Status::Integrated,
@@ -51224,19 +51359,20 @@ fn a_session_its_prompt_asked_for_no_account_is_not_refused_for_want_of_one() {
     }
 }
 
-/// An account is asked of a piece's writer alone. The planner that decomposes the work, the test
-/// author, a reviewer and the check-in stage, worked on by one session or raced in lanes, are asked
-/// for none, and the run lands with none of theirs.
+/// Each account is asked of the writer that owes it alone: a piece's of its writer, and the run's
+/// closing one of the check-in's, worked on by one session or raced in lanes. The planner that
+/// decomposes the work, the test author and a reviewer are asked for neither, and the run lands with
+/// none of theirs.
 #[test]
-fn an_account_is_asked_of_a_pieces_writer_alone() {
+fn each_account_is_asked_of_the_writer_that_owes_it_alone() {
     for checkin_lanes in [1, 2] {
-        an_account_is_asked_of_no_other(checkin_lanes);
+        each_account_is_asked_of_no_other(checkin_lanes);
     }
 }
 
-/// [`an_account_is_asked_of_a_pieces_writer_alone`] where the check-in is worked on in
+/// [`each_account_is_asked_of_the_writer_that_owes_it_alone`] where the check-in is worked on in
 /// `checkin_lanes` lanes.
-fn an_account_is_asked_of_no_other(checkin_lanes: u32) {
+fn each_account_is_asked_of_no_other(checkin_lanes: u32) {
     let mut cfg = reviewed_checkin_cfg();
     declare_test_author(&mut cfg, ROLE_SDET_AUTHOR);
     cfg.agents.insert("planner".into(), agent("planner"));
@@ -51274,26 +51410,121 @@ fn an_account_is_asked_of_no_other(checkin_lanes: u32) {
         );
     }
     let ids = driver.spawn_ids();
-    let checkin_writers = format!("checkin/{ROLE_IMPLEMENTER}#");
-    let lanes = ids.iter().filter(|id| id.starts_with(&checkin_writers));
-    assert_eq!(lanes.count(), checkin_lanes as usize, "premise: {ids:?}");
+    let checkin_writers: Vec<String> = (0..checkin_lanes)
+        .map(|lane| spawn_id("checkin", ROLE_IMPLEMENTER, lane))
+        .collect();
     let agents = driver.call_order.lock().unwrap().clone();
     let mut nth: HashMap<String, usize> = HashMap::new();
-    let mut asked = Vec::new();
+    let (mut asked, mut asked_to_close) = (Vec::new(), Vec::new());
     for (id, agent) in ids.iter().zip(agents) {
         let n = nth.entry(agent.clone()).or_default();
-        if driver.prompts_for(&agent)[*n].contains(ACCOUNT_SHAPE) {
+        let prompt = &driver.prompts_for(&agent)[*n];
+        if prompt.contains(ACCOUNT_SHAPE) {
             asked.push(id.clone());
+        }
+        if prompt.contains(CLOSING_SHAPE) {
+            asked_to_close.push(id.clone());
         }
         *n += 1;
     }
     assert_eq!(asked, [spawn_id(piece, ROLE_IMPLEMENTER, 0)], "of {ids:?}");
+    asked_to_close.sort();
+    assert_eq!(asked_to_close, checkin_writers, "of {ids:?}");
     let roles: BTreeSet<&str> = ids.iter().map(|id| spawn::spawn_role(id)).collect();
     let lens = lens_role("lens");
     let expected = [ROLE_ADJUDICATOR, ROLE_IMPLEMENTER, &lens, ROLE_SDET_AUTHOR];
     assert_eq!(roles, BTreeSet::from(expected), "premise: each of them ran");
-    let told = accounts::pieces(&run_log(&st));
+    let events = run_log(&st);
+    let told = accounts::pieces(&events);
     assert_eq!(told, Some(vec![an_account_of(piece, SAME_AS_BEFORE, "")]));
+    let closing = a_closing_account_of(&rs.run_id, SAME_AS_BEFORE);
+    assert_eq!(accounts::of_run(&events), Some(closing));
+}
+
+/// Each try of a check-in is given the run its closing account is of, and its reviewers read that
+/// account beside the same: the newest in a first round and a later one, and a lane's own where it is
+/// raced. The run's is that of the try that landed.
+#[test]
+fn a_check_in_and_its_reviewers_are_given_the_run_and_its_closing_account() {
+    let criteria = &SWEEP_CRITERIA[..1];
+    let unit = sweep_unit(1);
+    let rows = [
+        ("sent back once", 1, REJECT_FEATURE, vec![0, 1], 1),
+        ("raced, the second lands", 2, REJECT_FEATURE, vec![0, 1], 1),
+        (
+            "raced, the first lands",
+            2,
+            r#"{"verdict":"approve"}"#,
+            vec![0],
+            0,
+        ),
+    ];
+    for (case, lanes, says_first, reviewed, lands) in rows {
+        let mut cfg = reviewed_checkin_cfg();
+        let checkin = cfg.workflow.stages.get_mut("checkin").unwrap();
+        checkin.speculation_width = lanes;
+        let st = Store::open(":memory:").unwrap();
+        let asked: Vec<String> = criteria.iter().map(|c| c.to_string()).collect();
+        let run_id = crate::run_store::ensure_started(&st, &asked).unwrap();
+        let words = |n: u32| format!("Try {n}.");
+        let mut driver = approving_panel_stub(&["lens"]);
+        let judge = spawn_id("checkin", ROLE_ADJUDICATOR, 0);
+        (driver.output_by_spawn_id).insert(judge, says_first.to_string());
+        let of_the_piece = piece_account(&unit, "It reads faster.", "The docs.");
+        let mut told = vec![(spawn_id(&unit, ROLE_IMPLEMENTER, 0), of_the_piece)];
+        for n in [0, 1] {
+            let id = spawn_id("checkin", ROLE_IMPLEMENTER, n);
+            (driver.write_files_by_spawn_id).insert(id.clone(), vec![format!("{n}.rs")]);
+            told.push((id, closing_body(&run_id, &words(n))));
+        }
+        for (id, account) in told {
+            let emits = vec![(contextgraph::TYPE_DECISION_MADE.to_string(), account)];
+            driver.emits_by_spawn_id.insert(id, emits);
+        }
+        let repo = temp_git_project_with_commit();
+        let deps = Deps {
+            run_branch: branch_of(repo.path().to_str().unwrap()),
+            repo: repo.path().to_str().unwrap().to_string(),
+            ..stub_deps(&st, &driver, asked.clone())
+        };
+        let rs = run(&cfg, &deps).expect(case);
+        assert_eq!(
+            rs.units["checkin"].status,
+            ledger::Status::Integrated,
+            "{case}"
+        );
+        let landed = accounts::Planned {
+            unit: unit.clone(),
+            serves: SWEEP_CRITERIA[0].into(),
+            landed: true,
+            account: Some(an_account_of(&unit, "It reads faster.", "The docs.")),
+        };
+        let plan = run_plan_block(&asked, &[landed]);
+        let written = &driver.prompts_for("worker")[1..];
+        assert_eq!(written.len(), 2, "{case}");
+        for prompt in written {
+            assert!(
+                prompt.ends_with(&(plan.clone() + &closers_contract(&run_id))),
+                "{case}: {prompt}"
+            );
+        }
+        for agent in ["lens", "judge"] {
+            let prompts = &driver.prompts_for(agent)[1..];
+            let read: Vec<bool> = (prompts.iter().zip(&reviewed))
+                .map(|(prompt, n)| {
+                    let own = closing_block(&a_closing_account_of(&run_id, &words(*n)));
+                    prompt.contains(&(own + &plan)) && prompt.matches("Try ").count() == 1
+                })
+                .collect();
+            assert_eq!(read, vec![true; prompts.len()], "{case}: {agent}");
+            assert_eq!(prompts.len(), reviewed.len(), "{case}: {agent}");
+        }
+        assert_eq!(
+            accounts::of_run(&run_log(&st)),
+            Some(a_closing_account_of(&run_id, &words(lands))),
+            "{case}"
+        );
+    }
 }
 
 /// A driver whose builder `worker` hands back each of `accounts`, a spawn's id and the account of
@@ -55415,6 +55646,17 @@ fn the_conductor_protocols_are_their_groups_on_each_branch() {
         write(&mut b);
         b
     };
+    let run_plan = |names: &[&str]| picks.rendered("conductor::run_plan_block", names);
+    let planned = |unit: &str, serves: &str, landed, not_done: Option<&str>| accounts::Planned {
+        unit: unit.to_string(),
+        serves: serves.to_string(),
+        landed,
+        account: not_done.map(|not_done| an_account_of(unit, "It says\n  more.", not_done)),
+    };
+    let told = |not_done: &str| {
+        let slots = [("summary", "It says more."), ("not_done", not_done)];
+        fill(&run_plan(&["RUN_PLAN_ACCOUNT"]), &slots)
+    };
     let cases = [
         (
             "the emit protocol",
@@ -55667,17 +55909,109 @@ fn the_conductor_protocols_are_their_groups_on_each_branch() {
             "the task of a session that handed back no account",
             resume_missed(
                 SpawnOpts::new(test_spawn_host()),
-                &missed(true),
+                &missed(Some(AccountOf::Piece)),
                 "{handover}",
             )
             .resume_task,
             picks.rendered("conductor::resume_missed", &["MISSED_ACCOUNT"]) + "{handover}",
         ),
         (
+            "the task of a check-in's session that handed back no closing account",
+            resume_missed(
+                SpawnOpts::new(test_spawn_host()),
+                &missed(Some(AccountOf::Run)),
+                "{handover}",
+            )
+            .resume_task,
+            picks.rendered("conductor::resume_missed", &["MISSED_CLOSING_ACCOUNT"]) + "{handover}",
+        ),
+        (
+            "the ask for the closing account of a run",
+            closing_account("a\"b"),
+            fill(
+                &picks.rendered("conductor::closing_account", &["CLOSING_ACCOUNT"]),
+                &[
+                    (
+                        "shape",
+                        &picks.rendered("conductor::closing_account", &["CLOSING_SHAPE"]),
+                    ),
+                    ("run", r#"a\"b"#),
+                ],
+            ),
+        ),
+        (
+            "the closing account given to a reviewer, over several lines",
+            closing_block(&accounts::RunAccount {
+                run: "r-1".into(),
+                summary: "It says\n  more.".into(),
+                planned: " the\nplan".into(),
+                delivered: "the\n work ".into(),
+                changed: "no\n\nthing".into(),
+            }),
+            fill(
+                &picks.rendered("conductor::closing_block", &["REVIEW_CLOSING_ACCOUNT"]),
+                &[
+                    ("summary", "It says more."),
+                    ("planned", "the plan"),
+                    ("delivered", "the work"),
+                    ("changed", "no thing"),
+                ],
+            ),
+        ),
+        (
+            "a run with no criterion and no piece",
+            run_plan_block(&[], &[]),
+            fill(
+                &run_plan(&["RUN_PLAN"]),
+                &[
+                    ("criteria", &format!("{}\n", run_plan(&["PLAN_NO_CRITERIA"]))),
+                    ("pieces", ""),
+                ],
+            ),
+        ),
+        (
+            "a run of two criteria and three pieces, one landed with all done, one with a part not \
+             done and one with no account",
+            run_plan_block(
+                &["one\n  thing".into(), "another".into()],
+                &[
+                    planned("u-1", "one\nthing", true, Some("")),
+                    planned("u-2", "another", false, Some("the\ndocs")),
+                    planned("u-3", "", false, None),
+                ],
+            ),
+            fill(
+                &run_plan(&["RUN_PLAN"]),
+                &[
+                    ("criteria", "- one thing\n- another\n"),
+                    (
+                        "pieces",
+                        &[
+                            ("u-1", "landed", "one thing", told(&run_plan(&["REVIEW_ACCOUNT_ALL_DONE"]))),
+                            ("u-2", "not landed", "another", told("the docs")),
+                            ("u-3", "not landed", "", run_plan(&["RUN_PLAN_NO_ACCOUNT"])),
+                        ]
+                        .map(|(unit, stands, serves, account)| {
+                            fill(
+                                &run_plan(&["RUN_PLAN_PIECE"]),
+                                &[
+                                    ("unit", unit),
+                                    ("stands", stands),
+                                    ("serves", serves),
+                                    ("account", &account),
+                                ],
+                            )
+                        })
+                        .concat(),
+                    ),
+                ],
+            ),
+        ),
+        (
             "the task of a session that ended with no hand-over line",
             resume_missed(
                 SpawnOpts::new(test_spawn_host()),
-                &missed(false),
+                &missed(None),
                 "{handover}",
             )
             .resume_task,

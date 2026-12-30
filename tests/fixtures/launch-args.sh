@@ -148,15 +148,30 @@ record_account() {
     "$RIGGER_TEST_BIN" emit DecisionMade '{"id":"account-'"$1"'","summary":"The system behaves as before.","account":{"of":"piece","unit":"'"$1"'","not_done":""}}' > /dev/null
 }
 
+# Records the closing account of the run `$1`, in the same words each time, as `record_account` does a
+# piece's.
+record_closing_account() {
+    own_account=1
+    "$RIGGER_TEST_BIN" emit DecisionMade '{"id":"closing-account-'"$1"'","summary":"The system behaves as before.","account":{"of":"run","run":"'"$1"'","planned":"What was asked.","delivered":"All of it.","changed":"Nothing."}}' > /dev/null
+}
+
+# The id the task `$1` names under the key `$3` in the account it asks for of a `$2`, if it asks for one.
+account_asked() {
+    printf '%s\n' "$1" |
+        sed -n 's/.*account\\*":{\\*"of\\*":\\*"'"$2"'\\*",\\*"'"$3"'\\*":\\*"\([^"\\]*\).*/\1/p' | head -n 1
+}
+
 # Records the account the task `$1`, plain or as the JSON of a first user message, asks a piece's
-# writer for (`AUTHOR_ACCOUNT`). A task asking for none records nothing, and neither does a stand-in
-# whose `own_account` is set, which recorded its own or hands back none, nor one under a conductor the
-# test runs itself, which names no rigger and records it there (`Accounting`).
+# writer (`AUTHOR_ACCOUNT`) or a check-in (`CLOSING_ACCOUNT`) for. A task asking for none records
+# nothing, and neither does a stand-in whose `own_account` is set, which recorded its own or hands back
+# none, nor one under a conductor the test runs itself, which names no rigger and records it there
+# (`Accounting`).
 account_for() {
     [ -z "${own_account-}" ] && [ -n "${RIGGER_TEST_BIN-}" ] || return 0
-    af_unit=$(printf '%s\n' "$1" |
-        sed -n 's/.*account\\*":{\\*"of\\*":\\*"piece\\*",\\*"unit\\*":\\*"\([^"\\]*\).*/\1/p' | head -n 1)
+    af_unit=$(account_asked "$1" piece unit)
     [ -z "$af_unit" ] || record_account "$af_unit"
+    af_run=$(account_asked "$1" run run)
+    [ -z "$af_run" ] || record_closing_account "$af_run"
 }
 
 # Hands over what the task `$1` asks an author to: records its account (`account_for`), then
