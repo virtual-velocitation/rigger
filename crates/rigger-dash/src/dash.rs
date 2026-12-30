@@ -51,11 +51,11 @@ use crate::contextgraph::{
 // items that were already private stay a plain crate-internal `use`. This module still CALLS every
 // one of them (in the code below and in `mod tests`'s `use super::*`), it just no longer DEFINES
 // them.
-use crate::contextgraph::groups::{code_groups, open_group, CodeGroups, OpenGroup};
+use crate::contextgraph::groups::{code_groups, open_group, CodeGroups, OpenGroup, LISTED};
 use crate::contextgraph::query::{
     bucket_label_index, count_tests, defs_by_entity_suffix, fold_buckets, is_placeholder, is_test,
-    member_set, memory_rail_of, neighborhood_of, node_file, node_label, placeholder_candidates,
-    referenced_id, withheld_reached, Buckets,
+    is_within, member_set, memory_rail_of, neighborhood_of, node_file, node_label,
+    placeholder_candidates, referenced_id, withheld_reached, Buckets,
 };
 pub use crate::contextgraph::query::{
     card, cluster_detail, cluster_key, clustered_overview, explain, memory_rail, neighborhood,
@@ -1716,12 +1716,71 @@ impl OwedView {
     }
 }
 
-/// The `/api/console/memory` body (spec 304): the project's decisions, lessons and findings that are in
-/// force, newest first, beside how many of its records are historical.
+/// What a request asks of the memory's list (spec 304): whether the historical records are listed beside
+/// those in force, and what a record must be to fit, `None` where that is not asked: its kind, the run
+/// it says it is of, and the part of the code it names.
+#[derive(Debug, Default)]
+pub struct MemoryAsked {
+    pub historical: bool,
+    pub kind: Option<String>,
+    pub run: Option<RecordedIn>,
+    pub part: Option<PartNamed>,
+    /// How many rows the page shows already, which the answer lists beside the next.
+    pub shown: usize,
+}
+
+/// The part of the code [`MemoryAsked`] keeps the records of.
+#[derive(Debug)]
+pub enum PartNamed {
+    /// Those naming a place that is this path or is inside it ([`is_within`]).
+    Within(String),
+    /// Those that name no place.
+    Nowhere,
+}
+
+impl MemoryAsked {
+    /// What the query of `target` asks. A key that stands for one choice alone counts whatever its value.
+    fn of(target: &str) -> Self {
+        let named = |key| query_param(target, key).map(percent_decode);
+        let chosen = |key| query_param(target, key).is_some();
+        MemoryAsked {
+            historical: chosen("historical"),
+            kind: named("kind"),
+            run: (named("run").map(|id| RecordedIn::Run { id }))
+                .or_else(|| chosen("outside").then_some(RecordedIn::Outside))
+                .or_else(|| chosen("unrecorded").then_some(RecordedIn::NotRecorded)),
+            part: (named("part").map(PartNamed::Within))
+                .or_else(|| chosen("no_part").then_some(PartNamed::Nowhere)),
+            shown: named("shown").and_then(|n| n.parse().ok()).unwrap_or(0),
+        }
+    }
+
+    /// Whether `record` is of the kind, of the run and about the part asked for.
+    fn fits(&self, record: &Remembered<'_>) -> bool {
+        let mut places = record.places.iter().filter(|place| !place.is_empty());
+        (self.kind.as_ref()).is_none_or(|kind| kind == record.peer.noun)
+            && (self.run.as_ref()).is_none_or(|run| *run == RecordedIn::of(record.event))
+            && (self.part.as_ref()).is_none_or(|part| match part {
+                PartNamed::Within(part) => places.any(|place| is_within(place, part)),
+                PartNamed::Nowhere => places.next().is_none(),
+            })
+    }
+}
+
+/// The `/api/console/memory` body (spec 304): of the project's decisions, lessons and findings, those a
+/// request asks for ([`MemoryAsked`]), newest first and [`LISTED`] more than the page shows already.
 #[derive(Debug, Serialize)]
 pub struct MemoryView {
     pub records: Vec<MemoryRowView>,
+    /// How many records fit, listed or not.
+    pub fit: usize,
+    /// How many would, asked for no kind, no run and no part.
+    pub of: usize,
+    /// How many of the memory's records are in force, and how many are historical.
+    pub in_force: usize,
     pub historical: usize,
+    /// The runs the memory's records name, the one with the newest record first.
+    pub runs: Vec<String>,
 }
 
 /// One record as a list of the memory shows it: its kind, its id, its whole summary, when it was
@@ -1737,7 +1796,7 @@ pub struct MemoryRowView {
 }
 
 /// The run a record says it is of ([`said_run`]).
-#[derive(Debug, Serialize)]
+#[derive(Debug, PartialEq, Eq, Serialize)]
 #[serde(tag = "kind", rename_all = "kebab-case")]
 pub enum RecordedIn {
     Run {
@@ -1757,26 +1816,50 @@ pub struct MarkView {
     pub by: Option<ReplacedBy>,
 }
 
+impl RecordedIn {
+    fn of(record: &Event) -> Self {
+        match said_run(record) {
+            Some(Some(run)) => RecordedIn::Run {
+                id: run.to_string(),
+            },
+            Some(None) => RecordedIn::Outside,
+            None => RecordedIn::NotRecorded,
+        }
+    }
+}
+
 impl MemoryView {
-    pub fn of(memory: &Sidecar) -> Self {
-        let (in_force, historical): (Vec<_>, Vec<_>) = (memory.memory().into_iter())
-            .partition(|record| record.peer.label == sidecar::Label::Live);
+    pub fn of(memory: &Sidecar, asked: &MemoryAsked) -> Self {
+        let mut records = memory.memory();
+        let mut named = BTreeSet::new();
+        let runs = (records
+            .iter()
+            .filter_map(|record| said_run(record.event).flatten()))
+        .filter(|run| named.insert(*run))
+        .map(str::to_string)
+        .collect();
+        let all = records.len();
+        let is_live = |record: &Remembered| record.peer.label == sidecar::Label::Live;
+        let in_force = records.iter().filter(|record| is_live(record)).count();
+        records.retain(|record| asked.historical || is_live(record));
+        let of = records.len();
+        records.retain(|record| asked.fits(record));
+        let listed = asked.shown.saturating_add(LISTED);
         MemoryView {
-            records: in_force.into_iter().map(MemoryRowView::of).collect(),
-            historical: historical.len(),
+            fit: records.len(),
+            of,
+            in_force,
+            historical: all - in_force,
+            runs,
+            records: (records.into_iter().take(listed))
+                .map(MemoryRowView::of)
+                .collect(),
         }
     }
 }
 
 impl MemoryRowView {
     pub fn of(record: Remembered<'_>) -> Self {
-        let run = match said_run(record.event) {
-            Some(Some(run)) => RecordedIn::Run {
-                id: run.to_string(),
-            },
-            Some(None) => RecordedIn::Outside,
-            None => RecordedIn::NotRecorded,
-        };
         let mark = match record.peer.label {
             sidecar::Label::Live => None,
             sidecar::Label::Historical(reason) => Some(MarkView {
@@ -1789,7 +1872,7 @@ impl MemoryRowView {
             id: record.peer.id,
             summary: record.peer.summary,
             at: unix_seconds(record.event.recorded_at),
-            run,
+            run: RecordedIn::of(record.event),
             mark,
         }
     }
@@ -4670,7 +4753,8 @@ where
                 let id = query_param(&target, "id").map(percent_decode);
                 Response::json_or_why(part_provider(&id.unwrap_or_default()))
             } else if method == "GET" && path == "/api/console/memory" {
-                Response::listed(memory_provider().map(|memory| MemoryView::of(&memory)))
+                let asked = MemoryAsked::of(&target);
+                Response::listed(memory_provider().map(|memory| MemoryView::of(&memory, &asked)))
             } else if method == "GET" && path == "/api/console/words" {
                 let text = query_param(&target, "text").map(percent_decode);
                 let words: Vec<String> = (text.unwrap_or_default().split_whitespace())

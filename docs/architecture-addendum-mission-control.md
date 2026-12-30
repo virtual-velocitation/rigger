@@ -342,12 +342,21 @@ never perceptibly late. A frame of the map at full extent stays under 8 ms of co
                                                graph holds no such part or withholds it; or why it
                                                could not be read. Asked for only while the
                                                Knowledge view shows that part
-   GET /api/console/memory              --->  the project's decisions, lessons and findings that
+   GET /api/console/memory?historical=&kind=&run=&outside=&unrecorded=&part=&no_part=&shown=
+                                        --->  the project's decisions, lessons and findings that
                                                `rigger peers` marks LIVE in the dash's own folder,
-                                               newest first, each with its kind, id, summary, when
-                                               it was recorded and its run, and how many it marks
-                                               HISTORICAL, or why they could not be read. Asked for
-                                               only while the Knowledge view shows the memory
+                                               and with `historical` those it marks HISTORICAL too,
+                                               each of these with its reason, newest first, each
+                                               with its kind, id, summary, when it was recorded and
+                                               its run; kept to a kind, to a run, to those recorded
+                                               outside one or whose run is not recorded, and to
+                                               those that name a path or a place inside it, or no
+                                               place; a hundred more than the `shown` the page has;
+                                               beside how many fit of how many, how many are in
+                                               force and how many historical, and the runs they
+                                               name; or why they could not be read. Asked for only
+                                               while the Knowledge view shows the memory, and again
+                                               10 s after each answer
    GET /api/console/transcript?spawn=   --->  the spawn's recorded turns (paged by index)
    GET /api/graph?payload=map           --->  the whole graph for the map (entities, kinds,
                                                files, typed edges, communities, concepts,
@@ -530,11 +539,22 @@ tab says why, and where the worktree cannot be compared with it, that the code i
 Above the groups the tab leads to the project's memory, at `#/map/memory`: the decisions, lessons and
 findings that `rigger peers` marks LIVE in the folder the dashboard was started in, newest first, each
 with its kind, its id, its summary, when it was recorded in the reader's own zone, and its run, or that
-it was recorded outside a run or that its run is not recorded. Every address under it is the memory's,
-whatever id a part has, and an id leads to `#/map/memory/record/<id>`, the record's own. It is the
-memory as it is today wherever the time slider stands. With no record it says that nothing is learned
-yet, with none in force how many are historical, and it says why where it could not be read. Of this
-section the tab draws those groups, that memory and those words alone today.
+it was recorded outside a run or that its run is not recorded. The historical records are shown beside
+them when they are asked for, each with the reason `rigger peers` gives. The list narrows by kind, by
+run (a run, recorded outside a run, or run not recorded) and by part of the code (a path keeps the
+records that name it or a place inside it; about no particular part keeps those that name none), and
+says how many records fit of how many it would show unnarrowed. It shows a hundred and gives more when
+asked, saying how many of how many. The address holds the choices, so a link or a reload shows the same
+list: after `#/map/memory`, `historical`; `decision`, `lesson` or `finding`; `run/<id>`, the id escaped
+whole, `outside-a-run` or `run-not-recorded`; and last `no-part` or `part/<path>`. A record made while
+the list is shown appears by itself: at once where the stream tells the page of it, and within about ten
+seconds where it does not, as for one made outside this folder's run.
+
+Every address under `#/map/memory` is the memory's, whatever id a part has, and an id leads to
+`#/map/memory/record/<id>`, the record's own. It is the memory as it is today wherever the time slider
+stands. With no record it says that nothing is learned yet, with none in force how many are historical,
+with none that fits that none does, and it says why where it could not be read. Of this section the tab
+draws those groups, that memory and those words alone today.
 
 #### 6.5 Plan
 
