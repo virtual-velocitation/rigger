@@ -60,13 +60,15 @@ and it hands over what the first makes. The third changes one rule and needs nei
 
 - [ ] The project's understanding is made into one file, and the making says how large the
   file is. Opened from a folder with no server and no network, the file shows what the page
-  showed on the day of saving: the system's account, the map, the memory with its records in
-  force and its historical ones, the page of every record the memory lists, the list of runs
-  with each run's short account and doubts, and what is owed. Every view says it is "A saved
+  showed on the day of saving: the system's account, the map as the Knowledge view first draws
+  it (its first reading, tests left out, no group opened), the memory with its records in force
+  and its historical ones, the page of every record the memory lists, the list of runs as the
+  page lists them, and what is owed. Every view says it is "A saved
   copy of the understanding of" its project, named by the name of its folder alone, and when it
   was saved. Ages are fixed at the time of saving, and the file says what kinds of content it
   holds and that nobody checked it for secrets. What needs the dashboard says so in a sentence:
-  narrowing the memory, the words box of the map, and every command that would act. An address
+  narrowing the memory, another reading of the map, its tests, opening a group of it, its words
+  box, and every command that would act. An address
   inside the file opens there, as on the page. One that names what the file does not hold (a
   run, a part of the code) names it and says "not in this copy".
 - [ ] The palette offers to save the project's understanding, with or without a run open.
@@ -85,7 +87,11 @@ and it hands over what the first makes. The third changes one rule and needs nei
 
 - The accounts of the parts: a file holding the page of every part of the code is too large to
   hand on. A part's address in the copy says "not in this copy".
-- The runs themselves: each saves as its own file (spec 305).
+- The runs themselves, a run's short account among them: each saves as its own file (spec 305).
+- A run's doubts, and whether a run in the list had ended: nothing records them, and the list
+  stands as the dashboard answers it.
+- The map's other readings, its tests and the parts of a group: each is another answer of the
+  dashboard, and together they are too large to hand on.
 - The goals waiting, the meetings held on them, the work in flight that is not merged, and what
   the owner put off, refused or never answered: nothing records them.
 - What the owner last asked for and what came of it, beyond the list of runs.
