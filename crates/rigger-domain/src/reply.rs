@@ -1,16 +1,25 @@
 //! The count-and-byte budget rule a bounded reply is cut by: [`within_budget`], and the
 //! [`Budget`] admission rule it walks by; and the one line a record's words are told on
-//! ([`one_line`]).
+//! ([`one_line`], [`normalize_ws`]).
 
 /// The longest a record's words run on one line, in bytes, before they are clipped with `...`: the line
 /// names the record, and `rigger graph --show <id>` reads the whole of it.
 pub const LINE_BYTES: usize = 480;
 
-/// `text` on one line: its whitespace runs collapsed to single spaces, and clipped at [`LINE_BYTES`],
+/// `s` trimmed, with every internal run of whitespace, line ends included, collapsed to a single space:
+/// the one normalization. It puts a record's words on one line, and it is what the supersede match
+/// compares criteria by: the planner is told to cite the criterion text VERBATIM
+/// (`render_plan_protocol`), so an exact match is the contract, and normalizing both sides makes it
+/// robust to incidental reflowing without loosening into fuzzy matching (a planner that PARAPHRASES a
+/// criterion will not match, and is correctly treated as a new sub-unit on top of the baseline).
+pub fn normalize_ws(s: &str) -> String {
+    s.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+/// `text` on one line: its whitespace collapsed ([`normalize_ws`]), and clipped at [`LINE_BYTES`],
 /// on a character boundary, with `...`.
-#[cfg(any(feature = "store", not(feature = "core")))]
 pub fn one_line(text: &str) -> String {
-    let mut line = crate::wave::normalize_ws(text);
+    let mut line = normalize_ws(text);
     if line.len() > LINE_BYTES {
         let mut cut = LINE_BYTES - "...".len();
         while !line.is_char_boundary(cut) {

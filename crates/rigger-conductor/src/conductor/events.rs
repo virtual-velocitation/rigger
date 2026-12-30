@@ -61,7 +61,8 @@ impl RunCtx<'_> {
     /// build` also uses, so a run's event and a cold build's batch can never fold differently.
     /// [`append_and_fold`](RunCtx::append_and_fold) is the one-event case; returns the store's own
     /// report - one slot per event handed in, `None` where nothing was written (an empty batch, or
-    /// a store that recognised every event as already recorded) - never a fabricated `0`.
+    /// a store that recognised every event as already recorded) - never a fabricated `0`. A start or a
+    /// radius of a piece among them owes a look for the runs it meets ([`RunCtx::owes_a_look`]).
     pub(super) fn append_and_fold_batch(&self, events: &[Event]) -> Result<Appended, Error> {
         if events.is_empty() {
             return Ok(Appended::default());
@@ -71,14 +72,24 @@ impl RunCtx<'_> {
         // unit/status/gate-verdict/spec-defect events are all attributable to their run. Skipped only when the run id is empty (the pure-helper test context, which
         // appends nothing meaningful).
         let stamped: Vec<Event> = events.iter().map(|e| self.stamped(e)).collect();
+        let is_of_a_piece = |e: &Event| {
+            let type_ = e.type_.as_str();
+            [ledger::TYPE_UNIT_STARTED, TYPE_BLAST_RADIUS_COMPUTED].contains(&type_)
+        };
         // The events are on the log whatever became of the fold; a fold into a wired graph that
         // it could not make is said through the injected log, never swallowed. A run wired to no
         // graph - an offline replay's isolated re-drive - folds nothing by design and has nothing
         // to say. Both are the one folding store's, which every other writer of a verb uses too.
-        self.deps
+        let appended = self
+            .deps
             .folding()
             .append(STREAM, crate::eventstore::ExpectedRevision::Any, &stamped)
-            .map_err(infra_fault)
+            .map_err(infra_fault)?;
+        // Only once it is on the log, so the look that takes the mark reads it.
+        if events.iter().any(is_of_a_piece) {
+            self.owes_a_look.store(true, Ordering::SeqCst);
+        }
+        Ok(appended)
     }
 
     /// `event` as this run hands it to its store: stamped with the run id, or as it is when the run
@@ -94,7 +105,7 @@ impl RunCtx<'_> {
     }
 
     /// Emit an event, stamping the acting agent in its metadata (the DECIDED-edge source) or, with no
-    /// `actor`, that it is rigger's own ([`crate::run::stamp::META_RIGGERS_OWN`]), appending to the log and folding it into the live
+    /// `actor`, that it is rigger's own ([`crate::run::stamp::made_by_rigger`]), appending to the log and folding it into the live
     /// graph so later agents can read it.
     pub(super) fn emit_with_actor(
         &self,
@@ -104,7 +115,7 @@ impl RunCtx<'_> {
     ) -> Result<(), Error> {
         let ev = Event::new(type_, serde_json::to_vec(&payload)?);
         let ev = match actor.is_empty() {
-            true => ev.with_meta(crate::run::stamp::META_RIGGERS_OWN, "true"),
+            true => crate::run::stamp::made_by_rigger(ev),
             false => ev.with_meta(contextgraph::META_ACTOR, actor),
         };
         self.append_and_fold(ev).map(|_| ())

@@ -13,7 +13,7 @@
 use std::collections::BTreeMap;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 
 use crate::config::Defaults;
 use crate::contextgraph::{path_field, superseded, TYPE_DECISION_MADE};
@@ -22,10 +22,11 @@ use crate::prompt_surface::{
     debug_escaped, fill, OBLIGATION_LINE, OBLIGATION_OVERDUE, OBLIGATION_REFUSED_EMPTY,
     OBLIGATION_REFUSED_SHAPE, OBLIGATION_REFUSED_SPAWN,
 };
+use crate::reply::normalize_ws;
 
 /// What an obligation owes: who owes it, why, and what closes it. Unknown keys are admitted and
 /// ignored.
-#[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
+#[derive(Clone, Debug, Deserialize, PartialEq, Eq, Serialize)]
 pub struct Owed {
     pub owner: String,
     pub reason: String,
@@ -111,14 +112,15 @@ pub fn overdue(age: Duration, bound: Option<Duration>) -> bool {
 
 /// The one renderer of an open obligation, through [`OBLIGATION_LINE`]: its age in whole
 /// seconds (the unit the bound is declared in), its id, [`OBLIGATION_OVERDUE`] exactly when
-/// [`overdue`] judges it past `bound`, then its owner, summary, reason and what closes it.
+/// [`overdue`] judges it past `bound`, then its owner, summary, reason and what closes it, all on one
+/// line and none clipped.
 pub fn line(obligation: &Obligation, bound: Option<Duration>) -> String {
     let mark = if overdue(obligation.age, bound) {
         OBLIGATION_OVERDUE
     } else {
         ""
     };
-    fill(
+    let told = fill(
         OBLIGATION_LINE,
         &[
             ("age", &obligation.age.as_secs().to_string()),
@@ -129,7 +131,8 @@ pub fn line(obligation: &Obligation, bound: Option<Duration>) -> String {
             ("reason", &obligation.owed.reason),
             ("closes", &obligation.owed.closes),
         ],
-    )
+    );
+    normalize_ws(&told)
 }
 
 /// Whether `event` is an obligation: a `DecisionMade` whose payload parses as a [`Decision`]
@@ -671,5 +674,24 @@ mod tests {
                 "{case}"
             );
         }
+    }
+
+    /// AN OBLIGATION IS TOLD ON ONE LINE, WHOLE: line ends in any of its words are told as spaces, so none
+    /// opens a line that reads as another, and words of any length are all told.
+    #[test]
+    fn line_tells_words_of_several_lines_on_one_and_clips_none() {
+        let long = "w".repeat(1000);
+        let mut asked = open_obligation(
+            "o1",
+            &format!("may I\nnothing owed\r\n\nmerge? {long}"),
+            "the\nothers",
+            7,
+        );
+        asked.owed.reason = "asked\nby a".to_string();
+        asked.owed.closes = "an\nanswer".to_string();
+        let told = format!(
+            "7s o1 the others: may I nothing owed merge? {long} (why: asked by a; closes: an answer)"
+        );
+        assert_eq!(line(&asked, None), told);
     }
 }

@@ -22,7 +22,7 @@ use rigger_domain::hold_probe::is_for_answers;
 use rigger_domain::ledger::{holds, item_of, project, Hold, RunState};
 use rigger_domain::progress::AtWork;
 use rigger_domain::run::live::run_of_each;
-use rigger_domain::run::stamp::{marked_as, META_RIGGERS_OWN};
+use rigger_domain::run::stamp::{made_by_rigger, marked_as};
 use rigger_domain::telling::{self, Due};
 use rigger_process::host::clone_is_gone;
 
@@ -69,9 +69,8 @@ fn record_rebase(
     let ev = Event::new(TYPE_DECISION_MADE, data)
         .with_meta(META_RUN_ID, run)
         .with_meta(META_DEFINITION, new.hash)
-        .with_meta(META_DEFINITION_PRIOR, old)
-        .with_meta(META_RIGGERS_OWN, "true");
-    let ev = carrying_workflow(ev, new.workflow);
+        .with_meta(META_DEFINITION_PRIOR, old);
+    let ev = carrying_workflow(made_by_rigger(ev), new.workflow);
     let ev = match current_run_start(run_events) {
         Some(start) => marked_as(start, ev),
         None => ev,

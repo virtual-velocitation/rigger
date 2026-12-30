@@ -3,11 +3,9 @@
 //! answer them ([`AtThisClone`]).
 
 use super::*;
-use rigger::labels::Label;
 use rigger::listening::Asked;
-use rigger::messages::Talk;
+use rigger::messages::{Saying, Talk};
 use serde_json::Value;
-use std::collections::BTreeSet;
 
 /// What came of an act: the words it is told in, empty for nothing to tell, and the same as a program
 /// reads it.
@@ -36,8 +34,8 @@ impl Done {
 pub(super) struct AtThisClone;
 
 impl Talk for AtThisClone {
-    fn say(&self, text: &str, about: &BTreeSet<Label>) -> Result<Value, String> {
-        view(say::send(text, about))
+    fn say(&self, saying: &Saying) -> Result<Value, String> {
+        view(say::send(saying))
     }
 
     fn listen(&self, asked: Asked) -> Result<Value, String> {

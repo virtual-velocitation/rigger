@@ -775,7 +775,7 @@ fn watch_once_prints_each_overdue_obligation_line_whole_across_a_later_run_and_n
                 );
                 format!(
                     "{head}{detail} (respond: do what it owes, then emit a `DecisionMade` whose \
-                     `supersedes` names it)"
+                     `supersedes` names it, or answer an ask by the command its `closes` gives)"
                 )
             })
             .collect();

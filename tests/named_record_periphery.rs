@@ -439,22 +439,7 @@ fn a_clones_status_names_the_run_another_clone_drives_and_its_files_until_it_is_
 fn a_clones_status_names_the_files_another_clones_run_recorded_as_its_piece_began() {
     let two = Clones::naming_one_record();
     let [asking, driving] = two.roots();
-    let grounded = landing(SPECS[1]).replacen("grounder: nop", "grounder: symbols", 1);
-    let naming_code = |text: &str| text.replace("what specs/y.md asks works", "work_on works");
-    write_the_specs(driving, &naming_code(&grounded));
-    let spec = driving.join(SPECS[1]);
-    let asked = std::fs::read_to_string(&spec).unwrap();
-    std::fs::write(&spec, naming_code(&asked)).unwrap();
-    std::fs::create_dir_all(driving.join("src")).unwrap();
-    for (file, code) in [
-        ("src/named.rs", "pub fn work_on() {}\n"),
-        ("src/caller.rs", "pub fn caller() {\n    work_on();\n}\n"),
-        ("src/apart.rs", "pub fn apart() {}\n"),
-    ] {
-        std::fs::write(driving.join(file), code).unwrap();
-    }
-    git_ok(driving, &["add", "-f", "src", SPECS[1]]);
-    git_ok_with_identity(driving, &["commit", "-q", "-m", "the code"]);
+    common::cli::write_a_spec_that_names_code(driving, SPECS[1]);
     let state = tempfile::tempdir().unwrap();
     let envs = [
         ("XDG_STATE_HOME", state.path().to_str().unwrap()),

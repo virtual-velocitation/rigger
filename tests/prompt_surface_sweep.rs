@@ -70,6 +70,7 @@ const ALLOW_LIST: &[Allowed] = &[
             "{reason}; to continue, amend the spec or the workflow until ",
             "a running stage always reports before the wave ends",
             "stage {name:?} failed in its wave: {msg}",
+            "rigger: could not look for the live runs whose pieces name a",
             "{role} {agent_id:?} would run in the main repo checkout (emp",
             "{role} {agent_id:?} would run directly in the main repo chec",
             "stage {:?} references unknown {role} {agent_id:?}",

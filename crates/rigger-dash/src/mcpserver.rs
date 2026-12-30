@@ -25,7 +25,7 @@ use rigger_domain::code_view::{Tests, ViewFilter};
 use rigger_domain::labels::Label as About;
 use rigger_domain::listening::Asked;
 use rigger_domain::lookup::Lookup;
-use rigger_domain::messages::Talk;
+use rigger_domain::messages::{Act, Saying, Talk};
 use rigger_domain::questions;
 use rigger_domain::reply::one_line;
 use rigger_domain::run::{read::read_session_run_id, stamp::STAMPS};
@@ -560,9 +560,15 @@ impl<'a> Server<'a> {
 
     /// `rigger_say` (spec 223): what `rigger say --json` does, of the arguments [`SayArgs`].
     fn tool_say(&self, args: &Value) -> Result<Value, ToolError> {
-        let SayArgs { text, about } = arguments("rigger_say", args)?;
-        let about = about.unwrap_or_default();
-        Ok(self.talk("rigger_say")?.say(&text, &about)?)
+        let said: SayArgs = arguments("rigger_say", args)?;
+        let act = Act::of(said.ask.unwrap_or_default(), said.answers)
+            .map_err(|why| ToolError::new(INVALID_PARAMS, format!("rigger_say: {why}")))?;
+        let saying = Saying {
+            text: said.text,
+            about: said.about.unwrap_or_default(),
+            act,
+        };
+        Ok(self.talk("rigger_say")?.say(&saying)?)
     }
 
     /// `rigger_listen` (spec 223): what `rigger listen --json` does, of the arguments [`ListenArgs`].
@@ -825,7 +831,7 @@ impl<'a> Server<'a> {
                 {"name": "rigger_peers", "description": prompt_surface::LOOKUP_RIGGER_PEERS, "inputSchema": {"type": "object", "properties": {"files": {"type": "array", "items": {"type": "string"}}}}},
                 ground_tool(),
                 graph_tool(),
-                {"name": "rigger_say", "description": prompt_surface::LOOKUP_RIGGER_SAY, "inputSchema": {"type": "object", "properties": {"text": {"type": "string", "description": prompt_surface::LOOKUP_RIGGER_SAY_TEXT}, "about": {"type": "array", "items": {"type": "string"}, "description": prompt_surface::LOOKUP_RIGGER_SAY_ABOUT}}, "required": ["text"], "additionalProperties": false}},
+                {"name": "rigger_say", "description": prompt_surface::LOOKUP_RIGGER_SAY, "inputSchema": {"type": "object", "properties": {"text": {"type": "string", "description": prompt_surface::LOOKUP_RIGGER_SAY_TEXT}, "about": {"type": "array", "items": {"type": "string"}, "description": prompt_surface::LOOKUP_RIGGER_SAY_ABOUT}, "ask": {"type": "boolean", "description": prompt_surface::LOOKUP_RIGGER_SAY_ASK}, "answers": {"type": "string", "description": prompt_surface::LOOKUP_RIGGER_SAY_ANSWERS}}, "required": ["text"], "additionalProperties": false}},
                 {"name": "rigger_listen", "description": prompt_surface::LOOKUP_RIGGER_LISTEN, "inputSchema": {"type": "object", "properties": {"label": {"type": "string", "description": prompt_surface::LOOKUP_RIGGER_LISTEN_LABEL}, "stop": {"type": "boolean", "description": prompt_surface::LOOKUP_RIGGER_LISTEN_STOP}}, "additionalProperties": false}},
                 {"name": "rigger_messages", "description": prompt_surface::LOOKUP_RIGGER_MESSAGES, "inputSchema": {"type": "object", "properties": {}}},
             ]),
@@ -840,6 +846,8 @@ impl<'a> Server<'a> {
 struct SayArgs {
     text: String,
     about: Option<BTreeSet<About>>,
+    ask: Option<bool>,
+    answers: Option<String>,
 }
 
 /// What `rigger_listen` takes: no label to list what the clone listens to, one to choose it or, with

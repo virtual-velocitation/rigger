@@ -75,6 +75,7 @@ use rigger_domain::reply::{within_budget, Budget};
 use rigger_domain::run_at::{RunAt, RunAtMap};
 #[cfg(test)]
 use rigger_domain::wave::{ready_stages, unit_slug};
+use rigger_store_sqlite::message_store;
 
 /// The run's event stream name. Defined in [`crate::run`] (spec 93, criterion 1) rather
 /// than here: `run.rs` is a `core` module and needs this constant, while `conductor` is
@@ -3289,6 +3290,7 @@ fn drive(
         integrate_mu: Mutex::new(()),
         parked: std::sync::atomic::AtomicBool::new(false),
         manual_review: std::sync::atomic::AtomicBool::new(false),
+        owes_a_look: std::sync::atomic::AtomicBool::new(true),
         units: Mutex::new(units),
         replayed_keys,
         gate_verdicts: Mutex::new(gate_verdicts),
@@ -3786,6 +3788,12 @@ struct RunCtx<'a> {
     /// result in forever (findings rf-converged-ignores-budget-refusal /
     /// adv-confirm-converged-nonpark-partial-tree).
     manual_review: std::sync::atomic::AtomicBool,
+    /// Whether a look for the other live runs a piece of this one meets in a file is owed
+    /// ([`tell_of_meetings`](RunCtx::tell_of_meetings)): from the start, since an earlier process may have
+    /// ended between a record and its look, after each start or radius of a piece this one appends
+    /// ([`append_and_fold_batch`](RunCtx::append_and_fold_batch)), and after a look that failed. A
+    /// replay appends neither, so however many pieces a process re-enters, it looks once for them all.
+    owes_a_look: std::sync::atomic::AtomicBool,
     /// Each unit as the run's log folds it when it enters its lifecycle here: seeded at run start,
     /// and folded again ([`refold`](RunCtx::refold)) for a unit this process makes enter it again,
     /// once a compensation reverted it or a question it waited for is answered.
@@ -3945,6 +3953,7 @@ impl<'a> RunCtx<'a> {
             integrate_mu: Mutex::new(()),
             parked: std::sync::atomic::AtomicBool::new(false),
             manual_review: std::sync::atomic::AtomicBool::new(false),
+            owes_a_look: std::sync::atomic::AtomicBool::new(true),
             units: Mutex::new(BTreeMap::new()),
             replayed_keys: crate::replay_keys::ReplayKeys::seeded(&[]),
             gate_verdicts: Mutex::new(HashMap::new()),
@@ -4724,7 +4733,27 @@ impl RunCtx<'_> {
             // events below (spec 10 unit 4).
             &[(META_MODEL_ALIAS, &self.agent_model(st, &st.agent, 0))],
         )?;
+        self.tell_of_meetings();
         self.run_stage(st)
+    }
+
+    /// TELL OF EACH MEETING OF THIS RUN WITH ANOTHER LIVE ONE (spec 222), where a look for one is owed
+    /// ([`RunCtx::owes_a_look`]): asked once a unit has started and each time its files are recorded after
+    /// that, so of two pieces that name one file the later record is looked at with both on the log. The
+    /// look is for every piece of this run ([`message_store::tell_of_meetings`]). It decides nothing here:
+    /// one that fails is said through [`Deps::log`] and stays owed to the next of those times, or to the
+    /// next process, and the unit goes on.
+    fn tell_of_meetings(&self) {
+        if !self.owes_a_look.swap(false, Ordering::SeqCst) {
+            return;
+        }
+        if let Err(e) = message_store::tell_of_meetings(&self.deps.folding()) {
+            self.owes_a_look.store(true, Ordering::SeqCst);
+            (self.deps.log)(&format!(
+                "rigger: could not look for the live runs whose pieces name a file a piece of this one \
+                 names, will look again as a piece or an attempt next starts: {e}"
+            ));
+        }
     }
 
     fn run_stage(&self, st: &Stage) -> Result<bool, Error> {
@@ -5491,6 +5520,7 @@ impl RunCtx<'_> {
             let stamped =
                 self.grounded_blast_radius_stamped(st, (!dir.is_empty()).then(|| Path::new(dir)));
             self.record_blast_radius(st, attempts, &stamped)?;
+            self.tell_of_meetings();
             let StampedRadius {
                 seed: blast_radius,
                 radius,
@@ -6320,6 +6350,7 @@ impl RunCtx<'_> {
         // `.safe` equals the seed and no audit is emitted.
         let stamped = self.grounded_blast_radius_stamped(st, None);
         self.record_blast_radius(st, 0, &stamped)?;
+        self.tell_of_meetings();
         let StampedRadius {
             seed: blast_radius,
             radius,

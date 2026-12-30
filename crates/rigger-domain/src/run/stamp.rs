@@ -119,6 +119,11 @@ impl Stamp {
         (&self.values[1], &self.values[2])
     }
 
+    /// The name of the orchestrator this stamp names.
+    pub fn orchestrator(&self) -> &str {
+        &self.values[3]
+    }
+
     /// The run this stamp names, `None` for none.
     pub fn run(&self) -> Option<&str> {
         Some(&*self.values[0]).filter(|run| !run.is_empty())
@@ -165,6 +170,11 @@ pub fn riggers_own(e: &Event) -> Option<&'static str> {
         || carries(META_RIGGERS_OWN)
         || (carries(META_RUN_ID) && clone_of(e).is_none());
     riggers.then_some(RIGGER)
+}
+
+/// `event` marked as one rigger itself made ([`META_RIGGERS_OWN`]).
+pub fn made_by_rigger(event: Event) -> Event {
+    event.with_meta(META_RIGGERS_OWN, "true")
 }
 
 /// `event` saying it is whose `record` is, under each of [`STAMPS`] `record` carries: how a process
