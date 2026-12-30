@@ -50,7 +50,7 @@
           <h3>Feed</h3>
           <p class="hint" id="feedOut">Everything the run recorded, in order. Left out: the agents' progress lines and the code index entries rigger derives.</p>
           <p class="hint" id="feedArchive" hidden></p>
-          <p class="hint" id="feedNarrow" hidden>Narrowing the feed needs the dashboard.</p>
+          <p class="hint" id="feedNarrow" hidden></p>
           <input type="search" id="feedText" aria-label="Narrow the feed" placeholder="Narrow by kind, piece, who or words">
           <table class="runs feed" id="feedTable" aria-label="The run's feed, in order">
             <thead><tr><th scope="col">When</th><th scope="col">Kind</th><th scope="col">Piece</th><th scope="col">Recorded by</th><th scope="col">Words</th></tr></thead>
@@ -68,6 +68,7 @@ view("brief", function (page) {
   var textEl = page.textEl;
   var whenText = page.whenText;
   var sayInPlaceOf = page.sayInPlaceOf;
+  var openRun = page.openRun;
 
   // THE BRIEFING'S LISTS: the project's runs (spec 212) and what is owed across them (spec 213).
   // Each is asked for by itself: it needs neither the core, the snapshot nor the other list, and
@@ -209,11 +210,6 @@ view("brief", function (page) {
   // Whether less than one more view of the Briefing is left below the reader, whose end is the feed's.
   function nearFeedEnd() {
     return brief.scrollHeight - brief.scrollTop - brief.clientHeight <= brief.clientHeight;
-  }
-
-  // The id of the run the address names, or "" with none open.
-  function openRun() {
-    return page.selection().join("/");
   }
 
   // What asks `path` about the open run, and nothing with none open. `place` is where the answer
@@ -687,7 +683,9 @@ view("brief", function (page) {
   // A saved copy holds no list of runs to go back to, and no server narrows its feed.
   document.getElementById("openBack").hidden = page.isCopy;
   feedText.hidden = page.isCopy;
-  document.getElementById("feedNarrow").hidden = !page.isCopy;
+  var feedNarrow = document.getElementById("feedNarrow");
+  feedNarrow.textContent = page.needsDashboard("Narrowing the feed");
+  feedNarrow.hidden = !page.isCopy;
 
   page.onShown(sayAsOfToday);
   page.onMoved(sayAsOfToday);

@@ -469,6 +469,9 @@ __CONSOLE_VIEWS__    <aside class="dock" id="dock" aria-label="What needs you no
   var COPY_HOLDS =
     "It holds the run's account, its story and its feed with the whole words of every line.";
 
+  // What nobody did for it, said in both places too.
+  var UNCHECKED = "nobody has checked this for secrets";
+
   // How long a file handed over is kept for the browser, which may read it after the click returns.
   var HANDED_OVER_MS = 60000;
 
@@ -589,9 +592,7 @@ __CONSOLE_VIEWS__    <aside class="dock" id="dock" aria-label="What needs you no
   function pageFor(name) {
     var acts = new Map(); // each act the view gave, and that act contained
     function selection() {
-      var named = STATE.view === name ? STATE.selection.slice() : [];
-      // The one view a saved copy starts has no list to show where nothing is named: it opens the run.
-      return COPY && !named.length ? pathParts(COPY.run) : named;
+      return STATE.view === name ? STATE.selection.slice() : [];
     }
     function asker(url, draw, failed, everyMs) {
       var asked = 0; // counts the requests
@@ -645,6 +646,8 @@ __CONSOLE_VIEWS__    <aside class="dock" id="dock" aria-label="What needs you no
       // Whether this page is a saved copy (spec 305): it holds one run as it stood when it was saved,
       // and nothing in it asks a server.
       isCopy: COPY !== null,
+      // What is said there in the place of what needs the dashboard (needsDashboard, below).
+      needsDashboard: needsDashboard,
       // The core's answer to operation `op` over `input`. It throws until the core has loaded.
       callOp: callOp,
       // The event the slider is at and whether that is live. `at` is 0 until the run has loaded.
@@ -652,9 +655,11 @@ __CONSOLE_VIEWS__    <aside class="dock" id="dock" aria-label="What needs you no
         return { at: STATE.cursor, live: STATE.live };
       },
       // What the address names within this view, `["u1", "2"]` for `#/court/u1/2`, however it was
-      // opened: joined by "/" again, the id it names. In a saved copy an address that
-      // names nothing gives the copy's run. A view changes it as a link does, by setting the address.
+      // opened: joined by "/" again, the id it names. A view changes it as a link does, by setting the
+      // address.
       selection: selection,
+      // The id of the run open in the Briefing (openRun, below).
+      openRun: openRun,
       // The id of the part of the code the address opens in the Knowledge view, "" where it opens none.
       // An address that begins with `memory` is the project's memory's (spec 304), whatever id a part
       // has.
@@ -900,9 +905,7 @@ __CONSOLE_VIEWS__    <aside class="dock" id="dock" aria-label="What needs you no
   // `words` stand in the place of `list`, whose table's id is `<list>Table` and whose words' is
   // `<list>None`; with none, the list shows.
   function sayInPlaceOf(list, words) {
-    var said = document.getElementById(list + "None");
-    said.textContent = words;
-    said.hidden = words === "";
+    sayAt(list + "None", words);
     document.getElementById(list + "Table").hidden = words !== "";
   }
 
@@ -1071,11 +1074,12 @@ __CONSOLE_VIEWS__    <aside class="dock" id="dock" aria-label="What needs you no
     return notInCopy("The project's memory");
   }
 
-  function notInCopy(what) {
-    return what + " is not in this copy.";
+  // What a saved copy says of `what` it does not hold, and `more` of the copy where that is given.
+  function notInCopy(what, more) {
+    return what + " is not in this copy" + (more || "") + ".";
   }
 
-  // What a view or a command that needs the dashboard says in a saved copy.
+  // What a view, a command or a part of a view that needs the dashboard says in a saved copy.
   function needsDashboard(what) {
     return what + " needs the dashboard.";
   }
@@ -1126,7 +1130,7 @@ __CONSOLE_VIEWS__    <aside class="dock" id="dock" aria-label="What needs you no
         "addressMoment",
         at === null
           ? ""
-          : "Moment " + at + " is not in this copy, which holds its run as it stood when it was saved."
+          : notInCopy("Moment " + at, ", which holds its run as it stood when it was saved")
       );
       return updateHash();
     }
@@ -1160,7 +1164,7 @@ __CONSOLE_VIEWS__    <aside class="dock" id="dock" aria-label="What needs you no
     var asked = url.split("?id=");
     var held = asked[1] === encodeURIComponent(COPY.run) && COPY.answers[asked[0]];
     if (held) return Promise.resolve(held);
-    return Promise.reject(Object.assign(new Error("it is not in this copy"), { status: 404 }));
+    return Promise.reject(Object.assign(new Error(notInCopy(url)), { status: 404 }));
   }
 
   // The dash's answer to `url`. One that is no success fails with its words and its status.
@@ -1433,9 +1437,11 @@ __CONSOLE_VIEWS__    <aside class="dock" id="dock" aria-label="What needs you no
   }
 
   // The id of the run the address opens in the Briefing, "" where it opens none. The run the other
-  // views follow is not opened by that.
+  // views follow is not opened by that. A saved copy has no list to show where none is named: its own
+  // run is open.
   function openRun() {
-    return STATE.view === "brief" ? STATE.selection.join("/") : "";
+    var named = STATE.view === "brief" ? STATE.selection.join("/") : "";
+    return named || (COPY ? COPY.run : "");
   }
 
   // Ask the owner whether to save the open run: the dash makes its file once, and they are told how
@@ -1486,7 +1492,7 @@ __CONSOLE_VIEWS__    <aside class="dock" id="dock" aria-label="What needs you no
       [
         "The file of the run " + SAVING.run + " is " + (file.size / 1e6).toFixed(1) + " MB.",
         COPY_HOLDS,
-        "Know that nobody has checked this for secrets, and that the words of every record are saved" +
+        "Know that " + UNCHECKED + ", and that the words of every record are saved" +
           " as recorded, with nothing masked. Those words can hold paths on this machine.",
       ],
       "Cancel"
@@ -1658,7 +1664,7 @@ __CONSOLE_VIEWS__    <aside class="dock" id="dock" aria-label="What needs you no
     var line = document.getElementById("copyLine");
     line.textContent =
       "A saved copy of a run of " + COPY.project + ", saved " + whenText(COPY.saved) +
-      ". " + COPY_HOLDS + " Nobody has checked this for secrets.";
+      ". " + COPY_HOLDS + " " + UNCHECKED[0].toUpperCase() + UNCHECKED.slice(1) + ".";
     line.hidden = false;
     document.getElementById("app").className = "copy";
     ["projsel", "runid", "health", "dock", "scrub", "statusline"].forEach(function (id) {
