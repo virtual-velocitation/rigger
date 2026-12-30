@@ -3256,7 +3256,8 @@ mod line_citation_tests {
     /// A PLACE IS WITHIN A PART when it is the part, or is inside it: a definition within its file, a
     /// method or a field within its type, a file within each folder above it, whatever line it cites. A
     /// name that only begins as the part's does is another part, a dot after a file's or a folder's name
-    /// begins no field, and a part is within nothing it holds.
+    /// begins no field, and a part is within nothing it holds. The part is read as the place is: a line
+    /// it cites and a slash it ends with are no part of its name.
     #[test]
     fn a_place_is_within_a_part_it_is_or_is_inside() {
         // (the place a record names, the part, whether it is within it)
@@ -3282,8 +3283,16 @@ mod line_citation_tests {
             ("src/a.rs::Tab.name", "src/a.rs::T", false),
             ("src/a.rs.md", "src/a.rs", false),
             ("src/a.rs", "src/a", false),
-            ("src/", "src", false),
             ("", "src", false),
+            // A folder may be written with a slash after it, and a part as a line of a file.
+            ("src/", "src", true),
+            ("src/", "src/", true),
+            ("src/cli/", "src", true),
+            ("src/a.rs", "src/", true),
+            ("src/a.rs::T", "src/a.rs:12", true),
+            ("src/a.rs:3", "src/a.rs:12-20", true),
+            ("srcs/a.rs", "src/", false),
+            ("src", "src/cli/", false),
         ];
         for (place, part, within) in cases {
             assert_eq!(is_within(place, part), within, "{place} within {part}");

@@ -4,8 +4,9 @@
 //! runs, over a project with no record and over a store that cannot
 //! be read; the route is proven to read the memory alone; and the served page's own script is run
 //! under node, over a stand-in browser built from the served markup, for how a person comes to the
-//! memory and back, what is read of each record, and what stands in the list's place where there is
-//! none.
+//! memory and back, what is read of each record, how the list is narrowed and its address holds that,
+//! how many it says fit, how more are asked for, how a new record comes in, and what stands in the
+//! list's place where there is none.
 
 use crate::common;
 use crate::console_page::{dash_over, drive_page, drive_this_page, json_at};
@@ -44,8 +45,9 @@ fn ruling(id: &str) -> Event {
 /// them an obligation, a question with its answer and a claim on it, and what a session was told,
 /// WHEN the built dash is asked for the memory, whatever instance the request names, THEN it lists the
 /// records `rigger peers` marks LIVE in the same folder and no other, the newest first, each with its
-/// run, and counts those that command marks HISTORICAL. It marks as the command does whichever
-/// clone's run is the newest: a finding of the other clone's ended run is no earlier run's here.
+/// run, and counts those that command marks HISTORICAL; and asked for the historical records too, it
+/// lists every record, each of those with the reason that command gives. It marks as the command does
+/// whichever clone's run is the newest: a finding of the other clone's ended run is no earlier run's here.
 #[test]
 fn the_built_dash_lists_what_rigger_peers_says_is_in_force() {
     let project = temp_project();
@@ -111,7 +113,15 @@ fn the_built_dash_lists_what_rigger_peers_says_is_in_force() {
                    "mark": null})
         })
         .collect();
-    assert_eq!(answer, json!({"records": rows, "historical": 3}));
+    let runs = ["run-b", "run-b0", "run-2", "run-1"];
+    let counted =
+        |of: usize| json!({"fit": of, "of": of, "in_force": 7, "historical": 3, "runs": runs});
+    let holding = |of: usize, rows: &Value| {
+        let mut answer = counted(of);
+        answer["records"] = rows.clone();
+        answer
+    };
+    assert_eq!(answer, holding(7, &json!(rows)));
     let named = json_at(&served, &format!("{MEMORY}?instance=another"));
     assert_eq!(named, answer, "an instance changes nothing");
 
@@ -133,7 +143,37 @@ fn the_built_dash_lists_what_rigger_peers_says_is_in_force() {
     listed.sort();
     let listed: Vec<(&str, &str)> = listed.iter().map(|(n, s)| (n.as_str(), *s)).collect();
     assert_eq!(marked("LIVE"), listed, "{printed}");
-    assert_eq!(marked("HISTORICAL: ").len(), 3, "{printed}");
+    let whole = json_at(&served, &format!("{MEMORY}?historical=yes"));
+    assert_eq!(whole, holding(10, &whole["records"]));
+    let all = whole["records"].as_array().unwrap();
+    let ids: Vec<&Value> = all.iter().map(|row| &row["id"]).collect();
+    let newest_first = [
+        "d-new",
+        "d-restated",
+        "d-outside",
+        "f-of-b",
+        "f-of-b0",
+        "d-restated",
+        "f-of-run-2",
+        "f-of-run-1",
+        "d-replaced",
+        "d-old",
+    ];
+    assert_eq!(ids, newest_first);
+    let reasons = |row: &Value| {
+        let reason = row["mark"]["reason"].as_str()?;
+        let (kind, id) = (row["kind"].as_str().unwrap(), row["id"].as_str().unwrap());
+        Some(format!("{kind} {id} | HISTORICAL: {reason}"))
+    };
+    let mut marks: Vec<String> = all.iter().filter_map(reasons).collect();
+    marks.sort();
+    let mut told: Vec<String> = (printed
+        .lines()
+        .filter(|line| line.contains(" | HISTORICAL: ")))
+    .map(|line| line.split(" | ").take(2).collect::<Vec<_>>().join(" | "))
+    .collect();
+    told.sort();
+    assert_eq!((marks.len(), &marks), (3, &told), "{printed}");
 }
 
 /// GIVEN more records in force than `rigger peers` prints before it says how many it left out, each
@@ -193,7 +233,8 @@ fn a_project_with_no_record_has_an_empty_memory_and_a_broken_store_says_why() {
     let state = tempfile::tempdir().unwrap();
     let log = rigger_file(root, "events.db");
     let (_dash, served) = dash_over(root, state.path());
-    let none = json!({"records": [], "historical": 0});
+    let none =
+        json!({"records": [], "fit": 0, "of": 0, "in_force": 0, "historical": 0, "runs": []});
     assert_eq!(json_at(&served, MEMORY), none, "no log");
     assert!(!log.exists(), "the read makes no log");
 
@@ -219,15 +260,18 @@ fn the_memorys_route_reads_the_memory_alone() {
         header_value(headers, "Content-Type"),
         Some("application/json")
     );
-    assert_eq!(body, br#"{"records":[],"historical":0}"#);
+    let empty = r#"{"records":[],"fit":0,"of":0,"in_force":0,"historical":0,"runs":[]}"#;
+    assert_eq!(std::str::from_utf8(body), Ok(empty));
 }
 
 /// `drive` over the memory's place: `at`, an element of the Knowledge view by its id; `shown`, what
 /// stands there, each paragraph as its words and each table as its label and its rows of cells, each
 /// cell as its own texts; `links`, each link there as its words and address; `memory`, the answer that
-/// holds `records` in force beside `historical`; `record`, one record with what `given` says of it;
-/// `answer`, which answers the latest request; and `again`, which leaves the memory for the groups and
-/// comes back to it.
+/// holds `records` in force beside `historical`, with what `more` says of it; `record`, one record with
+/// what `given` says of it; `answer`, which answers the latest request; `asks`, what the latest request
+/// asks of the memory; `controls`, what each control says, in their order; `counted`, the words that say
+/// how many fit, null while they are hidden; `goes`, which opens an address; and `again`, which leaves
+/// the memory for the groups and comes back to it.
 fn over_the_memory(drive: &str) -> String {
     format!(
         r##"
@@ -239,11 +283,17 @@ fn over_the_memory(drive: &str) -> String {
           return kid.tagName === "TABLE" ? [kid.getAttribute("aria-label")].concat(lines(kid)) : kid.textContent; }}); }};
         const anchors = function(){{ return within(at("memoryRead")).filter(function(e){{ return e.tagName === "A"; }}); }};
         const links = function(){{ return anchors().map(function(a){{ return [a.textContent, a.getAttribute("href")]; }}); }};
-        const memory = function(records, historical){{ return {{ records: records, historical: historical || 0 }}; }};
+        const memory = function(records, historical, more){{ const n = records.length;
+          return Object.assign({{ records: records, fit: n, of: n, in_force: n, historical: historical || 0, runs: [] }}, more); }};
         const record = function(given){{ return Object.assign({{ kind: "decision", id: "d-1", summary: "one", at: 1000000000,
           run: {{ kind: "outside" }}, mark: null }}, given); }};
         const answer = async function(ok, body){{ askedMemory[askedMemory.length - 1](ok, body); await settle(); }};
-        const again = async function(){{ for (const hash of ["#/map", "#/map/memory"]) {{ location.hash = hash; await settle(); }} }};
+        const asks = function(){{ return askedMemory[askedMemory.length - 1].url.replace("/api/console/memory", ""); }};
+        const controls = function(){{ return [at("memoryHistorical").textContent, at("memoryKind").value, at("memoryRun").value,
+          at("memoryPart").value, at("memoryNoPart").getAttribute("aria-pressed")]; }};
+        const counted = function(){{ return at("memoryCount").hidden ? null : at("memoryCount").textContent; }};
+        const goes = async function(hash){{ location.hash = hash; await settle(); }};
+        const again = async function(){{ for (const hash of ["#/map", "#/map/memory"]) await goes(hash); }};
         const HEAD = [["Kind"], ["Record"], ["Recorded"], ["Run"]];
         {drive}"##
     )
@@ -271,7 +321,7 @@ fn the_knowledge_view_leads_to_the_memory_and_back() {
           [false, "As of today: the time slider does not move the memory."], "stepped back it is today's");
         key("End"); same([at("memoryToday").hidden, leads("memoryBack")[1]], [true, "#/map"], "live");
         const asked = askedGroups.length;
-        for (const under of ["#/map/memory/", "#/map/memory/x/y", "#/map/memory/records", "#/map/memory/x/record"]) {
+        for (const under of ["#/map/memory/", "#/map/memory/x/y", "#/map/memory/records", "#/map/memory/x/record", "#/map/memory/record"]) {
           location.hash = under; await settle(); same(stands(), ["memory"], under);
         }
         same([askedPart.length, askedGroups.length], [0, asked], "no part and no group is asked for");
@@ -362,42 +412,63 @@ fn a_historical_record_is_marked_with_its_reason_which_leads_to_what_replaced_it
 }
 
 /// WHAT STANDS WHERE THERE IS NO LIST: with no record at all, that nothing is learned yet; with records
-/// of which none is in force, that, and how many are historical; and where the memory could not be
-/// read, why, as text, while the rest of the page goes on and the next answer takes the words away.
-/// The memory is asked for each time it comes to be shown at its address, by no timer, what stands
-/// staying until the answer, and an older answer never takes a newer one's place.
+/// of which none is in force, that, and how many are historical, above those where they are shown; with
+/// none that fits what the list is narrowed to, that; and where the memory could not be read, why, as
+/// text, while the rest of the page goes on and the next answer takes the words away. What stands stays
+/// until the next answer, and an older answer never takes a newer one's place.
 #[test]
 fn an_empty_memory_or_one_that_cannot_be_read_says_so_in_the_lists_place() {
     let drive = over_the_memory(&format!(
         r##"
         const count = function(want, when){{ same(askedMemory.length, want, when); }};
         await settle(); count(2, "as the page opens and once the stream is open");
-        const ONE = [["The records in force, newest first", HEAD, [["decision"], ["d-1", "one"],
-          [new Date(1e12).toLocaleString(undefined, {{ dateStyle: "medium", timeStyle: "short" }})], ["recorded outside a run"]]]];
+        const ROW = [["decision"], ["d-1", "one"],
+          [new Date(1e12).toLocaleString(undefined, {{ dateStyle: "medium", timeStyle: "short" }})], ["recorded outside a run"]];
+        const ONE = [["The records in force, newest first", HEAD, ROW]];
+        const answered_at = async function(hash, given, want){{ await goes("#/map"); await goes(hash);
+          await answer(true, given); same(shown(), want, hash); }};
         for (const [what, given, words] of [
           ["no record", memory([]), {nothing}],
           ["one historical", memory([], 1), "No record is in force: 1 is historical."],
           ["several historical", memory([], 12), "No record is in force: 12 are historical."],
-        ]) {{ await answer(true, given); same(shown(), [words], what); await again(); same(shown(), [words], what + " stands"); }}
+        ]) {{
+          await answer(true, given); same([shown(), counted()], [[words], null], what);
+          await again(); same(shown(), [words], what + " stands");
+        }}
         const WHY = "dash: reading the store failed: <b>why</b>";
         for (const [end, why] of [
           [function(asked){{ asked(false, WHY); }}, WHY],
           [function(asked){{ asked.lost("Failed to fetch"); }}, "Failed to fetch"],
         ]) {{
           end(askedMemory[askedMemory.length - 1]); await settle();
-          same(shown(), ["The memory could not be read: " + why], why);
+          same([shown(), counted(), at("memoryMore").hidden], [["The memory could not be read: " + why], null, true], why);
           same(failures("map").filter(function(said){{ return /failed:/.test(said); }}), [], "said once");
           slide(1); cursor("event 1/5 . replay", "the slider goes on"); key("End");
-          await again(); await answer(true, memory([record({{}})])); same(shown(), ONE, "read again");
+          await again(); await answer(true, memory([record({{}})], 0, {{ fit: 2, of: 2 }})); same(shown(), ONE, "read again");
           await again();
         }}
         const n = askedMemory.length; await again(); count(n + 1, "shown again it asks again");
         await answer(true, memory([record({{}})]));
         askedMemory[n - 1](true, memory([])); await settle(); same(shown(), ONE, "an older answer comes last");
-        same([elapse(), askedMemory.length], [[], n + 1], "no timer asks");
         source.readyState = EventSource.CLOSED; source.onerror(); await settle();
         count(n + 2, "a stream opened anew asks"); await answer(true, memory([]));
-        tab("plan"); push("UnitStarted"); await settle(); count(n + 2, "left, it asks for nothing");
+        tab("plan"); push("DecisionMade"); await settle(); count(n + 2, "left, it asks for nothing");
+
+        await goes("#/map/memory/lesson"); await answer(true, memory([], 3, {{ of: 4, in_force: 4 }}));
+        same([shown(), counted()], [["No record fits what the list is narrowed to."], "Records in force that fit: 0 of 4."], "none fits");
+        await answered_at("#/map/memory/lesson", memory([]), [{nothing}]);
+        await answered_at("#/map/memory/lesson", memory([], 3), ["No record is in force: 3 are historical."]);
+        const old = record({{ mark: {{ reason: "restated later", by: null }} }});
+        const MARKED = [ROW[0], ["d-1", "one", "Historical: ", "restated later"], ROW[2], ROW[3]];
+        await answered_at("#/map/memory/historical", memory([old], 1, {{ in_force: 0 }}),
+          ["No record is in force: 1 is historical.", ["The records in force and historical, newest first", HEAD, MARKED]]);
+        same(counted(), "Records that fit, in force or historical: 1 of 1.", "counted among all");
+        await answered_at("#/map/memory/historical/lesson", memory([], 3, {{ of: 3, in_force: 0 }}),
+          ["No record is in force: 3 are historical.", "No record fits what the list is narrowed to."]);
+        await goes("#/map/memory/historical"); await goes("#/map/memory/record/d-1");
+        await answer(true, memory([record({{}})])); await goes("#/map/memory/historical");
+        same([shown()[0][0], counted()], ["The records in force and historical, newest first", "Records that fit, in force or historical: 1 of 1."],
+          "answered while a record is open");
         "##,
         nothing = json!(NOTHING_LEARNED),
     ));
@@ -405,8 +476,270 @@ fn an_empty_memory_or_one_that_cannot_be_read_says_so_in_the_lists_place() {
     drive_page("#/map/memory", "UTC", true, &drive, claim);
 }
 
+/// THE ADDRESS HOLDS WHAT THE LIST IS NARROWED TO, and whether the historical records are shown, so a
+/// link or a reload asks for the same list and its controls say it: a kind; a run, whatever its id
+/// holds, or none in either reading; a path of the code, or no place; each alone or together, in any
+/// order but the path, which is last. Any other word asks for nothing. Until the list for an address is
+/// answered no other list stands under it.
+#[test]
+fn the_address_holds_what_the_list_is_narrowed_to() {
+    const SHOW: &str = "Show historical records";
+    const LEAVE: &str = "Leave historical records out";
+    // (what follows `#/map/memory`, what is asked, what the controls say)
+    let cases = [
+        ("", "", [SHOW, "", "", "", "false"]),
+        (
+            "/historical",
+            "?historical=yes",
+            [LEAVE, "", "", "", "false"],
+        ),
+        (
+            "/decision",
+            "?kind=decision",
+            [SHOW, "decision", "", "", "false"],
+        ),
+        ("/lesson", "?kind=lesson", [SHOW, "lesson", "", "", "false"]),
+        (
+            "/finding",
+            "?kind=finding",
+            [SHOW, "finding", "", "", "false"],
+        ),
+        (
+            "/run/r%252F1%2525",
+            "?run=r%2F1%25",
+            [SHOW, "", "run/r%2F1%25", "", "false"],
+        ),
+        (
+            "/run/50%25",
+            "?run=50%25",
+            [SHOW, "", "run/50%25", "", "false"],
+        ),
+        (
+            "/run/my run",
+            "?run=my%20run",
+            [SHOW, "", "run/my%20run", "", "false"],
+        ),
+        (
+            "/run/outside-a-run",
+            "?run=outside-a-run",
+            [SHOW, "", "run/outside-a-run", "", "false"],
+        ),
+        (
+            "/outside-a-run",
+            "?outside=yes",
+            [SHOW, "", "outside-a-run", "", "false"],
+        ),
+        (
+            "/run-not-recorded",
+            "?unrecorded=yes",
+            [SHOW, "", "run-not-recorded", "", "false"],
+        ),
+        ("/no-part", "?no_part=yes", [SHOW, "", "", "", "true"]),
+        (
+            "/part/src/",
+            "?part=src%2F",
+            [SHOW, "", "", "src/", "false"],
+        ),
+        (
+            "/part/src/a b%3F.rs::T",
+            "?part=src%2Fa%20b%3F.rs%3A%3AT",
+            [SHOW, "", "", "src/a b?.rs::T", "false"],
+        ),
+        (
+            "/part/record/no-part",
+            "?part=record%2Fno-part",
+            [SHOW, "", "", "record/no-part", "false"],
+        ),
+        (
+            "/historical/decision/run/r-1/part/src/lesson",
+            "?historical=yes&kind=decision&run=r-1&part=src%2Flesson",
+            [LEAVE, "decision", "run/r-1", "src/lesson", "false"],
+        ),
+        (
+            "/no-part/outside-a-run/lesson/historical",
+            "?historical=yes&kind=lesson&outside=yes&no_part=yes",
+            [LEAVE, "lesson", "outside-a-run", "", "true"],
+        ),
+        ("/part", "", [SHOW, "", "", "", "false"]),
+        ("/part/", "", [SHOW, "", "", "", "false"]),
+        ("/run", "", [SHOW, "", "", "", "false"]),
+        ("/run/", "", [SHOW, "", "", "", "false"]),
+        ("/record", "", [SHOW, "", "", "", "false"]),
+        ("/x/y", "", [SHOW, "", "", "", "false"]),
+    ];
+    let followed = over_the_memory(&format!(
+        r##"
+        await settle();
+        for (const [under, asked, says] of {cases}) {{
+          await goes("#/map/memory/finding/no-part"); await answer(true, memory([record({{}})]));
+          await goes("#/map/memory" + under);
+          same([asks(), controls(), shown(), counted()], [asked, says, ["Reading the memory."], null], under);
+        }}
+        "##,
+        cases = json!(cases)
+    ));
+    drive_page(
+        "#/map",
+        "UTC",
+        true,
+        &followed,
+        "an address narrows the list",
+    );
+    // A reload opens the page at the address alone.
+    for (under, asked, says) in &cases {
+        let opened = over_the_memory(&format!(
+            "await settle(); same([asks(), controls()], [{}, {}], 'opened');",
+            json!(asked),
+            json!(says)
+        ));
+        let hash = format!("#/map/memory{under}");
+        drive_page(&hash, "UTC", true, &opened, &format!("a reload at {hash}"));
+    }
+}
+
+/// THE OWNER NARROWS THE LIST with its controls, and each choice goes to the address that holds it with
+/// the others, at the moment the slider shows: the kinds; the runs the records name, beside any run,
+/// those recorded outside one and those whose run is not recorded, and one the address names that no
+/// record does; a typed path, without the spaces around it, which gives way to no place and no place to
+/// it. A new record leaves the run that is chosen and a path half typed as they are, and a key pressed in
+/// a control is the control's, never the page's.
+#[test]
+fn the_owner_narrows_the_list_and_each_choice_is_in_the_address() {
+    let drive = over_the_memory(
+        r##"
+        const options = function(id){ return at(id).kids.map(function(o){ return [o.value, o.textContent]; }); };
+        const choose = async function(id, value){ at(id).value = value; at(id).fire("change"); await settle(); };
+        const press = async function(id){ at(id).click(); await settle(); };
+        const stands = function(want){ same(location.hash, "#/map/memory" + want, "the address"); };
+        await settle();
+        same(options("memoryKind"), [["", "Any kind"], ["decision", "decision"], ["lesson", "lesson"], ["finding", "finding"]], "kinds");
+        const ANY = [["", "Any run"], ["outside-a-run", "recorded outside a run"], ["run-not-recorded", "run not recorded"]];
+        same(options("memoryRun"), ANY, "no run is known yet");
+        const RUNS = { runs: ["r/1%", "<b>", "outside-a-run"] };
+        const NAMED = [["run/r%2F1%25", "r/1%"], ["run/%3Cb%3E", "<b>"], ["run/outside-a-run", "outside-a-run"]];
+        await answer(true, memory([record({})], 0, RUNS));
+        same([options("memoryRun"), at("memoryRun").value], [ANY.concat(NAMED), ""], "the runs");
+
+        await choose("memoryKind", "finding"); stands("/finding"); same(asks(), "?kind=finding", "asked at once");
+        await press("memoryHistorical"); stands("/historical/finding");
+        await choose("memoryRun", "run/r%2F1%25"); stands("/historical/finding/run/r%252F1%2525");
+        await choose("memoryPart", "  src/a b?.rs "); stands("/historical/finding/run/r%252F1%2525/part/src/a b%3F.rs");
+        same(asks(), "?historical=yes&kind=finding&run=r%2F1%25&part=src%2Fa%20b%3F.rs", "all together");
+        await press("memoryNoPart"); stands("/historical/finding/run/r%252F1%2525/no-part");
+        same(controls(), ["Leave historical records out", "finding", "run/r%2F1%25", "", "true"], "no place");
+        await choose("memoryPart", "src"); stands("/historical/finding/run/r%252F1%2525/part/src");
+        await choose("memoryPart", " "); stands("/historical/finding/run/r%252F1%2525");
+        await press("memoryNoPart"); await press("memoryNoPart"); stands("/historical/finding/run/r%252F1%2525");
+        await choose("memoryRun", "outside-a-run"); stands("/historical/finding/outside-a-run");
+        await choose("memoryRun", ""); await press("memoryHistorical"); await choose("memoryKind", ""); stands("");
+        same(askedPart.length, 0, "no part is asked for");
+
+        await goes("#/map/memory/run/gone"); await answer(true, memory([], 0, Object.assign({ of: 1 }, RUNS)));
+        same([options("memoryRun"), at("memoryRun").value], [ANY.concat(NAMED, [["run/gone", "gone"]]), "run/gone"], "a run no record names");
+        at("memoryPart").value = "half ty"; const drawn = at("memoryRun").kids[0];
+        push("DecisionMade"); await settle(); await answer(true, memory([], 0, Object.assign({ of: 2 }, RUNS)));
+        same([at("memoryPart").value, at("memoryRun").value, at("memoryRun").kids[0] === drawn], ["half ty", "run/gone", true], "left as they are");
+        push("DecisionMade"); await settle(); await answer(true, memory([], 0, { of: 3, runs: ["new"] }));
+        same([options("memoryRun"), at("memoryRun").value], [ANY.concat([["run/new", "new"], ["run/gone", "gone"]]), "run/gone"], "a new run");
+
+        slide(1); await choose("memoryKind", "lesson"); stands("/lesson/run/gone?at=1");
+        cursor("event 1/6 . replay", "at the slider's moment");
+        same([at("memoryToday").hidden, asks()], [false, "?kind=lesson&run=gone"], "and it is today's memory");
+        for (const focused of ["memoryKind", "memoryRun", "memoryPart"]) {
+          document.activeElement = at(focused);
+          for (const k of ["3", " ", "ArrowRight", "End"]) key(k);
+          await settle(); stands("/lesson/run/gone?at=1"); same(__tick, null, "a key pressed in " + focused + " is its own");
+        }
+        "##,
+    );
+    let claim = "the owner narrows the list by its controls";
+    drive_page("#/map/memory", "UTC", true, &drive, claim);
+}
+
+/// HOW MANY FIT, AND ASKING FOR MORE: the list says how many records fit of how many it would show
+/// unnarrowed; one cut short says how many of those that fit it shows, and a button asks for more until
+/// every one is shown. The rows asked for stay when the list is asked for again, and are no longer asked
+/// for once it is narrowed anew.
+#[test]
+fn the_list_says_how_many_fit_and_gives_more_when_asked() {
+    let drive = over_the_memory(
+        r##"
+        const listed = function(){ return lines(at("memoryRead").kids[0]).length - 1; };
+        const holds = function(n, fit, of){ return memory(Array.from({ length: n }, function(_, i){ return record({ id: "d-" + i }); }), 0,
+          { fit: fit, of: of, in_force: of }); };
+        const more = at("memoryMore");
+        await settle(); same([more.hidden, counted()], [true, null], "while it is read");
+        for (const [given, says, hidden] of [
+          [holds(4, 4, 10), "Records in force that fit: 4 of 10.", true],
+          [holds(1, 1, 1), "Records in force that fit: 1 of 1.", true],
+          [holds(3, 4, 10), "Records in force that fit: 4 of 10. The newest 3 of the 4 are shown.", false],
+        ]) { await answer(true, given); same([counted(), more.hidden, listed()], [says, hidden, given.records.length], says); await again(); }
+        await answer(true, holds(3, 9, 10)); same([asks(), more.textContent], ["", "Show more records"], "cut short");
+        more.click(); await settle(); same([asks(), listed()], ["?shown=3", 3], "more is asked for");
+        await answer(true, holds(6, 9, 10));
+        same([counted(), listed()], ["Records in force that fit: 9 of 10. The newest 6 of the 9 are shown.", 6], "and drawn");
+        elapse(); await settle(); same(asks(), "?shown=3", "what was asked for stays");
+        await answer(true, holds(6, 9, 10)); more.click(); await settle(); same(asks(), "?shown=6", "until all are shown");
+        await answer(true, holds(9, 9, 10)); same([more.hidden, listed()], [true, 9], "all of them");
+        await goes("#/map/memory/decision"); same([asks(), more.hidden], ["?kind=decision", true], "narrowed anew");
+        "##,
+    );
+    let claim = "the list says how many fit and gives more";
+    drive_page("#/map/memory", "UTC", true, &drive, claim);
+}
+
+/// A NEW RECORD COMES IN BY ITSELF: the list is asked for again when a decision, a lesson or a finding
+/// is recorded, once more when some came while it was asked for, and ten seconds after each answer,
+/// since a record made outside this clone's run is told to no page. It does so while it is shown alone,
+/// whether or not the last answer failed; and an answer that says the same redraws nothing.
+#[test]
+fn a_record_made_while_the_list_is_shown_appears() {
+    let drive = over_the_memory(
+        r##"
+        await settle(); await answer(true, memory([record({})]));
+        const ids = function(){ return links().map(function(l){ return l[0]; }); };
+        let n = askedMemory.length;
+        const asked = function(more, when){ n += more; same(askedMemory.length, n, when); };
+        const news = [record({})];
+        for (const type of ["DecisionMade", "LessonLearned", "ReviewFinding"]) {
+          push(type); await settle(); asked(1, type);
+          news.unshift(record({ id: type })); await answer(true, memory(news.slice()));
+          same(ids(), news.map(function(r){ return r.id; }), type + " appears");
+        }
+        push("UnitStarted"); await settle(); asked(0, "another type changes no record");
+        push("DecisionMade"); push("LessonLearned"); push("DecisionMade"); await settle(); asked(1, "one request is under way");
+        await answer(true, memory(news.slice())); asked(1, "and one more, for what came meanwhile");
+        await answer(true, memory(news.slice())); asked(0, "then none");
+
+        const stood = at("memoryRead").kids[0];
+        same(elapse(), [10000], "one wait stands"); await settle(); asked(1, "asked again after it");
+        await answer(true, memory(news.slice())); same(at("memoryRead").kids[0] === stood, true, "nothing new, nothing redrawn");
+        elapse(); await settle(); asked(1, "and again"); news.unshift(record({ id: "of-another-clone" }));
+        await answer(true, memory(news.slice())); same(ids()[0], "of-another-clone", "what no page was told of appears");
+        elapse(); await settle(); asked(1, "again"); await answer(false, "down"); same(shown(), ["The memory could not be read: down"], "down");
+        same(elapse(), [10000], "a failure is asked again"); await settle(); asked(1, "after the failure");
+        await answer(true, memory(news.slice())); same(ids().length, 5, "the list is back");
+
+        for (const [elsewhere, go] of [
+          ["the groups", function(){ return goes("#/map"); }],
+          ["a record", function(){ return goes("#/map/memory/record/d-1"); }],
+          ["another view", function(){ tab("plan"); return settle(); }],
+        ]) {
+          await go(); const waited = elapse(); push("DecisionMade"); await settle();
+          same([waited.length <= 1, __waits.length], [true, 0], elsewhere); asked(0, elsewhere + ": nothing is asked");
+          await goes("#/map/memory"); asked(1, "shown again after " + elsewhere); await answer(true, memory(news.slice()));
+          same(__waits.length, 1, "and one wait stands");
+        }
+        "##,
+    );
+    let claim = "a new record appears without a reload";
+    drive_page("#/map/memory", "UTC", true, &drive, claim);
+}
+
 /// WHAT A PERSON READS OF THE BUILT DASH'S OWN ANSWERS: that nothing is learned yet over a project with
-/// no record, then a record made at a terminal while no run is live, once the view is shown again.
+/// no record; then, with the page left open, a record made at a terminal while no run is live, and one
+/// of another clone; and, at an address that narrows the list, what the dash answers to just what the
+/// page asks there.
 #[test]
 fn the_page_draws_the_built_dashs_own_answers() {
     let project = temp_project();
@@ -415,17 +748,65 @@ fn the_page_draws_the_built_dashs_own_answers() {
     let state = tempfile::tempdir().unwrap();
     let (_dash, served) = dash_over(root, state.path());
     let empty = json_at(&served, MEMORY);
-    let lesson = r#"{"id":"l-1","summary":"a <b>lesson</b>","about":["src/a.rs"]}"#;
+    let lesson = r#"{"id":"l-1","summary":"a <b>lesson</b>","about":["src/a.rs:7"]}"#;
     run_rigger_ok(root, &["emit", TYPE_LESSON_LEARNED, lesson]);
     let one = json_at(&served, MEMORY);
+    let theirs = json!({"id": "d-b", "summary": "theirs", "governs": ["src/a.rs::T"]});
+    seed_on_the_run(root, stamped(decision(theirs), OF_B));
+    let newer = json!({"id": "d-c", "summary": "newer", "supersedes": "d-b"});
+    let two = json_at(&served, MEMORY);
+    seed_on_the_run(root, decision(newer));
+    // (the address, what the page asks there, the texts of each record it draws but when)
+    let theirs = json!([
+        ["decision"],
+        ["d-b", "theirs", "Historical: ", "superseded by d-c"],
+        ["run-b"]
+    ]);
+    let ours = json!([
+        ["lesson"],
+        ["l-1", "a <b>lesson</b>"],
+        ["recorded outside a run"]
+    ]);
+    let newer = json!([["decision"], ["d-c", "newer"], ["run not recorded"]]);
+    let narrowed = [
+        ("part/src/a.rs", "?part=src%2Fa.rs", json!([ours])),
+        (
+            "historical/part/src",
+            "?historical=yes&part=src",
+            json!([theirs, ours]),
+        ),
+        (
+            "historical/run/run-b",
+            "?historical=yes&run=run-b",
+            json!([theirs]),
+        ),
+        ("outside-a-run", "?outside=yes", json!([ours])),
+        (
+            "run-not-recorded/no-part",
+            "?unrecorded=yes&no_part=yes",
+            json!([newer]),
+        ),
+        ("lesson", "?kind=lesson", json!([ours])),
+    ]
+    .map(|(under, asks, rows)| {
+        let answer = json_at(&served, &format!("{MEMORY}{asks}"));
+        json!([under, asks, answer, rows])
+    });
     let drive = over_the_memory(&format!(
-        r#"
+        r##"
+        const rowsRead = function(){{ return shown()[0].slice(2).map(function(row){{ return row.filter(function(_, n){{ return n !== 2; }}); }}); }};
         await settle(); await answer(true, {empty});
         same(shown(), [{nothing}], "no record");
-        await again(); await answer(true, {one});
-        same(shown()[0][2].filter(function(_, n){{ return n !== 2; }}), [["lesson"], ["l-1", "a <b>lesson</b>"], ["recorded outside a run"]], "one");
-        "#,
+        elapse(); await settle(); await answer(true, {one}); same(rowsRead(), [{ours}], "one made at a terminal");
+        elapse(); await settle(); await answer(true, {two});
+        same(rowsRead(), [[["decision"], ["d-b", "theirs"], ["run-b"]], {ours}], "one of another clone");
+        for (const [under, asked, given, rows] of {narrowed}) {{
+          await goes("#/map/memory/" + under); same(asks(), asked, under);
+          await answer(true, given); same(rowsRead(), rows, under);
+        }}
+        "##,
         nothing = json!(NOTHING_LEARNED),
+        narrowed = json!(narrowed),
     ));
     let claim = "the page draws the built dash's own answers of the memory";
     drive_page("#/map/memory", "UTC", true, &drive, claim);

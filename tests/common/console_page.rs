@@ -65,7 +65,7 @@ fn page_elements(page: &str) -> Value {
 /// in `askedWorkflow`, each for the parts typed words name in `askedWords`, each for one part of the
 /// code in `askedPart` with its `url`, each for the code as groups in `askedGroups` with its `url`, each
 /// for the line about the whole system in `askedSystem` and each for the project's memory in
-/// `askedMemory`, until the driver answers it. A wait set
+/// `askedMemory` with its `url`, until the driver answers it. A wait set
 /// with `setTimeout` stands in `__waits` until the driver runs it, by itself or with every other by
 /// `elapse`. An address set on `location`, or by a click on a link, is told as a browser tells it, and
 /// one written through `history` is not.
@@ -166,7 +166,7 @@ const fetch = function(url){ return new Promise(function(resolve, reject){
   else if (url.startsWith("/api/console/groups?")) askedGroups.push(answer);
   else if (url === "/api/console/system") askedSystem.push(answer);
   else if (url.startsWith("/api/console/part?")) askedPart.push(answer);
-  else if (url === "/api/console/memory") askedMemory.push(answer);
+  else if (/^\/api\/console\/memory(\?|$)/.test(url)) askedMemory.push(answer);
   else if (!BOOTS) reject(new Error("down"));
   else if (url === "/api/console/snapshot" && snapshotRefused !== null) answer(false, snapshotRefused);
   else answer(true, url === "/api/console/snapshot" ? SNAPSHOT : null);

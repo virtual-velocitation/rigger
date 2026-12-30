@@ -11977,14 +11977,22 @@ mod tests {
         }
     }
 
-    /// THE MEMORY'S VIEW (spec 304): the records in force alone, newest first, each with its kind, its
-    /// id, its whole summary, when it was recorded, which is never when it is said to be true from, and
-    /// the run it says it is of, in the three readings of that; beside how many are historical. A row
-    /// of a historical record says why, and names the decision that replaced it where one did.
+    /// The read of a log of `events`, as `rigger peers` makes it.
+    fn sidecar_over(events: &[Event]) -> Sidecar {
+        use crate::eventstore::{EventStore, ExpectedRevision};
+        let store = crate::eventstore::sqlite::Store::open(":memory:").unwrap();
+        store.append("run", ExpectedRevision::Any, events).unwrap();
+        Sidecar::read(&store, "run").unwrap()
+    }
+
+    /// THE MEMORY'S VIEW (spec 304), asked for nothing in particular: the records in force alone, newest
+    /// first, each with its kind, its id, its whole summary, when it was recorded, which is never when it
+    /// is said to be true from, and the run it says it is of, in the three readings of that; beside how
+    /// many fit, of how many, how many are in force, how many historical, and the runs the records name.
+    /// A row of a historical record says why, and names the decision that replaced it where one did.
     #[test]
     fn the_memorys_view_lists_what_is_in_force_and_counts_the_rest() {
         use crate::contextgraph::TYPE_LESSON_LEARNED;
-        use crate::eventstore::{EventStore, ExpectedRevision};
         use crate::test_support::{at, decision, ev_value, lens_finding, run_started};
         use serde_json::json;
         let (run, clone) = (crate::run::META_RUN_ID, crate::run::stamp::META_CLONE);
@@ -12001,9 +12009,7 @@ mod tests {
             decision(json!({"id": "d-3", "summary": "three"})),
         ]
         .map(|event| event.with_valid_from(at(5)));
-        let store = crate::eventstore::sqlite::Store::open(":memory:").unwrap();
-        store.append("run", ExpectedRevision::Any, &events).unwrap();
-        let sidecar = Sidecar::read(&store, "run").unwrap();
+        let sidecar = sidecar_over(&events);
         let recorded: Vec<u64> = (sidecar.memory().iter())
             .map(|record| unix_seconds(record.event.recorded_at))
             .collect();
@@ -12013,9 +12019,10 @@ mod tests {
                    "mark": null})
         };
         let (none, outside) = (json!({"kind": "not-recorded"}), json!({"kind": "outside"}));
+        let all = MemoryAsked::default();
         assert_eq!(
-            serde_json::to_value(MemoryView::of(&sidecar)).unwrap(),
-            json!({"historical": 2, "records": [
+            serde_json::to_value(MemoryView::of(&sidecar, &all)).unwrap(),
+            json!({"fit": 3, "of": 3, "in_force": 3, "historical": 2, "runs": ["r-1"], "records": [
                 row(0, "decision", "d-3", "three", none.clone()),
                 row(1, "decision", "d-2", "two", outside),
                 row(2, "lesson", "l-1", &whole, json!({"kind": "run", "id": "r-1"})),
@@ -12037,10 +12044,153 @@ mod tests {
             ]
         );
         assert_eq!(
-            serde_json::to_value(MemoryView::of(&Sidecar::default())).unwrap(),
-            json!({"historical": 0, "records": []}),
+            serde_json::to_value(MemoryView::of(&Sidecar::default(), &all)).unwrap(),
+            json!({"fit": 0, "of": 0, "in_force": 0, "historical": 0, "runs": [], "records": []}),
             "an empty memory"
         );
+    }
+
+    /// THE SERVER NARROWS AND COUNTS (spec 304): a request keeps the records of a kind, of a run, whose id
+    /// may be any text, or of none in either reading, and those that name a path or a place inside it, or
+    /// name no place, each alone and together, among the records in force, or among all with the
+    /// historical ones. It says how many fit of how many the same list holds unnarrowed; how many are in
+    /// force and historical, and the runs the records name, the one with the newest record first, never
+    /// change with it.
+    #[test]
+    fn the_memory_is_narrowed_as_its_request_asks() {
+        use crate::contextgraph::{TYPE_LESSON_LEARNED, TYPE_REVIEW_FINDING};
+        use crate::test_support::{decision, ev_value, run_started};
+        use serde_json::json;
+        let of = |run: &str, event: Event| event.with_meta(crate::run::META_RUN_ID, run);
+        let outside = |event: Event| event.with_meta(crate::run::stamp::META_CLONE, "/work/a");
+        let finding = |body: serde_json::Value| ev_value(TYPE_REVIEW_FINDING, body);
+        let sidecar = sidecar_over(&[
+            finding(json!({"id": "f-old", "about": ["u-1"], "file": "src/a.rs"})),
+            run_started("r/1", &[]),
+            of(
+                "r/1",
+                decision(json!({"id": "d-old", "governs": ["src/a.rs:12"]})),
+            ),
+            of(
+                "r/1",
+                decision(json!({"id": "d-line", "governs": ["src/a.rs:12"]})),
+            ),
+            of(
+                "100% <r>",
+                finding(json!({"id": "f-in", "about": ["src/a.rs::T"]})),
+            ),
+            ev_value(
+                TYPE_LESSON_LEARNED,
+                json!({"id": "l-dir", "about": [], "file": "src/cli/"}),
+            ),
+            outside(decision(json!({"id": "d-none", "supersedes": "d-old"}))),
+            decision(json!({"id": "d-blank", "governs": [""]})),
+            outside(decision(
+                json!({"id": "d-longer", "governs": ["src/a.rst", "docs"]}),
+            )),
+            of(
+                "r/1",
+                decision(json!({"id": "d-last", "governs": ["src/b.rs", "src/a.rs::T.x"]})),
+            ),
+        ]);
+        let in_force = [
+            "d-last", "d-longer", "d-blank", "d-none", "l-dir", "f-in", "d-line",
+        ];
+        // (what the request asks, the ids it lists, of how many)
+        let cases: &[(&str, &[&str], usize)] = &[
+            ("", &in_force, 7),
+            ("instance=x&other=y", &in_force, 7),
+            (
+                "historical=yes",
+                &[&in_force[..], &["d-old", "f-old"]].concat(),
+                9,
+            ),
+            (
+                "kind=decision",
+                &["d-last", "d-longer", "d-blank", "d-none", "d-line"],
+                7,
+            ),
+            ("kind=lesson", &["l-dir"], 7),
+            ("kind=finding", &["f-in"], 7),
+            ("kind=finding&historical=yes", &["f-in", "f-old"], 9),
+            ("kind=other", &[], 7),
+            ("run=r%2F1", &["d-last", "d-line"], 7),
+            (
+                "run=r%2F1&historical=yes",
+                &["d-last", "d-line", "d-old"],
+                9,
+            ),
+            ("run=100%25%20%3Cr%3E", &["f-in"], 7),
+            ("run=r", &[], 7),
+            ("outside=yes", &["d-longer", "d-none"], 7),
+            ("unrecorded=yes", &["d-blank", "l-dir"], 7),
+            ("part=src%2Fa.rs", &["d-last", "f-in", "d-line"], 7),
+            (
+                "part=src%2Fa.rs&historical=yes",
+                &["d-last", "f-in", "d-line", "d-old", "f-old"],
+                9,
+            ),
+            ("part=src%2Fa.rs%3A%3AT", &["d-last", "f-in"], 7),
+            (
+                "part=src",
+                &["d-last", "d-longer", "l-dir", "f-in", "d-line"],
+                7,
+            ),
+            ("part=src%2Fcli", &["l-dir"], 7),
+            (
+                "part=src%2F",
+                &["d-last", "d-longer", "l-dir", "f-in", "d-line"],
+                7,
+            ),
+            ("part=lib", &[], 7),
+            ("no_part=yes", &["d-blank", "d-none"], 7),
+            ("part=src&kind=decision&run=r%2F1", &["d-last", "d-line"], 7),
+            (
+                "no_part=yes&outside=yes&kind=decision&historical=yes",
+                &["d-none"],
+                9,
+            ),
+            ("no_part=yes&run=r%2F1", &[], 7),
+        ];
+        for (query, ids, of) in cases {
+            let asked = MemoryAsked::of(&format!("/api/console/memory?{query}"));
+            let view = MemoryView::of(&sidecar, &asked);
+            let listed: Vec<&str> = view.records.iter().map(|row| row.id.as_str()).collect();
+            assert_eq!(listed, *ids, "{query}");
+            assert_eq!((view.fit, view.of), (ids.len(), *of), "{query}");
+            assert_eq!((view.in_force, view.historical), (7, 2), "{query}");
+            assert_eq!(view.runs, ["r/1", "100% <r>"], "{query}");
+        }
+    }
+
+    /// THE MEMORY'S LIST IS BOUNDED (spec 304): it holds a hundred records beside as many as the request
+    /// says are shown already, the newest, and counts every one that fits. What says no number shows none.
+    #[test]
+    fn the_memorys_list_holds_a_hundred_more_than_are_shown() {
+        use crate::test_support::decision;
+        let log = |records: usize| {
+            let of = |n| decision(serde_json::json!({"id": format!("d-{n}")}));
+            sidecar_over(&(1..=records).map(of).collect::<Vec<_>>())
+        };
+        // (how many records there are, what the request says is shown, how many are listed)
+        let cases = [
+            (99, "", 99),
+            (100, "", 100),
+            (101, "", 100),
+            (101, "shown=0", 100),
+            (101, "shown=1", 101),
+            (202, "shown=100", 200),
+            (202, "shown=x", 100),
+            (202, "shown=18446744073709551615", 202),
+        ];
+        for (records, query, listed) in cases {
+            let asked = MemoryAsked::of(&format!("/api/console/memory?{query}"));
+            let view = MemoryView::of(&log(records), &asked);
+            let ids: Vec<String> = view.records.into_iter().map(|row| row.id).collect();
+            let newest: Vec<String> = (0..listed).map(|n| format!("d-{}", records - n)).collect();
+            assert_eq!(ids, newest, "{records} {query}");
+            assert_eq!((view.fit, view.of), (records, records), "{records} {query}");
+        }
     }
 
     /// The status a dash whose run read fails answers to the request head `head`, sent whole.
