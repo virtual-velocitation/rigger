@@ -3234,6 +3234,36 @@ mod line_citation_tests {
         ];
         assert_eq!(kept.map(referenced_id), kept);
     }
+
+    /// A PLACE IS WITHIN A PART when it is the part, or is inside it: a definition within its file, a
+    /// member within its type, a file within each folder above it, whatever line it cites. A name that
+    /// only begins as the part's does is another part, and a part is within nothing it holds.
+    #[test]
+    fn a_place_is_within_a_part_it_is_or_is_inside() {
+        // (the place a record names, the part, whether it is within it)
+        let cases = [
+            ("src/a.rs", "src/a.rs", true),
+            ("src/a.rs:12", "src/a.rs", true),
+            ("src/a.rs:12-20", "src", true),
+            ("src/a.rs::T", "src/a.rs", true),
+            ("src/a.rs::T::draw", "src/a.rs::T", true),
+            ("src/a.rs::T::draw", "src/a.rs::T::draw", true),
+            ("src/cli/a.rs::f", "src/cli", true),
+            ("src/cli/a.rs", "src", true),
+            ("adv-x", "adv-x", true),
+            ("src/ab.rs", "src/a", false),
+            ("src/a.rs::Tab", "src/a.rs::T", false),
+            ("src/a.rs", "src/a.rs::T", false),
+            ("src", "src/a.rs", false),
+            ("lib/src/a.rs", "src/a.rs", false),
+            ("src/a.rs::", "src/a.rs", false),
+            ("src/", "src", false),
+            ("", "src", false),
+        ];
+        for (place, part, within) in cases {
+            assert_eq!(is_within(place, part), within, "{place} within {part}");
+        }
+    }
 }
 
 /// [`fold_buckets`]' STAND-IN: a keyed node `is_member` rejects carries the coupling edges of the

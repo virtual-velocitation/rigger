@@ -16,6 +16,7 @@ use rigger::dash::{
 use rigger::eventstore::Event;
 use rigger::lookup::Parts;
 use rigger::run::opened::OpenedRun;
+use rigger::sidecar::Sidecar;
 
 /// A state graph provider that draws no run-seeded graph.
 pub fn no_state_graph(_: Option<&str>, _: &[Event]) -> GraphRead {
@@ -57,6 +58,11 @@ pub fn part_unread(_: &str) -> Result<Found, String> {
     panic!("only a part's request reads a part")
 }
 
+/// A provider of the project's memory that no request but the memory's may consult.
+pub fn memory_unread() -> Result<Sidecar, String> {
+    panic!("only the memory's requests read the memory")
+}
+
 /// `GET target` through the in-process dash router over `graph` (no events, no liveness),
 /// asserting it is served 200.
 pub fn served(graph: &Graph, target: &str) -> Response {
@@ -95,6 +101,7 @@ pub fn get_raw(target: &str) -> Vec<u8> {
         workflow_unread,
         words_unread,
         part_unread,
+        memory_unread,
     )
 }
 
@@ -111,6 +118,7 @@ pub fn get_raw_reading_runs(
         workflow_unread,
         words_unread,
         part_unread,
+        memory_unread,
     )
 }
 
@@ -127,6 +135,7 @@ pub fn get_raw_reading_owed(
         workflow_unread,
         words_unread,
         part_unread,
+        memory_unread,
     )
 }
 
@@ -143,6 +152,7 @@ pub fn get_raw_reading_run(
         workflow_unread,
         words_unread,
         part_unread,
+        memory_unread,
     )
 }
 
@@ -159,6 +169,7 @@ pub fn get_raw_reading_workflow(
         workflow,
         words_unread,
         part_unread,
+        memory_unread,
     )
 }
 
@@ -175,6 +186,7 @@ pub fn get_raw_reading_words(
         workflow_unread,
         words,
         part_unread,
+        memory_unread,
     )
 }
 
@@ -191,12 +203,32 @@ pub fn get_raw_reading_part(
         workflow_unread,
         words_unread,
         part,
+        memory_unread,
+    )
+}
+
+/// [`get_raw`] against a dash whose provider of the project's memory alone answers, with `memory`.
+pub fn get_raw_reading_memory(
+    target: &str,
+    memory: impl Fn() -> Result<Sidecar, String> + Send + 'static,
+) -> Vec<u8> {
+    get_raw_reading(
+        target,
+        runs_unread,
+        owed_unread,
+        run_unread,
+        workflow_unread,
+        words_unread,
+        part_unread,
+        memory,
     )
 }
 
 /// [`get_raw`] against a dash whose runs provider is `runs`, whose owed provider is `owed`, whose
 /// provider of an opened run is `run`, whose workflow provider is `workflow`, whose provider of the
-/// parts words name is `words` and whose part provider is `part`.
+/// parts words name is `words`, whose part provider is `part` and whose provider of the project's
+/// memory is `memory`.
+#[allow(clippy::too_many_arguments)]
 fn get_raw_reading(
     target: &str,
     runs: impl Fn() -> Result<RunsView, String> + Send + 'static,
@@ -205,6 +237,7 @@ fn get_raw_reading(
     workflow: impl Fn() -> Result<WorkflowView, String> + Send + 'static,
     words: impl Fn(&[String]) -> Result<Parts, String> + Send + 'static,
     part: impl Fn(&str) -> Result<Found, String> + Send + 'static,
+    memory: impl Fn() -> Result<Sidecar, String> + Send + 'static,
 ) -> Vec<u8> {
     let provider = |_instance: Option<&str>| -> Result<DashInputs, String> {
         panic!("the served route reads no run-scoped store input")
@@ -248,6 +281,7 @@ fn get_raw_reading(
             workflow,
             words,
             part,
+            memory,
             3,
             |_, _| "rigger-run".to_string(),
             "origin/main",
@@ -329,6 +363,7 @@ where
             workflow_unread,
             words_unread,
             part_unread,
+            memory_unread,
             3,
             |_, _| "rigger-run".to_string(),
             "origin/main",

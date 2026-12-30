@@ -1586,6 +1586,137 @@ mod tests {
             .collect()
     }
 
+    /// THE MEMORY IS WHAT THE PEERS LIST (spec 304): over each log the labels are told on, the memory
+    /// holds each record the unscoped ranked list holds, read alike to its label, and no other,
+    /// newest first.
+    #[test]
+    fn the_memory_holds_what_the_ranked_list_holds_newest_first() {
+        use crate::test_support::{
+            earlier_run_log, restating_log, run_boundary_log, superseding_log,
+        };
+        for (case, log, holds) in [
+            ("superseding", superseding_log(), 23),
+            ("an earlier run", earlier_run_log(true), 6),
+            ("no run", earlier_run_log(false), 6),
+            ("restating", restating_log(), 15),
+            ("a run's boundary", run_boundary_log(), 6),
+        ] {
+            let store = Store::open(":memory:").unwrap();
+            store.append("run", ExpectedRevision::Any, &log).unwrap();
+            let sidecar = Sidecar::read(&store, "run").unwrap();
+            let memory = sidecar.memory();
+            let at: Vec<Position> = memory.iter().map(|r| r.event.position).collect();
+            assert!(at.is_sorted_by(|a, b| a > b), "{case}: {at:?}");
+            assert_eq!(at.len(), holds, "{case}");
+            let in_one_order = |peers: Vec<RankedPeer>| {
+                let mut read: Vec<String> = peers.iter().map(|p| format!("{p:?}")).collect();
+                read.sort();
+                read
+            };
+            let remembered = memory.into_iter().map(|r| r.peer).collect();
+            assert_eq!(
+                in_one_order(remembered),
+                in_one_order(sidecar.ranked(&[], None)),
+                "{case}"
+            );
+        }
+    }
+
+    /// WHAT THE MEMORY GIVES BESIDE THE PEER'S LINE (spec 304): the places a record names as it writes
+    /// them, a lesson's or a finding's file after what it is about; and, of a record a decision
+    /// superseded, that decision's id and whether a listed record carries it, which an obligation's
+    /// does not unless another record has the same id. A record historical for another reason, and
+    /// one in force, name no such decision.
+    #[test]
+    fn the_memory_gives_each_records_places_and_what_replaced_it() {
+        use contextgraph::{
+            TYPE_DECISION_MADE as DECISION, TYPE_LESSON_LEARNED as LESSON,
+            TYPE_REVIEW_FINDING as FINDING,
+        };
+        use serde_json::json;
+        let owed = json!({"owner": "op", "reason": "r", "closes": "c"});
+        let events = [
+            stamped(
+                DECISION,
+                json!({"id": "d-1", "summary": "one", "governs": ["src/a.rs:12", "src/b.rs::f"]}),
+                &[],
+            ),
+            stamped(
+                FINDING,
+                json!({"id": "f-1", "by": "lens", "summary": "two", "about": ["src/a.rs"],
+                       "file": "src/c.rs:3"}),
+                &[],
+            ),
+            stamped(
+                LESSON,
+                json!({"id": "l-1", "summary": "three", "file": "docs/x.md"}),
+                &[],
+            ),
+            stamped(DECISION, json!({"id": "d-2", "summary": "four"}), &[]),
+            stamped(
+                DECISION,
+                json!({"id": "d-3", "summary": "five", "supersedes": "d-1"}),
+                &[],
+            ),
+            stamped(
+                DECISION,
+                json!({"id": "o-1", "summary": "s", "supersedes": "f-1", "owed": owed}),
+                &[],
+            ),
+            stamped(
+                DECISION,
+                json!({"id": "o-2", "summary": "s", "supersedes": "l-1", "owed": owed}),
+                &[],
+            ),
+            stamped(LESSON, json!({"id": "o-2", "summary": "six"}), &[]),
+            stamped(DECISION, json!({"id": "d-2", "summary": "seven"}), &[]),
+        ];
+        let store = Store::open(":memory:").unwrap();
+        store.append("run", ExpectedRevision::Any, &events).unwrap();
+        let sidecar = Sidecar::read(&store, "run").unwrap();
+        let by = |id: &str, listed: bool| {
+            let id = id.to_string();
+            Some(ReplacedBy { id, listed })
+        };
+        let superseded = |id: &str| Label::Historical(format!("superseded by {id}"));
+        let restated = || Label::Historical("restated later".to_string());
+        // (the summary, the places, the label, what replaced it)
+        let expected: [(&str, &[&str], Label, Option<ReplacedBy>); 7] = [
+            ("seven", &[], Label::Live, None),
+            ("six", &[], Label::Live, None),
+            ("five", &[], Label::Live, None),
+            ("four", &[], restated(), None),
+            ("three", &["docs/x.md"], superseded("o-2"), by("o-2", true)),
+            (
+                "two",
+                &["src/a.rs", "src/c.rs:3"],
+                superseded("o-1"),
+                by("o-1", false),
+            ),
+            (
+                "one",
+                &["src/a.rs:12", "src/b.rs::f"],
+                superseded("d-3"),
+                by("d-3", true),
+            ),
+        ];
+        let memory = sidecar.memory();
+        let read: Vec<_> = (memory.iter())
+            .map(|r| {
+                let places: Vec<&str> = r.places.iter().map(String::as_str).collect();
+                (
+                    r.peer.summary.clone(),
+                    places,
+                    r.peer.label.clone(),
+                    r.replaced_by.clone(),
+                )
+            })
+            .collect();
+        let expected = expected
+            .map(|(summary, places, label, by)| (summary.to_string(), places.to_vec(), label, by));
+        assert_eq!(read, expected);
+    }
+
     /// RESTATED BY A LATER RECORD (spec 145, rule (b)): a record reads `HISTORICAL: restated later`
     /// when a record of any kind recorded after it, obligation or not, carries its id in its own
     /// `id` field and decodes as its kind's peer type, and an empty id is never evidence. Its rows,

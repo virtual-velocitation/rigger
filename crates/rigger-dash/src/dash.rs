@@ -5619,6 +5619,7 @@ mod tests {
                 workflow_unread,
                 words_unread,
                 part_unread,
+                memory_unread,
                 3,
                 |_, _| "rigger-run".to_string(),
                 "origin/main",
@@ -11781,6 +11782,7 @@ mod tests {
                 &workflow_unread,
                 &words_unread,
                 &part_unread,
+                &memory_unread,
                 3,
                 |_, _| "rigger-run".to_string(),
                 "origin/main",
@@ -11848,6 +11850,11 @@ mod tests {
         panic!("only a part's request reads a part")
     }
 
+    /// A provider of the project's memory that no test of this module's routes may consult.
+    fn memory_unread() -> Result<Sidecar, String> {
+        panic!("only the memory's requests read the memory")
+    }
+
     /// Each row says whether its obligation is past the bound, on both sides of it, at the age the
     /// row carries in whole seconds; with no bound none is.
     #[test]
@@ -11873,6 +11880,72 @@ mod tests {
                 "{bound:?}"
             );
         }
+    }
+
+    /// THE MEMORY'S VIEW (spec 304): the records in force alone, newest first, each with its kind, its
+    /// id, its whole summary, when it was recorded, which is never when it is said to be true from, and
+    /// the run it says it is of, in the three readings of that; beside how many are historical. A row
+    /// of a historical record says why, and names the decision that replaced it where one did.
+    #[test]
+    fn the_memorys_view_lists_what_is_in_force_and_counts_the_rest() {
+        use crate::contextgraph::TYPE_LESSON_LEARNED;
+        use crate::eventstore::{EventStore, ExpectedRevision};
+        use crate::test_support::{at, decision, ev_value, lens_finding, run_started};
+        use serde_json::json;
+        let (run, clone) = (crate::run::META_RUN_ID, crate::run::stamp::META_CLONE);
+        let whole = "w".repeat(2000);
+        let events = [
+            lens_finding("f-1"),
+            decision(json!({"id": "d-1", "summary": "one"})),
+            run_started("r-1", &[]),
+            ev_value(TYPE_LESSON_LEARNED, json!({"id": "l-1", "summary": whole}))
+                .with_meta(run, "r-1")
+                .with_meta(clone, "/work/a"),
+            decision(json!({"id": "d-2", "summary": "two", "supersedes": "d-1"}))
+                .with_meta(clone, "/work/a"),
+            decision(json!({"id": "d-3", "summary": "three"})),
+        ]
+        .map(|event| event.with_valid_from(at(5)));
+        let store = crate::eventstore::sqlite::Store::open(":memory:").unwrap();
+        store.append("run", ExpectedRevision::Any, &events).unwrap();
+        let sidecar = Sidecar::read(&store, "run").unwrap();
+        let recorded: Vec<u64> = (sidecar.memory().iter())
+            .map(|record| unix_seconds(record.event.recorded_at))
+            .collect();
+        assert!(recorded.iter().all(|at| *at > 5), "{recorded:?}");
+        let row = |nth: usize, kind: &str, id: &str, summary: &str, run: serde_json::Value| {
+            json!({"kind": kind, "id": id, "summary": summary, "at": recorded[nth], "run": run,
+                   "mark": null})
+        };
+        let (none, outside) = (json!({"kind": "not-recorded"}), json!({"kind": "outside"}));
+        assert_eq!(
+            serde_json::to_value(MemoryView::of(&sidecar)).unwrap(),
+            json!({"historical": 2, "records": [
+                row(0, "decision", "d-3", "three", none.clone()),
+                row(1, "decision", "d-2", "two", outside),
+                row(2, "lesson", "l-1", &whole, json!({"kind": "run", "id": "r-1"})),
+            ]})
+        );
+
+        let marks: Vec<serde_json::Value> = (sidecar.memory().into_iter())
+            .map(|record| serde_json::to_value(MemoryRowView::of(record)).unwrap()["mark"].clone())
+            .collect();
+        let replaced = json!({"id": "d-2", "listed": true});
+        assert_eq!(
+            marks,
+            [
+                json!(null),
+                json!(null),
+                json!(null),
+                json!({"reason": "superseded by d-2", "by": replaced}),
+                json!({"reason": "recorded before this run", "by": null}),
+            ]
+        );
+        assert_eq!(
+            serde_json::to_value(MemoryView::of(&Sidecar::default())).unwrap(),
+            json!({"historical": 0, "records": []}),
+            "an empty memory"
+        );
     }
 
     /// The status a dash whose run read fails answers to the request head `head`, sent whole.
@@ -11908,6 +11981,7 @@ mod tests {
                 &workflow_unread,
                 &words_unread,
                 &part_unread,
+                &memory_unread,
                 3,
                 |_, _| "rigger-run".to_string(),
                 "origin/main",
@@ -12005,6 +12079,7 @@ mod tests {
                     &workflow_unread,
                     &words_unread,
                     &part_unread,
+                    &memory_unread,
                     3,
                     |_, _| "rigger-run".to_string(),
                     "origin/main",
@@ -12151,6 +12226,7 @@ mod tests {
                     &workflow_unread,
                     &words_unread,
                     &part_unread,
+                    &memory_unread,
                     3,
                     |_, _| "rigger-run".to_string(),
                     "origin/main",
@@ -12263,6 +12339,7 @@ mod tests {
                     &workflow_unread,
                     &words_unread,
                     &part_unread,
+                    &memory_unread,
                     3,
                     |_, _| "rigger-run".to_string(),
                     "origin/main",
@@ -12366,6 +12443,7 @@ mod tests {
                     &workflow_unread,
                     &words_unread,
                     &part_unread,
+                    &memory_unread,
                     3,
                     |_, _| "rigger-run".to_string(),
                     "origin/main",
@@ -12463,6 +12541,7 @@ mod tests {
                 &workflow_unread,
                 &words_unread,
                 &part_unread,
+                &memory_unread,
                 3,
                 |_, _| "rigger-run".to_string(),
                 "origin/main",
@@ -12557,6 +12636,7 @@ mod tests {
                     &workflow_unread,
                     &words_unread,
                     &part_unread,
+                    &memory_unread,
                     3,
                     |_, _| "rigger-run".to_string(),
                     "origin/main",
@@ -12701,6 +12781,7 @@ mod tests {
                         &workflow_unread,
                         &words_unread,
                         &part_unread,
+                        &memory_unread,
                         3,
                         |_, _| "rigger-run".to_string(),
                         "origin/main",
@@ -12781,6 +12862,7 @@ mod tests {
             &workflow_unread,
             &words_unread,
             &part_unread,
+            &memory_unread,
             3,
             |_, _| "rigger-run".to_string(),
             "origin/main",

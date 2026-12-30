@@ -108,6 +108,7 @@ where
             common::served::workflow_unread,
             common::served::words_unread,
             common::served::part_unread,
+            common::served::memory_unread,
             3,
             |_, _| "rigger-run".to_string(),
             "origin/main",
