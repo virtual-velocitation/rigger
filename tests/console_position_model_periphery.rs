@@ -631,10 +631,10 @@ fn the_header_that_names_no_run_says_only_what_was_read() {
 }
 
 /// GIVEN the built dash of a project with no run on record, WHEN its console opens over the core it
-/// serves, THEN the header says that none is recorded, the run that starts while the page is open is
-/// named with no reload, and the slider moved back before its start says nothing. GIVEN a record the
-/// dash cannot read, THEN its snapshot is refused and the header says the run could not be read,
-/// never that none is recorded (spec 308).
+/// serves, THEN the header says that none is recorded, but not while the stream is dropped, the run
+/// that starts while the page is open is named with no reload, and the slider moved back before its
+/// start says nothing. GIVEN a record the dash cannot read, THEN its snapshot is refused, the header
+/// says the run could not be read, never that none is recorded, and the footer says why (spec 308).
 #[test]
 fn the_built_dash_tells_no_run_recorded_from_a_run_it_could_not_read() {
     // (the case, what stands in the project, whether the dash can read the run from it)
@@ -691,6 +691,10 @@ fn the_built_dash_tells_no_run_recorded_from_a_run_it_could_not_read() {
                 await settle();
                 const says = function(want, when){{ same(saidBy(["runid"]), [want], when); }};
                 says(NONE, "opened");
+                source.readyState = 0; source.onerror();
+                says(UNREAD, "the stream drops");
+                source.onopen();
+                says(NONE, "the stream opens again");
                 source.on.event({{ data: {data} }});
                 await settle();
                 says("run 45426cd5-5ff . specs/308-a.md", "a run starts");
@@ -711,7 +715,8 @@ fn the_built_dash_tells_no_run_recorded_from_a_run_it_could_not_read() {
             );
             format!(
                 r#"{}snapshotRefused = {}; await settle();
-                same(saidBy(["runid"]), [UNREAD], "refused");"#,
+                same(saidBy(["runid", "cursor", "statusline"]),
+                  [UNREAD, "", "console core failed to load: Error: " + snapshotRefused], "refused");"#,
                 said_with_no_run(),
                 json!(body_of(&answer)),
             )
