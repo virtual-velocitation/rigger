@@ -155,6 +155,22 @@ record_closing_account() {
     "$RIGGER_TEST_BIN" emit DecisionMade '{"id":"closing-account-'"$1"'","summary":"The system behaves as before.","account":{"of":"run","run":"'"$1"'","planned":"What was asked.","delivered":"All of it.","changed":"Nothing."}}' > /dev/null
 }
 
+# In a lane other than the first of those racing for one unit, waits until the first has told its
+# account (`first_lane_told`), or half a minute, so the account told last is never the first lane's.
+# The mark stands in the directory `$1`.
+await_first_lane() {
+    tries=0
+    until [ "${RIGGER_SPAWN##*#}" = 0 ] || [ -e "$1/lane-0-told" ] || [ "$tries" = 300 ]; do
+        tries=$((tries + 1))
+        sleep 0.1
+    done
+}
+
+# Leaves the mark `await_first_lane` waits for in the directory `$1`, where this is the first lane.
+first_lane_told() {
+    [ "${RIGGER_SPAWN##*#}" != 0 ] || : > "$1/lane-0-told"
+}
+
 # The id the task `$1` names under the key `$3` in the account it asks for of a `$2`, if it asks for one.
 account_asked() {
     printf '%s\n' "$1" |

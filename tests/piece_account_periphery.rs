@@ -81,13 +81,9 @@ const NEVER_ACCOUNTS: &str = r#"  *"Do the unit."*)
 const EACH_LANE_ACCOUNTS: &str = r#"  *"Do the unit."*)
     own_account=1
     lane=${RIGGER_SPAWN##*#}
-    tries=0
-    until [ "$lane" = 0 ] || [ -e "$here/lane-0-told" ] || [ "$tries" = 300 ]; do
-        tries=$((tries + 1))
-        sleep 0.1
-    done
+    await_first_lane "$here"
     "$RIGGER_TEST_BIN" emit DecisionMade '{"id":"account-solo","summary":"Lane '"$lane"'.","account":{"of":"piece","unit":"solo","not_done":""}}' >&2
-    : > "$here/lane-$lane-told"
+    first_lane_told "$here"
     echo "pub fn work() {}" > work.rs
     ;;
   *"Review it."*)
