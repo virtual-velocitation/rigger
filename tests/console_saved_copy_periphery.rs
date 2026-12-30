@@ -16,8 +16,8 @@ use common::cli::{run_rigger_ok, seed_run_events, temp_project};
 use common::fixtures::{ev, ev_at, init_repo, subdirectory_of};
 use common::git::relocated_worktree;
 use common::served::{
-    get_raw_reading_run, http_probe, raw_answer, served_console_body, serving_run, split_response,
-    PROJECT,
+    get_raw_reading_run, header_value, http_probe, raw_answer, served_console_body, serving_run,
+    split_response, PROJECT,
 };
 use rigger::eventstore::Event;
 use rigger::run::list::Archive;
@@ -869,6 +869,59 @@ fn what_the_owner_is_handed_of_the_understanding_is_what_the_built_dash_made() {
         (&copy["project"], &copy["run"]),
         (&json!("café: 100%"), &json!(null))
     );
+}
+
+/// GIVEN a project whose folder's name holds what a header cannot, WHEN its dash is started below that
+/// folder or in a worktree of it elsewhere and asked for the understanding, THEN the answer's header
+/// names the project's own folder alone, as the file itself does; and an answer that hands over no
+/// understanding, for want of a graph or as a run's file, names no project.
+#[test]
+fn the_answer_with_the_understanding_names_its_project_from_wherever_its_dash_is_started() {
+    let holder = tempfile::tempdir().unwrap();
+    let root = holder.path().join("café: 100%");
+    std::fs::create_dir(&root).unwrap();
+    init_repo(&root);
+    seed_run_events(
+        &root,
+        &[("RunStarted", r#"{"run":"r1","spec":"specs/1-a.md"}"#)],
+    );
+    let places = [
+        subdirectory_of(&root),
+        relocated_worktree(&root, "rigger-wt-whole"),
+    ];
+    let of_run = format!("{FILE}?id=r1");
+    let (ok, failed) = ("HTTP/1.1 200 OK", "HTTP/1.1 500 Internal Server Error");
+    // (whether the graph is built, what is asked for, the status line, the project named)
+    let cases = [
+        (false, UNDERSTANDING, failed, None),
+        (true, UNDERSTANDING, ok, Some("caf%C3%A9: 100%25")),
+        (true, &of_run, ok, None),
+    ];
+    let mut built = false;
+    for (graph, asked, status, project) in cases {
+        if graph && !built {
+            run_rigger_ok(&root, &["graph", "build"]);
+            built = true;
+        }
+        for place in &places {
+            let state = tempfile::tempdir().unwrap();
+            let (_dash, served) = dash_over(place, state.path());
+            let raw = http_probe(&served, asked).unwrap();
+            let (headers, _) = split_response(raw.as_bytes());
+            assert_eq!(
+                (
+                    headers.lines().next(),
+                    header_value(headers, "X-Rigger-Project")
+                ),
+                (Some(status), project),
+                "{asked} at {}",
+                place.display()
+            );
+            if project.is_some() {
+                assert_eq!(copy_in(file_in(raw.as_bytes()))["project"], "café: 100%");
+            }
+        }
+    }
 }
 
 /// A run's id that holds what no file name can: each run of such characters is one hyphen.
