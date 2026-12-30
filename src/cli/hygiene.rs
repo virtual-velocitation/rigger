@@ -1427,13 +1427,16 @@ fn reap_items(desk: &str, scratch: &str, events: &[Event], mut say: impl FnMut(S
 /// kept. Its tree is the one git lists with the item checked out in a directory named
 /// [`item_tree_name`](rigger::spawn::item_tree_name), under whatever scratch root its run was
 /// started with; a tree of any other name on the item is a person's and is never touched, git then
-/// refusing the branch. With no such tree, anything at that name under `scratch` keeps the item.
+/// refusing the branch. With no such tree, anything at that name under `scratch`, or where git
+/// lists a tree of that name off the item, keeps the item.
 fn reap_item(desk: &str, scratch: &str, events: &[Event], item: &str) -> Result<String, String> {
     let tip = item_landed(desk, item, events)?;
     let name = rigger::spawn::item_tree_name(desk, item);
     let words = |e: rigger::worktree::Error| e.to_string();
-    if let Some(tree) = rigger::worktree::registered_tree_named(desk, item, &name).map_err(words)? {
-        let held = rigger::worktree::remove_clean_worktree_at(desk, &tree).map_err(words)?;
+    let trees = rigger::worktree::registered_trees_named(desk, &name).map_err(words)?;
+    let on_item = trees.iter().find(|(_, on)| on.as_deref() == Some(item));
+    if let Some((tree, _)) = on_item {
+        let held = rigger::worktree::remove_clean_worktree_at(desk, tree).map_err(words)?;
         if !held.is_empty() {
             return Err(held
                 .iter()
@@ -1445,8 +1448,10 @@ fn reap_item(desk: &str, scratch: &str, events: &[Event], item: &str) -> Result<
                 .join(", "));
         }
     } else {
-        let tree = format!("{scratch}/{name}");
-        if std::fs::symlink_metadata(&tree).is_ok() {
+        let there = std::iter::once(format!("{scratch}/{name}"))
+            .chain(trees.into_iter().map(|(tree, _)| tree))
+            .find(|tree| std::fs::symlink_metadata(tree).is_ok());
+        if let Some(tree) = there {
             return Err(format!(
                 "{tree} is there but git has not the item checked out there; git -C {desk} \
                  worktree remove {tree} removes it, refusing in git's words one holding \

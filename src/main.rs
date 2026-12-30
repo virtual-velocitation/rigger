@@ -422,7 +422,9 @@ Once the delete has run it removes the code store's\n                           
 facts memo (a cache reads refill); a refused --derived\n                              \
 removes nothing.\n                              \
 Every other event survives;\n                              \
-composes with --runs (each sheds its own accumulation).\n                              \
+composes with --runs (each sheds its own accumulation);\n                              \
+on a server record the two together are refused and\n                              \
+nothing is done, so give --runs without --derived there.\n                              \
 Refuses while a driver is at work here (a held step\n                              \
 lock, an in-flight spawn's marker inside its wall-clock\n                              \
 bound, or a driver registration's heartbeat inside the\n                              \
@@ -438,7 +440,7 @@ certain no writer is using this store, since forcing\n                          
 past a genuinely live writer is exactly that corruption\n  \
 rigger reset --build-cache  reclaim the SHARED gate build cache (a pure cache,\n                              \
 always safe to cold-rebuild) under the scratch root.\n                              \
-Composes freely with --runs/--derived (each sheds its\n                              \
+Composes with --runs/--derived (each sheds its\n                              \
 own accumulation); reports the exact bytes reclaimed,\n                              \
 or 0 when there was nothing to reclaim. Refuses loudly\n                              \
 - never waiting - while a rigger-launched build still\n                              \

@@ -287,7 +287,9 @@ fn discipline_body(ctx: &DocsContext) -> String {
          free in the file, re-running it is both safe and the way to reclaim that space. The two \
          flags COMPOSE \
          and each sheds its own accumulation: `rigger reset --runs --derived` sheds the dead-run \
-         graph rows, the ended runs' episodes and the derived index in one pass. Both are one-shot maintenance you run \
+         graph rows, the ended runs' episodes and the derived index in one pass; on a server \
+         record the two together are refused and nothing is done, so give `rigger reset --runs` \
+         without `--derived` there. Both are one-shot maintenance you run \
          BETWEEN runs, never against a live one - and `--derived` ENFORCES that itself: the \
          delete leaves revision gaps by design, and a writer whose cursor was built before it \
          ran could reissue a gap and reorder the log, so it refuses, naming what it found, while \
@@ -1314,7 +1316,9 @@ fn render_reset_store_skill(_ctx: &DocsContext) -> String {
              there; one still on the old file is set to it by the same `rigger reset --onto`, which \
              finds nothing left to copy.",
             "- The prunes compose: `rigger reset --runs --derived` sheds both store \
-             accumulations in one pass. `--onto` is given by itself.\n",
+             accumulations in one pass. On a server record the two together are refused and \
+             nothing is done: give `rigger reset --runs` without `--derived` there. `--onto` is \
+             given by itself.\n",
         ],
         "Never touch `events.db`, `graph.db`, or `progress.db` with raw SQL, `rm`, or any \
          tool outside `rigger reset`. The event log is append-only truth: a hand-edit or a \
