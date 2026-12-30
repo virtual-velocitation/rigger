@@ -995,6 +995,89 @@ fn a_listening_is_an_orchestrators_and_of_one_label() {
     assert_eq!(read_run_events(one.shared.path()).len(), before);
 }
 
+/// A CHOICE IS THE CLONE'S, WHEREVER AND BY WHOMEVER IT IS MADE (spec 223): given a clone that has recorded
+/// nothing, when a topic is chosen in its linked worktree and one under it in a folder of it, then a
+/// message both cover is given to its root once; its orchestrator going by another name keeps both
+/// choices, listed under the new name alone; and what was said before it stops is given to it after,
+/// while what is said after is not.
+#[test]
+fn a_choice_is_the_clones_own_whoever_works_there_and_wherever() {
+    let two = Clones::on_one_record(2, 1);
+    let root = two.root(1);
+    let apart = tempfile::tempdir().unwrap();
+    let worktree = linked_worktree(root, apart.path().join("tree"));
+    let folder = root.join("src/deep");
+    std::fs::create_dir_all(&folder).unwrap();
+    let said = |text: &str| {
+        let id = say_about(two.root(0), "engine", &["topic:a/b"], text);
+        two.line(0, "engine", &id, &format!("about topic:a/b | {text}"))
+    };
+    listen(&worktree, "docs", &["topic:a"]);
+    listen(&folder, "docs", &["topic:a/b"]);
+    let both = said("both cover it");
+    assert_eq!(call(root), given(&[both]));
+    assert_eq!(call(&worktree), json!({}), "given once");
+
+    two.records_as(1, "pages");
+    for place in [root, &folder, &worktree] {
+        assert_eq!(
+            listen(place, "whoever asks", &[]),
+            "this clone chose to listen to:\n\
+             - topic:a\n\
+             - topic:a/b\n\
+             its work has it listen to:\n\
+             - to:pages\n\
+             labels named so far, each with the orchestrators that chose it:\n\
+             - topic:a | pages\n\
+             - topic:a/b | pages\n",
+            "{place:?}"
+        );
+    }
+
+    let before = said("before it stops");
+    listen(&folder, "pages", &["--stop", "topic:a"]);
+    listen(root, "pages", &["--stop", "topic:a/b"]);
+    said("after it stops");
+    assert_eq!(call(root), given(&[before]));
+}
+
+/// A CHOICE HOLDS ON A SERVER, AND ACROSS A MOVE ONTO ONE (spec 223): given a clone that chose a label on a
+/// local record, when the record is moved onto a server, then the clone listens to it there, and to one
+/// it chooses there, until it ends each.
+#[test]
+fn a_choice_holds_across_a_move_onto_a_server_and_is_made_and_ended_there() {
+    with_kurrentdb(|conn| {
+        let two = Clones::on_one_record(2, 2);
+        let (engine, docs) = (two.root(0), two.root(1));
+        listen(docs, "docs", &["tag:moved"]);
+        for root in [engine, docs] {
+            let (out, err, ok) = run_rigger(root, &["reset", "--onto", conn]);
+            assert!(ok, "{out}{err}");
+        }
+        listen(docs, "docs", &["tag:there"]);
+        let listed = listen(engine, "engine", &[]);
+        let labels = "labels named so far, each with the orchestrators that chose it:\n\
+                      - tag:moved | docs\n\
+                      - tag:there | docs\n";
+        assert!(listed.ends_with(labels), "{listed}");
+
+        let given_there = || {
+            for label in ["tag:moved", "tag:there", "tag:other"] {
+                say_about(engine, "engine", &[label], label);
+            }
+            let printed = run_rigger_ok(docs, &["say", "--read", "--json"]);
+            let printed: Value = serde_json::from_str(&printed).unwrap();
+            let texts = printed.as_array().unwrap().iter();
+            texts.map(|m| m["text"].clone()).collect::<Vec<_>>()
+        };
+        assert_eq!(given_there(), ["tag:moved", "tag:there"]);
+        listen(docs, "docs", &["--stop", "tag:moved"]);
+        assert_eq!(given_there(), ["tag:there"]);
+        listen(docs, "docs", &["--stop", "tag:there"]);
+        assert_eq!(given_there(), [""; 0]);
+    });
+}
+
 /// ON A SERVER, AND ACROSS A MOVE ONTO ONE: given a clone on a local record that was given one message
 /// and not the next, when its record is moved onto a server, then its next tool call there is given
 /// the second alone, and once; and what it then says there reaches the clone that sent those.
