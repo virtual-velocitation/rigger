@@ -30,19 +30,18 @@ use runscope::{superseded_edge_boundary, superseded_graph_nodes};
 /// [`reset_modes`]'s existing refusal exactly as before this menu existed, so that refusal and
 /// its tests are untouched.
 ///
-/// PRECHECKS FIRST, and exactly what they promise. The flags are parsed, and the scratch root,
-/// registry and instant the modes read are resolved once ([`ResetEnv`], fail-closed) BEFORE the
-/// first prune runs when a selected mode reads them ([`ResetModes::reads_env`]), so a composed
+/// PRECHECKS FIRST, and exactly what they promise. The flags are parsed, `--runs` given with
+/// `--derived` on a server-backed record is refused ([`derived_backend_refusal`]), and the scratch
+/// root, registry and instant the modes read are resolved once ([`ResetEnv`], fail-closed) BEFORE
+/// the first prune runs when a selected mode reads them ([`ResetModes::reads_env`]), so a composed
 /// invocation never starts work an environment it cannot resolve would stop. A mode that reads none
 /// of that environment (`--scratch-orphans`, and `--derived --force-live`, whose override skips the
 /// live-writer guard entirely) never resolves it, so selected without a mode that reads it, it is
-/// never failed by what it does not read. The `--derived` backend refusal is the one precheck that
-/// follows its sibling modes, by design: it is settled inside `--derived`'s own block, after
-/// `--runs`, `--build-cache` and `--scratch-orphans` have run, because a sibling mode with no
-/// backend dependency of its own is never dropped by it (spec 77, criterion 4) - so `reset --runs
-/// --derived` on a server-backed project prunes the graph, reports it, and then refuses the
-/// compaction. Each mode's own prune is atomic (one transaction over one file), and the modes run
-/// in order: if a prune fails on a genuine IO or lock fault after an earlier one committed, the
+/// never failed by what it does not read. Without `--runs`, the `--derived` backend refusal is
+/// settled inside `--derived`'s own block, after `--build-cache` and `--scratch-orphans` have run,
+/// because a sibling mode with no backend dependency of its own is never dropped by it (spec 77,
+/// criterion 4). Each mode's own prune is atomic (one transaction over one file), and the modes
+/// run in order: if a prune fails on a genuine IO or lock fault after an earlier one committed, the
 /// earlier prune HAS happened and is reported on stdout above the error. `--runs` also removes
 /// files besides pruning its graph (what a session's keeper left running, a rebuild's stale pruned
 /// copy, a relaunched driver's output, an item its done run landed with its tree, and an empty
@@ -74,6 +73,11 @@ pub(crate) fn cmd_reset(args: &[String]) -> Res {
         true => IfMoved::Refuse,
         false => IfMoved::Say,
     })?;
+    // `--runs` prunes on any backend, so beside a `--derived` this record cannot take, the whole
+    // reset is refused before anything changes.
+    if modes.runs && modes.derived && !selection.is_sqlite() {
+        return Err(derived_backend_refusal().into());
+    }
     // Resolved here, before the identity migration and the first prune, when a selected mode
     // reads it; every reading mode below then takes this one resolution.
     let mut env = None;
@@ -116,20 +120,10 @@ pub(crate) fn cmd_reset(args: &[String]) -> Res {
         // Decided up front, before deleting: deleting rows and reclaiming the file are mechanics
         // of the embedded log, not interface operations, so `--derived` names the backend it needs
         // rather than quietly doing nothing on one the delete does not run on.
-        // Checked HERE (inside this mode's own block), not as an early top-level return
-        // before `--runs`/`--build-cache` even run - both those modes complete regardless
-        // of what `--derived` decides, matching the SAME "each mode sheds only its own
-        // accumulation, and an earlier prune's completion is reported before a later
-        // refusal" honesty the live-writer guard just below already commits to.
+        // With `--runs` it was refused above. Checked HERE otherwise, so `--build-cache` and
+        // `--scratch-orphans` complete whatever `--derived` decides.
         if !selection.is_sqlite() {
-            return Err(format!(
-                "reset --derived: the delete removes rows of the event log and vacuums the \
-                 file, which is a mechanic of the embedded {RIGGER_DIR}/events.db store; this \
-                 project is configured for the server-backed store, where the delete does not \
-                 run. Re-run it against a project on the sqlite backend. Refusing rather than \
-                 reporting a delete that did not happen."
-            )
-            .into());
+            return Err(derived_backend_refusal().into());
         }
         // THE DELETE REFUSES LIVE WRITERS (spec 71, criterion 2): `--derived` leaves revision
         // gaps by design, and a writer built before this delete ran can reissue one of those
@@ -154,6 +148,17 @@ pub(crate) fn cmd_reset(args: &[String]) -> Res {
         }
     }
     Ok(())
+}
+
+/// What `--derived` says of a record the delete does not run on.
+fn derived_backend_refusal() -> String {
+    format!(
+        "reset --derived: the delete removes rows of the event log and vacuums the \
+         file, which is a mechanic of the embedded {RIGGER_DIR}/events.db store; this \
+         project is configured for the server-backed store, where the delete does not \
+         run. Re-run it against a project on the sqlite backend. Refusing rather than \
+         reporting a delete that did not happen."
+    )
 }
 
 /// What `rigger reset`'s modes and `rigger setup`'s new rebuild read from outside the store:
@@ -1330,9 +1335,10 @@ fn landed_units(
 /// checkout are not one path (a store below its repository's top, or in a linked worktree), and
 /// then says one line why when an item exists. Otherwise it re-reads the whole run stream from
 /// `store`, so a unit [`close_landed_units`] just closed counts, and reaps over the main checkout
-/// and the scratch root its runs write under ([`marker_root`] of the top-level); only there, with
-/// or without an item, is a `rigger-item-` directory no item names judged (spec 169). The items are
-/// this clone's repository's, so the records of another clone's runs are left out of what judges them
+/// and the scratch root this process resolves ([`marker_root`] of the top-level); only there, with
+/// or without an item, is a `rigger-item-` directory no item names judged (spec 169), while an
+/// item's tree is found under whatever root its run kept it (spec 224). The items are this clone's
+/// repository's, so the records of another clone's runs are left out of what judges them
 /// ([`runscope::stamp::is_from`], spec 215).
 fn reap_project_items(
     loc: &StoreLocation,
@@ -1385,23 +1391,25 @@ fn reap_project_items(
 
 /// THE REAP (spec 163): every item branch of `desk`, the main checkout, in name order, is deleted
 /// when its last run is done on the base that run recorded ([`item_landed`], over `events`, this
-/// clone's runs' part of the run stream), with its tree under `scratch` when git has the item
-/// checked out there, clean and held by no process ([`rigger::worktree::remove_clean_worktree_at`]). Its last step
-/// judges each `rigger-item-` directory under `scratch` that none of those items names
-/// ([`name_unnamed_item_dirs`], spec 169). `say` takes git's words alone when the items cannot
-/// be read, and nothing is judged then; every other line names an item, a `rigger-item-`
-/// directory no item names or the path in one that a read or a removal failed on, the scratch
+/// clone's runs' part of the run stream), with its tree, under `scratch` or any other root its run
+/// kept it (spec 224), when that is clean and held by no process
+/// ([`rigger::worktree::remove_clean_worktree_at`]). Its last step judges each `rigger-item-`
+/// directory under `scratch` that no item it kept names ([`name_unnamed_item_dirs`], spec 169), so
+/// a leftover at the name of an item just deleted is judged too. `say` takes git's words alone when
+/// the items cannot be read, and nothing is judged then; every other line names an item, a
+/// `rigger-item-` directory no item names or the path in one that a read or a removal failed on, the scratch
 /// root a walk failed on, an entry whose type could not be read, or the desk whose worktree list
 /// git refused, and what was done or why. With no item the reap names only the unnamed
 /// directories. It deletes no unit branch, makes no tree, reaps no process, forces nothing and
 /// writes no event.
 fn reap_items(desk: &str, scratch: &str, events: &[Event], mut say: impl FnMut(String)) {
-    let items = match rigger::worktree::item_branches(desk) {
+    let mut items = match rigger::worktree::item_branches(desk) {
         Ok(items) => items,
         Err(e) => return say(e.to_string()),
     };
-    for item in &items {
-        say(match reap_item(desk, scratch, events, item) {
+    items.retain(|item| {
+        let reaped = reap_item(desk, scratch, events, item);
+        say(match &reaped {
             Ok(tip) => format!(
                 "deleted the item {item} at {tip}; its tree, if it had one, went with any file \
                  git ignores in it; git branch {item} {tip} restores it until git prunes the \
@@ -1410,39 +1418,42 @@ fn reap_items(desk: &str, scratch: &str, events: &[Event], mut say: impl FnMut(S
             ),
             Err(why) => format!("kept the item {item}: {why}"),
         });
-    }
+        reaped.is_err()
+    });
     name_unnamed_item_dirs(desk, scratch, &items, say);
 }
 
-/// One item of [`reap_items`]: its judged tip once its tree, if git has it checked out at
-/// `<scratch>/<item_tree_name>`, and its branch are gone, or why it is kept.
+/// One item of [`reap_items`]: its judged tip once its tree and its branch are gone, or why it is
+/// kept. Its tree is the one git lists with the item checked out in a directory named
+/// [`item_tree_name`](rigger::spawn::item_tree_name), under whatever scratch root its run was
+/// started with; a tree of any other name on the item is a person's and is never touched, git then
+/// refusing the branch. With no such tree, anything at that name under `scratch` keeps the item.
 fn reap_item(desk: &str, scratch: &str, events: &[Event], item: &str) -> Result<String, String> {
     let tip = item_landed(desk, item, events)?;
-    let tree = format!("{scratch}/{}", rigger::spawn::item_tree_name(desk, item));
+    let name = rigger::spawn::item_tree_name(desk, item);
     let words = |e: rigger::worktree::Error| e.to_string();
-    match rigger::worktree::registered_branch_at(desk, &tree).map_err(words)? {
-        Some(branch) if branch == item => {
-            let held = rigger::worktree::remove_clean_worktree_at(desk, &tree).map_err(words)?;
-            if !held.is_empty() {
-                return Err(held
-                    .iter()
-                    .map(|&pid| {
-                        let command = rigger::os_process::command(pid);
-                        format!("its tree {tree} is held by process {pid} ({command})")
-                    })
-                    .collect::<Vec<_>>()
-                    .join(", "));
-            }
+    if let Some(tree) = rigger::worktree::registered_tree_named(desk, item, &name).map_err(words)? {
+        let held = rigger::worktree::remove_clean_worktree_at(desk, &tree).map_err(words)?;
+        if !held.is_empty() {
+            return Err(held
+                .iter()
+                .map(|&pid| {
+                    let command = rigger::os_process::command(pid);
+                    format!("its tree {tree} is held by process {pid} ({command})")
+                })
+                .collect::<Vec<_>>()
+                .join(", "));
         }
-        _ if std::fs::symlink_metadata(&tree).is_ok() => {
+    } else {
+        let tree = format!("{scratch}/{name}");
+        if std::fs::symlink_metadata(&tree).is_ok() {
             return Err(format!(
                 "{tree} is there but git has not the item checked out there; git -C {desk} \
                  worktree remove {tree} removes it, refusing in git's words one holding \
                  uncommitted work, and where git answers '{tree}' is not a working tree, rm -r \
                  {tree} removes it once nothing in it is wanted"
-            ))
+            ));
         }
-        _ => {}
     }
     rigger::worktree::delete_branch_at(desk, item, &tip).map_err(words)?;
     Ok(tip)
@@ -1450,7 +1461,7 @@ fn reap_item(desk: &str, scratch: &str, events: &[Event], item: &str) -> Result<
 
 /// THE UNNAMED DIRECTORIES (spec 169), [`reap_items`]' last step: each directory directly under
 /// `scratch` whose name starts with [`ITEM_TREE_PREFIX`](rigger::spawn::ITEM_TREE_PREFIX) and
-/// that none of `items`, the items the reap listed for `desk`, names
+/// that none of `items`, the items of `desk` the reap kept, names
 /// ([`item_tree_name`](rigger::spawn::item_tree_name)) is judged, in name order, and `say` takes
 /// one line for it. A link, a file, a directory an item names and any other name are passed
 /// over.
@@ -2854,14 +2865,16 @@ mod tests {
     /// THE REAP (spec 163): an item is deleted, with its clean, unheld tree, only when its run
     /// reads done on its base; each other arm keeps it, saying why in one line - git's words
     /// re-asked where git refused - and leaves its tree, its branch and any process holding the
-    /// tree as they were. Its last step names the unnamed directories (spec 169): with no item
+    /// tree as they were. The item's tree is found under whatever root its run kept it (spec 224), so
+    /// each arm that has one answers the same under another scratch root as under the one the reap
+    /// is handed. Its last step names the unnamed directories (spec 169): with no item
     /// it removes an empty `rigger-item-` directory, named, and where the items cannot be read
     /// it says git's words alone and the directory stays.
     #[test]
     fn reap_items_deletes_a_landed_item_with_its_tree_and_keeps_every_other_saying_why() {
         use crate::test_support::{
-            git_answer, git_ok, item_deleted_line, item_kept_line, item_run,
-            unnamed_dir_removed_line, waiting_shell, OwnedChild,
+            git_answer, git_ok, item_deleted_line, item_kept_line, item_run, unnamed_dir_kept_line,
+            unnamed_dir_removed_line, waiting_shell, OwnedChild, GIT_LISTS_NO_TREE,
         };
         #[derive(Clone, Copy, PartialEq)]
         enum Case {
@@ -2871,43 +2884,84 @@ mod tests {
             RegistryUnreadable,
             TreeHeld,
             TreeDirty,
+            TreeLocked,
+            TreeGone,
+            LeftoverAtTheName,
             PlainDirAtTheName,
             OtherBranchAtTheName,
             BranchHeldElsewhere,
             LandedWithItsTree,
             LandedWithNoTree,
         }
+        /// The scratch root a row's item tree is under.
+        #[derive(Clone, Copy, PartialEq)]
+        enum Root {
+            /// The one the reap is handed.
+            Handed,
+            /// Another, the one the item's run was started with.
+            Another,
+        }
+        use Root::{Another, Handed};
         let rows = [
-            ("a desk holding no repository", Case::NoRepository),
-            ("a repository with no item", Case::NoItem),
-            ("an item no run names", Case::NoRunNamesIt),
+            ("a desk holding no repository", Case::NoRepository, Handed),
+            ("a repository with no item", Case::NoItem, Handed),
+            ("an item no run names", Case::NoRunNamesIt, Handed),
+            ("a tree a process holds", Case::TreeHeld, Handed),
+            ("a tree a process holds", Case::TreeHeld, Another),
+            ("a tree with an untracked file", Case::TreeDirty, Handed),
+            ("a tree with an untracked file", Case::TreeDirty, Another),
+            ("a locked tree", Case::TreeLocked, Handed),
+            ("a locked tree", Case::TreeLocked, Another),
+            ("a tree gone from disk", Case::TreeGone, Handed),
+            ("a tree gone from disk", Case::TreeGone, Another),
             (
-                "a worktree registry git cannot read",
-                Case::RegistryUnreadable,
-            ),
-            ("a landed item whose tree a process holds", Case::TreeHeld),
-            (
-                "a landed item whose tree holds an untracked file",
-                Case::TreeDirty,
+                "a tree, and a leftover at its name under the root the reap is handed",
+                Case::LeftoverAtTheName,
+                Another,
             ),
             (
                 "a plain directory at the item's tree name",
                 Case::PlainDirAtTheName,
+                Handed,
             ),
             (
                 "another branch's tree at the item's tree name",
                 Case::OtherBranchAtTheName,
+                Handed,
             ),
             (
-                "a landed item a tree elsewhere has checked out",
+                "a landed item a tree of another name has checked out",
                 Case::BranchHeldElsewhere,
+                Handed,
             ),
-            ("a landed item with its tree", Case::LandedWithItsTree),
-            ("a landed item with no tree", Case::LandedWithNoTree),
+            (
+                "a landed item with its tree",
+                Case::LandedWithItsTree,
+                Handed,
+            ),
+            (
+                "a landed item with its tree",
+                Case::LandedWithItsTree,
+                Another,
+            ),
+            ("a landed item with no tree", Case::LandedWithNoTree, Handed),
+            (
+                "a worktree registry git cannot read",
+                Case::RegistryUnreadable,
+                Handed,
+            ),
         ];
         let item = "rigger/item/x";
-        for (row, case) in rows {
-            let (_repo, repo_desk, _scratch, root, tree, tip) = item_repo();
+        for (row, case, under) in rows {
+            let (_repo, repo_desk, _scratch, root, handed_tree, tip) = item_repo();
+            let another = tempfile::tempdir().unwrap();
+            let (row, tree) = match under {
+                Handed => (row.to_string(), handed_tree.clone()),
+                Another => (
+                    format!("{row}, under another scratch root"),
+                    handed_tree.replace(&root, &crate::test_support::physical(another.path())),
+                ),
+            };
             let plain = tempfile::tempdir().unwrap();
             let desk = match case {
                 Case::NoRepository => plain.path().to_str().unwrap().to_string(),
@@ -2918,9 +2972,16 @@ mod tests {
                 _ => "specs/x.md",
             };
             let events = item_run("r1", spec, "main", true);
-            // An empty directory with the item-tree prefix that no item names.
-            let unnamed = format!("{root}/rigger-item-unnamed");
-            if matches!(case, Case::NoRepository | Case::NoItem) {
+            // A directory with the item-tree prefix that no item names, empty but where it is the
+            // leftover at the name of an item the reap deletes.
+            let unnamed = match case {
+                Case::LeftoverAtTheName => handed_tree,
+                _ => format!("{root}/rigger-item-unnamed"),
+            };
+            if matches!(
+                case,
+                Case::NoRepository | Case::NoItem | Case::LeftoverAtTheName
+            ) {
                 std::fs::create_dir(&unnamed).unwrap();
             }
             let mut child = None;
@@ -2931,7 +2992,12 @@ mod tests {
                 Case::RegistryUnreadable => {
                     git_ok(&desk, &["config", "worktree.guessRemote", "garbage"]);
                 }
-                Case::TreeHeld | Case::TreeDirty | Case::LandedWithItsTree => {
+                Case::TreeHeld
+                | Case::TreeDirty
+                | Case::TreeLocked
+                | Case::TreeGone
+                | Case::LeftoverAtTheName
+                | Case::LandedWithItsTree => {
                     git_ok(&desk, &["worktree", "add", "-q", &tree, item]);
                 }
                 Case::PlainDirAtTheName => std::fs::create_dir(&tree).unwrap(),
@@ -2957,6 +3023,13 @@ mod tests {
                         "{row}: the child holds the tree"
                     );
                     child = Some(held);
+                }
+                Case::TreeLocked => {
+                    git_ok(&desk, &["worktree", "lock", &tree]);
+                }
+                Case::TreeGone => std::fs::remove_dir_all(&tree).unwrap(),
+                Case::LeftoverAtTheName => {
+                    std::fs::write(format!("{unnamed}/left.txt"), "left\n").unwrap()
                 }
                 _ => {}
             }
@@ -3006,7 +3079,7 @@ mod tests {
                 ),
                 Case::RegistryUnreadable => (
                     kept(
-                        rigger::worktree::registered_branch_at(&desk, &tree)
+                        rigger::worktree::checked_out_branches(&desk)
                             .unwrap_err()
                             .to_string(),
                     ),
@@ -3026,7 +3099,7 @@ mod tests {
                     Some(true),
                     false,
                 ),
-                Case::TreeDirty => (
+                Case::TreeDirty | Case::TreeLocked => (
                     kept(
                         rigger::worktree::remove_clean_worktree_at(&desk, &tree)
                             .unwrap_err()
@@ -3051,7 +3124,17 @@ mod tests {
                     None,
                     false,
                 ),
-                Case::LandedWithItsTree | Case::LandedWithNoTree => (
+                Case::LeftoverAtTheName => (
+                    vec![
+                        item_deleted_line(item, &tip),
+                        unnamed_dir_kept_line(&unnamed, GIT_LISTS_NO_TREE),
+                    ],
+                    false,
+                    false,
+                    None,
+                    true,
+                ),
+                Case::LandedWithItsTree | Case::LandedWithNoTree | Case::TreeGone => (
                     vec![item_deleted_line(item, &tip)],
                     false,
                     false,
