@@ -20,7 +20,7 @@ use common::repo::hook_words;
 
 use std::io::{BufRead, Read};
 use std::net::TcpListener;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::mpsc::{channel, Receiver};
 use std::time::Duration;
@@ -518,6 +518,52 @@ fn a_move_onto_a_server_gives_no_message_twice_and_loses_none() {
     });
 }
 
+/// The files of the local record of `root`.
+fn record_files(root: &Path) -> Vec<PathBuf> {
+    let files = std::fs::read_dir(root.join(".rigger")).unwrap();
+    let files = files.map(|file| file.unwrap().path());
+    let is_the_records = |file: &PathBuf| {
+        let name = file.file_name().unwrap().to_string_lossy();
+        name.starts_with("events.db")
+    };
+    files.filter(is_the_records).collect()
+}
+
+/// Copy the local record of `from` to `to`, in place of any that stands there.
+fn copy_record(from: &Path, to: &Path) {
+    for file in record_files(to) {
+        std::fs::remove_file(file).unwrap();
+    }
+    for file in record_files(from) {
+        let copy = to.join(".rigger").join(file.file_name().unwrap());
+        std::fs::copy(file, copy).unwrap();
+    }
+}
+
+/// A RECORD PUT BACK TO AN EARLIER COPY: given a clone that was given messages sent after its record was
+/// copied, when that copy is put back under the same name and something more is said, then a watch
+/// there prints it and the next tool call is given it, though it stands where the clone had read
+/// already; and neither tells again what the clone was given before.
+#[test]
+fn what_is_said_on_a_record_put_back_is_given_and_nothing_twice() {
+    let two = Clones::on_one_record(2, 2);
+    let (engine, console) = (two.root(0), two.root(1));
+    let said = |text| two.line(0, "engine", &say(engine, "engine", text), text);
+    let one = said("one");
+    assert_eq!(call(console), given(&[one]));
+    let kept = temp_rigger_project();
+    copy_record(two.shared.path(), kept.path());
+    let since = ["two", "three"].map(said);
+    assert_eq!(call(console), given(&since));
+
+    copy_record(kept.path(), two.shared.path());
+    let four = said("four");
+    let once = run_rigger_ok(console, &["watch", "--once"]);
+    assert_eq!(once, format!("{four}\n"));
+    assert_eq!(call(console), given(&[four]));
+    assert_eq!(call(console), json!({}), "given once");
+}
+
 /// THE BELL FOLLOWS THE RECORD: given a watch that printed a message no session was given, when its
 /// clone is set to another file that holds the same record, then the watch goes on from there: it
 /// prints what is said there next, and not again what it had printed, also where what the clone was
@@ -539,13 +585,7 @@ fn a_watch_goes_on_where_the_record_changes(unread_at_first: bool) {
 
     let moved = temp_rigger_project();
     pin_identity(moved.path(), "one-project");
-    for file in std::fs::read_dir(two.shared.path().join(".rigger")).unwrap() {
-        let file = file.unwrap();
-        if file.file_name().to_string_lossy().starts_with("events.db") {
-            let copy = moved.path().join(".rigger").join(file.file_name());
-            std::fs::copy(file.path(), copy).unwrap();
-        }
-    }
+    copy_record(two.shared.path(), moved.path());
     two.shared = moved;
     let record = rigger_file(two.shared.path(), "events.db");
     let progress = rigger_file(two.root(1), "progress.db");
