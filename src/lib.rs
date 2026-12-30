@@ -95,6 +95,7 @@ pub use rigger_domain::gate_channel;
 #[cfg(any(feature = "store", not(feature = "core")))]
 pub use rigger_domain::hold_probe;
 pub use rigger_domain::instructions;
+pub use rigger_domain::labels;
 pub use rigger_domain::ledger;
 #[cfg(any(feature = "store", not(feature = "core")))]
 pub use rigger_domain::messages;

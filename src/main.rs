@@ -293,8 +293,8 @@ and response. --once prints standing\n                              \
 anomalies and exits (cron/CI); default streams (poll every\n                              \
 180s, dedup'd) and never talks to the driver - it works\n                              \
 with the driver dead. It also prints each message another\n                              \
-orchestrator sends with `rigger say`, within seconds, and\n                              \
-as it starts those no session here was given yet\n  \
+orchestrator sends this clone with `rigger say`, within\n                              \
+seconds, and as it starts those no session here was given\n  \
 rigger ground <query> [k]   print up to k (default 8) repo references the project's\n                              \
 configured grounder finds for <query>, as `file:line: text`\n  \
 rigger emit <type> <json>   append {type, data:<json>} to the event store and fold\n                              \
@@ -337,12 +337,19 @@ obligation overdue, never a question\n                              \
 (defaults.obligation_age_bound in\n                              \
 .rigger/workflow.yml); with no store, `nothing owed`\n                              \
 alone\n  \
-rigger say \"<text>\"         tell the orchestrators of the project's other clones\n                              \
+rigger say [--about <label>]... \"<text>\"\n                              \
+tell the orchestrators of the project's other clones\n                              \
 something: <text> is recorded for each clone that has\n                              \
-recorded on the project, but this one. A session there\n                              \
-set up by `rigger setup` is given it once, at its next\n                              \
-tool call, and a running `rigger watch` there prints it.\n                              \
-An agent of a run sends none\n            \
+recorded on the project, but this one. With --about,\n                              \
+given once for each label, it is for those of them alone\n                              \
+that listen to one of the labels: to:<orchestrator>,\n                              \
+run:<id>, spec:<number>, file:<path>, topic:<path> or\n                              \
+tag:<word>. A clone listens to its orchestrator's name,\n                              \
+its live run, that run's spec and the files its pieces at\n                              \
+work name. A session of a clone it is for, set up by\n                              \
+`rigger setup`, is given it once, at its next tool call,\n                              \
+and a running `rigger watch` there prints it. An agent of\n                              \
+a run sends none\n            \
 [--read [--json]]         instead print what the others said that no session\n                              \
 of this clone was given yet, and mark it given: how a\n                              \
 session whose host runs no `rigger hook tell` gets it.\n                              \

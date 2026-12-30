@@ -48,6 +48,8 @@ pub mod ingest;
 /// same-named file is never layered itself. It also holds the seat's built-in list, resolved by
 /// the same rule, which reaches no spawn.
 pub mod instructions;
+/// What a message is about and what a clone listens to (spec 223): see that module's own doc.
+pub mod labels;
 pub mod ledger;
 /// The combined lookup interface: the `Lookup` trait one call answers graph, text and prose through.
 #[cfg(any(feature = "store", not(feature = "core")))]

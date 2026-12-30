@@ -1,0 +1,214 @@
+//! LABELS (spec 223): what a message says it is about, and what a clone listens to. A [`Label`] is
+//! written `<kind>:<value>`, of one of six kinds, and is read here alone; [`Label::meets`] is the one
+//! rule by which what a message is about is what a clone listens to.
+
+use std::fmt;
+use std::path::Path;
+use std::str::FromStr;
+
+use serde::{Deserialize, Serialize};
+
+use crate::contextgraph::query::referenced_id;
+
+/// What a label names, in the order a message's labels are shown.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Kind {
+    /// A path whose parts narrow it.
+    Topic,
+    Tag,
+    File,
+    /// A spec's number.
+    Spec,
+    Run,
+    /// An orchestrator's name.
+    To,
+}
+
+/// Each kind and the word a label spells it with.
+const KINDS: [(Kind, &str); 6] = [
+    (Kind::Topic, "topic"),
+    (Kind::Tag, "tag"),
+    (Kind::File, "file"),
+    (Kind::Spec, "spec"),
+    (Kind::Run, "run"),
+    (Kind::To, "to"),
+];
+
+/// One label. Two that name one thing are equal: a spec by its number however many zeros lead it, and
+/// a file whichever of its lines is cited.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(try_from = "String", into = "String")]
+pub struct Label {
+    kind: Kind,
+    value: String,
+}
+
+impl Label {
+    pub fn new(kind: Kind, value: &str) -> Self {
+        let value = match kind {
+            Kind::File => referenced_id(value),
+            Kind::Spec => spec_name(value),
+            _ => value,
+        };
+        Label {
+            kind,
+            value: value.to_string(),
+        }
+    }
+
+    /// The label of the spec whose file is at `path`, `None` for a path that names no file, as a run of
+    /// no spec has.
+    pub fn of_spec(path: &str) -> Option<Self> {
+        let stem = Path::new(path).file_stem()?.to_str()?;
+        Some(Label::new(Kind::Spec, stem))
+    }
+
+    /// Whether a message about this label is one for who listens to `listening`: to the label itself, or,
+    /// for a topic, to one it lies under.
+    pub fn meets(&self, listening: &Label) -> bool {
+        let is_under = || {
+            let below = self.value.strip_prefix(&listening.value);
+            self.kind == Kind::Topic && below.is_some_and(|below| below.starts_with('/'))
+        };
+        self.kind == listening.kind && (self.value == listening.value || is_under())
+    }
+}
+
+/// What a spec is called in a label: the number `stem`, its file's name without the extension, starts
+/// with, or that name whole where it starts with none.
+fn spec_name(stem: &str) -> &str {
+    let after = stem.trim_start_matches(|c: char| c.is_ascii_digit());
+    let number = &stem[..stem.len() - after.len()];
+    match number.trim_start_matches('0') {
+        "" if number.is_empty() => stem,
+        "" => "0",
+        number => number,
+    }
+}
+
+impl FromStr for Label {
+    type Err = String;
+
+    /// `text` as a label, or why it is none: its kind is none of the six, its value is blank or holds a
+    /// character no line shows, or it is a topic with an empty part.
+    fn from_str(text: &str) -> Result<Self, String> {
+        let read = || {
+            let (word, value) = text.split_once(':')?;
+            let (kind, _) = KINDS.into_iter().find(|(_, spelled)| *spelled == word)?;
+            let value = value.trim();
+            let is_whole = kind != Kind::Topic || value.split('/').all(|part| !part.is_empty());
+            let is_one = !value.is_empty() && !value.contains(char::is_control) && is_whole;
+            is_one.then(|| Label::new(kind, value))
+        };
+        read().ok_or_else(|| {
+            let kinds = KINDS.map(|(_, word)| word).join(", ");
+            format!("{text:?} is no label: one is `<kind>:<value>`, its kind one of {kinds}")
+        })
+    }
+}
+
+impl TryFrom<String> for Label {
+    type Error = String;
+
+    fn try_from(text: String) -> Result<Self, String> {
+        text.parse()
+    }
+}
+
+impl From<Label> for String {
+    fn from(label: Label) -> Self {
+        label.to_string()
+    }
+}
+
+impl fmt::Display for Label {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let spelled = KINDS.iter().find(|(kind, _)| *kind == self.kind);
+        write!(f, "{}:{}", spelled.map_or("", |(_, word)| word), self.value)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A label reads as it is written, a spec's by its number and a file's without the lines cited; and
+    /// what names none of the six kinds or nothing of one is refused, naming them all.
+    #[test]
+    fn a_label_is_a_kind_and_a_value() {
+        for (text, shown) in [
+            ("topic:release/notes", "topic:release/notes"),
+            ("tag: a tag ", "tag:a tag"),
+            ("file:src/a.rs", "file:src/a.rs"),
+            ("file:src/a.rs:12-20", "file:src/a.rs"),
+            ("spec:223", "spec:223"),
+            ("spec:0042", "spec:42"),
+            ("spec:000", "spec:0"),
+            ("spec:223-a-message", "spec:223"),
+            ("spec:the-page", "spec:the-page"),
+            ("run:a-1", "run:a-1"),
+            ("to:C:/a", "to:C:/a"),
+        ] {
+            let label: Label = text.parse().unwrap();
+            assert_eq!(label.to_string(), shown, "{text}");
+            assert_eq!(shown.parse(), Ok(label), "{text}");
+        }
+        for text in [
+            "",
+            "release",
+            ":a",
+            "Tag:a",
+            "kind:a",
+            "tag:",
+            "tag: ",
+            "tag:a\nb",
+            "topic:/a",
+            "topic:a/",
+            "topic:a//b",
+        ] {
+            let why = format!(
+                "{text:?} is no label: one is `<kind>:<value>`, its kind one of topic, tag, file, \
+                 spec, run, to"
+            );
+            assert_eq!(text.parse::<Label>(), Err(why));
+        }
+    }
+
+    /// The spec of a run is named by its file: its number, else its name; and no path names none.
+    #[test]
+    fn a_specs_label_is_the_number_its_file_starts_with() {
+        for (path, label) in [
+            ("specs/223-a-message.md", Some("spec:223")),
+            ("specs/042.md", Some("spec:42")),
+            ("specs/v1.2-plan.md", Some("spec:v1.2-plan")),
+            ("", None),
+        ] {
+            let of_spec = Label::of_spec(path).map(String::from);
+            assert_eq!(of_spec.as_deref(), label, "{path}");
+        }
+    }
+
+    /// THE ONE RULE: a label meets itself alone, and a topic every topic it lies under too, by whole
+    /// parts; none meets one of another kind.
+    #[test]
+    fn a_topic_meets_each_topic_it_lies_under_and_any_other_label_itself_alone() {
+        for (about, listening, meets) in [
+            ("topic:release/notes", "topic:release/notes", true),
+            ("topic:release/notes/en", "topic:release", true),
+            ("topic:release/notes", "topic:release", true),
+            ("topic:release", "topic:release/notes", false),
+            ("topic:released", "topic:release", false),
+            ("topic:a/release", "topic:release", false),
+            ("tag:release", "topic:release", false),
+            ("topic:release/notes", "tag:release", false),
+            ("tag:release/notes", "tag:release", false),
+            ("file:src/a.rs", "file:src", false),
+            ("spec:022", "spec:22", true),
+            ("to:docs", "to:docs", true),
+            ("to:docs", "to:doc", false),
+        ] {
+            let [about, listening] = [about, listening].map(|text| text.parse::<Label>().unwrap());
+            assert_eq!(about.meets(&listening), meets, "{about} {listening}");
+        }
+    }
+}

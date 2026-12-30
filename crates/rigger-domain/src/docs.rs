@@ -397,10 +397,17 @@ fn discipline_body(ctx: &DocsContext) -> String {
         s,
         "Where several clones share a record, `rigger say \"<text>\"`, run in your clone, tells the \
          orchestrators of the others something: what you hold, what you are about to land, what \
-         you need. It goes to every other clone that has recorded on the project by then, so say \
-         in its words whom it is for; nobody is told who heard it. In each of those clones a \
+         you need. As it stands it goes to every other clone that has recorded on the project by \
+         then, so say what it is about with `--about <label>`, given once for each label: it then \
+         goes only to the clones that listen to one of them as it is sent. A label is `to:` and an \
+         orchestrator's name, `run:` and a run's id, `spec:` and a spec's number, `file:` and a \
+         path, `topic:` and a path whose parts narrow it, or `tag:` and a word. With nothing asked \
+         of it a clone listens to the name its orchestrator carries, to its live run, to that run's \
+         spec and to each file the criteria of its started, unlanded pieces name; so far no clone \
+         listens to a topic or a tag. Nobody is told who heard it, and `rigger peers` lists it in \
+         every clone. In each clone it goes to a \
          session set up by `rigger setup` is given it at its next tool call, once, or with \
-         none open, the next session is; it comes as one line with an id, and `rigger graph \
+         none open, the next session is; it comes as one line with an id and its labels, and `rigger graph \
          --show <id>` reads a longer one whole. A session whose host does not run that hook asks \
          with `rigger say --read`, or `rigger say --read --json`, which prints what the clone was \
          not given yet and marks it given. Keep `rigger watch` running: it prints each message \
@@ -1657,7 +1664,7 @@ fn render_watch_a_run_skill(ctx: &DocsContext) -> String {
                  `defaults.obligation_age_bound`, and its response: {}. And it prints an `{}` \
                  line for every question open about the run's spec, whatever run asked it, again \
                  when it is restated, claimed on or an \"I don't know\" is said to it, and its response: \
-                 {}. And it prints each message the orchestrator of another clone sends with \
+                 {}. And it prints each message the orchestrator of another clone sends this one with \
                  `rigger say`, within seconds of its being sent, whatever the interval. The manual look above is the FALLBACK for when nothing is armed, exercised at least once per \
                  remediation cycle even while `rigger watch` is running.\n",
                 ctx.watch_poll_interval_secs,

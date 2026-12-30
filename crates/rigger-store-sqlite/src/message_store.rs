@@ -1,13 +1,17 @@
 //! The store half of [`rigger_domain::messages`] (spec 216): [`say`] sends a message on the project's
-//! record, and [`take`] answers the messages a clone was not given yet and marks them given. What a
+//! record, one with labels to the clones that listen to what it is about as it lands (spec 223), and
+//! [`take`] answers the messages a clone was not given yet and marks them given. What a
 //! clone was given is its own to know, so the mark is kept in the clone's progress store, on a stream
 //! of its own ([`GIVEN`]), and never on the project's record. Every look for messages costs the last one
 //! read and those sent since ([`EventStore::read_group`]), never the record.
 
-use std::collections::{BTreeSet, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 
-use rigger_domain::messages::{message, sent, Message, GROUP};
-use rigger_domain::run::stamp::{clone_of, owned, CloneId};
+use rigger_domain::labels::Label;
+use rigger_domain::messages::{message, note, sent, Message, Named, GROUP};
+use rigger_domain::run::read::read_listening;
+use rigger_domain::run::stamp::CloneId;
+use rigger_process::host::clone_is_gone;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 
@@ -20,22 +24,28 @@ use crate::run::STREAM;
 /// How many records [`say`] holds at once while it reads who has recorded.
 const BATCH: usize = 500;
 
-/// SEND `text` to every clone that has recorded on the project: the id of the message. The clones are
+/// SEND `text`, about the labels `about`, to each clone that listens to one of them, or with none to every
+/// clone that has recorded on the project: the id of the message. The clones that have recorded are
 /// those of the newest message, its sender's with them, and those of each record since, so a send reads
-/// what was recorded after the last one and only the first reads the record whole. It lands right
-/// behind the last record read, so a clone that records first while it is sent is among them.
-pub fn say(store: &dyn EventStore, text: &str) -> Result<String, Error> {
-    let newest = newest(store)?;
-    let (mut recorded, mut from) =
-        newest.map_or((BTreeSet::new(), 0), |last| (last.recorded, last.revision));
+/// what was recorded after the last one and only the first, or one after a message from before labels,
+/// reads the record whole. One with labels reads the live runs beside that ([`read_listening`]). It lands
+/// right behind the last record read, so a clone that records first while it is sent is among them, and
+/// what each listens to is what it listens to as the message lands.
+pub fn say(store: &dyn EventStore, text: &str, about: &BTreeSet<Label>) -> Result<String, Error> {
+    let since = newest(store)?.and_then(|last| Some((last.named?, last.revision)));
+    let (mut named, mut from) = since.unwrap_or((Named::new(), 0));
     let mut last = NO_STREAM;
     loop {
         store.read_stream_batched(STREAM, from, BATCH, &mut |events, _| {
-            recorded.extend(events.iter().filter_map(clone_of).map(owned));
+            events.iter().for_each(|event| note(&mut named, event));
             last = events.last().map_or(last, |event| event.revision);
             Ok(())
         })?;
-        let (id, event) = sent(text, &recorded);
+        let listening = match about.is_empty() {
+            true => BTreeMap::new(),
+            false => read_listening(store, STREAM, &named, clone_is_gone)?,
+        };
+        let (id, event) = sent(text, about, &named, &listening);
         let landed = store.append(STREAM, ExpectedRevision::after(last), &[event]);
         match landed {
             Ok(appended) => return appended.one("the message").map(|_| id),
@@ -205,7 +215,7 @@ mod tests {
     use crate::eventstore::namespace::Namespaced;
     use crate::eventstore::sqlite::Store;
     use crate::test_support::{CountedRead, ReadCountingStore};
-    use rigger_domain::run::stamp::Stamp;
+    use rigger_domain::run::stamp::{Stamp, META_ORCHESTRATOR};
 
     fn memory() -> Store {
         Store::open(":memory:").unwrap()
@@ -221,6 +231,11 @@ mod tests {
         Namespaced::new(store, "p").stamped(Some(Stamp::of_clone(&path, &host, None)))
     }
 
+    /// SEND `text` with no label.
+    fn say(store: &dyn EventStore, text: &str) -> Result<String, Error> {
+        super::say(store, text, &BTreeSet::new())
+    }
+
     /// Have the clone `name` record something on `store`.
     fn records(store: &dyn EventStore, name: &str) {
         let work = Event::new("Work", b"{}".to_vec());
@@ -232,8 +247,8 @@ mod tests {
 
     /// The clones the newest message on `store` says had recorded.
     fn recorded(store: &dyn EventStore) -> Vec<String> {
-        let newest = newest(&of(store, "a")).unwrap().unwrap();
-        newest.recorded.into_iter().map(|(path, _)| path).collect()
+        let named = newest(&of(store, "a")).unwrap().unwrap().named.unwrap();
+        named.into_keys().map(|(path, _)| path).collect()
     }
 
     fn texts(messages: Vec<Message>) -> Vec<String> {
@@ -283,6 +298,83 @@ mod tests {
         let log = log.read_stream(STREAM, 0, Direction::Forward).unwrap();
         let types: Vec<_> = log.iter().map(|e| e.type_.as_str()).collect();
         assert_eq!(types, ["Work", "Work", "DecisionMade"]);
+    }
+
+    /// A MESSAGE FROM BEFORE LABELS names no orchestrator, so the send after one reads the record whole
+    /// again, and the next only what was recorded since.
+    #[test]
+    fn a_send_after_a_message_from_before_labels_reads_the_record_whole_once() {
+        let backend = memory();
+        records(&backend, "a");
+        say(&of(&backend, "s"), "old").unwrap();
+        let log = of(&backend, "s").read_stream(STREAM, 0, Direction::Forward);
+        let mut log = log.unwrap();
+        let mut data: serde_json::Value = log[1].decode().unwrap();
+        data["message"].as_object_mut().unwrap().remove("named");
+        log[1].data = data.to_string().into_bytes();
+        let before = memory();
+        Namespaced::new(&before, "p")
+            .append(STREAM, ExpectedRevision::NoStream, &log)
+            .unwrap();
+        let counted = ReadCountingStore::new(&before);
+        let mut read = 0;
+        for cost in [1 + 2, 1 + 1] {
+            say(&of(&counted, "s"), "new").unwrap();
+            assert_eq!(counted.materialized() - read, cost);
+            read = counted.materialized();
+            assert_eq!(recorded(&before), ["/work/a", "/work/s"]);
+        }
+    }
+
+    /// WHAT A CLONE LISTENS TO AS THE MESSAGE LANDS (spec 223): a clone whose run starts while a message
+    /// about it is sent is given it; one whose run is over by then is not; and the clone goes by the name
+    /// its orchestrator last gave, not the one its run was started under.
+    #[test]
+    fn a_message_goes_to_the_clones_that_listen_to_its_labels_as_it_lands() {
+        let as_console = |type_: &str, data: &str| {
+            let event = Event::new(type_, data.as_bytes().to_vec());
+            event
+                .with_meta("run_id", "r-1")
+                .with_meta(META_ORCHESTRATOR, "console")
+        };
+        let append = |store: &dyn EventStore, event: Event| {
+            let store = of(store, "b");
+            store
+                .append(STREAM, ExpectedRevision::Any, &[event])
+                .unwrap();
+        };
+        let started = || as_console("RunStarted", r#"{"run":"r-1","spec":"specs/7-x.md"}"#);
+        let about = |label: &str| BTreeSet::from([label.parse().unwrap()]);
+        let backend = memory();
+        for name in ["a", "b", "c"] {
+            records(&backend, name);
+        }
+        let hears = |label: &str| {
+            super::say(&of(&backend, "a"), "hi", &about(label)).unwrap();
+            let sent = newest(&of(&backend, "a")).unwrap().unwrap();
+            let to: Vec<_> = sent.to.into_iter().map(|(path, _)| path).collect();
+            to
+        };
+        assert_eq!(hears("run:r-1"), [""; 0]);
+        let counted = ReadCountingStore::new(&backend);
+        // The two reads that find the newest message, that of the record, then that of the runs' starts.
+        counted.after_call(3, |inner| append(inner, started()));
+        super::say(&of(&counted, "a"), "hi", &about("run:r-1")).unwrap();
+        let sent = newest(&of(&backend, "a")).unwrap().unwrap();
+        assert_eq!(sent.to, [clone("b")].into());
+
+        append(&backend, as_console("UnitStarted", r#"{"id":"u1"}"#));
+        assert_eq!(hears("spec:7"), ["/work/b"]);
+        assert_eq!(hears("to:console"), ["/work/b"]);
+        say(&of(&backend, "b"), "I am b now").unwrap();
+        append(&backend, as_console("UnitStarted", r#"{"id":"u2"}"#));
+        assert_eq!(hears("to:console"), [""; 0]);
+        assert_eq!(hears("to:b"), ["/work/b"]);
+        for unit in ["u1", "u2"] {
+            let landed = format!(r#"{{"id":"{unit}"}}"#);
+            append(&backend, as_console("UnitIntegrated", &landed));
+        }
+        assert_eq!(hears("spec:7"), [""; 0], "the run is done");
     }
 
     /// ONCE, AND FOR WHAT IS NEW: a take answers what was sent to the clone since its last one, in

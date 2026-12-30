@@ -929,7 +929,12 @@ recorded since it began, once (`telling::due`), and records on the log which ses
 
 What the orchestrators of a project's clones say to each other goes the same way. `rigger say`
 appends a `DecisionMade` in the group `messages`, naming every clone that had recorded by then
-(`messages::sent`), and `messages::Message::is_for` alone decides which clones it is given to. The
+(`messages::sent`), and `messages::Message::is_for` alone decides which clones it is given to. One
+sent with labels (`labels::Label`, `--about`) also names the clones that listened to one of them as it
+landed, and is given to those alone. What a clone listens to is read at the send
+(`run::read::read_listening`): the name its orchestrator last recorded under, its live run, that run's
+spec and the files the criteria of its started, unlanded pieces name. `Label::meets` is the one rule
+of what meets what, and the labels open the record's summary, so whatever lists it shows them. The
 same hook in an orchestrator's own session, or `rigger say --read` under a host that runs no hook,
 takes what the clone was not given yet (`message_store::take`), and `rigger watch` prints each as it
 arrives. Each look reads the group from the last message it read (`EventStore::read_group`), never

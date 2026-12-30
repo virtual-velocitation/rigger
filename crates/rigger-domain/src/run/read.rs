@@ -11,13 +11,16 @@
 //! store that names nobody the newest on the record. A clone that has started none on a record others
 //! did reads no run. No read hands back another run's start, nor any of its records but the
 //! knowledge the read carries over ([`own_and_carried`]), but those that answer which runs are live
-//! ([`read_live_starts`]) and what the ones other clones have are at work on ([`read_live_elsewhere`]).
+//! ([`read_live_starts`]), what the ones other clones have are at work on ([`read_live_elsewhere`]) and
+//! what each makes its clone listen to ([`read_listening`]).
 
+use std::collections::{BTreeMap, BTreeSet};
 use std::time::SystemTime;
 
 use crate::contextgraph::{TYPE_DECISION_MADE, TYPE_LESSON_LEARNED, TYPE_REVIEW_FINDING};
 use crate::eventstore::{Error, Event, EventStore, Revision, TypeSelection};
 use crate::hold_probe::{owed_probe, OwedProbe};
+use crate::labels::{Kind, Label};
 use crate::ledger::{
     self, item_of, spec_stem, Hold, RunState, TYPE_UNIT_FAILED, TYPE_UNIT_INTEGRATED,
     TYPE_UNIT_STARTED, TYPE_UNIT_STATUS,
@@ -27,9 +30,10 @@ use crate::questions::concerns_a_question;
 use crate::retention::PERCEPTION_TYPES;
 
 use super::live::{
-    files_at_work, live_runs, own_and_carried, own_run, records_of, standing_starts, started_run,
+    files_at_work, listened_to, live_runs, own_and_carried, own_run, records_of, standing_starts,
+    started_run,
 };
-use super::stamp::{clone_of, Stamp, META_ORCHESTRATOR};
+use super::stamp::{clone_of, is_from, CloneId, Stamp, META_ORCHESTRATOR};
 use super::{
     BuiltElsewhere, LiveElsewhere, RunStarted, TYPE_RUN_HELD, TYPE_RUN_RELEASED, TYPE_RUN_STARTED,
 };
@@ -298,6 +302,35 @@ pub fn read_live_elsewhere(
         })
     })?;
     Ok(live.into_iter().flatten().collect())
+}
+
+/// WHAT EACH CLONE LISTENS TO (spec 223), of the clones `named`, each beside the name its orchestrator
+/// carries: that name, and what each run live in it makes it listen to ([`listened_to`]). A clone `gone`,
+/// asked by its path and host, has no live run.
+pub fn read_listening(
+    store: &dyn EventStore,
+    stream: &str,
+    named: &BTreeMap<CloneId, String>,
+    gone: impl Fn(&str, &str) -> bool,
+) -> Result<BTreeMap<CloneId, BTreeSet<Label>>, Error> {
+    let to = |name: &String| BTreeSet::from([Label::new(Kind::To, name)]);
+    let mut listening: BTreeMap<_, _> = (named.iter())
+        .map(|(clone, name)| (clone.clone(), to(name)))
+        .collect();
+    let any = |_: &Event| true;
+    let live = read_live(store, stream, gone, any, |start, runs| {
+        let RunStarted { run, spec, .. } = start.decode()?;
+        let labels = listened_to(&run, &spec, &records_of(runs, &run));
+        Some((start.clone(), labels))
+    })?;
+    for (start, labels) in live.into_iter().flatten() {
+        for ((path, host), listens) in &mut listening {
+            if is_from(&start, (path, host)) {
+                listens.extend(labels.iter().cloned());
+            }
+        }
+    }
+    Ok(listening)
 }
 
 /// What `told` makes of the start of each live run ([`live_runs`]) that `asked` picks, and of the
@@ -792,6 +825,63 @@ mod tests {
         let alone = Stamp::of_clone("/work/a", "host", None);
         let none = read_live_elsewhere(&SilentStore, STREAM, &alone, is_gone).unwrap();
         assert_eq!(none, [], "an empty record");
+    }
+
+    /// WHAT EACH CLONE LISTENS TO (spec 223): its orchestrator's name, and its own live run, that run's
+    /// spec and the file its piece at work names; never another clone's, nor those of a run that is done
+    /// or whose clone is gone; and a run whose start names no clone is every clone's while none follows.
+    #[test]
+    fn a_clone_listens_to_its_orchestrators_name_and_to_its_own_live_run() {
+        let of = |event: Event, [run, clone]: [&str; 2]| stamped(event, [run, clone, "host", "x"]);
+        let start = |run: &str| {
+            let body = serde_json::json!({"run": run, "spec": format!("specs/{run}.md")});
+            ev(TYPE_RUN_STARTED, &body.to_string())
+        };
+        let u1 = |type_: &str| {
+            ev(
+                type_,
+                r#"{"id":"u1","precise":["p.rs"],"safe":["wide.rs"]}"#,
+            )
+        };
+        let [a, b, c] = [["1-a", "/work/a"], ["2-b", "/work/b"], ["3-c", "/work/c"]];
+        let stamped_runs = vec![
+            of(start(a[0]), a),
+            of(start(b[0]), b),
+            of(start(c[0]), c),
+            of(u1(TYPE_UNIT_STARTED), a),
+            of(u1("BlastRadiusComputed"), a),
+            of(u1(TYPE_UNIT_STARTED), b),
+            of(u1(TYPE_UNIT_INTEGRATED), b),
+        ];
+        let unstamped = [stamped_runs.clone(), vec![start("4-old")]].concat();
+        let of_a = ["file:p.rs", "spec:1", "run:1-a"];
+        let old = ["spec:4", "run:4-old"];
+        for (case, log, of_a, of_others) in [
+            ("no run", vec![], &[][..], &[][..]),
+            ("a run of each", stamped_runs, &of_a, &[]),
+            (
+                "one from before the stamps last",
+                unstamped,
+                &["file:p.rs", "spec:1", "spec:4", "run:1-a", "run:4-old"],
+                &old,
+            ),
+        ] {
+            let log = HandBuiltLog::new(STREAM, log);
+            let names = ["a", "b", "c"];
+            let clone = |name: &str| (format!("/work/{name}"), "host".to_string());
+            let named = names.map(|name| (clone(name), format!("{name}'s"))).into();
+            let gone = |path: &str, _: &str| path == "/work/c";
+            let listening = read_listening(&log, STREAM, &named, gone).unwrap();
+            for (name, of_run) in names.into_iter().zip([of_a, of_others, of_others]) {
+                let listens = listening[&clone(name)]
+                    .iter()
+                    .map(|label| label.to_string());
+                let name = format!("to:{name}'s");
+                let expected: Vec<_> = of_run.iter().copied().chain([&*name]).collect();
+                assert_eq!(listens.collect::<Vec<_>>(), expected, "{case}, {name}");
+            }
+            assert_eq!(listening.len(), names.len(), "{case}");
+        }
     }
 
     /// READERS SKIP PERCEPTION, with a `RunStarted` before the entry: the run slice refuses the
