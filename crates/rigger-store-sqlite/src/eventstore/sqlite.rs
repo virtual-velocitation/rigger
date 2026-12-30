@@ -70,9 +70,10 @@ fn group_expr() -> String {
     )
 }
 
-/// The group index behind [`EventStore::latest_in_group`] (spec 101): a PARTIAL expression index
-/// over the stream and [`group_expr`], holding only the rows that carry a group, created with the
-/// schema. The lookup's `WHERE` names the identical expression, so the planner seeks it.
+/// The group index behind [`EventStore::latest_in_group`] (spec 101) and [`EventStore::read_group`]:
+/// a PARTIAL expression index over the stream and [`group_expr`], holding only the rows that carry a
+/// group, created with the schema. Each query's `WHERE` is [`in_group`], which names the identical
+/// expression, so the planner seeks it.
 fn group_index_sql() -> String {
     let group = group_expr();
     format!(
@@ -81,14 +82,30 @@ fn group_index_sql() -> String {
     )
 }
 
+/// The rows of the stream `?1` that carry the group `?2`, found by the group index.
+fn in_group() -> String {
+    let group = group_expr();
+    format!(
+        "events INDEXED BY idx_events_group \
+         WHERE stream = ?1 AND {group} = ?2 AND {group} IS NOT NULL"
+    )
+}
+
 /// The group lookup: one seek of `idx_events_group` to the group's highest position, handing back
 /// the row's position, type and metadata - never its data.
 fn latest_in_group_sql() -> String {
-    let group = group_expr();
     format!(
-        "SELECT position, type, meta FROM events INDEXED BY idx_events_group \
-         WHERE stream = ?1 AND {group} = ?2 AND {group} IS NOT NULL \
-         ORDER BY position DESC LIMIT 1"
+        "SELECT position, type, meta FROM {} ORDER BY position DESC LIMIT 1",
+        in_group()
+    )
+}
+
+/// The group read: one range of `idx_events_group`, the group's rows past the position `?3`, in log
+/// order.
+fn read_group_sql() -> String {
+    format!(
+        "SELECT {COLS} FROM {} AND position > ?3 ORDER BY position",
+        in_group()
     )
 }
 
@@ -1528,6 +1545,12 @@ impl EventStore for Store {
         .map_err(be)
     }
 
+    fn read_group(&self, stream: &str, group: &str, after: Position) -> Result<Vec<Event>, Error> {
+        let conn = self.conn.lock().unwrap();
+        let binds = params![stream, group, after as i64];
+        queried_events(&conn, &read_group_sql(), binds).map_err(be)
+    }
+
     fn read_by_record_id(
         &self,
         stream: &str,
@@ -1617,8 +1640,8 @@ fn poll_all(conn: &Connection, after: Position, like: &str) -> rusqlite::Result<
 }
 
 /// The events `sql` over `binds` answers, each row as an [`Event`], in the order the query hands
-/// them back. The read behind [`EventStore::read_all`], its page, the global subscription's poll and
-/// [`EventStore::read_question_records`].
+/// them back. The read behind [`EventStore::read_all`], its page, the global subscription's poll,
+/// [`EventStore::read_group`] and [`EventStore::read_question_records`].
 fn queried_events(
     conn: &Connection,
     sql: &str,
@@ -1656,7 +1679,7 @@ mod tests {
 
     /// EVERY LOOKUP IS ONE SEEK (spec 101): sqlite's own plan for the boundary lookup is one search
     /// of the stream-and-type index, and for the group lookup one search of the partial group index
-    /// over the stream and the group entry, and for the record read one search of the partial
+    /// over the stream and the group entry, and for the group read one range of it past a position, and for the record read one search of the partial
     /// record index over the stream and the record id, and for the read of the records of questions
     /// one search of the partial question index over the stream - never a scan of the table and never a sort
     /// step, so no cost grows with the events the stream holds. The page (spec 124) is one range
@@ -1666,7 +1689,7 @@ mod tests {
     fn each_lookup_is_one_seek_of_its_index() {
         let s = Store::open(":memory:").unwrap();
         let conn = s.conn.lock().unwrap();
-        let rows: [(String, &[&dyn rusqlite::ToSql], &str); 5] = [
+        let rows: [(String, &[&dyn rusqlite::ToSql], &str); 6] = [
             (
                 LAST_POSITION_SQL.to_string(),
                 &[&"rigger", &"RunStarted"],
@@ -1676,6 +1699,11 @@ mod tests {
                 latest_in_group_sql(),
                 &[&"rigger", &"gc/a.rs"],
                 "SEARCH events USING INDEX idx_events_group (stream=? AND <expr>=?)",
+            ),
+            (
+                read_group_sql(),
+                &[&"rigger", &"gc/a.rs", &7_i64],
+                "SEARCH events USING INDEX idx_events_group (stream=? AND <expr>=? AND position>?)",
             ),
             (
                 page_sql(),

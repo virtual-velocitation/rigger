@@ -91,7 +91,7 @@ pub enum TypeSelection<'a> {
 
 /// The metadata key under which an event carries its GROUP (spec 101): the identity of the batch
 /// it was recorded in, so [`EventStore::latest_in_group`] answers the newest recording of one
-/// identity without reading the stream. Folds and projections ignore it.
+/// identity, and [`EventStore::read_group`] its recordings, without reading the stream. Folds and projections ignore it.
 pub const META_GROUP: &str = "group";
 
 /// The metadata key under which an event carries its deterministic REPLAY KEY (spec 04, criterion
@@ -896,6 +896,12 @@ pub trait EventStore: Send + Sync {
     /// (spec 101). A backend answers from its own group index or group stream, never by reading
     /// the stream and never by materializing it.
     fn latest_in_group(&self, stream: &str, group: &str) -> Result<Option<GroupHead>, Error>;
+
+    /// The events on `stream` whose [`META_GROUP`] entry is `group`, past the log position `after`
+    /// (exclusive, and 0 is before them all), in log (position) order: what a reader that knows how
+    /// far it read learns the group's new members by. A backend answers from its own group index or
+    /// group stream, so the read costs the members past `after` and never the stream.
+    fn read_group(&self, stream: &str, group: &str, after: Position) -> Result<Vec<Event>, Error>;
 
     /// The events on `stream` of one of `types` whose data holds the record id `id`
     /// ([`record_id_of`]), in log (position) order: what a show surface reads a decision, lesson

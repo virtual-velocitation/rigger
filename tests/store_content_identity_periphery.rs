@@ -279,6 +279,14 @@ impl EventStore for InterfaceDouble {
     ) -> Result<(), StoreError> {
         Err(unreadable())
     }
+    fn read_group(
+        &self,
+        _stream: &str,
+        _group: &str,
+        _after: rigger::eventstore::Position,
+    ) -> Result<Vec<Event>, StoreError> {
+        Err(unreadable())
+    }
     fn latest_in_group(
         &self,
         _stream: &str,

@@ -36,6 +36,7 @@ pub fn assert_contract(store: &dyn EventStore) {
     positions_read_hands_every_position_of_the_stream_in_order_in_batches(store);
     batched_read_hands_the_stream_from_a_revision_in_bounded_batches_with_its_head(store);
     latest_in_group_answers_the_newest_member_without_reading_the_stream(store);
+    a_group_read_hands_back_the_members_past_a_position_in_log_order(store);
     a_record_read_hands_back_the_events_of_its_types_holding_the_id(store);
     a_question_read_hands_back_the_questions_answers_and_claims_alone(store);
     a_grouped_append_under_an_unmet_expectation_records_nothing(store);
@@ -275,6 +276,53 @@ fn latest_in_group_answers_the_newest_member_without_reading_the_stream(store: &
         ["X", "X", "X", "Y", "X"],
         "grouping adds no event to the stream a caller reads"
     );
+}
+
+/// THE GROUP READ: `read_group` hands back, in log order, every event of THAT stream carrying THAT
+/// group past a log position, each whole as a read of the stream hands it: all of them past 0, each
+/// member of one append its own, none at or before the position, and nothing for a group or a stream
+/// that was never written.
+fn a_group_read_hands_back_the_members_past_a_position_in_log_order(store: &dyn EventStore) {
+    let member = |tag| grouped("X", Some("messages"), tag);
+    let batches: [&[Event]; 2] = [
+        &[member("one"), grouped("X", None, "between"), member("two")],
+        &[grouped("X", Some("other"), "other"), member("three")],
+    ];
+    for batch in batches {
+        store
+            .append("c-group-read", ExpectedRevision::Any, batch)
+            .expect("the grouped stream appends");
+    }
+    store
+        .append(
+            "c-group-read-sibling",
+            ExpectedRevision::NoStream,
+            &[member("sibling")],
+        )
+        .expect("the sibling stream appends");
+    let stream = store.read_stream("c-group-read", 0, Direction::Forward);
+    let stream = stream.unwrap();
+    let [one, between, two, _, three] = &stream[..] else {
+        panic!("the stream holds what was appended: {stream:?}")
+    };
+    for (after, members) in [
+        (0, vec![one, two, three]),
+        (one.position, vec![two, three]),
+        (between.position, vec![two, three]),
+        (two.position, vec![three]),
+        (three.position, vec![]),
+    ] {
+        let read = store.read_group("c-group-read", "messages", after);
+        assert_eq!(
+            read.unwrap().iter().collect::<Vec<_>>(),
+            members,
+            "past {after}"
+        );
+    }
+    for (stream, group) in [("c-group-read", "never"), ("c-group-never", "messages")] {
+        let read = store.read_group(stream, group, 0).unwrap();
+        assert_eq!(read, [], "{stream} {group}");
+    }
 }
 
 /// A grouped append whose expectation the stream does not meet is the caller's conflict and

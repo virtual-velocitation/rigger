@@ -347,8 +347,8 @@ pub fn positioned(mut events: Vec<Event>) -> Vec<Event> {
 /// `append`, and whose the store is, each forwarded unchanged to the decorator's `inner` store - expanded inside that
 /// decorator's `impl EventStore` block. `(untyped)` expands every one of them but the typed stream
 /// read, for a decorator that intercepts that read; `(stream)` expands every one of them but the
-/// typed stream read and the group lookup, for a decorator that also intercepts
-/// `latest_in_group`, and `(group)` that lookup alone; `(rest)` expands every one of `(stream)`'s
+/// typed stream read, the group lookup and the group read, for a decorator that also intercepts
+/// `latest_in_group`, and `(group)` those two alone; `(rest)` expands every one of `(stream)`'s
 /// but the stream read, for a decorator that intercepts `read_stream`; `(append)` expands the
 /// append alone, forwarded the same way, for a decorator that intercepts reads instead; `(typed)`
 /// expands the typed stream read alone, for a decorator that intercepts the boundary lookup ahead
@@ -380,6 +380,14 @@ macro_rules! delegate_event_store_reads {
             group: &str,
         ) -> Result<Option<rigger::eventstore::GroupHead>, rigger::eventstore::Error> {
             self.inner.latest_in_group(stream, group)
+        }
+        fn read_group(
+            &self,
+            stream: &str,
+            group: &str,
+            after: rigger::eventstore::Position,
+        ) -> Result<Vec<rigger::eventstore::Event>, rigger::eventstore::Error> {
+            self.inner.read_group(stream, group, after)
         }
     };
     (record) => {
@@ -579,6 +587,14 @@ impl EventStore for SilentStore {
     fn latest_in_group(&self, _stream: &str, _group: &str) -> Result<Option<GroupHead>, Error> {
         Ok(None)
     }
+    fn read_group(
+        &self,
+        _stream: &str,
+        _group: &str,
+        _after: Position,
+    ) -> Result<Vec<Event>, Error> {
+        Ok(Vec::new())
+    }
     fn read_by_record_id(
         &self,
         _stream: &str,
@@ -677,6 +693,11 @@ macro_rules! refuse_event_store_calls {
             panic!(concat!($why, ": nothing looks up a group"))
         }
     };
+    (@ $why:literal read_group) => {
+        fn read_group(&self, _: &str, _: &str, _: Position) -> Result<Vec<Event>, Error> {
+            panic!(concat!($why, ": nothing reads a group"))
+        }
+    };
     (@ $why:literal read_by_record_id) => {
         fn read_by_record_id(&self, _: &str, _: &[&str], _: &str) -> Result<Vec<Event>, Error> {
             panic!(concat!($why, ": nothing reads a record by id"))
@@ -728,6 +749,7 @@ impl EventStore for GroupLookupOnly {
         read_stream_typed,
         read_stream_positions,
         read_stream_batched,
+        read_group,
         read_by_record_id,
         read_question_records,
     );
@@ -773,6 +795,7 @@ impl EventStore for ReadsFailWhenArmed<'_> {
         read_stream_positions,
         read_stream_batched,
         latest_in_group,
+        read_group,
         read_by_record_id,
         read_question_records,
     );
@@ -848,6 +871,7 @@ impl EventStore for HandBuiltLog {
         read_stream_positions,
         read_stream_batched,
         latest_in_group,
+        read_group,
         read_by_record_id,
     );
     fn whose(&self) -> Option<&rigger::run::stamp::Stamp> {
@@ -1073,6 +1097,13 @@ pub enum CountedRead {
         stream: String,
         group: String,
     },
+    /// A group read: the position it read past, and how many events it handed back.
+    Group {
+        stream: String,
+        group: String,
+        after: Position,
+        materialized: usize,
+    },
     /// A typed read: `only` is whether the selection named the types it hands back (`Only`)
     /// or the ones it refuses (`Except`), and `types` are those names in the order given.
     Typed {
@@ -1116,6 +1147,7 @@ impl CountedRead {
             CountedRead::Stream { materialized, .. }
             | CountedRead::All { materialized, .. }
             | CountedRead::AllPage { materialized, .. }
+            | CountedRead::Group { materialized, .. }
             | CountedRead::Typed { materialized, .. }
             | CountedRead::Record { materialized, .. }
             | CountedRead::QuestionRecords { materialized, .. } => *materialized,
@@ -1136,6 +1168,7 @@ impl CountedRead {
             CountedRead::Stream { materialized, .. }
             | CountedRead::All { materialized, .. }
             | CountedRead::AllPage { materialized, .. }
+            | CountedRead::Group { materialized, .. }
             | CountedRead::Typed { materialized, .. }
             | CountedRead::Record { materialized, .. }
             | CountedRead::QuestionRecords { materialized, .. } => *materialized = 0,
@@ -1157,6 +1190,7 @@ impl CountedRead {
             CountedRead::Stream { materialized, .. }
             | CountedRead::All { materialized, .. }
             | CountedRead::AllPage { materialized, .. }
+            | CountedRead::Group { materialized, .. }
             | CountedRead::Typed { materialized, .. }
             | CountedRead::Record { materialized, .. }
             | CountedRead::QuestionRecords { materialized, .. } => *materialized += n,
@@ -1460,6 +1494,16 @@ impl EventStore for ReadCountingStore<'_> {
         let head = self.inner.latest_in_group(stream, group);
         self.returned(at);
         head
+    }
+    fn read_group(&self, stream: &str, group: &str, after: Position) -> Result<Vec<Event>, Error> {
+        let at = self.record(CountedRead::Group {
+            stream: stream.to_string(),
+            group: group.to_string(),
+            after,
+            materialized: 0,
+        })?;
+        let events = self.inner.read_group(stream, group, after)?;
+        Ok(self.handed_back(at, events))
     }
     fn read_by_record_id(
         &self,
