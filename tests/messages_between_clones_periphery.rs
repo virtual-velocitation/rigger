@@ -436,3 +436,32 @@ fn a_move_onto_a_server_gives_no_message_twice_and_loses_none() {
         assert_eq!(told, [(json!(id), json!("third"))]);
     });
 }
+
+/// THE BELL FOLLOWS THE RECORD: given a watch that printed a message no session was given, when its
+/// clone is set to another file that holds the same record, then the watch goes on from there: it
+/// prints what is said there next, and not again what it had printed.
+#[test]
+fn a_running_watch_goes_on_where_its_clone_changes_its_record() {
+    let mut two = Clones::on_one_record(2, 2);
+    let watch = Watch::start(two.root(1));
+    let id = say(two.root(0), "engine", "first");
+    assert_eq!(watch.next(), two.line(0, "engine", &id, "first"));
+
+    let moved = temp_rigger_project();
+    pin_identity(moved.path(), "one-project");
+    for file in std::fs::read_dir(two.shared.path().join(".rigger")).unwrap() {
+        let file = file.unwrap();
+        if file.file_name().to_string_lossy().starts_with("events.db") {
+            let copy = moved.path().join(".rigger").join(file.file_name());
+            std::fs::copy(file.path(), copy).unwrap();
+        }
+    }
+    two.shared = moved;
+    let record = rigger_file(two.shared.path(), "events.db");
+    for clone in &two.clones {
+        write_store_conn(clone.path(), &format!("sqlite:{}", record.display()));
+        setup_ok(clone.path(), &[]);
+    }
+    let id = say(two.root(0), "engine", "second");
+    assert_eq!(watch.next(), two.line(0, "engine", &id, "second"));
+}

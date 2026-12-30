@@ -583,8 +583,13 @@ fn release_ready_lines(
 /// poll read; when `gh` cannot read it, why is printed on stderr once per distinct reason
 /// ([`unread_ci_note`]), never as an anomaly.
 ///
-/// `--once` prints the CURRENT standing anomalies and exits (the cron/CI shape): a poll
-/// failure here (no store, a genuinely unreadable one, a bad flag upstream) propagates and
+/// It is also the bell for what the orchestrators of the project's other clones say (spec 216): each
+/// message sent to this clone is printed as it arrives, by a [`Bell`] on a thread of its own, so neither
+/// `--interval` nor a slow poll holds one back, and those no session of the clone was given yet are
+/// printed first.
+///
+/// `--once` prints those messages and the CURRENT standing anomalies and exits (the cron/CI shape): a
+/// failure to read either here (no store, a genuinely unreadable one, a bad flag upstream) propagates and
 /// exits non-zero, exactly like every other one-shot courier command.
 ///
 /// Without it, this STREAMS: poll, print only what is new, or whose magnitude changed, since the
@@ -608,6 +613,14 @@ pub(crate) fn cmd_watch(args: &[String]) -> Res {
         interval_secs,
     } = parse_watch_args(args)?;
 
+    let mut bell = Bell::default();
+    if once {
+        for message in bell.look()? {
+            println!("{}", rigger::messages::line(&message));
+        }
+    } else {
+        std::thread::spawn(move || bell.ring());
+    }
     let mut dedup = watch::Dedup::new();
     let mut ci_unread: Option<String> = None;
     let mut moved: Option<String> = None;

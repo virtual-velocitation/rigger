@@ -52,6 +52,9 @@ pub mod ledger;
 /// The combined lookup interface: the `Lookup` trait one call answers graph, text and prose through.
 #[cfg(any(feature = "store", not(feature = "core")))]
 pub mod lookup;
+/// What the orchestrators of a project's clones say to each other (spec 216).
+#[cfg(any(feature = "store", not(feature = "core")))]
+pub mod messages;
 pub mod metrics;
 mod near;
 pub mod obligations;

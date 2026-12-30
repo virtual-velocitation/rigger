@@ -990,6 +990,9 @@ pub(crate) fn cmd_setup(args: &[String]) -> Res {
     // above.
     let mcp_registered = install_operator_mcp(root)?;
     let lookup_hook = install_lookup_hook(root, grep_guard)?;
+    // The hook that gives a session here what the project's other orchestrators say (spec 216),
+    // drift-aware too.
+    let tell_hook = install_into_claude_settings(root, hooks::install_tell_hook)?;
     // Register `rigger status --line` as the editor's status line command (spec 94, criterion
     // 5: THE STATUSLINE COMMAND) - so the line under the person's conversation and the
     // console's own bottom line are one text. Drift-aware like every install above.
@@ -1069,6 +1072,7 @@ pub(crate) fn cmd_setup(args: &[String]) -> Res {
         && !imported
         && !mcp_changed
         && !lookup_hook_changed
+        && !tell_hook.is_change()
         && !status_line_changed
         && !code_store_moved
     {
@@ -1138,6 +1142,12 @@ pub(crate) fn cmd_setup(args: &[String]) -> Res {
             println!("removed the graph-first lookup hook: `defaults.grep_guard` is not declared")
         }
         InstallOutcome::AlreadyCurrent | InstallOutcome::ProjectCopy => {}
+    }
+    if tell_hook.is_change() {
+        println!(
+            "installed the message hook (.claude/settings.json: rigger hook tell) - a session here \
+             is given what the project's other orchestrators send with `rigger say`"
+        );
     }
     match status_line {
         InstallOutcome::Installed => println!(
