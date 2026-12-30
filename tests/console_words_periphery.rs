@@ -109,7 +109,7 @@ fn a_built_project() -> tempfile::TempDir {
 /// for words that fit nothing with and without a near name, and for one that only a test fits, the
 /// dash answers each word's parts in the command's order, each with its kind and where it is
 /// defined, how many fit in all, the nearest names, and how many tests fit. A word typed twice is
-/// answered once.
+/// answered once. These are as many words as one answer looks up: one more is counted alone.
 #[test]
 fn the_built_dash_answers_the_parts_the_command_names_under_each_word() {
     let project = a_built_project();
@@ -173,6 +173,13 @@ fn the_built_dash_answers_the_parts_the_command_names_under_each_word() {
     );
     assert_eq!(answered[9]["nearest"], json!([]));
     assert_eq!(answered[10]["tests_hidden"], 1);
+
+    let more = json_at(&served, &format!("{WORDS}{typed}octets"));
+    assert_eq!(
+        (&more["words"], &more["asked"]),
+        (&answer["words"], &json!(cases.len() + 1)),
+        "one word more is counted and not looked up"
+    );
 }
 
 /// THE PARTS ARE THE TREE'S AS IT STANDS: a definition renamed in the worktree after the graph was

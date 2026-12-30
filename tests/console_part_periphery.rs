@@ -440,7 +440,8 @@ fn the_tests_that_refer_to_a_part_are_those_the_lookup_prints() {
 /// group and the concept it is in by their names, one no document names says no concept, the concept
 /// opens on the document and the code that make it up, and a file on what it holds. What the document
 /// cites and the graph holds nothing for is no part: the concept does not list it, and its address
-/// names none.
+/// names none. A part says its file opens where the file's own address names a part, and that it does
+/// not for a remark in a file the graph holds nothing else of.
 #[cfg(feature = "symbols")]
 #[test]
 fn a_part_s_group_and_concepts_are_those_the_built_graph_gives_it() {
@@ -456,6 +457,7 @@ fn a_part_s_group_and_concepts_are_those_the_built_graph_gives_it() {
             "//! The runner.\npub struct Kind;\npub fn run() {\n    help();\n}\n",
         ),
         ("src/b.rs", "pub fn help() {}\n"),
+        ("page.html", "<p>\n// NOTE: drawn by hand.\n</p>\n"),
     ];
     write_files(root, &files);
     git_commit_all(root, "source");
@@ -515,6 +517,20 @@ fn a_part_s_group_and_concepts_are_those_the_built_graph_gives_it() {
     let seen = run_rigger_ok(root, &["graph", "--show", cited]);
     assert!(seen.contains("kind artifact"), "the graph holds it: {seen}");
     assert_eq!(part_at(&served, cited), json!({"found": "nothing"}));
+
+    // (the part, the file it is defined in, whether that opens, what the file's own address finds)
+    for (id, file, opens, found) in [
+        ("src/a.rs::run", "src/a.rs", true, "part"),
+        ("page.html#L2", "page.html", false, "nothing"),
+    ] {
+        let read = part_at(&served, id);
+        assert_eq!(
+            (&read["file"], &read["file_opens"]),
+            (&json!(file), &json!(opens)),
+            "{id}"
+        );
+        assert_eq!(part_at(&served, file)["found"], found, "{file}");
+    }
 }
 
 /// A READ THAT FAILS IS A 500 CARRYING ITS REASON ALONE, and stops no other: where no graph was
