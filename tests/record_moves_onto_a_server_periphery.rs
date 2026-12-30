@@ -913,6 +913,8 @@ fn each_command_that_reads_the_old_file_of_a_record_that_moved_says_it_moved() {
         record_the_rest(root);
         run_rigger_ok(root, &["reset", "--runs"]);
         setup_ok(root, &[]);
+        // Derived rows, which a setup deletes from a log that has not moved.
+        seed_derived_duplicates(root);
         assert!(onto(root, conn, &[]).is_ok());
         stopped_before_the_switch(root);
         let files = || ["events.db", EPISODE_ARCHIVE].map(|file| rows(root, file));
