@@ -117,7 +117,7 @@ impl RunCtx<'_> {
     /// which drove `lanes` (spec 202), once the group is over and no wait can bring that lane back.
     /// Its tree went as the unit was handed back.
     pub(super) fn drop_lanes_left_out(&self, st: &Stage, lanes: &[u32]) {
-        for lane in 0..self.effective_speculation_width(st) {
+        for lane in 0..self.cfg.workflow.effective_speculation_width(st) {
             if !lanes.contains(&lane) {
                 let branch = lane_branch(&st.name, lane);
                 let _ = Worktree::delete_branch(&self.deps.repo, &branch);
@@ -135,19 +135,6 @@ impl RunCtx<'_> {
         Ok(logged.attempts + lanes.count() as u32)
     }
 
-    /// The effective first-green-wins speculation width for a unit class (spec 13, unit 3):
-    /// the stage's own `speculation_width` when set (`> 0`), else `defaults.speculation_width`,
-    /// with a floor of 1. Width 1 (the default) is speculation OFF - a single implementer
-    /// candidate, the historical [`run_single_stage`](RunCtx::run_single_stage) path unchanged.
-    pub(super) fn effective_speculation_width(&self, st: &Stage) -> u32 {
-        let raw = if st.speculation_width > 0 {
-            st.speculation_width
-        } else {
-            self.cfg.workflow.defaults.speculation_width
-        };
-        raw.max(1)
-    }
-
     /// Whether a unit runs first-green-wins speculation (spec 13, unit 3): its effective width
     /// is `> 1`; it is a FRESH unit (a resumed unit continues its recorded candidate, it does
     /// not re-fan-out); it names a real implementer agent that runs ISOLATED in a worktree
@@ -158,9 +145,8 @@ impl RunCtx<'_> {
     /// The resume read comes last, so only a unit that would speculate reads its branch, and a
     /// read git cannot answer is the error.
     pub(super) fn speculates(&self, st: &Stage) -> Result<bool, Error> {
-        Ok(self.effective_speculation_width(st) > 1
-            && !st.agent.is_empty()
-            && !is_producer(st)
+        Ok(self.cfg.workflow.effective_speculation_width(st) > 1
+            && is_built(st)
             && !self.deps.repo.is_empty()
             && self.agent_isolated(&st.agent)
             && self.resume_phase(st)? == ResumePhase::Fresh)

@@ -1445,6 +1445,15 @@ pub struct Workflow {
     pub extractors: BTreeMap<String, ExtractorDecl>,
 }
 
+/// A stage's `own` text of a setting when it is set, else the workflow's `default`.
+fn first_set<'a>(own: &'a str, default: &'a str) -> &'a str {
+    if own.is_empty() {
+        default
+    } else {
+        own
+    }
+}
+
 impl Workflow {
     /// Every agent id the workflow references: its defaults' ([`Defaults::agent_references`]),
     /// then each stage's ([`Stage::agent_ids`]). An id referenced twice comes twice.
@@ -1471,6 +1480,27 @@ impl Workflow {
             &self.defaults.review
         } else {
             &st.review
+        }
+    }
+
+    /// The autonomy stage `st`'s gates start at: its own when set, else `defaults.autonomy`.
+    pub fn effective_autonomy<'a>(&'a self, st: &'a Stage) -> &'a str {
+        first_set(&st.autonomy, &self.defaults.autonomy)
+    }
+
+    /// The partition strategy stage `st`'s units are scheduled by: its own when set, else
+    /// `defaults.partition`.
+    pub fn effective_partition<'a>(&'a self, st: &'a Stage) -> &'a str {
+        first_set(&st.partition, &self.defaults.partition)
+    }
+
+    /// The first-green-wins speculation width of stage `st`'s units (spec 13, unit 3): its own
+    /// `speculation_width` when set (`> 0`), else `defaults.speculation_width`, with a floor of 1,
+    /// at which one candidate is built and nothing is raced.
+    pub fn effective_speculation_width(&self, st: &Stage) -> u32 {
+        match st.speculation_width {
+            0 => self.defaults.speculation_width.max(1),
+            own => own,
         }
     }
 

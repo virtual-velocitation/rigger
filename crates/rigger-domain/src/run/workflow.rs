@@ -3,6 +3,7 @@
 
 use serde::{Deserialize, Serialize};
 
+use super::{META_DEFINITION, META_WORKFLOW, TYPE_RUN_STARTED};
 use crate::config::Stage;
 use crate::eventstore::Event;
 
@@ -16,20 +17,41 @@ pub struct RecordedStage {
     pub test_author: String,
 }
 
-/// The workflows the run of `run_events` was driven by, in order.
+/// The workflows the run of `run_events`, one run's own records in order, was driven by: the one it
+/// started with, then each a later pin of its definition ([`META_DEFINITION`]) put in force, once per
+/// change of its stages. `None` stands for a workflow that was not recorded, or whose text this binary
+/// cannot read, and is never the same as a recorded workflow of no stages. The first entry is always
+/// the start's.
 pub fn workflows_of(run_events: &[Event]) -> Vec<Option<Vec<RecordedStage>>> {
-    let _ = run_events;
-    Vec::new()
+    let start = run_events.iter().find(|e| e.type_ == TYPE_RUN_STARTED);
+    let mut in_force = vec![start.and_then(recorded_on)];
+    for pin in run_events {
+        if !pin.meta.contains_key(META_DEFINITION) {
+            continue;
+        }
+        let workflow = recorded_on(pin);
+        if in_force.last() != Some(&workflow) {
+            in_force.push(workflow);
+        }
+    }
+    in_force
+}
+
+/// The stages of the workflow `pin` carries, each named as a parse of the workflow file names it.
+fn recorded_on(pin: &Event) -> Option<Vec<RecordedStage>> {
+    let text = pin.meta.get(META_WORKFLOW)?;
+    let mut stages: Vec<RecordedStage> = serde_json::from_str(text).ok()?;
+    for recorded in &mut stages {
+        recorded.stage.name = recorded.name.clone();
+    }
+    Some(stages)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::contextgraph::TYPE_DECISION_MADE;
-    use crate::run::{
-        effective_definition, Definition, RunStarted, META_DEFINITION, META_WORKFLOW,
-        TYPE_RUN_STARTED,
-    };
+    use crate::run::{effective_definition, Definition, RunStarted};
     use crate::test_support::ev;
 
     /// A recorded workflow of the one stage `name`, as its text and as it is read.

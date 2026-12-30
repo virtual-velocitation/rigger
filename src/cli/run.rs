@@ -142,6 +142,9 @@ fn register_run_instance(
 /// campaign whose replay semantics silently changed. The conductor's own (unpinned)
 /// `ensure_started` then simply ADOPTS the run this ensured, whose id this returns.
 ///
+/// `definition` is the hash the run is held to with the workflow in it, which the start or the re-pin
+/// that pins it records (spec 220).
+///
 /// `parsed` is the start's arguments: its `--rebase-definition`, and the spec it was launched
 /// with, persisted on a freshly-minted RunStarted (spec 82, criterion 1) the same mint-only way as
 /// `base`, so the ready-to-release handoff can later derive this run's per-run-unique PR head name.

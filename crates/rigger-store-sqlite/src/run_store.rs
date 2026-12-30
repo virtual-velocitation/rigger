@@ -36,9 +36,9 @@ use crate::run::read::{
     HOLD_TYPES,
 };
 use crate::run::{
-    adopted_run, current_run, current_run_id, current_run_start, effective_definition,
-    fault_detail, BuiltElsewhere, Definition, RunHeld, RunReleased, RunStart, RunStarted,
-    HOLD_BY_CONDUCTOR, HOLD_BY_HOST, HOLD_BY_OPERATOR, HOLD_BY_PROBE, META_DEFINITION,
+    adopted_run, carrying_workflow, current_run, current_run_id, current_run_start,
+    effective_definition, fault_detail, BuiltElsewhere, Definition, RunHeld, RunReleased, RunStart,
+    RunStarted, HOLD_BY_CONDUCTOR, HOLD_BY_HOST, HOLD_BY_OPERATOR, HOLD_BY_PROBE, META_DEFINITION,
     META_DEFINITION_PRIOR, META_RUN_ID, STREAM, TYPE_RUN_HELD, TYPE_RUN_RELEASED, TYPE_RUN_STARTED,
 };
 
@@ -48,7 +48,8 @@ use crate::run::{
 /// the existing `DecisionMade` vocabulary (no new event type - the spec-13 global constraint) so
 /// it folds into the context graph as a decision, and stamps the re-pinned hash in
 /// [`META_DEFINITION`] (and the superseded hash in [`META_DEFINITION_PRIOR`]) so
-/// [`effective_definition`] advances and subsequent steps see no drift. Scoped to the run via
+/// [`effective_definition`] advances and subsequent steps see no drift, and the workflow in it as the
+/// run's start carries its own ([`carrying_workflow`], spec 220). Scoped to the run via
 /// [`META_RUN_ID`], appended after the run's `RunStarted`, and whose that run's start in
 /// `run_events` says the run is, whoever re-pins it ([`marked_as`]).
 fn record_rebase(
@@ -59,18 +60,18 @@ fn record_rebase(
     new: Definition,
     cause: &str,
 ) -> Result<(), Error> {
-    let new = new.hash;
     let decision = serde_json::json!({
-        "id": format!("definition-rebase-{new}"),
-        "summary": format!("{cause} on run {run}; re-pinned {old} -> {new}"),
+        "id": format!("definition-rebase-{}", new.hash),
+        "summary": format!("{cause} on run {run}; re-pinned {old} -> {}", new.hash),
     });
     let data = serde_json::to_vec(&decision)
         .map_err(|e| Error::Backend(format!("serialize rebase: {e}")))?;
     let ev = Event::new(TYPE_DECISION_MADE, data)
         .with_meta(META_RUN_ID, run)
-        .with_meta(META_DEFINITION, new)
+        .with_meta(META_DEFINITION, new.hash)
         .with_meta(META_DEFINITION_PRIOR, old)
         .with_meta(META_RIGGERS_OWN, "true");
+    let ev = carrying_workflow(ev, new.workflow);
     let ev = match current_run_start(run_events) {
         Some(start) => marked_as(start, ev),
         None => ev,
@@ -94,8 +95,8 @@ const CAUSE_RUN_LANDING: &str = "the run landed a definition change";
 /// drift. Nothing is recorded, answering false, when `run` is not the current run, the run pinned
 /// nothing, the move left the definition as it was, or the checkout already differed from the
 /// pin before the move: that difference came from outside the run and still halts the next
-/// launch. Called with the run branch held against every other move, so nothing lands between
-/// the two hashes.
+/// launch. The re-pin carries `after`'s workflow, none where the caller could not read one. Called
+/// with the run branch held against every other move, so nothing lands between the two hashes.
 pub fn record_definition_move(
     store: &dyn EventStore,
     run: &str,
@@ -152,10 +153,11 @@ pub fn ensure_started(store: &dyn EventStore, criteria: &[String]) -> Result<Str
 /// Ensure a run is active for `criteria` AND enforce its definition pin (spec 13, unit 1).
 ///
 /// This is the single adopt-or-mint authority; [`ensure_started`] is the unpinned
-/// convenience over it (`definition == ""`, `rebase == false`). `definition` is the current
-/// on-disk definition hash (`main::definition_hash`); an empty `definition` disables pinning
-/// (the drift check is skipped and nothing is pinned), so an un-pinned caller behaves exactly
-/// as before this feature.
+/// convenience over it (an empty definition, `rebase == false`). `definition` is the current
+/// on-disk definition, its hash (`main::definition_hash`) with the workflow in it, which the record
+/// that pins it carries (spec 220) and nothing here compares; an empty hash disables pinning (the
+/// drift check is skipped and nothing is pinned), so an un-pinned caller behaves exactly as before
+/// this feature.
 ///
 /// - Same-criteria run in the store (a RESUME / live-run step): the run is ADOPTED and its
 ///   [`effective_definition`] is compared to `definition`. Agreement (or either side empty -
@@ -272,9 +274,10 @@ pub fn ensure_started_pinned<'a>(
 /// new boundary) and the wedged gate runs anew. It does not touch the git run branch, so a
 /// fresh run starts over atop whatever that branch already holds.
 ///
-/// `definition` is the on-disk definition hash the new run PINS (spec 13, unit 1): a fresh
+/// `definition` is the on-disk definition whose hash the new run PINS (spec 13, unit 1): a fresh
 /// boundary is always free (it never drifts against a prior pin), and pinning the current
-/// definition here is what lets a later live-run step detect a mid-campaign edit.
+/// definition here is what lets a later live-run step detect a mid-campaign edit. Its workflow is
+/// the one the run is recorded as started with (spec 220).
 ///
 /// `base` is the resolved run-branch base to persist as `META_BASE` metadata on the new
 /// RunStarted (spec 38, criterion 3), so status/dash/the end-of-run summary all read one base.

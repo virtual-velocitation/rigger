@@ -5,7 +5,9 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 use crate::blocker::{stage_max_retries, RetriesSource};
 use crate::config::{ReviewStep, Stage, Workflow};
+use crate::cycle::in_order_of_needs;
 use crate::playbooks::fnv1a_64;
+use crate::run::workflow::RecordedStage;
 
 /// Normalize a criterion string for the supersede match (the duplication fix): trim,
 /// then collapse every internal run of ASCII whitespace to a single space. The planner
@@ -221,10 +223,48 @@ pub fn reviews_through_panel(st: &Stage) -> bool {
     !is_fan_out(st) && !is_producer(st)
 }
 
-/// The stages of `workflow` as [`crate::run::META_WORKFLOW`] carries them (spec 220).
+/// Whether an agent builds stage `st`'s units: it names one and is no producer ([`is_producer`]), so
+/// its units may race candidates and have their tests written by the workflow's test author.
+pub fn is_built(st: &Stage) -> bool {
+    !st.agent.is_empty() && !is_producer(st)
+}
+
+/// The stages of `workflow` as the record of a run carries them (spec 220,
+/// [`META_WORKFLOW`](crate::run::META_WORKFLOW)), each after the stages it needs. A stage holds what
+/// it declares, and each default of the workflow by the rule the run loop reads it by, where the loop
+/// reads it: the plan's critique is judged by its own reviewers ([`critique_gate_name`]), so its panel
+/// stands as declared. What an agent's own definition or a run with no repository turns off is not the
+/// workflow's to say.
 pub fn recorded_workflow(workflow: &Workflow) -> String {
-    let _ = workflow;
-    String::new()
+    let critique = critique_gate_name(&workflow.stages);
+    let defaults = &workflow.defaults;
+    let stages: Vec<RecordedStage> = in_order_of_needs(&workflow.stages, |st| &st.needs)
+        .into_iter()
+        .map(|(name, st)| {
+            let mut stage = Stage {
+                max_retries: stage_max_retries(Some(st), defaults).0,
+                partition: workflow.effective_partition(st).to_string(),
+                ..st.clone()
+            };
+            let mut test_author = String::new();
+            if !st.gates.is_empty() {
+                stage.autonomy = workflow.effective_autonomy(st).to_string();
+            }
+            if reviews_through_panel(st) && critique.as_ref() != Some(name) {
+                stage.review = workflow.effective_review_panel(st).clone();
+            }
+            if is_built(st) {
+                stage.speculation_width = workflow.effective_speculation_width(st);
+                test_author = defaults.test_author.clone();
+            }
+            RecordedStage {
+                name: name.clone(),
+                stage,
+                test_author,
+            }
+        })
+        .collect();
+    serde_json::json!(stages).to_string()
 }
 
 /// The name of the plan-critique gate stage, if the workflow wires one (Unit 1, spec
@@ -640,7 +680,7 @@ mod tests {
     use crate::config::Workflow;
     use crate::critique_fixtures::pass_at;
     use crate::review::Critique;
-    use crate::run::workflow::{workflows_of, RecordedStage};
+    use crate::run::workflow::workflows_of;
     use crate::run::RunStarted;
     use crate::test_support::{run_at, run_at_map};
 

@@ -135,6 +135,15 @@ impl<'a> From<&'a str> for Definition<'a> {
     }
 }
 
+/// `pin`, a record that pins a definition, carrying `workflow` as [`META_WORKFLOW`], or as it is
+/// where there is none to record: the one way every such record carries it.
+pub fn carrying_workflow(pin: Event, workflow: &str) -> Event {
+    if workflow.is_empty() {
+        return pin;
+    }
+    pin.with_meta(META_WORKFLOW, workflow)
+}
+
 /// The body of a [`TYPE_RUN_STARTED`] event: the run id, the criteria fingerprint, and the
 /// pinned definition hash.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -201,7 +210,8 @@ impl RunStarted {
     /// Build the appendable event for this run start, with the run id stamped in
     /// [`META_RUN_ID`] so the RunStarted itself belongs to its own run's slice, and the
     /// resolved run-branch base stamped in [`META_BASE`] (only when non-empty) so status/dash
-    /// can name the run's actual base (spec 38, criterion 3). `pub` because its one caller
+    /// can name the run's actual base (spec 38, criterion 3), and the workflow it started with in
+    /// [`META_WORKFLOW`] likewise. `pub` because its one caller
     /// outside this module, the impure mint path (`run_store::begin`), lives in the
     /// `rigger-store-sqlite` adapter crate.
     #[cfg_attr(all(feature = "core", not(feature = "store")), allow(dead_code))] // only called from the *_store sibling under core-only
@@ -211,7 +221,7 @@ impl RunStarted {
         if !self.base.is_empty() {
             ev = ev.with_meta(META_BASE, &self.base);
         }
-        Ok(ev)
+        Ok(carrying_workflow(ev, &self.workflow))
     }
 }
 
