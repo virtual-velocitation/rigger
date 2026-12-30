@@ -19,7 +19,7 @@ use serde_json::{json, Value};
 use crate::contextgraph::{LIST_SEP, TYPE_DECISION_MADE};
 use crate::eventstore::{utc, Event, Revision, META_GROUP};
 use crate::labels::{Label, Listens};
-use crate::listening::LISTENING_KEY;
+use crate::listening::{Asked, LISTENING_KEY};
 use crate::prompt_surface::{
     debug_escaped, fill, LISTENING_REFUSED_EMIT, MESSAGES, MESSAGE_ABOUT, MESSAGE_LINE,
     MESSAGE_REFUSED_EMIT, MESSAGE_ROW,
@@ -207,6 +207,17 @@ pub fn view(message: &Message) -> Value {
         "about": message.about,
         "text": message.text,
     })
+}
+
+/// What a session at this clone's terminal does by the tools of `rigger mcp` (spec 223), each act the one
+/// its command does, refused as that is.
+pub trait Talk {
+    /// Send `text` about the labels `about`, as `rigger say --json` answers it.
+    fn say(&self, text: &str, about: &BTreeSet<Label>) -> Result<Value, String>;
+    /// Do what `asked` asks, as `rigger listen --json` answers it.
+    fn listen(&self, asked: Asked) -> Result<Value, String>;
+    /// The [`words`] of the messages this clone was not given yet, given from now on; empty for none.
+    fn untold(&self) -> Result<String, String>;
 }
 
 /// Refuse an emitted decision that carries [`MESSAGE_KEY`] or [`LISTENING_KEY`], whoever emits it:

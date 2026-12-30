@@ -98,6 +98,35 @@ pub const SPAWN_BOUND_RIGGER_PROGRESS_ACTIVITY: &str =
 pub const SPAWN_BOUND_RIGGER_SCRATCH: &str =
     "Your own rigger-assigned scratch container - the one directory every probe repo, verification worktree, test build, or build cache you create must live under, never /tmp or a session scratchpad. Reaped once your result records.";
 
+/// CONTRACT: the lookup surface's `rigger_say` description: whom a message reaches, and that no
+/// hook is needed to send one.
+pub const LOOKUP_RIGGER_SAY: &str =
+    "Tell the orchestrators of this project's other clones something. With labels in `about`, the message goes to each other clone that listens to one of them as it is sent; with none, to every other clone that has recorded on the project. Answers the message's `id`. An agent of a run sends none. Same as `rigger say --json [--about <label>]... \"<text>\"`.";
+
+/// CONTRACT: the lookup surface's description of `rigger_say`'s `about` argument.
+pub const LOOKUP_RIGGER_SAY_ABOUT: &str =
+    "What the message is about, each a label `<kind>:<value>`: `to:` an orchestrator's name, `run:` a run's id, `spec:` a spec's number, `file:` a path, `topic:` a path whose parts narrow it, or `tag:` a word.";
+
+/// CONTRACT: the lookup surface's description of `rigger_say`'s `text` argument.
+pub const LOOKUP_RIGGER_SAY_TEXT: &str = "the message, whole";
+
+/// CONTRACT: the lookup surface's `rigger_listen` description: its three forms and what each
+/// answers.
+pub const LOOKUP_RIGGER_LISTEN: &str =
+    "What this clone listens to, and so which labelled messages it is given. With no argument, answers the labels it chose (`chosen`), those its work gives it (`given`: its orchestrator's name, its live run, that run's spec and files), whether any of that run's files is known (`files_known`, null with no live run) and every label in use with the orchestrators that chose it (`labels`). With `label`, the clone listens to that label from then on, in every session (`new` is false for one it chose already). With `stop` too, that choice ends, `covered_by` naming what still covers the label; one the clone did not choose is refused. Same as `rigger listen --json [[--stop] <label>]`.";
+
+/// CONTRACT: the lookup surface's description of `rigger_listen`'s `label` argument.
+pub const LOOKUP_RIGGER_LISTEN_LABEL: &str =
+    "a label `<kind>:<value>`, as `rigger_say`'s `about` takes them; `topic:release` also covers `topic:release/notes`";
+
+/// CONTRACT: the lookup surface's description of `rigger_listen`'s `stop` argument.
+pub const LOOKUP_RIGGER_LISTEN_STOP: &str = "end the choice of `label` (default false)";
+
+/// CONTRACT: the lookup surface's `rigger_messages` description: whose words it gives, that each
+/// is given once, and which session has to ask.
+pub const LOOKUP_RIGGER_MESSAGES: &str =
+    "Read what the orchestrators of this project's other clones said to this one that no session of it was given yet, and mark it given: each message is given once, one line each, with who sent it. A session whose host runs `rigger hook tell` is given the same before its tool calls and has nothing to ask; any other session asks here. Same as `rigger say --read`.";
+
 /// The dash's groups by surface, the spawn-bound and lookup tool lists in turn, each in
 /// the document order of the descriptions `tool_list` advertises on it; a shared const is a group
 /// on each surface that advertises it.
@@ -130,6 +159,13 @@ pub fn prompt_groups() -> &'static [rigger_domain::prompt_surface::Group] {
             RIGGER_GRAPH_DEPTH,
             RIGGER_GRAPH_LOOKUP,
             RIGGER_GRAPH_TESTS,
+            LOOKUP_RIGGER_SAY,
+            LOOKUP_RIGGER_SAY_ABOUT,
+            LOOKUP_RIGGER_SAY_TEXT,
+            LOOKUP_RIGGER_LISTEN,
+            LOOKUP_RIGGER_LISTEN_LABEL,
+            LOOKUP_RIGGER_LISTEN_STOP,
+            LOOKUP_RIGGER_MESSAGES,
         ],
     ]
 }

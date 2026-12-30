@@ -26,12 +26,12 @@ use crate::common;
 use crate::console_page::{dash_over, json_at};
 
 use common::cli::{
-    clone_at, driver_record, emit_decision, failure_line, hold_step_lock, one_registration_reason,
-    pin_identity, progress_events, recorded_on, refusal_line, rigger_db, rigger_file, run_rigger,
-    run_rigger_envs, run_rigger_ok, seed_a_supervisor_beat, seed_critique_spawn,
-    seed_derived_duplicates, seed_on_the_run, setup_ok, temp_rigger_project, temp_store_project,
-    this_host, usage_entry_lines, with_run_store, with_store_file, write_spec_project,
-    write_store_conn, DriverTraces, SPAWN,
+    clone_at, driver_record, emit_decision, failure_line, hold_step_lock, moved_away,
+    one_registration_reason, pin_identity, progress_events, recorded_on, refusal_line, rigger_db,
+    rigger_file, run_rigger, run_rigger_envs, run_rigger_ok, seed_a_supervisor_beat,
+    seed_critique_spawn, seed_derived_duplicates, seed_on_the_run, setup_ok, temp_rigger_project,
+    temp_store_project, this_host, usage_entry_lines, with_run_store, with_store_file,
+    write_spec_project, write_store_conn, DriverTraces, SPAWN,
 };
 use common::fixtures::{
     asking_about, commit_definitions, ev, ev_value, git_out, init_repo, lens_finding, obligation,
@@ -297,15 +297,6 @@ fn moved(conn: &str, copied: usize, there: usize) -> String {
          reset --onto: this clone now records on {server}, which .rigger/store.conn names; its local \
          file stands as it was and takes no more records. Run `rigger setup` to rebuild graph.db from \
          there\n"
-    )
-}
-
-/// What every command that meets the local file of a record that moved onto `conn` says of it.
-fn moved_away(conn: &str) -> String {
-    format!(
-        "this local record has moved onto {} and takes no more records: run `rigger reset --onto \
-         <connection string>` in this clone, naming that server, to record there",
-        endpoint_label(conn)
     )
 }
 

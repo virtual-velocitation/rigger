@@ -1,12 +1,15 @@
 //! Serves rigger's tools over MCP (JSON-RPC 2.0 on stdio) on two surfaces: the
-//! operator's read-only lookup surface (`rigger mcp`: peers, ground, graph) and a
+//! operator's (`rigger mcp`: the read-only lookups peers, ground and graph, and say, listen
+//! and messages, by which orchestrators of a project's clones talk) and a
 //! launched agent's own spawn-bound surface (`rigger mcp --spawn <id>`: emit, peers,
 //! ground, graph, progress, scratch). A plain newline-delimited stdio loop - no async
 //! runtime needed.
 
+use std::collections::BTreeSet;
 use std::io::{BufRead, Write};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
+use serde::Deserialize;
 use serde_json::{json, Value};
 
 use crate::contextgraph::query::whole_graph_degree;
@@ -19,7 +22,10 @@ use crate::grounder::Grounder;
 use crate::prompt_surface;
 use crate::sidecar::{Label, Peer, PeerDecision, PeerFinding, PeerLesson, RankedPeer, Sidecar};
 use rigger_domain::code_view::{Tests, ViewFilter};
+use rigger_domain::labels::Label as About;
+use rigger_domain::listening::Asked;
 use rigger_domain::lookup::Lookup;
+use rigger_domain::messages::Talk;
 use rigger_domain::questions;
 use rigger_domain::reply::one_line;
 use rigger_domain::run::{read::read_session_run_id, stamp::STAMPS};
@@ -98,6 +104,10 @@ pub struct Server<'a> {
     /// working tree, wired via [`with_lookup`](Server::with_lookup). `None` when none is wired:
     /// `lookup` then reports that as its own tool-call error.
     lookup: Option<&'a dyn Lookup>,
+    /// What `rigger_say`, `rigger_listen` and `rigger_messages` do, wired via
+    /// [`with_talk`](Server::with_talk). `None` when none is wired: each then reports that as its own
+    /// tool-call error.
+    talk: Option<&'a dyn Talk>,
     /// The SEPARATE progress store (spec 14) `rigger_progress` records the bound spawn's
     /// activity lines to. `None` on a server started without one - `rigger_progress` then
     /// reports that as its own tool-call error.
@@ -125,14 +135,15 @@ pub struct Server<'a> {
 /// [`call_tool`](Server::call_tool) can never drift on which tools an instance serves.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum Surface {
-    /// The default, no spawn bound (spec 92, criterion 4): the operator's read-only lookup
-    /// surface (`rigger_peers`/`rigger_ground`/`rigger_graph`), reached by `rigger mcp` with
-    /// no `--spawn`.
+    /// The default, no spawn bound: the operator's surface, the read-only lookups
+    /// `rigger_peers`/`rigger_ground`/`rigger_graph` (spec 92, criterion 4) and what orchestrators
+    /// talk by, `rigger_say`/`rigger_listen`/`rigger_messages` (spec 223), reached by `rigger mcp`
+    /// with no `--spawn`.
     Lookup,
     /// A spawn bound (spec 104, criterion 3): the launched agent's own MCP server
     /// (`rigger_emit`/`rigger_peers`/`rigger_ground`/`rigger_graph`/`rigger_progress`/
-    /// `rigger_scratch`), reached by `rigger mcp --spawn <id>` - always the write-scoped six,
-    /// never the narrower three.
+    /// `rigger_scratch`), reached by `rigger mcp --spawn <id>` - always these six, never the
+    /// operator's: an agent of a run sends no message and is given none.
     SpawnBound,
 }
 
@@ -146,6 +157,7 @@ impl<'a> Server<'a> {
             grounder: None,
             grounder_unavailable: None,
             lookup: None,
+            talk: None,
             progress: None,
             scratch_root: String::new(),
             spawn: None,
@@ -211,6 +223,12 @@ impl<'a> Server<'a> {
     /// CLI's `rigger graph --lookup` answers through too, rooted at the caller's working tree.
     pub fn with_lookup(mut self, lookup: &'a dyn Lookup) -> Self {
         self.lookup = Some(lookup);
+        self
+    }
+
+    /// Wire what the three tools orchestrators talk by do in the caller's own clone (spec 223).
+    pub fn with_talk(mut self, talk: &'a dyn Talk) -> Self {
+        self.talk = Some(talk);
         self
     }
 
@@ -328,6 +346,9 @@ impl<'a> Server<'a> {
             (_, "rigger_peers") => self.tool_peers(args),
             (_, "rigger_ground") => self.tool_ground(args),
             (_, "rigger_graph") => self.tool_graph(args),
+            (Surface::Lookup, "rigger_say") => self.tool_say(args),
+            (Surface::Lookup, "rigger_listen") => self.tool_listen(args),
+            (Surface::Lookup, "rigger_messages") => self.tool_messages(),
             (Surface::SpawnBound, "rigger_emit") => self.tool_emit_bound(args),
             (Surface::SpawnBound, "rigger_progress") => self.tool_progress(args),
             (Surface::SpawnBound, "rigger_scratch") => self.tool_scratch(),
@@ -340,8 +361,8 @@ impl<'a> Server<'a> {
         // frame: an oversized result drops its structured copy and cuts its text, an oversized
         // error cuts its message, each with a marked tail.
         match result {
-            // A reply that is text, the combined lookup's, is the content's text alone: it has no
-            // structured form to carry.
+            // A reply that is text, the combined lookup's or `rigger_messages`', is the content's
+            // text alone: it has no structured form to carry.
             Ok(Value::String(text)) => within_frame(&text, |text| {
                 ok(
                     id.clone(),
@@ -532,6 +553,44 @@ impl<'a> Server<'a> {
         let peers = Sidecar::read_beside_live_runs(self.store, &self.stream, self.gone)
             .map_err(|e| ToolError::new(INTERNAL_ERROR, e.to_string()))?;
         Ok(peers_json(&peers, &files, self.spawn.as_deref()))
+    }
+
+    /// `rigger_say` (spec 223): what `rigger say --json` does, of the arguments [`SayArgs`].
+    fn tool_say(&self, args: &Value) -> Result<Value, ToolError> {
+        let SayArgs { text, about } = arguments("rigger_say", args)?;
+        Ok(self.talk("rigger_say")?.say(&text, &about)?)
+    }
+
+    /// `rigger_listen` (spec 223): what `rigger listen --json` does, of the arguments [`ListenArgs`].
+    fn tool_listen(&self, args: &Value) -> Result<Value, ToolError> {
+        let ListenArgs { label, stop } = arguments("rigger_listen", args)?;
+        let asked = match (label, stop) {
+            (None, false) => Asked::Show,
+            (Some(label), false) => Asked::Listen(label),
+            (Some(label), true) => Asked::Stop(label),
+            (None, true) => {
+                let why = "rigger_listen: `stop` ends the `label` named beside it, and none is";
+                return Err(ToolError::new(INVALID_PARAMS, why));
+            }
+        };
+        Ok(self.talk("rigger_listen")?.listen(asked)?)
+    }
+
+    /// `rigger_messages` (spec 223): what `rigger say --read` does, answered as text alone, the very
+    /// words the hook of a host that runs one gives, so what it opens with is read ahead of the messages.
+    /// With none new it says so ([`NO_NEW_MESSAGE`]): a host may refuse an empty text.
+    fn tool_messages(&self) -> Result<Value, ToolError> {
+        let words = self.talk("rigger_messages")?.untold()?;
+        Ok(Value::String(match words.is_empty() {
+            true => NO_NEW_MESSAGE.to_string(),
+            false => words,
+        }))
+    }
+
+    /// The wired [`talk`](Server::with_talk), for `tool`.
+    fn talk(&self, tool: &str) -> Result<&'a dyn Talk, String> {
+        let unwired = || format!("{tool}: no clone's messages are wired on this server");
+        self.talk.ok_or_else(unwired)
     }
 
     /// `rigger_ground` (spec 92, criterion 4's fix round): the operator's own MEMORY-adjacent
@@ -742,8 +801,9 @@ impl<'a> Server<'a> {
     }
 
     /// The tools THIS instance advertises: the spawn-bound surface (spec 104, `--spawn <id>`)
-    /// gets exactly the six named tools; the operator's lookup surface (spec 92, no spawn)
-    /// gets `rigger_peers`/`rigger_ground`/`rigger_graph`. One method, driven by
+    /// gets exactly the six named tools; the operator's surface (no spawn) gets
+    /// `rigger_peers`/`rigger_ground`/`rigger_graph` (spec 92) and
+    /// `rigger_say`/`rigger_listen`/`rigger_messages` (spec 223). One method, driven by
     /// [`surface`](Server::surface), so the advertised list can never drift from what
     /// [`call_tool`](Server::call_tool) actually dispatches. Every tool and argument description
     /// is a [`prompt_surface`] const (spec 121), the one home of its text.
@@ -761,10 +821,41 @@ impl<'a> Server<'a> {
                 {"name": "rigger_peers", "description": prompt_surface::LOOKUP_RIGGER_PEERS, "inputSchema": {"type": "object", "properties": {"files": {"type": "array", "items": {"type": "string"}}}}},
                 ground_tool(),
                 graph_tool(),
+                {"name": "rigger_say", "description": prompt_surface::LOOKUP_RIGGER_SAY, "inputSchema": {"type": "object", "properties": {"text": {"type": "string", "description": prompt_surface::LOOKUP_RIGGER_SAY_TEXT}, "about": {"type": "array", "items": {"type": "string"}, "description": prompt_surface::LOOKUP_RIGGER_SAY_ABOUT}}, "required": ["text"], "additionalProperties": false}},
+                {"name": "rigger_listen", "description": prompt_surface::LOOKUP_RIGGER_LISTEN, "inputSchema": {"type": "object", "properties": {"label": {"type": "string", "description": prompt_surface::LOOKUP_RIGGER_LISTEN_LABEL}, "stop": {"type": "boolean", "description": prompt_surface::LOOKUP_RIGGER_LISTEN_STOP}}, "additionalProperties": false}},
+                {"name": "rigger_messages", "description": prompt_surface::LOOKUP_RIGGER_MESSAGES, "inputSchema": {"type": "object", "properties": {}}},
             ]),
         }
     }
 }
+
+/// What `rigger_say` takes. An argument it does not know is refused: a label under another name would
+/// be lost, and the message sent to every clone.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SayArgs {
+    text: String,
+    #[serde(default)]
+    about: BTreeSet<About>,
+}
+
+/// What `rigger_listen` takes: no label to list what the clone listens to, one to choose it or, with
+/// `stop`, to end that.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ListenArgs {
+    label: Option<About>,
+    #[serde(default)]
+    stop: bool,
+}
+
+/// The arguments `args` of `tool`, or why they are none it takes.
+fn arguments<T: serde::de::DeserializeOwned>(tool: &str, args: &Value) -> Result<T, ToolError> {
+    T::deserialize(args).map_err(|e| ToolError::new(INVALID_PARAMS, format!("{tool}: {e}")))
+}
+
+/// What `rigger_messages` answers where the clone was given every message sent to it.
+const NO_NEW_MESSAGE: &str = "No message this clone was not given already.";
 
 /// What `rigger_graph` answers when it is passed none of its three forms.
 const GRAPH_ARGUMENTS_MISSING: &str =
@@ -2472,18 +2563,28 @@ mod tests {
     // `mcp_*` tests prove the same thing end to end through the real `rigger mcp` binary.
     // =======================================================================================
 
-    /// Wiring a grounder switches `tool_list` to exactly the operator's three lookups, in the
-    /// order `rigger mcp` advertises them - never the spawn-bound surface's write tools.
+    /// The tools a server with no spawn bound advertises, in order.
+    const OPERATORS_TOOLS: [&str; 6] = [
+        "rigger_peers",
+        "rigger_ground",
+        "rigger_graph",
+        "rigger_say",
+        "rigger_listen",
+        "rigger_messages",
+    ];
+
+    /// With no spawn bound `tool_list` is exactly the operator's three lookups and the three tools
+    /// orchestrators talk by, in the order `rigger mcp` advertises them - never the spawn-bound
+    /// surface's write tools.
     #[test]
-    fn tool_list_with_a_grounder_is_exactly_the_operator_lookup_surface() {
+    fn tool_list_with_no_spawn_bound_is_exactly_the_operators_surface() {
         use crate::grounder::Nop;
 
         let store = Store::open(":memory:").unwrap();
         let grounder = Nop;
         let server = Server::new(&store, "run").with_grounder(Ok(&grounder));
 
-        let names = tool_names(&server);
-        assert_eq!(names, vec!["rigger_peers", "rigger_ground", "rigger_graph"]);
+        assert_eq!(tool_names(&server), OPERATORS_TOOLS);
     }
 
     // =======================================================================================
@@ -2893,15 +2994,8 @@ mod tests {
         let server = Server::new(&store, "run")
             .with_grounder(Err("grounder \"turbovec\" was retired".to_string()));
 
-        // Still the lookup surface - the exact same three tools, tool-list-wise.
-        let names: Vec<String> = server
-            .tool_list()
-            .as_array()
-            .unwrap()
-            .iter()
-            .map(|t| t["name"].as_str().unwrap().to_string())
-            .collect();
-        assert_eq!(names, vec!["rigger_peers", "rigger_ground", "rigger_graph"]);
+        // Still the operator's surface - the exact same tools, tool-list-wise.
+        assert_eq!(tool_names(&server), OPERATORS_TOOLS);
 
         // rigger_peers, unrelated to grounding, still answers from the real store.
         let peers_input = r#"{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"rigger_peers","arguments":{}}}"#;
@@ -3528,7 +3622,7 @@ mod tests {
 
     /// The spawn-bound surface advertises EXACTLY the six tools the design names, in the
     /// order it names them - no result tool (the session's own final message is the result)
-    /// and never the lookup surface's narrower three.
+    /// and never the operator's surface.
     #[test]
     fn spawn_bound_tool_list_is_exactly_the_six_named_tools() {
         use crate::grounder::Nop;

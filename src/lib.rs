@@ -98,6 +98,8 @@ pub use rigger_domain::instructions;
 pub use rigger_domain::labels;
 pub use rigger_domain::ledger;
 #[cfg(any(feature = "store", not(feature = "core")))]
+pub use rigger_domain::listening;
+#[cfg(any(feature = "store", not(feature = "core")))]
 pub use rigger_domain::messages;
 pub use rigger_domain::metrics;
 pub use rigger_domain::obligations;

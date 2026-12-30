@@ -939,9 +939,11 @@ with `rigger listen`. A choice and its end are each a `DecisionMade` in the grou
 (`listening::choice`), folded by `listening::chosen`, which `rigger peers` and `rigger prime` leave
 out. `labels::Listens` keeps what a clone chose apart from what its work gives it. `Label::meets` is
 the one rule of what meets what, and the labels open the record's summary, so whatever lists it
-shows them. The same hook in an orchestrator's own session, or `rigger say --read` under a host that
-runs no hook, takes what the clone was not given yet (`message_store::take`), and `rigger watch`
-prints each as it arrives. Each look reads the group from the last message it read
+shows them. The same hook in an orchestrator's own session, or, under a host that runs no hook,
+`rigger say --read` or the `rigger_messages` tool of `rigger mcp`, takes what the clone was not given
+yet (`message_store::take`), and `rigger watch` prints each as it arrives. `rigger_say` and
+`rigger_listen` are the tools of the other two acts; the server asks all three of `messages::Talk`,
+whose one implementation runs the commands' own code. Each look reads the group from the last message it read
 (`EventStore::read_group`), never the log; where that message no longer stands at its place, the
 record was put back to an earlier copy and the group is read from its start. What a clone was given
 is kept in its own `progress.db`, by the messages' ids, so no record says who heard a message, and a

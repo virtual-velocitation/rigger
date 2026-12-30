@@ -110,6 +110,13 @@ impl Listens {
         let all = self.chosen.iter().chain(&self.given);
         all.filter(|listening| label.meets(listening))
     }
+
+    /// Whether any file of the clone's live run is known, so that its work gives it one to listen to;
+    /// `None` with no run live in it.
+    pub fn files_known(&self) -> Option<bool> {
+        let gives = |kind| self.given.iter().any(|label| label.kind() == kind);
+        gives(Kind::Run).then(|| gives(Kind::File))
+    }
 }
 
 /// What a spec is called in a label: the number `stem`, its file's name without the extension, starts

@@ -982,9 +982,10 @@ pub(crate) fn cmd_setup(args: &[String]) -> Res {
     // an already-installed hook changes nothing, an older build's managed block is replaced
     // in place, and any pre-existing pre-commit hook is chained, never clobbered.
     let hook = install_precommit_hook(root)?;
-    // Register the operator's own MCP lookup surface (spec 92, criterion 4: IN EVERY
+    // Register the operator's own MCP surface (spec 92, criterion 4: IN EVERY
     // SESSION'S HAND) - `.mcp.json` gains a `rigger` entry (`rigger mcp`) exposing
-    // rigger_peers/rigger_ground/rigger_graph to THIS session - and, when the workflow
+    // rigger_peers/rigger_ground/rigger_graph, and the three tools orchestrators talk by, to
+    // THIS session - and, when the workflow
     // declares `defaults.grep_guard`, the PreToolUse hook that bounces a bare source grep
     // toward those tools (removed when it does not). Both drift-aware like every install
     // above.
@@ -1751,10 +1752,11 @@ fn install_status_line(root: &Path) -> Result<InstallOutcome, Box<dyn std::error
     })
 }
 
-/// Install the operator's own MCP lookup surface (spec 92, criterion 4): merges a
+/// Install the operator's own MCP surface (spec 92, criterion 4): merges a
 /// `rigger` entry (`rigger mcp`, see [`cmd_mcp`]) into `.mcp.json`'s `mcpServers`, so the
 /// interactive session gets `rigger_peers`/`rigger_ground`/`rigger_graph` as tools -  the
-/// same three lookups a loop agent has - instead of a shell. Drift-aware like every other
+/// same three lookups a loop agent has - instead of a shell, and `rigger_say`/`rigger_listen`/
+/// `rigger_messages` to talk with the project's other orchestrators by (spec 223). Drift-aware like every other
 /// install (see [`hooks::install_mcp_server`]): a stale entry from an older build
 /// self-heals, every OTHER server entry and top-level key in `.mcp.json` survives
 /// untouched.
