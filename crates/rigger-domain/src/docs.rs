@@ -1263,13 +1263,18 @@ fn render_reset_store_skill(_ctx: &DocsContext) -> String {
              record of the event log and of the episode archive there, each with the times it had, \
              starts \
              `progress.db` afresh and names the server in `.rigger/store.conn`, so this clone \
-             records there from then on; the two local files stand as they were. It refuses, \
+             records there from then on; the two local files stand as they were. The log's file \
+             takes no more records once it has moved, nor any the server does not get while it \
+             moves: a command that would record on it, from any clone, is refused, saying the \
+             record has moved and where, and one that reads it answers from it and says the same. \
+             It refuses, \
              changing nothing, while a driver is alive on the record, and where the server holds \
              records of this project that are not the start of this one. Stopped partway, run it \
              again: it copies only what is missing. Then run `rigger setup`, which rebuilds \
              `graph.db` from the server. Every other clone is set to the server by the connection \
              string in its own `.rigger/store.conn`, readable by you alone, and a `rigger setup` \
-             there.",
+             there; one still on the old file is set to it by the same `rigger reset --onto`, which \
+             finds nothing left to copy.",
             "- The prunes compose: `rigger reset --runs --derived` sheds both store \
              accumulations in one pass. `--onto` is given by itself.\n",
         ],
@@ -2333,7 +2338,12 @@ mod tests {
              KurrentDB server",
             "it copies every record of the event log and of the episode archive there, each with \
              the times it had",
-            "the two local files stand as they were",
+            "the two local files stand as they were. The log's file takes no more records once it \
+             has moved, nor any the server does not get while it moves: a command that would record \
+             on it, from any clone, is refused, saying the record has moved and where, and one that \
+             reads it answers from it and says the same",
+            "one still on the old file is set to it by the same `rigger reset --onto`, which finds \
+             nothing left to copy",
             "It refuses, changing nothing, while a driver is alive on the record, and where the \
              server holds records of this project that are not the start of this one",
             "Stopped partway, run it again: it copies only what is missing",

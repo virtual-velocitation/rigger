@@ -410,7 +410,10 @@ move this project's record from its local file onto a\n                         
 KurrentDB server: copy every record of the log and of\n                              \
 its archive there, each with the times it had, and leave\n                              \
 this clone recording there by .rigger/store.conn. The\n                              \
-local file and its archive stand as they were. Refuses,\n                              \
+local file and its archive stand as they were, and that\n                              \
+file takes no more records: a command that would record on\n                              \
+it, from any clone, is refused, saying the record has\n                              \
+moved, until this is run in that clone too. Refuses,\n                              \
 changing nothing, while a driver is alive on the record,\n                              \
 and where the server holds records of this project that\n                              \
 are not the start of this one. Stopped partway, run it\n                              \

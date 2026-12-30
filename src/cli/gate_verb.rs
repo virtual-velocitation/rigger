@@ -23,7 +23,7 @@ pub(crate) fn cmd_gate(args: &[String]) -> Res {
     if dir.is_empty() {
         return Err("gate: not inside a git checkout".into());
     }
-    on_the_run(|loc, store| {
+    over_the_run_store(|loc, _, store| {
         let request = GateRequest {
             dir: dir.clone(),
             gate: gate_id.clone(),

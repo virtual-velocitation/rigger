@@ -2,14 +2,23 @@
 //! file onto a server. Here is what a move needs and what refuses it; the walk that compares the two
 //! records and copies what the server lacks is [`rigger::record_move`]'s.
 //!
-//! The clone is set to the server by the move's last step alone, one rename, so a move that stops
-//! anywhere before it leaves the clone on its local record, and running it again finishes it. Nothing
-//! here appends to that record or its archive, or changes or removes an event of either.
+//! No record is lost between the two. The local file is held from before anything of it is read until
+//! the whole of it is on the server, and marked as moved in the commit that lets go of it
+//! ([`Store::moved_onto`]): it takes a record the server gets, or none. So a move that stops before the
+//! mark leaves a file that still records, and one that stops after it leaves the whole record on the
+//! server and a clone still to be set to it, by the move's last step, one rename. Running the move again
+//! finishes either. Nothing here appends to the local record or its archive, or changes or removes an
+//! event of either.
+//!
+//! What a command says that meets a file whose record moved is here too: one that would record there is
+//! refused before it does anything ([`refuse_if_moved`]), and one that reads it says so beside its
+//! answer ([`say_if_moved`]).
 
 use std::fmt::Display;
 use std::io::Write;
 
 use super::*;
+use rigger::eventstore::sqlite::moved_away;
 use rigger::eventstore::{endpoint_label, utc};
 use rigger::record_move::{finish, record_of, Unmoved};
 
@@ -26,14 +35,16 @@ struct LocalRecord {
     loc: StoreLocation,
     /// The id every clone of the project finds its record by.
     project: String,
-    log: Box<dyn EventStore>,
+    /// Its file held ([`Store::hold_for_a_move`]) until it is marked, or until this is dropped.
+    log: Store,
     archive: Option<Store>,
     /// Held until the move ends, so no driver of this clone starts on the record meanwhile.
     _step_lock: Option<HeldLock>,
 }
 
 /// `rigger reset --onto`, `args` being the whole of what `rigger reset` was given: what the server
-/// lacks is copied, the clone's progress starts afresh, and the clone is set to the server.
+/// lacks is copied, the local file is marked as moved, the clone's progress starts afresh, and the clone
+/// is set to the server.
 pub(super) fn reset_onto(args: &[String]) -> Res {
     let conn = named_server(args)?;
     let server = endpoint_label(conn);
@@ -47,7 +58,7 @@ pub(super) fn reset_onto(args: &[String]) -> Res {
     let there = open_server_store(conn).map_err(unchanged)?;
     let archive = from.archive.as_ref().map(|store| store as &dyn EventStore);
     let moved = finish(
-        record_of(&from.project, from.log.as_ref(), archive),
+        record_of(&from.project, &from.log, archive),
         record_of(&from.project, &there, None),
         |stream, expected, events| there.append_as_recorded(stream, expected, events),
     )
@@ -56,7 +67,9 @@ pub(super) fn reset_onto(args: &[String]) -> Res {
         "reset --onto: copied {} record(s) onto {server}, which held {} of them already",
         moved.copied, moved.there
     );
-    start_progress_afresh(&from)
+    (from.log.moved_onto(&server))
+        .map_err(Into::into)
+        .and_then(|()| start_progress_afresh(&from))
         .and_then(|()| record_on(conn, &from.loc))
         .map_err(|why| {
             format!(
@@ -66,7 +79,8 @@ pub(super) fn reset_onto(args: &[String]) -> Res {
         })?;
     println!(
         "reset --onto: this clone now records on {server}, which {RIGGER_DIR}/{STORE_CONN} names; \
-         its local record stands as it was. Run `rigger setup` to rebuild graph.db from there"
+         its local file stands as it was and takes no more records. Run `rigger setup` to rebuild \
+         graph.db from there"
     );
     Ok(())
 }
@@ -113,9 +127,34 @@ fn named_server(args: &[String]) -> Result<&str, String> {
     })
 }
 
-/// The local record this clone is on, ready to be copied onto the server at `conn`; `None` where the
-/// clone records there already, and an error naming the cause where it cannot be moved. The
-/// identity migration a reset otherwise begins with is not run: it rewrites the local log.
+/// Where the local record at `loc` moved, in the words every command says it in ([`moved_away`]); `None`
+/// for one that did not, a file that is not there and a server's record. A file that cannot be read says
+/// nothing here: the command's own open of it says why.
+pub(super) fn moved_from(loc: &StoreLocation, selection: &StoreSelection) -> Option<String> {
+    let record = loc.record();
+    if !selection.is_sqlite() || !Path::new(&record).is_file() {
+        return None;
+    }
+    let server = open_sqlite_store(&record).ok()?.moved_to().ok()??;
+    Some(moved_away(&server))
+}
+
+/// Refuse a command that would record on the record at `loc` where it moved ([`moved_from`]).
+pub(super) fn refuse_if_moved(loc: &StoreLocation, selection: &StoreSelection) -> Res {
+    moved_from(loc, selection).map_or(Ok(()), |moved| Err(moved.into()))
+}
+
+/// Say on stderr, beside the answer of a command that reads the record at `loc`, that it moved, where it
+/// did ([`moved_from`]).
+pub(super) fn say_if_moved(loc: &StoreLocation, selection: &StoreSelection) {
+    if let Some(moved) = moved_from(loc, selection) {
+        rigger::whole_line::say(format_args!("note: {moved}"));
+    }
+}
+
+/// The local record this clone is on, its file held and ready to be copied onto the server at `conn`;
+/// `None` where the clone records there already, and an error naming the cause where it cannot be moved.
+/// The identity migration a reset otherwise begins with is not run: it rewrites the local log.
 fn local_record(conn: &str) -> Result<Option<LocalRecord>, Box<dyn std::error::Error>> {
     if store_fence().is_some() {
         return Err(
@@ -152,12 +191,17 @@ fn local_record(conn: &str) -> Result<Option<LocalRecord>, Box<dyn std::error::E
         .into());
     };
     let env = ResetEnv::resolve(&loc)?;
-    let log = resolve_store(&selection, &loc.record())?;
+    let log = open_sqlite_store(&loc.record())?;
+    // Held before a driver is looked for and a record is read: none lands behind either.
+    log.hold_for_a_move()?;
+    if let Some(on) = log.moved_to()?.filter(|on| *on != endpoint_label(conn)) {
+        return Err(moved_away(&on).into());
+    }
     let step_lock = refuse_if_live(
         &loc,
         &selection,
         &env,
-        &Namespaced::new(log.as_ref(), &project),
+        &Namespaced::new(&log, &project),
         DriversOf::EveryClone,
         |reasons| {
             format!(
@@ -167,7 +211,7 @@ fn local_record(conn: &str) -> Result<Option<LocalRecord>, Box<dyn std::error::E
         },
     )?;
     let legacy = legacy_identity_from(&toplevel, &root);
-    if legacy != project && record_of(&legacy, log.as_ref(), None).next().is_some() {
+    if legacy != project && record_of(&legacy, &log, None).next().is_some() {
         return Err(format!(
             "this project's record is still filed under its directory's name, from before it had a \
              {RIGGER_DIR}/{PROJECT_ID_FILE}. {SETUP_FIRST}"

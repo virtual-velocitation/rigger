@@ -55,6 +55,7 @@ use runscope::{superseded_edge_boundary, superseded_graph_nodes};
 pub(crate) fn cmd_reset(args: &[String]) -> Res {
     if args.is_empty() {
         let (loc, selection) = require_store_dir()?;
+        say_if_moved(&loc, &selection);
         if selection.is_sqlite() {
             migrate_identity_at(&loc, None)?;
         }
@@ -68,6 +69,11 @@ pub(crate) fn cmd_reset(args: &[String]) -> Res {
     let modes = reset_modes(args)?;
 
     let (loc, selection) = require_store_dir()?;
+    // A record that moved is pruned no more: its rows stand as the move read them.
+    match modes.runs || modes.derived {
+        true => refuse_if_moved(&loc, &selection)?,
+        false => say_if_moved(&loc, &selection),
+    }
     // Resolved here, before the identity migration and the first prune, when a selected mode
     // reads it; every reading mode below then takes this one resolution.
     let mut env = None;

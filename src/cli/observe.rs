@@ -286,6 +286,9 @@ pub(crate) fn cmd_status(args: &[String]) -> Res {
         println!("{}", on_its_record(NO_RUN_RECORDED_LINE, record));
         return Ok(());
     };
+    if !line {
+        say_if_moved(&loc, &selection);
+    }
     let mut left_running = if relaunch::status_read_by_a_person(args) {
         relaunch::left_running_lines(&loc.dir)
     } else {
@@ -610,6 +613,7 @@ pub(crate) fn cmd_watch(args: &[String]) -> Res {
 
     let mut dedup = watch::Dedup::new();
     let mut ci_unread: Option<String> = None;
+    let mut moved: Option<String> = None;
     loop {
         // A project set up before its first run has nothing to watch yet: `--once` says so, and
         // the watch polls on until the first run writes the log ([`store_to_report`]).
@@ -620,6 +624,12 @@ pub(crate) fn cmd_watch(args: &[String]) -> Res {
                 }
                 return Ok(Vec::new());
             };
+            // Said at the first poll that finds the record moved, and not at each.
+            let now = moved_from(&loc, &selection);
+            if let Some(note) = now.as_ref().filter(|now| moved.as_ref() != Some(*now)) {
+                rigger::whole_line::say(format_args!("note: {note}"));
+            }
+            moved = now;
             watch_poll(&loc, &selection, |run_events| {
                 let repo = loc.repo_root();
                 let ci = run_tip_ci(&repo, &run_branch_at(Some(&repo), run_events));

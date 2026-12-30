@@ -40,6 +40,29 @@ CREATE INDEX IF NOT EXISTS idx_events_stream ON events(stream);
 CREATE INDEX IF NOT EXISTS idx_events_stream_type ON events(stream, type, position);
 ";
 
+/// What every command that meets the file of a record that moved onto `server` says of it: the refusal
+/// of an append there ([`Store::moved_onto`]), and what a command says that refuses or answers before it.
+pub fn moved_away(server: &str) -> String {
+    format!(
+        "this local record has moved onto {server} and takes no more records: run `rigger reset \
+         --onto <connection string>` in this clone, naming that server, to record there"
+    )
+}
+
+/// The mark of a file whose record moved onto `server`: the one row that names it, and the trigger that
+/// refuses each event with [`moved_away`]'s words, whichever process appends it, one that opened the
+/// file before the mark or one built before there was a mark included.
+fn moved_mark_sql(server: &str) -> String {
+    format!(
+        "CREATE TABLE moved (server TEXT NOT NULL);
+         INSERT INTO moved VALUES ({});
+         CREATE TRIGGER moved_takes_no_record BEFORE INSERT ON events
+         BEGIN SELECT RAISE(ABORT, {}); END;",
+        single_quoted(server, SQL_ESCAPED_QUOTE),
+        single_quoted(&moved_away(server), SQL_ESCAPED_QUOTE)
+    )
+}
+
 /// The boundary lookup behind [`EventStore::last_position`]: one seek of
 /// `idx_events_stream_type` to the stream-and-type run's highest position.
 const LAST_POSITION_SQL: &str =
@@ -420,6 +443,38 @@ impl Store {
         let detached = guard.execute_batch("DETACH DATABASE archive").map_err(be);
         let archived = archived?;
         detached.map(|()| archived)
+    }
+
+    /// Hold this store's file for a move of its record (spec 217): until [`Store::moved_onto`], or until
+    /// this store is dropped, which leaves the file as it was, no other connection writes to it. Each
+    /// still reads it, and so does this one.
+    pub fn hold_for_a_move(&self) -> Result<(), Error> {
+        let conn = self.conn.lock().unwrap();
+        conn.execute_batch("BEGIN IMMEDIATE").map_err(be)
+    }
+
+    /// Mark the file held by [`Store::hold_for_a_move`], whose whole record is on `server` now, as one
+    /// that takes no more events ([`moved_mark_sql`]), and let go of it, in one commit: what waited to
+    /// write to it is refused. A file marked before keeps its mark. No event of it changes.
+    pub fn moved_onto(&self, server: &str) -> Result<(), Error> {
+        let marked = self.moved_to()?.is_some();
+        let conn = self.conn.lock().unwrap();
+        if !marked {
+            conn.execute_batch(&moved_mark_sql(server)).map_err(be)?;
+        }
+        conn.execute_batch("COMMIT").map_err(be)
+    }
+
+    /// The server the record of this store's file moved onto, as [`Store::moved_onto`] was told it;
+    /// `None` for a file that still takes events.
+    pub fn moved_to(&self) -> Result<Option<String>, Error> {
+        let conn = self.conn.lock().unwrap();
+        if !holds(&conn, "moved")? {
+            return Ok(None);
+        }
+        conn.query_row("SELECT server FROM moved", [], |r| r.get(0))
+            .optional()
+            .map_err(be)
     }
 
     /// The bytes this store's log occupies on disk: the main file plus its write-ahead log, which
@@ -1651,6 +1706,77 @@ mod tests {
                 got,
                 [plan],
                 "a single index search with no scan and no sort step"
+            );
+        }
+    }
+
+    /// A RECORD THAT MOVED TAKES NO MORE (spec 217): given a file held for a move and a writer that had
+    /// it open before and is waiting to append, when the move ends in the mark, then that append and one
+    /// through a store opened since are refused, saying the record moved and where, and every event
+    /// stands as it was; and when the hold is dropped without one, then the append lands and the file
+    /// says of no move. While it is held, the file is read as before.
+    #[test]
+    fn a_held_file_takes_a_waiting_append_only_when_the_move_did_not_end_in_its_mark() {
+        use crate::test_support::ev;
+        // Quoted, as a name in SQL must be.
+        const SERVER: &str = "kurrentdb://o'brien:2113";
+        let refused = format!("event store: {}", moved_away(SERVER));
+        for marked in [true, false] {
+            let dir = tempfile::tempdir().unwrap();
+            let path = dir.path().join("events.db");
+            let open = || Store::open(path.to_str().unwrap()).unwrap();
+            let append = |store: &Store, type_: &str| {
+                let appended = store.append("a", ExpectedRevision::Any, &[ev(type_, "{}")]);
+                appended.map(drop).map_err(|e| e.to_string())
+            };
+            let types = |store: &Store| -> Vec<String> {
+                let all = store.read_all(0, Direction::Forward, &Filter::default());
+                all.unwrap().into_iter().map(|e| e.type_).collect()
+            };
+            let writer = open();
+            append(&writer, "A0").unwrap();
+
+            let moving = open();
+            moving.hold_for_a_move().unwrap();
+            let waited = std::thread::scope(|scope| {
+                let waiting = scope.spawn(|| append(&writer, "A1"));
+                std::thread::sleep(Duration::from_millis(200));
+                assert!(!waiting.is_finished(), "an append waits for the hold");
+                assert_eq!(
+                    (types(&moving), types(&open())),
+                    (vec!["A0".into()], vec!["A0".into()])
+                );
+                assert_eq!(moving.moved_to().unwrap(), None);
+                match marked {
+                    true => moving.moved_onto(SERVER).unwrap(),
+                    false => drop(moving),
+                }
+                waiting.join().unwrap()
+            });
+
+            let since = open();
+            if !marked {
+                assert_eq!((waited, append(&since, "A2")), (Ok(()), Ok(())));
+                assert_eq!(
+                    (types(&since), since.moved_to().unwrap()),
+                    (["A0", "A1", "A2"].map(String::from).to_vec(), None)
+                );
+                continue;
+            }
+            assert_eq!(
+                (waited, append(&since, "A2")),
+                (Err(refused.clone()), Err(refused.clone()))
+            );
+            assert_eq!(
+                (types(&since), since.moved_to().unwrap()),
+                (vec!["A0".into()], Some(SERVER.to_string()))
+            );
+            // A move run again on the marked file ends as the first did, and leaves its mark.
+            since.hold_for_a_move().unwrap();
+            since.moved_onto(SERVER).unwrap();
+            assert_eq!(
+                (append(&writer, "A3"), writer.moved_to().unwrap()),
+                (Err(refused.clone()), Some(SERVER.to_string()))
             );
         }
     }

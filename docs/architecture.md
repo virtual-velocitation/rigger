@@ -610,13 +610,22 @@ still stands holds that root.
 **A record moves from its local file onto a server whole.** `rigger reset --onto <connection
 string>` (`src/cli/onto.rs`) reads the log and the episode archive beside it as one, in position
 order, and copies every record but the derived ones onto the server (`record_move::finish`), each
-with its type, data, metadata and both its times; then it starts the clone's progress store afresh
-and, last, renames a new `store.conn` naming the server into place, so a move that stops anywhere
-leaves the clone on its local record. The server must hold nothing of the project, or the start of
+with its type, data, metadata and both its times. It holds the local file's write lock from before
+it looks for a driver until the whole record is on the server, and marks the file as moved in the
+commit that lets the lock go (`Store::moved_onto`), so the file takes a record the server gets or
+none, and a move that stops before that commit leaves a file that still records; while a move
+copies, an append to the file waits the store's busy timeout and then fails. Then it starts the
+clone's progress store afresh and, last, renames a new `store.conn` naming the server into place. The
+mark is a one-row table naming the server without its credentials and a trigger that refuses each
+insert, so it holds for every clone that names the file, for a store opened before the move and for an
+older binary: a command that would record there is refused before it does anything, saying the record
+moved and where, and one that reads the file answers from it and says the same on stderr. The same
+command run in a clone still on that file copies nothing and sets it to the server; no other server is
+taken. The server must hold nothing of the project, or the start of
 that record: a rerun compares what is there record by record and appends the rest, each append pinned
 to the revision its stream ends at. It refuses, changing nothing, where the two part, while a driver
 is alive on the record, and in a project whose record is not yet filed under a `.rigger/project.id`.
-The local file and its archive are never written.
+No event of the local file or its archive is ever written, changed or removed.
 
 **Projections stay local and rebuildable regardless of backend.** The knowledge graph and
 the progress view are folds Rigger maintains locally under `.rigger/` from the resolved
@@ -1118,7 +1127,7 @@ structurally.
 | Superseded decision still in the graph | Bi-temporal `valid_to` set on supersession; `subgraph` filters live edges by default |
 | Store selected but no connection string | The store resolver errors and names all three credential channels (`--conn`, `KURRENTDB_CONN`, `.rigger/store.conn`) |
 | `store.conn` names a local record by a relative path, in a directory that is not there, or by another file name | Every command refuses, naming the line and what is wrong with it; no store is made |
-| A move of the record onto a server stops partway | The clone still records on its local file; `rigger reset --onto` run again copies what the server lacks, and no record twice |
+| A move of the record onto a server stops partway | The clone still records on its local file, or, once the whole record is there, is refused saying it moved; `rigger reset --onto` run again finishes it, copying what the server lacks and no record twice |
 | Two clones would work under one scratch root | The second `rigger run` or `rigger critique` refuses, naming both clones, before it writes anything |
 | An unreadable secret file or config | Surfaces LOUDLY; never a silent fall-through to the sqlite default that would fracture the run's store |
 | Server backend unreachable | Fail fast at startup with a clear (redacted) error; the `sqlite` default never has this failure mode |
