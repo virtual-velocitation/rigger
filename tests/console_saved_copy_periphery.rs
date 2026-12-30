@@ -4,7 +4,8 @@
 //! script is run under node, over the stand-in browser of `console_page` with nothing there to
 //! answer it, for what a person who opens it reads. The served page is run there too, for how its
 //! owner asks for that file or for the one of the project's understanding (spec 306), what they are
-//! told of it first and what they are given.
+//! told of it first and what they are given. The project the page's header names, served or saved
+//! (spec 308), is held here too.
 
 use crate::common;
 use crate::console_page::{
@@ -16,8 +17,8 @@ use common::cli::{run_rigger_ok, seed_run_events, temp_project};
 use common::fixtures::{ev, ev_at, init_repo, subdirectory_of};
 use common::git::relocated_worktree;
 use common::served::{
-    get_raw_reading_run, header_value, http_probe, raw_answer, served_console_body, serving_run,
-    split_response, PROJECT,
+    get_raw_reading_run, header_value, http_probe, http_send, raw_answer, served_console_body,
+    serving_run, split_response, PROJECT,
 };
 use rigger::eventstore::Event;
 use rigger::run::list::Archive;
@@ -168,6 +169,27 @@ fn a_copy_names_the_projects_folder_from_wherever_its_dash_is_started() {
             drive_this_page(file, "", "UTC", false, &drive, claim);
         }
     }
+}
+
+/// GIVEN a project that has no record yet, WHEN its dash's console page is asked for with a query
+/// after its path, THEN the header still names the project; and WHEN that address is written to, THEN
+/// the write is refused and no page answers it.
+#[test]
+fn the_console_address_names_the_project_under_a_query_and_refuses_a_write() {
+    let above = tempfile::tempdir().unwrap();
+    let root = above.path().join("rigger2");
+    std::fs::create_dir(&root).unwrap();
+    init_repo(&root);
+    let state = tempfile::tempdir().unwrap();
+    let (_dash, served) = dash_over(&root, state.path());
+    let page = http_probe(&served, "/console?instance=").unwrap();
+    assert_eq!(offered(&page), "<option>rigger2</option>");
+    let refused = http_send(&served, "POST", "/console").unwrap();
+    assert_eq!(
+        refused.lines().next(),
+        Some("HTTP/1.1 405 Method Not Allowed")
+    );
+    assert!(!refused.contains("projsel"), "{refused}");
 }
 
 /// GIVEN a clone in a folder whose name is not UTF-8, which shares the record of another clone, WHEN
