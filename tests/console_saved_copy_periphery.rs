@@ -687,6 +687,74 @@ fn the_owner_of_an_open_run_is_told_of_its_file_and_accepting_hands_it_over() {
     }
 }
 
+/// GIVEN a run of a project whose built dash serves the page, WHEN its owner asks to save it and the
+/// page's own request is answered by that dash, THEN the size told is that file's, accepting hands
+/// over every byte the dash made and what was handed over opens on the run with nothing to ask; WHEN
+/// the run the address names is not on record, THEN the dash's own words say why and nothing is handed
+/// over.
+#[test]
+fn what_the_owner_is_handed_is_the_file_the_built_dash_made() {
+    let project = temp_project();
+    let state = tempfile::tempdir().unwrap();
+    let started = json!({"run": ID, "spec": "specs/1-a.md"}).to_string();
+    let decision = json!({ "summary": long_words() }).to_string();
+    seed_run_events(
+        project.path(),
+        &[("RunStarted", &started), ("DecisionMade", &decision)],
+    );
+    let (_dash, served) = dash_over(project.path(), state.path());
+    let made = http_probe(&served, &format!("{FILE}?id={ID_ASKED}")).unwrap();
+    let bytes = file_in(made.as_bytes()).len();
+    let kept = state.path().join("kept.html");
+    let drive = over_the_asking(&format!(
+        r##"
+        const http = process.mainModule.require("http"), {{ Blob, Buffer }} = process.mainModule.require("buffer");
+        const dash = function(answer){{ return new Promise(function(done, failed){{
+          http.get("http://{served}" + answer.url, function(r){{
+            const parts = [];
+            r.on("data", function(part){{ parts.push(part); }});
+            r.on("end", function(){{
+              const body = Buffer.concat(parts), ok = r.statusCode === 200;
+              answer(ok, ok ? new Blob([body]) : body.toString(), r.statusCode); done(body); }});
+          }}).on("error", failed); }}); }};
+        Date.now = function(){{ return {WHEN} * 1000; }};
+        await save();
+        const body = await dash(files()[0]); await settle();
+        same([body.length, said()], [{bytes}, {told}], "the size told is the file's");
+        accept.click();
+        same(downloads.map(function(d){{ return d[0]; }}), ["rigger-run-r 2-é&id=r1-2026-01-01.html"], "it is handed over once");
+        const kept = Buffer.from(await downloads[0][1].arrayBuffer());
+        same(kept.equals(body), true, "every byte of it");
+        process.mainModule.require("fs").writeFileSync({kept:?}, kept);
+        location.hash = "#/brief/r9"; await settle(); await save();
+        await dash(files()[1]); await settle();
+        same([said(), accept.hidden, cancel.textContent, downloads.length],
+          [["The file could not be made: dash: no run of this project has that id"], true, "Close", 1], "a run not on record");
+        "##,
+        told = told(ID, &format!("{:.1} MB", bytes as f64 / 1e6)),
+    ));
+    let page = http_probe(&served, "/console").unwrap();
+    let (_, page) = split_response(page.as_bytes());
+    let page = std::str::from_utf8(page).unwrap();
+    let claim = "the owner is handed the file the built dash made";
+    drive_this_page(page, &format!("#/brief/{ID}"), "UTC", true, &drive, claim);
+    // Without node nothing was driven, so nothing was kept.
+    let Ok(file) = std::fs::read_to_string(kept) else {
+        return;
+    };
+    let opened = format!(
+        r##"
+        await settle();
+        same(texts(el("openHeading"))[0], "specs/1-a.md", "the run is open");
+        same(rows("feedLines").map(function(row){{ return row[4]; }})[1], [{words}], "its words are whole");
+        same([fetched, source], [[], null], "nothing is asked");
+        "##,
+        words = json!(long_words()),
+    );
+    let claim = "the file handed over opens on its run";
+    drive_this_page(&file, "", "UTC", false, &opened, claim);
+}
+
 /// A run's id that holds what no file name can: each run of such characters is one hyphen.
 #[test]
 fn a_files_name_holds_nothing_a_file_name_cannot() {
