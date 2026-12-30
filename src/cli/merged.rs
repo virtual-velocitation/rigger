@@ -252,6 +252,143 @@ mod tests {
         }
     }
 
+    /// What git shows of the whole work of a done run, by what its pieces landed: it is there, at the
+    /// base's commit, only once every piece's is, one a hand landed from a branch of its own included,
+    /// whatever became of the item; a run whose pieces left its item as it was has nothing to land;
+    /// and where the log or the repository cannot say, git cannot tell. Only of work not shown there is
+    /// it asked when the base was brought up to date.
+    #[test]
+    fn a_runs_work_is_there_only_once_all_its_pieces_landed_is() {
+        let dir = tempfile::tempdir().unwrap();
+        let git = |args: &[&str]| git_ok_with_identity(dir.path(), args);
+        let at = |rev: &str| git_out(dir.path(), &["rev-parse", rev]);
+        let commit = |on: &str, from: &str, change: &dyn Fn()| {
+            git(&["checkout", "-q", "-B", on, from]);
+            change();
+            git(&["add", "-A"]);
+            git(&["commit", "-q", "--allow-empty", "-m", on]);
+            at("HEAD")
+        };
+        let write = |file: &'static str| {
+            let path = dir.path().join(file);
+            move || std::fs::write(&path, "work\n").unwrap()
+        };
+        let remove = |file: &'static str| {
+            let path = dir.path().join(file);
+            move || std::fs::remove_file(&path).unwrap()
+        };
+        let nothing = || {};
+        init_repo(dir.path());
+        let start = commit("began", "HEAD", &nothing);
+        let a = commit(ITEM, "began", &write("a"));
+        let b = commit(ITEM, ITEM, &write("b"));
+        let undone = commit("undone", &a, &remove("a"));
+        let by_hand = commit("by-hand", "began", &write("c"));
+        // The bases, each holding by a squash the files it is named for.
+        let empty = commit("none", "began", &nothing);
+        let only_a = commit("a", "none", &write("a"));
+        let both = commit("ab", "a", &write("b"));
+        commit("c", "none", &write("c"));
+        let all = commit("abc", "ab", &write("c"));
+        // The item with the second piece dropped from it by hand, which a base then took whole.
+        commit(ITEM, &b, &remove("b"));
+        git(&["branch", "rigger/item/y", "ab"]);
+        assert_ne!(empty, start, "premise");
+
+        let run = |base: &str, start: &str, landed: &[&str]| {
+            let mut run = landed_run(base, start, landed[0]);
+            for commit in &landed[1..] {
+                run.extend(landed_run(base, start, commit).pop());
+            }
+            run
+        };
+        let when = std::time::UNIX_EPOCH + std::time::Duration::from_secs(7);
+        let not_there = || Shown::NotThere(Some(when));
+        let cannot_tell = || Shown::CannotTell(Some(when));
+        let there = |commit: &str| Shown::There(commit.to_string());
+        let no_piece = conductor::REVIEW_ONLY_NO_ARTIFACT;
+        // (the case, the run, what git shows of its whole work)
+        let cases = [
+            (
+                "on no base yet",
+                run("none", &start, &[&a, &b]),
+                not_there(),
+            ),
+            (
+                "the first piece alone",
+                run("a", &start, &[&a, &b]),
+                cannot_tell(),
+            ),
+            ("both pieces", run("ab", &start, &[&a, &b]), there(&both)),
+            ("one piece", run("a", &start, &[&a]), there(&only_a)),
+            (
+                "a piece landed by hand alone",
+                run("c", &start, &[&a, &b, &by_hand]),
+                not_there(),
+            ),
+            (
+                "all but the piece landed by hand",
+                run("ab", &start, &[&a, &b, &by_hand]),
+                not_there(),
+            ),
+            (
+                "all, a piece landed by hand among them",
+                run("abc", &start, &[&a, &b, &by_hand]),
+                there(&all),
+            ),
+            (
+                "a run on an item already there that added to it",
+                run("ab", &a, &[&b]),
+                there(&both),
+            ),
+            (
+                "a review alone",
+                run("none", &start, &[no_piece]),
+                Shown::Nothing,
+            ),
+            ("what it began with", run("none", &a, &[&a]), Shown::Nothing),
+            (
+                "pieces that undo each other",
+                run("none", &start, &[&a, &undone]),
+                Shown::Nothing,
+            ),
+            (
+                "an item, which holds the work, as its base",
+                run("rigger/item/y", &start, &[&a, &b]),
+                not_there(),
+            ),
+            (
+                "a base that does not resolve",
+                run("gone", &start, &[&a]),
+                cannot_tell(),
+            ),
+            ("no base recorded", run("", &start, &[&a]), cannot_tell()),
+            ("no start recorded", run("a", "", &[&a]), cannot_tell()),
+            (
+                "a commit git does not hold",
+                run("a", &start, &["0123456789"]),
+                cannot_tell(),
+            ),
+        ];
+        let repo = dir.path().to_str().unwrap();
+        for (case, run, shown) in cases {
+            let mut asked = Vec::new();
+            let landings = Landings::default();
+            let as_of = |base: &str| {
+                asked.push(base.to_string());
+                Some(when)
+            };
+            assert_eq!(landings.shown(repo, &run, as_of), shown, "{case}");
+            let told = matches!(shown, Shown::There(_) | Shown::Nothing);
+            let base = runscope::current_run_base(&run).unwrap_or_default();
+            assert_eq!(asked, if told { vec![] } else { vec![base] }, "{case}");
+        }
+        let nowhere = tempfile::tempdir().unwrap();
+        let nowhere = nowhere.path().to_str().unwrap();
+        let shown = Landings::default().shown(nowhere, &run("a", &start, &[&a]), |_| None);
+        assert_eq!(shown, Shown::CannotTell(None), "no repository");
+    }
+
     /// The base's history is walked once for a repository while its item and its base stand where
     /// they stood, whatever the walk answered, again once either moved, and again after a walk git
     /// could not finish, of which git cannot tell.

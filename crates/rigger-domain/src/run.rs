@@ -46,6 +46,9 @@ pub mod live;
 /// What a run says of itself: the account each piece's writer records (spec 218).
 pub mod accounts;
 
+/// Where a run's work landed: the record of it and the one read (spec 218).
+pub mod landing;
+
 /// The run's event stream name. Defined here (spec 93, criterion 1) rather than in
 /// [`crate::conductor`] (which re-exports it): this module is `core`, `conductor` is the
 /// `store`-gated orchestration use case excluded from `core`, and this module needs the

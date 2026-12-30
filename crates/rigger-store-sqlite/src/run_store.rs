@@ -1436,6 +1436,63 @@ mod tests {
         }
     }
 
+    /// OF TWO CLONES THAT FIND A LANDING AT ONCE ONE RECORDS IT (spec 218): one on record of the run, by
+    /// rigger or by hand, leaves nothing to record, whether it stood there or lands between the read
+    /// and the append; another record, another run's landing among them, costs a retry alone.
+    #[test]
+    fn a_landing_is_recorded_once_though_two_clones_find_it_at_once() {
+        let landed = |run: &str| Landed {
+            run: run.to_string(),
+            base: "main".to_string(),
+            commit: "c".to_string(),
+        };
+        let start = run_started("r", &[]);
+        let found = |run: &str| landing::entry(&run_started(run, &[]), &landed(run));
+        let by_hand = || decision(serde_json::json!({"id": "d", "landed": landed("r")}));
+        // (the case, what is on record, what lands behind the read, the ids then on record)
+        let rows = [
+            ("none", vec![], vec![], vec!["landing-r"]),
+            ("its own", vec![found("r")], vec![], vec!["landing-r"]),
+            ("one by hand", vec![by_hand()], vec![], vec!["d"]),
+            (
+                "its own behind",
+                vec![],
+                vec![found("r")],
+                vec!["landing-r"],
+            ),
+            ("one by hand behind", vec![], vec![by_hand()], vec!["d"]),
+            (
+                "another run's behind",
+                vec![],
+                vec![found("r-2")],
+                vec!["landing-r-2", "landing-r"],
+            ),
+            (
+                "a note behind",
+                vec![],
+                vec![ev("RunNote", "{}")],
+                vec!["landing-r"],
+            ),
+        ];
+        for (name, on_record, behind, ids) in rows {
+            let inner = Store::open(":memory:").unwrap();
+            let log = [vec![start.clone()], on_record].concat();
+            inner.append(STREAM, ExpectedRevision::Any, &log).unwrap();
+            // The read of a started run is three calls, so what lands past the second is behind it.
+            let store = ReadCountingStore::new(&inner);
+            let store = match behind.is_empty() {
+                true => store,
+                false => store.interleaving(2, STREAM, behind),
+            };
+            record_landing(&store, &start, &landed("r")).unwrap();
+            let decisions = crate::run::read_decisions(&inner, STREAM).unwrap();
+            let recorded: Vec<String> = (decisions.iter())
+                .filter_map(crate::run::graph_node_id)
+                .collect();
+            assert_eq!(recorded, ids, "{name}");
+        }
+    }
+
     /// The session `s` of `u/implementer#0`, launched when the newest decision was at `revision`.
     fn working_since(revision: Revision) -> AtWork {
         AtWork {

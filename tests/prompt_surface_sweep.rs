@@ -279,6 +279,11 @@ const ALLOW_LIST: &[Allowed] = &[
         ],
     ),
     (
+        "crates/rigger-domain/src/run/landing.rs",
+        ToolOutput,
+        &["the whole work of run {run} was found on {base}, at its commi"],
+    ),
+    (
         "crates/rigger-domain/src/telling.rs",
         ToolOutput,
         &["Told session {session} of {spawn}, at work: {}"],
@@ -560,6 +565,11 @@ const ALLOW_LIST: &[Allowed] = &[
             "      doing: {} ({}) | heartbeat {} | last store event: {} (",
             "  Nothing needs a human right now. Walk away - you will be t",
             "rigger: watch: poll failed, will retry: {e}",
+            "{base} was last brought up to date here at {}",
+            "when {base} was last brought up to date here is not known",
+            "{how} at {}, on {base} at its commit {commit}",
+            "on {base} now, and not on record yet: `rigger watch` records it",
+            "rigger: watch: landings not looked for: {e}",
         ],
     ),
     (
