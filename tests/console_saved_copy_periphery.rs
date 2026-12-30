@@ -165,6 +165,34 @@ fn a_copy_names_the_projects_folder_from_wherever_its_dash_is_started() {
     }
 }
 
+/// GIVEN a clone in a folder whose name is not UTF-8, which shares the record of another clone, WHEN
+/// its dash is asked to save a run, THEN the file names that folder, with what cannot be read of its
+/// name marked.
+#[cfg(unix)]
+#[test]
+fn a_copy_names_a_projects_folder_whose_name_is_not_utf8() {
+    let other = temp_project();
+    let (_parent, root) = common::cli::store_at_a_non_utf8_root();
+    let [ours, theirs] = [&root, other.path()].map(|clone| clone.join(".rigger"));
+    std::fs::create_dir_all(&theirs).unwrap();
+    for kept in [&ours, &theirs] {
+        std::fs::write(kept.join("project.id"), "p").unwrap();
+    }
+    seed_run_events(
+        other.path(),
+        &[("RunStarted", r#"{"run":"r1","spec":"specs/1-a.md"}"#)],
+    );
+    // A folder with no UTF-8 path holds no record rigger can open, so its clone names one elsewhere.
+    std::fs::remove_file(ours.join("events.db")).unwrap();
+    let record = format!("sqlite:{}", theirs.join("events.db").display());
+    std::fs::write(ours.join("store.conn"), record).unwrap();
+    let state = tempfile::tempdir().unwrap();
+    let (_dash, served) = dash_over(&root, state.path());
+    let raw = http_probe(&served, &format!("{FILE}?id=r1")).unwrap();
+    let copy = copy_in(file_in(raw.as_bytes()));
+    assert_eq!(copy["project"], "owning-\u{fffd}-root");
+}
+
 /// What a saved record says: more than a line of the feed shows, on two lines, with markup that
 /// would end the script that holds it, a path and a credential.
 fn long_words() -> String {
