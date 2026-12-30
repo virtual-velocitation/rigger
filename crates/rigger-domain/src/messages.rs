@@ -21,21 +21,13 @@ use crate::prompt_surface::{
 use crate::questions::stamp;
 use crate::reply::one_line;
 use crate::run::graph_node_id;
-use crate::run::stamp::{clone_of, META_ORCHESTRATOR};
+use crate::run::stamp::{clone_of, owned, CloneId, META_ORCHESTRATOR};
 
 /// The group every message is recorded in, so the store finds the new ones without reading the log.
 pub const GROUP: &str = "messages";
 
 /// The key a [`TYPE_DECISION_MADE`] carries whom a message was sent to under.
 const MESSAGE_KEY: &str = "message";
-
-/// A clone, by its path and its host.
-pub type CloneId = (String, String);
-
-/// The clone `record` names, owned ([`clone_of`]).
-pub fn clone_id_of(record: &Event) -> Option<CloneId> {
-    clone_of(record).map(|(path, host)| (path.to_string(), host.to_string()))
-}
 
 /// What [`MESSAGE_KEY`] holds: every clone that had recorded when the message was sent.
 #[derive(Serialize, Deserialize)]
@@ -92,7 +84,7 @@ pub fn message(event: &Event) -> Option<Message> {
         id: graph_node_id(event)?,
         text: data.get("summary")?.as_str()?.to_string(),
         orchestrator: event.meta.get(META_ORCHESTRATOR)?.clone(),
-        clone: clone_id_of(event)?,
+        clone: owned(clone_of(event)?),
         at: event.recorded_at,
         recorded: sent.recorded,
         revision: event.revision,

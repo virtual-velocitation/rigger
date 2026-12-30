@@ -1,12 +1,13 @@
 //! The store half of [`rigger_domain::messages`] (spec 216): [`say`] sends a message on the project's
 //! record, and [`take`] answers the messages a clone was not given yet and marks them given. What a
 //! clone was given is its own to know, so the mark is kept in the clone's progress store, on a stream
-//! of its own ([`GIVEN`]), and never on the project's record. Every look for messages costs those sent
-//! since the last one ([`EventStore::read_group`]), never the record.
+//! of its own ([`GIVEN`]), and never on the project's record. Every look for messages costs the last one
+//! read and those sent since ([`EventStore::read_group`]), never the record.
 
 use std::collections::{BTreeSet, HashSet};
 
-use rigger_domain::messages::{clone_id_of, message, sent, CloneId, Message, GROUP};
+use rigger_domain::messages::{message, sent, Message, GROUP};
+use rigger_domain::run::stamp::{clone_of, owned, CloneId};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 
@@ -30,7 +31,7 @@ pub fn say(store: &dyn EventStore, text: &str) -> Result<String, Error> {
     let mut last = NO_STREAM;
     loop {
         store.read_stream_batched(STREAM, from, BATCH, &mut |events, _| {
-            recorded.extend(events.iter().filter_map(clone_id_of));
+            recorded.extend(events.iter().filter_map(clone_of).map(owned));
             last = events.last().map_or(last, |event| event.revision);
             Ok(())
         })?;
@@ -60,21 +61,25 @@ fn newest(store: &dyn EventStore) -> Result<Option<Message>, Error> {
 /// The stream of a clone's progress store that says which messages the clone was given.
 const GIVEN: &str = "messages-given";
 
-/// One entry of [`GIVEN`]: which record the clone read, how far, and the messages it was given then.
+/// A message on a record: its position there, and its event's id.
+type Place = (Position, String);
+
+/// One entry of [`GIVEN`]: which record the clone read, the last message it read there, and the messages
+/// it was given then.
 #[derive(Serialize, Deserialize)]
 struct Given {
     record: String,
-    through: Position,
+    last: Option<Place>,
     ids: Vec<String>,
 }
 
 /// How far a reader is through the messages of one record.
 #[derive(Default)]
 pub struct Heard {
-    /// The position of the last message read.
-    through: Position,
-    /// The messages past it that were given already: a position is one record's own, so where the clone
-    /// changed its record its ids alone say so.
+    /// The last message read, `None` before the first.
+    last: Option<Place>,
+    /// The messages given already, on whichever record: a place is one record's own, so where the clone
+    /// changed its record, or that was put back to an earlier copy, their ids alone say so.
     pub given: HashSet<String>,
 }
 
@@ -86,10 +91,21 @@ impl Heard {
     }
 
     /// THE MESSAGES SENT SINCE that are for `clone` ([`Message::is_for`]), in the order sent, and past
-    /// which this reader now is.
+    /// which this reader now is. It reads from the last message it read on; where that one no longer
+    /// stands at its place the record was put back to an earlier copy, and is read from its start.
     pub fn hear(&mut self, store: &dyn EventStore, clone: &CloneId) -> Result<Vec<Message>, Error> {
-        let read = store.read_group(STREAM, GROUP, self.through)?;
-        self.through = read.last().map_or(self.through, |event| event.position);
+        let place = |event: &Event| (event.position, event.id.clone());
+        let before = self.last.as_ref().map_or(0, |(at, _)| at.saturating_sub(1));
+        let mut read = store.read_group(STREAM, GROUP, before)?;
+        if self.last.is_some() && read.first().map(place) == self.last {
+            read.remove(0);
+        } else {
+            if before > 0 {
+                read = store.read_group(STREAM, GROUP, 0)?;
+            }
+            self.last = None;
+        }
+        self.last = read.last().map(place).or(self.last.take());
         Ok(read
             .iter()
             .filter_map(message)
@@ -103,23 +119,18 @@ fn heard_at(progress: &dyn EventStore, record: &str) -> Result<(Revision, Heard)
     let Some(last) = progress.last_position(GIVEN, TYPE_AGENT_PROGRESS)? else {
         return Ok((NO_STREAM, Heard::default()));
     };
-    let newest = entries(progress, last)?.pop();
-    let heard = match newest.filter(|given| given.record == record) {
-        Some(given) => Heard {
-            through: given.through,
-            ..Heard::default()
-        },
-        None => Heard {
-            through: 0,
-            given: given_ids(progress)?.into_iter().collect(),
-        },
+    let entries = entries(progress)?;
+    let newest = entries.last().filter(|given| given.record == record);
+    let heard = Heard {
+        last: newest.and_then(|given| given.last.clone()),
+        given: entries.into_iter().flat_map(|given| given.ids).collect(),
     };
     Ok((last, heard))
 }
 
-/// The entries of [`GIVEN`] from revision `from`.
-fn entries(progress: &dyn EventStore, from: Revision) -> Result<Vec<Given>, Error> {
-    let events = progress.read_stream(GIVEN, from, Direction::Forward)?;
+/// The entries of [`GIVEN`], oldest first.
+fn entries(progress: &dyn EventStore) -> Result<Vec<Given>, Error> {
+    let events = progress.read_stream(GIVEN, 0, Direction::Forward)?;
     let given = |event: &Event| {
         let mut data: serde_json::Value = event.decode()?;
         serde_json::from_value(data.get_mut("given")?.take()).ok()
@@ -129,7 +140,7 @@ fn entries(progress: &dyn EventStore, from: Revision) -> Result<Vec<Given>, Erro
 
 /// Every message the clone whose progress store is `progress` was given, on whichever record.
 pub fn given_ids(progress: &dyn EventStore) -> Result<Vec<String>, Error> {
-    let entries = entries(progress, 0)?;
+    let entries = entries(progress)?;
     Ok(entries.into_iter().flat_map(|given| given.ids).collect())
 }
 
@@ -138,7 +149,7 @@ pub fn given_ids(progress: &dyn EventStore) -> Result<Vec<String>, Error> {
 pub fn keep_given(progress: &dyn EventStore, ids: Vec<String>) -> Result<(), Error> {
     let kept = Given {
         record: String::new(),
-        through: 0,
+        last: None,
         ids,
     };
     let entry = entry(kept, "kept which messages this clone was given");
@@ -164,14 +175,14 @@ pub fn take(
 ) -> Result<Vec<Message>, Error> {
     loop {
         let (last, mut heard) = heard_at(progress, record)?;
-        let before = heard.through;
+        let before = heard.last.clone();
         let messages = heard.hear(store, clone)?;
-        if heard.through == before {
+        if heard.last == before {
             return Ok(messages);
         }
         let given = Given {
             record: record.to_string(),
-            through: heard.through,
+            last: heard.last,
             ids: messages.iter().map(|message| message.id.clone()).collect(),
         };
         let activity = format!("gave a session {} message(s)", messages.len());

@@ -1,12 +1,15 @@
 //! `rigger say` (spec 216): the orchestrator of this clone tells those of the project's other clones
 //! something, and reads what they told it. What is here is a clone's side of it: which record it reads
 //! and which progress store keeps what it was given. A session of a host that runs `rigger hook tell`
-//! is given the messages by it, one of any other host by `rigger say --read`, and both take them
-//! through [`untold_messages`]; a running `rigger watch` prints them through its [`Bell`].
+//! is given the messages by it ([`untold_messages_in_time`]), one of any other host by `rigger say
+//! --read`, and both take them through [`untold_messages`]; a running `rigger watch` prints them
+//! through its [`Bell`].
 
 use super::*;
 use rigger::message_store::{self, Heard};
-use rigger::messages::{self, CloneId, Message};
+use rigger::messages::{self, Message};
+use runscope::stamp::owned;
+use std::sync::mpsc::{sync_channel, RecvTimeoutError};
 use std::time::Duration;
 
 /// How `rigger say` is given.
@@ -43,10 +46,10 @@ fn asked(args: &[String]) -> Result<Asked<'_>, String> {
 /// `rigger say <text>` records `<text>` for the orchestrators of the project's other clones and prints
 /// the message's id; `rigger say --read` prints what they said that no session of this clone was given,
 /// as a session is told it or, with `--json`, as a list of whole messages, and it is given from then on.
-/// Refused in a session of a run ([`in_a_runs_session`]).
+/// Refused inside a run ([`relaunch::inside_a_run`]).
 pub(crate) fn cmd_say(args: &[String]) -> Res {
     let asked = asked(args)?;
-    if in_a_runs_session() {
+    if relaunch::inside_a_run() {
         return Err(
             "say: a session of a run sends no message and is given none: `rigger say` is for an \
              orchestrator at its terminal"
@@ -62,7 +65,7 @@ pub(crate) fn cmd_say(args: &[String]) -> Res {
         }
         Asked::Read { json } => json,
     };
-    let untold = untold_messages(IfMoved::Say)?;
+    let untold = untold_messages(IfMoved::Say, || Ok(()))?;
     if json {
         let whole: Vec<_> = untold.iter().map(messages::view).collect();
         println!("{}", serde_json::Value::from(whole));
@@ -72,24 +75,20 @@ pub(crate) fn cmd_say(args: &[String]) -> Res {
     Ok(())
 }
 
-/// Whether this process runs in an agent's session: one that names its spawn, or was handed whose it is
-/// ([`handed_stamp`]).
-pub(super) fn in_a_runs_session() -> bool {
-    std::env::var(rigger::driver::SPAWN_ENV).is_ok_and(|spawn| !spawn.is_empty())
-        || handed_stamp().is_some()
-}
-
 /// The messages this clone was not given yet, given from now on ([`message_store::take`]); none where no
-/// record stands yet. `if_moved` is what the caller does where the record moved.
-pub(super) fn untold_messages(
+/// record stands yet. `if_moved` is what the caller does where the record moved, and `opened` is asked once
+/// the record is open, before anything is given: its error ends the look.
+fn untold_messages(
     if_moved: IfMoved,
+    opened: impl FnOnce() -> Res,
 ) -> Result<Vec<Message>, Box<dyn std::error::Error>> {
     let Some((loc, selection)) = if_any(require_store_dir(if_moved))? else {
         return Ok(Vec::new());
     };
     over_the_run_store_at(&loc, &selection, |store| {
+        opened()?;
         let stamp = clone_stamp(&loc);
-        let clone = clone_named(&stamp);
+        let clone = owned(stamp.clone_id());
         let progress = open_progress_backend(&loc)?;
         let progress = Namespaced::new(&progress, &loc.identity()?).stamped(Some(stamp));
         let record = record_name(&loc, &selection);
@@ -97,10 +96,27 @@ pub(super) fn untold_messages(
     })
 }
 
-/// The clone `stamp` names, as a message names those it was sent to.
-fn clone_named(stamp: &Stamp) -> CloneId {
-    let (path, host) = stamp.clone_id();
-    (path.to_string(), host.to_string())
+/// How long a session's tool call is held for the project's record to open.
+const OPENS_WITHIN: Duration = Duration::from_secs(2);
+
+/// [`untold_messages`] for the hook every tool call waits on, refused where the record is not open
+/// within [`OPENS_WITHIN`]. The look goes on only if this one still waits as the record opens, so one
+/// given up on gives nothing and its messages stay due.
+pub(super) fn untold_messages_in_time() -> Result<Vec<Message>, Box<dyn std::error::Error>> {
+    // Of no capacity: what is sent on it is taken by this one, or refused once this one is gone.
+    let (open, opened) = sync_channel(0);
+    let look = std::thread::spawn(move || {
+        untold_messages(IfMoved::Leave, || Ok(open.send(())?)).map_err(|e| e.to_string())
+    });
+    if opened.recv_timeout(OPENS_WITHIN) == Err(RecvTimeoutError::Timeout) {
+        return Err(format!(
+            "the project's record did not answer within {} seconds",
+            OPENS_WITHIN.as_secs()
+        )
+        .into());
+    }
+    let looked = look.join();
+    Ok(looked.unwrap_or_else(|panicked| std::panic::resume_unwind(panicked))?)
 }
 
 /// The name the clone at `loc` knows its record by: the one it is set to, else its own file's.
@@ -117,8 +133,10 @@ const LOOK_EVERY: Duration = Duration::from_secs(2);
 /// was given and marks nothing, so a session is given each all the same.
 #[derive(Default)]
 pub(super) struct Bell {
-    /// The record it reads, by [`record_name`], and how far; `None` before the first look.
-    at: Option<(String, Heard)>,
+    /// The record it reads, by [`record_name`]; `None` before the first look.
+    record: Option<String>,
+    /// How far it is through that record.
+    heard: Heard,
 }
 
 impl Bell {
@@ -129,19 +147,15 @@ impl Bell {
             return Ok(Vec::new());
         };
         let record = record_name(&loc, &selection);
-        let heard = match self.at.take() {
-            Some((on, heard)) if on == record => heard,
-            before => {
-                let mut heard = given_here(&loc, &record)?;
-                heard
-                    .given
-                    .extend(before.into_iter().flat_map(|(_, heard)| heard.given));
-                heard
-            }
-        };
-        let (_, heard) = self.at.insert((record, heard));
-        let clone = clone_named(&clone_stamp(&loc));
-        over_the_run_store_at(&loc, &selection, |store| Ok(heard.hear(store, &clone)?))
+        if self.record.as_ref() != Some(&record) {
+            let mut heard = given_here(&loc, &record)?;
+            heard.given.extend(self.heard.given.drain());
+            (self.record, self.heard) = (Some(record), heard);
+        }
+        let clone = owned(clone_stamp(&loc).clone_id());
+        over_the_run_store_at(&loc, &selection, |store| {
+            Ok(self.heard.hear(store, &clone)?)
+        })
     }
 
     /// Print each message as it arrives, until the process ends. A look that fails is said on stderr,

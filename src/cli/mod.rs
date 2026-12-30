@@ -80,7 +80,7 @@ pub(crate) use relaunch::{check_point, relaunch_a_dead_driver, CheckPoint};
 use relaunch::{relaunch_at_login, relaunch_if_released, what_sets_going, KeptRecord};
 pub(crate) use run::*;
 pub(crate) use say::cmd_say;
-use say::{in_a_runs_session, untold_messages, Bell};
+use say::{untold_messages_in_time, Bell};
 pub(crate) use setup::*;
 pub(crate) use validate::*;
 

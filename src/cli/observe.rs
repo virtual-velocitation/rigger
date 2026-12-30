@@ -2,7 +2,7 @@ use super::*;
 use rigger::obligations;
 use rigger::prompt_surface::{NOTHING_OWED, OWED_BOUND, OWED_BOUND_UNREADABLE, OWED_NO_BOUND};
 use rigger_domain::prompt_surface::fill;
-use rigger_process::host::{clone_is_gone, host_name};
+use rigger_process::host::{clone_is_gone, is_this_machine};
 use std::time::{Duration, SystemTime};
 
 /// `rigger stats` - print the operator metrics of this clone's own run, or with `--all` of every
@@ -526,7 +526,7 @@ fn status_over(
     }
     let alive = |run: &runscope::LiveElsewhere| {
         let store = Path::new(&run.clone).join(RIGGER_DIR);
-        (run.host == host_name()).then(|| relaunch::driver_at_work(&store))
+        is_this_machine(&run.host).then(|| relaunch::driver_at_work(&store))
     };
     for line in live_elsewhere_lines(&elsewhere, alive) {
         println!("{line}");

@@ -932,9 +932,11 @@ appends a `DecisionMade` in the group `messages`, naming every clone that had re
 (`messages::sent`), and `messages::Message::is_for` alone decides which clones it is given to. The
 same hook in an orchestrator's own session, or `rigger say --read` under a host that runs no hook,
 takes what the clone was not given yet (`message_store::take`), and `rigger watch` prints each as it
-arrives. Each look reads the group past the last message it read (`EventStore::read_group`), never
-the log. What a clone was given is kept in its own `progress.db`, by the messages' ids, so no
-record says who heard a message and a clone that changes its record is given none twice.
+arrives. Each look reads the group from the last message it read (`EventStore::read_group`), never
+the log; where that message no longer stands at its place, the record was put back to an earlier
+copy and the group is read from its start. What a clone was given is kept in its own `progress.db`,
+by the messages' ids, so no record says who heard a message, and a clone that changes its record or
+whose record is put back is given none twice.
 
 ### 5.7 Grounding: structural, and pulled rather than pushed
 

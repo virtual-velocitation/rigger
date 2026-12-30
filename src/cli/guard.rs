@@ -731,8 +731,9 @@ struct Telling {
 /// `None` when nothing is. Nothing for a call a helper of the session makes (`agent_id`), whose words
 /// would reach the helper alone. The session is an agent's where its environment names a spawn
 /// ([`rigger::driver::SPAWN_ENV`]), which is told of [`rulings_due`], and otherwise the
-/// orchestrator's own, which is given each message this clone was not given ([`untold_messages`]),
-/// unless a run handed it whose it is, as one of its gates or a session it started has.
+/// orchestrator's own, which is given each message this clone was not given
+/// ([`untold_messages_in_time`]), unless it runs inside a run all the same
+/// ([`relaunch::inside_a_run`]).
 fn what_is_due() -> Result<Option<Telling>, Box<dyn std::error::Error>> {
     let mut input = String::new();
     std::io::Read::read_to_string(&mut std::io::stdin(), &mut input)?;
@@ -749,10 +750,10 @@ fn what_is_due() -> Result<Option<Telling>, Box<dyn std::error::Error>> {
             said: TELL_HOOK_OPERATOR,
         }));
     }
-    if in_a_runs_session() {
+    if relaunch::inside_a_run() {
         return Ok(None);
     }
-    let untold = untold_messages(IfMoved::Leave)?;
+    let untold = untold_messages_in_time()?;
     Ok((!untold.is_empty()).then(|| Telling {
         words: rigger::messages::words(&untold),
         ids: untold.into_iter().map(|message| message.id).collect(),
