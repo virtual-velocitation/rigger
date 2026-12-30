@@ -3774,8 +3774,8 @@ fn saved_run(
 /// runs, what is owed, the memory and where places stand in the code read it, each of them once: what the
 /// page asks of each part, saved ([`saved_copy`]) under the address it asks for it, its escapes undone.
 /// Each list of the memory is whole, not cut as the page asks for it. Where the project is on disk stands
-/// in the words of its records alone: elsewhere its folder's path is `project`, that folder's name, and
-/// the reason an archive could not be read is left out. A part that cannot be read is why there is no
+/// in the words of its records alone: elsewhere its folder's path is `project`, that folder's name, a
+/// spec outside that folder is its file's name, and the reason an archive could not be read is left out. A part that cannot be read is why there is no
 /// file, in the answer its own route gives.
 fn understanding_file(
     graph: impl FnOnce(Option<&str>, Tests, f64) -> GraphRead,
@@ -3801,6 +3801,11 @@ fn understanding_file(
     // The reason names where the project is on disk.
     if let Archive::Unreadable { reason } = &mut runs.archive {
         reason.clear();
+    }
+    for run in &mut runs.runs {
+        if let SetOut::Spec { spec } = &mut run.set_out {
+            *spec = spec_by_name(spec, &path, project);
+        }
     }
     let owed = owed().map_err(unread)?;
     let memory = memory().map_err(unread)?;
@@ -3839,6 +3844,20 @@ fn by_name(said: &str, path: &str, project: &str) -> String {
     match path {
         "" => said.to_string(),
         path => said.replace(path, project),
+    }
+}
+
+/// The spec a run was started from, recorded as `spec`, with no path on this machine: one named by its
+/// whole path is told by its place in the project's folder at `path`, under that folder's name
+/// `project`, or, outside it or where `path` is "", not known, by its file's name alone.
+fn spec_by_name(spec: &str, path: &str, project: &str) -> String {
+    let at = Path::new(spec);
+    if !at.is_absolute() {
+        return spec.to_string();
+    }
+    match at.strip_prefix(path) {
+        Ok(within) if !path.is_empty() => format!("{project}/{}", within.display()),
+        _ => (at.file_name().unwrap_or_default().to_string_lossy()).into_owned(),
     }
 }
 
@@ -13185,6 +13204,24 @@ mod tests {
         // The count the provider read rides the overview body, from the same read as the graph.
         let (_, body, _, _) = ask("/api/graph?tests=exclude");
         assert!(body.contains(r#""tests_hidden":4"#), "{body}");
+    }
+
+    /// A spec named by its whole path is told by its place in the project's folder, matched by whole
+    /// names, or by its file's name; one named by its place in the project stands as it is.
+    #[test]
+    fn a_spec_is_told_with_no_path_on_this_machine() {
+        // (the spec as recorded, the path of the project's folder, what is told)
+        let cases = [
+            ("specs/1-a.md", "/w/p", "specs/1-a.md"),
+            ("/w/p/specs/1-a.md", "/w/p", "it/specs/1-a.md"),
+            ("/w/p-2/specs/1-a.md", "/w/p", "1-a.md"),
+            ("/w/1-a.md", "/w/p", "1-a.md"),
+            ("/w/p/specs/1-a.md", "", "1-a.md"),
+            ("specs/1-a.md", "", "specs/1-a.md"),
+        ];
+        for (spec, path, told) in cases {
+            assert_eq!(spec_by_name(spec, path, "it"), told, "{spec} in {path:?}");
+        }
     }
 
     /// The polled run snapshot states what the read its decisions and findings were drawn from

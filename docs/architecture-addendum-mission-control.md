@@ -330,7 +330,8 @@ never perceptibly late. A frame of the map at full extent stays under 8 ms of co
                                                archive that could not be read is held as that,
                                                without the reason, and where an answer gives the
                                                path of the project's folder its name stands there,
-                                               so a path on this machine is in the words of records
+                                               as a spec elsewhere is told by its file's name, so
+                                               a path on this machine is in the words of records
                                                alone; where any part cannot be read, why, and no
                                                file. Each part is read once, on a
                                                thread of its own
