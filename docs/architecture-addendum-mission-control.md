@@ -342,6 +342,12 @@ never perceptibly late. A frame of the map at full extent stays under 8 ms of co
                                                graph holds no such part or withholds it; or why it
                                                could not be read. Asked for only while the
                                                Knowledge view shows that part
+   GET /api/console/memory              --->  the project's decisions, lessons and findings that
+                                               `rigger peers` marks LIVE in the dash's own folder,
+                                               newest first, each with its kind, id, summary, when
+                                               it was recorded and its run, and how many it marks
+                                               HISTORICAL, or why they could not be read. Asked for
+                                               only while the Knowledge view shows the memory
    GET /api/console/transcript?spawn=   --->  the spawn's recorded turns (paged by index)
    GET /api/graph?payload=map           --->  the whole graph for the map (entities, kinds,
                                                files, typed edges, communities, concepts,
@@ -519,8 +525,16 @@ to its address, `#/map/<id>`; the way back from there finds the reading and the 
 left. The tab says how many tests are left out, and with the tests shown each group says how many it
 has beside its parts. A list longer than a hundred says how many of how many it shows. The code is
 as it is today wherever the time slider stands. Where the graph is not built or cannot be read the
-tab says why, and where the worktree cannot be compared with it, that the code is withheld. Of this
-section the tab draws those groups and those words alone today.
+tab says why, and where the worktree cannot be compared with it, that the code is withheld.
+
+Above the groups the tab leads to the project's memory, at `#/map/memory`: the decisions, lessons and
+findings that `rigger peers` marks LIVE in the folder the dashboard was started in, newest first, each
+with its kind, its id, its summary, when it was recorded in the reader's own zone, and its run, or that
+it was recorded outside a run or that its run is not recorded. Every address under it is the memory's,
+whatever id a part has, and an id leads to `#/map/memory/record/<id>`, the record's own. It is the
+memory as it is today wherever the time slider stands. With no record it says that nothing is learned
+yet, with none in force how many are historical, and it says why where it could not be read. Of this
+section the tab draws those groups, that memory and those words alone today.
 
 #### 6.5 Plan
 

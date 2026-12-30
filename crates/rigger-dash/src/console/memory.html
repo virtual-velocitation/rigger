@@ -1,0 +1,74 @@
+      <style>
+      /* The project's memory (spec 304), over the shared table of records. */
+      #memory a{color:var(--accent)}
+      #memory p{margin:0 0 8px;overflow-wrap:anywhere}
+      </style>
+      <div id="memory" hidden>
+        <a id="memoryBack" href="#/map">Back to the groups</a>
+        <p class="hint" id="memoryToday" hidden>As of today: the time slider does not move the memory.</p>
+        <div id="memoryRead"></div>
+      </div>
+      <script>
+view("map", function (page) {
+  "use strict";
+
+  // THE PROJECT'S MEMORY (spec 304), in the place of the groups: the records in force, newest first,
+  // as the server reads them from the log. It answers every address that begins with `memory` but a
+  // record's own, `memory/record/<id>`. It is asked for each time it comes to be shown; `asked`
+  // counts the requests, so an older answer is dropped, and what stands stays until the answer.
+  var asked = 0;
+  var links = page.links();
+  page.links().lead(document.getElementById("memoryBack"), []);
+
+  function open() {
+    var named = page.selection();
+    var here = named[0] === "memory" && named[1] !== "record";
+    document.getElementById("memory").hidden = !here;
+    if (!here) return;
+    var mine = ++asked;
+    // What stands is drawn anew by the latest answer alone.
+    function latest(draw) {
+      return function (given) {
+        if (mine !== asked) return;
+        links.renew();
+        put(draw(given));
+      };
+    }
+    return page.askJson("/api/console/memory").then(
+      latest(drawing),
+      latest(function (err) {
+        return hint("The memory could not be read: " + err.message);
+      })
+    );
+  }
+
+  function put(drawn) {
+    document.getElementById("memoryRead").replaceChildren(drawn);
+  }
+
+  function hint(words) {
+    return page.textEl("p", "hint", words);
+  }
+
+  function drawing(answer) {
+    if (answer.records.length) {
+      return page.recordsTable("The records in force, newest first", answer.records, links);
+    }
+    if (!answer.historical) return hint("nothing learned yet; this fills as work is done");
+    var are = answer.historical === 1 ? " is" : " are";
+    return hint("No record is in force: " + answer.historical + are + " historical.");
+  }
+
+  // The present is shown whatever moment the slider is at.
+  function moment() {
+    document.getElementById("memoryToday").hidden = page.position().live;
+  }
+
+  put(hint("Reading the memory."));
+  [moment, open].forEach(function (act) {
+    page.onShown(act);
+    page.onSelected(act);
+  });
+  page.onMoved(moment);
+});
+      </script>

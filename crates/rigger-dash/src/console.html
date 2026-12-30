@@ -13,9 +13,11 @@
    views are not in this file (spec 300): each is a file of its own beside it,
    `console/<data-view>.html`, holding that view's style, markup and script, and the
    page is served as one document with the seven in their place, an open part of the code
-   (`console/part.html`) inside the Knowledge view. What a view may use of
+   (`console/part.html`) and the project's memory (`console/memory.html`) inside the
+   Knowledge view. What a view may use of
    this file is the `page` its script is handed (`pageFor`, below) and the styles here:
-   the colour variables, `.mono`, `.ui`, `.hint` and the `.runs` table. Until a run is
+   the colour variables, `.mono`, `.ui`, `.hint`, the `.runs` table and the `.records`
+   one. Until a run is
    loaded this file renders the spec's own "empty store" constraint (a run: "no run
    recorded; start one with `rigger run <spec>`", the scrubber disabled, the health
    strip showing dash and store only); the snapshot, the stream and the
@@ -116,6 +118,10 @@ aside.dock{border-left:1px solid var(--line);background:var(--surface);min-heigh
 .runs th{font-family:var(--ui);font-weight:500;font-size:12px;color:var(--muted)}
 .runs td{overflow-wrap:anywhere}
 .runs td+td{white-space:nowrap}
+/* The memory's records: a summary keeps to three lines, and is whole on the record's own page. */
+.runs.records td:nth-child(2){width:70%;white-space:normal}
+.records a{color:var(--accent)}
+.records .summary{display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:3;overflow:hidden}
 
 /* ---------- scrubber ---------- */
 footer.scrub{display:grid;grid-template-columns:auto 1fr auto;gap:14px;align-items:center;padding:10px 18px 8px;border-top:1px solid var(--line);background:var(--surface)}
@@ -578,6 +584,36 @@ __CONSOLE_VIEWS__    <aside class="dock" id="dock" aria-label="What needs you no
         }
         on("shown")(ask);
       },
+      // A set of links to places within this view, whose addresses follow the slider while the view is
+      // shown. `lead` makes the element `a` one, to `selection`, and gives it back; `renew` lets go of
+      // those made before, when what holds them is drawn anew.
+      links: function () {
+        var made = [];
+        function address(link) {
+          link.a.setAttribute("href", addressOf(name, link.selection));
+        }
+        function follow() {
+          made.forEach(address);
+        }
+        on("shown")(follow);
+        on("moved")(follow);
+        return {
+          lead: function (a, selection) {
+            var link = { a: a, selection: selection };
+            made.push(link);
+            address(link);
+            return a;
+          },
+          renew: function () {
+            made = [];
+          },
+        };
+      },
+      // A list as a table, and one cell of one (table and cell, below).
+      table: table,
+      cell: cell,
+      // Records of the project's memory as such a table (recordsTable, below).
+      recordsTable: recordsTable,
       // `words` stand in the place of a list, or with "" the list shows (sayInPlaceOf, below).
       sayInPlaceOf: sayInPlaceOf,
       // An element holding `text` from the record as text, never as markup.
@@ -629,6 +665,71 @@ __CONSOLE_VIEWS__    <aside class="dock" id="dock" aria-label="What needs you no
     el.className = className;
     el.textContent = text;
     return el;
+  }
+
+  // A cell of `parts`, each words or an element.
+  function cell(parts) {
+    var td = document.createElement("td");
+    parts.forEach(function (part) {
+      td.appendChild(typeof part === "string" ? textEl("span", "", part) : part);
+    });
+    return td;
+  }
+
+  // A table called `about`, under the headings `columns`, of `rows`, each its cells' parts.
+  function table(about, columns, rows) {
+    var table = textEl("table", "runs", "");
+    table.setAttribute("aria-label", about);
+    var head = table.appendChild(document.createElement("thead"));
+    var titles = head.appendChild(document.createElement("tr"));
+    columns.forEach(function (column) {
+      titles.appendChild(textEl("th", "", column)).setAttribute("scope", "col");
+    });
+    var body = table.appendChild(document.createElement("tbody"));
+    rows.forEach(function (row) {
+      var tr = body.appendChild(document.createElement("tr"));
+      row.forEach(function (parts) {
+        tr.appendChild(cell(parts));
+      });
+    });
+    return table;
+  }
+
+  // THE MEMORY'S RECORDS (spec 304), wherever a view lists them, as the server answers them: a table
+  // called `about`, a row for each: its kind; its id, which leads to its own page, over its summary and,
+  // of a historical one, the reason, which leads to the record that replaced it where the memory holds
+  // that; when it was recorded; and its run. The view's `links` keep those addresses.
+  function recordsTable(about, records, links) {
+    function lead(id, a) {
+      return links.lead(a, ["memory", "record", id]);
+    }
+    var rows = records.map(function (record) {
+      var said = [
+        lead(record.id, textEl("a", "mono", record.id || "id: not recorded")),
+        textEl("div", "summary", record.summary || "summary: not recorded"),
+      ];
+      if (record.mark) said.push(markOf(record.mark, lead));
+      return [[record.kind], said, [whenText(record.at)], [runOf(record.run)]];
+    });
+    var drawn = table(about, ["Kind", "Record", "Recorded", "Run"], rows);
+    drawn.className += " records";
+    return drawn;
+  }
+
+  // Why a record is historical, as `rigger peers` says it.
+  function markOf(mark, lead) {
+    var drawn = textEl("div", "hint", "");
+    drawn.appendChild(textEl("span", "", "Historical: "));
+    var leads = mark.by && mark.by.listed;
+    var reason = textEl(leads ? "a" : "span", "", mark.reason);
+    drawn.appendChild(leads ? lead(mark.by.id, reason) : reason);
+    return drawn;
+  }
+
+  // The run a record says it is of.
+  function runOf(run) {
+    if (run.kind === "run") return run.id;
+    return run.kind === "outside" ? "recorded outside a run" : "run not recorded";
   }
 
   // `words` stand in the place of `list`, whose table's id is `<list>Table` and whose words' is

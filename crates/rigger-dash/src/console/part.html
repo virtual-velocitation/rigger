@@ -27,14 +27,16 @@ view("map", function (page) {
   // ONE PART OF THE CODE (spec 303), at the address of its id, in the place of the groups. It is
   // asked for when the view is shown and when another part is opened, by no timer. `shown` is the id
   // whose answer stands, or is awaited, in the place, so nothing of one part stands under another's
-  // address; `asked` counts the requests, so an older answer is dropped. `links` are the links drawn,
-  // each with its part, whose addresses follow the slider.
+  // address; `asked` counts the requests, so an older answer is dropped. `links` are the links drawn.
+  // An address that begins with `memory` is the project's memory's (spec 304), whatever id a part has.
   var shown = "";
   var asked = 0;
-  var links = [];
+  var links = page.links();
+  page.links().lead(document.getElementById("partBack"), []);
 
   function open() {
-    var id = page.selection().join("/");
+    var named = page.selection();
+    var id = named[0] === "memory" ? "" : named.join("/");
     var mine = ++asked;
     document.getElementById("part").hidden = id === "";
     if (id !== shown) {
@@ -48,7 +50,7 @@ view("map", function (page) {
       })
       .then(function (answer) {
         if (mine !== asked) return;
-        links = [];
+        links.renew();
         put(drawing(answer));
       });
   }
@@ -67,19 +69,12 @@ view("map", function (page) {
 
   // The link to the part `id`, reading `words`.
   function link(id, words) {
-    var a = textEl("a", "", words);
-    a.setAttribute("href", page.address([id]));
-    links.push({ a: a, id: id });
-    return a;
+    return links.lead(textEl("a", "", words), [id]);
   }
 
-  // The present is shown whatever moment the slider is at, and every link keeps that moment.
-  function follow() {
+  // The present is shown whatever moment the slider is at.
+  function moment() {
     document.getElementById("partToday").hidden = page.position().live;
-    document.getElementById("partBack").setAttribute("href", page.address([]));
-    links.forEach(function (to) {
-      to.a.setAttribute("href", page.address([to.id]));
-    });
   }
 
   function drawing(answer) {
@@ -123,18 +118,9 @@ view("map", function (page) {
     ].forEach(function (fact) {
       var tr = body.appendChild(document.createElement("tr"));
       tr.appendChild(textEl("th", "", fact[0])).setAttribute("scope", "row");
-      tr.appendChild(cell(fact[1]));
+      tr.appendChild(page.cell(fact[1]));
     });
     return table;
-  }
-
-  // A cell of `parts`, each words or an element.
-  function cell(parts) {
-    var td = document.createElement("td");
-    parts.forEach(function (part) {
-      td.appendChild(typeof part === "string" ? textEl("span", "", part) : part);
-    });
-    return td;
   }
 
   function defined(part) {
@@ -183,24 +169,6 @@ view("map", function (page) {
     return " The first " + list.shown.length + " of " + list.total + " are listed.";
   }
 
-  function table(about, columns, rows) {
-    var table = textEl("table", "runs", "");
-    table.setAttribute("aria-label", about);
-    var head = table.appendChild(document.createElement("thead"));
-    var titles = head.appendChild(document.createElement("tr"));
-    columns.forEach(function (column) {
-      titles.appendChild(textEl("th", "", column)).setAttribute("scope", "col");
-    });
-    var body = table.appendChild(document.createElement("tbody"));
-    rows.forEach(function (row) {
-      var tr = body.appendChild(document.createElement("tr"));
-      row.forEach(function (words) {
-        tr.appendChild(cell([words]));
-      });
-    });
-    return table;
-  }
-
   function kindOf(part) {
     return part.kind + (part.test ? ", test code" : "");
   }
@@ -210,9 +178,9 @@ view("map", function (page) {
     var drawn = [hint(said + cut(list))];
     if (list.total === 0) return drawn;
     var rows = list.shown.map(function (part) {
-      return [link(part.id, part.id), kindOf(part) + (mark || "")];
+      return [[link(part.id, part.id)], [kindOf(part) + (mark || "")]];
     });
-    return drawn.concat(table(about, ["Part", "Kind"], rows));
+    return drawn.concat(page.table(about, ["Part", "Kind"], rows));
   }
 
   // The uses tied to no one definition, by the names the code gives, which fit `fits`: they lead
@@ -221,9 +189,9 @@ view("map", function (page) {
     if (list.total === 0) return [];
     var about = "Unsure: " + counted(list.total, "name") + " fitting " + fits;
     var rows = list.shown.map(function (name) {
-      return [name, "unsure"];
+      return [[name], ["unsure"]];
     });
-    return [hint(about + "." + cut(list)), table(about, ["Name in the code", "Use"], rows)];
+    return [hint(about + "." + cut(list)), page.table(about, ["Name in the code", "Use"], rows)];
   }
 
   function holds(part) {
@@ -268,16 +236,16 @@ view("map", function (page) {
     }
     if (refs.total === 0) return [heading(about), hint("No test for sure.")];
     var rows = refs.shown.map(function (ref) {
-      return [link(ref.test, ref.test), ref.at];
+      return [[link(ref.test, ref.test)], [ref.at]];
     });
     var said = counted(refs.total, "place") + "." + cut(refs);
-    return [heading(about), hint(said), table(about, ["Test", "Where"], rows)];
+    return [heading(about), hint(said), page.table(about, ["Test", "Where"], rows)];
   }
 
-  [follow, open].forEach(function (act) {
+  [moment, open].forEach(function (act) {
     page.onShown(act);
     page.onSelected(act);
   });
-  page.onMoved(follow);
+  page.onMoved(moment);
 });
       </script>

@@ -199,13 +199,31 @@ pub fn sans_line_span(path: &str) -> &str {
 /// `:`, so a code-entity path (`a.rs::f`), a record id, a section name or an extensionless name
 /// (`stage:12`) is never cut. Every reader matching a record's references against files reads it:
 /// the graph's record fold, the side-car's peer scope, the review metrics, the canary's catch, the
-/// playbook triggers, the dash's graph seeds and a critique resolution's spec.
+/// playbook triggers, the dash's graph seeds, a critique resolution's spec and the test of a place
+/// within a part ([`is_within`]).
 pub fn referenced_id(reference: &str) -> &str {
     let path = sans_line_span(reference);
     match file_of(path) {
         Some(file) if file == path && !path.contains(':') => path,
         _ => reference,
     }
+}
+
+/// Whether `place`, a reference a record names, is the part `part` or is inside it (spec 304): the id it
+/// names ([`referenced_id`]) is the part's own, or the part's followed by `::` or `/` and more, as a
+/// definition's is by its file's, a method's by its type's and a file's by a folder's above it; or,
+/// where the part is a definition, by `.` and more, as a field's is by its type's.
+pub fn is_within(place: &str, part: &str) -> bool {
+    let is_definition = split_id(part).1.is_some();
+    let inside = |rest: &str| {
+        let more = (rest.strip_prefix("::"))
+            .or_else(|| rest.strip_prefix('/'))
+            .or_else(|| rest.strip_prefix('.').filter(|_| is_definition));
+        more.is_some_and(|more| !more.is_empty())
+    };
+    referenced_id(place)
+        .strip_prefix(part)
+        .is_some_and(|rest| rest.is_empty() || inside(rest))
 }
 
 /// The ONE cut of a node id (spec 119): its file half, the text before its first `::` (the whole

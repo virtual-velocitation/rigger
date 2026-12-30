@@ -7,7 +7,7 @@ use std::cmp::Reverse;
 use std::collections::{HashMap, HashSet};
 
 use serde::de::DeserializeOwned;
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 
 use crate::contextgraph;
 use crate::contextgraph::query::referenced_id;
@@ -167,6 +167,7 @@ struct PeerKind {
     gather: fn(&mut Evidence, &Event),
     site: fn(&Event, &str) -> Option<contextgraph::EntitySite>,
     rank_into: fn(&Sidecar, &RankContext<'_>, &mut Vec<(Rank, RankedPeer)>),
+    remember: for<'a> fn(&Sidecar, &'a Event) -> Option<Remembered<'a>>,
 }
 
 impl PeerKind {
@@ -175,6 +176,7 @@ impl PeerKind {
             gather: Evidence::gather_kind::<T>,
             site: record_site::<T>,
             rank_into: Sidecar::rank_into::<T>,
+            remember: Sidecar::remember::<T>,
         }
     }
 }
@@ -275,14 +277,7 @@ impl Evidence {
     /// kind is labelled by its run ([`Peer::LABELLED_BY_RUN`], a finding) and it is an earlier run's
     /// ([`Self::of_an_earlier_run`]); LIVE otherwise.
     fn label<T: Peer>(&self, id: &str, record: &Event) -> Label {
-        let superseder = self
-            .superseders
-            .get(id)
-            .into_iter()
-            .flatten()
-            .filter(|(at, _)| *at > record.position)
-            .min_by_key(|(at, _)| *at);
-        if let Some((_, by)) = superseder {
+        if let Some(by) = self.superseder(id, record) {
             return Label::Historical(format!("superseded by {by}"));
         }
         if self
@@ -296,6 +291,13 @@ impl Evidence {
             return Label::Historical("recorded before this run".to_string());
         }
         Label::Live
+    }
+
+    /// The id of the earliest decision recorded after `record` that supersedes its id, `id`.
+    fn superseder(&self, id: &str, record: &Event) -> Option<&str> {
+        let later = (self.superseders.get(id).into_iter().flatten())
+            .filter(|(at, _)| *at > record.position);
+        later.min_by_key(|(at, _)| *at).map(|(_, by)| by.as_str())
     }
 
     /// Whether `record`'s position is before the read's `RunStarted`; false when the read holds
@@ -403,8 +405,8 @@ fn files_named(scope: &HashSet<&str>, refs: &[String]) -> usize {
         .len()
 }
 
-/// One peer record of any kind, as [`Sidecar::ranked`] hands it back: what a reader needs to
-/// name it on one line and read the whole of it by id.
+/// One peer record of any kind, as [`Sidecar::ranked`] and [`Sidecar::memory`] hand it back: what a
+/// reader needs to name it on one line and read the whole of it by id.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct RankedPeer {
     /// Its kind's [`Peer::NOUN`].
@@ -416,6 +418,26 @@ pub struct RankedPeer {
     pub summary: String,
     /// What it reads as on the read's evidence ([`Label`]).
     pub label: Label,
+}
+
+/// One record of the project's memory (spec 304), as [`Sidecar::memory`] hands it back.
+#[derive(Clone, Debug)]
+pub struct Remembered<'a> {
+    pub peer: RankedPeer,
+    /// The places it names, as it writes them ([`Peer::LOCATIONS`]).
+    pub places: Vec<String>,
+    /// The decision [`Label`]'s first rule names, where that rule marks it.
+    pub replaced_by: Option<ReplacedBy>,
+    /// The event that holds it, which says when it was recorded and, by its stamps, of which run.
+    pub event: &'a Event,
+}
+
+/// The decision that superseded a record, apart from the words of the record's [`Label`].
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct ReplacedBy {
+    pub id: String,
+    /// Whether the memory holds a record of that id: it holds no obligation, which may supersede one.
+    pub listed: bool,
 }
 
 /// Where a record ranks in [`Sidecar::ranked`], best first: the derived order compares the
@@ -446,7 +468,8 @@ struct Rank {
 /// claim ([`Sidecar::read`]) - never a replay of the whole log from position 0, so
 /// a one-shot `rigger peers` or an MCP `rigger_peers` call costs the run and its carry-over, not
 /// the project's history. A caller that wants what peers recorded since reads again: each call
-/// sees every record committed before it.
+/// sees every record committed before it. The default holds no record, as over a project with no log.
+#[derive(Default)]
 pub struct Sidecar {
     seen: Vec<Event>,
     evidence: Evidence,
@@ -617,7 +640,7 @@ impl Sidecar {
             if !context.scope.is_empty() && named == 0 {
                 continue;
             }
-            let label = self.evidence.label::<T>((T::ID)(&record), e);
+            let peer = self.peer(&record, e);
             let own_clone = self.evidence.own_clone();
             let own = context.unit.is_some()
                 && e.meta.get(META_SPAWN).and_then(|s| unit_of(s)) == context.unit
@@ -625,20 +648,56 @@ impl Sidecar {
             let rank = Rank {
                 ceremony: is_ceremony(e) || (T::SIGN_OFF)(&record),
                 other_unit: !own,
-                historical: matches!(label, Label::Historical(_)),
+                historical: matches!(peer.label, Label::Historical(_)),
                 earlier_run: T::RANKED_BY_RUN && self.evidence.of_an_earlier_run(e),
                 files_named: Reverse(named),
                 at: Reverse(at),
             };
-            let peer = RankedPeer {
-                noun: T::NOUN,
-                id: (T::ID)(&record).to_string(),
-                by: (T::BY)(&record).to_string(),
-                summary: (T::SUMMARY)(&record).to_string(),
-                label,
-            };
             ranked.push((rank, peer));
         }
+    }
+
+    /// `record`, which `e` holds, as a reader names it, its [`Label`] on this read's evidence.
+    fn peer<T: Peer>(&self, record: &T, e: &Event) -> RankedPeer {
+        let id = (T::ID)(record);
+        RankedPeer {
+            noun: T::NOUN,
+            id: id.to_string(),
+            by: (T::BY)(record).to_string(),
+            summary: (T::SUMMARY)(record).to_string(),
+            label: self.evidence.label::<T>(id, e),
+        }
+    }
+
+    /// THE PROJECT'S MEMORY (spec 304): every decision, lesson and finding this read holds, the newest
+    /// first, each read as [`Self::ranked`] reads it.
+    pub fn memory(&self) -> Vec<Remembered<'_>> {
+        let read = |e| KINDS.iter().find_map(|kind| (kind.remember)(self, e));
+        let mut memory: Vec<Remembered> = self.seen.iter().rev().filter_map(read).collect();
+        let ids: HashSet<String> = memory.iter().map(|r| r.peer.id.clone()).collect();
+        for by in memory.iter_mut().filter_map(|r| r.replaced_by.as_mut()) {
+            by.listed = ids.contains(&by.id);
+        }
+        memory
+    }
+
+    /// The record of kind `T` that `e` holds, for [`Self::memory`], which says whether what replaced it
+    /// is listed.
+    fn remember<'a, T: Peer>(&self, e: &'a Event) -> Option<Remembered<'a>> {
+        let record = T::decode(e)?;
+        let by = self.evidence.superseder((T::ID)(&record), e);
+        Some(Remembered {
+            peer: self.peer(&record, e),
+            places: (T::LOCATIONS)(&record)
+                .into_iter()
+                .map(String::from)
+                .collect(),
+            replaced_by: by.map(|id| ReplacedBy {
+                id: id.to_string(),
+                listed: false,
+            }),
+            event: e,
+        })
     }
 }
 

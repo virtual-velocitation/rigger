@@ -4,8 +4,8 @@
     #groups p{margin:0 0 8px;overflow-wrap:anywhere}
     #groups h3{font-size:13px;font-weight:600;margin:20px 0 4px;overflow-wrap:anywhere}
     #groups td button{padding:0;text-align:left;overflow-wrap:anywhere}
-    #groups td button,#groups td a{color:var(--accent);text-decoration:none}
-    #groups td button:hover,#groups td a:hover{text-decoration:underline}
+    #groups td button,#groups a{color:var(--accent);text-decoration:none}
+    #groups td button:hover,#groups a:hover{text-decoration:underline}
     #groups td a{display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2;overflow:hidden}
     #groups .pairs td+td{white-space:normal}
     #groups th.count,#groups td.count{width:6em;white-space:nowrap}
@@ -13,6 +13,7 @@
     </style>
     <section class="view" data-view="map" hidden>
       <div id="groups">
+        <p><a id="groupsMemory" href="#/map/memory">The project's memory</a></p>
         <p class="hint" id="groupsNow">The code as it is today: the time slider does not move it.</p>
         <p role="group" aria-label="How the code is read">
           <button class="themebtn" id="groupsByCode">By code</button>
@@ -41,7 +42,8 @@ view("map", function (page) {
   var opened = "";
   // The address the request under way asks, "" with none; and the links to the parts that are drawn.
   var asking = "";
-  var partLinks = [];
+  var partLinks = page.links();
+  page.links().lead(document.getElementById("groupsMemory"), ["memory"]);
 
   // Each reading: its button, what a group of it is, and which tests are said to be a group's.
   var READINGS = {
@@ -79,9 +81,9 @@ view("map", function (page) {
     return "The " + list.rows.length + " " + most + " of " + count(list.total, one) + ".";
   }
 
-  // The groups show while the address names no part, and are asked for each time they come to be
-  // shown. A request for the same is not made twice, and an answer to what is no longer asked is
-  // dropped.
+  // The groups show while the address names no part and nothing of the memory, and are asked for each
+  // time they come to be shown. A request for the same is not made twice, and an answer to what is no
+  // longer asked is dropped.
   function ask() {
     groups.hidden = page.selection().length > 0;
     var target =
@@ -134,7 +136,7 @@ view("map", function (page) {
 
   function draw(answer) {
     testsSaid.textContent = testsWords(answer);
-    partLinks = [];
+    partLinks.renew();
     var drawn = answer.code_withheld ? [hint("The code is withheld: " + answer.code_withheld)] : [];
     fill(drawn.concat(answer.groups ? allGroups(answer) : oneGroup(answer)));
   }
@@ -230,19 +232,12 @@ view("map", function (page) {
   // A part's name, which leads to its address, with its id where that is not its name, and its kind.
   function partCells(part) {
     var cell = document.createElement("td");
-    var link = cell.appendChild(textEl("a", "mono", part.name));
-    partLinks.push({ el: link, id: part.id });
-    lead(partLinks[partLinks.length - 1]);
+    cell.appendChild(partLinks.lead(textEl("a", "mono", part.name), [part.id]));
     if (part.id !== part.name) cell.appendChild(textEl("div", "hint mono", part.id));
     if (part.also_in.length) {
       cell.appendChild(textEl("div", "hint", "Shared: also in " + part.also_in.join(", ")));
     }
     return [cell, textEl("td", "", part.kind)];
-  }
-
-  // An address holds the moment the slider is at, so the links follow it.
-  function lead(link) {
-    link.el.setAttribute("href", page.address([link.id]));
   }
 
   Object.keys(READINGS).forEach(function (name) {
@@ -257,8 +252,5 @@ view("map", function (page) {
   say("Reading the code.");
   page.onShown(ask);
   page.onSelected(ask);
-  page.onMoved(function () {
-    partLinks.forEach(lead);
-  });
 });
     </script>
