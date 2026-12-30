@@ -275,8 +275,8 @@ mod tests {
     }
 
     /// ONCE, AND FOR WHAT IS NEW: a take answers what was sent to the clone since its last one, in
-    /// order, its own messages passed over, and one with nothing new asks the group once, is handed no
-    /// event and marks nothing.
+    /// order, its own messages passed over, and one with nothing new asks the group once, is handed the
+    /// last message it read and no other, and marks nothing.
     #[test]
     fn a_take_answers_each_message_once_and_costs_the_new_ones() {
         let (backend, progress) = (memory(), memory());
@@ -294,7 +294,7 @@ mod tests {
         let marks = || progress.read_stream(GIVEN, 0, Direction::Forward).unwrap();
         assert_eq!(marks().len(), 1);
         assert_eq!(texts(taken().unwrap()), [""; 0]);
-        assert_eq!(counted.materialized(), 3, "the look alone");
+        assert_eq!(counted.materialized(), 3 + 1, "the last one read alone");
         assert_eq!(marks().len(), 1);
         let groups = |read: &CountedRead| matches!(read, CountedRead::Group { .. });
         assert!(counted.reads().iter().all(groups), "{:?}", counted.reads());
@@ -349,6 +349,63 @@ mod tests {
             let taken = || texts(take(&there, progress, "other", &b).unwrap());
             assert_eq!(taken(), ["three"]);
             assert_eq!(taken(), [""; 0]);
+        }
+    }
+
+    /// A RECORD PUT BACK: where the record a clone knows by one name is put back to an earlier copy, a
+    /// take and a running reader are given each message sent on it since and none again, whether it is
+    /// shorter than the clone had read, as long, or longer; and so where the whole one is put back again.
+    #[test]
+    fn a_record_put_back_gives_what_was_sent_on_it_since_and_nothing_twice() {
+        let b = clone("b");
+        for since in 0..4 {
+            let (whole, earlier, progress) = (memory(), memory(), memory());
+            records(&whole, "b");
+            say(&of(&whole, "a"), "one").unwrap();
+            let log = of(&whole, "a").read_stream(STREAM, 0, Direction::Forward);
+            let copy = Namespaced::new(&earlier, "p");
+            copy.append(STREAM, ExpectedRevision::NoStream, &log.unwrap())
+                .unwrap();
+            for text in ["two", "three"] {
+                say(&of(&whole, "a"), text).unwrap();
+            }
+            let mut running = Heard::of(&progress, "r").unwrap();
+            let mut look = |record: &Store| {
+                let store = of(record, "b");
+                let rung = texts(running.hear(&store, &b).unwrap());
+                let taken = || texts(take(&store, &progress, "r", &b).unwrap());
+                let first = taken();
+                assert_eq!(rung, first, "{since} since");
+                assert_eq!(taken(), [""; 0], "{since} since, again");
+                first
+            };
+            assert_eq!(look(&whole), ["one", "two", "three"]);
+
+            let said: Vec<String> = (0..since).map(|at| format!("since {at}")).collect();
+            for text in &said {
+                say(&of(&earlier, "a"), text).unwrap();
+            }
+            assert_eq!(look(&earlier), said);
+            say(&of(&earlier, "a"), "next").unwrap();
+            assert_eq!(look(&earlier), ["next"], "{since} since");
+
+            assert_eq!(look(&whole), [""; 0], "{since} since, the whole one");
+            say(&of(&whole, "a"), "four").unwrap();
+            assert_eq!(look(&whole), ["four"], "{since} since");
+        }
+    }
+
+    /// A RECORD BEGUN AGAIN: one that holds no message yet is read past nothing, and the messages the
+    /// clone was given stay given where the record that held them is put back.
+    #[test]
+    fn a_record_begun_again_forgets_no_message_given() {
+        let (whole, empty, progress) = (memory(), memory(), memory());
+        let b = clone("b");
+        records(&whole, "b");
+        say(&of(&whole, "a"), "one").unwrap();
+        for (record, given) in [(&whole, &["one"][..]), (&empty, &[]), (&whole, &[])] {
+            let taken = take(&of(record, "b"), &progress, "r", &b).unwrap();
+            assert_eq!(texts(taken), given);
         }
     }
 

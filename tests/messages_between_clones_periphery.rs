@@ -18,7 +18,8 @@ use common::fixtures::{temp_git_project_with_commit, with_kurrentdb, OwnedChild}
 use common::git::linked_worktree;
 use common::repo::hook_words;
 
-use std::io::BufRead;
+use std::io::{BufRead, Read};
+use std::net::TcpListener;
 use std::path::Path;
 use std::process::Stdio;
 use std::sync::mpsc::{channel, Receiver};
@@ -208,23 +209,32 @@ fn a_session_in_a_folder_or_a_worktree_of_a_clone_is_a_session_of_that_clone() {
     }
 }
 
-/// A RECORD OUT OF REACH LOSES NOTHING: given a message for a clone whose record's server does not answer,
-/// when a session there makes a tool call, then the call goes ahead with nothing added and the hook says
-/// why on stderr; and once the record answers, the next call is given the message.
+/// A RECORD OUT OF REACH LOSES NOTHING: given a message for a clone whose record's server refuses it, or
+/// takes its connection and never answers, when a session there makes a tool call, then the call goes
+/// ahead with nothing added and the hook says why on stderr, which for the silent one is that it waited
+/// its two seconds; and once the record answers, the next call is given the message.
 #[test]
 fn a_call_made_while_the_record_is_out_of_reach_goes_ahead_and_loses_no_message() {
     let two = Clones::on_one_record(2, 2);
     let to = two.root(1);
     let id = say(two.root(0), "engine", "hello");
+    let silent = TcpListener::bind("127.0.0.1:0").unwrap();
+    let why_where_the_server_is_at = |port: u16| {
+        write_store_conn(to, &format!("kurrentdb://127.0.0.1:{port}/?tls=false"));
+        let out = hook_handed(to, &[], json!({})).wait_with_output().unwrap();
+        assert_eq!(hook_printed("out of reach", &out), json!({}));
+        let why = String::from_utf8_lossy(&out.stderr);
+        let why = why
+            .strip_prefix("rigger hook tell: ")
+            .and_then(|why| why.strip_suffix("; the call goes ahead\n"));
+        why.unwrap_or_else(|| panic!("{out:?}")).to_string()
+    };
     // Port 1 of this machine, which nothing listens on.
-    write_store_conn(to, "kurrentdb://127.0.0.1:1/?tls=false");
-    let out = hook_handed(to, &[], json!({})).wait_with_output().unwrap();
-    assert_eq!(hook_printed("out of reach", &out), json!({}));
-    let why = String::from_utf8_lossy(&out.stderr);
-    let why = why
-        .strip_prefix("rigger hook tell: ")
-        .and_then(|why| why.strip_suffix("; the call goes ahead\n"));
-    assert!(why.is_some_and(|why| !why.is_empty()), "{out:?}");
+    assert_ne!(why_where_the_server_is_at(1), "");
+    assert_eq!(
+        why_where_the_server_is_at(silent.local_addr().unwrap().port()),
+        "the project's record did not answer within 2 seconds"
+    );
 
     let record = rigger_file(two.shared.path(), "events.db");
     write_store_conn(to, &format!("sqlite:{}", record.display()));
@@ -320,8 +330,8 @@ fn a_session_whose_host_runs_no_hook_reads_the_same_with_a_command() {
     assert_eq!(run_rigger_ok(to, &["say", "--read", "--json"]), "[]\n");
 }
 
-/// ONLY AN ORCHESTRATOR AT A TERMINAL SENDS: given two clones, when an agent's session says something
-/// or asks what was said, when anyone emits a decision carrying `message`, or when `rigger say` is
+/// ONLY AN ORCHESTRATOR AT A TERMINAL SENDS: given two clones, when an agent's session or a gate says
+/// something or an agent's session asks what was said, when anyone emits a decision carrying `message`, or when `rigger say` is
 /// given no text, a blank one, several arguments or a flag it does not know, then it is refused,
 /// nothing is recorded, and nobody is given anything. A session handed whose it is by the run that
 /// started it is given no message by the hook either, and takes none from the orchestrator's own.
@@ -345,9 +355,11 @@ fn an_agent_sends_no_message_and_is_given_none() {
     let unknown = |flag: &str| usage(&format!("unknown argument {flag:?}"));
     /// A row: what is run, its environment, and why it is refused.
     type Row<'a> = (&'a [&'a str], &'a [(&'a str, &'a str)], String);
-    let rows: [Row; 10] = [
+    let gates: &[(&str, &str)] = &[(rigger::gate::STORE_FENCE_ENV, "/fence")];
+    let rows: [Row; 11] = [
         (&["say", "hi"], agent, an_agents.clone()),
         (&["say", "hi"], handed, an_agents.clone()),
+        (&["say", "hi"], gates, an_agents.clone()),
         (&["say", "--read"], agent, an_agents),
         (&["emit", "DecisionMade", forged], &[], not_emitted.clone()),
         (&["emit", "DecisionMade", forged], agent, not_emitted),
@@ -398,9 +410,24 @@ fn peers_lists_a_message_and_the_session_start_text_does_not() {
     }
 }
 
+/// The lines `printed` holds, each as it comes.
+fn lines_of(printed: impl Read + Send + 'static) -> Receiver<String> {
+    let (tx, lines) = channel();
+    std::thread::spawn(move || {
+        let printed = std::io::BufReader::new(printed).lines();
+        // Read to its end whether or not anyone listens, so the process is never blocked on it.
+        printed.map_while(Result::ok).for_each(|line| {
+            let _ = tx.send(line);
+        })
+    });
+    lines
+}
+
 /// A running `rigger watch`, ended as this is dropped, and its lines as they come.
 struct Watch {
     lines: Receiver<String>,
+    /// What it says on stderr, a line at a time.
+    said: Receiver<String>,
     _watch: OwnedChild,
     _state: TempDir,
 }
@@ -410,16 +437,13 @@ impl Watch {
     fn start(root: &Path) -> Self {
         let state = tempfile::tempdir().unwrap();
         let mut watch = rigger_command(root, &["watch"], &[], state.path());
-        watch.stdout(Stdio::piped()).stderr(Stdio::null());
+        watch.stdout(Stdio::piped()).stderr(Stdio::piped());
         let mut watch = OwnedChild::new(watch.spawn().unwrap());
-        let printed = std::io::BufReader::new(watch.child().stdout.take().unwrap());
-        let (tx, lines) = channel();
-        std::thread::spawn(move || {
-            let mut printed = printed.lines().map_while(Result::ok);
-            printed.try_for_each(|line| tx.send(line))
-        });
+        let lines = lines_of(watch.child().stdout.take().unwrap());
+        let said = lines_of(watch.child().stderr.take().unwrap());
         Self {
             lines,
+            said,
             _watch: watch,
             _state: state,
         }
@@ -496,9 +520,18 @@ fn a_move_onto_a_server_gives_no_message_twice_and_loses_none() {
 
 /// THE BELL FOLLOWS THE RECORD: given a watch that printed a message no session was given, when its
 /// clone is set to another file that holds the same record, then the watch goes on from there: it
-/// prints what is said there next, and not again what it had printed.
+/// prints what is said there next, and not again what it had printed, also where what the clone was
+/// given could not be read at its first looks there.
 #[test]
 fn a_running_watch_goes_on_where_its_clone_changes_its_record() {
+    for unread_at_first in [false, true] {
+        a_watch_goes_on_where_the_record_changes(unread_at_first);
+    }
+}
+
+/// [`a_running_watch_goes_on_where_its_clone_changes_its_record`], `unread_at_first` saying whether the
+/// clone's own progress store is none for a while.
+fn a_watch_goes_on_where_the_record_changes(unread_at_first: bool) {
     let mut two = Clones::on_one_record(2, 2);
     let watch = Watch::start(two.root(1));
     let id = say(two.root(0), "engine", "first");
@@ -515,9 +548,19 @@ fn a_running_watch_goes_on_where_its_clone_changes_its_record() {
     }
     two.shared = moved;
     let record = rigger_file(two.shared.path(), "events.db");
+    let progress = rigger_file(two.root(1), "progress.db");
+    if unread_at_first {
+        std::fs::write(&progress, "no store at all, whatever its name says").unwrap();
+    }
     for clone in &two.clones {
         write_store_conn(clone.path(), &format!("sqlite:{}", record.display()));
         setup_ok(clone.path(), &[]);
+    }
+    if unread_at_first {
+        let unread = "rigger: watch: messages not read, will retry: ";
+        let mut said = std::iter::from_fn(|| watch.said.recv_timeout(Duration::from_secs(30)).ok());
+        assert!(said.any(|line| line.starts_with(unread)), "it says so");
+        std::fs::remove_file(&progress).unwrap();
     }
     let id = say(two.root(0), "engine", "second");
     assert_eq!(watch.next(), two.line(0, "engine", &id, "second"));
