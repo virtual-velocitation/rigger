@@ -432,6 +432,135 @@ fn a_move_run_again_copies_only_what_the_server_lacks() {
     });
 }
 
+/// A MOVE CUT SHORT LEAVES A START TO GO ON FROM: given a clone whose record holds a row the move cannot
+/// read once it has copied some of what comes before it, and whose `store.conn` cannot be written, when
+/// the move is run, then run again once each cause is gone, then the server holds first the start of the
+/// record, then all of it, and never a record twice; each stop says so and leaves the clone recording on
+/// its local file, whose log and archive stand as they were; and the last run finishes the move.
+#[test]
+fn a_move_cut_short_says_so_leaves_the_clone_on_its_file_and_is_finished_by_running_it_again() {
+    with_kurrentdb(|conn| {
+        let dir = a_clone_of(PROJECT);
+        let root = dir.path();
+        record_the_first_run(root, 10);
+        let whose = ["r1", &clone_at(root).0, &this_host(), "engine"];
+        let verdicts: Vec<Event> = (0..1_200)
+            .map(|n| json!({"gate": format!("gate-{n}"), "unit": "a", "pass": true}))
+            .map(|body| stamped(ev_value("GateVerdict", body), whose))
+            .collect();
+        with_run_store(root, |store| {
+            let appended = store.append("run", ExpectedRevision::Any, &verdicts);
+            appended.expect("the verdicts land");
+        });
+        record_the_rest(root);
+        run_rigger_ok(root, &["reset", "--runs"]);
+        let files = || ["events.db", EPISODE_ARCHIVE].map(|file| rows(root, file));
+        let (local, whole) = (files(), local_record(root, PROJECT));
+        assert_eq!(local[1].len(), 3 + verdicts.len(), "the archived rows");
+        let server = endpoint_label(conn);
+
+        // Only the move reads the archive's last row, long after it copied the first ones.
+        let last = "(SELECT MAX(position) FROM events)";
+        let archive = rigger_db(root, EPISODE_ARCHIVE);
+        let time = |to: &dyn rusqlite::ToSql| {
+            let set = format!("UPDATE events SET recorded_at = ?1 WHERE position = {last}");
+            assert_eq!(archive.execute(&set, [to]).unwrap(), 1);
+        };
+        let kept: i64 = archive
+            .query_row(
+                &format!("SELECT recorded_at FROM events WHERE position = {last}"),
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        time(&"no time");
+        let said = onto(root, conn, &[]).expect_err("a row that cannot be read");
+        time(&kept);
+        let opens =
+            format!("rigger: reset --onto: the move onto {server} stopped before its end: ");
+        assert!(said.starts_with(&opens), "{said}");
+        let ends = ". This clone still records on its local file; run this again to copy what the \
+                    server lacks";
+        assert!(said.ends_with(ends), "{said}");
+        let start = on_the_server(conn, PROJECT);
+        let copied = start.len();
+        assert!((1..whole.len()).contains(&copied), "{copied} copied");
+        assert_eq!(start, whole[..copied], "the start of the record");
+        assert_eq!((conn_file(root), files()), (None, local.clone()));
+
+        let scratch = rigger_file(root, "tmp");
+        let _ = std::fs::remove_dir_all(&scratch);
+        std::fs::write(&scratch, "").unwrap();
+        let said = onto(root, conn, &[]).expect_err("nowhere to write store.conn");
+        std::fs::remove_file(&scratch).unwrap();
+        let opens = format!(
+            "rigger: reset --onto: the whole record is on {server}, but setting this clone to \
+             record there failed: "
+        );
+        assert!(said.starts_with(&opens), "{said}");
+        assert!(
+            said.ends_with(". Run this again to finish the move"),
+            "{said}"
+        );
+        assert_eq!(
+            on_the_server(conn, PROJECT),
+            whole,
+            "the whole record, once"
+        );
+        assert_eq!((conn_file(root), files()), (None, local.clone()));
+
+        assert_eq!(onto(root, conn, &[]), Ok(moved(conn, 0, whole.len())));
+        assert_eq!(on_the_server(conn, PROJECT), whole);
+        assert_eq!(
+            (conn_file(root), files()),
+            (Some(format!("{conn}\n")), local)
+        );
+    });
+}
+
+/// THE RECORD MOVED IS THE ONE THE CLONE IS ON: given a clone whose `store.conn` names another
+/// directory's local file, and a log of its own it does not record on, when it moves its record, then
+/// the server holds the named file's record and the archive beside that file, nothing of the clone's
+/// own log, both files stand as they were, and the clone reads there what it read before.
+#[test]
+fn a_clone_on_a_local_record_its_store_conn_names_moves_that_record_and_its_archive() {
+    with_kurrentdb(|conn| {
+        let shared = a_clone_of(PROJECT);
+        record_the_first_run(shared.path(), 10);
+        record_the_rest(shared.path());
+        date_the_record(shared.path());
+        run_rigger_ok(shared.path(), &["reset", "--runs"]);
+        let whole = local_record(shared.path(), PROJECT);
+        let dir = a_clone_of(PROJECT);
+        let root = dir.path();
+        record(root, "r9", &[("DecisionMade", json!({"id": "d-aside"}))]);
+        let named = rigger_file(&shared.path().canonicalize().unwrap(), "events.db");
+        write_store_conn(root, &format!("sqlite:{}", named.display()));
+        let files = || {
+            [
+                rows(shared.path(), "events.db"),
+                rows(shared.path(), EPISODE_ARCHIVE),
+                rows(root, "events.db"),
+            ]
+        };
+        let local = files();
+        assert_eq!(local.each_ref().map(|file| file.is_empty()), [false; 3]);
+        let (asked, before) = (SystemTime::now(), answers(root));
+
+        assert_eq!(onto(root, conn, &[]), Ok(moved(conn, whole.len(), 0)));
+
+        assert_eq!(on_the_server(conn, PROJECT), whole);
+        assert_eq!(files(), local);
+        assert_eq!(conn_file(root), Some(format!("{conn}\n")));
+        assert_answers_as_before(
+            "the clone on a named record",
+            &before,
+            &answers(root),
+            asked,
+        );
+    });
+}
+
 /// A CLONE KNOWS ITS OWN RUN THROUGH A MOVE: given a clone whose machine was renamed since it started
 /// its run, when its record moves, then `rigger stats` still reports that run as its own.
 #[test]
