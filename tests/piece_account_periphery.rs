@@ -9,20 +9,16 @@
 
 use crate::common;
 use common::cli::{
-    courier_project, read_run_events, run_on_arms, run_rigger_envs, run_rigger_ok, with_store_file,
-    write_scaffold,
+    append_whole_events, courier_project, project_of_agents, read_run_events, run_on_arms,
+    run_rigger_envs, run_rigger_ok, started_run,
 };
-use common::fixtures::{
-    commit_definitions, ev_value, piece_account, read_text, status_markers,
-    temp_git_project_with_commit,
-};
+use common::fixtures::{ev_value, piece_account, read_text, recorded_task, status_markers};
 use common::mcp::McpSession;
 
 use rigger::contextgraph::{TYPE_DECISION_MADE, TYPE_UNIT_INTEGRATED};
 use rigger::driver::SPAWN_ENV;
-use rigger::eventstore::{Event, ExpectedRevision};
 use rigger::ledger::TYPE_UNIT_STATUS;
-use rigger::run::{RunStarted, STREAM, TYPE_RUN_STARTED};
+use rigger::run::TYPE_RUN_STARTED;
 use rigger::spawn::{META_SPAWN, META_SPEC_WINNER};
 use serde_json::{json, Value};
 use std::path::Path;
@@ -105,19 +101,12 @@ const EACH_LANE_ACCOUNTS: &str = r#"  *"Do the unit."*)
 
 /// A committed project that declares `workflow` and the three agents of [`REVIEWED_PIECE`].
 fn reviewed_piece_project(workflow: &str) -> tempfile::TempDir {
-    let project = temp_git_project_with_commit();
-    let agent = |id: &str, says: &str| {
-        format!("---\nid: {id}\nmodel: sonnet\ntools: [Read, Edit]\n---\n{says}\n")
-    };
     let agents = [
-        ("worker", agent("worker", "Do the unit.")),
-        ("lens", agent("lens", "Review it.")),
-        ("judge", agent("judge", "Judge it.")),
+        ("worker", "Do the unit."),
+        ("lens", "Review it."),
+        ("judge", "Judge it."),
     ];
-    let agents = agents.each_ref().map(|(id, says)| (*id, says.as_str()));
-    write_scaffold(project.path(), &agents, workflow);
-    commit_definitions(project.path());
-    project
+    project_of_agents(&agents, workflow)
 }
 
 /// The lines `rigger status` prints of what each piece of the run in `root` changed: the heading and
@@ -145,14 +134,7 @@ fn a_piece_lands_only_with_its_writers_account_and_its_reviewers_and_a_person_re
     let arms = ACCOUNTS_ON_ITS_SECOND_TRY;
     let (out, err, ok, fake) = run_on_arms(root, &["run"], scratch.path(), arms);
     assert!(ok, "the piece lands: {out}\n{err}");
-    // A launch's first message is one line of JSON: the text in it, read back.
-    let told = |launch: &str| -> String {
-        let line = read_text(&fake.path().join("bin").join(launch));
-        let message: Value = serde_json::from_str(&line).expect(launch);
-        let content = &message["message"]["content"];
-        let text = content.as_str().or_else(|| content[0]["text"].as_str());
-        text.expect(launch).to_string()
-    };
+    let told = |launch: &str| recorded_task(&fake.path().join("bin").join(launch));
 
     let asked = "Before you hand your work over, record your account of it by calling the \
                  rigger_emit tool with type \"DecisionMade\" and data:\n{\"id\":\"account-solo\",\
@@ -259,7 +241,7 @@ fn a_raced_piece_is_told_in_the_words_of_the_lane_that_won_whether_or_not_it_mer
 fn a_sessions_emit_tool_records_the_account_of_the_piece_it_writes_alone() {
     let project = courier_project();
     let root = project.path();
-    append(root, &[started("new")]);
+    append_whole_events(root, &[started_run("new", "")]);
     let refused = "rigger_emit: refusing to emit DecisionMade \"account-solo\": its `account` is \
                    of the piece \"solo\", and a piece's account is recorded by the session that \
                    writes that piece alone";
@@ -287,7 +269,7 @@ fn a_sessions_emit_tool_records_the_account_of_the_piece_it_writes_alone() {
 fn rigger_emit_records_an_account_from_the_writer_of_its_piece_alone() {
     let project = courier_project();
     let root = project.path();
-    append(root, &[started("new")]);
+    append_whole_events(root, &[started_run("new", "")]);
     let whole = || piece_account("solo", "It reads faster.", "");
     let writer =
         "its `account` is of the piece \"solo\", and a piece's account is recorded by the \
@@ -331,23 +313,6 @@ fn rigger_emit_records_an_account_from_the_writer_of_its_piece_alone() {
     }
 }
 
-/// The start of the run `run`, as this build records one.
-fn started(run: &str) -> Event {
-    let start = RunStarted {
-        run: run.to_string(),
-        ..Default::default()
-    };
-    start.to_event().unwrap()
-}
-
-/// Append `events` to `root`'s run stream.
-fn append(root: &Path, events: &[Event]) {
-    with_store_file(root, "events.db", |store| {
-        store.append(STREAM, ExpectedRevision::Any, events)
-    })
-    .expect("the events land");
-}
-
 /// GIVEN a run from before accounts were recorded, one of this build with none yet and one whose
 /// pieces told theirs, WHEN a person asks `rigger status`, THEN the first says each piece's change is
 /// not recorded, whatever a resume of it recorded since, the second says nothing of it, nor of what the
@@ -362,7 +327,7 @@ fn rigger_status_tells_what_each_piece_changed_or_that_it_is_not_recorded() {
         ev_value(TYPE_DECISION_MADE, account).with_meta(META_SPAWN, spawn)
     };
     let old = || ev_value(TYPE_RUN_STARTED, json!({"run": "old"}));
-    let new = || started("new");
+    let new = || started_run("new", "");
     let not_recorded: &[&str] = &["what each piece changed: not recorded"];
     // (the case, the run's records, the lines `rigger status` tells of its pieces)
     let cases = [
@@ -378,7 +343,7 @@ fn rigger_status_tells_what_each_piece_changed_or_that_it_is_not_recorded() {
             vec![
                 new(),
                 account(0, "a", "It reads faster.", ""),
-                started("next"),
+                started_run("next", ""),
             ],
             &[],
         ),
@@ -423,7 +388,7 @@ fn rigger_status_tells_what_each_piece_changed_or_that_it_is_not_recorded() {
     ];
     for (case, records, lines) in cases {
         let project = courier_project();
-        append(project.path(), &records);
+        append_whole_events(project.path(), &records);
         assert_eq!(told_of_pieces(project.path()), lines, "{case}");
     }
 }
