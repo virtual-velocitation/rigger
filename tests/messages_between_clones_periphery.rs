@@ -647,6 +647,59 @@ fn peers_given_labels_lists_what_meets_one_of_them_in_any_clone() {
     }
 }
 
+/// LISTENING DECIDES NOTHING OF WHAT IS LISTED (spec 223): given a console with a run live on a spec, the
+/// docs with none, messages about what each listens to, one of them older than that run, and more
+/// records since than one reply holds, when either asks for a label, then it lists every message that
+/// meets it, those it does not listen to and those it was never given among them; and what is listed
+/// is still given to the clones it is for, once.
+#[test]
+fn a_clone_is_listed_what_it_does_not_listen_to_and_listing_gives_nothing() {
+    const CONSOLE: usize = 1;
+    const DOCS: usize = 2;
+    let three = Clones::on_one_record(3, 3);
+    three.records_as(DOCS, "docs");
+    let said = |label: &str, text: &str| {
+        let id = say_about(three.root(0), "engine", &[label], text);
+        let told = format!("about {label} | {text}");
+        let line = three.line(0, "engine", &id, &told);
+        (format!("decision {id} | LIVE | {told}"), line)
+    };
+    let (older, _) = said("spec:42", "before the run");
+    let started = json!({"run": "run-c", "spec": "specs/042-the-page.md"});
+    three.run_records(CONSOLE, "run-c", "console", &[("RunStarted", started)]);
+    let (on_the_spec, consoles) = said("spec:42", "during the run");
+    let (to_docs, docs) = said("to:docs", "for the docs");
+    let since: Vec<_> = (0..120)
+        .map(|at| {
+            let summary = "z".repeat(400);
+            let decision = json!({"id": format!("d-since-{at}"), "summary": summary});
+            ("DecisionMade", decision)
+        })
+        .collect();
+    three.run_records(0, "run-e", "engine", &since);
+
+    let rows: [(&[&str], &[&str]); 3] = [
+        (&["spec:42"], &[&on_the_spec, &older]),
+        (&["to:docs"], &[&to_docs]),
+        (&["spec:42", "to:docs"], &[&to_docs, &on_the_spec, &older]),
+    ];
+    for at in [CONSOLE, DOCS] {
+        let (all, _) = peer_surfaces(three.root(at), &[]);
+        assert!(
+            !all.contains(&to_docs),
+            "clone {at}: a reply holds them all"
+        );
+        for (asked, lines) in rows {
+            let listed = peer_surfaces(three.root(at), asked);
+            assert_eq!(listed, peer_listing(lines), "clone {at} asks {asked:?}");
+        }
+    }
+    for (at, line) in [(CONSOLE, consoles), (DOCS, docs)] {
+        assert_eq!(call(three.root(at)), given(&[line]), "clone {at}");
+        assert_eq!(call(three.root(at)), json!({}), "clone {at}, again");
+    }
+}
+
 /// The lines `printed` holds, each as it comes.
 fn lines_of(printed: impl Read + Send + 'static) -> Receiver<String> {
     let (tx, lines) = channel();
