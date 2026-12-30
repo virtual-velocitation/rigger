@@ -8,7 +8,8 @@ use crate::common;
 use crate::console_page::{dash_over, drive_this_page, json_at, run_of, WHEN};
 
 use common::cli::{seed_run_events, temp_project};
-use common::fixtures::{ev, ev_at};
+use common::fixtures::{ev, ev_at, init_repo, subdirectory_of};
+use common::git::relocated_worktree;
 use common::served::{
     get_raw_reading_run, header_value, http_probe, raw_answer, served_console_body, serving_run,
     split_response, PROJECT,
@@ -112,6 +113,53 @@ fn the_built_dash_makes_each_run_into_one_file() {
     assert_eq!(raw.lines().next(), Some("HTTP/1.1 404 Not Found"));
     let after = http_probe(&served, "/console").unwrap();
     assert!(after == page, "the served page is as it was");
+}
+
+/// GIVEN a project whose folder's name holds a space and markup, WHEN its dash is started below that
+/// folder or in a worktree of it elsewhere, THEN the file it makes names the project's own folder,
+/// never the place the dash was started in, and opens on the run; and the one path to that folder in
+/// it is the one a record's words hold.
+#[test]
+fn a_copy_names_the_projects_folder_from_wherever_its_dash_is_started() {
+    const FOLDER: &str = "it's &amp; mine";
+    let above = tempfile::tempdir().unwrap();
+    let above = above.path().canonicalize().unwrap();
+    let root = above.join(FOLDER);
+    std::fs::create_dir(&root).unwrap();
+    init_repo(&root);
+    let words = format!("see {}", root.join("a.rs").display());
+    let decision = json!({ "summary": words }).to_string();
+    seed_run_events(
+        &root,
+        &[
+            ("RunStarted", r#"{"run":"r1","spec":"specs/1-a.md"}"#),
+            ("DecisionMade", &decision),
+        ],
+    );
+    for place in [
+        subdirectory_of(&root),
+        relocated_worktree(&root, "rigger-wt-copy"),
+    ] {
+        let state = tempfile::tempdir().unwrap();
+        let (_dash, served) = dash_over(&place, state.path());
+        let raw = http_probe(&served, &format!("{FILE}?id=r1")).unwrap();
+        let file = file_in(raw.as_bytes());
+        assert_eq!(copy_in(file)["project"], FOLDER, "{}", place.display());
+        assert_eq!(file.matches(above.to_str().unwrap()).count(), 1, "one path");
+        let drive = format!(
+            r##"
+            await settle();
+            const over = document.getElementById("copyLine");
+            same([over.hidden, over.textContent.split(", saved ")[0]],
+              [false, "A saved copy of a run of " + {FOLDER:?}], "of which project");
+            same(texts(el("openHeading"))[0], "specs/1-a.md", "the run is open");
+            same(rows("feedLines").map(function(row){{ return row[4]; }}).slice(1), [[{words:?}]], "its path stands");
+            same([fetched, source], [[], null], "nothing is asked");
+            "##
+        );
+        let claim = "a file the built dash makes opens and names its project's folder";
+        drive_this_page(file, "", "UTC", false, &drive, claim);
+    }
 }
 
 /// What a saved record says: more than a line of the feed shows, on two lines, with markup that
