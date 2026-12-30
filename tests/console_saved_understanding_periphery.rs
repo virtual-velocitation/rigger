@@ -375,6 +375,54 @@ fn the_file_names_the_projects_folder_where_an_answer_gives_its_path() {
     );
 }
 
+/// NOR DOES THE LIST OF RUNS GIVE ONE: a run started from a spec typed by its whole path is on record by
+/// that path, and the file has the project's folder by its name there too, a spec elsewhere on this
+/// machine giving no place at all, while a run started from a spec by its place in the project reads as
+/// answered. The list itself goes on giving each path as recorded.
+#[test]
+fn the_file_gives_no_path_of_the_spec_a_run_was_started_from() {
+    const PATH: &str = "/home/mia/kept/a project";
+    let within = format!("{PATH}/specs/2-b.md");
+    let specs = ["specs/1-a.md", &within, "/home/mia/other/3-c.md"].map(str::to_string);
+    let starts = [0, 1, 2].map(|n| {
+        let run = json!({"run": format!("r{n}"), "spec": specs[n]});
+        ev_at(n as u64, "RunStarted", run)
+    });
+    let GraphLabel::Read(label) = read_label(Compared::Overlaid(0), 0) else {
+        unreachable!("a read's label");
+    };
+    let label = Label {
+        worktree: PATH.to_string(),
+        ..label
+    };
+    let addr = serving_understanding(
+        move |_, _, _| GraphRead {
+            label: Some(GraphLabel::Read(label.clone())),
+            ..GraphRead::default()
+        },
+        move || Ok(RunsView::of(&starts, Archive::Read)),
+        || Ok(OwedView::of(Vec::new(), 0, at(WHEN), None, String::new())),
+        || Ok(memory_of(&[])),
+        common::served::places_unread,
+    );
+    let listed = |runs: &Value| -> Vec<Value> {
+        let rows = runs["runs"].as_array().unwrap();
+        rows.iter()
+            .map(|row| row["set_out"]["spec"].clone())
+            .collect()
+    };
+    let [first, second, third] = &specs;
+    let answered = [third, second, first].map(|spec| json!(spec));
+    assert_eq!(listed(&answer(addr, RUNS)), answered);
+    let file = file_in(&raw_answer(addr, FILE)).to_string();
+    let saved = listed(&copy_in(&file)["answers"][RUNS]);
+    assert_eq!(
+        saved[1..],
+        [json!(format!("{PROJECT}/specs/2-b.md")), json!(first)]
+    );
+    assert!(!file.contains("/home/mia"), "where a spec is");
+}
+
 /// WHAT IS AN ANSWER IS SAVED THOUGH IT TELLS OF SOMETHING UNREAD: an archive of earlier runs that could
 /// not be read is held as that, without the reason, which says where the project is on this machine, and
 /// reads well without it.
