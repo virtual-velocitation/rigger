@@ -374,7 +374,9 @@ fn the_fixture_starts_no_container_while_another_start_holds_the_machines_turn()
     let runtime = std::os::unix::net::UnixListener::bind(&socket).unwrap();
     runtime.set_nonblocking(true).unwrap();
 
-    let mut other = in_turn(std::path::Path::new(START_TURN), || {
+    // Its stdout stays read-open until it ends: after a long wait for the turn the test harness
+    // there writes a warning to it, and a closed pipe would end the process.
+    let (mut other, _said) = in_turn(std::path::Path::new(START_TURN), || {
         let mut other = OwnedChild::new(
             Command::new(std::env::current_exe().unwrap())
                 .args(["--exact", "--ignored", "--nocapture"])
@@ -389,9 +391,9 @@ fn the_fixture_starts_no_container_while_another_start_holds_the_machines_turn()
                 .spawn()
                 .unwrap(),
         );
-        let said = BufReader::new(other.child().stdout.take().unwrap());
+        let mut said = BufReader::new(other.child().stdout.take().unwrap()).lines();
         assert!(
-            said.lines().any(|line| line.unwrap().ends_with("asking")),
+            said.any(|line| line.unwrap().ends_with("asking")),
             "the other process must reach the fixture"
         );
         // A connection waits in the socket's queue until it is taken, so one made at any moment of
@@ -402,7 +404,7 @@ fn the_fixture_starts_no_container_while_another_start_holds_the_machines_turn()
             Err(ErrorKind::WouldBlock),
             "the fixture must not reach the runtime while another start holds the turn"
         );
-        other
+        (other, said)
     });
 
     // The turn is given up: the start waits only for those queued before it.
