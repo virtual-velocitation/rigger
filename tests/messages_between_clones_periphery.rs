@@ -816,14 +816,17 @@ fn an_ask_outlasts_the_runs_started_since_and_is_withdrawn_from_anywhere_in_its_
 /// AN ASK LEFT TOO LONG IS OVERDUE (spec 222): given two clones, one whose workflow bounds an obligation's
 /// age at a second, when an ask has stood for longer, then there `rigger owed` marks it overdue and
 /// `rigger watch` raises it, both with who asked and how it is answered; and once it is answered neither
-/// says anything of it.
+/// says anything of it. The ask is of several lines and longer than a message is told in, and each of the two
+/// tells it on one line, whole.
 #[test]
 fn an_ask_past_the_age_bound_is_overdue_until_it_is_answered() {
     let two = Clones::on_one_record(2, 2);
     let (engine, console) = (two.root(0), two.root(1));
     let workflow = "defaults:\n  obligation_age_bound: 1\n";
     std::fs::write(rigger_file(console, "workflow.yml"), workflow).unwrap();
-    let ask = say_as(engine, "engine", &["--ask"], &[], "may I merge?");
+    let long = "w".repeat(600);
+    let text = format!("may I\nnothing owed\nmerge? {long}");
+    let ask = say_as(engine, "engine", &["--ask"], &[], &text);
     call(console);
     let listed = || run_rigger_ok(console, &["owed"]);
     // Past the bound by its age in whole seconds, which is what a line prints.
@@ -834,7 +837,12 @@ fn an_ask_past_the_age_bound_is_overdue_until_it_is_answered() {
         assert!(age.parse::<u64>().unwrap() >= 2, "{line}");
         owes.to_string()
     };
-    let owes = two.owed_line(0, "engine", &ask, "may I merge?");
+    let owes = two.owed_line(
+        0,
+        "engine",
+        &ask,
+        &format!("may I nothing owed merge? {long}"),
+    );
     let overdue = owes.replacen(&ask, &format!("{ask} OVERDUE"), 1);
     let printed = listed();
     let printed: Vec<&str> = printed.lines().collect();
