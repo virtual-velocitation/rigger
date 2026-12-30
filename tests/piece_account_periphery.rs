@@ -1,7 +1,8 @@
 //! Periphery for spec 218's account of a piece: the built binary drives a piece whose writer hands it
 //! back with no account and then with one, over the stand-in session host, and is read for what the
 //! writer is told, what its reviewers are given and what a person then reads of the run in `rigger
-//! status`; and one whose writer never records any, which is not integrated. `rigger emit` and a
+//! status`; one whose writer never records any, which is not integrated; and one lanes race for,
+//! which is told in the winner's words. `rigger emit` and a
 //! session's own `rigger_emit` tool are asked to record accounts no writer may, and `rigger status`
 //! for a run from before accounts were recorded, one that has none yet, one that follows a run that
 //! has, one whose pieces told theirs and one whose piece was raced for by lanes.
@@ -20,6 +21,7 @@ use common::mcp::McpSession;
 use rigger::contextgraph::{TYPE_DECISION_MADE, TYPE_UNIT_INTEGRATED};
 use rigger::driver::SPAWN_ENV;
 use rigger::eventstore::{Event, ExpectedRevision};
+use rigger::ledger::TYPE_UNIT_STATUS;
 use rigger::run::{RunStarted, STREAM, TYPE_RUN_STARTED};
 use rigger::spawn::{META_SPAWN, META_SPEC_WINNER};
 use serde_json::{json, Value};
@@ -77,8 +79,32 @@ const NEVER_ACCOUNTS: &str = r#"  *"Do the unit."*)
     ;;
 "#;
 
-/// A committed project that declares [`REVIEWED_PIECE`] and its three agents.
-fn reviewed_piece_project() -> tempfile::TempDir {
+/// The worker of each lane that races for the piece records an account naming its lane, the second
+/// lane's only after the first's, so the last one told is never the first lane's; the adjudicator
+/// leaves what it was told in the directory of the stand-in.
+const EACH_LANE_ACCOUNTS: &str = r#"  *"Do the unit."*)
+    own_account=1
+    lane=${RIGGER_SPAWN##*#}
+    tries=0
+    until [ "$lane" = 0 ] || [ -e "$here/lane-0-told" ] || [ "$tries" = 300 ]; do
+        tries=$((tries + 1))
+        sleep 0.1
+    done
+    "$RIGGER_TEST_BIN" emit DecisionMade '{"id":"account-solo","summary":"Lane '"$lane"'.","account":{"of":"piece","unit":"solo","not_done":""}}' >&2
+    : > "$here/lane-$lane-told"
+    echo "pub fn work() {}" > work.rs
+    ;;
+  *"Review it."*)
+    echo "no blocker"
+    ;;
+  *"Judge it."*)
+    printf '%s\n' "$first" > "$here/judge"
+    echo '{"verdict":"approve"}'
+    ;;
+"#;
+
+/// A committed project that declares `workflow` and the three agents of [`REVIEWED_PIECE`].
+fn reviewed_piece_project(workflow: &str) -> tempfile::TempDir {
     let project = temp_git_project_with_commit();
     let agent = |id: &str, says: &str| {
         format!("---\nid: {id}\nmodel: sonnet\ntools: [Read, Edit]\n---\n{says}\n")
@@ -89,7 +115,7 @@ fn reviewed_piece_project() -> tempfile::TempDir {
         ("judge", agent("judge", "Judge it.")),
     ];
     let agents = agents.each_ref().map(|(id, says)| (*id, says.as_str()));
-    write_scaffold(project.path(), &agents, REVIEWED_PIECE);
+    write_scaffold(project.path(), &agents, workflow);
     commit_definitions(project.path());
     project
 }
@@ -113,7 +139,7 @@ fn told_of_pieces(root: &Path) -> Vec<String> {
 /// change, and `rigger status` tells them to a person, while no list of what agents decided does.
 #[test]
 fn a_piece_lands_only_with_its_writers_account_and_its_reviewers_and_a_person_read_it() {
-    let project = reviewed_piece_project();
+    let project = reviewed_piece_project(REVIEWED_PIECE);
     let root = project.path();
     let scratch = tempfile::tempdir().unwrap();
     let arms = ACCOUNTS_ON_ITS_SECOND_TRY;
@@ -172,7 +198,7 @@ fn a_piece_lands_only_with_its_writers_account_and_its_reviewers_and_a_person_re
 /// not integrated, and `rigger status` tells no account of it.
 #[test]
 fn a_piece_whose_writer_never_records_an_account_is_not_integrated() {
-    let project = reviewed_piece_project();
+    let project = reviewed_piece_project(REVIEWED_PIECE);
     let root = project.path();
     let scratch = tempfile::tempdir().unwrap();
     let (out, err, ok, fake) = run_on_arms(root, &["run"], scratch.path(), NEVER_ACCOUNTS);
@@ -188,6 +214,42 @@ fn a_piece_whose_writer_never_records_an_account_is_not_integrated() {
     let landed = events.iter().filter(|e| e.type_ == TYPE_UNIT_INTEGRATED);
     assert_eq!(landed.count(), 0);
     assert_eq!(told_of_pieces(root), [""; 0]);
+}
+
+/// GIVEN a piece two lanes race for, each handing back an account of its own and the losing lane's
+/// told last, WHEN the run is driven, THEN the adjudicator that approved the first lane read that
+/// lane's account alone, and `rigger status` tells it as the piece's, whether its stage merges or not.
+#[test]
+fn a_raced_piece_is_told_in_the_words_of_the_lane_that_won_whether_or_not_it_merges() {
+    // (what the stage does on a pass, how many landings the run records)
+    for (on_pass, landings) in [("merge", 1), ("none", 0)] {
+        let raced = format!("on_pass: {on_pass}\n    speculation_width: 2");
+        let project = reviewed_piece_project(&REVIEWED_PIECE.replace("on_pass: merge", &raced));
+        let root = project.path();
+        let scratch = tempfile::tempdir().unwrap();
+        let (out, err, ok, fake) = run_on_arms(root, &["run"], scratch.path(), EACH_LANE_ACCOUNTS);
+        assert!(ok, "{on_pass}: {out}\n{err}");
+        let events = read_run_events(root);
+        let told_by: Vec<&str> = (events.iter())
+            .filter(|e| e.type_ == TYPE_DECISION_MADE)
+            .map(|e| e.meta[META_SPAWN].as_str())
+            .collect();
+        let lanes = ["solo/implementer#0", "solo/implementer#1"];
+        assert_eq!(
+            told_by, lanes,
+            "{on_pass}: premise: the lost lane's is last"
+        );
+        let landed = events.iter().filter(|e| e.type_ == TYPE_UNIT_INTEGRATED);
+        assert_eq!(landed.count(), landings, "{on_pass}");
+
+        let judge = read_text(&fake.path().join("bin").join("judge"));
+        let read: Vec<&str> = (judge.split("does not read code: ").skip(1))
+            .map(|said| said.split("\\n").next().unwrap())
+            .collect();
+        assert_eq!(read, ["Lane 0."], "{on_pass}: {judge}");
+        let told = ["what each piece changed:", "  solo: Lane 0."];
+        assert_eq!(told_of_pieces(root), told, "{on_pass}");
+    }
 }
 
 /// GIVEN a session's own server, bound to it, WHEN its `rigger_emit` tool is given an account of
@@ -290,7 +352,8 @@ fn append(root: &Path, events: &[Event]) {
 /// pieces told theirs, WHEN a person asks `rigger status`, THEN the first says each piece's change is
 /// not recorded, whatever a resume of it recorded since, the second says nothing of it, nor of what the
 /// run before it did, and the third tells each piece's newest words, with what was not done where
-/// anything was; of a piece lanes raced for, the words of the lane that landed.
+/// anything was; of a piece lanes raced for, the words of the lane that won,
+/// though the record of its landing names none.
 #[test]
 fn rigger_status_tells_what_each_piece_changed_or_that_it_is_not_recorded() {
     let account = |attempt: u32, unit: &str, says: &str, not_done: &str| {
@@ -318,6 +381,18 @@ fn rigger_status_tells_what_each_piece_changed_or_that_it_is_not_recorded() {
                 started("next"),
             ],
             &[],
+        ),
+        (
+            "raced for by lanes, the first won and a relaunch landed it",
+            vec![
+                new(),
+                account(0, "a", "Lane 0.", ""),
+                account(1, "a", "Lane 1.", "The docs."),
+                ev_value(TYPE_UNIT_STATUS, json!({"id": "a", "status": "green"}))
+                    .with_meta(META_SPEC_WINNER, "a/implementer#0"),
+                ev_value(TYPE_UNIT_INTEGRATED, json!({"id": "a"})),
+            ],
+            &["what each piece changed:", "  a: Lane 0."],
         ),
         (
             "raced for by lanes, the first landed",
