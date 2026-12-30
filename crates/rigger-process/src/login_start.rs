@@ -25,6 +25,7 @@ use rigger_domain::playbooks::fnv1a_64;
 use rigger_domain::sleep_hold::Unavailable;
 
 use crate::home::{non_empty, xdg_or_home};
+use crate::xml_text::xml_text;
 
 /// The host's facility for starting a program each time its user logs in.
 pub trait LoginStart {
@@ -363,22 +364,6 @@ pub fn launch_agent_plist(label: &str, program: &str, args: &[String]) -> String
          </dict>\n</plist>\n",
         xml_text(label)
     )
-}
-
-/// `text` as XML character data: each of `&`, `<`, `>`, `"` and `'` as its entity.
-fn xml_text(text: &str) -> String {
-    let mut escaped = String::with_capacity(text.len());
-    for c in text.chars() {
-        match c {
-            '&' => escaped.push_str("&amp;"),
-            '<' => escaped.push_str("&lt;"),
-            '>' => escaped.push_str("&gt;"),
-            '"' => escaped.push_str("&quot;"),
-            '\'' => escaped.push_str("&apos;"),
-            c => escaped.push(c),
-        }
-    }
-    escaped
 }
 
 /// The program of the agent `text`: the first string of its `ProgramArguments` array, unescaped as

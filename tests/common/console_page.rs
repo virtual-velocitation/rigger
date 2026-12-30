@@ -351,12 +351,32 @@ pub fn drive_this_page(page: &str, hash: &str, tz: &str, boots: bool, drive: &st
 
 /// `drive` over the core the driven saved copy holds, once that has loaded.
 pub fn over_its_own_core(drive: &str) -> String {
+    over_a_real_core(
+        "globalThis.WebAssembly.instantiate",
+        r#"location.hash !== """#,
+        drive,
+    )
+}
+
+/// `drive` over the core at `wasm` in place of the stand-in, once the served page has loaded it,
+/// read its snapshot and opened its stream.
+pub fn over_the_core_at(wasm: &Path, drive: &str) -> String {
+    let path = json!(wasm);
+    let instantiate = format!(
+        r#"function(){{ return globalThis.WebAssembly.instantiate(
+            process.mainModule.require("fs").readFileSync({path}), {{}}); }}"#
+    );
+    over_a_real_core(&instantiate, "source !== null", drive)
+}
+
+/// `drive` once `loaded` holds, the page's core being the real one `instantiate` answers with.
+fn over_a_real_core(instantiate: &str, loaded: &str, drive: &str) -> String {
     // The stand-in core steps aside for node's own, which takes turns of the event loop to answer.
     format!(
         r##"
-        WebAssembly.instantiate = globalThis.WebAssembly.instantiate;
+        WebAssembly.instantiate = {instantiate};
         const turn = process.mainModule.require("timers").setImmediate;
-        for (let i = 0; i < 10000 && location.hash === ""; i++) await new Promise(function(done){{ turn(done); }});
+        for (let i = 0; i < 10000 && !({loaded}); i++) await new Promise(function(done){{ turn(done); }});
         {drive}"##
     )
 }

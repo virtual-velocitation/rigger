@@ -412,10 +412,10 @@ fn status_over(
     // ONE FOLD (spec 93, criterion 4): the console's own fold over the run-stream read (its
     // current run, and every run's questions for what a piece waiting for its questions
     // waits on, spec 202) - unit statuses, the current-blocker lines (the SAME shared
-    // classifier the dashboard also renders, spec 19a), the needs-you dock, the statusline and
-    // the run's open hold (spec 105) -
+    // classifier the dashboard also renders, spec 19a), the needs-you dock, the statusline,
+    // the run's open hold (spec 105) and its name (spec 308) -
     // so `rigger status` prints exactly what the future console page will render from the
-    // identical stream, never a second, independently-composed copy of any of the five. Computed
+    // identical stream, never a second, independently-composed copy of any of the six. Computed
     // even when no agent is parked, so an escalated unit (which has no live
     // spawn) is still surfaced.
     let console_state = console::fold(&read, max_retries)?;
@@ -471,10 +471,10 @@ fn status_over(
     // `RunStarted` is on the stream, so a legacy or run-less read stays exactly as bare as the
     // statusline below leaves it. Kept as ITS OWN line, separate from the statusline, so the
     // statusline's text - the SAME text a later criterion's `rigger status --line` and the
-    // console page print - never carries a run id the page's own instance selector already
+    // console page print - never carries a run id the page's own header already
     // shows.
-    if !run_id.is_empty() {
-        println!("run {}", ledger::short_run_id(&run_id));
+    if let Some(run) = &console_state.run {
+        println!("run {}", run.id);
     }
 
     // The statusline (spec 93, criterion 4): the console's own one-line summary, the line

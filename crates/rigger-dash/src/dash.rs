@@ -34,6 +34,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime};
 
 use rigger_process::whole_line;
+use rigger_process::xml_text::xml_text;
 use serde::Serialize;
 
 use crate::console::theater::DeclaredStage;
@@ -124,6 +125,10 @@ const CONSOLE_VIEWS_PLACEHOLDER: &str = "__CONSOLE_VIEWS__";
 /// The token in [`CONSOLE_PAGE`] that stands for the saved copy the page holds ([`saved_copy`]), on the
 /// right of a JS assignment: `null` in the page the dash serves.
 const CONSOLE_COPY_PLACEHOLDER: &str = "__CONSOLE_COPY__";
+
+/// The token in [`CONSOLE_PAGE`] that stands for the project's name, the text of the one option of
+/// its header's selector.
+const CONSOLE_PROJECT_PLACEHOLDER: &str = "__CONSOLE_PROJECT__";
 
 /// The routes that answer about one run, a saved copy of which holds each answer under its route.
 const RUN_ROUTE: &str = "/api/console/run";
@@ -3545,12 +3550,19 @@ fn is_console_event(e: &Event) -> bool {
 /// tell it another run's claim from this run's (spec 215).
 /// `data` is the event's own JSON body embedded whole (parsed once here, never re-derived into
 /// a truncated summary like [`event_view`]'s `EventView`) so the served page hands this value
-/// straight to `fold_reset`/`fold_push` with zero reshaping. A malformed body (never produced
+/// straight to `fold_reset`/`fold_push` with zero reshaping, but for the spec of a run's start,
+/// which the page's header writes: it is told with no path on this machine ([`spec_by_name`]), by its
+/// place in the project's folder at `root`, "" where that is not known (spec 308). A malformed body (never produced
 /// by this codebase's own writers, but never trusted blindly either) degrades to `null`
 /// rather than failing the whole feed.
-fn console_event_wire(e: &Event) -> serde_json::Value {
-    let data: serde_json::Value =
+fn console_event_wire(e: &Event, root: &str) -> serde_json::Value {
+    let mut data: serde_json::Value =
         serde_json::from_slice(&e.data).unwrap_or(serde_json::Value::Null);
+    if e.type_ == run::TYPE_RUN_STARTED {
+        if let Some(serde_json::Value::String(spec)) = data.get_mut("spec") {
+            *spec = spec_by_name(spec, root, "");
+        }
+    }
     let mut wire = serde_json::json!({
         "type": e.type_,
         "data": data,
@@ -3675,13 +3687,15 @@ pub fn events_json(events: &[Event], since: Position) -> String {
 /// route); `base` is the serving command's env/default fallback, exactly like
 /// [`build_state`]'s own `effective_base` - the run's PERSISTED base
 /// ([`run::current_run_base`]) wins when this run recorded one. `asked_before` is
-/// [`Questions::asked_before`], the records of questions of other runs.
+/// [`Questions::asked_before`], the records of questions of other runs, and `root` the project's
+/// folder, "" where that is not known ([`console_event_wire`]).
 pub fn console_snapshot_json(
     events: &[Event],
     asked_before: &[Event],
     progress_events: &[Event],
     liveness_ages: &HashMap<String, u64>,
     base: &str,
+    root: &str,
 ) -> Result<String, serde_json::Error> {
     let run_id = run::current_run_id(events).unwrap_or_default();
     let spec = run::current_run_spec_path(events);
@@ -3692,7 +3706,7 @@ pub fn console_snapshot_json(
     let head = console_events.last().map(|e| e.position).unwrap_or(0);
     let events_wire = console_events
         .iter()
-        .map(|e| console_event_wire(e))
+        .map(|e| console_event_wire(e, root))
         .collect();
 
     let progress_head = progress_events
@@ -3725,7 +3739,9 @@ pub fn console_snapshot_json(
         spec,
         base: effective_base,
         events: events_wire,
-        asked_before: asked_before.iter().map(console_event_wire).collect(),
+        asked_before: (asked_before.iter())
+            .map(|e| console_event_wire(e, root))
+            .collect(),
         progress,
         liveness: liveness_ages.clone(),
         definition: ConsoleDefinitionView {
@@ -3746,9 +3762,17 @@ pub fn live_page() -> String {
 /// The Mission Control page as one document (spec 94 criterion 1, spec 300): [`CONSOLE_PAGE`]
 /// with each of [`CONSOLE_VIEWS`] in its place, and [`CONSOLE_SYSTEM_LINE`], [`CONSOLE_PART`],
 /// [`CONSOLE_PART_RECORDS`], [`CONSOLE_MEMORY`] and [`CONSOLE_RECORD`] inside the Knowledge view. All of
-/// it is embedded at compile time, and it holds no run.
-pub fn console_page() -> String {
-    console_page_unfilled().replacen(CONSOLE_COPY_PLACEHOLDER, "null", 1)
+/// it is embedded at compile time, and it holds no run. Its header names `project`.
+pub fn console_page(project: &str) -> String {
+    filled(&console_page_unfilled(), project, "null")
+}
+
+/// `page` with `project`, as text, the name its header offers, and `copy` the saved copy it holds.
+fn filled(page: &str, project: &str, copy: &str) -> String {
+    // The project first: the copy's token stands ahead of the project's in the page, so nothing the
+    // name or the copy says is taken for a part of it.
+    page.replacen(CONSOLE_PROJECT_PLACEHOLDER, &xml_text(project), 1)
+        .replacen(CONSOLE_COPY_PLACEHOLDER, copy, 1)
 }
 
 /// The run `id`, read as `run`, as one file (spec 305): the answers of the run's routes, saved
@@ -3858,16 +3882,22 @@ fn by_name(said: &str, path: &str, project: &str) -> String {
 }
 
 /// The spec a run was started from, recorded as `spec`, with no path on this machine: one named by its
-/// whole path is told by its place in the project's folder at `path`, under that folder's name
-/// `project`, or, outside it or where `path` is "", not known, by its file's name alone.
+/// whole path is told by its place in the project's folder at `path`
+/// ([`normalize_spec_path`](rigger_domain::review::normalize_spec_path)), under that folder's name
+/// `project` or, where that is "", alone, or, outside it or where `path` is "", not known, by its
+/// file's name alone.
 fn spec_by_name(spec: &str, path: &str, project: &str) -> String {
     let at = Path::new(spec);
     if !at.is_absolute() {
         return spec.to_string();
     }
-    match at.strip_prefix(path) {
-        Ok(within) if !path.is_empty() => format!("{project}/{}", within.display()),
-        _ => (at.file_name().unwrap_or_default().to_string_lossy()).into_owned(),
+    let within = (!path.is_empty())
+        .then(|| rigger_domain::review::normalize_spec_path(Path::new(path), spec))
+        .flatten();
+    match within {
+        Some(within) if project.is_empty() => within,
+        Some(within) => format!("{project}/{within}"),
+        None => (at.file_name().unwrap_or_default().to_string_lossy()).into_owned(),
     }
 }
 
@@ -3893,11 +3923,7 @@ fn saved_copy(
         page = page.replace(&format!("url(\"{CONSOLE_FONTS_ROUTE}{name}\")"), &inside);
     }
     // Last, so nothing a record says is taken for a part of the page.
-    page.replacen(
-        CONSOLE_COPY_PLACEHOLDER,
-        &escape_for_script(&copy.to_string()),
-        1,
-    )
+    filled(&page, project, &escape_for_script(&copy.to_string()))
 }
 
 /// `bytes` in base64 (RFC 4648), padded, as a `data:` address and the page's `atob` read it.
@@ -3920,7 +3946,8 @@ fn base64(bytes: &[u8]) -> String {
     out
 }
 
-/// [`console_page`] with [`CONSOLE_COPY_PLACEHOLDER`] still standing in it.
+/// [`console_page`] with [`CONSOLE_PROJECT_PLACEHOLDER`] and [`CONSOLE_COPY_PLACEHOLDER`] still
+/// standing in it.
 fn console_page_unfilled() -> String {
     let opening = CONSOLE_MAP_OPENING;
     let end = "</section>";
@@ -4166,6 +4193,7 @@ pub fn route(
         configured_max_retries,
         Release::unasked(run_branch, base),
         instances,
+        "",
     )
 }
 
@@ -4349,7 +4377,8 @@ fn count_withheld(withheld: &Graph, held: impl FnOnce() -> Vec<String>) -> usize
 /// [`route`] over a graph read that withheld `withheld` beside `graph`, which each graph view
 /// counts the withheld hits of its own answer from, that hid `tests_hidden` test entities, which
 /// the overview reports, and that describes `graph_label`, which the run snapshot states and each
-/// graph view states with its own count.
+/// graph view states with its own count. `root` is the project's folder the events were read at, ""
+/// where that is not known.
 #[allow(clippy::too_many_arguments)]
 fn route_hiding(
     method: &str,
@@ -4364,6 +4393,7 @@ fn route_hiding(
     configured_max_retries: u32,
     release: Release<'_>,
     instances: &[InstanceView],
+    root: &str,
 ) -> Response {
     if method != "GET" {
         return Response::text(
@@ -4384,10 +4414,6 @@ fn route_hiding(
         // embedded at compile time by `build.rs`'s nested cross-compile - served verbatim,
         // never generated or read from disk per request.
         "/console/core.wasm" => Response::binary(200, "application/wasm", CONSOLE_CORE_WASM),
-        // THE PAGE (spec 94 criterion 1): the Mission Control shell, served at `/console` -
-        // NOT `/`, which the old dashboard keeps until spec 98 retires it and moves the
-        // console there. Static, like the wasm route above: no run/graph/liveness input.
-        "/console" => Response::rendered(200, HTML_CONTENT_TYPE, console_page()),
         // THE ASSETS (spec 94 criterion 1): the embedded fonts and their OFL license
         // text, matched against the fixed [`CONSOLE_FONTS`] table - never a filesystem
         // read, so a path-traversal attempt is just an unmatched suffix (a 404).
@@ -4405,6 +4431,7 @@ fn route_hiding(
                 progress_events,
                 liveness_ages,
                 release.base,
+                root,
             ) {
                 Ok(body) => Response::rendered(200, JSON_CONTENT_TYPE, body),
                 Err(e) => Response::text(500, &format!("dash: console snapshot failed: {e}")),
@@ -4834,9 +4861,10 @@ fn report_error(
 /// One connection at a time, synchronously, but for the console's stream, a run made into one file
 /// and the project's understanding made into one, each on a thread of its own: loopback single-operator traffic needs no more
 /// concurrency, and a serial loop keeps the sqlite reads and the whole server free of any
-/// async runtime. Only the `/api/*` paths consult a provider; the static page and the
-/// method/not-found guards need no store read, so the page still serves before a run has
-/// created the store.
+/// async runtime. Only the `/api/*` paths consult a provider; the pages and the
+/// method/not-found guards need no store read, so a page still serves before a run has
+/// created the store. The header of the console's page (`/console`) names `project`, the name of
+/// the dash's own project's folder.
 ///
 /// The ATTACH flow (spec 50, criterion 3) rides the SAME per-request providers: a request
 /// carrying `?instance=<id>` is served against THAT registered instance's stores (the
@@ -5356,6 +5384,7 @@ where
                                     merged: &|events, base| merged_provider(instance, events, base),
                                 },
                                 &[],
+                                root.as_deref().unwrap_or_default(),
                             );
                             drawn = read.graph;
                             answer
@@ -5363,8 +5392,15 @@ where
                         Err(e) => Response::store_unread(&e),
                     }
                 }
+            } else if method == "GET" && path == "/console" {
+                // THE PAGE (spec 94 criterion 1): the Mission Control shell, served at `/console` -
+                // NOT `/`, which the old dashboard keeps until spec 98 retires it and moves the
+                // console there. Answered here alone, since its header names this dash's project
+                // (spec 308), which the router is not told.
+                Response::rendered(200, HTML_CONTENT_TYPE, console_page(project))
             } else {
-                // The page, 404, and the 405 read-only guard need no projection input.
+                // The old page, the console's assets, 404, and the 405 read-only guard need no
+                // projection input.
                 route(
                     &method,
                     &target,
@@ -5545,7 +5581,8 @@ fn serve_console_stream<F>(
     let mut last_heartbeat = Instant::now();
 
     loop {
-        if let Ok((events, progress_events, liveness_ages, questions, _)) = provider(instance) {
+        if let Ok((events, progress_events, liveness_ages, questions, root)) = provider(instance) {
+            let root = root.as_deref().unwrap_or_default();
             let mut new_events: Vec<&Event> = (events.iter().chain(&questions.asked_before))
                 .filter(|e| is_console_event(e) && e.position > last_event)
                 .collect();
@@ -5555,7 +5592,7 @@ fn serve_console_stream<F>(
                     &mut stream,
                     "event",
                     Some(e.position),
-                    &console_event_wire(e),
+                    &console_event_wire(e, root),
                 )
                 .is_err()
                 {
@@ -5653,7 +5690,7 @@ mod tests {
     }
 
     /// A `GET target` against the router with no run, graph, progress or instances - the
-    /// static routes (the page, the console shell and its assets, an unknown path).
+    /// static routes (the old page, the console's assets, an unknown path).
     fn get_static(target: &str) -> Response {
         route(
             "GET",
@@ -5669,10 +5706,10 @@ mod tests {
         )
     }
 
-    /// The served `/console` page, asserted to carry each `(needle, why)` - returned so a
+    /// The console page of a project, asserted to carry each `(needle, why)` - returned so a
     /// caller can check further.
     fn assert_console_page_carries(needles: &[(&str, &str)]) -> String {
-        let body = String::from_utf8(get_static("/console").body).unwrap();
+        let body = console_page("rigger");
         for (needle, why) in needles {
             assert!(body.contains(needle), "{why}: {body}");
         }
@@ -5893,21 +5930,16 @@ mod tests {
         );
     }
 
-    /// Spec 94 criterion 1, THE PAGE IS THE MOCK'S SHELL: the served `/console` page
+    /// Spec 94 criterion 1, THE PAGE IS THE MOCK'S SHELL: the console page
     /// carries every named region (header, tab bar, health strip, the seven views, dock,
     /// scrubber, statusline) with the mock's own class names, plus the light-theme tokens
     /// on bare `:root` and the dark-theme tokens verbatim under BOTH the system media
     /// query and an explicit `[data-theme="dark"]` override (so a person's own choice
-    /// always wins over the system default, in both directions). The route reads no
-    /// store/graph/liveness input at all - every provider below panics if consulted, the
-    /// same "never touches inputs it does not need" shape `console_core_wasm_route_...`
-    /// already proves for the sibling static route.
+    /// always wins over the system default, in both directions). How the
+    /// server answers it is `tests/console_shell_periphery.rs`'s.
     #[test]
-    fn console_route_serves_the_shell_page_with_mock_regions_and_both_theme_token_blocks() {
-        let r = get_static("/console");
-        assert_eq!(r.status, 200);
-        assert_eq!(r.content_type, "text/html; charset=utf-8");
-        let body = String::from_utf8(r.body).unwrap();
+    fn the_console_page_is_the_shell_with_mock_regions_and_both_theme_token_blocks() {
+        let body = console_page("rigger");
 
         for region in [
             "id=\"app\"",
@@ -8659,7 +8691,7 @@ mod tests {
     fn console_event_wire_matches_console_cores_wire_event_shape() {
         let mut e = ev("UnitIntegrated", r#"{"id":"u1","commit":"abc123"}"#);
         e.position = 42;
-        let v = console_event_wire(&e);
+        let v = console_event_wire(&e, "");
         assert_eq!(v["type"], "UnitIntegrated");
         assert_eq!(v["position"], 42);
         assert_eq!(v["data"]["id"], "u1");
@@ -8676,7 +8708,7 @@ mod tests {
         let mut e = ev("UnitIntegrated", r#"{"id":"u1","commit":"abc123"}"#);
         e.position = 42;
         e.recorded_at = std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_700_000_000);
-        let v = console_event_wire(&e);
+        let v = console_event_wire(&e, "");
         assert_eq!(v["recorded_at"], 1_700_000_000);
     }
 
@@ -8693,7 +8725,7 @@ mod tests {
             ("stamped", stamped, serde_json::json!("u/implementer#0")),
             ("unstamped", claim, serde_json::Value::Null),
         ] {
-            let v = console_event_wire(&e);
+            let v = console_event_wire(&e, "");
             assert_eq!(
                 v.get("spawn").cloned().unwrap_or_default(),
                 want,
@@ -8723,7 +8755,7 @@ mod tests {
             ),
             ("from before the stamps", decided(), [None; 3]),
         ] {
-            let v = console_event_wire(&e);
+            let v = console_event_wire(&e, "");
             let said = ["run", "clone", "host"].map(|key| v.get(key).cloned());
             let want = want.map(|value| value.map(|value| serde_json::json!(value)));
             assert_eq!(said, want, "{case}: {v}");
@@ -8737,7 +8769,7 @@ mod tests {
     fn console_event_wire_with_a_malformed_body_degrades_to_null_data() {
         let mut e = ev("UnitIntegrated", "not json at all");
         e.position = 7;
-        let v = console_event_wire(&e);
+        let v = console_event_wire(&e, "");
         assert_eq!(v["type"], "UnitIntegrated");
         assert_eq!(v["position"], 7);
         assert_eq!(v["data"], serde_json::Value::Null);
@@ -8841,6 +8873,50 @@ mod tests {
 
         assert_eq!(v["definition"]["stages"], serde_json::json!(["implement"]));
         assert_eq!(v["definition"]["gates"], serde_json::json!(["cargo test"]));
+    }
+
+    /// Only the spec a run's start records is told with no path on this machine: one within the
+    /// project, one empty and one of no record stand as they are, and another record's field of
+    /// that name is sent as it was made.
+    #[test]
+    fn the_snapshot_tells_the_spec_of_a_runs_start_alone_with_no_path_on_this_machine() {
+        let whole = r#"{"id":"u","spec":"/w/p/specs/1-a.md"}"#;
+        // (the record, the spec the snapshot sends of it)
+        let cases = [
+            (
+                ev("RunStarted", r#"{"run":"r","spec":"/w/p/specs/1-a.md"}"#),
+                serde_json::json!("1-a.md"),
+            ),
+            (
+                ev("RunStarted", r#"{"run":"r","spec":"./specs/1-a.md"}"#),
+                serde_json::json!("./specs/1-a.md"),
+            ),
+            (
+                ev("RunStarted", r#"{"run":"r","spec":""}"#),
+                serde_json::json!(""),
+            ),
+            (ev("RunStarted", r#"{"run":"r"}"#), serde_json::Value::Null),
+            (
+                ev("UnitStarted", whole),
+                serde_json::json!("/w/p/specs/1-a.md"),
+            ),
+        ];
+        for (record, told) in cases {
+            let r = route(
+                "GET",
+                "/api/console/snapshot",
+                &positioned(vec![record.clone()]),
+                &Graph::default(),
+                &[],
+                &HashMap::new(),
+                3,
+                "rigger-run",
+                "origin/main",
+                &[],
+            );
+            let v: serde_json::Value = serde_json::from_slice(&r.body).unwrap();
+            assert_eq!(v["events"][0]["data"]["spec"], told, "{record:?}: {v}");
+        }
     }
 
     #[test]
@@ -10221,6 +10297,7 @@ mod tests {
                 3,
                 Release::unasked("run", "base"),
                 &[],
+                "",
             );
             let json: serde_json::Value = serde_json::from_slice(&response.body).unwrap();
             let mut overview = clustered_overview(&graph, lens);
@@ -13248,6 +13325,8 @@ mod tests {
             ("/w/p/specs/1-a.md", "/w/p", "it/specs/1-a.md"),
             ("/w/p-2/specs/1-a.md", "/w/p", "1-a.md"),
             ("/w/1-a.md", "/w/p", "1-a.md"),
+            ("/w/p/../p/specs/1-a.md", "/w/p", "it/specs/1-a.md"),
+            ("/w/p/../q/1-a.md", "/w/p", "1-a.md"),
             ("/w/p/specs/1-a.md", "", "1-a.md"),
             ("specs/1-a.md", "", "specs/1-a.md"),
         ];

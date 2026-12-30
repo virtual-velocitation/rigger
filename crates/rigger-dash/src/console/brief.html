@@ -272,7 +272,7 @@ view("brief", function (page) {
   function setOutTexts(setOut) {
     if (setOut.kind === "spec") return [textEl("div", "mono", setOut.spec)];
     if (setOut.kind === "criteria") {
-      return [textEl("div", "hint", "spec not recorded")].concat(
+      return [textEl("div", "hint", page.noSpecText)].concat(
         setOut.criteria.map(function (criterion) {
           return textEl("div", "", criterion);
         })

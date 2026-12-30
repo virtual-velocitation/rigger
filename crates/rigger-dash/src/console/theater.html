@@ -63,7 +63,7 @@ view("theater", function (page) {
     var now = runNow();
     if (now.error) return [hint("The run is not drawn: " + now.error)];
     if (now.run === "none") {
-      return [hint("No run recorded; start one with rigger run <spec>.")];
+      return [hint(page.noRunText)];
     }
     if (now.run === "not-started") {
       return [hint("The run had not started at the moment the slider shows.")];

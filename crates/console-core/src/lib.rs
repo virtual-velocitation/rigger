@@ -217,8 +217,8 @@ fn ok_json(v: serde_json::Value) -> Vec<u8> {
         .unwrap_or_else(|_| error_reply("console-core: reply serialization failed"))
 }
 
-/// Four of the facts `console::fold` computes (its units, blockers, dock and statusline), as the
-/// wire shape every `fold_*` op answers with.
+/// Five of the facts `console::fold` computes (its units, blockers, dock, statusline and the run
+/// they are of, null with none), as the wire shape every `fold_*` op answers with.
 /// ONE render authority (this function), so `fold_reset`/`fold_push`/`fold_at` never drift
 /// from one another's reply shape.
 fn fold_state_reply(state: &console::ConsoleState) -> serde_json::Value {
@@ -227,6 +227,7 @@ fn fold_state_reply(state: &console::ConsoleState) -> serde_json::Value {
         "blockers": state.blockers,
         "dock": state.dock.entries(),
         "statusline": state.statusline,
+        "run": state.run,
     })
 }
 
@@ -2387,6 +2388,39 @@ mod dispatch_tests {
                 got["statusline"], want.statusline,
                 "fold_at({n}) statusline mismatch: {got:?}"
             );
+        }
+    }
+
+    /// EVERY FOLD NAMES THE RUN ITS STATUS LINE DESCRIBES (spec 308): the id as `rigger status`
+    /// prints it and the spec as recorded, empty where the start records none, and no run at a
+    /// moment before the first start. One that starts while the page is open is named from its
+    /// start on, and the earlier one still at a moment before it.
+    #[test]
+    fn every_fold_names_the_run_its_status_line_describes() {
+        let first = serde_json::json!({"id": "45426cd5-5ff", "spec": "specs/308-a.md"});
+        let second = serde_json::json!({"id": "r2", "spec": ""});
+        let none = serde_json::Value::Null;
+        let given = r#"{"events":[
+            {"type":"RunStarted","data":{"run":"45426cd5-5ff1-4d37-aa19-ad48090f84a5","spec":"specs/308-a.md"},"position":5},
+            {"type":"UnitStarted","data":{"id":"u"},"position":6}
+        ]}"#;
+        let next = r#"{"type":"RunStarted","data":{"run":"r2"},"position":9}"#;
+        let (of_first, of_none) = ("u . 0/1 units . working", "- . 0/0 units . healthy");
+        let mut s = ConsoleSession::new();
+        // (the operation, what it is given, the run it names, its status line)
+        for (op, input, run, line) in [
+            ("fold_reset", r#"{"events":[]}"#, &none, of_none),
+            ("fold_reset", given, &first, of_first),
+            ("fold_push", next, &second, of_none),
+            ("fold_push", next, &second, of_none),
+            ("fold_at", r#"{"position":4}"#, &none, of_none),
+            ("fold_at", r#"{"position":5}"#, &first, of_none),
+            ("fold_at", r#"{"position":8}"#, &first, of_first),
+            ("fold_at", r#"{"position":9}"#, &second, of_none),
+        ] {
+            let v = call(&mut s, op, input);
+            assert_eq!(v.get("run"), Some(run), "{op} {input}: {v}");
+            assert_eq!(v["statusline"], line, "{op} {input}: {v}");
         }
     }
 
