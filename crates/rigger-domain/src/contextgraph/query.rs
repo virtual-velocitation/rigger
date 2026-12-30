@@ -199,8 +199,8 @@ pub fn sans_line_span(path: &str) -> &str {
 /// `:`, so a code-entity path (`a.rs::f`), a record id, a section name or an extensionless name
 /// (`stage:12`) is never cut. Every reader matching a record's references against files reads it:
 /// the graph's record fold, the side-car's peer scope, the review metrics, the canary's catch, the
-/// playbook triggers, the dash's graph seeds, a critique resolution's spec and the test of a place
-/// within a part ([`is_within`]).
+/// playbook triggers, the dash's graph seeds, a critique resolution's spec, the test of a place
+/// within a part ([`is_within`]) and the places on a record's page.
 pub fn referenced_id(reference: &str) -> &str {
     let path = sans_line_span(reference);
     match file_of(path) {

@@ -5,6 +5,8 @@
 //! What a part uses and what uses it are one rule read both ways: a use is sure when the graph ties
 //! it to exactly one definition, however sure the edge is, and unsure when several fit it
 //! ([`crate::contextgraph::Referrer::ambiguous`]), as `rigger graph --lookup` marks it.
+//!
+//! [`standings`] says of the places a record names (spec 304) which open as such a part.
 
 use std::collections::{BTreeMap, BTreeSet};
 
