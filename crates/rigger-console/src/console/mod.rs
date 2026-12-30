@@ -216,7 +216,8 @@ pub fn statusline(run: &RunState, blockers: &[Blocker], dock: &Dock) -> String {
 pub struct RunName {
     /// Its id as `rigger status` prints it ([`ledger::short_run_id`]).
     pub id: String,
-    /// The spec it was started from as recorded, empty where its start records none.
+    /// The spec it was started from as its start among the events folded says it, empty where it
+    /// says none.
     pub spec: String,
 }
 

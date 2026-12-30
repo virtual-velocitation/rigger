@@ -3545,12 +3545,19 @@ fn is_console_event(e: &Event) -> bool {
 /// tell it another run's claim from this run's (spec 215).
 /// `data` is the event's own JSON body embedded whole (parsed once here, never re-derived into
 /// a truncated summary like [`event_view`]'s `EventView`) so the served page hands this value
-/// straight to `fold_reset`/`fold_push` with zero reshaping. A malformed body (never produced
+/// straight to `fold_reset`/`fold_push` with zero reshaping, but for the spec of a run's start,
+/// which the page's header writes: it is told with no path on this machine ([`spec_by_name`]), by its
+/// place in the project's folder at `root`, "" where that is not known (spec 308). A malformed body (never produced
 /// by this codebase's own writers, but never trusted blindly either) degrades to `null`
 /// rather than failing the whole feed.
-fn console_event_wire(e: &Event) -> serde_json::Value {
-    let data: serde_json::Value =
+fn console_event_wire(e: &Event, root: &str) -> serde_json::Value {
+    let mut data: serde_json::Value =
         serde_json::from_slice(&e.data).unwrap_or(serde_json::Value::Null);
+    if e.type_ == run::TYPE_RUN_STARTED {
+        if let Some(serde_json::Value::String(spec)) = data.get_mut("spec") {
+            *spec = spec_by_name(spec, root, "");
+        }
+    }
     let mut wire = serde_json::json!({
         "type": e.type_,
         "data": data,
@@ -3675,13 +3682,15 @@ pub fn events_json(events: &[Event], since: Position) -> String {
 /// route); `base` is the serving command's env/default fallback, exactly like
 /// [`build_state`]'s own `effective_base` - the run's PERSISTED base
 /// ([`run::current_run_base`]) wins when this run recorded one. `asked_before` is
-/// [`Questions::asked_before`], the records of questions of other runs.
+/// [`Questions::asked_before`], the records of questions of other runs, and `root` the project's
+/// folder, "" where that is not known ([`console_event_wire`]).
 pub fn console_snapshot_json(
     events: &[Event],
     asked_before: &[Event],
     progress_events: &[Event],
     liveness_ages: &HashMap<String, u64>,
     base: &str,
+    root: &str,
 ) -> Result<String, serde_json::Error> {
     let run_id = run::current_run_id(events).unwrap_or_default();
     let spec = run::current_run_spec_path(events);
@@ -3692,7 +3701,7 @@ pub fn console_snapshot_json(
     let head = console_events.last().map(|e| e.position).unwrap_or(0);
     let events_wire = console_events
         .iter()
-        .map(|e| console_event_wire(e))
+        .map(|e| console_event_wire(e, root))
         .collect();
 
     let progress_head = progress_events
@@ -3725,7 +3734,9 @@ pub fn console_snapshot_json(
         spec,
         base: effective_base,
         events: events_wire,
-        asked_before: asked_before.iter().map(console_event_wire).collect(),
+        asked_before: (asked_before.iter())
+            .map(|e| console_event_wire(e, root))
+            .collect(),
         progress,
         liveness: liveness_ages.clone(),
         definition: ConsoleDefinitionView {
@@ -3858,16 +3869,22 @@ fn by_name(said: &str, path: &str, project: &str) -> String {
 }
 
 /// The spec a run was started from, recorded as `spec`, with no path on this machine: one named by its
-/// whole path is told by its place in the project's folder at `path`, under that folder's name
-/// `project`, or, outside it or where `path` is "", not known, by its file's name alone.
+/// whole path is told by its place in the project's folder at `path`
+/// ([`normalize_spec_path`](rigger_domain::review::normalize_spec_path)), under that folder's name
+/// `project` or, where that is "", alone, or, outside it or where `path` is "", not known, by its
+/// file's name alone.
 fn spec_by_name(spec: &str, path: &str, project: &str) -> String {
     let at = Path::new(spec);
     if !at.is_absolute() {
         return spec.to_string();
     }
-    match at.strip_prefix(path) {
-        Ok(within) if !path.is_empty() => format!("{project}/{}", within.display()),
-        _ => (at.file_name().unwrap_or_default().to_string_lossy()).into_owned(),
+    let within = (!path.is_empty())
+        .then(|| rigger_domain::review::normalize_spec_path(Path::new(path), spec))
+        .flatten();
+    match within {
+        Some(within) if project.is_empty() => within,
+        Some(within) => format!("{project}/{within}"),
+        None => (at.file_name().unwrap_or_default().to_string_lossy()).into_owned(),
     }
 }
 
@@ -4166,6 +4183,7 @@ pub fn route(
         configured_max_retries,
         Release::unasked(run_branch, base),
         instances,
+        "",
     )
 }
 
@@ -4349,7 +4367,8 @@ fn count_withheld(withheld: &Graph, held: impl FnOnce() -> Vec<String>) -> usize
 /// [`route`] over a graph read that withheld `withheld` beside `graph`, which each graph view
 /// counts the withheld hits of its own answer from, that hid `tests_hidden` test entities, which
 /// the overview reports, and that describes `graph_label`, which the run snapshot states and each
-/// graph view states with its own count.
+/// graph view states with its own count. `root` is the project's folder the events were read at, ""
+/// where that is not known.
 #[allow(clippy::too_many_arguments)]
 fn route_hiding(
     method: &str,
@@ -4364,6 +4383,7 @@ fn route_hiding(
     configured_max_retries: u32,
     release: Release<'_>,
     instances: &[InstanceView],
+    root: &str,
 ) -> Response {
     if method != "GET" {
         return Response::text(
@@ -4405,6 +4425,7 @@ fn route_hiding(
                 progress_events,
                 liveness_ages,
                 release.base,
+                root,
             ) {
                 Ok(body) => Response::rendered(200, JSON_CONTENT_TYPE, body),
                 Err(e) => Response::text(500, &format!("dash: console snapshot failed: {e}")),
@@ -5356,6 +5377,7 @@ where
                                     merged: &|events, base| merged_provider(instance, events, base),
                                 },
                                 &[],
+                                root.as_deref().unwrap_or_default(),
                             );
                             drawn = read.graph;
                             answer
@@ -5545,7 +5567,8 @@ fn serve_console_stream<F>(
     let mut last_heartbeat = Instant::now();
 
     loop {
-        if let Ok((events, progress_events, liveness_ages, questions, _)) = provider(instance) {
+        if let Ok((events, progress_events, liveness_ages, questions, root)) = provider(instance) {
+            let root = root.as_deref().unwrap_or_default();
             let mut new_events: Vec<&Event> = (events.iter().chain(&questions.asked_before))
                 .filter(|e| is_console_event(e) && e.position > last_event)
                 .collect();
@@ -5555,7 +5578,7 @@ fn serve_console_stream<F>(
                     &mut stream,
                     "event",
                     Some(e.position),
-                    &console_event_wire(e),
+                    &console_event_wire(e, root),
                 )
                 .is_err()
                 {
@@ -8659,7 +8682,7 @@ mod tests {
     fn console_event_wire_matches_console_cores_wire_event_shape() {
         let mut e = ev("UnitIntegrated", r#"{"id":"u1","commit":"abc123"}"#);
         e.position = 42;
-        let v = console_event_wire(&e);
+        let v = console_event_wire(&e, "");
         assert_eq!(v["type"], "UnitIntegrated");
         assert_eq!(v["position"], 42);
         assert_eq!(v["data"]["id"], "u1");
@@ -8676,7 +8699,7 @@ mod tests {
         let mut e = ev("UnitIntegrated", r#"{"id":"u1","commit":"abc123"}"#);
         e.position = 42;
         e.recorded_at = std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_700_000_000);
-        let v = console_event_wire(&e);
+        let v = console_event_wire(&e, "");
         assert_eq!(v["recorded_at"], 1_700_000_000);
     }
 
@@ -8693,7 +8716,7 @@ mod tests {
             ("stamped", stamped, serde_json::json!("u/implementer#0")),
             ("unstamped", claim, serde_json::Value::Null),
         ] {
-            let v = console_event_wire(&e);
+            let v = console_event_wire(&e, "");
             assert_eq!(
                 v.get("spawn").cloned().unwrap_or_default(),
                 want,
@@ -8723,7 +8746,7 @@ mod tests {
             ),
             ("from before the stamps", decided(), [None; 3]),
         ] {
-            let v = console_event_wire(&e);
+            let v = console_event_wire(&e, "");
             let said = ["run", "clone", "host"].map(|key| v.get(key).cloned());
             let want = want.map(|value| value.map(|value| serde_json::json!(value)));
             assert_eq!(said, want, "{case}: {v}");
@@ -8737,7 +8760,7 @@ mod tests {
     fn console_event_wire_with_a_malformed_body_degrades_to_null_data() {
         let mut e = ev("UnitIntegrated", "not json at all");
         e.position = 7;
-        let v = console_event_wire(&e);
+        let v = console_event_wire(&e, "");
         assert_eq!(v["type"], "UnitIntegrated");
         assert_eq!(v["position"], 7);
         assert_eq!(v["data"], serde_json::Value::Null);
@@ -10265,6 +10288,7 @@ mod tests {
                 3,
                 Release::unasked("run", "base"),
                 &[],
+                "",
             );
             let json: serde_json::Value = serde_json::from_slice(&response.body).unwrap();
             let mut overview = clustered_overview(&graph, lens);

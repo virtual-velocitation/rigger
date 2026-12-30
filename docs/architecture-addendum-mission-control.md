@@ -723,7 +723,8 @@ the same line, and `rigger setup` registers that command as the editor's status 
 line the editor shows under the conversation and the line the console shows are one text.
 
 The page's **header** names the run that line describes: its id as `rigger status` prints it and
-the spec it was started from, or "spec not recorded".
+the spec it was started from, or "spec not recorded". A spec recorded by its whole path is told by
+its place in the project or, outside it, by its file's name, so no path on this machine stands there.
 
 #### 6.9 The scrubber, replay and the palette
 
