@@ -759,6 +759,10 @@ fn check_with(
         released,
         in_main_checkout: &|| main_worktree_or_refuse(site, "").is_ok(),
         manually_held,
+        moved: &|| {
+            let (loc, selection) = require_store_dir_in(site, IfMoved::Leave).ok()?;
+            moved_from(&loc, &selection)
+        },
         credentials: credentials_had(None),
         drove,
     };
@@ -771,7 +775,7 @@ fn check_with(
 /// project at `site`. A store that cannot be read answers no hold: the relaunched driver reads the
 /// hold again as it adopts the run and parks on such a hold it finds.
 fn manually_held(site: &Site, run: &str) -> bool {
-    require_store_dir_in(site)
+    require_store_dir_in(site, IfMoved::Leave)
         .and_then(|(loc, selection)| {
             over_the_run_store_at(&loc, &selection, |store| {
                 let current = runscope::read::read_current_run_id(store, conductor::STREAM)?;
@@ -784,13 +788,16 @@ fn manually_held(site: &Site, run: &str) -> bool {
 
 /// What one check reads beside the step lock: the time it runs at, whether it follows the
 /// operator's `rigger release` or an answer that brings the run back as one would, whether it was
-/// invoked from the project's main checkout, whether a manual hold stands on a run, and which
-/// credentials its own environment sets.
+/// invoked from the project's main checkout, whether a manual hold stands on a run, whether the
+/// project's local record moved, and which credentials its own environment sets.
 struct Check<'a> {
     now: u64,
     released: bool,
     in_main_checkout: &'a dyn Fn() -> bool,
     manually_held: &'a dyn Fn(&str) -> bool,
+    /// Where the local record of the project moved, in the words every command says it in
+    /// ([`moved_from`]); `None` for one that did not.
+    moved: &'a dyn Fn() -> Option<String>,
     credentials: BTreeSet<String>,
     /// The connection string of the server the driver to relaunch drove, given by that driver itself
     /// as it ends: its environment may lack or contradict what its flag gave.
@@ -800,7 +807,8 @@ struct Check<'a> {
 /// Relaunch the driver whose record the step lock under `dir` holds when no driver holds that
 /// lock, as `check` reads it, through `launcher`: what it came to, with the line to say. Every
 /// failure to read the lock is read as nothing to do. A check invoked from a linked worktree, and
-/// a run a manual hold stands on, leave the record as it is: the hold is the run's stop. A check that follows the operator's release relaunches a driver that died soon
+/// a run a manual hold stands on, leave the record as it is: the hold is the run's stop. So does one
+/// of a driver on a local record that moved, which would be refused as it started. A check that follows the operator's release relaunches a driver that died soon
 /// after its own relaunch too, since the operator asked for it. A driver that ran on a
 /// credential is relaunched only from an environment that sets it too, and is otherwise left as
 /// it is, naming the command that relaunches it by hand. A record whose binary is gone is
@@ -831,6 +839,14 @@ fn revive(dir: &Path, check: &Check, launcher: &dyn Launcher) -> Checked {
             return Checked::Nothing;
         }
     };
+    // A driver that ran on a connection it was given was on that server, whatever became of the file.
+    let on_the_file = !record.credentials.contains(CONN_ENV);
+    if let Some(moved) = on_the_file.then(check.moved).flatten() {
+        return Checked::Left(format!(
+            "no driver is alive for run {}, and rigger relaunched nothing: {moved}",
+            record.run
+        ));
+    }
     if (check.manually_held)(&record.run) {
         return Checked::Left(format!(
             "run {} is held and no driver is alive for it; `rigger release` relaunches it",
@@ -1160,6 +1176,7 @@ mod tests {
                 released: false,
                 in_main_checkout: &|| true,
                 manually_held: &|_| false,
+                moved: &|| None,
                 credentials: BTreeSet::new(),
                 drove: None,
             };
@@ -1275,6 +1292,7 @@ mod tests {
             released: false,
             in_main_checkout: &|| true,
             manually_held: &|_| false,
+            moved: &|| None,
             credentials: BTreeSet::new(),
             drove: None,
         };
@@ -1323,6 +1341,7 @@ mod tests {
                 released: false,
                 in_main_checkout: &|| true,
                 manually_held: &|_| false,
+                moved: &|| None,
                 credentials: BTreeSet::new(),
                 drove: None,
             };
@@ -1373,6 +1392,7 @@ mod tests {
                 released: true,
                 in_main_checkout: &|| true,
                 manually_held: &|_| false,
+                moved: &|| None,
                 credentials: credentials_had(None),
                 drove,
             };
@@ -1382,6 +1402,44 @@ mod tests {
                 .map(|env| env.get(CONN_ENV).cloned().flatten())
                 .collect();
             assert_eq!(conns, [handed], "{case}");
+        }
+    }
+
+    /// A driver whose local record moved (spec 217) is not relaunched, even by the operator's release,
+    /// and its record is left as it is; one that ran on a connection it was given is, since that was a
+    /// server's.
+    #[test]
+    fn a_driver_whose_local_record_moved_is_left_and_one_given_a_connection_is_relaunched() {
+        let url = "kurrentdb://127.0.0.1:2113?tls=false";
+        for (conn, launches) in [(None, 0), (Some(url), 1)] {
+            let dir = tempfile::tempdir().unwrap();
+            let kept = KeptRecord::hold(acquire_step_lock(dir.path()).unwrap());
+            kept.keep(&RunArgs::default(), dir.path(), dir.path(), "a-run");
+            let text = kept.lock.contents().unwrap();
+            drop(kept);
+            let mut record: DriverRecord = serde_json::from_str(&text).unwrap();
+            record.credentials = conn.map(|_| CONN_ENV.to_string()).into_iter().collect();
+            let text = serde_json::to_string(&record).unwrap();
+            let path = dir.path().join("step.lock");
+            std::fs::write(&path, &text).unwrap();
+            let check = Check {
+                now: now_secs(),
+                released: true,
+                in_main_checkout: &|| true,
+                manually_held: &|_| false,
+                moved: &|| Some("it moved".into()),
+                credentials: BTreeSet::new(),
+                drove: conn,
+            };
+            let keeper = EnvKeeper::default();
+            let said = revive(dir.path(), &check, &keeper).line();
+            assert_eq!(keeper.0.borrow().len(), launches, "{conn:?}: {said:?}");
+            if launches == 0 {
+                let left = "rigger: no driver is alive for run a-run, and rigger relaunched \
+                            nothing: it moved";
+                assert_eq!(said.as_deref(), Some(left));
+                assert_eq!(std::fs::read_to_string(&path).unwrap(), text);
+            }
         }
     }
 

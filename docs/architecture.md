@@ -619,9 +619,12 @@ clone's progress store afresh and, last, renames a new `store.conn` naming the s
 mark is a one-row table naming the server without its credentials and a trigger that refuses each
 insert, so it holds for every clone that names the file, for a store opened before the move and for an
 older binary: a command that would record there is refused before it does anything, saying the record
-moved and where, and one that reads the file answers from it and says the same on stderr. The same
-command run in a clone still on that file copies nothing and sets it to the server; no other server is
-taken. The server must hold nothing of the project, or the start of
+moved and where, and one that reads the file answers from it and says the same on stderr, `rigger
+mcp` and `rigger dash` once, as they start. The mark is the whole file's, while a move copies one
+project's streams: where clones of two projects name one file, a move of either stops it for both,
+and the other's record is moved by the same command in a clone of its own. The same command run in a
+clone still on that file copies nothing and sets it to the server; no other server is taken. The
+server must hold nothing of the project, or the start of
 that record: a rerun compares what is there record by record and appends the rest, each append pinned
 to the revision its stream ends at. It refuses, changing nothing, where the two part, while a driver
 is alive on the record, and in a project whose record is not yet filed under a `.rigger/project.id`.

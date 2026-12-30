@@ -129,8 +129,18 @@ impl Store {
     /// no dropped credential - so a centrally hosted deployment's remote, TLS-secured, credentialed
     /// address is honored exactly. On a parse failure the message is scrubbed through the single
     /// [`redact_conn`](super::redact_conn) authority, so a credential in the string never reaches
-    /// an output path.
+    /// an output path. A string that opens with no `scheme://` is refused repeating none of it: that
+    /// authority finds a credential by the scheme before it, and the parser echoes what it took for one.
     fn client_settings(conn_string: &str) -> Result<ClientSettings, Error> {
+        let of_a_scheme = |c: char| c.is_ascii_alphanumeric() || "+-.".contains(c);
+        if !(conn_string.split_once("://"))
+            .is_some_and(|(scheme, _)| !scheme.is_empty() && scheme.chars().all(of_a_scheme))
+        {
+            return Err(Error::Backend(
+                "kurrentdb: the connection string names no scheme, as kurrentdb://<host>:<port> does"
+                    .into(),
+            ));
+        }
         conn_string.parse().map_err(|e| {
             Error::Backend(super::redact_conn(&format!(
                 "kurrentdb: parse connection string {conn_string}: {e}"
@@ -395,16 +405,6 @@ fn group_links(last: Revision, events: &[Event]) -> Vec<(&str, Revision, &str)> 
     links
 }
 
-/// The expectation an append pinned to `last` writes under: the stream must still end at `last`
-/// (or still not exist).
-pub(crate) fn pinned(last: Revision) -> ExpectedRevision {
-    if last == NO_STREAM {
-        ExpectedRevision::NoStream
-    } else {
-        ExpectedRevision::Exact(last)
-    }
-}
-
 /// THE GROUP-LINK PROTOCOL of an append whose events carry a group (spec 101), over the three
 /// server calls it makes: read the stream's `last_revision`, `link` each group's newest revision
 /// and event id in its group stream, then `write` the events pinned to that revision. An expectation the stream
@@ -430,7 +430,7 @@ fn append_linked(
         for (group, revision, id) in group_links(last, events) {
             link(group, revision, id)?;
         }
-        match write(pinned(last)) {
+        match write(ExpectedRevision::after(last)) {
             Err(Error::Conflict { .. }) if expected == ExpectedRevision::Any => continue,
             written => return written,
         }
@@ -1912,9 +1912,12 @@ mod group_links {
 
     #[test]
     fn a_pinned_write_expects_exactly_the_revision_it_linked_against() {
-        assert_eq!(pinned(NO_STREAM), ExpectedRevision::NoStream);
-        assert_eq!(pinned(0), ExpectedRevision::Exact(0));
-        assert_eq!(pinned(7), ExpectedRevision::Exact(7));
+        assert_eq!(
+            ExpectedRevision::after(NO_STREAM),
+            ExpectedRevision::NoStream
+        );
+        assert_eq!(ExpectedRevision::after(0), ExpectedRevision::Exact(0));
+        assert_eq!(ExpectedRevision::after(7), ExpectedRevision::Exact(7));
     }
 
     #[test]

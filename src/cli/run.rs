@@ -1287,8 +1287,9 @@ fn run_cli(
     // under the root is written or swept.
     claim_scratch_root(&cwd, scratch.as_deref(), command)?;
     // The run's store is the root's, made where absent, through the one writer resolver
-    // ([`store_to_record_with`]): the root check above keeps the run at the root.
-    let (loc, selection) = store_to_record_with(&site, parsed.store, parsed.conn.as_deref())?;
+    // ([`store_to_write_with`]): the root check above keeps the run at the root.
+    let (loc, selection) =
+        store_to_write_with(&site, parsed.store, parsed.conn.as_deref(), IfMoved::Refuse)?;
     // ONE DRIVER AT A TIME (spec 105, RESUME BY SESSION): the step lock is held from here until
     // this run returns, before any store is opened, any launch closed or any run branch anchored,
     // so a second `rigger run` beside this one refuses with the busy refusal
@@ -2539,7 +2540,7 @@ pub(crate) fn cmd_result(args: &[String]) -> Res {
     // Resolve the EXISTING store (walk up; refuse if none) rather than fabricating one
     // in the wrong cwd, scoped by the RESOLVED root's identity, so the record lands in the
     // stream the run reads (see [`require_store_dir`] / [`StoreLocation::identity`]).
-    let (loc, selection) = store_to_record_on()?;
+    let (loc, selection) = require_store_dir(IfMoved::Refuse)?;
     // A recorded result is project activity: re-stamp this project's registry heartbeat before
     // the work below, so the instance stays discoverable. Best-effort; never fails the result.
     refresh_registry_entry(&loc, &selection);

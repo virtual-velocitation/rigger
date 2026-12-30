@@ -237,7 +237,7 @@ static TEMP_SEQ: AtomicU64 = AtomicU64::new(0);
 /// The suffix of every temp [`write_atomic_as`] writes, by which a reaper knows one.
 pub(crate) const TEMP: &str = ".tmp";
 
-/// Whether a publish ([`write_atomic_as`]) survives a crash.
+/// Whether a publish ([`publish`]) survives a crash.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Durability {
     /// The temp is fsynced before the rename and the directory after it, so a crash leaves the old
@@ -254,10 +254,7 @@ pub fn write_atomic(path: &Path, bytes: &[u8]) -> Result<(), String> {
     write_atomic_as(path, bytes, Durability::Synced)
 }
 
-/// Publishes `bytes` at `path` atomically: a reader sees the old file or the new one, never a
-/// part. The bytes go to a `.tmp` sibling that is renamed over `path`; a failed rename removes the
-/// temp. Under [`Durability::Synced`] the temp is fsynced before the rename and the directory
-/// after it, so the rename itself survives a crash.
+/// Publishes `bytes` at `path` atomically ([`publish`]) through a `.tmp` sibling of it.
 pub fn write_atomic_as(path: &Path, bytes: &[u8], durability: Durability) -> Result<(), String> {
     let dir = path
         .parent()
@@ -271,22 +268,45 @@ pub fn write_atomic_as(path: &Path, bytes: &[u8], durability: Durability) -> Res
         std::process::id(),
         TEMP_SEQ.fetch_add(1, Ordering::Relaxed)
     ));
-    {
-        let mut f =
-            File::create(&tmp).map_err(|e| format!("create temp {}: {e}", tmp.display()))?;
-        f.write_all(bytes)
-            .map_err(|e| format!("write temp {}: {e}", tmp.display()))?;
+    publish(&tmp, |tmp| File::create(tmp), path, bytes, durability)
+}
+
+/// Publishes `bytes` at `path` atomically: a reader sees the old file or the new one, never a part.
+/// The bytes go to `tmp`, a file on `path`'s filesystem that `make` makes, with whatever access the
+/// published file is to have, and that is renamed over `path`; a failure before the rename is done
+/// removes it. Under [`Durability::Synced`] it is fsynced before the rename and `path`'s directory
+/// after it, so the rename itself survives a crash.
+pub fn publish(
+    tmp: &Path,
+    make: impl FnOnce(&Path) -> std::io::Result<File>,
+    path: &Path,
+    bytes: &[u8],
+    durability: Durability,
+) -> Result<(), String> {
+    let dir = path
+        .parent()
+        .ok_or_else(|| format!("{} has no parent dir", path.display()))?;
+    let mut f = make(tmp).map_err(|e| format!("create temp {}: {e}", tmp.display()))?;
+    let written = f
+        .write_all(bytes)
+        .map_err(|e| format!("write temp {}: {e}", tmp.display()))
         // The bytes reach the disk before the rename publishes them; otherwise a crash right after
         // the rename could leave the new name pointing at empty data.
-        if durability == Durability::Synced {
-            f.sync_all()
-                .map_err(|e| format!("fsync temp {}: {e}", tmp.display()))?;
-        }
-    }
-    std::fs::rename(&tmp, path).map_err(|e| {
-        let _ = std::fs::remove_file(&tmp);
-        format!("rename {} -> {}: {e}", tmp.display(), path.display())
-    })?;
+        .and_then(|()| match durability {
+            Durability::Synced => f
+                .sync_all()
+                .map_err(|e| format!("fsync temp {}: {e}", tmp.display())),
+            Durability::Unsynced => Ok(()),
+        });
+    drop(f);
+    written
+        .and_then(|()| {
+            std::fs::rename(tmp, path)
+                .map_err(|e| format!("rename {} -> {}: {e}", tmp.display(), path.display()))
+        })
+        .inspect_err(|_| {
+            let _ = std::fs::remove_file(tmp);
+        })?;
     match durability {
         Durability::Synced => sync_dir(dir).map_err(|e| format!("sync dir {}: {e}", dir.display())),
         Durability::Unsynced => Ok(()),
@@ -462,6 +482,24 @@ mod tests {
                 .collect();
             assert_eq!(names, vec!["f".to_string()], "{durability:?}");
         }
+    }
+
+    /// A publish that cannot rename its temp says so, leaves what stood at the path and removes the temp.
+    #[test]
+    fn a_publish_that_fails_leaves_the_path_and_no_temp() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let (tmp, path) = (dir.path().join("t"), dir.path().join("d"));
+        std::fs::create_dir_all(path.join("kept")).expect("a directory no file replaces");
+        let failed = publish(
+            &tmp,
+            |tmp| File::create(tmp),
+            &path,
+            b"one",
+            Durability::Synced,
+        );
+        let said = format!("rename {} -> {}: ", tmp.display(), path.display());
+        assert!(failed.unwrap_err().starts_with(&said));
+        assert_eq!((tmp.exists(), path.join("kept").exists()), (false, true));
     }
 
     #[test]

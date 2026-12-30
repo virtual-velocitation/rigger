@@ -10,21 +10,28 @@
 //! finishes either. Nothing here appends to the local record or its archive, or changes or removes an
 //! event of either.
 //!
-//! What a command says that meets a file whose record moved is here too: one that would record there is
-//! refused before it does anything ([`refuse_if_moved`]), and one that reads it says so beside its
-//! answer ([`say_if_moved`]).
+//! What a command does that meets a file whose record moved is here too ([`IfMoved`]): one that would
+//! record there is refused before it does anything, and one that reads it says so beside its answer.
 
 use std::fmt::Display;
-use std::io::Write;
 
 use super::*;
-use rigger::eventstore::sqlite::moved_away;
 use rigger::eventstore::{endpoint_label, utc};
 use rigger::record_move::{finish, record_of, Unmoved};
+use rigger_store::format::{publish, Durability};
 
 /// The flag that asks for the move, and how it is given.
 pub(super) const ONTO: &str = "--onto";
 pub(super) const ONTO_USAGE: &str = "rigger reset --onto <connection string>";
+
+/// What every command that meets the file of a record that moved onto `server` says of it: the refusal of
+/// an append there ([`Store::moved_onto`]), and what a command says that refuses or answers before it.
+fn moved_away(server: &str) -> String {
+    format!(
+        "this local record has moved onto {server} and takes no more records: run `{ONTO_USAGE}` in \
+         this clone, naming that server, to record there"
+    )
+}
 
 /// What makes a project's record one a server can hold for every clone.
 const SETUP_FIRST: &str =
@@ -67,7 +74,7 @@ pub(super) fn reset_onto(args: &[String]) -> Res {
         "reset --onto: copied {} record(s) onto {server}, which held {} of them already",
         moved.copied, moved.there
     );
-    (from.log.moved_onto(&server))
+    (from.log.moved_onto(&server, &moved_away(&server)))
         .map_err(Into::into)
         .and_then(|()| start_progress_afresh(&from))
         .and_then(|()| record_on(conn, &from.loc))
@@ -100,7 +107,9 @@ fn not_finished(why: Unmoved, server: &str) -> String {
             "refusing to copy this clone's record onto {server}: the records of this project that \
              server holds are not the start of it. Record {at} there is {}, and here {}",
             said(&there),
-            here.map_or("there is none".to_string(), |here| said(&here))
+            here.map_or("there is none".to_string(), |(here, differs)| {
+                format!("{}: the two differ in their {differs}", said(&here))
+            })
         )),
         Unmoved::Fault(why) => format!(
             "reset --onto: the move onto {server} stopped before its end: {why}. This clone still \
@@ -139,16 +148,33 @@ pub(super) fn moved_from(loc: &StoreLocation, selection: &StoreSelection) -> Opt
     Some(moved_away(&server))
 }
 
-/// Refuse a command that would record on the record at `loc` where it moved ([`moved_from`]).
-pub(super) fn refuse_if_moved(loc: &StoreLocation, selection: &StoreSelection) -> Res {
-    moved_from(loc, selection).map_or(Ok(()), |moved| Err(moved.into()))
+/// What a command does where the record it resolves moved ([`moved_from`]). Every resolver of a store is
+/// told it, so no command meets such a file without having said which it does.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(super) enum IfMoved {
+    /// It would record there: it is refused before it does anything.
+    Refuse,
+    /// It reads the record: it says so on stderr, beside its answer.
+    Say,
+    /// It records nothing there and has nothing to say of it at this read: it words the move itself, or
+    /// another read of the same command said it.
+    Leave,
 }
 
-/// Say on stderr, beside the answer of a command that reads the record at `loc`, that it moved, where it
-/// did ([`moved_from`]).
-pub(super) fn say_if_moved(loc: &StoreLocation, selection: &StoreSelection) {
-    if let Some(moved) = moved_from(loc, selection) {
-        rigger::whole_line::say(format_args!("note: {moved}"));
+impl IfMoved {
+    /// Do it for a command that resolved the record at `loc`.
+    pub(super) fn meet(self, loc: &StoreLocation, selection: &StoreSelection) -> Res {
+        if self == IfMoved::Leave {
+            return Ok(());
+        }
+        match (moved_from(loc, selection), self) {
+            (Some(moved), IfMoved::Refuse) => Err(moved.into()),
+            (Some(moved), _) => {
+                rigger::whole_line::say(format_args!("note: {moved}"));
+                Ok(())
+            }
+            (None, _) => Ok(()),
+        }
     }
 }
 
@@ -169,7 +195,7 @@ fn local_record(conn: &str) -> Result<Option<LocalRecord>, Box<dyn std::error::E
         )
         .into());
     }
-    let (loc, selection) = require_store_dir()?;
+    let (loc, selection) = require_store_dir(IfMoved::Leave)?;
     if let StoreSelection::Server(on) = &selection {
         let on = endpoint_label(on);
         if on == endpoint_label(conn) {
@@ -258,23 +284,21 @@ fn start_progress_afresh(from: &LocalRecord) -> Res {
 }
 
 /// Set the clone at `loc` to the server at `conn`: its `store.conn`, whole or not at all and readable
-/// by its owner alone, since a connection string holds a credential. It is written beside, where git
-/// ignores it, and renamed.
+/// by its owner alone, since a connection string holds a credential. It is published ([`publish`])
+/// through a file of the scratch directory, which git ignores.
 fn record_on(conn: &str, loc: &StoreLocation) -> Res {
     let dir = config_rigger_dir(&Site::of(&loc.owner()))?;
     let beside = dir.join(rigger::worktree::REPOSITORY_SCRATCH_SUBDIR);
     std::fs::create_dir_all(&beside)?;
     let beside = beside.join(STORE_CONN);
+    let line = format!("{conn}\n");
+    let make = rigger::detached::owner_only_file;
     let named = dir.join(STORE_CONN);
-    let write = || {
-        let mut file = rigger::detached::owner_only_file(&beside)?;
-        file.write_all(format!("{conn}\n").as_bytes())?;
-        file.sync_all()?;
-        std::fs::rename(&beside, &named)
-    };
-    write().map_err(|e| {
-        let _ = std::fs::remove_file(&beside);
-        format!("write {}: {e}", named.display())
-    })?;
-    Ok(rigger_store::sync_dir::sync_dir(&dir)?)
+    Ok(publish(
+        &beside,
+        make,
+        &named,
+        line.as_bytes(),
+        Durability::Synced,
+    )?)
 }

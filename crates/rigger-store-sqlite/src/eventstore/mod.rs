@@ -52,14 +52,20 @@ fn in_batches<T>(
     }
 }
 
+/// Whether `event` is of a derived type ([`crate::retention::class_of`]): one no store takes in an
+/// append, and so one a move of a record leaves out.
+#[cfg(any(feature = "store", not(feature = "core")))]
+pub(crate) fn is_derived(event: &Event) -> bool {
+    use crate::retention::{class_of, Class};
+    class_of(&event.type_) == Class::Derived
+}
+
 /// THE STORE REFUSES A DERIVED APPEND (spec 107): the one refusal both adapters' `append` open
-/// with, before anything is written. A batch holding an event whose type
-/// [`crate::retention::class_of`] answers derived is refused whole, naming the first such type
+/// with, before anything is written. A batch holding a derived event ([`is_derived`]) is refused whole, naming the first such type
 /// in batch order; any other batch, the empty one included, passes.
 #[cfg(any(feature = "store", not(feature = "core")))]
 fn refuse_derived(events: &[Event]) -> Result<(), Error> {
-    use crate::retention::{class_of, Class};
-    match events.iter().find(|e| class_of(&e.type_) == Class::Derived) {
+    match events.iter().find(|event| is_derived(event)) {
         Some(derived) => Err(Error::DerivedAppend {
             type_: derived.type_.clone(),
         }),

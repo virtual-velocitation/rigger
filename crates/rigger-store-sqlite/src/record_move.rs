@@ -10,12 +10,12 @@
 use std::collections::BTreeMap;
 use std::iter::Peekable;
 
-use rigger_domain::{canary, retention, run};
+use rigger_domain::{canary, run};
 
-use crate::eventstore::kurrentdb::pinned;
 use crate::eventstore::namespace::Namespaced;
 use crate::eventstore::{
-    Appended, Error, Event, EventStore, ExpectedRevision, Filter, Position, Revision, NO_STREAM,
+    is_derived, Appended, Error, Event, EventStore, ExpectedRevision, Filter, Position, Revision,
+    NO_STREAM,
 };
 
 /// How many events one read of a log hands over.
@@ -28,7 +28,8 @@ const BATCH_BYTES: usize = 512 * 1024;
 
 /// The whole names of the streams `project`'s record is: its runs, its canaries' scores and its
 /// critiques. They are named and not found by their prefix, which opens the names of the streams of a
-/// project whose id opens with this one's too.
+/// project whose id opens with this one's too. A stream added to the project's record is added here:
+/// `tests/boundary_audit.rs` fails on a stream name declared that it does not know of.
 fn streams_of(project: &str) -> [String; 3] {
     let critiques = Namespaced::critiques_of(project);
     [
@@ -39,8 +40,9 @@ fn streams_of(project: &str) -> [String; 3] {
 }
 
 /// `project`'s whole record in `log`, with what a reset moved from it to `archive`, as one: each event
-/// once, in the order they were made, the log's copy where both hold a position, each named by the
-/// stream it has in the log. No event of a derived type is among them: the tree derives those again,
+/// once, in the order they were made, the log's copy where both hold a position, as
+/// [`merged_by_position`](run::read::merged_by_position) reads the two whole, each named by the stream
+/// it has in the log. No event of a derived type is among them: the tree derives those again,
 /// and no store takes one. A page of each log is held at a time, never the record.
 pub fn record_of<'a>(
     project: &str,
@@ -75,8 +77,7 @@ pub fn record_of<'a>(
     });
     whole.filter(move |event| {
         event.as_ref().map_or(true, |event| {
-            streams.contains(&event.stream)
-                && retention::class_of(&event.type_) != retention::Class::Derived
+            streams.contains(&event.stream) && !is_derived(event)
         })
     })
 }
@@ -130,11 +131,12 @@ pub struct Moved {
 #[derive(Debug, PartialEq, Eq)]
 pub enum Unmoved {
     /// The server holds another history of the project, and nothing was copied: its record number
-    /// `at`, counted from 1, is `there`, where the local record holds `here`, or nothing.
+    /// `at`, counted from 1, is `there`, where the local record holds `here`, whose first difference
+    /// from it is in what the second names ([`differs_in`]), or nothing.
     Another {
         at: usize,
         there: Box<Event>,
-        here: Option<Box<Event>>,
+        here: Option<(Box<Event>, &'static str)>,
     },
     /// A read or an append failed, for this reason. What was copied before it stays, and running the
     /// move again goes on from there.
@@ -166,16 +168,17 @@ pub fn finish(
     };
     for there in held {
         let there = there?;
-        match local.next().transpose()? {
-            Some(here) if is_kept(&here, &there) => {}
+        let another = match local.next().transpose()? {
+            Some(here) => differs_in(&here, &there).map(|what| Some((Box::new(here), what))),
             None if done.there > 0 => break,
-            here => {
-                return Err(Unmoved::Another {
-                    at: done.there + 1,
-                    there: Box::new(there),
-                    here: here.map(Box::new),
-                })
-            }
+            None => Some(None),
+        };
+        if let Some(here) = another {
+            return Err(Unmoved::Another {
+                at: done.there + 1,
+                there: Box::new(there),
+                here,
+            });
         }
         ends.insert(there.stream, there.revision);
         done.there += 1;
@@ -186,20 +189,25 @@ pub fn finish(
             return Ok(done);
         };
         let end = ends.entry(first.stream.clone()).or_insert(NO_STREAM);
-        copy(&first.stream, pinned(*end), &batch)?;
+        copy(&first.stream, ExpectedRevision::after(*end), &batch)?;
         *end += batch.len() as Revision;
         done.copied += batch.len();
     }
 }
 
-/// Whether `there` is the record `here`, copied: everything a record keeps through a move is the same.
-/// Its id is not among it, since a server takes no id that is not a UUID.
-fn is_kept(here: &Event, there: &Event) -> bool {
-    fn kept(e: &Event) -> impl PartialEq + '_ {
-        let times = (e.valid_from, e.recorded_at);
-        (&e.stream, &e.type_, &e.data, &e.meta, times)
-    }
-    kept(here) == kept(there)
+/// The first thing a record keeps through a move that `here` and `there` differ in; `None` where
+/// `there` is `here`, copied. Its id is not among them, since a server takes no id that is not a UUID.
+fn differs_in(here: &Event, there: &Event) -> Option<&'static str> {
+    let same = [
+        ("stream", here.stream == there.stream),
+        ("type", here.type_ == there.type_),
+        ("data", here.data == there.data),
+        ("metadata", here.meta == there.meta),
+        ("valid-from time", here.valid_from == there.valid_from),
+        ("recorded time", here.recorded_at == there.recorded_at),
+    ];
+    let differs = same.into_iter().find(|(_, same)| !same);
+    differs.map(|(what, _)| what)
 }
 
 /// The next events of `local` one append holds, none at its end: events of one stream in a row, as
@@ -258,7 +266,8 @@ mod tests {
     /// THE WHOLE RECORD, READ AS ONE: given a log and the archive beside it, when the project's record
     /// is read, then it is each event of the project's own three streams in either, once, in the order
     /// they were made, the archive's under the names the log has for them; and no event of another
-    /// project, one whose id opens with this one's included, nor of a derived type.
+    /// project, one whose id opens with this one's included, nor of a derived type. Read a page at a
+    /// time, it is what [`run::read::merged_by_position`] makes of the same rows whole.
     #[test]
     fn a_record_is_its_log_and_its_archive_read_as_one_in_the_order_it_was_made() {
         type Rows<'a> = &'a [(Position, &'a str, &'a str)];
@@ -320,6 +329,17 @@ mod tests {
             HandBuiltLog::placed(rows.iter().map(|&(p, s, t)| placed(p, s, t)).collect())
         };
         for (case, log, archive, record) in cases {
+            let named = |rows: Rows, name: fn(&str) -> String| -> Vec<Event> {
+                let of = |&(p, s, t): &(Position, &str, &str)| placed(p, &name(s), t);
+                rows.iter().map(of).collect()
+            };
+            let mut merged = run::read::merged_by_position(
+                named(log, str::to_string),
+                named(archive.unwrap_or_default(), |s| {
+                    Namespaced::scoped_name(PROJECT, s)
+                }),
+            );
+            merged.retain(|e| [RUN, CANARY, CRITIQUE].contains(&&*e.stream) && !is_derived(e));
             let (log, archive) = (pages(log), archive.map(pages));
             let archive = archive.as_ref().map(|archive| archive as &dyn EventStore);
             let read = told(record_of(PROJECT, &log, archive));
@@ -327,6 +347,11 @@ mod tests {
                 .map(|&(p, s, t)| (p, s.to_string(), t.to_string()))
                 .collect();
             assert_eq!(read, whole, "{case}");
+            assert_eq!(
+                read,
+                told(merged.into_iter().map(Ok)),
+                "{case}, merged whole"
+            );
         }
     }
 
@@ -481,8 +506,8 @@ mod tests {
 
     /// ANOTHER HISTORY IS TOLD FROM THE START OF THIS ONE: given a server whose records differ from the
     /// local record's start in any one thing a record keeps, or that holds any where the local record
-    /// is empty, when the move is asked for, then it names the first record they differ in and appends
-    /// nothing.
+    /// is empty, when the move is asked for, then it names the first record they differ in and that
+    /// thing, and appends nothing.
     #[test]
     fn a_record_that_differs_in_anything_it_keeps_is_another_history() {
         let (first, second) = (placed(1, RUN, "T1"), placed(2, RUN, "T2"));
@@ -491,7 +516,7 @@ mod tests {
             ("stream", |e| e.stream = CANARY.into()),
             ("type", |e| e.type_ = "other".into()),
             ("data", |e| e.data.push(b' ')),
-            ("meta", |e| {
+            ("metadata", |e| {
                 e.meta.insert("host".into(), "h".into());
             }),
             ("valid-from time", |e| {
@@ -513,7 +538,7 @@ mod tests {
             let another = Unmoved::Another {
                 at: 2,
                 there: Box::new(held[1].clone().unwrap()),
-                here: Some(Box::new(second.clone())),
+                here: Some((Box::new(second.clone()), what)),
             };
             assert_eq!(
                 finished(&local, &held, None),

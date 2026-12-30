@@ -202,8 +202,9 @@ pub(crate) fn cmd_critique(args: &[String]) -> Res {
     )?;
 
     // The critique's store is the root's, made where absent, through the one writer resolver
-    // ([`store_to_record_with`]): the root check above keeps the critique at the root.
-    let (loc, selection) = store_to_record_with(&site, parsed.store, parsed.conn.as_deref())?;
+    // ([`store_to_write_with`]): the root check above keeps the critique at the root.
+    let (loc, selection) =
+        store_to_write_with(&site, parsed.store, parsed.conn.as_deref(), IfMoved::Refuse)?;
     if selection.is_sqlite() {
         migrate_identity_at(&loc, None)?;
     }

@@ -73,7 +73,7 @@ pub(crate) use hold::*;
 pub(crate) use hygiene::*;
 pub(crate) use merged::Landings;
 pub(crate) use observe::*;
-use onto::{moved_from, refuse_if_moved, say_if_moved};
+use onto::{moved_from, IfMoved};
 pub(crate) use prime::*;
 pub(crate) use relaunch::{check_point, relaunch_a_dead_driver, CheckPoint};
 use relaunch::{relaunch_at_login, relaunch_if_released, what_sets_going, KeptRecord};
@@ -1419,21 +1419,9 @@ fn walk_stores_in(site: &Site) -> Result<StoreWalk, String> {
 
 /// The store [`require_store_dir`] resolves, or `None` when no store exists yet
 /// ([`NoStoreFound`], a project set up before any run); every other resolution failure
-/// propagates.
+/// propagates. It is a reader's: a record that moved is said to have ([`IfMoved::Say`]).
 fn store_if_any() -> Result<Option<(StoreLocation, StoreSelection)>, Box<dyn std::error::Error>> {
-    store_if_any_in(&Site::here())
-}
-
-/// [`store_if_any`], resolved from `site`, for a command that reads it: one whose record moved is said
-/// to have ([`say_if_moved`]).
-fn store_if_any_in(
-    site: &Site,
-) -> Result<Option<(StoreLocation, StoreSelection)>, Box<dyn std::error::Error>> {
-    let found = if_any(require_store_dir_in(site))?;
-    if let Some((loc, selection)) = &found {
-        say_if_moved(loc, selection);
-    }
-    Ok(found)
+    if_any(require_store_dir(IfMoved::Say))
 }
 
 /// `found`, or `None` where it found no store ([`NoStoreFound`]); every other failure propagates.
@@ -1986,20 +1974,26 @@ struct NoStoreFound {
 /// the one sentence a writer refuses with there ([`no_store_at_the_root`]), naming `rigger setup`
 /// at the root; a reader that answers without a store ([`store_if_any`]) reads either refusal as
 /// no store.
-fn require_store_dir() -> Result<(StoreLocation, StoreSelection), Box<dyn std::error::Error>> {
-    require_store_dir_in(&Site::here())
-}
-
-/// The store a command that RECORDS on it uses ([`require_store_dir`]), refused before the command does
-/// anything where the record moved ([`refuse_if_moved`]).
-fn store_to_record_on() -> Result<(StoreLocation, StoreSelection), Box<dyn std::error::Error>> {
-    let (loc, selection) = require_store_dir()?;
-    refuse_if_moved(&loc, &selection)?;
-    Ok((loc, selection))
+///
+/// `if_moved` is what the command does where the record moved ([`IfMoved`]).
+fn require_store_dir(
+    if_moved: IfMoved,
+) -> Result<(StoreLocation, StoreSelection), Box<dyn std::error::Error>> {
+    require_store_dir_in(&Site::here(), if_moved)
 }
 
 /// [`require_store_dir`], resolved from `site` rather than the cwd.
 fn require_store_dir_in(
+    site: &Site,
+    if_moved: IfMoved,
+) -> Result<(StoreLocation, StoreSelection), Box<dyn std::error::Error>> {
+    let (loc, selection) = found_store_dir_in(site)?;
+    if_moved.meet(&loc, &selection)?;
+    Ok((loc, selection))
+}
+
+/// The store [`require_store_dir_in`] resolves from `site`, wherever its record is now.
+fn found_store_dir_in(
     site: &Site,
 ) -> Result<(StoreLocation, StoreSelection), Box<dyn std::error::Error>> {
     // Checked BEFORE store_selection/the walk so a fenced courier never even reads the real
@@ -2109,26 +2103,11 @@ fn fenced_store(
 
 /// The store a command that writes what is kept beside the record and not on it (`graph build`,
 /// `playbooks --rebuild`, `setup`) uses, resolved from `site` ([`store_to_write_with`]): one whose record
-/// moved is said to have ([`say_if_moved`]).
+/// moved is said to have ([`IfMoved::Say`]).
 fn store_to_write_in(
     site: &Site,
 ) -> Result<(StoreLocation, StoreSelection), Box<dyn std::error::Error>> {
-    let (loc, selection) = store_to_write_with(site, None, None)?;
-    say_if_moved(&loc, &selection);
-    Ok((loc, selection))
-}
-
-/// The store a command that records on it and may make it (`run`, `critique`, `canary`) uses, resolved
-/// from `site` with the command's own `--store` and `--conn` flags ([`store_to_write_with`]), and refused
-/// where its record moved ([`refuse_if_moved`]).
-fn store_to_record_with(
-    site: &Site,
-    flag_store: Option<StoreKind>,
-    flag_conn: Option<&str>,
-) -> Result<(StoreLocation, StoreSelection), Box<dyn std::error::Error>> {
-    let (loc, selection) = store_to_write_with(site, flag_store, flag_conn)?;
-    refuse_if_moved(&loc, &selection)?;
-    Ok((loc, selection))
+    store_to_write_with(site, None, None, IfMoved::Say)
 }
 
 /// The store a writer uses, resolved from `site`, the cwd's ([`Site::here`]), its backend selected with
@@ -2138,11 +2117,13 @@ fn store_to_record_with(
 /// it is the fenced store where a gate set one ([`fenced_store`]), else the `.rigger/` at the
 /// project root, which `rigger init` or `rigger setup` made there; where the root holds none it
 /// refuses, naming the root and `rigger setup`, so a writer never makes a store in the directory it
-/// runs in below the root.
+/// runs in below the root. `if_moved` is what the command does where the record moved ([`IfMoved`]): one
+/// that records on it (`run`, `critique`, `canary`) is refused.
 fn store_to_write_with(
     site: &Site,
     flag_store: Option<StoreKind>,
     flag_conn: Option<&str>,
+    if_moved: IfMoved,
 ) -> Result<(StoreLocation, StoreSelection), Box<dyn std::error::Error>> {
     let here = site.located()?;
     let root = site.project_root()?;
@@ -2165,6 +2146,7 @@ fn store_to_write_with(
     };
     let selection = store_selection_in(site, flag_store, flag_conn)?;
     let loc = loc.on_its_record(&config_rigger_dir(site)?, &selection)?;
+    if_moved.meet(&loc, &selection)?;
     Ok((loc, selection))
 }
 
@@ -2173,15 +2155,11 @@ fn store_to_write_with(
 /// site's project root ([`Site::project_root`]), whose absent log a reader reads as the empty one
 /// it is. Below a root that holds no `.rigger/` at all it refuses as [`require_store_dir_in`]
 /// does, naming `rigger setup` at the root; it never reads a store in the directory it runs in. One
-/// whose record moved is said to have ([`say_if_moved`]).
+/// whose record moved is said to have ([`IfMoved::Say`]).
 fn store_to_read_in(
     site: &Site,
 ) -> Result<(StoreLocation, StoreSelection), Box<dyn std::error::Error>> {
-    let found = require_store_dir_in(site);
-    if let Ok((loc, selection)) = &found {
-        say_if_moved(loc, selection);
-    }
-    match found {
+    match require_store_dir_in(site, IfMoved::Say) {
         Err(e) => match e
             .downcast_ref::<NoStoreFound>()
             .and_then(|n| n.root_store.clone())
@@ -2202,11 +2180,12 @@ fn store_to_read_in(
 /// the cwd ([`Site::here`]), or `None` where the project is set up and no run has written its log
 /// yet: the root's `.rigger/` exists ([`NoStoreFound::root_store`]) and holds no `events.db`, so
 /// the report says no run is recorded. Where no `.rigger/` exists at the root either it refuses as
-/// [`require_store_dir_in`] does, naming the wrong directory or `rigger setup`. Its caller says of a
-/// record that moved that it did, a watch once and not at each poll.
-fn store_to_report() -> Result<Option<(StoreLocation, StoreSelection)>, Box<dyn std::error::Error>>
-{
-    match require_store_dir_in(&Site::here()) {
+/// [`require_store_dir_in`] does, naming the wrong directory or `rigger setup`. `if_moved` is what the
+/// report does where the record moved ([`IfMoved`]): a watch says so itself, once and not at each poll.
+fn store_to_report(
+    if_moved: IfMoved,
+) -> Result<Option<(StoreLocation, StoreSelection)>, Box<dyn std::error::Error>> {
+    match require_store_dir(if_moved) {
         Err(e) => match e.downcast_ref::<NoStoreFound>() {
             Some(NoStoreFound {
                 root_store: Some(dir),
@@ -2297,7 +2276,7 @@ fn session_run_id(
 
 /// `act`, which reads, over this project's run store: the `events.db` log of the store
 /// [`require_store_dir`] resolves, scoped by that store's identity, handed with the location and
-/// selection it was resolved at, and said to have moved where it did ([`say_if_moved`]). The store
+/// selection it was resolved at, and said to have moved where it did ([`IfMoved::Say`]). The store
 /// borrows its backend, so it is handed to `act` rather than returned.
 fn over_the_run_store<T>(
     act: impl FnOnce(
@@ -2306,8 +2285,7 @@ fn over_the_run_store<T>(
         &dyn EventStore,
     ) -> Result<T, Box<dyn std::error::Error>>,
 ) -> Result<T, Box<dyn std::error::Error>> {
-    let (loc, selection) = require_store_dir()?;
-    say_if_moved(&loc, &selection);
+    let (loc, selection) = require_store_dir(IfMoved::Say)?;
     over_the_run_store_at(&loc, &selection, |store| act(&loc, &selection, store))
 }
 
@@ -2328,11 +2306,12 @@ fn over_the_run_store_at<T>(
     })
 }
 
-/// `act`, which records, over this project's run stream in the store [`store_to_record_on`] resolves,
-/// opened as [`over_the_run_store_at`] opens it, read through untouched and appended through a folding
+/// `act`, which records, over this project's run stream in the store [`require_store_dir`] resolves,
+/// refused where its record moved ([`IfMoved::Refuse`]), opened as [`over_the_run_store_at`] opens it,
+/// read through untouched and appended through a folding
 /// store, whose graph is opened only after the append (spec 101).
 fn on_the_run(act: impl FnOnce(&StoreLocation, &dyn EventStore) -> Res) -> Res {
-    let (loc, selection) = store_to_record_on()?;
+    let (loc, selection) = require_store_dir(IfMoved::Refuse)?;
     over_the_run_store_at(&loc, &selection, |store| {
         let graph = || loc.graph(&selection);
         let folding = rigger::ingest::FoldingStore::new(store, Some(graph), &stderr_line);
@@ -10945,8 +10924,8 @@ mod tests {
         // WITHOUT the fence: a real courier from inside the worktree walks up and binds
         // the repo's LIVE store - today's sanctioned behavior for a deliberate agent
         // command (spec 05), reconfirmed here as the baseline the fence must override.
-        let (unfenced_loc, _unfenced_sel) =
-            require_store_dir().expect("an unfenced courier must resolve the live store above it");
+        let (unfenced_loc, _unfenced_sel) = require_store_dir(IfMoved::Leave)
+            .expect("an unfenced courier must resolve the live store above it");
         assert_eq!(
             unfenced_loc.dir,
             root.join(RIGGER_DIR),
@@ -10958,8 +10937,8 @@ mod tests {
         let fence = tempfile::tempdir().unwrap();
         let fence_rigger = fence.path().join(RIGGER_DIR);
         std::env::set_var(STORE_FENCE_ENV, &fence_rigger);
-        let (fenced_loc, fenced_sel) =
-            require_store_dir().expect("a fenced courier must resolve the pinned scratch dir");
+        let (fenced_loc, fenced_sel) = require_store_dir(IfMoved::Leave)
+            .expect("a fenced courier must resolve the pinned scratch dir");
         std::env::remove_var(STORE_FENCE_ENV);
         assert_eq!(
             fenced_loc.dir, fence_rigger,
@@ -10995,7 +10974,8 @@ mod tests {
         plant_store(root);
         std::env::set_current_dir(root).unwrap();
 
-        let (loc, _sel) = require_store_dir().expect("a plain store must resolve normally");
+        let (loc, _sel) =
+            require_store_dir(IfMoved::Leave).expect("a plain store must resolve normally");
         assert_eq!(loc.dir, root.join(RIGGER_DIR));
     }
 

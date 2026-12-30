@@ -52,6 +52,16 @@ pub enum ExpectedRevision {
 }
 
 impl ExpectedRevision {
+    /// The expectation of an append pinned to `last`: the stream still ends there, or, at
+    /// [`NO_STREAM`], still does not exist.
+    pub fn after(last: Revision) -> Self {
+        if last == NO_STREAM {
+            ExpectedRevision::NoStream
+        } else {
+            ExpectedRevision::Exact(last)
+        }
+    }
+
     /// Whether this expectation admits an append to a stream whose last revision is `last`
     /// ([`NO_STREAM`] for a stream that does not exist) - the one reading of an expectation every
     /// backend checks before it writes.

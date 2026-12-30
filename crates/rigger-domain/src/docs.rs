@@ -1266,8 +1266,8 @@ fn render_reset_store_skill(_ctx: &DocsContext) -> String {
              records there from then on; the two local files stand as they were. The log's file \
              takes no more records once it has moved, nor any the server does not get while it \
              moves: a command that would record on it, from any clone, is refused, saying the \
-             record has moved and where, and one that reads it answers from it and says the same. \
-             It refuses, \
+             record has moved and where, and one that reads it answers from it and says the same \
+             on stderr, `rigger mcp` and `rigger dash` once, as they start. It refuses, \
              changing nothing, while a driver is alive on the record, and where the server holds \
              records of this project that are not the start of this one. Stopped partway, run it \
              again: it copies only what is missing. Then run `rigger setup`, which rebuilds \

@@ -40,26 +40,17 @@ CREATE INDEX IF NOT EXISTS idx_events_stream ON events(stream);
 CREATE INDEX IF NOT EXISTS idx_events_stream_type ON events(stream, type, position);
 ";
 
-/// What every command that meets the file of a record that moved onto `server` says of it: the refusal
-/// of an append there ([`Store::moved_onto`]), and what a command says that refuses or answers before it.
-pub fn moved_away(server: &str) -> String {
-    format!(
-        "this local record has moved onto {server} and takes no more records: run `rigger reset \
-         --onto <connection string>` in this clone, naming that server, to record there"
-    )
-}
-
 /// The mark of a file whose record moved onto `server`: the one row that names it, and the trigger that
-/// refuses each event with [`moved_away`]'s words, whichever process appends it, one that opened the
-/// file before the mark or one built before there was a mark included.
-fn moved_mark_sql(server: &str) -> String {
+/// refuses each event with the words `refusal`, whichever process appends it, one that opened the file
+/// before the mark or one built before there was a mark included.
+fn moved_mark_sql(server: &str, refusal: &str) -> String {
     format!(
         "CREATE TABLE moved (server TEXT NOT NULL);
          INSERT INTO moved VALUES ({});
          CREATE TRIGGER moved_takes_no_record BEFORE INSERT ON events
          BEGIN SELECT RAISE(ABORT, {}); END;",
         single_quoted(server, SQL_ESCAPED_QUOTE),
-        single_quoted(&moved_away(server), SQL_ESCAPED_QUOTE)
+        single_quoted(refusal, SQL_ESCAPED_QUOTE)
     )
 }
 
@@ -447,7 +438,9 @@ impl Store {
 
     /// Hold this store's file for a move of its record (spec 217): until [`Store::moved_onto`], or until
     /// this store is dropped, which leaves the file as it was, no other connection writes to it. Each
-    /// still reads it, and so does this one.
+    /// still reads it, and so does this one, but for the reads made in a transaction of their own
+    /// ([`EventStore::read_stream_batched`], [`Store::read_live_selection`]): the hold is one, and no
+    /// other opens inside it.
     pub fn hold_for_a_move(&self) -> Result<(), Error> {
         let conn = self.conn.lock().unwrap();
         conn.execute_batch("BEGIN IMMEDIATE").map_err(be)
@@ -455,12 +448,18 @@ impl Store {
 
     /// Mark the file held by [`Store::hold_for_a_move`], whose whole record is on `server` now, as one
     /// that takes no more events ([`moved_mark_sql`]), and let go of it, in one commit: what waited to
-    /// write to it is refused. A file marked before keeps its mark. No event of it changes.
-    pub fn moved_onto(&self, server: &str) -> Result<(), Error> {
+    /// write to it is refused, with the words `refusal`. A file marked before keeps its mark. No event of
+    /// it changes. A file that is not held is refused, and left as it is.
+    pub fn moved_onto(&self, server: &str, refusal: &str) -> Result<(), Error> {
         let marked = self.moved_to()?.is_some();
         let conn = self.conn.lock().unwrap();
+        if conn.is_autocommit() {
+            let unheld = "a file is marked as moved only while it is held for the move";
+            return Err(Error::Backend(unheld.into()));
+        }
         if !marked {
-            conn.execute_batch(&moved_mark_sql(server)).map_err(be)?;
+            let mark = moved_mark_sql(server, refusal);
+            conn.execute_batch(&mark).map_err(be)?;
         }
         conn.execute_batch("COMMIT").map_err(be)
     }
@@ -1720,7 +1719,8 @@ mod tests {
         use crate::test_support::ev;
         // Quoted, as a name in SQL must be.
         const SERVER: &str = "kurrentdb://o'brien:2113";
-        let refused = format!("event store: {}", moved_away(SERVER));
+        const REFUSAL: &str = "o'brien's has it";
+        let refused = format!("event store: {REFUSAL}");
         for marked in [true, false] {
             let dir = tempfile::tempdir().unwrap();
             let path = dir.path().join("events.db");
@@ -1748,7 +1748,7 @@ mod tests {
                 );
                 assert_eq!(moving.moved_to().unwrap(), None);
                 match marked {
-                    true => moving.moved_onto(SERVER).unwrap(),
+                    true => moving.moved_onto(SERVER, REFUSAL).unwrap(),
                     false => drop(moving),
                 }
                 waiting.join().unwrap()
@@ -1773,12 +1773,31 @@ mod tests {
             );
             // A move run again on the marked file ends as the first did, and leaves its mark.
             since.hold_for_a_move().unwrap();
-            since.moved_onto(SERVER).unwrap();
+            since.moved_onto(SERVER, "another").unwrap();
             assert_eq!(
                 (append(&writer, "A3"), writer.moved_to().unwrap()),
                 (Err(refused.clone()), Some(SERVER.to_string()))
             );
         }
+    }
+
+    /// ONLY A HELD FILE IS MARKED: given a file no move holds, when it is told that its record moved, then
+    /// it is refused, carries no mark and goes on taking events.
+    #[test]
+    fn a_file_that_is_not_held_is_not_marked_as_moved() {
+        use crate::test_support::ev;
+        let store = Store::open(":memory:").unwrap();
+        let refused = store.moved_onto("kurrentdb://h:2113", "moved");
+        assert_eq!(
+            refused.map_err(|e| e.to_string()),
+            Err(
+                "event store: a file is marked as moved only while it is held for the move"
+                    .to_string()
+            )
+        );
+        assert_eq!(store.moved_to().unwrap(), None);
+        let appended = store.append("a", ExpectedRevision::Any, &[ev("A0", "{}")]);
+        assert_eq!(appended.map(drop).map_err(|e| e.to_string()), Ok(()));
     }
 
     /// THE HEAD (spec 124): the embedded log's head is the newest position its `AUTOINCREMENT`
