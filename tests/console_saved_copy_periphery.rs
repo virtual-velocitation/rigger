@@ -7,24 +7,24 @@
 
 use crate::common;
 use crate::console_page::{
-    dash_over, drive_page, drive_this_page, json_at, over_the_palette, run_of, WHEN,
+    assert_whole_in_itself, copy_in, dash_over, drive_page, drive_this_page, file_in, json_at, now,
+    over_the_palette, run_of, MARKED_WORDS, WHEN,
 };
 
 use common::cli::{seed_run_events, temp_project};
 use common::fixtures::{ev, ev_at, init_repo, subdirectory_of};
 use common::git::relocated_worktree;
 use common::served::{
-    get_raw_reading_run, header_value, http_probe, raw_answer, served_console_body, serving_run,
-    split_response, PROJECT,
+    get_raw_reading_run, http_probe, raw_answer, served_console_body, serving_run, split_response,
+    PROJECT,
 };
 use rigger::eventstore::Event;
 use rigger::run::list::Archive;
 use rigger::run::opened::feed::{LINES, SAID};
 use rigger::run::opened::OpenedRun;
-use serde::Deserialize;
 use serde_json::{json, Value};
 use std::sync::{mpsc, Mutex};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::Duration;
 
 /// The route that makes the file of the run its `id` names.
 const FILE: &str = "/api/console/run/file";
@@ -41,23 +41,6 @@ const ANSWERS: [&str; 4] = [
 const ID: &str = "r 2/é&id=r1";
 const ID_ASKED: &str = "r%202%2F%C3%A9%26id%3Dr1";
 
-/// What the page `page` holds of a saved run: `null` for the served one.
-fn copy_in(page: &str) -> Value {
-    let (_, held) = page.split_once("var COPY = ").expect("the page says it");
-    // The value ends where the script goes on.
-    Value::deserialize(&mut serde_json::Deserializer::from_str(held)).unwrap()
-}
-
-/// The page the raw answer `raw` hands over, as an HTML page whose length its headers say.
-fn file_in(raw: &[u8]) -> &str {
-    let (headers, body) = split_response(raw);
-    let length = body.len().to_string();
-    let said = ["Content-Type", "Content-Length"].map(|name| header_value(headers, name));
-    assert_eq!(headers.lines().next(), Some("HTTP/1.1 200 OK"));
-    assert_eq!(said, [Some("text/html; charset=utf-8"), Some(&length[..])]);
-    std::str::from_utf8(body).unwrap()
-}
-
 /// The file the dash makes of `run`, asked for as the run [`ID`].
 fn file_of(run: OpenedRun) -> String {
     let raw = get_raw_reading_run(&format!("{FILE}?id={ID_ASKED}"), move |id| {
@@ -65,11 +48,6 @@ fn file_of(run: OpenedRun) -> String {
         Ok(Some(run.clone()))
     });
     file_in(&raw).to_string()
-}
-
-fn now() -> u64 {
-    let since = SystemTime::now().duration_since(UNIX_EPOCH).unwrap();
-    since.as_secs()
 }
 
 /// GIVEN a project of two runs, WHEN its dash is asked to save each, THEN the answer is one page
@@ -193,12 +171,9 @@ fn a_copy_names_a_projects_folder_whose_name_is_not_utf8() {
     assert_eq!(copy["project"], "owning-\u{fffd}-root");
 }
 
-/// What a saved record says: more than a line of the feed shows, on two lines, with markup that
-/// would end the script that holds it, a path and a credential.
+/// What a saved record says: [`MARKED_WORDS`], and more than a line of the feed shows.
 fn long_words() -> String {
-    let start =
-        "a </script><b>bold</b> & /home/mia/work postgres://mia:hunter2@db/x\n__CONSOLE_VIEWS__ ";
-    format!("{start}{}", "w".repeat(SAID))
+    format!("{MARKED_WORDS} {}", "w".repeat(SAID))
 }
 
 /// A run with one piece landed, a record of [`long_words`] and as many decisions as fill a part of
@@ -554,24 +529,7 @@ fn a_copy_draws_no_place_the_page_fills_from_the_live_record() {
 fn a_saved_run_names_nothing_outside_its_file() {
     let run = run_of(vec![ev("RunStarted", "{}")], Archive::Read, true);
     let file = file_of(run);
-    let faces = |page: &str, from: &str| page.matches(&format!("src:url(\"{from}")).count();
-    let counts = |page: &str| {
-        [
-            faces(page, ""),
-            faces(page, "data:font/woff2;base64,d09GMg"),
-        ]
-    };
-    assert_eq!(counts(&served_console_body()), [8, 0]);
-    assert_eq!(counts(&file), [8, 8], "every face opens as a woff2 does");
-    let core = copy_in(&file)["core"].as_str().unwrap().to_string();
-    assert_eq!(
-        &core[..10],
-        "AGFzbQEAAA",
-        "the core opens as a wasm module does"
-    );
-    for outside in ["http://", "https://", "@import", "<link", " src="] {
-        assert!(!file.contains(outside), "{outside}");
-    }
+    assert_whole_in_itself(&file);
 }
 
 /// WHAT A COPY SAYS OF ITSELF IS SAID IN ONE WAY: each of these sentences is spelled once in the page,

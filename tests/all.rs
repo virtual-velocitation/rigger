@@ -101,6 +101,7 @@ mod console_run_opens_periphery;
 mod console_run_story_periphery;
 mod console_runs_list_periphery;
 mod console_saved_copy_periphery;
+mod console_saved_understanding_periphery;
 mod console_shell_periphery;
 mod console_status_periphery;
 mod console_system_line_periphery;

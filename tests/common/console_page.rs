@@ -5,16 +5,20 @@
 use crate::common::cli::rigger_command;
 use crate::common::fixtures::at;
 use crate::common::served::{
-    body_of, http_probe, node_harness_claims_on, page_blocks, served_console_body, started_dash,
-    EPHEMERAL_DASH,
+    body_of, header_value, http_probe, node_harness_claims_on, page_blocks, served_console_body,
+    split_response, started_dash, EPHEMERAL_DASH,
 };
 use crate::vm_harness::vm_harness;
-use rigger::dash::ReapedChild;
+use rigger::code_view::Compared;
+use rigger::composed::Label;
+use rigger::dash::{GraphLabel, ReapedChild};
 use rigger::eventstore::{Event, Position};
 use rigger::run::list::Archive;
 use rigger::run::opened::OpenedRun;
+use serde::Deserialize;
 use serde_json::{json, Value};
 use std::path::Path;
+use std::time::{SystemTime, UNIX_EPOCH};
 
 /// The built binary's dash over `root`, with the `host:port` it serves at.
 pub fn dash_over(root: &Path, state: &Path) -> (ReapedChild, String) {
@@ -27,6 +31,78 @@ pub fn dash_over(root: &Path, state: &Path) -> (ReapedChild, String) {
 pub fn json_at(served: &str, target: &str) -> Value {
     let answer = http_probe(served, target).expect("the dash answers");
     serde_json::from_str(body_of(&answer)).unwrap_or_else(|e| panic!("{e}: {answer}"))
+}
+
+/// What the page `page` holds as a saved copy: `null` for the served one.
+pub fn copy_in(page: &str) -> Value {
+    let (_, held) = page.split_once("var COPY = ").expect("the page says it");
+    // The value ends where the script goes on.
+    Value::deserialize(&mut serde_json::Deserializer::from_str(held)).unwrap()
+}
+
+/// The page the raw answer `raw` hands over, as an HTML page whose length its headers say.
+pub fn file_in(raw: &[u8]) -> &str {
+    let (headers, body) = split_response(raw);
+    let length = body.len().to_string();
+    let said = ["Content-Type", "Content-Length"].map(|name| header_value(headers, name));
+    assert_eq!(headers.lines().next(), Some("HTTP/1.1 200 OK"));
+    assert_eq!(said, [Some("text/html; charset=utf-8"), Some(&length[..])]);
+    std::str::from_utf8(body).unwrap()
+}
+
+/// This moment, in Unix seconds.
+pub fn now() -> u64 {
+    let since = SystemTime::now().duration_since(UNIX_EPOCH).unwrap();
+    since.as_secs()
+}
+
+/// THE FILE IS WHOLE IN ITSELF: each of the page's faces and its core stand inside the saved copy
+/// `file`, and it names nothing outside it to load, while the served page still asks the dash for them.
+pub fn assert_whole_in_itself(file: &str) {
+    let faces = |page: &str, from: &str| page.matches(&format!("src:url(\"{from}")).count();
+    let counts = |page: &str| {
+        [
+            faces(page, ""),
+            faces(page, "data:font/woff2;base64,d09GMg"),
+        ]
+    };
+    assert_eq!(counts(&served_console_body()), [8, 0]);
+    assert_eq!(counts(file), [8, 8], "every face opens as a woff2 does");
+    let core = copy_in(file)["core"].as_str().unwrap().to_string();
+    assert_eq!(
+        &core[..10],
+        "AGFzbQEAAA",
+        "the core opens as a wasm module does"
+    );
+    for outside in ["http://", "https://", "@import", "<link", " src="] {
+        assert!(!file.contains(outside), "{outside}");
+    }
+}
+
+/// Words a saved record says on two lines, with markup that would end the script that holds it, a
+/// path, a credential and a token the page itself is made from.
+pub const MARKED_WORDS: &str =
+    "a </script><b>bold</b> & /home/mia/work postgres://mia:hunter2@db/x\n__CONSOLE_VIEWS__";
+
+/// `text` as a request names it: every character that is no letter or digit escaped.
+pub fn escaped(text: &str) -> String {
+    (text.bytes())
+        .map(|b| match b.is_ascii_alphanumeric() {
+            true => char::from(b).to_string(),
+            false => format!("%{b:02X}"),
+        })
+        .collect()
+}
+
+/// The label of a read of `worktree` that `compared` says.
+pub fn read_label(compared: Compared, withheld: usize) -> GraphLabel {
+    GraphLabel::Read(Label {
+        describes: "abc".to_string(),
+        worktree: "the worktree".to_string(),
+        compared,
+        behind: None,
+        withheld,
+    })
 }
 
 /// 23:30 on 1 January 2026 UTC in Unix seconds, the next day in Tokyo: the time of every record of

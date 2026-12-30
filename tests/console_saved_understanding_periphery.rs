@@ -1,0 +1,591 @@
+//! Periphery tests for a project's understanding saved as one file (spec 306). The dash is asked for
+//! the file over a real project and over parts a test hands it: it holds what each part's own route
+//! answers, from one read of each, it is refused where a part cannot be read, and no other request
+//! waits while it is made. The file's own script is run under node, over the stand-in browser of
+//! `console_page` with nothing there to answer it, for what a person who opens it reads and where an
+//! address inside it leads.
+
+use crate::common;
+use crate::console_page::{
+    assert_whole_in_itself, copy_in, drive_this_page, escaped, file_in, now, read_label, run_of,
+    MARKED_WORDS, WHEN,
+};
+
+use common::fixtures::{
+    at, decision, ev_at, ev_value, kinded_def_node, node_with_attrs, one_community_graph,
+    open_obligation, ONE_COMMUNITY,
+};
+use common::served::{
+    log_of, memory_in, memory_of, raw_answer, serving_understanding, split_response, PROJECT,
+};
+use rigger::code_view::{Compared, Tests};
+use rigger::contextgraph::part::Standing;
+use rigger::contextgraph::{Graph, KIND_FILE, TYPE_LESSON_LEARNED};
+use rigger::dash::{GraphLabel, GraphRead, OwedView, RunsView};
+use rigger::eventstore::Event;
+use rigger::run::list::Archive;
+use rigger_domain::code_graph::LANG_ATTR;
+use serde_json::{json, Map, Value};
+use std::net::SocketAddr;
+use std::sync::{mpsc, Arc, Mutex};
+use std::time::Duration;
+
+/// The route that makes the file.
+const FILE: &str = "/api/console/understanding/file";
+
+/// The routes whose answers the file holds; a record's takes its id after it.
+const SYSTEM: &str = "/api/console/system";
+const GROUPS: &str = "/api/console/groups?lens=code&tests=exclude";
+const MEMORY: &str = "/api/console/memory";
+const HISTORICAL: &str = "/api/console/memory?historical=yes";
+const RUNS: &str = "/api/console/runs";
+const OWED: &str = "/api/console/owed";
+const RECORD: &str = "/api/console/memory/record?id=";
+
+/// A record's id that must be escaped to stand in a request and in an address.
+const ODD: &str = "d/1 %2F?<b>&at=2#x";
+
+/// How many records the memory of these tests holds in force: one more than its list first shows.
+const IN_FORCE: usize = 101;
+
+/// The memory of these tests, the oldest first: one decision that [`ODD`] replaced, the rest in force,
+/// and one lesson of no id.
+fn records() -> Vec<Event> {
+    let ruling = |n: usize| {
+        let id = format!("d-{n}");
+        let governs: &[&str] = if n == 1 { &["src/a.rs"] } else { &[] };
+        decision(json!({"id": id, "summary": format!("{id} is so"), "governs": governs}))
+    };
+    let mut records: Vec<Event> = (0..=IN_FORCE - 2).map(ruling).collect();
+    records.push(ev_value(
+        TYPE_LESSON_LEARNED,
+        json!({"id": "", "summary": "of no id"}),
+    ));
+    records.push(decision(
+        json!({"id": ODD, "summary": MARKED_WORDS, "supersedes": "d-0",
+        "governs": ["src/a.rs:3", "d-1", "src/gone.rs"]}),
+    ));
+    records
+}
+
+/// Each of [`records`] by its id and its summary, the newest first.
+fn told_newest_first() -> Vec<(String, String)> {
+    let rulings = (0..=IN_FORCE - 2)
+        .rev()
+        .map(|n| (format!("d-{n}"), format!("d-{n} is so")));
+    [(ODD, MARKED_WORDS), ("", "of no id")]
+        .map(|(id, summary)| (id.to_string(), summary.to_string()))
+        .into_iter()
+        .chain(rulings)
+        .collect()
+}
+
+/// What the dash of these tests reads of each part, or why it cannot.
+#[derive(Clone)]
+struct Reads {
+    graph: GraphLabel,
+    runs: Result<Archive, String>,
+    owed: Result<(), String>,
+    memory: Result<(), String>,
+    places: Result<(), String>,
+}
+
+/// Every part read.
+fn whole() -> Reads {
+    Reads {
+        graph: read_label(Compared::Overlaid(0), 0),
+        runs: Ok(Archive::Read),
+        owed: Ok(()),
+        memory: Ok(()),
+        places: Ok(()),
+    }
+}
+
+/// The address of a dash over `reads`, and each read made of a part so far.
+fn serving(reads: Reads) -> (SocketAddr, Arc<Mutex<Vec<String>>>) {
+    let made = Arc::new(Mutex::new(Vec::new()));
+    let note = |part: &'static str| {
+        let made = Arc::clone(&made);
+        move |of: &str| made.lock().unwrap().push(format!("{part}{of}"))
+    };
+    let (graph, runs, owed) = (note("graph"), note("runs"), note("owed"));
+    let (memory, places) = (note("memory"), note("places "));
+    let Reads {
+        graph: label,
+        runs: archive,
+        owed: due,
+        memory: kept,
+        places: stand,
+    } = reads;
+    // Recorded once, so each read of it tells the same times.
+    let log = Mutex::new(log_of(&records()));
+    let addr = serving_understanding(
+        move |instance, tests, resolution| {
+            assert_eq!((instance, tests, resolution), (None, Tests::Exclude, 1.0));
+            graph("");
+            let of = |name: &str| node_with_attrs(name, KIND_FILE, &[(LANG_ATTR, "rust")]);
+            let parts = ["src/a.rs::f", "src/b.rs::g"].map(|id| kinded_def_node(id, "function"));
+            let mut read = one_community_graph(ONE_COMMUNITY, parts.to_vec());
+            read.nodes.extend([of("src/a.rs"), of("src/b.rs")]);
+            GraphRead {
+                graph: read,
+                tests_hidden: 4,
+                withheld: Graph::default(),
+                label: Some(label.clone()),
+            }
+        },
+        move || {
+            runs("");
+            let events = vec![
+                ev_at(
+                    0,
+                    "RunStarted",
+                    json!({"run": "r/1", "spec": "specs/1-a.md"}),
+                ),
+                ev_at(0, "DagRecorded", json!({"units": ["u1"]})),
+                ev_at(0, "UnitStarted", json!({"id": "u1"})),
+                ev_at(0, "UnitIntegrated", json!({"id": "u1"})),
+            ];
+            let events = run_of(events, Archive::Read, true).events;
+            archive
+                .clone()
+                .map(|archive| RunsView::of(&events, archive))
+        },
+        move || {
+            owed("");
+            let open = || vec![open_obligation("o-1", "due", "lead", 3661)];
+            (due.clone()).map(|()| OwedView::of(open(), 0, at(WHEN), None, "the bound".to_string()))
+        },
+        move || {
+            memory("");
+            kept.clone().map(|()| memory_in(&log.lock().unwrap()))
+        },
+        move |ids| {
+            places(&ids.join(" "));
+            let standing = |id: &String| match id.as_str() {
+                "src/gone.rs" => Standing::Gone,
+                _ => Standing::Part,
+            };
+            stand.clone().map(|()| ids.iter().map(standing).collect())
+        },
+    );
+    (addr, made)
+}
+
+/// The file a dash over `reads` makes.
+fn file_of(reads: Reads) -> String {
+    file_in(&raw_answer(serving(reads).0, FILE)).to_string()
+}
+
+/// The JSON the dash at `addr` answers `target` with.
+fn answer(addr: SocketAddr, target: &str) -> Value {
+    let raw = raw_answer(addr, target);
+    let (headers, body) = split_response(&raw);
+    assert_eq!(headers.lines().next(), Some("HTTP/1.1 200 OK"), "{target}");
+    serde_json::from_slice(body).unwrap()
+}
+
+/// What `ask` answers of every part the file holds, each under the address the file holds it by: the
+/// two lists of the memory whole, and every record the longer one lists.
+fn every_answer(ask: impl Fn(&str) -> Value) -> Map<String, Value> {
+    let mut held = Map::new();
+    for (address, target) in [
+        (SYSTEM, SYSTEM.to_string()),
+        (GROUPS, GROUPS.to_string()),
+        (MEMORY, format!("{MEMORY}?shown=1000")),
+        (HISTORICAL, format!("{HISTORICAL}&shown=1000")),
+        (RUNS, RUNS.to_string()),
+        (OWED, OWED.to_string()),
+    ] {
+        held.insert(address.to_string(), ask(&target));
+    }
+    for row in held[HISTORICAL]["records"].as_array().unwrap().clone() {
+        let id = row["id"].as_str().unwrap();
+        held.insert(
+            format!("{RECORD}{id}"),
+            ask(&format!("{RECORD}{}", escaped(id))),
+        );
+    }
+    held
+}
+
+/// GIVEN a memory longer than its list first shows, WHEN the dash is asked for the project's
+/// understanding, THEN the answer is one page whose length is said, of the project and of this moment
+/// and of no run, that holds just what each part's own route answers, each list of the memory whole and
+/// the page of every record of it; and each part was read once for it, the places of all its records
+/// together.
+#[test]
+fn the_file_holds_what_each_parts_route_answers_from_one_read_of_each() {
+    let (addr, made) = serving(whole());
+    let before = now();
+    let raw = raw_answer(addr, FILE);
+    let copy = copy_in(file_in(&raw));
+    let mut made = made.lock().unwrap().clone();
+    made.sort();
+    let once = [
+        "graph",
+        "memory",
+        "owed",
+        "places src/a.rs src/gone.rs",
+        "runs",
+    ];
+    assert_eq!(made, once, "each part is read once");
+    let saved = copy["saved"].as_u64().unwrap();
+    assert!((before..=now()).contains(&saved), "{saved}");
+    assert_eq!(
+        json!([copy["project"], copy["run"]]),
+        json!([PROJECT, null])
+    );
+
+    let held = every_answer(|target| answer(addr, target));
+    assert_eq!(held.len(), 6 + IN_FORCE + 1);
+    let listed = |of: &str| held[of]["records"].as_array().unwrap().len();
+    assert_eq!(
+        [listed(MEMORY), listed(HISTORICAL)],
+        [IN_FORCE, IN_FORCE + 1]
+    );
+    assert_eq!(copy["answers"], Value::Object(held));
+}
+
+/// WHAT CANNOT BE READ IS NOT SAVED: with any one part unread, or no telling where the places its
+/// records name stand, the answer says why, in the words that part's own route has for it, and hands
+/// over no page.
+#[test]
+fn an_understanding_with_a_part_that_cannot_be_read_makes_no_file() {
+    let why = || Err("no <b>way</b>".to_string());
+    let store = "dash: reading the store failed: no <b>way</b>";
+    let unread = GraphLabel::Unread("no graph has been built at x".to_string());
+    // (what is read, why it is refused)
+    let cases = [
+        (
+            Reads {
+                graph: unread,
+                ..whole()
+            },
+            "no graph has been built at x",
+        ),
+        (
+            Reads {
+                runs: why().map(|()| Archive::Read),
+                ..whole()
+            },
+            store,
+        ),
+        (
+            Reads {
+                owed: why(),
+                ..whole()
+            },
+            store,
+        ),
+        (
+            Reads {
+                memory: why(),
+                ..whole()
+            },
+            store,
+        ),
+        (
+            Reads {
+                places: why(),
+                ..whole()
+            },
+            "no <b>way</b>",
+        ),
+    ];
+    for (reads, said) in cases {
+        let raw = raw_answer(serving(reads).0, FILE);
+        let (headers, body) = split_response(&raw);
+        let status = "HTTP/1.1 500 Internal Server Error";
+        assert_eq!(
+            (headers.lines().next(), std::str::from_utf8(body).unwrap()),
+            (Some(status), said)
+        );
+    }
+}
+
+/// WHAT IS AN ANSWER IS SAVED THOUGH IT TELLS OF SOMETHING UNREAD: the code withheld is held as each
+/// route says it, and an archive of earlier runs that could not be read is held as that, without the
+/// reason, which says where the project is on this machine, and reads well without it.
+#[test]
+fn withheld_code_and_an_unreadable_archive_are_held_as_such() {
+    let withheld = Reads {
+        graph: read_label(Compared::Uncomparable, 3),
+        ..whole()
+    };
+    let (addr, _) = serving(withheld);
+    let copy = copy_in(file_in(&raw_answer(addr, FILE)));
+    for part in [SYSTEM, GROUPS] {
+        assert_eq!(copy["answers"][part], answer(addr, part), "{part}");
+    }
+    let said = "describes abc; the worktree cannot be compared; 3 withheld";
+    assert_eq!(copy["answers"][GROUPS]["code_withheld"], said);
+
+    let reason = "/home/mia/other/episodes.db is no database".to_string();
+    let file = file_of(Reads {
+        runs: Ok(Archive::Unreadable { reason }),
+        ..whole()
+    });
+    assert_eq!(
+        copy_in(&file)["answers"][RUNS]["archive"]["state"],
+        "unreadable"
+    );
+    assert!(!file.contains("/home/mia/other"), "where it is");
+    let drive = r##"
+        await settle();
+        same([note("runsArchive"), rows("runs").length],
+          ["The archive of earlier runs' plans could not be read.", 1], "what stands of it");
+        "##;
+    let claim = "a copy says an archive could not be read and not why";
+    drive_this_page(&file, "#/brief", "UTC", false, drive, claim);
+}
+
+/// THE DASHBOARD GOES ON ANSWERING WHILE THE FILE IS MADE: with the read of the memory behind it held
+/// up, a request made after it is answered, and the file is handed over once its read is done.
+#[test]
+fn the_dash_answers_others_while_it_makes_the_file() {
+    let (reading, begun) = mpsc::channel();
+    let (go_on, held) = mpsc::channel::<()>();
+    let held = Mutex::new(held);
+    let addr = serving_understanding(
+        |_, _, _| GraphRead::default(),
+        || Ok(RunsView::of(&[], Archive::Read)),
+        || Ok(OwedView::of(Vec::new(), 0, at(WHEN), None, String::new())),
+        move || {
+            reading.send(()).unwrap();
+            held.lock().unwrap().recv().unwrap();
+            Ok(memory_of(&[]))
+        },
+        common::served::places_unread,
+    );
+    let file = std::thread::spawn(move || raw_answer(addr, FILE));
+    (begun.recv_timeout(Duration::from_secs(10))).expect("the memory is read");
+    assert_eq!(answer(addr, RUNS)["runs"], json!([]));
+    go_on.send(()).unwrap();
+    assert_eq!(copy_in(file_in(&file.join().unwrap()))["project"], PROJECT);
+}
+
+/// GIVEN a project with code, runs, a memory and an obligation, WHEN its built dash is asked for its
+/// understanding before its graph is built, THEN it says why there is no file; WHEN the graph is built,
+/// THEN the file holds what that dash answers of each part, is of the project's folder by name, and
+/// opens on it with nothing to ask; and the page the dash serves holds no copy, before and after.
+#[cfg(feature = "symbols")]
+#[test]
+fn the_built_dash_makes_the_projects_understanding_into_one_file() {
+    use crate::console_page::{dash_over, json_at};
+    use common::cli::{
+        build_head, identified_git_project, rigger_file, seed_on_the_run, start_run,
+    };
+    use common::fixtures::{lens_finding, obligation, write_files};
+    use common::served::{body_of, http_probe};
+
+    let project = identified_git_project();
+    let root = project.path();
+    write_files(
+        root,
+        &[
+            ("src/a.rs", "pub fn f() {}\n"),
+            ("tests/t.rs", "#[test]\nfn t() {}\n"),
+        ],
+    );
+    start_run(root, "r1", "specs/1-a.md");
+    start_run(root, "r2", "specs/2-b.md");
+    let rules = json!({"id": ODD, "summary": MARKED_WORDS, "governs": ["src/a.rs::f", "notes"]});
+    let new = json!({"id": "new", "summary": "new", "supersedes": ODD});
+    for event in [
+        decision(rules),
+        lens_finding("f-1"),
+        decision(new),
+        decision(obligation("o-1", "due")),
+    ] {
+        seed_on_the_run(root, event);
+    }
+    if let Ok(graph) = rigger_file(root, "graph.db").canonicalize() {
+        std::fs::remove_file(graph).unwrap();
+    }
+    let state = tempfile::tempdir().unwrap();
+    let (_dash, served) = dash_over(root, state.path());
+    let page = http_probe(&served, "/console").unwrap();
+    assert_eq!(copy_in(&page), json!(null));
+    let refused = http_probe(&served, FILE).unwrap();
+    assert_eq!(
+        refused.lines().next(),
+        Some("HTTP/1.1 500 Internal Server Error")
+    );
+    assert!(
+        body_of(&refused).starts_with("no graph has been built at "),
+        "{refused}"
+    );
+
+    build_head(root);
+    let raw = http_probe(&served, FILE).unwrap();
+    let file = file_in(raw.as_bytes());
+    let mut copy = copy_in(file);
+    let mut held = every_answer(|target| json_at(&served, target));
+    // What is owed ages between the two reads of it.
+    for owed in [&mut copy["answers"][OWED], &mut held[OWED]] {
+        assert_eq!(owed["obligations"][0]["id"], "o-1");
+        owed["obligations"][0]["age"].take();
+        owed["as_of"].take();
+    }
+    assert_eq!(copy["answers"], Value::Object(held));
+    let folder = root.file_name().unwrap().to_str().unwrap();
+    assert_eq!(json!([copy["project"], copy["run"]]), json!([folder, null]));
+    let drive = format!(
+        r##"
+        await settle();
+        const over = document.getElementById("copyLine"), read = function(id){{ return texts(document.getElementById(id)); }};
+        same([over.hidden, over.textContent.split(", saved ")[0]],
+          [false, "A saved copy of the understanding of " + {folder:?}], "of which project");
+        same(read("systemLine")[0].split(". ")[1], "The graph holds 1 file, test files left out: rust 1", "the system");
+        location.hash = "#/map/memory/historical"; await settle();
+        same(read("memoryCount"), ["Records that fit, in force or historical: 3 of 3."], "the memory");
+        tab("brief"); await settle();
+        same([rows("runs").map(function(row){{ return row[0]; }}), rows("owed")[0][0]], [[["specs/2-b.md"], ["specs/1-a.md"]], ["due", "o-1"]], "the runs and what is owed");
+        same([fetched, source], [[], null], "nothing is asked");
+        "##
+    );
+    let claim = "a file the built dash made opens on its project's understanding";
+    drive_this_page(file, "", "UTC", false, &drive, claim);
+    let after = http_probe(&served, "/console").unwrap();
+    assert!(after == page, "the served page is as it was");
+}
+
+/// OPENED WITH NOTHING THERE TO ANSWER IT, whatever zone it is read in and however much later, the file
+/// shows the account of the system and the map as the Knowledge view first draws it, the memory with its
+/// records in force and then its historical ones too, every one of them listed, the page of each, the
+/// list of the runs and what is owed at the age it had; the other views say that they need the
+/// dashboard; over every view stands what the copy is, when it was saved, what kinds of content it holds
+/// and that nobody checked it; and nothing is asked of a server.
+#[test]
+fn a_saved_understanding_opens_with_nothing_to_ask() {
+    let file = file_of(whole());
+    assert_whole_in_itself(&file);
+    let copy = copy_in(&file);
+    let all = copy["answers"][HISTORICAL]["records"].as_array().unwrap();
+    let told: Vec<Value> = (told_newest_first().iter().zip(all))
+        .map(|((id, summary), row)| {
+            let kind = if id.is_empty() { "lesson" } else { "decision" };
+            json!({"kind": kind, "id": id, "summary": summary, "at": row["at"]})
+        })
+        .collect();
+    let drive = format!(
+        r##"
+        await settle();
+        const told = function(seconds){{ return new Date(seconds * 1000).toLocaleString(undefined,
+          {{ dateStyle: "medium", timeStyle: "short", timeZone: process.env.TZ }}); }};
+        const by = function(id){{ return document.getElementById(id); }}, read = function(id){{ return texts(by(id)); }};
+        const T = told({WHEN}), ODD = {odd}, TOLD = {told};
+        same([shownViews(), by("groups").hidden, by("groupsNow").hidden], [["map"], false, true], "it opens at the map, which is of no moment");
+        same(read("systemLine"), ["nobody has described this yet: not recorded. The graph holds 2 files, test files left out: rust 2. It describes abc. 0 parts withheld."], "the system");
+        same(read("groupsRead"), ["Each group is code that is closely linked together. It has the name of a part or a file with many links in it. The group is not that part or file, and the name does not say what the group is for.",
+          "1 group.", "Group", "Parts", "{ONE_COMMUNITY}", "2", "In no group: 0 parts.", "Links between groups", "No two groups are linked."], "the map");
+        same(read("groupsTests"), ["4 tests are left out."], "its tests");
+
+        const row = function(r){{ return [[r.kind], [r.id || "id: not recorded", r.summary].concat(r.id === "d-0" ? ["Historical: ", "superseded by " + ODD] : []),
+          [told(r.at)], ["run not recorded"]]; }};
+        const listed = function(){{ const table = by("memoryRead").kids[0]; return table.kids[1].kids.map(function(tr){{ return tr.kids.map(texts); }}); }};
+        by("groupsMemory").click(); await settle();
+        same([location.hash, read("memoryCount"), by("memoryMore").hidden], ["#/map/memory", ["Records in force that fit: {IN_FORCE} of {IN_FORCE}."], true], "the memory");
+        same(listed(), TOLD.slice(0, -1).map(row), "every record in force");
+        by("memoryHistorical").click(); await settle();
+        same([location.hash, read("memoryCount"), by("memoryMore").hidden],
+          ["#/map/memory/historical", ["Records that fit, in force or historical: {all} of {all}."], true], "with the historical ones");
+        same(listed(), TOLD.map(row), "every record");
+
+        for (const r of TOLD) {{
+          location.hash = "#/map/memory/record/" + r.id.replace(/[%?]/g, encodeURIComponent); await settle();
+          same([by("record").hidden, read("recordRead").slice(0, 6)],
+            [false, [r.id || "id: not recorded", r.summary, "Kind", r.kind, "Recorded", told(r.at)]], "the page of " + r.id);
+        }}
+        location.hash = "#/map/memory/record/" + ODD.replace(/[%?]/g, encodeURIComponent); await settle();
+        same(read("recordRead").slice(6), ["Run", "run not recorded", "Standing", "in force", "Replaces", "d-0", "Places it names", "src/a.rs:3", "d-1",
+          "src/gone.rs", ": not in the code today", "who recorded it: not recorded", "which agents were given this: not recorded",
+          "whether this is about the system or a note of its run: not recorded"], "all of one");
+
+        tab("brief"); await settle();
+        same([el("lists").hidden, el("open").hidden], [false, true], "no run is open");
+        same(rows("runs"), [[["specs/1-a.md"], [T], ["1 of 1 landed"]]], "the runs");
+        same(rows("owed"), [[["due", "o-1"], ["lead"], ["r"], ["c"], ["1 hour 1 minute"]]], "what is owed");
+        same(["owedBound", "owedNone", "runsToday", "runsArchive", "runsNone"].map(note), ["As of " + T + ": the bound", null, null, null, null], "around them");
+
+        const NAMES = {{ fleet: "Fleet", theater: "Theater", agents: "Agents", court: "Courtroom", plan: "Plan" }};
+        for (const view in NAMES) same(failures(view), ["The " + NAMES[view] + " view needs the dashboard."], "in " + view);
+        const over = "A saved copy of the understanding of {PROJECT}, saved " + told({saved}) + ". It holds the account of the system, the map of the code, every record of the memory, the list of runs and what is owed. Nobody has checked this for secrets.";
+        for (const view of Object.keys(NAMES).concat(["map", "brief"])) {{
+          tab(view); await settle();
+          same([shownViews(), saidBy(["copyLine"])], [[view], [over]], "over " + view);
+        }}
+        same(saidBy(["projsel", "runid", "dock", "health", "scrub"]), [null, null, null, null, null], "nothing over it is of another project or of now");
+        same([fetched, source], [[], null], "nothing is asked");
+        "##,
+        odd = json!(ODD),
+        told = json!(told),
+        all = IN_FORCE + 1,
+        saved = copy["saved"],
+    );
+    // A clock long past the day of saving.
+    let later = file.replacen(
+        "<script>",
+        "<script>Date.now = function () { return 4102444800000; };",
+        1,
+    );
+    for (page, tz) in [(&file, "Asia/Tokyo"), (&later, "America/New_York")] {
+        let claim = "a saved understanding opens whole with no server and no network";
+        drive_this_page(page, "", tz, false, &drive, claim);
+    }
+}
+
+/// WHERE AN ADDRESS INSIDE THE FILE LEADS, opened at or followed in the open file: the map's, the
+/// memory's, that of the memory with its historical records, a listed record's and the Briefing's open
+/// there as on the page, with nothing said to be missing; and a run, a part of the code and a record no
+/// memory holds are each named as not in this copy, a run's with the way back to the list.
+#[test]
+fn an_address_in_a_saved_understanding_opens_there_or_is_named_as_not_in_it() {
+    let file = file_of(whole());
+    let odd = format!(
+        "#/map/memory/record/{}",
+        ODD.replace('%', "%25").replace('?', "%3F")
+    );
+    let lacks = |what: &str| json!(format!("{what} is not in this copy."));
+    // (the address, the view it shows, what stands in that view, what is said of what it names)
+    let cases = [
+        ("", "map", "groups", Value::Null),
+        ("#/map", "map", "groups", Value::Null),
+        ("#/map/memory", "map", "memory", Value::Null),
+        ("#/map/memory/historical", "map", "memory", Value::Null),
+        (&odd, "map", "record", Value::Null),
+        ("#/map/memory/record/", "map", "record", Value::Null),
+        ("#/brief", "brief", "lists", Value::Null),
+        ("#/brief/r/1", "brief", "open", lacks("The run r/1")),
+        (
+            "#/map/src/a.rs::f",
+            "map",
+            "part",
+            lacks("The part of the code src/a.rs::f"),
+        ),
+        (
+            "#/map/memory/record/no/one",
+            "map",
+            "record",
+            lacks("The record no/one"),
+        ),
+    ];
+    for (address, view, stands, said) in cases {
+        for (how, opened) in [("opened at", address), ("sent to", "#/plan")] {
+            let drive = format!(
+                r##"
+                await settle(); location.hash = {address:?}; await settle();
+                const PLACES = {{ map: ["groups", "part", "memory", "record"], brief: ["lists", "open"] }};
+                const by = function(id){{ return document.getElementById(id); }};
+                same([shownViews(), PLACES[{view:?}].filter(function(id){{ return !by(id).hidden; }})], [[{view:?}], [{stands:?}]], "what shows");
+                same(saidBy(["addressView", "addressHeld", "addressMoment"]), [null, {said}, null], "what is said");
+                same([by("openBack").hidden, by("openHeading").kids.length], [false, 0], "the way back, and nothing of a run");
+                same([fetched, source], [[], null], "nothing is asked");
+                "##
+            );
+            let claim = format!("an understanding {how} {address:?} opens there or names it");
+            drive_this_page(&file, opened, "UTC", false, &drive, &claim);
+        }
+    }
+}
