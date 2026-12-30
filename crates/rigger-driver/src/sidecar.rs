@@ -4,7 +4,7 @@
 //! decisions.
 
 use std::cmp::Reverse;
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
@@ -18,7 +18,7 @@ use crate::run::{
     META_RUN_ID,
 };
 use crate::spawn::{review_step_of, spawn_role, unit_of, META_SPAWN};
-use rigger_domain::{obligations, questions, telling};
+use rigger_domain::{labels, messages, obligations, questions, telling};
 
 pub mod memory;
 
@@ -416,6 +416,20 @@ fn files_named(scope: &HashSet<&str>, refs: &[String]) -> usize {
         .len()
 }
 
+/// What the record `e` holds, naming the places `refs`, says it is about (spec 223): a message's
+/// labels; for any other record the files and the specs it names, and the run that recorded it.
+fn about_labels(e: &Event, refs: &[String]) -> Vec<labels::Label> {
+    if let Some(message) = messages::message(e) {
+        return message.about.into_iter().collect();
+    }
+    let new = |kind, value: &String| labels::Label::new(kind, value);
+    let run = e.meta.get(META_RUN_ID);
+    let files = refs.iter().map(|f| new(labels::Kind::File, f));
+    let specs = refs.iter().filter_map(|f| labels::Label::of_named_spec(f));
+    let run = run.map(|run| new(labels::Kind::Run, run));
+    files.chain(specs).chain(run).collect()
+}
+
 /// One peer record of any kind, as [`Sidecar::ranked`] and [`Sidecar::memory`] hand it back: what a
 /// reader needs to name it on one line and read the whole of it by id.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -510,8 +524,8 @@ struct Rank {
     /// unless a run live beside it recorded it ([`Sidecar::beside`]); a lesson ranks as this run's record does, whichever run recorded it, and a read
     /// holding no `RunStarted` ranks no record here.
     earlier_run: bool,
-    /// A record naming more of the passed files ranks higher.
-    files_named: Reverse<usize>,
+    /// A record meeting more of the labels and files asked for ranks higher.
+    met: Reverse<usize>,
     /// The newer record ranks higher.
     at: Reverse<usize>,
 }
@@ -662,15 +676,18 @@ impl Sidecar {
             .collect()
     }
 
-    /// Every decision, lesson and finding scoped to `files` as [`Self::peers_for`] scopes them,
+    /// Every decision, lesson and finding that meets one of `asked` ([`labels::Label::meets`]), each
+    /// argument a label or a file ([`labels::Label::asked`]) and what a record is about read by
+    /// [`about_labels`]; every record when `asked` is empty. Nothing a clone listens to is read. They come
     /// ranked best first for the spawn `caller` (`None` when the caller is no spawn): ceremony
     /// last ([`is_ceremony`], and every finding marked as a sign-off), then the caller's own unit's
     /// records first, then LIVE records before HISTORICAL ones ([`Label`]), then this run's records,
     /// those of the runs live beside it ([`Self::beside`]) and every lesson before a decision or finding
-    /// of an earlier run, then those naming more of `files`, then the newest. A reader that keeps a prefix of this
+    /// of an earlier run, then those meeting more of `asked`, then the newest. A reader that keeps a prefix of this
     /// list keeps the most relevant records.
-    pub fn ranked(&self, files: &[String], caller: Option<&str>) -> Vec<RankedPeer> {
-        let scope: HashSet<&str> = files.iter().map(|f| referenced_id(f)).collect();
+    pub fn ranked(&self, asked: &[String], caller: Option<&str>) -> Vec<RankedPeer> {
+        let scope: BTreeSet<labels::Label> =
+            asked.iter().map(|a| labels::Label::asked(a)).collect();
         let context = RankContext {
             scope,
             unit: caller.and_then(unit_of),
@@ -690,8 +707,10 @@ impl Sidecar {
             let Some(record) = T::decode(e) else {
                 continue;
             };
-            let named = files_named(&context.scope, (T::SCOPE)(&record));
-            if !context.scope.is_empty() && named == 0 {
+            let about = about_labels(e, (T::SCOPE)(&record));
+            let meets = |asked: &&labels::Label| about.iter().any(|label| label.meets(asked));
+            let met = context.scope.iter().filter(meets).count();
+            if !context.scope.is_empty() && met == 0 {
                 continue;
             }
             let peer = self.peer(&record, e);
@@ -704,7 +723,7 @@ impl Sidecar {
                 other_unit: !own,
                 historical: matches!(peer.label, Label::Historical(_)),
                 earlier_run: T::RANKED_BY_RUN && self.evidence.of_an_earlier_run(e),
-                files_named: Reverse(named),
+                met: Reverse(met),
                 at: Reverse(at),
             };
             ranked.push((rank, peer));
@@ -799,10 +818,10 @@ fn record_site<T: Peer>(e: &Event, id: &str) -> Option<contextgraph::EntitySite>
     })
 }
 
-/// What [`Sidecar::ranked`] ranks every record against: the passed files and the calling
-/// spawn's unit.
+/// What [`Sidecar::ranked`] ranks every record against: the labels and files asked for and the
+/// calling spawn's unit.
 struct RankContext<'a> {
-    scope: HashSet<&'a str>,
+    scope: BTreeSet<labels::Label>,
     unit: Option<&'a str>,
 }
 

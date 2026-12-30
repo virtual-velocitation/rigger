@@ -63,6 +63,24 @@ impl Label {
         Some(Label::new(Kind::Spec, stem))
     }
 
+    /// The label of the spec `reference`, a place a record names, is a file of: a Markdown file of a
+    /// `specs` directory, `None` for any other place.
+    pub fn of_named_spec(reference: &str) -> Option<Self> {
+        let path = referenced_id(reference);
+        let file = Path::new(path);
+        let in_specs = file.parent().and_then(Path::file_name) == Some("specs".as_ref());
+        // shortcut: the default specs location's name, read the configured one when a project moves it
+        let is_spec = in_specs && file.extension() == Some("md".as_ref());
+        is_spec.then(|| Label::of_spec(path)).flatten()
+    }
+
+    /// What `asked`, an argument of a peers read, asks for: the label it spells, else the file it names.
+    pub fn asked(asked: &str) -> Self {
+        asked
+            .parse()
+            .unwrap_or_else(|_| Label::new(Kind::File, asked))
+    }
+
     /// Whether a message about this label is one for who listens to `listening`: to the label itself, or,
     /// for a topic, to one it lies under.
     pub fn meets(&self, listening: &Label) -> bool {
@@ -185,6 +203,35 @@ mod tests {
         ] {
             let of_spec = Label::of_spec(path).map(String::from);
             assert_eq!(of_spec.as_deref(), label, "{path}");
+        }
+    }
+
+    /// A record names a spec by a Markdown file of a `specs` directory, and by no other place.
+    #[test]
+    fn a_record_names_a_spec_by_its_file() {
+        for (place, label) in [
+            ("specs/223-a-message.md", Some("spec:223")),
+            ("docs/specs/042.md:3-9", Some("spec:42")),
+            ("docs/plans/223-plan.md", None),
+            ("specs/223.rs", None),
+            ("specs/old/223-a.md", None),
+            ("223-a.md", None),
+        ] {
+            let named = Label::of_named_spec(place).map(String::from);
+            assert_eq!(named.as_deref(), label, "{place}");
+        }
+    }
+
+    /// An argument that spells a label asks for it, and any other for the file it names.
+    #[test]
+    fn what_is_asked_for_is_a_label_or_a_file() {
+        for (argument, label) in [
+            ("tag:a", "tag:a"),
+            ("file:src/a.rs", "file:src/a.rs"),
+            ("src/a.rs:12", "file:src/a.rs"),
+            ("kind:a", "file:kind:a"),
+        ] {
+            assert_eq!(Label::asked(argument).to_string(), label, "{argument}");
         }
     }
 

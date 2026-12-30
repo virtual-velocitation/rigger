@@ -405,7 +405,7 @@ fn discipline_body(ctx: &DocsContext) -> String {
          of it a clone listens to the name its orchestrator carries, to its live run, to that run's \
          spec and to each file the criteria of its started, unlanded pieces name; so far no clone \
          listens to a topic or a tag. Nobody is told who heard it, and `rigger peers` lists it in \
-         every clone. In each clone it goes to a \
+         every clone, or with labels what is about one of them. In each clone it goes to a \
          session set up by `rigger setup` is given it at its next tool call, once, or with \
          none open, the next session is; it comes as one line with an id and its labels, and `rigger graph \
          --show <id>` reads a longer one whole. A session whose host does not run that hook asks \

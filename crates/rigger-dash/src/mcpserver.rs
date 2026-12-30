@@ -512,9 +512,9 @@ impl<'a> Server<'a> {
     }
 
     /// List peers' decisions, lessons, AND review findings, optionally scoped to a
-    /// blast-radius (§5.3). When the caller passes a `files` array (the agent's
-    /// blast-radius), only decisions whose `governs`, lessons whose `about`, and findings
-    /// whose `about` intersect it come back; absent or empty, every one does, an obligation or a
+    /// blast-radius (§5.3) or to labels. When the caller passes a `files` array (the agent's
+    /// blast-radius, labels, or both), only the records that meet one of them come back
+    /// ([`Sidecar::ranked`]); absent or empty, every one does, an obligation or a
     /// question never (the side-car's read leaves it out) - ranked for the spawn this server is
     /// bound to (none on the other surfaces) and kept under one budget (see [`peers_json`]). The findings are how
     /// concurrent review lenses see each other's findings LIVE, before any of them grounds again - the same
@@ -956,10 +956,11 @@ fn append_emit(store: &dyn EventStore, stream: &str, args: &Value) -> Result<Eve
 pub const PEERS_REPLY_BUDGET_BYTES: usize = 40_000;
 
 /// The shared core of `rigger_peers` (the MCP tool) and `rigger peers` (the CLI): the peers'
-/// decisions, lessons AND review findings scoped to `files` (empty = all), ranked for the spawn
+/// decisions, lessons AND review findings that meet one of `files`, each a file or a label (empty =
+/// all), ranked for the spawn
 /// `caller` ([`Sidecar::ranked`]: ceremony last, the caller's own unit first, then LIVE records
 /// before HISTORICAL ones, then this run's records, those of the runs live beside it and every lesson,
-/// then those naming more of `files`, then the newest), EXACTLY as the MCP tool returns them - `{"records": [...]}`, one
+/// then those meeting more of `files`, then the newest), EXACTLY as the MCP tool returns them - `{"records": [...]}`, one
 /// [`peer_line`] each, best first. Both paths call this so the CLI and the MCP surface stay
 /// identical. The records kept are the best-ranked prefix under ONE budget for the whole reply,
 /// [`PEERS_REPLY_BUDGET_BYTES`], taken through the one

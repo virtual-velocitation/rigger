@@ -734,8 +734,8 @@ fn unread_ci_note(ci: &watch::CiProbe, last: &mut Option<String>) -> Option<Stri
     Some(format!("rigger: watch: CI not read: {reason}"))
 }
 
-/// `rigger peers [<file> ...]` - print the peer decisions, lessons, and review findings
-/// from the context graph scoped to the given files (or all if none), EXACTLY as the MCP
+/// `rigger peers [<file|label> ...]` - print the peer decisions, lessons, and review findings
+/// from the context graph that meet one of the given files or labels (or all if none), EXACTLY as the MCP
 /// `rigger_peers` tool does (both render through [`mcpserver::peers_json`]). The store
 /// is RESOLVED by walking up to the project's existing `.rigger` (refusing to fabricate
 /// one, spec 05 - see [`require_store_dir`]); the side-car reads the `conductor::STREAM` run

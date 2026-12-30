@@ -914,8 +914,9 @@ holds it (`Sidecar::stated_question` adds the question's words to its node) and 
 (`Sidecar::logged_site`), any of the three as the question whole: who asked, when and on
 which piece, each answer to it with who gave it, when, and whether a later one replaced it, and
 each claim on it with who made it, when, its ground, and the piece it holds, that it holds none and
-why, or what decides it, and what the final verdict of its review said of it once one was given. A call that names files is scoped to the records whose files (a decision's `governs`, a finding's or
-lesson's `about`) intersect them; a call that names no files is scoped to every record. The
+why, or what decides it, and what the final verdict of its review said of it once one was given. A call that names files or labels is scoped to the records that meet one of them: a message by its labels
+(`labels::Label::meets`), any other record by its files (a decision's `governs`, a finding's or
+lesson's `about`), the spec files among them and the run that recorded it; a call that names none is scoped to every record. The
 reply keeps the best-ranked of those records under one size budget (`mcpserver::peers_json`)
 and counts the ones it leaves out. A concurrent agent's decision about
 a shared file reaches the agent **at its next peers call**, without touching the agent's
@@ -1316,7 +1317,7 @@ Where each responsibility lives, and the design move that keeps it project-agnos
 | **Lens** | one of three altitudes the inspector reads the graph at (`concepts`, `code`, `files`) |
 | **Store resolution** | the single authority that selects the event-store backend from config |
 | **Driver** | the pluggable agent-spawning backend (`claude_code` \| `workflow`) |
-| **Side-car** | one read of a run's peer records, which `rigger peers` and MCP `rigger_peers` scope to the caller's files |
+| **Side-car** | one read of a run's peer records, which `rigger peers` and MCP `rigger_peers` scope to the caller's files and labels |
 
 ---
 

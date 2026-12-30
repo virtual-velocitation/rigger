@@ -327,9 +327,10 @@ rigger result <id> [out]    record a spawn's outcome to the run log, which the n
 the agent's output (with --error, its failure message). It\n                              \
 refuses to replace the result of a spawn that already\n                              \
 ended unless --supersede, the repair a reviewer halt names\n  \
-rigger peers [file ...]     print peer decisions, lessons, and findings from the\n                              \
-context graph, scoped to the given files (the CLI form of\n                              \
-rigger_peers)\n  \
+rigger peers [file|label ...]\n                              \
+print peer decisions, lessons, and findings from the\n                              \
+context graph: all of them, or what meets one of the\n                              \
+given files or labels (the CLI form of rigger_peers)\n  \
 rigger owed                 print each open obligation on the log, oldest first,\n                              \
 then each open question about a spec, or\n                              \
 `nothing owed`, then the age bound that marks an\n                              \
