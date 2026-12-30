@@ -362,6 +362,14 @@ that id, whichever clone runs it, tells the clone that\n                        
 asked whatever the labels, and closes the ask; run in\n                              \
 that clone itself it withdraws the ask. An id that is no\n                              \
 ask's is refused\n            \
+[--json] --owner [<time>] instead tell every other clone that has recorded what a\n                              \
+person typed in this session, word for word as its host\n                              \
+recorded it, as the owner's word: his newest line, or the\n                              \
+one typed at <time>, HH:MM or HH:MM:SS on this machine's\n                              \
+clock. Prints which line and when he typed it. It takes\n                              \
+no words, label, ask or answer. A time two lines fit is\n                              \
+refused, naming each, and so are a line passed on\n                              \
+already and a host that does not record who began a turn\n            \
 [--read [--json]]         instead print what the others said that no session\n                              \
 of this clone was given yet, and mark it given: how a\n                              \
 session whose host runs no `rigger hook tell` gets it,\n                              \

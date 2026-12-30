@@ -578,8 +578,8 @@ pub const MESSAGE_ROW: &str = "\n- {message}";
 /// FRAMING: one message on one line (spec 216), as a session is given it and `rigger watch` prints it:
 /// its id in `{id}`, the orchestrator that sent it, or [`MESSAGE_FROM_RIGGER`], in `{orchestrator}`, that
 /// one's clone, or that of the run whose driver sent it, in `{clone}` and its machine in `{host}`, when it
-/// was recorded in UTC in `{at}` and in `{text}` its words, after its [`MESSAGE_ASKS`] or
-/// [`MESSAGE_ANSWERS`] where it is one, then its [`MESSAGE_ABOUT`] where it has labels.
+/// was recorded in UTC in `{at}` and in `{text}` its words, after its [`MESSAGE_ASKS`], [`MESSAGE_ANSWERS`]
+/// or [`MESSAGE_OWNERS`] where it is one, then its [`MESSAGE_ABOUT`] where it has labels.
 pub const MESSAGE_LINE: &str =
     "message {id} | from {orchestrator} ({clone} on {host}), {at} | {text}";
 
@@ -594,6 +594,11 @@ pub const MESSAGE_ASKS: &str = "asks, answer with `{closes}` | ";
 /// FRAMING: the mark of an answer (spec 222), the id of the ask it answers in `{ask}`, ahead of its words
 /// wherever it is shown.
 pub const MESSAGE_ANSWERS: &str = "answers {ask} | ";
+
+/// FRAMING: the mark of the owner's word (spec 227), a line he typed that a seat passes on, ahead of his
+/// words wherever it is shown: when he typed it, in UTC, in `{typed}`, and the clone in whose session, in
+/// `{clone}`, and its machine in `{host}`.
+pub const MESSAGE_OWNERS: &str = "the owner's word, typed {typed} in {clone} on {host} | ";
 
 /// FRAMING: who sent a message no orchestrator did (spec 222), spelled as no orchestrator is named: one with
 /// no name of its own goes by its clone's directory, which may be `rigger`.
@@ -786,6 +791,7 @@ pub fn prompt_groups() -> &'static [Group] {
             MESSAGE_LINE,
             MESSAGE_ASKS,
             MESSAGE_ANSWERS,
+            MESSAGE_OWNERS,
             MESSAGE_ABOUT,
             MESSAGE_FROM_RIGGER,
         ],
@@ -883,6 +889,7 @@ mod tests {
         ("MESSAGE_FROM_RIGGER", "FRAMING"),
         ("MESSAGE_LINE", "FRAMING"),
         ("MESSAGE_MEETS", "FRAMING"),
+        ("MESSAGE_OWNERS", "FRAMING"),
         ("MESSAGE_REFUSED_EMIT", "FRAMING"),
         ("MESSAGE_ROW", "FRAMING"),
         ("OBLIGATION_LINE", "FRAMING"),

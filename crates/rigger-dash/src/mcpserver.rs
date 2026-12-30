@@ -25,7 +25,7 @@ use rigger_domain::code_view::{Tests, ViewFilter};
 use rigger_domain::labels::Label as About;
 use rigger_domain::listening::Asked;
 use rigger_domain::lookup::Lookup;
-use rigger_domain::messages::{Act, Saying, Talk};
+use rigger_domain::messages::{Act, ClockTime, Saying, Talk};
 use rigger_domain::questions;
 use rigger_domain::reply::one_line;
 use rigger_domain::run::{read::read_session_run_id, stamp::STAMPS};
@@ -558,13 +558,28 @@ impl<'a> Server<'a> {
         Ok(peers_json(&peers, &asked, self.spawn.as_deref()))
     }
 
-    /// `rigger_say` (spec 223): what `rigger say --json` does, of the arguments [`SayArgs`].
+    /// `rigger_say` (spec 223): what `rigger say --json` does, of the arguments [`SayArgs`], and with
+    /// `owner` what `rigger say --json --owner` does (spec 227).
     fn tool_say(&self, args: &Value) -> Result<Value, ToolError> {
         let said: SayArgs = arguments("rigger_say", args)?;
-        let act = Act::of(said.ask.unwrap_or_default(), said.answers)
-            .map_err(|why| ToolError::new(INVALID_PARAMS, format!("rigger_say: {why}")))?;
+        let refused = |why| ToolError::new(INVALID_PARAMS, format!("rigger_say: {why}"));
+        let asks = said.ask.unwrap_or_default();
+        let owners = match said.owner {
+            None | Some(Owner::Newest(false)) => None,
+            Some(Owner::Newest(true)) => Some(None),
+            Some(Owner::At(time)) => Some(Some(time.parse::<ClockTime>().map_err(refused)?)),
+        };
+        if let Some(at) = owners {
+            let labelled = said.about.is_some_and(|about| !about.is_empty());
+            if said.text.is_some() || labelled || asks || said.answers.is_some() {
+                return Err(refused(OWNER_BESIDE_ANOTHER.to_string()));
+            }
+            return Ok(self.talk("rigger_say")?.pass_on(at.as_ref())?);
+        }
+        let act = Act::of(asks, said.answers).map_err(refused)?;
+        let text = said.text.ok_or("missing field `text`".to_string());
         let saying = Saying {
-            text: said.text,
+            text: text.map_err(refused)?,
             about: said.about.unwrap_or_default(),
             act,
         };
@@ -831,7 +846,7 @@ impl<'a> Server<'a> {
                 {"name": "rigger_peers", "description": prompt_surface::LOOKUP_RIGGER_PEERS, "inputSchema": {"type": "object", "properties": {"files": {"type": "array", "items": {"type": "string"}}}}},
                 ground_tool(),
                 graph_tool(),
-                {"name": "rigger_say", "description": prompt_surface::LOOKUP_RIGGER_SAY, "inputSchema": {"type": "object", "properties": {"text": {"type": "string", "description": prompt_surface::LOOKUP_RIGGER_SAY_TEXT}, "about": {"type": "array", "items": {"type": "string"}, "description": prompt_surface::LOOKUP_RIGGER_SAY_ABOUT}, "ask": {"type": "boolean", "description": prompt_surface::LOOKUP_RIGGER_SAY_ASK}, "answers": {"type": "string", "description": prompt_surface::LOOKUP_RIGGER_SAY_ANSWERS}}, "required": ["text"], "additionalProperties": false}},
+                {"name": "rigger_say", "description": prompt_surface::LOOKUP_RIGGER_SAY, "inputSchema": {"type": "object", "properties": {"text": {"type": "string", "description": prompt_surface::LOOKUP_RIGGER_SAY_TEXT}, "about": {"type": "array", "items": {"type": "string"}, "description": prompt_surface::LOOKUP_RIGGER_SAY_ABOUT}, "ask": {"type": "boolean", "description": prompt_surface::LOOKUP_RIGGER_SAY_ASK}, "answers": {"type": "string", "description": prompt_surface::LOOKUP_RIGGER_SAY_ANSWERS}, "owner": {"type": ["boolean", "string"], "description": prompt_surface::LOOKUP_RIGGER_SAY_OWNER}}, "additionalProperties": false}},
                 {"name": "rigger_listen", "description": prompt_surface::LOOKUP_RIGGER_LISTEN, "inputSchema": {"type": "object", "properties": {"label": {"type": "string", "description": prompt_surface::LOOKUP_RIGGER_LISTEN_LABEL}, "stop": {"type": "boolean", "description": prompt_surface::LOOKUP_RIGGER_LISTEN_STOP}}, "additionalProperties": false}},
                 {"name": "rigger_messages", "description": prompt_surface::LOOKUP_RIGGER_MESSAGES, "inputSchema": {"type": "object", "properties": {}}},
             ]),
@@ -840,15 +855,30 @@ impl<'a> Server<'a> {
 }
 
 /// What `rigger_say` takes. An argument it does not know is refused: a label under another name would
-/// be lost, and the message sent to every clone. A `null` is an argument left out.
+/// be lost, and the message sent to every clone. A `null` is an argument left out. It takes `text`, or
+/// `owner` and nothing beside it.
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct SayArgs {
-    text: String,
+    text: Option<String>,
     about: Option<BTreeSet<About>>,
     ask: Option<bool>,
     answers: Option<String>,
+    owner: Option<Owner>,
 }
+
+/// Which line of the owner's `rigger_say` passes on (spec 227): the newest where `true`, none where `false`,
+/// or the one typed at a time of day.
+#[derive(Deserialize)]
+#[serde(untagged, expecting = "`owner` is true, or a time of day in a string")]
+enum Owner {
+    Newest(bool),
+    At(String),
+}
+
+/// Why `rigger_say` refuses `owner` beside another argument.
+const OWNER_BESIDE_ANOTHER: &str =
+    "`owner` stands beside no other argument: its words are the line a person typed";
 
 /// What `rigger_listen` takes: no label to list what the clone listens to, one to choose it or, with
 /// `stop`, to end that. A `null` is an argument left out.

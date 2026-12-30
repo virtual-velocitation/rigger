@@ -945,6 +945,19 @@ every clone, until a decision supersedes it, and an answer (`--answers`) is a me
 `supersedes` names the ask (`messages::Act`); it also goes to the clone that asked, whatever its
 labels, and one whose id is no ask's is refused before anything is recorded.
 
+The owner's word is a message too (`--owner`), one that passes on a line he typed in a session of its
+sender's clone (`messages::Act::Passes`). Its words come from the host and never from the caller: the
+interface `messages::TypedLines` answers the lines a person typed in the session, each with its host's id
+for it, its words and when it was typed, and `messages::chosen` picks the newest, or the one a time of day
+names. Its one implementation, `rigger_driver::claude_typed`, reads the log Claude Code keeps of the
+session, in which a line a person typed has an `origin` of the kind `human`. A command finds its session by
+the id the host put in its environment. The server of `rigger mcp` outlives a session its host leaves, by
+`/clear` say, with the old id still in its environment, so it reads which session its host is in now from
+the file that host keeps of itself, at each call. The record keeps the line's id and when it was typed, its
+summary opens with the mark of the owner's word (`MESSAGE_OWNERS`), and it goes to every clone that has
+recorded. `message_store::say` sends none for a line a message on the record passes on already, asked as it
+lands, as it asks for a pair of pieces that meet.
+
 rigger itself sends one kind of message, a record marked its own: that a started piece of one live run
 and one of another clone's name the same files, landed or not. `run::live::meetings` is the fold that
 finds each such pair, over the files the criteria of the pieces name and never the wider set
