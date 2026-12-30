@@ -778,6 +778,7 @@ fn the_page_draws_the_built_dashs_own_answers() {
     let newer = json!([["decision"], ["d-c", "newer"], ["run not recorded"]]);
     let narrowed = [
         ("part/src/a.rs", "?part=src%2Fa.rs", json!([ours])),
+        ("part/./src/", "?part=.%2Fsrc%2F", json!([ours])),
         (
             "historical/part/src",
             "?historical=yes&part=src",

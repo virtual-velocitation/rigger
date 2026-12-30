@@ -50,7 +50,8 @@ fn listed(answer: &Value) -> Vec<(&str, bool)> {
 /// the built dash is asked for the records of a part, THEN it lists those naming the part, then those
 /// naming a place inside it or the file it is defined in, each group the newest first: for a function,
 /// for a type of which only a method and a field are named, for a file, a folder, a concept and a
-/// decision, and for a file since removed, which the graph holds no part for. A historical record is
+/// decision, and for a file since removed, which the graph holds no part for. A path written from the
+/// project's folder, `./` before it, is the same path. A historical record is
 /// marked as `rigger peers` marks it. Where the part's code is withheld, or the project has no graph,
 /// it lists the same records.
 #[cfg(feature = "symbols")]
@@ -91,6 +92,7 @@ fn the_built_dash_lists_the_records_of_a_part() {
         ruling("d-gone", &["src/gone.rs::old"]),
         ruling("d-placeless", &[]),
         ruling("d-of-d", &["d-file"]),
+        ruling("d-dot", &["./notes/a.rs"]),
         decision(
             json!({"id": "d-new", "summary": "again", "governs": ["src/a.rs::run"],
                         "supersedes": "d-old"}),
@@ -103,7 +105,7 @@ fn the_built_dash_lists_the_records_of_a_part() {
     let (_dash, served) = dash_over(root, state.path());
 
     // (the part, the records naming it, the rest)
-    let cases: [(&str, &[&str], &[&str]); 9] = [
+    let cases: [(&str, &[&str], &[&str]); 12] = [
         (
             "src/a.rs::run",
             &["d-new", "l-both", "d-old"],
@@ -131,6 +133,9 @@ fn the_built_dash_lists_the_records_of_a_part() {
         ("src/gone.rs", &[], &["d-gone"]),
         ("src/gone.rs::old", &["d-gone"], &[]),
         ("src/b.rs::help", &[], &[]),
+        ("notes/a.rs", &["d-dot"], &[]),
+        ("notes/a.rs::f", &[], &["d-dot"]),
+        ("./notes/", &[], &["d-dot"]),
     ];
     for (id, naming, rest) in cases {
         let answer = records_at(&served, id, 0);
