@@ -34,6 +34,9 @@ pub mod read;
 pub mod list;
 pub mod opened;
 
+/// The workflows a run records and the one read of them (spec 220).
+pub mod workflow;
+
 /// Whose a record is (spec 215): its run, its clone and its orchestrator.
 pub mod stamp;
 
@@ -111,6 +114,36 @@ pub const META_DEFINITION_PRIOR: &str = "definition_prior";
 /// (a legacy start), where the reader falls back to the live env/default resolution.
 pub const META_BASE: &str = "base";
 
+/// The metadata key carrying the workflow a run is driven by (spec 220), on the records that pin a
+/// definition: the run's [`TYPE_RUN_STARTED`] and each re-pin since. Its value is the text
+/// `wave::recorded_workflow` writes and [`workflow::workflows_of`] reads. Absent where the writer had
+/// no workflow to record, as on every record from before it was kept.
+pub const META_WORKFLOW: &str = "workflow";
+
+/// The definition a record pins a run to: its hash, and the workflow in it as [`META_WORKFLOW`]
+/// carries it, empty where there is none to record.
+#[derive(Clone, Copy, Debug)]
+pub struct Definition<'a> {
+    pub hash: &'a str,
+    pub workflow: &'a str,
+}
+
+/// A hash alone, from a caller with no workflow to record.
+impl<'a> From<&'a str> for Definition<'a> {
+    fn from(hash: &'a str) -> Self {
+        Definition { hash, workflow: "" }
+    }
+}
+
+/// `pin`, a record that pins a definition, carrying `workflow` as [`META_WORKFLOW`], or as it is
+/// where there is none to record: the one way every such record carries it.
+pub fn carrying_workflow(pin: Event, workflow: &str) -> Event {
+    if workflow.is_empty() {
+        return pin;
+    }
+    pin.with_meta(META_WORKFLOW, workflow)
+}
+
 /// The body of a [`TYPE_RUN_STARTED`] event: the run id, the criteria fingerprint, and the
 /// pinned definition hash.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -139,6 +172,10 @@ pub struct RunStarted {
     /// base into [`Self::to_event`] at mint and is left empty (`#[serde(skip)]`) on decode.
     #[serde(skip)]
     pub base: String,
+    /// The workflow this run started with (spec 220), stamped as [`META_WORKFLOW`] metadata and
+    /// write-only as [`Self::base`] is: read back through [`workflow::workflows_of`].
+    #[serde(skip)]
+    pub workflow: String,
     /// The run branch's tip commit sha AT THE MOMENT this run started: stamped
     /// once, at mint, from the same anchored run branch `base` was resolved against - never
     /// re-derived later. Persisted in the BODY (unlike `base`, which is metadata-only so it
@@ -173,7 +210,8 @@ impl RunStarted {
     /// Build the appendable event for this run start, with the run id stamped in
     /// [`META_RUN_ID`] so the RunStarted itself belongs to its own run's slice, and the
     /// resolved run-branch base stamped in [`META_BASE`] (only when non-empty) so status/dash
-    /// can name the run's actual base (spec 38, criterion 3). `pub` because its one caller
+    /// can name the run's actual base (spec 38, criterion 3), and the workflow it started with in
+    /// [`META_WORKFLOW`] likewise. `pub` because its one caller
     /// outside this module, the impure mint path (`run_store::begin`), lives in the
     /// `rigger-store-sqlite` adapter crate.
     #[cfg_attr(all(feature = "core", not(feature = "store")), allow(dead_code))] // only called from the *_store sibling under core-only
@@ -183,7 +221,7 @@ impl RunStarted {
         if !self.base.is_empty() {
             ev = ev.with_meta(META_BASE, &self.base);
         }
-        Ok(ev)
+        Ok(carrying_workflow(ev, &self.workflow))
     }
 }
 

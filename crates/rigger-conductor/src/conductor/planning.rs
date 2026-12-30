@@ -45,8 +45,7 @@ impl RunCtx<'_> {
     ) -> Vec<(String, Vec<String>)> {
         let mut units = Vec::new();
         for (name, st) in stages {
-            if st.agent.is_empty()
-                || is_producer(st)
+            if !is_built(st)
                 || name == gate_name
                 || st.strategy.eq_ignore_ascii_case("fan-out")
                 || integrated.contains(name)

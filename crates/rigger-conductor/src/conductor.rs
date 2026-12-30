@@ -31,7 +31,7 @@ use crate::ledger::{
 use crate::liveness;
 use crate::playbooks::fnv1a_64;
 use crate::prompt_surface::*;
-use crate::run::fault_text;
+use crate::run::{fault_text, Definition};
 use crate::safety;
 use crate::spawn::{
     self, implementer_retry, review_retry_window, review_step_role, spawn_id, spawn_retry_id,
@@ -54,8 +54,9 @@ use rigger_domain::review::{
 use rigger_domain::review::{path_is_high_risk, TIER_FULL, TIER_LIGHT};
 use rigger_domain::wave::{
     baseline_units, coverage_gap, criterion_remainder, criterion_stable_id, critique_gate_name,
-    fan_out_lenses, first_stage_named, inherited_shape, is_check_in, is_fan_out,
-    is_fan_out_template, is_producer, planning_stages, served_criterion, units_needed, wave_ready,
+    fan_out_lenses, first_stage_named, inherited_shape, is_built, is_check_in, is_fan_out,
+    is_fan_out_template, is_producer, planning_stages, recorded_workflow, served_criterion,
+    units_needed, wave_ready,
 };
 pub use rigger_domain::wave::{blast_radius_conflicts, normalize_ws, ungated_fan_out_templates};
 // The agent-host interface, moved inward to `rigger-domain` (workspace split) so the driver adapters
@@ -4028,9 +4029,20 @@ impl RunCtx<'_> {
         config_store::definition_hash(&self.cfg.dir, &helpers).ok()
     }
 
+    /// The workflow of the definition [`Self::checkout_definition`] hashes, as a re-pin records it
+    /// (spec 220): read afresh, since the config the run was loaded with is from before the move, and
+    /// empty where the checkout holds none that parses, which its re-pin then leaves unrecorded.
+    fn checkout_workflow(&self) -> String {
+        let read = config_store::load_project_workflow(Path::new(&self.cfg.dir));
+        read.ok()
+            .flatten()
+            .map(|workflow| recorded_workflow(&workflow))
+            .unwrap_or_default()
+    }
+
     /// Run `move_branch`, a move of the run branch the checkout holds, and re-pin the run to the
-    /// definition the move left there when the move changed a definition that matched the pin
-    /// ([`crate::run_store::record_definition_move`]): a run's own landing is never definition
+    /// definition the move left there, its workflow with it, when the move changed a definition that
+    /// matched the pin ([`crate::run_store::record_definition_move`]): a run's own landing is never definition
     /// drift to a relaunch, while an edit from outside the run still is. The checkout is the
     /// item's tree, which holds the configuration the run was loaded from and its helper copies,
     /// so a move that changes either changes the definition. Called with
@@ -4062,7 +4074,10 @@ impl RunCtx<'_> {
                 &self.deps.folding(),
                 &self.run_id,
                 &before,
-                &after,
+                Definition {
+                    hash: &after,
+                    workflow: &self.checkout_workflow(),
+                },
             )
             .map_err(infra_fault)?
             {
@@ -4670,11 +4685,7 @@ impl RunCtx<'_> {
     /// Whether `st` asks for by-blast-radius partitioning: its own `partition` when set,
     /// otherwise `defaults.partition`, is `by-blast-radius`.
     fn partitions_by_blast(&self, st: &Stage) -> bool {
-        let partition = if st.partition.is_empty() {
-            &self.cfg.workflow.defaults.partition
-        } else {
-            &st.partition
-        };
+        let partition = self.cfg.workflow.effective_partition(st);
         partition.eq_ignore_ascii_case("by-blast-radius")
     }
 
@@ -4841,11 +4852,7 @@ impl RunCtx<'_> {
         if st.gates.is_empty() {
             return false;
         }
-        let raw = if st.autonomy.is_empty() {
-            &self.cfg.workflow.defaults.autonomy
-        } else {
-            &st.autonomy
-        };
+        let raw = self.cfg.workflow.effective_autonomy(st);
         let probe = Gate {
             id: String::new(),
             run: String::new(),
@@ -6304,7 +6311,7 @@ impl RunCtx<'_> {
     /// nothing ([`Self::count_lanes`]). When each of those loses, the unit is handed back as any
     /// group that lost is.
     fn run_speculation(&self, st: &Stage) -> Result<bool, Error> {
-        let width = self.effective_speculation_width(st);
+        let width = self.cfg.workflow.effective_speculation_width(st);
         let group = speculation_group_id(&st.name);
         // The PRECISE seed seeds every lane's spawn + the blast-radius-narrowed gate loop. The
         // unit's two-view radius (spec 16 unit 3) supplies the UNCAPPED `.safe` view that routes

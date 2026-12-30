@@ -6609,7 +6609,7 @@ fn resolved_unit_settings(cfg: &Config) -> [UnitSettings; 3] {
             review: format!("{:?}", ctx.select_review_panel(unit, &[], false).panel),
             max_retries: ctx.max_retries_for(&id, unit),
             paused: ctx.stage_paused_for_review(unit),
-            speculation_width: ctx.effective_speculation_width(unit),
+            speculation_width: cfg.workflow.effective_speculation_width(unit),
         }
     })
 }

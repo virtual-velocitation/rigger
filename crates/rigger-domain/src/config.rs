@@ -482,7 +482,7 @@ impl FailureRuleDef {
 /// (the neutral verdict that gates integration), each optional, and runs them in that canonical
 /// order; the LIST form sets `steps` and runs its entries in the order they are declared, at
 /// most one adjudicator step and that one last ([`Self::validate_steps`]).
-#[derive(Clone, Debug, Default, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ReviewPanel {
     #[serde(default)]
@@ -515,7 +515,7 @@ pub struct ReviewPanel {
 
 /// The members of a panel a LATER review round of a unit re-runs: a round whose unit an earlier
 /// round judged and sent back.
-#[derive(Clone, Copy, Debug, Default, Deserialize, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "lowercase")]
 pub enum LaterRounds {
     /// Every member, as on the unit's first round.
@@ -530,7 +530,7 @@ pub enum LaterRounds {
 
 /// One entry of a panel's `steps` list, which names its step by the key of that step's kind. A
 /// key is set when non-empty; an entry sets exactly one ([`ReviewPanel::validate_steps`]).
-#[derive(Clone, Debug, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ReviewStepDecl {
     #[serde(default)]
@@ -845,7 +845,7 @@ impl ReviewPanel {
 /// gates FLAPPED (it needed remediation to reach green). The adjudicator and the full
 /// gate suite stay mandatory on every tier - only the adversary and the extra lenses
 /// flex - so the light route still gates integration.
-#[derive(Clone, Debug, Default, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ReviewDepth {
     /// The reduced roster a LOW-RISK unit reviews itself with (typically fewer lenses
@@ -1015,7 +1015,12 @@ impl Defaults {
 const FALLBACK_PLACES: usize = 3;
 
 /// Stage is one node of the workflow DAG.
-#[derive(Clone, Debug, Default, Deserialize)]
+///
+/// It is also a durable record format: a run's record keeps its stages in this form
+/// ([`RecordedStage`](crate::run::workflow::RecordedStage)). A key retired or renamed here, or in a
+/// type a stage holds, must stay readable in the workflows already recorded, or they read as not
+/// recorded; a key added needs a default.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Stage {
     #[serde(skip)]
@@ -1445,6 +1450,15 @@ pub struct Workflow {
     pub extractors: BTreeMap<String, ExtractorDecl>,
 }
 
+/// A stage's `own` text of a setting when it is set, else the workflow's `default`.
+fn first_set<'a>(own: &'a str, default: &'a str) -> &'a str {
+    if own.is_empty() {
+        default
+    } else {
+        own
+    }
+}
+
 impl Workflow {
     /// Every agent id the workflow references: its defaults' ([`Defaults::agent_references`]),
     /// then each stage's ([`Stage::agent_ids`]). An id referenced twice comes twice.
@@ -1471,6 +1485,27 @@ impl Workflow {
             &self.defaults.review
         } else {
             &st.review
+        }
+    }
+
+    /// The autonomy stage `st`'s gates start at: its own when set, else `defaults.autonomy`.
+    pub fn effective_autonomy<'a>(&'a self, st: &'a Stage) -> &'a str {
+        first_set(&st.autonomy, &self.defaults.autonomy)
+    }
+
+    /// The partition strategy stage `st`'s units are scheduled by: its own when set, else
+    /// `defaults.partition`.
+    pub fn effective_partition<'a>(&'a self, st: &'a Stage) -> &'a str {
+        first_set(&st.partition, &self.defaults.partition)
+    }
+
+    /// The first-green-wins speculation width of stage `st`'s units (spec 13, unit 3): its own
+    /// `speculation_width` when set (`> 0`), else `defaults.speculation_width`, with a floor of 1,
+    /// at which one candidate is built and nothing is raced.
+    pub fn effective_speculation_width(&self, st: &Stage) -> u32 {
+        match st.speculation_width {
+            0 => self.defaults.speculation_width.max(1),
+            own => own,
         }
     }
 

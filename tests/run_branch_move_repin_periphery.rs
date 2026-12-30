@@ -14,11 +14,15 @@ use common::fixtures::{
     agent, git_commit_all, mk_stage, plan_stage, review_or_adjudicate, run_git,
     temp_git_project_with_commit, test_spawn_host, write_files, MergeBreakDriver, MERGE_BREAK_BASE,
 };
+use rigger::conductor::STREAM;
 use rigger::conductor::{run, AgentDriver, AgentResult, Deps, Error, SpawnOpts};
 use rigger::config::{AgentDef, Config, Gate, Stage};
 use rigger::eventstore::sqlite::Store;
+use rigger::eventstore::{Direction, EventStore};
 use rigger::gate::ExecRunner;
-use rigger::run::RunStart;
+use rigger::run::workflow::workflows_of;
+use rigger::run::{Definition, RunStart};
+use rigger::wave::recorded_workflow;
 use serde_json::Value;
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -103,10 +107,11 @@ impl AgentDriver for CompensatedDriver {
     }
 }
 
-/// A `plan` producer that commits an agent file of the project under `specs/` with its own git
-/// access on its first spawn, the commit the conductor cherry-picks onto the run branch.
+/// A `plan` producer that writes `text` to `file` and commits it with its own git access on its
+/// first spawn, the commit the conductor cherry-picks onto the run branch.
 struct PlanCommitDriver {
-    project: &'static str,
+    file: String,
+    text: &'static str,
     committed: AtomicBool,
 }
 
@@ -121,7 +126,7 @@ impl AgentDriver for PlanCommitDriver {
         if a.id == "planner" && !opts.dir.is_empty() && !self.committed.swap(true, Ordering::SeqCst)
         {
             let dir = Path::new(&opts.dir);
-            write_files(dir, &[(&definition_edit(self.project, "plan"), EDITED)]);
+            write_files(dir, &[(&self.file, self.text)]);
             for args in [
                 &["add", "-A"][..],
                 &["commit", "-q", "-m", "amend the plan"],
@@ -239,7 +244,8 @@ fn a_run_branch_move_that_changes_the_definition_re_pins_the_run_so_its_next_lau
             },
             driver: |_| {
                 Box::new(PlanCommitDriver {
-                    project: "specs",
+                    file: definition_edit("specs", "plan"),
+                    text: EDITED,
                     committed: AtomicBool::new(false),
                 })
             },
@@ -274,10 +280,16 @@ fn a_run_branch_move_that_changes_the_definition_re_pins_the_run_so_its_next_lau
         git_commit_all(repo, "the definition");
         let start = common::cli::definition_of(repo, &project);
         let store = Store::open(":memory:").unwrap();
-        let RunStart::Ready(pinned) =
-            rigger::run_store::ensure_started_pinned(&store, &[], &start, false, "", "", "")
-                .unwrap()
-        else {
+        let RunStart::Ready(pinned) = rigger::run_store::ensure_started_pinned(
+            &store,
+            &[],
+            start.as_str(),
+            false,
+            "",
+            "",
+            "",
+        )
+        .unwrap() else {
             panic!("{}: a first launch mints a run", row.name);
         };
 
@@ -317,10 +329,101 @@ fn a_run_branch_move_that_changes_the_definition_re_pins_the_run_so_its_next_lau
         );
         let now = common::cli::definition_of(repo, &project);
         assert_eq!(
-            rigger::run_store::ensure_started_pinned(&store, &[], &now, false, "", "", "").unwrap(),
+            rigger::run_store::ensure_started_pinned(&store, &[], now.as_str(), false, "", "", "")
+                .unwrap(),
             RunStart::Ready(pinned),
             "{}: the next launch adopts the run with no definition drift; re-pins: {repins:?}",
             row.name
         );
+    }
+}
+
+/// A LANDING THAT CHANGES THE WORKFLOW IS ON THE RECORD (spec 220): given a run started under a
+/// workflow, when the run itself lands a change of its definition, then the run reads the workflow
+/// the checkout holds after it as the next one, and none where that workflow does not load, the
+/// landing standing and the run re-pinned either way; a landing that leaves the stages as they were
+/// adds none.
+#[test]
+fn a_run_that_lands_a_changed_workflow_reads_it_after_the_one_it_started_with() {
+    const WORKFLOW: &str = "specs/.rigger/workflow.yml";
+    const STARTED: &str = "stages:\n  plan: { agent: planner, produces: dag }\n";
+    const LANDED: &str = "stages:\n  plan: { agent: planner, produces: dag }\n  \
+                          build: { agent: worker, needs: [plan], gates: [g] }\n";
+    let names = |names: &[&str]| Some(names.iter().map(ToString::to_string).collect::<Vec<_>>());
+    // (what is landed, where, its text, the stages of each workflow read)
+    let rows = [
+        (
+            "a workflow with one more stage",
+            WORKFLOW.to_string(),
+            LANDED,
+            vec![names(&["plan"]), names(&["plan", "build"])],
+        ),
+        (
+            "a workflow that does not load",
+            WORKFLOW.to_string(),
+            "stages: [\n",
+            vec![names(&["plan"]), None],
+        ),
+        (
+            "a prompt alone",
+            definition_edit("specs", "plan"),
+            EDITED,
+            vec![names(&["plan"])],
+        ),
+    ];
+    for (case, file, text, read) in rows {
+        let dir = temp_git_project_with_commit();
+        let repo = dir.path();
+        let project = repo.join("specs");
+        let worker = "---\nid: worker\n---\nDo the unit.\n";
+        write_files(
+            repo,
+            &[
+                (WORKFLOW, STARTED),
+                ("specs/.rigger/agents/worker.md", worker),
+            ],
+        );
+        git_commit_all(repo, "the definition");
+        let store = Store::open(":memory:").unwrap();
+        let hash = common::cli::definition_of(repo, &project);
+        let workflow = rigger::config_store::parse_workflow(STARTED).unwrap();
+        let started = Definition {
+            hash: &hash,
+            workflow: &recorded_workflow(&workflow),
+        };
+        rigger::run_store::start_fresh(&store, &[], started, "", "", "").unwrap();
+        let driver = PlanCommitDriver {
+            file,
+            text,
+            committed: AtomicBool::new(false),
+        };
+        let deps = Deps {
+            store: &store,
+            driver: &driver,
+            gates: &ExecRunner,
+            run_branch: common::fixtures::branch_of(repo.to_str().unwrap()),
+            repo: repo.to_str().unwrap().to_string(),
+            grounder: None,
+            graph: None,
+            criteria: Vec::new(),
+            log: &|_| {},
+            check_emit: &rigger::contextgraph::check_emit,
+            spawn_host: test_spawn_host(),
+            code_store: None,
+            context: None,
+        };
+        let cfg = config(repo, &project, &["planner"], "exit 0", vec![plan_stage()]);
+        run(&cfg, &deps).unwrap();
+
+        let events = store.read_stream(STREAM, 0, Direction::Forward).unwrap();
+        let shown: Vec<Option<Vec<String>>> = workflows_of(&events)
+            .into_iter()
+            .map(|stages| Some(stages?.into_iter().map(|stage| stage.name).collect()))
+            .collect();
+        assert_eq!(shown, read, "{case}");
+        let landed = common::cli::definition_of(repo, &project);
+        assert_ne!(landed, hash, "{case}: the definition moved");
+        let pin = rigger::run::effective_definition(&events);
+        assert_eq!(pin, landed, "{case}: the pin");
     }
 }

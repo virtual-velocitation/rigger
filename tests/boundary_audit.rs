@@ -719,7 +719,6 @@ const LEAF_REGIONS: &[(&str, &[&str])] = &[
         &[
             "lane_refused",
             "remove_lane",
-            "effective_speculation_width",
             "speculates",
             "lane_error",
             "speculation_lane_worktree",

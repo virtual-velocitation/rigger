@@ -5,7 +5,9 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 use crate::blocker::{stage_max_retries, RetriesSource};
 use crate::config::{ReviewStep, Stage, Workflow};
+use crate::cycle::in_order_of_needs;
 use crate::playbooks::fnv1a_64;
+use crate::run::workflow::RecordedStage;
 
 /// Normalize a criterion string for the supersede match (the duplication fix): trim,
 /// then collapse every internal run of ASCII whitespace to a single space. The planner
@@ -219,6 +221,50 @@ pub fn is_producer(st: &Stage) -> bool {
 /// reviews a stage.
 pub fn reviews_through_panel(st: &Stage) -> bool {
     !is_fan_out(st) && !is_producer(st)
+}
+
+/// Whether an agent builds stage `st`'s units: it names one and is no producer ([`is_producer`]), so
+/// its units may race candidates and have their tests written by the workflow's test author.
+pub fn is_built(st: &Stage) -> bool {
+    !st.agent.is_empty() && !is_producer(st)
+}
+
+/// The stages of `workflow` as the record of a run carries them (spec 220,
+/// [`META_WORKFLOW`](crate::run::META_WORKFLOW)), each after the stages it needs. A stage holds what
+/// it declares, and each default of the workflow by the rule the run loop reads it by, where the loop
+/// reads it: the plan's critique is judged by its own reviewers ([`critique_gate_name`]), so its panel
+/// stands as declared. What an agent's own definition or a run with no repository turns off is not the
+/// workflow's to say.
+pub fn recorded_workflow(workflow: &Workflow) -> String {
+    let critique = critique_gate_name(&workflow.stages);
+    let defaults = &workflow.defaults;
+    let stages: Vec<RecordedStage> = in_order_of_needs(&workflow.stages, |st| &st.needs)
+        .into_iter()
+        .map(|(name, st)| {
+            let mut stage = Stage {
+                max_retries: stage_max_retries(Some(st), defaults).0,
+                partition: workflow.effective_partition(st).to_string(),
+                ..st.clone()
+            };
+            let mut test_author = String::new();
+            if !st.gates.is_empty() {
+                stage.autonomy = workflow.effective_autonomy(st).to_string();
+            }
+            if reviews_through_panel(st) && critique.as_ref() != Some(name) {
+                stage.review = workflow.effective_review_panel(st).clone();
+            }
+            if is_built(st) {
+                stage.speculation_width = workflow.effective_speculation_width(st);
+                test_author = defaults.test_author.clone();
+            }
+            RecordedStage {
+                name: name.clone(),
+                stage,
+                test_author,
+            }
+        })
+        .collect();
+    serde_json::json!(stages).to_string()
 }
 
 /// The name of the plan-critique gate stage, if the workflow wires one (Unit 1, spec
@@ -634,6 +680,8 @@ mod tests {
     use crate::config::Workflow;
     use crate::critique_fixtures::pass_at;
     use crate::review::Critique;
+    use crate::run::workflow::workflows_of;
+    use crate::run::RunStarted;
     use crate::test_support::{run_at, run_at_map};
 
     /// A workflow parsed from its YAML, as `workflow.yml` carries it.
@@ -683,6 +731,141 @@ mod tests {
                 "{text:?}, {id:?}"
             );
         }
+    }
+
+    /// The stages [`recorded_workflow`] records of the workflow `yaml`, as they are read back.
+    fn recorded(yaml: &str) -> Vec<RecordedStage> {
+        let start = RunStarted {
+            workflow: recorded_workflow(&workflow(yaml)),
+            ..RunStarted::default()
+        };
+        let read = workflows_of(&[start.to_event().unwrap()]);
+        read.into_iter()
+            .next()
+            .flatten()
+            .expect("a recorded workflow")
+    }
+
+    /// The stages `yaml` spells under the names of the workflow file, each recorded with the test
+    /// author beside it, in the order given.
+    fn spelled(stages: &[(&str, &str, &str)]) -> Vec<RecordedStage> {
+        let stage = |(name, test_author, fields): &(&str, &str, &str)| RecordedStage {
+            name: name.to_string(),
+            stage: Stage {
+                name: name.to_string(),
+                ..serde_yaml::from_str(fields).expect("a well-formed stage")
+            },
+            test_author: test_author.to_string(),
+        };
+        stages.iter().map(stage).collect()
+    }
+
+    /// EVERY STAGE AS THE DRIVER RESOLVED IT (spec 220): each field a stage declares as the file has
+    /// it, and each default of the workflow on the stages the driver applies it to. The panel is on a
+    /// stage reviewed through it, so not on a producer, the plan's critique or a standalone review
+    /// stage; the candidates raced and the test author are on a stage an agent builds; the autonomy is
+    /// on a stage with gates; the bound of attempts and the partition are on every stage. A stage's own
+    /// value stands before a default.
+    #[test]
+    fn a_recorded_stage_holds_what_it_declares_and_the_defaults_the_driver_applies() {
+        let declared = "
+defaults:
+  autonomy: silent
+  partition: by-blast-radius
+  max_retries: 5
+  speculation_width: 2
+  test_author: sdet
+  review: {lenses: [arch, sec], adversary: adv, adjudicator: adj, later_rounds: finders}
+stages:
+  audit: {needs: [own], agents: [l1, l2], adversary: adv, adjudicator: adj}
+  critique: {needs: [plan], adversary: adv, adjudicator: adj}
+  implement: {needs: [critique], agent: worker, strategy: fan-out, gates: [fmt], on_pass: merge}
+  own:
+    needs: [implement]
+    agent: worker
+    gates: [fmt, test]
+    autonomy: manual
+    partition: none
+    coverage: the text
+    on_pass: none
+    speculation_width: 3
+    max_retries: 9
+    review:
+      steps: [{adversary: adv}, {lenses: [arch]}, {adjudicator: adj}]
+      tiers: {light: {adjudicator: adj}, threshold: 7, high_risk_paths: [src/]}
+  plan: {agent: planner, produces: dag, gates: [fmt]}
+";
+        let resolved = [
+            (
+                "plan",
+                "",
+                "{agent: planner, produces: dag, gates: [fmt], autonomy: silent, \
+                 partition: by-blast-radius, max_retries: 5}",
+            ),
+            (
+                "critique",
+                "",
+                "{needs: [plan], adversary: adv, adjudicator: adj, partition: by-blast-radius, \
+                 max_retries: 5}",
+            ),
+            (
+                "implement",
+                "sdet",
+                "{needs: [critique], agent: worker, strategy: fan-out, gates: [fmt], \
+                 on_pass: merge, autonomy: silent, partition: by-blast-radius, max_retries: 5, \
+                 speculation_width: 2, review: {lenses: [arch, sec], adversary: adv, \
+                 adjudicator: adj, later_rounds: finders}}",
+            ),
+            (
+                "own",
+                "sdet",
+                "{needs: [implement], agent: worker, gates: [fmt, test], autonomy: manual, \
+                 partition: none, coverage: the text, on_pass: none, speculation_width: 3, \
+                 max_retries: 9, review: {steps: [{adversary: adv}, {lenses: [arch]}, \
+                 {adjudicator: adj}], tiers: {light: {adjudicator: adj}, threshold: 7, \
+                 high_risk_paths: [src/]}}}",
+            ),
+            (
+                "audit",
+                "",
+                "{needs: [own], agents: [l1, l2], adversary: adv, adjudicator: adj, \
+                 partition: by-blast-radius, max_retries: 5}",
+            ),
+        ];
+        assert_eq!(recorded(declared), spelled(&resolved));
+
+        let no_defaults = "stages: {b: {agent: worker}, a: {gates: [fmt]}}";
+        let built_in = [
+            ("a", "", "{gates: [fmt], max_retries: 3}"),
+            (
+                "b",
+                "",
+                "{agent: worker, max_retries: 3, speculation_width: 1}",
+            ),
+        ];
+        assert_eq!(recorded(no_defaults), spelled(&built_in));
+        assert_eq!(recorded("stages: {}"), []);
+    }
+
+    /// A recorded stage is spelled under the workflow file's own names, every field it declares
+    /// present and nothing of what the conductor alone keeps on a stage.
+    #[test]
+    fn a_recorded_stage_is_spelled_under_the_files_own_names() {
+        let mut workflow = workflow("stages: {s: {agent: worker}}");
+        let stage = workflow.stages.get_mut("s").unwrap();
+        stage.baseline = true;
+        stage.criterion_id = "c1".to_string();
+        stage.episode = "e".to_string();
+        stage.unmatched_fanout_proposal = true;
+        let text: serde_json::Value = serde_json::from_str(&recorded_workflow(&workflow)).unwrap();
+        let review = serde_json::json!({"lenses": [], "adversary": "", "adjudicator": "",
+            "steps": null, "tiers": null, "later_rounds": "all"});
+        let stage = serde_json::json!({"agent": "worker", "agents": [], "needs": [],
+            "strategy": "", "partition": "", "gates": [], "adversary": "", "adjudicator": "",
+            "review": review, "autonomy": "", "produces": "", "coverage": "", "on_pass": "",
+            "speculation_width": 1, "max_retries": 3});
+        let recorded = serde_json::json!([{"name": "s", "stage": stage, "test_author": ""}]);
+        assert_eq!(text, recorded);
     }
 
     #[test]

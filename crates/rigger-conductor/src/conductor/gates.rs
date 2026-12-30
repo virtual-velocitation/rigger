@@ -607,7 +607,8 @@ impl RunCtx<'_> {
             if pass {
                 acted.extend(recorded);
             }
-            let (promoted, demoted, autonomy) = self.record_gate(gid, kind, ratchet, &st.autonomy);
+            let starts_at = self.cfg.workflow.effective_autonomy(st);
+            let (promoted, demoted, autonomy) = self.record_gate(gid, kind, ratchet, starts_at);
             if promoted {
                 self.emit(
                     TYPE_GATE_PROMOTED,
@@ -832,7 +833,8 @@ impl RunCtx<'_> {
                     .unwrap_or(failure::FailureClass::Product);
                 GateRatchet::for_persistent_failure(class)
             };
-            let (promoted, demoted, autonomy) = self.record_gate(gid, kind, ratchet, "");
+            let starts_at = &self.cfg.workflow.defaults.autonomy;
+            let (promoted, demoted, autonomy) = self.record_gate(gid, kind, ratchet, starts_at);
             if promoted {
                 self.emit(
                     TYPE_GATE_PROMOTED,
@@ -882,9 +884,10 @@ impl RunCtx<'_> {
         )
     }
 
-    /// Record a gate's run on the ratchet, seeding a newly-tracked gate's starting
-    /// autonomy from the stage override (`stage_autonomy`, when non-empty) and
-    /// otherwise from `defaults.autonomy` (§3.2, §4.3).
+    /// Record a gate's run on the ratchet, a newly-tracked gate starting at the autonomy
+    /// `starts_at` spells (§3.2, §4.3): its stage's
+    /// ([`effective_autonomy`](crate::config::Workflow::effective_autonomy)), or
+    /// `defaults.autonomy` for a gate run at the phase boundary, which is no one stage's.
     ///
     /// The `ratchet` argument is the three-way outcome the failure taxonomy resolved for
     /// this gate run (spec 10, unit 2): a clean pass promotes normally; a flaky
@@ -896,15 +899,10 @@ impl RunCtx<'_> {
         gid: &str,
         kind: gate::Kind,
         ratchet: GateRatchet,
-        stage_autonomy: &str,
+        starts_at: &str,
     ) -> (bool, bool, gate::Autonomy) {
         let mut tracker = self.gate_tracker.lock().unwrap();
-        let raw = if stage_autonomy.is_empty() {
-            &self.cfg.workflow.defaults.autonomy
-        } else {
-            stage_autonomy
-        };
-        let autonomy = gate::parse::<gate::Autonomy>(raw);
+        let autonomy = gate::parse::<gate::Autonomy>(starts_at);
         // Carry the gate's real Kind onto the tracked gate so the ratchet honors
         // its ceiling: an Elevated gate can be promoted to AutoNotify but never
         // proposed for Silent (it always surfaces a notification a human can veto).
