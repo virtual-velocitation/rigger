@@ -1,16 +1,17 @@
 //! The store half of [`rigger_domain::messages`] (spec 216): [`say`] sends a message on the project's
-//! record, one with labels to the clones that listen to what it is about as it lands (spec 223), and
-//! [`take`] answers the messages a clone was not given yet and marks them given. What a
-//! clone was given is its own to know, so the mark is kept in the clone's progress store, on a stream
+//! record, one with labels to the clones that listen to what it is about as it lands (spec 223), an
+//! answer to the clone that asked as well (spec 222), and [`take`] answers the messages a clone was not
+//! given yet and marks them given. What a clone was given is its own to know, so the mark is kept in the clone's progress store, on a stream
 //! of its own ([`GIVEN`]), and never on the project's record. Every look for messages costs the last one
 //! read and those sent since ([`EventStore::read_group`]), never the record.
 
-use std::collections::{BTreeMap, BTreeSet, HashSet};
+use std::collections::{BTreeMap, HashSet};
 
-use rigger_domain::labels::Label;
-use rigger_domain::messages::{message, note, sent, Message, Named, GROUP};
-use rigger_domain::run::read::{listening_by, read_chosen, read_on, read_standing_runs};
-use rigger_domain::run::stamp::CloneId;
+use rigger_domain::messages::{message, note, sent, Act, Message, Named, Saying, GROUP};
+use rigger_domain::run::read::{
+    listening_by, read_chosen, read_on, read_records, read_standing_runs,
+};
+use rigger_domain::run::stamp::{CloneId, Stamp};
 use rigger_process::host::clone_is_gone;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
@@ -24,8 +25,12 @@ use crate::run::STREAM;
 /// How many records [`note_from`] holds at once while it reads who has recorded.
 const BATCH: usize = 500;
 
-/// SEND `text`, about the labels `about`, to each clone that listens to one of them, or with none to every
-/// clone that has recorded on the project: the id of the message. The clones that have recorded are
+/// SEND `saying` for the orchestrator of the clone `by` names, to each clone that listens to one of its
+/// labels, or with none to every clone that has recorded on the project: the id of the message. An answer
+/// goes to the clone that asked whatever its labels, and one that names no ask on the record ([`asker`]) is
+/// not sent: `None`. An ask stays one whatever closed it, so that is read once.
+///
+/// The clones that have recorded are
 /// those of the newest message, its sender's with them, and those of each record since, so a send reads
 /// what was recorded after the last one and only the first, or one after a message from before labels,
 /// reads the record whole. One with labels reads beside that what each clone chose to listen to
@@ -33,13 +38,20 @@ const BATCH: usize = 500;
 /// record read, so a clone that records first while it is sent is among them, and what each listens to
 /// is what it listens to as the message lands. One overtaken by another record reads the choices again
 /// and, of the rest, only what landed since ([`read_on`]).
-pub fn say(store: &dyn EventStore, text: &str, about: &BTreeSet<Label>) -> Result<String, Error> {
+pub fn say(store: &dyn EventStore, saying: &Saying, by: &Stamp) -> Result<Option<String>, Error> {
+    let asker = match saying.act.answers() {
+        None => None,
+        Some(ask) => match asker(store, ask)? {
+            None => return Ok(None),
+            asked => asked,
+        },
+    };
     let (mut named, mut from) = named_by_the_newest(store)?;
     let mut last = NO_STREAM;
     let mut runs: Option<Vec<Event>> = None;
     loop {
         last = note_from(store, &mut named, from)?.unwrap_or(last);
-        let listening = match about.is_empty() {
+        let listening = match saying.about.is_empty() {
             true => BTreeMap::new(),
             false => {
                 let chosen = read_chosen(store, STREAM)?;
@@ -58,10 +70,10 @@ pub fn say(store: &dyn EventStore, text: &str, about: &BTreeSet<Label>) -> Resul
                 listening_by(runs, &named, &chosen, clone_is_gone)
             }
         };
-        let (id, event) = sent(text, about, &named, &listening);
+        let (id, event) = sent(saying, by, asker.as_ref(), &named, &listening);
         let landed = store.append(STREAM, ExpectedRevision::after(last), &[event]);
         match landed {
-            Ok(appended) => return appended.one("the message").map(|_| id),
+            Ok(appended) => return appended.one("the message").map(|_| Some(id)),
             Err(Error::Conflict { actual, .. }) => {
                 from = last + 1;
                 last = last.max(actual);
@@ -69,6 +81,13 @@ pub fn say(store: &dyn EventStore, text: &str, about: &BTreeSet<Label>) -> Resul
             Err(e) => return Err(e),
         }
     }
+}
+
+/// The clone that sent the ask `id`; `None` where no ask on the record has that id.
+fn asker(store: &dyn EventStore, id: &str) -> Result<Option<CloneId>, Error> {
+    let records = read_records(store, STREAM, id)?;
+    let mut asks = records.iter().filter_map(message);
+    Ok(asks.find(|sent| sent.act == Act::Asks).map(|ask| ask.clone))
 }
 
 /// Who has recorded on the project, each clone beside the name its orchestrator carries, read as [`say`]
@@ -255,13 +274,15 @@ pub fn take(
 
 #[cfg(test)]
 mod tests {
+    use std::collections::BTreeSet;
+
     use super::*;
     use crate::eventstore::namespace::Namespaced;
     use crate::eventstore::sqlite::Store;
     use crate::listening_store::{listen, stop};
     use crate::test_support::{CountedRead, ReadCountingStore};
-    use rigger_domain::labels::Listens;
-    use rigger_domain::run::stamp::{Stamp, META_ORCHESTRATOR};
+    use rigger_domain::labels::{Label, Listens};
+    use rigger_domain::run::stamp::META_ORCHESTRATOR;
 
     fn memory() -> Store {
         Store::open(":memory:").unwrap()
@@ -279,7 +300,29 @@ mod tests {
 
     /// SEND `text` with no label.
     fn say(store: &dyn EventStore, text: &str) -> Result<String, Error> {
-        super::say(store, text, &BTreeSet::new())
+        say_about(store, text, BTreeSet::new())
+    }
+
+    /// SEND `text` about the labels `about`.
+    fn say_about(
+        store: &dyn EventStore,
+        text: &str,
+        about: BTreeSet<Label>,
+    ) -> Result<String, Error> {
+        let sent = say_to(store, text, about, Act::Tells)?;
+        Ok(sent.expect("a message that answers nothing is sent"))
+    }
+
+    /// SEND `text` about the labels `about`, doing `act`.
+    fn say_to(
+        store: &dyn EventStore,
+        text: &str,
+        about: BTreeSet<Label>,
+        act: Act,
+    ) -> Result<Option<String>, Error> {
+        let text = text.to_string();
+        let by = Stamp::of_clone("/work/a", "host", None);
+        super::say(store, &Saying { text, about, act }, &by)
     }
 
     /// Have the clone `name` record something on `store`.
@@ -396,7 +439,7 @@ mod tests {
             records(&backend, name);
         }
         let hears = |label: &str| {
-            super::say(&of(&backend, "a"), "hi", &about(label)).unwrap();
+            say_about(&of(&backend, "a"), "hi", about(label)).unwrap();
             let sent = newest(&of(&backend, "a")).unwrap().unwrap();
             let to: Vec<_> = sent.to.into_iter().map(|(path, _)| path).collect();
             to
@@ -406,7 +449,7 @@ mod tests {
         // The two reads that find the newest message, that of the record and that of what each clone
         // chose, then that of the runs' starts.
         counted.after_call(4, |inner| append(inner, started()));
-        super::say(&of(&counted, "a"), "hi", &about("run:r-1")).unwrap();
+        say_about(&of(&counted, "a"), "hi", about("run:r-1")).unwrap();
         let sent = newest(&of(&backend, "a")).unwrap().unwrap();
         assert_eq!(sent.to, [clone("b")].into());
 
@@ -443,7 +486,7 @@ mod tests {
         // The look for the newest message, the record, what each clone chose, the runs' starts, the runs.
         counted.after_call(4, |_| of_the_run("UnitIntegrated", r#"{"id":"u1"}"#));
         let about = BTreeSet::from(["spec:7".parse().unwrap()]);
-        super::say(&of(&counted, "a"), "hi", &about).unwrap();
+        say_about(&of(&counted, "a"), "hi", about).unwrap();
         let read = 2 + 1 + 2;
         let on = 1 + 1;
         assert_eq!(counted.materialized(), read + on);
@@ -473,9 +516,34 @@ mod tests {
             let chosen = BTreeSet::new();
             assert_eq!((had, left), (true, Listens { chosen, given }));
         });
-        super::say(&of(&counted, "a"), "hi", &[label.clone()].into()).unwrap();
+        say_about(&of(&counted, "a"), "hi", [label.clone()].into()).unwrap();
         let sent = newest(&of(&backend, "a")).unwrap().unwrap();
         assert_eq!(sent.to, [clone("c")].into());
+    }
+
+    /// WHAT AN ANSWER COSTS AND WHERE IT GOES (spec 222): it reads its ask by its id beside what any send
+    /// reads and goes to the clone that asked, though that listens to none of its labels; one that names a
+    /// message that is no ask, or no record, is not sent.
+    #[test]
+    fn an_answer_goes_to_the_clone_that_asked_and_one_to_no_ask_is_not_sent() {
+        let backend = memory();
+        let about = || BTreeSet::from(["tag:nobodys".parse().unwrap()]);
+        let ask = say_to(&of(&backend, "a"), "may I?", about(), Act::Asks);
+        let ask = ask.unwrap().unwrap();
+        let told = say(&of(&backend, "a"), "hi").unwrap();
+        let head = || newest(&of(&backend, "a")).unwrap().unwrap();
+        for id in [&told, "message-none", ""] {
+            let act = Act::Answers(id.to_string());
+            let sent = say_to(&of(&backend, "b"), "yes", about(), act).unwrap();
+            assert_eq!((sent, head().id), (None, told.clone()), "{id:?}");
+        }
+        let counted = ReadCountingStore::new(&backend);
+        let answers = Act::Answers(ask);
+        say_to(&of(&counted, "b"), "yes", about(), answers.clone()).unwrap();
+        let answer = head();
+        assert_eq!((answer.act, answer.to), (answers, [clone("a")].into()));
+        // The ask, the newest message, and the record from that on.
+        assert_eq!(counted.materialized(), 1 + 1 + 1);
     }
 
     /// ONCE, AND FOR WHAT IS NEW: a take answers what was sent to the clone since its last one, in

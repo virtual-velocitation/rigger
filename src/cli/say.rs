@@ -1,6 +1,6 @@
 //! `rigger say` (spec 216): the orchestrator of this clone tells those of the project's other clones
-//! something, all of them or those whose clone listens to what it is about (spec 223), and reads what
-//! they told it. What is here is a clone's side of it: which record it reads
+//! something, all of them or those whose clone listens to what it is about (spec 223), asks them or
+//! answers what one asked (spec 222), and reads what they told it. What is here is a clone's side of it: which record it reads
 //! and which progress store keeps what it was given. A session of a host that runs `rigger hook tell`
 //! is given the messages by it ([`untold_messages_in_time`]), one of any other host by `rigger say
 //! --read` or the `rigger_messages` tool ([`read`]), and all take them through [`untold_messages`]; a
@@ -8,33 +8,26 @@
 
 use super::talk::{Did, Done};
 use super::*;
-use rigger::labels::Label;
 use rigger::message_store::{self, Heard};
-use rigger::messages::{self, Message};
+use rigger::messages::{self, Act, Message, Saying};
 use serde_json::json;
 use std::collections::BTreeSet;
 use std::sync::mpsc::{sync_channel, RecvTimeoutError};
 use std::time::Duration;
 
 /// How `rigger say` is given.
-const SAY_USAGE: &str =
-    "rigger say [--json] [--about <label>]... \"<text>\" | rigger say --read [--json]";
+const SAY_USAGE: &str = "rigger say [--json] [--ask | --answers <id>] [--about <label>]... \
+                         \"<text>\" | rigger say --read [--json]";
 
 /// What `rigger say` is asked to do.
 #[derive(Debug, PartialEq, Eq)]
-enum Asked<'a> {
-    Send {
-        about: BTreeSet<Label>,
-        text: &'a str,
-        json: bool,
-    },
-    Read {
-        json: bool,
-    },
+enum Asked {
+    Send { saying: Saying, json: bool },
+    Read { json: bool },
 }
 
 /// What `args` ask, or why they ask nothing.
-fn asked(args: &[String]) -> Result<Asked<'_>, String> {
+fn asked(args: &[String]) -> Result<Asked, String> {
     let asked = match args {
         [read, rest @ ..] if read == "--read" => match rest.iter().find(|arg| *arg != "--json") {
             None => Ok(Asked::Read {
@@ -54,8 +47,10 @@ pub(super) fn unknown(arg: &str) -> String {
 
 /// The message `args` ask to send, its flags before its text or after it. A text is one argument, so a
 /// shell never splits a message into words of which some are lost.
-fn to_send(args: &[String]) -> Result<Asked<'_>, String> {
+fn to_send(args: &[String]) -> Result<Asked, String> {
     let mut about = BTreeSet::new();
+    let mut ask = false;
+    let mut answers = None;
     let mut texts = Vec::new();
     let mut json = false;
     let mut args = args.iter();
@@ -65,14 +60,26 @@ fn to_send(args: &[String]) -> Result<Asked<'_>, String> {
                 let label = args.next().ok_or("--about expects a label")?;
                 about.insert(label.parse()?);
             }
+            "--ask" => ask = true,
+            "--answers" => {
+                let id = args.next().ok_or("--answers expects the id of an ask")?;
+                if answers.replace(id.clone()).is_some() {
+                    return Err("--answers is given once, for one ask".to_string());
+                }
+            }
             "--json" => json = true,
             flag if flag.starts_with("--") => return Err(unknown(flag)),
             text => texts.push(text),
         }
     }
+    let act = Act::of(ask, answers)?;
     match texts[..] {
         [] => Err(NO_TEXT.to_string()),
-        [text] => refuse_blank(text).map(|()| Asked::Send { about, text, json }),
+        [text] => refuse_blank(text).map(|()| {
+            let text = text.to_string();
+            let saying = Saying { text, about, act };
+            Asked::Send { saying, json }
+        }),
         _ => Err(format!(
             "expected one text, in quotes, got {} arguments",
             texts.len()
@@ -93,29 +100,40 @@ fn refuse_blank(text: &str) -> Result<(), String> {
 
 /// `rigger say <text>` records `<text>` for the orchestrators of the project's other clones, with
 /// `--about` for those alone whose clone listens to one of its labels, and prints the message's id
-/// ([`send`]); `rigger say --read` prints what they said to this clone that no session of it was given, as
+/// ([`send`]); with `--ask` it asks them, which `rigger owed` lists until one of them answers it with
+/// `--answers <id>` or this one withdraws it so; `rigger say --read` prints what they said to this clone that no session of it was given, as
 /// a session is told it or, with `--json`, as a list of whole messages, and it is given from then on
 /// ([`read`]).
 pub(crate) fn cmd_say(args: &[String]) -> Res {
     let (did, json) = match asked(args)? {
-        Asked::Send { about, text, json } => (send(text, &about)?, json),
+        Asked::Send { saying, json } => (send(&saying)?, json),
         Asked::Read { json } => (read(IfMoved::Say)?, json),
     };
     did.print(json);
     Ok(())
 }
 
-/// Send `text` about `about`: the message's id. Refused as [`refuse_in_a_run`] says.
-pub(super) fn send(text: &str, about: &BTreeSet<Label>) -> Did {
-    refuse_blank(text).map_err(|why| format!("say: {why}"))?;
+/// Say `saying`: the message's id. Refused as [`refuse_in_a_run`] says, and where it answers what is no
+/// ask.
+pub(super) fn send(saying: &Saying) -> Did {
+    refuse_blank(&saying.text).map_err(|why| format!("say: {why}"))?;
     refuse_in_a_run()?;
-    on_the_run(|_, store| {
-        let id = message_store::say(store, text, about)?;
+    on_the_run(|loc, store| {
+        let id = message_store::say(store, saying, &clone_stamp(loc))?;
+        let id = id.ok_or_else(|| no_ask(saying.act.answers().unwrap_or_default()))?;
         Ok(Done {
             words: format!("said {id}"),
             view: json!({ "id": id }),
         })
     })
+}
+
+/// Why an answer to `id` is refused where no ask has that id.
+fn no_ask(id: &str) -> String {
+    format!(
+        "say: no ask on the project's record has the id {id:?}, so nothing was sent; `rigger owed` \
+         lists each ask still open with its id"
+    )
 }
 
 /// The messages this clone was not given yet, given from now on ([`untold_messages`]). Refused as

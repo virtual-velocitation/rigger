@@ -906,8 +906,8 @@ flowchart LR
 **Live awareness, concretely.** Each `rigger peers` call, and each MCP `rigger_peers` call,
 is one read of the run's peer records (`sidecar::Sidecar::read`): the current run's events
 from its boundary and every run's carried-over decisions, lessons and findings. The read leaves
-out every obligation, a decision carrying `owed`: what is owed is the operator's ledger, never
-a peer's decision. It leaves out every question about a spec too, a decision carrying `question`,
+out every obligation, a decision carrying `owed`, but an orchestrator's ask, a message too (below): what is
+owed is the operator's ledger, never a peer's decision. It leaves out every question about a spec too, a decision carrying `question`,
 whose recommendation is no ruling, and every answer to one, a decision carrying `answer`, and
 every claim that one holds a piece, a decision carrying `claim`, which read with their question. A by-id show of each still resolves it, from the graph while the graph
 holds it (`Sidecar::stated_question` adds the question's words to its node) and from the log after
@@ -940,7 +940,10 @@ with `rigger listen`. A choice and its end are each a `DecisionMade` in the grou
 (`listening::choice`), folded by `listening::chosen`, which `rigger peers` and `rigger prime` leave
 out. `labels::Listens` keeps what a clone chose apart from what its work gives it. `Label::meets` is
 the one rule of what meets what, and the labels open the record's summary, so whatever lists it
-shows them. The same hook in an orchestrator's own session, or, under a host that runs no hook,
+shows them. An ask (`--ask`) is a message that also carries `owed`, so `obligations::open` lists it, in
+every clone, until a decision supersedes it, and an answer (`--answers`) is a message whose
+`supersedes` names the ask (`messages::Act`); it also goes to the clone that asked, whatever its
+labels, and one whose id is no ask's is refused before anything is recorded. The same hook in an orchestrator's own session, or, under a host that runs no hook,
 `rigger say --read` or the `rigger_messages` tool of `rigger mcp`, takes what the clone was not given
 yet (`message_store::take`), and `rigger watch` prints each as it arrives. `rigger_say` and
 `rigger_listen` are the tools of the other two acts; the server asks all three of `messages::Talk`,

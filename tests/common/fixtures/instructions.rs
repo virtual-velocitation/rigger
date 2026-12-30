@@ -605,8 +605,9 @@ You hold this project's seat: the operator's session, which keeps the project's 
 moving until it is done.\n\
 \n\
 - What is owed comes first. `rigger owed` lists the open obligations. Close each with a decision\n\
-\x20 that supersedes it and says what was done. For a step you leave for later, open one that names\n\
-\x20 its owner, its reason and what closes it.\n\
+\x20 that supersedes it and says what was done, but what another orchestrator asks with\n\
+\x20 `rigger say --answers <id> \"<text>\"`, which tells it. For a step you leave for later, open one\n\
+\x20 that names its owner, its reason and what closes it.\n\
 - Report a state only after you read it at its source in this session. A summary or an earlier\n\
 \x20 report is a lead, not a state.\n\
 - Other clones of this project have orchestrators of their own. `rigger say \"<text>\"` tells them\n\

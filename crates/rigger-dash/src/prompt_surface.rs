@@ -98,14 +98,22 @@ pub const SPAWN_BOUND_RIGGER_PROGRESS_ACTIVITY: &str =
 pub const SPAWN_BOUND_RIGGER_SCRATCH: &str =
     "Your own rigger-assigned scratch container - the one directory every probe repo, verification worktree, test build, or build cache you create must live under, never /tmp or a session scratchpad. Reaped once your result records.";
 
-/// CONTRACT: the lookup surface's `rigger_say` description: whom a message reaches, and that no
-/// hook is needed to send one.
+/// CONTRACT: the lookup surface's `rigger_say` description: whom a message reaches, that no hook is
+/// needed to send one, and what an ask and an answer do.
 pub const LOOKUP_RIGGER_SAY: &str =
-    "Tell the orchestrators of this project's other clones something. With labels in `about`, the message goes to each other clone that listens to one of them as it is sent; with none, to every other clone that has recorded on the project. Answers the message's `id`. An agent of a run sends none. Same as `rigger say --json [--about <label>]... \"<text>\"`.";
+    "Tell the orchestrators of this project's other clones something. With labels in `about`, the message goes to each other clone that listens to one of them as it is sent; with none, to every other clone that has recorded on the project. With `ask`, the message is an ask, which `rigger owed` lists in every clone until it is answered; with `answers`, it answers one and closes it. Answers the message's `id`. An agent of a run sends none. Same as `rigger say --json [--ask | --answers <id>] [--about <label>]... \"<text>\"`.";
 
 /// CONTRACT: the lookup surface's description of `rigger_say`'s `about` argument.
 pub const LOOKUP_RIGGER_SAY_ABOUT: &str =
     "What the message is about, each a label `<kind>:<value>`: `to:` an orchestrator's name, `run:` a run's id, `spec:` a spec's number, `file:` a path, `topic:` a path whose parts narrow it, or `tag:` a word.";
+
+/// CONTRACT: the lookup surface's description of `rigger_say`'s `ask` argument.
+pub const LOOKUP_RIGGER_SAY_ASK: &str =
+    "whether the message asks for an answer (default false); not beside `answers`";
+
+/// CONTRACT: the lookup surface's description of `rigger_say`'s `answers` argument.
+pub const LOOKUP_RIGGER_SAY_ANSWERS: &str =
+    "The id of the ask this message answers, as the ask and `rigger owed` show it. The answer goes to the clone that asked whatever its labels; from that clone itself it withdraws the ask. An id that is no ask's is refused.";
 
 /// CONTRACT: the lookup surface's description of `rigger_say`'s `text` argument.
 pub const LOOKUP_RIGGER_SAY_TEXT: &str = "the message, whole";
@@ -161,6 +169,8 @@ pub fn prompt_groups() -> &'static [rigger_domain::prompt_surface::Group] {
             RIGGER_GRAPH_TESTS,
             LOOKUP_RIGGER_SAY,
             LOOKUP_RIGGER_SAY_ABOUT,
+            LOOKUP_RIGGER_SAY_ANSWERS,
+            LOOKUP_RIGGER_SAY_ASK,
             LOOKUP_RIGGER_SAY_TEXT,
             LOOKUP_RIGGER_LISTEN,
             LOOKUP_RIGGER_LISTEN_LABEL,

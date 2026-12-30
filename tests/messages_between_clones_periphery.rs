@@ -663,8 +663,10 @@ fn answers_no_ask(id: &str) -> String {
 #[test]
 fn an_ask_is_owed_in_every_clone_until_it_is_answered_or_withdrawn() {
     const NOBODYS: &[&str] = &["tag:nobodys"];
-    // (the ask's labels, its answer's, who answers from which clone, the clones the answer is given to)
-    let rows: [(&[&str], &[&str], (&str, usize), &[usize]); 5] = [
+    /// A row: the ask's labels, its answer's, who answers from which clone, and the clones the answer is
+    /// given to.
+    type Row<'a> = (&'a [&'a str], &'a [&'a str], (&'a str, usize), &'a [usize]);
+    let rows: [Row; 5] = [
         (&[], &[], ("console", 1), &[0, 2]),
         (&[], NOBODYS, ("console", 1), &[0]),
         (NOBODYS, &["to:docs"], ("console", 1), &[0, 2]),

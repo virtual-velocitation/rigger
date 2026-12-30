@@ -13,7 +13,7 @@
 use std::collections::BTreeMap;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 
 use crate::config::Defaults;
 use crate::contextgraph::{path_field, superseded, TYPE_DECISION_MADE};
@@ -25,7 +25,7 @@ use crate::prompt_surface::{
 
 /// What an obligation owes: who owes it, why, and what closes it. Unknown keys are admitted and
 /// ignored.
-#[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
+#[derive(Clone, Debug, Deserialize, PartialEq, Eq, Serialize)]
 pub struct Owed {
     pub owner: String,
     pub reason: String,

@@ -212,7 +212,7 @@ pub enum Label {
 }
 
 /// The evidence one read holds against its records, gathered over the whole read before
-/// obligations, questions, answers and claims leave it ([`Sidecar::read`]): for each id, every
+/// what [`is_listed`] leaves out is dropped ([`Sidecar::read`]): for each id, every
 /// DecisionMade whose `supersedes` names it ([`Peer::SUPERSEDES`]), as that decision's [`Event::position`] and own id; for each
 /// id, the position of the latest record carrying it in its own `id` field; the read's `RunStarted`,
 /// the latest one ([`run::current_run_start`]), `None` when the read holds none; and the ids of the
@@ -344,14 +344,15 @@ fn is_ceremony(e: &Event) -> bool {
 }
 
 /// Whether `e` is listed among what peers decided and found: every record but an obligation
-/// ([`obligations::is_obligation`], spec 138), which is the operator's ledger, and a question about
+/// ([`obligations::is_obligation`], spec 138), which is the operator's ledger, unless it is an ask,
+/// which is listed as the message it is (spec 222), and a question about
 /// a spec, an answer to one or a claim on one ([`questions::concerns_a_question`], spec 201): a
 /// question's recommendation would read as a ruling, and an answer or a claim reads with its
 /// question; and the entry saying what a session at work was told ([`telling::is_a_telling`], spec
 /// 211) and a clone's choice of what it listens to ([`listening::is_a_listening`], spec 223), which
 /// rule nothing. The one rule the peer reads and `rigger prime` leave a record out by.
 pub fn is_listed(e: &Event) -> bool {
-    !obligations::is_obligation(e)
+    (!obligations::is_obligation(e) || messages::message(e).is_some())
         && !questions::concerns_a_question(e)
         && !telling::is_a_telling(e)
         && !listening::is_a_listening(e)
@@ -455,7 +456,8 @@ pub struct Remembered<'a> {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct ReplacedBy {
     pub id: String,
-    /// Whether the memory holds a record of that id: it holds no obligation, which may supersede one.
+    /// Whether the memory holds a record of that id: of the obligations, which may supersede one, it holds
+    /// an ask alone.
     pub listed: bool,
 }
 
@@ -526,8 +528,8 @@ struct Rank {
 
 /// Sidecar is ONE read of the run's peer records (spec 101): the run's own events from its
 /// boundary and every run's carried-over decisions, lessons and findings, as
-/// [`crate::run::read::read_run`] hands them back less every obligation, question, answer and
-/// claim ([`Sidecar::read`]) - never a replay of the whole log from position 0, so
+/// [`crate::run::read::read_run`] hands them back less what [`is_listed`] leaves out
+/// ([`Sidecar::read`]) - never a replay of the whole log from position 0, so
 /// a one-shot `rigger peers` or an MCP `rigger_peers` call costs the run and its carry-over, not
 /// the project's history. A caller that wants what peers recorded since reads again: each call
 /// sees every record committed before it. The default holds no record, as over a project with no log.
@@ -538,8 +540,8 @@ pub struct Sidecar {
 }
 
 impl Sidecar {
-    /// Read the peer records of the current run on `stream`, leaving out every obligation, question,
-    /// answer and claim ([`is_listed`]). One pass first gathers the evidence each record's [`Label`] reads
+    /// Read the peer records of the current run on `stream`, leaving out every obligation but an ask, and
+    /// every question, answer to one and claim ([`is_listed`]). One pass first gathers the evidence each record's [`Label`] reads
     /// over the whole read, those included, so an obligation's `supersedes` and its id are
     /// evidence: the superseding decisions' positions, the latest position of each id's carrier,
     /// and the read's latest `RunStarted`; every before and after it compares is an

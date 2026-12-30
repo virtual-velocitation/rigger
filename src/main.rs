@@ -341,7 +341,7 @@ obligation overdue, never a question\n                              \
 (defaults.obligation_age_bound in\n                              \
 .rigger/workflow.yml); with no store, `nothing owed`\n                              \
 alone\n  \
-rigger say [--json] [--about <label>]... \"<text>\"\n                              \
+rigger say [--json] [--ask | --answers <id>] [--about <label>]... \"<text>\"\n                              \
 tell the orchestrators of the project's other clones\n                              \
 something: <text> is recorded for each clone that has\n                              \
 recorded on the project, but this one. With --about,\n                              \
@@ -355,7 +355,13 @@ chose (`rigger listen`). A\n                              \
 session of a clone it is for, set up by `rigger setup`,\n                              \
 is given it once, at its next tool call, and a running\n                              \
 `rigger watch` there prints it. Prints the message's id,\n                              \
-with --json as an object. An agent of a run sends none\n            \
+with --json as an object. An agent of a run sends none.\n                              \
+With --ask it asks: `rigger owed` lists it in every clone\n                              \
+until it is answered. --answers <id> answers the ask of\n                              \
+that id, whichever clone runs it, tells the clone that\n                              \
+asked whatever the labels, and closes the ask; run in\n                              \
+that clone itself it withdraws the ask. An id that is no\n                              \
+ask's is refused\n            \
 [--read [--json]]         instead print what the others said that no session\n                              \
 of this clone was given yet, and mark it given: how a\n                              \
 session whose host runs no `rigger hook tell` gets it,\n                              \

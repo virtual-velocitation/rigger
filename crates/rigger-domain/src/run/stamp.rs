@@ -119,6 +119,11 @@ impl Stamp {
         (&self.values[1], &self.values[2])
     }
 
+    /// The name of the orchestrator this stamp names.
+    pub fn orchestrator(&self) -> &str {
+        &self.values[3]
+    }
+
     /// The run this stamp names, `None` for none.
     pub fn run(&self) -> Option<&str> {
         Some(&*self.values[0]).filter(|run| !run.is_empty())

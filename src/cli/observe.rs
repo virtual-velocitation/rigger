@@ -749,8 +749,8 @@ pub(crate) fn cmd_peers(args: &[String]) -> Res {
     let asked = Label::asked(args).map_err(|why| format!("peers: {why}"))?;
 
     // The side-car reads the run from its boundary and the carried-over decisions, lessons and
-    // findings by type (spec 101) - every record committed before this call but an obligation, a
-    // question about a spec, an answer to one and a claim on one, never the whole log.
+    // findings by type (spec 101) - every record committed before this call but those
+    // `rigger::sidecar::is_listed` leaves out, never the whole log.
     // The runs other clones have live are read only where one may have recorded a peer.
     let peers = over_the_run_store(|_, _, store| {
         let read = Sidecar::read_beside_live_runs(store, conductor::STREAM, clone_is_gone);

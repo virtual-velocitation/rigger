@@ -2,8 +2,10 @@
 //! project's other clones. A message is a [`TYPE_DECISION_MADE`] made at a terminal, in the group
 //! [`GROUP`], whose words are its summary and whose [`MESSAGE_KEY`] holds the clones that had recorded
 //! when it was sent and, for one with labels (spec 223), what it is about and the clones that listened
-//! to that then. Its summary opens with the labels, so whatever shows a decision by its summary shows
-//! them. This module holds who has recorded, by name ([`note`]), the event that sends a message
+//! to that then. An ask (spec 222) is a message that also carries `owed`, so it is an obligation
+//! ([`crate::obligations`]) until a decision supersedes it, and an answer one that supersedes its ask
+//! ([`Act`]). The summary opens with the ask an answer names and with the labels, so whatever shows a
+//! decision by its summary shows them. This module holds who has recorded, by name ([`note`]), the event that sends a message
 //! ([`sent`]), its reading back ([`message`]), the one rule of which clones it is given to
 //! ([`Message::is_for`]), the words it is told in ([`line`], [`words`], [`view`]) and the emit guard's
 //! refusal of one, and of a choice to listen ([`refuse_emit`]). Nothing here reads whom its words name.
@@ -16,19 +18,20 @@ use std::time::SystemTime;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
-use crate::contextgraph::{LIST_SEP, TYPE_DECISION_MADE};
+use crate::contextgraph::{superseded, LIST_SEP, TYPE_DECISION_MADE};
 use crate::eventstore::{utc, Event, Revision, META_GROUP};
 use crate::labels::{Label, Listens};
 use crate::listening::{Asked, LISTENING_KEY};
+use crate::obligations::{is_obligation, Owed};
 use crate::prompt_surface::{
-    debug_escaped, fill, LISTENING_REFUSED_EMIT, MESSAGES, MESSAGE_ABOUT, MESSAGE_LINE,
-    MESSAGE_REFUSED_EMIT, MESSAGE_ROW,
+    debug_escaped, fill, ASK_CLOSES, ASK_OWNER, ASK_REASON, LISTENING_REFUSED_EMIT, MESSAGES,
+    MESSAGE_ABOUT, MESSAGE_ANSWERS, MESSAGE_ASKS, MESSAGE_LINE, MESSAGE_REFUSED_EMIT, MESSAGE_ROW,
 };
 use crate::questions::{made_at_a_terminal, payload, stamped_by};
 use crate::reply::one_line;
 use crate::run::read::CARRY_OVER_TYPES;
 use crate::run::stamp::{
-    clone_of, orchestrator_of, owned, riggers_own, CloneId, META_ORCHESTRATOR,
+    clone_of, orchestrator_of, owned, riggers_own, CloneId, Stamp, META_ORCHESTRATOR,
 };
 use crate::run::{graph_node_id, TYPE_RUN_STARTED};
 
@@ -59,6 +62,46 @@ pub fn note(named: &mut Named, record: &Event) {
     }
 }
 
+/// What a message does beside telling its words (spec 222).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub enum Act {
+    #[default]
+    Tells,
+    /// It asks, and is owed an answer until one is given or it is withdrawn.
+    Asks,
+    /// It answers the ask of this id, and so closes it: from the asker's own clone it withdraws it.
+    Answers(String),
+}
+
+impl Act {
+    /// The act of a message sent to ask, where `ask`, or to answer the ask `answers` names; refused for
+    /// both.
+    pub fn of(ask: bool, answers: Option<String>) -> Result<Self, String> {
+        match (ask, answers) {
+            (true, Some(_)) => Err("a message asks or it answers, not both".to_string()),
+            (true, None) => Ok(Act::Asks),
+            (false, Some(ask)) => Ok(Act::Answers(ask)),
+            (false, None) => Ok(Act::Tells),
+        }
+    }
+
+    /// The id of the ask it answers.
+    pub fn answers(&self) -> Option<&str> {
+        match self {
+            Act::Answers(ask) => Some(ask),
+            Act::Tells | Act::Asks => None,
+        }
+    }
+}
+
+/// What an orchestrator says: its words, what they are about and what they do.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Saying {
+    pub text: String,
+    pub about: BTreeSet<Label>,
+    pub act: Act,
+}
+
 /// What [`MESSAGE_KEY`] holds: every clone that had recorded when the message was sent; the same clones
 /// each with its name ([`Named`]), none on one from before labels; and what one with labels adds. `recorded`
 /// is written still because a rigger from before labels reads whom a message is for from it alone.
@@ -71,7 +114,7 @@ struct Sent {
 }
 
 /// What a message with labels adds: the labels, the clones that listened to one of them when it was sent,
-/// and its words, which its summary holds after the labels.
+/// with the asker's for an answer, and its words, which its summary holds after the labels.
 #[derive(Serialize, Deserialize)]
 struct Labelled {
     about: BTreeSet<Label>,
@@ -79,13 +122,14 @@ struct Labelled {
     text: String,
 }
 
-/// One message as the log holds it: its words, its labels, who sent it from which clone and when, and
+/// One message as the log holds it: its words, its labels, what it does, who sent it from which clone and when, and
 /// the clones it was sent to, its sender's among them where that is one.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Message {
     pub id: String,
     pub text: String,
     pub about: BTreeSet<Label>,
+    pub act: Act,
     pub orchestrator: String,
     pub clone: CloneId,
     pub at: SystemTime,
@@ -103,15 +147,19 @@ impl Message {
     }
 }
 
-/// The event that sends `text`, whole, about the labels `about`, and the id of its own it is under. It
-/// goes to each clone that listens to one of them ([`Listens::covering`]), by `listening`, what each
-/// listens to; with no label, to every clone `named`.
+/// The event by which the orchestrator of the clone `by` names says `saying`, its text whole, and the id of
+/// its own it is under. It goes to each clone that listens to one of its labels ([`Listens::covering`]), by
+/// `listening`, what each listens to, and to `asker`, the clone whose ask it answers; with no label, to
+/// every clone `named`, which a clone that asked is one of. An ask is owed by the others, says who asked
+/// and how it is answered; an answer supersedes its ask.
 pub fn sent(
-    text: &str,
-    about: &BTreeSet<Label>,
+    saying: &Saying,
+    by: &Stamp,
+    asker: Option<&CloneId>,
     named: &Named,
     listening: &BTreeMap<CloneId, Listens>,
 ) -> (String, Event) {
+    let Saying { text, about, act } = saying;
     let mut event = Event::new(TYPE_DECISION_MADE, Vec::new()).with_meta(META_GROUP, GROUP);
     let id = format!("message-{}", event.id);
     let hears = |listens: &Listens| {
@@ -121,21 +169,48 @@ pub fn sent(
     let hearing = listening.iter().filter(|(_, listens)| hears(listens));
     let labelled = (!about.is_empty()).then(|| Labelled {
         about: about.clone(),
-        to: hearing.map(|(clone, _)| clone.clone()).collect(),
-        text: text.to_string(),
+        to: (hearing.map(|(clone, _)| clone).chain(asker))
+            .cloned()
+            .collect(),
+        text: text.clone(),
     });
     let sent = Sent {
         recorded: named.keys().cloned().collect(),
         named: Some(named.clone().into_iter().collect()),
         labelled,
     };
-    let data = json!({
+    let mut data = json!({
         "id": id,
-        "summary": opening(about) + text,
+        "summary": opening(act, about) + text,
         MESSAGE_KEY: sent,
     });
+    match act {
+        Act::Tells => {}
+        Act::Asks => data["owed"] = json!(owed(&id, by)),
+        Act::Answers(ask) => data["supersedes"] = json!(ask),
+    }
     event.data = data.to_string().into_bytes();
     (id, event)
+}
+
+/// What the ask `id` of the orchestrator `by` names owes.
+fn owed(id: &str, by: &Stamp) -> Owed {
+    let (clone, host) = by.clone_id();
+    let asker = [
+        ("orchestrator", by.orchestrator()),
+        ("clone", clone),
+        ("host", host),
+    ];
+    Owed {
+        owner: ASK_OWNER.to_string(),
+        reason: fill(ASK_REASON, &asker),
+        closes: closes(id),
+    }
+}
+
+/// The command that closes the ask `id`.
+fn closes(id: &str) -> String {
+    fill(ASK_CLOSES, &[("id", id)])
 }
 
 /// The message `event` is, `None` for any other record. A spawn's record is none: only an
@@ -143,18 +218,30 @@ pub fn sent(
 pub fn message(event: &Event) -> Option<Message> {
     let mut data = made_at_a_terminal(event)?;
     let sent: Sent = serde_json::from_value(data.get_mut(MESSAGE_KEY)?.take()).ok()?;
+    let supersedes = data.get("supersedes").and_then(Value::as_str);
+    let act = match supersedes.and_then(superseded) {
+        Some(ask) => Act::Answers(ask.to_string()),
+        None if is_obligation(event) => Act::Asks,
+        None => Act::Tells,
+    };
     let Labelled { about, to, text } = match sent.labelled {
         Some(labelled) => labelled,
-        None => Labelled {
-            about: BTreeSet::new(),
-            to: sent.recorded,
-            text: data.get("summary")?.as_str()?.to_string(),
-        },
+        None => {
+            let about = BTreeSet::new();
+            let summary = data.get("summary")?.as_str()?;
+            let text = summary.strip_prefix(&opening(&act, &about));
+            Labelled {
+                text: text.unwrap_or(summary).to_string(),
+                about,
+                to: sent.recorded,
+            }
+        }
     };
     Some(Message {
         id: graph_node_id(event)?,
         text,
         about,
+        act,
         orchestrator: event.meta.get(META_ORCHESTRATOR)?.clone(),
         clone: owned(clone_of(event)?),
         at: event.recorded_at,
@@ -164,19 +251,26 @@ pub fn message(event: &Event) -> Option<Message> {
     })
 }
 
-/// What stands ahead of the words of a message about `about` ([`MESSAGE_ABOUT`]), nothing for no label.
-fn opening(about: &BTreeSet<Label>) -> String {
+/// What stands ahead of the words of a message that does `act` about `about`, wherever it is shown: the ask
+/// it answers ([`MESSAGE_ANSWERS`]), then its labels ([`MESSAGE_ABOUT`]), nothing for neither.
+fn opening(act: &Act, about: &BTreeSet<Label>) -> String {
+    let answers = |ask| fill(MESSAGE_ANSWERS, &[("ask", ask)]);
+    let answers = act.answers().map(answers).unwrap_or_default();
     if about.is_empty() {
-        return String::new();
+        return answers;
     }
     let labels: Vec<String> = about.iter().map(Label::to_string).collect();
-    fill(MESSAGE_ABOUT, &[("labels", &labels.join(LIST_SEP))])
+    answers + &fill(MESSAGE_ABOUT, &[("labels", &labels.join(LIST_SEP))])
 }
 
-/// `message` on one line: its id, who sent it from which clone and when, its labels, and its words as
-/// [`one_line`] clips them.
+/// `message` on one line: its id, who sent it from which clone and when, how it is answered where it asks
+/// ([`MESSAGE_ASKS`]) or what it answers, its labels, and its words as [`one_line`] clips them.
 pub fn line(message: &Message) -> String {
     let (clone, host) = &message.clone;
+    let asks = match message.act {
+        Act::Asks => fill(MESSAGE_ASKS, &[("closes", &closes(&message.id))]),
+        Act::Tells | Act::Answers(_) => String::new(),
+    };
     let slots = [
         ("id", &*message.id),
         ("orchestrator", &message.orchestrator),
@@ -185,7 +279,7 @@ pub fn line(message: &Message) -> String {
         ("at", &utc(message.at)),
         (
             "text",
-            &(opening(&message.about) + &one_line(&message.text)),
+            &(asks + &opening(&message.act, &message.about) + &one_line(&message.text)),
         ),
     ];
     fill(MESSAGE_LINE, &slots)
@@ -197,7 +291,8 @@ pub fn words(messages: &[Message]) -> String {
     MESSAGES.to_string() + &messages.iter().map(row).collect::<String>()
 }
 
-/// `message` as a program reads it, its words whole.
+/// `message` as a program reads it, its words whole: whether it asks, and the id of the ask it answers,
+/// null for none.
 pub fn view(message: &Message) -> Value {
     let (clone, host) = &message.clone;
     json!({
@@ -207,6 +302,8 @@ pub fn view(message: &Message) -> Value {
         "host": host,
         "at": utc(message.at),
         "about": message.about,
+        "asks": message.act == Act::Asks,
+        "answers": message.act.answers(),
         "text": message.text,
     })
 }
@@ -214,8 +311,8 @@ pub fn view(message: &Message) -> Value {
 /// What a session at this clone's terminal does by the tools of `rigger mcp` (spec 223), each act the one
 /// its command does, refused as that is.
 pub trait Talk {
-    /// Send `text` about the labels `about`, as `rigger say --json` answers it.
-    fn say(&self, text: &str, about: &BTreeSet<Label>) -> Result<Value, String>;
+    /// Say `saying`, as `rigger say --json` answers it.
+    fn say(&self, saying: &Saying) -> Result<Value, String>;
     /// Do what `asked` asks, as `rigger listen --json` answers it.
     fn listen(&self, asked: Asked) -> Result<Value, String>;
     /// The [`words`] of the messages this clone was not given yet, given from now on; empty for none.
@@ -241,8 +338,9 @@ pub fn refuse_emit(event: &Event) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::run::stamp::Stamp;
+    use crate::obligations::{open, Obligation};
     use crate::spawn::META_SPAWN;
+    use std::time::Duration;
 
     fn clone(name: &str) -> CloneId {
         (format!("/work/{name}"), "host".to_string())
@@ -266,6 +364,11 @@ mod tests {
 
     /// [`said`], about `about`, where `a` and `b` each listen to `tag:both` and to a tag of their name.
     fn said_about(about: &[&str], text: &str) -> Event {
+        said_to(Act::Tells, None, about, text)
+    }
+
+    /// [`said_about`], doing `act`, which the clone `asker` asked for.
+    fn said_to(act: Act, asker: Option<&str>, about: &[&str], text: &str) -> Event {
         let listens = |name: &str| {
             let listens = Listens {
                 chosen: labels(&[&format!("tag:{name}")]),
@@ -275,7 +378,11 @@ mod tests {
         };
         let listening = ["a", "b"].map(listens).into();
         let engine = Stamp::of_clone("/work/a", "host", Some("engine".to_string()));
-        let mut event = engine.mark(sent(text, &labels(about), &a_and_b(), &listening).1);
+        let (text, about) = (text.to_string(), labels(about));
+        let saying = Saying { text, about, act };
+        let asker = asker.map(clone);
+        let sent = sent(&saying, &engine, asker.as_ref(), &a_and_b(), &listening);
+        let mut event = engine.mark(sent.1);
         event.recorded_at = SystemTime::UNIX_EPOCH;
         event
     }
@@ -311,6 +418,84 @@ mod tests {
             assert_eq!(message.to, to, "{about:?}");
             let given = ["a", "b", "c"].map(|name| message.is_for(&clone(name)));
             assert_eq!(given, [false, is_for_b, false], "{about:?}");
+        }
+    }
+
+    /// AN ANSWER REACHES THE ASKER (spec 222): with labels it goes to the clone that asked as well as to
+    /// those that listen to one, once where that is one of them; with none, to all, as any message does.
+    #[test]
+    fn an_answer_is_for_the_clone_that_asked_whatever_its_labels() {
+        for (about, sent_to) in [
+            (&["tag:nobodys"][..], &["c"][..]),
+            (&["tag:b"], &["b", "c"]),
+            (&["tag:both"], &["a", "b", "c"]),
+            (&[], &["a", "b"]),
+        ] {
+            let answers = Act::Answers("message-1".to_string());
+            let answer = message(&said_to(answers, Some("c"), about, "yes")).unwrap();
+            let to: BTreeSet<_> = sent_to.iter().map(|name| clone(name)).collect();
+            assert_eq!(answer.to, to, "{about:?}");
+        }
+    }
+
+    /// A message asks, answers or does neither, and not both.
+    #[test]
+    fn an_act_is_an_ask_or_an_answer_and_not_both() {
+        let id = || Some("m".to_string());
+        let both = Err("a message asks or it answers, not both".to_string());
+        for (ask, answers, act) in [
+            (false, None, Ok(Act::Tells)),
+            (true, None, Ok(Act::Asks)),
+            (false, id(), Ok(Act::Answers("m".to_string()))),
+            (true, id(), both),
+        ] {
+            assert_eq!(Act::of(ask, answers.clone()), act, "{ask} {answers:?}");
+        }
+    }
+
+    /// AN ASK IS OWED UNTIL ITS ANSWER (spec 222): one with labels or none is an open obligation of the
+    /// other orchestrators that says who asked, its words and what closes it, and reads back as an ask
+    /// whose line says how it is answered; its answer leaves nothing open and reads back as an answer to it,
+    /// its words without the mark its summary opens with; and a message that does neither opens nothing.
+    #[test]
+    fn an_ask_is_open_until_its_answer_and_each_reads_back_as_it_was_sent() {
+        for (about, opens) in [(&[][..], ""), (&["tag:b"], "about tag:b | ")] {
+            let ask = said_to(Act::Asks, None, about, "may I?");
+            let read = message(&ask).unwrap();
+            let id = &read.id;
+            let closes = format!("rigger say --answers {id} \"<text>\"");
+            let owed = Obligation {
+                id: id.clone(),
+                summary: format!("{opens}may I?"),
+                owed: Owed {
+                    owner: "the other orchestrators".to_string(),
+                    reason: "asked by engine (/work/a on host)".to_string(),
+                    closes: closes.clone(),
+                },
+                age: Duration::ZERO,
+            };
+            let now = SystemTime::UNIX_EPOCH;
+            assert_eq!(open(std::slice::from_ref(&ask), now), [owed]);
+            let sent = "from engine (/work/a on host), 1970-01-01T00:00:00Z";
+            let told = |message: &Message| {
+                let view = view(message);
+                let marks = (view["asks"].clone(), view["answers"].clone());
+                (message.text.clone(), marks, line(message))
+            };
+            let asks =
+                format!("message {id} | {sent} | asks, answer with `{closes}` | {opens}may I?");
+            let marks = (json!(true), json!(null));
+            assert_eq!(told(&read), ("may I?".to_string(), marks, asks));
+
+            let answer = said_to(Act::Answers(id.clone()), Some("a"), about, "yes");
+            let read = message(&answer).unwrap();
+            let summary = answer.decode::<Value>().unwrap()["summary"].take();
+            assert_eq!(summary, format!("answers {id} | {opens}yes"));
+            let answers = format!("message {} | {sent} | answers {id} | {opens}yes", read.id);
+            let marks = (json!(false), json!(id));
+            assert_eq!(told(&read), ("yes".to_string(), marks, answers));
+            assert_eq!(open(&[ask, answer], now), []);
+            assert_eq!(open(&[said_about(about, "may I?")], now), []);
         }
     }
 
@@ -397,6 +582,7 @@ mod tests {
             id: id.clone(),
             text: "one\ntwo".to_string(),
             about: BTreeSet::new(),
+            act: Act::Tells,
             orchestrator: "engine".to_string(),
             clone: clone("a"),
             at: SystemTime::UNIX_EPOCH,
@@ -500,7 +686,8 @@ mod tests {
             );
             let whole = json!({
                 "id": id, "orchestrator": "engine", "clone": "/work/a", "host": "host",
-                "at": "1970-01-01T00:00:00Z", "about": listed, "text": text,
+                "at": "1970-01-01T00:00:00Z", "about": listed, "asks": false, "answers": null,
+                "text": text,
             });
             assert_eq!(view(&message), whole);
         }
