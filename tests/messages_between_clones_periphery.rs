@@ -589,7 +589,7 @@ fn peers_lists_a_message_and_the_session_start_text_does_not() {
 /// records that say what they are about by their files, the spec they govern and their run, when either
 /// clone asks `rigger peers` or `rigger_peers` for labels, then it lists what meets one of them, whatever
 /// that clone listens to: the messages first, then what meets more of them, then the newest. A file and its `file:` label
-/// are one thing, and a topic lists those that lie under it.
+/// are one thing, a leading `./` or none, and a topic lists those that lie under it.
 #[test]
 fn peers_given_labels_lists_what_meets_one_of_them_in_any_clone() {
     let two = Clones::on_one_record(2, 0);
@@ -635,7 +635,7 @@ fn peers_given_labels_lists_what_meets_one_of_them_in_any_clone() {
         &topic,
     ];
     let several: &[&str] = &["tag:b", "to:docs", "topic:release", "src/b.rs"];
-    let rows: [(&[&str], Vec<&String>); 11] = [
+    let rows: [(&[&str], Vec<&String>); 13] = [
         (&[], all),
         (&["topic:release"], vec![&topic]),
         (&["topic:release/notes/en"], vec![]),
@@ -643,6 +643,8 @@ fn peers_given_labels_lists_what_meets_one_of_them_in_any_clone() {
         (&["to:docs"], vec![&both]),
         (&["file:src/a.rs"], vec![&file, &on_the_file]),
         (&["src/a.rs"], vec![&file, &on_the_file]),
+        (&["./src/a.rs"], vec![&file, &on_the_file]),
+        (&["file:./src/a.rs"], vec![&file, &on_the_file]),
         (&["spec:0223"], vec![&spec, &lesson, &on_the_spec]),
         (&["run:run-x"], vec![&run, &finding, &lesson]),
         (&["tag:nobodys"], vec![]),
