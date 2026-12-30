@@ -981,7 +981,7 @@ pub(crate) fn driver_at_work(rigger_dir: &Path) -> bool {
 
 /// Whether the step lock under `rigger_dir` holds a driver's record, read without the lock: false for
 /// an emptied lock and for none.
-pub(super) fn holds_a_record(rigger_dir: &Path) -> bool {
+fn holds_a_record(rigger_dir: &Path) -> bool {
     std::fs::metadata(step_lock(rigger_dir)).is_ok_and(|lock| lock.len() > 0)
 }
 

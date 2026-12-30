@@ -1013,23 +1013,6 @@ fn live_driver_registrations(
         .count()
 }
 
-/// Whether a driver is alive in the clone at `clone`, another on this machine, on the record `record`:
-/// one registered there in the registry at `dir` is live as of `now_ms`
-/// ([`live_driver_registrations`]) and the clone's step lock holds a driver's record
-/// ([`relaunch::holds_a_record`]), which a driver empties as it ends, while its registration stays
-/// fresh for the idle window after. One killed, or ended under a hold, leaves its record, so it reads as
-/// alive until that window has passed. The lock is never taken, which would refuse a driver starting
-/// there.
-pub(super) fn a_driver_is_alive_in(
-    clone: &Path,
-    dir: &Path,
-    record: &rigger::registry::StoreIdentity,
-    now_ms: u64,
-) -> bool {
-    live_driver_registrations(dir, record, Some(clone), now_ms) > 0
-        && relaunch::holds_a_record(&clone.join(RIGGER_DIR))
-}
-
 /// `rigger reset --runs` (spec 21, unit 2) - drop the decisions and findings of every
 /// SUPERSEDED / dead run from the context graph, PRESERVING every `LessonLearned` and the
 /// decisions and findings of each clone's newest run ([`runscope::live::kept`], spec 215). It is the supported way to shed dead-run noise
@@ -2417,39 +2400,6 @@ mod tests {
             let under = under.map(PathBuf::as_path);
             let found = live_driver_registrations(&registry, &store, under, 1_500);
             assert_eq!(found, counted, "under {under:?}");
-        }
-    }
-
-    /// Given another clone whose driver was last heard from a while ago and whose step lock holds a record,
-    /// is empty or is missing, a driver is alive there exactly while its registration is inside the idle
-    /// window and the lock holds a record; and asking makes no lock file.
-    #[test]
-    fn a_driver_is_alive_in_a_clone_while_it_is_registered_and_its_record_stands() {
-        let last = 1_000 + DEFAULT_IDLE_MS;
-        // (what the step lock holds, when it is asked, whether a driver is alive)
-        for (lock, now_ms, alive) in [
-            (Some("a record"), 1_500, true),
-            (Some("a record"), last, true),
-            (Some("a record"), last + 1, false),
-            (Some(""), 1_500, false),
-            (None, 1_500, false),
-        ] {
-            let clone = tempfile::tempdir().unwrap();
-            let root = clone.path().to_str().unwrap();
-            let (state, _entry) = seed_registry("proj", root, 1_000, Writer::Driver);
-            let dir = rigger::registry::instances_dir(state.path());
-            let rigger_dir = clone.path().join(RIGGER_DIR);
-            std::fs::create_dir(&rigger_dir).unwrap();
-            let step_lock = rigger_dir.join("step.lock");
-            if let Some(text) = lock {
-                std::fs::write(&step_lock, text).unwrap();
-            }
-            let record = rigger::registry::StoreIdentity::Local {
-                path: format!("{root}/{RIGGER_DIR}/events.db"),
-            };
-            let found = a_driver_is_alive_in(clone.path(), &dir, &record, now_ms);
-            assert_eq!(found, alive, "{lock:?} asked at {now_ms}");
-            assert_eq!(step_lock.exists(), lock.is_some(), "{lock:?}");
         }
     }
 

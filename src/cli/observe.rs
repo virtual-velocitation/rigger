@@ -524,11 +524,9 @@ fn status_over(
             println!("  {line}");
         }
     }
-    let record = registry_store_identity(selection, loc, &loc.owner());
     let alive = |run: &runscope::LiveElsewhere| {
-        let dir = rigger::registry::default_dir().filter(|_| run.host == host_name())?;
-        let (clone, now_ms) = (Path::new(&run.clone), rigger::registry::now_ms());
-        Some(hygiene::a_driver_is_alive_in(clone, &dir, &record, now_ms))
+        let store = Path::new(&run.clone).join(RIGGER_DIR);
+        (run.host == host_name()).then(|| relaunch::driver_at_work(&store))
     };
     for line in live_elsewhere_lines(&elsewhere, alive) {
         println!("{line}");
