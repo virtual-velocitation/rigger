@@ -450,3 +450,141 @@ fn the_header_names_the_run_rigger_status_prints_over_the_built_dashs_core_and_s
         drive_page("", "UTC", true, &drive, &claim);
     }
 }
+
+/// GIVEN the console page, WHEN its header names no run, THEN it says that none is recorded only
+/// where a read answered so, says the run could not be read where it was not read, and says nothing
+/// before the first read is answered or at a moment before the recorded run's start (spec 308). A run
+/// already named stays where a later read fails.
+#[test]
+fn the_header_that_names_no_run_says_only_what_was_read() {
+    // `head` is what a fold at the head answers, and a fold at a moment before `from` holds no run.
+    let stand_in = r#"
+        const NONE = "no run recorded; start one with rigger run <spec>";
+        const UNREAD = "the run could not be read", NAMED = "run r1 . specs/1.md";
+        const says = function(want, when){ same(saidBy(["runid"]), [want], when); };
+        const noRun = { dock: [], run: null }, unfolded = { error: "not folded" };
+        const oneRun = { dock: [], run: { id: "r1", spec: "specs/1.md" } };
+        let head = noRun, from = 0;
+        CORE.fold_reset = CORE.fold_push = function(){ return head; };
+        CORE.fold_at = function(given){ return given.position < from ? { run: null } : head; };
+        const rereadRefused = async function(){
+          snapshotRefused = "the store is gone";
+          source.readyState = EventSource.CLOSED; source.onerror(); await settle(); };
+    "#;
+    // (the case, whether the core and snapshot load, what the page does and says)
+    let cases = [
+        (
+            "none recorded",
+            true,
+            r#"
+            says("", "before the first read is answered");
+            await settle();
+            says(NONE, "read");
+            same(document.getElementById("runid").kids.map(function(k){ return [k.className, k.textContent]; }),
+              [["mono", "rigger run <spec>"]], "the command stands apart");
+            push("UnitStarted"); await settle(); slide(1);
+            says(NONE, "a moment back");
+            "#,
+        ),
+        (
+            "the core and snapshot do not load",
+            false,
+            r#"
+            says("", "before the first read is answered");
+            await settle();
+            says(UNREAD, "not loaded");
+            "#,
+        ),
+        (
+            "the snapshot is refused",
+            true,
+            r#"
+            snapshotRefused = "no store"; await settle();
+            says(UNREAD, "refused");
+            "#,
+        ),
+        (
+            "the core cannot fold what it was given",
+            true,
+            r#"
+            head = unfolded;
+            // As the core does, a fold at a moment answers from the nothing it holds.
+            CORE.fold_at = function(){ return { run: null }; };
+            await settle();
+            says(UNREAD, "not folded");
+            slide(1);
+            says(UNREAD, "a moment back");
+            "#,
+        ),
+        (
+            "a moment before the recorded run's start",
+            true,
+            r#"
+            head = oneRun; from = 3; await settle();
+            says(NAMED, "read");
+            slide(2); says("", "before its start");
+            slide(3); says(NAMED, "at its start");
+            "#,
+        ),
+        (
+            "a run starts while the slider is back",
+            true,
+            r#"
+            await settle(); slide(1);
+            says(NONE, "none yet");
+            head = oneRun; from = 6; push("RunStarted");
+            says("", "it starts");
+            slide(6); says(NAMED, "forward to it");
+            "#,
+        ),
+        (
+            "none recorded, then a record that cannot be folded",
+            true,
+            r#"
+            await settle();
+            head = unfolded; CORE.fold_at = function(){ return noRun; };
+            push("UnitStarted");
+            says(UNREAD, "not folded");
+            "#,
+        ),
+        (
+            "a run named, then a record that cannot be folded",
+            true,
+            r#"
+            head = oneRun; await settle();
+            head = unfolded; CORE.fold_at = function(){ return oneRun; };
+            push("UnitStarted");
+            says(NAMED, "not folded");
+            "#,
+        ),
+        (
+            "a run named, then a moment that cannot be folded",
+            true,
+            r#"
+            head = oneRun; await settle();
+            CORE.fold_at = function(){ return unfolded; };
+            slide(2); says(NAMED, "not folded");
+            "#,
+        ),
+        (
+            "none recorded, then the run cannot be read again",
+            true,
+            r#"
+            await settle(); await rereadRefused();
+            says(UNREAD, "not read again");
+            "#,
+        ),
+        (
+            "a run named, then it cannot be read again",
+            true,
+            r#"
+            head = oneRun; from = 3; await settle(); await rereadRefused();
+            says(NAMED, "not read again");
+            slide(2); says("", "before its start");
+            "#,
+        ),
+    ];
+    for (claim, boots, acts) in cases {
+        drive_page("", "UTC", boots, &format!("{stand_in}{acts}"), claim);
+    }
+}
