@@ -14,6 +14,7 @@ use rigger::dash::{
     self, route, DashInputs, GraphRead, InstanceView, OwedView, Response, RunsView, WorkflowView,
 };
 use rigger::eventstore::Event;
+use rigger::lookup::Parts;
 use rigger::run::opened::OpenedRun;
 
 /// A state graph provider that draws no run-seeded graph.
@@ -44,6 +45,11 @@ pub fn run_unread(_: &str) -> Result<Option<OpenedRun>, String> {
 /// A workflow provider no request but the workflow's may consult.
 pub fn workflow_unread() -> Result<WorkflowView, String> {
     panic!("only the workflow's request reads the workflow")
+}
+
+/// A provider of the parts words name that no request but the palette's may consult.
+pub fn words_unread(_: &[String]) -> Result<Parts, String> {
+    panic!("only the palette's request reads the parts words name")
 }
 
 /// A part provider no request but a part's may consult.
@@ -87,6 +93,7 @@ pub fn get_raw(target: &str) -> Vec<u8> {
         owed_unread,
         run_unread,
         workflow_unread,
+        words_unread,
         part_unread,
     )
 }
@@ -102,6 +109,7 @@ pub fn get_raw_reading_runs(
         owed_unread,
         run_unread,
         workflow_unread,
+        words_unread,
         part_unread,
     )
 }
@@ -117,6 +125,7 @@ pub fn get_raw_reading_owed(
         owed,
         run_unread,
         workflow_unread,
+        words_unread,
         part_unread,
     )
 }
@@ -132,6 +141,7 @@ pub fn get_raw_reading_run(
         owed_unread,
         run,
         workflow_unread,
+        words_unread,
         part_unread,
     )
 }
@@ -147,6 +157,23 @@ pub fn get_raw_reading_workflow(
         owed_unread,
         run_unread,
         workflow,
+        words_unread,
+        part_unread,
+    )
+}
+
+/// [`get_raw`] against a dash whose provider of the parts words name alone answers, with `words`.
+pub fn get_raw_reading_words(
+    target: &str,
+    words: impl Fn(&[String]) -> Result<Parts, String> + Send + 'static,
+) -> Vec<u8> {
+    get_raw_reading(
+        target,
+        runs_unread,
+        owed_unread,
+        run_unread,
+        workflow_unread,
+        words,
         part_unread,
     )
 }
@@ -162,19 +189,21 @@ pub fn get_raw_reading_part(
         owed_unread,
         run_unread,
         workflow_unread,
+        words_unread,
         part,
     )
 }
 
 /// [`get_raw`] against a dash whose runs provider is `runs`, whose owed provider is `owed`, whose
-/// provider of an opened run is `run`, whose workflow provider is `workflow` and whose part provider
-/// is `part`.
+/// provider of an opened run is `run`, whose workflow provider is `workflow`, whose provider of the
+/// parts words name is `words` and whose part provider is `part`.
 fn get_raw_reading(
     target: &str,
     runs: impl Fn() -> Result<RunsView, String> + Send + 'static,
     owed: impl Fn() -> Result<OwedView, String> + Send + 'static,
     run: impl Fn(&str) -> Result<Option<OpenedRun>, String> + Send + 'static,
     workflow: impl Fn() -> Result<WorkflowView, String> + Send + 'static,
+    words: impl Fn(&[String]) -> Result<Parts, String> + Send + 'static,
     part: impl Fn(&str) -> Result<Found, String> + Send + 'static,
 ) -> Vec<u8> {
     let provider = |_instance: Option<&str>| -> Result<DashInputs, String> {
@@ -217,6 +246,7 @@ fn get_raw_reading(
             owed,
             run,
             workflow,
+            words,
             part,
             3,
             |_, _| "rigger-run".to_string(),
@@ -256,9 +286,10 @@ fn get_raw_reading(
 /// a content failure no connect-error retry can see, reddening only on a loaded machine. Owning
 /// the port from `bind` through `serve_on` closes that window by construction: a response returned
 /// here is always this attempt's own server's.
-pub fn try_fetch_over<G>(path: &str, graph_provider: G, poll_graph: Graph) -> Option<String>
+pub fn try_fetch_over<G, R>(path: &str, graph_provider: G, poll_graph: Graph) -> Option<String>
 where
-    G: Fn(Option<&str>, rigger::code_view::Tests, f64) -> Graph + Send + 'static,
+    G: Fn(Option<&str>, rigger::code_view::Tests, f64) -> R + Send + 'static,
+    R: Into<GraphRead>,
 {
     let listener = TcpListener::bind(("127.0.0.1", 0)).ok()?;
     let addr = listener.local_addr().ok()?;
@@ -296,6 +327,7 @@ where
             owed_unread,
             run_unread,
             workflow_unread,
+            words_unread,
             part_unread,
             3,
             |_, _| "rigger-run".to_string(),

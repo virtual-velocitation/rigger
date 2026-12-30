@@ -11,12 +11,14 @@
 //! - `prose`: the tree's prose and the graph's records ranked by relevance ([`prose`]).
 //!
 //! Every section is answered from the tree at the engine's root, the caller's own working tree,
-//! and the one reply budget ([`budget`]) bounds the whole reply.
+//! and the one reply budget ([`budget`]) bounds the whole reply. A surface that lists the parts the
+//! terms name, and no more, takes the graph half's answer alone ([`parts()`]).
 
 mod budget;
 mod graph;
 #[cfg(feature = "symbols")]
 mod names;
+mod parts;
 mod prose;
 mod text;
 
@@ -24,6 +26,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
 use crate::contextgraph::ContextGraph;
+pub use parts::{parts, Part, Parts, WordParts};
 use rigger_domain::code_view::{Tests, TreeSource};
 pub use rigger_domain::lookup::Lookup;
 

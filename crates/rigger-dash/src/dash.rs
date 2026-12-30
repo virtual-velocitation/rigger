@@ -37,7 +37,7 @@ use serde::Serialize;
 use crate::console::theater::DeclaredStage;
 use crate::console::unix_seconds;
 use crate::contextgraph::{
-    CallGraph, Direction, Graph, Node, KIND_CODE_ENTITY, KIND_DECISION, KIND_FINDING,
+    CallGraph, Direction, Graph, Node, KIND_CODE_ENTITY, KIND_DECISION, KIND_FILE, KIND_FINDING,
     REL_SUPERSEDES, TIER_INFERRED,
 };
 // THE QUERY ENGINE MOVES WITH THE OPS (spec 93 criterion 5): every one of these lived in this
@@ -51,8 +51,9 @@ use crate::contextgraph::{
 // items that were already private stay a plain crate-internal `use`. This module still CALLS every
 // one of them (in the code below and in `mod tests`'s `use super::*`), it just no longer DEFINES
 // them.
+use crate::contextgraph::groups::{code_groups, open_group, CodeGroups, OpenGroup};
 use crate::contextgraph::query::{
-    bucket_label_index, count_tests, defs_by_entity_suffix, fold_buckets, member_set,
+    bucket_label_index, count_tests, defs_by_entity_suffix, fold_buckets, is_test, member_set,
     memory_rail_of, neighborhood_of, node_file, node_label, node_name, placeholder_candidates,
     referenced_id, withheld_reached, Buckets,
 };
@@ -67,7 +68,8 @@ pub use crate::contextgraph::query::{
 use crate::eventstore::{Event, Position};
 use crate::progress::{self, AgentActivity};
 use crate::{blocker, ledger, metrics, run, spawn};
-use rigger_domain::code_view::Tests;
+use rigger_domain::code_graph::LANG_ATTR;
+use rigger_domain::code_view::{Compared, Tests};
 use rigger_domain::composed::Label;
 use rigger_domain::config::Workflow;
 use rigger_domain::contextgraph::part::Found;
@@ -80,6 +82,7 @@ use rigger_domain::run::opened::story::{story_of, Told};
 use rigger_domain::run::opened::OpenedRun;
 use rigger_domain::wave::{first_stage_named, is_fan_out_template};
 use rigger_driver::liveness;
+use rigger_grounder::lookup::Parts;
 /// The handle a child's process tree is ended through, re-exported from `rigger-process` under its
 /// historical path.
 pub use rigger_process::child_tree::ReapedChild;
@@ -131,6 +134,12 @@ const CONSOLE_MAP: &str = include_str!("console/map.html");
 
 /// The open part of the code (spec 303), put last inside the Knowledge view's section.
 const CONSOLE_PART: &str = include_str!("console/part.html");
+
+/// The opening tag of the Knowledge view's section, in its own file.
+const CONSOLE_MAP_OPENING: &str = "<section class=\"view\" data-view=\"map\" hidden>";
+
+/// The line about the whole system (spec 303), put first inside the Knowledge view's section.
+const CONSOLE_SYSTEM_LINE: &str = include_str!("console/system.html");
 
 /// One embedded console asset (spec 94 criterion 1, THE ASSETS): a
 /// `(route suffix, content type, bytes)` triple served at `/console/fonts/<suffix>`,
@@ -2252,15 +2261,14 @@ struct MarkedView<'v, V> {
     test_nodes: Vec<&'v str>,
 }
 
-/// Serialize `view` as a [`MarkedView`], naming its drawn nodes that are test code by the graph
-/// nodes its answer read (`read`): the code graph marks a test entity's node, and a test file's,
-/// with a `test` attribute.
+/// Serialize `view` as a [`MarkedView`], naming its drawn nodes that are test code ([`is_test`]) by
+/// the graph nodes its answer read (`read`).
 fn view_json<'r>(
     view: &impl DrawsNodes,
     read: impl IntoIterator<Item = &'r Node>,
 ) -> serde_json::Result<String> {
     let tests: BTreeSet<&str> = (read.into_iter())
-        .filter(|n| n.attrs.contains_key("test"))
+        .filter(|n| is_test(n))
         .map(|n| n.id.as_str())
         .collect();
     let test_nodes: BTreeSet<&str> = (view.drawn().into_iter())
@@ -3392,11 +3400,15 @@ pub fn live_page() -> String {
 }
 
 /// The Mission Control page as one document (spec 94 criterion 1, spec 300): [`CONSOLE_PAGE`]
-/// with each of [`CONSOLE_VIEWS`] in its place and [`CONSOLE_PART`] inside the Knowledge view. All
-/// of it is embedded at compile time, and unlike [`live_page`] it carries no state.
+/// with each of [`CONSOLE_VIEWS`] in its place, and [`CONSOLE_SYSTEM_LINE`] and [`CONSOLE_PART`]
+/// inside the Knowledge view. All of it is embedded at compile time, and unlike [`live_page`] it
+/// carries no state.
 pub fn console_page() -> String {
+    let opening = CONSOLE_MAP_OPENING;
     let end = "</section>";
-    let map = CONSOLE_MAP.replacen(end, &format!("{CONSOLE_PART}{end}"), 1);
+    let map = CONSOLE_MAP
+        .replacen(opening, &format!("{opening}{CONSOLE_SYSTEM_LINE}"), 1)
+        .replacen(end, &format!("{CONSOLE_PART}{end}"), 1);
     let views = CONSOLE_VIEWS.concat().replacen(CONSOLE_MAP, &map, 1);
     CONSOLE_PAGE.replace(CONSOLE_VIEWS_PLACEHOLDER, &views)
 }
@@ -3504,8 +3516,8 @@ impl Response {
     fn listed<T: Serialize>(read: Result<T, String>) -> Self {
         Self::json_of(read).unwrap_or_else(|e| Self::store_unread(&e))
     }
-    /// The JSON of what `read` answers, or the reason alone why there is none.
-    fn or_why<T: Serialize>(read: Result<T, String>) -> Self {
+    /// The JSON of what `read` answers, or a failure saying why there is none and nothing else.
+    fn json_or_why<T: Serialize>(read: Result<T, String>) -> Self {
         Self::json_of(read).unwrap_or_else(|why| Self::text(500, &why))
     }
     /// The JSON of what `read` answers, or why there is none.
@@ -3699,6 +3711,64 @@ impl<'a> From<&'a GraphRead> for LabelledGraph<'a> {
         LabelledGraph {
             graph: &read.graph,
             label: read.label.as_ref(),
+        }
+    }
+}
+
+/// What `GET /api/console/system` answers (spec 303): what a whole-graph read without tests says
+/// of the whole system.
+#[derive(Serialize)]
+struct SystemView {
+    /// How many code files the graph holds in each language; `None` where that cannot be told,
+    /// since no graph was read or its code is withheld.
+    languages: Option<BTreeMap<String, usize>>,
+    /// Why no graph was read.
+    unread: Option<String>,
+    /// What the read says of itself.
+    label: Option<SystemLabel>,
+}
+
+/// The fields of a read's [`Label`], as the page words them.
+#[derive(Serialize)]
+struct SystemLabel {
+    describes: String,
+    worktree: String,
+    /// How many of the worktree's differing files are taken over the state described; `None` when
+    /// the worktree cannot be compared with it.
+    overlaid: Option<usize>,
+    behind: Option<String>,
+    withheld: usize,
+}
+
+impl SystemView {
+    fn of(read: &GraphRead) -> Self {
+        let (label, unread) = match read.label.clone() {
+            Some(GraphLabel::Read(label)) => (Some(label), None),
+            Some(GraphLabel::Unread(why)) => (None, Some(why)),
+            None => (None, None),
+        };
+        let code_withheld = (label.as_ref()).is_some_and(|l| l.compared.withholds_code());
+        let languages = (unread.is_none() && !code_withheld).then(|| {
+            let mut languages = BTreeMap::new();
+            let files = read.graph.nodes.iter().filter(|n| n.kind == KIND_FILE);
+            for language in files.filter_map(|file| file.attrs.get(LANG_ATTR)) {
+                *languages.entry(language.clone()).or_insert(0) += 1;
+            }
+            languages
+        });
+        SystemView {
+            languages,
+            unread,
+            label: label.map(|label| SystemLabel {
+                overlaid: match label.compared {
+                    Compared::Overlaid(files) => Some(files),
+                    Compared::Uncomparable => None,
+                },
+                describes: label.describes,
+                worktree: label.worktree,
+                behind: label.behind,
+                withheld: label.withheld,
+            }),
         }
     }
 }
@@ -4010,6 +4080,47 @@ fn graph_route<E: std::ops::Deref<Target = [Event]>>(
     labelled(response, hits)
 }
 
+/// The `/api/console/groups` body (spec 303): what `read` holds of the code as groups, beside how
+/// many tests the read left out and, where the worktree cannot be compared and the code is so
+/// withheld, the read's own label, which says so.
+#[derive(Serialize)]
+struct GroupsView {
+    #[serde(flatten)]
+    read: GroupsRead,
+    tests_hidden: usize,
+    code_withheld: Option<String>,
+}
+
+/// What a request for the code as groups reads: every group, or one opened on its parts.
+#[derive(Serialize)]
+#[serde(untagged)]
+enum GroupsRead {
+    All(CodeGroups),
+    One(OpenGroup),
+}
+
+/// The answer to `target`, a request for the code as groups, over the whole-graph read `read`: the
+/// groups of the reading its `lens=` names ([`code_groups`]), or the one its `group=` names, opened
+/// ([`open_group`]). A graph that was not read answers why, never as a graph with no group.
+fn groups_route(target: &str, read: &GraphRead) -> Response {
+    let code_withheld = match &read.label {
+        Some(GraphLabel::Unread(why)) => return Response::text(500, why),
+        Some(GraphLabel::Read(label)) if label.compared == Compared::Uncomparable => {
+            Some(label.to_string())
+        }
+        _ => None,
+    };
+    let (graph, lens) = (&read.graph, request_lens(target));
+    Response::listed(Ok(GroupsView {
+        read: match query_param(target, "group").map(percent_decode) {
+            Some(key) => GroupsRead::One(open_group(graph, &key, &lens)),
+            None => GroupsRead::All(code_groups(graph, &lens)),
+        },
+        tests_hidden: read.tests_hidden,
+        code_withheld,
+    }))
+}
+
 /// The `tests` filter a request names: `exclude` when it carries none, else the one
 /// [`Tests`] parser's reading of `tests=`.
 fn tests_param(target: &str) -> Result<Tests, String> {
@@ -4139,7 +4250,9 @@ fn report_error(
 /// repository root they were read at, while `state_graph_provider` draws the run-seeded graph
 /// from those events for `/api/state` alone, `merged_provider` says for `/api/state` whether a done
 /// run's work is merged into its base, and `graph_provider` opens the projection and reads
-/// the whole graph LAZILY, consulted ONLY on a `/api/graph` request. So no poll but the state
+/// the whole graph LAZILY, consulted ONLY on a `/api/graph` request and on one for the console's
+/// groups or its line about the whole system (`/api/console/groups` and `/api/console/system`,
+/// spec 303). So no poll but the state
 /// poll reads a graph, and none reads the whole one.
 ///
 /// One connection at a time, synchronously: loopback single-operator traffic needs no
@@ -4161,8 +4274,11 @@ fn report_error(
 /// one run of that project with the id it is handed (spec 301), or none, consulted ONLY on a request
 /// about one run (`/api/console/run` and the paths under it). `workflow_provider` reads the workflow
 /// the project declares today (spec 302), or why there is none to read, consulted ONLY on a
-/// `/api/console/workflow` request. `part_provider` reads the part of that project's code whose id it
-/// is handed (spec 303), as its graph stands now, consulted ONLY on a `/api/console/part` request.
+/// `/api/console/workflow` request. `words_provider` reads the parts of the code the words it is
+/// handed name (spec 303), or why it names none, consulted ONLY on a `/api/console/words` request,
+/// which hands it the words of the typed text. `part_provider` reads the part of that project's code
+/// whose id it is handed (spec 303), as its graph stands now, consulted ONLY on a
+/// `/api/console/part` request.
 ///
 /// `run_branch` answers a run's branch from the repository root its inputs were read at
 /// ([`DashInputs`]' last element) and its events (the first). A route that reads the branch -
@@ -4170,7 +4286,7 @@ fn report_error(
 /// own one `provider` call, never a second resolve of the attach, which could answer another root
 /// or none. No route that reads the branch is handed `""` for it.
 #[allow(clippy::too_many_arguments)]
-pub fn serve_on<F, S, M, G, R, H, L, O, P, W, K, I, C, B>(
+pub fn serve_on<F, S, M, G, R, H, L, O, P, W, D, K, I, C, B>(
     listener: TcpListener,
     provider: F,
     state_graph_provider: S,
@@ -4182,6 +4298,7 @@ pub fn serve_on<F, S, M, G, R, H, L, O, P, W, K, I, C, B>(
     owed_provider: O,
     run_provider: P,
     workflow_provider: W,
+    words_provider: D,
     part_provider: K,
     configured_max_retries: u32,
     run_branch: B,
@@ -4198,6 +4315,7 @@ where
     O: Fn() -> Result<OwedView, String>,
     P: Fn(&str) -> Result<Option<OpenedRun>, String>,
     W: Fn() -> Result<WorkflowView, String>,
+    D: Fn(&[String]) -> Result<Parts, String>,
     K: Fn(&str) -> Result<Found, String>,
     I: Fn(Option<&str>, &[String], Direction, i64, &str, Tests) -> C,
     C: Into<CallsRead>,
@@ -4223,6 +4341,7 @@ where
                     &owed_provider,
                     &run_provider,
                     &workflow_provider,
+                    &words_provider,
                     &part_provider,
                     configured_max_retries,
                     &run_branch,
@@ -4263,7 +4382,9 @@ fn is_loopback_host(value: &str) -> bool {
 /// through `state_graph_provider`, and asks `merged_provider` whether a done run's work is merged;
 /// a `/api/graph` request opens the whole-graph projection
 /// through `graph_provider` (consulted HERE and nowhere else), so the state poll never rides a
-/// whole-graph read, and reads `provider` only for a unit seed it re-points.
+/// whole-graph read, and reads `provider` only for a unit seed it re-points. A request for the
+/// console's groups, or for its line about the whole system (`/api/console/system`), opens it too,
+/// and nothing else.
 ///
 /// Which STORE the run/graph providers read is chosen HERE from the request's `?instance=<id>`
 /// selector (spec 50, criterion 3): present, they open that registered instance's stores;
@@ -4271,17 +4392,19 @@ fn is_loopback_host(value: &str) -> bool {
 /// `instances_provider` (the registry landing) and needs no store read at all. `/api/console/runs` is
 /// answered from `runs_provider` alone, `/api/console/owed` from `owed_provider` alone,
 /// `/api/console/run` and the paths under it from `run_provider` alone,
-/// `/api/console/workflow` from `workflow_provider` alone, and `/api/console/part` from
-/// `part_provider` alone, before `provider` is consulted: the lists of the dash's own project's runs
-/// and of what is owed across them, one of those runs, that project's workflow and one part of its
-/// code, whatever instance the request names.
+/// `/api/console/workflow` from `workflow_provider` alone, `/api/console/words` from
+/// `words_provider` alone, `/api/console/part` from `part_provider` alone, and `/api/console/groups`
+/// from `graph_provider` alone, before `provider` is consulted: the lists of the dash's own project's
+/// runs and of what is owed across them, one of those runs, that project's workflow, the parts of its
+/// code that words name, one part of its code, and its code as groups, whatever instance the request
+/// names.
 ///
 /// `run_branch` is called once, for `/api/state`, over the root and the run events the one
 /// `provider` call answered ([`serve_on`]). That route, and any later one acting on the branch,
 /// never resolves the attach again for it and is never handed `""`, which the other arms that
 /// hand a branch hand, to routes that read none.
 #[allow(clippy::too_many_arguments)]
-fn handle_conn<F, S, M, G, R, H, L, O, P, W, K, I, C, B>(
+fn handle_conn<F, S, M, G, R, H, L, O, P, W, D, K, I, C, B>(
     stream: TcpStream,
     provider: &Arc<F>,
     state_graph_provider: &S,
@@ -4293,6 +4416,7 @@ fn handle_conn<F, S, M, G, R, H, L, O, P, W, K, I, C, B>(
     owed_provider: &O,
     run_provider: &P,
     workflow_provider: &W,
+    words_provider: &D,
     part_provider: &K,
     configured_max_retries: u32,
     run_branch: B,
@@ -4309,6 +4433,7 @@ where
     O: Fn() -> Result<OwedView, String>,
     P: Fn(&str) -> Result<Option<OpenedRun>, String>,
     W: Fn() -> Result<WorkflowView, String>,
+    D: Fn(&[String]) -> Result<Parts, String>,
     K: Fn(&str) -> Result<Found, String>,
     I: Fn(Option<&str>, &[String], Direction, i64, &str, Tests) -> C,
     C: Into<CallsRead>,
@@ -4444,11 +4569,35 @@ where
                 Response::listed(runs_provider())
             } else if method == "GET" && path == "/api/console/owed" {
                 Response::listed(owed_provider())
+            } else if method == "GET" && path == "/api/console/system" {
+                let resolution = rigger_domain::community::DEFAULT_RESOLUTION;
+                let read: GraphRead = graph_provider(instance, Tests::Exclude, resolution).into();
+                let answer = Response::listed(Ok(SystemView::of(&read)));
+                drawn = read.graph;
+                answer
             } else if method == "GET" && path == "/api/console/workflow" {
-                Response::or_why(workflow_provider())
+                Response::json_or_why(workflow_provider())
             } else if method == "GET" && path == "/api/console/part" {
                 let id = query_param(&target, "id").map(percent_decode);
-                Response::or_why(part_provider(&id.unwrap_or_default()))
+                Response::json_or_why(part_provider(&id.unwrap_or_default()))
+            } else if method == "GET" && path == "/api/console/words" {
+                let text = query_param(&target, "text").map(percent_decode);
+                let words: Vec<String> = (text.unwrap_or_default().split_whitespace())
+                    .map(str::to_string)
+                    .collect();
+                Response::json_or_why(words_provider(&words))
+            } else if method == "GET" && path == "/api/console/groups" {
+                // The dash's own project's code, from the graph alone.
+                match tests_param(&target) {
+                    Err(refusal) => Response::text(400, &format!("dash: {refusal}")),
+                    Ok(tests) => {
+                        let read: GraphRead =
+                            graph_provider(None, tests, request_resolution(&target)).into();
+                        let answer = groups_route(&target, &read);
+                        drawn = read.graph;
+                        answer
+                    }
+                }
             } else if method == "GET" && path == "/api/console/run" {
                 about_run(&target, run_provider, OpenedRunView::of)
             } else if method == "GET" && path == "/api/console/run/account" {
@@ -5472,6 +5621,7 @@ mod tests {
                 owed_unread,
                 run_unread,
                 workflow_unread,
+                words_unread,
                 part_unread,
                 3,
                 |_, _| "rigger-run".to_string(),
@@ -11633,6 +11783,7 @@ mod tests {
                 &owed_unread,
                 &run_unread,
                 &workflow_unread,
+                &words_unread,
                 &part_unread,
                 3,
                 |_, _| "rigger-run".to_string(),
@@ -11689,6 +11840,11 @@ mod tests {
     /// A workflow provider no request but the workflow's may consult.
     fn workflow_unread() -> Result<WorkflowView, String> {
         panic!("only the workflow's request reads the workflow")
+    }
+
+    /// A provider of the parts words name that no request but the palette's may consult.
+    fn words_unread(_: &[String]) -> Result<Parts, String> {
+        panic!("only the palette's request reads the parts words name")
     }
 
     /// A part provider no test of this module's routes may consult.
@@ -11754,6 +11910,7 @@ mod tests {
                 &owed_unread,
                 &run_unread,
                 &workflow_unread,
+                &words_unread,
                 &part_unread,
                 3,
                 |_, _| "rigger-run".to_string(),
@@ -11850,6 +12007,7 @@ mod tests {
                     &owed_unread,
                     &run_unread,
                     &workflow_unread,
+                    &words_unread,
                     &part_unread,
                     3,
                     |_, _| "rigger-run".to_string(),
@@ -11995,6 +12153,7 @@ mod tests {
                     &owed_unread,
                     &run_unread,
                     &workflow_unread,
+                    &words_unread,
                     &part_unread,
                     3,
                     |_, _| "rigger-run".to_string(),
@@ -12106,6 +12265,7 @@ mod tests {
                     &owed_unread,
                     &run_unread,
                     &workflow_unread,
+                    &words_unread,
                     &part_unread,
                     3,
                     |_, _| "rigger-run".to_string(),
@@ -12208,6 +12368,7 @@ mod tests {
                     &owed_unread,
                     &run_unread,
                     &workflow_unread,
+                    &words_unread,
                     &part_unread,
                     3,
                     |_, _| "rigger-run".to_string(),
@@ -12304,6 +12465,7 @@ mod tests {
                 &owed_unread,
                 &run_unread,
                 &workflow_unread,
+                &words_unread,
                 &part_unread,
                 3,
                 |_, _| "rigger-run".to_string(),
@@ -12397,6 +12559,7 @@ mod tests {
                     &owed_unread,
                     &run_unread,
                     &workflow_unread,
+                    &words_unread,
                     &part_unread,
                     3,
                     |_, _| "rigger-run".to_string(),
@@ -12540,6 +12703,7 @@ mod tests {
                         &owed_unread,
                         &run_unread,
                         &workflow_unread,
+                        &words_unread,
                         &part_unread,
                         3,
                         |_, _| "rigger-run".to_string(),
@@ -12619,6 +12783,7 @@ mod tests {
             &owed_unread,
             &run_unread,
             &workflow_unread,
+            &words_unread,
             &part_unread,
             3,
             |_, _| "rigger-run".to_string(),
