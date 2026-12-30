@@ -15,6 +15,7 @@ use common::cli::{
     two_at_once, write_store_conn, ORCHESTRATOR,
 };
 use common::fixtures::{temp_git_project_with_commit, with_kurrentdb, OwnedChild};
+use common::git::linked_worktree;
 use common::repo::hook_words;
 
 use std::io::BufRead;
@@ -176,6 +177,62 @@ fn a_message_is_given_once_to_each_other_clone_that_had_recorded() {
     for (at, lines) in calls {
         assert_eq!(call(four.root(at)), given(&lines), "clone {at}, later");
     }
+}
+
+/// A CLONE IS ONE, WHEREVER ITS SESSIONS WORK: given two clones, each with a folder and a linked worktree
+/// outside it, when something is said from the first's worktree, then it is from that clone, and no
+/// session of it is given it, in its root, its folder or its worktree; and the first tool call of the
+/// other clone is given it, made in its folder or in its worktree, and none after it anywhere there.
+#[test]
+fn a_session_in_a_folder_or_a_worktree_of_a_clone_is_a_session_of_that_clone() {
+    let two = Clones::on_one_record(2, 2);
+    let apart = tempfile::tempdir().unwrap();
+    let places = [0, 1].map(|at| {
+        let root = two.root(at);
+        let folder = root.join("src/deep");
+        std::fs::create_dir_all(&folder).unwrap();
+        let worktree = linked_worktree(root, apart.path().join(format!("tree-{at}")));
+        [root.to_path_buf(), folder, worktree]
+    });
+    let [[_, _, from], [root, folder, worktree]] = &places;
+    for (first, text) in [(folder, "one"), (worktree, "two")] {
+        let id = say(from, "engine", text);
+        for place in &places[0] {
+            assert_eq!(call(place), json!({}), "{text}, the sender's {place:?}");
+        }
+        let line = two.line(0, "engine", &id, text);
+        assert_eq!(call(first), given(&[line]), "{text}");
+        for place in [root, folder, worktree] {
+            assert_eq!(call(place), json!({}), "{text}, then {place:?}");
+        }
+    }
+}
+
+/// A RECORD OUT OF REACH LOSES NOTHING: given a message for a clone whose record's server does not answer,
+/// when a session there makes a tool call, then the call goes ahead with nothing added and the hook says
+/// why on stderr; and once the record answers, the next call is given the message.
+#[test]
+fn a_call_made_while_the_record_is_out_of_reach_goes_ahead_and_loses_no_message() {
+    let two = Clones::on_one_record(2, 2);
+    let to = two.root(1);
+    let id = say(two.root(0), "engine", "hello");
+    // Port 1 of this machine, which nothing listens on.
+    write_store_conn(to, "kurrentdb://127.0.0.1:1/?tls=false");
+    let out = hook_handed(to, &[], json!({})).wait_with_output().unwrap();
+    assert_eq!(hook_printed("out of reach", &out), json!({}));
+    let why = String::from_utf8_lossy(&out.stderr);
+    let why = why
+        .strip_prefix("rigger hook tell: ")
+        .and_then(|why| why.strip_suffix("; the call goes ahead\n"));
+    assert!(why.is_some_and(|why| !why.is_empty()), "{out:?}");
+
+    let record = rigger_file(two.shared.path(), "events.db");
+    write_store_conn(to, &format!("sqlite:{}", record.display()));
+    assert_eq!(
+        call(to),
+        given(&[two.line(0, "engine", &id, "hello")]),
+        "once it answers"
+    );
 }
 
 /// OF CALLS MADE AT ONCE ONE IS GIVEN IT: given a message for a clone, when two tool calls there run
