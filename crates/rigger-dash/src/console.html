@@ -265,8 +265,8 @@ __CONSOLE_VIEWS__    <aside class="dock" id="dock" aria-label="What needs you no
 
 <!-- THE PALETTE (spec 94 c4): entries come from the core's own palette_commands op -
      views, every unit's courtroom, every agent, jump to live, replay from start - never
-     a second, page-side list of those; after them the one command that is the page's own, to
-     save the run its address opens (spec 305); and, after them all, the parts of the code the
+     a second, page-side list of those; after them the page's own, to save the run its
+     address opens (spec 305) and the project's understanding (spec 306); and, after them all, the parts of the code the
      typed words name (spec 303), which the server answers as `rigger graph --lookup` does. Opens
      on Ctrl-K/Cmd-K (and the header's [^K] button), filters as typed, Enter runs the
      highlighted entry, Escape closes. -->
@@ -416,15 +416,38 @@ __CONSOLE_VIEWS__    <aside class="dock" id="dock" aria-label="What needs you no
     return readReply(packed);
   }
 
-  // Whether this page is a saved copy of the project's understanding.
-  var IS_UNDERSTANDING = COPY !== null && COPY.run === null;
+  // WHAT SAVES AS ONE FILE, a run (spec 305) and the project's understanding (spec 306), each under the
+  // name its file has: the `route` that makes the file, what it is called where it is `asked` for, where
+  // `saving` it is refused, in what a copy is `of` and where a copy speaks of `itself`, what the file
+  // `holds`, as is told before it is handed over and in the copy, and the `views` it holds the data of.
+  var SAVES = {
+    run: {
+      route: "/api/console/run/file",
+      asked: "the open run",
+      saving: "a run",
+      of: "a run",
+      itself: "its run",
+      holds: "It holds the run's account, its story and its feed with the whole words of every line.",
+      views: ["brief"],
+    },
+    understanding: {
+      route: "/api/console/understanding/file",
+      asked: "the project's understanding",
+      saving: "the project's understanding",
+      of: "the understanding",
+      itself: "the understanding",
+      holds:
+        "It holds the account of the system, the map of the code, every record of the memory, the list" +
+        " of runs and what is owed.",
+      views: ["map", "brief"],
+    },
+  };
 
-  // The views a saved copy holds the data of: of a run the Briefing, and of the project's
-  // understanding the Knowledge view too.
-  var HELD_VIEWS = IS_UNDERSTANDING ? ["map", "brief"] : ["brief"];
+  // Which of them this page is a saved copy of, null in the page the dash serves.
+  var COPY_OF = COPY && (COPY.run === null ? SAVES.understanding : SAVES.run);
 
   // The view shown where none is named: in a saved copy the first it holds.
-  var HOME = COPY ? HELD_VIEWS[0] : "fleet";
+  var HOME = COPY ? COPY_OF.views[0] : "fleet";
 
   // THE CURSOR (Design: "The cursor is a position among console events; its range is
   // the run's first console event to the head"). `positions` is every console-event
@@ -476,16 +499,7 @@ __CONSOLE_VIEWS__    <aside class="dock" id="dock" aria-label="What needs you no
   // the `name` it is handed over by, null while there is none to accept.
   var SAVING = { run: "", asked: 0, file: null, name: "" };
 
-  // What a saved copy of a run holds, as it is told before one is handed over and in the copy itself.
-  var COPY_HOLDS =
-    "It holds the run's account, its story and its feed with the whole words of every line.";
-
-  // And what one of the project's understanding holds.
-  var UNDERSTANDING_HOLDS =
-    "It holds the account of the system, the map of the code, every record of the memory, the list" +
-    " of runs and what is owed.";
-
-  // What nobody did for it, said in both places too.
+  // What nobody did for a file, said before it is handed over and in the copy itself.
   var UNCHECKED = "nobody has checked this for secrets";
 
   // How long a file handed over is kept for the browser, which may read it after the click returns.
@@ -663,10 +677,12 @@ __CONSOLE_VIEWS__    <aside class="dock" id="dock" aria-label="What needs you no
       // (spec 306) as it stood when it was saved, and nothing in it asks a server.
       isCopy: COPY !== null,
       // Whether it is one of a run, which holds nothing beside that run.
-      isCopyOfRun: COPY !== null && !IS_UNDERSTANDING,
+      isCopyOfRun: COPY_OF === SAVES.run,
       // Says there, in the place of controls it cannot answer, what needs the dashboard (sayNeeds,
       // below).
       sayNeeds: sayNeeds,
+      // What the page asks for the page of a record (recordAsked, below).
+      recordAsked: recordAsked,
       // The core's answer to operation `op` over `input`. It throws until the core has loaded.
       callOp: callOp,
       // The event the slider is at and whether that is live. `at` is 0 until the run has loaded.
@@ -1081,6 +1097,11 @@ __CONSOLE_VIEWS__    <aside class="dock" id="dock" aria-label="What needs you no
     }
   }
 
+  // What the page asks for every record whose id is `id`.
+  function recordAsked(id) {
+    return "/api/console/memory/record?id=" + encodeURIComponent(id);
+  }
+
   // What `view` with `selection` names that a saved copy does not hold, in words, or "".
   function notHeld(view, selection) {
     var id = selection.join("/");
@@ -1089,10 +1110,9 @@ __CONSOLE_VIEWS__    <aside class="dock" id="dock" aria-label="What needs you no
     if (selection[0] !== "memory") return notInCopy("The part of the code " + id);
     if (selection[1] === "record" && selection.length > 2) {
       var record = selection.slice(2).join("/");
-      var asked = "/api/console/memory/record?id=" + encodeURIComponent(record);
-      return held(asked) ? "" : notInCopy("The record " + record);
+      return held(recordAsked(record)) ? "" : notInCopy("The record " + record);
     }
-    return IS_UNDERSTANDING ? "" : notInCopy("The project's memory");
+    return COPY_OF === SAVES.understanding ? "" : notInCopy("The project's memory");
   }
 
   // What a saved copy says of `what` it does not hold, and `more` of the copy where that is given.
@@ -1152,12 +1172,11 @@ __CONSOLE_VIEWS__    <aside class="dock" id="dock" aria-label="What needs you no
   // says so of any.
   function goToAddress(at) {
     if (COPY) {
-      var holds = IS_UNDERSTANDING ? "the understanding" : "its run";
       sayAt(
         "addressMoment",
         at === null
           ? ""
-          : notInCopy("Moment " + at, ", which holds " + holds + " as it stood when it was saved")
+          : notInCopy("Moment " + at, ", which holds " + COPY_OF.itself + " as it stood when it was saved")
       );
       return updateHash();
     }
@@ -1190,7 +1209,7 @@ __CONSOLE_VIEWS__    <aside class="dock" id="dock" aria-label="What needs you no
   // under what the page asks, its escapes undone; one of a run holds those about its run, each under
   // what comes before the run's id.
   function held(url) {
-    if (IS_UNDERSTANDING) return COPY.answers[decodeURIComponent(url)];
+    if (COPY_OF === SAVES.understanding) return COPY.answers[decodeURIComponent(url)];
     var asked = url.split("?id=");
     return asked[1] === encodeURIComponent(COPY.run) ? COPY.answers[asked[0]] : undefined;
   }
@@ -1468,7 +1487,7 @@ __CONSOLE_VIEWS__    <aside class="dock" id="dock" aria-label="What needs you no
         togglePlay();
       }
     } else if (cmd.kind === "save") {
-      askToSave(cmd.id === "understanding");
+      askToSave(cmd.id);
     }
   }
 
@@ -1480,33 +1499,30 @@ __CONSOLE_VIEWS__    <aside class="dock" id="dock" aria-label="What needs you no
     return named || (COPY && COPY.run) || "";
   }
 
-  // Ask the owner whether to save the open run, or where `whole` the project's understanding: the
-  // dash makes its file once, and they are told how large it is and what is in it before they are
+  // Ask the owner whether to save `name`, one of SAVES, a run being the open one: the dash
+  // makes its file once, and they are told how large it is and what is in it before they are
   // handed that very file, or nothing.
-  function askToSave(whole) {
+  function askToSave(name) {
+    var save = SAVES[name];
     var mine = ++SAVING.asked;
-    var run = whole ? null : openRun();
+    var run = save === SAVES.run ? openRun() : null;
     SAVING.run = run;
-    document.getElementById("saveTitle").textContent =
-      "Save " + (whole ? "the project's understanding" : "the open run") + " as one file";
+    document.getElementById("saveTitle").textContent = "Save " + save.asked + " as one file";
     var refused = "";
-    if (COPY) refused = needsDashboard("Saving " + (whole ? "the project's understanding" : "a run"));
+    if (COPY) refused = needsDashboard("Saving " + save.saving);
     else if (run === "") refused = "A run must be open to be saved. The Briefing lists the runs to open.";
     // Said before the dialog opens, which it does on the first button that shows.
     saySaving([refused || "The file is being made."], refused ? "Close" : "Cancel");
     document.getElementById("saveDialog").showModal();
     if (refused) return;
-    askDash(
-      whole ? "/api/console/understanding/file" : "/api/console/run/file?id=" + encodeURIComponent(run)
-    )
+    askDash(save.route + (run === null ? "" : "?id=" + encodeURIComponent(run)))
       .then(function (r) {
         return r.blob().then(function (file) {
           if (mine !== SAVING.asked) return;
-          if (!whole) return offerFile(file, "the run " + run, COPY_HOLDS, fileName("run", run));
+          if (run !== null) return offerFile(file, "the run " + run, save.holds, fileName(name, run));
           // The dash names the project, which the served page does not know.
           var project = decodeURIComponent(r.headers.get("X-Rigger-Project"));
-          var name = fileName("understanding", project);
-          offerFile(file, "the project's understanding", UNDERSTANDING_HOLDS, name);
+          offerFile(file, save.asked, save.holds, fileName(name, project));
         });
       })
       .catch(function (err) {
@@ -1601,10 +1617,9 @@ __CONSOLE_VIEWS__    <aside class="dock" id="dock" aria-label="What needs you no
         return !COPY || cmd.kind === "view";
       })
       .concat(
-        { kind: "save", label: "Save the open run" },
-        COPY && !IS_UNDERSTANDING
-          ? []
-          : { kind: "save", id: "understanding", label: "Save the project's understanding" }
+        (COPY_OF === SAVES.run ? ["run"] : ["run", "understanding"]).map(function (name) {
+          return { kind: "save", id: name, label: "Save " + SAVES[name].asked };
+        })
       );
     input.value = "";
     filterPalette("");
@@ -1712,11 +1727,9 @@ __CONSOLE_VIEWS__    <aside class="dock" id="dock" aria-label="What needs you no
   // data it does not hold says that it needs the dashboard, in the place of all that view would draw.
   function sayCopy() {
     var line = document.getElementById("copyLine");
-    var what = IS_UNDERSTANDING ? "the understanding" : "a run";
-    var holds = IS_UNDERSTANDING ? UNDERSTANDING_HOLDS : COPY_HOLDS;
     line.textContent =
-      "A saved copy of " + what + " of " + COPY.project + ", saved " + whenText(COPY.saved) +
-      ". " + holds + " " + UNCHECKED[0].toUpperCase() + UNCHECKED.slice(1) + ".";
+      "A saved copy of " + COPY_OF.of + " of " + COPY.project + ", saved " + whenText(COPY.saved) +
+      ". " + COPY_OF.holds + " " + UNCHECKED[0].toUpperCase() + UNCHECKED.slice(1) + ".";
     line.hidden = false;
     document.getElementById("app").className = "copy";
     ["projsel", "runid", "health", "dock", "scrub", "statusline"].forEach(function (id) {
@@ -1725,7 +1738,7 @@ __CONSOLE_VIEWS__    <aside class="dock" id="dock" aria-label="What needs you no
     document.getElementById("paletteInput").placeholder = "Jump to a view";
     document.querySelectorAll("nav.tabs button[data-view]").forEach(function (tab) {
       var view = tab.getAttribute("data-view");
-      if (HELD_VIEWS.indexOf(view) !== -1) return;
+      if (COPY_OF.views.indexOf(view) !== -1) return;
       document
         .querySelector('section.view[data-view="' + view + '"]')
         .replaceChildren(textEl("p", "hint", needsDashboard("The " + tab.textContent + " view")));
@@ -1735,7 +1748,7 @@ __CONSOLE_VIEWS__    <aside class="dock" id="dock" aria-label="What needs you no
   function boot() {
     if (COPY) sayCopy();
     VIEWS.forEach(function (view) {
-      if (COPY && HELD_VIEWS.indexOf(view.name) === -1) return;
+      if (COPY && COPY_OF.views.indexOf(view.name) === -1) return;
       contained(view.name, function () {
         return view.start(pageFor(view.name));
       })();

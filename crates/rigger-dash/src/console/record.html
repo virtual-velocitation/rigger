@@ -51,7 +51,7 @@ view("map", function (page) {
         put(draw(given));
       };
     }
-    return page.askJson("/api/console/memory/record?id=" + encodeURIComponent(id)).then(
+    return page.askJson(page.recordAsked(id)).then(
       latest(drawing),
       latest(function (err) {
         if (page.isCopy) return []; // the page says that the copy does not hold it
