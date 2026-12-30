@@ -3,14 +3,22 @@
 //! share. Mounted once by `tests/all.rs`; a suite reaches it with `use crate::console_page;`.
 
 use crate::common::cli::rigger_command;
+use crate::common::fixtures::at;
 use crate::common::served::{
-    body_of, http_probe, node_harness_claims_on, page_blocks, served_console_body, started_dash,
-    EPHEMERAL_DASH,
+    body_of, header_value, http_probe, node_harness_claims_on, page_blocks, served_console_body,
+    split_response, started_dash, EPHEMERAL_DASH,
 };
 use crate::vm_harness::vm_harness;
-use rigger::dash::ReapedChild;
+use rigger::code_view::Compared;
+use rigger::composed::Label;
+use rigger::dash::{GraphLabel, ReapedChild};
+use rigger::eventstore::{Event, Position};
+use rigger::run::list::Archive;
+use rigger::run::opened::OpenedRun;
+use serde::Deserialize;
 use serde_json::{json, Value};
 use std::path::Path;
+use std::time::{SystemTime, UNIX_EPOCH};
 
 /// The built binary's dash over `root`, with the `host:port` it serves at.
 pub fn dash_over(root: &Path, state: &Path) -> (ReapedChild, String) {
@@ -23,6 +31,96 @@ pub fn dash_over(root: &Path, state: &Path) -> (ReapedChild, String) {
 pub fn json_at(served: &str, target: &str) -> Value {
     let answer = http_probe(served, target).expect("the dash answers");
     serde_json::from_str(body_of(&answer)).unwrap_or_else(|e| panic!("{e}: {answer}"))
+}
+
+/// What the page `page` holds as a saved copy: `null` for the served one.
+pub fn copy_in(page: &str) -> Value {
+    let (_, held) = page.split_once("var COPY = ").expect("the page says it");
+    // The value ends where the script goes on.
+    Value::deserialize(&mut serde_json::Deserializer::from_str(held)).unwrap()
+}
+
+/// The page the raw answer `raw` hands over, as an HTML page whose length its headers say.
+pub fn file_in(raw: &[u8]) -> &str {
+    let (headers, body) = split_response(raw);
+    let length = body.len().to_string();
+    let said = ["Content-Type", "Content-Length"].map(|name| header_value(headers, name));
+    assert_eq!(headers.lines().next(), Some("HTTP/1.1 200 OK"));
+    assert_eq!(said, [Some("text/html; charset=utf-8"), Some(&length[..])]);
+    std::str::from_utf8(body).unwrap()
+}
+
+/// This moment, in Unix seconds.
+pub fn now() -> u64 {
+    let since = SystemTime::now().duration_since(UNIX_EPOCH).unwrap();
+    since.as_secs()
+}
+
+/// THE FILE IS WHOLE IN ITSELF: each of the page's faces and its core stand inside the saved copy
+/// `file`, and it names nothing outside it to load, while the served page still asks the dash for them.
+pub fn assert_whole_in_itself(file: &str) {
+    let faces = |page: &str, from: &str| page.matches(&format!("src:url(\"{from}")).count();
+    let counts = |page: &str| {
+        [
+            faces(page, ""),
+            faces(page, "data:font/woff2;base64,d09GMg"),
+        ]
+    };
+    assert_eq!(counts(&served_console_body()), [8, 0]);
+    assert_eq!(counts(file), [8, 8], "every face opens as a woff2 does");
+    let core = copy_in(file)["core"].as_str().unwrap().to_string();
+    assert_eq!(
+        &core[..10],
+        "AGFzbQEAAA",
+        "the core opens as a wasm module does"
+    );
+    for outside in ["http://", "https://", "@import", "<link", " src="] {
+        assert!(!file.contains(outside), "{outside}");
+    }
+}
+
+/// Words a saved record says on two lines, with markup that would end the script that holds it, a
+/// path, a credential and a token the page itself is made from.
+pub const MARKED_WORDS: &str =
+    "a </script><b>bold</b> & /home/mia/work postgres://mia:hunter2@db/x\n__CONSOLE_VIEWS__";
+
+/// `text` as a request names it: every character that is no letter or digit escaped.
+pub fn escaped(text: &str) -> String {
+    (text.bytes())
+        .map(|b| match b.is_ascii_alphanumeric() {
+            true => char::from(b).to_string(),
+            false => format!("%{b:02X}"),
+        })
+        .collect()
+}
+
+/// The label of a read of `worktree` that `compared` says.
+pub fn read_label(compared: Compared, withheld: usize) -> GraphLabel {
+    GraphLabel::Read(Label {
+        describes: "abc".to_string(),
+        worktree: "the worktree".to_string(),
+        compared,
+        behind: None,
+        withheld,
+    })
+}
+
+/// 23:30 on 1 January 2026 UTC in Unix seconds, the next day in Tokyo: the time of every record of
+/// a run made with [`run_of`].
+pub const WHEN: u64 = 1_767_310_200;
+
+/// `events` as a run, at positions 10, 20, ... and at [`WHEN`].
+pub fn run_of(events: Vec<Event>, archive: Archive, latest: bool) -> OpenedRun {
+    let place = |(i, mut e): (usize, Event)| {
+        e.position = 10 * (i as Position + 1);
+        e.valid_from = at(WHEN);
+        e
+    };
+    OpenedRun {
+        events: events.into_iter().enumerate().map(place).collect(),
+        archive,
+        latest,
+    }
 }
 
 /// The served page's elements the script reaches, as `[tag, id, data-view, the view it stands in,
@@ -66,14 +164,17 @@ fn page_elements(page: &str) -> Value {
 /// code in `askedPart` with its `url`, each for the records of one part in `askedPartRecords` with its
 /// `url`, each for the code as groups in `askedGroups` with its `url`, each
 /// for the line about the whole system in `askedSystem`, each for the project's memory in
-/// `askedMemory` with its `url` and each for the records of one id in `askedRecord` with its `url`,
-/// until the driver answers it. A wait set
+/// `askedMemory` with its `url`, each for the records of one id in `askedRecord` with its `url` and each
+/// for the file of the project's understanding in `askedUnderstanding` with its `url`, until the
+/// driver answers it, with the `headers` it first put on it, under their names in lower case. A wait set
 /// with `setTimeout` stands in `__waits` until the driver runs it, by itself or with every other by
 /// `elapse`. An address set on `location`, or by a click on a link, is told as a browser tells it, and
 /// one written through `history` is not.
 /// The core answers an operation with what the driver put in `CORE` for it, or with nothing. `BOOTS`
 /// says whether the console's core and snapshot load, and `snapshotRefused`, once the driver sets it,
-/// is what each later request for the snapshot is refused with.
+/// is what each later request for the snapshot is refused with. `fetched` is the address of every
+/// request the page made, in order. A dialog is `open` from `showModal` to `close`, which Escape calls in a
+/// browser, and `downloads` is each file a link handed over, as its name and the file itself.
 const BROWSER: &str = r##"
 process.env.TZ = "__TZ__";
 const BOOTS = __BOOTS__;
@@ -85,7 +186,12 @@ El.prototype = {
   removeAttribute: function(k){ delete this.attrs[k]; },
   addEventListener: function(t, f){ (this.on[t] = this.on[t] || []).push(f); },
   fire: function(t, e){ (this.on[t] || []).forEach(function(f){ f(e || {}); }); },
-  click: function(){ this.fire("click"); if (this.tagName === "A") location.hash = this.getAttribute("href"); },
+  click: function(){ this.fire("click");
+    if (this.download) downloads.push([this.download, __files.get(this.href)]);
+    else if (this.tagName === "A") location.hash = this.getAttribute("href"); },
+  open: false,
+  showModal: function(){ if (this.open) throw new Error("the dialog is open"); this.open = true; },
+  close: function(){ this.open = false; },
   appendChild: function(c){ this.kids.push(c); return c; },
   prepend: function(c){ c.remove(); this.kids.unshift(c); c.parent = this; },
   remove: function(){ const self = this, from = this.parent; this.parent = null;
@@ -98,6 +204,10 @@ El.prototype = {
   set textContent(v){ this.said = String(v); this.kids = []; },
   set innerHTML(v){ if (v !== "") throw new Error("markup was set: " + v); this.kids = []; },
 };
+const downloads = [], __files = new Map();
+const URL = {
+  createObjectURL: function(file){ const url = "blob:" + __files.size; __files.set(url, file); return url; },
+  revokeObjectURL: function(url){ __files.delete(url); } };
 const __ALL = __PAGE__.map(function(e){
   const el = new El(e[0]); el.id = e[1]; el.view = e[2]; el.within = e[3]; el.hidden = e[4]; el.said = e[5];
   if (e[2]) el.attrs["data-view"] = e[2];
@@ -152,15 +262,19 @@ const SNAPSHOT = { events: [{ position: 1 }, { position: 5 }], head: 5 };
 let snapshotRefused = null;
 const asked = [], askedOwed = [], askedAgents = [], askedFleet = [], askedRun = [], askedWorkflow = [];
 const askedWords = [], askedPart = [], askedGroups = [], askedSystem = [], askedMemory = [];
-const askedPartRecords = [], askedRecord = [];
-const fetch = function(url){ return new Promise(function(resolve, reject){
+const askedPartRecords = [], askedRecord = [], askedUnderstanding = [], fetched = [];
+const atob = function(text){ return process.mainModule.require("buffer").Buffer.from(text, "base64").toString("latin1"); };
+const fetch = function(url){ fetched.push(url); return new Promise(function(resolve, reject){
   const answer = function(ok, body, status){ resolve({ ok: ok, status: status || (ok ? 200 : 500),
+    headers: { get: function(name){ return (answer.headers || {})[name.toLowerCase()] ?? null; } },
     json: function(){ return Promise.resolve(body); }, arrayBuffer: function(){ return Promise.resolve(body); },
+    blob: function(){ return Promise.resolve(body); },
     text: function(){ return Promise.resolve(String(body)); } }); };
   answer.url = url;
   answer.lost = function(why){ reject(new TypeError(why)); };
   if (url === "/api/console/runs") asked.push(answer);
   else if (url === "/api/console/owed") askedOwed.push(answer);
+  else if (url === "/api/console/understanding/file") askedUnderstanding.push(answer);
   else if (url === "/api/console/agents") askedAgents.push(answer);
   else if (url === "/api/instances") askedFleet.push(answer);
   else if (/^\/api\/console\/run[?/]/.test(url)) askedRun.push(answer);
@@ -184,7 +298,8 @@ EventSource.CLOSED = 2;
 
 /// What the drivers read and say: the rows of a list as each cell's own texts, a note as its words or null
 /// while it is hidden, `failures`, each failure said in a view's place, sorted, `cursor`, which fails
-/// unless the page says it is at just that moment, `pick`, which opens the palette and runs its first
+/// unless the page says it is at just that moment, `saidBy`, what each of the elements named says or null
+/// while it is hidden, `shownViews`, the views that show, `pick`, which opens the palette and runs its first
 /// command, `elapse`, which runs every wait that stands and answers how long each was set for in
 /// milliseconds, and `same`, which fails the harness naming what differed.
 const DRIVER_HELPERS: &str = r##"
@@ -203,6 +318,10 @@ const slide = function(to){ const range = document.getElementById("range"); rang
 const failures = function(view){ return document.querySelector('section.view[data-view="' + view + '"]').kids
   .map(function(k){ return k.textContent; }).sort(); };
 const cursor = function(want, when){ same(document.getElementById("cursor").textContent, want, when); };
+const saidBy = function(ids){ return ids.map(function(id){
+  const e = document.getElementById(id); return e.hidden ? null : e.textContent; }); };
+const shownViews = function(){ return document.querySelectorAll("section.view[data-view]")
+  .filter(function(e){ return !e.hidden; }).map(function(e){ return e.view; }); };
 const pick = function(){ key("K", { metaKey: true });
   document.getElementById("paletteInput").fire("keydown", { key: "Enter", preventDefault: function(){} }); };
 const elapse = function(){ const due = __waits.splice(0);
@@ -228,4 +347,47 @@ pub fn drive_this_page(page: &str, hash: &str, tz: &str, boots: bool, drive: &st
     let driver = format!("{DRIVER_HELPERS}\nrun(async function(){{ {drive} }});");
     let harness = vm_harness(&[&browser], &driver, "console-page.js");
     node_harness_claims_on(page, &harness, "DROVE", claim);
+}
+
+/// `drive` over the core the driven saved copy holds, once that has loaded.
+pub fn over_its_own_core(drive: &str) -> String {
+    // The stand-in core steps aside for node's own, which takes turns of the event loop to answer.
+    format!(
+        r##"
+        WebAssembly.instantiate = globalThis.WebAssembly.instantiate;
+        const turn = process.mainModule.require("timers").setImmediate;
+        for (let i = 0; i < 10000 && location.hash === ""; i++) await new Promise(function(done){{ turn(done); }});
+        {drive}"##
+    )
+}
+
+/// `drive` with `open`, which opens the palette, `type`, which types a text into it, `press`, which
+/// presses a key there, `ask`, which lets the pause in typing pass, and `shown`, what the palette
+/// lists: each entry a person can choose as its own texts, the highlighted one after a `>`, and each
+/// other line as its text. The core offers two commands, and the served page `SAVE` and then
+/// `SAVE_WHOLE` after them.
+pub fn over_the_palette(drive: &str) -> String {
+    format!(
+        r##"
+        CORE.palette_commands = function(){{ return {{ commands: [
+          {{ kind: "view", id: "plan", label: "Plan" }}, {{ kind: "agent", id: "u-1/implementer#0", label: "u-1/implementer#0" }}] }}; }};
+        const PLAN = ["Plan", "view"], AGENT = ["u-1/implementer#0", "agent"], SAVE = ["Save the open run", "save"], SAVE_WHOLE = ["Save the project's understanding", "save"], NONE = "No matching command";
+        const LOOKING = "Looking for the parts of the code these words name";
+        const input = document.getElementById("paletteInput"), overlay = document.getElementById("paletteOverlay");
+        const open = function(){{ key("k", {{ ctrlKey: true }}); }};
+        const type = function(text){{ input.value = text; input.fire("input"); }};
+        const press = function(k){{ input.fire("keydown", {{ key: k, preventDefault: function(){{}} }}); }};
+        const ask = function(){{ same(elapse(), [250], "the pause in typing"); }};
+        const items = function(){{ return document.getElementById("paletteList").kids; }};
+        const shown = function(){{ return items().map(function(li){{
+          if (li.getAttribute("role") !== "option") return li.textContent;
+          return (li.getAttribute("aria-selected") === "true" ? [">"] : []).concat(li.kids.map(function(k){{ return k.textContent; }})); }}); }};
+        const picked = function(cells){{ return [">"].concat(cells); }};
+        const part = function(id, name, kind, at){{ return {{ id: id, name: name, kind: kind, at: at }}; }};
+        const word = function(word, parts, more){{ return Object.assign(
+          {{ word: word, parts: parts, reached: parts.length, nearest: [], tests_hidden: 0 }}, more); }};
+        const found = function(words, withheld){{ return {{ words: words, asked: words.length, withheld: withheld || null }}; }};
+        await settle();
+        {drive}"##
+    )
 }

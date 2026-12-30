@@ -14,9 +14,11 @@
 //!   - **No async runtime.** The HTTP layer is hand-rolled and synchronous over
 //!     [`std::net::TcpListener`], loopback only. The default build gains no tokio/axum and
 //!     no new dependency at all. Every request is answered one at a time on the accept
-//!     loop's own thread, with ONE exception (spec 94, criterion 2): `GET
-//!     /api/console/stream` is a long-lived `text/event-stream` connection a console tab
-//!     holds open for as long as it is open, so `handle_conn` hands it to its own plain
+//!     loop's own thread, with TWO exceptions: `GET /api/console/stream` (spec 94, criterion
+//!     2) is a long-lived `text/event-stream` connection a console tab holds open for as long
+//!     as it is open, and `GET /api/console/run/file` (spec 305) and
+//!     `GET /api/console/understanding/file` (spec 306) each make one file of a whole run or of
+//!     the project's understanding, however large. `handle_conn` hands each to its own plain
 //!     `std::thread` (never an async task - the hard line above is unaffected) and returns
 //!     immediately, so the accept loop keeps answering every other request - including a
 //!     second open stream - without waiting on it.
@@ -118,6 +120,29 @@ const CONSOLE_PAGE: &str = include_str!("console.html");
 
 /// The token in [`CONSOLE_PAGE`] that [`CONSOLE_VIEWS`] take the place of.
 const CONSOLE_VIEWS_PLACEHOLDER: &str = "__CONSOLE_VIEWS__";
+
+/// The token in [`CONSOLE_PAGE`] that stands for the saved copy the page holds ([`saved_copy`]), on the
+/// right of a JS assignment: `null` in the page the dash serves.
+const CONSOLE_COPY_PLACEHOLDER: &str = "__CONSOLE_COPY__";
+
+/// The routes that answer about one run, a saved copy of which holds each answer under its route.
+const RUN_ROUTE: &str = "/api/console/run";
+const RUN_ACCOUNT_ROUTE: &str = "/api/console/run/account";
+const RUN_STORY_ROUTE: &str = "/api/console/run/story";
+const RUN_FEED_ROUTE: &str = "/api/console/run/feed";
+
+/// The routes that answer about the project, a saved copy of whose understanding holds each answer under
+/// what the page asks for it.
+const RUNS_ROUTE: &str = "/api/console/runs";
+const OWED_ROUTE: &str = "/api/console/owed";
+const SYSTEM_ROUTE: &str = "/api/console/system";
+const MEMORY_ROUTE: &str = "/api/console/memory";
+const RECORD_ROUTE: &str = "/api/console/memory/record";
+
+const GROUPS_ROUTE: &str = "/api/console/groups";
+
+/// Where the page asks for its fonts, each a suffix of [`CONSOLE_FONTS`].
+const CONSOLE_FONTS_ROUTE: &str = "/console/fonts/";
 
 /// The seven views, in the order of the tabs, each one file holding its own markup, style and
 /// script (spec 300).
@@ -1652,21 +1677,43 @@ pub struct FeedLineView {
     pub at: u64,
     #[serde(flatten)]
     pub line: FeedLine,
+    /// All the words of its record, in a saved copy alone and where the line is cut.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub words: Option<String>,
 }
 
 impl FeedView {
     /// The lines of `run`'s feed past the position `after` that hold `text`.
     pub fn of(run: &OpenedRun, after: Option<Position>, text: &str) -> Self {
         let part = feed::part(run, after, text);
-        let lines = part.lines.into_iter().map(|line| FeedLineView {
+        let lines = part.lines.into_iter().map(|line| (line, None));
+        Self::holding(run, lines, part.more)
+    }
+
+    /// Every line of `run`'s feed, each one that is cut with all its words.
+    fn whole(run: &OpenedRun) -> Self {
+        let lines = feed::every_line(run).map(|(line, words)| {
+            let words = line.cut.then_some(words);
+            (line, words)
+        });
+        Self::holding(run, lines, false)
+    }
+
+    fn holding(
+        run: &OpenedRun,
+        lines: impl Iterator<Item = (FeedLine, Option<String>)>,
+        more: bool,
+    ) -> Self {
+        let lines = lines.map(|(line, words)| FeedLineView {
             at: unix_seconds(line.at),
             line,
+            words,
         });
         FeedView {
             latest: run.latest,
             archive: run.archive.clone(),
             lines: lines.collect(),
-            more: part.more,
+            more,
         }
     }
 }
@@ -1875,19 +1922,40 @@ impl RecordView {
         let all = memory.memory();
         let held: HashSet<String> = all.iter().map(|r| r.peer.id.clone()).collect();
         let records: Vec<Remembered> = all.into_iter().filter(|r| r.peer.id == id).collect();
-        let mut asked: Vec<String> = Vec::new();
-        for place in records.iter().flat_map(places_of) {
-            let place = referenced_id(place);
-            if !held.contains(place) && !asked.iter().any(|asked| asked == place) {
-                asked.push(place.to_string());
-            }
+        let (stand, _) = standings_of(&records, &held, places);
+        Self::told(memory, &held, &stand, id.to_string(), records)
+    }
+
+    /// The records of every id `memory` holds, each as [`Self::of`] answers them. `places` is asked once
+    /// for all of them; where it cannot tell, why is the answer.
+    fn of_each(
+        memory: &Sidecar,
+        places: impl FnOnce(&[String]) -> Result<Vec<Standing>, String>,
+    ) -> Result<Vec<Self>, String> {
+        let all = memory.memory();
+        let held: HashSet<String> = all.iter().map(|r| r.peer.id.clone()).collect();
+        let (stand, untold) = standings_of(&all, &held, places);
+        if let Some(why) = untold {
+            return Err(why);
         }
-        let stand = match asked.is_empty() {
-            true => Ok(Vec::new()),
-            false => places(&asked),
-        };
-        let stand = stand.unwrap_or_else(|why| vec![Standing::Untold { why }; asked.len()]);
-        let stand: HashMap<String, Standing> = asked.into_iter().zip(stand).collect();
+        let mut of_id: BTreeMap<String, Vec<Remembered>> = BTreeMap::new();
+        for record in all {
+            let of_its_id = of_id.entry(record.peer.id.clone()).or_default();
+            of_its_id.push(record);
+        }
+        let told = |(id, records)| Self::told(memory, &held, &stand, id, records);
+        Ok(of_id.into_iter().map(told).collect())
+    }
+
+    /// `records`, those of `memory` whose id is `id`: `held` are the ids it holds, and `stand` says where
+    /// each place they name that is none of those stands in the code.
+    fn told(
+        memory: &Sidecar,
+        held: &HashSet<String>,
+        stand: &HashMap<String, Standing>,
+        id: String,
+        records: Vec<Remembered>,
+    ) -> Self {
         let refer = |id: String| RecordRefView {
             listed: held.contains(&id),
             id,
@@ -1912,10 +1980,42 @@ impl RecordView {
             }
         };
         RecordView {
-            id: id.to_string(),
+            id,
             records: records.into_iter().map(recorded).collect(),
         }
     }
+}
+
+/// The ids `records` name as places that are none of `held`, the ids of the memory's records, each once.
+fn places_to_tell(records: &[Remembered], held: &HashSet<String>) -> Vec<String> {
+    let mut named = HashSet::new();
+    (records.iter().flat_map(places_of))
+        .map(referenced_id)
+        .filter(|place| !held.contains(*place) && named.insert(*place))
+        .map(str::to_string)
+        .collect()
+}
+
+/// Where each place `records` name that is none of `held` ([`places_to_tell`]) stands in the code, as
+/// `places` says, which is not asked where there is none. Where it cannot tell, each stands untold, and
+/// why is given beside them.
+fn standings_of(
+    records: &[Remembered],
+    held: &HashSet<String>,
+    places: impl FnOnce(&[String]) -> Result<Vec<Standing>, String>,
+) -> (HashMap<String, Standing>, Option<String>) {
+    let asked = places_to_tell(records, held);
+    if asked.is_empty() {
+        return (HashMap::new(), None);
+    }
+    let (stand, untold) = match places(&asked) {
+        Ok(stand) => (stand, None),
+        Err(why) => {
+            let each = Standing::Untold { why: why.clone() };
+            (vec![each; asked.len()], Some(why))
+        }
+    };
+    (asked.into_iter().zip(stand).collect(), untold)
 }
 
 /// The places `record` names, as it writes them, each once, a blank one left out.
@@ -3646,8 +3746,182 @@ pub fn live_page() -> String {
 /// The Mission Control page as one document (spec 94 criterion 1, spec 300): [`CONSOLE_PAGE`]
 /// with each of [`CONSOLE_VIEWS`] in its place, and [`CONSOLE_SYSTEM_LINE`], [`CONSOLE_PART`],
 /// [`CONSOLE_PART_RECORDS`], [`CONSOLE_MEMORY`] and [`CONSOLE_RECORD`] inside the Knowledge view. All of
-/// it is embedded at compile time, and unlike [`live_page`] it carries no state.
+/// it is embedded at compile time, and it holds no run.
 pub fn console_page() -> String {
+    console_page_unfilled().replacen(CONSOLE_COPY_PLACEHOLDER, "null", 1)
+}
+
+/// The run `id`, read as `run`, as one file (spec 305): the answers of the run's routes, saved
+/// ([`saved_copy`]) as of `project` at `saved`.
+/// An earlier run whose archive could not be read is not saved: `Err` is why it could not. The latest
+/// run lacks nothing for want of the archive ([`OpenedRun::may_hold_more`]), and why that could not be
+/// read names where the project is on disk, so the file holds that it was.
+fn saved_run(
+    mut run: OpenedRun,
+    id: &str,
+    project: &str,
+    saved: SystemTime,
+) -> Result<String, String> {
+    if let Archive::Unreadable { reason } = run.may_hold_more() {
+        return Err(reason.clone());
+    }
+    if let Archive::Unreadable { .. } = run.archive {
+        run.archive = Archive::Read;
+    }
+    let answers = serde_json::json!({
+        RUN_ROUTE: OpenedRunView::of(&run),
+        RUN_ACCOUNT_ROUTE: AccountView::of(&run),
+        RUN_STORY_ROUTE: RunStoryView::of(&run),
+        RUN_FEED_ROUTE: FeedView::whole(&run),
+    });
+    Ok(saved_copy(Some(id), project, saved, answers))
+}
+
+/// The understanding of `project` as one file (spec 306), as the dash's providers of the whole graph, the
+/// runs, what is owed, the memory and where places stand in the code read it, each of them once: what the
+/// page asks of each part, saved ([`saved_copy`]) under the address it asks for it, its escapes undone.
+/// Each list of the memory is whole, not cut as the page asks for it. Where the project is on disk stands
+/// in the words of its records alone: elsewhere its folder's path is `project`, that folder's name, a
+/// spec outside that folder is its file's name, and the reason an archive could not be read is left out.
+/// A part that cannot be read is why there is no file, in the answer its own route gives.
+fn understanding_file(
+    graph: impl FnOnce(Option<&str>, Tests, f64) -> GraphRead,
+    runs: impl FnOnce() -> Result<RunsView, String>,
+    owed: impl FnOnce() -> Result<OwedView, String>,
+    memory: impl FnOnce() -> Result<Sidecar, String>,
+    places: impl FnOnce(&[String]) -> Result<Vec<Standing>, String>,
+    project: &str,
+) -> Result<String, Response> {
+    let unread = |e: String| Response::store_unread(&e);
+    let why = |why: String| Response::text(500, &why);
+    // What the Knowledge view asks for its map as it first draws it: read by code, tests left out and no
+    // group opened.
+    let first_groups = format!("{GROUPS_ROUTE}?lens=code&tests=exclude");
+    let mut path = String::new();
+    let (system, groups) = {
+        let mut read = graph(None, Tests::Exclude, request_resolution(&first_groups));
+        if let Some(GraphLabel::Read(label)) = &mut read.label {
+            path = std::mem::replace(&mut label.worktree, project.to_string());
+            label.behind = (label.behind.take()).map(|why| by_name(&why, &path, project));
+        }
+        let groups = GroupsView::of(&first_groups, &read).map_err(why)?;
+        (SystemView::of(&read), groups)
+    };
+    let mut runs = runs().map_err(unread)?;
+    // The reason names where the project is on disk.
+    if let Archive::Unreadable { reason } = &mut runs.archive {
+        reason.clear();
+    }
+    for run in &mut runs.runs {
+        if let SetOut::Spec { spec } = &mut run.set_out {
+            *spec = spec_by_name(spec, &path, project);
+        }
+    }
+    let owed = owed().map_err(unread)?;
+    let memory = memory().map_err(unread)?;
+    let mut answers = serde_json::json!({
+        SYSTEM_ROUTE: system,
+        first_groups: groups,
+        RUNS_ROUTE: runs,
+        OWED_ROUTE: owed,
+    });
+    for list in ["", "?historical=yes"].map(|asked| format!("{MEMORY_ROUTE}{asked}")) {
+        let whole = MemoryAsked {
+            shown: usize::MAX,
+            ..MemoryAsked::of(&list)
+        };
+        answers[list] = serde_json::json!(MemoryView::of(&memory, &whole));
+    }
+    let places = |ids: &[String]| {
+        let mut stand = places(ids)?;
+        for standing in &mut stand {
+            if let Standing::Untold { why } = standing {
+                *why = by_name(why, &path, project);
+            }
+        }
+        Ok(stand)
+    };
+    for record in RecordView::of_each(&memory, places).map_err(why)? {
+        let asked = format!("{RECORD_ROUTE}?id={}", record.id);
+        answers[asked] = serde_json::json!(record);
+    }
+    Ok(saved_copy(None, project, SystemTime::now(), answers))
+}
+
+/// `said` with the project's folder named `project` wherever it gives that folder's `path`, "" where that
+/// is not known.
+fn by_name(said: &str, path: &str, project: &str) -> String {
+    match path {
+        "" => said.to_string(),
+        path => said.replace(path, project),
+    }
+}
+
+/// The spec a run was started from, recorded as `spec`, with no path on this machine: one named by its
+/// whole path is told by its place in the project's folder at `path`, under that folder's name
+/// `project`, or, outside it or where `path` is "", not known, by its file's name alone.
+fn spec_by_name(spec: &str, path: &str, project: &str) -> String {
+    let at = Path::new(spec);
+    if !at.is_absolute() {
+        return spec.to_string();
+    }
+    match at.strip_prefix(path) {
+        Ok(within) if !path.is_empty() => format!("{project}/{}", within.display()),
+        _ => (at.file_name().unwrap_or_default().to_string_lossy()).into_owned(),
+    }
+}
+
+/// [`console_page`] as one file that opens with no server: its core, its fonts and `answers`, what the
+/// page finds in the place of asking for it, inside it. It says it is of `project`, of its run `run` or
+/// with none of its understanding, and was saved at `saved`.
+fn saved_copy(
+    run: Option<&str>,
+    project: &str,
+    saved: SystemTime,
+    answers: serde_json::Value,
+) -> String {
+    let copy = serde_json::json!({
+        "project": project,
+        "run": run,
+        "saved": unix_seconds(saved),
+        "core": base64(CONSOLE_CORE_WASM),
+        "answers": answers,
+    });
+    let mut page = console_page_unfilled();
+    for (name, content_type, bytes) in CONSOLE_FONTS {
+        let inside = format!("url(\"data:{content_type};base64,{}\")", base64(bytes));
+        page = page.replace(&format!("url(\"{CONSOLE_FONTS_ROUTE}{name}\")"), &inside);
+    }
+    // Last, so nothing a record says is taken for a part of the page.
+    page.replacen(
+        CONSOLE_COPY_PLACEHOLDER,
+        &escape_for_script(&copy.to_string()),
+        1,
+    )
+}
+
+/// `bytes` in base64 (RFC 4648), padded, as a `data:` address and the page's `atob` read it.
+fn base64(bytes: &[u8]) -> String {
+    const DIGITS: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = String::with_capacity(bytes.len().div_ceil(3) * 4);
+    for chunk in bytes.chunks(3) {
+        let byte = |at| u32::from(chunk.get(at).copied().unwrap_or(0));
+        let bits = byte(0) << 16 | byte(1) << 8 | byte(2);
+        for digit in 0..4 {
+            let sextet = (bits >> (18 - 6 * digit)) & 63;
+            let held = digit <= chunk.len();
+            out.push(if held {
+                DIGITS[sextet as usize] as char
+            } else {
+                '='
+            });
+        }
+    }
+    out
+}
+
+/// [`console_page`] with [`CONSOLE_COPY_PLACEHOLDER`] still standing in it.
+fn console_page_unfilled() -> String {
     let opening = CONSOLE_MAP_OPENING;
     let end = "</section>";
     let inside =
@@ -3730,6 +4004,9 @@ pub struct Response {
     /// What the graph reads behind a graph view describe, one per open, which the response states
     /// in its [`GRAPH_LABEL_HEADER`] and [`GRAPH_ERROR_HEADER`] for the page's header to show.
     pub graph_labels: Vec<GraphLabel>,
+    /// The project the response says it is of, in its `X-Rigger-Project` header as
+    /// [`header_encode`] writes it: the file of a project's understanding alone says it.
+    pub project: Option<String>,
 }
 
 impl Response {
@@ -3740,6 +4017,7 @@ impl Response {
             content_type,
             body,
             graph_labels: Vec::new(),
+            project: None,
         }
     }
     /// A rendered text body of `content_type` ([`HTML_CONTENT_TYPE`] for a page,
@@ -3784,6 +4062,12 @@ impl Response {
     /// This response, stating what the graph reads behind it describe.
     fn labelled(mut self, labels: impl IntoIterator<Item = GraphLabel>) -> Self {
         self.graph_labels.extend(labels);
+        self
+    }
+
+    /// This response, stating in its [`PROJECT_HEADER`] that it is of `project`.
+    fn of_project(mut self, project: &str) -> Self {
+        self.project = Some(header_encode(project));
         self
     }
 
@@ -3832,7 +4116,7 @@ impl Response {
     fn write_to(&self, w: &mut impl Write) -> io::Result<()> {
         let header = format!(
             "HTTP/1.1 {} {}\r\nContent-Type: {}\r\nContent-Length: {}\r\n\
-             {}: {}\r\n{}Cache-Control: no-store\r\nConnection: close\r\n\r\n",
+             {}: {}\r\n{}{}Cache-Control: no-store\r\nConnection: close\r\n\r\n",
             self.status,
             self.reason(),
             self.content_type,
@@ -3840,6 +4124,9 @@ impl Response {
             DASH_HEADER,
             env!("CARGO_PKG_VERSION"),
             self.graph_label_lines(),
+            (self.project.as_deref())
+                .map(|name| format!("{PROJECT_HEADER}: {name}\r\n"))
+                .unwrap_or_default(),
         );
         w.write_all(header.as_bytes())?;
         w.write_all(&self.body)?;
@@ -3889,6 +4176,10 @@ pub const GRAPH_LABEL_HEADER: &str = "X-Rigger-Graph-Label";
 /// The response header stating why a graph view holds no graph: the reason its store could not be
 /// opened or read, percent-encoded.
 pub const GRAPH_ERROR_HEADER: &str = "X-Rigger-Graph-Error";
+
+/// The response header of the file of a project's understanding (spec 306) naming that project, which
+/// the page names the file for, percent-encoded.
+const PROJECT_HEADER: &str = "X-Rigger-Project";
 
 /// `text` as one header value: every byte outside printable ASCII, and `%` itself, as `%XX`, which
 /// the page reads back with `decodeURIComponent`.
@@ -4100,8 +4391,8 @@ fn route_hiding(
         // THE ASSETS (spec 94 criterion 1): the embedded fonts and their OFL license
         // text, matched against the fixed [`CONSOLE_FONTS`] table - never a filesystem
         // read, so a path-traversal attempt is just an unmatched suffix (a 404).
-        p if p.starts_with("/console/fonts/") => {
-            console_font_response(p.trim_start_matches("/console/fonts/"))
+        p if p.starts_with(CONSOLE_FONTS_ROUTE) => {
+            console_font_response(p.trim_start_matches(CONSOLE_FONTS_ROUTE))
         }
         // THE SNAPSHOT (spec 94, criterion 2): the console's own bootstrap read - run
         // identity, the console-event feed, progress lines, liveness ages, and the
@@ -4345,24 +4636,28 @@ enum GroupsRead {
     One(OpenGroup),
 }
 
-/// The answer to `target`, a request for the code as groups, over the whole-graph read `read`: the
-/// groups of the reading its `lens=` names ([`code_groups`]), or the one its `group=` names, opened
-/// ([`open_group`]). A graph that was not read answers why, never as a graph with no group.
-fn groups_route(target: &str, read: &GraphRead) -> Response {
-    let code_withheld = match &read.label {
-        Some(GraphLabel::Unread(why)) => return Response::text(500, why),
-        Some(GraphLabel::Read(label)) if label.compared.withholds_code() => Some(label.to_string()),
-        _ => None,
-    };
-    let (graph, lens) = (&read.graph, request_lens(target));
-    Response::listed(Ok(GroupsView {
-        read: match query_param(target, "group").map(percent_decode) {
-            Some(key) => GroupsRead::One(open_group(graph, &key, &lens)),
-            None => GroupsRead::All(code_groups(graph, &lens)),
-        },
-        tests_hidden: read.tests_hidden,
-        code_withheld,
-    }))
+impl GroupsView {
+    /// What `read`, a whole-graph read, holds of what `target`, a request for the code as groups, asks:
+    /// the groups of the reading its `lens=` names ([`code_groups`]), or the one its `group=` names,
+    /// opened ([`open_group`]). A graph that was not read answers why, never as a graph with no group.
+    fn of(target: &str, read: &GraphRead) -> Result<Self, String> {
+        let code_withheld = match &read.label {
+            Some(GraphLabel::Unread(why)) => return Err(why.clone()),
+            Some(GraphLabel::Read(label)) if label.compared.withholds_code() => {
+                Some(label.to_string())
+            }
+            _ => None,
+        };
+        let (graph, lens) = (&read.graph, request_lens(target));
+        Ok(GroupsView {
+            read: match query_param(target, "group").map(percent_decode) {
+                Some(key) => GroupsRead::One(open_group(graph, &key, &lens)),
+                None => GroupsRead::All(code_groups(graph, &lens)),
+            },
+            tests_hidden: read.tests_hidden,
+            code_withheld,
+        })
+    }
 }
 
 /// The `tests` filter a request names: `exclude` when it carries none, else the one
@@ -4392,17 +4687,44 @@ fn request_resolution(target: &str) -> f64 {
         .unwrap_or(rigger_domain::community::DEFAULT_RESOLUTION)
 }
 
-/// What `view` makes of the run `target` names by its `id` (spec 301), as JSON: a 404 when the
-/// project has no such run, told apart from a read of the store that failed.
+/// What `view` makes of the run `target` names by its `id` (spec 301), as JSON ([`of_run`]).
 fn about_run<T: Serialize>(
     target: &str,
     run_provider: &impl Fn(&str) -> Result<Option<OpenedRun>, String>,
     view: impl FnOnce(&OpenedRun) -> T,
 ) -> Response {
+    of_run(target, run_provider, |_, run| {
+        Response::listed(Ok(view(&run)))
+    })
+}
+
+/// The run `target` names by its `id` as the one file the dash of `project` makes of it now (spec
+/// 305), whose length the answer's headers say ([`of_run`]), or why it could not be read whole.
+fn run_file(
+    target: &str,
+    run_provider: &impl Fn(&str) -> Result<Option<OpenedRun>, String>,
+    project: &str,
+) -> Response {
+    of_run(target, run_provider, |id, run| {
+        match saved_run(run, id, project, SystemTime::now()) {
+            Ok(file) => Response::rendered(200, HTML_CONTENT_TYPE, file),
+            Err(e) => Response::store_unread(&e),
+        }
+    })
+}
+
+/// What `answer` makes of the run `target` names by its `id`, handed that id too: a 404 when the
+/// project has no such run, told apart from a read of the store that failed.
+fn of_run(
+    target: &str,
+    run_provider: &impl Fn(&str) -> Result<Option<OpenedRun>, String>,
+    answer: impl FnOnce(&str, OpenedRun) -> Response,
+) -> Response {
     let id = query_param(target, "id").map(percent_decode);
-    match run_provider(&id.unwrap_or_default()) {
+    let id = id.unwrap_or_default();
+    match run_provider(&id) {
         Ok(None) => Response::text(404, "dash: no run of this project has that id"),
-        Ok(Some(run)) => Response::listed(Ok(view(&run))),
+        Ok(Some(run)) => answer(&id, run),
         Err(e) => Response::store_unread(&e),
     }
 }
@@ -4472,6 +4794,16 @@ pub fn announce_run_serving(out: &mut dyn Write, url: &str) -> io::Result<()> {
     whole_line::write_line(out, format_args!("rigger dash: serving this run at {url}"))
 }
 
+/// Answer on `stream` with what `make` makes, on a thread of its own, for an answer that takes a while to
+/// make: every other request waits on the accept loop. A failed write is reported.
+fn answer_apart(mut stream: TcpStream, make: impl FnOnce() -> Response + Send + 'static) {
+    std::thread::spawn(move || {
+        if let Err(e) = make().write_to(&mut stream) {
+            whole_line::on_stderr(|err| report_error(err, "connection", &e));
+        }
+    });
+}
+
 /// Say on `out` that the dash's `failed` step (`connection` or `accept`) failed with `error`, in
 /// one write ([`whole_line`]), on the stderr a run's dash shares with the run.
 fn report_error(
@@ -4496,10 +4828,11 @@ fn report_error(
 /// run's work is merged into its base, and `graph_provider` opens the projection and reads
 /// the whole graph LAZILY, consulted ONLY on a `/api/graph` request and on one for the console's
 /// groups or its line about the whole system (`/api/console/groups` and `/api/console/system`,
-/// spec 303). So no poll but the state
+/// spec 303), and for the project's understanding as one file (below). So no poll but the state
 /// poll reads a graph, and none reads the whole one.
 ///
-/// One connection at a time, synchronously: loopback single-operator traffic needs no
+/// One connection at a time, synchronously, but for the console's stream, a run made into one file
+/// and the project's understanding made into one, each on a thread of its own: loopback single-operator traffic needs no more
 /// concurrency, and a serial loop keeps the sqlite reads and the whole server free of any
 /// async runtime. Only the `/api/*` paths consult a provider; the static page and the
 /// method/not-found guards need no store read, so the page still serves before a run has
@@ -4516,7 +4849,8 @@ fn report_error(
 /// stream reads the runs before the current one. `owed_provider` reads what is owed across them
 /// (spec 213) the same way, consulted ONLY on a `/api/console/owed` request. `run_provider` reads the
 /// one run of that project with the id it is handed (spec 301), or none, consulted ONLY on a request
-/// about one run (`/api/console/run` and the paths under it). `workflow_provider` reads the workflow
+/// about one run (`/api/console/run` and the paths under it), one of which makes that run into one file
+/// (spec 305) that says it is of `project`, the name of the dash's own project's folder. `workflow_provider` reads the workflow
 /// the project declares today (spec 302), or why there is none to read, consulted ONLY on a
 /// `/api/console/workflow` request. `words_provider` reads the parts of the code the words it is
 /// handed name (spec 303), or why it names none, consulted ONLY on a `/api/console/words` request,
@@ -4527,6 +4861,10 @@ fn report_error(
 /// records (`/api/console/part/records`) and on one for the records of an id (`/api/console/memory/record`). `places_provider` says
 /// where each of the ids it is handed stands in that project's code as it is now (spec 304), or why
 /// none can be told, consulted ONLY on that last request.
+///
+/// `/api/console/understanding/file` makes that project's understanding into one file (spec 306), which
+/// says it is of `project` too, and consults `graph_provider`, `runs_provider`, `owed_provider`,
+/// `memory_provider` and `places_provider` beside the requests above, each once.
 ///
 /// `run_branch` answers a run's branch from the repository root its inputs were read at
 /// ([`DashInputs`]' last element) and its events (the first). A route that reads the branch -
@@ -4553,31 +4891,39 @@ pub fn serve_on<F, S, M, G, R, H, L, O, P, W, D, K, E, A, I, C, B>(
     configured_max_retries: u32,
     run_branch: B,
     base: &str,
+    project: &str,
 ) -> io::Result<()>
 where
     F: Fn(Option<&str>) -> Result<DashInputs, String> + Send + Sync + 'static,
     S: Fn(Option<&str>, &[Event]) -> GraphRead,
     M: Fn(Option<&str>, &[Event], &str) -> bool,
-    G: Fn(Option<&str>, Tests, f64) -> R,
+    G: Fn(Option<&str>, Tests, f64) -> R + Send + Sync + 'static,
     R: Into<GraphRead>,
     H: Fn() -> Vec<InstanceView>,
-    L: Fn() -> Result<RunsView, String>,
-    O: Fn() -> Result<OwedView, String>,
-    P: Fn(&str) -> Result<Option<OpenedRun>, String>,
+    L: Fn() -> Result<RunsView, String> + Send + Sync + 'static,
+    O: Fn() -> Result<OwedView, String> + Send + Sync + 'static,
+    P: Fn(&str) -> Result<Option<OpenedRun>, String> + Send + Sync + 'static,
     W: Fn() -> Result<WorkflowView, String>,
     D: Fn(&[String]) -> Result<Parts, String>,
     K: Fn(&str) -> Result<Found, String>,
-    E: Fn() -> Result<Sidecar, String>,
-    A: Fn(&[String]) -> Result<Vec<Standing>, String>,
+    E: Fn() -> Result<Sidecar, String> + Send + Sync + 'static,
+    A: Fn(&[String]) -> Result<Vec<Standing>, String> + Send + Sync + 'static,
     I: Fn(Option<&str>, &[String], Direction, i64, &str, Tests) -> C,
     C: Into<CallsRead>,
     B: Fn(Option<&str>, &[Event]) -> String,
 {
     announce_serving(&mut io::stderr().lock(), listener.local_addr()?)?;
-    // Shared so THE STREAM (spec 94 c2) can clone a handle onto its own thread per open
-    // connection (`d-u94c2-stream-threading`) without cloning `F` itself, which is not
+    // Shared so THE STREAM (spec 94 c2), a run made into one file (spec 305) and the project's
+    // understanding made into one (spec 306) can each clone a handle onto its own thread per
+    // connection (`d-u94c2-stream-threading`) without cloning a provider itself, which is not
     // generally `Clone` - see `handle_conn`'s own doc.
     let provider = Arc::new(provider);
+    let run_provider = Arc::new(run_provider);
+    let graph_provider = Arc::new(graph_provider);
+    let runs_provider = Arc::new(runs_provider);
+    let owed_provider = Arc::new(owed_provider);
+    let memory_provider = Arc::new(memory_provider);
+    let places_provider = Arc::new(places_provider);
     for stream in listener.incoming() {
         match stream {
             Ok(s) => {
@@ -4600,6 +4946,7 @@ where
                     configured_max_retries,
                     &run_branch,
                     base,
+                    project,
                 ) {
                     whole_line::on_stderr(|err| report_error(err, "connection", &e));
                 }
@@ -4637,7 +4984,8 @@ fn is_loopback_host(value: &str) -> bool {
 /// a `/api/graph` request opens the whole-graph projection through `graph_provider`, so the state
 /// poll never rides a whole-graph read, and reads `provider` only for a unit seed it re-points. A
 /// request for the console's groups, or for its line about the whole system (`/api/console/system`), opens it too,
-/// and nothing else.
+/// and nothing else. A request for the project's understanding as one file opens it once, on a thread
+/// of its own ([`understanding_file`]).
 ///
 /// Which STORE the run/graph providers read is chosen HERE from the request's `?instance=<id>`
 /// selector (spec 50, criterion 3): present, they open that registered instance's stores;
@@ -4652,7 +5000,8 @@ fn is_loopback_host(value: &str) -> bool {
 /// before `provider` is consulted: the lists of the dash's own project's runs and of what is owed across
 /// them, one of those runs, that project's workflow, the parts of its code that words name, one part of
 /// its code, its memory, the records of one part, the records of one id, and its code as groups,
-/// whatever instance the request names.
+/// whatever instance the request names. So is `/api/console/understanding/file`, from the providers
+/// [`serve_on`] names.
 ///
 /// `run_branch` is called once, for `/api/state`, over the root and the run events the one
 /// `provider` call answered ([`serve_on`]). That route, and any later one acting on the branch,
@@ -4664,36 +5013,37 @@ fn handle_conn<F, S, M, G, R, H, L, O, P, W, D, K, E, A, I, C, B>(
     provider: &Arc<F>,
     state_graph_provider: &S,
     merged_provider: &M,
-    graph_provider: &G,
+    graph_provider: &Arc<G>,
     calls_provider: &I,
     instances_provider: &H,
-    runs_provider: &L,
-    owed_provider: &O,
-    run_provider: &P,
+    runs_provider: &Arc<L>,
+    owed_provider: &Arc<O>,
+    run_provider: &Arc<P>,
     workflow_provider: &W,
     words_provider: &D,
     part_provider: &K,
-    memory_provider: &E,
-    places_provider: &A,
+    memory_provider: &Arc<E>,
+    places_provider: &Arc<A>,
     configured_max_retries: u32,
     run_branch: B,
     base: &str,
+    project: &str,
 ) -> io::Result<()>
 where
     F: Fn(Option<&str>) -> Result<DashInputs, String> + Send + Sync + 'static,
     S: Fn(Option<&str>, &[Event]) -> GraphRead,
     M: Fn(Option<&str>, &[Event], &str) -> bool,
-    G: Fn(Option<&str>, Tests, f64) -> R,
+    G: Fn(Option<&str>, Tests, f64) -> R + Send + Sync + 'static,
     R: Into<GraphRead>,
     H: Fn() -> Vec<InstanceView>,
-    L: Fn() -> Result<RunsView, String>,
-    O: Fn() -> Result<OwedView, String>,
-    P: Fn(&str) -> Result<Option<OpenedRun>, String>,
+    L: Fn() -> Result<RunsView, String> + Send + Sync + 'static,
+    O: Fn() -> Result<OwedView, String> + Send + Sync + 'static,
+    P: Fn(&str) -> Result<Option<OpenedRun>, String> + Send + Sync + 'static,
     W: Fn() -> Result<WorkflowView, String>,
     D: Fn(&[String]) -> Result<Parts, String>,
     K: Fn(&str) -> Result<Found, String>,
-    E: Fn() -> Result<Sidecar, String>,
-    A: Fn(&[String]) -> Result<Vec<Standing>, String>,
+    E: Fn() -> Result<Sidecar, String> + Send + Sync + 'static,
+    A: Fn(&[String]) -> Result<Vec<Standing>, String> + Send + Sync + 'static,
     I: Fn(Option<&str>, &[String], Direction, i64, &str, Tests) -> C,
     C: Into<CallsRead>,
     B: Fn(Option<&str>, &[Event]) -> String,
@@ -4788,11 +5138,51 @@ where
             });
             return Ok(());
         }
+        // A RUN AS ONE FILE (spec 305): read, made and written on a thread of its own, since a long
+        // run takes a while and every other request waits on this loop.
+        if method == "GET" && path == "/api/console/run/file" {
+            let run_provider = Arc::clone(run_provider);
+            let (target, project) = (target.clone(), project.to_string());
+            answer_apart(stream, move || {
+                run_file(&target, run_provider.as_ref(), &project)
+            });
+            return Ok(());
+        }
+        // THE PROJECT'S UNDERSTANDING AS ONE FILE (spec 306), on a thread of its own likewise.
+        if method == "GET" && path == "/api/console/understanding/file" {
+            let (graph, runs) = (Arc::clone(graph_provider), Arc::clone(runs_provider));
+            let (owed, memory) = (Arc::clone(owed_provider), Arc::clone(memory_provider));
+            let places = Arc::clone(places_provider);
+            let project = project.to_string();
+            answer_apart(stream, move || {
+                let graph = |instance: Option<&str>, tests, resolution| {
+                    graph(instance, tests, resolution).into()
+                };
+                let made = understanding_file(
+                    graph,
+                    runs.as_ref(),
+                    owed.as_ref(),
+                    memory.as_ref(),
+                    places.as_ref(),
+                    &project,
+                );
+                made.map_or_else(
+                    |refused| refused,
+                    |file| Response::rendered(200, HTML_CONTENT_TYPE, file).of_project(&project),
+                )
+            });
+            return Ok(());
+        }
     }
 
     // Every other path reads through the plain `&F` the pre-existing dispatch below always
-    // expected - shadowed here so that body stays byte-identical to before this criterion.
+    // expected - shadowed here so that body stays byte-identical to before this criterion - and
+    // through each other plain provider likewise.
     let provider = provider.as_ref();
+    let run_provider = run_provider.as_ref();
+    let (graph_provider, runs_provider) = (graph_provider.as_ref(), runs_provider.as_ref());
+    let (owed_provider, memory_provider) = (owed_provider.as_ref(), memory_provider.as_ref());
+    let places_provider = places_provider.as_ref();
     // The graph a whole-graph read drew, freed once the answer is written and its connection
     // closed, so the answer never waits on the freeing. It is freed here, before the next
     // connection is read, not on a thread of its own: a freeing beside the next read contends
@@ -4823,12 +5213,12 @@ where
                     base,
                     &instances,
                 )
-            } else if method == "GET" && path == "/api/console/runs" {
+            } else if method == "GET" && path == RUNS_ROUTE {
                 // Every run of the project, answered before the arm below reads the current one.
                 Response::listed(runs_provider())
-            } else if method == "GET" && path == "/api/console/owed" {
+            } else if method == "GET" && path == OWED_ROUTE {
                 Response::listed(owed_provider())
-            } else if method == "GET" && path == "/api/console/system" {
+            } else if method == "GET" && path == SYSTEM_ROUTE {
                 let resolution = rigger_domain::community::DEFAULT_RESOLUTION;
                 let read: GraphRead = graph_provider(instance, Tests::Exclude, resolution).into();
                 let answer = Response::listed(Ok(SystemView::of(&read)));
@@ -4848,10 +5238,10 @@ where
                         PartRecordView::listed(&memory, &id, shown.unwrap_or_default())
                     }),
                 )
-            } else if method == "GET" && path == "/api/console/memory" {
+            } else if method == "GET" && path == MEMORY_ROUTE {
                 let asked = MemoryAsked::of(&target);
                 Response::listed(memory_provider().map(|memory| MemoryView::of(&memory, &asked)))
-            } else if method == "GET" && path == "/api/console/memory/record" {
+            } else if method == "GET" && path == RECORD_ROUTE {
                 let id = query_param(&target, "id").map(percent_decode);
                 let id = id.unwrap_or_default();
                 let read = memory_provider();
@@ -4862,25 +5252,25 @@ where
                     .map(str::to_string)
                     .collect();
                 Response::json_or_why(words_provider(&words))
-            } else if method == "GET" && path == "/api/console/groups" {
+            } else if method == "GET" && path == GROUPS_ROUTE {
                 // The dash's own project's code, from the graph alone.
                 match tests_param(&target) {
                     Err(refusal) => Response::text(400, &format!("dash: {refusal}")),
                     Ok(tests) => {
                         let read: GraphRead =
                             graph_provider(None, tests, request_resolution(&target)).into();
-                        let answer = groups_route(&target, &read);
+                        let answer = Response::json_or_why(GroupsView::of(&target, &read));
                         drawn = read.graph;
                         answer
                     }
                 }
-            } else if method == "GET" && path == "/api/console/run" {
+            } else if method == "GET" && path == RUN_ROUTE {
                 about_run(&target, run_provider, OpenedRunView::of)
-            } else if method == "GET" && path == "/api/console/run/account" {
+            } else if method == "GET" && path == RUN_ACCOUNT_ROUTE {
                 about_run(&target, run_provider, AccountView::of)
-            } else if method == "GET" && path == "/api/console/run/story" {
+            } else if method == "GET" && path == RUN_STORY_ROUTE {
                 about_run(&target, run_provider, RunStoryView::of)
-            } else if method == "GET" && path == "/api/console/run/feed" {
+            } else if method == "GET" && path == RUN_FEED_ROUTE {
                 let after = query_param(&target, "after").and_then(|v| v.parse().ok());
                 let text = query_param(&target, "text").map(percent_decode);
                 about_run(&target, run_provider, |run| {
@@ -5904,6 +6294,7 @@ mod tests {
                 3,
                 |_, _| "rigger-run".to_string(),
                 "origin/main",
+                "a project",
             ) {
                 let _ = serve_failed.send(e.to_string());
             }
@@ -9168,6 +9559,25 @@ mod tests {
         );
     }
 
+    /// Base64 as RFC 4648 gives it (its own vectors), over each length a last group can have, and its
+    /// last two digits.
+    #[test]
+    fn base64_is_the_padded_standard_one() {
+        let cases: [(&[u8], &str); 8] = [
+            (b"", ""),
+            (b"f", "Zg=="),
+            (b"fo", "Zm8="),
+            (b"foo", "Zm9v"),
+            (b"foob", "Zm9vYg=="),
+            (b"fooba", "Zm9vYmE="),
+            (b"foobar", "Zm9vYmFy"),
+            (&[0xfb, 0xff, 0xfe], "+//+"),
+        ];
+        for (bytes, text) in cases {
+            assert_eq!(base64(bytes), text, "{bytes:?}");
+        }
+    }
+
     #[test]
     fn decision_view_strikes_through_superseded_entries() {
         let node = |id: &str, kind: &str, summary: &str| Node {
@@ -12054,20 +12464,21 @@ mod tests {
                 &provider,
                 &no_state_graph,
                 &unmerged,
-                &graph_provider,
+                &Arc::new(graph_provider),
                 &calls_provider,
                 &instances_provider,
-                &runs_unread,
-                &owed_unread,
-                &run_unread,
+                &Arc::new(runs_unread),
+                &Arc::new(owed_unread),
+                &Arc::new(run_unread),
                 &workflow_unread,
                 &words_unread,
                 &part_unread,
-                &memory_unread,
-                &places_unread,
+                &Arc::new(memory_unread),
+                &Arc::new(places_unread),
                 3,
                 |_, _| "rigger-run".to_string(),
                 "origin/main",
+                "a project",
             )
             .unwrap();
         });
@@ -12387,9 +12798,10 @@ mod tests {
     }
 
     /// THE RECORDS OF A PART (spec 304) are those naming the part, whatever line of it they cite, a
-    /// place inside it, or the file it is defined in, and no folder above that and no other part of it.
-    /// Those naming the part itself come first and say so, one that names its file as well among them
-    /// and once; each group is newest first, a historical record in its place. The file is told by the id.
+    /// place inside it, or the file it is defined in, by its path or by a section or rationale line of it,
+    /// and no folder above that and no other definition of it. Those naming the part itself come first and
+    /// say so, one that names its file as well among them and once; each group is newest first, a
+    /// historical record in its place. The file is told by the id.
     #[test]
     fn a_parts_records_are_those_naming_it_then_what_is_in_it_and_its_file() {
         use crate::contextgraph::TYPE_LESSON_LEARNED;
@@ -12502,20 +12914,21 @@ mod tests {
                 &provider,
                 &no_state_graph,
                 &unmerged,
-                &graph_provider,
+                &Arc::new(graph_provider),
                 &calls_provider,
                 &instances_provider,
-                &runs_unread,
-                &owed_unread,
-                &run_unread,
+                &Arc::new(runs_unread),
+                &Arc::new(owed_unread),
+                &Arc::new(run_unread),
                 &workflow_unread,
                 &words_unread,
                 &part_unread,
-                &memory_unread,
-                &places_unread,
+                &Arc::new(memory_unread),
+                &Arc::new(places_unread),
                 3,
                 |_, _| "rigger-run".to_string(),
                 "origin/main",
+                "a project",
             )
             .unwrap();
         });
@@ -12601,20 +13014,21 @@ mod tests {
                     &provider,
                     &no_state_graph,
                     &unmerged,
-                    &graph_provider,
+                    &Arc::new(graph_provider),
                     &calls_provider,
                     &instances_provider,
-                    &runs_unread,
-                    &owed_unread,
-                    &run_unread,
+                    &Arc::new(runs_unread),
+                    &Arc::new(owed_unread),
+                    &Arc::new(run_unread),
                     &workflow_unread,
                     &words_unread,
                     &part_unread,
-                    &memory_unread,
-                    &places_unread,
+                    &Arc::new(memory_unread),
+                    &Arc::new(places_unread),
                     3,
                     |_, _| "rigger-run".to_string(),
                     "origin/main",
+                    "a project",
                 )
                 .unwrap();
             });
@@ -12749,20 +13163,21 @@ mod tests {
                     &provider,
                     &no_state_graph,
                     &unmerged,
-                    &graph_provider,
+                    &Arc::new(graph_provider),
                     &calls_provider,
                     &Vec::new,
-                    &runs_unread,
-                    &owed_unread,
-                    &run_unread,
+                    &Arc::new(runs_unread),
+                    &Arc::new(owed_unread),
+                    &Arc::new(run_unread),
                     &workflow_unread,
                     &words_unread,
                     &part_unread,
-                    &memory_unread,
-                    &places_unread,
+                    &Arc::new(memory_unread),
+                    &Arc::new(places_unread),
                     3,
                     |_, _| "rigger-run".to_string(),
                     "origin/main",
+                    "a project",
                 )
                 .unwrap();
             });
@@ -12823,6 +13238,24 @@ mod tests {
         assert!(body.contains(r#""tests_hidden":4"#), "{body}");
     }
 
+    /// A spec named by its whole path is told by its place in the project's folder, matched by whole
+    /// names, or by its file's name; one named by its place in the project stands as it is.
+    #[test]
+    fn a_spec_is_told_with_no_path_on_this_machine() {
+        // (the spec as recorded, the path of the project's folder, what is told)
+        let cases = [
+            ("specs/1-a.md", "/w/p", "specs/1-a.md"),
+            ("/w/p/specs/1-a.md", "/w/p", "it/specs/1-a.md"),
+            ("/w/p-2/specs/1-a.md", "/w/p", "1-a.md"),
+            ("/w/1-a.md", "/w/p", "1-a.md"),
+            ("/w/p/specs/1-a.md", "", "1-a.md"),
+            ("specs/1-a.md", "", "specs/1-a.md"),
+        ];
+        for (spec, path, told) in cases {
+            assert_eq!(spec_by_name(spec, path, "it"), told, "{spec} in {path:?}");
+        }
+    }
+
     /// The polled run snapshot states what the read its decisions and findings were drawn from
     /// describes (spec 6.1), in its body beside them, so the static export states it too: the label
     /// of that open, or why no graph could be read, and nothing when no store was opened. Each row:
@@ -12863,20 +13296,21 @@ mod tests {
                     &provider,
                     &state_graph,
                     &unmerged,
-                    &graph_provider,
+                    &Arc::new(graph_provider),
                     &calls_provider,
                     &Vec::new,
-                    &runs_unread,
-                    &owed_unread,
-                    &run_unread,
+                    &Arc::new(runs_unread),
+                    &Arc::new(owed_unread),
+                    &Arc::new(run_unread),
                     &workflow_unread,
                     &words_unread,
                     &part_unread,
-                    &memory_unread,
-                    &places_unread,
+                    &Arc::new(memory_unread),
+                    &Arc::new(places_unread),
                     3,
                     |_, _| "rigger-run".to_string(),
                     "origin/main",
+                    "a project",
                 )
                 .unwrap();
             });
@@ -12968,20 +13402,21 @@ mod tests {
                     &provider,
                     &no_state_graph,
                     &unmerged,
-                    &graph_provider,
+                    &Arc::new(graph_provider),
                     &calls_provider,
                     &Vec::new,
-                    &runs_unread,
-                    &owed_unread,
-                    &run_unread,
+                    &Arc::new(runs_unread),
+                    &Arc::new(owed_unread),
+                    &Arc::new(run_unread),
                     &workflow_unread,
                     &words_unread,
                     &part_unread,
-                    &memory_unread,
-                    &places_unread,
+                    &Arc::new(memory_unread),
+                    &Arc::new(places_unread),
                     3,
                     |_, _| "rigger-run".to_string(),
                     "origin/main",
+                    "a project",
                 )
                 .unwrap();
             });
@@ -13067,20 +13502,21 @@ mod tests {
                 &provider,
                 &no_state_graph,
                 &unmerged,
-                &graph_provider,
+                &Arc::new(graph_provider),
                 &calls_provider,
                 &instances_provider,
-                &runs_unread,
-                &owed_unread,
-                &run_unread,
+                &Arc::new(runs_unread),
+                &Arc::new(owed_unread),
+                &Arc::new(run_unread),
                 &workflow_unread,
                 &words_unread,
                 &part_unread,
-                &memory_unread,
-                &places_unread,
+                &Arc::new(memory_unread),
+                &Arc::new(places_unread),
                 3,
                 |_, _| "rigger-run".to_string(),
                 "origin/main",
+                "a project",
             )
             .unwrap();
         });
@@ -13140,6 +13576,7 @@ mod tests {
                 edges: Vec::new(),
             }
         };
+        let graph_provider = Arc::new(graph_provider);
 
         // A call view is not exercised here (no request carries `view=calls`), so the calls
         // provider must never be consulted; a plain empty walk keeps the wiring complete.
@@ -13166,17 +13603,18 @@ mod tests {
                     &graph_provider,
                     &calls_provider,
                     &instances_provider,
-                    &runs_unread,
-                    &owed_unread,
-                    &run_unread,
+                    &Arc::new(runs_unread),
+                    &Arc::new(owed_unread),
+                    &Arc::new(run_unread),
                     &workflow_unread,
                     &words_unread,
                     &part_unread,
-                    &memory_unread,
-                    &places_unread,
+                    &Arc::new(memory_unread),
+                    &Arc::new(places_unread),
                     3,
                     |_, _| "rigger-run".to_string(),
                     "origin/main",
+                    "a project",
                 )
                 .unwrap();
             }
@@ -13309,20 +13747,21 @@ mod tests {
                         &provider,
                         &state_graph,
                         &unmerged,
-                        &graph_provider,
+                        &Arc::new(graph_provider),
                         &calls_provider,
                         &instances_provider,
-                        &runs_unread,
-                        &owed_unread,
-                        &run_unread,
+                        &Arc::new(runs_unread),
+                        &Arc::new(owed_unread),
+                        &Arc::new(run_unread),
                         &workflow_unread,
                         &words_unread,
                         &part_unread,
-                        &memory_unread,
-                        &places_unread,
+                        &Arc::new(memory_unread),
+                        &Arc::new(places_unread),
                         3,
                         |_, _| "rigger-run".to_string(),
                         "origin/main",
+                        "a project",
                     )
                     .unwrap();
                 });
@@ -13391,20 +13830,21 @@ mod tests {
             &provider,
             &state_graph,
             &unmerged,
-            &graph_provider,
+            &Arc::new(graph_provider),
             &calls_provider,
             &Vec::new,
-            &runs_unread,
-            &owed_unread,
-            &run_unread,
+            &Arc::new(runs_unread),
+            &Arc::new(owed_unread),
+            &Arc::new(run_unread),
             &workflow_unread,
             &words_unread,
             &part_unread,
-            &memory_unread,
-            &places_unread,
+            &Arc::new(memory_unread),
+            &Arc::new(places_unread),
             3,
             |_, _| "rigger-run".to_string(),
             "origin/main",
+            "a project",
         )
         .unwrap();
         let mut status = String::new();

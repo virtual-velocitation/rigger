@@ -14,6 +14,8 @@
 view("map", function (page) {
   "use strict";
 
+  if (page.isCopy) return; // it holds the records of no part
+
   var textEl = page.textEl;
   var more = document.getElementById("partRecordsMore");
 

@@ -7,20 +7,20 @@
 //! narrows and how it follows the record.
 
 use crate::common;
-use crate::console_page::{dash_over, drive_page, json_at};
+use crate::console_page::{dash_over, drive_page, json_at, run_of, WHEN};
 
 use common::cli::{
     current_run_id_of, read_run_events, recorded_progress, rigger_file, run_on_arms,
     run_rigger_envs, run_rigger_ok, seed_run_events, temp_project, write_scaffold, ISOLATED_WORKER,
 };
 use common::fixtures::{
-    at, commit_definitions, ev, ev_at, temp_git_project_with_commit, unreadable_archive,
+    commit_definitions, ev, ev_at, temp_git_project_with_commit, unreadable_archive,
     NOT_A_DATABASE, NOT_A_DATABASE_BYTES,
 };
 use common::product_binary::rigger_bin;
 use common::served::{body_of, get_raw_reading_run, http_probe, split_response};
 use rigger::dash::FeedView;
-use rigger::eventstore::{Event, Position};
+use rigger::eventstore::Position;
 use rigger::progress::AgentProgress;
 use rigger::retention::EPISODE_ARCHIVE;
 use rigger::run::list::Archive;
@@ -370,24 +370,6 @@ fn the_feeds_routes_read_that_run_alone() {
                 "{route}"
             );
         }
-    }
-}
-
-/// 23:30 on 1 January 2026 UTC in Unix seconds, the next day in Tokyo: the time of every record of
-/// these tests' runs.
-const WHEN: u64 = 1_767_310_200;
-
-/// `events` as a run, at positions 10, 20, ... and at [`WHEN`].
-fn run_of(events: Vec<Event>, archive: Archive, latest: bool) -> OpenedRun {
-    let place = |(i, mut e): (usize, Event)| {
-        e.position = 10 * (i as Position + 1);
-        e.valid_from = at(WHEN);
-        e
-    };
-    OpenedRun {
-        events: events.into_iter().enumerate().map(place).collect(),
-        archive,
-        latest,
     }
 }
 

@@ -5,7 +5,7 @@
 //! person reads under the words, what choosing a part does, and when the page asks.
 
 use crate::common;
-use crate::console_page::{dash_over, drive_page, json_at};
+use crate::console_page::{dash_over, drive_page, json_at, over_the_palette};
 
 use common::cli::{
     build_head, from_lookup_heading, open_graph, rigger_file, run_rigger_ok, temp_project,
@@ -309,36 +309,6 @@ fn the_words_route_reads_the_parts_alone() {
     }
 }
 
-/// `drive` with `open`, which opens the palette, `type`, which types a text into it, `press`, which
-/// presses a key there, `ask`, which lets the pause in typing pass, and `shown`, what the palette
-/// lists: each entry a person can choose as its own texts, the highlighted one after a `>`, and each
-/// other line as its text. The core offers two commands.
-fn over_the_palette(drive: &str) -> String {
-    format!(
-        r##"
-        CORE.palette_commands = function(){{ return {{ commands: [
-          {{ kind: "view", id: "plan", label: "Plan" }}, {{ kind: "agent", id: "u-1/implementer#0", label: "u-1/implementer#0" }}] }}; }};
-        const PLAN = ["Plan", "view"], AGENT = ["u-1/implementer#0", "agent"], NONE = "No matching command";
-        const LOOKING = "Looking for the parts of the code these words name";
-        const input = document.getElementById("paletteInput"), overlay = document.getElementById("paletteOverlay");
-        const open = function(){{ key("k", {{ ctrlKey: true }}); }};
-        const type = function(text){{ input.value = text; input.fire("input"); }};
-        const press = function(k){{ input.fire("keydown", {{ key: k, preventDefault: function(){{}} }}); }};
-        const ask = function(){{ same(elapse(), [250], "the pause in typing"); }};
-        const items = function(){{ return document.getElementById("paletteList").kids; }};
-        const shown = function(){{ return items().map(function(li){{
-          if (li.getAttribute("role") !== "option") return li.textContent;
-          return (li.getAttribute("aria-selected") === "true" ? [">"] : []).concat(li.kids.map(function(k){{ return k.textContent; }})); }}); }};
-        const picked = function(cells){{ return [">"].concat(cells); }};
-        const part = function(id, name, kind, at){{ return {{ id: id, name: name, kind: kind, at: at }}; }};
-        const word = function(word, parts, more){{ return Object.assign(
-          {{ word: word, parts: parts, reached: parts.length, nearest: [], tests_hidden: 0 }}, more); }};
-        const found = function(words, withheld){{ return {{ words: words, asked: words.length, withheld: withheld || null }}; }};
-        await settle();
-        {drive}"##
-    )
-}
-
 /// WHAT A PERSON READS UNDER THE WORDS, over what the built dash itself answers: the commands that
 /// match first, then each word with its parts under it, each with its name, where it is defined and
 /// its kind; how many of how many where a list is cut; and for a word nothing fits, that, with the
@@ -358,7 +328,7 @@ fn the_palette_lists_the_parts_under_each_word_it_is_typed() {
     let drive = over_the_palette(&format!(
         r#"
         open();
-        same(shown(), [picked(PLAN), AGENT], "as it opens");
+        same(shown(), [picked(PLAN), AGENT, SAVE, SAVE_WHOLE], "as it opens");
         type("{typed}");
         same(shown(), [NONE, LOOKING], "while it is asked");
         ask(); askedWords[0](true, {answer}); await settle();
@@ -460,7 +430,7 @@ fn the_palette_says_its_parts_are_todays_while_the_slider_is_back() {
         const TODAY = "The slider is back in time; these are the parts of the code as it stands today";
         const PART = part("a.rs::f", "f", "function", "a.rs:1");
         slide(1); await settle();
-        open(); same(shown(), [picked(PLAN), AGENT], "nothing typed");
+        open(); same(shown(), [picked(PLAN), AGENT, SAVE, SAVE_WHOLE], "nothing typed");
         type("f"); same(shown(), [NONE, TODAY, LOOKING], "while it is asked");
         ask(); askedWords[0](true, found([word("f", [PART])])); await settle();
         same(shown(), [NONE, TODAY, "f", picked(["f", "a.rs:1", "function"])], "answered");
@@ -499,7 +469,7 @@ fn the_page_asks_when_typing_pauses_and_drops_an_answer_to_words_no_longer_typed
         type("shut"); ask(); press("Escape"); askedWords[3](false, "why"); await settle();
         same(elapse(), [], "a closed palette asks for nothing");
         type("typed"); press("Escape"); same(elapse(), [], "nor for what was typed as it closed");
-        open(); same(shown(), [picked(PLAN), AGENT], "and opens clean");
+        open(); same(shown(), [picked(PLAN), AGENT, SAVE, SAVE_WHOLE], "and opens clean");
         "#,
     );
     let claim = "the page asks for the parts when typing pauses";

@@ -3,6 +3,7 @@
       #memory a,#memoryMore{color:var(--accent)}
       #memory p{margin:0 0 8px;overflow-wrap:anywhere}
       #memoryNarrow{display:flex;flex-wrap:wrap;align-items:center;gap:8px 14px;margin:12px 0}
+      #memoryNarrowBy{display:contents}
       #memoryNarrow label{display:flex;flex-wrap:wrap;align-items:center;gap:6px;max-width:100%;font-size:12.5px;color:var(--ink2)}
       #memoryNarrow select,#memoryNarrow input{max-width:100%;padding:5px 8px;font:inherit;font-size:13px;color:var(--ink);background:var(--surface);border:1px solid var(--line2);border-radius:8px}
       #memoryRun{width:20em}
@@ -15,12 +16,15 @@
         <a id="memoryBack" href="#/map">Back to the groups</a>
         <p class="hint" id="memoryToday" hidden>As of today: the time slider does not move the memory.</p>
         <div id="memoryNarrow" role="group" aria-label="Narrow the memory">
-          <label>Kind <select id="memoryKind"></select></label>
-          <label>Run <select id="memoryRun"></select></label>
-          <label>Part of the code <input type="text" id="memoryPart" placeholder="a path, such as src or src/a.rs"></label>
-          <button type="button" class="themebtn" id="memoryNoPart">About no particular part</button>
+          <div id="memoryNarrowBy">
+            <label>Kind <select id="memoryKind"></select></label>
+            <label>Run <select id="memoryRun"></select></label>
+            <label>Part of the code <input type="text" id="memoryPart" placeholder="a path, such as src or src/a.rs"></label>
+            <button type="button" class="themebtn" id="memoryNoPart">About no particular part</button>
+          </div>
           <button type="button" class="themebtn" id="memoryHistorical"></button>
         </div>
+        <p class="hint" id="memoryNeeds" hidden></p>
         <p class="hint" id="memoryCount" role="status" hidden></p>
         <div id="memoryRead"></div>
         <button type="button" id="memoryMore" hidden>Show more records</button>
@@ -74,10 +78,12 @@ view("map", function (page) {
   //                                                    a slash
   //   no-part or part/<path>                           the part of the code, the path last, since it
   //                                                    holds slashes
-  // Any other word is passed over.
+  // Any other word is passed over. A saved copy holds the records in force and the list with the
+  // historical ones, and shows the first at an address that makes any other choice.
   function choices() {
     var words = page.selection().slice(1);
-    var found = { historical: "", kind: "", run: "", part: "" };
+    var none = { historical: "", kind: "", run: "", part: "" };
+    var found = Object.assign({}, none);
     for (var at = 0; at < words.length; at++) {
       var word = words[at];
       if (word === "historical") found.historical = word;
@@ -90,7 +96,7 @@ view("map", function (page) {
         break;
       }
     }
-    return found;
+    return page.isCopy && (found.kind || found.run || found.part) ? none : found;
   }
 
   function runWords(id) {
@@ -143,7 +149,7 @@ view("map", function (page) {
 
   // The list is asked for while it is shown, and again after each answer: a record made outside this
   // clone's run is told to no page. One that comes in while it is asked for is asked for once more:
-  // what is being read may be from before it.
+  // what is being read may be from before it. What a saved copy holds does not change.
   var list = page.asker(
     function () {
       if (!here()) return "";
@@ -154,7 +160,7 @@ view("map", function (page) {
     function (err) {
       say("The memory could not be read: " + err.message);
     },
-    AGAIN_MS
+    page.isCopy ? 0 : AGAIN_MS
   );
 
   // Only `words` stand in the place of the list.
@@ -256,6 +262,8 @@ view("map", function (page) {
     document.getElementById("memoryToday").hidden = page.position().live;
   }
 
+  document.getElementById("memoryNarrowBy").hidden = page.isCopy;
+  page.sayNeeds("memoryNeeds", ["Narrowing the memory"]);
   fill(
     kind,
     [["", "Any kind"]].concat(

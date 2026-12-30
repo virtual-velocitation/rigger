@@ -7,7 +7,7 @@
 //! what is read of it.
 
 use crate::common;
-use crate::console_page::{dash_over, drive_page, json_at};
+use crate::console_page::{dash_over, drive_page, escaped, json_at};
 
 use common::cli::{
     clone_at, init_event_log, read_run_events, rigger_file, run_rigger_envs, run_rigger_ok,
@@ -32,16 +32,9 @@ use std::sync::{Arc, Mutex};
 /// The route the page asks for the records of one id.
 const RECORD: &str = "/api/console/memory/record";
 
-/// The address, on the dash, of the records whose id is `id`: every character that is no letter or
-/// digit escaped.
+/// The address, on the dash, of the records whose id is `id`.
 fn about(id: &str) -> String {
-    let escaped: String = (id.bytes())
-        .map(|b| match b.is_ascii_alphanumeric() {
-            true => char::from(b).to_string(),
-            false => format!("%{b:02X}"),
-        })
-        .collect();
-    format!("{RECORD}?id={escaped}")
+    format!("{RECORD}?id={}", escaped(id))
 }
 
 /// What the dash at `served` answers of the records whose id is `id`.
@@ -61,9 +54,9 @@ fn ruling(mut body: Value) -> Event {
 fn recorded(root: &Path, kind: &str, id: &str) -> u64 {
     let type_ = match kind {
         "decision" => TYPE_DECISION_MADE,
-        "lesson" => TYPE_LESSON_LEARNED,
         "finding" => TYPE_REVIEW_FINDING,
-        other => panic!("no kind of record: {other}"),
+        "lesson" => TYPE_LESSON_LEARNED,
+        _ => panic!("no record is a {kind}"),
     };
     let named =
         |e: &&Event| e.type_ == type_ && e.decode::<Value>().is_some_and(|body| body["id"] == id);

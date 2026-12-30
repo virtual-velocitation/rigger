@@ -18,11 +18,24 @@ use rigger::lookup::Parts;
 use rigger::run::opened::OpenedRun;
 use rigger::sidecar::Sidecar;
 
+/// The name of the project of a dash served here.
+pub const PROJECT: &str = "a project";
+
 /// The project's memory of `records`, the oldest first.
 pub fn memory_of(records: &[Event]) -> Sidecar {
+    memory_in(&log_of(records))
+}
+
+/// A log of `records`, the oldest first, each recorded now.
+pub fn log_of(records: &[Event]) -> Store {
     let store = Store::open(":memory:").unwrap();
     store.append("run", ExpectedRevision::Any, records).unwrap();
-    Sidecar::read(&store, "run").unwrap()
+    store
+}
+
+/// The project's memory as `log` ([`log_of`]) holds it.
+pub fn memory_in(log: &Store) -> Sidecar {
+    Sidecar::read(log, "run").unwrap()
 }
 
 /// A state graph provider that draws no run-seeded graph.
@@ -33,6 +46,11 @@ pub fn no_state_graph(_: Option<&str>, _: &[Event]) -> GraphRead {
 /// A merged provider for which no run is merged into its base.
 pub fn unmerged(_: Option<&str>, _: &[Event], _: &str) -> bool {
     false
+}
+
+/// A whole-graph provider no request but one for a view of the graph may consult.
+pub fn graph_unread(_: Option<&str>, _: rigger::code_view::Tests, _: f64) -> GraphRead {
+    panic!("the served route opens no whole-graph projection")
 }
 
 /// A runs provider no request but the runs list's may consult.
@@ -122,7 +140,7 @@ pub fn get_raw(target: &str) -> Vec<u8> {
 /// [`get_raw`] against a dash whose runs provider alone answers, with `runs`.
 pub fn get_raw_reading_runs(
     target: &str,
-    runs: impl Fn() -> Result<RunsView, String> + Send + 'static,
+    runs: impl Fn() -> Result<RunsView, String> + Send + Sync + 'static,
 ) -> Vec<u8> {
     get_raw_reading(
         target,
@@ -140,7 +158,7 @@ pub fn get_raw_reading_runs(
 /// [`get_raw`] against a dash whose owed provider alone answers, with `owed`.
 pub fn get_raw_reading_owed(
     target: &str,
-    owed: impl Fn() -> Result<OwedView, String> + Send + 'static,
+    owed: impl Fn() -> Result<OwedView, String> + Send + Sync + 'static,
 ) -> Vec<u8> {
     get_raw_reading(
         target,
@@ -158,7 +176,7 @@ pub fn get_raw_reading_owed(
 /// [`get_raw`] against a dash whose provider of an opened run alone answers, with `run`.
 pub fn get_raw_reading_run(
     target: &str,
-    run: impl Fn(&str) -> Result<Option<OpenedRun>, String> + Send + 'static,
+    run: impl Fn(&str) -> Result<Option<OpenedRun>, String> + Send + Sync + 'static,
 ) -> Vec<u8> {
     get_raw_reading(
         target,
@@ -230,7 +248,7 @@ pub fn get_raw_reading_part(
 /// [`get_raw`] against a dash whose provider of the project's memory alone answers, with `memory`.
 pub fn get_raw_reading_memory(
     target: &str,
-    memory: impl Fn() -> Result<Sidecar, String> + Send + 'static,
+    memory: impl Fn() -> Result<Sidecar, String> + Send + Sync + 'static,
 ) -> Vec<u8> {
     get_raw_reading(
         target,
@@ -249,8 +267,8 @@ pub fn get_raw_reading_memory(
 /// the code alone answer, with `memory` and `places`.
 pub fn get_raw_reading_record(
     target: &str,
-    memory: impl Fn() -> Result<Sidecar, String> + Send + 'static,
-    places: impl Fn(&[String]) -> Result<Vec<Standing>, String> + Send + 'static,
+    memory: impl Fn() -> Result<Sidecar, String> + Send + Sync + 'static,
+    places: impl Fn(&[String]) -> Result<Vec<Standing>, String> + Send + Sync + 'static,
 ) -> Vec<u8> {
     get_raw_reading(
         target,
@@ -272,15 +290,83 @@ pub fn get_raw_reading_record(
 #[allow(clippy::too_many_arguments)]
 fn get_raw_reading(
     target: &str,
-    runs: impl Fn() -> Result<RunsView, String> + Send + 'static,
-    owed: impl Fn() -> Result<OwedView, String> + Send + 'static,
-    run: impl Fn(&str) -> Result<Option<OpenedRun>, String> + Send + 'static,
+    runs: impl Fn() -> Result<RunsView, String> + Send + Sync + 'static,
+    owed: impl Fn() -> Result<OwedView, String> + Send + Sync + 'static,
+    run: impl Fn(&str) -> Result<Option<OpenedRun>, String> + Send + Sync + 'static,
     workflow: impl Fn() -> Result<WorkflowView, String> + Send + 'static,
     words: impl Fn(&[String]) -> Result<Parts, String> + Send + 'static,
     part: impl Fn(&str) -> Result<Found, String> + Send + 'static,
-    memory: impl Fn() -> Result<Sidecar, String> + Send + 'static,
-    places: impl Fn(&[String]) -> Result<Vec<Standing>, String> + Send + 'static,
+    memory: impl Fn() -> Result<Sidecar, String> + Send + Sync + 'static,
+    places: impl Fn(&[String]) -> Result<Vec<Standing>, String> + Send + Sync + 'static,
 ) -> Vec<u8> {
+    let addr = serving(
+        graph_unread,
+        runs,
+        owed,
+        run,
+        workflow,
+        words,
+        part,
+        memory,
+        places,
+    );
+    raw_answer(addr, target)
+}
+
+/// The address of a dash whose provider of an opened run alone answers, with `run`.
+pub fn serving_run(
+    run: impl Fn(&str) -> Result<Option<OpenedRun>, String> + Send + Sync + 'static,
+) -> SocketAddr {
+    serving(
+        graph_unread,
+        runs_unread,
+        owed_unread,
+        run,
+        workflow_unread,
+        words_unread,
+        part_unread,
+        memory_unread,
+        places_unread,
+    )
+}
+
+/// The address of a dash whose providers of the whole graph, the runs, what is owed, the project's
+/// memory and where places stand in the code alone answer, with `graph`, `runs`, `owed`, `memory` and
+/// `places`: all that the project's understanding is made of.
+pub fn serving_understanding(
+    graph: impl Fn(Option<&str>, rigger::code_view::Tests, f64) -> GraphRead + Send + Sync + 'static,
+    runs: impl Fn() -> Result<RunsView, String> + Send + Sync + 'static,
+    owed: impl Fn() -> Result<OwedView, String> + Send + Sync + 'static,
+    memory: impl Fn() -> Result<Sidecar, String> + Send + Sync + 'static,
+    places: impl Fn(&[String]) -> Result<Vec<Standing>, String> + Send + Sync + 'static,
+) -> SocketAddr {
+    serving(
+        graph,
+        runs,
+        owed,
+        run_unread,
+        workflow_unread,
+        words_unread,
+        part_unread,
+        memory,
+        places,
+    )
+}
+
+/// The address of a dash served on an ephemeral loopback port over the whole-graph provider `graph`
+/// and the providers [`get_raw_reading`] names, every other one panicking.
+#[allow(clippy::too_many_arguments)]
+fn serving(
+    graph: impl Fn(Option<&str>, rigger::code_view::Tests, f64) -> GraphRead + Send + Sync + 'static,
+    runs: impl Fn() -> Result<RunsView, String> + Send + Sync + 'static,
+    owed: impl Fn() -> Result<OwedView, String> + Send + Sync + 'static,
+    run: impl Fn(&str) -> Result<Option<OpenedRun>, String> + Send + Sync + 'static,
+    workflow: impl Fn() -> Result<WorkflowView, String> + Send + 'static,
+    words: impl Fn(&[String]) -> Result<Parts, String> + Send + 'static,
+    part: impl Fn(&str) -> Result<Found, String> + Send + 'static,
+    memory: impl Fn() -> Result<Sidecar, String> + Send + Sync + 'static,
+    places: impl Fn(&[String]) -> Result<Vec<Standing>, String> + Send + Sync + 'static,
+) -> SocketAddr {
     let provider = |_instance: Option<&str>| -> Result<DashInputs, String> {
         panic!("the served route reads no run-scoped store input")
     };
@@ -290,10 +376,6 @@ fn get_raw_reading(
     let merged_provider = |_instance: Option<&str>, _events: &[Event], _base: &str| -> bool {
         panic!("the served route asks of no run whether it is merged")
     };
-    let graph_provider =
-        |_instance: Option<&str>, _tests: rigger::code_view::Tests, _: f64| -> Graph {
-            panic!("the served route opens no whole-graph projection")
-        };
     let calls_provider = |_instance: Option<&str>,
                           _seeds: &[String],
                           _dir: Direction,
@@ -314,7 +396,7 @@ fn get_raw_reading(
             provider,
             state_graph_provider,
             merged_provider,
-            graph_provider,
+            graph,
             calls_provider,
             instances_provider,
             runs,
@@ -328,9 +410,14 @@ fn get_raw_reading(
             3,
             |_, _| "rigger-run".to_string(),
             "origin/main",
+            PROJECT,
         );
     });
+    addr
+}
 
+/// The raw bytes the dash at `addr` answers `GET target` with.
+pub fn raw_answer(addr: SocketAddr, target: &str) -> Vec<u8> {
     let deadline = Instant::now() + Duration::from_secs(3);
     let mut client = loop {
         match TcpStream::connect(addr) {
@@ -365,7 +452,7 @@ fn get_raw_reading(
 /// here is always this attempt's own server's.
 pub fn try_fetch_over<G, R>(path: &str, graph_provider: G, poll_graph: Graph) -> Option<String>
 where
-    G: Fn(Option<&str>, rigger::code_view::Tests, f64) -> R + Send + 'static,
+    G: Fn(Option<&str>, rigger::code_view::Tests, f64) -> R + Send + Sync + 'static,
     R: Into<GraphRead>,
 {
     let listener = TcpListener::bind(("127.0.0.1", 0)).ok()?;
@@ -411,6 +498,7 @@ where
             3,
             |_, _| "rigger-run".to_string(),
             "origin/main",
+            PROJECT,
         );
     });
 
@@ -450,7 +538,7 @@ pub fn fetch_with_retry(what: &str, attempt: impl Fn() -> Option<String>) -> Str
 /// A whole-graph provider serving `graph` for every instance.
 pub fn graph_provider_of(
     graph: Graph,
-) -> impl Fn(Option<&str>, rigger::code_view::Tests, f64) -> Graph + Send + 'static {
+) -> impl Fn(Option<&str>, rigger::code_view::Tests, f64) -> Graph + Send + Sync + 'static {
     move |_instance: Option<&str>, _tests: rigger::code_view::Tests, _: f64| graph.clone()
 }
 
@@ -792,6 +880,8 @@ pub fn run_page_harness(page: &str, harness_src: &str) -> (bool, String, String)
     std::fs::write(&script_path, script).expect("write the served page script");
 
     let out = Command::new("node")
+        // Without it a wasm memory reserves more address space than the test runner's cap allows.
+        .arg("--disable-wasm-trap-handler")
         .arg(&harness_path)
         .arg(&script_path)
         .output()
