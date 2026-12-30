@@ -17,9 +17,9 @@
 //! the reset never keeps a hand-landed unit open.
 //!
 //! After the close, the same reset reaps the project's items (spec 163). It deletes an item whose
-//! last run is done on the base that run recorded, together with its tree, but only when nothing
-//! drives a run and the store's owning root is its repository's main checkout. It keeps every
-//! other item and names each one. Where it judges, it then names each `rigger-item-` directory
+//! last run is done on the base that run recorded, together with its tree, under whatever scratch
+//! root that run kept it (spec 224), but only when nothing drives a run and the store's owning
+//! root is its repository's main checkout. It keeps every other item and names each one. Where it judges, it then names each `rigger-item-` directory
 //! under the scratch root that no item names (spec 169), removing an empty one git lists no tree
 //! at and leaving every other.
 //!

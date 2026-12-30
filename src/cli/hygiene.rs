@@ -1306,9 +1306,10 @@ fn landed_units(
 /// checkout are not one path (a store below its repository's top, or in a linked worktree), and
 /// then says one line why when an item exists. Otherwise it re-reads the whole run stream from
 /// `store`, so a unit [`close_landed_units`] just closed counts, and reaps over the main checkout
-/// and the scratch root its runs write under ([`marker_root`] of the top-level); only there, with
-/// or without an item, is a `rigger-item-` directory no item names judged (spec 169). The items are
-/// this clone's repository's, so the records of another clone's runs are left out of what judges them
+/// and the scratch root this process resolves ([`marker_root`] of the top-level); only there, with
+/// or without an item, is a `rigger-item-` directory no item names judged (spec 169), while an
+/// item's tree is found under whatever root its run kept it (spec 224). The items are this clone's
+/// repository's, so the records of another clone's runs are left out of what judges them
 /// ([`runscope::stamp::is_from`], spec 215).
 fn reap_project_items(
     loc: &StoreLocation,
@@ -1361,23 +1362,25 @@ fn reap_project_items(
 
 /// THE REAP (spec 163): every item branch of `desk`, the main checkout, in name order, is deleted
 /// when its last run is done on the base that run recorded ([`item_landed`], over `events`, this
-/// clone's runs' part of the run stream), with its tree under `scratch` when git has the item
-/// checked out there, clean and held by no process ([`rigger::worktree::remove_clean_worktree_at`]). Its last step
-/// judges each `rigger-item-` directory under `scratch` that none of those items names
-/// ([`name_unnamed_item_dirs`], spec 169). `say` takes git's words alone when the items cannot
-/// be read, and nothing is judged then; every other line names an item, a `rigger-item-`
-/// directory no item names or the path in one that a read or a removal failed on, the scratch
+/// clone's runs' part of the run stream), with its tree, under `scratch` or any other root its run
+/// kept it (spec 224), when that is clean and held by no process
+/// ([`rigger::worktree::remove_clean_worktree_at`]). Its last step judges each `rigger-item-`
+/// directory under `scratch` that no item it kept names ([`name_unnamed_item_dirs`], spec 169), so
+/// a leftover at the name of an item just deleted is judged too. `say` takes git's words alone when
+/// the items cannot be read, and nothing is judged then; every other line names an item, a
+/// `rigger-item-` directory no item names or the path in one that a read or a removal failed on, the scratch
 /// root a walk failed on, an entry whose type could not be read, or the desk whose worktree list
 /// git refused, and what was done or why. With no item the reap names only the unnamed
 /// directories. It deletes no unit branch, makes no tree, reaps no process, forces nothing and
 /// writes no event.
 fn reap_items(desk: &str, scratch: &str, events: &[Event], mut say: impl FnMut(String)) {
-    let items = match rigger::worktree::item_branches(desk) {
+    let mut items = match rigger::worktree::item_branches(desk) {
         Ok(items) => items,
         Err(e) => return say(e.to_string()),
     };
-    for item in &items {
-        say(match reap_item(desk, scratch, events, item) {
+    items.retain(|item| {
+        let reaped = reap_item(desk, scratch, events, item);
+        say(match &reaped {
             Ok(tip) => format!(
                 "deleted the item {item} at {tip}; its tree, if it had one, went with any file \
                  git ignores in it; git branch {item} {tip} restores it until git prunes the \
@@ -1386,39 +1389,42 @@ fn reap_items(desk: &str, scratch: &str, events: &[Event], mut say: impl FnMut(S
             ),
             Err(why) => format!("kept the item {item}: {why}"),
         });
-    }
+        reaped.is_err()
+    });
     name_unnamed_item_dirs(desk, scratch, &items, say);
 }
 
-/// One item of [`reap_items`]: its judged tip once its tree, if git has it checked out at
-/// `<scratch>/<item_tree_name>`, and its branch are gone, or why it is kept.
+/// One item of [`reap_items`]: its judged tip once its tree and its branch are gone, or why it is
+/// kept. Its tree is the one git lists with the item checked out in a directory named
+/// [`item_tree_name`](rigger::spawn::item_tree_name), under whatever scratch root its run was
+/// started with; a tree of any other name on the item is a person's and is never touched, git then
+/// refusing the branch. With no such tree, anything at that name under `scratch` keeps the item.
 fn reap_item(desk: &str, scratch: &str, events: &[Event], item: &str) -> Result<String, String> {
     let tip = item_landed(desk, item, events)?;
-    let tree = format!("{scratch}/{}", rigger::spawn::item_tree_name(desk, item));
+    let name = rigger::spawn::item_tree_name(desk, item);
     let words = |e: rigger::worktree::Error| e.to_string();
-    match rigger::worktree::registered_branch_at(desk, &tree).map_err(words)? {
-        Some(branch) if branch == item => {
-            let held = rigger::worktree::remove_clean_worktree_at(desk, &tree).map_err(words)?;
-            if !held.is_empty() {
-                return Err(held
-                    .iter()
-                    .map(|&pid| {
-                        let command = rigger::os_process::command(pid);
-                        format!("its tree {tree} is held by process {pid} ({command})")
-                    })
-                    .collect::<Vec<_>>()
-                    .join(", "));
-            }
+    if let Some(tree) = rigger::worktree::registered_tree_named(desk, item, &name).map_err(words)? {
+        let held = rigger::worktree::remove_clean_worktree_at(desk, &tree).map_err(words)?;
+        if !held.is_empty() {
+            return Err(held
+                .iter()
+                .map(|&pid| {
+                    let command = rigger::os_process::command(pid);
+                    format!("its tree {tree} is held by process {pid} ({command})")
+                })
+                .collect::<Vec<_>>()
+                .join(", "));
         }
-        _ if std::fs::symlink_metadata(&tree).is_ok() => {
+    } else {
+        let tree = format!("{scratch}/{name}");
+        if std::fs::symlink_metadata(&tree).is_ok() {
             return Err(format!(
                 "{tree} is there but git has not the item checked out there; git -C {desk} \
                  worktree remove {tree} removes it, refusing in git's words one holding \
                  uncommitted work, and where git answers '{tree}' is not a working tree, rm -r \
                  {tree} removes it once nothing in it is wanted"
-            ))
+            ));
         }
-        _ => {}
     }
     rigger::worktree::delete_branch_at(desk, item, &tip).map_err(words)?;
     Ok(tip)
@@ -1426,7 +1432,7 @@ fn reap_item(desk: &str, scratch: &str, events: &[Event], item: &str) -> Result<
 
 /// THE UNNAMED DIRECTORIES (spec 169), [`reap_items`]' last step: each directory directly under
 /// `scratch` whose name starts with [`ITEM_TREE_PREFIX`](rigger::spawn::ITEM_TREE_PREFIX) and
-/// that none of `items`, the items the reap listed for `desk`, names
+/// that none of `items`, the items of `desk` the reap kept, names
 /// ([`item_tree_name`](rigger::spawn::item_tree_name)) is judged, in name order, and `say` takes
 /// one line for it. A link, a file, a directory an item names and any other name are passed
 /// over.
