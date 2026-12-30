@@ -738,6 +738,157 @@ fn an_ask_is_owed_in_every_clone_until_it_is_answered_or_withdrawn() {
     }
 }
 
+/// AN ASK STANDS WHEREVER ITS CLONES ARE IN THEIR WORK (spec 222): given an engine and a console, each with a
+/// watch running, and a clone that has recorded nothing, when the engine asks from its worktree, then the
+/// console's watch prints it with its id and how it is answered, and each clone owes it, as they do once
+/// the console and the engine have each started a run since; when the clone that had recorded nothing
+/// answers it, under a label nobody follows, then the engine's watch prints the answer and none owes it, nor
+/// once another run starts. An ask made in the engine's root is withdrawn from its folder, by whatever
+/// name its orchestrator goes there, and the engine is given nothing of it.
+#[test]
+fn an_ask_outlasts_the_runs_started_since_and_is_withdrawn_from_anywhere_in_its_clone() {
+    let three = Clones::on_one_record(3, 2);
+    let (engine, console, new) = (three.root(0), three.root(1), three.root(2));
+    let apart = tempfile::tempdir().unwrap();
+    let worktree = linked_worktree(engine, apart.path().join("tree"));
+    let folder = engine.join("src/deep");
+    std::fs::create_dir_all(&folder).unwrap();
+    let watches = [engine, console].map(Watch::start);
+    let each_owes = |owes: &[String], case: &str| {
+        for place in [engine, &worktree, &folder, console, new] {
+            assert_eq!(owed(place), owes, "{case}, {place:?}");
+        }
+    };
+    let nothing = ["nothing owed".to_string()];
+    let starts = |at: usize, run: &str, who: &str| {
+        let started = json!({"run": run, "spec": "specs/1-a.md", "criteria": ["a"]});
+        three.run_records(at, run, who, &[("RunStarted", started)]);
+    };
+    let asks = |id: &str, text: &str| {
+        let text = format!("asks, answer with `{}` | {text}", answered_by(id));
+        three.line(0, "engine", id, &text)
+    };
+
+    let ask = say_as(&worktree, "engine", &["--ask"], &[], "may I merge?");
+    let asked = asks(&ask, "may I merge?");
+    assert_eq!(watches[1].next(), asked);
+    let still = [three.owed_line(0, "engine", &ask, "may I merge?")];
+    each_owes(&still, "asked");
+    starts(1, "r-1", "console");
+    starts(0, "r-2", "engine");
+    each_owes(&still, "asked before two runs");
+
+    let flags = ["--answers", &ask];
+    let id = say_as(new, "docs", &flags, &["tag:nobodys"], "yes");
+    let text = format!("answers {ask} | about tag:nobodys | yes");
+    let answer = three.line(2, "docs", &id, &text);
+    assert_eq!(watches[0].next(), answer);
+    each_owes(&nothing, "answered");
+    starts(0, "r-3", "engine");
+    each_owes(&nothing, "answered before another run");
+    assert_eq!(call(engine), given(&[answer]));
+    assert_eq!(call(console), given(&[asked]));
+
+    let ask = say_as(engine, "engine", &["--ask"], &[], "and now?");
+    each_owes(
+        &[three.owed_line(0, "engine", &ask, "and now?")],
+        "asked again",
+    );
+    let id = say_as(&folder, "motor", &["--answers", &ask], &[], "never mind");
+    each_owes(&nothing, "withdrawn");
+    let withdrawn = three.line(0, "motor", &id, &format!("answers {ask} | never mind"));
+    let both = [asks(&ask, "and now?"), withdrawn];
+    assert_eq!(call(console), given(&both));
+    assert_eq!(call(engine), json!({}), "its own ask and withdrawal");
+}
+
+/// AN ASK LEFT TOO LONG IS OVERDUE (spec 222): given two clones, one whose workflow bounds an obligation's
+/// age at a second, when an ask has stood for longer, then there `rigger owed` marks it overdue and
+/// `rigger watch` raises it, both with who asked and how it is answered; and once it is answered neither
+/// says anything of it.
+#[test]
+fn an_ask_past_the_age_bound_is_overdue_until_it_is_answered() {
+    let two = Clones::on_one_record(2, 2);
+    let (engine, console) = (two.root(0), two.root(1));
+    let workflow = "defaults:\n  obligation_age_bound: 1\n";
+    std::fs::write(rigger_file(console, "workflow.yml"), workflow).unwrap();
+    let ask = say_as(engine, "engine", &["--ask"], &[], "may I merge?");
+    call(console);
+    let listed = || run_rigger_ok(console, &["owed"]);
+    // Past the bound by its age in whole seconds, which is what a line prints.
+    std::thread::sleep(Duration::from_secs(2));
+
+    let less_its_age = |line: &str| {
+        let (age, owes) = line.split_once("s ").unwrap();
+        assert!(age.parse::<u64>().unwrap() >= 2, "{line}");
+        owes.to_string()
+    };
+    let owes = two.owed_line(0, "engine", &ask, "may I merge?");
+    let overdue = owes.replacen(&ask, &format!("{ask} OVERDUE"), 1);
+    let printed = listed();
+    let printed: Vec<&str> = printed.lines().collect();
+    assert_eq!(printed.len(), 2, "the ask and the bound: {printed:?}");
+    assert_eq!(less_its_age(printed[0]), overdue);
+
+    let raised = || {
+        let rung = run_rigger_ok(console, &["watch", "--once"]);
+        let of_it = |line: &str| {
+            line.strip_prefix(&format!("obligation overdue: {ask} - "))
+                .map(less_its_age)
+        };
+        rung.lines().filter_map(of_it).collect::<Vec<_>>()
+    };
+    let respond =
+        "(respond: do what it owes, then emit a `DecisionMade` whose `supersedes` names it)";
+    assert_eq!(raised(), [format!("{overdue} {respond}")]);
+
+    say_as(console, "console", &["--answers", &ask], &[], "yes");
+    assert_eq!(listed().lines().next(), Some("nothing owed"));
+    assert_eq!(raised(), [""; 0]);
+}
+
+/// AN ASK ON A SERVER, AND ACROSS A MOVE ONTO ONE (spec 222): given an ask made on a local record, when the
+/// record is moved onto a server, then each clone owes it there until the other answers it, and the
+/// engine is given the answer; one made there is withdrawn there; and an id that is no ask's is refused
+/// there too.
+#[test]
+fn an_ask_moves_onto_a_server_and_is_asked_answered_and_withdrawn_there() {
+    with_kurrentdb(|conn| {
+        let two = Clones::on_one_record(2, 2);
+        let (engine, console) = (two.root(0), two.root(1));
+        let ask = say_as(engine, "engine", &["--ask"], &[], "may I merge?");
+        for root in [engine, console] {
+            let (out, err, ok) = run_rigger(root, &["reset", "--onto", conn]);
+            assert!(ok, "{out}{err}");
+        }
+        let each_owes = |owes: &str| {
+            for root in [engine, console] {
+                assert_eq!(owed(root), [owes], "{root:?}");
+            }
+        };
+        each_owes(&two.owed_line(0, "engine", &ask, "may I merge?"));
+        let flags = ["--answers", &ask];
+        let answer = say_as(console, "console", &flags, &["tag:nobodys"], "yes");
+        each_owes("nothing owed");
+        let read = printed_json(engine, &["say", "--read", "--json"]);
+        let told = |m: &Value| ["id", "answers", "text"].map(|key| m[key].clone());
+        let told: Vec<_> = read.as_array().unwrap().iter().map(told).collect();
+        assert_eq!(told, [[json!(answer), json!(ask), json!("yes")]]);
+
+        let ask = say_as(engine, "engine", &["--ask"], &["tag:nobodys"], "and now?");
+        let words = "about tag:nobodys | and now?";
+        each_owes(&two.owed_line(0, "engine", &ask, words));
+        let (out, err, ok) = run_rigger(console, &["say", "--answers", &answer, "yes"]);
+        assert_eq!(
+            (out.as_str(), failure_line(ok, &err)),
+            ("", Some(refusal_line(&answers_no_ask(&answer))))
+        );
+        each_owes(&two.owed_line(0, "engine", &ask, words));
+        say_as(engine, "engine", &["--answers", &ask], &[], "never mind");
+        each_owes("nothing owed");
+    });
+}
+
 /// ONLY AN ASK IS ANSWERED (spec 222): given a message, an obligation the operator stated, a question
 /// about a spec, an ask and its answer, when a clone answers an id no record has, or that of any of these but the
 /// ask, then it is refused saying so, nothing is recorded and nobody is given anything, and the
