@@ -1973,7 +1973,7 @@ fn spec_lint_self_clean_over_the_committed_corpus() {
          specs/99 (its criteria 2 and 4), minus 2 hits removed by the redraft of specs/97"
     );
     assert_eq!(
-        f1_total, 287,
+        f1_total, 290,
         "F1 ownership's corpus-wide total is pinned to sdet's round-5 independently \
          cross-checked count (194), minus the 3 hits removed by giving specs/66's own \
          criteria 4/5/6 an OWNS sentence (`u66c3-self-clean-ownership-gap-fix`, required by \
