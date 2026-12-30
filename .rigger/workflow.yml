@@ -123,7 +123,9 @@ build:
   # paths relative to the workspace root and judges them fresh by mtime, so worktrees sharing one
   # target directory link each other's artifacts and a gate goes red on code outside its diff.
   # {jobs} exports nothing while build.jobs is unset; .cargo/config.toml caps the jobs.
-  env: {CARGO_BUILD_JOBS: "{jobs}", CARGO_TARGET_DIR: "{build_cache}"}
+  # CARGO_PROFILE_DEV_DEBUG: gates and agents build with line tables only. A backtrace keeps its
+  # file and line, and each test program links about a third of the bytes full debug info gives.
+  env: {CARGO_BUILD_JOBS: "{jobs}", CARGO_TARGET_DIR: "{build_cache}", CARGO_PROFILE_DEV_DEBUG: "line-tables-only"}
 
 gates:                      # the project's verification library, referenced by name
   # fmt, clippy and build cover every workspace crate, never the root package alone: a bare
