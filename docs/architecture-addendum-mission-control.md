@@ -365,7 +365,9 @@ never perceptibly late. A frame of the map at full extent stays under 8 ms of co
    GET /api/console/part/records?id=&shown=
                                         --->  the decisions, lessons and findings that name that
                                                part, then those that name a place inside it or the
-                                               file it is defined in, each group newest first, each
+                                               file it is defined in, by its path or by a section or
+                                               rationale line of it written with `#`, each group
+                                               newest first, each
                                                record as the memory gives it, a HISTORICAL one with
                                                the reason `rigger peers` gives: how many there are
                                                and the first of them, 50 past the `shown` the page

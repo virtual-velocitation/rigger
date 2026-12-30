@@ -46,12 +46,22 @@ fn listed(answer: &Value) -> Vec<(&str, bool)> {
         .collect()
 }
 
+/// The ids of the records the dash at `served` keeps of the memory narrowed as `asks` says, in order.
+fn remembered(served: &str, asks: &str) -> Vec<String> {
+    let answer = json_at(served, &format!("/api/console/memory?{asks}"));
+    (answer["records"].as_array().unwrap().iter())
+        .map(|row| row["id"].as_str().unwrap().to_string())
+        .collect()
+}
+
 /// GIVEN a project whose code was built into a graph and whose log holds records naming its parts, WHEN
 /// the built dash is asked for the records of a part, THEN it lists those naming the part, then those
 /// naming a place inside it or the file it is defined in, each group the newest first: for a function,
 /// for a type of which only a method and a field are named, for a file, a folder, a concept and a
 /// decision, and for a file since removed, which the graph holds no part for. A path written from the
-/// project's folder, `./` before it, is the same path. A historical record is
+/// project's folder, `./` before it, is the same path. A record that names only a section of a document
+/// or a rationale line is among its file's records, a file's without an extension too, and the memory's
+/// list narrowed to the file's path or to a folder above it keeps it. A historical record is
 /// marked as `rigger peers` marks it. Where the part's code is withheld, or the project has no graph,
 /// it lists the same records.
 #[cfg(feature = "symbols")]
@@ -93,6 +103,9 @@ fn the_built_dash_lists_the_records_of_a_part() {
         ruling("d-placeless", &[]),
         ruling("d-of-d", &["d-file"]),
         ruling("d-dot", &["./notes/a.rs"]),
+        ruling("d-section", &["docs/run-design.md#how-it-runs"]),
+        ruling("d-line", &["src/a.rs#L2"]),
+        ruling("d-make", &["Makefile#L2"]),
         decision(
             json!({"id": "d-new", "summary": "again", "governs": ["src/a.rs::run"],
                         "supersedes": "d-old"}),
@@ -105,29 +118,35 @@ fn the_built_dash_lists_the_records_of_a_part() {
     let (_dash, served) = dash_over(root, state.path());
 
     // (the part, the records naming it, the rest)
-    let cases: [(&str, &[&str], &[&str]); 12] = [
+    let cases: [(&str, &[&str], &[&str]); 17] = [
         (
             "src/a.rs::run",
             &["d-new", "l-both", "d-old"],
-            &["f-line", "d-file"],
+            &["d-line", "f-line", "d-file"],
         ),
         (
             "src/a.rs::Kind",
             &[],
-            &["d-name", "l-both", "d-draw", "f-line", "d-file"],
+            &["d-line", "d-name", "l-both", "d-draw", "f-line", "d-file"],
         ),
         (
             "src/a.rs",
             &["l-both", "f-line", "d-file"],
-            &["d-new", "d-name", "d-draw", "d-old"],
+            &["d-new", "d-line", "d-name", "d-draw", "d-old"],
         ),
         (
             "src",
             &["d-src"],
             &[
-                "d-new", "d-gone", "d-name", "l-both", "d-draw", "d-old", "f-line", "d-file",
+                "d-new", "d-line", "d-gone", "d-name", "l-both", "d-draw", "d-old", "f-line",
+                "d-file",
             ],
         ),
+        ("docs/run-design.md", &[], &["d-section"]),
+        ("docs/run-design.md#how-it-runs", &["d-section"], &[]),
+        ("docs/run-design.md#another", &[], &["d-section"]),
+        ("docs/run-design", &[], &[]),
+        ("Makefile", &[], &["d-make"]),
         ("concept/1/0", &["d-concept"], &[]),
         ("d-file", &["d-of-d"], &[]),
         ("src/gone.rs", &[], &["d-gone"]),
@@ -144,6 +163,20 @@ fn the_built_dash_lists_the_records_of_a_part() {
             .collect();
         assert_eq!(listed(&answer), want, "{id}");
         assert_eq!(answer["total"], want.len(), "{id}");
+    }
+
+    // (the path the memory's list is narrowed to, the records it keeps)
+    let narrowed: [(&str, &[&str]); 4] = [
+        ("docs%2Frun-design.md", &["d-section"]),
+        ("docs", &["d-section"]),
+        (
+            "src%2Fa.rs",
+            &["d-new", "d-line", "d-name", "l-both", "d-draw", "d-file"],
+        ),
+        ("docs%2Frun-design", &[]),
+    ];
+    for (path, kept) in narrowed {
+        assert_eq!(remembered(&served, &format!("part={path}")), kept, "{path}");
     }
 
     let answer = records_at(&served, "src/a.rs::run", 0);
@@ -165,7 +198,7 @@ fn the_built_dash_lists_the_records_of_a_part() {
                "mark": {"reason": "superseded by d-new", "by": by}, "names_part": true})
     );
     assert_eq!(
-        row(3),
+        row(4),
         json!({"kind": "finding", "id": "f-line", "summary": "slow", "at": null,
                "run": {"kind": "run", "id": "run-1"},
                "mark": {"reason": "recorded before this run", "by": null}, "names_part": false})
@@ -184,6 +217,92 @@ fn the_built_dash_lists_the_records_of_a_part() {
     let graph = root.canonicalize().unwrap().join(".rigger/graph.db");
     std::fs::remove_file(graph).unwrap();
     assert_eq!(records_at(&served, "src/a.rs::run", 0), answer, "no graph");
+}
+
+/// GIVEN records that each name only a section of a document or a rationale line, one of them replaced,
+/// beside records whose place only begins as that file's name does, or has its `#` after a folder or a
+/// definition, WHEN the built dash is asked for the memory narrowed to a file or a folder above it, and
+/// for the records on that part's page, THEN both hold the file's sections and lines and none of the
+/// others, the replaced one in the narrowed memory only with the historical records.
+#[test]
+fn a_section_or_a_rationale_line_counts_for_its_own_file_alone() {
+    let project = temp_project();
+    let root = project.path();
+    init_event_log(root);
+    for event in [
+        ruling("d-old", &["docs/guide/d.md#how"]),
+        ruling("d-section", &["docs/guide/d.md#why"]),
+        ruling("d-near-section", &["docs/guide/d.md2#why"]),
+        ruling("d-of-a-folder", &["docs#why"]),
+        ruling("d-line", &["src/a.rs#L2"]),
+        ruling("d-near-line", &["src/a.rs2#L2"]),
+        ruling("d-of-a-definition", &["src/a.rs::T#why"]),
+        decision(json!({"id": "d-new", "summary": "again", "supersedes": "d-old"})),
+    ] {
+        seed_on_the_run(root, event);
+    }
+    let state = tempfile::tempdir().unwrap();
+    let (_dash, served) = dash_over(root, state.path());
+
+    // (the part, the records in force the memory narrowed to it keeps, those with the historical ones,
+    // those on the part's page)
+    type Ids = &'static [&'static str];
+    let cases: [(&str, Ids, Ids, Ids); 8] = [
+        (
+            "docs/guide/d.md",
+            &["d-section"],
+            &["d-section", "d-old"],
+            &["d-section", "d-old"],
+        ),
+        (
+            "docs/guide",
+            &["d-near-section", "d-section"],
+            &["d-near-section", "d-section", "d-old"],
+            &["d-near-section", "d-section", "d-old"],
+        ),
+        (
+            "docs",
+            &["d-near-section", "d-section"],
+            &["d-near-section", "d-section", "d-old"],
+            &["d-near-section", "d-section", "d-old"],
+        ),
+        (
+            "docs/guide/d.md2",
+            &["d-near-section"],
+            &["d-near-section"],
+            &["d-near-section"],
+        ),
+        ("docs/guide/d", &[], &[], &[]),
+        (
+            "src/a.rs",
+            &["d-of-a-definition", "d-line"],
+            &["d-of-a-definition", "d-line"],
+            &["d-of-a-definition", "d-line"],
+        ),
+        (
+            "src",
+            &["d-of-a-definition", "d-near-line", "d-line"],
+            &["d-of-a-definition", "d-near-line", "d-line"],
+            &["d-of-a-definition", "d-near-line", "d-line"],
+        ),
+        // A definition's page lists its file's records too, as it does those naming the file.
+        ("src/a.rs::T", &[], &[], &["d-line"]),
+    ];
+    for (part, in_force, whole, on_its_page) in cases {
+        assert_eq!(
+            remembered(&served, &format!("part={part}")),
+            in_force,
+            "{part}"
+        );
+        let asks = format!("historical=yes&part={part}");
+        assert_eq!(remembered(&served, &asks), whole, "{asks}");
+        let page: Vec<(&str, bool)> = on_its_page.iter().map(|id| (*id, false)).collect();
+        assert_eq!(
+            listed(&records_at(&served, part, 0)),
+            page,
+            "the page of {part}"
+        );
+    }
 }
 
 /// GIVEN a function that a decision and a finding of an ended run name, beside an obligation naming it
