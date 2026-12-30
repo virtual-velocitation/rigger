@@ -54,8 +54,8 @@ use crate::contextgraph::{
 use crate::contextgraph::groups::{code_groups, open_group, CodeGroups, OpenGroup};
 use crate::contextgraph::query::{
     bucket_label_index, count_tests, defs_by_entity_suffix, fold_buckets, is_placeholder, is_test,
-    member_set, memory_rail_of, neighborhood_of, node_file, node_label, placeholder_candidates,
-    referenced_id, withheld_reached, Buckets,
+    is_within, member_set, memory_rail_of, neighborhood_of, node_file, node_label,
+    placeholder_candidates, referenced_id, withheld_reached, Buckets,
 };
 pub use crate::contextgraph::query::{
     card, cluster_detail, cluster_key, clustered_overview, explain, memory_rail, neighborhood,
@@ -73,7 +73,7 @@ use rigger_domain::code_graph::LANG_ATTR;
 use rigger_domain::code_view::{Compared, Tests};
 use rigger_domain::composed::Label;
 use rigger_domain::config::Workflow;
-use rigger_domain::contextgraph::part::Found;
+use rigger_domain::contextgraph::part::{Found, Listed, LISTED};
 use rigger_domain::obligations::{self, Obligation};
 use rigger_domain::questions;
 use rigger_domain::run::list::{runs_of, Archive, Count, SetOut};
@@ -138,8 +138,11 @@ const CONSOLE_MAP: &str = include_str!("console/map.html");
 /// place.
 const CONSOLE_PART: &str = include_str!("console/part.html");
 
+/// The records of that part (spec 304), put right after it.
+const CONSOLE_PART_RECORDS: &str = include_str!("console/part-records.html");
+
 /// The project's memory (spec 304), put last inside the Knowledge view's section, after
-/// [`CONSOLE_PART`].
+/// [`CONSOLE_PART_RECORDS`].
 const CONSOLE_MEMORY: &str = include_str!("console/memory.html");
 
 /// The opening tag of the Knowledge view's section, in its own file.
@@ -1791,6 +1794,65 @@ impl MemoryRowView {
             at: unix_seconds(record.event.recorded_at),
             run,
             mark,
+        }
+    }
+}
+
+/// The `/api/console/part/records` body (spec 304): the first of the records of the project's memory
+/// that concern one part, and how many do.
+#[derive(Debug, Serialize)]
+pub struct PartRecordsView {
+    #[serde(flatten)]
+    pub records: Listed<PartRecordView>,
+    /// Why the records of the file the part is defined in cannot be told, `null` where they are.
+    pub file_untold: Option<String>,
+}
+
+/// One record as a part's page lists it.
+#[derive(Debug, Serialize)]
+pub struct PartRecordView {
+    #[serde(flatten)]
+    pub record: MemoryRowView,
+    /// Whether it names the part itself.
+    pub names_part: bool,
+}
+
+impl PartRecordsView {
+    /// The records of `memory` that name the part `id`, then the rest of those that name a place inside
+    /// it ([`is_within`]) or `file`, the file it is defined in, each the newest first: as many as the
+    /// `shown` the page has, and [`LISTED`] more.
+    pub fn of(
+        memory: &Sidecar,
+        id: &str,
+        file: Result<Option<String>, String>,
+        shown: usize,
+    ) -> Self {
+        // A place names a part where each is within the other.
+        let names = |place: &str, part: &str| {
+            is_within(place, part) && is_within(part, referenced_id(place))
+        };
+        let (file, file_untold) = match file {
+            Ok(file) => (file, None),
+            Err(why) => (None, Some(why)),
+        };
+        let concerns = |place: &String| {
+            is_within(place, id) || file.as_deref().is_some_and(|file| names(place, file))
+        };
+        let mut records: Vec<(bool, Remembered)> = (memory.memory().into_iter())
+            .filter(|record| record.places.iter().any(concerns))
+            .map(|record| (record.places.iter().any(|place| names(place, id)), record))
+            .collect();
+        records.sort_by_key(|(names_part, _)| !names_part);
+        let total = records.len();
+        let shown = (records.into_iter().take(shown.saturating_add(LISTED)))
+            .map(|(names_part, record)| PartRecordView {
+                record: MemoryRowView::of(record),
+                names_part,
+            })
+            .collect();
+        PartRecordsView {
+            records: Listed { total, shown },
+            file_untold,
         }
     }
 }
@@ -3485,15 +3547,16 @@ pub fn live_page() -> String {
 }
 
 /// The Mission Control page as one document (spec 94 criterion 1, spec 300): [`CONSOLE_PAGE`]
-/// with each of [`CONSOLE_VIEWS`] in its place, and [`CONSOLE_SYSTEM_LINE`], [`CONSOLE_PART`] and
-/// [`CONSOLE_MEMORY`] inside the Knowledge view. All of it is embedded at compile time, and unlike [`live_page`] it
-/// carries no state.
+/// with each of [`CONSOLE_VIEWS`] in its place, and [`CONSOLE_SYSTEM_LINE`], [`CONSOLE_PART`],
+/// [`CONSOLE_PART_RECORDS`] and [`CONSOLE_MEMORY`] inside the Knowledge view. All of it is embedded at
+/// compile time, and unlike [`live_page`] it carries no state.
 pub fn console_page() -> String {
     let opening = CONSOLE_MAP_OPENING;
     let end = "</section>";
+    let inside = format!("{CONSOLE_PART}{CONSOLE_PART_RECORDS}{CONSOLE_MEMORY}{end}");
     let map = CONSOLE_MAP
         .replacen(opening, &format!("{opening}{CONSOLE_SYSTEM_LINE}"), 1)
-        .replacen(end, &format!("{CONSOLE_PART}{CONSOLE_MEMORY}{end}"), 1);
+        .replacen(end, &inside, 1);
     let views = CONSOLE_VIEWS.concat().replacen(CONSOLE_MAP, &map, 1);
     CONSOLE_PAGE.replace(CONSOLE_VIEWS_PLACEHOLDER, &views)
 }
@@ -4361,9 +4424,10 @@ fn report_error(
 /// handed name (spec 303), or why it names none, consulted ONLY on a `/api/console/words` request,
 /// which hands it the words of the typed text. `part_provider` reads the part of that project's code
 /// whose id it is handed (spec 303), as its graph stands now, consulted ONLY on a
-/// `/api/console/part` request. `memory_provider` reads that project's decisions, lessons and findings
-/// as `rigger peers` reads them in its folder (spec 304), consulted ONLY on a `/api/console/memory`
-/// request.
+/// `/api/console/part` request and on one for a part's records (`/api/console/part/records`).
+/// `memory_provider` reads that project's decisions, lessons and findings as `rigger peers` reads them
+/// in its folder (spec 304), consulted ONLY on a `/api/console/memory` request and on one for a part's
+/// records.
 ///
 /// `run_branch` answers a run's branch from the repository root its inputs were read at
 /// ([`DashInputs`]' last element) and its events (the first). A route that reads the branch -
@@ -4481,10 +4545,11 @@ fn is_loopback_host(value: &str) -> bool {
 /// `/api/console/run` and the paths under it from `run_provider` alone,
 /// `/api/console/workflow` from `workflow_provider` alone, `/api/console/words` from
 /// `words_provider` alone, `/api/console/part` from `part_provider` alone, `/api/console/memory` from
-/// `memory_provider` alone, and `/api/console/groups` from `graph_provider` alone, before `provider` is
-/// consulted: the lists of the dash's own project's runs and of what is owed across them, one of those
-/// runs, that project's workflow, the parts of its code that words name, one part of its code, its
-/// memory, and its code as groups, whatever instance the request names.
+/// `memory_provider` alone, `/api/console/part/records` from those two, and `/api/console/groups` from
+/// `graph_provider` alone, before `provider` is consulted: the lists of the dash's own project's runs
+/// and of what is owed across them, one of those runs, that project's workflow, the parts of its code
+/// that words name, one part of its code, its memory, the records of one part, and its code as groups,
+/// whatever instance the request names.
 ///
 /// `run_branch` is called once, for `/api/state`, over the root and the run events the one
 /// `provider` call answered ([`serve_on`]). That route, and any later one acting on the branch,
@@ -4669,6 +4734,14 @@ where
             } else if method == "GET" && path == "/api/console/part" {
                 let id = query_param(&target, "id").map(percent_decode);
                 Response::json_or_why(part_provider(&id.unwrap_or_default()))
+            } else if method == "GET" && path == "/api/console/part/records" {
+                let id = query_param(&target, "id").map(percent_decode);
+                let id = id.unwrap_or_default();
+                let shown = query_param(&target, "shown").and_then(|v| v.parse().ok());
+                Response::listed(memory_provider().map(|memory| {
+                    let file = part_provider(&id).and_then(Found::defined_in);
+                    PartRecordsView::of(&memory, &id, file, shown.unwrap_or_default())
+                }))
             } else if method == "GET" && path == "/api/console/memory" {
                 Response::listed(memory_provider().map(|memory| MemoryView::of(&memory)))
             } else if method == "GET" && path == "/api/console/words" {

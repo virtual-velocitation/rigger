@@ -113,8 +113,6 @@ view("map", function (page) {
       ["Defined in", defined(part)],
       ["Group", [part.group === null ? "none" : part.group]],
       ["Concepts", concepts(part.concepts)],
-      ["Decisions", [naming(part, "decisions")]],
-      ["Findings", [naming(part, "findings")]],
     ].forEach(function (fact) {
       var tr = body.appendChild(document.createElement("tr"));
       tr.appendChild(textEl("th", "", fact[0])).setAttribute("scope", "row");
@@ -137,13 +135,6 @@ view("map", function (page) {
       said.push(link(concept.id, concept.label));
     });
     return said.concat(cut(list));
-  }
-
-  // How many of the records of one kind name the part, and how many name the file it is in.
-  function naming(part, kind) {
-    var said = part.records[kind] + " about it";
-    if (part.file_records === null) return said;
-    return said + ", " + part.file_records[kind] + " about its file";
   }
 
   function comment(read) {

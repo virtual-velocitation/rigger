@@ -10,13 +10,14 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use serde::Serialize;
 
-use super::query::{card, concept_label, is_part, is_test, member_set, memory_rail, split_id};
+use super::query::{card, concept_label, is_part, is_test, member_set, split_id};
 use super::query::{ConceptRef, GOD_NODE_DEGREE_THRESHOLD};
 use super::{entity_site, ContextGraph, Error, Graph, Referrer, Tie, Use};
 use super::{KIND_CODE_ENTITY, KIND_CONCEPT, KIND_FILE};
 use crate::code_view::Tests;
 
-/// The most entries of any one list a part's page shows.
+/// The most entries of any one list a part's answer holds, and how many more of its records each
+/// request for them lists.
 pub const LISTED: usize = 50;
 
 /// A part is a hub when more other parts than this are sure to use it.
@@ -35,7 +36,19 @@ pub enum Found {
     },
 }
 
-/// A list cut to its first [`LISTED`] entries, and how many it held.
+impl Found {
+    /// The file the part is defined in, none where no file defines it or the id names no part; or why
+    /// that cannot be told of a part whose code is withheld.
+    pub fn defined_in(self) -> Result<Option<String>, String> {
+        match self {
+            Found::Part(part) => Ok(part.file),
+            Found::Nothing => Ok(None),
+            Found::Withheld { why } => Err(format!("the graph withholds its code: {why}")),
+        }
+    }
+}
+
+/// A list cut to its first entries, and how many it held.
 #[derive(Debug, PartialEq, Eq, Serialize)]
 pub struct Listed<T> {
     pub total: usize,
@@ -43,6 +56,7 @@ pub struct Listed<T> {
 }
 
 impl<T> Listed<T> {
+    /// `items` cut to the first [`LISTED`].
     fn of(items: impl IntoIterator<Item = T>) -> Self {
         let mut shown: Vec<T> = items.into_iter().collect();
         let total = shown.len();
@@ -68,10 +82,6 @@ pub struct Part {
     pub group: Option<String>,
     pub concepts: Listed<ConceptRef>,
     pub comment: Comment,
-    /// The decisions and findings that name the part itself.
-    pub records: Records,
-    /// Those that name the file it is in; none for a file, and for a part in none.
-    pub file_records: Option<Records>,
     /// What it uses; none for a part that is neither a definition nor a file.
     pub uses: Option<Uses>,
     /// What uses it, counted on definitions alone.
@@ -93,13 +103,6 @@ pub enum Comment {
     /// ([`ContextGraph::doc`]), so it cannot tell whether there is one.
     Unread,
     None,
-}
-
-/// How many decisions and findings name one id.
-#[derive(Debug, PartialEq, Eq, Serialize)]
-pub struct Records {
-    pub decisions: usize,
-    pub findings: usize,
 }
 
 /// Another part a list names.
@@ -163,13 +166,12 @@ pub fn part(graph: &dyn ContextGraph, id: &str) -> Result<Found, Error> {
         true => graph.referrers(id, Tests::Include),
         false => Vec::new(),
     };
-    let (file_records, file_opens) = match site.file.as_deref().filter(|file| *file != id) {
+    let file_opens = match site.file.as_deref().filter(|file| *file != id) {
         Some(file) => {
             let near_file = graph.subgraph(&[file.to_string()], 1)?;
-            let opens = (near_file.nodes.iter()).any(|n| n.id == file && is_part(n));
-            (Some(Records::naming(&near_file, file)), opens)
+            (near_file.nodes.iter()).any(|n| n.id == file && is_part(n))
         }
-        None => (None, false),
+        None => false,
     };
     let comment = match graph.doc(node) {
         Some(text) => Comment::Carried { text },
@@ -191,24 +193,11 @@ pub fn part(graph: &dyn ContextGraph, id: &str) -> Result<Found, Error> {
         group: card.community,
         concepts: Listed::of(card.concepts),
         comment,
-        records: Records::naming(&near, id),
-        file_records,
         uses: (definition || is_file).then(|| uses(id, test, graph.uses(id))),
         used_by: definition.then(|| used_by(id, test, &referrers)),
         tests: (definition && !test).then(|| test_refs(&referrers)),
         holds: (is_file || node.kind == KIND_CONCEPT).then(|| holds(&near, id)),
     })))
-}
-
-impl Records {
-    /// How many of `graph`'s decisions and findings name `id`.
-    fn naming(graph: &Graph, id: &str) -> Self {
-        let rail = memory_rail(graph, id);
-        Records {
-            decisions: rail.decisions.len(),
-            findings: rail.findings.len(),
-        }
-    }
 }
 
 /// What the part `id` uses: the test mentions of a part that is not test code, a test twin's, are
