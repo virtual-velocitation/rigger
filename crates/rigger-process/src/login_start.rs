@@ -365,8 +365,9 @@ pub fn launch_agent_plist(label: &str, program: &str, args: &[String]) -> String
     )
 }
 
-/// `text` as XML character data: each of `&`, `<`, `>`, `"` and `'` as its entity.
-fn xml_text(text: &str) -> String {
+/// `text` as XML character data: each of `&`, `<`, `>`, `"` and `'` as its entity, which an HTML
+/// page reads as the same text too.
+pub fn xml_text(text: &str) -> String {
     let mut escaped = String::with_capacity(text.len());
     for c in text.chars() {
         match c {
