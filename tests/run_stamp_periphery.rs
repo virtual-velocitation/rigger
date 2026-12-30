@@ -1058,12 +1058,17 @@ fn told_at_a_terminal(
 /// A CLONE'S COMMANDS SEE AND ACT ON ITS OWN RUN ALONE (criterion 2): given another clone's run live
 /// on this clone's record, when a person in this clone, whose own run began before it, after it or
 /// never, reads the status, holds, releases and watches, then each command says what it says with this
-/// clone's own records alone on the record, and what it records is of this clone's run.
+/// clone's own records alone on the record, the readable status naming the other's run after all of
+/// it (spec 216), and what it records is of this clone's run.
 #[test]
 fn a_clones_status_hold_and_release_are_of_its_own_run_alone() {
     for ours_first in [Some(true), Some(false), None] {
         let (told, left) = told_at_a_terminal(ours_first, true);
-        let (alone, left_alone) = told_at_a_terminal(ours_first, false);
+        let (mut alone, left_alone) = told_at_a_terminal(ours_first, false);
+        alone[0].0.push_str(
+            "live runs of other clones:\n  console: no spec (run run-b in /work/b on host-b)\n      \
+             driver: not known from this machine\n      files: not known yet\n",
+        );
         assert_eq!(told, alone, "begun first: {ours_first:?}");
         assert_eq!(left, left_alone, "begun first: {ours_first:?}");
         let (hold, records) = match ours_first {

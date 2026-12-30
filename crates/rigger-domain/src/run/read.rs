@@ -28,7 +28,9 @@ use crate::retention::PERCEPTION_TYPES;
 
 use super::live::{live_runs, own_and_carried, own_run, standing_starts, started_run};
 use super::stamp::{clone_of, Stamp};
-use super::{BuiltElsewhere, RunStarted, TYPE_RUN_HELD, TYPE_RUN_RELEASED, TYPE_RUN_STARTED};
+use super::{
+    BuiltElsewhere, LiveElsewhere, RunStarted, TYPE_RUN_HELD, TYPE_RUN_RELEASED, TYPE_RUN_STARTED,
+};
 
 /// The CARRIED-OVER KNOWLEDGE: the event types a fold consults across runs - the decisions, the
 /// lessons (the playbooks distill from them) and the review findings - read by type over the
@@ -263,6 +265,20 @@ pub fn read_run_building(
     };
     let live = read_live(store, stream, gone, |start| elsewhere(start).is_some())?;
     Ok(live.first().and_then(elsewhere))
+}
+
+/// THE RUNS OTHER CLONES HAVE LIVE (spec 216): each live run ([`live_runs`], a clone `gone` asked by its
+/// path and host) another clone than `clone` started, in the order they started, with what its start
+/// says of it and the files its pieces at work might touch. A run whose start names no clone is every
+/// clone's own, so no other's.
+pub fn read_live_elsewhere(
+    store: &dyn EventStore,
+    stream: &str,
+    clone: &Stamp,
+    gone: impl Fn(&str, &str) -> bool,
+) -> Result<Vec<LiveElsewhere>, Error> {
+    let _ = (store, stream, clone, &gone);
+    Ok(Vec::new())
 }
 
 /// The starts of the live runs ([`live_runs`]) that `asked` picks. The starts are read alone, then
@@ -671,6 +687,89 @@ mod tests {
         }
         let none = read_live_starts(&SilentStore, STREAM, |_, _| false).unwrap();
         assert_eq!(none, vec![], "an empty record");
+    }
+
+    /// THE RUNS OTHER CLONES HAVE LIVE (spec 216): given the runs of several clones, one of them another
+    /// machine's at the same path, a done one, one of a clone that is gone and one from before the
+    /// stamps, when a clone asks, then it is told of each other clone's live run alone, in the order they
+    /// started, with its orchestrator, its spec and the files of its own units; and the runs are read
+    /// once, from the first start another clone still has standing.
+    #[test]
+    fn a_clone_reads_each_live_run_of_another_with_its_orchestrator_spec_and_files() {
+        let of = |event: Event, [run, clone, host]: [&str; 3]| {
+            stamped(event, [run, clone, host, &format!("{run}'s")])
+        };
+        let start = |whose: [&str; 3], spec: &str| {
+            let body = serde_json::json!({"run": whose[0], "spec": spec});
+            of(ev(TYPE_RUN_STARTED, &body.to_string()), whose)
+        };
+        let u1 = |type_: &str, whose: [&str; 3]| {
+            let body = serde_json::json!({"id": "u1", "safe": [format!("{}.rs", whose[0])]});
+            of(ev(type_, &body.to_string()), whose)
+        };
+        let radius = "BlastRadiusComputed";
+        let a = ["a-1", "/work/a", "host"];
+        let b = ["b-1", "/work/b", "host"];
+        let c = ["c-1", "/work/a", "elsewhere"];
+        let done = ["d-1", "/work/d", "host"];
+        let gone = ["e-1", "/work/e", "host"];
+        let log = HandBuiltLog::new(
+            STREAM,
+            vec![
+                ev(TYPE_RUN_STARTED, r#"{"run":"old"}"#),
+                start(a, "specs/a.md"),
+                start(b, "specs/b.md"),
+                start(c, ""),
+                start(done, "specs/d.md"),
+                start(gone, "specs/e.md"),
+                u1(TYPE_UNIT_STARTED, a),
+                u1(radius, a),
+                u1(TYPE_UNIT_STARTED, b),
+                u1(radius, b),
+                u1(TYPE_UNIT_STARTED, c),
+                u1(TYPE_UNIT_STARTED, done),
+                u1(TYPE_UNIT_INTEGRATED, done),
+            ],
+        );
+        let live = |[run, clone, host]: [&str; 3], spec: &str, files: &[&str]| LiveElsewhere {
+            run: run.to_string(),
+            clone: clone.to_string(),
+            host: host.to_string(),
+            orchestrator: format!("{run}'s"),
+            spec: spec.to_string(),
+            files: files.iter().map(|file| file.to_string()).collect(),
+        };
+        let a = live(a, "specs/a.md", &["a-1.rs"]);
+        let b = live(b, "specs/b.md", &["b-1.rs"]);
+        let c = live(c, "", &[]);
+        let typed = |only, from, types: &[&str], materialized| CountedRead::Typed {
+            stream: STREAM.to_string(),
+            from,
+            only,
+            types: types.iter().map(|type_| type_.to_string()).collect(),
+            materialized,
+        };
+        // (the clone that asks, the runs it is told of, the revision they are read from, how many)
+        let rows = [
+            ("/work/a", vec![b.clone(), c.clone()], 2, 11),
+            ("/work/b", vec![a.clone(), c.clone()], 1, 12),
+            ("/work/new", vec![a, b, c], 1, 12),
+        ];
+        let is_gone = |path: &str, host: &str| (path, host) == ("/work/e", "host");
+        for (asks, told, from, read) in rows {
+            let store = ReadCountingStore::new(&log);
+            let clone = Stamp::of_clone(asks, "host", None);
+            let answer = read_live_elsewhere(&store, STREAM, &clone, is_gone).unwrap();
+            assert_eq!(answer, told, "{asks}");
+            let reads = [
+                typed(true, 0, &["RunStarted"], 6),
+                typed(false, from, &PERCEPTION_TYPES, read),
+            ];
+            assert_eq!(store.reads(), reads, "{asks}");
+        }
+        let alone = Stamp::of_clone("/work/a", "host", None);
+        let none = read_live_elsewhere(&SilentStore, STREAM, &alone, is_gone).unwrap();
+        assert_eq!(none, [], "an empty record");
     }
 
     /// READERS SKIP PERCEPTION, with a `RunStarted` before the entry: the run slice refuses the

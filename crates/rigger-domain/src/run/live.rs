@@ -99,6 +99,15 @@ pub fn live_runs(events: &[Event], gone: impl Fn(&str, &str) -> bool) -> Vec<&Ev
     live
 }
 
+/// The files the pieces at work might touch, by `records`, one run's own ([`records_of`]), each once and
+/// in path order: those the latest radius recorded of each unit started and not landed names
+/// ([`recorded_radius`]). A unit the run plans in is no piece of its work. Empty while no such unit has
+/// one recorded.
+pub fn files_at_work(records: &[Event]) -> Vec<String> {
+    let _ = records;
+    Vec::new()
+}
+
 /// The runs that have not ended for a reset, live or done: the newest of each clone ([`kept`]).
 pub struct Kept {
     runs: BTreeSet<String>,
@@ -436,6 +445,90 @@ mod tests {
             ["c-1", "b-1", "old"]
         );
         assert_eq!(live(&|_, _| true), ["old"]);
+    }
+
+    /// THE FILES A RUN IS AT WORK ON (spec 216): given one run's records, then its files are those the
+    /// latest radius of each unit started and not landed names, each once and in path order; a unit not
+    /// started, one landed and one the run plans in name none, one escalated still does, and a record no
+    /// fold reads hides nothing.
+    #[test]
+    fn a_run_is_at_work_on_the_files_its_started_and_unlanded_units_name() {
+        let did = |type_: &str, unit: &str| ev(type_, &format!(r#"{{"id":"{unit}"}}"#));
+        let names = |unit: &str, safe: &[&str]| {
+            let radius = serde_json::json!({"id": unit, "precise": ["p.rs"], "safe": safe});
+            ev("BlastRadiusComputed", &radius.to_string())
+        };
+        let begins = |unit: &str| did("UnitStarted", unit);
+        let plans = r#"{"units":["plan","u1"],"planning":["plan"]}"#;
+        // (the case, the run's records, its files)
+        let rows: [(&str, Vec<Event>, &[&str]); 10] = [
+            ("nothing recorded", vec![], &[]),
+            ("a unit with none recorded", vec![begins("u1")], &[]),
+            ("a unit not started", vec![names("u1", &["a.rs"])], &[]),
+            (
+                "one recorded before its unit started",
+                vec![names("u1", &["b.rs", "a.rs"]), begins("u1")],
+                &["a.rs", "b.rs"],
+            ),
+            (
+                "one unit's recorded twice",
+                vec![begins("u1"), names("u1", &["a.rs"]), names("u1", &["b.rs"])],
+                &["b.rs"],
+            ),
+            (
+                "two units that share a file",
+                vec![
+                    begins("u1"),
+                    begins("u2"),
+                    names("u1", &["c.rs", "b.rs"]),
+                    names("u2", &["b.rs", "a.rs"]),
+                ],
+                &["a.rs", "b.rs", "c.rs"],
+            ),
+            (
+                "one landed beside one at work",
+                vec![
+                    begins("u1"),
+                    begins("u2"),
+                    names("u1", &["a.rs"]),
+                    names("u2", &["b.rs"]),
+                    did("UnitIntegrated", "u1"),
+                ],
+                &["b.rs"],
+            ),
+            (
+                "one escalated",
+                vec![
+                    begins("u1"),
+                    names("u1", &["a.rs"]),
+                    did("UnitEscalated", "u1"),
+                ],
+                &["a.rs"],
+            ),
+            (
+                "one the run plans in",
+                vec![
+                    ev("DagRecorded", plans),
+                    begins("plan"),
+                    names("plan", &["a.rs"]),
+                    begins("u1"),
+                    names("u1", &["b.rs"]),
+                ],
+                &["b.rs"],
+            ),
+            (
+                "a record no fold reads",
+                vec![
+                    ev("UnitStarted", "not a unit"),
+                    begins("u1"),
+                    names("u1", &["a.rs"]),
+                ],
+                &["a.rs"],
+            ),
+        ];
+        for (case, records, files) in rows {
+            assert_eq!(files_at_work(&records), files, "{case}");
+        }
     }
 
     /// THE RECORDS OF A CLONE'S OWN RUN: its run's among another's interleaved with them, without the
