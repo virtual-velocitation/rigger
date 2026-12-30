@@ -35004,10 +35004,11 @@ fn offered_to_main(branch: &str, head: &str) -> ([String; 4], serde_json::Value)
 /// binary: `rigger status`, the page `rigger dash --export` writes, and the state a serving dash
 /// answers for its own project and for another attached as an instance, each judged in its own
 /// repository. Given a finished run, each offers it while its item is not merged into its base,
-/// an item holding no commit of its own included, one whose lines the base changed otherwise, and a
-/// deleted one, for which `rigger-run` is named; and none does once the item is merged: by a merge
-/// commit, a fast-forward or a squash, one that also carried a merge of the base (spec 218)
-/// included, whatever the base did to the merged lines since, and with the item deleted since.
+/// an item holding no commit of its own included, and a deleted one, for which `rigger-run` is
+/// named; and while git cannot tell (spec 218), the base having changed the run's lines otherwise,
+/// by itself or in a squash that also carried a merge of it. None does once the item is merged: by
+/// a merge commit, a fast-forward or a squash, whatever the base did to the merged lines since, and
+/// with the item deleted since.
 #[test]
 fn a_run_whose_item_is_merged_is_offered_for_a_pull_request_nowhere() {
     use common::fixtures::{git_ok_with_identity, landed_run};
@@ -35067,13 +35068,13 @@ fn a_run_whose_item_is_merged_is_offered_for_a_pull_request_nowhere() {
             "squashed with a merge of the base that changed its lines",
             true,
             &[REWRITE, COMMIT, CARRY, COMMIT],
-            None,
+            Some(ITEM),
         ),
         (
             "squashed with a merge of the base and rewritten since",
             true,
             &[REWRITE, COMMIT, CARRY, COMMIT, REWRITE, COMMIT],
-            None,
+            Some(ITEM),
         ),
     ];
     let projects = cases.map(|(_, commits, since, _)| {

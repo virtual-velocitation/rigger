@@ -11547,9 +11547,10 @@ mod tests {
     /// run on an item whose earlier work landed is judged by its own change, so one that only undoes
     /// that work has landed once the base undid it too; and what the base held before it took that
     /// work, or before the run started, is no landing of the run's, however like its item it was. A
-    /// squash that also carried a merge of the base is a landing, whether the item or the pull
-    /// request alone took the base in, and git cannot tell of one that kept part of the work, or
-    /// changed the lines the run did, ever since.
+    /// squash that also carried a merge of the base is a landing where git merges the work into it
+    /// and changes nothing, whether the item or the pull request alone took the base in. Git cannot
+    /// tell of one that kept part of the work alone, a line without its file's mode or a file emptied
+    /// and not deleted among them, or that changed the lines the run did.
     #[test]
     fn on_the_base_reads_the_base_as_it_is_and_landed_since_all_it_was_since_the_item_left() {
         let repo = init_repo();
@@ -11672,9 +11673,13 @@ mod tests {
         let caught_up = commit("HEAD", "caught-up", "more.txt", Some("more\n"));
         let caught_up_landed = squash(&ahead, "ahead-base", &caught_up);
         let caught_up_base = commit(&caught_up_landed, "ahead-base", "far.txt", Some("on\n"));
-        git(&["checkout", "-q", "-B", "empty", &base]);
-        git(&["commit", "-q", "--allow-empty", "-m", "empty"]);
-        let empty = git(&["rev-parse", "HEAD"]);
+        // A commit on `branch`, cut at `from`, that changes nothing.
+        let idle = |from: &str, branch: &str| {
+            git(&["checkout", "-q", "-B", branch, from]);
+            git(&["commit", "-q", "--allow-empty", "-m", branch]);
+            git(&["rev-parse", "HEAD"])
+        };
+        let empty = idle(&base, "empty");
         // A base that changes the line beside the first run's, then takes that run in a squash that
         // merged the two; and what each second run above leaves once squashed after it.
         let beside_first = lines("3").replace("four", "4");
@@ -11706,13 +11711,21 @@ mod tests {
         let gone_settled = commit(&caught_up, "gone", "far.txt", None);
         let gone_landed = squash(&gone, "gone-base", &gone_settled);
         let gone_base = commit(&gone_landed, "gone-base", "more.txt", Some("other\n"));
-        // A second run that only takes that file in, and its item once squashed, then rewritten.
+        // A second run that only takes that file in, and its item once squashed, then rewritten, and
+        // once a squash altered a line of it.
         git(&["checkout", "-q", "-B", "only-synced", &first]);
         git(&["merge", "-q", "--no-ff", "-m", "only synced", &ahead]);
         let only_synced = git(&["rev-parse", "HEAD"]);
         let only_settled = commit(&only_synced, "only-synced", "far.txt", Some("on\n"));
         let only_landed = squash(&far_moved, "only-base", &only_settled);
         let only_synced_base = commit(&only_landed, "only-base", "old.txt", Some(&lines("drei")));
+        let only_changed = commit(
+            &only_settled,
+            "only-synced",
+            "old.txt",
+            Some(&lines("three!")),
+        );
+        let only_altered = squash(&far_moved, "only-altered", &only_changed);
         // Squashes a fix on the pull request changed: one leaves a line out, one is undone whole, and
         // one alters all that a run of one line did.
         let left_out = commit(&named, "left-out-base", "drop.txt", Some("drop\n"));
@@ -11723,13 +11736,56 @@ mod tests {
         let binary = commit(&named, "binary-base", "bin", Some("\0a\n"));
         let binary_line = commit(&binary, "binary", "old.txt", Some(&lines("3")));
         let binary_run = commit(&binary_line, "binary", "bin", Some("\0b\n"));
+        let binary_alone = commit(&binary, "binary-alone", "bin", Some("\0b\n"));
         let binary_other = commit(&binary, "binary-base", "bin", Some("\0c\n"));
         let binary_base = commit(&binary_other, "binary-base", "old.txt", Some(&beside_first));
-        git(&["checkout", "-q", "-B", "executable", &named]);
-        git(&["update-index", "--chmod=+x", "old.txt"]);
-        git(&["commit", "-q", "-m", "executable"]);
-        let executable = git(&["rev-parse", "HEAD"]);
-        git(&["reset", "-q", "--hard"]);
+        // A commit on `branch`, cut at `from`, that makes `file` executable.
+        let chmod = |from: &str, branch: &str, file: &str| {
+            git(&["checkout", "-q", "-B", branch, from]);
+            git(&["update-index", "--chmod=+x", file]);
+            git(&["commit", "-q", "-m", branch]);
+            git(&["reset", "-q", "--hard"]);
+            git(&["rev-parse", "HEAD"])
+        };
+        let executable = chmod(&named, "executable", "old.txt");
+        // A squash that took in a base which had changed another line of the file, then rewritten.
+        let apart = lines("3").replace("one", "ONE");
+        let joined = commit(&first, "joined", "old.txt", Some(&apart));
+        let joined_base = squash(&neither_base, "joined-base", &joined);
+        let joined_rewritten = commit(&joined_base, "joined-base", "old.txt", Some(&lines("drei")));
+        // A run that changes two lines, of which the base that renamed the file took one.
+        let twice = commit(&named, "twice", "old.txt", Some(&apart));
+        // A run that changes a line and makes its file executable, on a base that took one of the
+        // two; and one that deletes the file, on a base that only emptied it.
+        let line_alone = commit(&named, "line-alone", "old.txt", Some(&lines("3")));
+        let mode_alone = chmod(&named, "mode-alone", "old.txt");
+        let line_and_mode = commit(&executable, "line-and-mode", "old.txt", Some(&lines("3")));
+        let cleared = commit(&named, "cleared", "old.txt", None);
+        let emptied = commit(&named, "emptied-base", "old.txt", Some(""));
+        // A run that makes one file executable and changes a line of another, which the base changed
+        // otherwise.
+        let two_files = chmod(&binary, "two-files", "bin");
+        let two_files = commit(&two_files, "two-files", "old.txt", Some(&lines("3")));
+        let two_files_base = commit(&binary, "two-files-base", "old.txt", Some(&lines("drei")));
+        // A run that sets the first line of a file and adds one, a base that then sets the last line
+        // to what the first was, or to something else, and a second run that takes that in and puts
+        // the first line back: the base squashes the first run alone.
+        let ends = |first: &str, last: &str| format!("{first}\ntwo\nthree\nfour\nfive\n{last}\n");
+        let put_back = |last: &str, set: &str| {
+            let begun = commit(&base, "ends-base", "ends.txt", Some(&ends("v1", last)));
+            let set_first = commit(&begun, "ends", "ends.txt", Some(&ends("v2", last)));
+            let first_run = commit(&set_first, "ends", "more.txt", Some("more\n"));
+            let moved = commit(&begun, "ends-base", "ends.txt", Some(&ends("v1", set)));
+            git(&["checkout", "-q", "ends"]);
+            git(&["merge", "-q", "--no-ff", "-m", "took it in", &moved]);
+            let took_in = git(&["rev-parse", "HEAD"]);
+            let back = commit(&took_in, "ends", "ends.txt", Some(&ends("v1", set)));
+            let landed = squash(&moved, "ends-base", &took_in);
+            let undone = squash(&landed, "ends-base", &back);
+            (first_run, back, landed, undone)
+        };
+        let (ends_first, ends_back, ends_landed, ends_undone) = put_back("v2", "v1");
+        let (apart_first, apart_back, apart_landed, _) = put_back("z2", "z1");
         // A base that changes a line a run, begun a second later, then changes too.
         let early = commit(&named, "early-base", "old.txt", Some(&lines("drei")));
         // A second later: a run deletes the file a landed run added, its base takes that, and a
@@ -11750,12 +11806,20 @@ mod tests {
         let part_base = squash(&first_squash, "part-base", &part);
         let rest = commit(&part, "part", "drop.txt", None);
         let rest_base = squash(&part_base, "part-base", &rest);
+        // And a run that takes in a base which had changed the first run's line otherwise, keeping the
+        // item as it was, and adds a file, on a base that then took the first run alone.
+        git(&["checkout", "-q", "-B", "kept", &first]);
+        git(&["merge", "-q", "-s", "ours", "-m", "kept", &early]);
+        let kept = commit("HEAD", "kept", "more.txt", Some("more\n"));
+        let kept_landed = squash(&early, "kept-landed", &first);
         // And the run on the line its base changed a second before, and that line changed once more.
-        git(&["checkout", "-q", "-B", "begun", &named]);
-        git(&["commit", "-q", "--allow-empty", "-m", "begun"]);
-        let begun = git(&["rev-parse", "HEAD"]);
+        let begun = idle(&named, "begun");
         let began = commit(&begun, "begun", "old.txt", Some(&lines("3")));
         let early_since = commit(&early, "early-base", "old.txt", Some(&lines("trois")));
+        // And a run that undoes all of the first run, whose work its base had taken in a squash that
+        // merged the line beside it, then undone.
+        let undoing = idle(&first, "undoing");
+        let undoing_done = squash(&undoing, "undoing", &all_undone);
         let missing = "0123456789abcdef0123456789abcdef01234567";
         let lacks = git_failed(
             &["merge-base", "--is-ancestor", missing, &base],
@@ -11766,7 +11830,7 @@ mod tests {
         use Landing::{CannotTell, NotThere, There};
         type On = Result<bool, String>;
         type Answer = Result<Landing, String>;
-        let rows: [(&str, &str, &str, &str, On, Answer); 69] = [
+        let rows: [(&str, &str, &str, &str, On, Answer); 84] = [
             (
                 "a zero-commit item",
                 &base,
@@ -12117,7 +12181,7 @@ mod tests {
                 &first,
                 &carried,
                 Ok(false),
-                Ok(There),
+                Ok(CannotTell),
             ),
             (
                 "that squash once the base rewrote the run's line",
@@ -12125,7 +12189,7 @@ mod tests {
                 &first,
                 &carried_base,
                 Ok(false),
-                Ok(There),
+                Ok(CannotTell),
             ),
             (
                 "a second run's deletion, on the squash that carried that merge",
@@ -12141,7 +12205,7 @@ mod tests {
                 &dropped,
                 &carried_drop,
                 Ok(false),
-                Ok(There),
+                Ok(CannotTell),
             ),
             (
                 "a second run that undoes all of the run that squash landed",
@@ -12157,7 +12221,15 @@ mod tests {
                 &all_undone,
                 &carried_none,
                 Ok(true),
-                Ok(There),
+                Ok(CannotTell),
+            ),
+            (
+                "an undoing begun after its base had undone that run",
+                &undoing,
+                &undoing_done,
+                &carried_none,
+                Ok(true),
+                Ok(NotThere),
             ),
             (
                 "a second run on an item that took that squash back, its base moved on",
@@ -12173,7 +12245,7 @@ mod tests {
                 &retaken,
                 &retaken_base,
                 Ok(true),
-                Ok(There),
+                Ok(CannotTell),
             ),
             (
                 "a second run that took its base in, the base then changing the file that brought",
@@ -12240,6 +12312,14 @@ mod tests {
                 Ok(CannotTell),
             ),
             (
+                "a run's change to a file git merges no lines of, which the base changed otherwise",
+                &binary,
+                &binary_alone,
+                &binary_other,
+                Ok(false),
+                Ok(CannotTell),
+            ),
+            (
                 "an unlanded change to a file the base renamed",
                 &named,
                 &edited,
@@ -12296,6 +12376,22 @@ mod tests {
                 Ok(There),
             ),
             (
+                "that item once a squash altered a line of it",
+                &first,
+                &only_synced,
+                &only_altered,
+                Ok(false),
+                Ok(CannotTell),
+            ),
+            (
+                "a second run that kept its item's line over its base's, which took the first run alone",
+                &first,
+                &kept,
+                &kept_landed,
+                Ok(false),
+                Ok(NotThere),
+            ),
+            (
                 "a second run that deletes a file of a run the base never took",
                 &first,
                 &dropped,
@@ -12310,6 +12406,94 @@ mod tests {
                 &drop_base,
                 Ok(false),
                 Ok(CannotTell),
+            ),
+            (
+                "a squash that carried a merge of a base that changed another line of the file",
+                &named,
+                &first,
+                &joined_base,
+                Ok(true),
+                Ok(There),
+            ),
+            (
+                "that squash once the base rewrote the run's line in it",
+                &named,
+                &first,
+                &joined_rewritten,
+                Ok(false),
+                Ok(There),
+            ),
+            (
+                "a squash into a file the base had renamed that left one of the run's lines out",
+                &named,
+                &twice,
+                &moved_base,
+                Ok(false),
+                Ok(CannotTell),
+            ),
+            (
+                "a run's line without the mode the run gave its file",
+                &named,
+                &line_and_mode,
+                &line_alone,
+                Ok(false),
+                Ok(CannotTell),
+            ),
+            (
+                "a run's mode for its file without the line the run changed there",
+                &named,
+                &line_and_mode,
+                &mode_alone,
+                Ok(false),
+                Ok(CannotTell),
+            ),
+            (
+                "a file the run deleted that the base only emptied",
+                &named,
+                &cleared,
+                &emptied,
+                Ok(false),
+                Ok(CannotTell),
+            ),
+            (
+                "a squash that altered one of the run's files, took another and left the third out",
+                &named,
+                &filed,
+                &altered_base,
+                Ok(false),
+                Ok(CannotTell),
+            ),
+            (
+                "a base that changed the run's line otherwise, and left its other file's mode as it was",
+                &binary,
+                &two_files,
+                &two_files_base,
+                Ok(false),
+                Ok(NotThere),
+            ),
+            (
+                "a second run that puts back a line, on a base that took the first run alone",
+                &ends_first,
+                &ends_back,
+                &ends_landed,
+                Ok(true),
+                Ok(NotThere),
+            ),
+            (
+                "that line put back once squashed",
+                &ends_first,
+                &ends_back,
+                &ends_undone,
+                Ok(true),
+                Ok(There),
+            ),
+            (
+                "the same second run, its base having changed its own line to something else",
+                &apart_first,
+                &apart_back,
+                &apart_landed,
+                Ok(true),
+                Ok(NotThere),
             ),
             (
                 "an object the repository lacks",
@@ -12330,38 +12514,41 @@ mod tests {
         }
     }
 
-    /// A CONFLICT IS READ LINE BY LINE: where git cannot merge the run's change of a file into the
-    /// base's file by itself, as after a squash that carried a merge of the base, the run's work is
-    /// there when the base changed each place the run did, putting there every line the run put
-    /// there, in its order. It is not there when the base left a place the run changed as it was and
-    /// made none of the run's changes, and git cannot tell when the base made some of them, or
-    /// changed each place otherwise.
+    /// A CONFLICT IS READ LINE BY LINE, AND NO LINE SHOWS A LANDING: where git cannot merge the run's
+    /// change of a file into the base's file by itself, git cannot tell when the base changed each
+    /// place the run did, however like the run, or shows part of the run's change at one of them. The
+    /// work is not there when the base left a place the run changed as it was and shows none of the
+    /// run's changes, as where it changed only the line beside. It is there only where git merges
+    /// the run's change in and changes nothing.
     #[test]
     fn landed_since_reads_a_file_git_cannot_merge_line_by_line() {
         use Landing::{CannotTell, NotThere, There};
         // Each row: the file, a word a line, as the run began, as the run left it, and as the base
         // holds it (none where empty), and what `landed_since` answers.
-        let rows: [(&str, &str, &str, Landing); 34] = [
+        let rows: [(&str, &str, &str, Landing); 50] = [
             // The base changed the line beside the run's, below and above, with the run's and without.
-            ("a b c d e", "a b C d e", "a b C D e", There),
-            ("a b c d e", "a b C d e", "a B C d e", There),
+            ("a b c d e", "a b C d e", "a b C D e", CannotTell),
+            ("a b c d e", "a b C d e", "a B C d e", CannotTell),
             ("a b c d e", "a b C d e", "a b c D e", NotThere),
             ("a b c d e", "a b C d e", "a B c d e", NotThere),
+            // It changed a line further off, which git merges by itself, with the run's and without.
+            ("a b c d e", "a b C d e", "A b C d e", There),
+            ("a b c d e", "a b C d e", "A b c d e", NotThere),
             // Of two lines the run changed, the base changed the first alone, the last alone, both.
             ("a b c d e", "a B C d e", "a B c d e", CannotTell),
             ("a b c d e", "a B C d e", "a b C d e", CannotTell),
-            ("a b c d e", "a B C d e", "a B C D e", There),
+            ("a b c d e", "a B C d e", "a B C D e", CannotTell),
             // Of two lines the run made one, the base made that one of the first alone, the last alone.
             ("a b c d", "a X d", "a X c d", CannotTell),
             ("a b c d", "a X d", "a b X d", CannotTell),
             // The base changed the run's line otherwise, and added nothing of the run's.
             ("a b c", "a B c", "a X c", CannotTell),
             // Both add lines at one place, in either order, and the base alone.
-            ("a b", "a R S b", "a X R S b", There),
-            ("a b", "a R S b", "a R S X b", There),
+            ("a b", "a R S b", "a X R S b", CannotTell),
+            ("a b", "a R S b", "a R S X b", CannotTell),
             ("a b", "a R S b", "a X b", CannotTell),
             // The run's lines with one between them, in another order, and with one missing.
-            ("a b", "a R S b", "a R X S b", There),
+            ("a b", "a R S b", "a R X S b", CannotTell),
             ("a b", "a R S b", "a S R b", CannotTell),
             ("a b", "a R S b", "a S X b", CannotTell),
             // A line added between two: the base changed the line on either side of it, or further.
@@ -12369,12 +12556,12 @@ mod tests {
             ("a b c d", "a b R c d", "a B c d", CannotTell),
             ("a b c d", "a b R c d", "a b c D", NotThere),
             ("a b c d", "a b R c d", "A b c d", NotThere),
-            ("a b c d", "a b R c d", "a b R C d", There),
-            // A line that holds no word is the run's only where the base made that change alone.
+            ("a b c d", "a b R c d", "a b R C d", CannotTell),
+            // A line that holds no word, which the base added among others, or beside another change.
             ("a b", "a } b", "a X } b", CannotTell),
             ("a b", "a } b", "a } B", CannotTell),
             // A deletion: the base deleted more, or put another line in its place, or beside it.
-            ("a b c d", "a c d", "a d", There),
+            ("a b c d", "a c d", "a d", CannotTell),
             ("a b c d", "a c d", "a X c d", CannotTell),
             ("a b c d", "a c d", "a C d", CannotTell),
             // Two places: one made and one untouched, one made and one changed otherwise, neither
@@ -12383,9 +12570,30 @@ mod tests {
             ("a b c d e", "A b c d E", "A b c d X", CannotTell),
             ("a b c d e", "A b c d E", "X b c d e", NotThere),
             ("a b c d e", "A b c d E", "X b c d Y", CannotTell),
+            // Two places, one untouched. The other shows the run's line beside the base's own, one of
+            // the run's two lines, the run's lines the other way round, and a line of the run's that
+            // holds no word, or one that does in no ASCII letter, among others.
+            ("a b c d e", "A b c d E", "A X c d e", CannotTell),
+            ("a b c d e", "a R S b c d E", "a R b c d e", CannotTell),
+            ("a b c d e", "a R S b c d E", "a X S R b c d e", CannotTell),
+            ("a b c d e", "a } b c d E", "a X } b c d e", NotThere),
+            ("a b c d e", "a é b c d E", "a X é b c d e", CannotTell),
+            // Two places, one untouched. The other is lines the run deleted: all of them gone, one of
+            // them gone, and none, the base having changed the line beside them.
+            ("a b c d e f", "a d e F", "a X d e f", CannotTell),
+            ("a b c d e f", "a d e F", "a c d e f", CannotTell),
+            ("a b c d e f", "a d e F", "a b c X e f", NotThere),
+            // One base change over several of the run's: a line fewer, one line for two, the two in the
+            // other order; and the run's line beside others in a wider rewrite of the same place.
+            ("a b c d e", "a X c X e", "a X e", CannotTell),
+            ("a b c d e", "a X c X e", "a X Z e", CannotTell),
+            ("a b c d e", "a X c Y e", "a Y X e", CannotTell),
+            ("a b c d", "a X d", "a X C d", CannotTell),
+            ("a b c d e", "a b N d e", "a N Z Y e", CannotTell),
             // A file the run added, with more after it, with a line altered, and not there at all.
-            ("", "R S", "R S X", There),
+            ("", "R S", "R S X", CannotTell),
             ("", "R S", "R X", CannotTell),
+            ("", "R S", "", NotThere),
             // A file the run deleted, which the base then changed.
             ("a b", "", "a B", CannotTell),
             // A change the base never touched.
@@ -12419,14 +12627,16 @@ mod tests {
 
     /// WHEN THE BASE WAS LAST BROUGHT UP TO DATE: the latest of when its ref last moved, when a
     /// fetch from any worktree last found its branch where it stands, and when the clone was made. A
-    /// fetch that failed, or that asked for another branch, tells nothing of the base, nor does one
-    /// that found a local base's branch elsewhere; and git keeps no time for a base that is no ref,
-    /// or whose record is gone.
+    /// fetch that failed, that asked for another branch, or that asked another remote, whose branch
+    /// of the same name may stand where the base did, tells nothing of the base, nor does one that
+    /// found elsewhere the branch a local base follows. A local base that follows none is told of by
+    /// its own record alone, and git keeps no time for a base that is no ref, or whose record is gone.
     #[test]
     fn a_base_was_brought_up_to_date_when_git_last_saw_it_move_or_found_it_where_it_stands() {
         const EPOCH: u64 = 1_700_000_000;
         // The clone's own time, and what each step below is: the time it is made at, in seconds
-        // since that, the tree it is made in, its git arguments, and whether git does it.
+        // since that, the tree it is made in, its git arguments, where `<dir>` stands for the
+        // directory that holds every tree, and whether git does it.
         type Step<'a> = (u64, &'a str, &'a [&'a str], bool);
         let upstream: Step = (
             10,
@@ -12437,6 +12647,21 @@ mod tests {
         let fetch: &[&str] = &["fetch", "-q", "origin"];
         let quiet: &[&str] = &["fetch", "-q", "--no-write-fetch-head", "origin"];
         let expire: &[&str] = &["reflog", "expire", "--expire=now", "--all"];
+        // A fork, cloned as the clone was, whose branch stands where the clone's base then did.
+        let fork: Step = (0, "clone", &["remote", "add", "fork", "../fork"], true);
+        let from_fork: &[&str] = &["fetch", "-q", "fork"];
+        // A host reached over ssh that is this one, for an address naming a user and a host.
+        let to_itself = "sh -c 'eval \"$1\"'";
+        let ssh: &[&str] = &["config", "core.sshCommand", to_itself];
+        let ssh_kind: &[&str] = &["config", "ssh.variant", "simple"];
+        let at_host = |address: &'static [&'static str]| {
+            vec![
+                (0, "clone", ssh, true),
+                (0, "clone", ssh_kind, true),
+                (0, "clone", address, true),
+                (20, "clone", fetch, true),
+            ]
+        };
         let rows: Vec<(&str, Vec<Step>, &str, Option<u64>)> = vec![
             ("never fetched since cloned", vec![], "origin/main", Some(0)),
             (
@@ -12486,6 +12711,61 @@ mod tests {
                 Some(0),
             ),
             (
+                "a fetch of a fork that stands where the clone's copy does, its remote having moved on",
+                vec![upstream, fork, (20, "clone", from_fork, true)],
+                "origin/main",
+                Some(0),
+            ),
+            (
+                "a fetch of the fork that wrote over the record of one from the base's own remote",
+                vec![
+                    fork,
+                    (20, "clone", fetch, true),
+                    (30, "clone", from_fork, true),
+                ],
+                "origin/main",
+                Some(0),
+            ),
+            (
+                "a fetch of a fork whose address differs from the base's own in a directory's name alone",
+                vec![
+                    (0, "up", &["clone", "-q", ".", "../one@host/up"], true),
+                    (0, "up", &["clone", "-q", ".", "../two@host/up"], true),
+                    (0, "clone", &["remote", "set-url", "origin", "../one@host/up"], true),
+                    (0, "clone", &["remote", "add", "fork", "../two@host/up"], true),
+                    (20, "clone", from_fork, true),
+                ],
+                "origin/main",
+                Some(0),
+            ),
+            (
+                "the fork's own branch, once fetched",
+                vec![
+                    fork,
+                    (20, "clone", from_fork, true),
+                    (30, "clone", from_fork, true),
+                ],
+                "fork/main",
+                Some(30),
+            ),
+            (
+                "a remote whose address names a user, and ends in its .git and a slash",
+                at_host(&["remote", "set-url", "origin", "git@localhost:../up/.git/"]),
+                "origin/main",
+                Some(20),
+            ),
+            (
+                "a remote whose address names a scheme and a user, and ends in a slash",
+                at_host(&[
+                    "remote",
+                    "set-url",
+                    "origin",
+                    "ssh://git:word@localhost<dir>/up/",
+                ]),
+                "origin/main",
+                Some(20),
+            ),
+            (
                 "a fetch from a linked worktree, after the clone's own",
                 vec![(20, "clone", fetch, true), (30, "linked", fetch, true)],
                 "origin/main",
@@ -12532,7 +12812,53 @@ mod tests {
                 "main",
                 Some(0),
             ),
+            (
+                "a local base a fetch of a fork found where it stands",
+                vec![upstream, fork, (20, "clone", from_fork, true)],
+                "main",
+                Some(0),
+            ),
+            (
+                "a local base that follows a branch of another name",
+                vec![
+                    (
+                        10,
+                        "clone",
+                        &["branch", "-q", "--track", "trunk", "origin/main"],
+                        true,
+                    ),
+                    (20, "clone", fetch, true),
+                ],
+                "trunk",
+                Some(20),
+            ),
+            (
+                "a local base that follows no branch",
+                vec![
+                    (0, "clone", &["branch", "-q", "--unset-upstream"], true),
+                    (20, "clone", fetch, true),
+                ],
+                "main",
+                Some(0),
+            ),
+            (
+                "a local base whose own record is gone",
+                vec![(
+                    20,
+                    "clone",
+                    &["reflog", "expire", "--expire=now", "main"],
+                    true,
+                )],
+                "main",
+                None,
+            ),
             ("a base that is no ref", vec![], "main~0", None),
+            (
+                "a base that is a tag, of which git keeps a record too",
+                vec![(20, "clone", &["-c", "core.logAllRefUpdates=always", "tag", "mark"], true)],
+                "mark",
+                None,
+            ),
             ("a base that does not resolve", vec![], "gone", None),
             (
                 "a record that is gone",
@@ -12547,7 +12873,10 @@ mod tests {
                 let tree = dir.path().join(tree);
                 let mut command = crate::subprocess::git_in(&tree).unwrap();
                 command.env("GIT_COMMITTER_DATE", format!("@{} +0000", EPOCH + second));
-                let answer = finish_git(start_command(command, args), GitOutput::StdoutAndStderr);
+                let held = dir.path().to_str().unwrap();
+                let args: Vec<String> = args.iter().map(|a| a.replace("<dir>", held)).collect();
+                let args: Vec<&str> = args.iter().map(String::as_str).collect();
+                let answer = finish_git(start_command(command, &args), GitOutput::StdoutAndStderr);
                 assert_eq!(answer.is_ok(), done, "{row}: git {args:?}: {answer:?}");
                 let fetched = run_git(
                     tree.to_str().unwrap(),
@@ -12574,7 +12903,9 @@ mod tests {
             ] {
                 git((0, "up", args, true));
             }
-            git((0, "up", &["clone", "-q", ".", "../clone"], true));
+            for clone in ["../clone", "../fork"] {
+                git((0, "up", &["clone", "-q", ".", clone], true));
+            }
             git((
                 0,
                 "clone",
