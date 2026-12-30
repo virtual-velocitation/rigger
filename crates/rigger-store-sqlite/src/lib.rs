@@ -14,6 +14,10 @@ pub mod lockfile;
 /// The write half of `progress` (spec 93, criterion 1): see that module's own doc.
 #[cfg(any(feature = "store", not(feature = "core")))]
 pub mod progress_store;
+/// The move of a project's record from its local file onto a server (spec 217): see that module's
+/// own doc.
+#[cfg(any(feature = "store", not(feature = "core")))]
+pub mod record_move;
 /// Machine-global instance registry (spec 50): credential-free discovery metadata so a single
 /// machine-level dash can find every local project's runs (and any configured shared store)
 /// without a coordination protocol. Discovery only - never a source of truth, never a credential.

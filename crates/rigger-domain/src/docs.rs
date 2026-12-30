@@ -2302,6 +2302,43 @@ mod tests {
         );
     }
 
+    /// THE MOVE ONTO A SERVER (spec 217) is told of where an operator reads of the record: the
+    /// `rigger-reset-store` skill says what is copied, what stands, what stops the move, how a stopped
+    /// one is finished and what each clone does next; the shared discipline body names the command
+    /// where it says how clones share a record.
+    #[test]
+    fn the_docs_say_how_a_record_is_moved_onto_a_server() {
+        let ctx = sentinel_ctx();
+        let skill = render_reset_store_skill(&ctx);
+        for needle in [
+            "`rigger reset --onto <connection string>` moves the project's whole record onto a \
+             KurrentDB server",
+            "it copies every record of the event log and of the episode archive there, each with \
+             the times it had",
+            "the two local files stand as they were",
+            "It refuses, changing nothing, while a driver is alive on the record, and where the \
+             server holds records of this project that are not the start of this one",
+            "Stopped partway, run it again: it copies only what is missing",
+            "Then run `rigger setup`, which rebuilds `graph.db` from the server",
+            "Every other clone is set to the server by the connection string in its own \
+             `.rigger/store.conn`",
+            "`--onto` is given by itself",
+        ] {
+            assert!(skill.contains(needle), "the reset-store skill: {needle:?}");
+        }
+        for (label, out) in [
+            ("skill", render_using_rigger_skill(&ctx)),
+            ("handbook", render_handbook_discipline(&ctx)),
+        ] {
+            let needle =
+                "`rigger reset --onto <connection string>`, run in one clone on the local \
+                          record while no driver is alive on it, copies the whole record there and \
+                          sets that clone to the server; each other clone names the server in its \
+                          own `.rigger/store.conn` and runs `rigger setup`";
+            assert!(out.contains(needle), "{label}: {needle:?}");
+        }
+    }
+
     /// Spec 58, criterion 3 (the habit half): the shared discipline body carries the same
     /// lookup guidance the grounding pointer does - `rigger graph --lookup` (graph, tree and prose
     /// at once) first, then `rigger graph --around` (structure),

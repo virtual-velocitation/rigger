@@ -1363,7 +1363,58 @@ mod tests {
             crate::eventstore::contract::assert_contract(&store);
             the_server_hands_a_typed_read_only_the_selected_types(&store);
             a_link_whose_revision_holds_another_event_is_skipped(&store);
+            a_record_appended_as_recorded_keeps_the_time_it_had(&store);
         });
+    }
+
+    /// Spec 217, WHEN A RECORD WAS MADE: records appended as recorded, one of them in a group, read
+    /// back at the times they had, whichever read hands them over, and a record appended after them on
+    /// the same stream at the server's time.
+    fn a_record_appended_as_recorded_keeps_the_time_it_had(store: &Store) {
+        let stream = "k-as-recorded";
+        let recorded = |nanos: u64| SystemTime::UNIX_EPOCH + Duration::from_nanos(nanos);
+        let mut copied = [
+            Event::new("KWork", b"1".to_vec()).with_meta("k", "v"),
+            Event::new("KWork", b"2".to_vec()).with_meta(META_GROUP, "gc/k.rs"),
+        ];
+        copied[0].recorded_at = recorded(1_000_000_007);
+        copied[1].recorded_at = recorded(9_000_000_001);
+        store
+            .append_as_recorded(stream, ExpectedRevision::NoStream, &copied)
+            .unwrap();
+        let before = SystemTime::now();
+        let mut own = Event::new("KWork", b"3".to_vec());
+        own.recorded_at = recorded(5);
+        store
+            .append(stream, ExpectedRevision::Exact(1), &[own])
+            .unwrap();
+
+        let filter = Filter {
+            stream_prefix: Some(stream.to_string()),
+        };
+        let only = TypeSelection::Only(&["KWork"]);
+        for (read, events) in [
+            (
+                "its stream",
+                store.read_stream(stream, 0, Direction::Forward),
+            ),
+            ("the log", store.read_all(0, Direction::Forward, &filter)),
+            ("a page", store.read_all_page(0, &filter, 9)),
+            ("by type", store.read_stream_typed(stream, 0, only)),
+        ] {
+            let events = events.unwrap();
+            let times: Vec<_> = events.iter().map(|e| e.recorded_at).collect();
+            assert_eq!(times[..2], copied.clone().map(|e| e.recorded_at), "{read}");
+            let apart = Duration::from_secs(120);
+            assert!(
+                times[2] > before - apart && times[2] < before + apart,
+                "{read}"
+            );
+            let kept: Vec<_> = events.iter().map(|e| (&e.data[..], e.revision)).collect();
+            assert_eq!(kept, [(&b"1"[..], 0), (b"2", 1), (b"3", 2)], "{read}");
+        }
+        let newest = store.latest_in_group(stream, "gc/k.rs").unwrap().unwrap();
+        assert_eq!(newest.meta, copied[1].meta, "the group's newest member");
     }
 
     /// WHAT THE BACKEND HANDS OVER (spec 101): the `$all` read a typed read drives is filtered by
@@ -1967,6 +2018,33 @@ mod group_links {
                 to_event(record(stream, type_, b""), filter).is_none(),
                 "{type_} on {stream} never reaches a caller"
             );
+        }
+    }
+
+    /// WHEN A RECORD WAS MADE (spec 217): at the time its envelope says, the epoch itself included, and
+    /// by the server's clock where the envelope says none, as one written by any plain append does.
+    #[test]
+    fn a_record_was_made_when_its_envelope_says_and_else_when_the_server_wrote_it() {
+        let written = SystemTime::UNIX_EPOCH + Duration::from_secs(5);
+        for (envelope, recorded_at) in [
+            (
+                r#"{"valid_from_nanos":7000,"recorded_at_nanos":3000}"#,
+                from_nanos(3_000),
+            ),
+            (
+                r#"{"valid_from_nanos":7000,"recorded_at_nanos":0}"#,
+                from_nanos(0),
+            ),
+            (
+                r#"{"valid_from_nanos":7000,"recorded_at_nanos":null}"#,
+                written,
+            ),
+            (r#"{"meta":{},"valid_from_nanos":7000}"#, written),
+            ("", written),
+        ] {
+            let record = record("proj-a-run", "Work", envelope.as_bytes());
+            let event = to_event(record, &Filter::default()).unwrap();
+            assert_eq!(event.recorded_at, recorded_at, "{envelope}");
         }
     }
 

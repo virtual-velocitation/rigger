@@ -573,8 +573,15 @@ fn the_usage_registry_advertises_the_derived_prune_and_every_mode_it_advertises_
         seed_project(project.path(), 3);
         let (out, err, ok) = run_rigger(project.path(), &["reset", mode]);
         let said = format!("{err}{out}");
+        // `--onto` takes the server to move the record onto, and a move needs one that answers
+        // (`record_moves_onto_a_server_periphery`): asked for with none, it is refused for that.
+        let accepted = if mode == "--onto" {
+            !ok && said.starts_with("rigger: reset --onto: name the server to move")
+        } else {
+            ok
+        };
         assert!(
-            ok,
+            accepted,
             "the registry advertises `rigger reset {mode}`, so the binary must accept it; got \
              {said:?}"
         );

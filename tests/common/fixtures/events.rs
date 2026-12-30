@@ -819,6 +819,14 @@ impl HandBuiltLog {
         }
     }
 
+    /// A log of `events`, in this order, each on the stream and at the position it says already.
+    pub fn placed(events: Vec<Event>) -> Self {
+        HandBuiltLog {
+            stream: String::new(),
+            events,
+        }
+    }
+
     /// The events of `stream`: this log's own, or none for any other stream.
     fn of(&self, stream: &str) -> &[Event] {
         if stream == self.stream {
@@ -852,7 +860,8 @@ impl EventStore for HandBuiltLog {
         max: usize,
     ) -> Result<Vec<Event>, Error> {
         let prefix = filter.stream_prefix.as_deref().unwrap_or_default();
-        let past = self.events.iter().filter(|e| e.position > from);
+        // A page from 0 opens with the log's first event, which a server may hold at position 0.
+        let past = (self.events.iter()).filter(|e| from == 0 || e.position > from);
         let named = past.filter(|e| e.stream.starts_with(prefix));
         Ok(named.take(max).cloned().collect())
     }
