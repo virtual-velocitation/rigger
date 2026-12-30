@@ -589,6 +589,12 @@ pub const MESSAGE_REFUSED_EMIT: &str = "refusing to emit DecisionMade \"{id}\": 
      `message`, and a message to the other orchestrators is sent by `rigger say` alone, run at an \
      orchestrator's terminal";
 
+/// FRAMING: the emit guard's refusal of a `DecisionMade` that carries `listening` (spec 223), its slot
+/// as [`MESSAGE_REFUSED_EMIT`]'s.
+pub const LISTENING_REFUSED_EMIT: &str = "refusing to emit DecisionMade \"{id}\": it carries \
+     `listening`, and what a clone listens to is chosen by `rigger listen` alone, run at an \
+     orchestrator's terminal";
+
 /// CONTRACT: the lead-in to the claims a final verdict decides (spec 202), the piece they are for in
 /// `{piece}`, a [`CLAIMS_TO_DECIDE_ROW`] for each question after it: the lists of claim ids the
 /// verdict line carries, apart from the findings and the work, and what each does.
@@ -741,7 +747,7 @@ pub fn prompt_groups() -> &'static [Group] {
             TELLING_DECISION,
         ],
         "messages::words" => [MESSAGES, MESSAGE_ROW, MESSAGE_LINE, MESSAGE_ABOUT],
-        "messages::refuse_emit" => [MESSAGE_REFUSED_EMIT],
+        "messages::refuse_emit" => [MESSAGE_REFUSED_EMIT, LISTENING_REFUSED_EMIT],
     ]
 }
 
@@ -822,6 +828,7 @@ mod tests {
         ("CRITIQUE_RECORDED_FINDINGS", "CONTRACT"),
         ("CRITIQUE_SPEC_TAIL", "FRAMING"),
         ("INSTRUCTIONS_HEADING", "FRAMING"),
+        ("LISTENING_REFUSED_EMIT", "FRAMING"),
         ("MESSAGES", "FRAMING"),
         ("MESSAGE_ABOUT", "FRAMING"),
         ("MESSAGE_LINE", "FRAMING"),

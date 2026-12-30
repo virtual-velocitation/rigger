@@ -9,7 +9,7 @@ use std::collections::{BTreeMap, BTreeSet, HashSet};
 
 use rigger_domain::labels::Label;
 use rigger_domain::messages::{message, note, sent, Message, Named, GROUP};
-use rigger_domain::run::read::read_listening;
+use rigger_domain::run::read::{read_chosen, read_listening};
 use rigger_domain::run::stamp::CloneId;
 use rigger_process::host::clone_is_gone;
 use serde::{Deserialize, Serialize};
@@ -21,29 +21,28 @@ use crate::eventstore::{
 use crate::progress::TYPE_AGENT_PROGRESS;
 use crate::run::STREAM;
 
-/// How many records [`say`] holds at once while it reads who has recorded.
+/// How many records [`note_from`] holds at once while it reads who has recorded.
 const BATCH: usize = 500;
 
 /// SEND `text`, about the labels `about`, to each clone that listens to one of them, or with none to every
 /// clone that has recorded on the project: the id of the message. The clones that have recorded are
 /// those of the newest message, its sender's with them, and those of each record since, so a send reads
 /// what was recorded after the last one and only the first, or one after a message from before labels,
-/// reads the record whole. One with labels reads the live runs beside that ([`read_listening`]). It lands
-/// right behind the last record read, so a clone that records first while it is sent is among them, and
-/// what each listens to is what it listens to as the message lands.
+/// reads the record whole. One with labels reads beside that what each clone chose to listen to
+/// ([`read_chosen`]) and the live runs ([`read_listening`]). It lands right behind the last
+/// record read, so a clone that records first while it is sent is among them, and what each listens to
+/// is what it listens to as the message lands.
 pub fn say(store: &dyn EventStore, text: &str, about: &BTreeSet<Label>) -> Result<String, Error> {
-    let since = newest(store)?.and_then(|last| Some((last.named?, last.revision)));
-    let (mut named, mut from) = since.unwrap_or((Named::new(), 0));
+    let (mut named, mut from) = named_by_the_newest(store)?;
     let mut last = NO_STREAM;
     loop {
-        store.read_stream_batched(STREAM, from, BATCH, &mut |events, _| {
-            events.iter().for_each(|event| note(&mut named, event));
-            last = events.last().map_or(last, |event| event.revision);
-            Ok(())
-        })?;
+        last = note_from(store, &mut named, from)?.unwrap_or(last);
         let listening = match about.is_empty() {
             true => BTreeMap::new(),
-            false => read_listening(store, STREAM, &named, clone_is_gone)?,
+            false => {
+                let chosen = read_chosen(store, STREAM)?;
+                read_listening(store, STREAM, &named, &chosen, clone_is_gone)?
+            }
         };
         let (id, event) = sent(text, about, &named, &listening);
         let landed = store.append(STREAM, ExpectedRevision::after(last), &[event]);
@@ -56,6 +55,37 @@ pub fn say(store: &dyn EventStore, text: &str, about: &BTreeSet<Label>) -> Resul
             Err(e) => return Err(e),
         }
     }
+}
+
+/// Who has recorded on the project, each clone beside the name its orchestrator carries, read as [`say`]
+/// reads it.
+pub(crate) fn who_recorded(store: &dyn EventStore) -> Result<Named, Error> {
+    let (mut named, from) = named_by_the_newest(store)?;
+    note_from(store, &mut named, from)?;
+    Ok(named)
+}
+
+/// Who had recorded by the newest message, and its revision; nobody and the record's start where none
+/// says so.
+fn named_by_the_newest(store: &dyn EventStore) -> Result<(Named, Revision), Error> {
+    let since = newest(store)?.and_then(|last| Some((last.named?, last.revision)));
+    Ok(since.unwrap_or((Named::new(), 0)))
+}
+
+/// [`note`] in `named` each record from the revision `from` on: the last one's revision, `None` where
+/// there is none.
+fn note_from(
+    store: &dyn EventStore,
+    named: &mut Named,
+    from: Revision,
+) -> Result<Option<Revision>, Error> {
+    let mut last = None;
+    store.read_stream_batched(STREAM, from, BATCH, &mut |events, _| {
+        events.iter().for_each(|event| note(named, event));
+        last = events.last().map(|event| event.revision).or(last);
+        Ok(())
+    })?;
+    Ok(last)
 }
 
 /// The newest message on the project's record.
@@ -214,7 +244,9 @@ mod tests {
     use super::*;
     use crate::eventstore::namespace::Namespaced;
     use crate::eventstore::sqlite::Store;
+    use crate::listening_store::{listen, stop};
     use crate::test_support::{CountedRead, ReadCountingStore};
+    use rigger_domain::labels::Listens;
     use rigger_domain::run::stamp::{Stamp, META_ORCHESTRATOR};
 
     fn memory() -> Store {
@@ -357,8 +389,9 @@ mod tests {
         };
         assert_eq!(hears("run:r-1"), [""; 0]);
         let counted = ReadCountingStore::new(&backend);
-        // The two reads that find the newest message, that of the record, then that of the runs' starts.
-        counted.after_call(3, |inner| append(inner, started()));
+        // The two reads that find the newest message, that of the record and that of what each clone
+        // chose, then that of the runs' starts.
+        counted.after_call(4, |inner| append(inner, started()));
         super::say(&of(&counted, "a"), "hi", &about("run:r-1")).unwrap();
         let sent = newest(&of(&backend, "a")).unwrap().unwrap();
         assert_eq!(sent.to, [clone("b")].into());
@@ -375,6 +408,33 @@ mod tests {
             append(&backend, as_console("UnitIntegrated", &landed));
         }
         assert_eq!(hears("spec:7"), [""; 0], "the run is done");
+    }
+
+    /// A CHOICE MADE WHILE A MESSAGE IS SENT (spec 223): a clone that chooses a label once the send has read
+    /// what each chose is given the message, and one that ends its choice then is not. A label
+    /// chosen twice is chosen once.
+    #[test]
+    fn a_choice_made_or_ended_while_a_message_is_sent_counts() {
+        let backend = memory();
+        for name in ["a", "b", "c"] {
+            records(&backend, name);
+        }
+        let label: Label = "topic:x".parse().unwrap();
+        listen(&of(&backend, "b"), &clone("b"), &label).unwrap();
+        let counted = ReadCountingStore::new(&backend);
+        // The look for the newest message, that of the record, then that of what each clone chose.
+        counted.after_call(2, |inner| {
+            let (b, c) = (clone("b"), clone("c"));
+            assert!(listen(&of(inner, "c"), &c, &label).unwrap());
+            assert!(!listen(&of(inner, "c"), &c, &label).unwrap());
+            let (had, left) = stop(&of(inner, "b"), &b, &label).unwrap();
+            let given = BTreeSet::from(["to:b".parse().unwrap()]);
+            let chosen = BTreeSet::new();
+            assert_eq!((had, left), (true, Listens { chosen, given }));
+        });
+        super::say(&of(&counted, "a"), "hi", &[label.clone()].into()).unwrap();
+        let sent = newest(&of(&backend, "a")).unwrap().unwrap();
+        assert_eq!(sent.to, [clone("c")].into());
     }
 
     /// ONCE, AND FOR WHAT IS NEW: a take answers what was sent to the clone since its last one, in

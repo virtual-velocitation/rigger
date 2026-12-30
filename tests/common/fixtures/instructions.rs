@@ -611,8 +611,10 @@ moving until it is done.\n\
 \x20 report is a lead, not a state.\n\
 - Other clones of this project have orchestrators of their own. `rigger say \"<text>\"` tells them\n\
 \x20 all something, and with `--about <label>` those it concerns alone, as `to:<name>` does the one\n\
-\x20 of that name. What they say reaches this session before a tool call. Keep `rigger watch` running\n\
-\x20 while you hold the seat: it prints each message as it comes.\n\
+\x20 of that name. What they say reaches this session before a tool call, where it is about something\n\
+\x20 this clone listens to or about nothing in particular; `rigger listen` shows what that is, and\n\
+\x20 `rigger listen <label>` adds to it. Keep `rigger watch` running while you hold the seat: it prints\n\
+\x20 each message as it comes.\n\
 - A session started from a brief follows that brief, not this seat.\n";
 
 /// The in-force line `rigger prime` prints over [`shadowing_operator_layer`].

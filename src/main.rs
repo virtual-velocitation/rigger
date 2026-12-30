@@ -58,6 +58,7 @@ const SUBCOMMANDS: &[&str] = &[
     "peers",
     "owed",
     "say",
+    "listen",
     "reset",
     "critique",
     "validate",
@@ -167,6 +168,7 @@ fn main() {
         "peers" => cmd_peers(&args[2..]),
         "owed" => cmd_owed(),
         "say" => cmd_say(&args[2..]),
+        "listen" => cmd_listen(&args[2..]),
         "reset" => cmd_reset(&args[2..]),
         "critique" => cmd_critique(&args[2..]),
         "validate" => cmd_validate(&args[2..]),
@@ -345,15 +347,25 @@ given once for each label, it is for those of them alone\n                      
 that listen to one of the labels: to:<orchestrator>,\n                              \
 run:<id>, spec:<number>, file:<path>, topic:<path> or\n                              \
 tag:<word>. A clone listens to its orchestrator's name,\n                              \
-its live run, that run's spec and the files its pieces at\n                              \
-work name. A session of a clone it is for, set up by\n                              \
-`rigger setup`, is given it once, at its next tool call,\n                              \
-and a running `rigger watch` there prints it. An agent of\n                              \
-a run sends none\n            \
+its live run, that run's spec, the files its pieces at\n                              \
+work name and each label it chose (`rigger listen`). A\n                              \
+session of a clone it is for, set up by `rigger setup`,\n                              \
+is given it once, at its next tool call, and a running\n                              \
+`rigger watch` there prints it. An agent of a run sends\n                              \
+none\n            \
 [--read [--json]]         instead print what the others said that no session\n                              \
 of this clone was given yet, and mark it given: how a\n                              \
 session whose host runs no `rigger hook tell` gets it.\n                              \
 --json prints each message whole\n  \
+rigger listen [<label>]     have this clone listen to <label>, as `rigger say` takes\n                              \
+one, from now on, in every session: it is given each\n                              \
+message about it, and for topic:<path> each about a topic\n                              \
+under it. With no label, print what this clone chose,\n                              \
+what its work has it listen to, and every label a message\n                              \
+or a listening has named with the orchestrators that\n                              \
+chose it. An agent of a run listens to nothing of its own\n            \
+[--stop <label>]          instead end what this clone chose by that very label,\n                              \
+and say what still covers it; refused for any other\n  \
 rigger reset --runs         drop every superseded / dead run's decisions and\n                              \
 findings from the context graph, keeping every lesson and\n                              \
 those of each clone's newest run. Sheds dead-run\n                              \

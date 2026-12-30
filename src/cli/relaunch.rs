@@ -539,8 +539,8 @@ pub(crate) fn status_read_by_a_person(args: &[String]) -> bool {
 /// Whether this invocation runs inside a run: any of a run's spawn (`SPAWN_ENV`), a gate's store
 /// fence (`STORE_FENCE_ENV`), a gate's channel (`GATE_SOCKET_ENV`) or the clone a session was handed
 /// (`CLONE_ENV`) is set. A relaunch checks nothing there, `rigger say` sends and gives no message,
-/// `rigger prime` prints no count of what is owed and neither reads nor prints
-/// the seat, and what a session's keeper left running is neither printed nor removed
+/// `rigger listen` neither chooses nor prints anything, `rigger prime` prints no count of what is owed
+/// and neither reads nor prints the seat, and what a session's keeper left running is neither printed nor removed
 /// ([`left_running_lines`]).
 pub(crate) fn inside_a_run() -> bool {
     [

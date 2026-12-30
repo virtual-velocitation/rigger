@@ -45,7 +45,7 @@ fn asked(args: &[String]) -> Result<Asked<'_>, String> {
 }
 
 /// Why `arg` is refused.
-fn unknown(arg: &str) -> String {
+pub(super) fn unknown(arg: &str) -> String {
     format!("unknown argument {arg:?}")
 }
 

@@ -930,18 +930,21 @@ recorded since it began, once (`telling::due`), and records on the log which ses
 What the orchestrators of a project's clones say to each other goes the same way. `rigger say`
 appends a `DecisionMade` in the group `messages`, naming every clone that had recorded by then
 (`messages::sent`), and `messages::Message::is_for` alone decides which clones it is given to. One
-sent with labels (`labels::Label`, `--about`) also names the clones that listened to one of them as it
-landed, and is given to those alone. What a clone listens to is read at the send
-(`run::read::read_listening`): the name its orchestrator last recorded under, its live run, that run's
-spec and the files the criteria of its started, unlanded pieces name. `Label::meets` is the one rule
-of what meets what, and the labels open the record's summary, so whatever lists it shows them. The
-same hook in an orchestrator's own session, or `rigger say --read` under a host that runs no hook,
-takes what the clone was not given yet (`message_store::take`), and `rigger watch` prints each as it
-arrives. Each look reads the group from the last message it read (`EventStore::read_group`), never
-the log; where that message no longer stands at its place, the record was put back to an earlier
-copy and the group is read from its start. What a clone was given is kept in its own `progress.db`,
-by the messages' ids, so no record says who heard a message, and a clone that changes its record or
-whose record is put back is given none twice.
+sent with labels (`labels::Label`, `--about`) also names the clones that listened to one of them as
+it landed, and is given to those alone. What a clone listens to is read at the send
+(`run::read::read_listening`): the name its orchestrator last recorded under, its live run, that
+run's spec and the files the criteria of its started, unlanded pieces name, and each label it chose
+with `rigger listen`. A choice and its end are each a `DecisionMade` in the group `listening`
+(`listening::choice`), folded by `listening::chosen`, which `rigger peers` and `rigger prime` leave
+out. `labels::Listens` keeps what a clone chose apart from what its work gives it. `Label::meets` is
+the one rule of what meets what, and the labels open the record's summary, so whatever lists it
+shows them. The same hook in an orchestrator's own session, or `rigger say --read` under a host that
+runs no hook, takes what the clone was not given yet (`message_store::take`), and `rigger watch`
+prints each as it arrives. Each look reads the group from the last message it read
+(`EventStore::read_group`), never the log; where that message no longer stands at its place, the
+record was put back to an earlier copy and the group is read from its start. What a clone was given
+is kept in its own `progress.db`, by the messages' ids, so no record says who heard a message, and a
+clone that changes its record or whose record is put back is given none twice.
 
 ### 5.7 Grounding: structural, and pulled rather than pushed
 
