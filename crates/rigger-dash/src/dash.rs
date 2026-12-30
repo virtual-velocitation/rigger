@@ -114,8 +114,7 @@ const STATE_PLACEHOLDER: &str = "__RIGGER_STATE__";
 const CONSOLE_CORE_WASM: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/console_core.wasm"));
 
 /// The frame of the Mission Control page (spec 94 criterion 1, THE PAGE), embedded like
-/// [`PAGE_TEMPLATE`] but served at a different route (`/console`, not `/` - the old page keeps
-/// `/` until spec 98 retires it): the header, tabs, dock, time slider and palette, and what a
+/// [`PAGE_TEMPLATE`] and served at `/`, `/index.html` and `/console` (spec 307): the header, tabs, dock, time slider and palette, and what a
 /// view may use of them. The views stand where it says [`CONSOLE_VIEWS_PLACEHOLDER`].
 const CONSOLE_PAGE: &str = include_str!("console.html");
 
@@ -4863,8 +4862,8 @@ fn report_error(
 /// concurrency, and a serial loop keeps the sqlite reads and the whole server free of any
 /// async runtime. Only the `/api/*` paths consult a provider; the pages and the
 /// method/not-found guards need no store read, so a page still serves before a run has
-/// created the store. The header of the console's page (`/console`) names `project`, the name of
-/// the dash's own project's folder.
+/// created the store. The header of the console's page (`/`, `/index.html` and `/console`) names
+/// `project`, the name of the dash's own project's folder.
 ///
 /// The ATTACH flow (spec 50, criterion 3) rides the SAME per-request providers: a request
 /// carrying `?instance=<id>` is served against THAT registered instance's stores (the
@@ -5392,15 +5391,15 @@ where
                         Err(e) => Response::store_unread(&e),
                     }
                 }
-            } else if method == "GET" && path == "/console" {
-                // THE PAGE (spec 94 criterion 1): the Mission Control shell, served at `/console` -
-                // NOT `/`, which the old dashboard keeps until spec 98 retires it and moves the
-                // console there. Answered here alone, since its header names this dash's project
-                // (spec 308), which the router is not told.
+            } else if method == "GET" && matches!(path, "/" | "/index.html" | "/console") {
+                // THE PAGE (spec 94 criterion 1): the Mission Control shell, at the dashboard's own
+                // address as at `/console` (spec 307). Answered here alone, since its header names
+                // this dash's project (spec 308), which the router is not told; a query naming
+                // another project is not read.
                 Response::rendered(200, HTML_CONTENT_TYPE, console_page(project))
             } else {
-                // The old page, the console's assets, 404, and the 405 read-only guard need no
-                // projection input.
+                // The console's assets, 404, and the 405 read-only guard need no projection
+                // input.
                 route(
                     &method,
                     &target,

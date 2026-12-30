@@ -1,9 +1,10 @@
 //! Periphery (contract / API / integration) test for spec 94 criterion 1, THE PAGE IS
-//! THE MOCK'S SHELL: the `/console` page and the `/console/fonts/*` assets, driven over
-//! a REAL socket - the same real-wire gap `tests/dash_console_wasm_route_periphery.rs`
-//! already closes for the sibling static `/console/core.wasm` route (this file mirrors
-//! its harness verbatim; see that file's own doc comment for why an in-process
-//! `route(...)` call, which `crates/rigger-dash/src/dash.rs`'s own unit tests already use, is not enough on
+//! THE MOCK'S SHELL: the `/console` page, answered at `/` and `/index.html` too (spec 307),
+//! and the `/console/fonts/*` assets, driven over a REAL socket - the same real-wire gap
+//! `tests/dash_console_wasm_route_periphery.rs` already closes for the sibling static
+//! `/console/core.wasm` route (this file mirrors its harness verbatim; see that file's own doc
+//! comment for why an in-process `route(...)` call, which `crates/rigger-dash/src/dash.rs`'s
+//! own unit tests already use, is not enough on
 //! its own for a binary/near-binary payload: `Content-Length` must name the actual wire
 //! byte count, and a woff2 body must survive a raw socket read byte-for-byte).
 //!
