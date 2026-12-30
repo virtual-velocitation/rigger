@@ -63,18 +63,20 @@ and it hands over what the first makes. The third is drawn in the frame alone an
 - [ ] A run on record is made into one file, and the making says how large the file is. Opened
   from a folder with no server and no network, the file shows that run as its page showed it on
   the day of saving: its account, its story and its feed, every line of the feed with its whole
-  words. Every view says it is a saved copy, of which project, saved when. The project is named
-  by the name of its folder alone: where it is on disk is not in the file. Ages are fixed at the
-  time of saving, and the file says what kinds of content it holds and that nobody checked it
-  for secrets. A view that needs the dashboard says so in a sentence, and so does every command
-  that would act. An address inside the file opens there, as on the page. One that names what
+  words. Every view says it is a saved copy, of which project, saved when. Where the copy names
+  its project it gives the name of its folder alone, not where it is on disk; a record's words
+  that hold a path keep it, as the first constraint says. Ages are fixed at the time of saving,
+  and the file says what kinds of content it holds and that nobody checked it for secrets. A
+  view that needs the dashboard says so in a sentence, and so does every command that would
+  act. An address inside the file opens there, as on the page. One that names what
   the file does not hold (another run, a part of the code, a record) names it and says "not in
   this copy".
 - [ ] Nothing about saving is drawn until the owner asks: with a run open, the palette offers
   to save that run. Asking tells the owner, before any file is handed over, how large the file
   is and what kinds of content it holds (the run's account, its story and its feed with the
   whole words of every line), "nobody has checked this for secrets", and "the words of every
-  record are saved as recorded, with nothing masked". The owner accepts or cancels. Accepting
+  record are saved as recorded, with nothing masked", and that those words can hold paths on
+  this machine. The owner accepts or cancels. Accepting
   gives the one file the first criterion makes, named for the run and the day; cancelling gives
   nothing. With no run open, choosing to save says a run must be open.
 - [ ] On the page, an address that names no view the page has says so with the name it gave,
