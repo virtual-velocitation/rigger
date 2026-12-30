@@ -10,10 +10,12 @@ use runscope::{superseded_edge_boundary, superseded_graph_nodes};
 /// is handed off before any mode below is read. Each mode sheds a DIFFERENT pile, so they name
 /// themselves explicitly and compose in one invocation.
 ///
-///   - `--runs` (spec 21, unit 2) prunes the CONTEXT GRAPH, and with no driver alive first moves
-///     the ended runs' episodes from the EVENT LOG to the archive beside it (spec 143) and
+///   - `--runs` (spec 21, unit 2) prunes the CONTEXT GRAPH. First, with no driver of this clone
+///     alive, it closes the units of the clone's own run landed by hand and
 ///     deletes every item whose last run is done on the base that run recorded, with its clean,
-///     unheld tree, naming each item it keeps and why (spec 163); it also judges each
+///     unheld tree, naming each item it keeps and why (spec 163), and with no driver of any clone on
+///     the record alive it moves the ended runs' episodes from the EVENT LOG to the archive beside
+///     it (spec 143), naming each other clone it waits on (spec 224); the reap also judges each
 ///     `rigger-item-` directory under the scratch root that no item names, removing one at which
 ///     git lists no tree of this repository and that holds no `.git`, no file and no process,
 ///     and naming each other with what this repository's git reports there, leaving it for the
@@ -681,7 +683,7 @@ fn reclamation_lines(
 ///   - `driver_registrations`: entries in the machine-global instance registry (spec 50) for THIS
 ///     project's exact store, of the clones the caller asks after ([`DriversOf`]), whose DRIVER
 ///     heartbeat is younger than
-///     [`rigger::registry::DEFAULT_IDLE_MS`] ([`live_driver_registrations`]): a `rigger run`
+///     [`rigger::registry::DEFAULT_IDLE_MS`] ([`driving_clones`]): a `rigger run`
 ///     (which holds `step.lock` too) elsewhere on this machine. A courier's discovery refresh is
 ///     not one.
 ///
@@ -800,11 +802,15 @@ fn refuse_derived_reset_if_live(
     })
 }
 
-/// Whose driver registrations a live-writer probe counts, where several clones share a record.
-#[derive(Clone, Copy, PartialEq, Eq)]
+/// Whose driver registrations a caller asks after ([`driving_clones`]), where several clones share a
+/// record.
+#[derive(Clone, Copy)]
 pub(super) enum DriversOf {
-    /// This clone's alone: what the caller writes is this clone's own, as its `graph.db` is.
+    /// This clone's alone: what the caller writes is this clone's own, as its `graph.db`, its items
+    /// and the units of its own run are.
     ThisClone,
+    /// Every clone's but this one's: whose runs the record waits on once this clone is idle.
+    OtherClones,
     /// Every clone's: what the caller deletes from, rewrites or moves is the record itself.
     EveryClone,
 }
@@ -861,8 +867,9 @@ pub(super) fn refuse_if_live(
 
 /// The three facts [`live_writer_reasons`] composes, gathered once so every consumer reads the
 /// same liveness: the refusals of `reset --derived` ([`refuse_derived_reset_if_live`]) and of
-/// `rigger setup` and `reset --onto` ([`refuse_if_live`]), and `reset --runs`'s dead-driver test, which both its close
-/// ([`close_landed_units`]) and its episode move ([`episode_move_refusal`]) pass on.
+/// `rigger setup` and `reset --onto` ([`refuse_if_live`]), and `reset --runs`'s dead-driver test, which its close
+/// ([`close_landed_units`]) and its reap ([`reap_project_items`]) pass on, and its episode move
+/// ([`episode_move_refusal`]) where no other clone's driver is alive either.
 struct LiveWriterFacts {
     step_lock_held: bool,
     live_spawns: Vec<rigger::liveness::LiveSpawn>,
@@ -878,15 +885,15 @@ impl LiveWriterFacts {
         )
     }
 
-    /// Every [`reasons`](Self::reasons) entry in one clause, joined by `; `: what the line of an
-    /// episode move held back by a driver names.
+    /// Every [`reasons`](Self::reasons) entry in one clause, joined by `; `: what the line of a
+    /// reap held back by a driver names.
     fn joined_reasons(&self) -> String {
         self.reasons().join("; ")
     }
 
     /// Nothing is driving the run: none of the facts that show a driver at work holds - the one
     /// definition [`refuse_if_live`] passes on and `reset --runs` closes
-    /// ([`close_landed_units`]) and moves episodes ([`episode_move_refusal`]) by. A non-terminal
+    /// ([`close_landed_units`]) and reaps ([`reap_project_items`]) by. A non-terminal
     /// unit, a spawn with no marker, or a spawn whose marker has outlived its bound (whether it
     /// has no result or only its liveness fault) is not a driver - it is exactly what a dead
     /// driver leaves behind.
@@ -962,55 +969,52 @@ fn live_writer_facts(
         std::time::UNIX_EPOCH + std::time::Duration::from_millis(env.now_ms),
     )?;
 
-    let driver_registrations = env
-        .registry_dir
-        .as_deref()
-        .map(|dir| {
-            let owner = loc.owner();
-            let expected = registry_store_identity(selection, loc, &owner);
-            let under = (drivers == DriversOf::ThisClone).then_some(owner.as_path());
-            live_driver_registrations(dir, &expected, under, env.now_ms)
-        })
-        .unwrap_or(0);
-
     Ok(LiveWriterProbe {
         facts: LiveWriterFacts {
             step_lock_held: step_lock.is_none(),
             live_spawns,
-            driver_registrations,
+            driver_registrations: driving_clones(loc, selection, env, drivers).len(),
         },
         step_lock,
     })
 }
 
-/// How many entries in the machine-global registry at `dir` record a live DRIVER of the store
-/// `expected` as of `now_ms` ([`rigger::registry::Instance::driver_live`]), of the clone at
-/// `under` alone where one is given: clones that share a record register the same store, each under
-/// its own root. A courier's discovery
+/// The root of each entry in `env`'s machine-global registry that records a live DRIVER of the store
+/// `selection` selects at `loc`, as of `env`'s one instant
+/// ([`rigger::registry::Instance::driver_live`]), of the clones `drivers` asks after: clones that
+/// share a record register the same store, each under its own root. Each root is as the filesystem
+/// resolves it, in path order; with no registry there is none. A courier's discovery
 /// re-stamp (`emit`, `result`, `progress`) is not one: it drives nothing, and counting it would
 /// read an operator's own courier, seconds before a reset, as the live driver that keeps the
 /// reset from closing a hand-landed unit. A courier entry still counts while it carries a fresh
 /// driver stamp, so a live driver's own agent never hides that driver.
-fn live_driver_registrations(
-    dir: &Path,
-    expected: &rigger::registry::StoreIdentity,
-    under: Option<&Path>,
-    now_ms: u64,
-) -> usize {
-    let under = under.map(canonical_or_spelled);
+fn driving_clones(
+    loc: &StoreLocation,
+    selection: &StoreSelection,
+    env: &ResetEnv,
+    drivers: DriversOf,
+) -> Vec<PathBuf> {
+    let Some(dir) = env.registry_dir.as_deref() else {
+        return Vec::new();
+    };
+    let expected = registry_store_identity(selection, loc, &loc.owner());
+    let this = canonical_or_spelled(&loc.owner());
+    let idle_ms = rigger::registry::DEFAULT_IDLE_MS;
     // `read_live_no_prune`, not `read_live`: this probe must never delete a foreign project's
     // registry entry as a side effect of checking THIS store for live writers (spec 62
     // criterion 5 round 4 - see `read_live_no_prune`'s doc).
-    rigger::registry::read_live_no_prune(dir, now_ms, rigger::registry::DEFAULT_IDLE_MS)
+    let mut roots: Vec<PathBuf> = rigger::registry::read_live_no_prune(dir, env.now_ms, idle_ms)
         .into_iter()
-        .filter(|inst| {
-            inst.store == *expected
-                && inst.driver_live(now_ms, rigger::registry::DEFAULT_IDLE_MS)
-                && under
-                    .as_ref()
-                    .is_none_or(|root| canonical_or_spelled(Path::new(&inst.root)) == *root)
+        .filter(|inst| inst.store == expected && inst.driver_live(env.now_ms, idle_ms))
+        .map(|inst| canonical_or_spelled(Path::new(&inst.root)))
+        .filter(|root| match drivers {
+            DriversOf::ThisClone => *root == this,
+            DriversOf::OtherClones => *root != this,
+            DriversOf::EveryClone => true,
         })
-        .count()
+        .collect();
+    roots.sort();
+    roots
 }
 
 /// `rigger reset --runs` (spec 21, unit 2) - drop the decisions and findings of every
@@ -1019,16 +1023,21 @@ fn live_driver_registrations(
 /// without deleting the whole store: this prune DELETES NO EVENT - only the graph the grounder
 /// reads is pruned (there is no way to shed the noise today short of wiping `graph.db` wholesale).
 ///
+/// WHAT WAITS ON WHOM (spec 224): what is this clone's own - its run's hand-landed units, its items
+/// and their trees - waits on this clone's drivers and spawns alone; the episode move rewrites the
+/// record every clone on it shares, so it waits on every clone's driver.
+///
 /// THE EPISODE MOVE (spec 143), before the prune and while the probe's step lock is held: with no
-/// driver alive and an embedded log, every episodic row of the runs that ended
+/// driver of any clone alive and an embedded log, every episodic row of the runs that ended
 /// ([`runscope::live::ended_rows`]: all but the newest of each clone that still stands, by the run
 /// each row names) moves to the archive beside the log and the log's file gives back the space they held
 /// ([`move_episodes`]); every lesson, decision and finding, and every row of a live run, whichever
-/// clone started it, stay in the log. A live run, or a server-backed log, moves nothing and
-/// says why ([`episode_move_refusal`]), and the prune goes on either way.
+/// clone started it, stay in the log. A driver alive, or a server-backed log, moves nothing and
+/// says why, naming each other clone whose driver is alive ([`episode_move_refusal`]), and the prune
+/// goes on either way.
 ///
 /// THE REAP (spec 163), after the close and before the move, under the same lock: with no driver
-/// alive, it deletes an item whose last run is done on the base that run recorded, with its clean,
+/// of this clone alive, it deletes an item whose last run is done on the base that run recorded, with its clean,
 /// unheld tree and any file git ignores in it, and names each item it keeps and why; it also
 /// judges each `rigger-item-` directory under the scratch root that no item names, removing one
 /// at which git lists no tree of this repository and that holds no `.git`, no file and no
@@ -1089,9 +1098,9 @@ fn reset_runs(loc: &StoreLocation, selection: &StoreSelection, env: &ResetEnv) -
 
         let graph = open_graph(loc, &loc.identity()?, selection, "reset --runs")?;
         // The probe's step lock is held until the close, the reap and the episode move return, so
-        // no `rigger run` starts against a run this reset is closing, an item it is deleting or a
-        // log it is moving rows of; the graph prune below takes no part in it.
-        let probe = live_writer_facts(loc, selection, env, &events, DriversOf::EveryClone)?;
+        // no `rigger run` of this clone starts against a run this reset is closing, an item it is
+        // deleting or a log it is moving rows of; the graph prune below takes no part in it.
+        let probe = live_writer_facts(loc, selection, env, &events, DriversOf::ThisClone)?;
         // A driver holding the step lock may be the relaunched one still writing its output.
         if !probe.facts.step_lock_held && relaunch::forget_driver_output(&loc.dir)? {
             println!(
@@ -1101,7 +1110,8 @@ fn reset_runs(loc: &StoreLocation, selection: &StoreSelection, env: &ResetEnv) -
         }
         close_landed_units(loc, store, &graph, &events, &probe.facts)?;
         reap_project_items(loc, store, env, &probe.facts)?;
-        let moved = match episode_move_refusal(selection, &probe.facts) {
+        let others = driving_clones(loc, selection, env, DriversOf::OtherClones);
+        let moved = match episode_move_refusal(selection, &probe.facts, &others) {
             Some(refusal) => vec![refusal],
             None => match runscope::live::ended_rows(&events, clone_is_gone) {
                 Some(ended) => move_episodes(loc, &ended)?,
@@ -1139,19 +1149,33 @@ fn reset_runs(loc: &StoreLocation, selection: &StoreSelection, env: &ResetEnv) -
 }
 
 /// Why `reset --runs` moves no episode row, or `None` when it may: a server-backed log keeps its
-/// episodes, since the move removes rows of the embedded store's file, and with that store a run
-/// some fact of [`LiveWriterFacts`] shows live keeps them, named by each fact that holds.
-fn episode_move_refusal(selection: &StoreSelection, facts: &LiveWriterFacts) -> Option<String> {
+/// episodes, since the move removes rows of the embedded store's file, and with that store a run of
+/// this clone that some fact of [`LiveWriterFacts`] shows live keeps them, named by each fact that
+/// holds, and so does the driver of each of the `others`, the clones it names by their roots.
+fn episode_move_refusal(
+    selection: &StoreSelection,
+    facts: &LiveWriterFacts,
+    others: &[PathBuf],
+) -> Option<String> {
     if let StoreSelection::Server(_) = selection {
         return Some(format!(
             "reset --runs: the episode move removes rows of the event log, a mechanic of the \
              embedded {RIGGER_DIR}/events.db store, so this server-backed log keeps its episodes"
         ));
     }
-    (!facts.driver_dead()).then(|| {
+    let mut reasons = facts.reasons();
+    reasons.extend(others.iter().map(|clone| {
+        format!(
+            "a `rigger run` of another clone, {}, may be advancing its run on this record: its \
+             driver registration heartbeat within the last {}s",
+            clone.display(),
+            rigger::registry::DEFAULT_IDLE_MS / 1000,
+        )
+    }));
+    (!reasons.is_empty()).then(|| {
         format!(
             "reset --runs: moved no episode row, since a run is live: {}",
-            facts.joined_reasons()
+            reasons.join("; ")
         )
     })
 }
@@ -1207,8 +1231,8 @@ pub(crate) fn pruned_line(stats: &PruneStats) -> String {
 }
 
 /// Close the hand-landed units of this clone's own run ([`runscope::live::own_records`]), whichever run
-/// is the newest on the record: when nothing drives the run
-/// ([`LiveWriterFacts::driver_dead`]) and every spawn of the run has ended on a real result
+/// is the newest on the record and whichever other clone's driver is alive on it: when nothing
+/// drives this clone's run ([`LiveWriterFacts::driver_dead`]) and every spawn of the run has ended on a real result
 /// ([`rigger::liveness::unended_spawns`], the one authority the run teardown reads too), record
 /// the `UnitIntegrated` the conductor never minted for every unit whose branch work is landed on
 /// its run's item ([`conductor::current_run_item`], read by
@@ -1216,7 +1240,7 @@ pub(crate) fn pruned_line(stats: &PruneStats) -> String {
 /// otherwise stays "working" forever, because only the conductor mints that event and `rigger
 /// emit` refuses it. Appends only - no event is deleted or rewritten - and a live run is never
 /// touched. The reap [`reset_runs`] runs next re-reads the stream, so a unit this closes counts
-/// toward its run reading done there, and with no driver alive deletes an item whose last run is
+/// toward its run reading done there, and with no driver of this clone alive deletes an item whose last run is
 /// done on the base that run recorded, with its clean, unheld tree and any file git ignores in it,
 /// naming each item it keeps and why; it also judges each `rigger-item-` directory under the
 /// scratch root that no item names, removing one at which git lists no tree of this repository
@@ -1278,8 +1302,8 @@ fn close_landed_units(
     let lost = fold_loss_clause(&done.fold);
     for (unit, tip) in &landed {
         println!(
-            "reset --runs: closed unit {unit:?} of run {run_id}: no driver is alive and its \
-             branch tip {tip} is landed on {item}, so its UnitIntegrated is recorded \
+            "reset --runs: closed unit {unit:?} of run {run_id}: no driver of this clone is alive \
+             and its branch tip {tip} is landed on {item}, so its UnitIntegrated is recorded \
              (by operator){lost}"
         );
     }
@@ -1302,7 +1326,7 @@ fn landed_units(
 /// `reset --runs`' reap of this project's items ([`reap_items`]), printing each line as `reset
 /// --runs: <line>`. Its repository is the one the store's owning root lies in: with none it does
 /// nothing, since no item can exist, and git's refusal to read it is one line. It judges nothing
-/// while `facts` show a run live, nor where the owning root, its git top-level and the main
+/// while `facts` show this clone's run live, nor where the owning root, its git top-level and the main
 /// checkout are not one path (a store below its repository's top, or in a linked worktree), and
 /// then says one line why when an item exists. Otherwise it re-reads the whole run stream from
 /// `store`, so a unit [`close_landed_units`] just closed counts, and reaps over the main checkout

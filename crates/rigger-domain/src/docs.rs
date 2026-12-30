@@ -1191,13 +1191,16 @@ const EPISODE_MOVE_COST: &str = "The move needs about twice the moved rows' size
      names under WHAT IT COSTS TO RUN.";
 
 /// What `rigger reset --runs` does with a spec's item (spec 163) and with an item-tree directory
-/// no item names (spec 169), the sentence both skills say after the episode move's cost.
-const ITEM_REAP: &str = "With no driver alive, `rigger reset --runs` also deletes an item whose \
-     last run is done on the base that run recorded, with its clean, unheld tree and any file git \
+/// no item names (spec 169), and that of what it does another clone's driver holds back the episode
+/// move alone (spec 224): what both skills say after that move's cost.
+const ITEM_REAP: &str = "With no driver of this clone alive, `rigger reset --runs` also deletes \
+     an item whose last run is done on the base that run recorded, with its clean, unheld tree and any file git \
      ignores in it, and names each item it keeps and why; it also judges each `rigger-item-` \
      directory under the scratch root that no item names, removing one at which git lists no tree \
      of this repository and that holds no `.git`, no file and no process, and naming each other \
-     with what this repository's git reports there, leaving it for the operator.";
+     with what this repository's git reports there, leaving it for the operator. \
+     Another clone's driver on a shared local record holds back the episode move alone, and the \
+     reset names that clone.";
 
 /// Render the `rigger-reset-store` skill (spec 68, criterion 2): store hygiene for the
 /// four files under `.rigger/`, the episode archive among them (spec 143). `ctx` is accepted
@@ -1248,11 +1251,11 @@ fn render_reset_store_skill(_ctx: &DocsContext) -> String {
             &format!(
                 "- `rigger reset --runs` prunes dead-run rows and superseded edges out of \
              `graph.db`. It works over ANY event-store backend (the graph is always a local \
-             file); rerun it any time, especially before a large run. When no driver is alive \
-             (no `rigger run` holds the lock, no in-flight spawn's liveness \
-             marker is younger than its wall-clock bound, no driver registration for the store \
-             has a heartbeat inside the idle window) and every spawn of the run has ended on a \
-             real result, it also closes the units of this clone's own run whose branch work \
+             file); rerun it any time, especially before a large run. When no driver of \
+             this clone is alive (no `rigger run` holds the lock, no in-flight spawn's liveness \
+             marker is younger than its wall-clock bound, no driver registration of this clone's \
+             for the store has a heartbeat inside the idle window) and every spawn of the run \
+             has ended on a real result, it also closes the units of this clone's own run whose branch work \
              is already landed on its run's item: a unit landed by hand gets the `UnitIntegrated` only the \
              conductor mints, so `rigger status` stops reporting the finished run as working. \
              The item is checked out in its tree under the scratch root, which `git worktree \
@@ -1266,8 +1269,8 @@ fn render_reset_store_skill(_ctx: &DocsContext) -> String {
              fault has not ended - the run halts on it and a relaunched driver re-parks it - so \
              a dead run with a hung spawn stays open and the reset names it: record its real \
              result with `rigger result <id>`, then rerun `rigger reset --runs`. Every `rigger \
-             run` registers as the run's driver, so a hand-landed unit closes once the last \
-             run's stamp is older than the idle window; a courier's \
+             run` registers as the run's driver, so a hand-landed unit closes once the \
+             stamp of this clone's last run is older than the idle window; a courier's \
              (`emit`, `result`, `progress`) discovery refresh never counts as a driver, so your \
              own courier just before the reset never holds it back. It also removes the output a \
              relaunched driver left (`.rigger/driver.out`) once no driver holds the step lock. \

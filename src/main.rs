@@ -380,15 +380,16 @@ deletes no event. reset itself does write the log once,\n                       
 on a store still under the legacy basename namespace: the\n                              \
 one-time identity migration renames those streams and\n                              \
 records one DecisionMade before either mode prunes. When\n                              \
-no driver is alive and every spawn of the run has ended\n                              \
-on a real result, it also closes the units of this clone's\n                              \
-own run whose branch work is landed on its run's item,\n                              \
-appending the UnitIntegrated a hand landing never\n                              \
-recorded; a dead run's hung spawn (answered only by its\n                              \
-liveness fault) keeps them open and is named with its remedy,\n                              \
-`rigger result <id>`. The item is checked out in its tree\n                              \
-under the scratch root, which `git worktree list` names,\n                              \
-where a hand landing merges the unit without squashing\n                              \
+no driver of this clone is alive and every spawn of the\n                              \
+run has ended on a real result, it also closes the units\n                              \
+of this clone's own run whose branch work is landed on\n                              \
+its run's item, appending the UnitIntegrated a hand\n                              \
+landing never recorded; a dead run's hung spawn (answered\n                              \
+only by its liveness fault) keeps them open and is named\n                              \
+with its remedy, `rigger result <id>`. The item is\n                              \
+checked out in its tree under the scratch root, which\n                              \
+`git worktree list` names, where a hand landing merges\n                              \
+the unit without squashing\n                              \
 (`git -C <item tree> merge rigger/u/<unit-id>`). The\n                              \
 reset prints and removes what a session's keeper left\n                              \
 running (`.rigger/keeper.out`).\n                              \
@@ -398,11 +399,13 @@ newest of a clone that still stands, to\n                              \
 .rigger/episodes.db and reclaims the space they\n                              \
 held; rigger never deletes that file, so delete it,\n                              \
 with its -wal and -shm, once you no longer want those\n                              \
-runs' mechanics. With no driver alive, it also deletes\n                              \
-an item whose last run is done on the base that run\n                              \
-recorded, with its clean, unheld tree and any file git\n                              \
-ignores in it, and names each item it keeps and why; it\n                              \
-also judges each `rigger-item-` directory under the\n                              \
+runs' mechanics. Another clone's driver on a shared\n                              \
+local record holds back this move alone, and the reset\n                              \
+names that clone. With no driver of this clone alive, it\n                              \
+also deletes an item whose last run is done on the base\n                              \
+that run recorded, with its clean, unheld tree and any\n                              \
+file git ignores in it, and names each item it keeps and\n                              \
+why; it also judges each `rigger-item-` directory under the\n                              \
 scratch root that no item names, removing one at which\n                              \
 git lists no tree of this repository and that holds no\n                              \
 `.git`, no file and no process, and naming each other\n                              \
