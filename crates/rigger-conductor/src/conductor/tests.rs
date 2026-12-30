@@ -40995,7 +40995,7 @@ impl Grounder for NamesInTurn {
     }
 }
 
-/// `units` as stages of their own, each with a criterion and one gate, `ok`, all driven at once.
+/// `units` as stages of their own, each with a criterion and one gate, `ok`, driven one at a time.
 fn pieces_cfg(units: &[&str]) -> Config {
     let mut cfg = one_gated_stage_cfg(units[0]);
     let one = cfg.workflow.stages[units[0]].clone();
@@ -41004,7 +41004,7 @@ fn pieces_cfg(units: &[&str]) -> Config {
         coverage: name.to_string(),
         ..one.clone()
     }));
-    cfg.workflow.defaults.max_parallel_units = units.len() as u32;
+    cfg.workflow.defaults.max_parallel_units = 1;
     cfg
 }
 
@@ -41027,10 +41027,11 @@ fn their_piece_starts(store: &Store) {
         .unwrap();
 }
 
-/// Drive `cfg` as one process of the clone [`OURS`] over `store`: the run, and what it said of its looks for
-/// the runs it meets.
+/// Drive `cfg` in the checkout at `repo`, none where it is empty, as one process of the clone [`OURS`] over
+/// `store`: the run, and what it said of its looks for the runs it meets.
 fn drive_as_ours(
     cfg: &Config,
+    repo: &str,
     store: &dyn EventStore,
     grounder: &dyn Grounder,
     driver: &dyn AgentDriver,
@@ -41047,6 +41048,8 @@ fn drive_as_ours(
     let deps = Deps {
         grounder: Some(grounder),
         gates,
+        repo: repo.to_string(),
+        run_branch: branch_of(repo),
         log: &log,
         ..stub_deps(&store, driver, Vec::new())
     };
@@ -41075,15 +41078,19 @@ fn notices(store: &Store) -> Vec<String> {
 /// WHEREVER A PIECE'S FILES ARE RECORDED, ITS MEETING IS TOLD (spec 222): beside another clone's live run whose
 /// piece names `x.rs`, the driver of this one's says once that `u-a` meets it, whether the files of `u-a` were
 /// recorded before it started, for a piece that then pauses for a person among them, once it had, for a
-/// speculation group or by a later attempt that is the first to name that file; and not where none does.
+/// speculation group or by a later attempt that is the first to name that file; the same of `u-b`, which
+/// starts after `u-a` though the files of both were recorded before either did; and not where none names it.
 #[test]
 fn a_driver_tells_of_a_meeting_wherever_its_pieces_files_are_recorded() {
-    // (the case, the stage, the file each read of its criterion names, the gates that fail, the notices)
+    // (the case, the pieces, what each one's stage says, the file each read of a criterion names, the gates
+    // that fail, how many implementers it spawns, the notices)
     type Row<'a> = (
         &'a str,
+        &'a [&'a str],
         &'a dyn Fn(&mut Stage),
         &'a [&'static str],
         &'a [&'a str],
+        usize,
         &'a [&'a str],
     );
     let asks = |st: &mut Stage| st.partition = "by-blast-radius".into();
@@ -41094,40 +41101,67 @@ fn a_driver_tells_of_a_meeting_wherever_its_pieces_files_are_recorded() {
     let speculates = |st: &mut Stage| st.speculation_width = 2;
     let as_it_is = |_: &mut Stage| {};
     let met = &["ours/u-a theirs/u7"][..];
-    let rows: [Row; 6] = [
-        ("before it started", &asks, &["x.rs"], &[], met),
+    let one = &["u-a"][..];
+    let rows: [Row; 7] = [
+        ("before it started", one, &asks, &["x.rs"], &[], 1, met),
         (
             "before it started and paused",
+            one,
             &asks_and_pauses,
             &["x.rs"],
             &[],
+            0,
             met,
         ),
-        ("once it started", &as_it_is, &["x.rs"], &[], met),
-        ("for a speculation group", &speculates, &["x.rs"], &[], met),
+        (
+            "before two started, one after the other",
+            &["u-a", "u-b"],
+            &asks,
+            &["x.rs"],
+            &[],
+            2,
+            &["ours/u-a theirs/u7", "ours/u-b theirs/u7"],
+        ),
+        ("once it started", one, &as_it_is, &["x.rs"], &[], 1, met),
+        (
+            "for a speculation group",
+            one,
+            &speculates,
+            &["x.rs"],
+            &[],
+            2,
+            met,
+        ),
         (
             "by a later attempt",
+            one,
             &as_it_is,
             &["y.rs", "x.rs"],
             &["ok"],
+            3,
             met,
         ),
         (
             "another file by every attempt",
+            one,
             &as_it_is,
             &["y.rs"],
             &["ok"],
+            3,
             &[],
         ),
     ];
-    for (case, change, files, fail, told) in rows {
-        let mut cfg = pieces_cfg(&["u-a"]);
-        change(cfg.workflow.stages.get_mut("u-a").unwrap());
+    for (case, units, change, files, fail, spawns, told) in rows {
+        let repo = temp_git_project_with_commit();
+        let repo = repo.path().to_str().unwrap();
+        let mut cfg = pieces_cfg(units);
+        cfg.workflow.stages.values_mut().for_each(change);
         let store = Store::open(":memory:").unwrap();
         their_piece_starts(&store);
         let grounder = NamesInTurn(Mutex::new(files.to_vec()));
-        let gates = RecordingRunner::new(fail);
-        drive_as_ours(&cfg, &store, &grounder, &Stub::new(), &gates);
+        let (driver, gates) = (Stub::new(), RecordingRunner::new(fail));
+        drive_as_ours(&cfg, repo, &store, &grounder, &driver, &gates);
+        assert_eq!(driver.spawn_ids().len(), spawns, "{case}: spawns");
         assert_eq!(notices(&store), told, "{case}");
     }
 }
@@ -41137,7 +41171,8 @@ fn a_driver_tells_of_a_meeting_wherever_its_pieces_files_are_recorded() {
 /// tells of each piece's meeting, at the cost of one look however many pieces it re-enters.
 #[test]
 fn a_resumed_run_tells_of_a_meeting_no_process_looked_for_and_looks_once() {
-    let cfg = pieces_cfg(&["u-a", "u-b", "u-c"]);
+    let mut cfg = pieces_cfg(&["u-a", "u-b", "u-c"]);
+    cfg.workflow.defaults.max_parallel_units = 3;
     let grounder = NamesInTurn(Mutex::new(vec!["x.rs"]));
     let store = Store::open(":memory:").unwrap();
     let driver = Stub {
@@ -41148,7 +41183,7 @@ fn a_resumed_run_tells_of_a_meeting_no_process_looked_for_and_looks_once() {
     };
     let drive = |store: &dyn EventStore| {
         let gates = RecordingRunner::new(&[]);
-        drive_as_ours(&cfg, store, &grounder, &driver, &gates).0
+        drive_as_ours(&cfg, "", store, &grounder, &driver, &gates).0
     };
     drive(&store);
     their_piece_starts(&store);
@@ -41195,7 +41230,7 @@ fn a_look_that_fails_is_said_and_made_again_and_the_piece_lands() {
     };
     let driver = Stub::new();
     let gates = RecordingRunner::new(&[]);
-    let (run, said) = drive_as_ours(&cfg, &failing, &grounder, &driver, &gates);
+    let (run, said) = drive_as_ours(&cfg, "", &failing, &grounder, &driver, &gates);
     assert_eq!(run.units["u-a"].status, ledger::Status::Integrated);
     let failed =
         "rigger: could not look for the live runs whose pieces name a file a piece of this one \
