@@ -74,6 +74,30 @@ fn the_served_console_route_returns_the_shell_page_with_correct_headers_over_a_r
     );
 }
 
+rigger::test_cases! {
+    /// Spec 307: the dashboard's address opens the console. Each address answers what `/console`
+    /// answers, head and body byte for byte, one naming another project included.
+    the_root_address_answers_the_console: assert_answers_the_console("/");
+    the_index_address_answers_the_console: assert_answers_the_console("/index.html");
+    an_address_naming_another_project_answers_the_console:
+        assert_answers_the_console("/?instance=another-project");
+}
+
+fn assert_answers_the_console(target: &str) {
+    let console = get_raw("/console");
+    let (headers, _) = split_response(&console);
+    assert_eq!(
+        header_value(headers, "X-Rigger-Dash"),
+        Some(env!("CARGO_PKG_VERSION")),
+        "{headers}"
+    );
+    assert_eq!(
+        String::from_utf8_lossy(&get_raw(target)),
+        String::from_utf8_lossy(&console),
+        "{target}"
+    );
+}
+
 #[test]
 fn the_served_font_route_returns_a_real_woff2_asset_with_correct_binary_headers() {
     served_binary_asset(

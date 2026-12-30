@@ -1,6 +1,6 @@
 //! Periphery (integration) test for the dash's UNIFIED-KG detail panel (spec 30, criterion c5): the
 //! read-only `GET /api/graph?seed=&depth=&tier=` route returns the SEEDED NEIGHBORHOOD of a selected
-//! node (nodes + TIER-TAGGED edges) as self-contained JSON, and the served page is wired so selecting
+//! node (nodes + TIER-TAGGED edges) as self-contained JSON, and the page's script is wired so selecting
 //! a tree node (or a graph node) SETS that seed - there is no hand-seeding. This criterion OWNS the
 //! graph route and select-to-seed.
 //!
@@ -9,8 +9,8 @@
 //! unit tests in `dash.rs` call the pure `route`/`neighborhood` IN-PROCESS: they are structurally
 //! blind to the serve path (the `route` dispatch of `GET /api/graph` and the HTTP framing the socket
 //! delivers). This layer proves the SERVED route - the bytes a client receives from the public
-//! `serve` entrypoint - carries the c5 seeded neighborhood end-to-end, and that the served root page
-//! ships the KG panel + the select-to-seed wiring the browser runs.
+//! `serve` entrypoint - carries the c5 seeded neighborhood end-to-end. The page-script drivers run the
+//! select-to-seed wiring under node.
 //!
 //! The member-rule test (spec 119) reads the same `route` dispatch in-process through the shared
 //! `served_json`, since what it proves is which nodes the seed and card routes answer with, the
@@ -144,91 +144,6 @@ fn the_served_graph_route_returns_a_tier_tagged_seeded_neighborhood() {
     );
 }
 
-/// The body of `GET /` over the real serve socket, asserted to be a 200 HTML page.
-fn served_root_page() -> String {
-    let resp = fetch_served("/", &fixture_graph());
-    assert!(
-        resp.starts_with("HTTP/1.1 200 OK") && resp.contains("text/html"),
-        "GET / returns a 200 HTML page over the real serve socket:\n{resp}"
-    );
-    body_of(&resp).to_string()
-}
-
-/// The served page's `render()` never touches `el("kgpanel")`, so an operator's selection in the
-/// KG panel survives the live poll.
-fn assert_render_never_touches_the_kg_panel(page: &str) {
-    let r = page
-        .find("function render(state)")
-        .expect("the served page carries render()");
-    let render_end = page[r..]
-        .find("\n// The run-tree spine")
-        .map(|i| r + i)
-        .expect("render() ends before the tree helpers");
-    assert!(
-        !page[r..render_end].contains("kgpanel"),
-        "render() must NOT touch the KG panel, so a selection survives the live poll"
-    );
-}
-
-/// [`served_root_page`], asserted to carry every needle of each `(needles, why)` group.
-fn served_root_page_carrying(groups: &[(&[&str], &str)]) -> String {
-    let page = served_root_page();
-    for (needles, why) in groups {
-        assert!(needles.iter().all(|n| page.contains(n)), "{why}");
-    }
-    page
-}
-
-/// The SERVED root page ships the unified-KG detail PANEL and the SELECT-TO-SEED wiring c5 owns: the
-/// `kgpanel` render region, the read-only `GET /api/graph?seed=` fetch keyed on the selected node,
-/// the `data-seed` handle the tree nodes carry, and the single delegated listener that maps a click
-/// on a `data-seed` node to `seedGraph`. Structural, but bound to the c5 mechanism so a `<details>`
-/// or `fetch` some OTHER panel emits cannot satisfy it.
-#[test]
-fn the_served_root_page_ships_the_kg_panel_and_select_to_seed_wiring() {
-    let page = &served_root_page();
-
-    // The KG detail panel ships as its own render region.
-    assert!(
-        page.contains("id=\"kgpanel\""),
-        "the served page must carry the KG detail panel region (id=kgpanel)"
-    );
-    // Select-to-seed fetches the read-only route, keyed on the selected node (encodeURIComponent'd).
-    assert!(
-        page.contains("/api/graph?seed=") && page.contains("encodeURIComponent(seed)"),
-        "the served page must fetch /api/graph for the selected, url-encoded seed"
-    );
-    // The tree nodes carry the data-seed select handle, and the delegated listener drives seedGraph.
-    assert!(
-        page.contains("data-seed=") && page.contains("seedGraph("),
-        "the served page must wire select-to-seed via a data-seed handle -> seedGraph"
-    );
-    assert!(
-        page.contains("closest(\"[data-seed]\")"),
-        "a single delegated listener must map a click on a data-seed node to the seed"
-    );
-
-    // Bind the tree render to the select handle: the tree node summary/leaf must carry data-seed, so
-    // selecting a TREE node (not merely a graph node) sets the seed - the design's drill-in path.
-    let t = page
-        .find("function treeNode(")
-        .expect("the served page carries the tree render");
-    let tree_region = &page[t..(t + 900).min(page.len())];
-    assert!(
-        tree_region.contains("data-seed=\"' + esc(n.label)"),
-        "each tree node must carry its label as the select-to-seed handle: {tree_region}"
-    );
-
-    // The neighborhood render must show the edge's confidence TIER (tier-tagged edges, c5 charter).
-    assert!(
-        page.contains("tierClass(") && page.contains("kgedge"),
-        "the KG panel must render each edge with its confidence-tier badge"
-    );
-    // The panel is NOT written by render(), so an operator selection survives the live poll. (The
-    // runtime guard below proves the survival behaviorally.)
-    assert_render_never_touches_the_kg_panel(page);
-}
-
 /// The DOM the select-to-seed, god-node and tier-filter drivers run in: elements that hold markup and
 /// record their listeners, so a driver dispatches a click through the page's delegated listener. No
 /// size and no `querySelector`: these drivers only load and dispatch, and `window` takes the page's
@@ -268,7 +183,7 @@ const fetch = function(url){
 /// it, (b) the panel rendered the tier-tagged neighborhood, and (c) a subsequent live-poll `render()`
 /// leaves the KG panel UNTOUCHED (the operator's selection survives the poll).
 ///
-/// The template-grep test above proves the wiring TOKENS ship; it is blind to the RUNTIME behavior -
+/// A template grep only proves the wiring TOKENS ship; it is blind to the RUNTIME behavior -
 /// that a click actually reaches `seedGraph`, that `seedGraph` fetches the right seed, and that
 /// `render()` does not clobber the panel. This driver executes the real page script under node's
 /// built-in `vm` (no npm, hermetic - `fetch` is a fixture and `setTimeout` is inert so the live tail
@@ -310,7 +225,7 @@ rigger::test_cases! {
     /// RUNTIME guard for spec 30 c5's select-to-seed charter: selecting a node (a click on a `data-seed`
     /// handle) SETS the seed, fetches its `/api/graph` neighborhood, renders it tier-tagged, and the
     /// selection SURVIVES the 1.5s live poll. This drives the SERVED page's real listener + `seedGraph` +
-    /// `render()` under a DOM shim (via node's `vm`); it is the runtime check the grep test cannot make -
+    /// `render()` under a DOM shim (via node's `vm`); it is the runtime check a grep test cannot make -
     /// dropping the delegated listener, or letting `render()` clobber the panel, makes it go red.
     selecting_a_node_seeds_the_kg_panel_and_it_survives_the_live_poll: node_harness_passes(&vm_harness(&[&DISPATCH_DOM.render(), SELECT_TO_SEED_FIXTURE], SELECT_TO_SEED_DRIVER, "dash-kg-harness.js"), "OK select-to-seed-and-survives-poll");
 }
@@ -539,43 +454,6 @@ fn the_served_graph_route_flags_god_nodes_and_returns_the_query_path() {
     );
 }
 
-rigger::test_cases! {
-    /// The SERVED root page ships the c6 client rendering: a GOD-NODE badge keyed off the server's `god`
-    /// flag + `degree`, the QUERY-PATH highlight keyed off the returned `path`, and the shift-click that
-    /// selects a second node and fetches the `from=&to=` path over the read-only route. Structural, but
-    /// bound to the c6 mechanism so some OTHER panel's markup cannot satisfy it.
-    // The panel is NOT written by render(), so the operator's selection (and any traced path)
-    // survives the live poll - the c5 poll-survival invariant c6 keeps.
-    the_served_root_page_renders_god_nodes_and_the_query_path:
-        assert_render_never_touches_the_kg_panel(&served_root_page_carrying(&[
-            // The god-node badge is conditional on the server's `god` flag and shows the `degree`.
-            (
-                &["n.god ?", "kggod"],
-                "the page must render a god-node badge conditioned on n.god",
-            ),
-            (
-                &["n.degree"],
-                "the god-node badge must show the node's in-neighborhood degree",
-            ),
-            // The query-path highlight is keyed off the returned `path`, applied to nodes AND
-            // edges.
-            (
-                &["g.path", "onpath"],
-                "the page must highlight the query path (nodes/edges) from the returned path",
-            ),
-            // A shift-click selects the second endpoint and fetches the from=&to= path over the
-            // route.
-            (
-                &["shiftKey", "pathTo("],
-                "the page must wire a shift-click to trace the query path",
-            ),
-            (
-                &["&from=", "&to="],
-                "the path request must fetch /api/graph with from= and to= endpoints",
-            ),
-        ]));
-}
-
 /// The god-node and query-path neighborhoods standing in for the /api/graph body: `fetch` resolves the
 /// path for a `from=` URL and the seeded neighborhood otherwise, recording every graph URL, and
 /// rejects everything else.
@@ -614,7 +492,7 @@ const fetch = function(url){
 /// the god-node badge (with the degree) and highlights the path; (B) it seeds a node, then dispatches
 /// a SHIFT-click on a second node through the KG panel's delegated listener, and asserts `pathTo`
 /// fetched `/api/graph` with `from=&to=` and the panel highlighted the returned path. The
-/// template-grep test above proves the TOKENS ship; this proves the RUNTIME behavior. Hermetic under
+/// template grep only proves the TOKENS ship; this proves the RUNTIME behavior. Hermetic under
 /// node's built-in `vm` (no npm; `fetch` is a fixture, `setTimeout` inert). Mutation-proven: dropping
 /// the god badge (or the onpath highlight, or the shift-click branch) makes the driver throw.
 const GOD_PATH_DRIVER: &str = r#"
@@ -654,7 +532,7 @@ rigger::test_cases! {
     /// (with its degree), the returned QUERY-PATH highlights the nodes/edges on it, and a SHIFT-click on a
     /// second node fetches the `from=&to=` path and highlights it. Drives the SERVED page's real
     /// `renderGraph` + `pathTo` + delegated listener under a DOM shim (node's `vm`) - the runtime check
-    /// the grep test cannot make.
+    /// a grep test cannot make.
     a_god_node_renders_a_badge_and_a_shift_click_traces_the_query_path: node_harness_passes(&vm_harness(&[&DISPATCH_DOM.render(), GOD_PATH_FIXTURE], GOD_PATH_DRIVER, "dash-kg-c6-harness.js"), "OK god-node-and-query-path");
 }
 
@@ -1030,61 +908,6 @@ rigger::test_cases! {
     /// the delegated tier-toggle listener under a DOM shim (node's `vm`) - the runtime check the grep
     /// test cannot make.
     toggling_a_tier_hides_that_tiers_edges_and_the_explain_provenance_renders: node_harness_passes(&vm_harness(&[&TIER_FILTER_DOM.render(), TIER_FILTER_FIXTURE], TIER_FILTER_DRIVER, "dash-kg-c7-harness.js"), "OK tier-filter-and-explain");
-}
-
-rigger::test_cases! {
-    /// The SERVED root page ships the c7 client mechanisms: the tier-filter TOGGLES (a `data-tier`
-    /// checkbox per confidence tier, backed by a client-side visible-tier set that `renderGraph` filters
-    /// the drawn edges by) and the EXPLAIN provenance render (keyed off the server's `explain` DTO), the
-    /// toggle wired via a delegated `change` listener on the stable panel container. Structural, but
-    /// bound to the c7 mechanism so some OTHER markup cannot satisfy it. The c6 god/path tokens must
-    /// remain in `renderGraph`, proving the tier filter COEXISTS with (does not replace) the c6 render.
-    the_served_root_page_ships_the_tier_toggles_and_the_explain_provenance:
-        served_root_page_carrying(&[
-            // The tier filter is a CLIENT-side visibility toggle: a data-tier checkbox per tier, a
-            // client visible-tier set, and renderGraph filtering the DRAWN edges by it (never a
-            // server-side drop).
-            (
-                &["data-tier="],
-                "the page must ship a data-tier toggle handle per confidence tier",
-            ),
-            (
-                &["kgTiers"],
-                "the page must carry the client-side visible-tier set (kgTiers)",
-            ),
-            (
-                &["kgTiers.has"],
-                "renderGraph must FILTER the drawn edges by the visible-tier set",
-            ),
-            // The three confidence tiers are the toggle vocabulary.
-            (
-                &["\"extracted\"", "\"inferred\"", "\"ambiguous\""],
-                "the tier toggles must cover extracted / inferred / ambiguous",
-            ),
-            // The toggle is wired via a delegated `change` listener on the stable panel container,
-            // so it survives the renderGraph innerHTML swaps (the same delegation the c5
-            // select-to-seed uses).
-            (
-                &["\"change\"", "closest(\"[data-tier]\")"],
-                "a delegated change listener must map a tier-checkbox toggle to the visible-tier set",
-            ),
-            // The explain provenance renders from the server's `explain` DTO into its own panel
-            // section.
-            (
-                &["g.explain"],
-                "the panel must render the seed's provenance from the server explain DTO",
-            ),
-            (
-                &["kgprov"],
-                "the explain provenance must render in its own section (kgprov)",
-            ),
-            // The tier filter COEXISTS with the c6 render: the god badge + path highlight tokens
-            // remain.
-            (
-                &["kggod", "onpath"],
-                "the c7 tier filter must coexist with (not replace) the c6 god/path render",
-            ),
-        ]);
 }
 
 /// A two-file + decision + community fixture the EXPLORATION route (spec 42 c4) drills, overviews,

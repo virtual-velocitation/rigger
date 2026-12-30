@@ -4,72 +4,14 @@
 //! reasoning, so a multi-KB decision collapses to one line but expands whole (the dash charter: no
 //! framework, no inline multi-KB dumps).
 //!
-//! This runs OUTSIDE the crate, over the library's PUBLIC surface (`rigger::dash::serve_on`), and
-//! crosses the REAL loopback HTTP socket the operator's browser actually hits. The implementer's
-//! inside-out unit test in `dash.rs` greps `live_page()` IN-PROCESS: it is structurally blind to
-//! the serve path (the `route` dispatch of `GET /` -> `Response::rendered(200, HTML_CONTENT_TYPE, live_page())` and the
-//! HTTP framing the socket delivers). This layer proves the SERVED root page - the bytes a client
-//! receives from the public `serve` entrypoint - carries the c4 progressive-disclosure decisions
-//! region end-to-end, not merely that the in-process template string does.
-//!
 //! Interactive expand/collapse and the `preview()` truncation are BROWSER behaviors (rule 4), so
-//! this is a STRUCTURAL guard on the render MECHANISMS the served page ships that deliver them; it
-//! binds to the decisions render region (`el("decisions")` .. the empty-state sentinel) so a
-//! `<details>` some OTHER panel emits cannot satisfy it. This criterion OWNS progressive
-//! disclosure; the run-tree section is criterion 3's, so this test does NOT touch the tree render.
-//!
-//! `dash`, `spawn`, `contextgraph` are compiled on BOTH the default and the `--no-default-features`
-//! lane (none feature-gated), so this guards the served boundary in both lanes.
+//! these tests run the page's own script under node. This criterion OWNS progressive
+//! disclosure; the run-tree section is criterion 3's, so these tests do NOT touch the tree render.
 
 use crate::common;
 use crate::vm_harness::{vm_harness, DomShim, Fetch, EVENT_PHASES};
 
-use common::fixtures::assert_decisions_region_discloses_progressively;
 use common::served::node_harness_passes;
-use common::served::{fetch_with_retry, graph_provider_of, try_fetch_over};
-use rigger::contextgraph::Graph;
-
-/// Drive the hand-rolled dash server over a REAL loopback socket through the public `serve_on`
-/// entrypoint and fetch `GET /` (the root page), returning the full raw HTTP response (status line
-/// + headers + body).
-///
-/// This RETRIES on a socket-level transient (see [`try_fetch_over`], which owns its port
-/// from `bind` through `serve_on` so an attempt can never return another server's response). Each
-/// attempt is independent, so the guard is deterministic without weakening what it proves (the
-/// served bytes over the real socket): a cleanly-served response is returned to the caller's
-/// assertions unchanged, so a genuine content regression still fails.
-fn fetch_served_root_page() -> String {
-    fetch_with_retry("GET /", || {
-        try_fetch_over("/", graph_provider_of(Graph::default()), Graph::default())
-    })
-}
-
-/// The SERVED root page carries the c4 progressive-disclosure decisions region over the real HTTP
-/// `serve` socket: a well-formed `200 text/html` response whose decisions render region emits a
-/// native `<details>`/`<summary>` per decision (id + a one-line `preview`) with the FULL summary in
-/// the expandable body - NOT the old flat `<table>` that dumped every summary inline - plus the
-/// one-line `preview()` helper the summary line depends on. Guards the serve/route/framing seam the
-/// in-process `live_page()` grep is structurally blind to.
-#[test]
-fn the_served_root_page_ships_the_decisions_progressive_disclosure_region() {
-    let resp = fetch_served_root_page();
-
-    // The served response is a well-formed HTML page, not a 404/405/500 - the browser's entrypoint.
-    assert!(
-        resp.starts_with("HTTP/1.1 200 OK"),
-        "GET / returns 200 over the real serve socket:\n{resp}"
-    );
-    assert!(
-        resp.contains("text/html"),
-        "the served root page is HTML:\n{resp}"
-    );
-    let page = resp
-        .split_once("\r\n\r\n")
-        .map(|(_, body)| body)
-        .expect("a served response body");
-
-    assert_decisions_region_discloses_progressively(page);
-}
 
 /// The DOM the render-twice driver runs in, its own rather than a [`DomShim`]: each element parses the
 /// `<details>` blocks written to its `innerHTML` into children carrying their `open` and
@@ -111,7 +53,7 @@ const setTimeout = function(){ return 0; };
 /// A test driver (JavaScript source) that RUNS the served page's own `render()` twice -
 /// one live-poll cycle - to prove an operator-expanded decision stays open across the re-render.
 ///
-/// The template-grep tests above are structurally blind to the RUNTIME behavior: `render()` re-runs
+/// A template grep is structurally blind to the RUNTIME behavior: `render()` re-runs
 /// every `POLL_MS` and wholesale-replaces the decisions region's `innerHTML`, which destroys and
 /// recreates the `<details>` subtree; a grep over the served string cannot see that a body the
 /// operator expanded snaps shut on the next poll. This driver executes the real page script under
@@ -167,7 +109,7 @@ rigger::test_cases! {
     ///
     /// This drives the SERVED page's real `render()` twice under a DOM shim (via node's `vm`), expands
     /// `d-alpha` between the renders, and asserts it is still open after the second render while an
-    /// untouched `d-beta` stays collapsed. It is the runtime check the grep tests cannot make: reverting
+    /// untouched `d-beta` stays collapsed. It is the runtime check a grep test cannot make: reverting
     /// the render-side `open` re-application re-collapses `d-alpha` and this test goes red.
     an_operator_expanded_decision_survives_the_live_poll_re_render: node_harness_passes(&vm_harness(&[EVENT_PHASES, RENDER_TWICE_DOM], RENDER_TWICE_DRIVER, "dash-render-harness.js"), "OK expanded-decision-survives-poll");
 }
@@ -185,11 +127,11 @@ const PREVIEW_DOM: DomShim = DomShim {
 /// collapses to ONE truncated line - the core c4 charter that a decision "collapses to one line but
 /// expands whole", so a multi-KB reasoning body is NEVER dumped inline (spec 30:36).
 ///
-/// The template-grep tests above only prove the `.slice(`/`...` TOKENS exist in the shipped
+/// A template grep only proves the `.slice(`/`...` TOKENS exist in the shipped
 /// `preview()`; they are blind to what the function actually COMPUTES. A mutation that guts the
 /// truncation (raising the cap so no summary is ever cut) or drops the `/g` flag (so only the first
-/// whitespace run collapses and newlines survive) keeps every one of those tokens - so all three
-/// grep tests stay green while a multi-KB summary dumps inline on the always-visible line. This
+/// whitespace run collapses and newlines survive) keeps every one of those tokens - so a
+/// grep test stays green while a multi-KB summary dumps inline on the always-visible line. This
 /// driver RUNS the real helper under node's built-in `vm` (no npm, hermetic) and asserts the OUTPUT:
 /// a long, multi-line input yields a single line (no `\n`/`\r`/`\t`, no residual whitespace run)
 /// truncated with an ellipsis, and a short one passes through untouched. Mutation-proven: raising
@@ -217,8 +159,8 @@ const PREVIEW_DRIVER: &str = r#"
 rigger::test_cases! {
     /// RUNTIME guard for spec 30 c4's core charter (the summary is a PREVIEW, never an inline dump):
     /// the `preview()` helper the `<summary>` line depends on must collapse a multi-line, multi-KB
-    /// summary to ONE truncated line. The grep tests above only prove `preview()` CONTAINS the
-    /// `.slice(`/`...` idiom - they cannot see that raising the truncation cap (so nothing is ever cut)
+    /// summary to ONE truncated line. A grep test only proves `preview()` CONTAINS the
+    /// `.slice(`/`...` idiom - it cannot see that raising the truncation cap (so nothing is ever cut)
     /// or dropping the `/g` flag (so only the first whitespace run collapses) leaves a multi-KB summary
     /// dumped inline on the always-visible line while every grep stays green. This drives the real
     /// helper under node's `vm` and asserts its OUTPUT; reverting either behavior makes it go red.

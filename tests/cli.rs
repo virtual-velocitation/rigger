@@ -16349,10 +16349,7 @@ impl SeenRunDash {
             .expect("a run with its dash on records dash.url beside its marker")
             .trim()
             .to_string();
-        assert!(
-            matches!(http_get(&url), Some(body) if body.contains("rigger dash")),
-            "the run's dash serves at {url}"
-        );
+        assert!(serves_the_console(&url), "the run's dash serves at {url}");
         let started = rigger::reap::pid_starttime(marker.pid)
             .expect("the serving dash's start time, read by its pid");
         let seen = Self {
@@ -16508,12 +16505,11 @@ fn a_run_dash_started_where_another_dash_serves_binds_the_next_free_port_and_rep
         std::ops::ControlFlow::Break(())
     });
     let url = reported.expect("the run's dash reports the address it serves at");
-    let serves = |url: &str| matches!(http_get(url), Some(body) if body.contains("rigger dash"));
     assert_eq!(
         (
             rigger::dash::url_port(&url).is_some_and(|port| port > held),
-            serves(&url),
-            serves(&format!("http://127.0.0.1:{held}/")),
+            serves_the_console(&url),
+            serves_the_console(&format!("http://127.0.0.1:{held}/")),
         ),
         (true, true, true),
         "beside the dash serving port {held}, the run's dash serves at the higher port it \
@@ -28937,6 +28933,11 @@ fn http_get(url: &str) -> Option<String> {
     Some(resp[body_start..].to_string())
 }
 
+/// Whether the dash at `url` answers its console page within [`http_probe`]'s deadline.
+fn serves_the_console(url: &str) -> bool {
+    matches!(http_get(url), Some(body) if body.contains("Rigger Mission Control"))
+}
+
 /// A minimal HTTP GET of an arbitrary `path` (e.g. `/api/instances`, `/api/state?instance=<id>`)
 /// on a loopback dash at `port`, returning the whole response (status line + headers + body) so a
 /// caller can assert BOTH the `200` status and the body content. Polled on the same bounded
@@ -28964,7 +28965,7 @@ fn serving_dash(root: &Path, port: u16) -> rigger::dash::ReapedChild {
             .expect("failed to spawn a serving `rigger dash`"),
     );
     let url = format!("http://127.0.0.1:{port}/");
-    if !matches!(http_get(&url), Some(body) if body.contains("rigger dash")) {
+    if !serves_the_console(&url) {
         panic!("the serving `rigger dash` never came up at {url}");
     }
     dash
@@ -29465,6 +29466,43 @@ fn write_dash_breadcrumbs(root: &Path, url: &str, marker_port: u16, pid: u32) {
         format!("{marker_port}\n{pid}\n"),
     )
     .unwrap();
+}
+
+/// Spec 307: given a serving dashboard, when the operator opens the address `rigger status` prints,
+/// then the console answers, naming the dashboard's own project in its header, the address naming
+/// another project included.
+#[test]
+fn the_address_status_prints_for_a_serving_dash_opens_its_own_projects_console() {
+    let dir = temp_store_project();
+    let root = dir.path();
+    let port = free_loopback_port();
+    let dash = serving_dash(root, port);
+    let url = format!("http://127.0.0.1:{port}/");
+    write_dash_breadcrumbs(root, &url, port, dash.id());
+
+    let (out, err, ok) = run_rigger(root, &["status"]);
+    assert!(ok, "rigger status must exit 0; stderr:\n{err}");
+    let printed = out
+        .lines()
+        .find_map(|line| line.strip_prefix("dashboard: "))
+        .unwrap_or_else(|| panic!("status prints the address; stdout:\n{out}"));
+    assert_eq!(printed, url);
+
+    let console = http_get_path(port, "/console").expect("the console answers");
+    let project = root.file_name().unwrap().to_str().unwrap();
+    assert!(
+        console.contains(&format!(
+            "id=\"projsel\" aria-label=\"Project\"><option>{project}</option>"
+        )),
+        "the header names {project}: {console}"
+    );
+    for target in ["/", "/index.html", "/?instance=another-project"] {
+        assert_eq!(
+            http_get_path(port, target).as_ref(),
+            Some(&console),
+            "{target}"
+        );
+    }
 }
 
 /// `rigger status` and `rigger status --json` over the same project, run back to back (so a
@@ -35822,10 +35860,7 @@ impl WatchedDash {
 
     /// The dash is genuinely SERVING its read-only page (not merely a blocked-but-dead pipe).
     fn serving(&self) -> bool {
-        matches!(
-            http_get(&format!("http://127.0.0.1:{}/", self.port)),
-            Some(body) if body.contains("rigger dash")
-        )
+        serves_the_console(&format!("http://127.0.0.1:{}/", self.port))
     }
 
     /// The dash must not exit within `ms` - a read arriving here is a premature self-reap.
@@ -36001,8 +36036,7 @@ fn a_reap_on_idle_singleton_survives_one_run_ending_while_another_project_is_liv
         b.store(true, Ordering::Relaxed);
     };
 
-    if !matches!(http_get(&format!("http://127.0.0.1:{port}/")), Some(body) if body.contains("rigger dash"))
-    {
+    if !serves_the_console(&format!("http://127.0.0.1:{port}/")) {
         stop_all(&stop_a, &stop_b);
         let _ = hb_a.join();
         let _ = hb_b.join();
@@ -36025,7 +36059,7 @@ fn a_reap_on_idle_singleton_survives_one_run_ending_while_another_project_is_liv
     }
     // It is still genuinely serving B's machine (not merely a blocked-but-dead pipe).
     assert!(
-        matches!(http_get(&format!("http://127.0.0.1:{port}/")), Some(body) if body.contains("rigger dash")),
+        serves_the_console(&format!("http://127.0.0.1:{port}/")),
         "the singleton must still serve while project B is live"
     );
 
@@ -36785,7 +36819,7 @@ fn dash_is_a_fixed_address_singleton_a_second_invocation_reports_and_exits_clean
             .expect("failed to spawn the first `rigger dash`"),
     );
 
-    if !matches!(http_get(&url), Some(body) if body.contains("rigger dash")) {
+    if !serves_the_console(&url) {
         panic!("the first `rigger dash` never served its page at {url}");
     }
 
@@ -37606,7 +37640,7 @@ fn many_claimants_racing_a_live_serving_singleton_all_defer_cleanly() {
             .expect("failed to spawn the serving `rigger dash`"),
     );
 
-    if !matches!(http_get(&url), Some(body) if body.contains("rigger dash")) {
+    if !serves_the_console(&url) {
         panic!("the serving `rigger dash` never came up at {url}");
     }
 
@@ -37777,7 +37811,7 @@ fn every_dash_response_carries_the_rigger_dash_recognition_header() {
     );
 
     // Wait until the dash genuinely serves its page (the body helper polls the startup window).
-    if !matches!(http_get(&url), Some(body) if body.contains("rigger dash")) {
+    if !serves_the_console(&url) {
         panic!("`rigger dash` never served its page at {url}");
     }
 
