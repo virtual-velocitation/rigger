@@ -215,7 +215,7 @@ function view(name, start) {
   <p class="copyline" id="copyLine" hidden></p>
   <header class="top">
     <div class="brand"><span class="dot"></span>Rigger Mission Control</div>
-    <select class="projsel" id="projsel" aria-label="Project"><option value="rigger">rigger</option></select>
+    <select class="projsel" id="projsel" aria-label="Project"><option>__CONSOLE_PROJECT__</option></select>
     <div class="runid mono" id="runid">no run recorded; start one with <span class="mono">rigger run &lt;spec&gt;</span></div>
     <span class="spacer"></span>
     <button class="themebtn" id="themebtn" title="Toggle theme" aria-label="Toggle theme">Theme</button>
@@ -1528,7 +1528,7 @@ __CONSOLE_VIEWS__    <aside class="dock" id="dock" aria-label="What needs you no
         return r.blob().then(function (file) {
           if (mine !== SAVING.asked) return;
           if (run !== null) return offerFile(file, "the run " + run, save.holds, fileName(name, run));
-          // The dash names the project, which the served page does not know.
+          // The dash names the project in its answer.
           var project = decodeURIComponent(r.headers.get("X-Rigger-Project"));
           offerFile(file, save.asked, save.holds, fileName(name, project));
         });

@@ -303,8 +303,9 @@ pub(crate) fn cmd_dash(args: &[String]) -> Res {
         move || dash_read_owed(&loc).map_err(|e| e.to_string())
     };
 
-    // What a saved run says it is a run of (spec 305), and a saved understanding that it is of (spec
-    // 306): the folder's name, never where it is on disk.
+    // What the console page's header names (spec 308), and what a saved run says it is a run of
+    // (spec 305) and a saved understanding that it is of (spec 306): the folder's name, never where
+    // it is on disk.
     let project = {
         let root = loc.owner();
         root.file_name()

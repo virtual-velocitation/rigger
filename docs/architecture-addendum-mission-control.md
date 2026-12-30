@@ -255,7 +255,8 @@ never perceptibly late. A frame of the map at full extent stays under 8 ms of co
 ```
    browser page                              rigger (the dash singleton, one process)
    -------------                             --------------------------------------
-   GET /                                --->  the console page (shell + JS + font links)
+   GET /                                --->  the console page (shell + JS + font links), its
+                                               header naming the dash's own project by its folder
    GET /console/core.wasm, /console/fonts/* -> embedded assets from the binary
    GET /api/console/snapshot?instance=  --->  { run_id, spec, base, console events of the
                                                newest run of the clone the dash was started

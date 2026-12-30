@@ -633,13 +633,18 @@ const ATTEMPT_READ_SECS: u64 = 3;
 /// header terminator - because to a caller probing a server that is still coming up they are
 /// all the same fact, and only [`http_probe`] decides when that stops being acceptable.
 pub fn http_attempt(hostport: &str, path: &str) -> Option<String> {
+    http_send(hostport, "GET", path)
+}
+
+/// [`http_attempt`] with the request's `method` given.
+pub fn http_send(hostport: &str, method: &str, path: &str) -> Option<String> {
     let mut stream = TcpStream::connect(hostport).ok()?;
     stream
         .set_read_timeout(Some(Duration::from_secs(ATTEMPT_READ_SECS)))
         .ok()?;
     write!(
         stream,
-        "GET {path} HTTP/1.1\r\nHost: {hostport}\r\nConnection: close\r\n\r\n"
+        "{method} {path} HTTP/1.1\r\nHost: {hostport}\r\nConnection: close\r\n\r\n"
     )
     .ok()?;
     let mut resp = String::new();

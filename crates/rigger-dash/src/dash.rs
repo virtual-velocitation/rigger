@@ -33,6 +33,7 @@ use std::path::Path;
 use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime};
 
+use rigger_process::login_start::xml_text;
 use rigger_process::whole_line;
 use serde::Serialize;
 
@@ -124,6 +125,10 @@ const CONSOLE_VIEWS_PLACEHOLDER: &str = "__CONSOLE_VIEWS__";
 /// The token in [`CONSOLE_PAGE`] that stands for the saved copy the page holds ([`saved_copy`]), on the
 /// right of a JS assignment: `null` in the page the dash serves.
 const CONSOLE_COPY_PLACEHOLDER: &str = "__CONSOLE_COPY__";
+
+/// The token in [`CONSOLE_PAGE`] that stands for the project's name, the text of the one option of
+/// its header's selector.
+const CONSOLE_PROJECT_PLACEHOLDER: &str = "__CONSOLE_PROJECT__";
 
 /// The routes that answer about one run, a saved copy of which holds each answer under its route.
 const RUN_ROUTE: &str = "/api/console/run";
@@ -3757,9 +3762,17 @@ pub fn live_page() -> String {
 /// The Mission Control page as one document (spec 94 criterion 1, spec 300): [`CONSOLE_PAGE`]
 /// with each of [`CONSOLE_VIEWS`] in its place, and [`CONSOLE_SYSTEM_LINE`], [`CONSOLE_PART`],
 /// [`CONSOLE_PART_RECORDS`], [`CONSOLE_MEMORY`] and [`CONSOLE_RECORD`] inside the Knowledge view. All of
-/// it is embedded at compile time, and it holds no run.
-pub fn console_page() -> String {
-    console_page_unfilled().replacen(CONSOLE_COPY_PLACEHOLDER, "null", 1)
+/// it is embedded at compile time, and it holds no run. Its header names `project`.
+pub fn console_page(project: &str) -> String {
+    filled(&console_page_unfilled(), project, "null")
+}
+
+/// `page` with `project`, as text, the name its header offers, and `copy` the saved copy it holds.
+fn filled(page: &str, project: &str, copy: &str) -> String {
+    // The project first: the copy's token stands ahead of the project's in the page, so nothing the
+    // name or the copy says is taken for a part of it.
+    page.replacen(CONSOLE_PROJECT_PLACEHOLDER, &xml_text(project), 1)
+        .replacen(CONSOLE_COPY_PLACEHOLDER, copy, 1)
 }
 
 /// The run `id`, read as `run`, as one file (spec 305): the answers of the run's routes, saved
@@ -3910,11 +3923,7 @@ fn saved_copy(
         page = page.replace(&format!("url(\"{CONSOLE_FONTS_ROUTE}{name}\")"), &inside);
     }
     // Last, so nothing a record says is taken for a part of the page.
-    page.replacen(
-        CONSOLE_COPY_PLACEHOLDER,
-        &escape_for_script(&copy.to_string()),
-        1,
-    )
+    filled(&page, project, &escape_for_script(&copy.to_string()))
 }
 
 /// `bytes` in base64 (RFC 4648), padded, as a `data:` address and the page's `atob` read it.
@@ -3937,7 +3946,8 @@ fn base64(bytes: &[u8]) -> String {
     out
 }
 
-/// [`console_page`] with [`CONSOLE_COPY_PLACEHOLDER`] still standing in it.
+/// [`console_page`] with [`CONSOLE_PROJECT_PLACEHOLDER`] and [`CONSOLE_COPY_PLACEHOLDER`] still
+/// standing in it.
 fn console_page_unfilled() -> String {
     let opening = CONSOLE_MAP_OPENING;
     let end = "</section>";
@@ -4406,8 +4416,9 @@ fn route_hiding(
         "/console/core.wasm" => Response::binary(200, "application/wasm", CONSOLE_CORE_WASM),
         // THE PAGE (spec 94 criterion 1): the Mission Control shell, served at `/console` -
         // NOT `/`, which the old dashboard keeps until spec 98 retires it and moves the
-        // console there. Static, like the wasm route above: no run/graph/liveness input.
-        "/console" => Response::rendered(200, HTML_CONTENT_TYPE, console_page()),
+        // console there. No run/graph/liveness input. No project is told to this router, so its
+        // header names none; the server answers this path itself, with its own project's name.
+        "/console" => Response::rendered(200, HTML_CONTENT_TYPE, console_page("")),
         // THE ASSETS (spec 94 criterion 1): the embedded fonts and their OFL license
         // text, matched against the fixed [`CONSOLE_FONTS`] table - never a filesystem
         // read, so a path-traversal attempt is just an unmatched suffix (a 404).
@@ -4855,9 +4866,10 @@ fn report_error(
 /// One connection at a time, synchronously, but for the console's stream, a run made into one file
 /// and the project's understanding made into one, each on a thread of its own: loopback single-operator traffic needs no more
 /// concurrency, and a serial loop keeps the sqlite reads and the whole server free of any
-/// async runtime. Only the `/api/*` paths consult a provider; the static page and the
-/// method/not-found guards need no store read, so the page still serves before a run has
-/// created the store.
+/// async runtime. Only the `/api/*` paths consult a provider; the pages and the
+/// method/not-found guards need no store read, so a page still serves before a run has
+/// created the store. The header of the console's page (`/console`) names `project`, the name of
+/// the dash's own project's folder.
 ///
 /// The ATTACH flow (spec 50, criterion 3) rides the SAME per-request providers: a request
 /// carrying `?instance=<id>` is served against THAT registered instance's stores (the
@@ -5385,8 +5397,11 @@ where
                         Err(e) => Response::store_unread(&e),
                     }
                 }
+            } else if method == "GET" && path == "/console" {
+                Response::rendered(200, HTML_CONTENT_TYPE, console_page(project))
             } else {
-                // The page, 404, and the 405 read-only guard need no projection input.
+                // The old page, the console's assets, 404, and the 405 read-only guard need no
+                // projection input.
                 route(
                     &method,
                     &target,
