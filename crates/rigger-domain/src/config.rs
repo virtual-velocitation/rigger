@@ -2047,6 +2047,59 @@ pub fn find_cycle(stages: &BTreeMap<String, Stage>) -> Option<String> {
     .map(str::to_string)
 }
 
+/// The two review-depth tiers a unit routes to: `TIER_LIGHT` runs the reduced roster,
+/// `TIER_FULL` the whole panel (spec 03 / spec 13 unit 4).
+pub const TIER_LIGHT: &str = "light";
+pub const TIER_FULL: &str = "full";
+
+/// Whether a stage runs the fan-out (parallel-lens) path rather than the
+/// single-worker path (§3.2). A stage takes the standalone fan-out path ONLY when it
+/// is a standalone review stage: it carries an `agents` lens list (or `strategy:
+/// fan-out`) and has NO `agent`. A stage that names an `agent` runs the per-unit
+/// lifecycle in `run_single_stage` - implement -> the unit's gates -> the three-tier
+/// review OF THIS UNIT -> integrate - even when it sets `strategy: fan-out` (which on
+/// an implementer stage means "one implementer per ready unit", driven by the
+/// partitioner and the planner-proposed units, not "run my lone agent as a lens").
+/// So review and integration live INSIDE the unit's lifecycle, never as a separate
+/// downstream stage.
+pub fn is_fan_out(st: &Stage) -> bool {
+    st.agent.is_empty() && (!st.agents.is_empty() || st.strategy.eq_ignore_ascii_case("fan-out"))
+}
+
+/// Whether a stage is shaped like the implement fan-out TEMPLATE: it names an `agent`,
+/// sets `strategy: fan-out` ("one implementer per ready unit"), and does NOT `produces`
+/// a DAG (it is a worker, not the planner). It stands apart from `wave::first_stage_named` so
+/// `rigger validate`'s `wave::ungated_fan_out_templates` advisory checks the EXACT same
+/// shape the runtime decomposition matches - one predicate, never a second guess at it.
+pub fn is_fan_out_template(st: &Stage) -> bool {
+    !st.agent.is_empty() && st.strategy.eq_ignore_ascii_case("fan-out") && st.produces.is_empty()
+}
+
+/// Whether `st` is a check-in stage: it `needs` a fan-out implement template
+/// ([`is_fan_out_template`]) among `stages`, the workflow as authored, so it runs once after
+/// every unit that template expanded into has integrated.
+pub fn is_check_in(st: &Stage, stages: &BTreeMap<String, Stage>) -> bool {
+    st.needs
+        .iter()
+        .any(|need| stages.get(need).is_some_and(is_fan_out_template))
+}
+
+/// Whether a stage `produces` a DAG at runtime (the planner that decomposes the spec).
+pub fn is_producer(st: &Stage) -> bool {
+    !st.produces.is_empty()
+}
+
+/// Whether an agent builds stage `st`'s units: it names one and is no producer ([`is_producer`]), so
+/// its units may race candidates and have their tests written by the workflow's test author.
+pub fn is_built(st: &Stage) -> bool {
+    !st.agent.is_empty() && !is_producer(st)
+}
+
+/// The agent of the adjudicator step of `steps`, the one a panel gates on, else `None`.
+pub fn step_adjudicator(steps: &[ReviewStep]) -> Option<&str> {
+    steps.iter().find_map(ReviewStep::adjudicator)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
