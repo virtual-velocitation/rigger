@@ -535,7 +535,8 @@ impl<'a> Server<'a> {
     /// List peers' decisions, lessons, AND review findings, optionally scoped to a
     /// blast-radius (§5.3) or to labels. When the caller passes a `files` array (the agent's
     /// blast-radius, labels, or both), only the records that meet one of them come back
-    /// ([`Sidecar::ranked`]); absent or empty, every one does, an obligation or a
+    /// ([`Sidecar::ranked`]), and one that opens as a label and is none is refused ([`About::asked`]); absent
+    /// or empty, every one does, an obligation or a
     /// question never (the side-car's read leaves it out) - ranked for the spawn this server is
     /// bound to (none on the other surfaces) and kept under one budget (see [`peers_json`]). The findings are how
     /// concurrent review lenses see each other's findings LIVE, before any of them grounds again - the same
@@ -550,21 +551,24 @@ impl<'a> Server<'a> {
                     .collect()
             })
             .unwrap_or_default();
+        let refused = |why| ToolError::new(INVALID_PARAMS, format!("rigger_peers: {why}"));
+        let asked = About::asked(&files).map_err(refused)?;
         let peers = Sidecar::read_beside_live_runs(self.store, &self.stream, self.gone)
             .map_err(|e| ToolError::new(INTERNAL_ERROR, e.to_string()))?;
-        Ok(peers_json(&peers, &files, self.spawn.as_deref()))
+        Ok(peers_json(&peers, &asked, self.spawn.as_deref()))
     }
 
     /// `rigger_say` (spec 223): what `rigger say --json` does, of the arguments [`SayArgs`].
     fn tool_say(&self, args: &Value) -> Result<Value, ToolError> {
         let SayArgs { text, about } = arguments("rigger_say", args)?;
+        let about = about.unwrap_or_default();
         Ok(self.talk("rigger_say")?.say(&text, &about)?)
     }
 
     /// `rigger_listen` (spec 223): what `rigger listen --json` does, of the arguments [`ListenArgs`].
     fn tool_listen(&self, args: &Value) -> Result<Value, ToolError> {
         let ListenArgs { label, stop } = arguments("rigger_listen", args)?;
-        let asked = match (label, stop) {
+        let asked = match (label, stop.unwrap_or_default()) {
             (None, false) => Asked::Show,
             (Some(label), false) => Asked::Listen(label),
             (Some(label), true) => Asked::Stop(label),
@@ -830,23 +834,21 @@ impl<'a> Server<'a> {
 }
 
 /// What `rigger_say` takes. An argument it does not know is refused: a label under another name would
-/// be lost, and the message sent to every clone.
+/// be lost, and the message sent to every clone. A `null` is an argument left out.
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct SayArgs {
     text: String,
-    #[serde(default)]
-    about: BTreeSet<About>,
+    about: Option<BTreeSet<About>>,
 }
 
 /// What `rigger_listen` takes: no label to list what the clone listens to, one to choose it or, with
-/// `stop`, to end that.
+/// `stop`, to end that. A `null` is an argument left out.
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct ListenArgs {
     label: Option<About>,
-    #[serde(default)]
-    stop: bool,
+    stop: Option<bool>,
 }
 
 /// The arguments `args` of `tool`, or why they are none it takes.
@@ -1047,11 +1049,11 @@ fn append_emit(store: &dyn EventStore, stream: &str, args: &Value) -> Result<Eve
 pub const PEERS_REPLY_BUDGET_BYTES: usize = 40_000;
 
 /// The shared core of `rigger_peers` (the MCP tool) and `rigger peers` (the CLI): the peers'
-/// decisions, lessons AND review findings that meet one of `files`, each a file or a label (empty =
-/// all), ranked for the spawn
-/// `caller` ([`Sidecar::ranked`]: ceremony last, the caller's own unit first, then LIVE records
+/// decisions, lessons AND review findings that meet one of `asked`, the files and labels asked for
+/// ([`About::asked`], empty = all), ranked for the spawn
+/// `caller` ([`Sidecar::ranked`]: the messages that meet one first, ceremony last, the caller's own unit first, then LIVE records
 /// before HISTORICAL ones, then this run's records, those of the runs live beside it and every lesson,
-/// then those meeting more of `files`, then the newest), EXACTLY as the MCP tool returns them - `{"records": [...]}`, one
+/// then those meeting more of `asked`, then the newest), EXACTLY as the MCP tool returns them - `{"records": [...]}`, one
 /// [`peer_line`] each, best first. Both paths call this so the CLI and the MCP surface stay
 /// identical. The records kept are the best-ranked prefix under ONE budget for the whole reply,
 /// [`PEERS_REPLY_BUDGET_BYTES`], taken through the one
@@ -1059,8 +1061,8 @@ pub const PEERS_REPLY_BUDGET_BYTES: usize = 40_000;
 /// `left_out` object counts them per kind and carries the one-line `note` naming how to
 /// narrow the call or read a left-out record by id ([`RECORD_RECOVERY`](rigger_conductor::prompt_surface::RECORD_RECOVERY)),
 /// and the budget holds with that object in the reply.
-pub fn peers_json(peers: &Sidecar, files: &[String], caller: Option<&str>) -> Value {
-    let ranked = peers.ranked(files, caller);
+pub fn peers_json(peers: &Sidecar, asked: &BTreeSet<About>, caller: Option<&str>) -> Value {
+    let ranked = peers.ranked(asked, caller);
     let totals = kind_counts(&ranked);
     // The reply's size with no record kept and every record counted out: the most the envelope
     // and the `left_out` object can take, since a count never has more digits than its total.
@@ -2079,7 +2081,7 @@ mod tests {
         // The CLI path: render through the shared core, scoped to a.rs.
         let core = peers_json(
             &Sidecar::read(&store, "run").unwrap(),
-            &["a.rs".to_string()],
+            &["file:a.rs".parse().unwrap()].into(),
             None,
         );
 
@@ -2119,7 +2121,11 @@ mod tests {
             append_run(&store, crate::contextgraph::TYPE_DECISION_MADE, data);
         }
         assert_eq!(
-            peers_json(&Sidecar::read(&store, "run").unwrap(), &[], None),
+            peers_json(
+                &Sidecar::read(&store, "run").unwrap(),
+                &BTreeSet::new(),
+                None
+            ),
             json!({"records": PEER_LOG_LINES}),
             "the closer carrying no owed and the two decisions, labelled as without the drop"
         );

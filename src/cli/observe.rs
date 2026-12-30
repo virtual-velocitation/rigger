@@ -1,4 +1,5 @@
 use super::*;
+use rigger::labels::Label;
 use rigger::obligations;
 use rigger::prompt_surface::{NOTHING_OWED, OWED_BOUND, OWED_BOUND_UNREADABLE, OWED_NO_BOUND};
 use rigger_domain::prompt_surface::fill;
@@ -735,7 +736,8 @@ fn unread_ci_note(ci: &watch::CiProbe, last: &mut Option<String>) -> Option<Stri
 }
 
 /// `rigger peers [<file|label> ...]` - print the peer decisions, lessons, and review findings
-/// from the context graph that meet one of the given files or labels (or all if none), EXACTLY as the MCP
+/// from the context graph that meet one of the given files or labels (or all if none), refusing what opens
+/// as a label and is none, EXACTLY as the MCP
 /// `rigger_peers` tool does (both render through [`mcpserver::peers_json`]). The store
 /// is RESOLVED by walking up to the project's existing `.rigger` (refusing to fabricate
 /// one, spec 05 - see [`require_store_dir`]); the side-car reads the `conductor::STREAM` run
@@ -744,7 +746,7 @@ fn unread_ci_note(ci: &watch::CiProbe, last: &mut Option<String>) -> Option<Stri
 /// the core's `left_out` note as the last line. The command runs as no spawn, so no unit's own
 /// records are raised.
 pub(crate) fn cmd_peers(args: &[String]) -> Res {
-    let files: Vec<String> = args.to_vec();
+    let asked = Label::asked(args).map_err(|why| format!("peers: {why}"))?;
 
     // The side-car reads the run from its boundary and the carried-over decisions, lessons and
     // findings by type (spec 101) - every record committed before this call but an obligation, a
@@ -755,7 +757,7 @@ pub(crate) fn cmd_peers(args: &[String]) -> Res {
         Ok(read?)
     })?;
 
-    let result = mcpserver::peers_json(&peers, &files, None);
+    let result = mcpserver::peers_json(&peers, &asked, None);
     for line in result["records"].as_array().into_iter().flatten() {
         println!("{}", line.as_str().unwrap_or_default());
     }

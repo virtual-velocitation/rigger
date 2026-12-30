@@ -916,7 +916,7 @@ which piece, each answer to it with who gave it, when, and whether a later one r
 each claim on it with who made it, when, its ground, and the piece it holds, that it holds none and
 why, or what decides it, and what the final verdict of its review said of it once one was given. A call that names files or labels is scoped to the records that meet one of them: a message by its labels
 (`labels::Label::meets`), any other record by its files (a decision's `governs`, a finding's or
-lesson's `about`), the spec files among them and the run that recorded it; a call that names none is scoped to every record. The
+lesson's `about`), the spec files among them and the run that recorded it; a call that names none is scoped to every record. The messages that meet one lead, and the
 reply keeps the best-ranked of those records under one size budget (`mcpserver::peers_json`)
 and counts the ones it leaves out. A concurrent agent's decision about
 a shared file reaches the agent **at its next peers call**, without touching the agent's
@@ -934,7 +934,8 @@ appends a `DecisionMade` in the group `messages`, naming every clone that had re
 sent with labels (`labels::Label`, `--about`) also names the clones that listened to one of them as
 it landed, and is given to those alone. What a clone listens to is read at the send
 (`run::read::read_listening`): the name its orchestrator last recorded under, its live run, that
-run's spec and the files the criteria of its started, unlanded pieces name, and each label it chose
+run's spec and the files the criteria of its started, unlanded pieces name, as `BlastRadiusComputed`
+records them under the `symbols` grounder, and each label it chose
 with `rigger listen`. A choice and its end are each a `DecisionMade` in the group `listening`
 (`listening::choice`), folded by `listening::chosen`, which `rigger peers` and `rigger prime` leave
 out. `labels::Listens` keeps what a clone chose apart from what its work gives it. `Label::meets` is

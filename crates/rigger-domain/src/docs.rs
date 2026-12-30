@@ -401,14 +401,15 @@ fn discipline_body(ctx: &DocsContext) -> String {
          then, so say what it is about with `--about <label>`, given once for each label: it then \
          goes only to the clones that listen to one of them as it is sent. A label is `to:` and an \
          orchestrator's name, `run:` and a run's id, `spec:` and a spec's number, `file:` and a \
-         path, `topic:` and a path whose parts narrow it, or `tag:` and a word. With nothing asked \
+         path from the project's root, `topic:` and a path whose parts narrow it, or `tag:` and a word. With nothing asked \
          of it a clone listens to the name its orchestrator carries, to its live run, to that run's \
-         spec and to each file the criteria of its started, unlanded pieces name. \
+         spec and to each file the criteria of its started, unlanded pieces name, where the tree holds it \
+         and the project's grounder is `symbols`, the default. \
          `rigger listen <label>` has yours listen to one more from then on, in every session, and \
          `rigger listen --stop <label>` ends that; `rigger listen` prints what your clone listens to \
          and every label in use with the orchestrators that chose it, so look there for a topic or a \
          tag before you name a new one. Nobody is told who heard it, and `rigger peers` lists it in \
-         every clone, or with labels what is about one of them. In each clone it goes to a \
+         every clone, or with labels what is about one of them. In each clone it goes to, a \
          session set up by `rigger setup` is given it at its next tool call, once, or with \
          none open, the next session is; it comes as one line with an id and its labels, and `rigger graph \
          --show <id>` reads a longer one whole. A session whose host does not run that hook asks \

@@ -36,7 +36,7 @@ use rigger::playbooks::fnv1a_64;
 use rigger::reap::reap_then_remove_dir;
 use rigger::run as runscope;
 use rigger::run::list::Archive;
-use rigger::run::stamp::{Stamp, ORCHESTRATOR_ENV};
+use rigger::run::stamp::{owned, CloneId, Stamp, ORCHESTRATOR_ENV};
 use rigger::run_store as runscope_store;
 use rigger::sidecar::{PeerDecision, Sidecar};
 use rigger::spawn::{SpawnEvent, CONN_ENV};
@@ -2242,6 +2242,11 @@ fn clone_stamp(loc: &StoreLocation) -> Stamp {
     let (path, host) = clone_at(&loc.owner());
     let host = known_host(loc, &path).unwrap_or(host);
     Stamp::of_clone(&path, &host, std::env::var(ORCHESTRATOR_ENV).ok())
+}
+
+/// The clone whose store is at `loc` ([`clone_stamp`]).
+fn this_clone(loc: &StoreLocation) -> CloneId {
+    owned(clone_stamp(loc).clone_id())
 }
 
 /// The host the newest record of the progress store at `loc` names, where it names the clone at
@@ -12581,6 +12586,15 @@ mod tests {
                 )),
                 crate::test_support::THIS_REPOSITORYS_PLANNING_CONSTRAINTS,
             );
+    }
+
+    /// A record that names a spec in the default specs location is about that spec to `rigger peers
+    /// spec:<number>`: the domain, which cannot read this constant, spells the directory's name alike.
+    #[test]
+    fn a_label_reads_a_spec_in_the_default_specs_location() {
+        let named =
+            rigger::labels::Label::of_named_spec(&format!("{DEFAULT_SPECS_LOCATION}7-x.md"));
+        assert_eq!(named, Some("spec:7".parse().unwrap()));
     }
 
     /// The overlay overrides ONLY the fields it declares: a partial overlay (base_ref

@@ -283,7 +283,7 @@ fn bridge_emits(
 /// agent runs on the rung it escalated to for this remediation attempt.
 ///
 /// The spawn configuration follows (see [`spawn_config_args`]: permissions, then the
-/// operator's read-only `<rigger_bin> mcp` server, the session settings and the helpers
+/// operator's `<rigger_bin> mcp` server, the session settings and the helpers
 /// `opts.host` carries). This host keeps the operator's server rather than a spawn-bound one
 /// because its emits travel on stdout ([`bridge_emits`]), not through the server. Unlike the
 /// headless host it passes no `--fallback-model`: it serves only the canary and does not read

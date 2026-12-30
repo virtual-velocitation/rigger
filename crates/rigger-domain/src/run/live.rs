@@ -114,7 +114,8 @@ pub fn files_at_work(records: &[Event]) -> Vec<String> {
 
 /// WHAT A LIVE RUN MAKES ITS CLONE LISTEN TO (spec 223), by `records`, its own ([`records_of`]): the run
 /// `run`, the spec at `spec`, none for a run of none, and each file the criteria of its pieces at work
-/// name ([`named_files`]), never one they only might touch.
+/// name ([`named_files`]), never one they only might touch. None is recorded where the project's grounder
+/// keeps no index.
 pub fn listened_to(run: &str, spec: &str, records: &[Event]) -> BTreeSet<Label> {
     let files = files_of_work(records, named_files);
     let files = files.iter().map(|file| Label::new(Kind::File, file));

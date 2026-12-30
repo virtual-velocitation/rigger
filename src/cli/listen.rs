@@ -7,7 +7,6 @@ use super::*;
 use rigger::labels::{Label, Listens};
 use rigger::listening::Asked;
 use rigger::listening_store::{self, Listing};
-use runscope::stamp::{owned, CloneId};
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -92,11 +91,6 @@ pub(super) fn act(asked: Asked, if_moved: IfMoved) -> Did {
             })
         }),
     }
-}
-
-/// The clone whose store is at `loc`.
-fn this_clone(loc: &StoreLocation) -> CloneId {
-    owned(clone_stamp(loc).clone_id())
 }
 
 /// The listenings of `listens` that cover `label`, each said to be the clone's choice or its work's.

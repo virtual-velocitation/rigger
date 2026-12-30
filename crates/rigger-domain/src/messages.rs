@@ -24,10 +24,12 @@ use crate::prompt_surface::{
     debug_escaped, fill, LISTENING_REFUSED_EMIT, MESSAGES, MESSAGE_ABOUT, MESSAGE_LINE,
     MESSAGE_REFUSED_EMIT, MESSAGE_ROW,
 };
-use crate::questions::{made_at_a_terminal, stamped_by};
+use crate::questions::{made_at_a_terminal, payload, stamped_by};
 use crate::reply::one_line;
 use crate::run::read::CARRY_OVER_TYPES;
-use crate::run::stamp::{clone_of, owned, riggers_own, CloneId, META_ORCHESTRATOR};
+use crate::run::stamp::{
+    clone_of, orchestrator_of, owned, riggers_own, CloneId, META_ORCHESTRATOR,
+};
 use crate::run::{graph_node_id, TYPE_RUN_STARTED};
 
 /// The group every message is recorded in, so the store finds the new ones without reading the log.
@@ -47,8 +49,7 @@ pub fn note(named: &mut Named, record: &Event) {
     let Some(clone) = clone_of(record).map(owned) else {
         return;
     };
-    let name = record.meta.get(META_ORCHESTRATOR).cloned();
-    let name = name.unwrap_or_default();
+    let name = orchestrator_of(record);
     let type_ = record.type_.as_str();
     let is_its_own = || stamped_by(record).is_none() && riggers_own(record).is_none();
     if type_ == TYPE_RUN_STARTED || (CARRY_OVER_TYPES.contains(&type_) && is_its_own()) {
@@ -59,7 +60,8 @@ pub fn note(named: &mut Named, record: &Event) {
 }
 
 /// What [`MESSAGE_KEY`] holds: every clone that had recorded when the message was sent; the same clones
-/// each with its name ([`Named`]), none on one from before labels; and what one with labels adds.
+/// each with its name ([`Named`]), none on one from before labels; and what one with labels adds. `recorded`
+/// is written still because a rigger from before labels reads whom a message is for from it alone.
 #[derive(Serialize, Deserialize)]
 struct Sent {
     recorded: BTreeSet<CloneId>,
@@ -224,8 +226,7 @@ pub trait Talk {
 /// `rigger say` is the one way to send a message, so no agent sends one and none names its own
 /// recipients, and `rigger listen` the one way a clone chooses what it listens to.
 pub fn refuse_emit(event: &Event) -> Result<(), String> {
-    let data = (event.type_ == TYPE_DECISION_MADE).then(|| event.decode::<Value>());
-    let data = data.flatten().unwrap_or_default();
+    let data = payload(event).unwrap_or_default();
     let refusal = if data.get(MESSAGE_KEY).is_some() {
         MESSAGE_REFUSED_EMIT
     } else if data.get(LISTENING_KEY).is_some() {

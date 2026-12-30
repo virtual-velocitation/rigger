@@ -34,7 +34,7 @@ use super::live::{
     files_at_work, listened_to, live_runs, own_and_carried, own_run, records_of, standing_starts,
     started_run,
 };
-use super::stamp::{clone_of, is_from, CloneId, Stamp, META_ORCHESTRATOR};
+use super::stamp::{clone_of, is_from, orchestrator_of, CloneId, Stamp};
 use super::{
     BuiltElsewhere, LiveElsewhere, RunStarted, TYPE_RUN_HELD, TYPE_RUN_RELEASED, TYPE_RUN_STARTED,
 };
@@ -294,11 +294,7 @@ pub fn read_live_elsewhere(
             run,
             clone: path.to_string(),
             host: host.to_string(),
-            orchestrator: start
-                .meta
-                .get(META_ORCHESTRATOR)
-                .cloned()
-                .unwrap_or_default(),
+            orchestrator: orchestrator_of(start),
             spec,
         })
     })?;
@@ -311,10 +307,7 @@ pub fn read_chosen(store: &dyn EventStore, stream: &str) -> Result<Chosen, Error
     Ok(listening::chosen(&choices))
 }
 
-/// WHAT EACH CLONE LISTENS TO (spec 223), of the clones `named`, each beside the name its orchestrator
-/// carries: what it chose, by `chosen` ([`read_chosen`]), and what its work gives it, that name and what
-/// each run live in it makes it listen to ([`listened_to`]). A clone `gone`, asked by its path and host,
-/// has no live run.
+/// [`listening_by`] the record as it stands.
 pub fn read_listening(
     store: &dyn EventStore,
     stream: &str,
@@ -322,6 +315,20 @@ pub fn read_listening(
     chosen: &Chosen,
     gone: impl Fn(&str, &str) -> bool,
 ) -> Result<BTreeMap<CloneId, Listens>, Error> {
+    let runs = read_standing_runs(store, stream, &gone, |_| true)?;
+    Ok(listening_by(&runs, named, chosen, gone))
+}
+
+/// WHAT EACH CLONE LISTENS TO (spec 223), of the clones `named`, each beside the name its orchestrator
+/// carries: what it chose, by `chosen` ([`read_chosen`]), and what its work gives it, that name and what
+/// each run live in it, by `runs` ([`read_standing_runs`]), makes it listen to ([`listened_to`]). A clone
+/// `gone`, asked by its path and host, has no live run.
+pub fn listening_by(
+    runs: &[Event],
+    named: &BTreeMap<CloneId, String>,
+    chosen: &Chosen,
+    gone: impl Fn(&str, &str) -> bool,
+) -> BTreeMap<CloneId, Listens> {
     let of_each = |(clone, name): (&CloneId, &String)| {
         let its = chosen.iter().filter(|(_, by)| by.contains(clone));
         let listens = Listens {
@@ -331,27 +338,22 @@ pub fn read_listening(
         (clone.clone(), listens)
     };
     let mut listening: BTreeMap<_, _> = named.iter().map(of_each).collect();
-    let any = |_: &Event| true;
-    let live = read_live(store, stream, gone, any, |start, runs| {
-        let RunStarted { run, spec, .. } = start.decode()?;
+    for start in live_runs(runs, gone) {
+        let Some(RunStarted { run, spec, .. }) = start.decode() else {
+            continue;
+        };
         let labels = listened_to(&run, &spec, &records_of(runs, &run));
-        Some((start.clone(), labels))
-    })?;
-    for (start, labels) in live.into_iter().flatten() {
         for ((path, host), listens) in &mut listening {
-            if is_from(&start, (path, host)) {
+            if is_from(start, (path, host)) {
                 listens.given.extend(labels.iter().cloned());
             }
         }
     }
-    Ok(listening)
+    listening
 }
 
 /// What `told` makes of the start of each live run ([`live_runs`]) that `asked` picks, and of the
-/// records read, which hold every one of that run's but perception. The starts are read alone, then
-/// every run from the first picked one no later start ends, to tell which are done, perception
-/// refused; so no run its clone has followed since is read whole unless one that stands began before
-/// it, and where none picked stands the starts are all that is read.
+/// records read ([`read_standing_runs`]), which hold every one of that run's but perception.
 fn read_live<T>(
     store: &dyn EventStore,
     stream: &str,
@@ -359,16 +361,43 @@ fn read_live<T>(
     asked: impl Fn(&Event) -> bool,
     told: impl Fn(&Event, &[Event]) -> T,
 ) -> Result<Vec<T>, Error> {
+    let runs = read_standing_runs(store, stream, &gone, &asked)?;
+    let live = live_runs(&runs, gone).into_iter();
+    let picked = live.filter(|start| asked(start));
+    Ok(picked.map(|start| told(start, &runs)).collect())
+}
+
+/// The records the live runs ([`live_runs`]) that `asked` picks are told by. The starts are read alone,
+/// then every run from the first picked one no later start ends, to tell which are done, perception
+/// refused; so no run its clone has followed since is read whole unless one that stands began before
+/// it, and where none picked stands the starts are all that is read, and there are no records.
+pub fn read_standing_runs(
+    store: &dyn EventStore,
+    stream: &str,
+    gone: impl Fn(&str, &str) -> bool,
+    asked: impl Fn(&Event) -> bool,
+) -> Result<Vec<Event>, Error> {
     let starts = store.read_stream_typed(stream, 0, TypeSelection::Only(&[TYPE_RUN_STARTED]))?;
     let standing = standing_starts(&starts, &gone);
     let Some(first) = standing.into_iter().find(|start| asked(start)) else {
         return Ok(Vec::new());
     };
     let of_a_run = TypeSelection::Except(&PERCEPTION_TYPES);
-    let runs = store.read_stream_typed(stream, first.revision, of_a_run)?;
-    let live = live_runs(&runs, gone).into_iter();
-    let picked = live.filter(|start| asked(start));
-    Ok(picked.map(|start| told(start, &runs)).collect())
+    store.read_stream_typed(stream, first.revision, of_a_run)
+}
+
+/// Read into `runs`, what [`read_standing_runs`] answered when the record held every revision below
+/// `from`, what landed since, so a reader that asks again reads none of it twice.
+pub fn read_on(
+    store: &dyn EventStore,
+    stream: &str,
+    runs: &mut Vec<Event>,
+    from: Revision,
+) -> Result<(), Error> {
+    let from = runs.last().map_or(from, |last| last.revision + 1);
+    let of_a_run = TypeSelection::Except(&PERCEPTION_TYPES);
+    runs.extend(store.read_stream_typed(stream, from, of_a_run)?);
+    Ok(())
 }
 
 /// THE RECORDS OF A CLONE'S OWN RUN, READ ONCE: [`read_current_run`]'s records for the clone `clone`

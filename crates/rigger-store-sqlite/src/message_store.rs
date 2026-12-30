@@ -9,7 +9,7 @@ use std::collections::{BTreeMap, BTreeSet, HashSet};
 
 use rigger_domain::labels::Label;
 use rigger_domain::messages::{message, note, sent, Message, Named, GROUP};
-use rigger_domain::run::read::{read_chosen, read_listening};
+use rigger_domain::run::read::{listening_by, read_chosen, read_on, read_standing_runs};
 use rigger_domain::run::stamp::CloneId;
 use rigger_process::host::clone_is_gone;
 use serde::{Deserialize, Serialize};
@@ -29,19 +29,33 @@ const BATCH: usize = 500;
 /// those of the newest message, its sender's with them, and those of each record since, so a send reads
 /// what was recorded after the last one and only the first, or one after a message from before labels,
 /// reads the record whole. One with labels reads beside that what each clone chose to listen to
-/// ([`read_chosen`]) and the live runs ([`read_listening`]). It lands right behind the last
+/// ([`read_chosen`]) and the live runs ([`read_standing_runs`]). It lands right behind the last
 /// record read, so a clone that records first while it is sent is among them, and what each listens to
-/// is what it listens to as the message lands.
+/// is what it listens to as the message lands. One overtaken by another record reads the choices again
+/// and, of the rest, only what landed since ([`read_on`]).
 pub fn say(store: &dyn EventStore, text: &str, about: &BTreeSet<Label>) -> Result<String, Error> {
     let (mut named, mut from) = named_by_the_newest(store)?;
     let mut last = NO_STREAM;
+    let mut runs: Option<Vec<Event>> = None;
     loop {
         last = note_from(store, &mut named, from)?.unwrap_or(last);
         let listening = match about.is_empty() {
             true => BTreeMap::new(),
             false => {
                 let chosen = read_chosen(store, STREAM)?;
-                read_listening(store, STREAM, &named, &chosen, clone_is_gone)?
+                let runs = match &mut runs {
+                    Some(runs) => {
+                        read_on(store, STREAM, runs, from)?;
+                        runs
+                    }
+                    None => {
+                        let read = read_standing_runs(store, STREAM, clone_is_gone, |_| true)?;
+                        runs.insert(read)
+                    }
+                };
+                // shortcut: each try folds the live runs whole, 0.12 s for 40,000 records; fold on from the
+                // last try once a record takes appends faster than that
+                listening_by(runs, &named, &chosen, clone_is_gone)
             }
         };
         let (id, event) = sent(text, about, &named, &listening);

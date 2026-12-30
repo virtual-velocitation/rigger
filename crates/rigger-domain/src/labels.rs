@@ -36,7 +36,8 @@ const KINDS: [(Kind, &str); 6] = [
 ];
 
 /// One label. Two that name one thing are equal: a spec by its number however many zeros lead it, and
-/// a file whichever of its lines is cited.
+/// a file whichever of its lines is cited and with a leading `./` or without. A file is named by its path
+/// from the project's root, as a run records the files its pieces name.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(try_from = "String", into = "String")]
 pub struct Label {
@@ -47,7 +48,7 @@ pub struct Label {
 impl Label {
     pub fn new(kind: Kind, value: &str) -> Self {
         let value = match kind {
-            Kind::File => referenced_id(value),
+            Kind::File => referenced_id(value).trim_start_matches("./"),
             Kind::Spec => spec_name(value),
             _ => value,
         };
@@ -74,27 +75,40 @@ impl Label {
         let path = referenced_id(reference);
         let file = Path::new(path);
         let in_specs = file.parent().and_then(Path::file_name) == Some("specs".as_ref());
-        // shortcut: the default specs location's name, read the configured one when a project moves it
+        // shortcut: the name of `rigger`'s default specs location, which a test there holds to it; read the
+        // configured one when a project moves it
         let is_spec = in_specs && file.extension() == Some("md".as_ref());
         is_spec.then(|| Label::of_spec(path)).flatten()
     }
 
-    /// What `asked`, an argument of a peers read, asks for: the label it spells, else the file it names.
-    pub fn asked(asked: &str) -> Self {
-        asked
-            .parse()
-            .unwrap_or_else(|_| Label::new(Kind::File, asked))
+    /// What `args`, the arguments of a peers read, ask for: each the label it spells, else the file it
+    /// names. One that opens with a label's kind and is no label is refused with why, since it would
+    /// read as a file nothing names.
+    pub fn asked(args: &[String]) -> Result<BTreeSet<Self>, String> {
+        let is_meant_as_one = |arg: &str| {
+            let word = arg.split_once(':').map(|(word, _)| word);
+            KINDS.iter().any(|(_, spelled)| word == Some(spelled))
+        };
+        let read = |arg: &String| match arg.parse() {
+            Err(why) if is_meant_as_one(arg) => Err(why),
+            read => Ok(read.unwrap_or_else(|_| Label::new(Kind::File, arg))),
+        };
+        args.iter().map(read).collect()
     }
 
     /// Whether a message about this label is one for who listens to `listening`: to the label itself, or,
     /// for a topic, to one it lies under.
     pub fn meets(&self, listening: &Label) -> bool {
-        let is_under = || {
-            let below = self.value.strip_prefix(&listening.value);
-            self.kind == Kind::Topic && below.is_some_and(|below| below.starts_with('/'))
-        };
+        let is_under = || self.kind == Kind::Topic && lies_under(&self.value, &listening.value);
         self.kind == listening.kind && (self.value == listening.value || is_under())
     }
+}
+
+/// Whether `path` lies under `dir` by whole parts, each written without a closing `/`; no path lies under
+/// itself.
+pub(crate) fn lies_under(path: &str, dir: &str) -> bool {
+    path.strip_prefix(dir)
+        .is_some_and(|rest| rest.starts_with('/'))
 }
 
 /// What one clone listens to: the labels it chose, and those its work gives it. One may be both.
@@ -143,7 +157,8 @@ impl FromStr for Label {
             let value = value.trim();
             let is_whole = kind != Kind::Topic || value.split('/').all(|part| !part.is_empty());
             let is_one = !value.is_empty() && !value.contains(char::is_control) && is_whole;
-            is_one.then(|| Label::new(kind, value))
+            let label = is_one.then(|| Label::new(kind, value))?;
+            (!label.value.is_empty()).then_some(label)
         };
         read().ok_or_else(|| {
             let kinds = KINDS.map(|(_, word)| word).join(", ");
@@ -251,17 +266,29 @@ mod tests {
         }
     }
 
-    /// An argument that spells a label asks for it, and any other for the file it names.
+    /// An argument that spells a label asks for it, and any other for the file it names, but for one that
+    /// opens with a label's kind and is no label.
     #[test]
     fn what_is_asked_for_is_a_label_or_a_file() {
         for (argument, label) in [
-            ("tag:a", "tag:a"),
-            ("file:src/a.rs", "file:src/a.rs"),
-            ("src/a.rs:12", "file:src/a.rs"),
-            ("kind:a", "file:kind:a"),
+            ("tag:a", Some("tag:a")),
+            ("file:src/a.rs", Some("file:src/a.rs")),
+            ("src/a.rs:12", Some("file:src/a.rs")),
+            ("./src/a.rs", Some("file:src/a.rs")),
+            ("kind:a", Some("file:kind:a")),
+            ("topic", Some("file:topic")),
+            ("topics:a/", Some("file:topics:a/")),
+            ("topic:a/", None),
+            ("tag:", None),
         ] {
-            assert_eq!(Label::asked(argument).to_string(), label, "{argument}");
+            let asked = Label::asked(&["tag:b".to_string(), argument.to_string()]);
+            let expected = match label {
+                Some(label) => Ok(["tag:b", label].map(|text| text.parse().unwrap()).into()),
+                None => Err(argument.parse::<Label>().unwrap_err()),
+            };
+            assert_eq!(asked, expected, "{argument}");
         }
+        assert_eq!(Label::asked(&[]), Ok(BTreeSet::new()));
     }
 
     /// THE ONE RULE: a label meets itself alone, and a topic every topic it lies under too, by whole

@@ -143,6 +143,12 @@ pub fn clone_of(record: &Event) -> Option<(&str, &str)> {
     Some((said(META_CLONE)?, said(META_HOST).unwrap_or_default()))
 }
 
+/// The name of the orchestrator `record` carries, empty for none.
+pub fn orchestrator_of(record: &Event) -> String {
+    let name = record.meta.get(META_ORCHESTRATOR).cloned();
+    name.unwrap_or_default()
+}
+
 /// Whether `record` is of the clone `clone` names by its path and its host: it names that clone, or
 /// none, from before the stamps, when a record was every clone's own.
 pub fn is_from(record: &Event, clone: (&str, &str)) -> bool {

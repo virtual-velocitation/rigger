@@ -51,14 +51,17 @@ fn record(store: &dyn EventStore, label: &Label, chosen: bool) -> Result<(), Err
 pub struct Listing {
     pub listens: Listens,
     /// Every label a message or a choice has named, each with the orchestrators, by name, that choose
-    /// that very label.
+    /// that very label, those of a clone that is gone left out: nobody reads there.
     pub labels: BTreeMap<Label, BTreeSet<String>>,
 }
 
 /// WHAT `clone` LISTENS TO, beside every label named on the record.
 pub fn listing(store: &dyn EventStore, clone: &CloneId) -> Result<Listing, Error> {
     let (chosen, named, listens) = heard(store, clone)?;
-    let names = |by: BTreeSet<CloneId>| by.iter().filter_map(|by| named.get(by).cloned()).collect();
+    let names = |by: BTreeSet<CloneId>| {
+        let stand = by.iter().filter(|(path, host)| !clone_is_gone(path, host));
+        stand.filter_map(|by| named.get(by).cloned()).collect()
+    };
     let mut labels: BTreeMap<Label, BTreeSet<String>> = (chosen.into_iter())
         .map(|(label, by)| (label, names(by)))
         .collect();

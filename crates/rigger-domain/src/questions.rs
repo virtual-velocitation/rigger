@@ -1678,8 +1678,7 @@ pub fn stamped_by(event: &Event) -> Option<&str> {
 /// What `event` holds where it is a `DecisionMade` made at a terminal, `None` for a run's spawn's and
 /// for a record of any other type.
 pub(crate) fn made_at_a_terminal(event: &Event) -> Option<Value> {
-    let is_one = event.type_ == TYPE_DECISION_MADE && stamp(event).is_none();
-    is_one.then(|| event.decode())?
+    stamp(event).is_none().then(|| payload(event))?
 }
 
 /// The one read of a `DecisionMade` of `payload` as an answer, beside the id of the question it
@@ -1702,7 +1701,7 @@ fn read_answer(event: &Event, payload: &Value) -> Option<(String, Answer)> {
 }
 
 /// The payload of a `DecisionMade`; `None` for any other event, and one that does not decode.
-fn payload(event: &Event) -> Option<Value> {
+pub(crate) fn payload(event: &Event) -> Option<Value> {
     (event.type_ == TYPE_DECISION_MADE)
         .then(|| event.decode())
         .flatten()

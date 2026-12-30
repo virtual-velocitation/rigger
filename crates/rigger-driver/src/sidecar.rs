@@ -78,7 +78,7 @@ pub struct PeerLesson {
 }
 
 /// A peer record the side-car surfaces: the event type it folds from, and the files it
-/// scopes on for [`Sidecar::peers_for`].
+/// scopes on for [`Sidecar::ranked`].
 pub trait Peer: DeserializeOwned {
     /// The event type every record of this kind is decoded from.
     const EVENT_TYPE: &'static str;
@@ -408,16 +408,6 @@ fn question_records(
     Ok(run::read::merged_by_position(read, held))
 }
 
-/// How many distinct files of `scope` the references `refs` name, each side read through
-/// [`referenced_id`].
-fn files_named(scope: &HashSet<&str>, refs: &[String]) -> usize {
-    refs.iter()
-        .map(|f| referenced_id(f))
-        .filter(|f| scope.contains(f))
-        .collect::<HashSet<_>>()
-        .len()
-}
-
 /// What the record `e` holds, naming the places `refs`, says it is about (spec 223): a message's
 /// labels; for any other record the files and the specs it names, and the run that recorded it.
 fn about_labels(e: &Event, refs: &[String]) -> Vec<labels::Label> {
@@ -514,6 +504,8 @@ impl Remembered<'_> {
 /// fields top to bottom, so each field breaks the ties of the one above it.
 #[derive(PartialEq, Eq, PartialOrd, Ord)]
 struct Rank {
+    /// A message that meets what is asked for ranks above every other record.
+    no_message_asked_for: bool,
     /// Ceremony ranks below every ruling, finding and lesson ([`is_ceremony`], or a finding
     /// marked as a sign-off).
     ceremony: bool,
@@ -660,38 +652,19 @@ impl Sidecar {
         Ok(with_question(site, &seen))
     }
 
-    /// The peer records of kind `T` scoped to an agent's blast-radius (§5.3): a peer record is
-    /// relevant only when the files its [`Peer::SCOPE`] references name (a decision's `governs`,
-    /// a finding's or lesson's `about`) intersect the files the agent's blast-radius names, each
-    /// side read through [`referenced_id`] - so a record citing `a.rs:12` is scoped on `a.rs`. The
-    /// record comes back with its references as written. An empty `blast_radius` means "no
-    /// scope" and returns every record (the unscoped [`Self::peers`] behavior), so a caller that
-    /// does not know its files still sees its peers.
-    pub fn peers_for<T: Peer>(&self, blast_radius: &[String]) -> Vec<T> {
-        let all = self.peers::<T>();
-        if blast_radius.is_empty() {
-            return all;
-        }
-        let scope: HashSet<&str> = blast_radius.iter().map(|f| referenced_id(f)).collect();
-        all.into_iter()
-            .filter(|p| files_named(&scope, (T::SCOPE)(p)) > 0)
-            .collect()
-    }
-
-    /// Every decision, lesson and finding that meets one of `asked` ([`labels::Label::meets`]), each
-    /// argument a label or a file ([`labels::Label::asked`]) and what a record is about read by
+    /// Every decision, lesson and finding that meets one of `asked` ([`labels::Label::meets`]), the
+    /// labels and files a caller names ([`labels::Label::asked`]), what a record is about read by
     /// [`about_labels`]; every record when `asked` is empty. Nothing a clone listens to is read. They come
-    /// ranked best first for the spawn `caller` (`None` when the caller is no spawn): ceremony
+    /// ranked best first for the spawn `caller` (`None` when the caller is no spawn): the messages that
+    /// meet one of `asked` before every other record, so a reply's bound leaves none out for one of those, ceremony
     /// last ([`is_ceremony`], and every finding marked as a sign-off), then the caller's own unit's
     /// records first, then LIVE records before HISTORICAL ones ([`Label`]), then this run's records,
     /// those of the runs live beside it ([`Self::beside`]) and every lesson before a decision or finding
     /// of an earlier run, then those meeting more of `asked`, then the newest. A reader that keeps a prefix of this
     /// list keeps the most relevant records.
-    pub fn ranked(&self, asked: &[String], caller: Option<&str>) -> Vec<RankedPeer> {
-        let scope: BTreeSet<labels::Label> =
-            asked.iter().map(|a| labels::Label::asked(a)).collect();
+    pub fn ranked(&self, asked: &BTreeSet<labels::Label>, caller: Option<&str>) -> Vec<RankedPeer> {
         let context = RankContext {
-            scope,
+            asked,
             unit: caller.and_then(unit_of),
         };
         let mut ranked: Vec<(Rank, RankedPeer)> = Vec::new();
@@ -702,7 +675,7 @@ impl Sidecar {
         ranked.into_iter().map(|(_, peer)| peer).collect()
     }
 
-    /// Push every record of kind `T` that `context`'s scope admits onto `ranked`, each beside
+    /// Push every record of kind `T` that meets what `context` asks for onto `ranked`, each beside
     /// its [`Rank`].
     fn rank_into<T: Peer>(&self, context: &RankContext<'_>, ranked: &mut Vec<(Rank, RankedPeer)>) {
         for (at, e) in self.seen.iter().enumerate() {
@@ -711,8 +684,8 @@ impl Sidecar {
             };
             let about = about_labels(e, (T::SCOPE)(&record));
             let meets = |asked: &&labels::Label| about.iter().any(|label| label.meets(asked));
-            let met = context.scope.iter().filter(meets).count();
-            if !context.scope.is_empty() && met == 0 {
+            let met = context.asked.iter().filter(meets).count();
+            if !context.asked.is_empty() && met == 0 {
                 continue;
             }
             let peer = self.peer(&record, e);
@@ -721,6 +694,7 @@ impl Sidecar {
                 && e.meta.get(META_SPAWN).and_then(|s| unit_of(s)) == context.unit
                 && own_clone.is_none_or(|clone| is_from(e, clone));
             let rank = Rank {
+                no_message_asked_for: met == 0 || messages::message(e).is_none(),
                 ceremony: is_ceremony(e) || (T::SIGN_OFF)(&record),
                 other_unit: !own,
                 historical: matches!(peer.label, Label::Historical(_)),
@@ -823,7 +797,7 @@ fn record_site<T: Peer>(e: &Event, id: &str) -> Option<contextgraph::EntitySite>
 /// What [`Sidecar::ranked`] ranks every record against: the labels and files asked for and the
 /// calling spawn's unit.
 struct RankContext<'a> {
-    scope: BTreeSet<labels::Label>,
+    asked: &'a BTreeSet<labels::Label>,
     unit: Option<&'a str>,
 }
 
@@ -848,7 +822,7 @@ mod tests {
             let store = Store::open(":memory:").unwrap();
             store.append("run", ExpectedRevision::Any, log).unwrap();
             let sidecar = Sidecar::read(&store, "run").unwrap().beside(live)?;
-            let mut ranked = sidecar.ranked(&[], None);
+            let mut ranked = sidecar.ranked(&BTreeSet::new(), None);
             Ok::<_, eventstore::Error>(ranked.remove(0).label)
         };
         let earlier = || Label::Historical("recorded before this run".to_string());
@@ -953,27 +927,16 @@ mod tests {
         assert_eq!(decisions[0].summary, "chose X");
     }
 
-    /// Appends two `type_` events built by `payload(id, file)` - `ids[0]` about a.rs, `ids[1]`
-    /// about b.rs - reads them back as `P`, asserts an empty blast-radius returns both, and
-    /// returns the peers scoped to a.rs.
-    fn peers_scoped_to_a_rs<P: Peer>(
-        type_: &str,
-        ids: [&str; 2],
-        payload: impl Fn(&str, &str) -> serde_json::Value,
-    ) -> Vec<P> {
-        peers_scoped_to(type_, ids, ["a.rs", "b.rs"], "a.rs", payload)
-    }
-
-    /// Appends two `type_` events built by `payload(id, file)`, `ids[i]` naming `files[i]`, reads
-    /// them back as `P`, asserts an empty blast-radius returns both, and returns the peers scoped
-    /// to `blast_radius`.
-    fn peers_scoped_to<P: Peer>(
+    /// Appends two `type_` events built by `payload(id, file)`, `ids[i]` naming `files[i]`, asserts
+    /// that asking for nothing lists both, and returns the id and summary of each listed for
+    /// `blast_radius`.
+    fn peers_scoped_to(
         type_: &str,
         ids: [&str; 2],
         files: [&str; 2],
         blast_radius: &str,
         payload: impl Fn(&str, &str) -> serde_json::Value,
-    ) -> Vec<P> {
+    ) -> Vec<(String, String)> {
         let store = Store::open(":memory:").unwrap();
         for (id, file) in ids.into_iter().zip(files) {
             let data = serde_json::to_vec(&payload(id, file)).unwrap();
@@ -982,32 +945,14 @@ mod tests {
                 .unwrap();
         }
         let sidecar = Sidecar::read(&store, "run").unwrap();
-
-        // An empty blast-radius returns every record.
-        let all = sidecar.peers_for::<P>(&[]);
-        assert_eq!(all.len(), 2);
-
-        sidecar.peers_for::<P>(&[blast_radius.into()])
+        assert_eq!(sidecar.ranked(&asking(&[]), None).len(), 2);
+        let scoped = sidecar.ranked(&asking(&[blast_radius]), None);
+        scoped.into_iter().map(|p| (p.id, p.summary)).collect()
     }
 
-    /// The ids of the `P` records the side-car scopes to `blast_radius`, out of two built by
-    /// `payload(id, file)`: `on-a` citing `a.rs:12` and `on-b` citing `b.rs:12-20`.
-    fn ids_citing_lines_scoped_to<P: Peer>(
-        type_: &str,
-        blast_radius: &str,
-        payload: impl Fn(&str, &str) -> serde_json::Value,
-        id: fn(&P) -> &str,
-    ) -> Vec<String> {
-        peers_scoped_to::<P>(
-            type_,
-            ["on-a", "on-b"],
-            ["a.rs:12", "b.rs:12-20"],
-            blast_radius,
-            payload,
-        )
-        .iter()
-        .map(|p| id(p).to_string())
-        .collect()
+    /// What a peers read given `args` asks for.
+    fn asking(args: &[&str]) -> BTreeSet<labels::Label> {
+        labels::Label::asked(&args.iter().map(|a| a.to_string()).collect::<Vec<_>>()).unwrap()
     }
 
     /// A record citing a line of a file, or a span of its lines, is scoped on that file: the
@@ -1015,32 +960,22 @@ mod tests {
     /// another line of it, `a.rs:40`, while those citing `b.rs:12-20` do not.
     #[test]
     fn a_record_citing_lines_of_a_file_is_scoped_on_that_file() {
-        for blast_radius in ["a.rs", "a.rs:40"] {
-            let scoped = [
-                ids_citing_lines_scoped_to::<PeerDecision>(
-                    contextgraph::TYPE_DECISION_MADE,
+        for (type_, scope) in [
+            (contextgraph::TYPE_DECISION_MADE, "governs"),
+            (contextgraph::TYPE_REVIEW_FINDING, "about"),
+            (contextgraph::TYPE_LESSON_LEARNED, "about"),
+        ] {
+            for blast_radius in ["a.rs", "a.rs:40"] {
+                let scoped = peers_scoped_to(
+                    type_,
+                    ["on-a", "on-b"],
+                    ["a.rs:12", "b.rs:12-20"],
                     blast_radius,
-                    |id, file| serde_json::json!({"id": id, "summary": "x", "governs": [file]}),
-                    |d| &d.id,
-                ),
-                ids_citing_lines_scoped_to::<PeerFinding>(
-                    contextgraph::TYPE_REVIEW_FINDING,
-                    blast_radius,
-                    |id, file| serde_json::json!({"id": id, "by": "lens", "summary": "x", "about": [file]}),
-                    |f| &f.id,
-                ),
-                ids_citing_lines_scoped_to::<PeerLesson>(
-                    contextgraph::TYPE_LESSON_LEARNED,
-                    blast_radius,
-                    |id, file| serde_json::json!({"id": id, "summary": "x", "about": [file]}),
-                    |l| &l.id,
-                ),
-            ];
-            assert_eq!(
-                scoped,
-                [["on-a"], ["on-a"], ["on-a"]],
-                "the decision, finding and lesson scoped to {blast_radius}"
-            );
+                    |id, file| serde_json::json!({"id": id, "summary": "x", scope: [file]}),
+                );
+                let on_a = ("on-a".to_string(), "x".to_string());
+                assert_eq!(scoped, [on_a], "{type_} scoped to {blast_radius}");
+            }
         }
     }
 
@@ -1522,10 +1457,9 @@ mod tests {
         ];
         let store = Store::open(":memory:").unwrap();
         store.append("run", ExpectedRevision::Any, &events).unwrap();
-        let files: Vec<String> = files.iter().map(|f| f.to_string()).collect();
         Sidecar::read(&store, "run")
             .unwrap()
-            .ranked(&files, caller)
+            .ranked(&asking(files), caller)
             .into_iter()
             .map(|p| (p.id, p.label))
             .collect()
@@ -1712,7 +1646,7 @@ mod tests {
             seen: read,
         };
         assert_eq!(
-            triples(sidecar.ranked(&[], None)),
+            triples(sidecar.ranked(&BTreeSet::new(), None)),
             [
                 ("finding", "f-3".to_string(), Label::Live),
                 ("finding", "f-2".to_string(), before_this_run()),
@@ -1723,10 +1657,14 @@ mod tests {
 
     /// `events` appended to a fresh store, read back and ranked over `files` with no caller, as
     /// [`triples`].
-    fn labelled(events: &[Event], files: &[String]) -> Vec<(&'static str, String, Label)> {
+    fn labelled(events: &[Event], files: &[&str]) -> Vec<(&'static str, String, Label)> {
         let store = Store::open(":memory:").unwrap();
         store.append("run", ExpectedRevision::Any, events).unwrap();
-        triples(Sidecar::read(&store, "run").unwrap().ranked(files, None))
+        triples(
+            Sidecar::read(&store, "run")
+                .unwrap()
+                .ranked(&asking(files), None),
+        )
     }
 
     /// Each of `ranked` as its `(noun, id, label)` triple, in order.
@@ -1767,7 +1705,7 @@ mod tests {
             let remembered = memory.into_iter().map(|r| r.peer).collect();
             assert_eq!(
                 in_one_order(remembered),
-                in_one_order(sidecar.ranked(&[], None)),
+                in_one_order(sidecar.ranked(&BTreeSet::new(), None)),
                 "{case}"
             );
         }
@@ -2225,61 +2163,31 @@ mod tests {
         .into_iter()
         .map(|(noun, id, label)| (noun, id.to_string(), label))
         .collect();
-        let files = ["a.rs".to_string(), "b.rs".to_string()];
         assert_eq!(
-            labelled(&crate::test_support::run_boundary_log(), &files),
+            labelled(&crate::test_support::run_boundary_log(), &["a.rs", "b.rs"]),
             expected
         );
     }
 
-    crate::test_cases! {
-        /// One decision governs a.rs, another governs b.rs: scoped to a.rs, only the a.rs
-        /// decision comes back.
-        decisions_for_scopes_to_the_blast_radius: {
-            let scoped = peers_scoped_to_a_rs::<PeerDecision>(
-                contextgraph::TYPE_DECISION_MADE,
-                ["da", "db"],
-                |id, governs| serde_json::json!({"id": id, "summary": "x", "governs": [governs]}),
+    /// A decision, a reviewer's finding and a prior run's lesson about a.rs, each beside one of its
+    /// kind about b.rs, are listed for a.rs alone, whole: so concurrent lenses see each other's
+    /// findings on their next read, and `rigger peers` recovers the lessons a capped prompt left out.
+    #[test]
+    fn each_kind_of_peer_record_is_scoped_to_the_blast_radius() {
+        for (type_, scope) in [
+            (contextgraph::TYPE_DECISION_MADE, "governs"),
+            (contextgraph::TYPE_REVIEW_FINDING, "about"),
+            (contextgraph::TYPE_LESSON_LEARNED, "about"),
+        ] {
+            let scoped = peers_scoped_to(
+                type_,
+                ["a", "b"],
+                ["a.rs", "b.rs"],
+                "a.rs",
+                |id, file| serde_json::json!({"id": id, "summary": format!("on {file}"), scope: [file]}),
             );
-            assert_eq!(scoped.len(), 1);
-            assert_eq!(scoped[0].id, "da");
-        };
-        /// A peer reviewer's ReviewFinding is surfaced by the side-car and scoped to a
-        /// reviewer's blast-radius the same way decisions are, so concurrent lenses see each
-        /// other's findings on their next read.
-        findings_for_scopes_to_the_blast_radius: {
-            let scoped = peers_scoped_to_a_rs::<PeerFinding>(
-                contextgraph::TYPE_REVIEW_FINDING,
-                ["fa", "fb"],
-                |id, about| {
-                    serde_json::json!({"id": id, "by": "lens", "summary": "x", "about": [about]})
-                },
-            );
-            assert_eq!(
-                scoped.len(),
-                1,
-                "a finding about a.rs is returned scoped to a.rs"
-            );
-            assert_eq!(scoped[0].id, "fa");
-        };
-        /// A prior run's LessonLearned is surfaced by the side-car and scoped to a
-        /// blast-radius the same way decisions and findings are, so `rigger peers` can
-        /// recover the lessons elided from a capped prompt section (adj-u1gap17).
-        lessons_for_scopes_to_the_blast_radius: {
-            let scoped = peers_scoped_to_a_rs::<PeerLesson>(
-                contextgraph::TYPE_LESSON_LEARNED,
-                ["la", "lb"],
-                |id, about| {
-                    serde_json::json!({"id": id, "summary": "do not repeat x", "about": [about]})
-                },
-            );
-            assert_eq!(
-                scoped.len(),
-                1,
-                "a lesson about a.rs is returned scoped to a.rs"
-            );
-            assert_eq!(scoped[0].id, "la");
-            assert_eq!(scoped[0].summary, "do not repeat x");
-        };
+            let on_a = ("a".to_string(), "on a.rs".to_string());
+            assert_eq!(scoped, [on_a], "{type_}");
+        }
     }
 }

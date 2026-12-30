@@ -3,15 +3,14 @@
 //! they told it. What is here is a clone's side of it: which record it reads
 //! and which progress store keeps what it was given. A session of a host that runs `rigger hook tell`
 //! is given the messages by it ([`untold_messages_in_time`]), one of any other host by `rigger say
-//! --read` or the `rigger_messages` tool ([`read`]), and all take them through [`untold_messages`]; a running `rigger watch` prints them
-//! through its [`Bell`].
+//! --read` or the `rigger_messages` tool ([`read`]), and all take them through [`untold_messages`]; a
+//! running `rigger watch` prints them through its [`Bell`].
 
 use super::talk::{Did, Done};
 use super::*;
 use rigger::labels::Label;
 use rigger::message_store::{self, Heard};
 use rigger::messages::{self, Message};
-use runscope::stamp::owned;
 use serde_json::json;
 use std::collections::BTreeSet;
 use std::sync::mpsc::{sync_channel, RecvTimeoutError};
@@ -222,7 +221,7 @@ impl Bell {
             heard.given.extend(self.heard.given.drain());
             (self.record, self.heard) = (Some(record), heard);
         }
-        let clone = owned(clone_stamp(&loc).clone_id());
+        let clone = this_clone(&loc);
         over_the_run_store_at(&loc, &selection, |store| {
             Ok(self.heard.hear(store, &clone)?)
         })

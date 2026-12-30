@@ -332,7 +332,8 @@ ended unless --supersede, the repair a reviewer halt names\n  \
 rigger peers [file|label ...]\n                              \
 print peer decisions, lessons, and findings from the\n                              \
 context graph: all of them, or what meets one of the\n                              \
-given files or labels (the CLI form of rigger_peers)\n  \
+given files or labels, its messages first (the CLI form\n                              \
+of rigger_peers)\n  \
 rigger owed                 print each open obligation on the log, oldest first,\n                              \
 then each open question about a spec, or\n                              \
 `nothing owed`, then the age bound that marks an\n                              \
@@ -346,10 +347,11 @@ something: <text> is recorded for each clone that has\n                         
 recorded on the project, but this one. With --about,\n                              \
 given once for each label, it is for those of them alone\n                              \
 that listen to one of the labels: to:<orchestrator>,\n                              \
-run:<id>, spec:<number>, file:<path>, topic:<path> or\n                              \
-tag:<word>. A clone listens to its orchestrator's name,\n                              \
-its live run, that run's spec, the files its pieces at\n                              \
-work name and each label it chose (`rigger listen`). A\n                              \
+run:<id>, spec:<number>, file:<path from the project's\n                              \
+root>, topic:<path> or tag:<word>. A clone listens to\n                              \
+its orchestrator's name, its live run, that run's spec,\n                              \
+the files its pieces at work name and each label it\n                              \
+chose (`rigger listen`). A\n                              \
 session of a clone it is for, set up by `rigger setup`,\n                              \
 is given it once, at its next tool call, and a running\n                              \
 `rigger watch` there prints it. Prints the message's id,\n                              \
