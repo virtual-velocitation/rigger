@@ -212,8 +212,11 @@ pub fn referenced_id(reference: &str) -> &str {
 /// Whether `place`, a reference a record names, is the part `part` or is inside it (spec 304): the id it
 /// names ([`referenced_id`]) is the part's own, or the part's followed by `::` or `/` and more, as a
 /// definition's is by its file's, a method's by its type's and a file's by a folder's above it; or,
-/// where the part is a definition, by `.` and more, as a field's is by its type's.
+/// where the part is a definition, by `.` and more, as a field's is by its type's. Each is read less
+/// the slash a folder may be written with after it.
 pub fn is_within(place: &str, part: &str) -> bool {
+    let id = |reference| referenced_id(reference).trim_end_matches('/');
+    let part = id(part);
     let is_definition = split_id(part).1.is_some();
     let inside = |rest: &str| {
         let more = (rest.strip_prefix("::"))
@@ -221,7 +224,7 @@ pub fn is_within(place: &str, part: &str) -> bool {
             .or_else(|| rest.strip_prefix('.').filter(|_| is_definition));
         more.is_some_and(|more| !more.is_empty())
     };
-    referenced_id(place)
+    id(place)
         .strip_prefix(part)
         .is_some_and(|rest| rest.is_empty() || inside(rest))
 }
