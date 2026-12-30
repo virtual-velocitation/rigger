@@ -8219,7 +8219,6 @@ mod tests {
             &events,
             &Graph::default(),
             None,
-            false,
             &[],
             &HashMap::new(),
             max_retries,
