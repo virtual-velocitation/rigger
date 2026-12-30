@@ -2,13 +2,13 @@
 //! the file over a real project and over parts a test hands it: it holds what each part's own route
 //! answers, from one read of each, it is refused where a part cannot be read, and no other request
 //! waits while it is made. The file's own script is run under node, over the stand-in browser of
-//! `console_page` with nothing there to answer it, for what a person who opens it reads and where an
-//! address inside it leads.
+//! `console_page` with nothing there to answer it, for what a person who opens it reads, where an
+//! address inside it leads and what it says needs the dashboard.
 
 use crate::common;
 use crate::console_page::{
-    assert_whole_in_itself, copy_in, drive_this_page, escaped, file_in, now, over_its_own_core,
-    read_label, run_of, MARKED_WORDS, WHEN,
+    assert_whole_in_itself, copy_in, drive_page, drive_this_page, escaped, file_in, now,
+    over_its_own_core, over_the_palette, read_label, run_of, MARKED_WORDS, WHEN,
 };
 
 use common::fixtures::{
@@ -46,6 +46,9 @@ const RECORD: &str = "/api/console/memory/record?id=";
 
 /// A record's id that must be escaped to stand in a request and in an address.
 const ODD: &str = "d/1 %2F?<b>&at=2#x";
+
+/// What a copy says of a place its record names that the code no longer held.
+const GONE: &str = "not in the code when this was saved";
 
 /// How many records the memory of these tests holds in force: one more than its list first shows.
 const IN_FORCE: usize = 101;
@@ -508,7 +511,7 @@ fn a_saved_understanding_opens_with_nothing_to_ask() {
         }}
         location.hash = "#/map/memory/record/" + ODD.replace(/[%?]/g, encodeURIComponent); await settle();
         same(read("recordRead").slice(6), ["Run", "run not recorded", "Standing", "in force", "Replaces", "d-0", "Places it names", "src/a.rs:3", "d-1",
-          "src/gone.rs", ": not in the code today", "who recorded it: not recorded", "which agents were given this: not recorded",
+          "src/gone.rs", ": {GONE}", "who recorded it: not recorded", "which agents were given this: not recorded",
           "whether this is about the system or a note of its run: not recorded"], "all of one");
 
         tab("brief"); await settle();
@@ -546,8 +549,9 @@ fn a_saved_understanding_opens_with_nothing_to_ask() {
 
 /// WHERE AN ADDRESS INSIDE THE FILE LEADS, opened at or followed in the open file: the map's, the
 /// memory's, that of the memory with its historical records, a listed record's and the Briefing's open
-/// there as on the page, with nothing said to be missing; and a run, a part of the code and a record no
-/// memory holds are each named as not in this copy, a run's with the way back to the list.
+/// there as on the page, with nothing said to be missing; and a run, a part of the code, a record no
+/// memory holds and a moment are each named as not in this copy, once, with the way back and nothing
+/// else in the place of what is missing.
 #[test]
 fn an_address_in_a_saved_understanding_opens_there_or_is_named_as_not_in_it() {
     let file = file_of(whole());
@@ -556,30 +560,40 @@ fn an_address_in_a_saved_understanding_opens_there_or_is_named_as_not_in_it() {
         ODD.replace('%', "%25").replace('?', "%3F")
     );
     let lacks = |what: &str| json!(format!("{what} is not in this copy."));
-    // (the address, the view it shows, what stands in that view, what is said of what it names)
+    let moment = |at: u32| {
+        json!(format!(
+            "Moment {at} is not in this copy, which holds the understanding as it stood when it was saved."
+        ))
+    };
+    // (the address, the view it shows, what stands in that view, what is said of what it names and of
+    // its moment)
+    let none = || Value::Null;
     let cases = [
-        ("", "map", "groups", Value::Null),
-        ("#/map", "map", "groups", Value::Null),
-        ("#/map/memory", "map", "memory", Value::Null),
-        ("#/map/memory/historical", "map", "memory", Value::Null),
-        (&odd, "map", "record", Value::Null),
-        ("#/map/memory/record/", "map", "record", Value::Null),
-        ("#/brief", "brief", "lists", Value::Null),
-        ("#/brief/r/1", "brief", "open", lacks("The run r/1")),
+        ("", "map", "groups", none(), none()),
+        ("#/map", "map", "groups", none(), none()),
+        ("#/map?at=7", "map", "groups", none(), moment(7)),
+        ("#/map/memory", "map", "memory", none(), none()),
+        ("#/map/memory/historical", "map", "memory", none(), none()),
+        (&odd, "map", "record", none(), none()),
+        ("#/map/memory/record/", "map", "record", none(), none()),
+        ("#/brief", "brief", "lists", none(), none()),
+        ("#/brief/r/1", "brief", "open", lacks("The run r/1"), none()),
         (
-            "#/map/src/a.rs::f",
+            "#/map/src/a.rs::f?at=0",
             "map",
             "part",
             lacks("The part of the code src/a.rs::f"),
+            moment(0),
         ),
         (
             "#/map/memory/record/no/one",
             "map",
             "record",
             lacks("The record no/one"),
+            none(),
         ),
     ];
-    for (address, view, stands, said) in cases {
+    for (address, view, stands, said, of_moment) in cases {
         for (how, opened) in [("opened at", address), ("sent to", "#/plan")] {
             let drive = format!(
                 r##"
@@ -587,8 +601,10 @@ fn an_address_in_a_saved_understanding_opens_there_or_is_named_as_not_in_it() {
                 const PLACES = {{ map: ["groups", "part", "memory", "record"], brief: ["lists", "open"] }};
                 const by = function(id){{ return document.getElementById(id); }};
                 same([shownViews(), PLACES[{view:?}].filter(function(id){{ return !by(id).hidden; }})], [[{view:?}], [{stands:?}]], "what shows");
-                same(saidBy(["addressView", "addressHeld", "addressMoment"]), [null, {said}, null], "what is said");
-                same([by("openBack").hidden, by("openHeading").kids.length], [false, 0], "the way back, and nothing of a run");
+                same(saidBy(["addressView", "addressHeld", "addressMoment"]), [null, {said}, {of_moment}], "what is said");
+                same(["openBack", "partBack", "recordBack"].map(function(id){{ return by(id).hidden; }}), [false, false, false], "the way back");
+                same(["openHeading", "openAccount", "openStory", "partRead"].map(function(id){{ return texts(by(id)); }}), [[""], [""], [""], [""]], "nothing of a run or a part");
+                same([by("partRecords").hidden, {said} === null || texts(by("recordRead")).join("") === ""], [true, true], "nor of what is recorded of one");
                 same([fetched, source], [[], null], "nothing is asked");
                 "##
             );
@@ -636,7 +652,8 @@ fn shown_at(page: &str, addr: SocketAddr, at: &[(&str, &[&str])]) -> Option<Valu
 /// THE FILE SHOWS WHAT THE PAGE SHOWED: at each address of the understanding, the page the dash serves
 /// and the file that dash made read the same, of a project with nothing on record yet, which says so of
 /// each part, and of one whose memory holds records of every kind, of runs and of agents, replaced in
-/// steps and twice over, two of them of one id, which stand on its one page, the newest first.
+/// steps and twice over, two of them of one id, which stand on its one page, the newest first. Only of a
+/// place that is gone does the file say when, as the page's today is not that of who opens the file.
 #[test]
 fn the_file_reads_as_the_page_did_at_every_address() {
     let of = |run: &'static str| [run, "/work/a", "host", "console"];
@@ -701,6 +718,10 @@ fn the_file_reads_as_the_page_did_at_every_address() {
         let raw = raw_answer(addr, FILE);
         let page = shown_at(&served_console_body(), addr, addresses);
         let file = shown_at(file_in(&raw), addr, addresses);
+        let page = page.map(|page| {
+            let told = page.to_string().replace("not in the code today", GONE);
+            serde_json::from_str::<Value>(&told).unwrap()
+        });
         assert_eq!(file, page);
         file
     });
@@ -776,4 +797,85 @@ fn the_links_of_a_saved_understanding_lead_where_they_did_on_the_page() {
     );
     let claim = "a saved understanding's own links lead where they did";
     drive_this_page(&file_of(whole()), "", "UTC", false, &drive, claim);
+}
+
+/// WHAT NEEDS THE DASHBOARD SAYS SO: in the place of each control the file cannot answer stands one
+/// sentence of it, and no such control: the map's other readings, its tests and the opening of a group,
+/// whose name is text; the memory's kind, run and part; the parts typed words name; and to save. The
+/// memory with its historical records is the one other reading it holds, and its control stays. Nothing
+/// is asked again by itself. The served page draws every one of the controls and none of the sentences.
+#[test]
+fn what_needs_the_dashboard_says_so_in_place_of_its_control() {
+    let read = r##"
+        const by = function(id){ return document.getElementById(id); };
+        const buttons = function(e){ return (e.tagName === "BUTTON" ? [e.textContent] : []).concat(e.kids.flatMap(buttons)); };
+        const drawn = function(){ return ["groupsReadings", "groupsShowTests", "memoryNarrowBy", "memoryHistorical"].map(function(id){ return !by(id).hidden; }); };
+        const needs = function(){ return saidBy(["groupsNeeds", "memoryNeeds"]); };
+    "##;
+    let drive = over_the_palette(&format!(
+        r##"{read}
+        same(drawn(), [false, false, false, true], "the controls");
+        same(needs(), ["Another reading of the map needs the dashboard. Showing its tests needs the dashboard. Opening a group needs the dashboard.",
+          "Narrowing the memory needs the dashboard."], "what is said in their place");
+        same([buttons(by("groupsRead")), texts(by("groupsRead"))[4]], [[], "{ONE_COMMUNITY}"], "a group's name opens nothing");
+        for (const address of ["#/map/memory", "#/map/memory/historical", "#/brief", "#/map"]) {{
+          location.hash = address; await settle();
+          same(elapse(), [], "nothing is waited for to ask again at " + address);
+        }}
+        open(); type("f");
+        same([shown(), elapse()], [[NONE, "Looking up the parts of the code needs the dashboard."], []], "typed words");
+        type("save"); press("Enter"); await settle();
+        same([by("saveDialog").open, texts(by("saveSaid"))], [true, ["Saving a run needs the dashboard."]], "saving");
+        same([fetched, source], [[], null], "nothing is asked");
+        "##
+    ));
+    let claim = "a saved understanding says what needs the dashboard";
+    drive_this_page(&file_of(whole()), "#/map", "UTC", false, &drive, claim);
+
+    let served = format!(
+        r##"await settle(); {read}
+        same(drawn(), [true, true, true, true], "the controls");
+        same(needs(), [null, null], "nothing in their place");
+        "##
+    );
+    let claim = "the served page draws its controls";
+    drive_page("#/map", "UTC", true, &served, claim);
+}
+
+/// WHERE THE ADDRESS OF A NARROWED MEMORY LEADS: to the records in force, every one of them, under the
+/// sentence that says narrowing needs the dashboard, whatever it is narrowed by and whether or not it
+/// asks for the historical records too; from there the historical ones are shown and left out again.
+#[test]
+fn a_narrowed_memory_opens_in_a_saved_understanding_at_every_record_in_force() {
+    let file = file_of(whole());
+    for narrowed in [
+        "decision",
+        "run/r%252F1",
+        "outside-a-run",
+        "run-not-recorded",
+        "no-part",
+        "part/src/a.rs",
+        "historical/lesson",
+        "historical/finding/run/r9/part/src",
+    ] {
+        let drive = format!(
+            r##"
+            await settle();
+            const by = function(id){{ return document.getElementById(id); }};
+            const list = function(){{ return [texts(by("memoryCount"))[0], by("memoryRead").kids[0].kids[1].kids.length, by("memoryHistorical").textContent]; }};
+            const IN_FORCE = ["Records in force that fit: {IN_FORCE} of {IN_FORCE}.", {IN_FORCE}, "Show historical records"];
+            same(list(), IN_FORCE, "the list");
+            same(saidBy(["memoryNeeds", "addressView", "addressHeld", "addressMoment"]), ["Narrowing the memory needs the dashboard.", null, null, null], "what is said");
+            by("memoryHistorical").click(); await settle();
+            same([location.hash].concat(list()), ["#/map/memory/historical", "Records that fit, in force or historical: {all} of {all}.", {all}, "Leave historical records out"], "with the historical ones");
+            by("memoryHistorical").click(); await settle();
+            same([location.hash].concat(list()), ["#/map/memory"].concat(IN_FORCE), "and without");
+            same([fetched, source], [[], null], "nothing is asked");
+            "##,
+            all = IN_FORCE + 1,
+        );
+        let claim = format!("the memory narrowed by {narrowed:?} opens whole in a copy");
+        let address = format!("#/map/memory/{narrowed}");
+        drive_this_page(&file, &address, "UTC", false, &drive, &claim);
+    }
 }
