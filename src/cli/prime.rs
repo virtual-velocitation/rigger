@@ -147,6 +147,7 @@ fn decisions_block(shown: Option<&[PeerDecision]>) -> String {
 /// path; the bare `rigger prime` the installed hook actually runs carries none, and stays
 /// exactly as it was - no lint mention. The decisions shown are the ten newest that are no
 /// obligation, no question, no answer to one and no claim on one ([`rigger::sidecar::is_listed`]),
+/// and no message between orchestrators ([`rigger::messages`]), which a session is given by its hook,
 /// newest first.
 ///
 /// It reads the store before it prints (spec 138). Over a store it cannot resolve, open or read,
@@ -216,7 +217,7 @@ pub(crate) fn cmd_prime(args: &[String]) -> Res {
         decisions
             .iter()
             .rev()
-            .filter(|e| rigger::sidecar::is_listed(e))
+            .filter(|e| rigger::sidecar::is_listed(e) && rigger::messages::message(e).is_none())
             .filter_map(|e| serde_json::from_slice::<PeerDecision>(&e.data).ok())
             .take(10)
             .collect::<Vec<_>>()

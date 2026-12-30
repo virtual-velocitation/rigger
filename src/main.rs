@@ -57,6 +57,7 @@ const SUBCOMMANDS: &[&str] = &[
     "result",
     "peers",
     "owed",
+    "say",
     "reset",
     "critique",
     "validate",
@@ -165,6 +166,7 @@ fn main() {
         "result" => cmd_result(&args[2..]),
         "peers" => cmd_peers(&args[2..]),
         "owed" => cmd_owed(),
+        "say" => cmd_say(&args[2..]),
         "reset" => cmd_reset(&args[2..]),
         "critique" => cmd_critique(&args[2..]),
         "validate" => cmd_validate(&args[2..]),
@@ -290,7 +292,9 @@ printing one line per anomaly naming signal, subject,\n                         
 and response. --once prints standing\n                              \
 anomalies and exits (cron/CI); default streams (poll every\n                              \
 180s, dedup'd) and never talks to the driver - it works\n                              \
-with the driver dead\n  \
+with the driver dead. It also prints each message another\n                              \
+orchestrator sends with `rigger say`, within seconds, and\n                              \
+as it starts those no session here was given yet\n  \
 rigger ground <query> [k]   print up to k (default 8) repo references the project's\n                              \
 configured grounder finds for <query>, as `file:line: text`\n  \
 rigger emit <type> <json>   append {type, data:<json>} to the event store and fold\n                              \
@@ -333,6 +337,16 @@ obligation overdue, never a question\n                              \
 (defaults.obligation_age_bound in\n                              \
 .rigger/workflow.yml); with no store, `nothing owed`\n                              \
 alone\n  \
+rigger say \"<text>\"         tell the orchestrators of the project's other clones\n                              \
+something: <text> is recorded for each clone that has\n                              \
+recorded on the project, but this one. A session there\n                              \
+set up by `rigger setup` is given it once, at its next\n                              \
+tool call, and a running `rigger watch` there prints it.\n                              \
+An agent of a run sends none\n            \
+[--read [--json]]         instead print what the others said that no session\n                              \
+of this clone was given yet, and mark it given: how a\n                              \
+session whose host runs no `rigger hook tell` gets it.\n                              \
+--json prints each message whole\n  \
 rigger reset --runs         drop every superseded / dead run's decisions and\n                              \
 findings from the context graph, keeping every lesson and\n                              \
 those of each clone's newest run. Sheds dead-run\n                              \
@@ -604,6 +618,8 @@ mod prompt_surface_registry {
         ("GUARD_WRITE_PAYLOAD_UNREADABLE", "FRAMING"),
         ("STOP_HOOK_HELD", "FRAMING"),
         ("STOP_HOOK_UNCOMMITTED", "FRAMING"),
+        ("TELL_HOOK_OPERATOR", "FRAMING"),
+        ("TELL_HOOK_ORCHESTRATORS", "FRAMING"),
         ("TELL_HOOK_REFUSAL", "FRAMING"),
         ("TELL_HOOK_REFUSED", "FRAMING"),
         ("PRIME_OBLIGATIONS", "FRAMING"),

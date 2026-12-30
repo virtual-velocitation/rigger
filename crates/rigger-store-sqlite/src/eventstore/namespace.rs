@@ -298,6 +298,11 @@ impl EventStore for Namespaced<'_> {
         self.inner.latest_in_group(&self.scoped(stream), group)
     }
 
+    fn read_group(&self, stream: &str, group: &str, after: Position) -> Result<Vec<Event>, Error> {
+        let events = self.inner.read_group(&self.scoped(stream), group, after)?;
+        Ok(self.strip(events))
+    }
+
     fn read_by_record_id(
         &self,
         stream: &str,

@@ -1676,6 +1676,43 @@ pub fn scratch_of_another_clone(command: &str, here: &Path, there: &str, scratch
     ))
 }
 
+/// `rigger hook tell`, started in `root` in a session whose environment is `handed`, with a
+/// `PreToolUse` payload of any tool holding `extra` on its stdin.
+pub fn hook_handed(root: &Path, handed: &[(&str, &str)], extra: serde_json::Value) -> Child {
+    let mut command = super::rigger_courier();
+    command
+        .args(["hook", "tell"])
+        .current_dir(root)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .envs(handed.iter().copied());
+    let mut payload = serde_json::json!({
+        "session_id": "s", "hook_event_name": "PreToolUse", "tool_name": "Read", "tool_input": {},
+    });
+    let fields = payload.as_object_mut().unwrap();
+    fields.extend(extra.as_object().unwrap().clone());
+    let mut child = command.spawn().expect("the rigger binary runs");
+    let mut stdin = child.stdin.take().unwrap();
+    std::io::Write::write_all(&mut stdin, payload.to_string().as_bytes()).unwrap();
+    child
+}
+
+/// What an ended hook printed: exit 0 and one JSON object, whatever it had to say.
+pub fn hook_printed(case: &str, out: &Output) -> serde_json::Value {
+    let (stdout, stderr) = (
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr),
+    );
+    assert!(out.status.success(), "{case}: the hook exits 0: {stderr}");
+    serde_json::from_str(&stdout).unwrap_or_else(|e| panic!("{case}: {e}: {stdout:?} {stderr}"))
+}
+
+/// The answer of a hook that adds `words` to the call and leaves whether it runs to the host.
+pub fn hook_adding(words: &str) -> serde_json::Value {
+    serde_json::json!({"hookSpecificOutput": {"hookEventName": "PreToolUse", "additionalContext": words}})
+}
+
 /// The clone at `root`: its full path, and its directory's name.
 pub fn clone_at(root: &Path) -> (String, String) {
     let path = std::fs::canonicalize(root).unwrap();

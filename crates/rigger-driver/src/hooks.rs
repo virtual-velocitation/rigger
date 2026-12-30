@@ -1,7 +1,8 @@
 //! Installs Rigger's Claude Code integration: merges a SessionStart hook into
 //! .claude/settings.json - preserving every other setting - so a session opened
 //! in a Rigger repository starts primed with the project's recent decisions and, outside a run,
-//! the operator's seat.
+//! the operator's seat, and a PreToolUse hook, so such a session is given what the project's other
+//! orchestrators say.
 //!
 //! This is also the one home of WHAT a rigger session carries: the hook and status-line
 //! commands, the MCP server name and the fan-out helper agents. `rigger setup` writes them into
@@ -15,7 +16,8 @@
 //! uncommitted copy in the operator's checkout, and every other command hands the checkout it
 //! runs from. The hooks bound to
 //! one spawn are composed here too, by [`install_spawn_hooks`]: only the headless host hands
-//! those over, and `rigger setup` never writes them. The PreToolUse grep-guard is the workflow's
+//! those over, and `rigger setup` writes none of them but the one that tells a session what it is to
+//! be told, which its own entry runs in the operator's sessions ([`install_tell_hook`]). The PreToolUse grep-guard is the workflow's
 //! to declare (`defaults.grep_guard`): [`resolve_spawn_host`] reads the key once per command for
 //! every spawn, and `rigger setup` installs the guard ([`install_grep_guard`]) or removes
 //! rigger's own entry ([`remove_grep_guard`]) to match.
@@ -47,6 +49,13 @@ pub const GREP_GUARD_MATCHER: &str = "Grep|Bash";
 /// The program and arguments the [`GREP_GUARD_MATCHER`] hook runs, in exec form as
 /// [`PRIME_COMMAND`] is: `rigger grep-guard`.
 pub const GREP_GUARD_COMMAND: (&str, &[&str]) = ("rigger", &["grep-guard"]);
+
+/// The program and arguments, in exec form as [`PRIME_COMMAND`] is, of the hook that tells a session
+/// before every tool call what it is to be told: `rigger hook tell`. `rigger setup` installs it in the
+/// operator's own settings ([`install_tell_hook`]), where it gives a session what other orchestrators
+/// say, and every spawn carries it with the binary that launched it ([`install_spawn_hooks`]), where it
+/// gives an agent what the operator records.
+pub const TELL_COMMAND: (&str, &[&str]) = ("rigger", &["hook", "tell"]);
 
 /// The tools the write guard judges, every one of [`EDITING_TOOLS`], as the matcher it installs
 /// under `PreToolUse`.
@@ -304,7 +313,16 @@ fn strip_hooks(
 /// default.
 pub const STOP_HOOK_TIMEOUT_SECS: u32 = 60;
 
-/// The seconds Claude Code gives a spawn's telling hook (`rigger hook tell`) before it cancels the hook
+/// Merge the PreToolUse hook that runs [`TELL_COMMAND`] before every tool call, with
+/// [`TELL_HOOK_TIMEOUT_SECS`], into `existing` settings JSON, preserving every other setting: what
+/// `rigger setup` installs for the operator's own sessions. It is no session setting
+/// ([`install_session_settings`]), since a spawn carries it already. `existing` may be empty.
+pub fn install_tell_hook(existing: &[u8]) -> Result<Vec<u8>, Error> {
+    let ((program, args), timeout) = (TELL_COMMAND, Some(TELL_HOOK_TIMEOUT_SECS));
+    merge_hook_block(existing, "PreToolUse", "", program, args, timeout)
+}
+
+/// The seconds Claude Code gives a session's telling hook (`rigger hook tell`) before it cancels the hook
 /// and lets the call go. A call nothing is due on is answered at once, and one something is due on
 /// reads the run and appends to its log, waiting on no graph, so the bound is far past either; without
 /// it a log other writers hold could hold every tool call for Claude Code's ten-minute default.
@@ -357,8 +375,8 @@ pub fn install_spawn_hooks(
     }
     let matcher = write_guard_matcher();
     let mut merged = merge_hook_block(existing, "PreToolUse", &matcher, rigger_bin, &guard, None)?;
-    let (tell, timeout) = (["hook", "tell"], Some(TELL_HOOK_TIMEOUT_SECS));
-    merged = merge_hook_block(&merged, "PreToolUse", "", rigger_bin, &tell, timeout)?;
+    let (tell, timeout) = (TELL_COMMAND.1, Some(TELL_HOOK_TIMEOUT_SECS));
+    merged = merge_hook_block(&merged, "PreToolUse", "", rigger_bin, tell, timeout)?;
     for category in AgentFailure::CATEGORIES {
         let class = category.as_str();
         let args = stop_failure_hook_args(spawn, class);
@@ -424,11 +442,21 @@ fn is_stop_failure_hook(after_program: &[String], spawn: &str) -> bool {
 /// flag would change nothing, so a guard the flag does not declare is no shortfall. Empty or
 /// unparseable settings carry none.
 pub fn carries_session_settings(existing: &[u8], grep_guard: bool) -> bool {
+    is_unchanged_by(existing, |existing| {
+        install_session_settings(existing, grep_guard)
+    })
+}
+
+/// Whether the settings JSON `existing` already carries the hook [`install_tell_hook`] installs. Empty
+/// or unparseable settings carry none.
+pub fn carries_tell_hook(existing: &[u8]) -> bool {
+    is_unchanged_by(existing, install_tell_hook)
+}
+
+/// Whether `install` leaves the settings JSON `existing` holding what it holds.
+fn is_unchanged_by(existing: &[u8], install: impl FnOnce(&[u8]) -> Result<Vec<u8>, Error>) -> bool {
     let parse = |bytes: &[u8]| serde_json::from_slice::<Value>(bytes).ok();
-    match (
-        parse(existing),
-        install_session_settings(existing, grep_guard),
-    ) {
+    match (parse(existing), install(existing)) {
         (Some(current), Ok(merged)) => parse(&merged) == Some(current),
         _ => false,
     }
@@ -1487,6 +1515,33 @@ mod tests {
             .map(|(existing, grep_guard, _)| carries_session_settings(existing, *grep_guard))
             .collect();
         assert_eq!(carried, rows.map(|(_, _, carries)| carries));
+    }
+
+    /// The message hook's install: one exec-form entry for every tool with its bound, beside every
+    /// foreign hook, a second install writing the same bytes; settings carry it from then on, one
+    /// a person gave no bound included, and none before.
+    #[test]
+    fn the_tell_hook_installs_once_for_every_tool() {
+        let mut tell = exec_block("", &["rigger", "hook", "tell"]);
+        let unbounded = tell.clone();
+        tell["hooks"][0]["timeout"] = json!(60);
+        let prettier = hook_block("Write", "prettier --write");
+        let with = |blocks: &[&Value]| json!({"model": "opus", "hooks": {"PreToolUse": blocks}});
+        for existing in [with(&[]), with(&[&prettier])] {
+            assert!(!carries_tell_hook(&bytes(&existing)), "{existing}");
+            let installed = install_tell_hook(&bytes(&existing)).unwrap();
+            let mut expected = existing;
+            let blocks = expected["hooks"]["PreToolUse"].as_array_mut().unwrap();
+            blocks.push(tell.clone());
+            let read: Value = serde_json::from_slice(&installed).unwrap();
+            assert_eq!(read, expected);
+            assert!(carries_tell_hook(&installed));
+            assert_eq!(install_tell_hook(&installed).unwrap(), installed);
+        }
+        for none in [&b""[..], b"not json"] {
+            assert!(!carries_tell_hook(none));
+        }
+        assert!(carries_tell_hook(&bytes(&with(&[&unbounded]))));
     }
 
     /// The guard's install: one entry under the current matcher, in exec form, appended beside

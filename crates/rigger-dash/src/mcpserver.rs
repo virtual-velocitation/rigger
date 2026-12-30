@@ -21,6 +21,7 @@ use crate::sidecar::{Label, Peer, PeerDecision, PeerFinding, PeerLesson, RankedP
 use rigger_domain::code_view::{Tests, ViewFilter};
 use rigger_domain::lookup::Lookup;
 use rigger_domain::questions;
+use rigger_domain::reply::one_line;
 use rigger_domain::run::{read::read_session_run_id, stamp::STAMPS};
 
 /// A tool's failure, carrying the JSON-RPC error code to report it with. Most
@@ -954,10 +955,6 @@ fn append_emit(store: &dyn EventStore, stream: &str, args: &Value) -> Result<Eve
 /// about 50K characters with room for the frame, so the reply is delivered inline.
 pub const PEERS_REPLY_BUDGET_BYTES: usize = 40_000;
 
-/// The longest a peer line's summary runs, in bytes, before it is clipped with `...`: the line
-/// names the record, and `rigger graph --show <id>` reads the whole of it.
-pub const PEER_SUMMARY_BYTES: usize = 480;
-
 /// The shared core of `rigger_peers` (the MCP tool) and `rigger peers` (the CLI): the peers'
 /// decisions, lessons AND review findings scoped to `files` (empty = all), ranked for the spawn
 /// `caller` ([`Sidecar::ranked`]: ceremony last, the caller's own unit first, then LIVE records
@@ -1035,8 +1032,8 @@ fn peers_reply(records: Vec<String>, out: [(&str, usize); 3]) -> Value {
 
 /// One peer record on ONE line: `<kind> <id> | LIVE | [by <reviewer> | ]<summary>` or
 /// `<kind> <id> | HISTORICAL: <reason> | [by <reviewer> | ]<summary>`, its [`Label`] on the
-/// read's evidence for every kind, a lesson's included, the summary's whitespace runs collapsed
-/// to single spaces and clipped at [`PEER_SUMMARY_BYTES`] with `...`. The id is the one
+/// read's evidence for every kind, a lesson's included, the summary as
+/// [`one_line`] clips it. The id is the one
 /// `rigger graph --show <id>` resolves to the whole record.
 pub fn peer_line(p: &RankedPeer) -> String {
     let label = match &p.label {
@@ -1047,18 +1044,7 @@ pub fn peer_line(p: &RankedPeer) -> String {
     if !p.by.is_empty() {
         line.push_str(&format!("by {} | ", p.by));
     }
-    let summary = crate::conductor::normalize_ws(&p.summary);
-    if summary.len() <= PEER_SUMMARY_BYTES {
-        line.push_str(&summary);
-    } else {
-        let mut cut = PEER_SUMMARY_BYTES - "...".len();
-        while !summary.is_char_boundary(cut) {
-            cut -= 1;
-        }
-        line.push_str(&summary[..cut]);
-        line.push_str("...");
-    }
-    line
+    line + &one_line(&p.summary)
 }
 
 /// Parse a `valid_from` argument into a [`SystemTime`]: a JSON integer of unix
@@ -2369,8 +2355,8 @@ mod tests {
         );
         /// A summary past the cap is clipped on a character boundary and marked, after the label.
         peer_line_clips_a_long_summary_on_a_character_boundary: assert_eq!(
-            peer_line(&peer("lesson", "", &"\u{e9}".repeat(PEER_SUMMARY_BYTES), Label::Live)),
-            format!("lesson l1 | LIVE | {}...", "\u{e9}".repeat((PEER_SUMMARY_BYTES - 3) / 2))
+            peer_line(&peer("lesson", "", &"\u{e9}".repeat(rigger_domain::reply::LINE_BYTES), Label::Live)),
+            format!("lesson l1 | LIVE | {}...", "\u{e9}".repeat((rigger_domain::reply::LINE_BYTES - 3) / 2))
         );
     }
 

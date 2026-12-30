@@ -16,16 +16,17 @@
 //!
 //! ## Group streams
 //!
-//! The group lookup ([`EventStore::latest_in_group`], spec 101) is answered from one GROUP STREAM
-//! per identity (`rigger-group/<stream>/<group>`) holding KurrentDB link events (`$>`, the server's
-//! own link type). An append whose events carry a group gives every event its id first, then links,
-//! in each group's stream, the revision that group's newest event in the append will take together
-//! with that event's id, then appends the events expecting exactly the revision it linked against.
+//! The group lookup ([`EventStore::latest_in_group`], spec 101) and the group read
+//! ([`EventStore::read_group`]) are answered from one GROUP STREAM per identity (`rigger-group/<stream>/<group>`) holding KurrentDB link events (`$>`, the server's
+//! own link type). An append whose events carry a group gives every event its id first, then links
+//! each grouped event, in order, in its group's stream - the revision it will take together with its
+//! id - then appends the events expecting exactly the revision it linked against.
 //! A link answers only when its revision holds the very event it reserved: a crash, or a writer
 //! that lost its revision to another, leaves a link whose revision holds nothing or another write -
 //! even an older member of the same group - and the lookup skips it. Because every recording is
 //! linked before it is written, and a later recording reads the stream only after an earlier one
-//! landed, the newest link that holds its own event names the group's newest member. No link
+//! landed, the links that hold their own event name the group's members in log order, the newest link
+//! its newest member. No link
 //! reaches a caller: every read and subscription skips a record whose type is a system (`$`) type.
 //!
 //! ## Boundary normalization
@@ -388,26 +389,21 @@ fn with_ids(events: &[Event]) -> Vec<Event> {
         .collect()
 }
 
-/// The links an append of `events` after revision `last` takes: for every distinct group among
-/// the events, in first-appearance order, the revision and id of that group's NEWEST event in the
-/// append - the member the lookup must answer.
+/// The links an append of `events` after revision `last` takes: for each event that carries a
+/// group, in order, its group, the revision it will take and its id.
 fn group_links(last: Revision, events: &[Event]) -> Vec<(&str, Revision, &str)> {
-    let mut links: Vec<(&str, Revision, &str)> = Vec::new();
-    for (revision, event) in (last + 1..).zip(events) {
-        if let Some(group) = event.meta.get(META_GROUP) {
-            let link = (group.as_str(), revision, event.id.as_str());
-            match links.iter_mut().find(|(linked, _, _)| linked == group) {
-                Some(slot) => *slot = link,
-                None => links.push(link),
-            }
-        }
-    }
-    links
+    (last + 1..)
+        .zip(events)
+        .filter_map(|(revision, event)| {
+            let group = event.meta.get(META_GROUP)?;
+            Some((group.as_str(), revision, event.id.as_str()))
+        })
+        .collect()
 }
 
 /// THE GROUP-LINK PROTOCOL of an append whose events carry a group (spec 101), over the three
-/// server calls it makes: read the stream's `last_revision`, `link` each group's newest revision
-/// and event id in its group stream, then `write` the events pinned to that revision. An expectation the stream
+/// server calls it makes: read the stream's `last_revision`, `link` each grouped event's revision
+/// and id in its group stream, then `write` the events pinned to that revision. An expectation the stream
 /// does not meet is refused before anything is linked; a pinned write that conflicts is retried
 /// from a fresh read when the caller expected `Any`, and is the caller's conflict otherwise.
 fn append_linked(
@@ -488,22 +484,46 @@ fn past(from: Position, commit: Position) -> bool {
     from == 0 || commit > from
 }
 
-/// The group lookup's scan over a group stream's newest-first links, each as the id it reserved
-/// and the event its revision holds: the first link whose revision holds exactly the event it
-/// reserved. A link holding nothing or another write is skipped; a group stream the server does
-/// not know has no member.
+/// A link of a group stream: the id it reserved, and the event its revision holds.
+type GroupLink = (Option<String>, Option<Event>);
+
+/// The event a group link names: the one its revision holds, when that is exactly the event it
+/// reserved, and none for a link whose revision holds nothing or another write.
+fn reserved((linked, event): GroupLink) -> Option<Event> {
+    event.filter(|event| linked.as_deref() == Some(event.id.as_str()))
+}
+
+/// The group lookup's scan over a group stream's newest-first links: the first that names its event
+/// ([`reserved`]). A group stream the server does not know has no member.
 fn newest_in_group(
-    links: impl IntoIterator<Item = Result<(Option<String>, Option<Event>), kurrentdb::Error>>,
+    links: impl IntoIterator<Item = Result<GroupLink, kurrentdb::Error>>,
 ) -> Result<Option<GroupHead>, Error> {
-    first_match(links, "latest in group", |(linked, event)| {
-        event
-            .filter(|event| linked.as_deref() == Some(event.id.as_str()))
-            .map(|event| GroupHead {
-                position: event.position,
-                type_: event.type_,
-                meta: event.meta,
-            })
+    first_match(links, "latest in group", |link| {
+        reserved(link).map(|event| GroupHead {
+            position: event.position,
+            type_: event.type_,
+            meta: event.meta,
+        })
     })
+}
+
+/// The group read's scan over the same newest-first links: the events they name past the position
+/// `after`, in log order, pulling nothing older than the first at or before it.
+fn group_past(
+    links: impl IntoIterator<Item = Result<GroupLink, kurrentdb::Error>>,
+    after: Position,
+) -> Result<Vec<Event>, Error> {
+    let mut members = Vec::new();
+    first_match(links, "read group", |link| {
+        let event = reserved(link)?;
+        if !past(after, event.position) {
+            return Some(());
+        }
+        members.push(event);
+        None
+    })?;
+    members.reverse();
+    Ok(members)
 }
 
 /// The revision of a newest-first read's first record (each its revision, `None` for a record
@@ -565,6 +585,26 @@ impl Store {
                 .backwards()
                 .resolve_link_tos(),
         )
+    }
+
+    /// The links of `group`'s group stream for `stream`, newest first ([`Store::newest_first`]), each
+    /// with the event its revision holds; the stream itself is never read.
+    fn group_links(
+        &self,
+        stream: &str,
+        group: &str,
+    ) -> impl Iterator<Item = Result<GroupLink, kurrentdb::Error>> + '_ {
+        self.newest_first(&group_stream(stream, group))
+            .map(|pulled| {
+                pulled.map(|ev| {
+                    let linked = ev.link.as_ref();
+                    let held = ev.event.as_ref();
+                    (
+                        linked.and_then(|link| linked_id(&link.custom_metadata)),
+                        held.and_then(|rec| to_event(rec, &Filter::default())),
+                    )
+                })
+            })
     }
 
     /// The revision of `stream`'s last event ([`newest_revision`] over the newest-first read), or
@@ -1126,25 +1166,16 @@ impl EventStore for Store {
         None
     }
 
-    /// The newest-first read ([`Store::newest_first`]) of the identity's group stream, each link
-    /// paired with the event its revision holds, ending at the newest link that holds the event
-    /// it reserved ([`newest_in_group`]); the project stream itself is never read.
+    /// The group's links ([`Store::group_links`]) up to the newest that names its event
+    /// ([`newest_in_group`]).
     fn latest_in_group(&self, stream: &str, group: &str) -> Result<Option<GroupHead>, Error> {
-        newest_in_group(
-            self.newest_first(&group_stream(stream, group))
-                .map(|pulled| {
-                    pulled.map(|ev| {
-                        (
-                            ev.link
-                                .as_ref()
-                                .and_then(|link| linked_id(&link.custom_metadata)),
-                            ev.event
-                                .as_ref()
-                                .and_then(|rec| to_event(rec, &Filter::default())),
-                        )
-                    })
-                }),
-        )
+        newest_in_group(self.group_links(stream, group))
+    }
+
+    /// The group's links ([`Store::group_links`]) back to the first at or before `after`
+    /// ([`group_past`]).
+    fn read_group(&self, stream: &str, group: &str, after: Position) -> Result<Vec<Event>, Error> {
+        group_past(self.group_links(stream, group), after)
     }
 }
 
@@ -1753,7 +1784,7 @@ mod tests {
 
     /// Spec 101: every group-lookup shell reaches the server through its own step. An append with
     /// no grouped event is the plain write; one holding a grouped event - wherever in the batch -
-    /// first reads the stream's last revision; the group lookup reads the group stream. Each reports
+    /// first reads the stream's last revision; the group lookup and the group read read the group stream. Each reports
     /// the unreachable server as an error naming that step, never a fabricated answer.
     #[test]
     fn each_group_shell_reports_an_unreachable_server_as_an_error_naming_its_step() {
@@ -1774,6 +1805,11 @@ mod tests {
             "the group lookup",
             store.latest_in_group("s", "gc/a.rs"),
             "kurrentdb: latest in group: ",
+        );
+        assert_names_step(
+            "the group read",
+            store.read_group("s", "gc/a.rs", 0),
+            "kurrentdb: read group: ",
         );
     }
 
@@ -1889,7 +1925,7 @@ mod group_links {
     const B1: &str = "00000000-0000-0000-0000-0000000000b1";
 
     #[test]
-    fn each_group_links_the_revision_and_id_of_its_newest_event_in_first_appearance_order() {
+    fn each_grouped_event_links_its_revision_and_id_in_order() {
         let events = [
             member_id(Some("gc/b.rs"), B1),
             member_id(None, A1),
@@ -1898,9 +1934,8 @@ mod group_links {
         ];
         assert_eq!(
             group_links(4, &events),
-            [("gc/b.rs", 8, A2), ("gc/a.rs", 7, A1)],
-            "revisions count on from the stream's last one; a group's later member moves its link \
-             and the id it names"
+            [("gc/b.rs", 5, B1), ("gc/a.rs", 7, A1), ("gc/b.rs", 8, A2)],
+            "revisions count on from the stream's last one, an ungrouped event taking its own"
         );
         assert_eq!(
             group_links(NO_STREAM, &events[..1]),
@@ -2119,8 +2154,10 @@ mod group_links {
                 Ok(lasts.borrow_mut().next().expect("a scripted last revision"))
             },
             |group, revision, id| {
-                assert_eq!(id, A1, "the link names the group's newest event");
-                calls.borrow_mut().push(format!("link {group} {revision}"));
+                let member = if id == B1 { "first" } else { "second" };
+                calls
+                    .borrow_mut()
+                    .push(format!("link {group} {revision} {member}"));
                 Ok(())
             },
             |pinned| {
@@ -2147,7 +2184,15 @@ mod group_links {
             vec![Ok(Appended::all(vec![9, 10]))],
         );
         assert_eq!(result.unwrap().last(), Some(10));
-        assert_eq!(calls, ["last", "link gc/a.rs 5", "write Exact(3)"]);
+        assert_eq!(
+            calls,
+            [
+                "last",
+                "link gc/a.rs 4 first",
+                "link gc/a.rs 5 second",
+                "write Exact(3)"
+            ]
+        );
     }
 
     #[test]
@@ -2162,10 +2207,12 @@ mod group_links {
             calls,
             [
                 "last",
-                "link gc/a.rs 5",
+                "link gc/a.rs 4 first",
+                "link gc/a.rs 5 second",
                 "write Exact(3)",
                 "last",
-                "link gc/a.rs 6",
+                "link gc/a.rs 5 first",
+                "link gc/a.rs 6 second",
                 "write Exact(4)"
             ]
         );
@@ -2175,7 +2222,15 @@ mod group_links {
     fn a_pinned_callers_conflict_is_the_callers_and_is_not_retried() {
         let (result, calls) = drive(ExpectedRevision::Exact(3), vec![3], vec![conflict()]);
         assert!(matches!(result, Err(Error::Conflict { actual: 4, .. })));
-        assert_eq!(calls, ["last", "link gc/a.rs 5", "write Exact(3)"]);
+        assert_eq!(
+            calls,
+            [
+                "last",
+                "link gc/a.rs 4 first",
+                "link gc/a.rs 5 second",
+                "write Exact(3)"
+            ]
+        );
     }
 
     #[test]
@@ -2203,7 +2258,15 @@ mod group_links {
             vec![Ok(Appended::all(vec![1, 2]))],
         );
         assert!(result.is_ok());
-        assert_eq!(calls, ["last", "link gc/a.rs 1", "write NoStream"]);
+        assert_eq!(
+            calls,
+            [
+                "last",
+                "link gc/a.rs 0 first",
+                "link gc/a.rs 1 second",
+                "write NoStream"
+            ]
+        );
     }
 
     #[test]
@@ -2232,7 +2295,7 @@ mod group_links {
     fn link(
         linked: Option<&str>,
         holds: Option<(&str, u64)>,
-    ) -> Result<(Option<String>, Option<Event>), kurrentdb::Error> {
+    ) -> Result<GroupLink, kurrentdb::Error> {
         Ok((
             linked.map(str::to_string),
             holds.map(|(id, position)| {
@@ -2273,6 +2336,52 @@ mod group_links {
         ]) {
             Err(Error::Backend(msg)) => {
                 assert_eq!(msg, "kurrentdb: latest in group: Access denied error")
+            }
+            other => panic!("a server failure must be a backend error, got {other:?}"),
+        }
+    }
+
+    /// THE GROUP READ: the events the newest-first links name, past a position, in log order. A link
+    /// holding another write is skipped wherever it stands, the scan ends at the first member at or
+    /// before the position, 0 is before every one, one at position 0 included, and a server failure
+    /// is an error, never a short answer.
+    #[test]
+    fn the_group_read_answers_the_members_past_a_position_in_log_order() {
+        let links = || {
+            [
+                link(Some(A1), None),
+                link(Some(B1), Some((B1, 90))),
+                link(Some(A1), Some((A2, 60))), // stale: its revision holds an older member
+                link(Some(A2), Some((A2, 60))),
+                link(Some(A1), Some((A1, 0))),
+            ]
+        };
+        let at = |links: Vec<_>, after| {
+            let members = group_past(links, after).unwrap();
+            members.iter().map(|e| e.position).collect::<Vec<_>>()
+        };
+        for (after, positions) in [
+            (0, &[0, 60, 90][..]),
+            (59, &[60, 90]),
+            (60, &[90]),
+            (89, &[90]),
+            (90, &[]),
+        ] {
+            assert_eq!(at(links().into(), after), positions, "past {after}");
+        }
+        let unpulled = || link(None, None).map(|_| panic!("pulled past the first it had read"));
+        let ends = links().into_iter().take(4);
+        let ends = ends.chain(std::iter::once_with(unpulled));
+        assert_eq!(group_past(ends, 60).unwrap().len(), 1);
+        let unknown = vec![Err(kurrentdb::Error::ResourceNotFound)];
+        assert!(at(unknown, 0).is_empty());
+        let failed = [
+            link(Some(B1), Some((B1, 90))),
+            Err(kurrentdb::Error::AccessDenied),
+        ];
+        match group_past(failed, 0) {
+            Err(Error::Backend(msg)) => {
+                assert_eq!(msg, "kurrentdb: read group: Access denied error")
             }
             other => panic!("a server failure must be a backend error, got {other:?}"),
         }
@@ -2420,7 +2529,7 @@ mod group_links {
                 .iter()
                 .map(|(_, revision, _)| *revision)
                 .collect::<Vec<_>>(),
-            [6, 8, 5],
+            [5, 6, 7, 8, 5],
             "the stalled writer's link is the newest, and names Q's first event"
         );
         let head = server.latest("gc/a.rs").expect("the group has a member");

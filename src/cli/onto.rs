@@ -17,6 +17,7 @@ use std::fmt::Display;
 
 use super::*;
 use rigger::eventstore::{endpoint_label, utc};
+use rigger::message_store;
 use rigger::record_move::{finish, record_of, Unmoved};
 use rigger_store::format::{publish, Durability};
 
@@ -258,13 +259,21 @@ fn local_record(conn: &str) -> Result<Option<LocalRecord>, Box<dyn std::error::E
 
 /// Start the clone's progress store afresh: what it holds is of work on the local record. A clone on a
 /// machine renamed since is known by the host its newest record names ([`known_host`]), so one record,
-/// of no run, keeps that.
+/// of no run, keeps that; and one keeps which messages the clone was given
+/// ([`message_store::keep_given`]), which the record on the server holds too, at other positions.
 fn start_progress_afresh(from: &LocalRecord) -> Res {
     let loc = &from.loc;
     let (path, host) = clone_at(&loc.owner());
     let renamed = known_host(loc, &path).is_some_and(|known| known != host);
     let clone = clone_stamp(loc);
     let file = loc.file("progress.db");
+    let given = match Path::new(&file).exists() {
+        true => {
+            let progress = open_progress_backend(loc)?;
+            message_store::given_ids(&Namespaced::new(&progress, &from.project))?
+        }
+        false => Vec::new(),
+    };
     // The log of writes goes before the file it is of, which would else be read with a new one's.
     for part in ["-wal", "-shm", ""].map(|side| format!("{file}{side}")) {
         match std::fs::remove_file(&part) {
@@ -274,11 +283,17 @@ fn start_progress_afresh(from: &LocalRecord) -> Res {
             _ => {}
         }
     }
+    if !renamed && given.is_empty() {
+        return Ok(());
+    }
+    let progress = open_progress_backend(loc)?;
+    let progress = Namespaced::new(&progress, &from.project).stamped(Some(clone));
     if renamed {
-        let progress = open_progress_backend(loc)?;
-        let progress = Namespaced::new(&progress, &from.project).stamped(Some(clone));
         let command = "rigger reset --onto";
         rigger::progress_store::record(&progress, "", command, "moved this project's record")?;
+    }
+    if !given.is_empty() {
+        message_store::keep_given(&progress, given)?;
     }
     Ok(())
 }
