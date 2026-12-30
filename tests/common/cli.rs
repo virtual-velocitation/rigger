@@ -3153,6 +3153,30 @@ pub fn write_spec_project(
     std::fs::write(spec, text).expect("write the spec");
 }
 
+/// A project at `root` whose spec at the root-relative path `spec` has one criterion, which names the
+/// function `work_on`: `src/named.rs` defines it, `src/caller.rs` calls it and `src/apart.rs` holds
+/// neither. Its workflow drives the one piece, `solo`, to a landing, grounded on the code. All of it is
+/// committed.
+pub fn write_a_spec_that_names_code(root: &Path, spec: &str) {
+    let WorkflowFixture { worker, body } = REVIEWLESS_GIT_UNIT_WORKFLOW;
+    let grounded = body.replacen("grounder: nop", "grounder: symbols", 1);
+    assert_ne!(grounded, body, "the workflow names the nop grounder");
+    let workflow = format!("{grounded}    coverage: work_on works\n");
+    let text = format!("# {spec}\n\n## Done when\n\n- [ ] work_on works\n");
+    write_spec_project(root, &[("worker", worker)], &workflow, spec, &text);
+    super::fixtures::commit_definitions(root);
+    std::fs::create_dir_all(root.join("src")).unwrap();
+    for (file, code) in [
+        ("src/named.rs", "pub fn work_on() {}\n"),
+        ("src/caller.rs", "pub fn caller() {\n    work_on();\n}\n"),
+        ("src/apart.rs", "pub fn apart() {}\n"),
+    ] {
+        std::fs::write(root.join(file), code).unwrap();
+    }
+    super::fixtures::git_ok(root, &["add", "-f", "src", spec]);
+    super::fixtures::git_ok_with_identity(root, &["commit", "-q", "-m", "the code"]);
+}
+
 /// The grounder name [`stopping_at_the_grounder`] plants and [`assert_stopped_at_the_grounder`]
 /// recognizes: one the binary's grounder registry rejects.
 const REJECTED_GROUNDER: &str = "no-such-grounder";
