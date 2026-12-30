@@ -2,7 +2,8 @@
 //! file of a run of a real project; the route is proven to read that run alone, to refuse what it
 //! cannot save whole and to hold up no other request while it makes the file; and the file's own
 //! script is run under node, over the stand-in browser of `console_page` with nothing there to
-//! answer it, for what a person who opens it reads.
+//! answer it, for what a person who opens it reads. The served page is run there too, for how its
+//! owner asks for the file, what they are told of it first and what they are given.
 
 use crate::common;
 use crate::console_page::{
@@ -396,11 +397,12 @@ fn an_address_in_a_copy_opens_there_or_says_what_the_copy_lacks() {
 }
 
 /// A COMMAND THAT NEEDS THE DASHBOARD SAYS SO, and none in a copy's palette leads to a moment: it
-/// offers its views alone, says so in its box, and typed words are not looked up in the code.
+/// offers its views and to save, which says that it needs the dashboard, whether or not the address
+/// names the copy's run, and typed words are not looked up in the code.
 #[test]
-fn the_palette_of_a_copy_offers_its_views_and_looks_nothing_up() {
+fn the_palette_of_a_copy_offers_its_views_and_says_what_needs_the_dashboard() {
     let file = file_of(a_run(Archive::Read, true));
-    let drive = over_the_palette(
+    let drive = over_the_asking(
         r##"
         const offered = CORE.palette_commands().commands.slice(0, 1).concat([
           { kind: "view", id: "brief", label: "Briefing" },
@@ -408,13 +410,20 @@ fn the_palette_of_a_copy_offers_its_views_and_looks_nothing_up() {
         CORE.palette_commands = function(){ return { commands: offered }; };
         const NEEDS = "Looking up the parts of the code needs the dashboard.";
         open();
-        same([shown(), input.placeholder], [[picked(PLAN), ["Briefing", "view"]], "Jump to a view"], "as it opens");
+        same([shown(), input.placeholder], [[picked(PLAN), ["Briefing", "view"], SAVE], "Jump to a view"], "as it opens");
         type("live");
         same(shown(), [NONE, NEEDS], "words that name no view");
         type("brief");
         same([shown(), elapse()], [[picked(["Briefing", "view"]), NEEDS], []], "words that name one, and no wait to ask");
         press("Enter"); await settle();
         same([overlay.hidden, shownViews(), rows("feedLines").length], [true, ["brief"], 106], "a view is opened");
+        for (const address of ["#/plan", "#/brief/r 2/é&id=r1"]) {
+          location.hash = address; await settle();
+          open(); type("save"); press("Enter"); await settle();
+          same([dialog.open, said(), accept.hidden, cancel.textContent],
+            [true, ["Saving a run needs the dashboard."], true, "Close"], "saving, at " + address);
+          cancel.click(); same(dialog.open, false, "and it is put away");
+        }
         same([fetched, source], [[], null], "nothing is asked");
         "##,
     );
@@ -424,10 +433,10 @@ fn the_palette_of_a_copy_offers_its_views_and_looks_nothing_up() {
 
 /// GIVEN a file the built dash made of a run with a piece and an agent on record, WHEN it is opened
 /// with the core it holds and no stand-in for it, THEN that core loads from the file's own bytes, its
-/// palette offers the seven views and no command that leads to a moment, and each entry opens its
-/// view: the run in the Briefing, a sentence in every other.
+/// palette offers the seven views and to save, and no command that leads to a moment, and each view's
+/// entry opens it: the run in the Briefing, a sentence in every other.
 #[test]
-fn the_core_a_copy_holds_offers_its_views_alone() {
+fn the_core_a_copy_holds_offers_its_views_and_no_moment() {
     let project = temp_project();
     let state = tempfile::tempdir().unwrap();
     let spawned = json!({"id": "u1/implementer#0", "role": "implementer"}).to_string();
@@ -449,7 +458,7 @@ fn the_core_a_copy_holds_offers_its_views_alone() {
           ["map", "Knowledge"], ["plan", "Plan"], ["brief", "Briefing"]];
         const entries = VIEWS.map(function(view){ return [view[1], "view"]; });
         open();
-        same(shown(), [picked(entries[0])].concat(entries.slice(1)), "what it offers");
+        same(shown(), [picked(entries[0])].concat(entries.slice(1), [SAVE]), "what it offers");
         press("Escape");
         for (const [i, [id, label]] of VIEWS.entries()) {
           open();
@@ -605,4 +614,175 @@ fn the_dash_answers_others_while_it_makes_a_file() {
     assert!(other.starts_with(b"HTTP/1.1 200 OK"));
     go_on.send(()).unwrap();
     assert_eq!(copy_in(file_in(&file.join().unwrap()))["run"], "slow");
+}
+
+/// [`over_the_palette`] with the asking to save: `dialog`, its `accept` and `cancel`, `said`, what it
+/// says line by line, `files`, the requests for a run's file, and `save`, which picks the command that
+/// asks.
+fn over_the_asking(drive: &str) -> String {
+    over_the_palette(&format!(
+        r##"
+        const dialog = document.getElementById("saveDialog"), accept = document.getElementById("saveAccept");
+        const cancel = document.getElementById("saveCancel");
+        const said = function(){{ return texts(document.getElementById("saveSaid")); }};
+        const files = function(){{ return askedRun.filter(function(a){{ return a.url.startsWith("{FILE}?"); }}); }};
+        const save = async function(){{ open(); type("save"); press("Enter"); await settle(); }};
+        {drive}"##
+    ))
+}
+
+/// What the owner is told of the file of the run `id`, `size` large, before it is handed over.
+fn told(id: &str, size: &str) -> Value {
+    json!([
+        format!("The file of the run {id} is {size}."),
+        "It holds the run's account, its story and its feed with the whole words of every line.",
+        "Know that nobody has checked this for secrets, and that the words of every record are saved as recorded, with nothing masked. Those words can hold paths on this machine.",
+    ])
+}
+
+/// GIVEN an open run, WHEN its owner looks for a way to save it, THEN nothing of saving is drawn until
+/// the palette offers it; WHEN they ask, THEN the file is asked for once, the page says it is being
+/// made, and then how large it is, what it holds and what nobody checked, with nothing handed over;
+/// WHEN they accept, THEN those same bytes are handed over once, named for the run and the day it is
+/// where they are, and let go of later.
+#[test]
+fn the_owner_of_an_open_run_is_told_of_its_file_and_accepting_hands_it_over() {
+    // Late on 1 January 2026 UTC, and just before the day after.
+    let (late, midnight) = (WHEN, 1_767_312_000);
+    // (the run, the file's bytes, the size told, the moment, the zone, the file's name)
+    let cases = [
+        ("r1", 1_449_999, "1.4 MB", late, "UTC", "2026-01-01"),
+        ("r1", 1_460_000, "1.5 MB", late, "Asia/Tokyo", "2026-01-02"),
+        ("r1", 1_000_000, "1.0 MB", midnight - 1, "UTC", "2026-01-01"),
+        ("r1", 23_000_000, "23.0 MB", midnight, "UTC", "2026-01-02"),
+        (ID, 2_000_000, "2.0 MB", 1_792_000_000, "UTC", "2026-10-14"),
+    ];
+    for (id, bytes, size, now, tz, day) in cases {
+        let named = if id == ID { "r 2-é&id=r1" } else { id };
+        let asked = if id == ID { ID_ASKED } else { id };
+        let drive = over_the_asking(&format!(
+            r##"
+            Date.now = function(){{ return {now} * 1000; }};
+            const FILE = {{ size: {bytes} }};
+            same([dialog.open, said(), files().length], [false, [""], 0], "nothing of saving is drawn");
+            open(); same(shown(), [picked(PLAN), AGENT, SAVE], "the palette offers it");
+            press("ArrowUp"); press("Enter"); await settle();
+            same([overlay.hidden, dialog.open, said(), accept.hidden, cancel.textContent],
+              [true, true, ["The file is being made."], true, "Cancel"], "while it is made");
+            same(files().map(function(a){{ return a.url; }}), ["{FILE}?id={asked}"], "it is asked for once");
+            files()[0](true, FILE); await settle();
+            same([dialog.open, said(), accept.hidden, cancel.textContent], [true, {told}, false, "Cancel"], "what is told");
+            same(downloads, [], "nothing is handed over yet");
+            Date.now = function(){{ return ({now} + 86400) * 1000; }};
+            accept.click(); await settle();
+            same([dialog.open, downloads, files().length], [false, [["rigger-run-{named}-{day}.html", FILE]], 1], "accepting");
+            same(downloads[0][1] === FILE, true, "the very bytes told of");
+            same([__files.size, elapse(), __files.size], [1, [60000], 0], "they are let go of once read");
+            "##,
+            told = told(id, size),
+        ));
+        let claim =
+            format!("the owner is told of the file of {id:?} and accepting gives {named}-{day}");
+        drive_page(&format!("#/brief/{id}"), tz, true, &drive, &claim);
+    }
+}
+
+/// A run's id that holds what no file name can: each run of such characters is one hyphen.
+#[test]
+fn a_files_name_holds_nothing_a_file_name_cannot() {
+    let drive = over_the_asking(
+        r##"
+        Date.now = function(){ return 1767310200000; };
+        for (const [id, named] of [["a\\b", "a-b"], ["a/b:c*d", "a-b-c-d"], ['<a>"b"|c', "-a-b-c"], ["a//b\u0001\u001f\u007fc", "a-b-c"], ["a%3Fb", "a-b"], ["../é ü.x", "..-é ü.x"]]) {
+          location.hash = "#/brief/" + id; await settle(); await save();
+          files().pop()(true, { size: 1 }); await settle(); accept.click();
+          same(downloads.pop()[0], "rigger-run-" + named + "-2026-01-01.html", id);
+        }
+        "##,
+    );
+    let claim = "a file's name holds nothing a file name cannot";
+    drive_page("#/brief/r1", "UTC", true, &drive, claim);
+}
+
+/// WHAT HANDS OVER NOTHING: cancelling, by its button or by Escape, before the file is made and after;
+/// another run or none being opened meanwhile; and a file that could not be made, whose reason is said
+/// as text with nothing to accept. An answer to an asking that is over never speaks in a later one.
+#[test]
+fn a_file_is_not_handed_over_unless_its_own_asking_is_accepted() {
+    let drive = over_the_asking(&format!(
+        r##"
+        const FILE = {{ size: 2000000 }}, MAKING = ["The file is being made."], TOLD = {told};
+        const last = function(){{ return files().pop(); }};
+        const opens = [], show = dialog.showModal;
+        dialog.showModal = function(){{ opens.push(accept.hidden); show.call(dialog); }};
+        const leave = function(address){{ return function(){{ location.hash = address; }}; }};
+        const ends = [["its button", function(){{ cancel.click(); }}], ["Escape", function(){{ dialog.close(); }}],
+          ["another run", leave("#/brief/r2")], ["no run", leave("#/brief")], ["another view", leave("#/plan")]];
+        for (const [what, end] of ends) for (const made of [false, true]) {{
+          location.hash = "#/brief/r1"; await settle(); await save();
+          const answer = last();
+          if (made) answer(true, FILE);
+          await settle(); same(said(), made ? TOLD : MAKING, what + " finds it");
+          end(); await settle(); same(dialog.open, false, what + " ends it");
+          if (!made) answer(true, FILE);
+          await settle(); same([dialog.open, downloads], [false, []], what + " hands over nothing");
+        }}
+        location.hash = "#/brief/r1"; await settle(); await save();
+        location.hash = "#/brief/r1?at=1"; await settle();
+        same([dialog.open, said()], [true, MAKING], "another moment of the same run ends nothing");
+        const old = last(); cancel.click(); await save(); const own = last();
+        old(false, "why"); await settle(); same([said(), accept.hidden], [MAKING, true], "an older failure is dropped");
+        own(true, FILE); await settle(); same(said(), TOLD, "and its own answer is told"); cancel.click();
+        await save(); const older = last(); cancel.click(); await save(); older(true, {{ size: 5000000 }}); await settle();
+        same([said(), accept.hidden], [MAKING, true], "an older file is dropped"); cancel.click();
+        const failures = [["the store could not be read: <b>why</b>", function(answer, why){{ answer(false, why); }}],
+          ["Failed to fetch", function(answer, why){{ answer.lost(why); }}]];
+        for (const [why, fail] of failures) {{
+          await save(); fail(last(), why); await settle();
+          same([dialog.open, said(), accept.hidden, cancel.textContent],
+            [true, ["The file could not be made: " + why], true, "Close"], "a failure is said");
+          cancel.click();
+        }}
+        same(downloads, [], "nothing was handed over");
+        same(opens, Array(16).fill(true), "each asking opens with nothing to accept, though the last had a file");
+        "##,
+        told = told("r1", "2.0 MB"),
+    ));
+    let claim = "only an accepted asking hands over its file";
+    drive_page("#/brief/r1", "UTC", true, &drive, claim);
+}
+
+/// WITH NO RUN OPEN, wherever the address leads, the current run the page is of included, choosing to
+/// save says a run must be open and asks the dashboard for no file.
+#[test]
+fn saving_with_no_run_open_says_a_run_must_be_open() {
+    for address in ["", "#/brief", "#/theater", "#/court/u1/2", "#/nowhere/r1"] {
+        let drive = over_the_asking(
+            r##"
+            await save();
+            same([dialog.open, said(), accept.hidden, cancel.textContent],
+              [true, ["A run must be open to be saved. The Briefing lists the runs to open."], true, "Close"], "what is said");
+            same([files().length, downloads], [0, []], "nothing is asked for");
+            "##,
+        );
+        let claim = format!("at {address:?} no run is open to be saved");
+        drive_page(address, "UTC", true, &drive, &claim);
+    }
+}
+
+/// THE PAGE BEHIND THE ASKING STANDS STILL: its keys move no view and no moment and open no palette
+/// while it is asked, and do again once it is over.
+#[test]
+fn the_pages_own_keys_do_nothing_while_the_owner_is_asked() {
+    let drive = over_the_asking(
+        r##"
+        const press_all = function(){ key("1"); key("ArrowLeft"); open(); return [shownViews(), location.hash, overlay.hidden]; };
+        await save();
+        same(press_all(), [["brief"], "#/brief/r1", true], "while it is asked");
+        cancel.click();
+        same(press_all(), [["theater"], "#/theater?at=1", false], "once it is over");
+        "##,
+    );
+    let claim = "the page's keys wait while the owner is asked";
+    drive_page("#/brief/r1", "UTC", true, &drive, claim);
 }

@@ -96,7 +96,8 @@ fn page_elements(page: &str) -> Value {
 /// The core answers an operation with what the driver put in `CORE` for it, or with nothing. `BOOTS`
 /// says whether the console's core and snapshot load, and `snapshotRefused`, once the driver sets it,
 /// is what each later request for the snapshot is refused with. `fetched` is the address of every
-/// request the page made, in order.
+/// request the page made, in order. A dialog is `open` from `showModal` to `close`, which Escape calls in a
+/// browser, and `downloads` is each file a link handed over, as its name and the file itself.
 const BROWSER: &str = r##"
 process.env.TZ = "__TZ__";
 const BOOTS = __BOOTS__;
@@ -108,7 +109,12 @@ El.prototype = {
   removeAttribute: function(k){ delete this.attrs[k]; },
   addEventListener: function(t, f){ (this.on[t] = this.on[t] || []).push(f); },
   fire: function(t, e){ (this.on[t] || []).forEach(function(f){ f(e || {}); }); },
-  click: function(){ this.fire("click"); if (this.tagName === "A") location.hash = this.getAttribute("href"); },
+  click: function(){ this.fire("click");
+    if (this.download) downloads.push([this.download, __files.get(this.href)]);
+    else if (this.tagName === "A") location.hash = this.getAttribute("href"); },
+  open: false,
+  showModal: function(){ if (this.open) throw new Error("the dialog is open"); this.open = true; },
+  close: function(){ this.open = false; },
   appendChild: function(c){ this.kids.push(c); return c; },
   prepend: function(c){ c.remove(); this.kids.unshift(c); c.parent = this; },
   remove: function(){ const self = this, from = this.parent; this.parent = null;
@@ -121,6 +127,10 @@ El.prototype = {
   set textContent(v){ this.said = String(v); this.kids = []; },
   set innerHTML(v){ if (v !== "") throw new Error("markup was set: " + v); this.kids = []; },
 };
+const downloads = [], __files = new Map();
+const URL = {
+  createObjectURL: function(file){ const url = "blob:" + __files.size; __files.set(url, file); return url; },
+  revokeObjectURL: function(url){ __files.delete(url); } };
 const __ALL = __PAGE__.map(function(e){
   const el = new El(e[0]); el.id = e[1]; el.view = e[2]; el.within = e[3]; el.hidden = e[4]; el.said = e[5];
   if (e[2]) el.attrs["data-view"] = e[2];
@@ -180,6 +190,7 @@ const atob = function(text){ return process.mainModule.require("buffer").Buffer.
 const fetch = function(url){ fetched.push(url); return new Promise(function(resolve, reject){
   const answer = function(ok, body, status){ resolve({ ok: ok, status: status || (ok ? 200 : 500),
     json: function(){ return Promise.resolve(body); }, arrayBuffer: function(){ return Promise.resolve(body); },
+    blob: function(){ return Promise.resolve(body); },
     text: function(){ return Promise.resolve(String(body)); } }); };
   answer.url = url;
   answer.lost = function(why){ reject(new TypeError(why)); };
@@ -262,13 +273,13 @@ pub fn drive_this_page(page: &str, hash: &str, tz: &str, boots: bool, drive: &st
 /// `drive` with `open`, which opens the palette, `type`, which types a text into it, `press`, which
 /// presses a key there, `ask`, which lets the pause in typing pass, and `shown`, what the palette
 /// lists: each entry a person can choose as its own texts, the highlighted one after a `>`, and each
-/// other line as its text. The core offers two commands.
+/// other line as its text. The core offers two commands, and the page `SAVE` after them.
 pub fn over_the_palette(drive: &str) -> String {
     format!(
         r##"
         CORE.palette_commands = function(){{ return {{ commands: [
           {{ kind: "view", id: "plan", label: "Plan" }}, {{ kind: "agent", id: "u-1/implementer#0", label: "u-1/implementer#0" }}] }}; }};
-        const PLAN = ["Plan", "view"], AGENT = ["u-1/implementer#0", "agent"], NONE = "No matching command";
+        const PLAN = ["Plan", "view"], AGENT = ["u-1/implementer#0", "agent"], SAVE = ["Save the open run", "save"], NONE = "No matching command";
         const LOOKING = "Looking for the parts of the code these words name";
         const input = document.getElementById("paletteInput"), overlay = document.getElementById("paletteOverlay");
         const open = function(){{ key("k", {{ ctrlKey: true }}); }};
