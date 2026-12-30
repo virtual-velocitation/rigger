@@ -157,7 +157,8 @@ pub const OBLIGATION_OVERDUE_SIGNAL: &str = "obligation overdue";
 /// FRAMING: what the operator does about an overdue obligation (spec 138): the response
 /// `rigger watch` prints beside [`OBLIGATION_OVERDUE_SIGNAL`] and the watch skill names.
 pub const OBLIGATION_OVERDUE_RESPONSE: &str =
-    "do what it owes, then emit a `DecisionMade` whose `supersedes` names it";
+    "do what it owes, then emit a `DecisionMade` whose `supersedes` names it, or answer an ask by the \
+     command its `closes` gives";
 
 /// FRAMING: the emit guard's refusal of a question about a spec that lacks one of its parts (spec
 /// 201), the decision's id in `{id}` as its `Debug` form prints it between its quotes and the

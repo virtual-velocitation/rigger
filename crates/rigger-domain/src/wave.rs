@@ -7,18 +7,8 @@ use crate::blocker::{stage_max_retries, RetriesSource};
 use crate::config::{ReviewStep, Stage, Workflow};
 use crate::cycle::in_order_of_needs;
 use crate::playbooks::fnv1a_64;
+pub use crate::reply::normalize_ws;
 use crate::run::workflow::RecordedStage;
-
-/// Normalize a criterion string for the supersede match (the duplication fix): trim,
-/// then collapse every internal run of ASCII whitespace to a single space. The planner
-/// is told to cite the criterion text VERBATIM (`render_plan_protocol`), so an exact match is
-/// the contract; normalizing whitespace on both sides makes it robust to incidental
-/// reflowing/indentation differences without loosening into fuzzy matching (a planner
-/// that PARAPHRASES a criterion deliberately will not match, and is correctly treated
-/// as a genuinely new sub-unit added on top of the surviving baseline).
-pub fn normalize_ws(s: &str) -> String {
-    s.split_whitespace().collect::<Vec<_>>().join(" ")
-}
 
 /// What `text` carries past `criterion` when it opens with the criterion's verbatim text
 /// (both [`normalize_ws`]-normalized, the criterion ending on a word break): `Some("")` for

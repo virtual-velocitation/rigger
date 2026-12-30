@@ -22,6 +22,7 @@ use crate::prompt_surface::{
     debug_escaped, fill, OBLIGATION_LINE, OBLIGATION_OVERDUE, OBLIGATION_REFUSED_EMPTY,
     OBLIGATION_REFUSED_SHAPE, OBLIGATION_REFUSED_SPAWN,
 };
+use crate::reply::normalize_ws;
 
 /// What an obligation owes: who owes it, why, and what closes it. Unknown keys are admitted and
 /// ignored.
@@ -111,14 +112,15 @@ pub fn overdue(age: Duration, bound: Option<Duration>) -> bool {
 
 /// The one renderer of an open obligation, through [`OBLIGATION_LINE`]: its age in whole
 /// seconds (the unit the bound is declared in), its id, [`OBLIGATION_OVERDUE`] exactly when
-/// [`overdue`] judges it past `bound`, then its owner, summary, reason and what closes it.
+/// [`overdue`] judges it past `bound`, then its owner, summary, reason and what closes it, all on one
+/// line and none clipped.
 pub fn line(obligation: &Obligation, bound: Option<Duration>) -> String {
     let mark = if overdue(obligation.age, bound) {
         OBLIGATION_OVERDUE
     } else {
         ""
     };
-    fill(
+    let told = fill(
         OBLIGATION_LINE,
         &[
             ("age", &obligation.age.as_secs().to_string()),
@@ -129,7 +131,8 @@ pub fn line(obligation: &Obligation, bound: Option<Duration>) -> String {
             ("reason", &obligation.owed.reason),
             ("closes", &obligation.owed.closes),
         ],
-    )
+    );
+    normalize_ws(&told)
 }
 
 /// Whether `event` is an obligation: a `DecisionMade` whose payload parses as a [`Decision`]

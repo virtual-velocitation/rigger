@@ -933,7 +933,7 @@ appends a `DecisionMade` in the group `messages`, naming every clone that had re
 (`messages::sent`), and `messages::Message::is_for` alone decides which clones it is given to. One
 sent with labels (`labels::Label`, `--about`) also names the clones that listened to one of them as
 it landed, and is given to those alone. What a clone listens to is read at the send
-(`run::read::read_listening`): the name its orchestrator last recorded under, its live run, that
+(`run::read::listening_by`): the name its orchestrator last recorded under, its live run, that
 run's spec and the files the criteria of its started, unlanded pieces name, as `BlastRadiusComputed`
 records them under the `symbols` grounder, and each label it chose
 with `rigger listen`. A choice and its end are each a `DecisionMade` in the group `listening`
@@ -952,8 +952,10 @@ finds each such pair, over the files the criteria of the pieces name and never t
 with both runs and each shared file and given to the clone whose driver sent it too. A driver looks
 when it takes the run up and after each start and each radius of a piece it records. The message names
 the pair in its key, and `message_store::say` sends none for a pair one names already, asked as it
-lands, so two drivers that find a pair at once send one. The look decides nothing: one that fails is
-logged and made again, and no piece is stopped, held or reordered by it.
+lands, so two drivers that find a pair at once send one. The look decides nothing, and no piece is
+stopped, held or reordered by it. One that fails is logged and made again as a piece or an attempt of
+the run next starts, or as the run is next taken up; where none does, only the other run's driver can
+still find the pair.
 
 The same hook in an orchestrator's own session, or, under a host that runs no hook,
 `rigger say --read` or the `rigger_messages` tool of `rigger mcp`, takes what the clone was not given
