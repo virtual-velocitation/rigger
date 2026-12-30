@@ -1375,3 +1375,57 @@ fn owed_lists_every_runs_and_status_the_questions_of_its_own_clones_run() {
     let (named, handed_over) = (at(named).unwrap(), at("  gh pr create ").unwrap());
     assert!(named < handed_over, "{status}");
 }
+
+/// EACH OTHER RUN IS NAMED WITH ITS OWN FILES (spec 216): given this clone's run live beside those of two
+/// others, each with a unit of the same name at work, when a person here reads the status, then it names
+/// both others in the order they started, each with its own orchestrator, spec and files: those of its
+/// units started and not landed, and none of a unit that landed, of one not started or of this clone's.
+#[test]
+fn a_clones_status_names_each_of_the_other_live_runs_with_the_files_of_its_own_pieces() {
+    const OF_C: [&str; 4] = ["run-c", "/work/c", "host-c", "engine"];
+    let dir = temp_store_project();
+    let root = dir.path();
+    let (clone, host) = (clone_at(root).0, this_host());
+    let of_a = of_this_clone("run-a", &clone, &host);
+    let start = |whose: [&str; 4], spec: &str| {
+        let body = json!({"run": whose[0], "criteria": [], "spec": spec});
+        stamped(ev_value(TYPE_RUN_STARTED, body), whose)
+    };
+    let of_unit = |type_: &str, unit: &str, files: &[&str], whose: [&str; 4]| {
+        let body = json!({"id": unit, "precise": [], "safe": files});
+        stamped(ev_value(type_, body), whose)
+    };
+    let radius = "BlastRadiusComputed";
+    for event in [
+        start(OF_C, "specs/z.md"),
+        start(of_a, SPEC),
+        start(OF_B, "specs/y.md"),
+        of_unit(radius, "u1", &["src/a.rs"], of_a),
+        of_unit(radius, "u1", &["src/b1.rs"], OF_B),
+        of_unit(radius, "u2", &["src/b2.rs"], OF_B),
+        of_unit(radius, "u3", &["src/b3.rs"], OF_B),
+        of_unit(radius, "u1", &["src/c.rs", "src/both.rs"], OF_C),
+        of_u1("UnitStarted", of_a),
+        of_u1("UnitStarted", OF_B),
+        of_unit("UnitStarted", "u2", &[], OF_B),
+        of_u1("UnitStarted", OF_C),
+        of_u1("UnitIntegrated", OF_B),
+    ] {
+        seed_on_the_run(root, event);
+    }
+
+    let status = run_rigger_ok(root, &["status"]);
+
+    let heading = "live runs of other clones:";
+    let named: Vec<&str> = status.lines().skip_while(|l| *l != heading).collect();
+    let expected = [
+        heading,
+        "  engine: specs/z.md (run run-c in /work/c on host-c)",
+        "      driver: not known from this machine",
+        "      files: src/both.rs, src/c.rs",
+        "  console: specs/y.md (run run-b in /work/b on host-b)",
+        "      driver: not known from this machine",
+        "      files: src/b2.rs",
+    ];
+    assert_eq!(named, expected, "{status}");
+}

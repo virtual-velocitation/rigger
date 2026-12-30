@@ -389,6 +389,49 @@ fn a_clones_status_names_the_run_another_clone_drives_and_its_files_until_it_is_
     assert_eq!(done, [""; 0], "a run that is done");
 }
 
+/// THE FILES A RUN RECORDS ITSELF (spec 216): given two clones that name one record, when one drives a run
+/// that grounds its piece on the code, then the other's status names, while that piece is at work, the
+/// file that defines what its criterion names and the one that calls it, and not a file apart from both.
+#[cfg(feature = "symbols")]
+#[test]
+fn a_clones_status_names_the_files_another_clones_run_recorded_as_its_piece_began() {
+    let two = Clones::naming_one_record();
+    let [asking, driving] = two.roots();
+    let grounded = landing(SPECS[1]).replacen("grounder: nop", "grounder: symbols", 1);
+    let naming_code = |text: &str| text.replace("what specs/y.md asks works", "work_on works");
+    write_the_specs(driving, &naming_code(&grounded));
+    let spec = driving.join(SPECS[1]);
+    let asked = std::fs::read_to_string(&spec).unwrap();
+    std::fs::write(&spec, naming_code(&asked)).unwrap();
+    std::fs::create_dir_all(driving.join("src")).unwrap();
+    for (file, code) in [
+        ("src/named.rs", "pub fn work_on() {}\n"),
+        ("src/caller.rs", "pub fn caller() {\n    work_on();\n}\n"),
+        ("src/apart.rs", "pub fn apart() {}\n"),
+    ] {
+        std::fs::write(driving.join(file), code).unwrap();
+    }
+    git_ok(driving, &["add", "-f", "src", SPECS[1]]);
+    git_ok_with_identity(driving, &["commit", "-q", "-m", "the code"]);
+    let state = tempfile::tempdir().unwrap();
+    let envs = [
+        ("XDG_STATE_HOME", state.path().to_str().unwrap()),
+        ("RIGGER_ORCHESTRATOR", "console"),
+    ];
+    let (args, scratch) = (["run", SPECS[1]], two.scratch[1].path());
+    let mut seen = None;
+    let (out, err, ok, _fake) =
+        run_on_arms_beside_with(driving, &args, &envs, scratch, HOLDING_WORKER_ARM, |fake| {
+            if seen.is_none() && unit_started(fake).exists() {
+                seen = Some(other_live_runs(asking, state.path()));
+                release_the_unit(fake);
+            }
+        });
+    assert!(ok, "the run lands; stderr:\n{err}\nstdout:\n{out}");
+    let told = two.told_of_the_run_of(1, "console", "alive", "src/caller.rs, src/named.rs");
+    assert_eq!(seen.expect("the agent was at work"), told);
+}
+
 /// A LIVE RUN WHOSE DRIVER ENDED IS STILL NAMED (spec 216): given two clones that name one record, each
 /// with a run whose driver has just ended, then the status of each names the other's run and never its
 /// own, by the directory name an orchestrator that named itself nothing goes by, and says that its driver
