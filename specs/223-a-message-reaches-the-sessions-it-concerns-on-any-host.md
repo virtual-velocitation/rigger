@@ -12,7 +12,9 @@ any session that asks; and a session of any host takes part through the same com
 ## What exists today
 
 - Spec 216 adds `rigger say <text>`: a message with no addressee, handed to every other clone by
-  its `rigger watch` and by its session hook, and listed by `rigger peers`.
+  its `rigger watch` and by its session hook, and listed by `rigger peers`. Its
+  `rigger say --read`, with a `--json` form, prints what this clone has not been handed and marks
+  it handed; the hook calls the same read.
 - Records already say what they are about in two ways. A decision names the specs it governs.
   A peer record names files, and `rigger peers` ranks records by how many of the caller's files
   they name (`crates/rigger-driver/src/sidecar.rs:411`, `:693`), through one core for the command
@@ -27,12 +29,12 @@ any session that asks; and a session of any host takes part through the same com
 ## Constraints
 
 - No event type is added. A label is `<kind>:<value>` on the message's record, of six kinds:
-  `topic`, a path whose parts narrow it (`topic:release/notes`); `tag`; `file`; `spec`; `run`;
-  and `to`, an orchestrator's name.
+  `topic`, a path whose parts narrow it (`topic:release/notes`); `tag`; `file`; `spec`, a spec's
+  number; `run`; and `to`, an orchestrator's name.
 - A message with no label is for the whole project and is handed to every clone, as spec 216
   builds it.
-- A clone listens, with nothing asked of it, to `to:` each name its orchestrator carries, to its
-  live run, to that run's spec, and to each file the criteria of that run's started, unlanded
+- A clone listens, with nothing asked of it, to `to:` the name its orchestrator carries now, to
+  its live run, to that run's spec, and to each file the criteria of that run's started, unlanded
   pieces name. The wider set a piece might touch is not listened to.
 - A clone also listens to each label it chose with `rigger listen`, until it ends that with
   `--stop`. What a clone chose is on the record, so it holds across sessions.
@@ -40,26 +42,28 @@ any session that asks; and a session of any host takes part through the same com
   message was sent. A topic also meets every listening to a topic it lies under. A message with
   several such labels is handed over once. A clone that begins to listen later is handed nothing
   older; it finds it with `rigger peers`.
-- `--stop` ends a listening the clone chose by that very label. For any other label it is
-  refused, saying which of the clone's listenings covers it.
+- `--stop` ends a listening the clone chose by that very label, and says which other listening
+  still covers the label, if one does. For any other label it is refused, saying which of the
+  clone's listenings covers it, or that none does.
 - A label is made by the first message or listening that names it. Nothing is created ahead and
   nothing is removed.
 - Wherever a message is shown, its labels are shown with it.
-- Listening decides only what is handed over unasked. `rigger peers` lists every message in
-  every clone, and given labels it lists the messages that meet them.
+- Listening decides only what is handed over unasked. `rigger peers` lists messages in every
+  clone, whatever that clone listens to, under the size budget it has today; given labels it
+  lists the messages that meet any of them.
 - Every act has a command with a `--json` form and the same act as a tool of `rigger mcp`: to
-  post, to listen, and to take what this clone has not yet been handed, which marks it handed.
-  The session hook of spec 216 is one caller of the last.
+  post, to listen, and to take what this clone has not yet been handed, which is the read of
+  spec 216.
 - A message handed to a session says who sent it and is worded as that sender's own words;
   one rigger made is worded as rigger's. None is worded as the owner's.
 - Who sent a message is what the sender's clone says. Nothing verifies it.
-- Two commands are added, `rigger listen` and `rigger hear`.
+- One command is added, `rigger listen`.
 - The mechanism is the builder's.
 
 ## Done when
 
-The first criterion builds on spec 216, the second on the first. The third and fourth can be
-built beside them.
+The first criterion builds on spec 216. The second and the third each build on the first. The
+fourth builds on the first and the second.
 
 - [ ] `rigger say --about <label>`, given any number of times, posts the message with those
   labels. It is handed, by the watch and the hook of spec 216, to each other clone that
@@ -67,13 +71,13 @@ built beside them.
 - [ ] `rigger listen <label>` makes the clone it is run in listen to that label, and
   `rigger listen --stop <label>` ends it. `rigger listen` alone prints what this clone listens
   to, what it chose apart from what its work gave it, and every label a message or a listening
-  has named with the orchestrators that listen to it.
-- [ ] `rigger peers` given labels lists, in any clone, the messages that meet them, whatever
-  that clone listens to.
-- [ ] `rigger hear` prints the messages this clone has not been handed and marks them handed, so
-  a session whose host has no hook is given exactly what the hook would have given it, once.
-  Posting, listening and hearing each have a `--json` form and a tool of `rigger mcp` that does
-  the same.
+  has named with the orchestrators that chose to listen to it. A label only a run's work gave a
+  clone is listed for that clone alone.
+- [ ] `rigger peers` given labels lists, in any clone, the messages that meet any of them,
+  whatever that clone listens to.
+- [ ] `rigger say` and `rigger listen` each have a `--json` form, and `rigger mcp` serves three
+  tools that do what posting, listening and `rigger say --read` do, so a session whose host has
+  no hook is given exactly what the hook would have given it, once.
 
 ## Out
 
