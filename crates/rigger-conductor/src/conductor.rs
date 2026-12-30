@@ -9504,7 +9504,7 @@ fn adjudicator_contract(carries_cache: bool, told: Option<ChoiceTold<'_>>) -> St
     )
 }
 
-/// The block the check-in stage's first prompt ends with when the run's review upheld any
+/// The block the check-in stage's first prompt carries when the run's review upheld any
 /// finding (`notes`, from [`run_notes`]): each note once, with its locations and text, each
 /// escaped ([`debug_escaped`]) as a reviewer wrote it, and what the stage does with them. Empty
 /// for no note, so the stage's prompt is then unchanged.

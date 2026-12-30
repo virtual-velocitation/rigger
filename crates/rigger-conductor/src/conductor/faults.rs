@@ -603,7 +603,7 @@ impl InfraRetries {
 ///   the conflict-marker guard refusing the commit before git ran): the unit's failure,
 ///   charged with the refusal as its evidence ([`RunCtx::charge_refused_work`]), never an
 ///   outage.
-pub(super) use ledger::CAUSE_REJECT;
+pub(super) const CAUSE_REJECT: &str = ledger::CAUSE_REJECT;
 pub(super) const CAUSE_INTEGRATE_CONFLICT: &str = "integrate-conflict";
 pub(super) const CAUSE_INFRA_SPAWN: &str = "infra:spawn";
 pub(super) const CAUSE_INFRA_GATE: &str = "infra:gate";
