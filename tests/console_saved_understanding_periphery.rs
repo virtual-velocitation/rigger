@@ -785,7 +785,7 @@ fn saving_the_understanding_from_a_saved_copy_needs_the_dashboard() {
     let drive = over_the_palette(
         r##"
         open(); type("understanding");
-        same(shown(), [picked(SAVE_WHOLE)], "the palette offers it");
+        same(shown(), [picked(SAVE_WHOLE), "Looking up the parts of the code needs the dashboard."], "the palette offers it");
         press("Enter"); await settle();
         same([document.getElementById("saveDialog").open, texts(document.getElementById("saveSaid")),
           document.getElementById("saveAccept").hidden, document.getElementById("saveCancel").textContent],

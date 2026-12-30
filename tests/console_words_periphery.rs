@@ -328,7 +328,7 @@ fn the_palette_lists_the_parts_under_each_word_it_is_typed() {
     let drive = over_the_palette(&format!(
         r#"
         open();
-        same(shown(), [picked(PLAN), AGENT, SAVE], "as it opens");
+        same(shown(), [picked(PLAN), AGENT, SAVE, SAVE_WHOLE], "as it opens");
         type("{typed}");
         same(shown(), [NONE, LOOKING], "while it is asked");
         ask(); askedWords[0](true, {answer}); await settle();
@@ -430,7 +430,7 @@ fn the_palette_says_its_parts_are_todays_while_the_slider_is_back() {
         const TODAY = "The slider is back in time; these are the parts of the code as it stands today";
         const PART = part("a.rs::f", "f", "function", "a.rs:1");
         slide(1); await settle();
-        open(); same(shown(), [picked(PLAN), AGENT, SAVE], "nothing typed");
+        open(); same(shown(), [picked(PLAN), AGENT, SAVE, SAVE_WHOLE], "nothing typed");
         type("f"); same(shown(), [NONE, TODAY, LOOKING], "while it is asked");
         ask(); askedWords[0](true, found([word("f", [PART])])); await settle();
         same(shown(), [NONE, TODAY, "f", picked(["f", "a.rs:1", "function"])], "answered");
@@ -469,7 +469,7 @@ fn the_page_asks_when_typing_pauses_and_drops_an_answer_to_words_no_longer_typed
         type("shut"); ask(); press("Escape"); askedWords[3](false, "why"); await settle();
         same(elapse(), [], "a closed palette asks for nothing");
         type("typed"); press("Escape"); same(elapse(), [], "nor for what was typed as it closed");
-        open(); same(shown(), [picked(PLAN), AGENT, SAVE], "and opens clean");
+        open(); same(shown(), [picked(PLAN), AGENT, SAVE, SAVE_WHOLE], "and opens clean");
         "#,
     );
     let claim = "the page asks for the parts when typing pauses";

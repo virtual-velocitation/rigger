@@ -11,7 +11,7 @@ use crate::console_page::{
     over_its_own_core, over_the_palette, run_of, MARKED_WORDS, WHEN,
 };
 
-use common::cli::{seed_run_events, temp_project};
+use common::cli::{run_rigger_ok, seed_run_events, temp_project};
 use common::fixtures::{ev, ev_at, init_repo, subdirectory_of};
 use common::git::relocated_worktree;
 use common::served::{
@@ -834,6 +834,7 @@ fn what_the_owner_is_handed_of_the_understanding_is_what_the_built_dash_made() {
     std::fs::create_dir(&root).unwrap();
     init_repo(&root);
     seed_run_events(&root, &[("DecisionMade", r#"{"id":"d","summary":"so"}"#)]);
+    run_rigger_ok(&root, &["graph", "build"]);
     let state = tempfile::tempdir().unwrap();
     let (_dash, served) = dash_over(&root, state.path());
     let kept = state.path().join("kept.html");
@@ -947,7 +948,7 @@ fn a_file_is_not_handed_over_unless_its_own_asking_is_accepted() {
           [true, ["The file could not be made: dash: reading the store failed: why"], true, "Close"], "its failure is said");
         cancel.click();
         same(downloads, [], "nothing was handed over");
-        same(opens, Array(23).fill(true), "each asking opens with nothing to accept, though the last had a file");
+        same(opens, Array(24).fill(true), "each asking opens with nothing to accept, though the last had a file");
         "##,
         told = told("r1", "2.0 MB"),
         whole = told_whole("2.0 MB"),
