@@ -11,25 +11,30 @@
 //! store that names nobody the newest on the record. A clone that has started none on a record others
 //! did reads no run. No read hands back another run's start, nor any of its records but the
 //! knowledge the read carries over ([`own_and_carried`]), but those that answer which runs are live
-//! ([`read_live_starts`]) and what the ones other clones have are at work on ([`read_live_elsewhere`]).
+//! ([`read_live_starts`]), what the ones other clones have are at work on ([`read_live_elsewhere`]) and
+//! what each makes its clone listen to ([`read_listening`]).
 
+use std::collections::BTreeMap;
 use std::time::SystemTime;
 
 use crate::contextgraph::{TYPE_DECISION_MADE, TYPE_LESSON_LEARNED, TYPE_REVIEW_FINDING};
 use crate::eventstore::{Error, Event, EventStore, Revision, TypeSelection};
 use crate::hold_probe::{owed_probe, OwedProbe};
+use crate::labels::{Kind, Label, Listens};
 use crate::ledger::{
     self, item_of, spec_stem, Hold, RunState, TYPE_UNIT_FAILED, TYPE_UNIT_INTEGRATED,
     TYPE_UNIT_STARTED, TYPE_UNIT_STATUS,
 };
+use crate::listening::{self, Chosen};
 use crate::progress::{self, closed_after_release};
 use crate::questions::concerns_a_question;
 use crate::retention::PERCEPTION_TYPES;
 
 use super::live::{
-    files_at_work, live_runs, own_and_carried, own_run, records_of, standing_starts, started_run,
+    files_at_work, listened_to, live_runs, own_and_carried, own_run, records_of, standing_starts,
+    started_run,
 };
-use super::stamp::{clone_of, Stamp, META_ORCHESTRATOR};
+use super::stamp::{clone_of, is_from, orchestrator_of, CloneId, Stamp};
 use super::{
     BuiltElsewhere, LiveElsewhere, RunStarted, TYPE_RUN_HELD, TYPE_RUN_RELEASED, TYPE_RUN_STARTED,
 };
@@ -289,22 +294,66 @@ pub fn read_live_elsewhere(
             run,
             clone: path.to_string(),
             host: host.to_string(),
-            orchestrator: start
-                .meta
-                .get(META_ORCHESTRATOR)
-                .cloned()
-                .unwrap_or_default(),
+            orchestrator: orchestrator_of(start),
             spec,
         })
     })?;
     Ok(live.into_iter().flatten().collect())
 }
 
+/// WHAT EACH CLONE CHOSE TO LISTEN TO (spec 223), read from the choices alone ([`listening::chosen`]).
+pub fn read_chosen(store: &dyn EventStore, stream: &str) -> Result<Chosen, Error> {
+    let choices = store.read_group(stream, listening::GROUP, 0)?;
+    Ok(listening::chosen(&choices))
+}
+
+/// [`listening_by`] the record as it stands.
+pub fn read_listening(
+    store: &dyn EventStore,
+    stream: &str,
+    named: &BTreeMap<CloneId, String>,
+    chosen: &Chosen,
+    gone: impl Fn(&str, &str) -> bool,
+) -> Result<BTreeMap<CloneId, Listens>, Error> {
+    let runs = read_standing_runs(store, stream, &gone, |_| true)?;
+    Ok(listening_by(&runs, named, chosen, gone))
+}
+
+/// WHAT EACH CLONE LISTENS TO (spec 223), of the clones `named`, each beside the name its orchestrator
+/// carries: what it chose, by `chosen` ([`read_chosen`]), and what its work gives it, that name and what
+/// each run live in it, by `runs` ([`read_standing_runs`]), makes it listen to ([`listened_to`]). A clone
+/// `gone`, asked by its path and host, has no live run.
+pub fn listening_by(
+    runs: &[Event],
+    named: &BTreeMap<CloneId, String>,
+    chosen: &Chosen,
+    gone: impl Fn(&str, &str) -> bool,
+) -> BTreeMap<CloneId, Listens> {
+    let of_each = |(clone, name): (&CloneId, &String)| {
+        let its = chosen.iter().filter(|(_, by)| by.contains(clone));
+        let listens = Listens {
+            chosen: its.map(|(label, _)| label.clone()).collect(),
+            given: [Label::new(Kind::To, name)].into(),
+        };
+        (clone.clone(), listens)
+    };
+    let mut listening: BTreeMap<_, _> = named.iter().map(of_each).collect();
+    for start in live_runs(runs, gone) {
+        let Some(RunStarted { run, spec, .. }) = start.decode() else {
+            continue;
+        };
+        let labels = listened_to(&run, &spec, &records_of(runs, &run));
+        for ((path, host), listens) in &mut listening {
+            if is_from(start, (path, host)) {
+                listens.given.extend(labels.iter().cloned());
+            }
+        }
+    }
+    listening
+}
+
 /// What `told` makes of the start of each live run ([`live_runs`]) that `asked` picks, and of the
-/// records read, which hold every one of that run's but perception. The starts are read alone, then
-/// every run from the first picked one no later start ends, to tell which are done, perception
-/// refused; so no run its clone has followed since is read whole unless one that stands began before
-/// it, and where none picked stands the starts are all that is read.
+/// records read ([`read_standing_runs`]), which hold every one of that run's but perception.
 fn read_live<T>(
     store: &dyn EventStore,
     stream: &str,
@@ -312,16 +361,43 @@ fn read_live<T>(
     asked: impl Fn(&Event) -> bool,
     told: impl Fn(&Event, &[Event]) -> T,
 ) -> Result<Vec<T>, Error> {
+    let runs = read_standing_runs(store, stream, &gone, &asked)?;
+    let live = live_runs(&runs, gone).into_iter();
+    let picked = live.filter(|start| asked(start));
+    Ok(picked.map(|start| told(start, &runs)).collect())
+}
+
+/// The records the live runs ([`live_runs`]) that `asked` picks are told by. The starts are read alone,
+/// then every run from the first picked one no later start ends, to tell which are done, perception
+/// refused; so no run its clone has followed since is read whole unless one that stands began before
+/// it, and where none picked stands the starts are all that is read, and there are no records.
+pub fn read_standing_runs(
+    store: &dyn EventStore,
+    stream: &str,
+    gone: impl Fn(&str, &str) -> bool,
+    asked: impl Fn(&Event) -> bool,
+) -> Result<Vec<Event>, Error> {
     let starts = store.read_stream_typed(stream, 0, TypeSelection::Only(&[TYPE_RUN_STARTED]))?;
     let standing = standing_starts(&starts, &gone);
     let Some(first) = standing.into_iter().find(|start| asked(start)) else {
         return Ok(Vec::new());
     };
     let of_a_run = TypeSelection::Except(&PERCEPTION_TYPES);
-    let runs = store.read_stream_typed(stream, first.revision, of_a_run)?;
-    let live = live_runs(&runs, gone).into_iter();
-    let picked = live.filter(|start| asked(start));
-    Ok(picked.map(|start| told(start, &runs)).collect())
+    store.read_stream_typed(stream, first.revision, of_a_run)
+}
+
+/// Read into `runs`, what [`read_standing_runs`] answered when the record held every revision below
+/// `from`, what landed since, so a reader that asks again reads none of it twice.
+pub fn read_on(
+    store: &dyn EventStore,
+    stream: &str,
+    runs: &mut Vec<Event>,
+    from: Revision,
+) -> Result<(), Error> {
+    let from = runs.last().map_or(from, |last| last.revision + 1);
+    let of_a_run = TypeSelection::Except(&PERCEPTION_TYPES);
+    runs.extend(store.read_stream_typed(stream, from, of_a_run)?);
+    Ok(())
 }
 
 /// THE RECORDS OF A CLONE'S OWN RUN, READ ONCE: [`read_current_run`]'s records for the clone `clone`
@@ -792,6 +868,71 @@ mod tests {
         let alone = Stamp::of_clone("/work/a", "host", None);
         let none = read_live_elsewhere(&SilentStore, STREAM, &alone, is_gone).unwrap();
         assert_eq!(none, [], "an empty record");
+    }
+
+    /// WHAT EACH CLONE LISTENS TO (spec 223): the label it chose, though its work gives it that one too;
+    /// and, apart, its orchestrator's name, and its own live run, that run's spec and the file its piece
+    /// at work names; never another clone's, nor those of a run that is done or whose clone is gone; and a
+    /// run whose start names no clone is every clone's while none follows.
+    #[test]
+    fn a_clone_listens_to_its_orchestrators_name_and_to_its_own_live_run() {
+        let of = |event: Event, [run, clone]: [&str; 2]| stamped(event, [run, clone, "host", "x"]);
+        let start = |run: &str| {
+            let body = serde_json::json!({"run": run, "spec": format!("specs/{run}.md")});
+            ev(TYPE_RUN_STARTED, &body.to_string())
+        };
+        let u1 = |type_: &str| {
+            ev(
+                type_,
+                r#"{"id":"u1","precise":["p.rs"],"safe":["wide.rs"]}"#,
+            )
+        };
+        let [a, b, c] = [["1-a", "/work/a"], ["2-b", "/work/b"], ["3-c", "/work/c"]];
+        let stamped_runs = vec![
+            of(start(a[0]), a),
+            of(start(b[0]), b),
+            of(start(c[0]), c),
+            of(u1(TYPE_UNIT_STARTED), a),
+            of(u1("BlastRadiusComputed"), a),
+            of(u1(TYPE_UNIT_STARTED), b),
+            of(u1(TYPE_UNIT_INTEGRATED), b),
+        ];
+        let unstamped = [stamped_runs.clone(), vec![start("4-old")]].concat();
+        let of_a = ["file:p.rs", "spec:1", "run:1-a"];
+        let old = ["spec:4", "run:4-old"];
+        for (case, log, of_a, of_others) in [
+            ("no run", vec![], &[][..], &[][..]),
+            ("a run of each", stamped_runs, &of_a, &[]),
+            (
+                "one from before the stamps last",
+                unstamped,
+                &["file:p.rs", "spec:1", "spec:4", "run:1-a", "run:4-old"],
+                &old,
+            ),
+        ] {
+            let log = HandBuiltLog::new(STREAM, log);
+            let names = ["a", "b", "c"];
+            let clone = |name: &str| (format!("/work/{name}"), "host".to_string());
+            let named = names.map(|name| (clone(name), format!("{name}'s"))).into();
+            let gone = |path: &str, _: &str| path == "/work/c";
+            let spec: Label = "spec:1".parse().unwrap();
+            let chosen = [(spec.clone(), [clone("a"), clone("c"), clone("d")].into())].into();
+            let listening = read_listening(&log, STREAM, &named, &chosen, gone).unwrap();
+            for (name, of_run) in names.into_iter().zip([of_a, of_others, of_others]) {
+                let chose = (name != "b").then(|| spec.clone());
+                let of_clone = &listening[&clone(name)];
+                assert_eq!(
+                    of_clone.chosen,
+                    chose.into_iter().collect(),
+                    "{case}, {name}"
+                );
+                let listens = of_clone.given.iter().map(|label| label.to_string());
+                let name = format!("to:{name}'s");
+                let expected: Vec<_> = of_run.iter().copied().chain([&*name]).collect();
+                assert_eq!(listens.collect::<Vec<_>>(), expected, "{case}, {name}");
+            }
+            assert_eq!(listening.len(), names.len(), "{case}");
+        }
     }
 
     /// READERS SKIP PERCEPTION, with a `RunStarted` before the entry: the run slice refuses the

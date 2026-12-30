@@ -1,5 +1,6 @@
 //! ANY NUMBER OF RUNS ON ONE RECORD (spec 215): the run a record belongs to, the run that is a clone's
-//! own, the runs that are live, the files one is at work on (spec 216) and the runs that ended, each a
+//! own, the runs that are live, the files one is at work on (spec 216), what one makes its clone listen
+//! to (spec 223) and the runs that ended, each a
 //! pure fold of the run stream and each answered here alone.
 //! A start says which clone it was made from ([`super::stamp`]). One from before the stamps names
 //! none and is read as it always was: the newest run on the record is every clone's own, until a
@@ -10,8 +11,9 @@ use std::collections::{BTreeMap, BTreeSet};
 use super::stamp::{clone_of, is_from, Stamp, META_CLONE};
 use super::{windows, RunStarted, META_RUN_ID, TYPE_RUN_STARTED};
 use crate::eventstore::{Event, Position};
+use crate::labels::{Kind, Label};
 use crate::ledger::RunState;
-use crate::metrics::recorded_radius;
+use crate::metrics::{named_files, recorded_radius};
 
 /// The run each of `events` belongs to, in their order: the one it names; none for a record that
 /// names its clone and no run, which is the project's; and for a record that says neither, from
@@ -105,19 +107,42 @@ pub fn live_runs(events: &[Event], gone: impl Fn(&str, &str) -> bool) -> Vec<&Ev
 /// ([`recorded_radius`]). A unit the run plans in is no piece of its work. Empty while no such unit has
 /// one recorded.
 pub fn files_at_work(records: &[Event]) -> Vec<String> {
+    files_of_work(records, recorded_radius)
+        .into_iter()
+        .collect()
+}
+
+/// WHAT A LIVE RUN MAKES ITS CLONE LISTEN TO (spec 223), by `records`, its own ([`records_of`]): the run
+/// `run`, the spec at `spec`, none for a run of none, and each file the criteria of its pieces at work
+/// name ([`named_files`]), never one they only might touch. None is recorded where the project's grounder
+/// keeps no index.
+pub fn listened_to(run: &str, spec: &str, records: &[Event]) -> BTreeSet<Label> {
+    let files = files_of_work(records, named_files);
+    let files = files.iter().map(|file| Label::new(Kind::File, file));
+    let run = [Label::new(Kind::Run, run)];
+    run.into_iter()
+        .chain(Label::of_spec(spec))
+        .chain(files)
+        .collect()
+}
+
+/// The files `view` reads of the latest radius recorded of each piece at work, by `records`.
+fn files_of_work(
+    records: &[Event],
+    view: impl Fn(&Event) -> Option<(String, Vec<String>)>,
+) -> BTreeSet<String> {
     let mut state = RunState::new();
     let mut named = BTreeMap::new();
     for record in records {
         // A record no fold applies says nothing of the other pieces.
         let _ = state.apply(record);
-        named.extend(recorded_radius(record));
+        named.extend(view(record));
     }
     named.retain(|unit, _| {
         let started = state.units.contains_key(unit) && !state.planning.contains(unit);
         started && !state.landed(unit)
     });
-    let files: BTreeSet<String> = named.into_values().flatten().collect();
-    files.into_iter().collect()
+    named.into_values().flatten().collect()
 }
 
 /// The runs that have not ended for a reset, live or done: the newest of each clone ([`kept`]).
@@ -540,6 +565,38 @@ mod tests {
         ];
         for (case, records, files) in rows {
             assert_eq!(files_at_work(&records), files, "{case}");
+        }
+    }
+
+    /// WHAT A RUN MAKES ITS CLONE LISTEN TO (spec 223): the run, its spec by its number and the files the
+    /// criteria of each started and unlanded piece name, by the latest recorded, and none the piece only
+    /// might touch; and no spec for a run of none.
+    #[test]
+    fn a_run_makes_its_clone_listen_to_itself_its_spec_and_the_files_its_criteria_name() {
+        let did = |type_: &str, unit: &str| ev(type_, &format!(r#"{{"id":"{unit}"}}"#));
+        let names = |unit: &str, file: &str| {
+            let radius = serde_json::json!({"id": unit, "precise": [file], "safe": ["wide.rs"]});
+            ev("BlastRadiusComputed", &radius.to_string())
+        };
+        let records = [
+            did("UnitStarted", "u1"),
+            names("u1", "first.rs"),
+            names("u1", "a.rs"),
+            did("UnitStarted", "u2"),
+            names("u2", "landed.rs"),
+            did("UnitIntegrated", "u2"),
+            names("u3", "not-started.rs"),
+        ];
+        for (spec, listened) in [
+            (
+                "specs/042-page.md",
+                &["file:a.rs", "spec:42", "run:r-1"][..],
+            ),
+            ("", &["file:a.rs", "run:r-1"]),
+        ] {
+            let labels = listened_to("r-1", spec, &records);
+            let labels: Vec<_> = labels.into_iter().map(String::from).collect();
+            assert_eq!(labels, listened, "{spec:?}");
         }
     }
 

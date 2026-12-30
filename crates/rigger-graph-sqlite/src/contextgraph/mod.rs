@@ -174,7 +174,7 @@ pub fn check_fold_payload(type_: &str, data: &[u8]) -> Result<(), String> {
 /// no JSON object, whose id no by-id read would find though the fold reads an array by position,
 /// then one the fold cannot apply ([`check_fold_payload`]), which would sit in the log passed over by every
 /// fold, then a lesson or finding naming no location ([`refuse_a_record_naming_no_location`]),
-/// then a decision carrying a message to other orchestrators, whoever emits it
+/// then a decision carrying a message to other orchestrators or a choice to listen, whoever emits it
 /// ([`rigger_domain::messages::refuse_emit`]),
 /// then a decision whose `owed` is malformed or leaves a field empty, and a record a run's spawn
 /// wrote that writes the ledger of what is owed ([`rigger_domain::obligations::refuse_emit`]),

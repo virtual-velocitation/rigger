@@ -1675,6 +1675,12 @@ pub fn stamped_by(event: &Event) -> Option<&str> {
         .or_else(|| stamp(event).map(spawn_role))
 }
 
+/// What `event` holds where it is a `DecisionMade` made at a terminal, `None` for a run's spawn's and
+/// for a record of any other type.
+pub(crate) fn made_at_a_terminal(event: &Event) -> Option<Value> {
+    stamp(event).is_none().then(|| payload(event))?
+}
+
 /// The one read of a `DecisionMade` of `payload` as an answer, beside the id of the question it
 /// names: `None` for one that carries no `answer`, has no id or lacks a part ([`parse_answer`]),
 /// and for one a run's spawn stamped, which the guard refuses and no reader takes should it reach
@@ -1695,7 +1701,7 @@ fn read_answer(event: &Event, payload: &Value) -> Option<(String, Answer)> {
 }
 
 /// The payload of a `DecisionMade`; `None` for any other event, and one that does not decode.
-fn payload(event: &Event) -> Option<Value> {
+pub(crate) fn payload(event: &Event) -> Option<Value> {
     (event.type_ == TYPE_DECISION_MADE)
         .then(|| event.decode())
         .flatten()

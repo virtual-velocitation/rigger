@@ -58,6 +58,7 @@ const SUBCOMMANDS: &[&str] = &[
     "peers",
     "owed",
     "say",
+    "listen",
     "reset",
     "critique",
     "validate",
@@ -167,6 +168,7 @@ fn main() {
         "peers" => cmd_peers(&args[2..]),
         "owed" => cmd_owed(),
         "say" => cmd_say(&args[2..]),
+        "listen" => cmd_listen(&args[2..]),
         "reset" => cmd_reset(&args[2..]),
         "critique" => cmd_critique(&args[2..]),
         "validate" => cmd_validate(&args[2..]),
@@ -293,8 +295,8 @@ and response. --once prints standing\n                              \
 anomalies and exits (cron/CI); default streams (poll every\n                              \
 180s, dedup'd) and never talks to the driver - it works\n                              \
 with the driver dead. It also prints each message another\n                              \
-orchestrator sends with `rigger say`, within seconds, and\n                              \
-as it starts those no session here was given yet\n  \
+orchestrator sends this clone with `rigger say`, within\n                              \
+seconds, and as it starts those no session here was given\n  \
 rigger ground <query> [k]   print up to k (default 8) repo references the project's\n                              \
 configured grounder finds for <query>, as `file:line: text`\n  \
 rigger emit <type> <json>   append {type, data:<json>} to the event store and fold\n                              \
@@ -327,9 +329,11 @@ rigger result <id> [out]    record a spawn's outcome to the run log, which the n
 the agent's output (with --error, its failure message). It\n                              \
 refuses to replace the result of a spawn that already\n                              \
 ended unless --supersede, the repair a reviewer halt names\n  \
-rigger peers [file ...]     print peer decisions, lessons, and findings from the\n                              \
-context graph, scoped to the given files (the CLI form of\n                              \
-rigger_peers)\n  \
+rigger peers [file|label ...]\n                              \
+print peer decisions, lessons, and findings from the\n                              \
+context graph: all of them, or what meets one of the\n                              \
+given files or labels, its messages first (the CLI form\n                              \
+of rigger_peers)\n  \
 rigger owed                 print each open obligation on the log, oldest first,\n                              \
 then each open question about a spec, or\n                              \
 `nothing owed`, then the age bound that marks an\n                              \
@@ -337,16 +341,37 @@ obligation overdue, never a question\n                              \
 (defaults.obligation_age_bound in\n                              \
 .rigger/workflow.yml); with no store, `nothing owed`\n                              \
 alone\n  \
-rigger say \"<text>\"         tell the orchestrators of the project's other clones\n                              \
+rigger say [--json] [--about <label>]... \"<text>\"\n                              \
+tell the orchestrators of the project's other clones\n                              \
 something: <text> is recorded for each clone that has\n                              \
-recorded on the project, but this one. A session there\n                              \
-set up by `rigger setup` is given it once, at its next\n                              \
-tool call, and a running `rigger watch` there prints it.\n                              \
-An agent of a run sends none\n            \
+recorded on the project, but this one. With --about,\n                              \
+given once for each label, it is for those of them alone\n                              \
+that listen to one of the labels: to:<orchestrator>,\n                              \
+run:<id>, spec:<number>, file:<path from the project's\n                              \
+root>, topic:<path> or tag:<word>. A clone listens to\n                              \
+its orchestrator's name, its live run, that run's spec,\n                              \
+the files its pieces at work name and each label it\n                              \
+chose (`rigger listen`). A\n                              \
+session of a clone it is for, set up by `rigger setup`,\n                              \
+is given it once, at its next tool call, and a running\n                              \
+`rigger watch` there prints it. Prints the message's id,\n                              \
+with --json as an object. An agent of a run sends none\n            \
 [--read [--json]]         instead print what the others said that no session\n                              \
 of this clone was given yet, and mark it given: how a\n                              \
-session whose host runs no `rigger hook tell` gets it.\n                              \
+session whose host runs no `rigger hook tell` gets it,\n                              \
+as by the `rigger_messages` tool of `rigger mcp`.\n                              \
 --json prints each message whole\n  \
+rigger listen [--json] [<label>]\n                              \
+have this clone listen to <label>, as `rigger say` takes\n                              \
+one, from now on, in every session: it is given each\n                              \
+message about it, and for topic:<path> each about a topic\n                              \
+under it. With no label, print what this clone chose,\n                              \
+what its work has it listen to, and every label a message\n                              \
+or a listening has named with the orchestrators that\n                              \
+chose it. --json prints what came of any of these as an\n                              \
+object. An agent of a run listens to nothing of its own\n            \
+[--stop <label>]          instead end what this clone chose by that very label,\n                              \
+and say what still covers it; refused for any other\n  \
 rigger reset --runs         drop every superseded / dead run's decisions and\n                              \
 findings from the context graph, keeping every lesson and\n                              \
 those of each clone's newest run. Sheds dead-run\n                              \

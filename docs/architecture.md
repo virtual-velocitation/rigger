@@ -914,8 +914,9 @@ holds it (`Sidecar::stated_question` adds the question's words to its node) and 
 (`Sidecar::logged_site`), any of the three as the question whole: who asked, when and on
 which piece, each answer to it with who gave it, when, and whether a later one replaced it, and
 each claim on it with who made it, when, its ground, and the piece it holds, that it holds none and
-why, or what decides it, and what the final verdict of its review said of it once one was given. A call that names files is scoped to the records whose files (a decision's `governs`, a finding's or
-lesson's `about`) intersect them; a call that names no files is scoped to every record. The
+why, or what decides it, and what the final verdict of its review said of it once one was given. A call that names files or labels is scoped to the records that meet one of them: a message by its labels
+(`labels::Label::meets`), any other record by its files (a decision's `governs`, a finding's or
+lesson's `about`), the spec files among them and the run that recorded it; a call that names none is scoped to every record. The messages that meet one lead, and the
 reply keeps the best-ranked of those records under one size budget (`mcpserver::peers_json`)
 and counts the ones it leaves out. A concurrent agent's decision about
 a shared file reaches the agent **at its next peers call**, without touching the agent's
@@ -929,14 +930,25 @@ recorded since it began, once (`telling::due`), and records on the log which ses
 
 What the orchestrators of a project's clones say to each other goes the same way. `rigger say`
 appends a `DecisionMade` in the group `messages`, naming every clone that had recorded by then
-(`messages::sent`), and `messages::Message::is_for` alone decides which clones it is given to. The
-same hook in an orchestrator's own session, or `rigger say --read` under a host that runs no hook,
-takes what the clone was not given yet (`message_store::take`), and `rigger watch` prints each as it
-arrives. Each look reads the group from the last message it read (`EventStore::read_group`), never
-the log; where that message no longer stands at its place, the record was put back to an earlier
-copy and the group is read from its start. What a clone was given is kept in its own `progress.db`,
-by the messages' ids, so no record says who heard a message, and a clone that changes its record or
-whose record is put back is given none twice.
+(`messages::sent`), and `messages::Message::is_for` alone decides which clones it is given to. One
+sent with labels (`labels::Label`, `--about`) also names the clones that listened to one of them as
+it landed, and is given to those alone. What a clone listens to is read at the send
+(`run::read::read_listening`): the name its orchestrator last recorded under, its live run, that
+run's spec and the files the criteria of its started, unlanded pieces name, as `BlastRadiusComputed`
+records them under the `symbols` grounder, and each label it chose
+with `rigger listen`. A choice and its end are each a `DecisionMade` in the group `listening`
+(`listening::choice`), folded by `listening::chosen`, which `rigger peers` and `rigger prime` leave
+out. `labels::Listens` keeps what a clone chose apart from what its work gives it. `Label::meets` is
+the one rule of what meets what, and the labels open the record's summary, so whatever lists it
+shows them. The same hook in an orchestrator's own session, or, under a host that runs no hook,
+`rigger say --read` or the `rigger_messages` tool of `rigger mcp`, takes what the clone was not given
+yet (`message_store::take`), and `rigger watch` prints each as it arrives. `rigger_say` and
+`rigger_listen` are the tools of the other two acts; the server asks all three of `messages::Talk`,
+whose one implementation runs the commands' own code. Each look reads the group from the last message it read
+(`EventStore::read_group`), never the log; where that message no longer stands at its place, the
+record was put back to an earlier copy and the group is read from its start. What a clone was given
+is kept in its own `progress.db`, by the messages' ids, so no record says who heard a message, and a
+clone that changes its record or whose record is put back is given none twice.
 
 ### 5.7 Grounding: structural, and pulled rather than pushed
 
@@ -1311,7 +1323,7 @@ Where each responsibility lives, and the design move that keeps it project-agnos
 | **Lens** | one of three altitudes the inspector reads the graph at (`concepts`, `code`, `files`) |
 | **Store resolution** | the single authority that selects the event-store backend from config |
 | **Driver** | the pluggable agent-spawning backend (`claude_code` \| `workflow`) |
-| **Side-car** | one read of a run's peer records, which `rigger peers` and MCP `rigger_peers` scope to the caller's files |
+| **Side-car** | one read of a run's peer records, which `rigger peers` and MCP `rigger_peers` scope to the caller's files and labels |
 
 ---
 

@@ -12445,6 +12445,19 @@ rigger::test_cases! {
                 ("RIGGER_GRAPH_DEPTH", prompt_surface::RIGGER_GRAPH_DEPTH),
                 ("RIGGER_GRAPH_LOOKUP", prompt_surface::RIGGER_GRAPH_LOOKUP),
                 ("RIGGER_GRAPH_TESTS", prompt_surface::RIGGER_GRAPH_TESTS),
+                ("RIGGER_SAY", prompt_surface::LOOKUP_RIGGER_SAY),
+                ("RIGGER_SAY_ABOUT", prompt_surface::LOOKUP_RIGGER_SAY_ABOUT),
+                ("RIGGER_SAY_TEXT", prompt_surface::LOOKUP_RIGGER_SAY_TEXT),
+                ("RIGGER_LISTEN", prompt_surface::LOOKUP_RIGGER_LISTEN),
+                (
+                    "RIGGER_LISTEN_LABEL",
+                    prompt_surface::LOOKUP_RIGGER_LISTEN_LABEL,
+                ),
+                (
+                    "RIGGER_LISTEN_STOP",
+                    prompt_surface::LOOKUP_RIGGER_LISTEN_STOP,
+                ),
+                ("RIGGER_MESSAGES", prompt_surface::LOOKUP_RIGGER_MESSAGES),
             ],
         );
 }
@@ -39495,15 +39508,11 @@ fn setup_rewrites_a_session_hook_carried_as_a_shell_line_in_exec_form() {
 }
 
 /// A live `rigger mcp` session over a store holding one decision, its workflow pinning
-/// `grounder`: the lookup surface is exactly the three tools, `rigger_peers` answers from the
+/// `grounder`: the operator's surface is exactly its six tools, `rigger_peers` answers from the
 /// real store and `rigger_graph` around an unknown entity answers honestly empty (both
 /// unrelated to grounding), `rigger_ground` over `query` is judged by `check_ground`, and the
 /// session exits 0 on EOF.
-fn assert_mcp_serves_its_three_tools(
-    grounder: &str,
-    query: &str,
-    check_ground: fn(&serde_json::Value),
-) {
+fn assert_mcp_serves_its_tools(grounder: &str, query: &str, check_ground: fn(&serde_json::Value)) {
     let dir = temp_project();
     let root = dir.path();
     write_grounder_workflow(root, grounder);
@@ -39519,8 +39528,15 @@ fn assert_mcp_serves_its_three_tools(
     let mut mcp = McpSession::start(root);
     assert_eq!(
         mcp.tool_names(),
-        vec!["rigger_peers", "rigger_ground", "rigger_graph"],
-        "the lookup surface must be exactly the three tools, whatever the grounder"
+        vec![
+            "rigger_peers",
+            "rigger_ground",
+            "rigger_graph",
+            "rigger_say",
+            "rigger_listen",
+            "rigger_messages"
+        ],
+        "the operator's surface must be exactly its six tools, whatever the grounder"
     );
 
     let peers = mcp.peers(&[]);
@@ -39550,8 +39566,9 @@ fn assert_mcp_serves_its_three_tools(
 }
 
 rigger::test_cases! {
-    /// `rigger mcp` (the command `.mcp.json` registers) answers `tools/list` with exactly
-    /// `rigger_peers`/`rigger_ground`/`rigger_graph`, and each tool round-trips over real stdio
+    /// `rigger mcp` (the command `.mcp.json` registers) answers `tools/list` with exactly the three
+    /// lookups `rigger_peers`/`rigger_ground`/`rigger_graph` and the three tools orchestrators talk
+    /// by (`tests/messages_between_clones_periphery.rs`), and each lookup round-trips over real stdio
     /// against a real project: `rigger_peers` returns a decision seeded into the store,
     /// `rigger_ground` and `rigger_graph` reach the same underlying calls `rigger ground` /
     /// `rigger graph --around` make (an empty result on a fresh, unindexed project is the
@@ -39562,7 +39579,7 @@ rigger::test_cases! {
         // uses): the default `symbols` grounder is unavailable in a `--no-default-features`
         // build, and this test's subject is the MCP plumbing, not which grounder answers - so
         // pinning `grep` keeps the assertion true in EITHER feature lane.
-        assert_mcp_serves_its_three_tools("grep", "nothing indexed yet", |ground| {
+        assert_mcp_serves_its_tools("grep", "nothing indexed yet", |ground| {
             assert!(
                 ground["result"]["structuredContent"]["results"].is_array(),
                 "rigger_ground must answer with a results array; got:\n{ground}"
@@ -39581,7 +39598,7 @@ rigger::test_cases! {
         // rigger_ground alone reports the resolution failure - lazily, as its own tool-call
         // error, never a silently-empty results array (spec 57's never-silently-degrade
         // contract).
-        assert_mcp_serves_its_three_tools("turbovec", "anything", |ground| {
+        assert_mcp_serves_its_tools("turbovec", "anything", |ground| {
             assert!(
                 ground.get("error").is_some(),
                 "rigger_ground must report the grounder resolution failure as an error, not \
@@ -39770,7 +39787,7 @@ fn mcp_rejects_a_malformed_spawn_flag_or_unexpected_arguments() {
 }
 
 /// Contract stated in `cmd_mcp`'s own doc comment (spec 104): a plain `rigger mcp` with no
-/// `--spawn` is the operator's read-only lookup surface and must NEVER conjure
+/// `--spawn` is the operator's surface and, as it starts, must NEVER conjure
 /// `.rigger/progress.db` or touch a scratch root it has no use for - only `--spawn <id>`
 /// opens the progress store. The `Server` unit tests build their `EventStore`s directly
 /// (always `:memory:`) and can never observe this file-system side effect either way; only

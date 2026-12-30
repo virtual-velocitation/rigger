@@ -283,7 +283,7 @@ fn bridge_emits(
 /// agent runs on the rung it escalated to for this remediation attempt.
 ///
 /// The spawn configuration follows (see [`spawn_config_args`]: permissions, then the
-/// operator's read-only `<rigger_bin> mcp` server, the session settings and the helpers
+/// operator's `<rigger_bin> mcp` server, the session settings and the helpers
 /// `opts.host` carries). This host keeps the operator's server rather than a spawn-bound one
 /// because its emits travel on stdout ([`bridge_emits`]), not through the server. Unlike the
 /// headless host it passes no `--fallback-model`: it serves only the canary and does not read
@@ -1150,7 +1150,7 @@ thinking out loud, not json\n\
     #[test]
     fn build_args_hands_the_spawn_the_operators_mcp_server_settings_and_helpers() {
         // A unit worktree carries no `.mcp.json` or `.claude/settings.json`, so the worker
-        // gets them on its command line: the operator's read-only `rigger mcp` server alone,
+        // gets them on its command line: the operator's `rigger mcp` server alone,
         // the three session settings and the two fan-out helpers its host carries.
         let a = AgentDef {
             id: "impl".into(),

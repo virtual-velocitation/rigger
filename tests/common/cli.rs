@@ -2754,6 +2754,15 @@ pub fn failure_line(ok: bool, err: &str) -> Option<String> {
     (!ok).then(|| err.lines().last().unwrap_or_default().to_owned())
 }
 
+/// What every command that meets the local file of a record that moved onto `conn` says of it.
+pub fn moved_away(conn: &str) -> String {
+    format!(
+        "this local record has moved onto {} and takes no more records: run `rigger reset --onto \
+         <connection string>` in this clone, naming that server, to record there",
+        rigger::eventstore::endpoint_label(conn)
+    )
+}
+
 /// The item a start that names no spec drives.
 pub const NO_SPEC_ITEM: &str = "rigger/item/-no-spec";
 

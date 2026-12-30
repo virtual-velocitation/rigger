@@ -1181,12 +1181,13 @@ fn dash_attach_graph(
 }
 
 /// `rigger mcp` (spec 92, criterion 4: IN EVERY SESSION'S HAND): the operator's own
-/// read-only MCP surface, the one `rigger setup` registers into `.mcp.json` for the
-/// interactive session. This command has no run to drive and touches NOTHING on disk
-/// beyond opening the existing event store, side-car, grounder, and context graph
-/// read-only: it answers `rigger_peers`, `rigger_ground`, and `rigger_graph` over stdio,
-/// the same three lookups a loop agent has - given to an interactive session as tools
-/// instead of a shell.
+/// MCP surface, the one `rigger setup` registers into `.mcp.json` for the
+/// interactive session. This command has no run to drive and, as it starts, touches NOTHING on
+/// disk beyond opening the existing event store, side-car, grounder, and context graph: it
+/// answers `rigger_peers`, `rigger_ground`, and `rigger_graph` over stdio, the same three
+/// read-only lookups a loop agent has - given to an interactive session as tools instead of a
+/// shell - and `rigger_say`, `rigger_listen` and `rigger_messages` (spec 223), which record what
+/// `rigger say` and `rigger listen` do.
 ///
 /// Served through the SAME [`mcpserver::Server`] a spawn-bound `rigger mcp --spawn <id>`
 /// uses, wired with [`Server::with_grounder`](mcpserver::Server::with_grounder) and
@@ -1222,8 +1223,9 @@ fn parse_mcp_spawn_flag(args: &[String]) -> Result<Option<String>, Box<dyn std::
 }
 
 /// `rigger mcp [--spawn <id>]`: serve MCP over stdio. With no `--spawn`, the operator's
-/// read-only lookup surface (`rigger_peers`/`rigger_ground`/`rigger_graph`) `rigger setup`
-/// registers into `.mcp.json`. With `--spawn <id>` (spec 104, THE SPAWN MCP SERVER,
+/// surface `rigger setup` registers into `.mcp.json`: the read-only lookups
+/// (`rigger_peers`/`rigger_ground`/`rigger_graph`) and what orchestrators talk by
+/// (`rigger_say`/`rigger_listen`/`rigger_messages`, [`talk::AtThisClone`]). With `--spawn <id>` (spec 104, THE SPAWN MCP SERVER,
 /// criterion 3), the launched agent's own spawn-bound surface instead - every write it
 /// serves (`rigger_emit`, `rigger_progress`) attributed to `id` BY CONSTRUCTION, over the
 /// SAME progress-store + scratch-root resolution `cmd_progress` already uses, never a second
@@ -1244,7 +1246,7 @@ pub(crate) fn cmd_mcp(args: &[String]) -> Res {
         let context = ReadGraph::held(&graph, &site)?;
 
         // Only opened/resolved when `--spawn` is given - a plain `rigger mcp` (the operator's
-        // lookup surface) must not conjure `.rigger/progress.db` or a scratch root it never uses.
+        // surface) must not conjure `.rigger/progress.db` or a scratch root it never uses.
         let prog_backend: Option<Store> = spawn
             .is_some()
             .then(|| Store::open(&loc.file("progress.db")))
@@ -1271,7 +1273,8 @@ pub(crate) fn cmd_mcp(args: &[String]) -> Res {
             .with_gone(clone_is_gone)
             .with_graph(&graph)
             .with_context(&context)
-            .with_lookup(&lookup);
+            .with_lookup(&lookup)
+            .with_talk(&talk::AtThisClone);
         server = server.with_grounder(match &grounder {
             Ok(g) => Ok(g.as_ref()),
             Err(e) => Err(e.to_string()),

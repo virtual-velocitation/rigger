@@ -306,9 +306,7 @@ pub enum TreeDuty {
 /// directory, since git's status names a directory it tracks nothing in by that directory alone:
 /// only uncommitted work in the output, the only work that lands, holds it.
 pub fn in_producer_output(path: &str, output: &str) -> bool {
-    let dir = output.trim_end_matches('/');
-    path.strip_prefix(dir)
-        .is_some_and(|rest| rest.starts_with('/'))
+    crate::labels::lies_under(path, output.trim_end_matches('/'))
 }
 
 impl SpawnOpts {

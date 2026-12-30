@@ -204,14 +204,24 @@ pub fn radii_conflict(a: &[String], b: &[String]) -> bool {
 }
 
 /// A `BlastRadiusComputed` audit event's `(unit, safe files)`, or `None` for any other event or
-/// one with no unit id. The ONE decoder of a recorded radius: the retention fold and the
-/// conductor's wave scheduling both read a unit's radius through it, so the schedule and the
-/// metric read the same recorded radius.
+/// one with no unit id. The retention fold and the conductor's wave scheduling both read a unit's
+/// radius through it, so the schedule and the metric read the same recorded radius.
 pub fn recorded_radius(e: &Event) -> Option<(String, Vec<String>)> {
+    radius_view(e, "safe")
+}
+
+/// The other view the same event records: its `(unit, precise files)`, those the unit's own criteria
+/// name, without the ones it only might touch.
+pub fn named_files(e: &Event) -> Option<(String, Vec<String>)> {
+    radius_view(e, "precise")
+}
+
+/// The ONE decoder of a recorded radius: the unit and the files `view` holds.
+fn radius_view(e: &Event, view: &str) -> Option<(String, Vec<String>)> {
     if e.type_ != TYPE_BLAST_RADIUS_COMPUTED {
         return None;
     }
-    Some((field_str(e, "id")?, field_str_vec(e, "safe")))
+    Some((field_str(e, "id")?, field_str_vec(e, view)))
 }
 
 /// Greedily group stage names into batches no two members of which [`radii_conflict`] (§3.2,

@@ -361,7 +361,7 @@ pub(crate) fn system_prompt_file(
 /// - `--mcp-config` names exactly one server, `<rigger_bin> <mcp_args..>` under
 ///   [`hooks::MCP_SERVER_NAME`], marked to load its tools up front ([`hooks::spawn_mcp_config`]),
 ///   and `--strict-mcp-config` keeps every other MCP configuration out. The host picks the server: the stream-json host binds each spawn its own
-///   (`mcp --spawn <id>`, §4.3), the cli host the operator's read-only one (`mcp`, the entry
+///   (`mcp --spawn <id>`, §4.3), the cli host the operator's own (`mcp`, the entry
 ///   `rigger setup` writes into `.mcp.json`);
 /// - `--settings` is `settings_json` (may be empty), with `advisorModel` set to the empty string
 ///   when `agent` runs without the advisor ([`AgentDef::without_advisor`]), with the SessionStart
@@ -774,7 +774,7 @@ mod tests {
                 "the stream-json host's spawn-bound server",
                 &["mcp", "--spawn", "u/implementer#0"],
             ),
-            ("the cli host's read-only server", &["mcp"]),
+            ("the cli host's server, the operator's own", &["mcp"]),
         ];
         for (name, mcp_args) in rows {
             let args = spawn_config_args(

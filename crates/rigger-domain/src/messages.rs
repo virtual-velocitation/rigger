@@ -1,27 +1,36 @@
 //! MESSAGES BETWEEN ORCHESTRATORS (spec 216): what the orchestrator of one clone says to those of the
 //! project's other clones. A message is a [`TYPE_DECISION_MADE`] made at a terminal, in the group
 //! [`GROUP`], whose words are its summary and whose [`MESSAGE_KEY`] holds the clones that had recorded
-//! when it was sent. This module holds the event that sends one ([`sent`]), its reading back
-//! ([`message`]), the one rule of which clones it is given to ([`Message::is_for`]), the words it is
-//! told in ([`line`], [`words`], [`view`]) and the emit guard's refusal of one ([`refuse_emit`]). Whom
-//! a message is for is its words' alone, which nothing here reads. It is pure and reads no clock: the
-//! store crate's `message_store` appends a message and keeps what each clone was given.
+//! when it was sent and, for one with labels (spec 223), what it is about and the clones that listened
+//! to that then. Its summary opens with the labels, so whatever shows a decision by its summary shows
+//! them. This module holds who has recorded, by name ([`note`]), the event that sends a message
+//! ([`sent`]), its reading back ([`message`]), the one rule of which clones it is given to
+//! ([`Message::is_for`]), the words it is told in ([`line`], [`words`], [`view`]) and the emit guard's
+//! refusal of one, and of a choice to listen ([`refuse_emit`]). Nothing here reads whom its words name.
+//! It is pure and reads no clock: the store crate's `message_store` appends a message and keeps what
+//! each clone was given.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::time::SystemTime;
 
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
-use crate::contextgraph::TYPE_DECISION_MADE;
+use crate::contextgraph::{LIST_SEP, TYPE_DECISION_MADE};
 use crate::eventstore::{utc, Event, Revision, META_GROUP};
+use crate::labels::{Label, Listens};
+use crate::listening::{Asked, LISTENING_KEY};
 use crate::prompt_surface::{
-    debug_escaped, fill, MESSAGES, MESSAGE_LINE, MESSAGE_REFUSED_EMIT, MESSAGE_ROW,
+    debug_escaped, fill, LISTENING_REFUSED_EMIT, MESSAGES, MESSAGE_ABOUT, MESSAGE_LINE,
+    MESSAGE_REFUSED_EMIT, MESSAGE_ROW,
 };
-use crate::questions::stamp;
+use crate::questions::{made_at_a_terminal, payload, stamped_by};
 use crate::reply::one_line;
-use crate::run::graph_node_id;
-use crate::run::stamp::{clone_of, owned, CloneId, META_ORCHESTRATOR};
+use crate::run::read::CARRY_OVER_TYPES;
+use crate::run::stamp::{
+    clone_of, orchestrator_of, owned, riggers_own, CloneId, META_ORCHESTRATOR,
+};
+use crate::run::{graph_node_id, TYPE_RUN_STARTED};
 
 /// The group every message is recorded in, so the store finds the new ones without reading the log.
 pub const GROUP: &str = "messages";
@@ -29,44 +38,101 @@ pub const GROUP: &str = "messages";
 /// The key a [`TYPE_DECISION_MADE`] carries whom a message was sent to under.
 const MESSAGE_KEY: &str = "message";
 
-/// What [`MESSAGE_KEY`] holds: every clone that had recorded when the message was sent.
+/// The clones that have recorded, each beside the name its orchestrator carries.
+pub type Named = BTreeMap<CloneId, String>;
+
+/// Read into `named` what `record` says of who has recorded: its clone, and the name of that clone's
+/// orchestrator where the orchestrator itself made it, starting a run or recording a decision, a lesson
+/// or a finding. A run's driver and its agents keep the name the run was started under, so what they
+/// record names only a clone that nothing else does.
+pub fn note(named: &mut Named, record: &Event) {
+    let Some(clone) = clone_of(record).map(owned) else {
+        return;
+    };
+    let name = orchestrator_of(record);
+    let type_ = record.type_.as_str();
+    let is_its_own = || stamped_by(record).is_none() && riggers_own(record).is_none();
+    if type_ == TYPE_RUN_STARTED || (CARRY_OVER_TYPES.contains(&type_) && is_its_own()) {
+        named.insert(clone, name);
+    } else {
+        named.entry(clone).or_insert(name);
+    }
+}
+
+/// What [`MESSAGE_KEY`] holds: every clone that had recorded when the message was sent; the same clones
+/// each with its name ([`Named`]), none on one from before labels; and what one with labels adds. `recorded`
+/// is written still because a rigger from before labels reads whom a message is for from it alone.
 #[derive(Serialize, Deserialize)]
 struct Sent {
     recorded: BTreeSet<CloneId>,
+    named: Option<Vec<(CloneId, String)>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    labelled: Option<Labelled>,
 }
 
-/// One message as the log holds it: its words, who sent it from which clone and when, and the clones
-/// that had recorded by then.
+/// What a message with labels adds: the labels, the clones that listened to one of them when it was sent,
+/// and its words, which its summary holds after the labels.
+#[derive(Serialize, Deserialize)]
+struct Labelled {
+    about: BTreeSet<Label>,
+    to: BTreeSet<CloneId>,
+    text: String,
+}
+
+/// One message as the log holds it: its words, its labels, who sent it from which clone and when, and
+/// the clones it was sent to, its sender's among them where that is one.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Message {
     pub id: String,
     pub text: String,
+    pub about: BTreeSet<Label>,
     pub orchestrator: String,
     pub clone: CloneId,
     pub at: SystemTime,
-    pub recorded: BTreeSet<CloneId>,
+    pub to: BTreeSet<CloneId>,
+    /// Who had recorded by then, `None` on a message from before labels.
+    pub named: Option<Named>,
     pub revision: Revision,
 }
 
 impl Message {
-    /// WHICH CLONES A MESSAGE IS GIVEN TO, decided here alone: each that had recorded on the project
-    /// when it was sent, but its sender's.
+    /// WHICH CLONES A MESSAGE IS GIVEN TO, decided here alone: each it was sent to ([`sent`]), but its
+    /// sender's.
     pub fn is_for(&self, clone: &CloneId) -> bool {
-        self.recorded.contains(clone) && self.clone != *clone
+        self.to.contains(clone) && self.clone != *clone
     }
 }
 
-/// The event that sends `text`, whole, to the clones `recorded`, and the id of its own it is under.
-pub fn sent(text: &str, recorded: &BTreeSet<CloneId>) -> (String, Event) {
+/// The event that sends `text`, whole, about the labels `about`, and the id of its own it is under. It
+/// goes to each clone that listens to one of them ([`Listens::covering`]), by `listening`, what each
+/// listens to; with no label, to every clone `named`.
+pub fn sent(
+    text: &str,
+    about: &BTreeSet<Label>,
+    named: &Named,
+    listening: &BTreeMap<CloneId, Listens>,
+) -> (String, Event) {
     let mut event = Event::new(TYPE_DECISION_MADE, Vec::new()).with_meta(META_GROUP, GROUP);
     let id = format!("message-{}", event.id);
-    let to = Sent {
-        recorded: recorded.clone(),
+    let hears = |listens: &Listens| {
+        let mut about = about.iter();
+        about.any(|label| listens.covering(label).next().is_some())
+    };
+    let hearing = listening.iter().filter(|(_, listens)| hears(listens));
+    let labelled = (!about.is_empty()).then(|| Labelled {
+        about: about.clone(),
+        to: hearing.map(|(clone, _)| clone.clone()).collect(),
+        text: text.to_string(),
+    });
+    let sent = Sent {
+        recorded: named.keys().cloned().collect(),
+        named: Some(named.clone().into_iter().collect()),
+        labelled,
     };
     let data = json!({
         "id": id,
-        "summary": text,
-        MESSAGE_KEY: to,
+        "summary": opening(about) + text,
+        MESSAGE_KEY: sent,
     });
     event.data = data.to_string().into_bytes();
     (id, event)
@@ -75,24 +141,40 @@ pub fn sent(text: &str, recorded: &BTreeSet<CloneId>) -> (String, Event) {
 /// The message `event` is, `None` for any other record. A spawn's record is none: only an
 /// orchestrator sends one.
 pub fn message(event: &Event) -> Option<Message> {
-    if event.type_ != TYPE_DECISION_MADE || stamp(event).is_some() {
-        return None;
-    }
-    let mut data: Value = event.decode()?;
+    let mut data = made_at_a_terminal(event)?;
     let sent: Sent = serde_json::from_value(data.get_mut(MESSAGE_KEY)?.take()).ok()?;
+    let Labelled { about, to, text } = match sent.labelled {
+        Some(labelled) => labelled,
+        None => Labelled {
+            about: BTreeSet::new(),
+            to: sent.recorded,
+            text: data.get("summary")?.as_str()?.to_string(),
+        },
+    };
     Some(Message {
         id: graph_node_id(event)?,
-        text: data.get("summary")?.as_str()?.to_string(),
+        text,
+        about,
         orchestrator: event.meta.get(META_ORCHESTRATOR)?.clone(),
         clone: owned(clone_of(event)?),
         at: event.recorded_at,
-        recorded: sent.recorded,
+        to,
+        named: sent.named.map(|named| named.into_iter().collect()),
         revision: event.revision,
     })
 }
 
-/// `message` on one line: its id, who sent it from which clone and when, and its words as [`one_line`]
-/// clips them.
+/// What stands ahead of the words of a message about `about` ([`MESSAGE_ABOUT`]), nothing for no label.
+fn opening(about: &BTreeSet<Label>) -> String {
+    if about.is_empty() {
+        return String::new();
+    }
+    let labels: Vec<String> = about.iter().map(Label::to_string).collect();
+    fill(MESSAGE_ABOUT, &[("labels", &labels.join(LIST_SEP))])
+}
+
+/// `message` on one line: its id, who sent it from which clone and when, its labels, and its words as
+/// [`one_line`] clips them.
 pub fn line(message: &Message) -> String {
     let (clone, host) = &message.clone;
     let slots = [
@@ -101,7 +183,10 @@ pub fn line(message: &Message) -> String {
         ("clone", clone),
         ("host", host),
         ("at", &utc(message.at)),
-        ("text", &one_line(&message.text)),
+        (
+            "text",
+            &(opening(&message.about) + &one_line(&message.text)),
+        ),
     ];
     fill(MESSAGE_LINE, &slots)
 }
@@ -121,19 +206,36 @@ pub fn view(message: &Message) -> Value {
         "clone": clone,
         "host": host,
         "at": utc(message.at),
+        "about": message.about,
         "text": message.text,
     })
 }
 
-/// Refuse an emitted decision that carries [`MESSAGE_KEY`], whoever emits it: `rigger say` is the one
-/// way to send a message, so no agent sends one and none names its own recipients.
+/// What a session at this clone's terminal does by the tools of `rigger mcp` (spec 223), each act the one
+/// its command does, refused as that is.
+pub trait Talk {
+    /// Send `text` about the labels `about`, as `rigger say --json` answers it.
+    fn say(&self, text: &str, about: &BTreeSet<Label>) -> Result<Value, String>;
+    /// Do what `asked` asks, as `rigger listen --json` answers it.
+    fn listen(&self, asked: Asked) -> Result<Value, String>;
+    /// The [`words`] of the messages this clone was not given yet, given from now on; empty for none.
+    fn untold(&self) -> Result<String, String>;
+}
+
+/// Refuse an emitted decision that carries [`MESSAGE_KEY`] or [`LISTENING_KEY`], whoever emits it:
+/// `rigger say` is the one way to send a message, so no agent sends one and none names its own
+/// recipients, and `rigger listen` the one way a clone chooses what it listens to.
 pub fn refuse_emit(event: &Event) -> Result<(), String> {
-    let carries = |data: Value| data.get(MESSAGE_KEY).is_some();
-    if event.type_ != TYPE_DECISION_MADE || !event.decode().is_some_and(carries) {
+    let data = payload(event).unwrap_or_default();
+    let refusal = if data.get(MESSAGE_KEY).is_some() {
+        MESSAGE_REFUSED_EMIT
+    } else if data.get(LISTENING_KEY).is_some() {
+        LISTENING_REFUSED_EMIT
+    } else {
         return Ok(());
-    }
+    };
     let id = debug_escaped(&graph_node_id(event).unwrap_or_default());
-    Err(fill(MESSAGE_REFUSED_EMIT, &[("id", &id)]))
+    Err(fill(refusal, &[("id", &id)]))
 }
 
 #[cfg(test)]
@@ -146,11 +248,34 @@ mod tests {
         (format!("/work/{name}"), "host".to_string())
     }
 
-    /// `text` as the clone `/work/a`'s orchestrator `engine` sent it to `a` and `b`.
+    fn labels(written: &[&str]) -> BTreeSet<Label> {
+        written.iter().map(|text| text.parse().unwrap()).collect()
+    }
+
+    /// The clones `a` and `b`, as they had recorded when [`said`] sends.
+    fn a_and_b() -> Named {
+        ["a", "b"]
+            .map(|name| (clone(name), format!("{name}'s")))
+            .into()
+    }
+
+    /// `text` as the clone `/work/a`'s orchestrator `engine` sent it once `a` and `b` had recorded.
     fn said(text: &str) -> Event {
-        let recorded = ["a", "b"].map(clone).into();
+        said_about(&[], text)
+    }
+
+    /// [`said`], about `about`, where `a` and `b` each listen to `tag:both` and to a tag of their name.
+    fn said_about(about: &[&str], text: &str) -> Event {
+        let listens = |name: &str| {
+            let listens = Listens {
+                chosen: labels(&[&format!("tag:{name}")]),
+                given: labels(&["tag:both"]),
+            };
+            (clone(name), listens)
+        };
+        let listening = ["a", "b"].map(listens).into();
         let engine = Stamp::of_clone("/work/a", "host", Some("engine".to_string()));
-        let mut event = engine.mark(sent(text, &recorded).1);
+        let mut event = engine.mark(sent(text, &labels(about), &a_and_b(), &listening).1);
         event.recorded_at = SystemTime::UNIX_EPOCH;
         event
     }
@@ -171,6 +296,97 @@ mod tests {
         }
     }
 
+    /// THE RECIPIENTS OF ONE WITH LABELS (spec 223): the clones that listen to one of them, whichever and
+    /// however many meet, but the sender's; and none where nobody listens to any.
+    #[test]
+    fn a_message_with_labels_is_for_each_clone_that_listens_to_one_but_its_senders() {
+        for (about, sent_to, is_for_b) in [
+            (&["tag:b"][..], &["b"][..], true),
+            (&["tag:nobodys", "tag:b", "tag:both"], &["a", "b"], true),
+            (&["tag:a"], &["a"], false),
+            (&["tag:nobodys", "topic:b"], &[], false),
+        ] {
+            let message = message(&said_about(about, "hi")).unwrap();
+            let to: BTreeSet<_> = sent_to.iter().map(|name| clone(name)).collect();
+            assert_eq!(message.to, to, "{about:?}");
+            let given = ["a", "b", "c"].map(|name| message.is_for(&clone(name)));
+            assert_eq!(given, [false, is_for_b, false], "{about:?}");
+        }
+    }
+
+    /// WHOSE NAME IT IS (spec 223): a clone goes by the name on the newest run start or record its
+    /// orchestrator made, whatever name the run's driver and agents record under since; one no such
+    /// record names goes by the first there is; and a record of no clone names nobody.
+    #[test]
+    fn a_clone_goes_by_the_name_its_orchestrator_last_gave() {
+        let record = |type_: &str, name: &str, meta: &[(&str, &str)]| {
+            let event = meta
+                .iter()
+                .fold(Event::new(type_, b"{}".to_vec()), |event, (key, value)| {
+                    event.with_meta(*key, *value)
+                });
+            Stamp::of_clone("/work/a", "host", Some(name.to_string())).mark(event)
+        };
+        let by_an_agent = [(META_SPAWN, "u/worker#0")];
+        let by_rigger = [(crate::run::stamp::META_RIGGERS_OWN, "true")];
+        let started = || record("RunStarted", "first", &[]);
+        for (case, records, name) in [
+            ("a run's start", vec![started()], Some("first")),
+            (
+                "a decision since",
+                vec![started(), record("DecisionMade", "new", &[])],
+                Some("new"),
+            ),
+            (
+                "a run started since",
+                vec![record("LessonLearned", "new", &[]), started()],
+                Some("first"),
+            ),
+            (
+                "what its driver, an agent and rigger record since",
+                vec![
+                    record("ReviewFinding", "new", &[]),
+                    record("UnitStarted", "first", &[]),
+                    record("DecisionMade", "first", &by_an_agent),
+                    record("DecisionMade", "first", &by_rigger),
+                ],
+                Some("new"),
+            ),
+            (
+                "what no orchestrator made",
+                vec![
+                    record("UnitStarted", "first", &[]),
+                    record("UnitStarted", "later", &[]),
+                ],
+                Some("first"),
+            ),
+            (
+                "one of no clone",
+                vec![Event::new("DecisionMade", b"{}".to_vec())],
+                None,
+            ),
+        ] {
+            let mut named = Named::new();
+            for record in &records {
+                note(&mut named, record);
+            }
+            let expected = name.map(|name| (clone("a"), name.to_string()));
+            assert_eq!(named, Named::from_iter(expected), "{case}");
+        }
+    }
+
+    /// A message from before labels, whose key holds the clones that had recorded alone, is for them and
+    /// is about nothing.
+    #[test]
+    fn a_message_from_before_labels_reads_as_it_did() {
+        let mut event = said("hi");
+        let before = json!({"id": "m", "summary": "hi", "message": {"recorded": [clone("b")]}});
+        event.data = before.to_string().into_bytes();
+        let message = message(&event).unwrap();
+        let read = (&*message.text, message.about, message.to, message.named);
+        assert_eq!(read, ("hi", labels(&[]), [clone("b")].into(), None));
+    }
+
     /// A message reads back as it was sent; the same record of a spawn, of another type, naming no
     /// clone or orchestrator, or carrying no list of clones is none.
     #[test]
@@ -180,10 +396,12 @@ mod tests {
         let read = Message {
             id: id.clone(),
             text: "one\ntwo".to_string(),
+            about: BTreeSet::new(),
             orchestrator: "engine".to_string(),
             clone: clone("a"),
             at: SystemTime::UNIX_EPOCH,
-            recorded: ["a", "b"].map(clone).into(),
+            to: ["a", "b"].map(clone).into(),
+            named: Some(a_and_b()),
             revision: event.revision,
         };
         assert_eq!(message(&event), Some(read));
@@ -210,9 +428,10 @@ mod tests {
         }
     }
 
-    /// Every decision emitted with the key is refused, whatever the key holds, and no other record.
+    /// Every decision emitted with the key of a message or of a choice to listen is refused, whatever the
+    /// key holds, and no other record.
     #[test]
-    fn no_emit_carries_a_message() {
+    fn no_emit_carries_a_message_or_a_choice_to_listen() {
         let emitted = |type_: &str, data: &str| {
             refuse_emit(&Event::new(type_, data.as_bytes().to_vec())).err()
         };
@@ -230,6 +449,15 @@ mod tests {
                 refused("a\\\"b"),
             ),
             (TYPE_DECISION_MADE, r#"{"message":{}}"#, refused("")),
+            (
+                TYPE_DECISION_MADE,
+                r#"{"id":"d","listening":null}"#,
+                Some(
+                    "refusing to emit DecisionMade \"d\": it carries `listening`, and what a clone \
+                     listens to is chosen by `rigger listen` alone, run at an orchestrator's terminal"
+                        .to_string(),
+                ),
+            ),
             ("LessonLearned", r#"{"id":"l","message":{}}"#, None),
         ] {
             assert_eq!(emitted(type_, data), why, "{type_} {data}");
@@ -237,21 +465,42 @@ mod tests {
     }
 
     /// The words run to 480 bytes on the line and no further, a longer message cut to that with `...`;
-    /// what a program reads holds them whole.
+    /// what a program reads holds them whole. Its labels stand ahead of them, never cut, there and in the
+    /// record's summary.
     #[test]
     fn a_message_is_one_line_clipped_and_whole_in_its_view() {
-        for (text, told) in [
-            ("a\n  b\tc ".to_string(), "a b c".to_string()),
-            ("x".repeat(480), "x".repeat(480)),
-            ("x".repeat(481), "x".repeat(477) + "..."),
+        let both = &["to:docs", "tag:b"][..];
+        for (about, listed, opens, text, told) in [
+            (
+                &[][..],
+                &[][..],
+                "",
+                "a\n  b\tc ".to_string(),
+                "a b c".to_string(),
+            ),
+            (&[], &[], "", "x".repeat(480), "x".repeat(480)),
+            (&[], &[], "", "x".repeat(481), "x".repeat(477) + "..."),
+            (
+                both,
+                &["tag:b", "to:docs"],
+                "about tag:b, to:docs | ",
+                "x".repeat(480),
+                "x".repeat(480),
+            ),
         ] {
-            let message = message(&said(&text)).unwrap();
+            let event = said_about(about, &text);
+            let summary = event.decode::<Value>().unwrap()["summary"].take();
+            assert_eq!(summary, format!("{opens}{text}"));
+            let message = message(&event).unwrap();
             let id = &message.id;
             let sent = "from engine (/work/a on host), 1970-01-01T00:00:00Z";
-            assert_eq!(line(&message), format!("message {id} | {sent} | {told}"));
+            assert_eq!(
+                line(&message),
+                format!("message {id} | {sent} | {opens}{told}")
+            );
             let whole = json!({
                 "id": id, "orchestrator": "engine", "clone": "/work/a", "host": "host",
-                "at": "1970-01-01T00:00:00Z", "text": text,
+                "at": "1970-01-01T00:00:00Z", "about": listed, "text": text,
             });
             assert_eq!(view(&message), whole);
         }

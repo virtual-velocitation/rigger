@@ -95,7 +95,10 @@ pub use rigger_domain::gate_channel;
 #[cfg(any(feature = "store", not(feature = "core")))]
 pub use rigger_domain::hold_probe;
 pub use rigger_domain::instructions;
+pub use rigger_domain::labels;
 pub use rigger_domain::ledger;
+#[cfg(any(feature = "store", not(feature = "core")))]
+pub use rigger_domain::listening;
 #[cfg(any(feature = "store", not(feature = "core")))]
 pub use rigger_domain::messages;
 pub use rigger_domain::metrics;
@@ -152,6 +155,9 @@ pub use rigger_process::reap;
 /// The whole-line writer for a stream other processes share: see that module's own doc.
 #[cfg(any(feature = "store", not(feature = "core")))]
 pub use rigger_process::whole_line;
+/// What a clone chose to listen to, written and listed: see that module's own doc.
+#[cfg(any(feature = "store", not(feature = "core")))]
+pub use rigger_store_sqlite::listening_store;
 /// The one advisory lock-file guard every rigger lock is held through: see that module's own doc.
 #[cfg(any(feature = "store", not(feature = "core")))]
 pub use rigger_store_sqlite::lockfile;
