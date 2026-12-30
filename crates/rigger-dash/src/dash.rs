@@ -139,9 +139,7 @@ const SYSTEM_ROUTE: &str = "/api/console/system";
 const MEMORY_ROUTE: &str = "/api/console/memory";
 const RECORD_ROUTE: &str = "/api/console/memory/record";
 
-/// What the Knowledge view asks for its map as it first draws it: read by code, tests left out and no
-/// group opened.
-const FIRST_GROUPS: &str = "/api/console/groups?lens=code&tests=exclude";
+const GROUPS_ROUTE: &str = "/api/console/groups";
 
 /// Where the page asks for its fonts, each a suffix of [`CONSOLE_FONTS`].
 const CONSOLE_FONTS_ROUTE: &str = "/console/fonts/";
@@ -1924,10 +1922,7 @@ impl RecordView {
         let all = memory.memory();
         let held: HashSet<String> = all.iter().map(|r| r.peer.id.clone()).collect();
         let records: Vec<Remembered> = all.into_iter().filter(|r| r.peer.id == id).collect();
-        let asked = places_to_tell(&records, &held);
-        let stand = standings_of(&asked, places)
-            .unwrap_or_else(|why| vec![Standing::Untold { why }; asked.len()]);
-        let stand = asked.into_iter().zip(stand).collect();
+        let (stand, _) = standings_of(&records, &held, places);
         Self::told(memory, &held, &stand, id.to_string(), records)
     }
 
@@ -1939,9 +1934,10 @@ impl RecordView {
     ) -> Result<Vec<Self>, String> {
         let all = memory.memory();
         let held: HashSet<String> = all.iter().map(|r| r.peer.id.clone()).collect();
-        let asked = places_to_tell(&all, &held);
-        let stand = standings_of(&asked, places)?;
-        let stand = asked.into_iter().zip(stand).collect();
+        let (stand, untold) = standings_of(&all, &held, places);
+        if let Some(why) = untold {
+            return Err(why);
+        }
         let mut of_id: BTreeMap<String, Vec<Remembered>> = BTreeMap::new();
         for record in all {
             let of_its_id = of_id.entry(record.peer.id.clone()).or_default();
@@ -2000,15 +1996,26 @@ fn places_to_tell(records: &[Remembered], held: &HashSet<String>) -> Vec<String>
         .collect()
 }
 
-/// Where `asked` stand, as `places` says, which is not asked where there is none.
+/// Where each place `records` name that is none of `held` ([`places_to_tell`]) stands in the code, as
+/// `places` says, which is not asked where there is none. Where it cannot tell, each stands untold, and
+/// why is given beside them.
 fn standings_of(
-    asked: &[String],
+    records: &[Remembered],
+    held: &HashSet<String>,
     places: impl FnOnce(&[String]) -> Result<Vec<Standing>, String>,
-) -> Result<Vec<Standing>, String> {
-    match asked.is_empty() {
-        true => Ok(Vec::new()),
-        false => places(asked),
+) -> (HashMap<String, Standing>, Option<String>) {
+    let asked = places_to_tell(records, held);
+    if asked.is_empty() {
+        return (HashMap::new(), None);
     }
+    let (stand, untold) = match places(&asked) {
+        Ok(stand) => (stand, None),
+        Err(why) => {
+            let each = Standing::Untold { why: why.clone() };
+            (vec![each; asked.len()], Some(why))
+        }
+    };
+    (asked.into_iter().zip(stand).collect(), untold)
 }
 
 /// The places `record` names, as it writes them, each once, a blank one left out.
@@ -3775,8 +3782,8 @@ fn saved_run(
 /// page asks of each part, saved ([`saved_copy`]) under the address it asks for it, its escapes undone.
 /// Each list of the memory is whole, not cut as the page asks for it. Where the project is on disk stands
 /// in the words of its records alone: elsewhere its folder's path is `project`, that folder's name, a
-/// spec outside that folder is its file's name, and the reason an archive could not be read is left out. A part that cannot be read is why there is no
-/// file, in the answer its own route gives.
+/// spec outside that folder is its file's name, and the reason an archive could not be read is left out.
+/// A part that cannot be read is why there is no file, in the answer its own route gives.
 fn understanding_file(
     graph: impl FnOnce(Option<&str>, Tests, f64) -> GraphRead,
     runs: impl FnOnce() -> Result<RunsView, String>,
@@ -3787,14 +3794,17 @@ fn understanding_file(
 ) -> Result<String, Response> {
     let unread = |e: String| Response::store_unread(&e);
     let why = |why: String| Response::text(500, &why);
+    // What the Knowledge view asks for its map as it first draws it: read by code, tests left out and no
+    // group opened.
+    let first_groups = format!("{GROUPS_ROUTE}?lens=code&tests=exclude");
     let mut path = String::new();
     let (system, groups) = {
-        let mut read = graph(None, Tests::Exclude, request_resolution(FIRST_GROUPS));
+        let mut read = graph(None, Tests::Exclude, request_resolution(&first_groups));
         if let Some(GraphLabel::Read(label)) = &mut read.label {
             path = std::mem::replace(&mut label.worktree, project.to_string());
             label.behind = (label.behind.take()).map(|why| by_name(&why, &path, project));
         }
-        let groups = GroupsView::of(FIRST_GROUPS, &read).map_err(why)?;
+        let groups = GroupsView::of(&first_groups, &read).map_err(why)?;
         (SystemView::of(&read), groups)
     };
     let mut runs = runs().map_err(unread)?;
@@ -3811,7 +3821,7 @@ fn understanding_file(
     let memory = memory().map_err(unread)?;
     let mut answers = serde_json::json!({
         SYSTEM_ROUTE: system,
-        FIRST_GROUPS: groups,
+        first_groups: groups,
         RUNS_ROUTE: runs,
         OWED_ROUTE: owed,
     });
@@ -4784,6 +4794,16 @@ pub fn announce_run_serving(out: &mut dyn Write, url: &str) -> io::Result<()> {
     whole_line::write_line(out, format_args!("rigger dash: serving this run at {url}"))
 }
 
+/// Answer on `stream` with what `make` makes, on a thread of its own, for an answer that takes a while to
+/// make: every other request waits on the accept loop. A failed write is reported.
+fn answer_apart(mut stream: TcpStream, make: impl FnOnce() -> Response + Send + 'static) {
+    std::thread::spawn(move || {
+        if let Err(e) = make().write_to(&mut stream) {
+            whole_line::on_stderr(|err| report_error(err, "connection", &e));
+        }
+    });
+}
+
 /// Say on `out` that the dash's `failed` step (`connection` or `accept`) failed with `error`, in
 /// one write ([`whole_line`]), on the stderr a run's dash shares with the run.
 fn report_error(
@@ -5123,11 +5143,8 @@ where
         if method == "GET" && path == "/api/console/run/file" {
             let run_provider = Arc::clone(run_provider);
             let (target, project) = (target.clone(), project.to_string());
-            std::thread::spawn(move || {
-                let file = run_file(&target, run_provider.as_ref(), &project);
-                if let Err(e) = file.write_to(&mut stream) {
-                    whole_line::on_stderr(|err| report_error(err, "connection", &e));
-                }
+            answer_apart(stream, move || {
+                run_file(&target, run_provider.as_ref(), &project)
             });
             return Ok(());
         }
@@ -5137,7 +5154,7 @@ where
             let (owed, memory) = (Arc::clone(owed_provider), Arc::clone(memory_provider));
             let places = Arc::clone(places_provider);
             let project = project.to_string();
-            std::thread::spawn(move || {
+            answer_apart(stream, move || {
                 let graph = |instance: Option<&str>, tests, resolution| {
                     graph(instance, tests, resolution).into()
                 };
@@ -5149,13 +5166,10 @@ where
                     places.as_ref(),
                     &project,
                 );
-                let file = made.map_or_else(
+                made.map_or_else(
                     |refused| refused,
                     |file| Response::rendered(200, HTML_CONTENT_TYPE, file).of_project(&project),
-                );
-                if let Err(e) = file.write_to(&mut stream) {
-                    whole_line::on_stderr(|err| report_error(err, "connection", &e));
-                }
+                )
             });
             return Ok(());
         }
@@ -5238,7 +5252,7 @@ where
                     .map(str::to_string)
                     .collect();
                 Response::json_or_why(words_provider(&words))
-            } else if method == "GET" && path == "/api/console/groups" {
+            } else if method == "GET" && path == GROUPS_ROUTE {
                 // The dash's own project's code, from the graph alone.
                 match tests_param(&target) {
                     Err(refusal) => Response::text(400, &format!("dash: {refusal}")),
@@ -12784,9 +12798,10 @@ mod tests {
     }
 
     /// THE RECORDS OF A PART (spec 304) are those naming the part, whatever line of it they cite, a
-    /// place inside it, or the file it is defined in, and no folder above that and no other part of it.
-    /// Those naming the part itself come first and say so, one that names its file as well among them
-    /// and once; each group is newest first, a historical record in its place. The file is told by the id.
+    /// place inside it, or the file it is defined in, by its path or by a section or rationale line of it,
+    /// and no folder above that and no other definition of it. Those naming the part itself come first and
+    /// say so, one that names its file as well among them and once; each group is newest first, a
+    /// historical record in its place. The file is told by the id.
     #[test]
     fn a_parts_records_are_those_naming_it_then_what_is_in_it_and_its_file() {
         use crate::contextgraph::TYPE_LESSON_LEARNED;
