@@ -612,6 +612,17 @@ pub fn body_of(resp: &str) -> &str {
         .expect("a served response body")
 }
 
+/// The JSON body of a whole HTTP `response`, asserted served `200` for `view`.
+pub fn served_ok_json(view: &str, response: Option<String>) -> serde_json::Value {
+    let response = response.unwrap_or_else(|| panic!("the dash never served {view}"));
+    assert!(
+        response.starts_with("HTTP/1.1 200"),
+        "{view} is served 200: {response}"
+    );
+    let body = &response[response.find("\r\n\r\n").map_or(0, |i| i + 4)..];
+    serde_json::from_str(body).unwrap_or_else(|e| panic!("{view} answers JSON ({e}): {body}"))
+}
+
 /// How long a probe keeps trying to get a complete response out of a just-spawned server
 /// before it gives up and reports that the server never came up. A real dash answers in well
 /// under a second, so 5s keeps ample margin while bounding how long each of the many tests that
@@ -687,11 +698,16 @@ const DASH_READY: Duration = Duration::from_secs(30);
 
 /// Start `dash`, a `rigger dash` with [`EPHEMERAL_DASH`]'s arguments, and answer the guard that
 /// owns it from its spawn, ending it when dropped, with the `host:port` it reports serving at.
-pub fn started_dash(mut dash: Command) -> (dash::ReapedChild, String) {
+pub fn started_dash(dash: Command) -> (dash::ReapedChild, String) {
+    started_dash_saying(dash, Stdio::null())
+}
+
+/// [`started_dash`], its error output going to `said`.
+pub fn started_dash_saying(mut dash: Command, said: Stdio) -> (dash::ReapedChild, String) {
     let child = dash
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
-        .stderr(Stdio::null())
+        .stderr(said)
         .spawn()
         .expect("spawn rigger dash");
     let mut dash = dash::ReapedChild::new(child);

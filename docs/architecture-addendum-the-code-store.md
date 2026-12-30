@@ -870,8 +870,8 @@ and the label travels with every answer:
   body) and shows it in the explorer's header; a graph it cannot read (none built, a store that
   cannot be opened, an instance not registered) is a stated error (`X-Rigger-Graph-Error`) shown
   there and in place of any view's empty caption, never an empty graph;
-  the polled run snapshot (`/api/state`, and the static export built from it) carries the same
-  label or reason as `graph.label` and shows it over the decision history.
+  the polled run snapshot (`/api/state`) carries the same label or reason as `graph.label` and
+  shows it over the decision history.
 
 The symbols grounder carries the label too (`Grounder::ground_labelled`, one open of the store
 for the rows and the label; the CLI prints it on stderr, beside the rows). It reads the same

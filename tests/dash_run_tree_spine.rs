@@ -102,7 +102,6 @@ fn state_json(events: &[Event], progress: &[Event], liveness: &HashMap<String, u
         events,
         &Graph::default(),
         None,
-        false,
         progress,
         liveness,
         3,

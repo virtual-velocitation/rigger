@@ -1,23 +1,13 @@
-//! Periphery (integration) test for the two SERVING SEAMS that deliver the spec 55 c4 unified-
-//! inspector client seam to a browser: the LIVE ROUTER path (`GET /` -> `route` -> `live_page`) and
-//! the EXPORT path (`render_export` -> a self-contained static snapshot). This criterion OWNS the
-//! served page that carries the subject-sticky lens control, the rationale-overlay toggle, and the
-//! re-projection renderer; this layer proves that page is actually DELIVERED, unregressed, by both of
-//! the dash's page-producing seams and that each honors its own delivery contract.
+//! Periphery (integration) test for the SERVING SEAM that delivers the spec 55 c4 unified-inspector
+//! client seam to a browser: the LIVE ROUTER path (`GET /` -> `route` -> `live_page`). This criterion
+//! OWNS the served page that carries the subject-sticky lens control, the rationale-overlay toggle,
+//! and the re-projection renderer; this layer proves that page is actually DELIVERED, unregressed.
 //!
 //! The unit's own served-page test (`subject_lens_overlay_served_page.rs`) drives the client seam at
 //! the SCRIPT altitude: a structural grep on the bytes of `dash::live_page()`, and a node-`vm` driver
-//! that runs the extracted `<script>`. Neither layer crosses the two module seams in `dash.rs` that
-//! actually deliver that script to a client:
-//!   * the ROUTING AUTHORITY (`route`) - the dispatch a browser's `GET /` hits, which frames the page
-//!     as a READ-ONLY `200 text/html` response and refuses every mutating method; and
-//!   * the EXPORT SPLICE (`render_export`) - which inlines the run snapshot so the page evaluates
-//!     `LIVE = false`, making the seam's `!LIVE` STATIC-EXPORT branch the one that runs.
-//!
-//! The served-page test calls `live_page()` DIRECTLY (bypassing `route`, always `LIVE = true`), so the
-//! router's HTTP contract and the export's `LIVE = false` degradation are boundaries it is
-//! structurally blind to. This layer proves the c4 seam survives BOTH deliveries and honors each
-//! seam's contract.
+//! that runs the extracted `<script>`. It calls `live_page()` DIRECTLY and never crosses the ROUTING
+//! AUTHORITY (`route`) - the dispatch a browser's `GET /` hits, which frames the page as a READ-ONLY
+//! `200 text/html` response and refuses every mutating method.
 //!
 //! `dash`, `contextgraph` compile on BOTH the default and the `--no-default-features` lane (neither is
 //! feature-gated), so this guards the serving seam in both lanes.
@@ -38,7 +28,7 @@ fn empty_graph() -> Graph {
     }
 }
 
-/// The c4 client-seam anchors that must survive EITHER serving seam: the static header the new
+/// The c4 client-seam anchors that must survive the serving seam: the static header the new
 /// controls live in (`#kghead`), the subject-sticky lens control (`#kgsubjectlens`), the rationale-
 /// overlay toggle (`#kgoverlaytoggle` + its `data-overlay` handle), and the three dispatch functions
 /// that make them work (`onLensPick` subject-sticky, `reprojectSubject` re-request, `setOverlay`
@@ -131,65 +121,5 @@ fn the_router_serves_the_c4_client_seam_as_read_only_html() {
     assert!(
         !refused_body.contains("id=\"kghead\""),
         "a refused (405) request must NOT serve the c4 inspector seam"
-    );
-}
-
-/// The EXPORT SEAM (spec 55 c4): `render_export` splices the run snapshot into the SAME template, so
-/// the exported static artifact (the file `rigger dash --export` writes, the one an operator opens
-/// offline) must ALSO ship the c4 client seam. Crucially the export sets `EMBEDDED_STATE` to the
-/// snapshot (NOT `null`), so the page evaluates `LIVE = false` and the seam's `!LIVE` STATIC-EXPORT
-/// branch is the one that runs: an exported subject re-projection degrades to a message instead of a
-/// dead `/api/graph?seed=&lens=` fetch against a server that is not there. The implementer's served-
-/// page test only drives `live_page()` (always `LIVE = true`), so this `LIVE = false` delivery AND its
-/// degradation are boundaries that test cannot reach. Dropping the seam from the export template, or
-/// removing reprojectSubject's `!LIVE` guard, reddens this driver.
-#[test]
-fn the_export_page_carries_the_c4_seam_and_degrades_its_live_only_affordance() {
-    let graph = empty_graph();
-    let ages: HashMap<String, u64> = HashMap::new();
-    let html = dash::render_export(
-        &[],
-        dash::LabelledGraph::from(&graph),
-        &[],
-        &ages,
-        3,
-        dash::Release::unasked("rigger-run", "origin/main"),
-    )
-    .expect("render_export serializes a valid snapshot");
-
-    // The c4 seam ships in the EXPORTED artifact, not only the live page.
-    assert_carries_c4_seam(&html, "exported snapshot");
-
-    // The export is a self-contained `LIVE = false` page: the state placeholder is fully resolved to
-    // the snapshot (never left unresolved, never `null`), so `LIVE = EMBEDDED_STATE === null` is false
-    // and the seam's static-export branches are the ones that run.
-    assert!(
-        !html.contains("__RIGGER_STATE__"),
-        "the exported snapshot must resolve the state placeholder (a self-contained offline file)"
-    );
-    assert!(
-        !html.contains("EMBEDDED_STATE = null"),
-        "the exported snapshot must NOT be live (EMBEDDED_STATE is the snapshot, so LIVE=false)"
-    );
-
-    // The c4 subject re-projection degrades gracefully under `LIVE = false`: reprojectSubject guards
-    // on `!LIVE` and shows the static-export message, so an exported page never fires a dead live
-    // fetch. Scope the assertion to reprojectSubject's own body (start -> next top-level function) so a
-    // `!LIVE` branch elsewhere on the page cannot satisfy it.
-    let start = html
-        .find("async function reprojectSubject(")
-        .expect("the exported page carries reprojectSubject");
-    let end = html[start..]
-        .find("\nfunction ")
-        .map(|i| start + i)
-        .unwrap_or(html.len());
-    let reproject = &html[start..end];
-    assert!(
-        reproject.contains("!LIVE"),
-        "reprojectSubject must GUARD on !LIVE so an exported (static) page never fires a live fetch"
-    );
-    assert!(
-        reproject.contains("this is a static export"),
-        "an exported subject re-projection must degrade to the static-export message, not a dead fetch"
     );
 }

@@ -21,8 +21,24 @@ const DASH_REAP_POLL_DEFAULT_MS: u64 = 5_000;
 /// multi-minute cadence.
 const DASH_REAP_STALE_ENV: &str = "RIGGER_DASH_REAP_STALE_SECS";
 
+/// `rigger dash` - serve the project's dashboard (spec 11, unit 2).
+///
+/// A READ-ONLY window over the existing projections: the conductor stays the sole mutation
+/// authority, so the dash has no write or control surface (enforced in [`dash::route`],
+/// which answers only `GET`). It is served on loopback (`127.0.0.1`, default
+/// [`dash::DEFAULT_PORT`], override with `--port`). `--export <path>`, which wrote the old page as
+/// one file, is refused before any store is read (spec 307).
+///
+/// Composition mirrors the sibling operator reads (`stats`, `graph`): it reads the root's
+/// `events.db` + `graph.db`, resolved as every reader resolves its store ([`store_to_read_in`]),
+/// and re-reads them on EACH request, so the page reflects the run
+/// as it advances. An ABSENT `events.db` reads as an empty run (guarded BEFORE
+/// [`Store::open`], which would otherwise create it), so an operator can launch the dash
+/// first and watch the run populate it. The context graph is best-effort: a grep-only run
+/// never builds one, and an absent or unreadable `graph.db` yields an empty graph rather
+/// than failing the whole page.
 pub(crate) fn cmd_dash(args: &[String]) -> Res {
-    // `--export <path>` and/or `--port <n>`; loopback only (no host flag by design).
+    // `--port <n>`; loopback only (no host flag by design).
     // `--reap-on-idle` makes this dash SELF-REAP when the run it serves goes idle/complete
     // (spec 39, criterion 3) - never passed by the guard-bound `rigger run` dash (which keeps
     // its `ReapedChild`). `--exit-on-stdin-close` makes this dash exit once its stdin reaches
@@ -30,7 +46,6 @@ pub(crate) fn cmd_dash(args: &[String]) -> Res {
     // `--port-from <n>` binds the first free port at or above `n` instead of the one fixed
     // `--port`, and prints the URL it serves at as a line on stdout: the `rigger run` dash passes
     // it, so the address the run records is the one its own dash bound.
-    let mut export: Option<String> = None;
     let mut port: u16 = dash::DEFAULT_PORT;
     let mut first_free = false;
     let mut reap_on_idle = false;
@@ -39,12 +54,9 @@ pub(crate) fn cmd_dash(args: &[String]) -> Res {
     while i < args.len() {
         match args[i].as_str() {
             "--export" => {
-                i += 1;
-                export = Some(
-                    args.get(i)
-                        .cloned()
-                        .ok_or("dash: --export expects a path")?,
-                );
+                return Err("dash: --export is refused: the old page is gone, and a run and the \
+                            project's understanding each save as one file from the console's palette"
+                    .into())
             }
             flag @ ("--port" | "--port-from") => {
                 i += 1;
@@ -254,7 +266,7 @@ pub(crate) fn cmd_dash(args: &[String]) -> Res {
         move |ids: &[String]| dash_read_places(&graph_db, &identity, Path::new(&root), ids)
     };
 
-    // The decisions and findings around the run's own that `/api/state` (and the export) draws,
+    // The decisions and findings around the run's own that `/api/state` draws,
     // from the selected instance's store; no other path or poll reads them.
     let state_graph_provider = {
         let identity = identity.clone();
@@ -393,121 +405,90 @@ pub(crate) fn cmd_dash(args: &[String]) -> Res {
         }
     };
 
-    match export {
-        Some(path) => {
-            // An exported snapshot is always of the dash's own local project (no attach selector).
-            let (events, progress, liveness, questions, root) =
-                provider(None).map_err(|e| -> Box<dyn std::error::Error> { e.into() })?;
-            let graph = state_graph_provider(None, &events);
-            let html = dash::render_export(
-                &events,
-                dash::LabelledGraph::from(&graph),
-                &progress,
-                &liveness,
-                max_retries,
-                dash::Release {
-                    run_branch: &run_branch_at(root.as_deref(), &events),
-                    base: &release_base,
-                    questions,
-                    merged: &|events, base| merged_provider(None, events, base),
-                },
-            )?;
-            std::fs::write(&path, html)?;
-            println!("wrote dash snapshot to {path}");
+    // Fixed address + singleton (spec 50, criterion 1): bind the RESOLVED address
+    // DIRECTLY - no free-port search. If a rigger dash is already serving that address,
+    // report it and exit 0 (never a second dash, never a drifted port); a non-dash
+    // holder is a genuine conflict the bind error surfaces (resolve it with `--port`).
+    // `--port-from` searches instead and never short-circuits: the dash that binds is the
+    // one that chose the port.
+    let addr = SocketAddr::from(([127, 0, 0, 1], port));
+    let bound = if first_free {
+        dash::bind_first_free_from(port).map(dash::SingletonBind::Bound)
+    } else {
+        dash::bind_singleton(addr)
+    };
+    match bound {
+        Ok(dash::SingletonBind::AlreadyServing(existing)) => {
+            // The singleton is the point: a second invocation reports the ONE known
+            // address and exits cleanly instead of starting a rival dash.
+            println!("rigger dash: already serving on http://{existing}/");
             Ok(())
         }
-        None => {
-            // Fixed address + singleton (spec 50, criterion 1): bind the RESOLVED address
-            // DIRECTLY - no free-port search. If a rigger dash is already serving that address,
-            // report it and exit 0 (never a second dash, never a drifted port); a non-dash
-            // holder is a genuine conflict the bind error surfaces (resolve it with `--port`).
-            // `--port-from` searches instead and never short-circuits: the dash that binds is the
-            // one that chose the port.
-            let addr = SocketAddr::from(([127, 0, 0, 1], port));
-            let bound = if first_free {
-                dash::bind_first_free_from(port).map(dash::SingletonBind::Bound)
-            } else {
-                dash::bind_singleton(addr)
-            };
-            match bound {
-                Ok(dash::SingletonBind::AlreadyServing(existing)) => {
-                    // The singleton is the point: a second invocation reports the ONE known
-                    // address and exits cleanly instead of starting a rival dash.
-                    println!("rigger dash: already serving on http://{existing}/");
-                    Ok(())
-                }
-                // A held port is explained, not silent (spec 62, criterion 3 - HELD-PORT
-                // DIAGNOSIS): `bind_singleton` only ever returns `Err` for a genuine, non-dash
-                // conflict (a real rigger dash already on this address resolves to
-                // `AlreadyServing` above instead), so an `AddrInUse` here always means SOME
-                // other process holds the port - name it, and its process state when the
-                // process interface can discover it, instead of the bare `io::Error` a plain `?`
-                // used to propagate. Any OTHER bind error (e.g. a privileged port with no
-                // permission) is unrelated to a held port and passes through unchanged.
-                Err(e) if e.kind() == std::io::ErrorKind::AddrInUse => {
-                    Err(dash::describe_held_port(addr).into())
-                }
-                Err(e) => Err(e.into()),
-                Ok(dash::SingletonBind::Bound(listener)) => {
-                    // Self-reap on machine idle (spec 50, criterion 5; spec 62, criterion 5): a
-                    // SINGLETON started with `--reap-on-idle` runs a background thread that polls
-                    // the machine-global instance registry AND the agent-liveness markers of THIS
-                    // project plus EVERY OTHER registered project
-                    // (round 2's cross-project widening - `watch_and_self_reap_on_idle`'s own doc
-                    // comment), exiting this process only once NONE of that shows anything live -
-                    // leaving no orphaned dash on a quiet machine, while surviving one project's
-                    // run ending as long as another's is still live, AND surviving a live agent
-                    // on ANY registered project whose courier cadence has lapsed even as THAT
-                    // project's own registry entry ages out. This retargets spec 39's per-run
-                    // liveness trigger at the machine-level singleton; it is driven by the
-                    // registry plus every known project's own agent-liveness check, NOT by any
-                    // single run's process exiting. Read-only: the watcher only reads the
-                    // registry and stats marker files. The guard-bound `rigger run` dash
-                    // omits the flag and keeps its `ReapedChild` reaping
-                    // instead. Started ONLY on the branch that actually binds and serves - a
-                    // short-circuited singleton invocation serves nothing and starts no watcher.
-                    if exit_on_stdin_close {
-                        std::thread::spawn(exit_once_stdin_closes);
-                    }
-                    if first_free {
-                        println!("http://{}/", listener.local_addr()?);
-                    }
-                    if let Some(registry_dir) = reap_registry_dir {
-                        let poll = dash_reap_poll();
-                        let idle_window = dash_reap_idle_window();
-                        std::thread::spawn(move || {
-                            watch_and_self_reap_on_idle(
-                                registry_dir,
-                                reap_scratch_root,
-                                idle_window,
-                                poll,
-                            )
-                        });
-                    }
-                    dash::serve_on(
-                        listener,
-                        provider,
-                        state_graph_provider,
-                        merged_provider,
-                        graph_provider,
-                        calls_provider,
-                        instances_provider,
-                        runs_provider,
-                        owed_provider,
-                        run_provider,
-                        workflow_provider,
-                        words_provider,
-                        part_provider,
-                        memory_provider,
-                        places_provider,
-                        max_retries,
-                        run_branch_at,
-                        &release_base,
-                        &project,
-                    )?;
-                    Ok(())
-                }
+        // A held port is explained, not silent (spec 62, criterion 3 - HELD-PORT
+        // DIAGNOSIS): `bind_singleton` only ever returns `Err` for a genuine, non-dash
+        // conflict (a real rigger dash already on this address resolves to
+        // `AlreadyServing` above instead), so an `AddrInUse` here always means SOME
+        // other process holds the port - name it, and its process state when the
+        // process interface can discover it, instead of the bare `io::Error` a plain `?`
+        // used to propagate. Any OTHER bind error (e.g. a privileged port with no
+        // permission) is unrelated to a held port and passes through unchanged.
+        Err(e) if e.kind() == std::io::ErrorKind::AddrInUse => {
+            Err(dash::describe_held_port(addr).into())
+        }
+        Err(e) => Err(e.into()),
+        Ok(dash::SingletonBind::Bound(listener)) => {
+            // Self-reap on machine idle (spec 50, criterion 5; spec 62, criterion 5): a
+            // SINGLETON started with `--reap-on-idle` runs a background thread that polls
+            // the machine-global instance registry AND the agent-liveness markers of THIS
+            // project plus EVERY OTHER registered project
+            // (round 2's cross-project widening - `watch_and_self_reap_on_idle`'s own doc
+            // comment), exiting this process only once NONE of that shows anything live -
+            // leaving no orphaned dash on a quiet machine, while surviving one project's
+            // run ending as long as another's is still live, AND surviving a live agent
+            // on ANY registered project whose courier cadence has lapsed even as THAT
+            // project's own registry entry ages out. This retargets spec 39's per-run
+            // liveness trigger at the machine-level singleton; it is driven by the
+            // registry plus every known project's own agent-liveness check, NOT by any
+            // single run's process exiting. Read-only: the watcher only reads the
+            // registry and stats marker files. The guard-bound `rigger run` dash
+            // omits the flag and keeps its `ReapedChild` reaping
+            // instead. Started ONLY on the branch that actually binds and serves - a
+            // short-circuited singleton invocation serves nothing and starts no watcher.
+            if exit_on_stdin_close {
+                std::thread::spawn(exit_once_stdin_closes);
             }
+            if first_free {
+                println!("http://{}/", listener.local_addr()?);
+            }
+            if let Some(registry_dir) = reap_registry_dir {
+                let poll = dash_reap_poll();
+                let idle_window = dash_reap_idle_window();
+                std::thread::spawn(move || {
+                    watch_and_self_reap_on_idle(registry_dir, reap_scratch_root, idle_window, poll)
+                });
+            }
+            dash::serve_on(
+                listener,
+                provider,
+                state_graph_provider,
+                merged_provider,
+                graph_provider,
+                calls_provider,
+                instances_provider,
+                runs_provider,
+                owed_provider,
+                run_provider,
+                workflow_provider,
+                words_provider,
+                part_provider,
+                memory_provider,
+                places_provider,
+                max_retries,
+                run_branch_at,
+                &release_base,
+                &project,
+            )?;
+            Ok(())
         }
     }
 }

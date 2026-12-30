@@ -93,13 +93,10 @@ use rigger_grounder::lookup::Parts;
 pub use rigger_process::child_tree::ReapedChild;
 
 /// The single-file page, embedded at compile time (vanilla HTML/CSS/JS, no build step).
-/// [`STATE_PLACEHOLDER`] is substituted with `null` for live serving (the page polls the
-/// JSON endpoints) or with an inlined snapshot for `--export` (a static, shareable file).
+/// [`STATE_PLACEHOLDER`] is substituted with `null`: the page polls the JSON endpoints.
 const PAGE_TEMPLATE: &str = include_str!("dash.html");
 
-/// The token in [`PAGE_TEMPLATE`] replaced with the embedded state. It sits on the right
-/// of a JS assignment, so substituting `null` (live) or a JSON object literal (export)
-/// both yield valid JavaScript.
+/// The token in [`PAGE_TEMPLATE`] replaced with `null`. It sits on the right of a JS assignment.
 const STATE_PLACEHOLDER: &str = "__RIGGER_STATE__";
 
 /// The console core's compiled WebAssembly module (spec 93 criterion 3, THE BUILD EMBEDS
@@ -1073,8 +1070,7 @@ pub fn instances_json(instances: &[InstanceView]) -> String {
 // ---------------------------------------------------------------------------
 
 /// The whole `/api/state` payload: one snapshot of the run, assembled from the four
-/// projections. `events` is populated only for `--export` (a static page cannot fetch);
-/// the live `/api/state` leaves it absent and the page tails [`events_json`] separately.
+/// projections. The page tails the run's events separately ([`events_json`]).
 #[derive(Debug, Serialize)]
 pub struct StateView {
     /// Unix seconds when this snapshot was built (client shows it as the freshness clock).
@@ -1101,10 +1097,6 @@ pub struct StateView {
     /// `spec -> unit -> stage -> role -> agent`, with the collapse/expand hints and live
     /// status the page renders. One root per spec (typically one).
     pub tree: Vec<TreeNode>,
-    /// Present only in an exported snapshot, so the static page can render its event feed
-    /// without a network fetch.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub events: Option<Vec<EventView>>,
     /// The ready-to-release handoff (spec 38, criterion 3): present ONLY when the run is done
     /// (every unit integrated, every deferred gate passed), naming the run branch, the
     /// release-target base, the integrated-unit count, the PR command, and the open questions about
@@ -2066,9 +2058,6 @@ impl PartRecordView {
 /// pre-fetched context [`Graph`]. Pure and side-effect free, so it is unit-testable
 /// against a seeded slice with no socket, store, or repo.
 ///
-/// `include_events` inlines the event feed into the snapshot (for `--export`); the live
-/// endpoint passes `false` and serves the feed from [`events_json`] instead.
-///
 /// `configured_max_retries` is `defaults.max_retries` (the caller's config, unresolved): the
 /// `#n/max` bound a `reject-recurrence` current-blocker line names when the unit's failure
 /// carries no stamped bound (one an older binary wrote); every failure the conductor records
@@ -2081,7 +2070,6 @@ pub fn build_state(
     events: &[Event],
     graph: &Graph,
     graph_label: Option<&GraphLabel>,
-    include_events: bool,
     progress_events: &[Event],
     liveness_ages: &HashMap<String, u64>,
     configured_max_retries: u32,
@@ -2174,12 +2162,6 @@ pub fn build_state(
     // running agents) - a thin adapter, no re-derivation.
     let tree = build_run_tree(events, &run, &raw_blockers, &activity)?;
 
-    let events_view = if include_events {
-        Some(events.iter().map(event_view).collect())
-    } else {
-        None
-    };
-
     Ok(StateView {
         generated_at: now_unix(),
         position: events.iter().map(|e| e.position).max().unwrap_or(0),
@@ -2200,7 +2182,6 @@ pub fn build_state(
             ..build_graph_view(graph)
         },
         tree,
-        events: events_view,
         release_ready,
     })
 }
@@ -3659,7 +3640,6 @@ pub fn state_json(
         events,
         graph.graph,
         graph.label,
-        false,
         progress_events,
         liveness_ages,
         configured_max_retries,
@@ -3959,39 +3939,12 @@ fn console_page_unfilled() -> String {
     CONSOLE_PAGE.replace(CONSOLE_VIEWS_PLACEHOLDER, &views)
 }
 
-/// The `--export` page: the template with the snapshot (including its event feed) inlined,
-/// yielding a self-contained static file that renders offline and never fetches.
-///
-/// The serialized snapshot is neutralized ([`escape_for_script`]) before it is spliced into
-/// the `<script>` element, so no string field it carries can break out of that container.
-pub fn render_export(
-    events: &[Event],
-    graph: LabelledGraph<'_>,
-    progress_events: &[Event],
-    liveness_ages: &HashMap<String, u64>,
-    configured_max_retries: u32,
-    release: Release<'_>,
-) -> Result<String, serde_json::Error> {
-    let json = serde_json::to_string(&build_state(
-        events,
-        graph.graph,
-        graph.label,
-        true,
-        progress_events,
-        liveness_ages,
-        configured_max_retries,
-        release,
-    )?)?;
-    Ok(PAGE_TEMPLATE.replace(STATE_PLACEHOLDER, &escape_for_script(&json)))
-}
-
 /// Neutralize a serialized-JSON payload for safe inlining inside an HTML `<script>` element.
 ///
 /// `serde_json` escapes none of `<`, `>`, `&`, so a string field carrying `</script>` - an
-/// agent-authored `DecisionMade`/`ReviewFinding` summary, a unit `spec_criterion`, or a raw
-/// event payload, all of which flow verbatim into an exported snapshot's inlined feed - would
-/// close the script element and inject executing markup into the shared file. Rewriting each to
-/// its `\uXXXX` JSON escape - plus the U+2028/U+2029 line separators, which are valid inside a
+/// agent-authored `DecisionMade`/`ReviewFinding` summary, a unit `spec_criterion`, or any other
+/// words of the record that a saved copy ([`saved_copy`]) holds - would close the script element
+/// and inject executing markup into the shared file. Rewriting each to its `\uXXXX` JSON escape - plus the U+2028/U+2029 line separators, which are valid inside a
 /// JSON string but terminate a JavaScript statement - keeps the value byte-identical once the
 /// browser parses the object literal while making a `</script>` breakout impossible. These five
 /// characters only ever occur inside JSON string content (structural JSON uses none of them), so
@@ -4266,16 +4219,6 @@ pub struct LabelledGraph<'a> {
 impl<'a> From<&'a Graph> for LabelledGraph<'a> {
     fn from(graph: &'a Graph) -> Self {
         LabelledGraph { graph, label: None }
-    }
-}
-
-/// A provider's read, with what it describes.
-impl<'a> From<&'a GraphRead> for LabelledGraph<'a> {
-    fn from(read: &'a GraphRead) -> Self {
-        LabelledGraph {
-            graph: &read.graph,
-            label: read.label.as_ref(),
-        }
     }
 }
 
@@ -8947,7 +8890,6 @@ mod tests {
             &events,
             &Graph::default(),
             None,
-            false,
             &progress_events,
             &liveness,
             3,
@@ -9122,7 +9064,6 @@ mod tests {
             &events,
             &Graph::default(),
             None,
-            false,
             &progress_events,
             &liveness,
             3,
@@ -9234,7 +9175,6 @@ mod tests {
             &events,
             &Graph::default(),
             None,
-            false,
             &progress_events,
             &liveness,
             3,
@@ -9439,7 +9379,6 @@ mod tests {
             &positioned(events),
             &Graph::default(),
             None,
-            false,
             &[],
             &HashMap::new(),
             3,
@@ -9485,7 +9424,6 @@ mod tests {
             &events,
             &Graph::default(),
             None,
-            false,
             &[],
             &HashMap::new(),
             3,
@@ -9549,89 +9487,29 @@ mod tests {
         }
     }
 
+    /// Regression (adjudicator-blocked stored XSS): words a person or an agent wrote, which flow
+    /// verbatim into a saved copy, must never break out of the `<script>` container that holds it.
+    /// `serde_json` escapes none of `< > &` nor the line separators U+2028 and U+2029, so a payload
+    /// carrying `</script>` would close the script element and inject executing markup into the
+    /// shared file.
     #[test]
-    fn export_inlines_the_snapshot_as_a_static_page() {
-        let events = seeded_run();
-        let html = render_export(
-            &events,
-            LabelledGraph::from(&Graph::default()),
-            &[],
-            &HashMap::new(),
-            3,
-            Release::unasked("rigger-run", "origin/main"),
-        )
-        .unwrap();
-        assert!(
-            !html.contains(STATE_PLACEHOLDER),
-            "export must resolve the placeholder"
-        );
-        assert!(
-            !html.contains("EMBEDDED_STATE = null"),
-            "an export is NOT the live/null page - it carries the snapshot"
-        );
-        assert!(
-            html.contains("\"id\":\"u1\""),
-            "the snapshot's unit is inlined into the static page"
-        );
-        // The static page renders offline: its state carries the event feed.
-        assert!(
-            html.contains("UnitIntegrated"),
-            "the exported feed is inlined so the static page renders without fetching"
-        );
-    }
+    fn a_saved_copy_neutralizes_a_script_breakout_in_the_answers_it_holds() {
+        let words = "</script><img src=x onerror=alert(1)>&\u{2028}\u{2029}";
+        let answers = serde_json::json!({"/api/x": words});
+        let page = saved_copy(None, "it", SystemTime::UNIX_EPOCH, answers);
 
-    /// Regression (adjudicator-blocked stored XSS): an agent-authored string field - a
-    /// finding/decision summary or a raw event payload, all of which flow verbatim into the
-    /// exported snapshot's inlined event feed - must never break out of the `<script>`
-    /// container. serde_json escapes none of `< > /`, so a payload carrying `</script>` would
-    /// close the script element and inject executing markup into the shared export file.
-    #[test]
-    fn export_neutralizes_a_script_breakout_in_the_inlined_state() {
-        // A realistic malicious payload: it inlines verbatim into the feed summary.
-        let payload = r#"{"id":"u1","note":"</script><img src=x onerror=alert(1)>"}"#;
-        let events = positioned(vec![ev("DecisionMade", payload)]);
-        let html = render_export(
-            &events,
-            LabelledGraph::from(&Graph::default()),
-            &[],
-            &HashMap::new(),
-            3,
-            Release::unasked("rigger-run", "origin/main"),
-        )
-        .unwrap();
-
-        // The template carries exactly ONE real `</script>` (its own script close). Were the
-        // inlined snapshot left raw, the payload's `</script>` would add a second and break the
-        // container; neutralization keeps the count at one.
-        assert_eq!(
-            html.matches("</script>").count(),
-            1,
-            "the inlined snapshot must carry no raw </script> that escapes the script container"
-        );
-        // The breakout markup must not survive verbatim anywhere in the file.
-        assert!(
-            !html.contains("</script><img"),
-            "the </script>-prefixed injection must be neutralized, not inlined raw"
-        );
-        // Neutralized, not dropped: the `<` is escaped to its < JSON form, so the browser
-        // still parses the state back to the original string value.
-        assert!(
-            html.contains(r"\u003c/script\u003e"),
-            "the payload's < is escaped to its \\u003c JSON form, preserving the value while defanging the tag"
-        );
-        // The escaped state is still valid JSON that round-trips to the original string.
-        let start = html.find("EMBEDDED_STATE = ").unwrap() + "EMBEDDED_STATE = ".len();
-        let rest = &html[start..];
-        let end = rest.find(";\n").unwrap();
-        let state: serde_json::Value = serde_json::from_str(&rest[..end]).unwrap();
-        let feed = state["events"].as_array().unwrap();
-        assert!(
-            feed.iter().any(|e| e["summary"]
-                .as_str()
-                .unwrap_or("")
-                .contains("</script><img")),
-            "the round-tripped value is the original payload, unharmed by the transport escaping"
-        );
+        // No script closes in the copy but those that close in the served page.
+        let closed = |page: &str| page.matches("</script>").count();
+        assert_eq!(closed(&page), closed(&console_page("it")));
+        // Neutralized, not dropped: each character is its JSON escape, and the browser parses the
+        // copy back to the words as written.
+        let (_, held) = page.split_once("var COPY = ").unwrap();
+        let held = &held[..held.find(";\n").unwrap()];
+        let escaped =
+            r"\u003c/script\u003e\u003cimg src=x onerror=alert(1)\u003e\u0026\u2028\u2029";
+        assert!(held.contains(&format!("\"{escaped}\"")));
+        let copy: serde_json::Value = serde_json::from_str(held).unwrap();
+        assert_eq!(copy["answers"]["/api/x"], words);
     }
 
     /// Base64 as RFC 4648 gives it (its own vectors), over each length a last group can have, and its
@@ -12037,7 +11915,6 @@ mod tests {
             &events,
             &Graph::default(),
             None,
-            false,
             &[],
             &HashMap::new(),
             3,
@@ -12163,7 +12040,6 @@ mod tests {
                 &events,
                 &Graph::default(),
                 None,
-                false,
                 &[],
                 &HashMap::new(),
                 3,
@@ -12203,7 +12079,6 @@ mod tests {
             &[],
             &Graph::default(),
             None,
-            false,
             &[],
             &HashMap::new(),
             3,
@@ -12242,7 +12117,6 @@ mod tests {
             &done,
             &Graph::default(),
             None,
-            false,
             &[],
             &HashMap::new(),
             3,
@@ -12296,7 +12170,6 @@ mod tests {
             &running,
             &Graph::default(),
             None,
-            false,
             &[],
             &HashMap::new(),
             3,
@@ -12363,7 +12236,6 @@ mod tests {
                 &events,
                 &Graph::default(),
                 None,
-                false,
                 &[],
                 &HashMap::new(),
                 3,
@@ -12416,7 +12288,6 @@ mod tests {
             &done,
             &Graph::default(),
             None,
-            false,
             &[],
             &HashMap::new(),
             3,
@@ -13335,9 +13206,9 @@ mod tests {
     }
 
     /// The polled run snapshot states what the read its decisions and findings were drawn from
-    /// describes (spec 6.1), in its body beside them, so the static export states it too: the label
-    /// of that open, or why no graph could be read, and nothing when no store was opened. Each row:
-    /// what the polled read describes and the snapshot's `graph.label`.
+    /// describes (spec 6.1), in its body beside them: the label of that open, or why no graph could be
+    /// read, and nothing when no store was opened. Each row: what the polled read describes and the
+    /// snapshot's `graph.label`.
     #[test]
     fn the_run_snapshot_states_what_its_graph_read_describes() {
         use rigger_domain::code_view::Compared;
