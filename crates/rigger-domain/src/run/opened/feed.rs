@@ -20,9 +20,9 @@ use crate::ledger::{
 use crate::metrics::TYPE_BLAST_RADIUS_COMPUTED;
 use crate::questions::{stamp, stamped_by};
 use crate::retention::{class_of, Class};
-use crate::run::stamp::{clone_of, META_RIGGERS_OWN};
+use crate::run::stamp::{riggers_own, RIGGER};
 use crate::run::{
-    HOLD_BY_CONDUCTOR, HOLD_BY_HOST, HOLD_BY_PROBE, META_RUN_ID, TYPE_RUN_HELD, TYPE_RUN_RELEASED,
+    HOLD_BY_CONDUCTOR, HOLD_BY_HOST, HOLD_BY_PROBE, TYPE_RUN_HELD, TYPE_RUN_RELEASED,
     TYPE_RUN_STARTED,
 };
 use crate::spawn::{spawn_role, unit_of, TYPE_SPAWN_REQUESTED, TYPE_SPAWN_RESULT};
@@ -43,8 +43,6 @@ const LEAD_IN: usize = 40;
 const THE_RUN: &str = "the run";
 /// What a line says where its record names no piece, or nobody, and is known to lack it.
 const NOT_RECORDED: &str = "not recorded";
-/// Who recorded what no agent or person did.
-const RIGGER: &str = "rigger";
 /// The words of a record whose body is no JSON object.
 const UNREAD: &str = "this record could not be read";
 
@@ -219,18 +217,6 @@ fn author<'a>(e: &'a Event, by: Option<&'a str>) -> Option<&'a str> {
     stamped_by(e).or(by).or_else(|| riggers_own(e))
 }
 
-/// Rigger, as who recorded `e`, a record that names nobody, where it carries what rigger's own writers
-/// alone stamp: a replay key ([`META_REPLAY_KEY`]), the mark of a record made with none
-/// ([`META_RIGGERS_OWN`]), or, from before every record of a run said whose it is ([`clone_of`]), the
-/// run id ([`META_RUN_ID`]).
-pub fn riggers_own(e: &Event) -> Option<&'static str> {
-    let carries = |key| e.meta.contains_key(key);
-    let riggers = carries(META_REPLAY_KEY)
-        || carries(META_RIGGERS_OWN)
-        || (carries(META_RUN_ID) && clone_of(e).is_none());
-    riggers.then_some(RIGGER)
-}
-
 /// The text `body` holds under `name`, `None` when it is empty or no text.
 fn text_in<'a>(body: &'a Map<String, Value>, name: &str) -> Option<&'a str> {
     body.get(name)?.as_str().filter(|text| !text.is_empty())
@@ -312,7 +298,7 @@ mod tests {
     use crate::eventstore::{Event, META_REPLAY_KEY};
     use crate::retention::DERIVED_TYPES;
     use crate::run::list::Archive;
-    use crate::run::stamp::META_CLONE;
+    use crate::run::stamp::{META_CLONE, META_RIGGERS_OWN};
     use crate::run::META_RUN_ID;
     use crate::spawn::META_SPAWN;
     use crate::test_support::{at, ev, ev_at};

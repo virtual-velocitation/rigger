@@ -14,12 +14,13 @@ use crate::contextgraph::query::referenced_id;
 use crate::eventstore::{self, Event, EventStore, Position};
 use crate::run::{
     self,
-    stamp::{clone_of, is_from},
+    stamp::{clone_of, is_from, riggers_own},
     META_RUN_ID,
 };
 use crate::spawn::{review_step_of, spawn_role, unit_of, META_SPAWN};
-use rigger_domain::run::opened::feed::riggers_own;
 use rigger_domain::{obligations, questions, telling};
+
+pub mod memory;
 
 /// A peer's decision, as the side-car surfaces it to an agent.
 #[derive(Clone, Debug, Deserialize)]

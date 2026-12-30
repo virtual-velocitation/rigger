@@ -54,8 +54,8 @@ use crate::contextgraph::{
 use crate::contextgraph::groups::{self, code_groups, open_group, CodeGroups, OpenGroup};
 use crate::contextgraph::query::{
     bucket_label_index, count_tests, defs_by_entity_suffix, fold_buckets, is_placeholder, is_test,
-    is_within, member_set, memory_rail_of, neighborhood_of, node_file, node_label,
-    placeholder_candidates, referenced_id, withheld_reached, Buckets,
+    member_set, memory_rail_of, neighborhood_of, node_file, node_label, placeholder_candidates,
+    referenced_id, withheld_reached, Buckets,
 };
 pub use crate::contextgraph::query::{
     card, cluster_detail, cluster_key, clustered_overview, explain, memory_rail, neighborhood,
@@ -77,13 +77,13 @@ use rigger_domain::contextgraph::part::{self, Found, Listed, Standing};
 use rigger_domain::obligations::{self, Obligation};
 use rigger_domain::questions;
 use rigger_domain::run::list::{runs_of, Archive, Count, SetOut};
-use rigger_domain::run::live::said_run;
 use rigger_domain::run::opened::account::{account, Plan, Stood};
 use rigger_domain::run::opened::feed::{self, FeedLine};
 use rigger_domain::run::opened::story::{story_of, Told};
 use rigger_domain::run::opened::OpenedRun;
 use rigger_domain::wave::{first_stage_named, is_fan_out_template};
 use rigger_driver::liveness;
+use rigger_driver::sidecar::memory::{Narrowing, PartNamed, RecordedIn};
 use rigger_grounder::lookup::Parts;
 /// The handle a child's process tree is ended through, re-exported from `rigger-process` under its
 /// historical path.
@@ -1723,26 +1723,12 @@ impl OwedView {
     }
 }
 
-/// What a request asks of the memory's list (spec 304): whether the historical records are listed beside
-/// those in force, and what a record must be to fit, `None` where that is not asked: its kind, the run
-/// it says it is of, and the part of the code it names.
+/// What a request asks of the memory's list (spec 304).
 #[derive(Debug, Default)]
 pub struct MemoryAsked {
-    pub historical: bool,
-    pub kind: Option<String>,
-    pub run: Option<RecordedIn>,
-    pub part: Option<PartNamed>,
+    pub narrowing: Narrowing,
     /// How many rows the page shows already, which the answer lists beside the next.
     pub shown: usize,
-}
-
-/// The part of the code [`MemoryAsked`] keeps the records of.
-#[derive(Debug)]
-pub enum PartNamed {
-    /// Those naming a place that is this path or is inside it ([`is_within`]).
-    Within(String),
-    /// Those that name no place.
-    Nowhere,
 }
 
 impl MemoryAsked {
@@ -1750,7 +1736,7 @@ impl MemoryAsked {
     fn of(target: &str) -> Self {
         let named = |key| query_param(target, key).map(percent_decode);
         let chosen = |key| query_param(target, key).is_some();
-        MemoryAsked {
+        let narrowing = Narrowing {
             historical: chosen("historical"),
             kind: named("kind"),
             run: (named("run").map(|id| RecordedIn::Run { id }))
@@ -1758,19 +1744,11 @@ impl MemoryAsked {
                 .or_else(|| chosen("unrecorded").then_some(RecordedIn::NotRecorded)),
             part: (named("part").map(PartNamed::Within))
                 .or_else(|| chosen("no_part").then_some(PartNamed::Nowhere)),
+        };
+        MemoryAsked {
+            narrowing,
             shown: named("shown").and_then(|n| n.parse().ok()).unwrap_or(0),
         }
-    }
-
-    /// Whether `record` is of the kind, of the run and about the part asked for.
-    fn fits(&self, record: &Remembered<'_>) -> bool {
-        let mut places = record.places.iter().filter(|place| !place.is_empty());
-        (self.kind.as_ref()).is_none_or(|kind| kind == record.peer.noun)
-            && (self.run.as_ref()).is_none_or(|run| *run == RecordedIn::of(record.event))
-            && (self.part.as_ref()).is_none_or(|part| match part {
-                PartNamed::Within(part) => places.any(|place| is_within(place, part)),
-                PartNamed::Nowhere => places.next().is_none(),
-            })
     }
 }
 
@@ -1802,19 +1780,6 @@ pub struct MemoryRowView {
     pub mark: Option<MarkView>,
 }
 
-/// The run a record says it is of ([`said_run`]).
-#[derive(Debug, PartialEq, Eq, Serialize)]
-#[serde(tag = "kind", rename_all = "kebab-case")]
-pub enum RecordedIn {
-    Run {
-        id: String,
-    },
-    /// It names its clone and no run.
-    Outside,
-    /// It names neither, as a record from before the stamps.
-    NotRecorded,
-}
-
 /// Why a record is historical, in the words `rigger peers` gives ([`sidecar::Label`]), and the decision
 /// that superseded it, `null` where those words name none.
 #[derive(Debug, Serialize)]
@@ -1823,44 +1788,18 @@ pub struct MarkView {
     pub by: Option<ReplacedBy>,
 }
 
-impl RecordedIn {
-    fn of(record: &Event) -> Self {
-        match said_run(record) {
-            Some(Some(run)) => RecordedIn::Run {
-                id: run.to_string(),
-            },
-            Some(None) => RecordedIn::Outside,
-            None => RecordedIn::NotRecorded,
-        }
-    }
-}
-
 impl MemoryView {
     pub fn of(memory: &Sidecar, asked: &MemoryAsked) -> Self {
-        let mut records = memory.memory();
-        let mut named = BTreeSet::new();
-        let runs = (records
-            .iter()
-            .filter_map(|record| said_run(record.event).flatten()))
-        .filter(|run| named.insert(*run))
-        .map(str::to_string)
-        .collect();
-        let all = records.len();
-        let is_live = |record: &Remembered| record.peer.label == sidecar::Label::Live;
-        let in_force = records.iter().filter(|record| is_live(record)).count();
-        records.retain(|record| asked.historical || is_live(record));
-        let of = records.len();
-        records.retain(|record| asked.fits(record));
-        let listed = asked.shown.saturating_add(groups::LISTED);
+        let narrowed = memory.narrowed(&asked.narrowing);
+        let most = asked.shown.saturating_add(groups::LISTED);
+        let Listed { total, shown } = Listed::first(narrowed.records, most);
         MemoryView {
-            fit: records.len(),
-            of,
-            in_force,
-            historical: all - in_force,
-            runs,
-            records: (records.into_iter().take(listed))
-                .map(MemoryRowView::of)
-                .collect(),
+            records: shown.into_iter().map(MemoryRowView::of).collect(),
+            fit: total,
+            of: narrowed.of,
+            in_force: narrowed.in_force,
+            historical: narrowed.historical,
+            runs: narrowed.runs,
         }
     }
 }
@@ -1990,16 +1929,6 @@ fn places_of<'r>(record: &'r Remembered<'_>) -> Vec<&'r str> {
     places
 }
 
-/// The `/api/console/part/records` body (spec 304): the first of the records of the project's memory
-/// that concern one part, and how many do.
-#[derive(Debug, Serialize)]
-pub struct PartRecordsView {
-    #[serde(flatten)]
-    pub records: Listed<PartRecordView>,
-    /// Why the records of the file the part is defined in cannot be told, `null` where they are.
-    pub file_untold: Option<String>,
-}
-
 /// One record as a part's page lists it.
 #[derive(Debug, Serialize)]
 pub struct PartRecordView {
@@ -2009,43 +1938,19 @@ pub struct PartRecordView {
     pub names_part: bool,
 }
 
-impl PartRecordsView {
-    /// The records of `memory` that name the part `id`, then the rest of those that name a place inside
-    /// it ([`is_within`]) or `file`, the file it is defined in, each the newest first: as many as the
-    /// `shown` the page has, and [`part::LISTED`] more.
-    pub fn of(
-        memory: &Sidecar,
-        id: &str,
-        file: Result<Option<String>, String>,
-        shown: usize,
-    ) -> Self {
-        // A place names a part where each is within the other.
-        let names = |place: &str, part: &str| {
-            is_within(place, part) && is_within(part, referenced_id(place))
-        };
-        let (file, file_untold) = match file {
-            Ok(file) => (file, None),
-            Err(why) => (None, Some(why)),
-        };
-        let concerns = |place: &String| {
-            is_within(place, id) || file.as_deref().is_some_and(|file| names(place, file))
-        };
-        let mut records: Vec<(bool, Remembered)> = (memory.memory().into_iter())
-            .filter(|record| record.places.iter().any(concerns))
-            .map(|record| (record.places.iter().any(|place| names(place, id)), record))
-            .collect();
-        records.sort_by_key(|(names_part, _)| !names_part);
-        let total = records.len();
-        let shown = (records.into_iter().take(shown.saturating_add(part::LISTED)))
+impl PartRecordView {
+    /// The `/api/console/part/records` body (spec 304): the records of `memory` that concern the part
+    /// `id` ([`Sidecar::of_part`]), as many as the `shown` the page has and [`part::LISTED`] more, and how
+    /// many do.
+    pub fn listed(memory: &Sidecar, id: &str, shown: usize) -> Listed<Self> {
+        let records = memory.of_part(id);
+        let rows = records
+            .into_iter()
             .map(|(names_part, record)| PartRecordView {
                 record: MemoryRowView::of(record),
                 names_part,
-            })
-            .collect();
-        PartRecordsView {
-            records: Listed { total, shown },
-            file_untold,
-        }
+            });
+        Listed::first(rows, shown.saturating_add(part::LISTED))
     }
 }
 
@@ -4617,10 +4522,9 @@ fn report_error(
 /// handed name (spec 303), or why it names none, consulted ONLY on a `/api/console/words` request,
 /// which hands it the words of the typed text. `part_provider` reads the part of that project's code
 /// whose id it is handed (spec 303), as its graph stands now, consulted ONLY on a
-/// `/api/console/part` request and on one for a part's records (`/api/console/part/records`).
-/// `memory_provider` reads that project's decisions, lessons and findings as `rigger peers` reads them
+/// `/api/console/part` request. `memory_provider` reads that project's decisions, lessons and findings as `rigger peers` reads them
 /// in its folder (spec 304), consulted ONLY on a `/api/console/memory` request, on one for a part's
-/// records and on one for the records of an id (`/api/console/memory/record`). `places_provider` says
+/// records (`/api/console/part/records`) and on one for the records of an id (`/api/console/memory/record`). `places_provider` says
 /// where each of the ids it is handed stands in that project's code as it is now (spec 304), or why
 /// none can be told, consulted ONLY on that last request.
 ///
@@ -4742,8 +4646,8 @@ fn is_loopback_host(value: &str) -> bool {
 /// answered from `runs_provider` alone, `/api/console/owed` from `owed_provider` alone,
 /// `/api/console/run` and the paths under it from `run_provider` alone,
 /// `/api/console/workflow` from `workflow_provider` alone, `/api/console/words` from
-/// `words_provider` alone, `/api/console/part` from `part_provider` alone, `/api/console/memory` from
-/// `memory_provider` alone, `/api/console/part/records` from those two, `/api/console/memory/record` from
+/// `words_provider` alone, `/api/console/part` from `part_provider` alone, `/api/console/memory` and
+/// `/api/console/part/records` from `memory_provider` alone, `/api/console/memory/record` from
 /// `memory_provider` and `places_provider` alone, and `/api/console/groups` from `graph_provider` alone,
 /// before `provider` is consulted: the lists of the dash's own project's runs and of what is owed across
 /// them, one of those runs, that project's workflow, the parts of its code that words name, one part of
@@ -4939,10 +4843,11 @@ where
                 let id = query_param(&target, "id").map(percent_decode);
                 let id = id.unwrap_or_default();
                 let shown = query_param(&target, "shown").and_then(|v| v.parse().ok());
-                Response::listed(memory_provider().map(|memory| {
-                    let file = part_provider(&id).and_then(Found::defined_in);
-                    PartRecordsView::of(&memory, &id, file, shown.unwrap_or_default())
-                }))
+                Response::listed(
+                    memory_provider().map(|memory| {
+                        PartRecordView::listed(&memory, &id, shown.unwrap_or_default())
+                    }),
+                )
             } else if method == "GET" && path == "/api/console/memory" {
                 let asked = MemoryAsked::of(&target);
                 Response::listed(memory_provider().map(|memory| MemoryView::of(&memory, &asked)))
@@ -12484,8 +12389,7 @@ mod tests {
     /// THE RECORDS OF A PART (spec 304) are those naming the part, whatever line of it they cite, a
     /// place inside it, or the file it is defined in, and no folder above that and no other part of it.
     /// Those naming the part itself come first and say so, one that names its file as well among them
-    /// and once; each group is newest first, a historical record in its place. Where the file cannot be
-    /// told its records are left out and why is said.
+    /// and once; each group is newest first, a historical record in its place. The file is told by the id.
     #[test]
     fn a_parts_records_are_those_naming_it_then_what_is_in_it_and_its_file() {
         use crate::contextgraph::TYPE_LESSON_LEARNED;
@@ -12504,62 +12408,44 @@ mod tests {
             decision(json!({"id": "new", "governs": ["src/a.rs::T"], "supersedes": "old"})),
             rules("field", &["src/a.rs::T.name"]),
             rules("placeless", &[]),
+            rules("doc", &["docs/d.md"]),
+            rules("rule", &["Makefile"]),
+            rules("idea", &["concept/1/0"]),
         ]);
-        let told = |file: &str| Ok(Some(file.to_string()));
-        let named = ["new", "both", "old"];
-        type File = Result<Option<String>, String>;
         type Ids<'a> = &'a [&'a str];
-        // (the part, the file it is defined in, the records naming it, the rest, why its file's cannot be told)
-        let cases: [(&str, File, Ids, Ids, Option<&str>); 7] = [
+        // (the part, the records naming it, the rest)
+        let cases: [(&str, Ids, Ids); 8] = [
             (
                 "src/a.rs::T",
-                told("src/a.rs"),
-                &named,
+                &["new", "both", "old"],
                 &["field", "method", "file"],
-                None,
-            ),
-            ("src/a.rs::T", Ok(None), &named, &["field", "method"], None),
-            (
-                "src/a.rs::T",
-                Err("why".into()),
-                &named,
-                &["field", "method"],
-                Some("why"),
             ),
             (
                 "src/a.rs",
-                told("src/a.rs"),
                 &["both", "file"],
                 &["field", "new", "other", "method", "old"],
-                None,
             ),
             (
                 "src",
-                Ok(None),
                 &["other"],
                 &["field", "new", "both", "method", "old", "file"],
-                None,
             ),
-            (
-                "src/a.rs::T::draw",
-                told("src/a.rs"),
-                &["method"],
-                &["both", "file"],
-                None,
-            ),
-            ("src/b.rs", told("src/b.rs"), &[], &[], None),
+            ("src/a.rs::T::draw", &["method"], &["both", "file"]),
+            ("src/b.rs", &[], &[]),
+            ("docs/d.md#why", &[], &["doc"]),
+            ("Makefile::all", &[], &["rule"]),
+            ("concept/1/0", &["idea"], &[]),
         ];
-        for (id, file, naming, rest, untold) in cases {
-            let view = PartRecordsView::of(&memory, id, file, 0);
-            let listed: Vec<(&str, bool)> = (view.records.shown.iter())
+        for (id, naming, rest) in cases {
+            let view = PartRecordView::listed(&memory, id, 0);
+            let listed: Vec<(&str, bool)> = (view.shown.iter())
                 .map(|row| (row.record.id.as_str(), row.names_part))
                 .collect();
             let want: Vec<(&str, bool)> = (naming.iter().map(|id| (*id, true)))
                 .chain(rest.iter().map(|id| (*id, false)))
                 .collect();
             assert_eq!(listed, want, "{id}");
-            assert_eq!(view.records.total, want.len(), "{id}");
-            assert_eq!(view.file_untold.as_deref(), untold, "{id}");
+            assert_eq!(view.total, want.len(), "{id}");
         }
     }
 
@@ -12582,15 +12468,13 @@ mod tests {
                 decision(serde_json::json!({"id": format!("d-{nth}"), "governs": ["src/a.rs"]}))
             };
             let memory = memory_of(&(0..total).map(ruling).collect::<Vec<_>>());
-            let view = PartRecordsView::of(&memory, "src/a.rs", Ok(None), shown);
-            let ids: Vec<String> = (view.records.shown.into_iter())
-                .map(|row| row.record.id)
-                .collect();
+            let view = PartRecordView::listed(&memory, "src/a.rs", shown);
+            let ids: Vec<String> = (view.shown.into_iter()).map(|row| row.record.id).collect();
             let newest: Vec<String> = ((total - listed)..total)
                 .rev()
                 .map(|nth| format!("d-{nth}"))
                 .collect();
-            assert_eq!((view.records.total, ids), (total, newest), "{shown} shown");
+            assert_eq!((view.total, ids), (total, newest), "{shown} shown");
         }
     }
 

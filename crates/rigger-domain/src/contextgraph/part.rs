@@ -12,7 +12,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use serde::Serialize;
 
-use super::query::{card, concept_label, file_of, is_part, is_test, member_set, split_id};
+use super::query::{card, concept_label, file_named, is_part, is_test, member_set, split_id};
 use super::query::{ConceptRef, GOD_NODE_DEGREE_THRESHOLD};
 use super::{entity_site, ContextGraph, Error, Graph, Referrer, Tie, Use};
 use super::{KIND_CODE_ENTITY, KIND_CONCEPT, KIND_FILE};
@@ -38,18 +38,6 @@ pub enum Found {
     },
 }
 
-impl Found {
-    /// The file the part is defined in, none where no file defines it or the id names no part; or why
-    /// that cannot be told of a part whose code is withheld.
-    pub fn defined_in(self) -> Result<Option<String>, String> {
-        match self {
-            Found::Part(part) => Ok(part.file),
-            Found::Nothing => Ok(None),
-            Found::Withheld { why } => Err(format!("the graph withholds its code: {why}")),
-        }
-    }
-}
-
 /// A list cut to its first entries, and how many it held.
 #[derive(Debug, PartialEq, Eq, Serialize)]
 pub struct Listed<T> {
@@ -60,9 +48,14 @@ pub struct Listed<T> {
 impl<T> Listed<T> {
     /// `items` cut to the first [`LISTED`].
     fn of(items: impl IntoIterator<Item = T>) -> Self {
+        Self::first(items, LISTED)
+    }
+
+    /// `items` cut to the first `most`.
+    pub fn first(items: impl IntoIterator<Item = T>, most: usize) -> Self {
         let mut shown: Vec<T> = items.into_iter().collect();
         let total = shown.len();
-        shown.truncate(LISTED);
+        shown.truncate(most);
         Listed { total, shown }
     }
 }
@@ -231,7 +224,7 @@ pub fn standings(
     };
     let parts = parts_of(ids)?;
     let label = graph.stamp_label();
-    let file = |id: &str| file_of(id).unwrap_or(id).to_string();
+    let file = |id: &str| file_named(id).unwrap_or(id).to_string();
     let files = match label.compared.withholds_code() {
         true => BTreeSet::new(),
         false => parts_of(&ids.iter().map(|id| file(id)).collect::<Vec<_>>())?,
@@ -971,29 +964,6 @@ mod tests {
                 );
                 assert_eq!(holds, opens, "{file}: its own address agrees");
             }
-        }
-    }
-
-    /// The file a part is defined in is told of a definition and of a file, itself; there is none of a
-    /// concept or a decision, nor of an id that names no part; and of a part withheld it cannot be told,
-    /// which says why.
-    #[test]
-    fn the_file_a_part_is_defined_in_is_told_or_why_it_is_not() {
-        let file = |file: &str| Ok(Some(file.to_string()));
-        let withheld = |parts: usize| {
-            let label = format!("describes t; W cannot be compared; {parts} withheld");
-            Err(format!("the graph withholds its code: {label}"))
-        };
-        for (compared, id, want) in [
-            (Compared::Overlaid(0), "src/a.rs::run", file("src/a.rs")),
-            (Compared::Overlaid(0), "src/a.rs", file("src/a.rs")),
-            (Compared::Overlaid(0), "concept/1/0", Ok(None)),
-            (Compared::Overlaid(0), "dec-1", Ok(None)),
-            (Compared::Overlaid(0), "src/a.rs::Nope", Ok(None)),
-            (Compared::Uncomparable, "src/a.rs::run", withheld(1)),
-        ] {
-            let found = read(&tree(files()), compared, id);
-            assert_eq!(found.defined_in(), want, "{id}");
         }
     }
 

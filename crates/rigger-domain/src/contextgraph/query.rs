@@ -210,13 +210,11 @@ pub fn referenced_id(reference: &str) -> &str {
 }
 
 /// Whether `place`, a reference a record names, is the part `part` or is inside it (spec 304): the id it
-/// names ([`referenced_id`]) is the part's own, or the part's followed by `::` or `/` and more, as a
+/// names ([`place_id`]) is the part's own, or the part's followed by `::` or `/` and more, as a
 /// definition's is by its file's, a method's by its type's and a file's by a folder's above it; or,
-/// where the part is a definition, by `.` and more, as a field's is by its type's. Each is read less
-/// the slash a folder may be written with after it.
+/// where the part is a definition, by `.` and more, as a field's is by its type's.
 pub fn is_within(place: &str, part: &str) -> bool {
-    let id = |reference| referenced_id(reference).trim_end_matches('/');
-    let part = id(part);
+    let part = place_id(part);
     let is_definition = split_id(part).1.is_some();
     let inside = |rest: &str| {
         let more = (rest.strip_prefix("::"))
@@ -224,15 +222,37 @@ pub fn is_within(place: &str, part: &str) -> bool {
             .or_else(|| rest.strip_prefix('.').filter(|_| is_definition));
         more.is_some_and(|more| !more.is_empty())
     };
-    id(place)
+    place_id(place)
         .strip_prefix(part)
         .is_some_and(|rest| rest.is_empty() || inside(rest))
+}
+
+/// Whether `place`, a reference a record names, is the part `part` itself ([`place_id`]), whatever line
+/// of it each cites.
+pub fn is_same_place(place: &str, part: &str) -> bool {
+    place_id(place) == place_id(part)
+}
+
+/// The id `reference` names ([`referenced_id`]), less any `./` a path may be written with before it and
+/// the slash a folder may be written with after it.
+fn place_id(reference: &str) -> &str {
+    (referenced_id(reference).trim_start_matches("./")).trim_end_matches('/')
+}
+
+/// The file an id alone names, whatever its kind: what [`node_file`] gives of a node of that id where
+/// its kind names a file. It is the text before the first `::` where the id holds one, however that
+/// looks, and [`file_of`] elsewhere.
+pub fn file_named(id: &str) -> Option<&str> {
+    match split_id(id) {
+        (file, Some(_)) => Some(file).filter(|file| !file.is_empty()),
+        _ => file_of(id),
+    }
 }
 
 /// The ONE cut of a node id (spec 119): its file half, the text before its first `::` (the whole
 /// id when it holds none), and its rest half, the text after that `::` (`Some("")` for `a.rs::`,
 /// `None` when the id holds no `::`). The domain owns the id format `<file>::<path>`, and this is
-/// its in-memory cut: [`node_file`], [`file_of`] and [`leaf_of`] read it, the store's show site
+/// its in-memory cut: [`node_file`], [`file_of`], [`file_named`] and [`leaf_of`] read it, the store's show site
 /// and candidates taking their file from [`node_file`]; the store spells the file half in SQL
 /// over its id range and as a cut at the first `::`, which its test holds to this one.
 pub fn split_id(id: &str) -> (&str, Option<&str>) {
@@ -3208,6 +3228,22 @@ mod file_half_tests {
             ]
             .map(str::to_string)
         );
+    }
+
+    #[test]
+    fn an_id_alone_names_the_file_a_node_of_it_is_in() {
+        // (the id, the file it names)
+        let cases = [
+            ("src/a.rs::T::draw", Some("src/a.rs")),
+            ("src/a.rs", Some("src/a.rs")),
+            ("Makefile::all", Some("Makefile")),
+            ("docs/d.md#why", Some("docs/d.md")),
+            ("::x", None),
+            ("src", None),
+            ("concept/1/0", None),
+            ("", None),
+        ];
+        assert_eq!(cases.map(|(id, _)| (id, file_named(id))), cases);
     }
 
     /// The files lens folds `Makefile::all`, and the placeholder `src/b.rs::%all` of its leaf,
