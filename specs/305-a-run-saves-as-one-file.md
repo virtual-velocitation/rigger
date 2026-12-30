@@ -41,8 +41,9 @@ view of a saved copy says it is one, of which project, saved when".
 
 ## Constraints
 
-- The file holds what the server answers for that run on the day of saving and nothing else.
-  What is masked on the page is masked in the file.
+- The file holds what the server answers for that run on the day of saving, exactly as answered,
+  and nothing else. The words of a record are in it as the page shows them: nothing in them is
+  masked, in the page or in the file.
 - The file is whole in itself: opened from a folder, it asks no server and no network for
   anything, its core and its fonts included.
 - A saved copy cannot act: nothing in it writes, asks a server, or reads as happening now.
@@ -56,27 +57,28 @@ view of a saved copy says it is one, of which project, saved when".
 
 ## Done when
 
-The three are built side by side: each is drawn in a file of its own (the asking, the saved
-file, and the frame's reading of an address), and none needs another's result.
+The first is built first: it makes the file and says how large it is. The second is the asking,
+and it hands over what the first makes. The third is drawn in the frame alone and needs neither.
 
+- [ ] A run on record is made into one file, and the making says how large the file is. Opened
+  from a folder with no server and no network, the file shows that run as its page showed it on
+  the day of saving: its account, its story and its feed, every line of the feed with its whole
+  words. Every view says it is a saved copy, of which project, saved when. Ages are fixed at the
+  time of saving, and the file says what kinds of content it holds and that nobody checked it
+  for secrets. A view that needs the dashboard says so in a sentence, and so does every command
+  that would act. An address inside the file opens there, as on the page. One that names what
+  the file does not hold (another run, a part of the code, a record) names it and says "not in
+  this copy".
 - [ ] Nothing about saving is drawn until the owner asks: with a run open, the palette offers
-  to save that run. Asking tells the owner, before any file is written, how large the file will
-  be and what kinds of content it will hold (the run's account, its story and its feed with the
-  whole words of every line), "nobody has checked this for secrets", and "rigger masks only its
-  own credentials". The owner accepts or cancels. Accepting gives one file named for the run
-  and the day; cancelling writes nothing. With no run open the palette says a run must be open.
-- [ ] The saved file, opened from a folder with no server and no network, shows that run as its
-  page showed it on the day of saving: its account, its story and its feed, every line of the
-  feed with its whole words. Every view says it is a saved copy, of which project, saved when.
-  Ages are fixed at the time of saving, a run that was live then says it had not ended, and the
-  file says what kinds of content it holds and that nobody checked it for secrets. A view that
-  needs the dashboard says so in a sentence, and so does every command that would act. What the
-  run points to that the file does not hold (another run, a part of the code, a record) is
-  named and says "not in this copy". An address inside the file opens there, as on the page.
-- [ ] An address that leads nowhere says what it asked for, on the page and in a saved file: one
-  that names no view the page has says so with the name it gave, and one that names a moment
-  past the last says so and shows the last. The sentence for a run the record does not hold
-  stays as it is.
+  to save that run. Asking tells the owner, before any file is handed over, how large the file
+  is and what kinds of content it holds (the run's account, its story and its feed with the
+  whole words of every line), "nobody has checked this for secrets", and "the words of every
+  record are saved as recorded, with nothing masked". The owner accepts or cancels. Accepting
+  gives the one file the first criterion makes, named for the run and the day; cancelling gives
+  nothing. With no run open, choosing to save says a run must be open.
+- [ ] On the page, an address that names no view the page has says so with the name it gave,
+  and one that names a moment past the last says so and shows the last. Every other address
+  stays as it is, the sentence for a run the record does not hold among them.
 
 ## Out
 
@@ -88,4 +90,7 @@ file, and the frame's reading of an address), and none needs another's result.
 - The owner's name in a saved copy: nothing records who the owner is.
 - Checking a file for secrets, and masking anything but rigger's own credentials.
 - Stepping through a saved run moment by moment: an opened run is shown as of the day of saving.
+- Saying whether a saved run had ended: the page of an opened run does not say it.
+- A sentence for the other addresses that lead nowhere: a moment before a run's first, and what
+  an address names in the Courtroom or of an agent.
 - The old page and its export.
