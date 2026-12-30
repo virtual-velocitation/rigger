@@ -63,7 +63,8 @@ and it hands over what the first makes. The third is drawn in the frame alone an
 - [ ] A run on record is made into one file, and the making says how large the file is. Opened
   from a folder with no server and no network, the file shows that run as its page showed it on
   the day of saving: its account, its story and its feed, every line of the feed with its whole
-  words. Every view says it is a saved copy, of which project, saved when. Ages are fixed at the
+  words. Every view says it is a saved copy, of which project, saved when. The project is named
+  by the name of its folder alone: where it is on disk is not in the file. Ages are fixed at the
   time of saving, and the file says what kinds of content it holds and that nobody checked it
   for secrets. A view that needs the dashboard says so in a sentence, and so does every command
   that would act. An address inside the file opens there, as on the page. One that names what
@@ -88,7 +89,8 @@ and it hands over what the first makes. The third is drawn in the frame alone an
 - What a run's agents were given, what they said and did, and any meeting: nothing records it in
   a form the page shows.
 - The owner's name in a saved copy: nothing records who the owner is.
-- Checking a file for secrets, and masking anything but rigger's own credentials.
+- Checking a file for secrets, and masking anything in the words of a record, rigger's own
+  credentials included.
 - Stepping through a saved run moment by moment: an opened run is shown as of the day of saving.
 - Saying whether a saved run had ended: the page of an opened run does not say it.
 - A sentence for the other addresses that lead nowhere: a moment before a run's first, and what
