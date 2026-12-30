@@ -4,8 +4,9 @@
 //! `resume-unit`) and `rigger run` read the run's own events from its boundary,
 //! with the perception types excluded, the carried-over knowledge (decisions, lessons, findings)
 //! read by type only where a read folds what earlier runs carry over (spec 190), their questions
-//! alone for `rigger status` and the dash snapshot (spec 206), and the run's progress from its own
-//! stream. These run OUTSIDE the crate and guard what the inside-out tests are structurally blind to:
+//! alone for `rigger status` and the dash snapshot (spec 206), every run's start for the readable
+//! `rigger status` alone, which names the runs other clones have live (spec 216), and the run's
+//! progress from its own stream. These run OUTSIDE the crate and guard what the inside-out tests are structurally blind to:
 //!
 //!  - the in-crate tests count the read over a bare `:memory:` store; nothing drives the product's
 //!    own composition - a project namespace over a file-backed `events.db` another project shares -
@@ -487,17 +488,29 @@ fn report_stamps(root: &Path) -> Vec<Option<String>> {
 /// the current run's boundary, with each perception event and every superseded run's own event made
 /// undecodable, when the operator runs the one-shot commands, then each answers from the current
 /// run and every run's carried-over knowledge - a command that read past its slice would have
-/// materialized a poisoned event and failed. A control then poisons a carried-over event and the
+/// materialized a poisoned event and failed. The readable `rigger status` alone reads the superseded
+/// runs' starts, to tell which are another clone's and live (spec 216), so it answers before those are
+/// poisoned too, and its machine shape and one line after. A control then poisons a carried-over event and the
 /// run's own events, and the commands that read them fail: the poison is live, not inert.
 #[test]
 fn the_one_shot_commands_answer_from_the_run_without_materializing_a_derived_or_superseded_event() {
     let dir = temp_store_project();
     let root = dir.path();
+    let read_by_status = [&CARRY_OVER[..], &["RunStarted"]].concat();
     assert_eq!(
-        seed_poisoned_project(root, &["the current campaign"], &CARRY_OVER, |_| {}),
-        200_006,
-        "both superseded runs' RunStarted, UnitStarted and notes are poisoned"
+        seed_poisoned_project(root, &["the current campaign"], &read_by_status, |_| {}),
+        200_004,
+        "both superseded runs' UnitStarted and notes are poisoned"
     );
+
+    // `rigger status`: the current run, by its id.
+    let status = rigger_ok(root, &["status"]);
+    assert_eq!(
+        status.lines().take(2).collect::<Vec<_>>(),
+        ["run run-c", "- . 0/0 units . healthy"]
+    );
+    let superseded_starts = r#"type = 'RunStarted' AND meta NOT LIKE '%"run-c"%'"#;
+    assert_eq!(poison(root, superseded_starts), 2);
 
     // `rigger peers`: every run's decisions, lessons and findings, newest first. `f-b` is an
     // earlier run's finding, so it reads HISTORICAL and ranks last; every other record reads LIVE
@@ -535,13 +548,12 @@ fn the_one_shot_commands_answer_from_the_run_without_materializing_a_derived_or_
         ]
     );
 
-    // `rigger status`: the current run, by its id.
-    let status = rigger_ok(root, &["status"]);
-    assert_eq!(
-        status.lines().take(2).collect::<Vec<_>>(),
-        ["run run-c", "- . 0/0 units . healthy"]
-    );
+    // `rigger status`'s machine shape and one line, which name no other run.
     assert_eq!(rigger_ok(root, &["status", "--json"]), "[]\n");
+    assert_eq!(
+        rigger_ok(root, &["status", "--line"]),
+        "- . 0/0 units . healthy\n"
+    );
 
     // `rigger watch --once`: a healthy run reports nothing.
     assert_eq!(rigger_ok(root, &["watch", "--once"]), "");
@@ -569,9 +581,9 @@ fn the_one_shot_commands_answer_from_the_run_without_materializing_a_derived_or_
     assert_eq!(poison(root, "type = 'LessonLearned'"), 1);
     let (_out, _err, ok) = run_rigger(root, &["peers"]);
     assert!(!ok, "a command that materializes a poisoned event fails");
-    // ... and poisoned events of the run's own fail `rigger status`.
+    // ... and poisoned events of the run's own fail `rigger status --line`, which answered above.
     assert_eq!(poison(root, "type = 'RunNote' AND meta != X'ff'"), 2);
-    let (_out, _err, ok) = run_rigger(root, &["status"]);
+    let (_out, _err, ok) = run_rigger(root, &["status", "--line"]);
     assert!(
         !ok,
         "a command that materializes a poisoned run event fails"
@@ -690,12 +702,13 @@ fn a_run_that_does_not_ingest_advances_the_run_without_materializing_a_derived_o
         ["a/implementer#0"],
         "the run launches the stage's spawn"
     );
+    let newest = common::cli::with_run_store(root, |store| {
+        rigger::run::read::read_current_run_id(store, STREAM).unwrap()
+    });
+    let line = rigger_ok(root, &["status", "--line"]);
     assert_eq!(
-        rigger_ok(root, &["status"])
-            .lines()
-            .take(2)
-            .collect::<Vec<_>>(),
-        ["run run-c", "a . 0/1 units . working"],
+        (newest.as_deref(), &*line),
+        (Some("run-c"), "a . 0/1 units . working\n"),
         "the run advanced the run it adopted - no new run was minted (the stage's `on_pass: none` \
          lands nothing, so its unit is not counted integrated)"
     );
