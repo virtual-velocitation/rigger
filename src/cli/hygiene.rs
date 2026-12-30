@@ -2889,6 +2889,7 @@ mod tests {
             LeftoverAtTheName,
             PlainDirAtTheName,
             OtherBranchAtTheName,
+            OtherBranchTreeGone,
             BranchHeldElsewhere,
             LandedWithItsTree,
             LandedWithNoTree,
@@ -2928,6 +2929,16 @@ mod tests {
                 "another branch's tree at the item's tree name",
                 Case::OtherBranchAtTheName,
                 Handed,
+            ),
+            (
+                "another branch's tree at the item's tree name",
+                Case::OtherBranchAtTheName,
+                Another,
+            ),
+            (
+                "another branch's tree at the item's tree name, gone from disk",
+                Case::OtherBranchTreeGone,
+                Another,
             ),
             (
                 "a landed item a tree of another name has checked out",
@@ -3001,7 +3012,7 @@ mod tests {
                     git_ok(&desk, &["worktree", "add", "-q", &tree, item]);
                 }
                 Case::PlainDirAtTheName => std::fs::create_dir(&tree).unwrap(),
-                Case::OtherBranchAtTheName => {
+                Case::OtherBranchAtTheName | Case::OtherBranchTreeGone => {
                     git_ok(&desk, &["worktree", "add", "-q", "-b", "other", &tree]);
                 }
                 Case::BranchHeldElsewhere => {
@@ -3027,7 +3038,9 @@ mod tests {
                 Case::TreeLocked => {
                     git_ok(&desk, &["worktree", "lock", &tree]);
                 }
-                Case::TreeGone => std::fs::remove_dir_all(&tree).unwrap(),
+                Case::TreeGone | Case::OtherBranchTreeGone => {
+                    std::fs::remove_dir_all(&tree).unwrap()
+                }
                 Case::LeftoverAtTheName => {
                     std::fs::write(format!("{unnamed}/left.txt"), "left\n").unwrap()
                 }
@@ -3134,7 +3147,10 @@ mod tests {
                     None,
                     true,
                 ),
-                Case::LandedWithItsTree | Case::LandedWithNoTree | Case::TreeGone => (
+                Case::LandedWithItsTree
+                | Case::LandedWithNoTree
+                | Case::TreeGone
+                | Case::OtherBranchTreeGone => (
                     vec![item_deleted_line(item, &tip)],
                     false,
                     false,
