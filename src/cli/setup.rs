@@ -441,7 +441,8 @@ fn print_orientation() {
 ///   graph read rewrites.
 /// - `.rigger/*.bak-*`: a store file's backup, named `<store file>.bak-<suffix>`.
 /// - `.rigger/tmp`: the run's scratch (unit and review worktrees, liveness markers, the shared
-///   build cache) when it falls back to the repository, with no cache home to key it on.
+///   build cache) when it falls back to the repository, with no cache home to key it on, and the
+///   `store.conn` `rigger reset --onto` writes there before it renames it into place.
 /// - `.rigger/playbooks`: the playbook pool, a projection of the log
 ///   `rigger playbooks --rebuild` remakes.
 const RUNTIME_IGNORES: [&str; 16] = [
@@ -1230,7 +1231,8 @@ const REBUILD_BATCH: usize = 10_000;
 ///
 /// On the sqlite backend, once the rebuild is paid or found not owed, setup deletes the derived
 /// events the log still holds, under the same rebuild lock ([`delete_derived_once_rebuilt`]), and
-/// gives the log the indexes of its records it lacks ([`index_records_once_rebuilt`]).
+/// gives the log the indexes of its records it lacks ([`index_records_once_rebuilt`]); a log whose
+/// record moved onto a server ([`rigger::eventstore::sqlite::Store::moved_to`]) it leaves as it stands.
 fn rebuild_owed_graph(
     site: &Site,
     loc: &StoreLocation,
@@ -1319,6 +1321,10 @@ fn rebuild_owed_graph(
                     live_run_delete_refusal,
                 )
             };
+            // The file of a record that moved is left as the move read it.
+            if store.moved_to()?.is_some() {
+                return Ok(rebuilt);
+            }
             let stream = run_stream_of(&project);
             let lines = delete_derived_once_rebuilt(&store, &stream, &refuse_live)
                 .into_iter()

@@ -3,9 +3,11 @@
 //! embedded SQLite store for a shared KurrentDB server with no change to the rest
 //! of Rigger. It passes the same contract suite SQLite does (proxy fidelity).
 //!
-//! KurrentDB owns the event id and recorded time; Rigger's `meta` and bi-temporal
-//! `valid_from` ride in the event's custom metadata (an envelope), and the
-//! per-stream `revision` maps to KurrentDB's event number.
+//! KurrentDB owns the event id and, for a record made on it, the recorded time; Rigger's `meta` and
+//! bi-temporal `valid_from` ride in the event's custom metadata (an envelope), and the
+//! per-stream `revision` maps to KurrentDB's event number. A record copied from another store
+//! ([`Store::append_as_recorded`]) keeps the time it was recorded there in the envelope too, and every
+//! read hands it back with that time.
 //!
 //! This backend implements NO content-identity suppression - it has no index over
 //! event metadata to seek - so it appends every event through, which is the fail-safe
@@ -58,13 +60,25 @@ use super::{
 };
 
 /// The envelope carrying Rigger's metadata and valid-time in KurrentDB's custom
-/// event metadata (KurrentDB owns the id and recorded time).
+/// event metadata, and the time a record copied from another store was recorded there: KurrentDB owns
+/// the id, and the recorded time of every other record.
 #[derive(Serialize, Deserialize, Default)]
 struct Envelope {
     #[serde(default)]
     meta: BTreeMap<String, String>,
     #[serde(default)]
     valid_from_nanos: i64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    recorded_at_nanos: Option<i64>,
+}
+
+/// Which time a write gives the records it appends.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum RecordedAt {
+    /// The server's own clock at the append.
+    Now,
+    /// The one each event says, where it was first recorded.
+    AsItWas,
 }
 
 /// Store is the KurrentDB-backed EventStore.
@@ -99,10 +113,10 @@ impl Store {
                 .map_err(|e| backend(format!("kurrentdb: client {conn_string}: {e}")))?
         };
         let store = Store { client, rt };
-        // Fail fast on an unreachable server (§8): a trivial $all read forces the
-        // lazy gRPC channel to connect now, not on the first append.
+        // Fail fast on an unreachable server (§8): a read of the log's last record forces the
+        // lazy gRPC channel to connect now, not on the first append, whatever the log holds.
         store
-            .read_all(0, Direction::Forward, &Filter::default())
+            .log_head()
             .map_err(|e| backend(format!("kurrentdb: connect to {conn_string}: {e}")))?;
         Ok(store)
     }
@@ -115,8 +129,18 @@ impl Store {
     /// no dropped credential - so a centrally hosted deployment's remote, TLS-secured, credentialed
     /// address is honored exactly. On a parse failure the message is scrubbed through the single
     /// [`redact_conn`](super::redact_conn) authority, so a credential in the string never reaches
-    /// an output path.
+    /// an output path. A string that opens with no `scheme://` is refused repeating none of it: that
+    /// authority finds a credential by the scheme before it, and the parser echoes what it took for one.
     fn client_settings(conn_string: &str) -> Result<ClientSettings, Error> {
+        let of_a_scheme = |c: char| c.is_ascii_alphanumeric() || "+-.".contains(c);
+        if !(conn_string.split_once("://"))
+            .is_some_and(|(scheme, _)| !scheme.is_empty() && scheme.chars().all(of_a_scheme))
+        {
+            return Err(Error::Backend(
+                "kurrentdb: the connection string names no scheme, as kurrentdb://<host>:<port> does"
+                    .into(),
+            ));
+        }
         conn_string.parse().map_err(|e| {
             Error::Backend(super::redact_conn(&format!(
                 "kurrentdb: parse connection string {conn_string}: {e}"
@@ -263,7 +287,7 @@ fn to_event<'a>(rec: impl Into<Record<'a>>, filter: &Filter) -> Option<Event> {
             data: rec.data.to_vec(),
             meta: env.meta,
             valid_from: from_nanos(env.valid_from_nanos),
-            recorded_at: rec.created,
+            recorded_at: env.recorded_at_nanos.map_or(rec.created, from_nanos),
             position: rec.commit as Position,
             revision: rec.revision as Revision,
         }
@@ -381,16 +405,6 @@ fn group_links(last: Revision, events: &[Event]) -> Vec<(&str, Revision, &str)> 
     links
 }
 
-/// The expectation an append pinned to `last` writes under: the stream must still end at `last`
-/// (or still not exist).
-fn pinned(last: Revision) -> ExpectedRevision {
-    if last == NO_STREAM {
-        ExpectedRevision::NoStream
-    } else {
-        ExpectedRevision::Exact(last)
-    }
-}
-
 /// THE GROUP-LINK PROTOCOL of an append whose events carry a group (spec 101), over the three
 /// server calls it makes: read the stream's `last_revision`, `link` each group's newest revision
 /// and event id in its group stream, then `write` the events pinned to that revision. An expectation the stream
@@ -416,7 +430,7 @@ fn append_linked(
         for (group, revision, id) in group_links(last, events) {
             link(group, revision, id)?;
         }
-        match write(pinned(last)) {
+        match write(ExpectedRevision::after(last)) {
             Err(Error::Conflict { .. }) if expected == ExpectedRevision::Any => continue,
             written => return written,
         }
@@ -722,13 +736,63 @@ fn placement_of_ack(
 }
 
 impl Store {
-    /// Write `events` to `stream` under `expected` exactly as handed, reporting the positions the
-    /// server issued: the one write every append - and every group link - goes through.
+    /// Append `events` as [`EventStore::append`] does, each keeping the time it was recorded at in the
+    /// store it is copied from ([`Event::recorded_at`]) in place of the server's: what a copy of a
+    /// record from one store to another is made through, and nothing else.
+    pub fn append_as_recorded(
+        &self,
+        stream: &str,
+        expected: ExpectedRevision,
+        events: &[Event],
+    ) -> Result<Appended, Error> {
+        self.append_at(stream, expected, events, RecordedAt::AsItWas)
+    }
+
+    /// The append both [`EventStore::append`] and [`Store::append_as_recorded`] are, its records at the
+    /// time `recorded` says. A batch holding a derived event is refused before anything is written, a
+    /// group link included ([`super::refuse_derived`]). An append holding a grouped event gives every
+    /// event its id ([`with_ids`]) and runs the group-link protocol ([`append_linked`]) around the
+    /// write; any other is written as is.
+    fn append_at(
+        &self,
+        stream: &str,
+        expected: ExpectedRevision,
+        events: &[Event],
+        recorded: RecordedAt,
+    ) -> Result<Appended, Error> {
+        super::refuse_derived(events)?;
+        if events.iter().any(|e| e.meta.contains_key(META_GROUP)) {
+            let events = with_ids(events);
+            append_linked(
+                stream,
+                expected,
+                &events,
+                || self.last_revision(stream),
+                |group, revision, id| {
+                    self.append_raw(
+                        &group_stream(stream, group),
+                        ExpectedRevision::Any,
+                        &[link_event(stream, revision, id)],
+                        RecordedAt::Now,
+                    )
+                    .map(|_| ())
+                },
+                |pinned| self.append_raw(stream, pinned, &events, recorded),
+            )
+        } else {
+            self.append_raw(stream, expected, events, recorded)
+        }
+    }
+
+    /// Write `events` to `stream` under `expected` exactly as handed, at the time `recorded` says,
+    /// reporting the positions the server issued: the one write every append - and every group link -
+    /// goes through.
     fn append_raw(
         &self,
         stream: &str,
         expected: ExpectedRevision,
         events: &[Event],
+        recorded: RecordedAt,
     ) -> Result<Appended, Error> {
         if events.is_empty() {
             return Ok(Appended::default());
@@ -740,6 +804,8 @@ impl Store {
                 let env = Envelope {
                     meta: e.meta.clone(),
                     valid_from_nanos: to_nanos(e.valid_from),
+                    recorded_at_nanos: (recorded == RecordedAt::AsItWas)
+                        .then(|| to_nanos(e.recorded_at)),
                 };
                 let meta_bytes = serde_json::to_vec(&env).unwrap_or_default();
                 EventData::binary(e.type_.clone(), e.data.clone().into())
@@ -808,37 +874,14 @@ impl Store {
 }
 
 impl EventStore for Store {
-    /// A batch holding a derived event is refused before anything is written, a group link
-    /// included ([`super::refuse_derived`]). An append holding a grouped event gives every event
-    /// its id ([`with_ids`]) and runs the group-link protocol ([`append_linked`]) around the
-    /// write; any other is written as is.
+    /// Every record gets the server's time ([`Store::append_at`]).
     fn append(
         &self,
         stream: &str,
         expected: ExpectedRevision,
         events: &[Event],
     ) -> Result<Appended, Error> {
-        super::refuse_derived(events)?;
-        if events.iter().any(|e| e.meta.contains_key(META_GROUP)) {
-            let events = with_ids(events);
-            append_linked(
-                stream,
-                expected,
-                &events,
-                || self.last_revision(stream),
-                |group, revision, id| {
-                    self.append_raw(
-                        &group_stream(stream, group),
-                        ExpectedRevision::Any,
-                        &[link_event(stream, revision, id)],
-                    )
-                    .map(|_| ())
-                },
-                |pinned| self.append_raw(stream, pinned, &events),
-            )
-        } else {
-            self.append_raw(stream, expected, events)
-        }
+        self.append_at(stream, expected, events, RecordedAt::Now)
     }
 
     fn read_stream(
@@ -1363,7 +1406,58 @@ mod tests {
             crate::eventstore::contract::assert_contract(&store);
             the_server_hands_a_typed_read_only_the_selected_types(&store);
             a_link_whose_revision_holds_another_event_is_skipped(&store);
+            a_record_appended_as_recorded_keeps_the_time_it_had(&store);
         });
+    }
+
+    /// Spec 217, WHEN A RECORD WAS MADE: records appended as recorded, one of them in a group, read
+    /// back at the times they had, whichever read hands them over, and a record appended after them on
+    /// the same stream at the server's time.
+    fn a_record_appended_as_recorded_keeps_the_time_it_had(store: &Store) {
+        let stream = "k-as-recorded";
+        let recorded = |nanos: u64| SystemTime::UNIX_EPOCH + Duration::from_nanos(nanos);
+        let mut copied = [
+            Event::new("KWork", b"1".to_vec()).with_meta("k", "v"),
+            Event::new("KWork", b"2".to_vec()).with_meta(META_GROUP, "gc/k.rs"),
+        ];
+        copied[0].recorded_at = recorded(1_000_000_007);
+        copied[1].recorded_at = recorded(9_000_000_001);
+        store
+            .append_as_recorded(stream, ExpectedRevision::NoStream, &copied)
+            .unwrap();
+        let before = SystemTime::now();
+        let mut own = Event::new("KWork", b"3".to_vec());
+        own.recorded_at = recorded(5);
+        store
+            .append(stream, ExpectedRevision::Exact(1), &[own])
+            .unwrap();
+
+        let filter = Filter {
+            stream_prefix: Some(stream.to_string()),
+        };
+        let only = TypeSelection::Only(&["KWork"]);
+        for (read, events) in [
+            (
+                "its stream",
+                store.read_stream(stream, 0, Direction::Forward),
+            ),
+            ("the log", store.read_all(0, Direction::Forward, &filter)),
+            ("a page", store.read_all_page(0, &filter, 9)),
+            ("by type", store.read_stream_typed(stream, 0, only)),
+        ] {
+            let events = events.unwrap();
+            let times: Vec<_> = events.iter().map(|e| e.recorded_at).collect();
+            assert_eq!(times[..2], copied.clone().map(|e| e.recorded_at), "{read}");
+            let apart = Duration::from_secs(120);
+            assert!(
+                times[2] > before - apart && times[2] < before + apart,
+                "{read}"
+            );
+            let kept: Vec<_> = events.iter().map(|e| (&e.data[..], e.revision)).collect();
+            assert_eq!(kept, [(&b"1"[..], 0), (b"2", 1), (b"3", 2)], "{read}");
+        }
+        let newest = store.latest_in_group(stream, "gc/k.rs").unwrap().unwrap();
+        assert_eq!(newest.meta, copied[1].meta, "the group's newest member");
     }
 
     /// WHAT THE BACKEND HANDS OVER (spec 101): the `$all` read a typed read drives is filtered by
@@ -1704,6 +1798,7 @@ mod tests {
                 &group_stream(stream, "gc/a.rs"),
                 ExpectedRevision::Any,
                 &[link_event(stream, 0, &Uuid::new_v4().to_string())],
+                RecordedAt::Now,
             )
             .unwrap();
         assert_eq!(
@@ -1817,9 +1912,12 @@ mod group_links {
 
     #[test]
     fn a_pinned_write_expects_exactly_the_revision_it_linked_against() {
-        assert_eq!(pinned(NO_STREAM), ExpectedRevision::NoStream);
-        assert_eq!(pinned(0), ExpectedRevision::Exact(0));
-        assert_eq!(pinned(7), ExpectedRevision::Exact(7));
+        assert_eq!(
+            ExpectedRevision::after(NO_STREAM),
+            ExpectedRevision::NoStream
+        );
+        assert_eq!(ExpectedRevision::after(0), ExpectedRevision::Exact(0));
+        assert_eq!(ExpectedRevision::after(7), ExpectedRevision::Exact(7));
     }
 
     #[test]
@@ -1846,7 +1944,7 @@ mod group_links {
     fn a_link_records_its_reserved_id_in_the_envelope_the_lookup_reads_back() {
         let written = serde_json::to_vec(&Envelope {
             meta: link_event("s", 3, A1).meta,
-            valid_from_nanos: 0,
+            ..Default::default()
         })
         .unwrap();
         assert_eq!(linked_id(&written), Some(A1.to_string()));
@@ -1919,6 +2017,7 @@ mod group_links {
         let envelope = serde_json::to_vec(&Envelope {
             meta: BTreeMap::from([(META_GROUP.to_string(), "gc/a.rs".to_string())]),
             valid_from_nanos: 7_000,
+            recorded_at_nanos: None,
         })
         .unwrap();
         let event = to_event(
@@ -1967,6 +2066,33 @@ mod group_links {
                 to_event(record(stream, type_, b""), filter).is_none(),
                 "{type_} on {stream} never reaches a caller"
             );
+        }
+    }
+
+    /// WHEN A RECORD WAS MADE (spec 217): at the time its envelope says, the epoch itself included, and
+    /// by the server's clock where the envelope says none, as one written by any plain append does.
+    #[test]
+    fn a_record_was_made_when_its_envelope_says_and_else_when_the_server_wrote_it() {
+        let written = SystemTime::UNIX_EPOCH + Duration::from_secs(5);
+        for (envelope, recorded_at) in [
+            (
+                r#"{"valid_from_nanos":7000,"recorded_at_nanos":3000}"#,
+                from_nanos(3_000),
+            ),
+            (
+                r#"{"valid_from_nanos":7000,"recorded_at_nanos":0}"#,
+                from_nanos(0),
+            ),
+            (
+                r#"{"valid_from_nanos":7000,"recorded_at_nanos":null}"#,
+                written,
+            ),
+            (r#"{"meta":{},"valid_from_nanos":7000}"#, written),
+            ("", written),
+        ] {
+            let record = record("proj-a-run", "Work", envelope.as_bytes());
+            let event = to_event(record, &Filter::default()).unwrap();
+            assert_eq!(event.recorded_at, recorded_at, "{envelope}");
         }
     }
 

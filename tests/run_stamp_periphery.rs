@@ -22,7 +22,7 @@ use common::cli::{
     a_run_ended_mid_unit, assert_stopped_at_the_grounder, clone_at, edit_worker_prompt,
     emit_decision, emit_unit_proposed, failure_line, handed_over, hold_step_lock, init_event_log,
     pin_identity, printed_of_questions, progress_events, question_lines, read_run_events,
-    refusal_line, release_the_unit, rigger_command, rigger_file, run_on_arms_beside_with,
+    recorded_on, refusal_line, release_the_unit, rigger_command, run_on_arms_beside_with,
     run_rigger, run_rigger_envs, run_rigger_envs_ok, run_rigger_ok, run_starts, seed_on_the_run,
     spawn_launches, stamps, stopping_at_the_grounder, temp_store_project, this_host, two_at_once,
     unit_started, widget_unit, write_spec_project, write_workflow_fixture, HOLDING_WORKER_ARM,
@@ -490,20 +490,6 @@ fn a_clone_sees_holds_and_releases_its_own_run_after_its_machine_is_renamed() {
     for (type_, argv) in verbs {
         let event = left_by(root, argv, &[]);
         assert_eq!((&*event.type_, stamps(&event)), (type_, expected));
-    }
-}
-
-/// Say of every record in `root`'s log and progress store that it was made on `host`, as each stands
-/// once a machine that had that name has another.
-fn recorded_on(root: &Path, host: &str) {
-    let (was, is) = (
-        format!(r#""host":"{}""#, this_host()),
-        format!(r#""host":"{host}""#),
-    );
-    for file in ["events.db", "progress.db"] {
-        let db = rusqlite::Connection::open(rigger_file(root, file)).unwrap();
-        let rename = "UPDATE events SET meta = replace(meta, ?1, ?2) WHERE instr(meta, ?1)";
-        assert_ne!(db.execute(rename, [&was, &is]).unwrap(), 0, "{file}");
     }
 }
 

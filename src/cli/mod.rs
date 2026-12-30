@@ -57,6 +57,7 @@ mod hold;
 mod hygiene;
 mod merged;
 mod observe;
+mod onto;
 mod prime;
 mod relaunch;
 mod run;
@@ -72,6 +73,7 @@ pub(crate) use hold::*;
 pub(crate) use hygiene::*;
 pub(crate) use merged::Landings;
 pub(crate) use observe::*;
+use onto::{moved_from, IfMoved};
 pub(crate) use prime::*;
 pub(crate) use relaunch::{check_point, relaunch_a_dead_driver, CheckPoint};
 use relaunch::{relaunch_at_login, relaunch_if_released, what_sets_going, KeptRecord};
@@ -910,7 +912,8 @@ fn store_selection_in(
 /// Construct the selected event-log backend as a boxed interface (§48, "one resolution authority").
 /// This is the ONLY place a concrete event-log backend is handed to a command: every command
 /// routes its backend through here (the isolated replay store and the local identity migration
-/// pass an explicit [`StoreSelection::Sqlite`], being local by construction), so store selection
+/// pass an explicit [`StoreSelection::Sqlite`], being local by construction, and the move of a record
+/// onto a server opens the server it is given), so store selection
 /// is uniform. `sqlite_path` is where the embedded sqlite log lives when sqlite is selected; it
 /// is ignored for the server backend, whose entire address is its connection string.
 fn resolve_store(
@@ -919,10 +922,17 @@ fn resolve_store(
 ) -> Result<Box<dyn EventStore>, Box<dyn std::error::Error>> {
     match sel {
         StoreSelection::Sqlite => Ok(Box::new(open_sqlite_store(sqlite_path)?)),
-        StoreSelection::Server(conn) => {
-            Ok(Box::new(rigger::eventstore::kurrentdb::Store::open(conn)?))
-        }
+        StoreSelection::Server(conn) => Ok(Box::new(open_server_store(conn)?)),
     }
+}
+
+/// Open the server's event log at `conn`: the one server constructor, which [`resolve_store`] boxes as
+/// the interface for every command, and the move of a record onto a server ([`onto`]) takes as the
+/// concrete store that keeps a copied record's time.
+fn open_server_store(
+    conn: &str,
+) -> Result<rigger::eventstore::kurrentdb::Store, rigger::eventstore::Error> {
+    rigger::eventstore::kurrentdb::Store::open(conn)
 }
 
 /// The CREDENTIAL-FREE store identity for the machine-global instance registry (spec 50),
@@ -1409,16 +1419,9 @@ fn walk_stores_in(site: &Site) -> Result<StoreWalk, String> {
 
 /// The store [`require_store_dir`] resolves, or `None` when no store exists yet
 /// ([`NoStoreFound`], a project set up before any run); every other resolution failure
-/// propagates.
+/// propagates. It is a reader's: a record that moved is said to have ([`IfMoved::Say`]).
 fn store_if_any() -> Result<Option<(StoreLocation, StoreSelection)>, Box<dyn std::error::Error>> {
-    store_if_any_in(&Site::here())
-}
-
-/// [`store_if_any`], resolved from `site`.
-fn store_if_any_in(
-    site: &Site,
-) -> Result<Option<(StoreLocation, StoreSelection)>, Box<dyn std::error::Error>> {
-    if_any(require_store_dir_in(site))
+    if_any(require_store_dir(IfMoved::Say))
 }
 
 /// `found`, or `None` where it found no store ([`NoStoreFound`]); every other failure propagates.
@@ -1971,12 +1974,26 @@ struct NoStoreFound {
 /// the one sentence a writer refuses with there ([`no_store_at_the_root`]), naming `rigger setup`
 /// at the root; a reader that answers without a store ([`store_if_any`]) reads either refusal as
 /// no store.
-fn require_store_dir() -> Result<(StoreLocation, StoreSelection), Box<dyn std::error::Error>> {
-    require_store_dir_in(&Site::here())
+///
+/// `if_moved` is what the command does where the record moved ([`IfMoved`]).
+fn require_store_dir(
+    if_moved: IfMoved,
+) -> Result<(StoreLocation, StoreSelection), Box<dyn std::error::Error>> {
+    require_store_dir_in(&Site::here(), if_moved)
 }
 
 /// [`require_store_dir`], resolved from `site` rather than the cwd.
 fn require_store_dir_in(
+    site: &Site,
+    if_moved: IfMoved,
+) -> Result<(StoreLocation, StoreSelection), Box<dyn std::error::Error>> {
+    let (loc, selection) = found_store_dir_in(site)?;
+    if_moved.meet(&loc, &selection)?;
+    Ok((loc, selection))
+}
+
+/// The store [`require_store_dir_in`] resolves from `site`, wherever its record is now.
+fn found_store_dir_in(
     site: &Site,
 ) -> Result<(StoreLocation, StoreSelection), Box<dyn std::error::Error>> {
     // Checked BEFORE store_selection/the walk so a fenced courier never even reads the real
@@ -2084,26 +2101,29 @@ fn fenced_store(
     Ok(Some((StoreLocation::at(dir), StoreSelection::Sqlite)))
 }
 
-/// The store a command that WRITES it (`graph build`, `canary`, `playbooks --rebuild`, `setup`)
-/// uses, resolved from `site`, the cwd's ([`Site::here`]). At the project root
+/// The store a command that writes what is kept beside the record and not on it (`graph build`,
+/// `playbooks --rebuild`, `setup`) uses, resolved from `site` ([`store_to_write_with`]): one whose record
+/// moved is said to have ([`IfMoved::Say`]).
+fn store_to_write_in(
+    site: &Site,
+) -> Result<(StoreLocation, StoreSelection), Box<dyn std::error::Error>> {
+    store_to_write_with(site, None, None, IfMoved::Say)
+}
+
+/// The store a writer uses, resolved from `site`, the cwd's ([`Site::here`]), its backend selected with
+/// the command's own flags where it takes any ([`store_selection_in`]). At the project root
 /// ([`Site::project_root`]) it is the root's own `.rigger/`, made when absent and spelled relative
 /// to the cwd: the one place a store is created. Anywhere else (a subdirectory, a linked worktree)
 /// it is the fenced store where a gate set one ([`fenced_store`]), else the `.rigger/` at the
 /// project root, which `rigger init` or `rigger setup` made there; where the root holds none it
 /// refuses, naming the root and `rigger setup`, so a writer never makes a store in the directory it
-/// runs in below the root.
-fn store_to_write_in(
-    site: &Site,
-) -> Result<(StoreLocation, StoreSelection), Box<dyn std::error::Error>> {
-    store_to_write_with(site, None, None)
-}
-
-/// [`store_to_write_in`], its backend selected with the command's own `--store` and `--conn`
-/// flags ([`store_selection_in`]), as `rigger run` and `rigger critique` take them.
+/// runs in below the root. `if_moved` is what the command does where the record moved ([`IfMoved`]): one
+/// that records on it (`run`, `critique`, `canary`) is refused.
 fn store_to_write_with(
     site: &Site,
     flag_store: Option<StoreKind>,
     flag_conn: Option<&str>,
+    if_moved: IfMoved,
 ) -> Result<(StoreLocation, StoreSelection), Box<dyn std::error::Error>> {
     let here = site.located()?;
     let root = site.project_root()?;
@@ -2126,6 +2146,7 @@ fn store_to_write_with(
     };
     let selection = store_selection_in(site, flag_store, flag_conn)?;
     let loc = loc.on_its_record(&config_rigger_dir(site)?, &selection)?;
+    if_moved.meet(&loc, &selection)?;
     Ok((loc, selection))
 }
 
@@ -2133,11 +2154,12 @@ fn store_to_write_with(
 /// [`require_store_dir_in`] resolves, else, where none holds a log yet, the `.rigger/` at the
 /// site's project root ([`Site::project_root`]), whose absent log a reader reads as the empty one
 /// it is. Below a root that holds no `.rigger/` at all it refuses as [`require_store_dir_in`]
-/// does, naming `rigger setup` at the root; it never reads a store in the directory it runs in.
+/// does, naming `rigger setup` at the root; it never reads a store in the directory it runs in. One
+/// whose record moved is said to have ([`IfMoved::Say`]).
 fn store_to_read_in(
     site: &Site,
 ) -> Result<(StoreLocation, StoreSelection), Box<dyn std::error::Error>> {
-    match require_store_dir_in(site) {
+    match require_store_dir_in(site, IfMoved::Say) {
         Err(e) => match e
             .downcast_ref::<NoStoreFound>()
             .and_then(|n| n.root_store.clone())
@@ -2158,10 +2180,12 @@ fn store_to_read_in(
 /// the cwd ([`Site::here`]), or `None` where the project is set up and no run has written its log
 /// yet: the root's `.rigger/` exists ([`NoStoreFound::root_store`]) and holds no `events.db`, so
 /// the report says no run is recorded. Where no `.rigger/` exists at the root either it refuses as
-/// [`require_store_dir_in`] does, naming the wrong directory or `rigger setup`.
-fn store_to_report() -> Result<Option<(StoreLocation, StoreSelection)>, Box<dyn std::error::Error>>
-{
-    match require_store_dir_in(&Site::here()) {
+/// [`require_store_dir_in`] does, naming the wrong directory or `rigger setup`. `if_moved` is what the
+/// report does where the record moved ([`IfMoved`]): a watch says so itself, once and not at each poll.
+fn store_to_report(
+    if_moved: IfMoved,
+) -> Result<Option<(StoreLocation, StoreSelection)>, Box<dyn std::error::Error>> {
+    match require_store_dir(if_moved) {
         Err(e) => match e.downcast_ref::<NoStoreFound>() {
             Some(NoStoreFound {
                 root_store: Some(dir),
@@ -2215,8 +2239,8 @@ fn clone_stamp(loc: &StoreLocation) -> Stamp {
 }
 
 /// The host the newest record of the progress store at `loc` names, where it names the clone at
-/// `path`: that store is the clone's own whatever record it is set to, and each driver writes to it as
-/// it starts to drive. `None` where the clone has no such store, which is never made here, and where
+/// `path`: that store is the clone's own whatever record it is set to, each driver writes to it as
+/// it starts to drive, and a move of the record onto a server keeps that name in it. `None` where the clone has no such store, which is never made here, and where
 /// it cannot be read.
 fn known_host(loc: &StoreLocation, path: &str) -> Option<String> {
     let progress_db = loc.file("progress.db");
@@ -2250,9 +2274,10 @@ fn session_run_id(
     Ok(run?)
 }
 
-/// `act` over this project's run store: the `events.db` log of the store [`require_store_dir`]
-/// resolves, scoped by that store's identity, handed with the location and selection it was
-/// resolved at. The store borrows its backend, so it is handed to `act` rather than returned.
+/// `act`, which reads, over this project's run store: the `events.db` log of the store
+/// [`require_store_dir`] resolves, scoped by that store's identity, handed with the location and
+/// selection it was resolved at, and said to have moved where it did ([`IfMoved::Say`]). The store
+/// borrows its backend, so it is handed to `act` rather than returned.
 fn over_the_run_store<T>(
     act: impl FnOnce(
         &StoreLocation,
@@ -2260,7 +2285,7 @@ fn over_the_run_store<T>(
         &dyn EventStore,
     ) -> Result<T, Box<dyn std::error::Error>>,
 ) -> Result<T, Box<dyn std::error::Error>> {
-    let (loc, selection) = require_store_dir()?;
+    let (loc, selection) = require_store_dir(IfMoved::Say)?;
     over_the_run_store_at(&loc, &selection, |store| act(&loc, &selection, store))
 }
 
@@ -2281,15 +2306,16 @@ fn over_the_run_store_at<T>(
     })
 }
 
-/// `act` over this project's run stream, opened as [`over_the_run_store`] opens it, read through
-/// untouched and appended through a folding store, whose graph is opened only after the append
-/// (spec 101).
+/// `act`, which records, over this project's run stream in the store [`require_store_dir`] resolves,
+/// refused where its record moved ([`IfMoved::Refuse`]), opened as [`over_the_run_store_at`] opens it,
+/// read through untouched and appended through a folding
+/// store, whose graph is opened only after the append (spec 101).
 fn on_the_run(act: impl FnOnce(&StoreLocation, &dyn EventStore) -> Res) -> Res {
-    over_the_run_store(|loc, selection, store| {
-        act(
-            loc,
-            &rigger::ingest::FoldingStore::new(store, Some(|| loc.graph(selection)), &stderr_line),
-        )
+    let (loc, selection) = require_store_dir(IfMoved::Refuse)?;
+    over_the_run_store_at(&loc, &selection, |store| {
+        let graph = || loc.graph(&selection);
+        let folding = rigger::ingest::FoldingStore::new(store, Some(graph), &stderr_line);
+        act(&loc, &folding)
     })
 }
 
@@ -2751,12 +2777,24 @@ fn with_archived_episodes(
     }
 }
 
+/// The episode archive beside the log at `db` ([`archive_beside`]), or `None` where no archive file
+/// stands there: asked before any open, since [`open_sqlite_store`] creates a missing file. One that
+/// cannot be looked at is not absent: the open that follows fails and says why.
+fn archive_of(db: &str) -> Option<PathBuf> {
+    let archive = PathBuf::from(archive_beside(db));
+    let absent = match std::fs::metadata(&archive) {
+        Ok(found) => !found.is_file(),
+        Err(e) => e.kind() == std::io::ErrorKind::NotFound,
+    };
+    (!absent).then_some(archive)
+}
+
 /// `live`, read from the log at `db`, merged with what `read` answers of the episode archive
 /// ([`rigger::retention::EPISODE_ARCHIVE`], spec 143) beside it, the log's copy kept where both
 /// hold a position ([`runscope::read::merged_by_position`]), and what stands of that archive.
 /// `live` comes back unchanged with [`Archive::Read`] when `selection` is not the embedded sqlite
 /// store, whose log alone has episodes moved; with [`Archive::Absent`] when no archive file stands
-/// there, checked before any open, since [`open_sqlite_store`] creates a missing file; and with
+/// there ([`archive_of`]); and with
 /// [`Archive::Unreadable`], naming the file and how to read the log alone, when the archive cannot
 /// be looked at, opened or read. The read creates no archive and appends to it nothing; opening an
 /// archive file that holds no events table (a move stopped before its schema committed leaves an
@@ -2772,14 +2810,9 @@ fn joined_with_archive(
     if !selection.is_sqlite() {
         return (live, Archive::Read);
     }
-    let archive = PathBuf::from(archive_beside(db));
-    let absent = match std::fs::metadata(&archive) {
-        Ok(found) => !found.is_file(),
-        Err(e) => e.kind() == std::io::ErrorKind::NotFound,
-    };
-    if absent {
+    let Some(archive) = archive_of(db) else {
         return (live, Archive::Absent);
-    }
+    };
     match open_sqlite_store(&archive.to_string_lossy()).and_then(|store| Ok(read(&store)?)) {
         Ok(archived) => (
             runscope::read::merged_by_position(live, archived),
@@ -10891,8 +10924,8 @@ mod tests {
         // WITHOUT the fence: a real courier from inside the worktree walks up and binds
         // the repo's LIVE store - today's sanctioned behavior for a deliberate agent
         // command (spec 05), reconfirmed here as the baseline the fence must override.
-        let (unfenced_loc, _unfenced_sel) =
-            require_store_dir().expect("an unfenced courier must resolve the live store above it");
+        let (unfenced_loc, _unfenced_sel) = require_store_dir(IfMoved::Leave)
+            .expect("an unfenced courier must resolve the live store above it");
         assert_eq!(
             unfenced_loc.dir,
             root.join(RIGGER_DIR),
@@ -10904,8 +10937,8 @@ mod tests {
         let fence = tempfile::tempdir().unwrap();
         let fence_rigger = fence.path().join(RIGGER_DIR);
         std::env::set_var(STORE_FENCE_ENV, &fence_rigger);
-        let (fenced_loc, fenced_sel) =
-            require_store_dir().expect("a fenced courier must resolve the pinned scratch dir");
+        let (fenced_loc, fenced_sel) = require_store_dir(IfMoved::Leave)
+            .expect("a fenced courier must resolve the pinned scratch dir");
         std::env::remove_var(STORE_FENCE_ENV);
         assert_eq!(
             fenced_loc.dir, fence_rigger,
@@ -10941,7 +10974,8 @@ mod tests {
         plant_store(root);
         std::env::set_current_dir(root).unwrap();
 
-        let (loc, _sel) = require_store_dir().expect("a plain store must resolve normally");
+        let (loc, _sel) =
+            require_store_dir(IfMoved::Leave).expect("a plain store must resolve normally");
         assert_eq!(loc.dir, root.join(RIGGER_DIR));
     }
 

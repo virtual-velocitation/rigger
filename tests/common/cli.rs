@@ -1620,6 +1620,20 @@ pub fn this_host() -> String {
     String::from_utf8(out.stdout).unwrap().trim().to_string()
 }
 
+/// Say of every record in `root`'s log and progress store that it was made on `host`, as each stands
+/// once a machine that had that name has another.
+pub fn recorded_on(root: &Path, host: &str) {
+    let (was, is) = (
+        format!(r#""host":"{}""#, this_host()),
+        format!(r#""host":"{host}""#),
+    );
+    for file in ["events.db", "progress.db"] {
+        let db = rigger_db(root, file);
+        let rename = "UPDATE events SET meta = replace(meta, ?1, ?2) WHERE instr(meta, ?1)";
+        assert_ne!(db.execute(rename, [&was, &is]).unwrap(), 0, "{file}");
+    }
+}
+
 /// The clone that began each run `root`'s record holds and the spec it is a run of, in the order they
 /// began.
 pub fn run_starts(root: &Path) -> Vec<(String, String)> {

@@ -158,6 +158,12 @@ impl<'a> Namespaced<'a> {
         format!("{}{stream}", Self::prefix_for(project))
     }
 
+    /// The namespace `project`'s critiques are recorded in, one of their own beside the project's, so
+    /// that a critique's records never land on the stream a run folds.
+    pub fn critiques_of(project: &str) -> String {
+        format!("{project}-critique")
+    }
+
     fn scoped(&self, stream: &str) -> String {
         Self::scoped_name(&self.project, stream)
     }

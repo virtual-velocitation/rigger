@@ -193,7 +193,7 @@ pub(crate) fn cmd_progress(args: &[String]) -> Res {
         return Err("progress: <activity> must be non-empty".into());
     }
 
-    let (loc, selection) = require_store_dir()?;
+    let (loc, selection) = require_store_dir(IfMoved::Leave)?;
     // Spec 62 (couriers count as activity): re-stamp this project's registry heartbeat before
     // the real work below, so the instance stays discoverable even if this progress report is
     // the only traffic in the run for a while. Best-effort/warn-only; never fails the report.
@@ -274,7 +274,7 @@ pub(crate) fn cmd_status(args: &[String]) -> Res {
     let found = if line {
         store_if_any()?
     } else {
-        store_to_report()?
+        store_to_report(IfMoved::Say)?
     };
     let Some((loc, selection)) = found else {
         if json {
@@ -610,16 +610,23 @@ pub(crate) fn cmd_watch(args: &[String]) -> Res {
 
     let mut dedup = watch::Dedup::new();
     let mut ci_unread: Option<String> = None;
+    let mut moved: Option<String> = None;
     loop {
         // A project set up before its first run has nothing to watch yet: `--once` says so, and
         // the watch polls on until the first run writes the log ([`store_to_report`]).
-        let poll = store_to_report().and_then(|found| {
+        let poll = store_to_report(IfMoved::Leave).and_then(|found| {
             let Some((loc, selection)) = found else {
                 if once {
                     println!("{NO_RUN_RECORDED_LINE}");
                 }
                 return Ok(Vec::new());
             };
+            // Said at the first poll that finds the record moved, and not at each.
+            let now = moved_from(&loc, &selection);
+            if let Some(note) = now.as_ref().filter(|now| moved.as_ref() != Some(*now)) {
+                rigger::whole_line::say(format_args!("note: {note}"));
+            }
+            moved = now;
             watch_poll(&loc, &selection, |run_events| {
                 let repo = loc.repo_root();
                 let ci = run_tip_ci(&repo, &run_branch_at(Some(&repo), run_events));

@@ -246,6 +246,7 @@ mod readme_retirement_rationale;
 mod reap_before_removal_audit;
 mod reap_before_removal_periphery;
 mod reclaim_space_periphery;
+mod record_moves_onto_a_server_periphery;
 mod record_refold_periphery;
 mod reference_caller_is_its_function_periphery;
 mod references_are_extracted_and_isolated_periphery;

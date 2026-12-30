@@ -2203,3 +2203,22 @@ fn the_real_core_tree_with_injected_gate_names_reports_exactly_the_banned_lines(
         ]
     );
 }
+
+/// THE STREAMS A MOVE COPIES ARE THE STREAMS THERE ARE (spec 217): a stream's name is declared as a
+/// `STREAM` constant, and these are all of them. The run's and the canary's are what `streams_of` in
+/// `crates/rigger-store-sqlite/src/record_move.rs` copies, beside a critique's, a run's in a namespace
+/// of its own; the progress stream is of the clone's `progress.db`, which a move starts afresh.
+#[test]
+fn each_stream_of_a_projects_record_is_one_a_move_copies() {
+    let declared: Vec<String> = production_sources(&repo_root())
+        .into_iter()
+        .filter(|(_, text)| production_part(text).contains("pub const STREAM: &str"))
+        .map(|(rel, _)| rel)
+        .collect();
+    assert_eq!(
+        declared,
+        ["canary", "progress", "run"].map(|of| format!("crates/rigger-domain/src/{of}.rs")),
+        "a stream this list does not hold: where it is of the project's record, a move leaves it \
+         behind until `streams_of` names it"
+    );
+}

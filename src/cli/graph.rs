@@ -275,12 +275,13 @@ fn with_its_question(
     })
 }
 
-/// What `read` answers over the run store `site` resolves, or `None` for a project with no store.
+/// What `read` answers over the run store `site` resolves, or `None` for a project with no store. The
+/// read of the graph before it has said of a record that moved that it did.
 fn over_the_log<R>(
     site: &Site,
     read: impl FnOnce(&dyn rigger::eventstore::EventStore) -> Result<R, rigger::eventstore::Error>,
 ) -> Result<Option<R>, Box<dyn std::error::Error>> {
-    let Some((loc, selection)) = store_if_any_in(site)? else {
+    let Some((loc, selection)) = if_any(require_store_dir_in(site, IfMoved::Leave))? else {
         return Ok(None);
     };
     over_the_run_store_at(&loc, &selection, |store| Ok(Some(read(store)?)))
@@ -979,7 +980,7 @@ pub(crate) fn cmd_emit(args: &[String]) -> Res {
     // Resolve the EXISTING store (walk up; refuse if none) rather than fabricating one
     // in the wrong cwd, and scope it by the RESOLVED root's identity (not the cwd's), so
     // a walked-up write lands in the stream the conductor reads - see [`require_store_dir`].
-    let (loc, selection) = require_store_dir()?;
+    let (loc, selection) = require_store_dir(IfMoved::Refuse)?;
     // Spec 62 (couriers count as activity): re-stamp this project's registry heartbeat before
     // the real work below, so the instance stays discoverable even if this emit is the only
     // traffic in the run for a while. Best-effort/warn-only; never fails the emit.

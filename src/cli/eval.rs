@@ -143,9 +143,9 @@ pub(crate) fn cmd_canary(args: &[String]) -> Res {
     let corpus_dir = args.corpus_dir;
     let if_model_changed = args.if_model_changed;
     // The one store this canary reads its drift from and records its scores to: the store a
-    // writer resolves ([`store_to_write_in`]), never one made in a directory below the root.
+    // recorder resolves ([`store_to_write_with`]), never one made in a directory below the root.
     let site = Site::here();
-    let (loc, selection) = store_to_write_in(&site)?;
+    let (loc, selection) = store_to_write_with(&site, None, None, IfMoved::Refuse)?;
     let identity = loc.identity_in(&site)?;
 
     // The drift gate (spec 13b, unit 1): with `--if-model-changed`, run the canary ONLY when a

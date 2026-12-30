@@ -1,11 +1,14 @@
+use super::onto::{reset_onto, ONTO, ONTO_USAGE};
 use super::*;
 use rigger_process::host::clone_is_gone;
 use runscope::{superseded_edge_boundary, superseded_graph_nodes};
 
-/// `rigger reset` - the supported prunes, one flag per accumulation.
+/// `rigger reset` - the supported prunes, one flag per accumulation, and the move of the whole record
+/// onto a server.
 ///
-/// Each mode sheds a DIFFERENT pile, so they name themselves explicitly and compose in one
-/// invocation.
+/// `--onto` moves the record (spec 217, [`reset_onto`]) and prunes nothing: it is given alone, so it
+/// is handed off before any mode below is read. Each mode sheds a DIFFERENT pile, so they name
+/// themselves explicitly and compose in one invocation.
 ///
 ///   - `--runs` (spec 21, unit 2) prunes the CONTEXT GRAPH, and with no driver alive first moves
 ///     the ended runs' episodes from the EVENT LOG to the archive beside it (spec 143) and
@@ -51,16 +54,24 @@ use runscope::{superseded_edge_boundary, superseded_graph_nodes};
 /// look.
 pub(crate) fn cmd_reset(args: &[String]) -> Res {
     if args.is_empty() {
-        let (loc, selection) = require_store_dir()?;
+        let (loc, selection) = require_store_dir(IfMoved::Say)?;
         if selection.is_sqlite() {
             migrate_identity_at(&loc, None)?;
         }
         return reset_menu(&loc, &selection);
     }
 
+    if args.iter().any(|arg| arg.starts_with(ONTO)) {
+        return reset_onto(args);
+    }
+
     let modes = reset_modes(args)?;
 
-    let (loc, selection) = require_store_dir()?;
+    // A record that moved is pruned no more: its rows stand as the move read them.
+    let (loc, selection) = require_store_dir(match modes.runs || modes.derived {
+        true => IfMoved::Refuse,
+        false => IfMoved::Say,
+    })?;
     // Resolved here, before the identity migration and the first prune, when a selected mode
     // reads it; every reading mode below then takes this one resolution.
     let mut env = None;
@@ -145,9 +156,10 @@ pub(crate) fn cmd_reset(args: &[String]) -> Res {
 
 /// What `rigger reset`'s modes and `rigger setup`'s new rebuild read from outside the store:
 /// resolved ONCE by its composition root - [`cmd_reset`] when a selected mode reads it
-/// ([`ResetModes::reads_env`]), setup's `rebuild_owed_graph` only once a new rebuild is owed - and
-/// handed to the live-writer probe (`--derived` without `--force-live`, `--runs`, and setup's
-/// live-run refusal) and to `--build-cache`'s shared-cache reclaim, so the probe reads no
+/// ([`ResetModes::reads_env`]), [`reset_onto`] for its own refusal, setup's `rebuild_owed_graph` only
+/// once a new rebuild is owed - and
+/// handed to the live-writer probe (`--derived` without `--force-live`, `--runs`, `--onto`, and
+/// setup's live-run refusal) and to `--build-cache`'s shared-cache reclaim, so the probe reads no
 /// configuration, environment or clock of its own and judges every signal at one instant under
 /// one scratch root.
 pub(super) struct ResetEnv {
@@ -371,7 +383,7 @@ fn reset_modes(args: &[String]) -> Result<ResetModes, Box<dyn std::error::Error>
                     "reset: expected --runs and/or --derived and/or --build-cache and/or \
                      --scratch-orphans (with an optional --force-live), got {other}: rigger \
                      reset --runs | rigger reset --derived [--force-live] | rigger reset \
-                     --build-cache | rigger reset --scratch-orphans"
+                     --build-cache | rigger reset --scratch-orphans | {ONTO_USAGE}"
                 )
                 .into())
             }
@@ -793,7 +805,7 @@ fn refuse_derived_reset_if_live(
 pub(super) enum DriversOf {
     /// This clone's alone: what the caller writes is this clone's own, as its `graph.db` is.
     ThisClone,
-    /// Every clone's: what the caller deletes from or rewrites is the record itself.
+    /// Every clone's: what the caller deletes from, rewrites or moves is the record itself.
     EveryClone,
 }
 
@@ -802,8 +814,9 @@ pub(super) enum DriversOf {
 /// applies, failing with the text `refusal` words for the reasons joined with "; ": the refusal
 /// of the new rebuild of `graph.db` `rigger setup` pays (`pay_owed_rebuild`, spec 124), which
 /// another clone's driver on the record does not hold back, and of its
-/// delete of the derived events and its indexes of the log, which one does. A live run with no
-/// driver at work holds back neither
+/// delete of the derived events and its indexes of the log and the move of the record onto a server
+/// ([`reset_onto`]), which one does. A live run with no
+/// driver at work holds back none of them
 /// ([`refuse_derived_reset_if_live`] refuses on one too). IMPURE (a lock probe,
 /// a store read, marker reads, an optional registry read) so the decision composition itself stays
 /// pure and unit-tested without any of the three. When nothing is live it returns the step lock
@@ -811,7 +824,7 @@ pub(super) enum DriversOf {
 ///
 /// The registry directory, the marker root and the instant are INJECTED through `env` (mirrors
 /// [`dash_resolve_attach`]'s existing DI shape) rather than read ambiently in here: each
-/// composition root (`cmd_reset`, and setup's `rebuild_owed_graph`) resolves them once
+/// composition root (`cmd_reset`, `reset_onto` and setup's `rebuild_owed_graph`) resolves them once
 /// ([`ResetEnv::resolve`], the marker root fail-closed), exactly as every other
 /// ambient-environment read in this crate is pushed to a caller rather than repeated inside a
 /// callee. A `None` registry directory (a homeless environment) degrades to zero registrations -
@@ -848,7 +861,7 @@ pub(super) fn refuse_if_live(
 
 /// The three facts [`live_writer_reasons`] composes, gathered once so every consumer reads the
 /// same liveness: the refusals of `reset --derived` ([`refuse_derived_reset_if_live`]) and of
-/// `rigger setup` ([`refuse_if_live`]), and `reset --runs`'s dead-driver test, which both its close
+/// `rigger setup` and `reset --onto` ([`refuse_if_live`]), and `reset --runs`'s dead-driver test, which both its close
 /// ([`close_landed_units`]) and its episode move ([`episode_move_refusal`]) pass on.
 struct LiveWriterFacts {
     step_lock_held: bool,

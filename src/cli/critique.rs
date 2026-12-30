@@ -27,12 +27,12 @@ const COMMAND: &str = "rigger critique";
 /// The stage a critique spawn is recorded under.
 const CRITIQUE_STAGE: &str = "critique";
 
-/// The critique's own store: the project's namespace plus `-critique`, so a critique's spawn
-/// request and result land on a stream of their own and never on the run stream `rigger run`'s
-/// conductor folds. Every critique read and write goes through it - the one place that
-/// spells the suffix.
+/// The critique's own store: the namespace of the project's critiques
+/// ([`Namespaced::critiques_of`]), so a critique's spawn request and result land on a stream of their
+/// own and never on the run stream `rigger run`'s conductor folds. Every critique read and write goes
+/// through it.
 pub(crate) fn critique_store<'a>(backend: &'a dyn EventStore, identity: &str) -> Namespaced<'a> {
-    Namespaced::new(backend, &format!("{identity}-critique"))
+    Namespaced::new(backend, &Namespaced::critiques_of(identity))
 }
 
 /// Which critique runs (`critique-<hash>`, [`review::is_critique_run`]) hold live scratch: the
@@ -203,7 +203,8 @@ pub(crate) fn cmd_critique(args: &[String]) -> Res {
 
     // The critique's store is the root's, made where absent, through the one writer resolver
     // ([`store_to_write_with`]): the root check above keeps the critique at the root.
-    let (loc, selection) = store_to_write_with(&site, parsed.store, parsed.conn.as_deref())?;
+    let (loc, selection) =
+        store_to_write_with(&site, parsed.store, parsed.conn.as_deref(), IfMoved::Refuse)?;
     if selection.is_sqlite() {
         migrate_identity_at(&loc, None)?;
     }

@@ -52,6 +52,16 @@ pub enum ExpectedRevision {
 }
 
 impl ExpectedRevision {
+    /// The expectation of an append pinned to `last`: the stream still ends there, or, at
+    /// [`NO_STREAM`], still does not exist.
+    pub fn after(last: Revision) -> Self {
+        if last == NO_STREAM {
+            ExpectedRevision::NoStream
+        } else {
+            ExpectedRevision::Exact(last)
+        }
+    }
+
     /// Whether this expectation admits an append to a stream whose last revision is `last`
     /// ([`NO_STREAM`] for a stream that does not exist) - the one reading of an expectation every
     /// backend checks before it writes.
@@ -109,10 +119,10 @@ pub struct GroupHead {
     pub meta: BTreeMap<String, String>,
 }
 
-/// Event is a single immutable fact. Callers populate the input fields; the store
-/// stamps `recorded_at`, `position`, and `revision` on append (and `stream` to the
-/// target stream). `valid_from` is the bi-temporal valid-time - when the fact
-/// became true - and defaults to the append time unless the caller sets it.
+/// Event is a single immutable fact. Callers populate the input fields; the store stamps
+/// `recorded_at` (a record copied from another store keeps its own), `position`, and `revision` on
+/// append (and `stream` to the target stream). `valid_from` is the bi-temporal valid-time - when the
+/// fact became true - and defaults to the append time unless the caller sets it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Event {
     pub id: String,
@@ -123,7 +133,7 @@ pub struct Event {
     pub meta: BTreeMap<String, String>,
     /// When the fact became true (caller-supplied; defaults to the append time).
     pub valid_from: SystemTime,
-    /// When the store ingested it (store-stamped).
+    /// When the store recorded it (store-stamped, and kept by a copy to another store).
     pub recorded_at: SystemTime,
     pub position: Position,
     pub revision: Revision,

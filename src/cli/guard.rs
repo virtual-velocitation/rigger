@@ -683,7 +683,7 @@ fn cmd_hook_stop_failure(args: &[String]) -> Res {
         .into());
     }
 
-    let (loc, selection) = require_store_dir()?;
+    let (loc, selection) = require_store_dir(IfMoved::Leave)?;
     refresh_registry_entry(&loc, &selection);
     let stamp = handed_stamp();
     let run_id = over_the_run_store_at(&loc, &selection, |store| {
@@ -718,7 +718,8 @@ fn cmd_hook_tell() -> Res {
 }
 
 /// What the session whose tool call the payload on stdin describes is to be told, recorded as told
-/// ([`rigger::run_store::tell`]). Nothing for a call a helper of the agent makes (`agent_id`), whose
+/// ([`rigger::run_store::tell`]), so a file whose record moved, which could not keep that, is refused
+/// ([`IfMoved::Refuse`]). Nothing for a call a helper of the agent makes (`agent_id`), whose
 /// words would reach the helper alone, outside a spawn, in a run started from no spec, and for a
 /// spawn with no session at work ([`rigger::progress_store::at_work`]).
 ///
@@ -734,7 +735,7 @@ fn what_is_due() -> Result<Vec<Due>, Box<dyn std::error::Error>> {
     if spawn.is_empty() || !payload["agent_id"].is_null() {
         return Ok(Vec::new());
     }
-    let (loc, selection) = require_store_dir()?;
+    let (loc, selection) = require_store_dir(IfMoved::Refuse)?;
     over_the_run_store_at(&loc, &selection, |store| {
         let started = runscope::read::read_current_run_typed(
             store,
@@ -898,7 +899,7 @@ fn hold_the_stop(
             "",
         ),
     };
-    let (loc, selection) = require_store_dir()?;
+    let (loc, selection) = require_store_dir(IfMoved::Leave)?;
     refresh_registry_entry(&loc, &selection);
     let stamp = handed_stamp();
     let run_id = over_the_run_store_at(&loc, &selection, |store| {

@@ -57,8 +57,9 @@ std::cfg_select! {
     }
 }
 
-// The one spelling of who may read the output file: on a unix, its owner alone (mode `0600`, set
-// as the file is made); every other OS gives the file the access its directory grants.
+// The one spelling of who may read a file made by [`owner_only_file`]: on a unix, its owner alone
+// (mode `0600`, set as the file is made); every other OS gives the file the access its directory
+// grants.
 std::cfg_select! {
     unix => {
         fn owner_only(options: &mut OpenOptions) {
@@ -95,9 +96,9 @@ std::cfg_select! {
     }
 }
 
-/// The output file at `path`, made or emptied, readable by its owner alone where the OS says so
-/// ([`owner_only`]).
-fn output_file(path: &Path) -> io::Result<File> {
+/// The file at `path`, made or emptied, readable by its owner alone where the OS says so
+/// ([`owner_only`]): the output of a detached child, or any other file that may hold a credential.
+pub fn owner_only_file(path: &Path) -> io::Result<File> {
     let mut options = OpenOptions::new();
     options.write(true).create(true).truncate(true);
     owner_only(&mut options);
@@ -121,7 +122,7 @@ where
     K: AsRef<OsStr>,
     V: AsRef<OsStr>,
 {
-    let out = output_file(output)?;
+    let out = owner_only_file(output)?;
     let err = out.try_clone()?;
     let mut cmd = crate::subprocess::command(program);
     cmd.args(args)
