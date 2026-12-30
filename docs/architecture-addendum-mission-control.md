@@ -337,11 +337,44 @@ never perceptibly late. A frame of the map at full extent stays under 8 ms of co
                                                id, as its graph describes it now: where it is
                                                defined, its group and concepts, the code's comment,
                                                what it uses, what uses it and the tests that refer
-                                               to it, each list at most 50 entries with its total,
-                                               and how many decisions and findings name it; that the
-                                               graph holds no such part or withholds it; or why it
-                                               could not be read. Asked for only while the
+                                               to it, each list at most 50 entries with its total;
+                                               that the graph holds no such part or withholds it; or
+                                               why it could not be read. Asked for only while the
                                                Knowledge view shows that part
+   GET /api/console/part/records?id=&shown=
+                                        --->  the decisions, lessons and findings that name that
+                                               part, then those that name a place inside it or the
+                                               file it is defined in, each group newest first, each
+                                               record as the memory gives it, a HISTORICAL one with
+                                               the reason `rigger peers` gives: how many there are
+                                               and the first of them, 50 past the `shown` the page
+                                               has; or why the records could not be read. Asked for
+                                               only while the Knowledge view shows that part
+   GET /api/console/memory?historical=&kind=&run=&outside=&unrecorded=&part=&no_part=&shown=
+                                        --->  the project's decisions, lessons and findings that
+                                               `rigger peers` marks LIVE in the dash's own folder,
+                                               and with `historical` those it marks HISTORICAL too,
+                                               each of these with its reason, newest first, each
+                                               with its kind, id, summary, when it was recorded and
+                                               its run; kept to a kind, to a run, to those recorded
+                                               outside one or whose run is not recorded, and to
+                                               those that name a path or a place inside it, or no
+                                               place; a hundred more than the `shown` the page has;
+                                               beside how many fit of how many, how many are in
+                                               force and how many historical, and the runs they
+                                               name; or why they could not be read. Asked for only
+                                               while the Knowledge view shows the memory, and again
+                                               10 s after each answer
+   GET /api/console/memory/record?id=   --->  every record of that memory with that id, newest
+                                               first, each whole: who recorded it, why it is
+                                               HISTORICAL, the steps to its latest replacement and
+                                               the other decisions that replaced it, what it
+                                               replaced, and each place it names with where that
+                                               stands in the code now: another record, a part the
+                                               graph holds, a file or folder it holds none for,
+                                               gone, or why it cannot be told; or why the records
+                                               could not be read. Asked for only while the
+                                               Knowledge view shows that record
    GET /api/console/transcript?spawn=   --->  the spawn's recorded turns (paged by index)
    GET /api/graph?payload=map           --->  the whole graph for the map (entities, kinds,
                                                files, typed edges, communities, concepts,
@@ -519,8 +552,27 @@ to its address, `#/map/<id>`; the way back from there finds the reading and the 
 left. The tab says how many tests are left out, and with the tests shown each group says how many it
 has beside its parts. A list longer than a hundred says how many of how many it shows. The code is
 as it is today wherever the time slider stands. Where the graph is not built or cannot be read the
-tab says why, and where the worktree cannot be compared with it, that the code is withheld. Of this
-section the tab draws those groups and those words alone today.
+tab says why, and where the worktree cannot be compared with it, that the code is withheld.
+
+Above the groups the tab leads to the project's memory, at `#/map/memory`: the decisions, lessons and
+findings that `rigger peers` marks LIVE in the folder the dashboard was started in, newest first, each
+with its kind, its id, its summary, when it was recorded in the reader's own zone, and its run, or that
+it was recorded outside a run or that its run is not recorded. The historical records are shown beside
+them when they are asked for, each with the reason `rigger peers` gives. The list narrows by kind, by
+run (a run, recorded outside a run, or run not recorded) and by part of the code (a path keeps the
+records that name it or a place inside it; about no particular part keeps those that name none), and
+says how many records fit of how many it would show unnarrowed. It shows a hundred and gives more when
+asked, saying how many of how many. The address holds the choices, so a link or a reload shows the same
+list: after `#/map/memory`, `historical`; `decision`, `lesson` or `finding`; `run/<id>`, the id escaped
+whole, `outside-a-run` or `run-not-recorded`; and last `no-part` or `part/<path>`. A record made while
+the list is shown appears by itself: at once where the stream tells the page of it, and within about ten
+seconds where it does not, as for one made outside this folder's run.
+
+Every address under `#/map/memory` is the memory's, whatever id a part has, and an id leads to
+`#/map/memory/record/<id>`, the record's own. It is the memory as it is today wherever the time slider
+stands. With no record it says that nothing is learned yet, with none in force how many are historical,
+with none that fits that none does, and it says why where it could not be read. Of this section the tab
+draws those groups, that memory and those words alone today.
 
 #### 6.5 Plan
 
@@ -639,8 +691,8 @@ line the editor shows under the conversation and the line the console shows are 
 The scrubber's range is the run's console events; its marks are verdicts (red reject, green
 approve), integrations (accent, taller) and the plan approval, each with a tooltip; its ticks
 are wall-clock hours. Dragging scrubs; the play button replays from the cursor at five events
-per second; space toggles play; the arrow keys step one event; `LIVE` shows at the head with
-the head time and position, and a replay position shows how far before live it is. The URL
+per second; space toggles play, but on a focused button, which it presses; the arrow keys step one
+event; `LIVE` shows at the head with the head time and position, and a replay position shows how far before live it is. The URL
 carries the view, the selection and the position (`#/court/u90c2/2?at=3146150`), so a moment
 is shareable; a part of the code opens at `#/map/` and its id. The command palette
 (`Ctrl/Cmd-K`) jumps to a view, a unit's courtroom, an agent or a round, to live, or to a

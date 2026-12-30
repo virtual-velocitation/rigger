@@ -261,38 +261,12 @@ view("brief", function (page) {
 
   // What asks the address `url` gives when asked, or nothing when it gives "": the answer goes to
   // `draw`, why there is none to `sayWhy`, and a 404 to `none`. One request is under way at most
-  // and one waits, so a burst of events is one more request and an older answer never overwrites a
-  // newer one.
+  // and one waits (page.asker's askAfter).
   function asker(url, draw, sayWhy, none) {
-    var asking = false;
-    var again = false;
-    return function ask() {
-      if (asking) {
-        again = true;
-        return;
-      }
-      var target = url();
-      if (!target) return;
-      asking = true;
-      fetch(target)
-        .then(function (r) {
-          if (r.ok) return r.json().then(draw);
-          if (r.status === 404) return r.text().then(none);
-          return r.text().then(function (why) {
-            throw new Error(why);
-          });
-        })
-        .catch(function (err) {
-          sayWhy(err.message);
-        })
-        .then(function () {
-          asking = false;
-          if (again) {
-            again = false;
-            ask();
-          }
-        });
-    };
+    return page.asker(url, draw, function (err) {
+      if (err.status === 404) none(err.message);
+      else sayWhy(err.message);
+    }).askAfter;
   }
 
   function setOutTexts(setOut) {

@@ -7,18 +7,20 @@ use std::cmp::Reverse;
 use std::collections::{HashMap, HashSet};
 
 use serde::de::DeserializeOwned;
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 
 use crate::contextgraph;
 use crate::contextgraph::query::referenced_id;
 use crate::eventstore::{self, Event, EventStore, Position};
 use crate::run::{
     self,
-    stamp::{clone_of, is_from},
+    stamp::{clone_of, is_from, riggers_own},
     META_RUN_ID,
 };
 use crate::spawn::{review_step_of, spawn_role, unit_of, META_SPAWN};
 use rigger_domain::{obligations, questions, telling};
+
+pub mod memory;
 
 /// A peer's decision, as the side-car surfaces it to an agent.
 #[derive(Clone, Debug, Deserialize)]
@@ -167,6 +169,7 @@ struct PeerKind {
     gather: fn(&mut Evidence, &Event),
     site: fn(&Event, &str) -> Option<contextgraph::EntitySite>,
     rank_into: fn(&Sidecar, &RankContext<'_>, &mut Vec<(Rank, RankedPeer)>),
+    remember: for<'a> fn(&Sidecar, &'a Event) -> Option<Remembered<'a>>,
 }
 
 impl PeerKind {
@@ -175,6 +178,7 @@ impl PeerKind {
             gather: Evidence::gather_kind::<T>,
             site: record_site::<T>,
             rank_into: Sidecar::rank_into::<T>,
+            remember: Sidecar::remember::<T>,
         }
     }
 }
@@ -239,9 +243,7 @@ impl Evidence {
 
     /// Gather the evidence `e` holds as a record of kind `T`. It counts only when it decodes as
     /// that kind's peer type ([`Peer::decode`]) and its own id is not empty: its position is then
-    /// its id's latest carrier, and, for a kind that supersedes ([`Peer::SUPERSEDES`]), it
-    /// supersedes the id its `supersedes` names when that is a string [`contextgraph::superseded`]
-    /// admits; any other value names nothing.
+    /// its id's latest carrier, and it supersedes the id it names, if any ([`supersedes`]).
     fn gather_kind<T: Peer>(&mut self, e: &Event) {
         let Some(record) = T::decode(e) else {
             return;
@@ -251,19 +253,11 @@ impl Evidence {
             return;
         }
         self.carriers.insert(id.to_string(), e.position);
-        if !T::SUPERSEDES {
-            return;
-        }
-        let payload: Option<serde_json::Value> = e.decode();
-        let Some(named) = payload.as_ref().and_then(|p| {
-            p.get("supersedes")?
-                .as_str()
-                .and_then(contextgraph::superseded)
-        }) else {
+        let Some(named) = supersedes::<T>(id, e) else {
             return;
         };
         self.superseders
-            .entry(named.to_string())
+            .entry(named)
             .or_default()
             .push((e.position, id.to_string()));
     }
@@ -275,14 +269,7 @@ impl Evidence {
     /// kind is labelled by its run ([`Peer::LABELLED_BY_RUN`], a finding) and it is an earlier run's
     /// ([`Self::of_an_earlier_run`]); LIVE otherwise.
     fn label<T: Peer>(&self, id: &str, record: &Event) -> Label {
-        let superseder = self
-            .superseders
-            .get(id)
-            .into_iter()
-            .flatten()
-            .filter(|(at, _)| *at > record.position)
-            .min_by_key(|(at, _)| *at);
-        if let Some((_, by)) = superseder {
+        if let Some(by) = self.superseder(id, record) {
             return Label::Historical(format!("superseded by {by}"));
         }
         if self
@@ -296,6 +283,20 @@ impl Evidence {
             return Label::Historical("recorded before this run".to_string());
         }
         Label::Live
+    }
+
+    /// The id of the earliest decision recorded after `record` that supersedes its id, `id`.
+    fn superseder(&self, id: &str, record: &Event) -> Option<&str> {
+        let (_, by) = self.superseders_after(id, record.position).next()?;
+        Some(by)
+    }
+
+    /// Every decision recorded after `at` that supersedes `id`, by its position and its own id, the
+    /// earliest first, as the read [`Self::gather`] took them from is.
+    fn superseders_after(&self, id: &str, at: Position) -> impl Iterator<Item = (Position, &str)> {
+        let named = self.superseders.get(id).into_iter().flatten();
+        let read = named.map(|(position, by)| (*position, by.as_str()));
+        read.filter(move |(position, _)| *position > at)
     }
 
     /// Whether `record`'s position is before the read's `RunStarted`; false when the read holds
@@ -314,6 +315,18 @@ impl Evidence {
     fn own_clone(&self) -> Option<(&str, &str)> {
         self.run_started.as_ref().and_then(clone_of)
     }
+}
+
+/// The id the record of kind `T` and id `id` that `e` holds supersedes: for a kind that supersedes
+/// ([`Peer::SUPERSEDES`]) and an `id` that is not empty, the one its `supersedes` names when that is a
+/// string [`contextgraph::superseded`] admits; any other value names nothing.
+fn supersedes<T: Peer>(id: &str, e: &Event) -> Option<String> {
+    if !T::SUPERSEDES || id.is_empty() {
+        return None;
+    }
+    let payload: serde_json::Value = e.decode()?;
+    let named = payload.get("supersedes")?.as_str();
+    named.and_then(contextgraph::superseded).map(str::to_string)
 }
 
 /// Whether `e` is ceremony: a decision recorded as review bookkeeping rather than as a ruling
@@ -403,8 +416,8 @@ fn files_named(scope: &HashSet<&str>, refs: &[String]) -> usize {
         .len()
 }
 
-/// One peer record of any kind, as [`Sidecar::ranked`] hands it back: what a reader needs to
-/// name it on one line and read the whole of it by id.
+/// One peer record of any kind, as [`Sidecar::ranked`] and [`Sidecar::memory`] hand it back: what a
+/// reader needs to name it on one line and read the whole of it by id.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct RankedPeer {
     /// Its kind's [`Peer::NOUN`].
@@ -416,6 +429,69 @@ pub struct RankedPeer {
     pub summary: String,
     /// What it reads as on the read's evidence ([`Label`]).
     pub label: Label,
+}
+
+/// One record of the project's memory (spec 304), as [`Sidecar::memory`] hands it back.
+#[derive(Clone, Debug)]
+pub struct Remembered<'a> {
+    pub peer: RankedPeer,
+    /// The places it names, as it writes them ([`Peer::LOCATIONS`]).
+    pub places: Vec<String>,
+    /// The decision [`Label`]'s first rule names, where that rule marks it.
+    pub replaced_by: Option<ReplacedBy>,
+    /// The id it supersedes ([`supersedes`]).
+    pub replaces: Option<String>,
+    /// The event that holds it, which says when it was recorded and, by its stamps, of which run.
+    pub event: &'a Event,
+}
+
+/// The decision that superseded a record, apart from the words of the record's [`Label`].
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct ReplacedBy {
+    pub id: String,
+    /// Whether the memory holds a record of that id: it holds no obligation, which may supersede one.
+    pub listed: bool,
+}
+
+/// The decisions that replaced a record, by their ids ([`Sidecar::replacements`]).
+#[derive(Debug, PartialEq, Eq)]
+pub struct Replacements {
+    /// The steps to its latest replacement, each the earliest decision recorded after the one before
+    /// it that supersedes that one.
+    pub steps: Vec<String>,
+    /// Every other decision recorded after it that supersedes it, once, the earliest first.
+    pub others: Vec<String>,
+}
+
+/// Who recorded a record; neither where nothing says ([`Remembered::recorder`]).
+#[derive(Debug, PartialEq, Eq, Serialize)]
+pub struct Recorder {
+    /// The reviewer a finding names.
+    pub reviewer: Option<String>,
+    /// The agent or the person who recorded it, where that is not the reviewer, or rigger.
+    pub by: Option<String>,
+}
+
+impl Remembered<'_> {
+    /// WHO RECORDED IT: the reviewer it names, beside the agent its stamps name
+    /// ([`questions::stamped_by`]) where that is another; else the name its body gives in `by`, else
+    /// that agent, else rigger for one of rigger's own ([`riggers_own`]).
+    pub fn recorder(&self) -> Recorder {
+        let stamped = questions::stamped_by(self.event);
+        let reviewer = Some(self.peer.by.as_str()).filter(|by| !by.is_empty());
+        let body: Option<serde_json::Value> = self.event.decode();
+        let named = body.as_ref().and_then(|body| body.get("by")?.as_str());
+        let by = match reviewer {
+            Some(reviewer) => stamped.filter(|agent| *agent != reviewer),
+            None => {
+                (named.filter(|by| !by.is_empty()).or(stamped)).or_else(|| riggers_own(self.event))
+            }
+        };
+        Recorder {
+            reviewer: reviewer.map(str::to_string),
+            by: by.map(str::to_string),
+        }
+    }
 }
 
 /// Where a record ranks in [`Sidecar::ranked`], best first: the derived order compares the
@@ -446,7 +522,8 @@ struct Rank {
 /// claim ([`Sidecar::read`]) - never a replay of the whole log from position 0, so
 /// a one-shot `rigger peers` or an MCP `rigger_peers` call costs the run and its carry-over, not
 /// the project's history. A caller that wants what peers recorded since reads again: each call
-/// sees every record committed before it.
+/// sees every record committed before it. The default holds no record, as over a project with no log.
+#[derive(Default)]
 pub struct Sidecar {
     seen: Vec<Event>,
     evidence: Evidence,
@@ -617,7 +694,7 @@ impl Sidecar {
             if !context.scope.is_empty() && named == 0 {
                 continue;
             }
-            let label = self.evidence.label::<T>((T::ID)(&record), e);
+            let peer = self.peer(&record, e);
             let own_clone = self.evidence.own_clone();
             let own = context.unit.is_some()
                 && e.meta.get(META_SPAWN).and_then(|s| unit_of(s)) == context.unit
@@ -625,20 +702,73 @@ impl Sidecar {
             let rank = Rank {
                 ceremony: is_ceremony(e) || (T::SIGN_OFF)(&record),
                 other_unit: !own,
-                historical: matches!(label, Label::Historical(_)),
+                historical: matches!(peer.label, Label::Historical(_)),
                 earlier_run: T::RANKED_BY_RUN && self.evidence.of_an_earlier_run(e),
                 files_named: Reverse(named),
                 at: Reverse(at),
             };
-            let peer = RankedPeer {
-                noun: T::NOUN,
-                id: (T::ID)(&record).to_string(),
-                by: (T::BY)(&record).to_string(),
-                summary: (T::SUMMARY)(&record).to_string(),
-                label,
-            };
             ranked.push((rank, peer));
         }
+    }
+
+    /// `record`, which `e` holds, as a reader names it, its [`Label`] on this read's evidence.
+    fn peer<T: Peer>(&self, record: &T, e: &Event) -> RankedPeer {
+        let id = (T::ID)(record);
+        RankedPeer {
+            noun: T::NOUN,
+            id: id.to_string(),
+            by: (T::BY)(record).to_string(),
+            summary: (T::SUMMARY)(record).to_string(),
+            label: self.evidence.label::<T>(id, e),
+        }
+    }
+
+    /// THE PROJECT'S MEMORY (spec 304): every decision, lesson and finding this read holds, the newest
+    /// first, each read as [`Self::ranked`] reads it.
+    pub fn memory(&self) -> Vec<Remembered<'_>> {
+        let read = |e| KINDS.iter().find_map(|kind| (kind.remember)(self, e));
+        let mut memory: Vec<Remembered> = self.seen.iter().rev().filter_map(read).collect();
+        let ids: HashSet<String> = memory.iter().map(|r| r.peer.id.clone()).collect();
+        for by in memory.iter_mut().filter_map(|r| r.replaced_by.as_mut()) {
+            by.listed = ids.contains(&by.id);
+        }
+        memory
+    }
+
+    /// The decisions that replaced `record`, obligations among them, on the evidence its [`Label`] reads.
+    pub fn replacements(&self, record: &Remembered<'_>) -> Replacements {
+        let first = (record.event.position, record.peer.id.as_str());
+        let after = |&(at, id): &(Position, &str)| self.evidence.superseders_after(id, at).next();
+        // Each step is recorded after the one before it, so the steps end.
+        let chain = std::iter::successors(after(&first), after);
+        let steps: Vec<String> = chain.map(|(_, by)| by.to_string()).collect();
+        let mut others: Vec<String> = Vec::new();
+        for (_, by) in self.evidence.superseders_after(first.1, first.0) {
+            if !steps.iter().chain(&others).any(|id| id == by) {
+                others.push(by.to_string());
+            }
+        }
+        Replacements { steps, others }
+    }
+
+    /// The record of kind `T` that `e` holds, for [`Self::memory`], which says whether what replaced it
+    /// is listed.
+    fn remember<'a, T: Peer>(&self, e: &'a Event) -> Option<Remembered<'a>> {
+        let record = T::decode(e)?;
+        let by = self.evidence.superseder((T::ID)(&record), e);
+        Some(Remembered {
+            peer: self.peer(&record, e),
+            places: (T::LOCATIONS)(&record)
+                .into_iter()
+                .map(String::from)
+                .collect(),
+            replaced_by: by.map(|id| ReplacedBy {
+                id: id.to_string(),
+                listed: false,
+            }),
+            replaces: supersedes::<T>((T::ID)(&record), e),
+            event: e,
+        })
     }
 }
 
@@ -1584,6 +1714,388 @@ mod tests {
             .into_iter()
             .map(|p| (p.noun, p.id, p.label))
             .collect()
+    }
+
+    /// THE MEMORY IS WHAT THE PEERS LIST (spec 304): over each log the labels are told on, the memory
+    /// holds each record the unscoped ranked list holds, read alike to its label, and no other,
+    /// newest first.
+    #[test]
+    fn the_memory_holds_what_the_ranked_list_holds_newest_first() {
+        use crate::test_support::{
+            earlier_run_log, restating_log, run_boundary_log, superseding_log,
+        };
+        for (case, log, holds) in [
+            ("superseding", superseding_log(), 23),
+            ("an earlier run", earlier_run_log(true), 6),
+            ("no run", earlier_run_log(false), 6),
+            ("restating", restating_log(), 15),
+            ("a run's boundary", run_boundary_log(), 6),
+        ] {
+            let store = Store::open(":memory:").unwrap();
+            store.append("run", ExpectedRevision::Any, &log).unwrap();
+            let sidecar = Sidecar::read(&store, "run").unwrap();
+            let memory = sidecar.memory();
+            let at: Vec<Position> = memory.iter().map(|r| r.event.position).collect();
+            assert!(at.is_sorted_by(|a, b| a > b), "{case}: {at:?}");
+            assert_eq!(at.len(), holds, "{case}");
+            let in_one_order = |peers: Vec<RankedPeer>| {
+                let mut read: Vec<String> = peers.iter().map(|p| format!("{p:?}")).collect();
+                read.sort();
+                read
+            };
+            let remembered = memory.into_iter().map(|r| r.peer).collect();
+            assert_eq!(
+                in_one_order(remembered),
+                in_one_order(sidecar.ranked(&[], None)),
+                "{case}"
+            );
+        }
+    }
+
+    /// WHAT THE MEMORY GIVES BESIDE THE PEER'S LINE (spec 304): the places a record names as it writes
+    /// them, a lesson's or a finding's file after what it is about; and, of a record a decision
+    /// superseded, that decision's id and whether a listed record carries it, which an obligation's
+    /// does not unless another record has the same id. A record historical for another reason, and
+    /// one in force, name no such decision.
+    #[test]
+    fn the_memory_gives_each_records_places_and_what_replaced_it() {
+        use contextgraph::{
+            TYPE_DECISION_MADE as DECISION, TYPE_LESSON_LEARNED as LESSON,
+            TYPE_REVIEW_FINDING as FINDING,
+        };
+        use serde_json::json;
+        let owed = json!({"owner": "op", "reason": "r", "closes": "c"});
+        let events = [
+            stamped(
+                DECISION,
+                json!({"id": "d-1", "summary": "one", "governs": ["src/a.rs:12", "src/b.rs::f"]}),
+                &[],
+            ),
+            stamped(
+                FINDING,
+                json!({"id": "f-1", "by": "lens", "summary": "two", "about": ["src/a.rs"],
+                       "file": "src/c.rs:3"}),
+                &[],
+            ),
+            stamped(
+                LESSON,
+                json!({"id": "l-1", "summary": "three", "file": "docs/x.md"}),
+                &[],
+            ),
+            stamped(DECISION, json!({"id": "d-2", "summary": "four"}), &[]),
+            stamped(
+                DECISION,
+                json!({"id": "d-3", "summary": "five", "supersedes": "d-1"}),
+                &[],
+            ),
+            stamped(
+                DECISION,
+                json!({"id": "o-1", "summary": "s", "supersedes": "f-1", "owed": owed}),
+                &[],
+            ),
+            stamped(
+                DECISION,
+                json!({"id": "o-2", "summary": "s", "supersedes": "l-1", "owed": owed}),
+                &[],
+            ),
+            stamped(LESSON, json!({"id": "o-2", "summary": "six"}), &[]),
+            stamped(DECISION, json!({"id": "d-2", "summary": "seven"}), &[]),
+        ];
+        let store = Store::open(":memory:").unwrap();
+        store.append("run", ExpectedRevision::Any, &events).unwrap();
+        let sidecar = Sidecar::read(&store, "run").unwrap();
+        let by = |id: &str, listed: bool| {
+            let id = id.to_string();
+            Some(ReplacedBy { id, listed })
+        };
+        let superseded = |id: &str| Label::Historical(format!("superseded by {id}"));
+        let restated = || Label::Historical("restated later".to_string());
+        // (the summary, the places, the label, what replaced it)
+        let expected: [(&str, &[&str], Label, Option<ReplacedBy>); 7] = [
+            ("seven", &[], Label::Live, None),
+            ("six", &[], Label::Live, None),
+            ("five", &[], Label::Live, None),
+            ("four", &[], restated(), None),
+            ("three", &["docs/x.md"], superseded("o-2"), by("o-2", true)),
+            (
+                "two",
+                &["src/a.rs", "src/c.rs:3"],
+                superseded("o-1"),
+                by("o-1", false),
+            ),
+            (
+                "one",
+                &["src/a.rs:12", "src/b.rs::f"],
+                superseded("d-3"),
+                by("d-3", true),
+            ),
+        ];
+        let memory = sidecar.memory();
+        let read: Vec<_> = (memory.iter())
+            .map(|r| {
+                let places: Vec<&str> = r.places.iter().map(String::as_str).collect();
+                (
+                    r.peer.summary.clone(),
+                    places,
+                    r.peer.label.clone(),
+                    r.replaced_by.clone(),
+                )
+            })
+            .collect();
+        let expected = expected
+            .map(|(summary, places, label, by)| (summary.to_string(), places.to_vec(), label, by));
+        assert_eq!(read, expected);
+    }
+
+    /// THE STEPS FROM A RECORD TO ITS LATEST REPLACEMENT (spec 304): each is the earliest decision
+    /// recorded after the one before it that supersedes that one's id, an obligation among them, so a
+    /// decision recorded before the one it names is no step and an id that comes round again ends. Every
+    /// decision beside the steps that supersedes the record's own id is told apart from them, once however
+    /// often it was recorded, and each decision says what it replaces.
+    #[test]
+    fn a_records_steps_lead_to_its_latest_replacement() {
+        use crate::test_support::decision;
+        use serde_json::json;
+        // (the id of a decision, what it supersedes, whether it is an obligation), oldest first
+        type Log = &'static [(&'static str, &'static str, bool)];
+        // of each listed record, oldest first: its steps, the others that supersede it
+        type Told = &'static [(&'static [&'static str], &'static [&'static str])];
+        let rows: [(&str, Log, Told); 9] = [
+            (
+                "a chain of three",
+                &[("a", "", false), ("b", "a", false), ("c", "b", false)],
+                &[(&["b", "c"], &[]), (&["c"], &[]), (&[], &[])],
+            ),
+            (
+                "several replacing one",
+                &[
+                    ("a", "", false),
+                    ("b", "a", false),
+                    ("c", "a", false),
+                    ("d", "b", false),
+                    ("e", "a", false),
+                ],
+                &[
+                    (&["b", "d"], &["c", "e"]),
+                    (&["d"], &[]),
+                    (&[], &[]),
+                    (&[], &[]),
+                    (&[], &[]),
+                ],
+            ),
+            (
+                "one that replaces it and its replacement",
+                &[
+                    ("a", "", false),
+                    ("b", "a", false),
+                    ("c", "b", false),
+                    ("c", "a", false),
+                ],
+                &[(&["b", "c"], &[]), (&["c"], &[]), (&[], &[]), (&[], &[])],
+            ),
+            (
+                "a replacement recorded twice",
+                &[("a", "", false), ("b", "a", false), ("b", "a", false)],
+                &[(&["b"], &[]), (&[], &[]), (&[], &[])],
+            ),
+            (
+                "one recorded before what it names",
+                &[("a", "", false), ("c", "b", false), ("b", "a", false)],
+                &[(&["b"], &[]), (&[], &[]), (&[], &[])],
+            ),
+            (
+                "an id restated between two",
+                &[
+                    ("a", "", false),
+                    ("b", "a", false),
+                    ("a", "", false),
+                    ("c", "a", false),
+                ],
+                &[(&["b"], &["c"]), (&[], &[]), (&["c"], &[]), (&[], &[])],
+            ),
+            (
+                "one that names itself",
+                &[("a", "", false), ("a", "a", false)],
+                &[(&["a"], &[]), (&[], &[])],
+            ),
+            (
+                "an id that comes round again",
+                &[("a", "", false), ("b", "a", false), ("a", "b", false)],
+                &[(&["b", "a"], &[]), (&["a"], &[]), (&[], &[])],
+            ),
+            (
+                "an obligation among them",
+                &[("a", "", false), ("o", "a", true), ("d", "o", false)],
+                &[(&["o", "d"], &[]), (&[], &[])],
+            ),
+        ];
+        for (case, log, told) in rows {
+            let event = |&(id, supersedes, owed): &(&str, &str, bool)| {
+                let mut body = json!({"id": id, "summary": "s", "supersedes": supersedes});
+                if owed {
+                    body["owed"] = json!({"owner": "op", "reason": "r", "closes": "c"});
+                }
+                decision(body)
+            };
+            let events: Vec<Event> = log.iter().map(event).collect();
+            let store = Store::open(":memory:").unwrap();
+            store.append("run", ExpectedRevision::Any, &events).unwrap();
+            let sidecar = Sidecar::read(&store, "run").unwrap();
+            let mut memory = sidecar.memory();
+            memory.reverse();
+            let listed = log.iter().filter(|(.., owed)| !owed);
+            let named: Vec<Option<&str>> = (listed)
+                .map(|&(_, supersedes, _)| Some(supersedes).filter(|id| !id.is_empty()))
+                .collect();
+            let replaces: Vec<Option<&str>> =
+                memory.iter().map(|r| r.replaces.as_deref()).collect();
+            assert_eq!(replaces, named, "{case}: what each replaces");
+            let read: Vec<Replacements> = memory.iter().map(|r| sidecar.replacements(r)).collect();
+            let strings = |ids: &[&str]| ids.iter().map(|id| id.to_string()).collect();
+            let want: Vec<Replacements> = (told.iter())
+                .map(|(steps, others)| Replacements {
+                    steps: strings(steps),
+                    others: strings(others),
+                })
+                .collect();
+            assert_eq!(read, want, "{case}");
+        }
+    }
+
+    /// ONLY A DECISION REPLACES (spec 304): what a lesson or a finding names in a `supersedes` of its
+    /// own is replaced by nothing, as the label reads it, and neither is what a decision of no id names.
+    #[test]
+    fn a_record_that_supersedes_nothing_replaces_nothing() {
+        use contextgraph::{
+            TYPE_DECISION_MADE as DECISION, TYPE_LESSON_LEARNED as LESSON,
+            TYPE_REVIEW_FINDING as FINDING,
+        };
+        use serde_json::json;
+        // (the kind, its id, what it says it supersedes, what it replaces)
+        for (kind, id, supersedes, replaces) in [
+            (DECISION, "r", json!("a"), Some("a")),
+            (DECISION, "", json!("a"), None),
+            (DECISION, "r", json!(["a"]), None),
+            (LESSON, "r", json!("a"), None),
+            (FINDING, "r", json!("a"), None),
+        ] {
+            let events = [
+                stamped(DECISION, json!({"id": "a", "summary": "s"}), &[]),
+                stamped(kind, json!({"id": id, "supersedes": supersedes}), &[]),
+            ];
+            let store = Store::open(":memory:").unwrap();
+            store.append("run", ExpectedRevision::Any, &events).unwrap();
+            let sidecar = Sidecar::read(&store, "run").unwrap();
+            let memory = sidecar.memory();
+            assert_eq!(memory[0].replaces.as_deref(), replaces, "{kind} {id:?}");
+            let steps = sidecar.replacements(&memory[1]).steps;
+            assert_eq!(steps.len(), replaces.iter().len(), "{kind} {id:?}");
+        }
+    }
+
+    /// WHO RECORDED A RECORD (spec 304): the reviewer a finding names, and beside it the agent its
+    /// stamps name where that is another; else the name the body gives, before the agent its stamps
+    /// name, the actor before the spawn's role; else rigger, of what rigger's own writers alone stamp;
+    /// and nobody where none of these stands, the orchestrator a stamp names never among them.
+    #[test]
+    fn a_record_says_who_recorded_it_in_one_order() {
+        use crate::eventstore::META_REPLAY_KEY;
+        use contextgraph::{
+            META_ACTOR, TYPE_DECISION_MADE as DECISION, TYPE_LESSON_LEARNED as LESSON,
+            TYPE_REVIEW_FINDING as FINDING,
+        };
+        use run::stamp::{META_CLONE, META_RIGGERS_OWN};
+        use serde_json::json;
+        type Stamps = &'static [(&'static str, &'static str)];
+        const SPAWN: Stamps = &[(META_SPAWN, "u1/lens:sdet#0~retry1")];
+        const BOTH: Stamps = &[
+            (META_ACTOR, "implementer"),
+            (META_SPAWN, "u1/lens:sdet#0"),
+            ("orchestrator", "console"),
+        ];
+        const OWN: Stamps = &[(META_CLONE, "/work/a"), (META_RIGGERS_OWN, "true")];
+        const KEYED: Stamps = &[(META_CLONE, "/work/a"), (META_REPLAY_KEY, "lesson:l-1")];
+        const TERMINAL: Stamps = &[(META_CLONE, "/work/a"), ("orchestrator", "console")];
+        // (the kinds, the name in the body, the stamps, the reviewer, who else recorded it)
+        type Row = (
+            &'static [&'static str],
+            Option<&'static str>,
+            Stamps,
+            Option<&'static str>,
+            Option<&'static str>,
+        );
+        let rows: [Row; 13] = [
+            (&[FINDING], Some("lens:sdet"), &[], Some("lens:sdet"), None),
+            (
+                &[FINDING],
+                Some("lens:sdet"),
+                SPAWN,
+                Some("lens:sdet"),
+                None,
+            ),
+            (&[FINDING], Some("me"), SPAWN, Some("me"), Some("lens:sdet")),
+            (&[FINDING], Some("me"), OWN, Some("me"), None),
+            (&[FINDING], Some(""), SPAWN, None, Some("lens:sdet")),
+            (
+                &[DECISION, LESSON],
+                Some("byran"),
+                SPAWN,
+                None,
+                Some("byran"),
+            ),
+            (&[DECISION, LESSON], Some("byran"), OWN, None, Some("byran")),
+            (
+                &[DECISION, LESSON],
+                Some(""),
+                SPAWN,
+                None,
+                Some("lens:sdet"),
+            ),
+            (
+                &[DECISION, LESSON, FINDING],
+                None,
+                BOTH,
+                None,
+                Some("implementer"),
+            ),
+            (
+                &[DECISION, LESSON, FINDING],
+                None,
+                OWN,
+                None,
+                Some("rigger"),
+            ),
+            (
+                &[DECISION, LESSON, FINDING],
+                None,
+                KEYED,
+                None,
+                Some("rigger"),
+            ),
+            (&[DECISION, LESSON, FINDING], None, TERMINAL, None, None),
+            (&[DECISION, LESSON, FINDING], None, &[], None, None),
+        ];
+        for (kinds, by, stamps, reviewer, other) in rows {
+            for kind in kinds {
+                let mut body = json!({"id": "r", "summary": "s"});
+                if let Some(by) = by {
+                    body["by"] = json!(by);
+                }
+                let store = Store::open(":memory:").unwrap();
+                let events = [stamped(kind, body, stamps)];
+                store.append("run", ExpectedRevision::Any, &events).unwrap();
+                let sidecar = Sidecar::read(&store, "run").unwrap();
+                let want = Recorder {
+                    reviewer: reviewer.map(str::to_string),
+                    by: other.map(str::to_string),
+                };
+                assert_eq!(
+                    sidecar.memory()[0].recorder(),
+                    want,
+                    "{kind} {by:?} {stamps:?}"
+                );
+            }
+        }
     }
 
     /// RESTATED BY A LATER RECORD (spec 145, rule (b)): a record reads `HISTORICAL: restated later`

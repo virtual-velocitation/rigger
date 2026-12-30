@@ -9,7 +9,7 @@
 use std::path::Path;
 
 use super::{META_RUN_ID, TYPE_RUN_STARTED};
-use crate::eventstore::Event;
+use crate::eventstore::{Event, META_REPLAY_KEY};
 
 /// The metadata key naming the clone a record's run was started from, by its full path.
 pub const META_CLONE: &str = "clone";
@@ -25,6 +25,9 @@ pub const META_ORCHESTRATOR: &str = "orchestrator";
 /// replay key ([`crate::eventstore::META_REPLAY_KEY`]) tells it from theirs: [`STAMPS`] say whose run a
 /// record is of, whoever made it.
 pub const META_RIGGERS_OWN: &str = "riggers_own";
+
+/// Who recorded what no agent or person did.
+pub const RIGGER: &str = "rigger";
 
 /// The variable an orchestrator names itself with, and the one its name is handed down in.
 pub const ORCHESTRATOR_ENV: &str = "RIGGER_ORCHESTRATOR";
@@ -136,6 +139,18 @@ pub fn clone_of(record: &Event) -> Option<(&str, &str)> {
 /// none, from before the stamps, when a record was every clone's own.
 pub fn is_from(record: &Event, clone: (&str, &str)) -> bool {
     clone_of(record).is_none_or(|made_by| made_by == clone)
+}
+
+/// Rigger, as who recorded `e`, a record that names nobody, where it carries what rigger's own writers
+/// alone stamp: a replay key ([`META_REPLAY_KEY`]), the mark of a record made with none
+/// ([`META_RIGGERS_OWN`]), or, from before every record of a run said whose it is ([`clone_of`]), the
+/// run id ([`META_RUN_ID`]).
+pub fn riggers_own(e: &Event) -> Option<&'static str> {
+    let carries = |key| e.meta.contains_key(key);
+    let riggers = carries(META_REPLAY_KEY)
+        || carries(META_RIGGERS_OWN)
+        || (carries(META_RUN_ID) && clone_of(e).is_none());
+    riggers.then_some(RIGGER)
 }
 
 /// `event` saying it is whose `record` is, under each of [`STAMPS`] `record` carries: how a process

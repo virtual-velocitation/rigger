@@ -225,6 +225,8 @@ fn run_tree_spine_crosses_the_http_state_boundary() {
             common::served::workflow_unread,
             common::served::words_unread,
             common::served::part_unread,
+            common::served::memory_unread,
+            common::served::places_unread,
             3,
             |_, _| "rigger-run".to_string(),
             "origin/main",

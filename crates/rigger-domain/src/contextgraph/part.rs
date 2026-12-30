@@ -5,18 +5,21 @@
 //! What a part uses and what uses it are one rule read both ways: a use is sure when the graph ties
 //! it to exactly one definition, however sure the edge is, and unsure when several fit it
 //! ([`crate::contextgraph::Referrer::ambiguous`]), as `rigger graph --lookup` marks it.
+//!
+//! [`standings`] says of the places a record names (spec 304) which open as such a part.
 
 use std::collections::{BTreeMap, BTreeSet};
 
 use serde::Serialize;
 
-use super::query::{card, concept_label, is_part, is_test, member_set, memory_rail, split_id};
+use super::query::{card, concept_label, file_named, is_part, is_test, member_set, split_id};
 use super::query::{ConceptRef, GOD_NODE_DEGREE_THRESHOLD};
 use super::{entity_site, ContextGraph, Error, Graph, Referrer, Tie, Use};
 use super::{KIND_CODE_ENTITY, KIND_CONCEPT, KIND_FILE};
 use crate::code_view::Tests;
 
-/// The most entries of any one list a part's page shows.
+/// The most entries of any one list a part's answer holds, and how many more of its records each
+/// request for them lists.
 pub const LISTED: usize = 50;
 
 /// A part is a hub when more other parts than this are sure to use it.
@@ -35,7 +38,7 @@ pub enum Found {
     },
 }
 
-/// A list cut to its first [`LISTED`] entries, and how many it held.
+/// A list cut to its first entries, and how many it held.
 #[derive(Debug, PartialEq, Eq, Serialize)]
 pub struct Listed<T> {
     pub total: usize,
@@ -43,10 +46,16 @@ pub struct Listed<T> {
 }
 
 impl<T> Listed<T> {
+    /// `items` cut to the first [`LISTED`].
     fn of(items: impl IntoIterator<Item = T>) -> Self {
+        Self::first(items, LISTED)
+    }
+
+    /// `items` cut to the first `most`.
+    pub fn first(items: impl IntoIterator<Item = T>, most: usize) -> Self {
         let mut shown: Vec<T> = items.into_iter().collect();
         let total = shown.len();
-        shown.truncate(LISTED);
+        shown.truncate(most);
         Listed { total, shown }
     }
 }
@@ -68,10 +77,6 @@ pub struct Part {
     pub group: Option<String>,
     pub concepts: Listed<ConceptRef>,
     pub comment: Comment,
-    /// The decisions and findings that name the part itself.
-    pub records: Records,
-    /// Those that name the file it is in; none for a file, and for a part in none.
-    pub file_records: Option<Records>,
     /// What it uses; none for a part that is neither a definition nor a file.
     pub uses: Option<Uses>,
     /// What uses it, counted on definitions alone.
@@ -93,13 +98,6 @@ pub enum Comment {
     /// ([`ContextGraph::doc`]), so it cannot tell whether there is one.
     Unread,
     None,
-}
-
-/// How many decisions and findings name one id.
-#[derive(Debug, PartialEq, Eq, Serialize)]
-pub struct Records {
-    pub decisions: usize,
-    pub findings: usize,
 }
 
 /// Another part a list names.
@@ -163,13 +161,12 @@ pub fn part(graph: &dyn ContextGraph, id: &str) -> Result<Found, Error> {
         true => graph.referrers(id, Tests::Include),
         false => Vec::new(),
     };
-    let (file_records, file_opens) = match site.file.as_deref().filter(|file| *file != id) {
+    let file_opens = match site.file.as_deref().filter(|file| *file != id) {
         Some(file) => {
             let near_file = graph.subgraph(&[file.to_string()], 1)?;
-            let opens = (near_file.nodes.iter()).any(|n| n.id == file && is_part(n));
-            (Some(Records::naming(&near_file, file)), opens)
+            (near_file.nodes.iter()).any(|n| n.id == file && is_part(n))
         }
-        None => (None, false),
+        None => false,
     };
     let comment = match graph.doc(node) {
         Some(text) => Comment::Carried { text },
@@ -191,8 +188,6 @@ pub fn part(graph: &dyn ContextGraph, id: &str) -> Result<Found, Error> {
         group: card.community,
         concepts: Listed::of(card.concepts),
         comment,
-        records: Records::naming(&near, id),
-        file_records,
         uses: (definition || is_file).then(|| uses(id, test, graph.uses(id))),
         used_by: definition.then(|| used_by(id, test, &referrers)),
         tests: (definition && !test).then(|| test_refs(&referrers)),
@@ -200,15 +195,56 @@ pub fn part(graph: &dyn ContextGraph, id: &str) -> Result<Found, Error> {
     })))
 }
 
-impl Records {
-    /// How many of `graph`'s decisions and findings name `id`.
-    fn naming(graph: &Graph, id: &str) -> Self {
-        let rail = memory_rail(graph, id);
-        Records {
-            decisions: rail.decisions.len(),
-            findings: rail.findings.len(),
+/// Where a place a record names stands in the code as it is today (spec 304).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[serde(tag = "stands", rename_all = "kebab-case")]
+pub enum Standing {
+    /// The graph holds it as a part, which its id opens.
+    Part,
+    /// The project's folder holds it, or holds the file it is in and the graph nothing of that file.
+    Unmapped,
+    Gone,
+    /// It cannot be told, for the reason `why`.
+    Untold {
+        why: String,
+    },
+}
+
+/// Where each of `ids` stands in the code `graph` describes; `in_project` says whether the project's
+/// folder holds a path. While the graph withholds its code only a part it still answers can be told.
+pub fn standings(
+    graph: &dyn ContextGraph,
+    ids: &[String],
+    in_project: impl Fn(&str) -> bool,
+) -> Result<Vec<Standing>, Error> {
+    let parts_of = |ids: &[String]| -> Result<BTreeSet<String>, Error> {
+        let near = graph.subgraph(ids, 0)?;
+        let parts = near.nodes.into_iter().filter(is_part);
+        Ok(parts.map(|n| n.id).collect())
+    };
+    let parts = parts_of(ids)?;
+    let label = graph.stamp_label();
+    let file = |id: &str| file_named(id).unwrap_or(id).to_string();
+    let files = match label.compared.withholds_code() {
+        true => BTreeSet::new(),
+        false => parts_of(&ids.iter().map(|id| file(id)).collect::<Vec<_>>())?,
+    };
+    let standing = |id: &String| {
+        if parts.contains(id) {
+            return Standing::Part;
         }
-    }
+        if label.compared.withholds_code() {
+            return Standing::Untold {
+                why: label.to_string(),
+            };
+        }
+        let file = file(id);
+        match in_project(id) || (!files.contains(&file) && in_project(&file)) {
+            true => Standing::Unmapped,
+            false => Standing::Gone,
+        }
+    };
+    Ok(ids.iter().map(standing).collect())
 }
 
 /// What the part `id` uses: the test mentions of a part that is not test code, a test twin's, are
@@ -296,8 +332,8 @@ mod tests {
     use crate::composed::tests::{honest, Grouped, LangMarked, Lines};
     use crate::composed::{Composed, DocReader, Indexed};
     use crate::contextgraph::{
-        Graph, KIND_DECISION, KIND_DESIGN_DOC, KIND_FINDING, KIND_LESSON, KIND_RATIONALE,
-        REL_ABOUT, REL_GOVERNS, REL_SPECIFIES, TIER_EXTRACTED,
+        Graph, KIND_DECISION, KIND_DESIGN_DOC, KIND_RATIONALE, REL_GOVERNS, REL_SPECIFIES,
+        TIER_EXTRACTED,
     };
     use crate::resolve::tests::{call, code, def, qualified_call, stamp, tagged};
     use crate::test_support::{edge, plain};
@@ -456,30 +492,13 @@ mod tests {
         }
     }
 
-    /// One decision, one finding and one lesson naming `src/a.rs::run`, two decisions and one
-    /// finding naming `src/a.rs`, and a decision governing a path the tree does not hold.
+    /// A decision governing `src/a.rs::run`, and one governing a path the tree does not hold.
     fn records() -> Indexed {
-        let kinds = [
-            ("dec-1", KIND_DECISION),
-            ("dec-2", KIND_DECISION),
-            ("dec-3", KIND_DECISION),
-            ("f1", KIND_FINDING),
-            ("f2", KIND_FINDING),
-            ("l1", KIND_LESSON),
-        ];
-        let names = [
-            ("dec-1", "src/a.rs::run", REL_GOVERNS),
-            ("f1", "src/a.rs::run", REL_ABOUT),
-            ("l1", "src/a.rs::run", REL_ABOUT),
-            ("dec-2", "src/a.rs", REL_GOVERNS),
-            ("dec-3", "src/a.rs", REL_GOVERNS),
-            ("f2", "src/a.rs", REL_ABOUT),
-            ("dec-3", "docs/gone.md", REL_GOVERNS),
-        ];
+        let governs = [("dec-1", "src/a.rs::run"), ("dec-2", "docs/gone.md")];
         let graph = Graph {
-            nodes: kinds.map(|(id, kind)| plain(id, kind)).to_vec(),
-            edges: names
-                .map(|(from, to, rel)| edge(from, to, rel, TIER_EXTRACTED))
+            nodes: governs.map(|(id, _)| plain(id, KIND_DECISION)).to_vec(),
+            edges: governs
+                .map(|(from, to)| edge(from, to, REL_GOVERNS, TIER_EXTRACTED))
                 .to_vec(),
         };
         Indexed::new(graph, Vec::new())
@@ -487,6 +506,11 @@ mod tests {
 
     /// What the graph of `view`, compared with its worktree as `compared` says, answers of `id`.
     fn read(view: &Grouped, compared: Compared, id: &str) -> Found {
+        asked(view, compared, |graph| part(graph, id).unwrap())
+    }
+
+    /// What `ask` answers from the graph of `view`, compared with its worktree as `compared` says.
+    fn asked<T>(view: &Grouped, compared: Compared, ask: impl FnOnce(&dyn ContextGraph) -> T) -> T {
         let lines = Lines(vec![
             ("src/a.rs", (1, 1), "//! The runner."),
             ("src/a.rs", (3, 3), "/// Runs."),
@@ -502,7 +526,7 @@ mod tests {
         };
         let records = records();
         let near = Composed::near(&records, view, filter, honest(compared), Some(docs)).unwrap();
-        part(&near, id).unwrap()
+        ask(&near)
     }
 
     /// The part `id` of the tree of [`files`], read from a worktree that matches it.
@@ -546,18 +570,10 @@ mod tests {
         }
     }
 
-    fn records_of(decisions: usize, findings: usize) -> Records {
-        Records {
-            decisions,
-            findings,
-        }
-    }
-
     /// The whole of one part: GIVEN `src/a.rs::run`, THEN its page has its name, kind, place,
     /// group, concept and comment, what it uses once each and itself never, the sure told from
-    /// the unsure and the undefined, its users less the tests and less itself, every test that
-    /// refers to it with each place it does, and the records naming it apart from those naming its file, the lesson in
-    /// neither.
+    /// the unsure and the undefined, its users less the tests and less itself, and every test that
+    /// refers to it with each place it does.
     #[test]
     fn a_definition_opens_with_all_the_graph_gives_of_it() {
         let test_ref = |test: &str, at: &str| TestRef {
@@ -580,8 +596,6 @@ mod tests {
             comment: Comment::Carried {
                 text: "rust: /// Runs.".into(),
             },
-            records: records_of(1, 1),
-            file_records: Some(records_of(2, 1)),
             uses: Some(Uses {
                 sure: parts(&[
                     ("src/a.rs::helper", "function"),
@@ -830,8 +844,8 @@ mod tests {
     }
 
     /// A file opens with what it holds, test code last, its own uses, those outside every
-    /// definition, and its own comment and records, which are given once; its users and tests are
-    /// its definitions' to count. A test file is test code.
+    /// definition, and its own comment; its users and tests are its definitions' to count. A test
+    /// file is test code.
     #[test]
     fn a_file_opens_with_what_it_holds_and_uses() {
         let file = opened("src/a.rs");
@@ -846,8 +860,6 @@ mod tests {
                 text: "rust: //! The runner.".into()
             }
         );
-        assert_eq!(file.records, records_of(2, 1));
-        assert_eq!(file.file_records, None);
         assert_eq!(
             file.uses.unwrap(),
             Uses {
@@ -899,8 +911,6 @@ mod tests {
             group: None,
             concepts: list(vec![]),
             comment: Comment::None,
-            records: records_of(0, 0),
-            file_records: None,
             uses: None,
             used_by: None,
             tests: None,
@@ -993,5 +1003,77 @@ mod tests {
             let got = read(&tree(files()), Compared::Uncomparable, id);
             assert_eq!(got, want, "{id}: not compared");
         }
+    }
+
+    /// WHERE A PLACE STANDS IN THE CODE (spec 304): a part the graph holds is one, whatever its kind;
+    /// what it holds none for is unmapped where the project's folder holds it, or holds the file it is
+    /// in and the graph holds nothing of that file, and gone elsewhere, a definition or a section of a
+    /// file the graph reads among those. Nothing asked is nothing answered.
+    #[test]
+    fn a_place_is_a_part_or_unmapped_or_gone() {
+        use Standing::{Gone, Part, Unmapped};
+        let folder = [
+            "src",
+            "src/a.rs",
+            "docs/d.md",
+            "Cargo.toml",
+            "page.html",
+            "Makefile",
+        ];
+        let rows = [
+            ("src/a.rs", Part),
+            ("src/a.rs::run", Part),
+            ("src/a.rs::tests::checks", Part),
+            ("docs/d.md", Part),
+            ("docs/d.md#why", Part),
+            ("concept/1/0", Part),
+            ("dec-1", Part),
+            ("page.html#L7", Part),
+            ("src", Unmapped),
+            ("Cargo.toml", Unmapped),
+            ("Cargo.toml::dependencies", Unmapped),
+            ("Makefile::all", Unmapped),
+            ("page.html", Unmapped),
+            ("page.html#L9", Unmapped),
+            ("src/a.rs::Nope", Gone),
+            ("src/a.rs::%draw", Gone),
+            ("docs/d.md#old", Gone),
+            ("docs/gone.md", Gone),
+            ("src/gone.rs", Gone),
+            ("src/gone.rs::f", Gone),
+            ("runner.rs:9", Gone),
+            ("a remark", Gone),
+        ];
+        let ids: Vec<String> = rows.iter().map(|(id, _)| id.to_string()).collect();
+        let stand = |ids: &[String]| {
+            let in_project = |place: &str| folder.contains(&place);
+            asked(&tree(files()), Compared::Overlaid(0), |graph| {
+                standings(graph, ids, in_project).unwrap()
+            })
+        };
+        let read: Vec<(&str, Standing)> = ids.iter().map(String::as_str).zip(stand(&ids)).collect();
+        assert_eq!(read, rows);
+        assert_eq!(stand(&[]), []);
+    }
+
+    /// While the graph withholds its code, where a place stands cannot be told, for the reason its label
+    /// gives, whether it is withheld, in the project's folder or in neither; a part that is no code is
+    /// still one.
+    #[test]
+    fn a_place_cannot_be_told_while_the_code_is_withheld() {
+        let untold = || Standing::Untold {
+            why: "describes t; W cannot be compared; 1 withheld".into(),
+        };
+        let rows = [
+            ("src/a.rs::run", untold()),
+            ("dec-1", Standing::Part),
+            ("src", untold()),
+            ("src/gone.rs", untold()),
+        ];
+        let ids = rows.each_ref().map(|(id, _)| id.to_string());
+        let read = asked(&tree(files()), Compared::Uncomparable, |graph| {
+            standings(graph, &ids, |place| place == "src").unwrap()
+        });
+        assert_eq!(read, rows.map(|(_, standing)| standing));
     }
 }

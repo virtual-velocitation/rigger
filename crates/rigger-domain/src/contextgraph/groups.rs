@@ -10,6 +10,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use serde::Serialize;
 
+use super::part::Listed;
 use super::query::{
     bucket_label_index, fold_buckets, is_part, is_test, memory_rail, most_linked_first, node_label,
     whole_graph_lens_key, Buckets, Lens,
@@ -27,10 +28,9 @@ pub struct Cut<T> {
 }
 
 impl<T> Cut<T> {
-    fn of(mut rows: Vec<T>) -> Self {
-        let total = rows.len();
-        rows.truncate(LISTED);
-        Cut { total, rows }
+    fn of(rows: Vec<T>) -> Self {
+        let Listed { total, shown } = Listed::first(rows, LISTED);
+        Cut { total, rows: shown }
     }
 }
 

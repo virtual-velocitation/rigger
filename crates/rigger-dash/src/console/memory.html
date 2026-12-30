@@ -1,0 +1,293 @@
+      <style>
+      /* The project's memory (spec 304), over the shared table of records. */
+      #memory a,#memoryMore{color:var(--accent)}
+      #memory p{margin:0 0 8px;overflow-wrap:anywhere}
+      #memoryNarrow{display:flex;flex-wrap:wrap;align-items:center;gap:8px 14px;margin:12px 0}
+      #memoryNarrow label{display:flex;flex-wrap:wrap;align-items:center;gap:6px;max-width:100%;font-size:12.5px;color:var(--ink2)}
+      #memoryNarrow select,#memoryNarrow input{max-width:100%;padding:5px 8px;font:inherit;font-size:13px;color:var(--ink);background:var(--surface);border:1px solid var(--line2);border-radius:8px}
+      #memoryRun{width:20em}
+      #memoryNarrow input{width:24em}
+      #memoryNarrow select:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+      #memoryNarrow [aria-pressed="true"]{background:var(--accent-soft);color:var(--ink)}
+      #memoryMore{margin-top:12px;padding:0}
+      </style>
+      <div id="memory" hidden>
+        <a id="memoryBack" href="#/map">Back to the groups</a>
+        <p class="hint" id="memoryToday" hidden>As of today: the time slider does not move the memory.</p>
+        <div id="memoryNarrow" role="group" aria-label="Narrow the memory">
+          <label>Kind <select id="memoryKind"></select></label>
+          <label>Run <select id="memoryRun"></select></label>
+          <label>Part of the code <input type="text" id="memoryPart" placeholder="a path, such as src or src/a.rs"></label>
+          <button type="button" class="themebtn" id="memoryNoPart">About no particular part</button>
+          <button type="button" class="themebtn" id="memoryHistorical"></button>
+        </div>
+        <p class="hint" id="memoryCount" role="status" hidden></p>
+        <div id="memoryRead"></div>
+        <button type="button" id="memoryMore" hidden>Show more records</button>
+      </div>
+      <script>
+view("map", function (page) {
+  "use strict";
+
+  // THE PROJECT'S MEMORY (spec 304), in the place of the groups: its records, newest first, as the
+  // server reads them from the log, narrows them, counts them and cuts the list. It answers every
+  // address that begins with `memory` but a record's own, `memory/record/<id>`.
+  var AGAIN_MS = 10000;
+  var KINDS = ["decision", "lesson", "finding"];
+  var OUTSIDE = "outside-a-run";
+  var UNRECORDED = "run-not-recorded";
+  var NO_PART = "no-part";
+
+  var kind = document.getElementById("memoryKind");
+  var run = document.getElementById("memoryRun");
+  var part = document.getElementById("memoryPart");
+  var noPart = document.getElementById("memoryNoPart");
+  var historical = document.getElementById("memoryHistorical");
+  var counted = document.getElementById("memoryCount");
+  var place = document.getElementById("memoryRead");
+  var more = document.getElementById("memoryMore");
+
+  // The choices the address made when the list was last shown, and what they ask, null until then.
+  // `shown` is how many rows stood when the owner last asked for more, and `standing` how many stand.
+  var made = null;
+  var target = null;
+  var shown = 0;
+  var standing = 0;
+  // The answer that is drawn, as text; the runs the memory's records name; and what the choice of a run
+  // holds, as text.
+  var drawn = "";
+  var runs = [];
+  var held = "";
+  var links = page.links();
+  page.links().lead(document.getElementById("memoryBack"), []);
+
+  function here() {
+    var named = page.selection();
+    return named[0] === "memory" && !(named[1] === "record" && named.length > 2);
+  }
+
+  // WHAT THE LIST IS NARROWED TO, which the address alone holds: each choice as its own words there,
+  // after `memory`, "" where it is not made.
+  //   historical                                       the historical records are listed too
+  //   decision, lesson or finding                      the kind
+  //   run/<its id>, outside-a-run or run-not-recorded  the run, its id escaped whole, since it may hold
+  //                                                    a slash
+  //   no-part or part/<path>                           the part of the code, the path last, since it
+  //                                                    holds slashes
+  // Any other word is passed over.
+  function choices() {
+    var words = page.selection().slice(1);
+    var found = { historical: "", kind: "", run: "", part: "" };
+    for (var at = 0; at < words.length; at++) {
+      var word = words[at];
+      if (word === "historical") found.historical = word;
+      else if (KINDS.indexOf(word) !== -1) found.kind = word;
+      else if (word === OUTSIDE || word === UNRECORDED) found.run = word;
+      else if (word === NO_PART) found.part = word;
+      else if (word === "run" && words[at + 1]) found.run = runWords(page.decoded(words[++at]));
+      else if (word === "part") {
+        found.part = partWords(words.slice(at + 1).join("/"));
+        break;
+      }
+    }
+    return found;
+  }
+
+  function runWords(id) {
+    return "run/" + encodeURIComponent(id);
+  }
+
+  function partWords(path) {
+    return path && "part/" + path;
+  }
+
+  // The path or the escaped id a choice names.
+  function after(choice) {
+    return choice.slice(choice.indexOf("/") + 1);
+  }
+
+  // Go to the address of the choices it makes, with `changed` in the place of its own.
+  function choose(changed) {
+    var next = Object.assign(choices(), changed);
+    var words = [next.historical, next.kind, next.run, next.part].filter(Boolean);
+    location.hash = page.address(["memory"].concat(words));
+  }
+
+  // What the choices made ask of the server.
+  function asks() {
+    var says = [];
+    if (made.historical) says.push("historical=yes");
+    if (made.kind) says.push("kind=" + made.kind);
+    if (made.run === OUTSIDE) says.push("outside=yes");
+    else if (made.run === UNRECORDED) says.push("unrecorded=yes");
+    else if (made.run) says.push("run=" + after(made.run));
+    if (made.part === NO_PART) says.push("no_part=yes");
+    else if (made.part) says.push("part=" + encodeURIComponent(after(made.part)));
+    return says.join("&");
+  }
+
+  // The view is shown, or its address changed.
+  function open() {
+    document.getElementById("memory").hidden = !here();
+    if (here()) {
+      made = choices();
+      if (asks() !== target) {
+        target = asks();
+        shown = 0;
+        mark();
+        say("Reading the memory.");
+      }
+    }
+    return list.ask();
+  }
+
+  // The list is asked for while it is shown, and again after each answer: a record made outside this
+  // clone's run is told to no page. One that comes in while it is asked for is asked for once more:
+  // what is being read may be from before it.
+  var list = page.asker(
+    function () {
+      if (!here()) return "";
+      var says = [target, shown ? "shown=" + shown : ""].filter(Boolean).join("&");
+      return "/api/console/memory" + (says && "?" + says);
+    },
+    draw,
+    function (err) {
+      say("The memory could not be read: " + err.message);
+    },
+    AGAIN_MS
+  );
+
+  // Only `words` stand in the place of the list.
+  function say(words) {
+    drawn = "";
+    counted.hidden = true;
+    more.hidden = true;
+    place.replaceChildren(hint(words));
+  }
+
+  function hint(words) {
+    return page.textEl("p", "hint", words);
+  }
+
+  // An answer that says what stands redraws nothing, so a reader keeps the place and the focus.
+  function draw(answer) {
+    var text = JSON.stringify(answer);
+    if (text === drawn) return;
+    drawn = text;
+    runs = answer.runs;
+    offer();
+    links.renew();
+    place.replaceChildren.apply(place, listed(answer));
+    standing = answer.records.length;
+    counted.textContent = countWords(answer);
+    counted.hidden = answer.of === 0;
+    more.hidden = standing === answer.fit;
+  }
+
+  function countWords(answer) {
+    var words = made.historical ? "Records that fit, in force or historical: " : "Records in force that fit: ";
+    words += answer.fit + " of " + answer.of + ".";
+    if (answer.records.length === answer.fit) return words;
+    return words + " The newest " + answer.records.length + " of the " + answer.fit + " are shown.";
+  }
+
+  // The records, or the words that say why there are none.
+  function listed(answer) {
+    if (!answer.in_force && !answer.historical) {
+      return [hint("nothing learned yet; this fills as work is done")];
+    }
+    var said = [];
+    if (!answer.in_force) {
+      var are = answer.historical === 1 ? " is" : " are";
+      said.push(hint("No record is in force: " + answer.historical + are + " historical."));
+    }
+    if (answer.records.length) {
+      var about = "The records in force" + (made.historical ? " and historical" : "") + ", newest first";
+      said.push(page.recordsTable(about, answer.records, links));
+    } else if (answer.of) {
+      said.push(hint("No record fits what the list is narrowed to."));
+    }
+    return said;
+  }
+
+  // The controls say what the address asks for.
+  function mark() {
+    historical.textContent = made.historical ? "Leave historical records out" : "Show historical records";
+    kind.value = made.kind;
+    noPart.setAttribute("aria-pressed", String(made.part === NO_PART));
+    part.value = made.part === NO_PART ? "" : after(made.part);
+    offer();
+  }
+
+  // The choice of a run: any, the two readings of none, each of `runs`, and the one the address names
+  // where that is none of these. It is drawn anew only where it changed, so an open choice stands.
+  function offer() {
+    var offered = [["", "Any run"]].concat(
+      [[OUTSIDE, "outside"], [UNRECORDED, "not-recorded"]].map(function (none) {
+        return [none[0], page.runText({ kind: none[1] })];
+      }),
+      runs.map(function (id) {
+        return [runWords(id), id];
+      })
+    );
+    var named = offered.some(function (choice) {
+      return choice[0] === made.run;
+    });
+    if (!named) offered.push([made.run, page.decoded(after(made.run))]);
+    if (JSON.stringify(offered) !== held) fill(run, offered);
+    held = JSON.stringify(offered);
+    run.value = made.run;
+  }
+
+  // `select` offers `offered`, each its value and its words.
+  function fill(select, offered) {
+    select.replaceChildren.apply(
+      select,
+      offered.map(function (choice) {
+        var option = page.textEl("option", "", choice[1]);
+        option.value = choice[0];
+        return option;
+      })
+    );
+  }
+
+  // The present is shown whatever moment the slider is at.
+  function moment() {
+    document.getElementById("memoryToday").hidden = page.position().live;
+  }
+
+  fill(
+    kind,
+    [["", "Any kind"]].concat(
+      KINDS.map(function (noun) {
+        return [noun, noun];
+      })
+    )
+  );
+  kind.addEventListener("change", function () {
+    choose({ kind: kind.value });
+  });
+  run.addEventListener("change", function () {
+    choose({ run: run.value });
+  });
+  part.addEventListener("change", function () {
+    choose({ part: partWords(part.value.trim()) });
+  });
+  noPart.addEventListener("click", function () {
+    choose({ part: choices().part === NO_PART ? "" : NO_PART });
+  });
+  historical.addEventListener("click", function () {
+    choose({ historical: choices().historical ? "" : "historical" });
+  });
+  more.addEventListener("click", function () {
+    shown = standing;
+    list.ask();
+  });
+  [moment, open].forEach(function (act) {
+    page.onShown(act);
+    page.onSelected(act);
+  });
+  page.onMoved(moment);
+  page.onRecorded(["DecisionMade", "LessonLearned", "ReviewFinding"], list.askAfter);
+});
+      </script>

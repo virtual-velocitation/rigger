@@ -1,0 +1,172 @@
+      <style>
+      /* A record of the project's memory on its own page (spec 304), over the shared list. */
+      #record a{color:var(--accent)}
+      #record h2{font-size:15px;font-weight:600;margin:12px 0 8px;overflow-wrap:anywhere}
+      #record p{margin:0 0 8px;overflow-wrap:anywhere}
+      #record .whole{white-space:pre-wrap}
+      #record .runs{table-layout:fixed;margin-bottom:12px}
+      #record th{width:13em}
+      #record ol,#record ul{margin:0;padding-left:1.4em}
+      #recordRead>div+div{margin-top:28px}
+      @media (max-width:600px){#record th{width:8em}}
+      </style>
+      <div id="record" hidden>
+        <a id="recordBack" href="#/map/memory">Back to the memory</a>
+        <p class="hint" id="recordToday" hidden>As of today: the time slider does not move the memory.</p>
+        <div id="recordRead"></div>
+      </div>
+      <script>
+view("map", function (page) {
+  "use strict";
+
+  var textEl = page.textEl;
+
+  // A RECORD OF THE PROJECT'S MEMORY (spec 304), at `memory/record/<its id>`, in the place of the groups:
+  // every record that carries the id, as the server reads them from the log. It is asked for when the
+  // view is shown and when another record is opened, by no timer. `shown` is the id whose answer
+  // stands, or is awaited, in the place, null while no record is open; `asked` counts the requests, so
+  // an older answer is dropped. `links` are the links drawn.
+  var shown = null;
+  var asked = 0;
+  var links = page.links();
+  var lead = page.leadToRecord(links);
+  page.links().lead(document.getElementById("recordBack"), ["memory"]);
+
+  function open() {
+    var named = page.selection();
+    var here = named[0] === "memory" && named[1] === "record" && named.length > 2;
+    var id = here ? named.slice(2).join("/") : null;
+    var mine = ++asked;
+    document.getElementById("record").hidden = !here;
+    if (id !== shown) {
+      shown = id;
+      put([hint("Reading this record.")]);
+    }
+    if (!here) return;
+    // What stands is drawn anew by the latest answer alone.
+    function latest(draw) {
+      return function (given) {
+        if (mine !== asked) return;
+        links.renew();
+        put(draw(given));
+      };
+    }
+    return page.askJson("/api/console/memory/record?id=" + encodeURIComponent(id)).then(
+      latest(drawing),
+      latest(function (err) {
+        return [hint("This record could not be read: " + err.message)];
+      })
+    );
+  }
+
+  function put(drawn) {
+    var place = document.getElementById("recordRead");
+    place.replaceChildren.apply(place, drawn);
+  }
+
+  function hint(words) {
+    return textEl("p", "hint", words);
+  }
+
+  function drawing(answer) {
+    var records = answer.records;
+    if (!records.length) {
+      var none = shown ? "the memory holds none with the id " + shown : "it gives no id";
+      return [hint("This address names no record: " + none + ".")];
+    }
+    var drawn = [textEl("h2", "mono", page.idText(shown))];
+    if (records.length > 1) {
+      drawn.push(hint(records.length + " records carry this id, the newest first."));
+    }
+    return drawn.concat(records.map(whole));
+  }
+
+  function whole(record) {
+    var drawn = textEl("div", "", "");
+    drawn.appendChild(textEl("p", "whole", page.summaryText(record.summary)));
+    drawn.appendChild(facts(record));
+    unrecorded(record).forEach(function (words) {
+      drawn.appendChild(hint(words));
+    });
+    return drawn;
+  }
+
+  function facts(record) {
+    var table = textEl("table", "runs", "");
+    table.setAttribute("aria-label", "What is recorded of it");
+    var body = table.appendChild(document.createElement("tbody"));
+    function fact(name, parts) {
+      var tr = body.appendChild(document.createElement("tr"));
+      tr.appendChild(textEl("th", "", name)).setAttribute("scope", "row");
+      tr.appendChild(page.cell(parts));
+    }
+    fact("Kind", [record.kind]);
+    fact("Recorded", [page.whenText(record.at)]);
+    fact("Run", [page.runText(record.run)]);
+    if (record.reviewer !== null) fact("Reviewer", [record.reviewer]);
+    if (record.by !== null) fact("Recorded by", [record.by]);
+    fact("Standing", [record.mark ? page.markOf(record.mark, lead) : "in force"]);
+    if (record.steps.length) {
+      fact("Steps to its latest replacement", [listOf("ol", record.steps, another)]);
+    }
+    if (record.others.length) fact("Also replaced by", [listOf("ul", record.others, another)]);
+    if (record.replaces !== null) fact("Replaces", another(record.replaces));
+    fact("Places it names", [record.places.length ? listOf("ul", record.places, place) : "none"]);
+    return table;
+  }
+
+  // What rigger does not record of a record, in the words the spec has for it.
+  function unrecorded(record) {
+    var none = record.reviewer === null && record.by === null;
+    return [
+      none && "who recorded it: not recorded",
+      "which agents were given this: not recorded",
+      record.kind === "decision" &&
+        "whether this is about the system or a note of its run: not recorded",
+    ].filter(Boolean);
+  }
+
+  // A list of `items`, each drawn by `draw` as its parts.
+  function listOf(tag, items, draw) {
+    var list = document.createElement(tag);
+    items.forEach(function (item) {
+      var li = list.appendChild(document.createElement("li"));
+      draw(item).forEach(function (part) {
+        li.appendChild(part);
+      });
+    });
+    return list;
+  }
+
+  // Another record, which its id leads to where the memory holds it.
+  function another(record) {
+    if (record.listed) return [lead(record.id, textEl("a", "mono", record.id))];
+    return [textEl("span", "mono", record.id), textEl("span", "hint", " (outside the memory)")];
+  }
+
+  // A place it names, which leads to the record or the part it is, or says why it leads nowhere.
+  function place(place) {
+    if (place.code === null) return [lead(place.id, textEl("a", "mono", place.named))];
+    if (place.code.stands === "part") {
+      return [links.lead(textEl("a", "mono", place.named), [place.id])];
+    }
+    var why = {
+      unmapped: "the map holds no part for this",
+      gone: "not in the code today",
+      untold: "whether the code holds this cannot be told: " + place.code.why,
+    }[place.code.stands];
+    return [textEl("span", "mono", place.named), textEl("span", "hint", ": " + why)];
+  }
+
+  // The present is shown whatever moment the slider is at.
+  function moment() {
+    document.getElementById("recordToday").hidden = page.position().live;
+  }
+
+  [moment, open].forEach(function (act) {
+    page.onShown(act);
+    page.onSelected(act);
+  });
+  page.onMoved(moment);
+});
+      </script>

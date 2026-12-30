@@ -1,0 +1,100 @@
+      <style>
+      /* The records of the open part (spec 304), over the shared table of records. */
+      #partRecords h3{font-size:13px;font-weight:600;margin:20px 0 4px}
+      #partRecords p{margin:0 0 4px;overflow-wrap:anywhere}
+      #partRecordsMore{padding:0;margin-top:8px;color:var(--accent)}
+      </style>
+      <div id="partRecords" hidden>
+        <h3>What has been recorded about it</h3>
+        <p class="hint" id="partRecordsToday" hidden>As of today: the time slider does not move these records.</p>
+        <div id="partRecordsRead"></div>
+        <button type="button" id="partRecordsMore" hidden>Show more records</button>
+      </div>
+      <script>
+view("map", function (page) {
+  "use strict";
+
+  var textEl = page.textEl;
+  var more = document.getElementById("partRecordsMore");
+
+  // THE RECORDS OF THE OPEN PART (spec 304), beneath the part, whether or not the part itself can be
+  // read. They are asked for as the part is: when the view is shown and when another part is opened, by
+  // no timer. `part` is the part whose records stand or are awaited, `standing` how many of them the
+  // last request said it had, so what is asked for again is as long as it was, and `drawn` how many
+  // stand; `asked` counts the requests, so an older answer is dropped.
+  var part = "";
+  var standing = 0;
+  var drawn = 0;
+  var asked = 0;
+  var links = page.links();
+
+  function open() {
+    var id = page.openPart();
+    document.getElementById("partRecords").hidden = id === "";
+    if (id !== part) {
+      part = id;
+      standing = 0;
+      put([hint("Reading the records of this part.")]);
+    }
+    return ask();
+  }
+
+  function ask() {
+    var mine = ++asked;
+    if (part === "") return;
+    var url = "/api/console/part/records?id=" + encodeURIComponent(part) + "&shown=" + standing;
+    // What stands is drawn anew by the latest answer alone.
+    function latest(draw) {
+      return function (given) {
+        if (mine === asked) draw(given);
+      };
+    }
+    return page.askJson(url).then(
+      latest(draw),
+      latest(function (err) {
+        put([hint("The records of this part could not be read: " + err.message)]);
+      })
+    );
+  }
+
+  // `stands` in the place of the records, with nothing more to ask for.
+  function put(stands) {
+    var place = document.getElementById("partRecordsRead");
+    place.replaceChildren.apply(place, stands);
+    more.hidden = true;
+  }
+
+  function hint(words) {
+    return textEl("p", "hint", words);
+  }
+
+  function draw(answer) {
+    links.renew();
+    drawn = answer.shown.length;
+    var stands = [hint(counted(answer.total))];
+    if (drawn > 0) stands.push(page.recordsTable("The records of this part", answer.shown, links));
+    put(stands);
+    more.hidden = drawn === answer.total;
+  }
+
+  function counted(total) {
+    if (total === 0) return "no record names this part";
+    return total + " record" + (total === 1 ? "" : "s") + "." + page.cutText(drawn, total);
+  }
+
+  // The present is shown whatever moment the slider is at.
+  function moment() {
+    document.getElementById("partRecordsToday").hidden = page.position().live;
+  }
+
+  more.addEventListener("click", function () {
+    standing = drawn;
+    ask();
+  });
+  [moment, open].forEach(function (act) {
+    page.onShown(act);
+    page.onSelected(act);
+  });
+  page.onMoved(moment);
+});
+      </script>

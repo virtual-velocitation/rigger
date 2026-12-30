@@ -122,6 +122,8 @@ where
             common::served::workflow_unread,
             common::served::words_unread,
             common::served::part_unread,
+            common::served::memory_unread,
+            common::served::places_unread,
             3,
             run_branch,
             "origin/main",

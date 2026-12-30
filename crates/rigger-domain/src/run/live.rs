@@ -20,8 +20,8 @@ pub fn run_of_each(events: &[Event]) -> impl Iterator<Item = Option<String>> + '
 }
 
 /// The run `record` says it is of: `Some(None)` for one that names its clone and no run, and `None`
-/// for one that says neither.
-pub(super) fn said_run(record: &Event) -> Option<Option<&str>> {
+/// for one that says neither, which is never read here from where it stands ([`run_of_each`] does).
+pub fn said_run(record: &Event) -> Option<Option<&str>> {
     match record.meta.get(META_RUN_ID) {
         Some(run) if !run.is_empty() => Some(Some(run)),
         _ => record.meta.contains_key(META_CLONE).then_some(None),

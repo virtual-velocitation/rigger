@@ -9,12 +9,10 @@
 use crate::common;
 use crate::console_page::{dash_over, drive_page, json_at};
 
-use common::cli::{emit, init_event_log, run_rigger_ok, temp_project};
+use common::cli::{run_rigger_ok, temp_project};
 use common::fixtures::{git_commit_all, git_out, write_files};
 use common::served::{body_of, get_raw_reading_part, header_value, http_probe, split_response};
-use rigger::contextgraph::part::{
-    Comment, Found, Listed, Part, PartRef, Records, TestRef, UsedBy, Uses,
-};
+use rigger::contextgraph::part::{Comment, Found, Listed, Part, PartRef, TestRef, UsedBy, Uses};
 use rigger::contextgraph::query::ConceptRef;
 use rigger::contextgraph::REFERRER_LABELS;
 use serde_json::{json, Value};
@@ -116,7 +114,7 @@ fn part_at(served: &str, id: &str) -> Value {
     json_at(served, &about(id))
 }
 
-/// GIVEN a project whose code was built into a graph beside its records, WHEN the built dash is
+/// GIVEN a project whose code was built into a graph, WHEN the built dash is
 /// asked for a part by its id, THEN it answers all the graph gives of it, and tells an id the graph
 /// holds nothing for from a part whose code it withholds.
 #[cfg(feature = "symbols")]
@@ -124,23 +122,6 @@ fn part_at(served: &str, id: &str) -> Value {
 fn the_built_dash_answers_a_part_by_its_id() {
     let project = a_crate();
     let root = project.path();
-    init_event_log(root);
-    for (type_, record) in [
-        (
-            "DecisionMade",
-            r#"{"id":"d1","summary":"draw","governs":["src/lib.rs::draw_all"]}"#,
-        ),
-        (
-            "DecisionMade",
-            r#"{"id":"d2","summary":"file","governs":["src/lib.rs"]}"#,
-        ),
-        (
-            "ReviewFinding",
-            r#"{"id":"f1","summary":"slow","about":["src/lib.rs"]}"#,
-        ),
-    ] {
-        emit(root, type_, record);
-    }
     run_rigger_ok(root, &["graph", "build"]);
     let state = tempfile::tempdir().unwrap();
     let (_dash, served) = dash_over(root, state.path());
@@ -162,8 +143,6 @@ fn the_built_dash_answers_a_part_by_its_id() {
             "read": "carried",
             "text": "Draws a canvas.\n\nIt uses <b>every</b> helper.",
         },
-        "records": {"decisions": 1, "findings": 0},
-        "file_records": {"decisions": 1, "findings": 1},
         "uses": {
             "sure": list(&[
                 part("src/lib.rs::Canvas", "type"),
@@ -614,13 +593,6 @@ fn part_ref(id: &str, kind: &str, test: bool) -> PartRef {
     }
 }
 
-fn records(decisions: usize, findings: usize) -> Records {
-    Records {
-        decisions,
-        findings,
-    }
-}
-
 /// The function `src/a.rs::run`, of which the graph holds nothing but its place.
 fn a_function() -> Part {
     Part {
@@ -634,8 +606,6 @@ fn a_function() -> Part {
         group: None,
         concepts: list(vec![]),
         comment: Comment::None,
-        records: records(0, 0),
-        file_records: Some(records(0, 0)),
         uses: Some(Uses {
             sure: list(vec![]),
             unsure: list(vec![]),
@@ -672,9 +642,8 @@ fn over_a_part(drive: &str) -> String {
 }
 
 /// WHAT A PERSON READS OF A PART, for each answer: its name, a hub and test code marked beside it; its
-/// kind, place, group and concepts and how many decisions and findings concern it; the code's comment,
-/// named as that, or that nobody has said what it is for; what it holds, what it uses and what uses
-/// it apart, the unsure of each listed under the name the code gives and marked, and a name leading
+/// kind, place, group and concepts; the code's comment, named as that, or that nobody has said what it
+/// is for; what it holds, what it uses and what uses it apart, the unsure of each listed under the name the code gives and marked, and a name leading
 /// nowhere; the tests that refer to it with where each does; a list cut short with how many of how many;
 /// and, of an address that names no part, of one withheld and of a read that failed, just that. Text
 /// that holds markup shows as text.
@@ -699,8 +668,6 @@ fn a_person_reads_all_the_graph_gives_of_a_part() {
         comment: Comment::Carried {
             text: "Runs <b>it</b>.\n\nTwice.".to_string(),
         },
-        records: records(1, 0),
-        file_records: Some(records(2, 3)),
         uses: Some(Uses {
             sure: list(vec![part_ref("src/a.rs::helper", "function", false)]),
             unsure: names(&["draw", "T<'a>::new"]),
@@ -735,8 +702,6 @@ fn a_person_reads_all_the_graph_gives_of_a_part() {
         file: Some("src/a.rs::run".to_string()),
         file_opens: false,
         line: None,
-        records: records(1, 1),
-        file_records: None,
         used_by: None,
         tests: None,
         holds: Some(list(vec![
@@ -751,7 +716,6 @@ fn a_person_reads_all_the_graph_gives_of_a_part() {
         file: None,
         file_opens: false,
         line: None,
-        file_records: None,
         uses: None,
         used_by: None,
         tests: None,
@@ -776,24 +740,19 @@ fn a_person_reads_all_the_graph_gives_of_a_part() {
         ..a_function()
     };
     let part = |part: Part| json!(Found::Part(Box::new(part)));
-    let facts = |kind: &str, defined: &str, group: &str, concepts: &str, d: &str, f: &str| {
+    let facts = |kind: &str, defined: &str, group: &str, concepts: &str| {
         json!([
             ["Kind", kind],
             ["Defined in", defined],
             ["Group", group],
-            ["Concepts", concepts],
-            ["Decisions", d],
-            ["Findings", f]
+            ["Concepts", concepts]
         ])
     };
     let unsaid = "nobody has said what this is for: not recorded";
     let none = "No part for sure.";
     let no_test = "No test for sure.";
     let (kinds, uses) = (["Part", "Kind"], ["Name in the code", "Use"]);
-    let plain = |concepts: &str| {
-        let both = "0 about it, 0 about its file";
-        facts("function", "src/a.rs, line 4", "none", concepts, both, both)
-    };
+    let plain = |concepts: &str| facts("function", "src/a.rs, line 4", "none", concepts);
     // (what is read, the answer, what stands in the part's place)
     let cases = [
         (
@@ -806,8 +765,6 @@ fn a_person_reads_all_the_graph_gives_of_a_part() {
                     "src/a.rs, line 4",
                     "the <i>runners</i>",
                     "running, <i>x</i>",
-                    "1 about it, 2 about its file",
-                    "0 about it, 3 about its file",
                 ),
                 "The code's own comment",
                 "Runs <b>it</b>.\n\nTwice.",
@@ -861,7 +818,7 @@ fn a_person_reads_all_the_graph_gives_of_a_part() {
             part(file),
             json!([
                 "src/a.rs",
-                facts("file", "src/a.rs::run", "none", "none", "1 about it", "1 about it"),
+                facts("file", "src/a.rs::run", "none", "none"),
                 unsaid,
                 "What is defined in it",
                 "2 parts.",
@@ -879,7 +836,7 @@ fn a_person_reads_all_the_graph_gives_of_a_part() {
             part(concept_page),
             json!([
                 "running",
-                facts("concept", "not recorded", "none", "none", "0 about it", "0 about it"),
+                facts("concept", "not recorded", "none", "none"),
                 unsaid,
                 "What it is made of",
                 "1 part.",
