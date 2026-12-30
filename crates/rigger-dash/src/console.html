@@ -1523,8 +1523,8 @@ __CONSOLE_VIEWS__    <aside class="dock" id="dock" aria-label="What needs you no
     document.getElementById("saveCancel").textContent = leave;
   }
 
-  // Tell the owner of `file`, just made of `of` and `holds` what it says, which they may now accept
-  // under `name`.
+  // Tell the owner of `file`, just made of `of`, that it holds what `holds` says. They may now accept
+  // it under `name`.
   function offerFile(file, of, holds, name) {
     saySaving(
       [

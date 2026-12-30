@@ -3,7 +3,8 @@
 //! cannot save whole and to hold up no other request while it makes the file; and the file's own
 //! script is run under node, over the stand-in browser of `console_page` with nothing there to
 //! answer it, for what a person who opens it reads. The served page is run there too, for how its
-//! owner asks for the file, what they are told of it first and what they are given.
+//! owner asks for that file or for the one of the project's understanding (spec 306), what they are
+//! told of it first and what they are given.
 
 use crate::common;
 use crate::console_page::{
