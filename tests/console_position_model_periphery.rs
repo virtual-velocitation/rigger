@@ -282,3 +282,30 @@ fn a_moment_named_where_none_is_recorded_says_so() {
     let claim = "a moment named where none is recorded says so";
     drive_page("#/plan?at=3", "UTC", true, &drive, claim);
 }
+
+/// THE LAST MOMENT IS THE RUN'S LAST NOW, not the one the page opened at: once the stream brings
+/// moment 6, an address naming it is of a moment the run has, and one naming 7 is past it. What is
+/// said is of the address that stands, so one unknown view's name takes the place of another's.
+#[test]
+fn an_address_is_judged_against_the_moment_the_stream_last_brought() {
+    let drive = format!(
+        r##"{SHOWS}
+        await settle();
+        const go = async function(address){{ location.hash = address; await settle(); }};
+        await go("#/plan?at=6");
+        shows([null, {past}], "plan", "event 5/5 . replay", "#/plan?at=5", "before moment 6 is recorded");
+        push("UnitStarted"); await settle();
+        await go("#/plan?at=6");
+        shows([null, null], "plan", "event 6/6 . replay", "#/plan?at=6", "the moment the stream brought");
+        await go("#/plan?at=7");
+        shows([null, "The address named moment 7, past the last; moment 6 is shown."], "plan",
+          "event 6/6 . replay", "#/plan?at=6", "one past it");
+        await go("#/nowhere"); await go('#/no"where');
+        shows([{quoted}, null], "plan", "LIVE . event 6/6", '#/no"where', "another unknown name");
+        "##,
+        past = past_last(6),
+        quoted = no_view("no\"where"),
+    );
+    let claim = "an address is judged against the moment the stream last brought";
+    drive_page("#/plan", "UTC", true, &drive, claim);
+}
