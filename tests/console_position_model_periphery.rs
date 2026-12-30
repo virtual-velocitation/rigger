@@ -14,8 +14,11 @@
 use crate::common;
 use crate::console_page::{dash_over, drive_page, json_at, over_the_core_at};
 
-use common::cli::{run_rigger_ok, seed_run_events, start_run, temp_store_project};
-use common::served::{assert_console_body_carries, get_raw, open_stream, read_frame};
+use common::cli::{
+    rigger_file, run_rigger_ok, seed_run_events, start_run, temp_project, temp_store_project,
+};
+use common::served::read_frame;
+use common::served::{assert_console_body_carries, body_of, get_raw, http_probe, open_stream};
 use common::served::{assert_served_console_page_carries, served_console_body, split_response};
 use rigger::run::TYPE_RUN_STARTED;
 use serde_json::{json, Value};
@@ -451,6 +454,16 @@ fn the_header_names_the_run_rigger_status_prints_over_the_built_dashs_core_and_s
     }
 }
 
+/// `NONE` and `UNREAD` in a driver: what the header says where no run is recorded and where that
+/// could not be read.
+fn said_with_no_run() -> String {
+    format!(
+        "const NONE = {}, UNREAD = {};",
+        json!("no run recorded; start one with rigger run <spec>"),
+        json!("the run could not be read")
+    )
+}
+
 /// GIVEN the console page, WHEN its header names no run, THEN it says that none is recorded only
 /// where a read answered so, says the run could not be read where it was not read, and says nothing
 /// before the first read is answered or at a moment before the recorded run's start (spec 308). A run
@@ -459,8 +472,7 @@ fn the_header_names_the_run_rigger_status_prints_over_the_built_dashs_core_and_s
 fn the_header_that_names_no_run_says_only_what_was_read() {
     // `head` is what a fold at the head answers, and a fold at a moment before `from` holds no run.
     let stand_in = r#"
-        const NONE = "no run recorded; start one with rigger run <spec>";
-        const UNREAD = "the run could not be read", NAMED = "run r1 . specs/1.md";
+        const NAMED = "run r1 . specs/1.md";
         const says = function(want, when){ same(saidBy(["runid"]), [want], when); };
         const noRun = { dock: [], run: null }, unfolded = { error: "not folded" };
         const oneRun = { dock: [], run: { id: "r1", spec: "specs/1.md" } };
@@ -585,6 +597,98 @@ fn the_header_that_names_no_run_says_only_what_was_read() {
         ),
     ];
     for (claim, boots, acts) in cases {
-        drive_page("", "UTC", boots, &format!("{stand_in}{acts}"), claim);
+        let drive = format!("{}{stand_in}{acts}", said_with_no_run());
+        drive_page("", "UTC", boots, &drive, claim);
+    }
+}
+
+/// GIVEN the built dash of a project with no run on record, WHEN its console opens over the core it
+/// serves, THEN the header says that none is recorded, the run that starts while the page is open is
+/// named with no reload, and the slider moved back before its start says nothing. GIVEN a record the
+/// dash cannot read, THEN its snapshot is refused and the header says the run could not be read,
+/// never that none is recorded (spec 308).
+#[test]
+fn the_built_dash_tells_no_run_recorded_from_a_run_it_could_not_read() {
+    // (the case, what stands in the project, whether the dash can read the run from it)
+    type Stands = fn(&std::path::Path);
+    let cases: [(&str, Stands, bool); 4] = [
+        ("no store", |_| {}, true),
+        (
+            "a store with no run",
+            |root| seed_run_events(root, &[("UnitStarted", r#"{"id":"u"}"#)]),
+            true,
+        ),
+        (
+            "a store that is no database",
+            |root| std::fs::write(rigger_file(root, "events.db"), "not a database").unwrap(),
+            false,
+        ),
+        (
+            "a workflow that cannot be read",
+            |root| {
+                seed_run_events(root, &[("UnitStarted", r#"{"id":"u"}"#)]);
+                std::fs::write(rigger_file(root, "workflow.yml"), "stages: [").unwrap();
+            },
+            false,
+        ),
+    ];
+    for (case, stands, readable) in cases {
+        let project = temp_project();
+        let root = project.path();
+        std::fs::create_dir_all(root.join(".rigger")).unwrap();
+        let state = tempfile::tempdir().unwrap();
+        let (_dash, served) = dash_over(root, state.path());
+        // Put there once the dash is up: it does not start over a workflow it cannot parse.
+        stands(root);
+        let answer = http_probe(&served, "/api/console/snapshot").expect("the dash answers");
+
+        let drive = if readable {
+            let snapshot = json_at(&served, "/api/console/snapshot");
+            let mut stream =
+                open_stream(served.parse().unwrap(), snapshot["head"].as_u64().unwrap());
+            start_run(
+                root,
+                "45426cd5-5ff1-4d37-aa19-ad48090f84a5",
+                "specs/308-a.md",
+            );
+            let frame = read_frame(&mut stream).expect("the stream sends the run's start");
+            let core = state.path().join("core.wasm");
+            std::fs::write(&core, split_response(&get_raw("/console/core.wasm")).1).unwrap();
+            let before = serde_json::from_str::<Value>(&frame.data).unwrap()["position"]
+                .as_u64()
+                .unwrap()
+                - 1;
+            let drive = format!(
+                r#"
+                await settle();
+                const says = function(want, when){{ same(saidBy(["runid"]), [want], when); }};
+                says(NONE, "opened");
+                source.on.event({{ data: {data} }});
+                await settle();
+                says("run 45426cd5-5ff . specs/308-a.md", "a run starts");
+                slide({before});
+                says("", "back before its start");
+                "#,
+                data = json!(frame.data),
+            );
+            format!(
+                "{}Object.assign(SNAPSHOT, {snapshot});\n{}",
+                said_with_no_run(),
+                over_the_core_at(&core, &drive)
+            )
+        } else {
+            assert!(
+                answer.starts_with("HTTP/1.1 500 "),
+                "{case}: the snapshot is refused: {answer}"
+            );
+            format!(
+                r#"{}snapshotRefused = {}; await settle();
+                same(saidBy(["runid"]), [UNREAD], "refused");"#,
+                said_with_no_run(),
+                json!(body_of(&answer)),
+            )
+        };
+        let claim = format!("the header of a project with {case} says only what was read");
+        drive_page("", "UTC", true, &drive, &claim);
     }
 }
