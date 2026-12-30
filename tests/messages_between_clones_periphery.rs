@@ -29,6 +29,7 @@ use std::net::TcpListener;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::mpsc::{channel, Receiver};
+use std::sync::Mutex;
 use std::time::Duration;
 
 use rigger::driver::SPAWN_ENV;
@@ -1439,6 +1440,103 @@ fn a_session_at_work_as_its_record_moves_is_told_and_then_works_there() {
 }
 
 /// ON A SERVER, AND ACROSS A MOVE ONTO ONE: given a clone on a local record that was given one message
+/// THE TOOLS ARE THE CLONE'S, WHEREVER ITS SESSION WORKS (spec 223): given two clones whose sessions work in
+/// a folder or a linked worktree, when docs chooses a label by the tool from its worktree and the engine
+/// posts about it by the tool from its own, then the choice is there for a session in docs's folder, called
+/// with no arguments at all; the message is from the engine's clone, not its worktree; docs's folder is
+/// given it, and no session of either clone is after that.
+#[test]
+fn the_tools_of_a_session_in_a_folder_or_a_worktree_are_those_of_its_clone() {
+    let two = Clones::on_one_record(2, 2);
+    let apart = tempfile::tempdir().unwrap();
+    let [from, chooser] =
+        [0, 1].map(|at| linked_worktree(two.root(at), apart.path().join(format!("tree-{at}"))));
+    let folder = two.root(1).join("src/deep");
+    std::fs::create_dir_all(&folder).unwrap();
+
+    let mut chooser = tools_of(&chooser, "docs", &[]);
+    let chosen = answered(&mut chooser, "rigger_listen", json!({"label": "topic:a"}));
+    assert_eq!(chosen, json!({"chosen": "topic:a", "new": true}));
+    let mut docs = tools_of(&folder, "docs", &[]);
+    let listing = docs.call("tools/call", json!({"name": "rigger_listen"}));
+    assert_eq!(
+        listing["result"]["structuredContent"]["chosen"],
+        json!(["topic:a"]),
+        "{listing}"
+    );
+
+    let mut engine = tools_of(&from, "engine", &[]);
+    let post = json!({"text": "hi", "about": ["topic:a/b"]});
+    let id = answered(&mut engine, "rigger_say", post)["id"].take();
+    let line = two.line(0, "engine", id.as_str().unwrap(), "about topic:a/b | hi");
+    let told = docs.call("tools/call", json!({"name": "rigger_messages"}));
+    assert_eq!(told["result"], as_text(&heard(&[line])));
+    for mut session in [chooser, docs, engine] {
+        assert_eq!(messages_given(&mut session), as_text(NOTHING_NEW));
+        session.finish_cleanly();
+    }
+    assert_eq!(call(two.root(1)), json!({}), "the hook at its root");
+}
+
+/// ONCE, WHOLE, AMONG SESSIONS THAT ASK AT ONCE (spec 223): given more long messages for a clone than the
+/// hook may add beside a call, when two of its sessions call `rigger_messages` at the same moment, then
+/// one is given every line of them, cut as the hook cuts one, and the other is told nothing is new.
+#[test]
+fn of_two_sessions_that_ask_at_once_one_is_given_every_message() {
+    let two = Clones::on_one_record(2, 2);
+    let lines: Vec<String> = (0..20)
+        .map(|_| {
+            let id = say(two.root(0), "engine", &"y".repeat(481));
+            two.line(0, "engine", &id, &format!("{}...", "y".repeat(477)))
+        })
+        .collect();
+    let sessions = [(); 2].map(|()| Mutex::new(tools_of(two.root(1), "docs", &[])));
+    let mut told = two_at_once(|at| messages_given(&mut sessions[at].lock().unwrap()));
+    told.sort_by_key(|told| told == &as_text(NOTHING_NEW));
+    assert_eq!(told, [as_text(&heard(&lines)), as_text(NOTHING_NEW)]);
+    for session in sessions {
+        session.into_inner().unwrap().finish_cleanly();
+    }
+}
+
+/// A RECORD OUT OF REACH LOSES NOTHING BY THE TOOLS EITHER (spec 223): given a session's tools at work and a
+/// message for its clone, when the clone's record is on a server that refuses it, then each tool is
+/// refused as its command is, none saying that nothing is new; and once the record answers, the same
+/// session is given the message, and what it tried to post or choose meanwhile was not recorded.
+#[test]
+fn a_tool_called_while_the_record_is_out_of_reach_says_so_and_loses_no_message() {
+    let two = Clones::on_one_record(2, 2);
+    let to = two.root(1);
+    let id = say(two.root(0), "engine", "hello");
+    let before = read_run_events(two.shared.path()).len();
+    let mut session = tools_of(to, "docs", &[]);
+    session.initialize();
+    // Port 1 of this machine, which nothing listens on.
+    write_store_conn(to, "kurrentdb://127.0.0.1:1/?tls=false");
+    for (tool, arguments, args) in [
+        ("rigger_messages", json!({}), &["say", "--read"][..]),
+        ("rigger_say", json!({"text": "hi"}), &["say", "hi"]),
+        ("rigger_listen", json!({}), &["listen"]),
+        (
+            "rigger_listen",
+            json!({"label": "tag:a"}),
+            &["listen", "tag:a"],
+        ),
+    ] {
+        let (_, err, ok) = run_rigger(to, args);
+        let reply = session.tool_call(tool, arguments);
+        let why = reply["error"]["message"].as_str().map(refusal_line);
+        assert!(why.is_some(), "{tool}: {reply}");
+        assert_eq!(why, failure_line(ok, &err), "{tool}: {reply}");
+    }
+    let record = rigger_file(two.shared.path(), "events.db");
+    write_store_conn(to, &format!("sqlite:{}", record.display()));
+    assert_eq!(read_run_events(two.shared.path()).len(), before);
+    let line = two.line(0, "engine", &id, "hello");
+    assert_eq!(messages_given(&mut session), as_text(&heard(&[line])));
+    session.finish_cleanly();
+}
+
 /// and not the next, when its record is moved onto a server, then its next tool call there is given
 /// the second alone, and once; and what it then says there reaches the clone that sent those.
 #[test]
