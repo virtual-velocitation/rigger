@@ -14,9 +14,13 @@
 //! the server already holds another history of this project, and wherever the clone does not record
 //! on a local file it could move.
 //!
-//! NOT OWNED HERE: what a clone still on the old file is told once the record moved; the order the
-//! store selection reads its sources in (`tests/store_precedence.rs`); and the walk that compares
-//! and copies, row by row, whose own tests stand beside it in the store crate.
+//! Once a record moved, its old file takes no more: from any clone still on it, each command that would
+//! record there is refused and each that reads it answers as it did, both saying the record moved and
+//! where; and nothing is recorded there during the move that the server does not get.
+//!
+//! NOT OWNED HERE: the order the store selection reads its sources in (`tests/store_precedence.rs`);
+//! and the walk that compares and copies, row by row, and the mark a moved file carries, whose own
+//! tests stand beside them in the store crate.
 
 use crate::common;
 use crate::console_page::{dash_over, json_at};
@@ -26,12 +30,12 @@ use common::cli::{
     progress_events, recorded_on, refusal_line, rigger_db, rigger_file, run_rigger,
     run_rigger_envs, run_rigger_ok, seed_a_supervisor_beat, seed_critique_spawn,
     seed_derived_duplicates, seed_on_the_run, setup_ok, temp_rigger_project, temp_store_project,
-    this_host, usage_entry_lines, with_run_store, with_store_file, write_store_conn, DriverTraces,
-    SPAWN,
+    this_host, usage_entry_lines, with_run_store, with_store_file, write_spec_project,
+    write_store_conn, DriverTraces, SPAWN,
 };
 use common::fixtures::{
-    asking_about, ev, ev_value, lens_finding, obligation, of_u1, stamped, started, with_kurrentdb,
-    CLEAN_CRITIQUE, OF_B,
+    asking_about, commit_definitions, ev, ev_value, git_out, init_repo, lens_finding, obligation,
+    of_u1, stamped, started, with_kurrentdb, CLEAN_CRITIQUE, OF_B,
 };
 
 use rigger::eventstore::namespace::Namespaced;
@@ -44,6 +48,7 @@ use serde_json::{json, Value};
 use std::collections::BTreeMap;
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::path::Path;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, SystemTime};
 
 /// The id of the project moved, and one another project's opens with: a prefix of the names of the
@@ -289,13 +294,31 @@ fn moved(conn: &str, copied: usize, there: usize) -> String {
     format!(
         "reset --onto: copied {copied} record(s) onto {server}, which held {there} of them already\n\
          reset --onto: this clone now records on {server}, which .rigger/store.conn names; its local \
-         record stands as it was. Run `rigger setup` to rebuild graph.db from there\n"
+         file stands as it was and takes no more records. Run `rigger setup` to rebuild graph.db from \
+         there\n"
+    )
+}
+
+/// What every command that meets the local file of a record that moved onto `conn` says of it.
+fn moved_away(conn: &str) -> String {
+    format!(
+        "this local record has moved onto {} and takes no more records: run `rigger reset --onto \
+         <connection string>` in this clone, naming that server, to record there",
+        endpoint_label(conn)
     )
 }
 
 /// Take the clone at `root` back to its local file: a move that stopped before its last step.
 fn stopped_before_the_switch(root: &Path) {
     std::fs::remove_file(rigger_file(root, "store.conn")).unwrap();
+}
+
+/// Take the clone at `root` back to its local file, and that file back to one that takes records: a
+/// move that stopped as soon as the server held what the file did.
+fn stopped_before_the_mark(root: &Path) {
+    stopped_before_the_switch(root);
+    let lift = "DROP TRIGGER moved_takes_no_record; DROP TABLE moved";
+    rigger_db(root, "events.db").execute_batch(lift).unwrap();
 }
 
 /// The text of `root`'s `.rigger/store.conn`, `None` where there is none.
@@ -353,6 +376,9 @@ fn a_moved_record_reads_as_it_did_from_the_clone_that_moved_it_and_from_another(
         }
         assert!(!rigger_file(root, "progress.db").exists(), "the progress");
         assert_answers_as_before("the clone that moved it", &before, &answers(root), asked);
+        stopped_before_the_switch(root);
+        assert_answers_as_before("a clone on the old file", &before, &answers(root), asked);
+        write_store_conn(root, conn);
 
         let other = a_clone_of(PROJECT);
         write_store_conn(other.path(), conn);
@@ -392,7 +418,7 @@ fn a_move_run_again_copies_only_what_the_server_lacks() {
         let first = local_record(root, PROJECT);
         assert_eq!(onto(root, conn, &[]), Ok(moved(conn, first.len(), 0)));
         assert_eq!(on_the_server(conn, PROJECT), first);
-        stopped_before_the_switch(root);
+        stopped_before_the_mark(root);
 
         // The rows the server holds are in the archive now, and the log goes on past them.
         record_the_rest(root);
@@ -588,12 +614,17 @@ fn a_clone_on_a_renamed_machine_still_reads_its_own_run_once_moved() {
     });
 }
 
-/// What a refused move may not have touched: every row of the clone's log, archive and progress, its
-/// `store.conn`, and what the server holds of the project, where there is a server.
+/// What a refused move may not have touched: every row of the clone's log, archive and progress,
+/// everything its log's file is made of, its `store.conn`, and what the server holds of the project,
+/// where there is a server.
 fn standing(root: &Path, conn: Option<&str>) -> impl PartialEq + std::fmt::Debug {
     let files = ["events.db", EPISODE_ARCHIVE, "progress.db"].map(|file| rows(root, file));
+    let log = rigger_db(root, "events.db");
+    let mut made_of = log.prepare("SELECT name FROM sqlite_master").unwrap();
+    let made_of = made_of.query_map([], |row| row.get(0)).unwrap();
+    let made_of: Vec<String> = made_of.map(Result::unwrap).collect();
     let there = conn.map(|conn| on_the_server(conn, PROJECT));
-    (files, conn_file(root), there)
+    (files, made_of, conn_file(root), there)
 }
 
 /// The refusal of a move onto `conn` whose server holds, as its record number `at` of this project,
@@ -620,7 +651,7 @@ fn a_move_onto_another_history_of_the_project_is_refused_naming_where_they_part(
         let other = a_clone_of(PROJECT);
         record(root, "r1", &[("DecisionMade", json!({"id": "d-1"}))]);
         assert_eq!(onto(root, conn, &[]), Ok(moved(conn, 1, 0)));
-        stopped_before_the_switch(root);
+        stopped_before_the_mark(root);
         write_store_conn(other.path(), conn);
         emit_decision(other.path(), &json!({"id": "d-2", "summary": "there"}));
         record(root, "r1", &[("LessonLearned", json!({"id": "l-2"}))]);
@@ -795,6 +826,245 @@ fn a_move_is_refused_while_another_clones_driver_is_alive_on_the_shared_record()
     assert_eq!(rows(shared.path(), "events.db"), before);
 }
 
+/// The spec a clone that could run something holds, and what its workflow declares: a critic, and a
+/// stage of one unit.
+const SPEC: &str = "specs/3-c.md";
+const WORKFLOW: &str = "defaults:\n  grounder: nop\n  review:\n    adversary: critic\n    \
+                        adjudicator: critic\nstages:\n  a:\n    agent: worker\n    on_pass: none\n";
+
+/// A clone of the project with all a run and a critique of [`SPEC`] ask for, committed.
+fn a_clone_that_could_run() -> tempfile::TempDir {
+    let dir = a_clone_of(PROJECT);
+    init_repo(dir.path());
+    let agent = |id: &str| format!("---\nid: {id}\nmodel: sonnet\ntools: [Read]\n---\nDo it.\n");
+    let agents = [("worker", &*agent("worker")), ("critic", &*agent("critic"))];
+    let spec = "# c\n\n## Done when\n\n- [ ] c works\n";
+    write_spec_project(dir.path(), &agents, WORKFLOW, SPEC, spec);
+    commit_definitions(dir.path());
+    dir
+}
+
+/// THE OLD FILE TAKES NO MORE: given a record that moved, and three clones still on its old file - the
+/// one whose own file it is, one that names it by its whole path and one that names it through a
+/// symbolic link - when any command that would record there is run in any of them, then it is refused
+/// saying the record moved and where, and nothing is recorded, pruned, branched or locked.
+#[cfg(unix)]
+#[test]
+fn no_command_of_any_clone_records_on_the_old_file_of_a_record_that_moved() {
+    with_kurrentdb(|conn| {
+        let clones = [(); 3].map(|()| a_clone_that_could_run());
+        let [own, by_path, by_link] = clones.each_ref().map(tempfile::TempDir::path);
+        record_the_first_run(own, 10);
+        record_the_rest(own);
+        assert!(onto(own, conn, &[]).is_ok());
+        stopped_before_the_switch(own);
+        let dir = own.canonicalize().unwrap().join(".rigger");
+        write_store_conn(by_path, &format!("sqlite:{}/events.db", dir.display()));
+        let links = tempfile::tempdir().unwrap();
+        let link = links.path().canonicalize().unwrap().join("link");
+        std::os::unix::fs::symlink(&dir, &link).unwrap();
+        write_store_conn(by_link, &format!("sqlite:{}/events.db", link.display()));
+
+        let refused = Some(refusal_line(&moved_away(conn)));
+        let decision = r#"{"id":"d-late","summary":"too late"}"#;
+        let recording: [&[&str]; 12] = [
+            &["emit", "DecisionMade", decision],
+            &["result", SPAWN, "done"],
+            &["hold", "--reason", "wait"],
+            &["release"],
+            &["resume-unit", "a"],
+            &["run", SPEC, "--base", "HEAD"],
+            &["critique", SPEC],
+            &["canary"],
+            &["reset", "--runs"],
+            &["reset", "--derived"],
+            &["reset", "--derived", "--force-live"],
+            &["reset", "--build-cache", "--runs"],
+        ];
+        for root in [own, by_path, by_link] {
+            let standing = || {
+                let files = ["events.db", EPISODE_ARCHIVE].map(|file| rows(own, file));
+                let git = [["branch", "--all"], ["worktree", "list"]].map(|of| git_out(root, &of));
+                let locked = rigger_file(root, "step.lock").exists();
+                (files, git, locked)
+            };
+            let before = standing();
+            for args in recording {
+                let (_, err, ok) = run_rigger(root, args);
+                assert_eq!(failure_line(ok, &err), refused, "{args:?} in {root:?}");
+                assert!(
+                    standing() == before,
+                    "{args:?} in {root:?} changed something"
+                );
+            }
+        }
+    });
+}
+
+/// THE OLD FILE STILL ANSWERS, AND SAYS SO: given a record that moved and a clone still on its old file,
+/// when a command that only reads the record is run there, then it succeeds and says once, beside its
+/// answer, that the record moved and where; and the file's rows stand as they were.
+#[test]
+fn each_command_that_reads_the_old_file_of_a_record_that_moved_says_it_moved() {
+    with_kurrentdb(|conn| {
+        let dir = a_clone_that_could_run();
+        let root = dir.path();
+        record_the_first_run(root, 10);
+        record_the_rest(root);
+        run_rigger_ok(root, &["reset", "--runs"]);
+        setup_ok(root, &[]);
+        assert!(onto(root, conn, &[]).is_ok());
+        stopped_before_the_switch(root);
+        let files = || ["events.db", EPISODE_ARCHIVE].map(|file| rows(root, file));
+        let before = files();
+
+        let note = format!("note: {}", moved_away(conn));
+        let reading: [&[&str]; 20] = [
+            &["owed"],
+            &["peers"],
+            &["stats"],
+            &["stats", "--all"],
+            &["stats", "--canary"],
+            &["status"],
+            &["status", "--line"],
+            &["status", "--json"],
+            &["watch", "--once"],
+            &["prime"],
+            &["graph", "--show", "d-1"],
+            &["graph", "--around", "d-1"],
+            &["graph", "--lookup", "d-1"],
+            &["validate"],
+            &["replay", "r1", "--against", "HEAD"],
+            &["dash", "--export", "page.html"],
+            &["reset"],
+            &["graph", "build"],
+            &["playbooks", "--rebuild"],
+            &["setup"],
+        ];
+        for args in reading {
+            let (out, err, ok) = run_rigger(root, args);
+            assert!(ok, "{args:?}: {out}{err}");
+            let said = err.lines().filter(|line| *line == note).count();
+            assert_eq!(said, 1, "{args:?}: {err}");
+            assert_eq!(files(), before, "{args:?}");
+        }
+    });
+}
+
+/// A STOP ON EITHER SIDE OF THE MARK IS FINISHED: given a move that stops at a record it cannot read,
+/// then one that stops as it sets its clone to the server, when each is run again, then after the first
+/// the old file still records, and what it recorded reaches the server; after the second it takes no
+/// record, not from a command nor through a store opened before the move, says where the record went, and
+/// is moved nowhere else; and the move is finished from the clone that began it and from another on that
+/// file.
+#[test]
+fn a_move_stopped_before_or_after_the_old_file_was_marked_is_finished_with_no_record_lost() {
+    with_kurrentdb(|conn| {
+        let dir = a_clone_of(PROJECT);
+        let root = dir.path();
+        record_the_first_run(root, 10);
+        record_the_rest(root);
+        let server = endpoint_label(conn);
+        let refused = Some(refusal_line(&moved_away(conn)));
+        let decides = |root: &Path, id: &str| {
+            let decision = json!({"id": id, "summary": "made between two moves"}).to_string();
+            let (_, err, ok) = run_rigger(root, &["emit", "DecisionMade", &decision]);
+            failure_line(ok, &err)
+        };
+
+        // Only the move reads the canary's stream among all it does.
+        let log = rigger_db(root, "events.db");
+        let canary = "WHERE stream LIKE '%-canary'";
+        let kept: i64 = log
+            .query_row(
+                &format!("SELECT recorded_at FROM events {canary}"),
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        let set = format!("UPDATE events SET recorded_at = ?1 {canary}");
+        assert_eq!(log.execute(&set, ["no time"]).unwrap(), 1);
+        let said = onto(root, conn, &[]).expect_err("a row that cannot be read");
+        assert_eq!(log.execute(&set, [kept]).unwrap(), 1);
+        drop(log);
+        let opens =
+            format!("rigger: reset --onto: the move onto {server} stopped before its end: ");
+        assert!(said.starts_with(&opens), "{said}");
+        assert_eq!(decides(root, "d-between"), None, "the file still records");
+
+        let events_db = rigger_file(root, "events.db");
+        let opened_before = sqlite::Store::open(events_db.to_str().unwrap()).unwrap();
+        let scratch = rigger_file(root, "tmp");
+        let _ = std::fs::remove_dir_all(&scratch);
+        std::fs::write(&scratch, "").unwrap();
+        let said = onto(root, conn, &[]).expect_err("nowhere to write store.conn");
+        std::fs::remove_file(&scratch).unwrap();
+        let opens = format!("rigger: reset --onto: the whole record is on {server}, but ");
+        assert!(said.starts_with(&opens), "{said}");
+        let whole = local_record(root, PROJECT);
+        assert_eq!(on_the_server(conn, PROJECT), whole);
+        assert!(events_on(conn, PROJECT)
+            .iter()
+            .any(|event| event.data.windows(9).any(|at| at == b"d-between")));
+
+        assert_eq!(decides(root, "d-late"), refused);
+        let late = [ev("LessonLearned", r#"{"id":"l-late"}"#)];
+        let stream = Namespaced::scoped_name(PROJECT, "run");
+        let appended = opened_before.append(&stream, ExpectedRevision::Any, &late);
+        assert_eq!(
+            appended.map_err(|e| e.to_string()).unwrap_err(),
+            format!("event store: {}", moved_away(conn))
+        );
+        assert_eq!(local_record(root, PROJECT), whole);
+        assert_eq!(onto(root, NOWHERE, &[]), Err(unmoved(&moved_away(conn))));
+
+        let other = a_clone_of(PROJECT);
+        let named = events_db.canonicalize().unwrap();
+        write_store_conn(other.path(), &format!("sqlite:{}", named.display()));
+        assert_eq!(decides(other.path(), "d-late"), refused);
+        for root in [other.path(), root] {
+            assert_eq!(onto(root, conn, &[]), Ok(moved(conn, 0, whole.len())));
+            assert_eq!(on_the_server(conn, PROJECT), whole);
+            assert_eq!(conn_file(root), Some(format!("{conn}\n")));
+        }
+        assert_eq!(decides(root, "d-there"), None);
+        assert_eq!(on_the_server(conn, PROJECT).len(), whole.len() + 1);
+        assert_eq!(local_record(root, PROJECT), whole);
+    });
+}
+
+/// NOTHING SLIPS BETWEEN: given a writer that goes on recording on the old file while its record moves,
+/// when the move is over, then every record the file took is on the server, in the order it took them.
+#[test]
+fn every_record_the_old_file_took_while_it_moved_is_on_the_server() {
+    with_kurrentdb(|conn| {
+        let dir = a_clone_of(PROJECT);
+        let root = dir.path();
+        record_the_first_run(root, 10);
+        let over = AtomicBool::new(false);
+        let moving = std::thread::scope(|scope| {
+            scope.spawn(|| {
+                with_run_store(root, |store| loop {
+                    // One more is asked for once the move is over, so a file that takes it is caught.
+                    let last = over.load(Ordering::SeqCst);
+                    let lesson = [ev("LessonLearned", r#"{"id":"l"}"#)];
+                    let _ = store.append("run", ExpectedRevision::Any, &lesson);
+                    if last {
+                        break;
+                    }
+                })
+            });
+            let moved = onto(root, conn, &[]);
+            over.store(true, Ordering::SeqCst);
+            moved
+        });
+        let whole = local_record(root, PROJECT);
+        assert_eq!(moving, Ok(moved(conn, whole.len(), 0)));
+        assert!(whole.len() > 11, "{} recorded meanwhile", whole.len());
+        assert!(on_the_server(conn, PROJECT) == whole, "{}", whole.len());
+    });
+}
+
 /// THE FLAG STANDS ALONE: given `--onto` with no connection string after it, or beside any other of
 /// the command's flags or itself, when the reset is asked for, then it is refused saying how it is
 /// given, in words that hold no part of the connection string, and no prune beside it runs.
@@ -845,7 +1115,9 @@ fn the_help_says_what_the_move_does() {
         "rigger reset --onto <connection string> move this project's record from its local file \
          onto a KurrentDB server: copy every record of the log and of its archive there, each with \
          the times it had, and leave this clone recording there by .rigger/store.conn. The local \
-         file and its archive stand as they were. Refuses, changing nothing, while a driver is \
+         file and its archive stand as they were, and that file takes no more records: a command \
+         that would record on it, from any clone, is refused, saying the record has moved, until \
+         this is run in that clone too. Refuses, changing nothing, while a driver is \
          alive on the record, and where the server holds records of this project that are not the \
          start of this one. Stopped partway, run it again: it copies only what is missing. Then run \
          `rigger setup`, here and in each other clone whose .rigger/store.conn names the server"
