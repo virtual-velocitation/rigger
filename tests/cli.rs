@@ -12445,6 +12445,19 @@ rigger::test_cases! {
                 ("RIGGER_GRAPH_DEPTH", prompt_surface::RIGGER_GRAPH_DEPTH),
                 ("RIGGER_GRAPH_LOOKUP", prompt_surface::RIGGER_GRAPH_LOOKUP),
                 ("RIGGER_GRAPH_TESTS", prompt_surface::RIGGER_GRAPH_TESTS),
+                ("RIGGER_SAY", prompt_surface::LOOKUP_RIGGER_SAY),
+                ("RIGGER_SAY_ABOUT", prompt_surface::LOOKUP_RIGGER_SAY_ABOUT),
+                ("RIGGER_SAY_TEXT", prompt_surface::LOOKUP_RIGGER_SAY_TEXT),
+                ("RIGGER_LISTEN", prompt_surface::LOOKUP_RIGGER_LISTEN),
+                (
+                    "RIGGER_LISTEN_LABEL",
+                    prompt_surface::LOOKUP_RIGGER_LISTEN_LABEL,
+                ),
+                (
+                    "RIGGER_LISTEN_STOP",
+                    prompt_surface::LOOKUP_RIGGER_LISTEN_STOP,
+                ),
+                ("RIGGER_MESSAGES", prompt_surface::LOOKUP_RIGGER_MESSAGES),
             ],
         );
 }
@@ -39774,7 +39787,7 @@ fn mcp_rejects_a_malformed_spawn_flag_or_unexpected_arguments() {
 }
 
 /// Contract stated in `cmd_mcp`'s own doc comment (spec 104): a plain `rigger mcp` with no
-/// `--spawn` is the operator's read-only lookup surface and must NEVER conjure
+/// `--spawn` is the operator's surface and, as it starts, must NEVER conjure
 /// `.rigger/progress.db` or touch a scratch root it has no use for - only `--spawn <id>`
 /// opens the progress store. The `Server` unit tests build their `EventStore`s directly
 /// (always `:memory:`) and can never observe this file-system side effect either way; only

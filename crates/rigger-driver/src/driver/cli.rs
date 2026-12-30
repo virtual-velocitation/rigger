@@ -1150,7 +1150,7 @@ thinking out loud, not json\n\
     #[test]
     fn build_args_hands_the_spawn_the_operators_mcp_server_settings_and_helpers() {
         // A unit worktree carries no `.mcp.json` or `.claude/settings.json`, so the worker
-        // gets them on its command line: the operator's read-only `rigger mcp` server alone,
+        // gets them on its command line: the operator's `rigger mcp` server alone,
         // the three session settings and the two fan-out helpers its host carries.
         let a = AgentDef {
             id: "impl".into(),

@@ -75,7 +75,7 @@ Need a fleet to start from? [agency-agents](https://github.com/msitarzewski/agen
 
 `rigger run <spec> --base <ref>` is the one driver. It decomposes the spec into a unit DAG and, per unit, implements -> runs the declared gates -> runs its review panel -> integrates, with bounded remediation. The conductor runs in-process and hosts each agent as its own headless `claude` process, so no interactive session is needed: launch it in the background and follow it with `rigger status`, `rigger watch` and the dashboard. Its agents ground themselves and read and write the shared context graph through their spawn-bound `rigger mcp --spawn` server, so no agent works blind.
 
-`rigger init` does config-only setup; `rigger setup` is init plus the hooks, the skills and the `rigger mcp` lookup server for your own session.
+`rigger init` does config-only setup; `rigger setup` is init plus the hooks, the skills and the `rigger mcp` server for your own session.
 
 By default this uses the local SQLite store, the `symbols` grounder, and the `claude` CLI agent driver, so there is nothing else to stand up: no model to download and no accelerator runtime to install.
 

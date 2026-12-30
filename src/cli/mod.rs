@@ -64,6 +64,7 @@ mod relaunch;
 mod run;
 mod say;
 mod setup;
+mod talk;
 mod validate;
 pub(crate) use critique::*;
 pub(crate) use dashboard::*;
@@ -2315,7 +2316,9 @@ fn over_the_run_store_at<T>(
 /// refused where its record moved ([`IfMoved::Refuse`]), opened as [`over_the_run_store_at`] opens it,
 /// read through untouched and appended through a folding
 /// store, whose graph is opened only after the append (spec 101).
-fn on_the_run(act: impl FnOnce(&StoreLocation, &dyn EventStore) -> Res) -> Res {
+fn on_the_run<T>(
+    act: impl FnOnce(&StoreLocation, &dyn EventStore) -> Result<T, Box<dyn std::error::Error>>,
+) -> Result<T, Box<dyn std::error::Error>> {
     let (loc, selection) = require_store_dir(IfMoved::Refuse)?;
     over_the_run_store_at(&loc, &selection, |store| {
         let graph = || loc.graph(&selection);

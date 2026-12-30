@@ -339,7 +339,7 @@ obligation overdue, never a question\n                              \
 (defaults.obligation_age_bound in\n                              \
 .rigger/workflow.yml); with no store, `nothing owed`\n                              \
 alone\n  \
-rigger say [--about <label>]... \"<text>\"\n                              \
+rigger say [--json] [--about <label>]... \"<text>\"\n                              \
 tell the orchestrators of the project's other clones\n                              \
 something: <text> is recorded for each clone that has\n                              \
 recorded on the project, but this one. With --about,\n                              \
@@ -351,19 +351,22 @@ its live run, that run's spec, the files its pieces at\n                        
 work name and each label it chose (`rigger listen`). A\n                              \
 session of a clone it is for, set up by `rigger setup`,\n                              \
 is given it once, at its next tool call, and a running\n                              \
-`rigger watch` there prints it. An agent of a run sends\n                              \
-none\n            \
+`rigger watch` there prints it. Prints the message's id,\n                              \
+with --json as an object. An agent of a run sends none\n            \
 [--read [--json]]         instead print what the others said that no session\n                              \
 of this clone was given yet, and mark it given: how a\n                              \
-session whose host runs no `rigger hook tell` gets it.\n                              \
+session whose host runs no `rigger hook tell` gets it,\n                              \
+as by the `rigger_messages` tool of `rigger mcp`.\n                              \
 --json prints each message whole\n  \
-rigger listen [<label>]     have this clone listen to <label>, as `rigger say` takes\n                              \
+rigger listen [--json] [<label>]\n                              \
+have this clone listen to <label>, as `rigger say` takes\n                              \
 one, from now on, in every session: it is given each\n                              \
 message about it, and for topic:<path> each about a topic\n                              \
 under it. With no label, print what this clone chose,\n                              \
 what its work has it listen to, and every label a message\n                              \
 or a listening has named with the orchestrators that\n                              \
-chose it. An agent of a run listens to nothing of its own\n            \
+chose it. --json prints what came of any of these as an\n                              \
+object. An agent of a run listens to nothing of its own\n            \
 [--stop <label>]          instead end what this clone chose by that very label,\n                              \
 and say what still covers it; refused for any other\n  \
 rigger reset --runs         drop every superseded / dead run's decisions and\n                              \

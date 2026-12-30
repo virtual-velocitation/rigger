@@ -1,0 +1,56 @@
+//! The acts by which the orchestrator of this clone takes part in what is said on the project's record,
+//! `rigger say` and `rigger listen` (spec 223), as a command prints them and as the tools of `rigger mcp`
+//! answer them ([`AtThisClone`]).
+
+use super::*;
+use rigger::labels::Label;
+use rigger::listening::Asked;
+use rigger::messages::Talk;
+use serde_json::Value;
+use std::collections::BTreeSet;
+
+/// What came of an act: the words it is told in, empty for nothing to tell, and the same as a program
+/// reads it.
+pub(super) struct Done {
+    pub(super) words: String,
+    pub(super) view: Value,
+}
+
+/// An act done, or why it was not.
+pub(super) type Did = Result<Done, Box<dyn std::error::Error>>;
+
+impl Done {
+    /// Print it, as `json` or in words.
+    pub(super) fn print(&self, json: bool) {
+        if json {
+            println!("{}", self.view);
+        } else if !self.words.is_empty() {
+            println!("{}", self.words);
+        }
+    }
+}
+
+/// The clone this process runs in, as the tools of `rigger mcp` act for it. Each act finds the clone's
+/// record anew, since a session outlives a move of it, and is refused where the record moved: what a
+/// command says of that on stderr reaches no session.
+pub(super) struct AtThisClone;
+
+impl Talk for AtThisClone {
+    fn say(&self, text: &str, about: &BTreeSet<Label>) -> Result<Value, String> {
+        view(say::send(text, about))
+    }
+
+    fn listen(&self, asked: Asked) -> Result<Value, String> {
+        view(listen::act(asked, IfMoved::Refuse))
+    }
+
+    fn untold(&self) -> Result<String, String> {
+        let did = say::read(IfMoved::Refuse);
+        did.map(|done| done.words).map_err(|e| e.to_string())
+    }
+}
+
+/// What `did` answers a program.
+fn view(did: Did) -> Result<Value, String> {
+    did.map(|done| done.view).map_err(|e| e.to_string())
+}

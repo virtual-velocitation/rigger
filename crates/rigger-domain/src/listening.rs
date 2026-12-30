@@ -22,6 +22,13 @@ pub const GROUP: &str = "listening";
 /// The key a [`TYPE_DECISION_MADE`] carries a [`Choice`] under.
 pub(crate) const LISTENING_KEY: &str = "listening";
 
+/// What `rigger listen` is asked to do.
+pub enum Asked {
+    Show,
+    Listen(Label),
+    Stop(Label),
+}
+
 /// What [`LISTENING_KEY`] holds: the label, and whether the clone chooses it or ends that.
 #[derive(Serialize, Deserialize)]
 struct Choice {
