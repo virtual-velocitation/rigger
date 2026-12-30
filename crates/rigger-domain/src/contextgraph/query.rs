@@ -181,14 +181,17 @@ pub fn file_of(id: &str) -> Option<&str> {
 pub fn sans_line_span(path: &str) -> &str {
     let is_line_span = |s: &str| {
         let (from, to) = s.split_once('-').unwrap_or((s, s));
-        [from, to]
-            .iter()
-            .all(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
+        is_line_number(from) && is_line_number(to)
     };
     match path.rsplit_once(':') {
         Some((file, span)) if is_line_span(span) => file,
         _ => path,
     }
+}
+
+/// Whether `n` is written as a line's number: a non-empty run of ASCII digits.
+fn is_line_number(n: &str) -> bool {
+    !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit())
 }
 
 /// The node id a record's reference names - an entry of a decision's `governs` or of a lesson's or
@@ -232,13 +235,13 @@ pub fn is_within(place: &str, part: &str) -> bool {
 /// Whether `place`, a reference a record names, is written with `#` after the file `file`: a section of
 /// a document (`docs/d.md#why`) or a rationale line (`src/a.rs#L2`). A file is what [`file_of`] reads
 /// whole; only a file has lines, so a line's anchor counts after a name with no extension too
-/// (`Makefile#L2`).
+/// (`Makefile#L2`). An id does not say whether such a name is a file's, so a line's anchor written after
+/// a folder's name or a record's id counts too; the graph writes none.
 pub fn is_anchor_in(place: &str, file: &str) -> bool {
     let file = place_id(file);
     let anchor = (place_id(place).strip_prefix(file)).and_then(|rest| rest.strip_prefix('#'));
     anchor.is_some_and(|anchor| {
-        let line = anchor.strip_prefix('L');
-        let is_line = line.is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()));
+        let is_line = anchor.strip_prefix('L').is_some_and(is_line_number);
         let is_plain = split_id(file).1.is_none() && !file.contains('#');
         !anchor.is_empty() && (file_of(file) == Some(file) || is_line && is_plain)
     })
