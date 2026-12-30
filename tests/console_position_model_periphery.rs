@@ -368,7 +368,7 @@ fn status_run_and_line(root: &std::path::Path) -> [String; 2] {
 /// and by its spec beside the status line `rigger status` prints of it, from the dash's own snapshot
 /// and stream, and the slider moved back names the earlier one again. A spec recorded by its whole
 /// path is told with no path on this machine, by its place in the project or, outside it, by its
-/// file's name.
+/// file's name, on a dash started below the project's folder too.
 #[test]
 fn the_header_names_the_run_rigger_status_prints_over_the_built_dashs_core_and_stream() {
     const NEXT: &str = "9b0e7c21-0d3a-4c55-8f0e-2a6b1c9d4e7f";
@@ -399,8 +399,11 @@ fn the_header_names_the_run_rigger_status_prints_over_the_built_dashs_core_and_s
         );
         seed_run_events(root, &[("UnitStarted", r#"{"id":"u"}"#)]);
 
+        // Started below the project, so a place under the dash's own folder would not pass for one.
+        let below = root.join("specs");
+        std::fs::create_dir(&below).unwrap();
         let state = tempfile::tempdir().unwrap();
-        let (_dash, served) = dash_over(root, state.path());
+        let (_dash, served) = dash_over(&below, state.path());
         let snapshot = json_at(&served, "/api/console/snapshot");
         let head = snapshot["head"].as_u64().unwrap();
         let mut stream = open_stream(served.parse().unwrap(), head);
