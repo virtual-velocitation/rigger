@@ -172,6 +172,11 @@ pub fn riggers_own(e: &Event) -> Option<&'static str> {
     riggers.then_some(RIGGER)
 }
 
+/// `event` marked as one rigger itself made ([`META_RIGGERS_OWN`]).
+pub fn made_by_rigger(event: Event) -> Event {
+    event.with_meta(META_RIGGERS_OWN, "true")
+}
+
 /// `event` saying it is whose `record` is, under each of [`STAMPS`] `record` carries: how a process
 /// records what it does to a run or a launch it did not begin.
 pub fn marked_as(record: &Event, event: Event) -> Event {

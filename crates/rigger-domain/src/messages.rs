@@ -34,8 +34,8 @@ use crate::reply::one_line;
 use crate::run::live::{Meeting, Piece};
 use crate::run::read::CARRY_OVER_TYPES;
 use crate::run::stamp::{
-    clone_of, orchestrator_of, owned, riggers_own, CloneId, Stamp, META_ORCHESTRATOR,
-    META_RIGGERS_OWN,
+    clone_of, made_by_rigger, orchestrator_of, owned, riggers_own, CloneId, Stamp,
+    META_ORCHESTRATOR,
 };
 use crate::run::{graph_node_id, TYPE_RUN_STARTED};
 
@@ -105,6 +105,11 @@ impl Act {
             Act::Meets(pieces) => Some(pieces),
             Act::Tells | Act::Asks | Act::Answers(_) => None,
         }
+    }
+
+    /// Whether rigger itself says it, and no orchestrator.
+    fn is_riggers(&self) -> bool {
+        self.meets().is_some()
     }
 }
 
@@ -189,7 +194,7 @@ impl Message {
     /// WHICH CLONES A MESSAGE IS GIVEN TO, decided here alone: each it was sent to ([`sent`]), but its
     /// sender's. One rigger itself sends is for the clone whose driver sent it too.
     pub fn is_for(&self, clone: &CloneId) -> bool {
-        self.to.contains(clone) && (self.clone != *clone || self.act.meets().is_some())
+        self.to.contains(clone) && (self.clone != *clone || self.act.is_riggers())
     }
 }
 
@@ -236,7 +241,7 @@ pub fn sent(
         Act::Tells => {}
         Act::Asks => data["owed"] = json!(owed(&id, by)),
         Act::Answers(ask) => data["supersedes"] = json!(ask),
-        Act::Meets(_) => event = event.with_meta(META_RIGGERS_OWN, "true"),
+        Act::Meets(_) => event = made_by_rigger(event),
     }
     event.data = data.to_string().into_bytes();
     (id, event)
@@ -291,9 +296,9 @@ pub fn message(event: &Event) -> Option<Message> {
         id: graph_node_id(event)?,
         text,
         about,
-        orchestrator: match act.meets() {
-            Some(_) => MESSAGE_FROM_RIGGER.to_string(),
-            None => event.meta.get(META_ORCHESTRATOR)?.clone(),
+        orchestrator: match act.is_riggers() {
+            true => MESSAGE_FROM_RIGGER.to_string(),
+            false => event.meta.get(META_ORCHESTRATOR)?.clone(),
         },
         act,
         clone: owned(clone_of(event)?),

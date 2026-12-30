@@ -118,8 +118,8 @@ pub(crate) fn cmd_say(args: &[String]) -> Res {
 pub(super) fn send(saying: &Saying) -> Did {
     refuse_blank(&saying.text).map_err(|why| format!("say: {why}"))?;
     refuse_in_a_run()?;
-    on_the_run(|loc, store| {
-        let id = message_store::say(store, saying, &clone_stamp(loc))?;
+    on_the_run(|_, store| {
+        let id = message_store::say(store, saying)?;
         let id = id.ok_or_else(|| no_ask(saying.act.answers().unwrap_or_default()))?;
         Ok(Done {
             words: format!("said {id}"),

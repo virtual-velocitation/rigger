@@ -14,7 +14,7 @@ use rigger_domain::run::live::{meetings, Piece};
 use rigger_domain::run::read::{
     listening_by, read_chosen, read_on, read_records, read_standing_runs,
 };
-use rigger_domain::run::stamp::{CloneId, Stamp};
+use rigger_domain::run::stamp::CloneId;
 use rigger_process::host::clone_is_gone;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
@@ -28,12 +28,12 @@ use crate::run::STREAM;
 /// How many records [`note_from`] holds at once while it reads who has recorded.
 const BATCH: usize = 500;
 
-/// SEND `saying` for the orchestrator of the clone `by` names, or for rigger itself, to each clone that
-/// listens to one of its labels, or with none to every clone that has recorded on the project: the id of
+/// SEND `saying` for the orchestrator `store` is for ([`EventStore::whose`]), or for rigger itself, to each
+/// clone that listens to one of its labels, or with none to every clone that has recorded on the project: the id of
 /// the message. An answer goes to the clone that asked whatever its labels, and one that names no ask on the
 /// record ([`asker`]) is not sent: `None`. An ask stays one whatever closed it, so that is read once. Nor is
 /// one sent of two pieces that meet where the record holds one of them already ([`told_to_meet`]): that is
-/// asked as it lands, since the drivers of both may send it at once.
+/// asked as it lands, since the drivers of both may send it at once. A store that names nobody is refused.
 ///
 /// The clones that have recorded are those of the newest message, its sender's with them, and those of each
 /// record since, so a send reads what was recorded after the last one and only the first, or one after a
@@ -42,7 +42,10 @@ const BATCH: usize = 500;
 /// last record read, so a clone that records first while it is sent is among them, and what each listens to
 /// is what it listens to as the message lands. One overtaken by another record reads the choices again and,
 /// of the rest, only what landed since ([`read_on`]).
-pub fn say(store: &dyn EventStore, saying: &Saying, by: &Stamp) -> Result<Option<String>, Error> {
+pub fn say(store: &dyn EventStore, saying: &Saying) -> Result<Option<String>, Error> {
+    let Some(by) = store.whose() else {
+        return Err(Error::Backend("a message has no sender".to_string()));
+    };
     let asker = match saying.act.answers() {
         None => None,
         Some(ask) => match asker(store, ask)? {
@@ -108,7 +111,7 @@ pub fn tell_of_meetings(store: &dyn EventStore) -> Result<(), Error> {
     let told = told_to_meet(store)?;
     meetings.retain(|meeting| !told.contains(&meeting.pieces));
     for meeting in meetings {
-        say(store, &Saying::of(meeting), by)?;
+        say(store, &Saying::of(meeting))?;
     }
     Ok(())
 }
@@ -321,7 +324,7 @@ mod tests {
     use crate::listening_store::{listen, stop};
     use crate::test_support::{CountedRead, ReadCountingStore};
     use rigger_domain::labels::{Label, Listens};
-    use rigger_domain::run::stamp::META_ORCHESTRATOR;
+    use rigger_domain::run::stamp::{Stamp, META_ORCHESTRATOR};
 
     fn memory() -> Store {
         Store::open(":memory:").unwrap()
@@ -360,8 +363,7 @@ mod tests {
         act: Act,
     ) -> Result<Option<String>, Error> {
         let text = text.to_string();
-        let by = Stamp::of_clone("/work/a", "host", None);
-        super::say(store, &Saying { text, about, act }, &by)
+        super::say(store, &Saying { text, about, act })
     }
 
     /// Have the clone `name` record something on `store`.
@@ -558,6 +560,28 @@ mod tests {
         say_about(&of(&counted, "a"), "hi", [label.clone()].into()).unwrap();
         let sent = newest(&of(&backend, "a")).unwrap().unwrap();
         assert_eq!(sent.to, [clone("c")].into());
+    }
+
+    /// THE SENDER IS WHOSE THE STORE IS: an ask says it is asked by the clone that sent it, and through a
+    /// store that names nobody nothing is sent.
+    #[test]
+    fn a_message_is_from_whom_its_store_is_for() {
+        let backend = memory();
+        let ask = |store: &dyn EventStore| say_to(store, "may I?", BTreeSet::new(), Act::Asks);
+        let refused = ask(&Namespaced::new(&backend, "p")).unwrap_err();
+        assert_eq!(
+            refused.to_string(),
+            Error::Backend("a message has no sender".to_string()).to_string()
+        );
+        let asks = || {
+            let read = of(&backend, "a").read_group(STREAM, GROUP, 0).unwrap();
+            let owed =
+                |ask: &Event| ask.decode::<serde_json::Value>().unwrap()["owed"]["reason"].clone();
+            read.iter().map(owed).collect::<Vec<_>>()
+        };
+        assert_eq!(asks(), [""; 0]);
+        ask(&of(&backend, "b")).unwrap();
+        assert_eq!(asks(), ["asked by b (/work/b on host)"]);
     }
 
     /// WHAT AN ANSWER COSTS AND WHERE IT GOES (spec 222): it reads its ask by its id beside what any send
