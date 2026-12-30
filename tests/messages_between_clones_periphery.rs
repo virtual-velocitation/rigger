@@ -25,6 +25,8 @@ use common::cli::{
     release_the_unit, run_on_arms_beside_with, unit_started, write_a_spec_that_names_code,
     HOLDING_WORKER_ARM,
 };
+#[cfg(feature = "symbols")]
+use common::fixtures::commit_definitions;
 use common::fixtures::{
     ev_value, stamped, temp_git_project_with_commit, with_kurrentdb, OwnedChild,
 };
@@ -1110,6 +1112,159 @@ fn two_drivers_whose_pieces_meet_as_they_start_together_send_one_notice() {
             .collect();
         assert_eq!(given, told, "clone {at}");
     }
+}
+
+/// [`write_a_spec_that_names_code`] whose piece starts, its files recorded, and then waits for a person's
+/// review, so its run stays live with no agent at work and each `rigger run` of it takes it up again.
+#[cfg(feature = "symbols")]
+fn write_a_piece_that_waits(root: &Path, spec: &str) {
+    write_a_spec_that_names_code(root, spec);
+    let workflow = rigger_file(root, "workflow.yml");
+    let mut stage = std::fs::read_to_string(&workflow).unwrap();
+    stage.push_str("    partition: by-blast-radius\n    autonomy: manual\n");
+    std::fs::write(&workflow, stage).unwrap();
+    commit_definitions(root);
+}
+
+/// `rigger run <spec>` in `root` by the orchestrator `who`, under `scratch`, to where its piece waits.
+#[cfg(feature = "symbols")]
+fn drives_to_its_wait(root: &Path, who: &str, spec: &str, scratch: &Path) {
+    let (args, envs) = (["run", spec], [(ORCHESTRATOR, who)]);
+    let (out, err, ok, _fake) = run_on_arms_beside_with(root, &args, &envs, scratch, "", |_| {});
+    let waits = out.contains("incomplete: not every unit integrated");
+    assert!(ok && waits, "stderr:\n{err}\nstdout:\n{out}");
+}
+
+/// A RUN TAKEN UP AGAIN TELLS OF WHAT IT MEETS BY THEN (spec 222): given a watch running in each of two clones
+/// and a live run of the docs whose piece names a file that the engine's piece only might touch, when
+/// the engine's run starts that piece and waits for a person, then no message is sent; once the docs'
+/// piece names the engine's file too and the engine's run is taken up again, each watch prints one
+/// message, of the file both name and not the other, and neither clone owes anything for it; and it is
+/// the only one though the files are recorded again and the run taken up once more.
+#[cfg(feature = "symbols")]
+#[test]
+fn a_run_taken_up_again_tells_once_of_a_file_another_run_named_since() {
+    let two = Clones::on_one_record(2, 2);
+    let (engine, docs, shared) = (two.root(0), two.root(1), two.shared.path());
+    let watches = [engine, docs].map(Watch::start);
+    let names = |named: &[&str]| {
+        let radius = json!({"id": "u7", "precise": named, "safe": ["src/named.rs"]});
+        two.run_records(1, "r-docs", "docs", &[("BlastRadiusComputed", radius)]);
+    };
+    let begun = [
+        ("RunStarted", json!({"run": "r-docs", "spec": "specs/y.md"})),
+        (
+            "UnitStarted",
+            json!({"id": "u7", "spec_criterion": "it works"}),
+        ),
+    ];
+    two.run_records(1, "r-docs", "docs", &begun);
+    names(&["src/caller.rs"]);
+    write_a_piece_that_waits(engine, "specs/x.md");
+    let scratch = tempfile::tempdir().unwrap();
+    let drives = || drives_to_its_wait(engine, "engine", "specs/x.md", scratch.path());
+
+    drives();
+    let mut events = read_run_events(shared).into_iter();
+    let radius = events.rfind(|event| event.type_ == "BlastRadiusComputed");
+    let radius: Value = radius.unwrap().decode().unwrap();
+    assert_eq!(
+        [&radius["id"], &radius["precise"], &radius["safe"]],
+        [
+            &json!("solo"),
+            &json!(["src/named.rs"]),
+            &json!(["src/caller.rs", "src/named.rs"])
+        ]
+    );
+    assert_eq!(
+        messages_on(shared),
+        [json!(null); 0],
+        "one only might touch it"
+    );
+
+    names(&["src/caller.rs", "src/named.rs"]);
+    drives();
+    let sent = messages_on(shared);
+    assert_eq!(sent.len(), 1, "{sent:?}");
+    let run = run_of(shared, engine);
+    let mut runs = [(&*run, "solo", "engine"), ("r-docs", "u7", "docs")];
+    runs.sort();
+    let [(one, a, who), (other, b, whose)] = runs;
+    let words = format!(
+        "about file:src/named.rs, run:{one}, run:{other} | two live runs meet: the criteria of piece \
+         {a} of run {one} ({who}) and of piece {b} of run {other} ({whose}) both name src/named.rs"
+    );
+    let id = sent[0]["id"].as_str().unwrap();
+    let line = [two.line(0, "rigger itself", id, &words)];
+    for (at, watch) in watches.iter().enumerate() {
+        assert_eq!([watch.next()], line, "clone {at}");
+        assert_eq!(owed(two.root(at)), ["nothing owed"], "clone {at}");
+    }
+
+    names(&["src/named.rs"]);
+    drives();
+    assert_eq!(messages_on(shared), sent, "told once");
+    for root in [engine, docs] {
+        assert_eq!(call(root), given(&line), "{root:?}");
+    }
+}
+
+/// A MEETING ON A SERVER, AND ACROSS A MOVE ONTO ONE (spec 222): given two clones told on a local record that
+/// their runs meet, when the record is moved onto a server and the engine's run is taken up there, then
+/// they are not told again; and when the docs start their next run there, whose piece names the same
+/// file, then both clones are told of that one, once.
+#[cfg(feature = "symbols")]
+#[test]
+fn a_pair_told_of_before_a_move_onto_a_server_is_not_told_again_and_a_new_one_is() {
+    with_kurrentdb(|conn| {
+        let two = Clones::on_one_record(2, 2);
+        let (engine, docs) = (two.root(0), two.root(1));
+        write_a_piece_that_waits(engine, "specs/x.md");
+        write_a_piece_that_waits(docs, "specs/y.md");
+        let theirs = [
+            ("RunStarted", json!({"run": "r-docs", "spec": "specs/z.md"})),
+            (
+                "UnitStarted",
+                json!({"id": "u7", "spec_criterion": "it works"}),
+            ),
+            (
+                "BlastRadiusComputed",
+                json!({"id": "u7", "precise": ["src/named.rs"]}),
+            ),
+        ];
+        two.run_records(1, "r-docs", "docs", &theirs);
+        let scratch = [(); 2].map(|()| tempfile::tempdir().unwrap());
+        let engine_drives =
+            || drives_to_its_wait(engine, "engine", "specs/x.md", scratch[0].path());
+        // Each message given to the clone at `root`: who sent it, and the pieces of the docs it names.
+        let told = |root: &Path| -> Vec<Value> {
+            let read = printed_json(root, &["say", "--read", "--json"]);
+            let of = |m: &Value| {
+                let text = m["text"].as_str().unwrap();
+                let pieces = ["piece solo", "piece u7", "(engine)", "(docs)"];
+                json!([m["orchestrator"], pieces.map(|p| text.matches(p).count())])
+            };
+            read.as_array().unwrap().iter().map(of).collect()
+        };
+
+        engine_drives();
+        assert_eq!(told(engine), [json!(["rigger itself", [1, 1, 1, 1]])]);
+        for root in [engine, docs] {
+            let (out, err, ok) = run_rigger(root, &["reset", "--onto", conn]);
+            assert!(ok, "{out}{err}");
+        }
+        engine_drives();
+        assert_eq!(told(engine), [json!(null); 0], "taken up on the server");
+        let first = json!(["rigger itself", [1, 1, 1, 1]]);
+        assert_eq!(told(docs), [first], "sent before the move, once");
+
+        drives_to_its_wait(docs, "docs", "specs/y.md", scratch[1].path());
+        engine_drives();
+        for root in [engine, docs] {
+            let next = json!(["rigger itself", [2, 0, 1, 1]]);
+            assert_eq!(told(root), [next], "{root:?}");
+        }
+    });
 }
 
 /// WHAT IS ASKED FOR BY LABEL (spec 223): given messages about labels of every kind, one about none, and
