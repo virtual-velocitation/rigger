@@ -2936,7 +2936,8 @@ mod tests {
                 "It also prints an `obligation overdue` line for every open obligation older \
                  than the age bound `.rigger/workflow.yml` declares in \
                  `defaults.obligation_age_bound`, and its response: do what it owes, then emit a \
-                 `DecisionMade` whose `supersedes` names it."
+                 `DecisionMade` whose `supersedes` names it, or answer an ask by the command its \
+                 `closes` gives."
             ),
             "the FIRST instruction names the overdue-obligation signal and its response"
         );

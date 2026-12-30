@@ -2288,7 +2288,8 @@ mod tests {
         assert_eq!(
             overdue(&aged("o-1", 3601)).line(),
             "obligation overdue: o-1 - 3601s o-1 OVERDUE operator: s (why: r; closes: c) \
-             (respond: do what it owes, then emit a `DecisionMade` whose `supersedes` names it)"
+             (respond: do what it owes, then emit a `DecisionMade` whose `supersedes` names it, or \
+             answer an ask by the command its `closes` gives)"
         );
     }
 

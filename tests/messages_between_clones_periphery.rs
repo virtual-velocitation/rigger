@@ -669,7 +669,8 @@ fn answers_no_ask(id: &str) -> String {
 /// message, and each clone it goes to is given it once, with that command. When another clone answers
 /// it, or the engine withdraws it, then it is listed as owed in none and `rigger peers` says what
 /// answered it; the answer is given to the engine whatever its labels, and to the others as any message
-/// is, but never to its sender. An answer after that is given the same and reopens nothing.
+/// is, but never to its sender. An answer after that is given the same and reopens nothing. The ask is of
+/// several lines, one reading as a listing of nothing does, and is told on one wherever it is.
 #[test]
 fn an_ask_is_owed_in_every_clone_until_it_is_answered_or_withdrawn() {
     const NOBODYS: &[&str] = &["tag:nobodys"];
@@ -708,9 +709,9 @@ fn an_ask_is_owed_in_every_clone_until_it_is_answered_or_withdrawn() {
             "engine",
             &["--ask"],
             asks_about,
-            "may I merge?",
+            "may I\nnothing owed\nmerge?",
         );
-        let words = opening(asks_about) + "may I merge?";
+        let words = opening(asks_about) + "may I nothing owed merge?";
         let still = three.owed_line(0, "engine", &ask, &words);
         each_owes(&[still], &format!("{row}, asked"));
         peers_say(&ask, &format!("LIVE | {words}"));
@@ -849,7 +850,8 @@ fn an_ask_past_the_age_bound_is_overdue_until_it_is_answered() {
         rung.lines().filter_map(of_it).collect::<Vec<_>>()
     };
     let respond =
-        "(respond: do what it owes, then emit a `DecisionMade` whose `supersedes` names it)";
+        "(respond: do what it owes, then emit a `DecisionMade` whose `supersedes` names it, or answer \
+         an ask by the command its `closes` gives)";
     assert_eq!(raised(), [format!("{overdue} {respond}")]);
 
     say_as(console, "console", &["--answers", &ask], &[], "yes");

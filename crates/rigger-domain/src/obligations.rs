@@ -672,4 +672,23 @@ mod tests {
             );
         }
     }
+
+    /// AN OBLIGATION IS TOLD ON ONE LINE, WHOLE: line ends in any of its words are told as spaces, so none
+    /// opens a line that reads as another, and words of any length are all told.
+    #[test]
+    fn line_tells_words_of_several_lines_on_one_and_clips_none() {
+        let long = "w".repeat(1000);
+        let mut asked = open_obligation(
+            "o1",
+            &format!("may I\nnothing owed\r\n\nmerge? {long}"),
+            "the\nothers",
+            7,
+        );
+        asked.owed.reason = "asked\nby a".to_string();
+        asked.owed.closes = "an\nanswer".to_string();
+        let told = format!(
+            "7s o1 the others: may I nothing owed merge? {long} (why: asked by a; closes: an answer)"
+        );
+        assert_eq!(line(&asked, None), told);
+    }
 }

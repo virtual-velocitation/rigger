@@ -41234,7 +41234,7 @@ fn a_look_that_fails_is_said_and_made_again_and_the_piece_lands() {
     assert_eq!(run.units["u-a"].status, ledger::Status::Integrated);
     let failed =
         "rigger: could not look for the live runs whose pieces name a file a piece of this one \
-                  names, will look again: event store: simulated \
+                  names, will look again as a piece or an attempt next starts: event store: simulated \
                   store failure appending an event containing \"two live runs meet\"";
     assert_eq!(said, [failed; 2]);
     assert_eq!(notices(&backend), [""; 0]);

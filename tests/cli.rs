@@ -31442,7 +31442,8 @@ fn docs_renders_every_watching_discipline_skill_through_the_compiled_binary() {
         watch_a_run.contains(
             "It also prints an `obligation overdue` line for every open obligation older than the \
              age bound `.rigger/workflow.yml` declares in `defaults.obligation_age_bound`, and its \
-             response: do what it owes, then emit a `DecisionMade` whose `supersedes` names it."
+             response: do what it owes, then emit a `DecisionMade` whose `supersedes` names it, or \
+             answer an ask by the command its `closes` gives."
         ),
         "rigger-watch-a-run on disk must name the overdue-obligation signal and its response; \
          got:\n{watch_a_run}"

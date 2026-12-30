@@ -7819,7 +7819,8 @@ mod tests {
             ctx.obligation_signal,
             rigger::docs::WatchSignalFact {
                 name: "obligation overdue".to_string(),
-                response: "do what it owes, then emit a `DecisionMade` whose `supersedes` names it"
+                response: "do what it owes, then emit a `DecisionMade` whose `supersedes` names \
+                           it, or answer an ask by the command its `closes` gives"
                     .to_string(),
             }
         );
