@@ -296,8 +296,8 @@ mod tests {
     use crate::composed::tests::{honest, Grouped, LangMarked, Lines};
     use crate::composed::{Composed, DocReader, Indexed};
     use crate::contextgraph::{
-        Graph, KIND_DECISION, KIND_DESIGN_DOC, KIND_FINDING, KIND_LESSON, KIND_RATIONALE,
-        REL_ABOUT, REL_GOVERNS, REL_SPECIFIES, TIER_EXTRACTED,
+        Graph, KIND_DECISION, KIND_DESIGN_DOC, KIND_RATIONALE, REL_GOVERNS, REL_SPECIFIES,
+        TIER_EXTRACTED,
     };
     use crate::resolve::tests::{call, code, def, qualified_call, stamp, tagged};
     use crate::test_support::{edge, plain};
@@ -456,30 +456,13 @@ mod tests {
         }
     }
 
-    /// One decision, one finding and one lesson naming `src/a.rs::run`, two decisions and one
-    /// finding naming `src/a.rs`, and a decision governing a path the tree does not hold.
+    /// A decision governing `src/a.rs::run`, and one governing a path the tree does not hold.
     fn records() -> Indexed {
-        let kinds = [
-            ("dec-1", KIND_DECISION),
-            ("dec-2", KIND_DECISION),
-            ("dec-3", KIND_DECISION),
-            ("f1", KIND_FINDING),
-            ("f2", KIND_FINDING),
-            ("l1", KIND_LESSON),
-        ];
-        let names = [
-            ("dec-1", "src/a.rs::run", REL_GOVERNS),
-            ("f1", "src/a.rs::run", REL_ABOUT),
-            ("l1", "src/a.rs::run", REL_ABOUT),
-            ("dec-2", "src/a.rs", REL_GOVERNS),
-            ("dec-3", "src/a.rs", REL_GOVERNS),
-            ("f2", "src/a.rs", REL_ABOUT),
-            ("dec-3", "docs/gone.md", REL_GOVERNS),
-        ];
+        let governs = [("dec-1", "src/a.rs::run"), ("dec-2", "docs/gone.md")];
         let graph = Graph {
-            nodes: kinds.map(|(id, kind)| plain(id, kind)).to_vec(),
-            edges: names
-                .map(|(from, to, rel)| edge(from, to, rel, TIER_EXTRACTED))
+            nodes: governs.map(|(id, _)| plain(id, KIND_DECISION)).to_vec(),
+            edges: governs
+                .map(|(from, to)| edge(from, to, REL_GOVERNS, TIER_EXTRACTED))
                 .to_vec(),
         };
         Indexed::new(graph, Vec::new())
@@ -546,18 +529,10 @@ mod tests {
         }
     }
 
-    fn records_of(decisions: usize, findings: usize) -> Records {
-        Records {
-            decisions,
-            findings,
-        }
-    }
-
     /// The whole of one part: GIVEN `src/a.rs::run`, THEN its page has its name, kind, place,
     /// group, concept and comment, what it uses once each and itself never, the sure told from
-    /// the unsure and the undefined, its users less the tests and less itself, every test that
-    /// refers to it with each place it does, and the records naming it apart from those naming its file, the lesson in
-    /// neither.
+    /// the unsure and the undefined, its users less the tests and less itself, and every test that
+    /// refers to it with each place it does.
     #[test]
     fn a_definition_opens_with_all_the_graph_gives_of_it() {
         let test_ref = |test: &str, at: &str| TestRef {
@@ -580,8 +555,6 @@ mod tests {
             comment: Comment::Carried {
                 text: "rust: /// Runs.".into(),
             },
-            records: records_of(1, 1),
-            file_records: Some(records_of(2, 1)),
             uses: Some(Uses {
                 sure: parts(&[
                     ("src/a.rs::helper", "function"),
@@ -830,8 +803,8 @@ mod tests {
     }
 
     /// A file opens with what it holds, test code last, its own uses, those outside every
-    /// definition, and its own comment and records, which are given once; its users and tests are
-    /// its definitions' to count. A test file is test code.
+    /// definition, and its own comment; its users and tests are its definitions' to count. A test
+    /// file is test code.
     #[test]
     fn a_file_opens_with_what_it_holds_and_uses() {
         let file = opened("src/a.rs");
@@ -846,8 +819,6 @@ mod tests {
                 text: "rust: //! The runner.".into()
             }
         );
-        assert_eq!(file.records, records_of(2, 1));
-        assert_eq!(file.file_records, None);
         assert_eq!(
             file.uses.unwrap(),
             Uses {
@@ -899,8 +870,6 @@ mod tests {
             group: None,
             concepts: list(vec![]),
             comment: Comment::None,
-            records: records_of(0, 0),
-            file_records: None,
             uses: None,
             used_by: None,
             tests: None,
@@ -954,6 +923,29 @@ mod tests {
                 );
                 assert_eq!(holds, opens, "{file}: its own address agrees");
             }
+        }
+    }
+
+    /// The file a part is defined in is told of a definition and of a file, itself; there is none of a
+    /// concept or a decision, nor of an id that names no part; and of a part withheld it cannot be told,
+    /// which says why.
+    #[test]
+    fn the_file_a_part_is_defined_in_is_told_or_why_it_is_not() {
+        let file = |file: &str| Ok(Some(file.to_string()));
+        let withheld = |parts: usize| {
+            let label = format!("describes t; W cannot be compared; {parts} withheld");
+            Err(format!("the graph withholds its code: {label}"))
+        };
+        for (compared, id, want) in [
+            (Compared::Overlaid(0), "src/a.rs::run", file("src/a.rs")),
+            (Compared::Overlaid(0), "src/a.rs", file("src/a.rs")),
+            (Compared::Overlaid(0), "concept/1/0", Ok(None)),
+            (Compared::Overlaid(0), "dec-1", Ok(None)),
+            (Compared::Overlaid(0), "src/a.rs::Nope", Ok(None)),
+            (Compared::Uncomparable, "src/a.rs::run", withheld(1)),
+        ] {
+            let found = read(&tree(files()), compared, id);
+            assert_eq!(found.defined_in(), want, "{id}");
         }
     }
 

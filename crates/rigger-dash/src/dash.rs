@@ -11984,7 +11984,6 @@ mod tests {
     #[test]
     fn the_memorys_view_lists_what_is_in_force_and_counts_the_rest() {
         use crate::contextgraph::TYPE_LESSON_LEARNED;
-        use crate::eventstore::{EventStore, ExpectedRevision};
         use crate::test_support::{at, decision, ev_value, lens_finding, run_started};
         use serde_json::json;
         let (run, clone) = (crate::run::META_RUN_ID, crate::run::stamp::META_CLONE);
@@ -12001,9 +12000,7 @@ mod tests {
             decision(json!({"id": "d-3", "summary": "three"})),
         ]
         .map(|event| event.with_valid_from(at(5)));
-        let store = crate::eventstore::sqlite::Store::open(":memory:").unwrap();
-        store.append("run", ExpectedRevision::Any, &events).unwrap();
-        let sidecar = Sidecar::read(&store, "run").unwrap();
+        let sidecar = memory_of(&events);
         let recorded: Vec<u64> = (sidecar.memory().iter())
             .map(|record| unix_seconds(record.event.recorded_at))
             .collect();
@@ -12041,6 +12038,126 @@ mod tests {
             json!({"historical": 0, "records": []}),
             "an empty memory"
         );
+    }
+
+    /// The project's memory of `records`, the oldest first.
+    fn memory_of(records: &[Event]) -> Sidecar {
+        use crate::eventstore::{EventStore, ExpectedRevision};
+        let store = crate::eventstore::sqlite::Store::open(":memory:").unwrap();
+        store.append("run", ExpectedRevision::Any, records).unwrap();
+        Sidecar::read(&store, "run").unwrap()
+    }
+
+    /// THE RECORDS OF A PART (spec 304) are those naming the part, whatever line of it they cite, a
+    /// place inside it, or the file it is defined in, and no folder above that and no other part of it.
+    /// Those naming the part itself come first and say so, one that names its file as well among them
+    /// and once; each group is newest first, a historical record in its place. Where the file cannot be
+    /// told its records are left out and why is said.
+    #[test]
+    fn a_parts_records_are_those_naming_it_then_what_is_in_it_and_its_file() {
+        use crate::contextgraph::TYPE_LESSON_LEARNED;
+        use crate::test_support::{decision, ev_value};
+        use serde_json::json;
+        let rules = |id: &str, places: &[&str]| decision(json!({"id": id, "governs": places}));
+        let memory = memory_of(&[
+            rules("file", &["src/a.rs:4"]),
+            rules("old", &["src/a.rs::T"]),
+            rules("method", &["src/a.rs::T::draw"]),
+            ev_value(
+                TYPE_LESSON_LEARNED,
+                json!({"id": "both", "about": ["src/a.rs::T"], "file": "src/a.rs"}),
+            ),
+            rules("other", &["src/a.rs::Tab", "src"]),
+            decision(json!({"id": "new", "governs": ["src/a.rs::T"], "supersedes": "old"})),
+            rules("field", &["src/a.rs::T.name"]),
+            rules("placeless", &[]),
+        ]);
+        let told = |file: &str| Ok(Some(file.to_string()));
+        let named = ["new", "both", "old"];
+        type Ids<'a> = &'a [&'a str];
+        // (the part, the file it is defined in, the records naming it, the rest, why its file's cannot be told)
+        let cases: [(&str, Result<Option<String>, String>, Ids, Ids, Option<&str>); 7] = [
+            (
+                "src/a.rs::T",
+                told("src/a.rs"),
+                &named,
+                &["field", "method", "file"],
+                None,
+            ),
+            ("src/a.rs::T", Ok(None), &named, &["field", "method"], None),
+            (
+                "src/a.rs::T",
+                Err("why".into()),
+                &named,
+                &["field", "method"],
+                Some("why"),
+            ),
+            (
+                "src/a.rs",
+                told("src/a.rs"),
+                &["both", "file"],
+                &["field", "new", "other", "method", "old"],
+                None,
+            ),
+            (
+                "src",
+                Ok(None),
+                &["other"],
+                &["field", "new", "both", "method", "old", "file"],
+                None,
+            ),
+            (
+                "src/a.rs::T::draw",
+                told("src/a.rs"),
+                &["method"],
+                &["both", "file"],
+                None,
+            ),
+            ("src/b.rs", told("src/b.rs"), &[], &[], None),
+        ];
+        for (id, file, naming, rest, untold) in cases {
+            let view = PartRecordsView::of(&memory, id, file, 0);
+            let listed: Vec<(&str, bool)> = (view.records.shown.iter())
+                .map(|row| (row.record.id.as_str(), row.names_part))
+                .collect();
+            let want: Vec<(&str, bool)> = (naming.iter().map(|id| (*id, true)))
+                .chain(rest.iter().map(|id| (*id, false)))
+                .collect();
+            assert_eq!(listed, want, "{id}");
+            assert_eq!(view.records.total, want.len(), "{id}");
+            assert_eq!(view.file_untold.as_deref(), untold, "{id}");
+        }
+    }
+
+    /// A PART'S RECORDS ARE LISTED A BOUND AT A TIME: as many as the page already shows and
+    /// [`LISTED`] more, the newest of them, with how many there are in all.
+    #[test]
+    fn a_parts_records_are_listed_a_bound_past_what_is_shown() {
+        use crate::test_support::decision;
+        // (how many records name the part, how many the page shows, how many are listed)
+        for (total, shown, listed) in [
+            (49, 0, 49),
+            (50, 0, 50),
+            (51, 0, 50),
+            (51, 50, 51),
+            (101, 50, 100),
+            (101, 100, 101),
+            (51, usize::MAX, 51),
+        ] {
+            let ruling = |nth: usize| {
+                decision(serde_json::json!({"id": format!("d-{nth}"), "governs": ["src/a.rs"]}))
+            };
+            let memory = memory_of(&(0..total).map(ruling).collect::<Vec<_>>());
+            let view = PartRecordsView::of(&memory, "src/a.rs", Ok(None), shown);
+            let ids: Vec<String> = (view.records.shown.into_iter())
+                .map(|row| row.record.id)
+                .collect();
+            let newest: Vec<String> = ((total - listed)..total)
+                .rev()
+                .map(|nth| format!("d-{nth}"))
+                .collect();
+            assert_eq!((view.records.total, ids), (total, newest), "{shown} shown");
+        }
     }
 
     /// The status a dash whose run read fails answers to the request head `head`, sent whole.
