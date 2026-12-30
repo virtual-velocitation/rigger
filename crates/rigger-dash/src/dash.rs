@@ -3773,8 +3773,10 @@ fn saved_run(
 /// The understanding of `project` as one file (spec 306), as the dash's providers of the whole graph, the
 /// runs, what is owed, the memory and where places stand in the code read it, each of them once: what the
 /// page asks of each part, saved ([`saved_copy`]) under the address it asks for it, its escapes undone.
-/// Each list of the memory is whole, not cut as the page asks for it. A part that cannot be read is why
-/// there is no file, in the answer its own route gives.
+/// Each list of the memory is whole, not cut as the page asks for it. Where the project is on disk stands
+/// in the words of its records alone: elsewhere its folder's path is `project`, that folder's name, and
+/// the reason an archive could not be read is left out. A part that cannot be read is why there is no
+/// file, in the answer its own route gives.
 fn understanding_file(
     graph: impl FnOnce(Option<&str>, Tests, f64) -> GraphRead,
     runs: impl FnOnce() -> Result<RunsView, String>,
@@ -3785,8 +3787,13 @@ fn understanding_file(
 ) -> Result<String, Response> {
     let unread = |e: String| Response::store_unread(&e);
     let why = |why: String| Response::text(500, &why);
+    let mut path = String::new();
     let (system, groups) = {
-        let read = graph(None, Tests::Exclude, request_resolution(FIRST_GROUPS));
+        let mut read = graph(None, Tests::Exclude, request_resolution(FIRST_GROUPS));
+        if let Some(GraphLabel::Read(label)) = &mut read.label {
+            path = std::mem::replace(&mut label.worktree, project.to_string());
+            label.behind = (label.behind.take()).map(|why| by_name(&why, &path, project));
+        }
         let groups = GroupsView::of(FIRST_GROUPS, &read).map_err(why)?;
         (SystemView::of(&read), groups)
     };
@@ -3810,11 +3817,29 @@ fn understanding_file(
         };
         answers[list] = serde_json::json!(MemoryView::of(&memory, &whole));
     }
+    let places = |ids: &[String]| {
+        let mut stand = places(ids)?;
+        for standing in &mut stand {
+            if let Standing::Untold { why } = standing {
+                *why = by_name(why, &path, project);
+            }
+        }
+        Ok(stand)
+    };
     for record in RecordView::of_each(&memory, places).map_err(why)? {
         let asked = format!("{RECORD_ROUTE}?id={}", record.id);
         answers[asked] = serde_json::json!(record);
     }
     Ok(saved_copy(None, project, SystemTime::now(), answers))
+}
+
+/// `said` with the project's folder named `project` wherever it gives that folder's `path`, "" where that
+/// is not known.
+fn by_name(said: &str, path: &str, project: &str) -> String {
+    match path {
+        "" => said.to_string(),
+        path => said.replace(path, project),
+    }
 }
 
 /// [`console_page`] as one file that opens with no server: its core, its fonts and `answers`, what the

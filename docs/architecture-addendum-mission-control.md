@@ -328,8 +328,11 @@ never perceptibly late. A frame of the map at full extent stays under 8 ms of co
                                                out, the memory in force and with its historical
                                                records, each list whole, and every record of it. An
                                                archive that could not be read is held as that,
-                                               without the reason; where any part cannot be read,
-                                               why, and no file. Each part is read once, on a
+                                               without the reason, and where an answer gives the
+                                               path of the project's folder its name stands there,
+                                               so a path on this machine is in the words of records
+                                               alone; where any part cannot be read, why, and no
+                                               file. Each part is read once, on a
                                                thread of its own
    GET /api/console/workflow            --->  the workflow the dash's own project declares today:
                                                each stage with its needs and whether it is the one
