@@ -307,3 +307,49 @@ fn an_address_is_judged_against_the_moment_the_stream_last_brought() {
     let claim = "an address is judged against the moment the stream last brought";
     drive_page("#/plan", "UTC", true, &drive, claim);
 }
+
+/// THE HEADER NAMES THE RUN THE STATUS LINE DESCRIBES (spec 308), by its id and the spec it was
+/// started from, as text, and by "spec not recorded" where its start records none. One that starts
+/// while the page is open, after another or as the first, is named with the status line that
+/// describes it and nothing read again; the slider moved back before its start names the earlier one.
+#[test]
+fn the_header_names_the_run_the_status_line_describes() {
+    let first = json!({"id": "45426cd5-5ff", "spec": "specs/<b>308</b>.md"});
+    let said_of_first = "run 45426cd5-5ff . specs/<b>308</b>.md";
+    let recorded = json!({"id": "r2", "spec": "specs/2.md"});
+    let unrecorded = json!({"id": "r2", "spec": ""});
+    // (the run at the moments before 6, the run that starts at 6, what the header says of it)
+    let cases = [
+        (&first, &recorded, "run r2 . specs/2.md"),
+        (&first, &unrecorded, "run r2 . spec not recorded"),
+        (&Value::Null, &recorded, "run r2 . specs/2.md"),
+    ];
+    for (before, next, said_of_next) in cases {
+        let earlier = |when: &str| match before {
+            Value::Null => String::new(),
+            _ => format!("says({}, 5, {when:?});", json!(said_of_first)),
+        };
+        let drive = format!(
+            r#"
+            CORE.fold_at = function(given){{ const at = given.position;
+              return {{ statusline: "the line at " + at, run: at < 6 ? {before} : {next} }}; }};
+            const says = function(run, at, when){{
+              same(saidBy(["runid", "statusline"]), [run, "the line at " + at], when); }};
+            await settle();
+            {opened}
+            const read = fetched.filter(function(url){{ return url === "/api/console/snapshot"; }}).length;
+            push("RunStarted");
+            says({said_of_next:?}, 6, "a run starts");
+            slide(5);
+            {back}
+            slide(6);
+            says({said_of_next:?}, 6, "forward again");
+            same(fetched.filter(function(url){{ return url === "/api/console/snapshot"; }}).length, read, "nothing is read again");
+            "#,
+            opened = earlier("opened over a run"),
+            back = earlier("back before its start"),
+        );
+        let claim = format!("the header says {said_of_next} once the status line describes it");
+        drive_page("", "UTC", true, &drive, &claim);
+    }
+}

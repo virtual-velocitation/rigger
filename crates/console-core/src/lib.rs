@@ -2390,6 +2390,39 @@ mod dispatch_tests {
         }
     }
 
+    /// EVERY FOLD NAMES THE RUN ITS STATUS LINE DESCRIBES (spec 308): the id as `rigger status`
+    /// prints it and the spec as recorded, empty where the start records none, and no run at a
+    /// moment before the first start. One that starts while the page is open is named from its
+    /// start on, and the earlier one still at a moment before it.
+    #[test]
+    fn every_fold_names_the_run_its_status_line_describes() {
+        let first = serde_json::json!({"id": "45426cd5-5ff", "spec": "specs/308-a.md"});
+        let second = serde_json::json!({"id": "r2", "spec": ""});
+        let none = serde_json::Value::Null;
+        let given = r#"{"events":[
+            {"type":"RunStarted","data":{"run":"45426cd5-5ff1-4d37-aa19-ad48090f84a5","spec":"specs/308-a.md"},"position":5},
+            {"type":"UnitStarted","data":{"id":"u"},"position":6}
+        ]}"#;
+        let next = r#"{"type":"RunStarted","data":{"run":"r2"},"position":9}"#;
+        let (of_first, of_none) = ("u . 0/1 units . working", "- . 0/0 units . healthy");
+        let mut s = ConsoleSession::new();
+        // (the operation, what it is given, the run it names, its status line)
+        for (op, input, run, line) in [
+            ("fold_reset", r#"{"events":[]}"#, &none, of_none),
+            ("fold_reset", given, &first, of_first),
+            ("fold_push", next, &second, of_none),
+            ("fold_push", next, &second, of_none),
+            ("fold_at", r#"{"position":4}"#, &none, of_none),
+            ("fold_at", r#"{"position":5}"#, &first, of_none),
+            ("fold_at", r#"{"position":8}"#, &first, of_first),
+            ("fold_at", r#"{"position":9}"#, &second, of_none),
+        ] {
+            let v = call(&mut s, op, input);
+            assert_eq!(v.get("run"), Some(run), "{op} {input}: {v}");
+            assert_eq!(v["statusline"], line, "{op} {input}: {v}");
+        }
+    }
+
     /// `graph_query` before any `graph_load` is an error reply, never a panic on a `None`
     /// graph.
     #[test]
