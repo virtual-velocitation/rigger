@@ -546,6 +546,20 @@ fn a_saved_run_names_nothing_outside_its_file() {
     }
 }
 
+/// WHAT A COPY SAYS OF ITSELF IS SAID IN ONE WAY: each of these sentences is spelled once in the page,
+/// whatever it is said of and wherever it is drawn.
+#[test]
+fn each_sentence_of_a_copy_is_spelled_once_in_the_page() {
+    let page = served_console_body();
+    for sentence in [
+        "needs the dashboard.",
+        "is not in this copy",
+        "obody has checked this for secrets",
+    ] {
+        assert_eq!(page.matches(sentence).count(), 1, "{sentence}");
+    }
+}
+
 /// WHAT CANNOT BE SAVED WHOLE IS NOT SAVED: a run not on record, a read that fails and an earlier
 /// run whose archive cannot be read each answer why and hand over no page. The latest run lacks
 /// nothing for want of the archive, so it is saved, and its file does not say where the archive is.
