@@ -588,7 +588,7 @@ fn peers_lists_a_message_and_the_session_start_text_does_not() {
 /// WHAT IS ASKED FOR BY LABEL (spec 223): given messages about labels of every kind, one about none, and
 /// records that say what they are about by their files, the spec they govern and their run, when either
 /// clone asks `rigger peers` or `rigger_peers` for labels, then it lists what meets one of them, whatever
-/// that clone listens to: what meets more of them first, then the newest. A file and its `file:` label
+/// that clone listens to: the messages first, then what meets more of them, then the newest. A file and its `file:` label
 /// are one thing, and a topic lists those that lie under it.
 #[test]
 fn peers_given_labels_lists_what_meets_one_of_them_in_any_clone() {
@@ -641,12 +641,12 @@ fn peers_given_labels_lists_what_meets_one_of_them_in_any_clone() {
         (&["topic:release/notes/en"], vec![]),
         (&["tag:b"], vec![&both]),
         (&["to:docs"], vec![&both]),
-        (&["file:src/a.rs"], vec![&on_the_file, &file]),
-        (&["src/a.rs"], vec![&on_the_file, &file]),
-        (&["spec:0223"], vec![&lesson, &on_the_spec, &spec]),
-        (&["run:run-x"], vec![&finding, &lesson, &run]),
+        (&["file:src/a.rs"], vec![&file, &on_the_file]),
+        (&["src/a.rs"], vec![&file, &on_the_file]),
+        (&["spec:0223"], vec![&spec, &lesson, &on_the_spec]),
+        (&["run:run-x"], vec![&run, &finding, &lesson]),
         (&["tag:nobodys"], vec![]),
-        (several, vec![&both, &finding, &topic]),
+        (several, vec![&both, &topic, &finding]),
     ];
     for at in [0, 1] {
         for (asked, lines) in &rows {
@@ -654,6 +654,53 @@ fn peers_given_labels_lists_what_meets_one_of_them_in_any_clone() {
             let listed = peer_surfaces(two.root(at), asked);
             assert_eq!(listed, peer_listing(&lines), "clone {at} asks {asked:?}");
         }
+    }
+}
+
+/// NOTHING BURIES A MESSAGE ABOUT WHAT IS ASKED FOR (spec 223): given a message about a spec, and more
+/// records since that name its file than one reply holds, when a clone asks for the spec, then the message
+/// is listed, ahead of them all.
+#[test]
+fn a_message_is_listed_ahead_of_the_records_that_meet_its_label() {
+    let one = Clones::on_one_record(1, 1);
+    let id = say_about(one.root(0), "engine", &["spec:42"], "hi");
+    let summary = "z".repeat(400);
+    let since: Vec<_> = (0..150)
+        .map(|at| {
+            let governs = ["specs/042-the-page.md"];
+            let decision = json!({"id": format!("d-{at}"), "summary": summary, "governs": governs});
+            ("DecisionMade", decision)
+        })
+        .collect();
+    one.run_records(0, "run-e", "engine", &since);
+    let listed = run_rigger_ok(one.root(0), &["peers", "spec:42"]);
+    let lines: Vec<&str> = listed.lines().collect();
+    let message = format!("decision {id} | LIVE | about spec:42 | hi");
+    let newest = format!("decision d-149 | LIVE | {summary}");
+    assert_eq!(lines[..2], [&*message, &*newest]);
+    assert!(lines.len() < 1 + since.len(), "one reply holds them all");
+}
+
+/// A LABEL MISSPELLED IS NO FILE (spec 223): given an argument that opens with one of the six kinds and is
+/// no label, when a clone asks `rigger peers` for it, beside a file or not, then it is refused with why,
+/// and nothing is listed as though nothing met it.
+#[test]
+fn peers_refuses_what_opens_as_a_label_and_is_none() {
+    let one = Clones::on_one_record(1, 1);
+    for (args, label) in [
+        (&["peers", "tag:"][..], "tag:"),
+        (&["peers", "src/a.rs", "topic:release/"], "topic:release/"),
+    ] {
+        let (out, err, ok) = run_rigger(one.root(0), args);
+        let why = format!(
+            "peers: {label:?} is no label: one is `<kind>:<value>`, its kind one of topic, tag, file, \
+             spec, run, to"
+        );
+        assert_eq!(
+            (out.as_str(), failure_line(ok, &err)),
+            ("", Some(refusal_line(&why))),
+            "{args:?}"
+        );
     }
 }
 
@@ -1014,6 +1061,28 @@ fn listen_alone_prints_what_the_clone_listens_to_and_who_chose_each_label() {
     assert_eq!(read_run_events(four.shared.path()).len(), recorded);
 }
 
+/// NOBODY LISTENS IN A CLONE THAT IS GONE (spec 223): given two clones that chose one label and one that
+/// alone chose another, when a clone that chose both is deleted, then `rigger listen` still names each
+/// label, with the orchestrators of the clones that stand alone.
+#[test]
+fn a_deleted_clone_is_named_by_no_label_it_chose() {
+    let mut two = Clones::on_one_record(2, 2);
+    listen(two.root(0), "engine", &["topic:both"]);
+    for label in ["topic:both", "topic:gone"] {
+        listen(two.root(1), "docs", &[label]);
+    }
+    let named = |two: &Clones| {
+        let printed = listen(two.root(0), "engine", &[]);
+        let (_, labels) = printed.split_once("chose it:\n").unwrap();
+        labels.to_string()
+    };
+    let before = "- topic:both | docs, engine\n- topic:gone | docs\n";
+    assert_eq!(named(&two), before);
+    two.clones.remove(1).close().unwrap();
+    let after = "- topic:both | engine\n- topic:gone | no orchestrator\n";
+    assert_eq!(named(&two), after);
+}
+
 /// ONLY A CHOICE IS ENDED, BY THAT VERY LABEL (spec 223): given a clone that chose a topic, one under it
 /// and its own orchestrator's name, when it ends each of the last two, then it is told what still covers
 /// the label, its choice or its work; and when it ends one it did not choose, or chose no more, it is
@@ -1275,6 +1344,11 @@ fn listening_answers_the_same_json_by_command_and_by_tool() {
                 json!({"chosen": "topic:a", "new": false}),
             ),
             (
+                &["topic:a"],
+                json!({"label": "topic:a", "stop": null}),
+                json!({"chosen": "topic:a", "new": false}),
+            ),
+            (
                 &["topic:a/b"],
                 json!({"label": "topic:a/b"}),
                 json!({"chosen": "topic:a/b", "new": true}),
@@ -1395,6 +1469,9 @@ fn a_session_with_no_hook_posts_listens_and_is_given_the_hooks_words_once_by_too
     let line = two.line(0, "engine", &id, "four");
     assert_eq!(call(to), given(&[line]), "its hook first");
     assert_eq!(messages_given(&mut docs), as_text(NOTHING_NEW), "then");
+    let id = post(json!({"text": "five", "about": null}));
+    let line = two.line(0, "engine", &id, "five");
+    assert_eq!(messages_given(&mut docs), as_text(&heard(&[line])));
     engine.finish_cleanly();
     docs.finish_cleanly();
 }
@@ -1465,6 +1542,12 @@ fn a_tool_asked_wrongly_says_why_and_records_nothing() {
             -32603,
             "listen: this clone has not chosen to listen to tag:a; none of its listenings covers it"
                 .to_string(),
+        ),
+        (
+            "rigger_peers",
+            json!({"files": ["src/a.rs", "tag:"]}),
+            -32602,
+            format!("rigger_peers: {}", no_label.replace("release", "tag:")),
         ),
     ] {
         let reply = session.tool_call(tool, arguments.clone());
@@ -1565,7 +1648,6 @@ fn a_session_at_work_as_its_record_moves_is_told_and_then_works_there() {
     });
 }
 
-/// ON A SERVER, AND ACROSS A MOVE ONTO ONE: given a clone on a local record that was given one message
 /// THE TOOLS ARE THE CLONE'S, WHEREVER ITS SESSION WORKS (spec 223): given two clones whose sessions work in
 /// a folder or a linked worktree, when docs chooses a label by the tool from its worktree and the engine
 /// posts about it by the tool from its own, then the choice is there for a session in docs's folder, called
@@ -1663,6 +1745,7 @@ fn a_tool_called_while_the_record_is_out_of_reach_says_so_and_loses_no_message()
     session.finish_cleanly();
 }
 
+/// ON A SERVER, AND ACROSS A MOVE ONTO ONE: given a clone on a local record that was given one message
 /// and not the next, when its record is moved onto a server, then its next tool call there is given
 /// the second alone, and once; and what it then says there reaches the clone that sent those.
 #[test]

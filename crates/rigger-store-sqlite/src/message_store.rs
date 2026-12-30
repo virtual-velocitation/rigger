@@ -410,6 +410,33 @@ mod tests {
         assert_eq!(hears("spec:7"), [""; 0], "the run is done");
     }
 
+    /// A SEND OVERTAKEN READS ON FROM WHERE IT WAS: a labelled send another record lands ahead of reads that
+    /// record and none of the live run's again, so one on a busy record costs what lands beside it; and the
+    /// run done by that record listens to nothing as the message lands.
+    #[test]
+    fn a_labelled_send_that_is_overtaken_reads_only_what_landed_since() {
+        let backend = memory();
+        let of_the_run = |type_: &str, data: &str| {
+            let event = Event::new(type_, data.as_bytes().to_vec()).with_meta("run_id", "r-1");
+            let store = of(&backend, "b");
+            store
+                .append(STREAM, ExpectedRevision::Any, &[event])
+                .unwrap();
+        };
+        of_the_run("RunStarted", r#"{"run":"r-1","spec":"specs/7-x.md"}"#);
+        of_the_run("UnitStarted", r#"{"id":"u1"}"#);
+        let counted = ReadCountingStore::new(&backend);
+        // The look for the newest message, the record, what each clone chose, the runs' starts, the runs.
+        counted.after_call(4, |_| of_the_run("UnitIntegrated", r#"{"id":"u1"}"#));
+        let about = BTreeSet::from(["spec:7".parse().unwrap()]);
+        super::say(&of(&counted, "a"), "hi", &about).unwrap();
+        let read = 2 + 1 + 2;
+        let on = 1 + 1;
+        assert_eq!(counted.materialized(), read + on);
+        let sent = newest(&of(&backend, "a")).unwrap().unwrap();
+        assert_eq!(sent.to, BTreeSet::new());
+    }
+
     /// A CHOICE MADE WHILE A MESSAGE IS SENT (spec 223): a clone that chooses a label once the send has read
     /// what each chose is given the message, and one that ends its choice then is not. A label
     /// chosen twice is chosen once.
