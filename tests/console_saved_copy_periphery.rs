@@ -100,56 +100,79 @@ fn the_built_dash_makes_each_run_into_one_file() {
     assert!(after == page, "the served page is as it was");
 }
 
-/// GIVEN a project whose folder's name holds a space and markup, WHEN its dash is started below that
-/// folder or in a worktree of it elsewhere, THEN the file it makes names the project's own folder,
-/// never the place the dash was started in, and opens on the run; and the one path to that folder in
-/// it is the one a record's words hold.
+/// What the header's project selector of the page `page` offers, as its markup says it.
+fn offered(page: &str) -> &str {
+    let (_, from) = (page.split_once(r#"aria-label="Project">"#)).expect("the header's selector");
+    from.split_once("</select>").expect("it ends").0
+}
+
+/// GIVEN a project in a folder, its name plain or holding a space, markup and a token the page is
+/// made from, WHEN its dash is started in that folder, below it or in a worktree of it elsewhere,
+/// THEN the page it serves offers that one project in the header, by the folder's name as text, and
+/// the file it makes names the same, never the place the dash was started in, and opens on the run;
+/// and the one path to that folder in it is the one a record's words hold.
 #[test]
 fn a_copy_names_the_projects_folder_from_wherever_its_dash_is_started() {
-    const FOLDER: &str = "it's &amp; mine";
-    let above = tempfile::tempdir().unwrap();
-    let above = above.path().canonicalize().unwrap();
-    let root = above.join(FOLDER);
-    std::fs::create_dir(&root).unwrap();
-    init_repo(&root);
-    let words = format!("see {}", root.join("a.rs").display());
-    let decision = json!({ "summary": words }).to_string();
-    seed_run_events(
-        &root,
-        &[
-            ("RunStarted", r#"{"run":"r1","spec":"specs/1-a.md"}"#),
-            ("DecisionMade", &decision),
-        ],
-    );
-    for place in [
-        subdirectory_of(&root),
-        relocated_worktree(&root, "rigger-wt-copy"),
-    ] {
-        let state = tempfile::tempdir().unwrap();
-        let (_dash, served) = dash_over(&place, state.path());
-        let raw = http_probe(&served, &format!("{FILE}?id=r1")).unwrap();
-        let file = file_in(raw.as_bytes());
-        assert_eq!(copy_in(file)["project"], FOLDER, "{}", place.display());
-        assert_eq!(file.matches(above.to_str().unwrap()).count(), 1, "one path");
-        let drive = format!(
-            r##"
-            await settle();
-            const over = document.getElementById("copyLine");
-            same([over.hidden, over.textContent.split(", saved ")[0]],
-              [false, "A saved copy of a run of " + {FOLDER:?}], "of which project");
-            same(texts(el("openHeading"))[0], "specs/1-a.md", "the run is open");
-            same(rows("feedLines").map(function(row){{ return row[4]; }}).slice(1), [[{words:?}]], "its path stands");
-            same([fetched, source], [[], null], "nothing is asked");
-            "##
+    // (the folder's name, as the selector's markup says it)
+    let folders = [
+        ("rigger2", "rigger2"),
+        (
+            r#"it's "<b>" &amp; __CONSOLE_COPY__"#,
+            "it&apos;s &quot;&lt;b&gt;&quot; &amp;amp; __CONSOLE_COPY__",
+        ),
+    ];
+    for (folder, written) in folders {
+        let above = tempfile::tempdir().unwrap();
+        let above = above.path().canonicalize().unwrap();
+        let root = above.join(folder);
+        std::fs::create_dir(&root).unwrap();
+        init_repo(&root);
+        let words = format!("see {}", root.join("a.rs").display());
+        let decision = json!({ "summary": words }).to_string();
+        seed_run_events(
+            &root,
+            &[
+                ("RunStarted", r#"{"run":"r1","spec":"specs/1-a.md"}"#),
+                ("DecisionMade", &decision),
+            ],
         );
-        let claim = "a file the built dash makes opens and names its project's folder";
-        drive_this_page(file, "", "UTC", false, &drive, claim);
+        let option = format!("<option>{written}</option>");
+        for place in [
+            root.clone(),
+            subdirectory_of(&root),
+            relocated_worktree(&root, "rigger-wt-copy"),
+        ] {
+            let state = tempfile::tempdir().unwrap();
+            let (_dash, served) = dash_over(&place, state.path());
+            let page = http_probe(&served, "/console").unwrap();
+            assert_eq!(offered(&page), option, "{}", place.display());
+            assert!(!page.contains(above.to_str().unwrap()), "where it is");
+            assert_eq!(copy_in(&page), json!(null));
+            let raw = http_probe(&served, &format!("{FILE}?id=r1")).unwrap();
+            let file = file_in(raw.as_bytes());
+            assert_eq!(copy_in(file)["project"], folder, "{}", place.display());
+            assert_eq!(offered(file), option, "{}", place.display());
+            assert_eq!(file.matches(above.to_str().unwrap()).count(), 1, "one path");
+            let drive = format!(
+                r##"
+                await settle();
+                const over = document.getElementById("copyLine");
+                same([over.hidden, over.textContent.split(", saved ")[0]],
+                  [false, "A saved copy of a run of " + {folder:?}], "of which project");
+                same(texts(el("openHeading"))[0], "specs/1-a.md", "the run is open");
+                same(rows("feedLines").map(function(row){{ return row[4]; }}).slice(1), [[{words:?}]], "its path stands");
+                same([fetched, source], [[], null], "nothing is asked");
+                "##
+            );
+            let claim = "a file the built dash makes opens and names its project's folder";
+            drive_this_page(file, "", "UTC", false, &drive, claim);
+        }
     }
 }
 
 /// GIVEN a clone in a folder whose name is not UTF-8, which shares the record of another clone, WHEN
-/// its dash is asked to save a run, THEN the file names that folder, with what cannot be read of its
-/// name marked.
+/// its dash is asked for its page and to save a run, THEN the page's header and the file name that
+/// folder, with what cannot be read of its name marked.
 #[cfg(unix)]
 #[test]
 fn a_copy_names_a_projects_folder_whose_name_is_not_utf8() {
@@ -170,6 +193,8 @@ fn a_copy_names_a_projects_folder_whose_name_is_not_utf8() {
     std::fs::write(ours.join("store.conn"), record).unwrap();
     let state = tempfile::tempdir().unwrap();
     let (_dash, served) = dash_over(&root, state.path());
+    let page = http_probe(&served, "/console").unwrap();
+    assert_eq!(offered(&page), "<option>owning-\u{fffd}-root</option>");
     let raw = http_probe(&served, &format!("{FILE}?id=r1")).unwrap();
     let copy = copy_in(file_in(raw.as_bytes()));
     assert_eq!(copy["project"], "owning-\u{fffd}-root");
