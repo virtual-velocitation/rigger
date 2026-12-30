@@ -18,6 +18,9 @@ use rigger::lookup::Parts;
 use rigger::run::opened::OpenedRun;
 use rigger::sidecar::Sidecar;
 
+/// The name of the project of a dash served here.
+pub const PROJECT: &str = "a project";
+
 /// The project's memory of `records`, the oldest first.
 pub fn memory_of(records: &[Event]) -> Sidecar {
     let store = Store::open(":memory:").unwrap();
@@ -281,6 +284,39 @@ fn get_raw_reading(
     memory: impl Fn() -> Result<Sidecar, String> + Send + 'static,
     places: impl Fn(&[String]) -> Result<Vec<Standing>, String> + Send + 'static,
 ) -> Vec<u8> {
+    let addr = serving(runs, owed, run, workflow, words, part, memory, places);
+    raw_answer(addr, target)
+}
+
+/// The address of a dash whose provider of an opened run alone answers, with `run`.
+pub fn serving_run(
+    run: impl Fn(&str) -> Result<Option<OpenedRun>, String> + Send + 'static,
+) -> SocketAddr {
+    serving(
+        runs_unread,
+        owed_unread,
+        run,
+        workflow_unread,
+        words_unread,
+        part_unread,
+        memory_unread,
+        places_unread,
+    )
+}
+
+/// The address of a dash served on an ephemeral loopback port over the providers
+/// [`get_raw_reading`] names, every other one panicking.
+#[allow(clippy::too_many_arguments)]
+fn serving(
+    runs: impl Fn() -> Result<RunsView, String> + Send + 'static,
+    owed: impl Fn() -> Result<OwedView, String> + Send + 'static,
+    run: impl Fn(&str) -> Result<Option<OpenedRun>, String> + Send + 'static,
+    workflow: impl Fn() -> Result<WorkflowView, String> + Send + 'static,
+    words: impl Fn(&[String]) -> Result<Parts, String> + Send + 'static,
+    part: impl Fn(&str) -> Result<Found, String> + Send + 'static,
+    memory: impl Fn() -> Result<Sidecar, String> + Send + 'static,
+    places: impl Fn(&[String]) -> Result<Vec<Standing>, String> + Send + 'static,
+) -> SocketAddr {
     let provider = |_instance: Option<&str>| -> Result<DashInputs, String> {
         panic!("the served route reads no run-scoped store input")
     };
@@ -330,7 +366,11 @@ fn get_raw_reading(
             "origin/main",
         );
     });
+    addr
+}
 
+/// The raw bytes the dash at `addr` answers `GET target` with.
+pub fn raw_answer(addr: SocketAddr, target: &str) -> Vec<u8> {
     let deadline = Instant::now() + Duration::from_secs(3);
     let mut client = loop {
         match TcpStream::connect(addr) {

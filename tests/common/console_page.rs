@@ -3,12 +3,16 @@
 //! share. Mounted once by `tests/all.rs`; a suite reaches it with `use crate::console_page;`.
 
 use crate::common::cli::rigger_command;
+use crate::common::fixtures::at;
 use crate::common::served::{
     body_of, http_probe, node_harness_claims_on, page_blocks, served_console_body, started_dash,
     EPHEMERAL_DASH,
 };
 use crate::vm_harness::vm_harness;
 use rigger::dash::ReapedChild;
+use rigger::eventstore::{Event, Position};
+use rigger::run::list::Archive;
+use rigger::run::opened::OpenedRun;
 use serde_json::{json, Value};
 use std::path::Path;
 
@@ -23,6 +27,24 @@ pub fn dash_over(root: &Path, state: &Path) -> (ReapedChild, String) {
 pub fn json_at(served: &str, target: &str) -> Value {
     let answer = http_probe(served, target).expect("the dash answers");
     serde_json::from_str(body_of(&answer)).unwrap_or_else(|e| panic!("{e}: {answer}"))
+}
+
+/// 23:30 on 1 January 2026 UTC in Unix seconds, the next day in Tokyo: the time of every record of
+/// a run made with [`run_of`].
+pub const WHEN: u64 = 1_767_310_200;
+
+/// `events` as a run, at positions 10, 20, ... and at [`WHEN`].
+pub fn run_of(events: Vec<Event>, archive: Archive, latest: bool) -> OpenedRun {
+    let place = |(i, mut e): (usize, Event)| {
+        e.position = 10 * (i as Position + 1);
+        e.valid_from = at(WHEN);
+        e
+    };
+    OpenedRun {
+        events: events.into_iter().enumerate().map(place).collect(),
+        archive,
+        latest,
+    }
 }
 
 /// The served page's elements the script reaches, as `[tag, id, data-view, the view it stands in,
@@ -73,7 +95,8 @@ fn page_elements(page: &str) -> Value {
 /// one written through `history` is not.
 /// The core answers an operation with what the driver put in `CORE` for it, or with nothing. `BOOTS`
 /// says whether the console's core and snapshot load, and `snapshotRefused`, once the driver sets it,
-/// is what each later request for the snapshot is refused with.
+/// is what each later request for the snapshot is refused with. `fetched` is the address of every
+/// request the page made, in order.
 const BROWSER: &str = r##"
 process.env.TZ = "__TZ__";
 const BOOTS = __BOOTS__;
@@ -152,8 +175,9 @@ const SNAPSHOT = { events: [{ position: 1 }, { position: 5 }], head: 5 };
 let snapshotRefused = null;
 const asked = [], askedOwed = [], askedAgents = [], askedFleet = [], askedRun = [], askedWorkflow = [];
 const askedWords = [], askedPart = [], askedGroups = [], askedSystem = [], askedMemory = [];
-const askedPartRecords = [], askedRecord = [];
-const fetch = function(url){ return new Promise(function(resolve, reject){
+const askedPartRecords = [], askedRecord = [], fetched = [];
+const atob = function(text){ return process.mainModule.require("buffer").Buffer.from(text, "base64").toString("latin1"); };
+const fetch = function(url){ fetched.push(url); return new Promise(function(resolve, reject){
   const answer = function(ok, body, status){ resolve({ ok: ok, status: status || (ok ? 200 : 500),
     json: function(){ return Promise.resolve(body); }, arrayBuffer: function(){ return Promise.resolve(body); },
     text: function(){ return Promise.resolve(String(body)); } }); };
