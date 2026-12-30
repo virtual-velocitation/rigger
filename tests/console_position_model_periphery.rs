@@ -12,10 +12,12 @@
 //! project; hyphens, never em dashes.
 
 use crate::common;
-use crate::console_page::drive_page;
+use crate::console_page::{dash_over, drive_page, json_at, over_the_core_at};
 
-use common::served::assert_console_body_carries;
-use common::served::{assert_served_console_page_carries, served_console_body};
+use common::cli::{run_rigger_ok, seed_run_events, start_run, temp_store_project};
+use common::served::{assert_console_body_carries, get_raw, open_stream, read_frame};
+use common::served::{assert_served_console_page_carries, served_console_body, split_response};
+use rigger::run::TYPE_RUN_STARTED;
 use serde_json::{json, Value};
 
 rigger::test_cases! {
@@ -352,4 +354,70 @@ fn the_header_names_the_run_the_status_line_describes() {
         let claim = format!("the header says {said_of_next} once the status line describes it");
         drive_page("", "UTC", true, &drive, &claim);
     }
+}
+
+/// The run `rigger status` names in `root` and the status line it prints under it.
+fn status_run_and_line(root: &std::path::Path) -> [String; 2] {
+    let printed = run_rigger_ok(root, &["status"]);
+    let mut lines = printed.lines().skip_while(|line| !line.starts_with("run "));
+    [(); 2].map(|()| lines.next().expect(&printed).to_string())
+}
+
+/// GIVEN the console opened on a run of the built dash, over the core the dash serves, WHEN a run
+/// whose start records no spec starts while the page is open, THEN the header names each run by the
+/// id `rigger status` prints and by its spec beside the status line `rigger status` prints of it,
+/// from the dash's own snapshot and stream, and the slider moved back names the earlier one again.
+#[test]
+fn the_header_names_the_run_rigger_status_prints_over_the_built_dashs_core_and_stream() {
+    let project = temp_store_project();
+    let root = project.path();
+    start_run(
+        root,
+        "45426cd5-5ff1-4d37-aa19-ad48090f84a5",
+        "specs/308-a.md",
+    );
+    seed_run_events(root, &[("UnitStarted", r#"{"id":"u"}"#)]);
+
+    let state = tempfile::tempdir().unwrap();
+    let (_dash, served) = dash_over(root, state.path());
+    let snapshot = json_at(&served, "/api/console/snapshot");
+    let head = snapshot["head"].as_u64().unwrap();
+    let mut stream = open_stream(served.parse().unwrap(), head);
+    let first = status_run_and_line(root);
+    assert_eq!(first[0], "run 45426cd5-5ff");
+
+    let next = r#"{"run":"9b0e7c21-0d3a-4c55-8f0e-2a6b1c9d4e7f"}"#;
+    seed_run_events(root, &[(TYPE_RUN_STARTED, next)]);
+    let frame = read_frame(&mut stream).expect("the stream sends the new run's start");
+    let second = status_run_and_line(root);
+    assert_eq!(second[0], "run 9b0e7c21-0d3");
+    assert_ne!(
+        first[1], second[1],
+        "the two status lines tell the runs apart"
+    );
+
+    let core = state.path().join("core.wasm");
+    std::fs::write(&core, split_response(&get_raw("/console/core.wasm")).1).unwrap();
+    let header = |said: &[String; 2], spec: &str| json!([format!("{} . {spec}", said[0]), said[1]]);
+    let drive = format!(
+        r#"
+        await settle();
+        const says = function(want, when){{ same(saidBy(["runid", "statusline"]), want, when); }};
+        says({opened}, "opened");
+        source.on.event({{ data: {data} }});
+        await settle();
+        says({started}, "a run starts");
+        slide({head});
+        says({opened}, "back before its start");
+        "#,
+        opened = header(&first, "specs/308-a.md"),
+        data = json!(frame.data),
+        started = header(&second, "spec not recorded"),
+    );
+    let drive = format!(
+        "Object.assign(SNAPSHOT, {snapshot});\n{}",
+        over_the_core_at(&core, &drive)
+    );
+    let claim = "the header names the run rigger status prints, over the built dash's own records";
+    drive_page("", "UTC", true, &drive, claim);
 }
