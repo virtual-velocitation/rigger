@@ -2,7 +2,8 @@
 //! hands back with no closing account, then with one its review sends back, then with one it approves,
 //! over the stand-in session host, and is read for what the check-in and its reviewers are given and
 //! what a person then reads in `rigger status`; runs whose closing account was refused, was checked by
-//! nobody or never came, or whose one piece's account serves for one. `rigger emit` and a session's own
+//! nobody or never came, or whose one piece's account serves for one; one whose check-in never records any
+//! until it is released and driven again; and one lanes race to close. `rigger emit` and a session's own
 //! `rigger_emit` tool are asked to record closing accounts no session may, and `rigger status` for a
 //! run from before accounts were recorded and for runs still at work.
 
@@ -11,12 +12,14 @@ use common::cli::{
     append_whole_events, courier_project, loaded_config, project_of_agents, read_run_events,
     run_on_arms, run_rigger_envs, run_rigger_ok, started_run,
 };
-use common::fixtures::{closing_account, ev_value, recorded_task, status_markers};
+use common::fixtures::{
+    closing_account, ev_value, read_text, recorded_task, released_event, status_markers,
+};
 use common::mcp::McpSession;
 
 use rigger::contextgraph::{TYPE_DECISION_MADE, TYPE_UNIT_INTEGRATED};
 use rigger::driver::SPAWN_ENV;
-use rigger::run::TYPE_RUN_STARTED;
+use rigger::run::{HOLD_BY_OPERATOR, TYPE_RUN_STARTED};
 use rigger::spawn::META_SPAWN;
 use rigger::wave::{recorded_workflow, unit_slug};
 use serde_json::{json, Value};
@@ -100,6 +103,26 @@ const CLOSES_ON_ITS_SECOND_TRY: &str = r#"  *"Close the run."*)
 /// The closer changes nothing, and records the closing account it is asked for as every stand-in does.
 const CLOSES: &str = r#"  *"Close the run."*)
     echo "nothing to change"
+    ;;
+"#;
+
+/// The closer hands back at every launch, and never with a closing account; every launch leaves a line in
+/// a file of the directory of the stand-in.
+const NEVER_CLOSES: &str = r#"  *"Close the run."*)
+    own_account=1
+    echo launched >> "$here/closer"
+    ;;
+"#;
+
+/// The closer of each lane that races for the check-in records a closing account naming its lane, the
+/// second lane's only after the first's.
+const EACH_LANE_CLOSES: &str = r#"  *"Close the run."*)
+    own_account=1
+    lane=${RIGGER_SPAWN##*#}
+    run=$(account_asked "$first" run run)
+    await_first_lane "$here"
+    "$RIGGER_TEST_BIN" emit DecisionMade '{"id":"closing-account-'"$run"'","summary":"Lane '"$lane"'.","account":{"of":"run","run":"'"$run"'","planned":"What was asked.","delivered":"All of it.","changed":"Nothing."}}' >&2
+    first_lane_told "$here"
     ;;
 "#;
 
@@ -219,6 +242,93 @@ fn a_check_in_lands_only_with_a_closing_account_its_reviewers_read_and_a_person_
     for listing in [&["peers"][..], &["prime"]] {
         let listed = run_rigger_ok(root, listing);
         assert!(!listed.contains("Work can be"), "{listing:?}");
+    }
+}
+
+/// GIVEN a check-in that hands back with no closing account every time, WHEN the run is driven, THEN it
+/// halts at the bound of three tries saying what is missing, the check-in is reviewed by nobody and is
+/// not integrated, and `rigger status` tells no closing account of a run that can still go on; WHEN the
+/// hold that halt left is released, the run is driven again and its check-in records one, THEN it lands, told as checked.
+#[test]
+fn a_check_in_that_never_records_a_closing_account_is_not_integrated_until_it_does() {
+    let project = project(CHECKS_IN, &["work can be asked for"]);
+    let root = project.path();
+    let scratch = tempfile::tempdir().unwrap();
+    let drive = |closer: &str| {
+        let arms = reviewing(0) + closer;
+        run_on_arms(root, &["run", "spec.md"], scratch.path(), &arms)
+    };
+    let landed = || -> Vec<String> {
+        let events = read_run_events(root);
+        let landed = events.iter().filter(|e| e.type_ == TYPE_UNIT_INTEGRATED);
+        landed
+            .map(|e| {
+                e.decode::<Value>().unwrap()["id"]
+                    .as_str()
+                    .unwrap()
+                    .to_string()
+            })
+            .collect()
+    };
+    let piece = unit_slug(1, "work can be asked for");
+
+    let (out, err, ok, fake) = drive(NEVER_CLOSES);
+    assert!(!ok, "the run halts: {out}\n{err}");
+    let missing = "the session ended without handing over (no closing account of the run)";
+    assert!(err.contains(missing), "{err}");
+    let bin = fake.path().join("bin");
+    assert_eq!(read_text(&bin.join("closer")), "launched\n".repeat(3));
+    for reviewer in ["lens-0", "inspector-0"] {
+        assert!(!bin.join(reviewer).exists(), "{reviewer} reviewed it");
+    }
+    assert_eq!(landed(), [piece.as_str()]);
+    assert_eq!(told_of_the_run(root), [""; 0]);
+
+    append_whole_events(root, &[released_event(HOLD_BY_OPERATOR, 0)]);
+    let (out, err, ok, _fake) = drive(CLOSES);
+    assert!(ok, "the run lands: {out}\n{err}");
+    assert_eq!(landed(), [piece.as_str(), "checkin"]);
+    let heading = "the run's closing account, checked by inspector:";
+    assert_eq!(told_of_the_run(root)[0], heading);
+}
+
+/// GIVEN a check-in two lanes race for, each handing back a closing account of its own and the second
+/// lane's told last, WHEN the run is driven, THEN `rigger status` tells that of the lane that won and
+/// who approved it, whether that is the first lane or the second once the first was sent back, and
+/// whether the check-in merges or not.
+#[test]
+fn a_raced_check_in_is_told_in_the_words_of_the_lane_that_won_and_who_checked_it() {
+    let merges = "    on_pass: merge\n    review: { lenses: [lens], adjudicator: inspector }";
+    assert!(CHECKS_IN.contains(merges), "premise: the check-in's stage");
+    // (what the check-in does on a pass, how many lanes are sent back, the lane that wins)
+    for (on_pass, sent_back, winner) in [("merge", 0, 0), ("none", 0, 0), ("merge", 1, 1)] {
+        let case = format!("{on_pass}, {sent_back} sent back");
+        let raced = merges.replace("merge", &format!("{on_pass}\n    speculation_width: 2"));
+        let project = project(
+            &CHECKS_IN.replace(merges, &raced),
+            &["work can be asked for"],
+        );
+        let root = project.path();
+        let scratch = tempfile::tempdir().unwrap();
+        let arms = reviewing(sent_back) + EACH_LANE_CLOSES;
+        let (out, err, ok, _fake) = run_on_arms(root, &["run", "spec.md"], scratch.path(), &arms);
+        assert!(ok, "{case}: {out}\n{err}");
+        let events = read_run_events(root);
+        let told_by: Vec<&str> = (events.iter())
+            .filter(|e| e.type_ == TYPE_DECISION_MADE)
+            .filter_map(|e| e.meta.get(META_SPAWN).map(String::as_str))
+            .filter(|by| by.starts_with("checkin/"))
+            .collect();
+        let lanes = ["checkin/implementer#0", "checkin/implementer#1"];
+        assert_eq!(told_by, lanes, "{case}: premise: the second lane's is last");
+        let told = [
+            "the run's closing account, checked by inspector:".to_string(),
+            format!("  Lane {winner}."),
+            "      planned: What was asked.".to_string(),
+            "      delivered: All of it.".to_string(),
+            "      changed: Nothing.".to_string(),
+        ];
+        assert_eq!(told_of_the_run(root), told, "{case}");
     }
 }
 
