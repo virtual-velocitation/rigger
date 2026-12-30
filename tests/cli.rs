@@ -34312,6 +34312,68 @@ fn release_ready_handoff_reaches_the_dash_export_snapshot() {
     );
 }
 
+/// THE EXPORT IS REFUSED (spec 307): given a project with a run on its log and a page beside it, and a
+/// directory no project is in, when the operator asks `rigger dash` for `--export` with the path of no
+/// file, with that of the page, with no path, or beside a port on either side of it, then the command
+/// ends failing, says only that the old page is gone and where a run and the project's understanding
+/// are saved, and leaves every file as it was.
+#[test]
+fn dash_export_is_refused_naming_what_saves_instead_and_writes_nothing() {
+    use common::fixtures::dir_snapshot;
+    let project = temp_store_project();
+    seed_run_events(
+        project.path(),
+        &[("RunStarted", r#"{"run":"r1","criteria":["c"]}"#)],
+    );
+    let no_project = tempfile::tempdir().unwrap();
+    let port = free_loopback_port().to_string();
+    let refused = common::cli::refusal_line(
+        "dash: --export is refused: the old page is gone, and a run and the project's \
+         understanding each save as one file from the console's palette",
+    );
+    for root in [project.path(), no_project.path()] {
+        std::fs::write(root.join("page.html"), "as it was").unwrap();
+        let before = dir_snapshot(root, "");
+        for args in [
+            &["dash", "--export", "new.html"][..],
+            &["dash", "--export", "page.html"],
+            &["dash", "--export"],
+            &["dash", "--port", &port, "--export", "new.html"],
+            &["dash", "--export", "new.html", "--port", &port],
+        ] {
+            let (out, err, ok) = common::cli::run_rigger_within(root, args, &[], 1200, |_| ())
+                .unwrap_or_else(|| panic!("{args:?} ends"));
+            assert_eq!(
+                (ok, &out[..], &err[..]),
+                (false, "", &format!("{refused}\n")[..]),
+                "{args:?} in {root:?}"
+            );
+            assert!(
+                dir_snapshot(root, "") == before,
+                "{args:?} in {root:?} changed a file"
+            );
+        }
+    }
+}
+
+/// When the operator asks rigger for its usage, then the entry of `rigger dash` says what the command
+/// serves and where a page of it is saved from, and names no `--export` (spec 307).
+#[test]
+fn the_usage_entry_of_rigger_dash_says_what_it_serves_and_offers_no_export() {
+    let dir = tempfile::tempdir().unwrap();
+    let (ok, lines) = common::cli::usage_entry_lines(dir.path(), "rigger dash", "rigger watch");
+    assert!(ok, "the usage is printed");
+    assert_eq!(
+        lines,
+        [
+            "rigger dash [--port <n>]    serve the console, the read-only page of this project's",
+            "runs, memory and code, on 127.0.0.1 (default port 7420).",
+            "A run and the project's understanding each save as one",
+            "file from its palette",
+        ]
+    );
+}
+
 /// The handoff PLURALIZES the integrated-unit count on `rigger status` for a run that
 /// integrated MORE THAN ONE unit. Every other release-ready test seeds exactly ONE
 /// integrated unit, so `integrated_units` is only ever asserted `== 1` and only the
