@@ -1,6 +1,7 @@
 //! Periphery tests for spec 304: a part's page lists the records of the project's memory that concern
 //! the part. The built binary's dash is asked for them over a real project whose graph was built, not
-//! built, and cannot be compared, and over a store that cannot be read; the route is proven to read
+//! built, and cannot be compared, over a reset of the runs, whose answers the page draws, and over a
+//! store that cannot be read; the route is proven to read
 //! the memory and the part alone; and the served page's own script is run under node, over a stand-in
 //! browser built from the served markup, for what a person reads of them, how they ask for more, and
 //! what stands when there is none or they cannot be read.
@@ -9,7 +10,8 @@ use crate::common;
 use crate::console_page::{dash_over, drive_page, json_at};
 
 use common::cli::{
-    clone_at, init_event_log, rigger_file, run_rigger_ok, seed_on_the_run, temp_project, this_host,
+    clone_at, emit, emit_decision, init_event_log, rigger_file, run_rigger_envs_ok, run_rigger_ok,
+    seed_on_the_run, temp_project, this_host,
 };
 use common::fixtures::{
     decision, ev_value, git_commit_all, git_out, stamped, started, write_files, NOT_A_DATABASE,
@@ -193,6 +195,70 @@ fn the_built_dash_lists_the_records_of_a_part() {
     let graph = at.join(".rigger/graph.db");
     std::fs::remove_file(&graph).unwrap();
     untold(&format!("no graph has been built at {}", graph.display()));
+}
+
+/// GIVEN a function that a decision and a finding of an ended run name, beside an obligation naming it
+/// that `rigger peers` does not list, WHEN `rigger reset --runs` takes the ended run's records out of
+/// the graph, THEN the built dash lists the function's two records as before, and never the obligation.
+/// A lesson recorded at a terminal while the dash serves is listed by its next answer, with no graph
+/// built anew, and the page draws each of the dash's own answers.
+#[cfg(feature = "symbols")]
+#[test]
+fn a_parts_records_outlive_a_reset_of_the_runs_and_the_page_draws_them() {
+    const RUN: &str = "src/a.rs::run";
+    let project = temp_project();
+    let root = project.path();
+    write_files(root, &[("src/a.rs", "pub fn run() {}\n")]);
+    git_commit_all(root, "source");
+    init_event_log(root);
+    let (clone, host) = (clone_at(root).0, this_host());
+    let of = |run: &'static str| [run, clone.as_str(), host.as_str(), "engine"];
+    let owed = json!({"owner": "op", "reason": "r", "closes": "c"});
+    seed_on_the_run(root, started(of("run-1")));
+    emit_decision(
+        root,
+        &json!({"id": "d-1", "summary": "<b>one</b>", "governs": [RUN]}),
+    );
+    let finding = json!({"id": "f-1", "by": "lens", "summary": "slow", "about": ["src/a.rs"]});
+    emit(root, TYPE_REVIEW_FINDING, &finding.to_string());
+    seed_on_the_run(root, started(of("run-2")));
+    seed_on_the_run(
+        root,
+        decision(json!({"id": "o-1", "summary": "due", "governs": [RUN], "owed": owed})),
+    );
+    run_rigger_ok(root, &["graph", "build"]);
+    let state = tempfile::tempdir().unwrap();
+    let before = {
+        let (_dash, served) = dash_over(root, state.path());
+        records_at(&served, RUN, 0)
+    };
+    assert_eq!(listed(&before), [("d-1", true), ("f-1", false)]);
+    assert_eq!(before["total"], 2);
+
+    let envs = [("XDG_STATE_HOME", state.path().to_str().unwrap())];
+    let out = run_rigger_envs_ok(root, &["reset", "--runs"], &envs);
+    assert!(out.contains("pruned 2 "), "{out}");
+    let (_dash, served) = dash_over(root, state.path());
+    assert_eq!(records_at(&served, RUN, 0), before, "after the reset");
+
+    let lesson = json!({"id": "l-1", "summary": "learned", "about": [RUN]});
+    emit(root, TYPE_LESSON_LEARNED, &lesson.to_string());
+    let after = records_at(&served, RUN, 0);
+    let drive = over_the_records(&format!(
+        r#"
+        // A record's own texts, without when it was recorded.
+        const read = function(){{ return shown()[1].slice(2).map(function(row){{ return [row[0], row[1], row[3]]; }}); }};
+        const IT = "Names this part itself";
+        const D = [["decision"], ["d-1", "<b>one</b>", IT], ["run-1"]];
+        const F = [["finding"], ["f-1", "slow", "Historical: ", "recorded before this run"], ["run-1"]];
+        await settle(); await answer(true, {before});
+        same([shown()[0], read()], ["2 records.", [D, F]], "the ended run's");
+        await again(); await answer(true, {after});
+        same([shown()[0], read()], ["3 records.", [[["lesson"], ["l-1", "learned", IT], ["run-2"]], D, F]], "and the lesson");
+        "#
+    ));
+    let claim = "the page draws the built dash's own answers of a part's records";
+    drive_page("#/map/src/a.rs::run", "UTC", true, &drive, claim);
 }
 
 /// GIVEN a project with no log, WHEN the dash is asked for the records of a part, THEN it lists none and
