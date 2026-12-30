@@ -471,6 +471,7 @@ fn a_person_reads_the_whole_of_a_record() {
           ["#/map/memory/record/<b>x</b>", "This address names no record: the memory holds none with the id <b>x</b>."],
           ["#/map/memory/record/", "This address names no record: it gives no id."],
         ]) { location.hash = hash; await settle(); await drawn([]); same(shown(), [says], hash); }
+        for (const hash of ["#/map", "#/map/memory/record/"]) { location.hash = hash; await settle(); }
         await drawn([record({ id: "" })]); same(shown()[0], "id: not recorded", "a record of no id");
         location.hash = "#/map/memory/record/y"; await settle();
         await answer(false, "no <b>store</b>"); same(shown(), ["This record could not be read: no <b>store</b>"], "refused");
