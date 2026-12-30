@@ -456,6 +456,25 @@ fn a_row_carries_the_id_its_start_names_and_none_where_it_names_none() {
     }
 }
 
+/// A RUN'S LINK NAMES THE RUN whatever characters its id holds: the link of a row is the address a
+/// click on it goes to but for the moment, and that address opens the run of that id.
+#[test]
+fn the_link_of_a_run_names_the_id_it_holds() {
+    let drive = over_the_lists(
+        r##"
+        const run = Object.assign({}, LIST.runs[0], { id: "r%2F2?at=1" });
+        asked[0](true, Object.assign({}, LIST, { runs: [run] })); await settle();
+        const row = el("runs").kids[0], link = row.kids[0].kids[0];
+        same(link.href, "#/brief/r%252F2%3Fat=1", "the link");
+        slide(1); row.fire("click", { preventDefault: function(){} }); await settle();
+        same(location.hash, link.href + "?at=1", "a click goes there, at the moment the slider shows");
+        same(decodeURIComponent(askedRun[0].url.split("?id=")[1]), run.id, "which opens that run");
+        "##,
+    );
+    let claim = "a run's link names its id";
+    drive_page("#/brief", "UTC", true, &drive, claim);
+}
+
 /// EACH ROW OPENS ITS RUN: a row whose run has an id holds a link to the run's address by that id,
 /// which a keyboard reaches, and a click anywhere on the row goes there, at the moment the slider
 /// is at; a click held for the browser to open elsewhere is left to it; and a row with no id says

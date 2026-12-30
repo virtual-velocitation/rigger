@@ -353,6 +353,25 @@ pub fn node_name(node: &Node) -> Option<&str> {
     attrs_name(&node.attrs)
 }
 
+/// Whether `node` is a name the code uses that no definition of its own answers to: a code entity
+/// with no name ([`node_name`]).
+pub fn is_placeholder(node: &Node) -> bool {
+    node.kind == KIND_CODE_ENTITY && node_name(node).is_none()
+}
+
+/// Whether `node` is a part a person can open (spec 303), and not a placeholder ([`is_placeholder`]),
+/// a citation the graph holds nothing for, such as a line of a file, or a community, which is a group
+/// of parts: those only carry the links of what uses, cites or holds them.
+pub(crate) fn is_part(node: &Node) -> bool {
+    !is_placeholder(node) && ![KIND_ARTIFACT, KIND_COMMUNITY].contains(&node.kind.as_str())
+}
+
+/// Whether `node` is test code: the code graph marks a test entity's node, and a test file's, with a
+/// `test` attribute.
+pub fn is_test(node: &Node) -> bool {
+    node.attrs.contains_key("test")
+}
+
 /// A node's leaf (spec 119): its non-empty `name` attr whatever it holds ([`node_name`]: `new` for
 /// `a.rs::T::new`, `A.B`, `a::b`, a C# `operator %`'s `%`, so a named node is never read as a
 /// placeholder), else the leaf of [`placeholder_cut`] its id, the text after the last `::` or
@@ -850,7 +869,8 @@ pub fn clustered_overview(graph: &Graph, lens: &Lens) -> ClusterOverview {
 
 /// The WHOLE-GRAPH lens fold key for one node (spec 63 c1/c3/c4, CODE-LENS, FILES-LENS, and
 /// CONCEPTS-LENS PURITY - the subjects-only rule): layered on top of the shared [`Buckets::key`]
-/// authority, used ONLY by [`clustered_overview`] and [`cluster_detail`]. Under [`Lens::Code`] a node
+/// authority, used by [`clustered_overview`], [`cluster_detail`] and the console's groups
+/// ([`super::groups`]). Under [`Lens::Code`] a node
 /// outside [`KIND_CODE_ENTITY`] is excluded outright (`None`), and a membership-less code entity gets
 /// NO bucket either (unlike [`Buckets::key`]'s own fallback). Under [`Lens::Concepts`] a node with NO
 /// live `REALIZES` membership at this grain gets NO bucket either, REGARDLESS of its own kind. Under
@@ -1050,6 +1070,26 @@ pub fn fold_buckets<'g>(
 /// a thousand nodes.
 pub const CLUSTER_RENDER_BUDGET: usize = 60;
 
+/// `members`, the one with the most currently-valid edges to the others first, ties by id: an edge
+/// counts for each of its two ends, a self-loop once.
+pub(crate) fn most_linked_first<'g>(graph: &Graph, members: &BTreeSet<&'g str>) -> Vec<&'g str> {
+    let mut degree: BTreeMap<&str, usize> = BTreeMap::new();
+    for e in &graph.edges {
+        if e.valid_to.is_none()
+            && members.contains(e.from.as_str())
+            && members.contains(e.to.as_str())
+        {
+            *degree.entry(e.from.as_str()).or_default() += 1;
+            if e.to != e.from {
+                *degree.entry(e.to.as_str()).or_default() += 1;
+            }
+        }
+    }
+    let mut ranked: Vec<&str> = members.iter().copied().collect();
+    ranked.sort_by_key(|id| std::cmp::Reverse(degree.get(id).copied().unwrap_or(0)));
+    ranked
+}
+
 /// Drill a cluster to its members (spec 42 c3): the nodes the lens folds to `key`
 /// (`whole_graph_lens_key`) that are members of it (`Buckets::is_member`), the
 /// currently-valid edges AMONG them, each returned node carrying its degree WITHIN the returned set
@@ -1078,34 +1118,13 @@ pub fn cluster_detail(graph: &Graph, key: &str, lens: &Lens) -> Neighborhood {
         .collect();
     let total = members.len();
 
-    // Each member's INTRA-CLUSTER degree: the count of currently-valid edges with BOTH endpoints in
-    // the cluster incident to it (a self-loop counts once). This is the FULL cluster connectivity that
-    // ranks the hubs when the cluster is over budget; it is computed before any cap.
-    let mut cluster_degree: BTreeMap<&str, usize> = BTreeMap::new();
-    for e in &graph.edges {
-        if e.valid_to.is_none()
-            && members.contains(e.from.as_str())
-            && members.contains(e.to.as_str())
-        {
-            *cluster_degree.entry(e.from.as_str()).or_default() += 1;
-            if e.to != e.from {
-                *cluster_degree.entry(e.to.as_str()).or_default() += 1;
-            }
-        }
-    }
-
     // Choose the rendered members: WHOLE at/under budget, else the CLUSTER_RENDER_BUDGET highest
     // intra-cluster degree members (ties broken by id ascending, for a pick stable across polls).
     // `truncated` carries the full member count only when the cap fired.
     let (rendered, truncated) = if total <= CLUSTER_RENDER_BUDGET {
         (members.iter().copied().collect::<Vec<&str>>(), None)
     } else {
-        let mut ranked: Vec<&str> = members.iter().copied().collect();
-        ranked.sort_by(|a, b| {
-            let da = cluster_degree.get(*a).copied().unwrap_or(0);
-            let db = cluster_degree.get(*b).copied().unwrap_or(0);
-            db.cmp(&da).then_with(|| a.cmp(b))
-        });
+        let mut ranked = most_linked_first(graph, &members);
         ranked.truncate(CLUSTER_RENDER_BUDGET);
         (ranked, Some(total))
     };
@@ -1512,6 +1531,14 @@ pub fn node_rationale(graph: &Graph, node: &str) -> Vec<RationaleLeaf> {
     leaves
 }
 
+/// The display label of the concept `node`: its derived `label`, its id when the fold recorded none.
+pub(crate) fn concept_label(node: &Node) -> String {
+    (node.attrs.get("label"))
+        .filter(|l| !l.is_empty())
+        .unwrap_or(&node.id)
+        .clone()
+}
+
 /// One CONCEPT a memory-rail subject REALIZES (spec 63 c5, spec 54's `REALIZES` edge read in the
 /// MEMBER's own direction: `<member> --REALIZES--> <concept>`). Content only, like
 /// [`RationaleLeaf`]: the concept's id and its derived display `label` (falling back to the id
@@ -1582,12 +1609,7 @@ pub fn memory_rail_of(graph: &Graph, seeds: &[String]) -> MemoryRail {
                 .entry(target.id.clone())
                 .or_insert_with(|| ConceptRef {
                     id: target.id.clone(),
-                    label: target
-                        .attrs
-                        .get("label")
-                        .filter(|l| !l.is_empty())
-                        .cloned()
-                        .unwrap_or_else(|| target.id.clone()),
+                    label: concept_label(target),
                 });
         }
     }

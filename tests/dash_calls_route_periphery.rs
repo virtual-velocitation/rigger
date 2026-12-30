@@ -196,6 +196,8 @@ where
             common::served::owed_unread,
             common::served::run_unread,
             common::served::workflow_unread,
+            common::served::words_unread,
+            common::served::part_unread,
             3,
             |_, _| "rigger-run".to_string(),
             "origin/main",

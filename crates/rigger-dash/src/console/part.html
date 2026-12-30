@@ -1,0 +1,283 @@
+      <style>
+      /* An open part of the code (spec 303), over the shared list. */
+      #part a{color:var(--accent)}
+      #part h2{font-size:15px;font-weight:600;margin:12px 0 4px;overflow-wrap:anywhere}
+      #part h2 span{margin-left:8px;padding:1px 7px;border-radius:8px;font-size:12px;font-weight:500;background:var(--accent-soft)}
+      #part h3{font-size:13px;font-weight:600;margin:20px 0 4px}
+      #part p{margin:0 0 4px;overflow-wrap:anywhere}
+      #part table+p{margin-top:12px}
+      #part .comment{white-space:pre-wrap}
+      #part .runs{table-layout:fixed}
+      #part td+td{white-space:normal}
+      #part th[scope=row]{width:9em}
+      #part th[scope=col]+th{width:35%}
+      </style>
+      <div id="part" hidden>
+        <a id="partBack" href="#/map">Back to the groups</a>
+        <p class="hint" id="partToday" hidden>As of today: the time slider does not move this part.</p>
+        <div id="partRead"></div>
+      </div>
+      <script>
+view("map", function (page) {
+  "use strict";
+
+  var textEl = page.textEl;
+  var place = document.getElementById("partRead");
+
+  // ONE PART OF THE CODE (spec 303), at the address of its id, in the place of the groups. It is
+  // asked for when the view is shown and when another part is opened, by no timer. `shown` is the id
+  // whose answer stands, or is awaited, in the place, so nothing of one part stands under another's
+  // address; `asked` counts the requests, so an older answer is dropped. `links` are the links drawn,
+  // each with its part, whose addresses follow the slider.
+  var shown = "";
+  var asked = 0;
+  var links = [];
+
+  function open() {
+    var id = page.selection().join("/");
+    var mine = ++asked;
+    document.getElementById("part").hidden = id === "";
+    if (id !== shown) {
+      shown = id;
+      put([hint("Reading this part.")]);
+    }
+    if (id === "") return;
+    return page.askJson("/api/console/part?id=" + encodeURIComponent(id))
+      .catch(function (err) {
+        return { found: "unread", why: err.message };
+      })
+      .then(function (answer) {
+        if (mine !== asked) return;
+        links = [];
+        put(drawing(answer));
+      });
+  }
+
+  function put(drawn) {
+    place.replaceChildren.apply(place, drawn);
+  }
+
+  function hint(words) {
+    return textEl("p", "hint", words);
+  }
+
+  function heading(words) {
+    return textEl("h3", "", words);
+  }
+
+  // The link to the part `id`, reading `words`.
+  function link(id, words) {
+    var a = textEl("a", "", words);
+    a.setAttribute("href", page.address([id]));
+    links.push({ a: a, id: id });
+    return a;
+  }
+
+  // The present is shown whatever moment the slider is at, and every link keeps that moment.
+  function follow() {
+    document.getElementById("partToday").hidden = page.position().live;
+    document.getElementById("partBack").setAttribute("href", page.address([]));
+    links.forEach(function (to) {
+      to.a.setAttribute("href", page.address([to.id]));
+    });
+  }
+
+  function drawing(answer) {
+    if (answer.found === "unread") return [hint("This part could not be read: " + answer.why)];
+    if (answer.found === "nothing") {
+      return [hint("This address names no part: the graph holds none with the id " + shown + ".")];
+    }
+    if (answer.found === "withheld") {
+      return [hint("The graph withholds the code of this part: " + answer.why)];
+    }
+    return [title(answer), facts(answer)].concat(
+      comment(answer.comment),
+      answer.holds === null ? [] : holds(answer),
+      uses(answer.uses),
+      usedBy(answer.used_by),
+      tests(answer.tests)
+    );
+  }
+
+  function title(part) {
+    var name = textEl("h2", "", "");
+    name.appendChild(textEl("b", "", part.name));
+    if (part.used_by !== null && part.used_by.hub_above !== null) {
+      name.appendChild(textEl("span", "", "hub"));
+    }
+    if (part.test) name.appendChild(textEl("span", "", "test code"));
+    return name;
+  }
+
+  function facts(part) {
+    var table = textEl("table", "runs", "");
+    table.setAttribute("aria-label", "What the graph holds of this part");
+    var body = table.appendChild(document.createElement("tbody"));
+    [
+      ["Kind", [part.kind]],
+      ["Defined in", defined(part)],
+      ["Group", [part.group === null ? "none" : part.group]],
+      ["Concepts", concepts(part.concepts)],
+      ["Decisions", [naming(part, "decisions")]],
+      ["Findings", [naming(part, "findings")]],
+    ].forEach(function (fact) {
+      var tr = body.appendChild(document.createElement("tr"));
+      tr.appendChild(textEl("th", "", fact[0])).setAttribute("scope", "row");
+      tr.appendChild(cell(fact[1]));
+    });
+    return table;
+  }
+
+  // A cell of `parts`, each words or an element.
+  function cell(parts) {
+    var td = document.createElement("td");
+    parts.forEach(function (part) {
+      td.appendChild(typeof part === "string" ? textEl("span", "", part) : part);
+    });
+    return td;
+  }
+
+  function defined(part) {
+    if (part.file === null) return ["not recorded"];
+    var file = part.file_opens ? link(part.file, part.file) : part.file;
+    return [file, part.line === null ? "" : ", line " + part.line];
+  }
+
+  function concepts(list) {
+    if (list.total === 0) return ["none"];
+    var said = [];
+    list.shown.forEach(function (concept, at) {
+      if (at > 0) said.push(", ");
+      said.push(link(concept.id, concept.label));
+    });
+    return said.concat(cut(list));
+  }
+
+  // How many of the records of one kind name the part, and how many name the file it is in.
+  function naming(part, kind) {
+    var said = part.records[kind] + " about it";
+    if (part.file_records === null) return said;
+    return said + ", " + part.file_records[kind] + " about its file";
+  }
+
+  function comment(read) {
+    if (read.read === "carried") {
+      return [heading("The code's own comment"), textEl("p", "comment", read.text)];
+    }
+    return [
+      hint(
+        read.read === "unread"
+          ? "The code marks this part as test only, and the graph reads no comment of such a part, so whether it has one is not known."
+          : "nobody has said what this is for: not recorded"
+      ),
+    ];
+  }
+
+  function counted(number, thing) {
+    return number + " " + thing + (number === 1 ? "" : "s");
+  }
+
+  // What is said after a list's count when the list is cut short, or "".
+  function cut(list) {
+    if (list.shown.length === list.total) return "";
+    return " The first " + list.shown.length + " of " + list.total + " are listed.";
+  }
+
+  function table(about, columns, rows) {
+    var table = textEl("table", "runs", "");
+    table.setAttribute("aria-label", about);
+    var head = table.appendChild(document.createElement("thead"));
+    var titles = head.appendChild(document.createElement("tr"));
+    columns.forEach(function (column) {
+      titles.appendChild(textEl("th", "", column)).setAttribute("scope", "col");
+    });
+    var body = table.appendChild(document.createElement("tbody"));
+    rows.forEach(function (row) {
+      var tr = body.appendChild(document.createElement("tr"));
+      row.forEach(function (words) {
+        tr.appendChild(cell([words]));
+      });
+    });
+    return table;
+  }
+
+  function kindOf(part) {
+    return part.kind + (part.test ? ", test code" : "");
+  }
+
+  // `list` of parts, each leading to its page, under the words `said`; `mark` stands on each.
+  function partsList(about, said, list, mark) {
+    var drawn = [hint(said + cut(list))];
+    if (list.total === 0) return drawn;
+    var rows = list.shown.map(function (part) {
+      return [link(part.id, part.id), kindOf(part) + (mark || "")];
+    });
+    return drawn.concat(table(about, ["Part", "Kind"], rows));
+  }
+
+  // The uses tied to no one definition, by the names the code gives, which fit `fits`: they lead
+  // nowhere.
+  function namesList(fits, list) {
+    if (list.total === 0) return [];
+    var about = "Unsure: " + counted(list.total, "name") + " fitting " + fits;
+    var rows = list.shown.map(function (name) {
+      return [name, "unsure"];
+    });
+    return [hint(about + "." + cut(list)), table(about, ["Name in the code", "Use"], rows)];
+  }
+
+  function holds(part) {
+    var about = part.kind === "file" ? "What is defined in it" : "What it is made of";
+    var said = counted(part.holds.total, "part") + ".";
+    return [heading(about)].concat(partsList(about, said, part.holds));
+  }
+
+  function uses(uses) {
+    var about = "What it uses";
+    if (uses === null) return [];
+    var sure = uses.sure.total;
+    return [heading(about)].concat(
+      partsList(about, sure === 0 ? "No part for sure." : counted(sure, "part") + ".", uses.sure),
+      namesList("several parts", uses.unsure),
+      namesList("no part of the project", uses.undefined)
+    );
+  }
+
+  function usedBy(users) {
+    var about = "What uses it";
+    if (users === null) {
+      return [heading(about), hint("Counted on each definition in the code, not here.")];
+    }
+    var said = users.sure.total === 0 ? "No part for sure." : counted(users.sure.total, "part") + ".";
+    if (users.hub_above !== null) {
+      said += " A hub: rigger marks a part so when more than " + users.hub_above + " use it.";
+    }
+    var drawn = [heading(about)].concat(partsList(about, said, users.sure));
+    if (users.unsure.total === 0) return drawn;
+    var unsure =
+      "Unsure: " +
+      counted(users.unsure.total, "part") +
+      " may use it, by a name fitting several parts: not counted above.";
+    return drawn.concat(partsList("What may use it", unsure, users.unsure, ", unsure"));
+  }
+
+  function tests(refs) {
+    var about = "Tests that refer to it";
+    if (refs === null) {
+      return [heading(about), hint("Counted on each definition outside the tests, not here.")];
+    }
+    if (refs.total === 0) return [heading(about), hint("No test for sure.")];
+    var rows = refs.shown.map(function (ref) {
+      return [link(ref.test, ref.test), ref.at];
+    });
+    var said = counted(refs.total, "place") + "." + cut(refs);
+    return [heading(about), hint(said), table(about, ["Test", "Where"], rows)];
+  }
+
+  [follow, open].forEach(function (act) {
+    page.onShown(act);
+    page.onSelected(act);
+  });
+  page.onMoved(follow);
+});
+      </script>

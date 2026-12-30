@@ -26,13 +26,7 @@ view("theater", function (page) {
 
   function ask() {
     var mine = ++asked;
-    return fetch("/api/console/workflow")
-      .then(function (r) {
-        if (r.ok) return r.json();
-        return r.text().then(function (why) {
-          throw new Error(why);
-        });
-      })
+    return page.askJson("/api/console/workflow")
       .catch(function (err) {
         return { stages: [], why: err.message };
       })

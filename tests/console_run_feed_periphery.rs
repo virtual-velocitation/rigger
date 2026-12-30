@@ -710,7 +710,7 @@ fn a_feed_gives_way_to_that_of_another_run() {
         r##"
         await settle(); await answer(true, {two});
         await type("n 1");
-        location.hash = "#/brief/r%2F2"; await settle();
+        location.hash = "#/brief/r%252F2"; await settle();
         same([ns(), el("feedText").value], [null, ""], "nothing of the first run stands");
         const n = asks().length;
         await answer(true, {two});

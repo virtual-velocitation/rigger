@@ -16,7 +16,11 @@ use crate::eventstore::{Event, Position};
 // (`neighborhood`, `card`, `path`, `clustered_overview`, `cluster_detail`, `communities`'s
 // dispatch, `search`) and the `graph_load`/`graph_query` ops, relocated from `dash.rs` - `core`,
 // like this module itself, never gated.
+pub mod groups;
 pub mod query;
+
+/// One part of the project's code as its page shows it (spec 303).
+pub mod part;
 
 // Node kinds. Rigger's own vocabulary, never a consuming project's domain.
 pub const KIND_DECISION: &str = "decision";
@@ -618,7 +622,7 @@ pub fn capped<T>(items: &[T], cap: usize, sep: &str, text: impl Fn(&T) -> String
 /// `around` drops `summary`); an attr outside it is never printed.
 const SITE_ATTRS: [&str; 9] = [
     "name",
-    "lang",
+    crate::code_graph::LANG_ATTR,
     "title",
     "doc",
     "by",
@@ -1170,13 +1174,14 @@ pub trait ContextGraph: Send + Sync {
     /// bound it ([`crate::code_facts::Recorded::widest_end`], the rule the extractor bounds by),
     /// when those facts describe the caller's tree: what `graph --show` bounds a body by without
     /// parsing the file again. `None` when the graph read no such fact or withholds its code
-    /// facts; the caller then bounds the body itself. The default answers `None`.
+    /// facts, and for a definition the language marks test-only, of which [`Self::doc`] reads no
+    /// comment either; the caller then bounds the body itself. The default answers `None`.
     fn definition_end(&self, _site: &EntitySite) -> Result<Option<u32>, Error> {
         Ok(None)
     }
 
     /// The doc comment of `node`, a code file or the production definition a code entity records
-    /// (a test definition reads none), when the file facts this graph was read
+    /// (one the language marks test-only reads none), when the file facts this graph was read
     /// from hold its doc span and describe the caller's tree: the span's lines read from the
     /// caller's worktree ([`crate::code_view::SourceLines`]) as the extractor the store was opened
     /// with gives their text ([`crate::code_view::Extract::doc_text`]). `None` when the graph
@@ -1192,6 +1197,16 @@ pub trait ContextGraph: Send + Sync {
     /// (include or only) and a product mention under every setting. None when the graph withholds
     /// its code facts, and by default (a graph that holds no code, a test double).
     fn referrers(&self, _id: &str, _tests: Tests) -> Vec<Referrer> {
+        Vec::new()
+    }
+
+    /// What the code entity or the file `id` uses (spec 303): one per mention of its own that a
+    /// referrer is made of, in mention order, test mentions too, each tied by the rule that lists
+    /// it under what it mentions ([`Self::referrers`]). So `a` uses `b` and `b` alone exactly when
+    /// `a` is a referrer of `b` that is not ambiguous. None when the graph withholds its code
+    /// facts or was resolved whole, which no read asks it of, and by default (a graph that holds no
+    /// code, a test double).
+    fn uses(&self, _id: &str) -> Vec<Use> {
         Vec::new()
     }
 
@@ -1800,6 +1815,32 @@ pub struct Referrer {
     pub ambiguous: bool,
 }
 
+/// One use a code entity or a file makes (spec 303): a mention of its own, read the other way than
+/// a [`Referrer`] reads it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Use {
+    /// The name as the code gives it.
+    pub name: String,
+    /// Whether the mention is test code, as [`Referrer::test`] says it.
+    pub test: bool,
+    pub tie: Tie,
+}
+
+/// What the graph ties a [`Use`] to.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Tie {
+    /// The one definition the mention resolves to.
+    One {
+        id: String,
+        kind: String,
+        test: bool,
+    },
+    /// No single one of the several definitions it may name ([`Referrer::ambiguous`]).
+    Several,
+    /// No definition of the project.
+    Nothing,
+}
+
 /// `referrer` as a `referenced by` entry of [`site_fields`] lists it, the line the lookup prints
 /// for it ([`site_text`]), its file the one its site id names.
 fn referrer_text(referrer: &Referrer) -> String {
@@ -1814,7 +1855,15 @@ fn referrer_text(referrer: &Referrer) -> String {
     )
 }
 
-/// A site as a surface lists it: `<file>:<line> <id> (<kind>)`, the `:<line>` left out at line 0
+/// Where a site stands as a surface says it: `<file>:<line>`, the `:<line>` left out at line 0.
+pub fn place_text(file: &str, line: u32) -> String {
+    match line {
+        0 => file.to_string(),
+        line => format!("{file}:{line}"),
+    }
+}
+
+/// A site as a surface lists it: `<place> <id> (<kind>)`, the place as [`place_text`] says it
 /// and the `<file> ` when the site names no file, then ` [test]` for test code and ` ?` for a
 /// referrer whose mention gave the entity no single edge: the one spelling a `referenced by`
 /// entry ([`referrer_text`]) and the lookup's referrer and callee lines print a site by.
@@ -1826,8 +1875,7 @@ pub fn site_text(
     ambiguous: bool,
 ) -> String {
     let at = match file {
-        Some((file, 0)) => format!("{file} "),
-        Some((file, line)) => format!("{file}:{line} "),
+        Some((file, line)) => format!("{} ", place_text(file, line)),
         None => String::new(),
     };
     let test = if test { " [test]" } else { "" };

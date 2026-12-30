@@ -12,7 +12,8 @@
    override so a person's own choice always wins over the system default). The seven
    views are not in this file (spec 300): each is a file of its own beside it,
    `console/<data-view>.html`, holding that view's style, markup and script, and the
-   page is served as one document with the seven in their place. What a view may use of
+   page is served as one document with the seven in their place, an open part of the code
+   (`console/part.html`) inside the Knowledge view. What a view may use of
    this file is the `page` its script is handed (`pageFor`, below) and the styles here:
    the colour variables, `.mono`, `.ui`, `.hint` and the `.runs` table. Until a run is
    loaded this file renders the spec's own "empty store" constraint (a run: "no run
@@ -151,6 +152,18 @@ footer.scrub{display:grid;grid-template-columns:auto 1fr auto;gap:14px;align-ite
 .palette-list li{padding:8px 10px;border-radius:8px;font-size:13.5px;color:var(--ink2);cursor:pointer;display:flex;justify-content:space-between;align-items:center;gap:10px}
 .palette-list li[aria-selected="true"]{background:var(--accent-soft);color:var(--ink)}
 .palette-list li .kind{color:var(--faint);font-family:var(--mono);font-size:11px;text-transform:uppercase;letter-spacing:.04em;flex:none}
+.palette-list li .at{min-width:0;margin-left:auto;color:var(--muted);font-family:var(--mono);font-size:12px;text-align:right}
+.palette-list li span{overflow-wrap:anywhere}
+/* A name gives no room to a long place: it breaks only past its own share of the row. */
+.palette-list li span:first-child{flex:none;max-width:60%}
+.palette-list li.palette-word{padding:12px 10px 2px;color:var(--ink);font-family:var(--mono);cursor:default}
+.palette-list li.palette-note{padding:4px 10px;color:var(--muted);font-size:12.5px;overflow-wrap:anywhere;cursor:default}
+/* Too narrow for a part's name and its place on one line: the place stands under them. */
+@media (max-width:600px){
+  .palette-list li{flex-wrap:wrap}
+  .palette-list li span:first-child{max-width:100%}
+  .palette-list li .at{order:1;flex-basis:100%;text-align:left}
+}
 .palette-empty{padding:14px 16px;color:var(--muted);font-size:13px}
 @media (prefers-reduced-motion: reduce){*{animation:none!important;transition:none!important}}
 </style>
@@ -211,8 +224,10 @@ __CONSOLE_VIEWS__    <aside class="dock" id="dock" aria-label="What needs you no
 
 <!-- THE PALETTE (spec 94 c4): entries come from the core's own palette_commands op -
      views, every unit's courtroom, every agent, jump to live, replay from start - never
-     a second, page-side command list. Opens on Ctrl-K/Cmd-K (and the header's [^K]
-     button), filters as typed, Enter runs the highlighted entry, Escape closes. -->
+     a second, page-side command list; and, after them, the parts of the code the typed
+     words name (spec 303), which the server answers as `rigger graph --lookup` does. Opens
+     on Ctrl-K/Cmd-K (and the header's [^K] button), filters as typed, Enter runs the
+     highlighted entry, Escape closes. -->
 <div class="palette-overlay" id="paletteOverlay" hidden>
   <div class="palette" role="dialog" aria-modal="true" aria-label="Command palette">
     <input
@@ -221,7 +236,7 @@ __CONSOLE_VIEWS__    <aside class="dock" id="dock" aria-label="What needs you no
       type="text"
       autocomplete="off"
       spellcheck="false"
-      placeholder="Jump to a view, a unit's courtroom, an agent, live, or replay..."
+      placeholder="Jump to a view, a courtroom, an agent or a part of the code"
       aria-label="Command palette"
       role="combobox"
       aria-expanded="true"
@@ -363,7 +378,23 @@ __CONSOLE_VIEWS__    <aside class="dock" id="dock" aria-label="What needs you no
   // palette_commands reply, fetched fresh every time the palette opens (Design: "its
   // entries come from palette_commands in the core"); `filtered`/`highlight` are
   // page-only render state, never sent back to the core.
-  var PALETTE = { commands: [], filtered: [], highlight: 0 };
+  // `words` is the typed text, trimmed, "" while the palette is closed, and `found` what the server
+  // answered of just those words, or `{failed: why}`, null until it has. `choices` is what each entry
+  // that can be chosen does, in the order they are drawn, and `highlight` its place among them.
+  var PALETTE = {
+    commands: [],
+    filtered: [],
+    words: "",
+    found: null,
+    asking: false, // whether a request for the parts is under way
+    wait: null, // the pause in typing that is waited for
+    choices: [],
+    highlight: 0,
+  };
+
+  // How long typing pauses before the parts are asked for: the server answers one request at a time,
+  // so one at each key would hold up every view.
+  var TYPING_PAUSE_MS = 250;
 
   // WHAT NEEDS A PERSON NOW (spec 302), beside every view and whatever moment the slider is at: the
   // list `rigger status` prints under "needs you", which the core answers fold_reset and fold_push
@@ -490,13 +521,18 @@ __CONSOLE_VIEWS__    <aside class="dock" id="dock" aria-label="What needs you no
         return { at: STATE.cursor, live: STATE.live };
       },
       // What the address names within this view, `["u1", "2"]` for `#/court/u1/2`, however it was
-      // opened. A view changes it as a link does, by setting the address.
+      // opened: joined by "/" again, the id it names. A view changes it as a link does, by setting
+      // the address.
       selection: function () {
         return STATE.view === name ? STATE.selection.slice() : [];
       },
       // The address of `selection` within this view, at the moment the slider is at.
       address: function (selection) {
         return addressOf(name, selection);
+      },
+      // That address with no moment in it, which opens live.
+      liveAddress: function (selection) {
+        return liveAddressOf(name, selection);
       },
       // A view is told these while it is shown, and nothing while it is hidden.
       // It is shown: ask for the view's data and draw what stands now. Told again when its tab is
@@ -515,6 +551,8 @@ __CONSOLE_VIEWS__    <aside class="dock" id="dock" aria-label="What needs you no
           on("recorded " + type)(act);
         });
       },
+      // The promise of the JSON `url` answers, which fails with the answer's own words.
+      askJson: askJson,
       // Ask `url` whenever the view is shown, and again `everyMs` after each answer for as long as
       // it stays shown: for what changes with no event recorded here. One request is under way, or
       // one wait, however often it is shown. The answer goes to `draw`, and why there is none to
@@ -526,13 +564,8 @@ __CONSOLE_VIEWS__    <aside class="dock" id="dock" aria-label="What needs you no
           clearTimeout(wait);
           if (asking) return;
           asking = true;
-          fetch(url)
-            .then(function (r) {
-              if (r.ok) return r.json().then(draw);
-              return r.text().then(function (why) {
-                throw new Error(why);
-              });
-            })
+          askJson(url)
+            .then(draw)
             .catch(function (err) {
               failed(err.message);
             })
@@ -695,9 +728,20 @@ __CONSOLE_VIEWS__    <aside class="dock" id="dock" aria-label="What needs you no
     }, REPLAY_MS);
   }
 
-  // The parts of an address's path, or of an id that stands in one.
-  function pathParts(path) {
-    return path.split("/").filter(Boolean);
+  // The parts of what an address names, or of an id that stands in one: joined by "/" again they
+  // are the id to the letter, a slash it opens with, doubles or ends in included.
+  function pathParts(id) {
+    return id === "" ? [] : id.split("/");
+  }
+
+  // A part of an address as it stood before a browser or addressOf wrote it, or as it is written
+  // where it does not decode.
+  function decoded(part) {
+    try {
+      return decodeURIComponent(part);
+    } catch (e) {
+      return part;
+    }
   }
 
   // THE URL HASH (Design: "The URL hash carries the view, the selection and the
@@ -712,24 +756,37 @@ __CONSOLE_VIEWS__    <aside class="dock" id="dock" aria-label="What needs you no
     var path = queryIdx === -1 ? hash : hash.slice(0, queryIdx);
     var query = queryIdx === -1 ? "" : hash.slice(queryIdx + 1);
     var atMatch = query.match(/(?:^|&)at=(\d+)/);
-    var parts = pathParts(path);
+    var end = (path + "/").indexOf("/");
     return {
-      view: parts[0] || "fleet",
-      selection: parts.slice(1),
+      view: path.slice(0, end) || "fleet",
+      selection: pathParts(path.slice(end + 1)).map(decoded),
       at: atMatch ? parseInt(atMatch[1], 10) : null,
     };
   }
 
-  // The address of `view` with `selection`, at the moment the slider is at.
-  function addressOf(view, selection) {
-    return "#/" + [view].concat(selection).join("/") + (STATE.live ? "" : "?at=" + STATE.cursor);
+  // The address of `view` with `selection`, naming no moment. What would end the selection there, or
+  // be read as an escape, is escaped.
+  function liveAddressOf(view, selection) {
+    return "#/" + [view].concat(selection).join("/").replace(/[%?]/g, encodeURIComponent);
   }
+
+  // That address at the moment the slider is at.
+  function addressOf(view, selection) {
+    return liveAddressOf(view, selection) + (STATE.live ? "" : "?at=" + STATE.cursor);
+  }
+
+  // The address the page last wrote, and what the browser gives it back as, with its spaces and
+  // angle brackets escaped. A browser refuses a page that writes its address too often, so one that
+  // stands is not written again.
+  var written = { address: null, hash: null };
 
   function updateHash() {
     if (!STATE.loaded) return; // the address still says what the page is to open at
     var next = addressOf(STATE.view, STATE.selection);
-    if (location.hash !== next) {
+    var stands = location.hash === written.hash && next === written.address;
+    if (location.hash !== next && !stands) {
       history.replaceState(null, "", next);
+      written = { address: next, hash: location.hash };
     }
   }
 
@@ -779,16 +836,20 @@ __CONSOLE_VIEWS__    <aside class="dock" id="dock" aria-label="What needs you no
     goToAddress(parsed.at);
   }
 
+  // The JSON `url` answers. An answer that is no success fails with its words.
+  function askJson(url) {
+    return fetch(url).then(function (r) {
+      if (r.ok) return r.json();
+      return r.text().then(function (why) {
+        throw new Error(why);
+      });
+    });
+  }
+
   // Read the run as the store holds it into the core and the page. An answer that is no snapshot
   // fails with its words, so a store that cannot be read is never folded as an empty run.
   function readSnapshot() {
-    return fetch("/api/console/snapshot")
-      .then(function (r) {
-        if (r.ok) return r.json();
-        return r.text().then(function (why) {
-          throw new Error(why);
-        });
-      })
+    return askJson("/api/console/snapshot")
       .then(function (snapshot) {
         var events = snapshot.events || [];
         keepNeeds(
@@ -880,51 +941,137 @@ __CONSOLE_VIEWS__    <aside class="dock" id="dock" aria-label="What needs you no
   // highlighted entry, Escape closes. "Jump to live" and "replay from start" run
   // through this SAME module's own jumpToLive/goTo/togglePlay - never a second copy of
   // u94c3's cursor and replay functions.
+  // The commands that match stand first, so Enter runs the first of them, and the parts of the code
+  // the typed words name after them (spec 303).
   function renderPaletteList() {
     var list = document.getElementById("paletteList");
     if (!list) return;
     list.innerHTML = "";
-    if (PALETTE.filtered.length === 0) {
-      var empty = document.createElement("li");
-      empty.className = "palette-empty";
-      empty.textContent = "No matching command";
-      list.appendChild(empty);
-      return;
+    PALETTE.choices = [];
+    // A line that is no entry.
+    function say(className, words) {
+      var li = textEl("li", className, words);
+      li.setAttribute("role", "presentation");
+      list.appendChild(li);
     }
-    PALETTE.filtered.forEach(function (cmd, i) {
+    // An entry a person can choose, drawn as `cells`, and what choosing it does.
+    function offer(cells, choose) {
+      var at = PALETTE.choices.push(choose) - 1;
       var li = document.createElement("li");
       li.setAttribute("role", "option");
-      li.setAttribute("aria-selected", i === PALETTE.highlight ? "true" : "false");
-      var label = document.createElement("span");
-      label.textContent = cmd.label;
-      var kind = document.createElement("span");
-      kind.className = "kind";
-      kind.textContent = cmd.kind;
-      li.appendChild(label);
-      li.appendChild(kind);
+      li.setAttribute("aria-selected", at === PALETTE.highlight ? "true" : "false");
+      cells.forEach(function (cell) {
+        li.appendChild(cell);
+      });
       li.addEventListener("mousedown", function (e) {
         e.preventDefault();
-        PALETTE.highlight = i;
+        PALETTE.highlight = at;
         runHighlightedPaletteCommand();
       });
       list.appendChild(li);
+      if (at === PALETTE.highlight) li.scrollIntoView({ block: "nearest" });
+    }
+    PALETTE.filtered.forEach(function (cmd) {
+      offer([textEl("span", "", cmd.label), textEl("span", "kind", cmd.kind)], function () {
+        runPaletteCommand(cmd);
+      });
+    });
+    if (PALETTE.filtered.length === 0) say("palette-empty", "No matching command");
+    if (PALETTE.words) renderParts(say, offer);
+  }
+
+  // The parts under each typed word, in the order the server answers them in, or why there are none.
+  function renderParts(say, offer) {
+    function note(words) {
+      say("palette-note", words);
+    }
+    if (!STATE.live) {
+      note("The slider is back in time; these are the parts of the code as it stands today");
+    }
+    var found = PALETTE.found;
+    if (!found) return note("Looking for the parts of the code these words name");
+    if ("failed" in found) return note("The parts of the code cannot be listed: " + found.failed);
+    if (found.withheld) {
+      note("Some of the code is withheld and not shown: the graph " + found.withheld);
+    }
+    if (found.words.length < found.asked) {
+      note(found.words.length + " of " + found.asked + " words looked up; type fewer to see the rest");
+    }
+    found.words.forEach(function (word) {
+      say("palette-word", word.word);
+      word.parts.forEach(function (part) {
+        var at = part.at || "where it is defined: not recorded";
+        var cells = [["", part.name], ["at", at], ["kind", part.kind]].map(function (cell) {
+          return textEl("span", cell[0], cell[1]);
+        });
+        offer(cells, function () {
+          openView("map", pathParts(part.id));
+        });
+      });
+      if (word.parts.length < word.reached) {
+        note(word.parts.length + " of " + word.reached + " parts shown; type a fuller name to narrow them");
+      }
+      if (word.reached === 0) {
+        note(
+          "Nothing fits " + word.word +
+            (word.nearest.length
+              ? ". Nearest names: " + word.nearest.join(", ")
+              : ", and no name is near it")
+        );
+      }
+      if (word.tests_hidden === 1) note("1 test that fits is not shown");
+      else if (word.tests_hidden) note(word.tests_hidden + " tests that fit are not shown");
     });
   }
 
   function filterPalette(query) {
-    var q = query.trim().toLowerCase();
+    var words = query.trim();
+    var q = words.toLowerCase();
     PALETTE.filtered = !q
       ? PALETTE.commands
       : PALETTE.commands.filter(function (c) {
           return c.label.toLowerCase().indexOf(q) !== -1;
         });
     PALETTE.highlight = 0;
+    typeWords(words);
     renderPaletteList();
   }
 
+  // Take `words` as the typed ones: what was found of others goes, and these are asked for once
+  // typing pauses.
+  function typeWords(words) {
+    if (words === PALETTE.words) return;
+    PALETTE.words = words;
+    PALETTE.found = null;
+    askPartsAtPause();
+  }
+
+  function askPartsAtPause() {
+    clearTimeout(PALETTE.wait);
+    if (PALETTE.words) PALETTE.wait = setTimeout(askParts, TYPING_PAUSE_MS);
+  }
+
+  // Ask for the parts the typed words name, one request at a time. An answer to words no longer
+  // typed is dropped, and what is typed by then is asked for.
+  function askParts() {
+    if (PALETTE.asking || PALETTE.found) return;
+    var words = PALETTE.words;
+    PALETTE.asking = true;
+    askJson("/api/console/words?text=" + encodeURIComponent(words))
+      .catch(function (err) {
+        return { failed: err.message };
+      })
+      .then(function (found) {
+        PALETTE.asking = false;
+        if (words !== PALETTE.words) return askPartsAtPause();
+        PALETTE.found = found;
+        renderPaletteList();
+      });
+  }
+
   function movePaletteHighlight(dir) {
-    if (PALETTE.filtered.length === 0) return;
-    var n = PALETTE.filtered.length;
+    if (PALETTE.choices.length === 0) return;
+    var n = PALETTE.choices.length;
     PALETTE.highlight = (PALETTE.highlight + dir + n) % n;
     renderPaletteList();
   }
@@ -948,10 +1095,10 @@ __CONSOLE_VIEWS__    <aside class="dock" id="dock" aria-label="What needs you no
   }
 
   function runHighlightedPaletteCommand() {
-    var cmd = PALETTE.filtered[PALETTE.highlight];
-    if (!cmd) return;
+    var choose = PALETTE.choices[PALETTE.highlight];
+    if (!choose) return;
     closePalette();
-    runPaletteCommand(cmd);
+    choose();
   }
 
   function openPalette() {
@@ -976,6 +1123,7 @@ __CONSOLE_VIEWS__    <aside class="dock" id="dock" aria-label="What needs you no
   function closePalette() {
     var overlay = document.getElementById("paletteOverlay");
     if (overlay) overlay.hidden = true;
+    typeWords("");
   }
 
   function wirePalette() {

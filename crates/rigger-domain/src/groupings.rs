@@ -144,6 +144,7 @@ mod tests {
     use crate::code_view::{FactsView, Tests};
     use crate::community::fnv1a_hex;
     use crate::concepts::{derive, intent_layer};
+    use crate::contextgraph::query::is_test;
     use crate::resolve::tests::{fixture, stamp};
     use std::collections::BTreeSet;
 
@@ -160,7 +161,7 @@ mod tests {
         let test_ids: BTreeSet<&str> = shown
             .nodes
             .iter()
-            .filter(|n| n.attrs.contains_key("test"))
+            .filter(|n| is_test(n))
             .map(|n| n.id.as_str())
             .collect();
         assert!(

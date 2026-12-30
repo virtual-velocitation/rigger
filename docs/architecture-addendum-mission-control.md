@@ -314,6 +314,34 @@ never perceptibly late. A frame of the map at full extent stays under 8 ms of co
                                                each stage with its needs and whether it is the one
                                                that fans out, or why it could not be read, asked for
                                                when the Theater is shown and when a run starts
+   GET /api/console/words?text=         --->  the parts of the dash's own project's code each word of
+                                               the text names, as `rigger graph --lookup` names them,
+                                               of its first twelve words, with how many it has:
+                                               at most eight a word, each with its kind and where it
+                                               is defined, how many fit in all, the nearest names
+                                               where none does, how many tests fit, and what is
+                                               withheld, or why no part can be named, asked for when
+                                               typing in the palette pauses
+   GET /api/console/groups?lens=&tests=&group=
+                                        --->  the code of the dash's own project as the groups of
+                                               one reading, with the links between them, or the one
+                                               group named, opened on its parts, each list cut at a
+                                               hundred with its total, and how many tests are left
+                                               out, or why the graph could not be read, asked for
+                                               when the Knowledge tab is shown
+   GET /api/console/system              --->  the code files the graph holds in each language,
+                                               test files left out, or why that cannot be told, and
+                                               what that read says of itself, asked for when the
+                                               Knowledge view is shown
+   GET /api/console/part?id=            --->  the part of the dash's own project's code with that
+                                               id, as its graph describes it now: where it is
+                                               defined, its group and concepts, the code's comment,
+                                               what it uses, what uses it and the tests that refer
+                                               to it, each list at most 50 entries with its total,
+                                               and how many decisions and findings name it; that the
+                                               graph holds no such part or withholds it; or why it
+                                               could not be read. Asked for only while the
+                                               Knowledge view shows that part
    GET /api/console/transcript?spawn=   --->  the spawn's recorded turns (paged by index)
    GET /api/graph?payload=map           --->  the whole graph for the map (entities, kinds,
                                                files, typed edges, communities, concepts,
@@ -331,8 +359,11 @@ never perceptibly late. A frame of the map at full extent stays under 8 ms of co
 ```
 
 The server does no folding for the console page but its lists of runs and of what is owed and what
-it answers about one run opened by its id, which span records the page is never sent, and its list
-of the agents at work now, which is the fold `rigger status` prints. Its job is
+it answers about one run opened by its id, which span records the page is never sent, its list
+of the agents at work now, which is the fold `rigger status` prints, the parts words name, which is
+the lookup `rigger graph --lookup` prints, what it answers about one part of the code, which it reads
+from the graph near that part, and the code as groups, which is the fold `/api/graph`
+answers its overview from. Its job is
 to hand the page the raw materials (events, progress, usage, transcripts on demand, ages, the
 graph payload, code windows) and to keep the stream open. Transcripts are large, so the snapshot
 carries only per-spawn usage totals and turn counts; the Agents view fetches a spawn's turns when
@@ -478,6 +509,19 @@ amber ring the legend names, and pulses the files a building unit is editing. Th
 hand off to the Courtroom (a finding chip opens its unit and round). The map engine runs in
 the core; the page draws.
 
+The tab draws the code as groups today, read by code until the owner chooses files or concepts: a
+table of the groups, each with its name and how many parts it holds, and a table of the pairs of
+groups with a link between them, each with how many links there are, of any kind. A name the code
+uses that no definition of its own answers to is not a part, nor is a citation in a document that the
+graph holds nothing for, such as a line of a file, though its links count; the definitions a reading
+puts in no group are counted apart. A group opens on its parts, the most linked first, and a part's name leads
+to its address, `#/map/<id>`; the way back from there finds the reading and the group as they were
+left. The tab says how many tests are left out, and with the tests shown each group says how many it
+has beside its parts. A list longer than a hundred says how many of how many it shows. The code is
+as it is today wherever the time slider stands. Where the graph is not built or cannot be read the
+tab says why, and where the worktree cannot be compared with it, that the code is withheld. Of this
+section the tab draws those groups and those words alone today.
+
 #### 6.5 Plan
 
 The unit DAG (needs edges, the critical path - the longest chain of unlanded units - drawn in
@@ -598,8 +642,16 @@ are wall-clock hours. Dragging scrubs; the play button replays from the cursor a
 per second; space toggles play; the arrow keys step one event; `LIVE` shows at the head with
 the head time and position, and a replay position shows how far before live it is. The URL
 carries the view, the selection and the position (`#/court/u90c2/2?at=3146150`), so a moment
-is shareable. The command palette (`Ctrl/Cmd-K`) jumps to a view, a unit's courtroom, an agent
-or a round, to live, or to a replay from the start; the digits 0-6 switch views.
+is shareable; a part of the code opens at `#/map/` and its id. The command palette
+(`Ctrl/Cmd-K`) jumps to a view, a unit's courtroom, an agent or a round, to live, or to a
+replay from the start; the digits 0-6 switch views.
+
+After the commands that match, the palette lists the parts of the code the typed words name, under
+each word in the order `rigger graph --lookup` lists them, each with its kind and where it is defined;
+choosing one goes to its address in the Knowledge view, at the moment the slider shows. Enter still
+runs the first command that matches, and with none the first part. The parts are those of the code as
+it stands today whatever moment the slider shows, and the palette says so while it is back. A list cut
+short says how many of how many, and a word nothing fits says so, with the nearest names.
 
 ### 7. Guarded actions
 

@@ -11,6 +11,8 @@ use super::graph::{Answered, Entity, ReferrerSite, Site, TermGraph};
 use super::normalise;
 use super::prose::{ProseHit, ProseIndex, Ranked};
 use super::text::{self, Scanned, TermText, TextHit};
+#[cfg(feature = "symbols")]
+use super::{parts, Part, Parts, WordParts};
 use super::{words, Lookup, TreeLookup};
 use crate::contextgraph::{
     CallGraph, CallNode, Candidate, ContextGraph, Direction, Error, Graph, Located, Node, Referrer,
@@ -18,7 +20,8 @@ use crate::contextgraph::{
 };
 #[cfg(feature = "symbols")]
 use crate::contextgraph::{
-    KIND_CODE_ENTITY, KIND_COMMUNITY, KIND_DESIGN_DOC, KIND_FILE, REFERRER_LABELS,
+    KIND_ARCH_DECISION, KIND_CODE_ENTITY, KIND_COMMUNITY, KIND_CONCEPT, KIND_DESIGN_DOC, KIND_FILE,
+    REFERRER_LABELS,
 };
 use crate::text_scan_fixtures::{skip_line, utf16le_with_bom};
 use rigger_domain::code_view::{Compared, Tests, TreeSource};
@@ -1965,5 +1968,106 @@ fn a_term_reaching_more_entities_than_are_read_says_how_many_were_not() {
             part.contains(&line),
             "the graph half says {line:?}:\n{reply}"
         );
+    }
+}
+
+// --- the parts of a list of words ----------------------------------------------------------
+
+/// Each part [`parts`] names carries its id, its name within its file, its kind and where it is
+/// defined: the file and line the graph records, the file alone where it records no line, a file and
+/// a whole document at themselves, and none for a kind that names no file.
+#[cfg(feature = "symbols")]
+#[test]
+fn a_part_says_its_name_its_kind_and_where_it_is_defined() {
+    let bare = |id: &str, kind: &str| Node {
+        id: id.to_string(),
+        kind: kind.to_string(),
+        attrs: BTreeMap::new(),
+    };
+    let method = Node {
+        id: "a.rs::T<'a>::new".to_string(),
+        ..entity("a.rs", "new", 7)
+    };
+    // (the node, its name, its kind, where it is defined)
+    let cases = [
+        (method, "T<'a>::new", "function", Some("a.rs:7")),
+        (entity("a.rs", "f", 0), "f", "function", Some("a.rs")),
+        (bare("a.rs", KIND_FILE), "a.rs", KIND_FILE, Some("a.rs")),
+        (
+            bare("docs/d.md#intent", KIND_DESIGN_DOC),
+            "docs/d.md#intent",
+            KIND_DESIGN_DOC,
+            Some("docs/d.md"),
+        ),
+        (
+            bare("docs/d.md", KIND_DESIGN_DOC),
+            "docs/d.md",
+            KIND_DESIGN_DOC,
+            Some("docs/d.md"),
+        ),
+        (
+            bare("docs/adr/1.md", KIND_ARCH_DECISION),
+            "docs/adr/1.md",
+            KIND_ARCH_DECISION,
+            Some("docs/adr/1.md"),
+        ),
+        (
+            bare("community/1/0", KIND_COMMUNITY),
+            "community/1/0",
+            KIND_COMMUNITY,
+            None,
+        ),
+        (
+            bare("concept/1/0", KIND_CONCEPT),
+            "concept/1/0",
+            KIND_CONCEPT,
+            None,
+        ),
+    ];
+    for (node, name, kind, at) in cases {
+        let id = node.id.clone();
+        let graph = Held {
+            nodes: vec![node],
+            located: [("word".to_string(), vec![id.clone()])].into(),
+            ..Held::default()
+        };
+        let part = Part {
+            id,
+            name: name.to_string(),
+            kind: kind.to_string(),
+            at: at.map(str::to_string),
+        };
+        let word = WordParts {
+            word: "word".to_string(),
+            parts: vec![part],
+            reached: 1,
+            nearest: vec![],
+            tests_hidden: 0,
+        };
+        let found = Parts {
+            words: vec![word],
+            asked: 1,
+            withheld: None,
+        };
+        assert_eq!(
+            parts(&terms(&[" word ", "", "word"]), &graph),
+            Ok(found),
+            "{name}"
+        );
+    }
+}
+
+/// As many words as the bound are all answered, and of more the first ones are, in their order, with
+/// how many words there are in all, a word given twice counted once.
+#[cfg(feature = "symbols")]
+#[test]
+fn the_words_answered_are_bounded_and_the_rest_are_counted() {
+    let named = |n: usize| -> Vec<String> { (0..n).map(|i| format!("w{i}")).collect() };
+    // (how many words are given, how many are answered)
+    for (given, answered) in [(0, 0), (1, 1), (12, 12), (13, 12), (40, 12)] {
+        let twice = [named(given), named(given)].concat();
+        let found = parts(&twice, &Held::default()).unwrap();
+        let words: Vec<String> = found.words.into_iter().map(|w| w.word).collect();
+        assert_eq!((words, found.asked), (named(answered), given), "{given}");
     }
 }

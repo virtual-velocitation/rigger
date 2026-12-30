@@ -1,5 +1,6 @@
 //! Periphery tests for spec 300: each view of the console is one file of its own. The served page
-//! holds each of the seven files once, in the order of the tabs; and its scripts are run under
+//! holds each of the seven files once, in the order of the tabs, with the files that stand in a
+//! view's place beside it ([`INSIDE`]); and its scripts are run under
 //! node, over the stand-in browser of `console_page`, for what the frame tells a view and when, and
 //! for what a person sees when a view's script or request fails: the reason in that view's own
 //! place, and every other view, the time slider and the palette going on. The tests give a view a
@@ -40,8 +41,13 @@ const TOLD: &str = r#"
 const told = function(want, when){ same((window.told || []).splice(0), want, when); };
 "#;
 
-/// ONE FILE A VIEW: the directory holds the seven views' files and nothing else, each the one
-/// section of its view; the page holds each once, in the order of the tabs; and the frame holds none.
+/// The files that stand in a view's place beside the view's own, as `(the view, the file, whether it
+/// is put first inside the view's section or last)`.
+const INSIDE: [(&str, &str, bool); 2] = [("map", "system.html", true), ("map", "part.html", false)];
+
+/// ONE FILE A VIEW: the directory holds the seven views' files and those of [`INSIDE`] and nothing
+/// else; each view's own file is the one section of its view; the page holds each once, in the
+/// order of the tabs, what stands inside it in its place; and the frame holds none.
 #[test]
 fn each_view_is_one_file_and_the_page_holds_the_seven_in_the_order_of_the_tabs() {
     let src = Path::new(env!("CARGO_MANIFEST_DIR")).join("crates/rigger-dash/src");
@@ -50,7 +56,10 @@ fn each_view_is_one_file_and_the_page_holds_the_seven_in_the_order_of_the_tabs()
         .map(|entry| entry.unwrap().file_name().into_string().unwrap())
         .collect();
     files.sort();
-    let mut named = VIEWS.map(|(view, _)| format!("{view}.html"));
+    let mut named: Vec<String> = (VIEWS.iter())
+        .map(|(view, _)| format!("{view}.html"))
+        .chain(INSIDE.iter().map(|(_, file, _)| file.to_string()))
+        .collect();
     named.sort();
     assert_eq!(files, named);
 
@@ -63,7 +72,8 @@ fn each_view_is_one_file_and_the_page_holds_the_seven_in_the_order_of_the_tabs()
     let mut tabs = Vec::new();
     let mut held = Vec::new();
     for (view, _) in VIEWS {
-        let file = std::fs::read_to_string(src.join(format!("console/{view}.html"))).unwrap();
+        let read = |file: &str| std::fs::read_to_string(src.join("console").join(file)).unwrap();
+        let mut file = read(&format!("{view}.html"));
         let section = format!("<section class=\"view\" data-view=\"{view}\"");
         assert_eq!(
             (
@@ -73,6 +83,14 @@ fn each_view_is_one_file_and_the_page_holds_the_seven_in_the_order_of_the_tabs()
             (1, 1),
             "{view}: {file}"
         );
+        for (_, inside, first) in INSIDE.iter().filter(|(of, ..)| *of == view) {
+            let inside = read(inside);
+            assert!(!inside.contains("<section"), "{view}: {inside}");
+            let opened = file.find(&section).unwrap();
+            let body = opened + file[opened..].find('>').unwrap() + 1;
+            let end = file.find("</section>").unwrap();
+            file.insert_str(if *first { body } else { end }, &inside);
+        }
         tabs.push(at_once(&format!("<button data-view=\"{view}\"")));
         held.push(at_once(&file));
     }

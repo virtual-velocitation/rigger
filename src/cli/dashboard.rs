@@ -1,6 +1,7 @@
 use super::*;
 use rigger_domain::code_view::{Tests, ViewFilter};
 use rigger_domain::composed::{Label, WholeMemo};
+use rigger_domain::contextgraph::part::{part, Found};
 use rigger_domain::run::list::read_runs;
 use rigger_domain::run::opened::{find_run, OpenedRun, RunPlace};
 use rigger_process::host::clone_is_gone;
@@ -229,6 +230,20 @@ pub(crate) fn cmd_dash(args: &[String]) -> Res {
         }
     };
 
+    // The parts of the dash's own project's code that the words a person types name (spec 303), read
+    // near those words only when it is asked for.
+    let words_provider = {
+        let (graph_db, identity) = (graph_db.clone(), identity.clone());
+        move |words: &[String]| dash_read_words(&graph_db, &identity, words)
+    };
+
+    // One part of the dash's own project's code by its id (spec 303), read only when the console
+    // opens it.
+    let part_provider = {
+        let (graph_db, identity) = (graph_db.clone(), identity.clone());
+        move |id: &str| dash_read_part(&graph_db, &identity, id)
+    };
+
     // The decisions and findings around the run's own that `/api/state` (and the export) draws,
     // from the selected instance's store; no other path or poll reads them.
     let state_graph_provider = {
@@ -454,6 +469,8 @@ pub(crate) fn cmd_dash(args: &[String]) -> Res {
                         owed_provider,
                         run_provider,
                         workflow_provider,
+                        words_provider,
+                        part_provider,
                         max_retries,
                         run_branch_at,
                         &release_base,
@@ -752,6 +769,31 @@ fn dash_read<T>(
         let answer =
             read(graph.as_ref()).map_err(|e| format!("the graph cannot be read: {}", e.0))?;
         Ok((answer, graph.stamp_label()))
+    })
+}
+
+/// The parts `words` name in the graph at `graph_db`, as `rigger graph --lookup` names them: read
+/// near the words, tests left out, and none from a graph that owes its rebuild
+/// ([`contextgraph::answer_unowed`]); or why it names none.
+fn dash_read_words(
+    graph_db: &str,
+    identity: &str,
+    words: &[String],
+) -> Result<rigger::lookup::Parts, String> {
+    dash_open(graph_db, identity, |reader| {
+        contextgraph::answer_unowed(reader.records, reader, ViewFilter::default(), |graph| {
+            rigger::lookup::parts(words, graph.map_err(|e| e.0)?)
+        })
+    })
+}
+
+/// The part `id` of the graph at `graph_db` as its page shows it, or why it cannot be read. It is
+/// read near the part with tests shown, the one read that gives a part's comment.
+fn dash_read_part(graph_db: &str, identity: &str, id: &str) -> Result<Found, String> {
+    let tests = Tests::Include;
+    dash_open(graph_db, identity, |graph| {
+        contextgraph::answered(graph, ViewFilter { tests }, |graph| part(graph, id))
+            .map_err(|e| format!("the graph cannot be read: {}", e.0))
     })
 }
 

@@ -1,0 +1,104 @@
+    <style>
+    /* The line about the whole system (spec 303): a long path or reason wraps. */
+    #systemLine,#systemNow{overflow-wrap:anywhere}
+    </style>
+      <p id="systemLine" hidden></p>
+      <p class="hint" id="systemNow" hidden>The code is described as it stands today, not as at the moment the slider shows.</p>
+    <script>
+view("map", function (page) {
+  "use strict";
+
+  // THE WHOLE SYSTEM IN ONE LINE (spec 303), above the groups and above an open part: nothing
+  // records what the system is for, so the line says so, with the code files the graph holds and
+  // what the graph's answer says of itself. It is asked for each time the view is shown; `asked`
+  // counts the requests, so an older answer is dropped.
+  var line = document.getElementById("systemLine");
+  var today = document.getElementById("systemNow");
+  var asked = 0;
+
+  function say(words) {
+    line.textContent = words;
+    line.hidden = false;
+  }
+
+  function counted(number, thing) {
+    return number + " " + thing + (number === 1 ? "" : "s");
+  }
+
+  // The files in each language, or why their number cannot be told. A read that drew no code
+  // cannot tell it: it is never said to be none.
+  function files(answer) {
+    if (answer.languages === null) {
+      return (
+        "The number of files cannot be told: " +
+        (answer.unread !== null
+          ? answer.unread
+          : "the graph withholds its code, since " +
+            answer.label.worktree +
+            " cannot be compared with the state it describes") +
+        "."
+      );
+    }
+    var names = Object.keys(answer.languages);
+    var all = names.reduce(function (sum, name) {
+      return sum + answer.languages[name];
+    }, 0);
+    var each = names.map(function (name) {
+      return name + " " + answer.languages[name];
+    });
+    return (
+      "The graph holds " +
+      counted(all, "file") +
+      ", test files left out" +
+      (each.length ? ": " + each.join(", ") : "") +
+      "."
+    );
+  }
+
+  // The state of the code the answer describes, why it is behind, and how much it withheld.
+  function ofItself(label) {
+    if (label === null) return "";
+    var state = label.describes;
+    if (label.overlaid === null) {
+      state += "; " + label.worktree + " cannot be compared with it";
+    } else if (label.overlaid > 0) {
+      state = label.worktree + " (" + state + " + " + counted(label.overlaid, "file") + ")";
+    }
+    return (
+      " It describes " +
+      state +
+      "." +
+      (label.behind === null ? "" : " It is behind: " + label.behind + ".") +
+      " " +
+      counted(label.withheld, "part") +
+      " withheld."
+    );
+  }
+
+  function ask() {
+    var mine = ++asked;
+    return page.askJson("/api/console/system")
+      .then(function (answer) {
+        return (
+          "nobody has described this yet: not recorded. " + files(answer) + ofItself(answer.label)
+        );
+      })
+      .catch(function (err) {
+        return "The system could not be read: " + err.message;
+      })
+      .then(function (words) {
+        if (mine === asked) say(words);
+      });
+  }
+
+  function moment() {
+    today.hidden = page.position().live;
+  }
+
+  page.onShown(function () {
+    moment();
+    return ask();
+  });
+  page.onMoved(moment);
+});
+    </script>
