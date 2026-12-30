@@ -7,6 +7,7 @@ use std::collections::BTreeMap;
 use serde::{Deserialize, Serialize};
 
 use super::RunRead;
+use crate::cycle::in_order_of_needs;
 use crate::eventstore::Event;
 use crate::ledger::{Status, Unit};
 
@@ -55,10 +56,13 @@ pub fn theater(
     declared: Vec<DeclaredStage>,
 ) -> Result<Theater, serde_json::Error> {
     let read = RunRead::of(read, configured_max_retries)?;
-    let mut stages: Vec<StageDrawn> = in_order(declared)
+    let declared: BTreeMap<String, DeclaredStage> = (declared.into_iter())
+        .map(|stage| (stage.name.clone(), stage))
+        .collect();
+    let mut stages: Vec<StageDrawn> = in_order_of_needs(&declared, |stage| &stage.needs)
         .into_iter()
-        .map(|stage| StageDrawn {
-            stage,
+        .map(|(_, stage)| StageDrawn {
+            stage: stage.clone(),
             pieces: Vec::new(),
         })
         .collect();
@@ -70,28 +74,6 @@ pub fn theater(
         pieces.push(piece(&read, id));
     }
     Ok(Theater { stages, unplaced })
-}
-
-/// `declared`, each stage after every stage it needs and those of equal place by name. A need that
-/// names no stage orders nothing, and stages that need one another, which have no order, come last
-/// with those that wait on them.
-fn in_order(declared: Vec<DeclaredStage>) -> Vec<DeclaredStage> {
-    let mut left: BTreeMap<String, DeclaredStage> = (declared.into_iter())
-        .map(|stage| (stage.name.clone(), stage))
-        .collect();
-    let mut ordered = Vec::new();
-    while !left.is_empty() {
-        let waits = |stage: &DeclaredStage| stage.needs.iter().any(|need| left.contains_key(need));
-        let mut next: Vec<String> = (left.iter())
-            .filter(|(_, stage)| !waits(stage))
-            .map(|(name, _)| name.clone())
-            .collect();
-        if next.is_empty() {
-            next = left.keys().cloned().collect();
-        }
-        ordered.extend(next.iter().filter_map(|name| left.remove(name)));
-    }
-    ordered
 }
 
 /// The piece `id` of the run `read`.

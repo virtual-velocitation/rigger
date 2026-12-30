@@ -1,7 +1,7 @@
-//! The one cycle finder over a directed graph: the workflow's stage graph and the def paths an
-//! extractor's answer names as parents both ask it.
+//! The one cycle finder over a directed graph, which the workflow's stage graph and the def paths an
+//! extractor's answer names as parents both ask, and the one order of stages by what they need.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::hash::Hash;
 
 /// The node a depth-first walk meets again while it is still inside that node, when the graph has a
@@ -42,6 +42,29 @@ where
         }
     }
     None
+}
+
+/// `stages` by name, each after every stage it `needs` and those of equal place by name. A need that
+/// names no stage orders nothing, and stages that need one another, which have no order, come last with
+/// those that wait on them.
+pub fn in_order_of_needs<S>(
+    stages: &BTreeMap<String, S>,
+    needs: impl Fn(&S) -> &[String],
+) -> Vec<(&String, &S)> {
+    let mut left: BTreeMap<&String, &S> = stages.iter().collect();
+    let mut ordered = Vec::new();
+    while !left.is_empty() {
+        let waits = |stage: &S| needs(stage).iter().any(|need| left.contains_key(need));
+        let mut next: Vec<&String> = (left.iter())
+            .filter(|(_, stage)| !waits(stage))
+            .map(|(name, _)| *name)
+            .collect();
+        if next.is_empty() {
+            next = left.keys().copied().collect();
+        }
+        ordered.extend(next.iter().filter_map(|name| left.remove_entry(*name)));
+    }
+    ordered
 }
 
 #[cfg(test)]
