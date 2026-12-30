@@ -101,6 +101,7 @@ impl Landings {
 mod tests {
     use super::*;
     use crate::test_support::{git_ok_with_identity, git_out, init_repo, landed_run};
+    use rigger::worktree::Landing::{self, CannotTell, NotThere, There};
 
     const ITEM: &str = "rigger/item/x";
 
@@ -124,113 +125,125 @@ mod tests {
         (dir, start, tip)
     }
 
-    /// Whether a run's work is merged where the log or the repository says less than all of it: a
+    /// What git shows of a run's work where the log or the repository says less than all of it: a
     /// run that recorded no start and one that added nothing to an item earlier work moved are read
-    /// off the item's own history; a deleted item is read as its last landed commit; and a base that
-    /// names an item, the run's own or another, or does not resolve, a commit git does not hold, and a
-    /// directory holding no repository each leave the run unmerged.
+    /// off the item's own history; a deleted item is read as its last landed commit; a base that
+    /// names an item, the run's own or another, holds none of it; and of a base that does not
+    /// resolve, a commit git does not hold, and a directory holding no repository, git cannot tell.
+    /// The run is merged where the work is there, and nowhere else.
     #[test]
     fn a_run_is_merged_only_where_git_shows_its_own_work_on_the_base() {
         let (moved, start, tip) = fast_forwarded(true);
         let (still, cut, _) = fast_forwarded(false);
         let (gone, gone_start, gone_tip) = fast_forwarded(true);
         git_ok_with_identity(gone.path(), &["branch", "-q", "-D", ITEM]);
+        git_ok_with_identity(moved.path(), &["branch", "-q", "behind", &start]);
         let other = "rigger/item/y";
         git_ok_with_identity(moved.path(), &["branch", "-q", other, "main"]);
         let nowhere = tempfile::tempdir().unwrap();
-        // (the case, the repository, the run, its base, whether its work is merged)
-        type Case<'a> = (&'a str, &'a tempfile::TempDir, Vec<Event>, &'a str, bool);
-        let cases: [Case; 11] = [
+        // (the case, the repository, the run, its base, what git shows of its work there)
+        type Case<'a> = (&'a str, &'a tempfile::TempDir, Vec<Event>, &'a str, Landing);
+        let cases: [Case; 12] = [
             (
                 "an item its run moved",
                 &moved,
                 landed_run("main", &start, &tip),
                 "main",
-                true,
+                There,
+            ),
+            (
+                "an item its run moved, on a base that never took it",
+                &moved,
+                landed_run("behind", &start, &tip),
+                "behind",
+                NotThere,
             ),
             (
                 "no start recorded, on an item that moved",
                 &moved,
                 landed_run("main", "", &tip),
                 "main",
-                true,
+                There,
             ),
             (
                 "no start recorded, on an item that never moved",
                 &still,
                 landed_run("main", "", &cut),
                 "main",
-                false,
+                NotThere,
             ),
             (
                 "nothing added to an item that moved before the run",
                 &moved,
                 landed_run("main", &tip, &tip),
                 "main",
-                true,
+                There,
             ),
             (
                 "the item itself as its base",
                 &moved,
                 landed_run(ITEM, &start, &tip),
                 ITEM,
-                false,
+                NotThere,
             ),
             (
                 "another item, which holds the work, as its base",
                 &moved,
                 landed_run(other, &start, &tip),
                 other,
-                false,
+                NotThere,
             ),
             (
                 "a base that does not resolve",
                 &moved,
                 landed_run("gone", &start, &tip),
                 "gone",
-                false,
+                CannotTell,
             ),
             (
                 "a deleted item, its landed commit on the base",
                 &gone,
                 landed_run("main", &gone_start, &gone_tip),
                 "main",
-                true,
+                There,
             ),
             (
                 "a deleted item whose landed commit git does not hold",
                 &gone,
                 landed_run("main", &gone_start, "abc"),
                 "main",
-                false,
+                CannotTell,
             ),
             (
                 "a deleted item whose run landed no commit",
                 &gone,
                 landed_run("main", &gone_start, conductor::REVIEW_ONLY_NO_ARTIFACT),
                 "main",
-                false,
+                CannotTell,
             ),
             (
                 "no repository",
                 &nowhere,
                 landed_run("main", &start, &tip),
                 "main",
-                false,
+                CannotTell,
             ),
         ];
-        for (case, repo, run, base, merged) in cases {
+        for (case, repo, run, base, landing) in cases {
             let repo = repo.path().to_str().unwrap();
+            let landings = Landings::default();
+            assert_eq!(landings.landing(repo, &run, base), landing, "{case}");
             assert_eq!(
-                Landings::default().merged(repo, &run, base),
-                merged,
+                landings.merged(repo, &run, base),
+                landing == There,
                 "{case}"
             );
         }
     }
 
     /// The base's history is walked once for a repository while its item and its base stand where
-    /// they stood, again once either moved, and again after a walk git could not finish.
+    /// they stood, whatever the walk answered, again once either moved, and again after a walk git
+    /// could not finish, of which git cannot tell.
     #[test]
     fn a_landing_is_judged_again_only_once_its_item_or_its_base_moved() {
         let at = |tip: &str, base: &str| ItemAt {
@@ -239,36 +252,39 @@ mod tests {
             tip: tip.to_string(),
             base: base.to_string(),
         };
-        let yes = || Some(Ok(true));
-        let no = || Some(Ok(false));
+        let yes = || Some(Ok(There));
+        let no = || Some(Ok(NotThere));
+        let unclear = || Some(Ok(CannotTell));
         let fault = || Some(Err(rigger::worktree::Error("no answer".to_string())));
         // (the repository, where its item stands, what a walk answers, none where none is made, the
         // answer given)
         type Poll<'a> = (
             &'a str,
             ItemAt,
-            Option<Result<bool, rigger::worktree::Error>>,
-            bool,
+            Option<Result<Landing, rigger::worktree::Error>>,
+            Landing,
         );
-        let polls: [Poll; 11] = [
-            ("one", at("t1", "b1"), no(), false),
-            ("one", at("t1", "b1"), None, false),
-            ("two", at("t1", "b1"), yes(), true),
-            ("one", at("t1", "b1"), None, false),
-            ("one", at("t1", "b2"), yes(), true),
-            ("one", at("t1", "b2"), None, true),
-            ("one", at("t2", "b2"), no(), false),
-            ("two", at("t1", "b1"), None, true),
-            ("one", at("t3", "b2"), fault(), false),
-            ("one", at("t3", "b2"), yes(), true),
-            ("one", at("t3", "b2"), None, true),
+        let polls: [Poll; 13] = [
+            ("one", at("t1", "b1"), no(), NotThere),
+            ("one", at("t1", "b1"), None, NotThere),
+            ("two", at("t1", "b1"), yes(), There),
+            ("one", at("t1", "b1"), None, NotThere),
+            ("one", at("t1", "b2"), yes(), There),
+            ("one", at("t1", "b2"), None, There),
+            ("one", at("t2", "b2"), no(), NotThere),
+            ("two", at("t1", "b1"), None, There),
+            ("one", at("t3", "b2"), fault(), CannotTell),
+            ("one", at("t3", "b2"), yes(), There),
+            ("one", at("t3", "b2"), None, There),
+            ("one", at("t3", "b3"), unclear(), CannotTell),
+            ("one", at("t3", "b3"), None, CannotTell),
         ];
         let landings = Landings::default();
         for (poll, (repo, at, walk, answer)) in polls.into_iter().enumerate() {
             let (walks, mut walked) = (walk.is_some(), false);
             let given = landings.judged(repo, at, |_| {
                 walked = true;
-                walk.unwrap_or(Ok(false))
+                walk.unwrap_or(Ok(NotThere))
             });
             assert_eq!((walked, given), (walks, answer), "poll {poll}");
         }

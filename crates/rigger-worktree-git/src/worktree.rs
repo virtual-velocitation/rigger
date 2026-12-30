@@ -11214,7 +11214,10 @@ mod tests {
     /// undid included, and not when it holds no commit of its own or its commits change nothing. A
     /// run on an item whose earlier work landed is judged by its own change, so one that only undoes
     /// that work has landed once the base undid it too; and what the base held before it took that
-    /// work, or before the run started, is no landing of the run's, however like its item it was.
+    /// work, or before the run started, is no landing of the run's, however like its item it was. A
+    /// squash that also carried a merge of the base is a landing, whether the item or the pull
+    /// request alone took the base in, and git cannot tell of one that kept part of the work, or
+    /// changed the lines the run did, ever since.
     #[test]
     fn on_the_base_reads_the_base_as_it_is_and_landed_since_all_it_was_since_the_item_left() {
         let repo = init_repo();
@@ -11263,6 +11266,7 @@ mod tests {
         git(&["checkout", "-q", "mv-base"]);
         git(&["mv", "old.txt", "new.txt"]);
         git(&["commit", "-q", "-m", "rename"]);
+        let renamed = git(&["rev-parse", "HEAD"]);
         let moved_base = commit("HEAD", "mv-base", "new.txt", Some(&lines("3")));
         // A first run adds a file and changes a line, and its base takes both in one squash.
         let squash = |onto: &str, branch: &str, tip: &str| {
@@ -11284,6 +11288,7 @@ mod tests {
         let restore_base = squash(&first_squash, "back-base", &restored);
         let all_undone = commit(&dropped, "none", "old.txt", Some(&lines("three")));
         let all_undone_base = squash(&first_squash, "none-base", &all_undone);
+        let undone_filed = commit(&all_undone, "none", "more.txt", Some("more\n"));
         // A second run that deletes the file and adds one, and a base whose merge of it kept the file.
         let swapped = commit(&dropped, "swapped", "more.txt", Some("more\n"));
         let swapped_kept = commit(&first_squash, "kept-base", "more.txt", Some("more\n"));
@@ -11338,6 +11343,63 @@ mod tests {
         git(&["checkout", "-q", "-B", "empty", &base]);
         git(&["commit", "-q", "--allow-empty", "-m", "empty"]);
         let empty = git(&["rev-parse", "HEAD"]);
+        // A base that changes the line beside the first run's, then takes that run in a squash that
+        // merged the two; and what each second run above leaves once squashed after it.
+        let beside_first = lines("3").replace("four", "4");
+        let beside_none = lines("three").replace("four", "4");
+        let beside = commit(&named, "carried-base", "old.txt", Some(&beside_none));
+        let renamed_beside = commit(&renamed, "renamed-base", "new.txt", Some(&beside_first));
+        let settled = commit(&first, "settled", "old.txt", Some(&beside_first));
+        let carried = squash(&beside, "carried-base", &settled);
+        let carried_base = commit(&carried, "carried-base", "old.txt", Some(&lines("drei")));
+        let settled_drop = commit(&settled, "settled", "drop.txt", None);
+        let carried_drop = squash(&carried, "carried-drop", &settled_drop);
+        let carried_none = squash(&carried, "carried-none", &beside);
+        // The item once it took that squash back, a second run's file, and a base that changes the
+        // line that brought before it takes the file.
+        git(&["checkout", "-q", "-B", "retaken", &first]);
+        git(&["merge", "-q", "--no-commit", "-s", "ours", &carried]);
+        git(&["checkout", "-q", &settled, "--", "."]);
+        git(&["commit", "-q", "-m", "retaken"]);
+        let retaken = commit("HEAD", "retaken", "more.txt", Some("more\n"));
+        let vier = lines("3").replace("four", "vier");
+        let retaken_ahead = commit(&carried, "retaken-base", "old.txt", Some(&vier));
+        let retaken_base = commit(&retaken_ahead, "retaken-base", "more.txt", Some("more\n"));
+        // A base that changes, or deletes, the file a second run took in from it, before it takes
+        // both runs in one squash.
+        let far_moved = commit(&ahead, "far-base", "far.txt", Some("on\n"));
+        let far_settled = commit(&caught_up, "far", "far.txt", Some("on\n"));
+        let far_landed = squash(&far_moved, "far-base", &far_settled);
+        let gone = commit(&ahead, "gone-base", "far.txt", None);
+        let gone_settled = commit(&caught_up, "gone", "far.txt", None);
+        let gone_landed = squash(&gone, "gone-base", &gone_settled);
+        let gone_base = commit(&gone_landed, "gone-base", "more.txt", Some("other\n"));
+        // A second run that only takes that file in, and its item once squashed, then rewritten.
+        git(&["checkout", "-q", "-B", "only-synced", &first]);
+        git(&["merge", "-q", "--no-ff", "-m", "only synced", &ahead]);
+        let only_synced = git(&["rev-parse", "HEAD"]);
+        let only_settled = commit(&only_synced, "only-synced", "far.txt", Some("on\n"));
+        let only_landed = squash(&far_moved, "only-base", &only_settled);
+        let only_synced_base = commit(&only_landed, "only-base", "old.txt", Some(&lines("drei")));
+        // Squashes a fix on the pull request changed: one leaves a line out, one is undone whole, and
+        // one alters all that a run of one line did.
+        let left_out = commit(&named, "left-out-base", "drop.txt", Some("drop\n"));
+        let altered_undone = squash(&altered_base, "altered-undone-base", &named);
+        let altered_alone = commit(&added, "alone-base", "old.txt", Some(&lines("three!")));
+        // A run that changes a line and a binary file, and a base that changed the line beside it
+        // with the run's own, and the binary file otherwise.
+        let binary = commit(&named, "binary-base", "bin", Some("\0a\n"));
+        let binary_line = commit(&binary, "binary", "old.txt", Some(&lines("3")));
+        let binary_run = commit(&binary_line, "binary", "bin", Some("\0b\n"));
+        let binary_other = commit(&binary, "binary-base", "bin", Some("\0c\n"));
+        let binary_base = commit(&binary_other, "binary-base", "old.txt", Some(&beside_first));
+        git(&["checkout", "-q", "-B", "executable", &named]);
+        git(&["update-index", "--chmod=+x", "old.txt"]);
+        git(&["commit", "-q", "-m", "executable"]);
+        let executable = git(&["rev-parse", "HEAD"]);
+        git(&["reset", "-q", "--hard"]);
+        // A base that changes a line a run, begun a second later, then changes too.
+        let early = commit(&named, "early-base", "old.txt", Some(&lines("drei")));
         // A second later: a run deletes the file a landed run added, its base takes that, and a
         // third run adds the file again, which the base takes, then deletes.
         now.set(now.get() + 1);
@@ -11356,25 +11418,30 @@ mod tests {
         let part_base = squash(&first_squash, "part-base", &part);
         let rest = commit(&part, "part", "drop.txt", None);
         let rest_base = squash(&part_base, "part-base", &rest);
+        // And the run on the line its base changed a second before, and that line changed once more.
+        git(&["checkout", "-q", "-B", "begun", &named]);
+        git(&["commit", "-q", "--allow-empty", "-m", "begun"]);
+        let begun = git(&["rev-parse", "HEAD"]);
+        let began = commit(&begun, "begun", "old.txt", Some(&lines("3")));
+        let early_since = commit(&early, "early-base", "old.txt", Some(&lines("trois")));
         let missing = "0123456789abcdef0123456789abcdef01234567";
-        let lacks = || {
-            Err(git_failed(
-                &["merge-base", "--is-ancestor", missing, &base],
-                format!("fatal: Not a valid commit name {missing}"),
-            )
-            .0)
-        };
+        let lacks = git_failed(
+            &["merge-base", "--is-ancestor", missing, &base],
+            format!("fatal: Not a valid commit name {missing}"),
+        );
         // Each row: the item, the commit its run started at, its tip, the base, and what
         // `on_the_base` and `landed_since` answer.
-        type Answer = Result<bool, String>;
-        let rows: [(&str, &str, &str, &str, Answer, Answer); 43] = [
+        use Landing::{CannotTell, NotThere, There};
+        type On = Result<bool, String>;
+        type Answer = Result<Landing, String>;
+        let rows: [(&str, &str, &str, &str, On, Answer); 69] = [
             (
                 "a zero-commit item",
                 &base,
                 &base,
                 &base,
                 Ok(true),
-                Ok(false),
+                Ok(NotThere),
             ),
             (
                 "a zero-commit item whose base moved on",
@@ -11382,7 +11449,7 @@ mod tests {
                 &base,
                 &squash_base,
                 Ok(true),
-                Ok(false),
+                Ok(NotThere),
             ),
             (
                 "a fast-forward landing",
@@ -11390,7 +11457,7 @@ mod tests {
                 &ff,
                 &ff_base,
                 Ok(true),
-                Ok(true),
+                Ok(There),
             ),
             (
                 "a squash landing",
@@ -11398,7 +11465,7 @@ mod tests {
                 &squashed,
                 &squash_base,
                 Ok(true),
-                Ok(true),
+                Ok(There),
             ),
             (
                 "an unlanded commit",
@@ -11406,7 +11473,7 @@ mod tests {
                 &unlanded,
                 &squash_base,
                 Ok(false),
-                Ok(false),
+                Ok(NotThere),
             ),
             (
                 "a squash landing whose lines the base then rewrote",
@@ -11414,7 +11481,7 @@ mod tests {
                 &rewritten,
                 &rewrite_base,
                 Ok(false),
-                Ok(true),
+                Ok(There),
             ),
             (
                 "that landing, judged by a run that started at the landed tip and added nothing",
@@ -11422,7 +11489,7 @@ mod tests {
                 &rewritten,
                 &rewrite_base,
                 Ok(false),
-                Ok(true),
+                Ok(There),
             ),
             (
                 "work added since to an item landed before",
@@ -11430,7 +11497,7 @@ mod tests {
                 &resumed,
                 &rewrite_base,
                 Ok(false),
-                Ok(false),
+                Ok(NotThere),
             ),
             (
                 "a squash landing whose added file the base then deleted",
@@ -11438,7 +11505,7 @@ mod tests {
                 &undone,
                 &undo_base,
                 Ok(false),
-                Ok(true),
+                Ok(There),
             ),
             (
                 "a squash landing on a file the base had renamed",
@@ -11446,7 +11513,7 @@ mod tests {
                 &edited,
                 &moved_base,
                 Ok(true),
-                Ok(true),
+                Ok(There),
             ),
             (
                 "a second run that only deletes a file the landed run added",
@@ -11454,7 +11521,7 @@ mod tests {
                 &dropped,
                 &first_base,
                 Ok(true),
-                Ok(false),
+                Ok(NotThere),
             ),
             (
                 "that deletion once squashed",
@@ -11462,7 +11529,7 @@ mod tests {
                 &dropped,
                 &drop_base,
                 Ok(true),
-                Ok(true),
+                Ok(There),
             ),
             (
                 "that deletion once squashed, its file then added again",
@@ -11470,7 +11537,7 @@ mod tests {
                 &dropped,
                 &drop_readded,
                 Ok(true),
-                Ok(true),
+                Ok(There),
             ),
             (
                 "a second run that deletes that file and adds one, squashed with the deletion lost",
@@ -11478,7 +11545,7 @@ mod tests {
                 &swapped,
                 &swapped_kept,
                 Ok(true),
-                Ok(false),
+                Ok(CannotTell),
             ),
             (
                 "a second run that only restores a line the landed run changed",
@@ -11486,7 +11553,7 @@ mod tests {
                 &restored,
                 &first_base,
                 Ok(true),
-                Ok(false),
+                Ok(NotThere),
             ),
             (
                 "that restored line once squashed",
@@ -11494,7 +11561,7 @@ mod tests {
                 &restored,
                 &restore_base,
                 Ok(true),
-                Ok(true),
+                Ok(There),
             ),
             (
                 "a second run that undoes all of the landed run",
@@ -11502,7 +11569,7 @@ mod tests {
                 &all_undone,
                 &first_base,
                 Ok(true),
-                Ok(false),
+                Ok(NotThere),
             ),
             (
                 "that undoing once squashed",
@@ -11510,7 +11577,7 @@ mod tests {
                 &all_undone,
                 &all_undone_base,
                 Ok(true),
-                Ok(true),
+                Ok(There),
             ),
             (
                 "a second run that undoes all of a run the base never took",
@@ -11518,7 +11585,7 @@ mod tests {
                 &all_undone,
                 &neither_base,
                 Ok(true),
-                Ok(false),
+                Ok(NotThere),
             ),
             (
                 "two runs landed in one squash whose lines the base then rewrote",
@@ -11526,7 +11593,7 @@ mod tests {
                 &dropped,
                 &both_base,
                 Ok(false),
-                Ok(true),
+                Ok(There),
             ),
             (
                 "a squash that altered a line of the item",
@@ -11534,7 +11601,7 @@ mod tests {
                 &first,
                 &altered_base,
                 Ok(false),
-                Ok(false),
+                Ok(CannotTell),
             ),
             (
                 "that squash once the base put the line right, then rewrote it",
@@ -11542,7 +11609,7 @@ mod tests {
                 &first,
                 &righted_base,
                 Ok(false),
-                Ok(true),
+                Ok(There),
             ),
             (
                 "an item that took its squash back from a base that then rewrote it",
@@ -11550,7 +11617,7 @@ mod tests {
                 &synced,
                 &synced_base,
                 Ok(true),
-                Ok(true),
+                Ok(There),
             ),
             (
                 "a deletion made after the item took its squash back",
@@ -11558,7 +11625,7 @@ mod tests {
                 &synced_drop,
                 &first_base,
                 Ok(false),
-                Ok(false),
+                Ok(NotThere),
             ),
             (
                 "that later deletion once squashed",
@@ -11566,7 +11633,7 @@ mod tests {
                 &synced_drop,
                 &drop_base,
                 Ok(true),
-                Ok(true),
+                Ok(There),
             ),
             (
                 "that later deletion once squashed, its file then added again",
@@ -11574,7 +11641,7 @@ mod tests {
                 &synced_drop,
                 &drop_readded,
                 Ok(false),
-                Ok(true),
+                Ok(There),
             ),
             (
                 "a third run that only deletes a file the second landed run added",
@@ -11582,7 +11649,7 @@ mod tests {
                 &unfiled,
                 &filed_base,
                 Ok(true),
-                Ok(false),
+                Ok(NotThere),
             ),
             (
                 "that second run's file deleted by the third once squashed",
@@ -11590,7 +11657,7 @@ mod tests {
                 &unfiled,
                 &unfiled_base,
                 Ok(true),
-                Ok(true),
+                Ok(There),
             ),
             (
                 "a third run that only restores a line the second landed run changed",
@@ -11598,7 +11665,7 @@ mod tests {
                 &unlined,
                 &lined_base,
                 Ok(true),
-                Ok(false),
+                Ok(NotThere),
             ),
             (
                 "that second run's line restored by the third once squashed",
@@ -11606,7 +11673,7 @@ mod tests {
                 &unlined,
                 &unlined_base,
                 Ok(true),
-                Ok(true),
+                Ok(There),
             ),
             (
                 "two runs that each added work landed in one squash whose lines the base then rewrote",
@@ -11614,7 +11681,7 @@ mod tests {
                 &filed,
                 &added_base,
                 Ok(false),
-                Ok(true),
+                Ok(There),
             ),
             (
                 "two runs, the second taking its base in, landed in one squash on it",
@@ -11622,7 +11689,7 @@ mod tests {
                 &caught_up,
                 &caught_up_base,
                 Ok(true),
-                Ok(true),
+                Ok(There),
             ),
             (
                 "a second run whose file the base took without the first run's work",
@@ -11630,7 +11697,7 @@ mod tests {
                 &filed,
                 &file_only,
                 Ok(false),
-                Ok(false),
+                Ok(CannotTell),
             ),
             (
                 "a third run that only restores a line the second merged run changed",
@@ -11638,7 +11705,7 @@ mod tests {
                 &unlined,
                 &merged_base,
                 Ok(false),
-                Ok(false),
+                Ok(NotThere),
             ),
             (
                 "that merged run's line restored by the third once squashed, then changed again",
@@ -11646,7 +11713,7 @@ mod tests {
                 &unlined,
                 &merged_changed,
                 Ok(false),
-                Ok(true),
+                Ok(There),
             ),
             (
                 "a third run that adds again the file the second landed run deleted",
@@ -11654,7 +11721,7 @@ mod tests {
                 &readded,
                 &retract_base,
                 Ok(false),
-                Ok(false),
+                Ok(NotThere),
             ),
             (
                 "a third run that adds again a file its base deleted before the run began",
@@ -11662,7 +11729,7 @@ mod tests {
                 &readded,
                 &undo_base,
                 Ok(false),
-                Ok(false),
+                Ok(NotThere),
             ),
             (
                 "that file added again once squashed, then deleted",
@@ -11670,7 +11737,7 @@ mod tests {
                 &readded,
                 &readd_base,
                 Ok(false),
-                Ok(true),
+                Ok(There),
             ),
             (
                 "a third run that only deletes a file the second run's squash altered",
@@ -11678,7 +11745,7 @@ mod tests {
                 &unlate,
                 &late_base,
                 Ok(true),
-                Ok(false),
+                Ok(CannotTell),
             ),
             (
                 "a third run that undoes the rest of the landed run",
@@ -11686,7 +11753,7 @@ mod tests {
                 &rest,
                 &part_base,
                 Ok(true),
-                Ok(false),
+                Ok(NotThere),
             ),
             (
                 "that rest undone once squashed",
@@ -11694,7 +11761,7 @@ mod tests {
                 &rest,
                 &rest_base,
                 Ok(true),
-                Ok(true),
+                Ok(There),
             ),
             (
                 "an unlanded commit that changes nothing",
@@ -11702,15 +11769,223 @@ mod tests {
                 &empty,
                 &squash_base,
                 Ok(true),
+                Ok(NotThere),
+            ),
+            (
+                "a base that changed the line beside the run's",
+                &named,
+                &first,
+                &beside,
                 Ok(false),
+                Ok(NotThere),
+            ),
+            (
+                "a squash that carried a merge of that base",
+                &named,
+                &first,
+                &carried,
+                Ok(false),
+                Ok(There),
+            ),
+            (
+                "that squash once the base rewrote the run's line",
+                &named,
+                &first,
+                &carried_base,
+                Ok(false),
+                Ok(There),
+            ),
+            (
+                "a second run's deletion, on the squash that carried that merge",
+                &first,
+                &dropped,
+                &carried,
+                Ok(false),
+                Ok(NotThere),
+            ),
+            (
+                "that deletion once squashed after it",
+                &first,
+                &dropped,
+                &carried_drop,
+                Ok(false),
+                Ok(There),
+            ),
+            (
+                "a second run that undoes all of the run that squash landed",
+                &first,
+                &all_undone,
+                &carried,
+                Ok(true),
+                Ok(NotThere),
+            ),
+            (
+                "that undoing once squashed after it",
+                &first,
+                &all_undone,
+                &carried_none,
+                Ok(true),
+                Ok(There),
+            ),
+            (
+                "a second run on an item that took that squash back, its base moved on",
+                &first,
+                &retaken,
+                &retaken_ahead,
+                Ok(false),
+                Ok(NotThere),
+            ),
+            (
+                "that second run once squashed",
+                &first,
+                &retaken,
+                &retaken_base,
+                Ok(true),
+                Ok(There),
+            ),
+            (
+                "a second run that took its base in, the base then changing the file that brought",
+                &first,
+                &caught_up,
+                &far_moved,
+                Ok(false),
+                Ok(NotThere),
+            ),
+            (
+                "that run once squashed after the change",
+                &first,
+                &caught_up,
+                &far_landed,
+                Ok(true),
+                Ok(There),
+            ),
+            (
+                "that run squashed after its base deleted the file, its own file then rewritten",
+                &first,
+                &caught_up,
+                &gone_base,
+                Ok(false),
+                Ok(There),
+            ),
+            (
+                "a squash that left one of the run's changes out",
+                &named,
+                &first,
+                &left_out,
+                Ok(false),
+                Ok(CannotTell),
+            ),
+            (
+                "a base that changed the run's line otherwise, and left its other file as it was",
+                &named,
+                &first,
+                &early,
+                Ok(false),
+                Ok(NotThere),
+            ),
+            (
+                "a squash that altered a line of the run, all of it then undone",
+                &named,
+                &first,
+                &altered_undone,
+                Ok(false),
+                Ok(CannotTell),
+            ),
+            (
+                "a squash that altered all a run of one line did",
+                &added,
+                &first,
+                &altered_alone,
+                Ok(false),
+                Ok(CannotTell),
+            ),
+            (
+                "a squash that carried a merge beside a file git merges no lines of",
+                &binary,
+                &binary_run,
+                &binary_base,
+                Ok(false),
+                Ok(CannotTell),
+            ),
+            (
+                "an unlanded change to a file the base renamed",
+                &named,
+                &edited,
+                &renamed,
+                Ok(false),
+                Ok(NotThere),
+            ),
+            (
+                "a squash that carried a merge of a base that renamed the file",
+                &named,
+                &edited,
+                &renamed_beside,
+                Ok(false),
+                Ok(CannotTell),
+            ),
+            (
+                "an unlanded change of a file's mode on a base that changed its lines",
+                &named,
+                &executable,
+                &neither_base,
+                Ok(false),
+                Ok(NotThere),
+            ),
+            (
+                "a line its base changed before the run began",
+                &begun,
+                &began,
+                &early,
+                Ok(false),
+                Ok(NotThere),
+            ),
+            (
+                "that line changed again by the base since",
+                &begun,
+                &began,
+                &early_since,
+                Ok(false),
+                Ok(CannotTell),
+            ),
+            (
+                "a run that only took in what its base changed, on an item whose work never landed",
+                &first,
+                &only_synced,
+                &far_moved,
+                Ok(false),
+                Ok(NotThere),
+            ),
+            (
+                "that item once squashed, its line then rewritten",
+                &first,
+                &only_synced,
+                &only_synced_base,
+                Ok(false),
+                Ok(There),
+            ),
+            (
+                "a second run that deletes a file of a run the base never took",
+                &first,
+                &dropped,
+                &neither_base,
+                Ok(false),
+                Ok(NotThere),
+            ),
+            (
+                "a second run that undoes a landed one and adds a file, part of the undoing taken",
+                &first,
+                &undone_filed,
+                &drop_base,
+                Ok(false),
+                Ok(CannotTell),
             ),
             (
                 "an object the repository lacks",
                 &base,
                 missing,
                 &base,
-                lacks(),
-                lacks(),
+                Err(lacks.0.clone()),
+                Err(lacks.0),
             ),
         ];
         // A project below the top of its repository reads the same.
@@ -11721,6 +11996,282 @@ mod tests {
             let ever = landed_since(below.to_str().unwrap(), start, tip, on).map_err(|e| e.0);
             assert_eq!(ever, landed, "{row}, since its start");
         }
+    }
+
+    /// A CONFLICT IS READ LINE BY LINE: where git cannot merge the run's change of a file into the
+    /// base's file by itself, as after a squash that carried a merge of the base, the run's work is
+    /// there when the base changed each place the run did, putting there every line the run put
+    /// there, in its order. It is not there when the base left a place the run changed as it was and
+    /// made none of the run's changes, and git cannot tell when the base made some of them, or
+    /// changed each place otherwise.
+    #[test]
+    fn landed_since_reads_a_file_git_cannot_merge_line_by_line() {
+        use Landing::{CannotTell, NotThere, There};
+        // Each row: the file, a word a line, as the run began, as the run left it, and as the base
+        // holds it (none where empty), and what `landed_since` answers.
+        let rows: [(&str, &str, &str, Landing); 34] = [
+            // The base changed the line beside the run's, below and above, with the run's and without.
+            ("a b c d e", "a b C d e", "a b C D e", There),
+            ("a b c d e", "a b C d e", "a B C d e", There),
+            ("a b c d e", "a b C d e", "a b c D e", NotThere),
+            ("a b c d e", "a b C d e", "a B c d e", NotThere),
+            // Of two lines the run changed, the base changed the first alone, the last alone, both.
+            ("a b c d e", "a B C d e", "a B c d e", CannotTell),
+            ("a b c d e", "a B C d e", "a b C d e", CannotTell),
+            ("a b c d e", "a B C d e", "a B C D e", There),
+            // Of two lines the run made one, the base made that one of the first alone, the last alone.
+            ("a b c d", "a X d", "a X c d", CannotTell),
+            ("a b c d", "a X d", "a b X d", CannotTell),
+            // The base changed the run's line otherwise, and added nothing of the run's.
+            ("a b c", "a B c", "a X c", CannotTell),
+            // Both add lines at one place, in either order, and the base alone.
+            ("a b", "a R S b", "a X R S b", There),
+            ("a b", "a R S b", "a R S X b", There),
+            ("a b", "a R S b", "a X b", CannotTell),
+            // The run's lines with one between them, in another order, and with one missing.
+            ("a b", "a R S b", "a R X S b", There),
+            ("a b", "a R S b", "a S R b", CannotTell),
+            ("a b", "a R S b", "a S X b", CannotTell),
+            // A line added between two: the base changed the line on either side of it, or further.
+            ("a b c d", "a b R c d", "a b C d", CannotTell),
+            ("a b c d", "a b R c d", "a B c d", CannotTell),
+            ("a b c d", "a b R c d", "a b c D", NotThere),
+            ("a b c d", "a b R c d", "A b c d", NotThere),
+            ("a b c d", "a b R c d", "a b R C d", There),
+            // A line that holds no word is the run's only where the base made that change alone.
+            ("a b", "a } b", "a X } b", CannotTell),
+            ("a b", "a } b", "a } B", CannotTell),
+            // A deletion: the base deleted more, or put another line in its place, or beside it.
+            ("a b c d", "a c d", "a d", There),
+            ("a b c d", "a c d", "a X c d", CannotTell),
+            ("a b c d", "a c d", "a C d", CannotTell),
+            // Two places: one made and one untouched, one made and one changed otherwise, neither
+            // made and one untouched, neither made and both changed.
+            ("a b c d e", "A b c d E", "A b c d e", CannotTell),
+            ("a b c d e", "A b c d E", "A b c d X", CannotTell),
+            ("a b c d e", "A b c d E", "X b c d e", NotThere),
+            ("a b c d e", "A b c d E", "X b c d Y", CannotTell),
+            // A file the run added, with more after it, with a line altered, and not there at all.
+            ("", "R S", "R S X", There),
+            ("", "R S", "R X", CannotTell),
+            // A file the run deleted, which the base then changed.
+            ("a b", "", "a B", CannotTell),
+            // A change the base never touched.
+            ("a b c", "a B c", "a b c", NotThere),
+        ];
+        let repo = init_repo();
+        let p = repo.path().to_str().unwrap();
+        let root = run_git(p, &["rev-parse", "HEAD"]).unwrap();
+        let commit = |from: &str, words: &str| {
+            run_git(p, &["checkout", "-q", "--detach", from]).unwrap();
+            let file = repo.path().join("f");
+            let body: String = words.split(' ').map(|word| format!("{word}\n")).collect();
+            match words {
+                "" => drop(std::fs::remove_file(&file)),
+                _ => std::fs::write(&file, body).unwrap(),
+            }
+            run_git(p, &["add", "-A"]).unwrap();
+            run_git(p, &["commit", "-q", "--allow-empty", "-m", "words"]).unwrap();
+            run_git(p, &["rev-parse", "HEAD"])
+                .unwrap()
+                .trim()
+                .to_string()
+        };
+        for (start, run, base, landing) in rows {
+            let start_at = commit(root.trim(), start);
+            let (tip, on) = (commit(&start_at, run), commit(&start_at, base));
+            let answer = landed_since(p, &start_at, &tip, &on).map_err(|e| e.0);
+            assert_eq!(answer, Ok(landing), "{start:?} to {run:?} on {base:?}");
+        }
+    }
+
+    /// WHEN THE BASE WAS LAST BROUGHT UP TO DATE: the latest of when its ref last moved, when a
+    /// fetch from any worktree last found its branch where it stands, and when the clone was made. A
+    /// fetch that failed, or that asked for another branch, tells nothing of the base, nor does one
+    /// that found a local base's branch elsewhere; and git keeps no time for a base that is no ref,
+    /// or whose record is gone.
+    #[test]
+    fn a_base_was_brought_up_to_date_when_git_last_saw_it_move_or_found_it_where_it_stands() {
+        const EPOCH: u64 = 1_700_000_000;
+        // The clone's own time, and what each step below is: the time it is made at, in seconds
+        // since that, the tree it is made in, its git arguments, and whether git does it.
+        type Step<'a> = (u64, &'a str, &'a [&'a str], bool);
+        let upstream: Step = (
+            10,
+            "up",
+            &["commit", "-q", "--allow-empty", "-m", "on"],
+            true,
+        );
+        let fetch: &[&str] = &["fetch", "-q", "origin"];
+        let quiet: &[&str] = &["fetch", "-q", "--no-write-fetch-head", "origin"];
+        let expire: &[&str] = &["reflog", "expire", "--expire=now", "--all"];
+        let rows: Vec<(&str, Vec<Step>, &str, Option<u64>)> = vec![
+            ("never fetched since cloned", vec![], "origin/main", Some(0)),
+            (
+                "a fetch that moved it, in its ref's record alone",
+                vec![upstream, (20, "clone", quiet, true)],
+                "origin/main",
+                Some(20),
+            ),
+            (
+                "a fetch that brought nothing",
+                vec![(20, "clone", fetch, true)],
+                "origin/main",
+                Some(20),
+            ),
+            (
+                "the remote's own name for its base",
+                vec![(20, "clone", fetch, true)],
+                "origin",
+                Some(20),
+            ),
+            (
+                "a later fetch of another branch alone",
+                vec![
+                    upstream,
+                    (20, "clone", fetch, true),
+                    (30, "clone", &["fetch", "-q", "origin", "side"], true),
+                ],
+                "origin/main",
+                Some(20),
+            ),
+            (
+                "a fetch of another branch that stands at the base's commit",
+                vec![(20, "clone", &["fetch", "-q", "origin", "twin"], true)],
+                "origin/main",
+                Some(0),
+            ),
+            (
+                "a fetch of the branch whose name ends the base's",
+                vec![(20, "clone", &["fetch", "-q", "origin", "main"], true)],
+                "origin/of/main",
+                Some(0),
+            ),
+            (
+                "a fetch that failed",
+                vec![(20, "clone", &["fetch", "-q", "origin", "gone"], false)],
+                "origin/main",
+                Some(0),
+            ),
+            (
+                "a fetch from a linked worktree, after the clone's own",
+                vec![(20, "clone", fetch, true), (30, "linked", fetch, true)],
+                "origin/main",
+                Some(30),
+            ),
+            (
+                "a fetch from a linked worktree, before the clone's own",
+                vec![(20, "linked", fetch, true), (30, "clone", fetch, true)],
+                "origin/main",
+                Some(30),
+            ),
+            (
+                "a change of what the remote's name stands for",
+                vec![(20, "clone", &["remote", "set-head", "origin", "main"], true)],
+                "origin/main",
+                Some(0),
+            ),
+            (
+                "a remote with no name for its base, never fetched",
+                vec![(20, "clone", &["remote", "set-head", "origin", "-d"], true)],
+                "origin/main",
+                None,
+            ),
+            (
+                "a local base that moved",
+                vec![(
+                    20,
+                    "clone",
+                    &["commit", "-q", "--allow-empty", "-m", "here"],
+                    true,
+                )],
+                "main",
+                Some(20),
+            ),
+            (
+                "a local base a fetch found where it stands",
+                vec![(20, "clone", fetch, true)],
+                "main",
+                Some(20),
+            ),
+            (
+                "a local base left behind by a fetch",
+                vec![upstream, (20, "clone", fetch, true)],
+                "main",
+                Some(0),
+            ),
+            ("a base that is no ref", vec![], "main~0", None),
+            ("a base that does not resolve", vec![], "gone", None),
+            (
+                "a record that is gone",
+                vec![(20, "clone", expire, true)],
+                "origin/main",
+                None,
+            ),
+        ];
+        for (row, steps, base, at) in rows {
+            let dir = tempfile::tempdir().unwrap();
+            let git = |(second, tree, args, done): Step| {
+                let tree = dir.path().join(tree);
+                let mut command = crate::subprocess::git_in(&tree).unwrap();
+                command.env("GIT_COMMITTER_DATE", format!("@{} +0000", EPOCH + second));
+                let answer = finish_git(start_command(command, args), GitOutput::StdoutAndStderr);
+                assert_eq!(answer.is_ok(), done, "{row}: git {args:?}: {answer:?}");
+                let fetched = run_git(
+                    tree.to_str().unwrap(),
+                    &["rev-parse", "--git-path", "FETCH_HEAD"],
+                );
+                let fetched = tree.join(fetched.unwrap().trim());
+                if args[0] == "fetch" && fetched.exists() {
+                    let file = std::fs::File::options().write(true).open(fetched).unwrap();
+                    file.set_modified(
+                        std::time::UNIX_EPOCH + std::time::Duration::from_secs(EPOCH + second),
+                    )
+                    .unwrap();
+                }
+            };
+            std::fs::create_dir(dir.path().join("up")).unwrap();
+            crate::test_support::init_repo(dir.path().join("up"));
+            for args in [
+                &["branch", "-M", "main"][..],
+                &["branch", "twin"],
+                &["branch", "of/main"],
+                &["checkout", "-q", "-b", "side"],
+                &["commit", "-q", "--allow-empty", "-m", "side"],
+                &["checkout", "-q", "main"],
+            ] {
+                git((0, "up", args, true));
+            }
+            git((0, "up", &["clone", "-q", ".", "../clone"], true));
+            git((
+                0,
+                "clone",
+                &["worktree", "add", "-q", "--detach", "../linked"],
+                true,
+            ));
+            steps.into_iter().for_each(git);
+            let clone = dir.path().join("clone");
+            let answer = last_brought_up_to_date(clone.to_str().unwrap(), base).map_err(|e| e.0);
+            let expected = at.map(|second| {
+                std::time::UNIX_EPOCH + std::time::Duration::from_secs(EPOCH + second)
+            });
+            assert_eq!(answer, Ok(expected), "{row}");
+        }
+        let nowhere = tempfile::tempdir().unwrap();
+        let nowhere = nowhere.path().to_str().unwrap();
+        let ask = [
+            "rev-parse",
+            "--verify",
+            "--quiet",
+            "--symbolic-full-name",
+            "main",
+        ];
+        let words = run_git(nowhere, &ask).unwrap_err();
+        assert_eq!(
+            last_brought_up_to_date(nowhere, "main").map_err(|e| e.0),
+            Err(git_failed(&ask, words.trim()).0),
+            "a directory holding no repository"
+        );
     }
 
     /// THE REMOVAL: a clean tree no process holds goes; one holding an untracked file (with a
