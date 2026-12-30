@@ -114,12 +114,10 @@ fn the_served_console_page_recovers_from_a_closed_stream_by_refetching_the_snaps
 /// moment, each null where nothing is said), shows just the view `view`, has the cursor at `at` and
 /// keeps the address `kept`.
 const SHOWS: &str = r#"
-const said = function(){ return ["addressView", "addressMoment"].map(function(id){
-  const e = document.getElementById(id); return e.hidden ? null : e.textContent; }); };
+const said = function(){ return saidBy(["addressView", "addressMoment"]); };
 const shows = function(want, view, at, kept, when){
   same(said(), want, when + ", what is said");
-  same(document.querySelectorAll("section.view[data-view]").filter(function(e){ return !e.hidden; })
-    .map(function(e){ return e.view; }), [view], when + ", the view");
+  same(shownViews(), [view], when + ", the view");
   cursor(at, when);
   same(location.hash, kept, when + ", the address");
 };

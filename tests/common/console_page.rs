@@ -208,7 +208,8 @@ EventSource.CLOSED = 2;
 
 /// What the drivers read and say: the rows of a list as each cell's own texts, a note as its words or null
 /// while it is hidden, `failures`, each failure said in a view's place, sorted, `cursor`, which fails
-/// unless the page says it is at just that moment, `pick`, which opens the palette and runs its first
+/// unless the page says it is at just that moment, `saidBy`, what each of the elements named says or null
+/// while it is hidden, `shownViews`, the views that show, `pick`, which opens the palette and runs its first
 /// command, `elapse`, which runs every wait that stands and answers how long each was set for in
 /// milliseconds, and `same`, which fails the harness naming what differed.
 const DRIVER_HELPERS: &str = r##"
@@ -227,6 +228,10 @@ const slide = function(to){ const range = document.getElementById("range"); rang
 const failures = function(view){ return document.querySelector('section.view[data-view="' + view + '"]').kids
   .map(function(k){ return k.textContent; }).sort(); };
 const cursor = function(want, when){ same(document.getElementById("cursor").textContent, want, when); };
+const saidBy = function(ids){ return ids.map(function(id){
+  const e = document.getElementById(id); return e.hidden ? null : e.textContent; }); };
+const shownViews = function(){ return document.querySelectorAll("section.view[data-view]")
+  .filter(function(e){ return !e.hidden; }).map(function(e){ return e.view; }); };
 const pick = function(){ key("K", { metaKey: true });
   document.getElementById("paletteInput").fire("keydown", { key: "Enter", preventDefault: function(){} }); };
 const elapse = function(){ const due = __waits.splice(0);
@@ -252,4 +257,34 @@ pub fn drive_this_page(page: &str, hash: &str, tz: &str, boots: bool, drive: &st
     let driver = format!("{DRIVER_HELPERS}\nrun(async function(){{ {drive} }});");
     let harness = vm_harness(&[&browser], &driver, "console-page.js");
     node_harness_claims_on(page, &harness, "DROVE", claim);
+}
+
+/// `drive` with `open`, which opens the palette, `type`, which types a text into it, `press`, which
+/// presses a key there, `ask`, which lets the pause in typing pass, and `shown`, what the palette
+/// lists: each entry a person can choose as its own texts, the highlighted one after a `>`, and each
+/// other line as its text. The core offers two commands.
+pub fn over_the_palette(drive: &str) -> String {
+    format!(
+        r##"
+        CORE.palette_commands = function(){{ return {{ commands: [
+          {{ kind: "view", id: "plan", label: "Plan" }}, {{ kind: "agent", id: "u-1/implementer#0", label: "u-1/implementer#0" }}] }}; }};
+        const PLAN = ["Plan", "view"], AGENT = ["u-1/implementer#0", "agent"], NONE = "No matching command";
+        const LOOKING = "Looking for the parts of the code these words name";
+        const input = document.getElementById("paletteInput"), overlay = document.getElementById("paletteOverlay");
+        const open = function(){{ key("k", {{ ctrlKey: true }}); }};
+        const type = function(text){{ input.value = text; input.fire("input"); }};
+        const press = function(k){{ input.fire("keydown", {{ key: k, preventDefault: function(){{}} }}); }};
+        const ask = function(){{ same(elapse(), [250], "the pause in typing"); }};
+        const items = function(){{ return document.getElementById("paletteList").kids; }};
+        const shown = function(){{ return items().map(function(li){{
+          if (li.getAttribute("role") !== "option") return li.textContent;
+          return (li.getAttribute("aria-selected") === "true" ? [">"] : []).concat(li.kids.map(function(k){{ return k.textContent; }})); }}); }};
+        const picked = function(cells){{ return [">"].concat(cells); }};
+        const part = function(id, name, kind, at){{ return {{ id: id, name: name, kind: kind, at: at }}; }};
+        const word = function(word, parts, more){{ return Object.assign(
+          {{ word: word, parts: parts, reached: parts.length, nearest: [], tests_hidden: 0 }}, more); }};
+        const found = function(words, withheld){{ return {{ words: words, asked: words.length, withheld: withheld || null }}; }};
+        await settle();
+        {drive}"##
+    )
 }

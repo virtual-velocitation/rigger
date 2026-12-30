@@ -5,7 +5,9 @@
 //! answer it, for what a person who opens it reads.
 
 use crate::common;
-use crate::console_page::{dash_over, drive_this_page, json_at, run_of, WHEN};
+use crate::console_page::{
+    dash_over, drive_page, drive_this_page, json_at, over_the_palette, run_of, WHEN,
+};
 
 use common::cli::{seed_run_events, temp_project};
 use common::fixtures::{ev, ev_at, init_repo, subdirectory_of};
@@ -224,11 +226,8 @@ fn a_saved_run_opens_with_nothing_to_ask() {
         }}
         same([said.within, document.getElementById("projsel").hidden, document.getElementById("runid").hidden],
           [null, true, true], "nothing over it names another project or no run");
-        location.hash = "#/brief/r9"; await settle();
-        same([texts(el("openHeading")), rows("feedLines")], [["The run could not be read: it is not in this copy"], []], "another run is not shown as this one");
-        location.hash = "#/brief/" + {ID:?}; await settle();
         key("ArrowLeft"); key("End"); await settle();
-        same([el("open").hidden, el("openToday").hidden, rows("feedLines").length], [false, true, {count}], "opened again, and at no moment");
+        same([el("open").hidden, el("openToday").hidden, rows("feedLines").length], [false, true, {count}], "its tab opens it again, and at no moment");
         same([fetched, source], [[], null], "nothing is asked");
         "##,
         rows = json!([
@@ -270,6 +269,178 @@ fn a_saved_run_opens_with_nothing_to_ask() {
         let claim = "a saved run opens whole with no server and no network";
         drive_this_page(page, hash, tz, false, &drive, claim);
     }
+}
+
+/// WHERE AN ADDRESS INSIDE A COPY LEADS, opened at or followed in the open file: the saved run's
+/// address, one of the Briefing alone, none at all and one of a view the page does not have show the
+/// run; every other view says that it needs the dashboard; and what an address names that the copy
+/// does not hold, another run, a part of the code, a record, the memory or a moment, is named as not
+/// in it. No request is made, no list is drawn and nothing is said not to have been read.
+#[test]
+fn an_address_in_a_copy_opens_there_or_says_what_the_copy_lacks() {
+    let file = file_of(a_run(Archive::Read, true));
+    let lacks = |what: &str| format!("{what} is not in this copy.");
+    let moment = |at: u32| {
+        format!(
+            "Moment {at} is not in this copy, which holds its run as it stood when it was saved."
+        )
+    };
+    let memory = lacks("The project's memory");
+    let nothing = || json!([null, null, null]);
+    // (the address, the view it shows, none where it leaves the one that shows, whether that shows
+    // the run, and what is said of its view, of what it names and of its moment)
+    let run = format!("#/brief/{ID}");
+    let run_at = format!("{run}?at=0");
+    let (brief, map) = (Some("brief"), Some("map"));
+    let no_view = "No view of this page is named nowhere.";
+    let cases = [
+        ("", brief, true, nothing()),
+        ("#/?at=7", brief, true, json!([null, null, moment(7)])),
+        ("#/brief", brief, true, nothing()),
+        (&run, brief, true, nothing()),
+        (&run_at, brief, true, json!([null, null, moment(0)])),
+        (
+            "#/brief/r9",
+            brief,
+            false,
+            json!([null, lacks("The run r9"), null]),
+        ),
+        (
+            "#/brief/a/b?at=10",
+            brief,
+            false,
+            json!([null, lacks("The run a/b"), moment(10)]),
+        ),
+        ("#/map", map, false, nothing()),
+        (
+            "#/map/a.rs::<b>",
+            map,
+            false,
+            json!([null, lacks("The part of the code a.rs::<b>"), null]),
+        ),
+        (
+            "#/map/memory/record/d/1?at=3",
+            map,
+            false,
+            json!([null, lacks("The record d/1"), moment(3)]),
+        ),
+        ("#/map/memory", map, false, json!([null, memory, null])),
+        (
+            "#/map/memory/record",
+            map,
+            false,
+            json!([null, memory, null]),
+        ),
+        (
+            "#/map/memory/lesson/part/src",
+            map,
+            false,
+            json!([null, memory, null]),
+        ),
+        ("#/fleet", Some("fleet"), false, nothing()),
+        ("#/theater", Some("theater"), false, nothing()),
+        ("#/plan", Some("plan"), false, nothing()),
+        ("#/court/u1/2", Some("court"), false, nothing()),
+        ("#/agents/a", Some("agents"), false, nothing()),
+        ("#/nowhere/r9", None, true, json!([no_view, null, null])),
+    ];
+    for (address, view, shows_run, said) in cases {
+        for (how, opened, standing) in [
+            ("opened at", address, "brief"),
+            ("sent to", "#/theater", "theater"),
+            ("sent to, from what is lacking,", "#/brief/r8?at=1", "brief"),
+        ] {
+            let follow = if how == "opened at" {
+                String::new()
+            } else {
+                format!("location.hash = {};", json!(address))
+            };
+            let view = view.unwrap_or(standing);
+            let drive = format!(
+                r##"
+                await settle(); {follow} await settle();
+                same(shownViews(), [{view:?}], "the view");
+                same(saidBy(["addressView", "addressHeld", "addressMoment"]), {said}, "what is said");
+                const NAMES = {{ fleet: "Fleet", theater: "Theater", agents: "Agents", court: "Courtroom", map: "Knowledge", plan: "Plan" }};
+                for (const view in NAMES) same(failures(view), ["The " + NAMES[view] + " view needs the dashboard."], "in " + view);
+                if ({view:?} === "brief") {{
+                  same([el("lists").hidden, el("open").hidden], [true, false], "no list is drawn");
+                  same([texts(el("openHeading"))[0], el("openFeed").hidden, rows("feedLines").length],
+                    {shows_run} ? ["specs/1-a.md", false, {count}] : ["", true, 0], "the run, or nothing of it");
+                }}
+                same([saidBy(["runsNone", "owedNone"]), failures("brief")], [[null, null], []], "nothing is said not to be read");
+                same([fetched, source], [[], null], "nothing is asked");
+                "##,
+                count = LINES + 6,
+            );
+            let claim = format!("a copy {how} {address:?} opens there or says what it lacks");
+            drive_this_page(&file, opened, "UTC", false, &drive, &claim);
+        }
+    }
+}
+
+/// A COMMAND THAT NEEDS THE DASHBOARD SAYS SO, and none in a copy's palette leads to a moment: it
+/// offers its views alone, says so in its box, and typed words are not looked up in the code.
+#[test]
+fn the_palette_of_a_copy_offers_its_views_and_looks_nothing_up() {
+    let file = file_of(a_run(Archive::Read, true));
+    let drive = over_the_palette(
+        r##"
+        const offered = CORE.palette_commands().commands.slice(0, 1).concat([
+          { kind: "view", id: "brief", label: "Briefing" },
+          { kind: "live", id: "live", label: "Jump to live" }, { kind: "replay", id: "replay", label: "Replay from start" }]);
+        CORE.palette_commands = function(){ return { commands: offered }; };
+        const NEEDS = "Looking up the parts of the code needs the dashboard.";
+        open();
+        same([shown(), input.placeholder], [[picked(PLAN), ["Briefing", "view"]], "Jump to a view"], "as it opens");
+        type("live");
+        same(shown(), [NONE, NEEDS], "words that name no view");
+        type("brief");
+        same([shown(), elapse()], [[picked(["Briefing", "view"]), NEEDS], []], "words that name one, and no wait to ask");
+        press("Enter"); await settle();
+        same([overlay.hidden, shownViews(), rows("feedLines").length], [true, ["brief"], 106], "a view is opened");
+        same([fetched, source], [[], null], "nothing is asked");
+        "##,
+    );
+    let claim = "a saved copy's palette offers nothing it cannot do";
+    drive_this_page(&file, "#/plan", "UTC", false, &drive, claim);
+}
+
+/// NOTHING IN A COPY READS AS HAPPENING NOW: the list of what needs a person, the health lights, the
+/// slider with its play button and the status line stand on the served page and not in a copy, whose
+/// status line shows only to say that the core did not load.
+#[test]
+fn a_copy_draws_no_place_the_page_fills_from_the_live_record() {
+    let file = file_of(a_run(Archive::Read, true));
+    let hidden = |want: bool, before: &str| {
+        format!(
+            r##"
+            {before}
+            await settle(); key(" "); key("ArrowLeft"); key("End"); await settle();
+            same(["dock", "health", "scrub"].map(function(id){{ return document.getElementById(id).hidden; }}),
+              [{want}, {want}, {want}], "the places");
+            "##
+        )
+    };
+    let status = r##"same([document.getElementById("statusline").hidden, __tick], [true, null], "the status line");"##;
+    let copy = hidden(true, "") + status;
+    drive_this_page(&file, "", "UTC", false, &copy, "a copy draws no live place");
+    let page = hidden(false, "")
+        + r##"same(document.getElementById("statusline").hidden, false, "the status line");"##;
+    drive_page("#/brief", "UTC", true, &page, "the served page draws them");
+    let broken = hidden(
+        true,
+        r##"WebAssembly.instantiate = function(){ return Promise.reject(new Error("no core")); };"##,
+    ) + r##"same(saidBy(["statusline"]), ["console core failed to load: Error: no core"], "why");
+        same(rows("feedLines").length, 106, "the run shows without it");"##;
+    drive_this_page(
+        &file,
+        "",
+        "UTC",
+        false,
+        &broken,
+        "a copy says its core failed",
+    );
 }
 
 /// THE FILE IS WHOLE IN ITSELF: each of the page's faces and its core stand inside it, and it names
