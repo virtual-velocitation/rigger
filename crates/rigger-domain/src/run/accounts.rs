@@ -112,7 +112,8 @@ pub fn account_of(events: &[Event], spawn: &str) -> Option<PieceAccount> {
 }
 
 /// The newest account of each piece `events` hold, in the order those were told. Where a piece was
-/// tried in lanes side by side, the lane that won is the piece's, from its landing on.
+/// tried in lanes side by side, the account of the lane that won is the piece's from the first record
+/// that names it ([`META_SPEC_WINNER`]), until a later attempt tells its own.
 fn newest(events: &[Event]) -> Vec<PieceAccount> {
     let mut newest: Vec<PieceAccount> = Vec::new();
     for event in events {

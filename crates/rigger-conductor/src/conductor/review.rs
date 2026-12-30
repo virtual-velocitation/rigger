@@ -1953,11 +1953,7 @@ pub(super) fn reusable_approve<'a>(
     if !same_tree {
         return None;
     }
-    let (k, start) = round_reviewed_from(events, unit, attempt, round)?;
-    let judged = &events[..events.partition_point(|e| e.position < start.position)];
-    if accounts::of_piece(judged, unit) != accounts::of_piece(events, unit) {
-        return None;
-    }
+    let (k, _) = round_reviewed_from(events, unit, attempt, round)?;
     let k = u32::try_from(k).ok()?;
     let key = reviewed_key(unit, k);
     let approve = logged_under(events, &key).filter(|e| {
@@ -1966,6 +1962,12 @@ pub(super) fn reusable_approve<'a>(
             && e.decode::<Value>()
                 .is_some_and(|v| v["id"] == unit && v["status"] == "reviewed")
     })?;
+    // Read at the approve, not at its round's start: a lane's round is judged before the race names
+    // its winner, whose account is the one it read.
+    let judged = &events[..events.partition_point(|e| e.position < approve.position)];
+    if accounts::of_piece(judged, unit) != accounts::of_piece(events, unit) {
+        return None;
+    }
     let recorded = recorded_review_tier(events, unit, k);
     let blocked: Vec<bool> = failures_since(events, unit, approve, attempt)
         .map(|v| v["cause"] == CAUSE_INTEGRATE_CONFLICT)

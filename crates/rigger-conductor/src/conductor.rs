@@ -4228,6 +4228,12 @@ impl RunCtx<'_> {
             .map_err(infra_fault)
     }
 
+    /// Whether the implementer of `st`, on its one lane or on each it is raced in, owes an account of
+    /// a piece (spec 218): a producer writes none, and the check-in stage writes no piece.
+    fn owes_account(&self, st: &Stage) -> bool {
+        !is_producer(st) && !is_check_in(st, &self.cfg.workflow.stages)
+    }
+
     /// The missed handover of author spawn `id`'s `result`, naming the author `who`, when it did
     /// not hand its work over ([`author_handed_over`]), or when it `owes_account` of its piece
     /// (spec 218) and itself recorded none ([`accounts::account_of`]), read against the request the
@@ -5626,9 +5632,9 @@ impl RunCtx<'_> {
                 }
                 // An implementer is an author: its prompt and its resumed task end with the
                 // handover contract, which its result is checked against below, after the ask for
-                // its account of the piece it writes (spec 218). A producer writes no attempt to
-                // check, so it carries neither, and the check-in stage writes no piece.
-                let owes_account = !is_producer(st) && !checks_in;
+                // its account where it owes one ([`Self::owes_account`]). A producer writes no
+                // attempt to check, so it carries neither.
+                let owes_account = self.owes_account(st);
                 let mut handover = String::new();
                 if owes_account {
                     handover.push_str(&author_account(&st.name));
@@ -6446,10 +6452,13 @@ impl RunCtx<'_> {
                 GroundingSlice::Implement,
                 &dir,
             )?;
-            // A lane's implementer is an author of its piece: its prompt ends with the ask for its
-            // account and the handover contract, and a session that ended without either loses the
-            // lane as a crash does.
-            prompt.push_str(&author_account(&st.name));
+            // A lane's implementer is an author: its prompt ends with the ask for its account, where
+            // it owes one ([`Self::owes_account`]), and the handover contract, and a session that
+            // ended without either loses the lane as a crash does.
+            let owes_account = self.owes_account(st);
+            if owes_account {
+                prompt.push_str(&author_account(&st.name));
+            }
             prompt.push_str(&author_handover());
             let emit = |t: &str, v: Value| self.emit_agent(t, v, &st.agent, &impl_id);
             let isolation_check = self.assert_isolated_cwd("implementer", &st.agent, &dir);
@@ -6518,7 +6527,7 @@ impl RunCtx<'_> {
                         "the speculation lane's implementer",
                         &impl_id,
                         &result,
-                        true,
+                        owes_account,
                     )? {
                         None => Ok(result),
                         Some(miss) => Err(Error(miss.evidence())),
