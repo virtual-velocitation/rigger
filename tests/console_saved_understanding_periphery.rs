@@ -8,7 +8,7 @@
 use crate::common;
 use crate::console_page::{
     assert_whole_in_itself, copy_in, drive_this_page, escaped, file_in, now, over_its_own_core,
-    read_label, run_of, MARKED_WORDS, WHEN,
+    over_the_palette, read_label, run_of, MARKED_WORDS, WHEN,
 };
 
 use common::fixtures::{
@@ -775,5 +775,24 @@ fn the_links_of_a_saved_understanding_lead_where_they_did_on_the_page() {
         "##,
     );
     let claim = "a saved understanding's own links lead where they did";
+    drive_this_page(&file_of(whole()), "", "UTC", false, &drive, claim);
+}
+
+/// GIVEN a saved understanding, WHEN its reader looks for a way to save it again, THEN the palette
+/// offers it, and choosing it says it needs the dashboard, with nothing to accept and nothing asked.
+#[test]
+fn saving_the_understanding_from_a_saved_copy_needs_the_dashboard() {
+    let drive = over_the_palette(
+        r##"
+        open(); type("understanding");
+        same(shown(), [picked(SAVE_WHOLE)], "the palette offers it");
+        press("Enter"); await settle();
+        same([document.getElementById("saveDialog").open, texts(document.getElementById("saveSaid")),
+          document.getElementById("saveAccept").hidden, document.getElementById("saveCancel").textContent],
+          [true, ["Saving the project's understanding needs the dashboard."], true, "Close"], "what is said");
+        same([fetched, downloads], [[], []], "nothing is asked for or handed over");
+        "##,
+    );
+    let claim = "a saved understanding cannot be saved again without the dashboard";
     drive_this_page(&file_of(whole()), "", "UTC", false, &drive, claim);
 }
