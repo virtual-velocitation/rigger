@@ -53,12 +53,6 @@ view("map", function (page) {
   var target = null;
   var shown = 0;
   var standing = 0;
-  // `asked` counts the requests, so an older answer is dropped. While the latest is `asking`, a record
-  // that comes in makes it `stale`; `wait` is what asks again after its answer.
-  var asked = 0;
-  var asking = false;
-  var stale = false;
-  var wait = null;
   // The answer that is drawn, as text; the runs the memory's records name; and what the choice of a run
   // holds, as text.
   var drawn = "";
@@ -144,44 +138,24 @@ view("map", function (page) {
         say("Reading the memory.");
       }
     }
-    return ask();
+    return list.ask();
   }
 
-  // Ask for the list while it is shown, and again after each answer: a record made outside this
-  // clone's run is told to no page.
-  function ask() {
-    clearTimeout(wait);
-    if (!here()) return;
-    var mine = ++asked;
-    asking = true;
-    stale = false;
-    function latest(act) {
-      return function (given) {
-        if (mine === asked) return act(given);
-      };
-    }
-    var says = [target, shown ? "shown=" + shown : ""].filter(Boolean).join("&");
-    return page.askJson("/api/console/memory" + (says && "?" + says))
-      .then(latest(draw))
-      .catch(
-        latest(function (err) {
-          say("The memory could not be read: " + err.message);
-        })
-      )
-      .then(
-        latest(function () {
-          asking = false;
-          if (stale) return ask();
-          wait = setTimeout(ask, AGAIN_MS);
-        })
-      );
-  }
-
-  // A record came in: what is being read may be from before it.
-  function recorded() {
-    if (asking) stale = true;
-    else return ask();
-  }
+  // The list is asked for while it is shown, and again after each answer: a record made outside this
+  // clone's run is told to no page. One that comes in while it is asked for is asked for once more:
+  // what is being read may be from before it.
+  var list = page.asker(
+    function () {
+      if (!here()) return "";
+      var says = [target, shown ? "shown=" + shown : ""].filter(Boolean).join("&");
+      return "/api/console/memory" + (says && "?" + says);
+    },
+    draw,
+    function (err) {
+      say("The memory could not be read: " + err.message);
+    },
+    AGAIN_MS
+  );
 
   // Only `words` stand in the place of the list.
   function say(words) {
@@ -307,13 +281,13 @@ view("map", function (page) {
   });
   more.addEventListener("click", function () {
     shown = standing;
-    ask();
+    list.ask();
   });
   [moment, open].forEach(function (act) {
     page.onShown(act);
     page.onSelected(act);
   });
   page.onMoved(moment);
-  page.onRecorded(["DecisionMade", "LessonLearned", "ReviewFinding"], recorded);
+  page.onRecorded(["DecisionMade", "LessonLearned", "ReviewFinding"], list.askAfter);
 });
       </script>

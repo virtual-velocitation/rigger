@@ -29,8 +29,7 @@ view("map", function (page) {
   var links = page.links();
 
   function open() {
-    var named = page.selection();
-    var id = named[0] === "memory" ? "" : named.join("/");
+    var id = page.openPart();
     document.getElementById("partRecords").hidden = id === "";
     if (id !== part) {
       part = id;
@@ -73,10 +72,6 @@ view("map", function (page) {
     links.renew();
     drawn = answer.shown.length;
     var stands = [hint(counted(answer.total))];
-    if (answer.file_untold !== null) {
-      var untold = "The records of the file this part is defined in cannot be told: ";
-      stands.push(hint(untold + answer.file_untold));
-    }
     if (drawn > 0) stands.push(page.recordsTable("The records of this part", answer.shown, links));
     put(stands);
     more.hidden = drawn === answer.total;
@@ -84,8 +79,7 @@ view("map", function (page) {
 
   function counted(total) {
     if (total === 0) return "no record names this part";
-    var said = total + " record" + (total === 1 ? "" : "s") + ".";
-    return drawn === total ? said : said + " The first " + drawn + " of " + total + " are listed.";
+    return total + " record" + (total === 1 ? "" : "s") + "." + page.cutText(drawn, total);
   }
 
   // The present is shown whatever moment the slider is at.

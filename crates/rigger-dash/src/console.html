@@ -517,6 +517,51 @@ __CONSOLE_VIEWS__    <aside class="dock" id="dock" aria-label="What needs you no
   // failure said there. One act given to several notices has one failure, which any of them clears.
   function pageFor(name) {
     var acts = new Map(); // each act the view gave, and that act contained
+    function selection() {
+      return STATE.view === name ? STATE.selection.slice() : [];
+    }
+    function asker(url, draw, failed, everyMs) {
+      var asked = 0; // counts the requests
+      var asking = false;
+      var again = false;
+      var wait = null;
+      function ask() {
+        clearTimeout(wait);
+        var target = url();
+        if (!target) return;
+        var mine = ++asked;
+        asking = true;
+        again = false;
+        function latest(act) {
+          return function (given) {
+            if (mine === asked) return act(given);
+          };
+        }
+        return askJson(target)
+          .then(latest(draw))
+          .catch(latest(failed))
+          .then(
+            latest(function () {
+              asking = false;
+              if (again) return ask();
+              if (!everyMs) return;
+              wait = setTimeout(function () {
+                if (STATE.shown === name) ask();
+              }, everyMs);
+            })
+          );
+      }
+      return {
+        ask: ask,
+        askAfter: function () {
+          if (asking) again = true;
+          else return ask();
+        },
+        asking: function () {
+          return asking;
+        },
+      };
+    }
     function on(notice) {
       return function (act) {
         if (!acts.has(act)) acts.set(act, contained(name, act));
@@ -533,8 +578,13 @@ __CONSOLE_VIEWS__    <aside class="dock" id="dock" aria-label="What needs you no
       // What the address names within this view, `["u1", "2"]` for `#/court/u1/2`, however it was
       // opened: joined by "/" again, the id it names. A view changes it as a link does, by setting
       // the address.
-      selection: function () {
-        return STATE.view === name ? STATE.selection.slice() : [];
+      selection: selection,
+      // The id of the part of the code the address opens in the Knowledge view, "" where it opens none.
+      // An address that begins with `memory` is the project's memory's (spec 304), whatever id a part
+      // has.
+      openPart: function () {
+        var named = selection();
+        return named[0] === "memory" ? "" : named.join("/");
       },
       // The address of `selection` within this view, at the moment the slider is at.
       address: function (selection) {
@@ -566,30 +616,31 @@ __CONSOLE_VIEWS__    <aside class="dock" id="dock" aria-label="What needs you no
       },
       // The promise of the JSON `url` answers, which fails with the answer's own words.
       askJson: askJson,
+      // What asks the address `url` gives when asked, or nothing where it gives "": the answer goes to
+      // `draw`, and the error that says why there is none to `failed`, `status` being the answer's own
+      // where there was one. `ask` asks at once, and an older answer is dropped; `askAfter` asks
+      // so too, or, while a request is under way, once more after its answer, however often it is
+      // told, so a burst of events is one more request. With `everyMs` it is asked again that long
+      // after each answer while the view is shown.
+      asker: asker,
       // Ask `url` whenever the view is shown, and again `everyMs` after each answer for as long as
       // it stays shown: for what changes with no event recorded here. One request is under way, or
       // one wait, however often it is shown. The answer goes to `draw`, and why there is none to
       // `failed`.
       keepAsked: function (url, everyMs, draw, failed) {
-        var asking = false;
-        var wait = null;
-        function ask() {
-          clearTimeout(wait);
-          if (asking) return;
-          asking = true;
-          askJson(url)
-            .then(draw)
-            .catch(function (err) {
-              failed(err.message);
-            })
-            .then(function () {
-              asking = false;
-              wait = setTimeout(function () {
-                if (STATE.shown === name) ask();
-              }, everyMs);
-            });
-        }
-        on("shown")(ask);
+        var list = asker(
+          function () {
+            return url;
+          },
+          draw,
+          function (err) {
+            failed(err.message);
+          },
+          everyMs
+        );
+        on("shown")(function () {
+          if (!list.asking()) list.ask();
+        });
       },
       // A set of links to places within this view, whose addresses follow the slider while the view is
       // shown. `lead` makes the element `a` one, to `selection`, and gives it back; `renew` lets go of
@@ -619,10 +670,16 @@ __CONSOLE_VIEWS__    <aside class="dock" id="dock" aria-label="What needs you no
       // A list as a table, and one cell of one (table and cell, below).
       table: table,
       cell: cell,
-      // Records of the project's memory as such a table (recordsTable, below), and the words for the
-      // run one of them is of (runOf, below).
+      // What is said after the count of a list that shows `shown` of its `total` (cutText, below).
+      cutText: cutText,
+      // Records of the project's memory as such a table (recordsTable, below), the words for the run
+      // one of them is of (runOf, below), and its id and its summary, or that it holds none.
       recordsTable: recordsTable,
       runText: runOf,
+      idText: idText,
+      summaryText: summaryText,
+      // What makes an element the link to the records of an id (leadToRecord, below).
+      leadToRecord: leadToRecord,
       // Why one of them is historical (markOf, below).
       markOf: markOf,
       // `words` stand in the place of a list, or with "" the list shows (sayInPlaceOf, below).
@@ -706,19 +763,22 @@ __CONSOLE_VIEWS__    <aside class="dock" id="dock" aria-label="What needs you no
     return table;
   }
 
+  // What is said after the count of a list cut to its first `shown` of `total`, "" for a whole one.
+  function cutText(shown, total) {
+    return shown === total ? "" : " The first " + shown + " of " + total + " are listed.";
+  }
+
   // THE MEMORY'S RECORDS (spec 304), wherever a view lists them, as the server answers them: a table
   // called `about`, a row for each: its kind; its id, which leads to its own page, over its summary and,
   // in a list of a part's records, that it names the part itself, and, of a historical one, the reason,
   // which leads to the record that replaced it where the memory holds that; when it was recorded; and
   // its run. The view's `links` keep those addresses.
   function recordsTable(about, records, links) {
-    function lead(id, a) {
-      return links.lead(a, ["memory", "record", id]);
-    }
+    var lead = leadToRecord(links);
     var rows = records.map(function (record) {
       var said = [
-        lead(record.id, textEl("a", "mono", record.id || "id: not recorded")),
-        textEl("div", "summary", record.summary || "summary: not recorded"),
+        lead(record.id, textEl("a", "mono", idText(record.id))),
+        textEl("div", "summary", summaryText(record.summary)),
       ];
       if (record.names_part) said.push(textEl("div", "hint", "Names this part itself"));
       if (record.mark) said.push(markOf(record.mark, lead));
@@ -729,8 +789,23 @@ __CONSOLE_VIEWS__    <aside class="dock" id="dock" aria-label="What needs you no
     return drawn;
   }
 
+  // What makes `a` the link to the records of `id`, one of the view's `links`, and gives it back.
+  function leadToRecord(links) {
+    return function (id, a) {
+      return links.lead(a, ["memory", "record", id]);
+    };
+  }
+
+  function idText(id) {
+    return id || "id: not recorded";
+  }
+
+  function summaryText(summary) {
+    return summary || "summary: not recorded";
+  }
+
   // Why a record is historical, as `rigger peers` says it. `lead` makes an element the link to the
-  // record of an id.
+  // record of an id (leadToRecord).
   function markOf(mark, lead) {
     var drawn = textEl("div", "hint", "");
     drawn.appendChild(textEl("span", "", "Historical: "));
@@ -951,12 +1026,12 @@ __CONSOLE_VIEWS__    <aside class="dock" id="dock" aria-label="What needs you no
     goToAddress(parsed.at);
   }
 
-  // The JSON `url` answers. An answer that is no success fails with its words.
+  // The JSON `url` answers. An answer that is no success fails with its words and its status.
   function askJson(url) {
     return fetch(url).then(function (r) {
       if (r.ok) return r.json();
       return r.text().then(function (why) {
-        throw new Error(why);
+        throw Object.assign(new Error(why), { status: r.status });
       });
     });
   }
@@ -1298,6 +1373,7 @@ __CONSOLE_VIEWS__    <aside class="dock" id="dock" aria-label="What needs you no
       var tag = (document.activeElement && document.activeElement.tagName) || "";
       if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT") return;
       if (e.key === " " || e.code === "Space") {
+        if (tag === "BUTTON") return; // the browser presses the focused button with it
         e.preventDefault();
         togglePlay();
       } else if (e.key === "ArrowLeft") {

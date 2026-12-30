@@ -348,10 +348,8 @@ never perceptibly late. A frame of the map at full extent stays under 8 ms of co
                                                record as the memory gives it, a HISTORICAL one with
                                                the reason `rigger peers` gives: how many there are
                                                and the first of them, 50 past the `shown` the page
-                                               has; and why those of its file cannot be told, where
-                                               the graph cannot say; or why the records could not be
-                                               read. Asked for only while the Knowledge view shows
-                                               that part
+                                               has; or why the records could not be read. Asked for
+                                               only while the Knowledge view shows that part
    GET /api/console/memory?historical=&kind=&run=&outside=&unrecorded=&part=&no_part=&shown=
                                         --->  the project's decisions, lessons and findings that
                                                `rigger peers` marks LIVE in the dash's own folder,
@@ -693,8 +691,8 @@ line the editor shows under the conversation and the line the console shows are 
 The scrubber's range is the run's console events; its marks are verdicts (red reject, green
 approve), integrations (accent, taller) and the plan approval, each with a tooltip; its ticks
 are wall-clock hours. Dragging scrubs; the play button replays from the cursor at five events
-per second; space toggles play; the arrow keys step one event; `LIVE` shows at the head with
-the head time and position, and a replay position shows how far before live it is. The URL
+per second; space toggles play, but on a focused button, which it presses; the arrow keys step one
+event; `LIVE` shows at the head with the head time and position, and a replay position shows how far before live it is. The URL
 carries the view, the selection and the position (`#/court/u90c2/2?at=3146150`), so a moment
 is shareable; a part of the code opens at `#/map/` and its id. The command palette
 (`Ctrl/Cmd-K`) jumps to a view, a unit's courtroom, an agent or a round, to live, or to a

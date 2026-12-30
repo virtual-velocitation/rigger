@@ -29,6 +29,7 @@ view("map", function (page) {
   var shown = null;
   var asked = 0;
   var links = page.links();
+  var lead = page.leadToRecord(links);
   page.links().lead(document.getElementById("recordBack"), ["memory"]);
 
   function open() {
@@ -67,18 +68,13 @@ view("map", function (page) {
     return textEl("p", "hint", words);
   }
 
-  // Make the element `a` the link to the records of `id`.
-  function lead(id, a) {
-    return links.lead(a, ["memory", "record", id]);
-  }
-
   function drawing(answer) {
     var records = answer.records;
     if (!records.length) {
       var none = shown ? "the memory holds none with the id " + shown : "it gives no id";
       return [hint("This address names no record: " + none + ".")];
     }
-    var drawn = [textEl("h2", "mono", shown || "id: not recorded")];
+    var drawn = [textEl("h2", "mono", page.idText(shown))];
     if (records.length > 1) {
       drawn.push(hint(records.length + " records carry this id, the newest first."));
     }
@@ -87,7 +83,7 @@ view("map", function (page) {
 
   function whole(record) {
     var drawn = textEl("div", "", "");
-    drawn.appendChild(textEl("p", "whole", record.summary || "summary: not recorded"));
+    drawn.appendChild(textEl("p", "whole", page.summaryText(record.summary)));
     drawn.appendChild(facts(record));
     unrecorded(record).forEach(function (words) {
       drawn.appendChild(hint(words));
