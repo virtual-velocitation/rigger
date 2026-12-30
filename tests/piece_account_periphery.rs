@@ -1,8 +1,10 @@
 //! Periphery for spec 218's account of a piece: the built binary drives a piece whose writer hands it
 //! back with no account and then with one, over the stand-in session host, and is read for what the
 //! writer is told, what its reviewers are given and what a person then reads of the run in `rigger
-//! status`. `rigger emit` is asked to record accounts no writer may, and `rigger status` for a run
-//! from before accounts were recorded, one that has none yet and one whose pieces told theirs.
+//! status`; and one whose writer never records any, which is not integrated. `rigger emit` and a
+//! session's own `rigger_emit` tool are asked to record accounts no writer may, and `rigger status`
+//! for a run from before accounts were recorded, one that has none yet, one that follows a run that
+//! has, one whose pieces told theirs and one whose piece was raced for by lanes.
 
 use crate::common;
 use common::cli::{
@@ -13,12 +15,13 @@ use common::fixtures::{
     commit_definitions, ev_value, piece_account, read_text, status_markers,
     temp_git_project_with_commit,
 };
+use common::mcp::McpSession;
 
-use rigger::contextgraph::TYPE_DECISION_MADE;
+use rigger::contextgraph::{TYPE_DECISION_MADE, TYPE_UNIT_INTEGRATED};
 use rigger::driver::SPAWN_ENV;
 use rigger::eventstore::{Event, ExpectedRevision};
 use rigger::run::{RunStarted, STREAM, TYPE_RUN_STARTED};
-use rigger::spawn::META_SPAWN;
+use rigger::spawn::{META_SPAWN, META_SPEC_WINNER};
 use serde_json::{json, Value};
 use std::path::Path;
 
@@ -57,11 +60,49 @@ const ACCOUNTS_ON_ITS_SECOND_TRY: &str = r#"  *"Do the unit."*)
     ;;
 "#;
 
-/// The lines `rigger status` prints of what each piece of the run in `root` changed, to its end.
+/// The worker finishes and hands back at every launch, and never with an account; every launch leaves
+/// a line in a file of the directory of the stand-in named for its agent.
+const NEVER_ACCOUNTS: &str = r#"  *"Do the unit."*)
+    own_account=1
+    echo launched >> "$here/worker"
+    echo "pub fn work() {}" > work.rs
+    ;;
+  *"Review it."*)
+    echo launched >> "$here/lens"
+    echo "no blocker"
+    ;;
+  *"Judge it."*)
+    echo launched >> "$here/judge"
+    echo '{"verdict":"approve"}'
+    ;;
+"#;
+
+/// A committed project that declares [`REVIEWED_PIECE`] and its three agents.
+fn reviewed_piece_project() -> tempfile::TempDir {
+    let project = temp_git_project_with_commit();
+    let agent = |id: &str, says: &str| {
+        format!("---\nid: {id}\nmodel: sonnet\ntools: [Read, Edit]\n---\n{says}\n")
+    };
+    let agents = [
+        ("worker", agent("worker", "Do the unit.")),
+        ("lens", agent("lens", "Review it.")),
+        ("judge", agent("judge", "Judge it.")),
+    ];
+    let agents = agents.each_ref().map(|(id, says)| (*id, says.as_str()));
+    write_scaffold(project.path(), &agents, REVIEWED_PIECE);
+    commit_definitions(project.path());
+    project
+}
+
+/// The lines `rigger status` prints of what each piece of the run in `root` changed: the heading and
+/// the indented lines under it.
 fn told_of_pieces(root: &Path) -> Vec<String> {
     let out = run_rigger_ok(root, &["status"]);
     out.lines()
         .skip_while(|line| !line.starts_with("what each piece changed"))
+        .enumerate()
+        .take_while(|(n, line)| *n == 0 || line.starts_with(' '))
+        .map(|(_, line)| line)
         .map(str::to_string)
         .collect()
 }
@@ -72,19 +113,8 @@ fn told_of_pieces(root: &Path) -> Vec<String> {
 /// change, and `rigger status` tells them to a person, while no list of what agents decided does.
 #[test]
 fn a_piece_lands_only_with_its_writers_account_and_its_reviewers_and_a_person_read_it() {
-    let project = temp_git_project_with_commit();
+    let project = reviewed_piece_project();
     let root = project.path();
-    let agent = |id: &str, says: &str| {
-        format!("---\nid: {id}\nmodel: sonnet\ntools: [Read, Edit]\n---\n{says}\n")
-    };
-    let agents = [
-        ("worker", agent("worker", "Do the unit.")),
-        ("lens", agent("lens", "Review it.")),
-        ("judge", agent("judge", "Judge it.")),
-    ];
-    let agents = agents.each_ref().map(|(id, says)| (*id, says.as_str()));
-    write_scaffold(root, &agents, REVIEWED_PIECE);
-    commit_definitions(root);
     let scratch = tempfile::tempdir().unwrap();
     let arms = ACCOUNTS_ON_ITS_SECOND_TRY;
     let (out, err, ok, fake) = run_on_arms(root, &["run"], scratch.path(), arms);
@@ -137,6 +167,57 @@ fn a_piece_lands_only_with_its_writers_account_and_its_reviewers_and_a_person_re
     }
 }
 
+/// GIVEN a piece whose writer hands it back with no account every time, WHEN the run is driven, THEN it
+/// halts at the bound of three tries saying what is missing, the piece is reviewed by nobody and is
+/// not integrated, and `rigger status` tells no account of it.
+#[test]
+fn a_piece_whose_writer_never_records_an_account_is_not_integrated() {
+    let project = reviewed_piece_project();
+    let root = project.path();
+    let scratch = tempfile::tempdir().unwrap();
+    let (out, err, ok, fake) = run_on_arms(root, &["run"], scratch.path(), NEVER_ACCOUNTS);
+    assert!(!ok, "the run halts: {out}\n{err}");
+    let missing = "the session ended without handing over (no account of its piece)";
+    assert!(err.contains(missing), "{err}");
+    let bin = fake.path().join("bin");
+    assert_eq!(read_text(&bin.join("worker")), "launched\n".repeat(3));
+    for reviewer in ["lens", "judge"] {
+        assert!(!bin.join(reviewer).exists(), "{reviewer} reviewed it");
+    }
+    let events = read_run_events(root);
+    let landed = events.iter().filter(|e| e.type_ == TYPE_UNIT_INTEGRATED);
+    assert_eq!(landed.count(), 0);
+    assert_eq!(told_of_pieces(root), [""; 0]);
+}
+
+/// GIVEN a session's own server, bound to it, WHEN its `rigger_emit` tool is given an account of
+/// `solo`, THEN a reviewer's is refused, saying why, and the writer's is recorded and read by `rigger
+/// status`.
+#[test]
+fn a_sessions_emit_tool_records_the_account_of_the_piece_it_writes_alone() {
+    let project = courier_project();
+    let root = project.path();
+    append(root, &[started("new")]);
+    let refused = "rigger_emit: refusing to emit DecisionMade \"account-solo\": its `account` is \
+                   of the piece \"solo\", and a piece's account is recorded by the session that \
+                   writes that piece alone";
+    let told: &[&str] = &["what each piece changed:", "  solo: It reads faster."];
+    // (the session, why its tool refuses, what `rigger status` then tells)
+    let cases = [
+        ("solo/lens:lens#0", Some(refused), &[][..]),
+        ("solo/implementer#0", None, told),
+    ];
+    for (spawn, refused, told) in cases {
+        let mut mcp = McpSession::start_with(root, &["mcp", "--spawn", spawn]);
+        let account = piece_account("solo", "It reads faster.", "");
+        let record = json!({"type": TYPE_DECISION_MADE, "data": account});
+        let answer = mcp.tool_call("rigger_emit", record);
+        mcp.finish_cleanly();
+        assert_eq!(answer["error"]["message"].as_str(), refused, "{answer}");
+        assert_eq!(told_of_pieces(root), told, "{spawn}");
+    }
+}
+
 /// GIVEN a project with a run, WHEN `rigger emit` is given an account by anyone but the writer of its
 /// piece, or one that is no account, THEN it refuses, saying why, and records nothing; the writer's own
 /// is recorded.
@@ -144,7 +225,7 @@ fn a_piece_lands_only_with_its_writers_account_and_its_reviewers_and_a_person_re
 fn rigger_emit_records_an_account_from_the_writer_of_its_piece_alone() {
     let project = courier_project();
     let root = project.path();
-    append(root, &[RunStarted::default().to_event().unwrap()]);
+    append(root, &[started("new")]);
     let whole = || piece_account("solo", "It reads faster.", "");
     let writer =
         "its `account` is of the piece \"solo\", and a piece's account is recorded by the \
@@ -188,6 +269,15 @@ fn rigger_emit_records_an_account_from_the_writer_of_its_piece_alone() {
     }
 }
 
+/// The start of the run `run`, as this build records one.
+fn started(run: &str) -> Event {
+    let start = RunStarted {
+        run: run.to_string(),
+        ..Default::default()
+    };
+    start.to_event().unwrap()
+}
+
 /// Append `events` to `root`'s run stream.
 fn append(root: &Path, events: &[Event]) {
     with_store_file(root, "events.db", |store| {
@@ -198,8 +288,9 @@ fn append(root: &Path, events: &[Event]) {
 
 /// GIVEN a run from before accounts were recorded, one of this build with none yet and one whose
 /// pieces told theirs, WHEN a person asks `rigger status`, THEN the first says each piece's change is
-/// not recorded, whatever a resume of it recorded since, the second says nothing of it, and the third
-/// tells each piece's newest words, with what was not done where anything was.
+/// not recorded, whatever a resume of it recorded since, the second says nothing of it, nor of what the
+/// run before it did, and the third tells each piece's newest words, with what was not done where
+/// anything was; of a piece lanes raced for, the words of the lane that landed.
 #[test]
 fn rigger_status_tells_what_each_piece_changed_or_that_it_is_not_recorded() {
     let account = |attempt: u32, unit: &str, says: &str, not_done: &str| {
@@ -208,9 +299,9 @@ fn rigger_status_tells_what_each_piece_changed_or_that_it_is_not_recorded() {
         ev_value(TYPE_DECISION_MADE, account).with_meta(META_SPAWN, spawn)
     };
     let old = || ev_value(TYPE_RUN_STARTED, json!({"run": "old"}));
-    let new = || RunStarted::default().to_event().unwrap();
+    let new = || started("new");
     let not_recorded: &[&str] = &["what each piece changed: not recorded"];
-    // (the case, the run's records, the lines `rigger status` ends with)
+    // (the case, the run's records, the lines `rigger status` tells of its pieces)
     let cases = [
         ("from before", vec![old()], not_recorded),
         (
@@ -219,6 +310,26 @@ fn rigger_status_tells_what_each_piece_changed_or_that_it_is_not_recorded() {
             not_recorded,
         ),
         ("none yet", vec![new()], &[]),
+        (
+            "none yet, after a run that told its own",
+            vec![
+                new(),
+                account(0, "a", "It reads faster.", ""),
+                started("next"),
+            ],
+            &[],
+        ),
+        (
+            "raced for by lanes, the first landed",
+            vec![
+                new(),
+                account(0, "a", "Lane 0.", ""),
+                account(1, "a", "Lane 1.", "The docs."),
+                ev_value(TYPE_UNIT_INTEGRATED, json!({"id": "a"}))
+                    .with_meta(META_SPEC_WINNER, "a/implementer#0"),
+            ],
+            &["what each piece changed:", "  a: Lane 0."],
+        ),
         (
             "two pieces, one handed back twice",
             vec![
