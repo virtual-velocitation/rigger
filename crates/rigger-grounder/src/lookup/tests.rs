@@ -2046,6 +2046,7 @@ fn a_part_says_its_name_its_kind_and_where_it_is_defined() {
         };
         let found = Parts {
             words: vec![word],
+            asked: 1,
             withheld: None,
         };
         assert_eq!(
@@ -2053,5 +2054,20 @@ fn a_part_says_its_name_its_kind_and_where_it_is_defined() {
             Ok(found),
             "{name}"
         );
+    }
+}
+
+/// As many words as the bound are all answered, and of more the first ones are, in their order, with
+/// how many words there are in all, a word given twice counted once.
+#[cfg(feature = "symbols")]
+#[test]
+fn the_words_answered_are_bounded_and_the_rest_are_counted() {
+    let named = |n: usize| -> Vec<String> { (0..n).map(|i| format!("w{i}")).collect() };
+    // (how many words are given, how many are answered)
+    for (given, answered) in [(0, 0), (1, 1), (12, 12), (13, 12), (40, 12)] {
+        let twice = [named(given), named(given)].concat();
+        let found = parts(&twice, &Held::default()).unwrap();
+        let words: Vec<String> = found.words.into_iter().map(|w| w.word).collect();
+        assert_eq!((words, found.asked), (named(answered), given), "{given}");
     }
 }

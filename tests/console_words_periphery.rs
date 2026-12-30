@@ -136,6 +136,7 @@ fn the_built_dash_answers_the_parts_the_command_names_under_each_word() {
     let typed = format!("%20{}%20%20parse%20", words.join("%20").replace(':', "%3A"));
     let answer = json_at(&served, &format!("{WORDS}{typed}"));
     assert_eq!(answer["withheld"], Value::Null);
+    assert_eq!(answer["asked"], cases.len());
     let answered = answer["words"].as_array().unwrap();
     let section = command_section(root, &words);
     assert_eq!(answered.len(), cases.len(), "{answer}");
@@ -263,7 +264,7 @@ fn the_built_dash_says_why_it_names_no_part() {
     assert_eq!(status, "HTTP/1.1 200 OK");
     assert_eq!(
         serde_json::from_str::<Value>(&body).unwrap(),
-        json!({"withheld": withheld, "words": [
+        json!({"withheld": withheld, "asked": 1, "words": [
             {"word": "parse_config", "parts": [], "reached": 0, "nearest": [], "tests_hidden": 0},
         ]})
     );
@@ -287,6 +288,7 @@ fn the_words_route_reads_the_parts_alone() {
             assert_eq!(asked, words);
             Ok(Parts {
                 words: vec![],
+                asked: 0,
                 withheld: None,
             })
         });
@@ -294,7 +296,7 @@ fn the_words_route_reads_the_parts_alone() {
         assert_eq!(headers.lines().next(), Some("HTTP/1.1 200 OK"), "{text}");
         assert_eq!(
             serde_json::from_slice::<Value>(body).unwrap(),
-            json!({"words": [], "withheld": null}),
+            json!({"words": [], "asked": 0, "withheld": null}),
             "{text}"
         );
     }
@@ -324,7 +326,7 @@ fn over_the_palette(drive: &str) -> String {
         const part = function(id, name, kind, at){{ return {{ id: id, name: name, kind: kind, at: at }}; }};
         const word = function(word, parts, more){{ return Object.assign(
           {{ word: word, parts: parts, reached: parts.length, nearest: [], tests_hidden: 0 }}, more); }};
-        const found = function(words, withheld){{ return {{ words: words, withheld: withheld || null }}; }};
+        const found = function(words, withheld){{ return {{ words: words, asked: words.length, withheld: withheld || null }}; }};
         await settle();
         {drive}"##
     )
@@ -368,7 +370,7 @@ fn the_palette_lists_the_parts_under_each_word_it_is_typed() {
 }
 
 /// WHAT STANDS UNDER THE WORDS for each kind of answer: a part whose place is not on record, two
-/// tests, what is withheld, and a request that failed or never came back, each said in its own place
+/// tests, what is withheld, how many words of how many were looked up, and a request that failed or never came back, each said in its own place
 /// with the commands standing; and text of the graph that holds markup shows as text.
 #[test]
 fn the_palette_says_what_it_cannot_list_and_why() {
@@ -383,6 +385,8 @@ fn the_palette_says_what_it_cannot_list_and_why() {
           ["what is withheld", [true, found([word("Plan", [], { nearest: ["<u>near</u>"] })], "describes c1; /w cannot be compared; 3 withheld")],
             ["Some of the code is withheld and not shown: the graph describes c1; /w cannot be compared; 3 withheld",
              "Plan", "Nothing fits Plan. Nearest names: <u>near</u>"]],
+          ["more words than are looked up", [true, Object.assign(found([word("Plan", [])]), { asked: 13 })],
+            ["1 of 13 words looked up; type fewer to see the rest", "Plan", "Nothing fits Plan, and no name is near it"]],
           ["a failed read", [false, "no graph has been built at <b>/w</b>"],
             ["The parts of the code cannot be listed: no graph has been built at <b>/w</b>"]],
           ["a dash that is gone", ["lost", "Failed to fetch"], ["The parts of the code cannot be listed: Failed to fetch"]],

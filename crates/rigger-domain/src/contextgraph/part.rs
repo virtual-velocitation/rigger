@@ -306,8 +306,8 @@ mod tests {
     use crate::composed::tests::{honest, Grouped, LangMarked, Lines};
     use crate::composed::{Composed, DocReader, Indexed};
     use crate::contextgraph::{
-        Graph, KIND_DECISION, KIND_DESIGN_DOC, KIND_FINDING, KIND_LESSON, REL_ABOUT, REL_GOVERNS,
-        REL_SPECIFIES, TIER_EXTRACTED,
+        Graph, KIND_DECISION, KIND_DESIGN_DOC, KIND_FINDING, KIND_LESSON, KIND_RATIONALE,
+        REL_ABOUT, REL_GOVERNS, REL_SPECIFIES, TIER_EXTRACTED,
     };
     use crate::resolve::tests::{call, code, def, qualified_call, stamp, tagged};
     use crate::test_support::{edge, plain};
@@ -320,8 +320,9 @@ mod tests {
     /// `src/a.rs::tests::checks` calls `run` twice and the test helper `made`; `tests/it.rs` calls
     /// `run` from a test and outside every definition, and its test names `Canvas` on line 10 and
     /// twice on line 3, and calls a `draw`; beside it stand a documented helper, one that is not and
-    /// a constant, none of them marked as a test. The document `docs/d.md` cites `runner.rs:9`, which
-    /// nothing else names.
+    /// a constant, none of them marked as a test. The test `src/a.rs::alone` stands outside
+    /// `tests`. The document `docs/d.md` cites `runner.rs:9`, which nothing else names, and has a
+    /// section; a remark stands in `page.html`, a file nothing else is read of.
     fn files() -> Vec<FileFacts> {
         let documented = |span: (u32, u32), d: Def| Def {
             doc: Some(span),
@@ -342,6 +343,7 @@ mod tests {
                         def("tests::checks", "function", 22, Some(2), true),
                     ),
                     def("tests::made", "function", 30, Some(2), true),
+                    def("alone", "function", 40, None, true),
                 ],
                 vec![
                     call("helper", Some(0), 5, false),
@@ -410,11 +412,23 @@ mod tests {
             path: "docs/d.md".into(),
             lang: "markdown".into(),
             half: Half::Design,
-            doc_concepts: vec![DocConcept {
-                kind: KIND_DESIGN_DOC.into(),
-                id: "docs/d.md".into(),
-                title: "D".into(),
-            }],
+            doc_concepts: vec![
+                DocConcept {
+                    kind: KIND_DESIGN_DOC.into(),
+                    id: "docs/d.md".into(),
+                    title: "D".into(),
+                },
+                DocConcept {
+                    kind: KIND_DESIGN_DOC.into(),
+                    id: "docs/d.md#why".into(),
+                    title: "Why".into(),
+                },
+                DocConcept {
+                    kind: KIND_RATIONALE.into(),
+                    id: "page.html#L7".into(),
+                    title: "Remark".into(),
+                },
+            ],
             doc_links: vec![DocLink {
                 from: "docs/d.md".into(),
                 rel: REL_SPECIFIES.into(),
@@ -566,6 +580,7 @@ mod tests {
             kind: "function".into(),
             test: false,
             file: Some("src/a.rs".into()),
+            file_opens: true,
             line: Some(4),
             group: Some("the runners".into()),
             concepts: list(vec![ConceptRef {
@@ -857,6 +872,7 @@ mod tests {
             list(vec![
                 part_ref("src/a.rs::helper", "function", false),
                 part_ref("src/a.rs::run", "function", false),
+                part_ref("src/a.rs::alone", "function", true),
                 part_ref("src/a.rs::tests", "module", true),
                 part_ref("src/a.rs::tests::checks", "function", true),
                 part_ref("src/a.rs::tests::made", "function", true),
@@ -888,6 +904,7 @@ mod tests {
             kind: kind.into(),
             test: false,
             file: None,
+            file_opens: false,
             line: None,
             group: None,
             concepts: list(vec![]),
@@ -923,6 +940,33 @@ mod tests {
         );
     }
 
+    /// The file a part is defined in opens where the graph holds it as a part, and does not where it
+    /// holds nothing of it but the part; a file is not said to open from itself.
+    #[test]
+    fn a_part_says_whether_the_file_it_is_defined_in_opens() {
+        // (the part, its file, whether that opens)
+        for (id, file, opens) in [
+            ("src/a.rs::run", "src/a.rs", true),
+            ("docs/d.md#why", "docs/d.md", true),
+            ("page.html#L7", "page.html", false),
+            ("src/a.rs", "src/a.rs", false),
+        ] {
+            let part = opened(id);
+            assert_eq!(
+                (part.file.as_deref(), part.file_opens),
+                (Some(file), opens),
+                "{id}"
+            );
+            if file != id {
+                let holds = matches!(
+                    read(&tree(files()), Compared::Overlaid(0), file),
+                    Found::Part(_)
+                );
+                assert_eq!(holds, opens, "{file}: its own address agrees");
+            }
+        }
+    }
+
     /// An id the graph holds nothing for, one only a record or a document cites, a placeholder a use
     /// lands on, a group of the code and an empty id name no part; a part whose code is withheld is held, and is answered with the
     /// label's own reason and nothing else, which an id the graph does not hold never is.
@@ -951,7 +995,7 @@ mod tests {
             (
                 "src/a.rs",
                 Found::Withheld {
-                    why: "describes t; W cannot be compared; 6 withheld".into(),
+                    why: "describes t; W cannot be compared; 7 withheld".into(),
                 },
             ),
             ("src/a.rs::Nope", Found::Nothing),

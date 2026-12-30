@@ -228,7 +228,7 @@ fn the_knowledge_view_draws_the_groups_and_the_links_between_them() {
         r#"
         const A = { key: "community/1/0", name: "<b>run</b>" }, B = { key: "community/1/1", name: "help" };
         const group = function(of, parts, tests){ return Object.assign({ parts: parts, tests: tests }, of); };
-        const MEANS = "Each group is code that is closely linked together. It has the name of a part with many links in it, which does not say what the group is for.";
+        const MEANS = "Each group is code that is closely linked together. It has the name of a part or a file with many links in it. The group is not that part or file, and the name does not say what the group is for.";
         const LINKS = "Links between groups", COUNTED = "Every link from a part of one group to a part of the other counts, whatever its kind.";
         const HEAD = [["Group"], ["Parts"]], PAIRS = [[["Group"], ["Group"], ["Links"]]];
         // (what is drawn, the answer, what stands in the place of the groups, what is said of the tests)
@@ -282,7 +282,7 @@ fn the_owner_reads_the_code_by_files_by_code_or_by_concept_and_shows_the_tests()
         for (const [id, lens, means] of [
           ["groupsByFiles", "files", "Each group is one file."],
           ["groupsByConcepts", "concepts", "Each group is documents that are linked together, with the code they name. It has the name of the document with the most links in it."],
-          ["groupsByCode", "code", "Each group is code that is closely linked together. It has the name of a part with many links in it, which does not say what the group is for."],
+          ["groupsByCode", "code", "Each group is code that is closely linked together. It has the name of a part or a file with many links in it. The group is not that part or file, and the name does not say what the group is for."],
         ]) {
           press(id); await settle();
           same([pressed(), shown(), said()[0]], [[id], READING, ""], id);

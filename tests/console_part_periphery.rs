@@ -155,6 +155,7 @@ fn the_built_dash_answers_a_part_by_its_id() {
         "kind": "function",
         "test": false,
         "file": "src/lib.rs",
+        "file_opens": true,
         "line": 6,
         "concepts": list(&[]),
         "comment": {
@@ -612,6 +613,7 @@ fn a_function() -> Part {
         kind: "function".to_string(),
         test: false,
         file: Some("src/a.rs".to_string()),
+        file_opens: true,
         line: Some(4),
         group: None,
         concepts: list(vec![]),
@@ -715,6 +717,7 @@ fn a_person_reads_all_the_graph_gives_of_a_part() {
         name: "src/a.rs".to_string(),
         kind: "file".to_string(),
         file: Some("src/a.rs::run".to_string()),
+        file_opens: false,
         line: None,
         records: records(1, 1),
         file_records: None,
@@ -730,6 +733,7 @@ fn a_person_reads_all_the_graph_gives_of_a_part() {
         name: "running".to_string(),
         kind: "concept".to_string(),
         file: None,
+        file_opens: false,
         line: None,
         file_records: None,
         uses: None,
@@ -956,6 +960,7 @@ fn a_part_opens_at_the_address_of_its_id_whatever_the_id_holds() {
             hub_above: None,
         }),
         file: None,
+        file_opens: false,
         ..a_function()
     };
     let drive = over_a_part(&format!(
@@ -1057,6 +1062,33 @@ fn a_part_shows_the_present_and_leads_on_and_back_at_the_moment_the_slider_shows
         page = json!(Found::Part(Box::new(page))),
     ));
     let claim = "a part shows the present and leads on and back";
+    drive_page("#/map", "UTC", true, &drive, claim);
+}
+
+/// WHERE A PART IS DEFINED leads to the file's page where the graph holds the file as a part, and is
+/// the file's name alone where it does not, so no link leads to an address that names no part.
+#[test]
+fn a_file_the_graph_holds_no_part_for_leads_nowhere() {
+    let defined = |opens: bool| {
+        json!(Found::Part(Box::new(Part {
+            file_opens: opens,
+            ..a_function()
+        })))
+    };
+    let drive = over_a_part(&format!(
+        r##"
+        // (the part, the links of its page)
+        const cases = [[{opens}, [["src/a.rs", "#/map/src/a.rs"]]], [{closed}, []]];
+        await settle();
+        for (const [part, leads] of cases) {{
+          location.hash = "#/map/" + leads.length; await settle(); await answer(true, part);
+          same([shown()[1][1], links()], [["Defined in", "src/a.rs, line 4"], leads], "a file that opens: " + leads.length);
+        }}
+        "##,
+        opens = defined(true),
+        closed = defined(false),
+    ));
+    let claim = "a file the graph holds no part for leads nowhere";
     drive_page("#/map", "UTC", true, &drive, claim);
 }
 
