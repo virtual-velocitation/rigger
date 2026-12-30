@@ -24,7 +24,7 @@
 //!     on every path, is refused with `405`. The conductor stays the sole mutation
 //!     authority - control goes through the CLI, never the dash.
 
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::io::{self, BufRead, BufReader, Read, Write};
 use std::net::{SocketAddr, TcpListener, TcpStream};
 use std::path::Path;
@@ -67,13 +67,13 @@ pub use crate::contextgraph::query::{
 };
 use crate::eventstore::{Event, Position};
 use crate::progress::{self, AgentActivity};
-use crate::sidecar::{self, Remembered, ReplacedBy, Sidecar};
+use crate::sidecar::{self, Recorder, Remembered, ReplacedBy, Sidecar};
 use crate::{blocker, ledger, metrics, run, spawn};
 use rigger_domain::code_graph::LANG_ATTR;
 use rigger_domain::code_view::{Compared, Tests};
 use rigger_domain::composed::Label;
 use rigger_domain::config::Workflow;
-use rigger_domain::contextgraph::part::Found;
+use rigger_domain::contextgraph::part::{Found, Standing};
 use rigger_domain::obligations::{self, Obligation};
 use rigger_domain::questions;
 use rigger_domain::run::list::{runs_of, Archive, Count, SetOut};
@@ -138,9 +138,12 @@ const CONSOLE_MAP: &str = include_str!("console/map.html");
 /// place.
 const CONSOLE_PART: &str = include_str!("console/part.html");
 
-/// The project's memory (spec 304), put last inside the Knowledge view's section, after
-/// [`CONSOLE_PART`].
+/// The project's memory (spec 304), put inside the Knowledge view's section after [`CONSOLE_PART`].
 const CONSOLE_MEMORY: &str = include_str!("console/memory.html");
+
+/// A record of that memory on its own page (spec 304), put last inside the Knowledge view's section,
+/// after [`CONSOLE_MEMORY`].
+const CONSOLE_RECORD: &str = include_str!("console/record.html");
 
 /// The opening tag of the Knowledge view's section, in its own file.
 const CONSOLE_MAP_OPENING: &str = "<section class=\"view\" data-view=\"map\" hidden>";
@@ -1793,6 +1796,111 @@ impl MemoryRowView {
             mark,
         }
     }
+}
+
+/// The `/api/console/memory/record` body (spec 304): every record of the memory whose id is `id`, the
+/// newest first, none where no record carries it.
+#[derive(Debug, Serialize)]
+pub struct RecordView {
+    pub id: String,
+    pub records: Vec<RecordedView>,
+}
+
+/// One record as its own page shows it: what a list says of it, who recorded it, the steps to its
+/// latest replacement and the other decisions that replaced it ([`sidecar::Replacements`]), what it
+/// replaced, `null` where it says it replaced nothing, and the places it names.
+#[derive(Debug, Serialize)]
+pub struct RecordedView {
+    #[serde(flatten)]
+    pub row: MemoryRowView,
+    #[serde(flatten)]
+    pub recorder: Recorder,
+    pub steps: Vec<RecordRefView>,
+    pub others: Vec<RecordRefView>,
+    pub replaces: Option<RecordRefView>,
+    pub places: Vec<PlaceView>,
+}
+
+/// Another record, by its id, and whether the memory holds one of that id.
+#[derive(Debug, Serialize)]
+pub struct RecordRefView {
+    pub id: String,
+    pub listed: bool,
+}
+
+/// A place a record names: as it writes it, the id that names ([`referenced_id`]), and where that
+/// stands in the code, `null` for the id of a record of the memory.
+#[derive(Debug, Serialize)]
+pub struct PlaceView {
+    pub named: String,
+    pub id: String,
+    pub code: Option<Standing>,
+}
+
+impl RecordView {
+    /// The records of `memory` whose id is `id`. `places` says where each place of the ids it is handed
+    /// stands in the code, or why none can be told, and is asked once for all the places these records
+    /// name that are no record's id, and not at all where there is none.
+    pub fn of(
+        memory: &Sidecar,
+        id: &str,
+        places: impl FnOnce(&[String]) -> Result<Vec<Standing>, String>,
+    ) -> Self {
+        let all = memory.memory();
+        let held: HashSet<String> = all.iter().map(|r| r.peer.id.clone()).collect();
+        let records: Vec<Remembered> = all.into_iter().filter(|r| r.peer.id == id).collect();
+        let mut asked: Vec<String> = Vec::new();
+        for place in records.iter().flat_map(places_of) {
+            let place = referenced_id(place);
+            if !held.contains(place) && !asked.iter().any(|asked| asked == place) {
+                asked.push(place.to_string());
+            }
+        }
+        let stand = match asked.is_empty() {
+            true => Ok(Vec::new()),
+            false => places(&asked),
+        };
+        let stand = stand.unwrap_or_else(|why| vec![Standing::Untold { why }; asked.len()]);
+        let stand: HashMap<String, Standing> = asked.into_iter().zip(stand).collect();
+        let refer = |id: String| RecordRefView {
+            listed: held.contains(&id),
+            id,
+        };
+        let recorded = |record: Remembered<'_>| {
+            let replaced = memory.replacements(&record);
+            let place = |named: &str| {
+                let id = referenced_id(named);
+                PlaceView {
+                    named: named.to_string(),
+                    id: id.to_string(),
+                    code: stand.get(id).cloned(),
+                }
+            };
+            RecordedView {
+                recorder: record.recorder(),
+                steps: replaced.steps.into_iter().map(refer).collect(),
+                others: replaced.others.into_iter().map(refer).collect(),
+                replaces: record.replaces.clone().map(refer),
+                places: places_of(&record).into_iter().map(place).collect(),
+                row: MemoryRowView::of(record),
+            }
+        };
+        RecordView {
+            id: id.to_string(),
+            records: records.into_iter().map(recorded).collect(),
+        }
+    }
+}
+
+/// The places `record` names, as it writes them, each once, a blank one left out.
+fn places_of<'r>(record: &'r Remembered<'_>) -> Vec<&'r str> {
+    let mut places: Vec<&str> = Vec::new();
+    for place in record.places.iter().filter(|p| !p.trim().is_empty()) {
+        if !places.contains(&place.as_str()) {
+            places.push(place);
+        }
+    }
+    places
 }
 
 // ---------------------------------------------------------------------------
@@ -3485,15 +3593,16 @@ pub fn live_page() -> String {
 }
 
 /// The Mission Control page as one document (spec 94 criterion 1, spec 300): [`CONSOLE_PAGE`]
-/// with each of [`CONSOLE_VIEWS`] in its place, and [`CONSOLE_SYSTEM_LINE`], [`CONSOLE_PART`] and
-/// [`CONSOLE_MEMORY`] inside the Knowledge view. All of it is embedded at compile time, and unlike [`live_page`] it
+/// with each of [`CONSOLE_VIEWS`] in its place, and [`CONSOLE_SYSTEM_LINE`], [`CONSOLE_PART`],
+/// [`CONSOLE_MEMORY`] and [`CONSOLE_RECORD`] inside the Knowledge view. All of it is embedded at compile time, and unlike [`live_page`] it
 /// carries no state.
 pub fn console_page() -> String {
     let opening = CONSOLE_MAP_OPENING;
     let end = "</section>";
+    let last = format!("{CONSOLE_PART}{CONSOLE_MEMORY}{CONSOLE_RECORD}{end}");
     let map = CONSOLE_MAP
         .replacen(opening, &format!("{opening}{CONSOLE_SYSTEM_LINE}"), 1)
-        .replacen(end, &format!("{CONSOLE_PART}{CONSOLE_MEMORY}{end}"), 1);
+        .replacen(end, &last, 1);
     let views = CONSOLE_VIEWS.concat().replacen(CONSOLE_MAP, &map, 1);
     CONSOLE_PAGE.replace(CONSOLE_VIEWS_PLACEHOLDER, &views)
 }
@@ -4363,7 +4472,9 @@ fn report_error(
 /// whose id it is handed (spec 303), as its graph stands now, consulted ONLY on a
 /// `/api/console/part` request. `memory_provider` reads that project's decisions, lessons and findings
 /// as `rigger peers` reads them in its folder (spec 304), consulted ONLY on a `/api/console/memory`
-/// request.
+/// request and on one for the records of an id (`/api/console/memory/record`). `places_provider` says
+/// where each of the ids it is handed stands in that project's code as it is now (spec 304), or why
+/// none can be told, consulted ONLY on that second request.
 ///
 /// `run_branch` answers a run's branch from the repository root its inputs were read at
 /// ([`DashInputs`]' last element) and its events (the first). A route that reads the branch -
@@ -4371,7 +4482,7 @@ fn report_error(
 /// own one `provider` call, never a second resolve of the attach, which could answer another root
 /// or none. No route that reads the branch is handed `""` for it.
 #[allow(clippy::too_many_arguments)]
-pub fn serve_on<F, S, M, G, R, H, L, O, P, W, D, K, E, I, C, B>(
+pub fn serve_on<F, S, M, G, R, H, L, O, P, W, D, K, E, A, I, C, B>(
     listener: TcpListener,
     provider: F,
     state_graph_provider: S,
@@ -4386,6 +4497,7 @@ pub fn serve_on<F, S, M, G, R, H, L, O, P, W, D, K, E, I, C, B>(
     words_provider: D,
     part_provider: K,
     memory_provider: E,
+    places_provider: A,
     configured_max_retries: u32,
     run_branch: B,
     base: &str,
@@ -4404,6 +4516,7 @@ where
     D: Fn(&[String]) -> Result<Parts, String>,
     K: Fn(&str) -> Result<Found, String>,
     E: Fn() -> Result<Sidecar, String>,
+    A: Fn(&[String]) -> Result<Vec<Standing>, String>,
     I: Fn(Option<&str>, &[String], Direction, i64, &str, Tests) -> C,
     C: Into<CallsRead>,
     B: Fn(Option<&str>, &[Event]) -> String,
@@ -4431,6 +4544,7 @@ where
                     &words_provider,
                     &part_provider,
                     &memory_provider,
+                    &places_provider,
                     configured_max_retries,
                     &run_branch,
                     base,
@@ -4481,17 +4595,18 @@ fn is_loopback_host(value: &str) -> bool {
 /// `/api/console/run` and the paths under it from `run_provider` alone,
 /// `/api/console/workflow` from `workflow_provider` alone, `/api/console/words` from
 /// `words_provider` alone, `/api/console/part` from `part_provider` alone, `/api/console/memory` from
-/// `memory_provider` alone, and `/api/console/groups` from `graph_provider` alone, before `provider` is
+/// `memory_provider` alone, `/api/console/memory/record` from that and `places_provider` alone, and
+/// `/api/console/groups` from `graph_provider` alone, before `provider` is
 /// consulted: the lists of the dash's own project's runs and of what is owed across them, one of those
 /// runs, that project's workflow, the parts of its code that words name, one part of its code, its
-/// memory, and its code as groups, whatever instance the request names.
+/// memory, the records of one id in it, and its code as groups, whatever instance the request names.
 ///
 /// `run_branch` is called once, for `/api/state`, over the root and the run events the one
 /// `provider` call answered ([`serve_on`]). That route, and any later one acting on the branch,
 /// never resolves the attach again for it and is never handed `""`, which the other arms that
 /// hand a branch hand, to routes that read none.
 #[allow(clippy::too_many_arguments)]
-fn handle_conn<F, S, M, G, R, H, L, O, P, W, D, K, E, I, C, B>(
+fn handle_conn<F, S, M, G, R, H, L, O, P, W, D, K, E, A, I, C, B>(
     stream: TcpStream,
     provider: &Arc<F>,
     state_graph_provider: &S,
@@ -4506,6 +4621,7 @@ fn handle_conn<F, S, M, G, R, H, L, O, P, W, D, K, E, I, C, B>(
     words_provider: &D,
     part_provider: &K,
     memory_provider: &E,
+    places_provider: &A,
     configured_max_retries: u32,
     run_branch: B,
     base: &str,
@@ -4524,6 +4640,7 @@ where
     D: Fn(&[String]) -> Result<Parts, String>,
     K: Fn(&str) -> Result<Found, String>,
     E: Fn() -> Result<Sidecar, String>,
+    A: Fn(&[String]) -> Result<Vec<Standing>, String>,
     I: Fn(Option<&str>, &[String], Direction, i64, &str, Tests) -> C,
     C: Into<CallsRead>,
     B: Fn(Option<&str>, &[Event]) -> String,
@@ -4671,6 +4788,11 @@ where
                 Response::json_or_why(part_provider(&id.unwrap_or_default()))
             } else if method == "GET" && path == "/api/console/memory" {
                 Response::listed(memory_provider().map(|memory| MemoryView::of(&memory)))
+            } else if method == "GET" && path == "/api/console/memory/record" {
+                let id = query_param(&target, "id").map(percent_decode);
+                let id = id.unwrap_or_default();
+                let read = memory_provider();
+                Response::listed(read.map(|memory| RecordView::of(&memory, &id, places_provider)))
             } else if method == "GET" && path == "/api/console/words" {
                 let text = query_param(&target, "text").map(percent_decode);
                 let words: Vec<String> = (text.unwrap_or_default().split_whitespace())

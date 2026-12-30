@@ -210,21 +210,25 @@ fn verdict_scope(e: &Event) -> Option<&str> {
 }
 
 /// Who made the record `e` of a type an agent or a person may write: the agent its stamps name
-/// ([`stamped_by`]), else `by`, the name its body gives. One with none of these is rigger's own only
-/// where it is the entry of what a session was told or carries what rigger's own writers alone stamp: a
-/// replay key ([`META_REPLAY_KEY`]), the mark of a record made with none ([`META_RIGGERS_OWN`]), or,
-/// from before every record of a run said whose it is ([`clone_of`]), the run id ([`META_RUN_ID`]).
+/// ([`stamped_by`]), else `by`, the name its body gives, else rigger where it is rigger's own
+/// ([`riggers_own`]), as the entry of what a session was told always is.
 fn author<'a>(e: &'a Event, by: Option<&'a str>) -> Option<&'a str> {
     if is_a_telling(e) {
         return Some(RIGGER);
     }
-    stamped_by(e).or(by).or_else(|| {
-        let carries = |key| e.meta.contains_key(key);
-        let riggers = carries(META_REPLAY_KEY)
-            || carries(META_RIGGERS_OWN)
-            || (carries(META_RUN_ID) && clone_of(e).is_none());
-        riggers.then_some(RIGGER)
-    })
+    stamped_by(e).or(by).or_else(|| riggers_own(e))
+}
+
+/// Rigger, as who recorded `e`, a record that names nobody, where it carries what rigger's own writers
+/// alone stamp: a replay key ([`META_REPLAY_KEY`]), the mark of a record made with none
+/// ([`META_RIGGERS_OWN`]), or, from before every record of a run said whose it is ([`clone_of`]), the
+/// run id ([`META_RUN_ID`]).
+pub fn riggers_own(e: &Event) -> Option<&'static str> {
+    let carries = |key| e.meta.contains_key(key);
+    let riggers = carries(META_REPLAY_KEY)
+        || carries(META_RIGGERS_OWN)
+        || (carries(META_RUN_ID) && clone_of(e).is_none());
+    riggers.then_some(RIGGER)
 }
 
 /// The text `body` holds under `name`, `None` when it is empty or no text.

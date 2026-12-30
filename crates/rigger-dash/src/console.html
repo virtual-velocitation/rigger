@@ -13,8 +13,8 @@
    views are not in this file (spec 300): each is a file of its own beside it,
    `console/<data-view>.html`, holding that view's style, markup and script, and the
    page is served as one document with the seven in their place, an open part of the code
-   (`console/part.html`) and the project's memory (`console/memory.html`) inside the
-   Knowledge view. What a view may use of
+   (`console/part.html`), the project's memory (`console/memory.html`) and an open record
+   of it (`console/record.html`) inside the Knowledge view. What a view may use of
    this file is the `page` its script is handed (`pageFor`, below) and the styles here:
    the colour variables, `.mono`, `.ui`, `.hint`, the `.runs` table and the `.records`
    one. Until a run is
@@ -617,6 +617,9 @@ __CONSOLE_VIEWS__    <aside class="dock" id="dock" aria-label="What needs you no
       cell: cell,
       // Records of the project's memory as such a table (recordsTable, below).
       recordsTable: recordsTable,
+      // Why one of them is historical, and the run one is of (markOf and runOf, below).
+      markOf: markOf,
+      runOf: runOf,
       // `words` stand in the place of a list, or with "" the list shows (sayInPlaceOf, below).
       sayInPlaceOf: sayInPlaceOf,
       // An element holding `text` from the record as text, never as markup.
@@ -719,7 +722,8 @@ __CONSOLE_VIEWS__    <aside class="dock" id="dock" aria-label="What needs you no
     return drawn;
   }
 
-  // Why a record is historical, as `rigger peers` says it.
+  // Why a record is historical, as `rigger peers` says it. `lead` makes an element the link to the
+  // record of an id.
   function markOf(mark, lead) {
     var drawn = textEl("div", "hint", "");
     drawn.appendChild(textEl("span", "", "Historical: "));

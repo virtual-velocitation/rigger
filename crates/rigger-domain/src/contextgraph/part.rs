@@ -10,7 +10,9 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use serde::Serialize;
 
-use super::query::{card, concept_label, is_part, is_test, member_set, memory_rail, split_id};
+use super::query::{
+    card, concept_label, file_of, is_part, is_test, member_set, memory_rail, split_id,
+};
 use super::query::{ConceptRef, GOD_NODE_DEGREE_THRESHOLD};
 use super::{entity_site, ContextGraph, Error, Graph, Referrer, Tie, Use};
 use super::{KIND_CODE_ENTITY, KIND_CONCEPT, KIND_FILE};
@@ -198,6 +200,58 @@ pub fn part(graph: &dyn ContextGraph, id: &str) -> Result<Found, Error> {
         tests: (definition && !test).then(|| test_refs(&referrers)),
         holds: (is_file || node.kind == KIND_CONCEPT).then(|| holds(&near, id)),
     })))
+}
+
+/// Where a place a record names stands in the code as it is today (spec 304).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[serde(tag = "stands", rename_all = "kebab-case")]
+pub enum Standing {
+    /// The graph holds it as a part, which its id opens.
+    Part,
+    /// The project's folder holds it, or holds the file it is in and the graph nothing of that file.
+    Unmapped,
+    Gone,
+    /// It cannot be told, for the reason `why`.
+    Untold {
+        why: String,
+    },
+}
+
+/// Where each of `ids` stands in the code `graph` describes; `in_project` says whether the project's
+/// folder holds a path. While the graph withholds its code only a part it still answers can be told.
+pub fn standings(
+    graph: &dyn ContextGraph,
+    ids: &[String],
+    in_project: impl Fn(&str) -> bool,
+) -> Result<Vec<Standing>, Error> {
+    let parts_of = |ids: &[String]| -> Result<BTreeSet<String>, Error> {
+        let near = graph.subgraph(ids, 0)?;
+        let parts = near.nodes.into_iter().filter(is_part);
+        Ok(parts.map(|n| n.id).collect())
+    };
+    let parts = parts_of(ids)?;
+    let label = graph.stamp_label();
+    let file = |id: &str| file_of(id).unwrap_or(id).to_string();
+    let files = match label.compared.withholds_code() {
+        true => BTreeSet::new(),
+        false => parts_of(&ids.iter().map(|id| file(id)).collect::<Vec<_>>())?,
+    };
+    let standing = |id: &String| {
+        if parts.contains(id) {
+            return Standing::Part;
+        }
+        if label.compared.withholds_code() {
+            return Standing::Untold {
+                why: label.to_string(),
+            };
+        }
+        let file = file(id);
+        match in_project(id) || (!files.contains(&file) && in_project(&file)) {
+            true => Standing::Unmapped,
+            false => Standing::Gone,
+        }
+    };
+    Ok(ids.iter().map(standing).collect())
 }
 
 impl Records {

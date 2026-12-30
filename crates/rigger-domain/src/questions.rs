@@ -1668,7 +1668,7 @@ fn by(event: &Event, payload: &Value) -> String {
 
 /// The agent the stamps of `event` name as its writer: the actor stamped on it, else the role of its
 /// spawn ([`stamp`]).
-pub(crate) fn stamped_by(event: &Event) -> Option<&str> {
+pub fn stamped_by(event: &Event) -> Option<&str> {
     let actor = event.meta.get(META_ACTOR).map(String::as_str);
     actor
         .filter(|actor| !actor.is_empty())

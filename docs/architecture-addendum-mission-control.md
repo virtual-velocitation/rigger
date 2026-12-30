@@ -348,6 +348,16 @@ never perceptibly late. A frame of the map at full extent stays under 8 ms of co
                                                it was recorded and its run, and how many it marks
                                                HISTORICAL, or why they could not be read. Asked for
                                                only while the Knowledge view shows the memory
+   GET /api/console/memory/record?id=   --->  every record of that memory with that id, newest
+                                               first, each whole: who recorded it, why it is
+                                               HISTORICAL, the steps to its latest replacement and
+                                               the other decisions that replaced it, what it
+                                               replaced, and each place it names with where that
+                                               stands in the code now: another record, a part the
+                                               graph holds, a file or folder it holds none for,
+                                               gone, or why it cannot be told; or why the records
+                                               could not be read. Asked for only while the
+                                               Knowledge view shows that record
    GET /api/console/transcript?spawn=   --->  the spawn's recorded turns (paged by index)
    GET /api/graph?payload=map           --->  the whole graph for the map (entities, kinds,
                                                files, typed edges, communities, concepts,

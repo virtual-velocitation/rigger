@@ -1,7 +1,7 @@
 use super::*;
 use rigger_domain::code_view::{Tests, ViewFilter};
 use rigger_domain::composed::{Label, WholeMemo};
-use rigger_domain::contextgraph::part::{part, Found};
+use rigger_domain::contextgraph::part::{part, standings, Found, Standing};
 use rigger_domain::run::list::read_runs;
 use rigger_domain::run::opened::{find_run, OpenedRun, RunPlace};
 use rigger_process::host::clone_is_gone;
@@ -244,6 +244,14 @@ pub(crate) fn cmd_dash(args: &[String]) -> Res {
         move |id: &str| dash_read_part(&graph_db, &identity, id)
     };
 
+    // Where the places a record of that project's memory names stand in its code (spec 304), read
+    // near them only when the console opens the record.
+    let places_provider = {
+        let (graph_db, identity) = (graph_db.clone(), identity.clone());
+        let root = loc.repo_root();
+        move |ids: &[String]| dash_read_places(&graph_db, &identity, Path::new(&root), ids)
+    };
+
     // The decisions and findings around the run's own that `/api/state` (and the export) draws,
     // from the selected instance's store; no other path or poll reads them.
     let state_graph_provider = {
@@ -478,6 +486,7 @@ pub(crate) fn cmd_dash(args: &[String]) -> Res {
                         words_provider,
                         part_provider,
                         memory_provider,
+                        places_provider,
                         max_retries,
                         run_branch_at,
                         &release_base,
@@ -817,6 +826,28 @@ fn dash_read_part(graph_db: &str, identity: &str, id: &str) -> Result<Found, Str
     dash_open(graph_db, identity, |graph| {
         contextgraph::answered(graph, ViewFilter { tests }, |graph| part(graph, id))
             .map_err(|e| format!("the graph cannot be read: {}", e.0))
+    })
+}
+
+/// Where each of `ids`, places a record names, stands in the code the graph at `graph_db` describes, or
+/// why that cannot be told ([`standings`]). `root` is the project's folder; a place outside it is never
+/// looked for on disk ([`rigger::review::normalize_spec_path`]).
+fn dash_read_places(
+    graph_db: &str,
+    identity: &str,
+    root: &Path,
+    ids: &[String],
+) -> Result<Vec<Standing>, String> {
+    let in_project = |place: &str| {
+        rigger::review::normalize_spec_path(root, place)
+            .is_some_and(|place| root.join(place).exists())
+    };
+    let tests = Tests::Include;
+    dash_open(graph_db, identity, |graph| {
+        contextgraph::answered(graph, ViewFilter { tests }, |graph| {
+            standings(graph, ids, in_project)
+        })
+        .map_err(|e| format!("the graph cannot be read: {}", e.0))
     })
 }
 
