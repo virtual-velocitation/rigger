@@ -318,7 +318,9 @@ never perceptibly late. A frame of the map at full extent stays under 8 ms of co
                                                when it was saved; its length is the size of the
                                                file; missing as the run itself is, or why the run
                                                could not be read whole. Made on a thread of its own,
-                                               so the dash answers other requests meanwhile
+                                               so the dash answers other requests meanwhile;
+                                               asked for when the palette's command to save the
+                                               open run is chosen
    GET /api/console/workflow            --->  the workflow the dash's own project declares today:
                                                each stage with its needs and whether it is the one
                                                that fans out, or why it could not be read, asked for
@@ -713,6 +715,13 @@ choosing one goes to its address in the Knowledge view, at the moment the slider
 runs the first command that matches, and with none the first part. The parts are those of the code as
 it stands today whatever moment the slider shows, and the palette says so while it is back. A list cut
 short says how many of how many, and a word nothing fits says so, with the nearest names.
+
+The palette's last command saves the run the Briefing has open as one file. Choosing it asks the
+dash for that file and tells the owner how large it is, what it holds, that nobody has checked it for
+secrets, and that the words of every record are in it as recorded, paths on this machine included.
+Accepting hands over that same file, named for the run and the day; cancelling, by its button or
+`Escape`, or opening another run hands over nothing. With no run open it says a run must be open, and
+in a saved copy that saving needs the dashboard.
 
 ### 7. Guarded actions
 

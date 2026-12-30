@@ -16,7 +16,7 @@
    (`console/part.html`), its records (`console/part-records.html`), the project's memory
    (`console/memory.html`) and an open record of it (`console/record.html`) inside the
    Knowledge view. A run saved as one file (spec 305) is this same page with that run, the
-   core and the faces inside it. What a view may use of
+   core and the faces inside it, and the asking for that file is this file's too. What a view may use of
    this file is the `page` its script is handed (`pageFor`, below) and the styles here:
    the colour variables, `.mono`, `.ui`, `.hint`, the `.runs` table and the `.records`
    one. Until a run is
@@ -185,6 +185,13 @@ footer.scrub{display:grid;grid-template-columns:auto 1fr auto;gap:14px;align-ite
   .palette-list li .at{order:1;flex-basis:100%;text-align:left}
 }
 .palette-empty{padding:14px 16px;color:var(--muted);font-size:13px}
+
+/* ---------- the asking to save a run (spec 305) ---------- */
+.saving{width:min(560px,calc(100% - 32px));padding:18px 20px;color:var(--ink);background:var(--surface);border:1px solid var(--line2);border-radius:12px;box-shadow:var(--shadow)}
+.saving::backdrop{background:rgba(23,35,44,.35)}
+.saving h2{font-family:var(--ui);font-weight:600;font-size:15px;margin:0 0 8px}
+.saving p{margin:0 0 10px;font-size:13.5px;color:var(--ink2);overflow-wrap:anywhere}
+.saving button{margin-right:8px}
 @media (prefers-reduced-motion: reduce){*{animation:none!important;transition:none!important}}
 </style>
 <script>
@@ -256,8 +263,9 @@ __CONSOLE_VIEWS__    <aside class="dock" id="dock" aria-label="What needs you no
 
 <!-- THE PALETTE (spec 94 c4): entries come from the core's own palette_commands op -
      views, every unit's courtroom, every agent, jump to live, replay from start - never
-     a second, page-side command list; and, after them, the parts of the code the typed
-     words name (spec 303), which the server answers as `rigger graph --lookup` does. Opens
+     a second, page-side list of those; after them the one command that is the page's own, to
+     save the run its address opens (spec 305); and, after them all, the parts of the code the
+     typed words name (spec 303), which the server answers as `rigger graph --lookup` does. Opens
      on Ctrl-K/Cmd-K (and the header's [^K] button), filters as typed, Enter runs the
      highlighted entry, Escape closes. -->
 <div class="palette-overlay" id="paletteOverlay" hidden>
@@ -277,6 +285,15 @@ __CONSOLE_VIEWS__    <aside class="dock" id="dock" aria-label="What needs you no
     <ul class="palette-list" id="paletteList" role="listbox"></ul>
   </div>
 </div>
+
+<!-- THE ASKING TO SAVE A RUN (spec 305), drawn once the palette's command opens it. It opens on the
+     button that hands over nothing, as Escape does: the other shows only once there is a file. -->
+<dialog class="saving" id="saveDialog" aria-labelledby="saveTitle">
+  <h2 id="saveTitle">Save the open run as one file</h2>
+  <div id="saveSaid" role="status"></div>
+  <button class="themebtn" id="saveAccept" hidden>Save the file</button>
+  <button class="themebtn" id="saveCancel">Cancel</button>
+</dialog>
 
 <script>
 // THE THEME TOGGLE'S PERSISTENCE (spec 94 criterion 1, the one behavior this shell
@@ -442,6 +459,18 @@ __CONSOLE_VIEWS__    <aside class="dock" id="dock" aria-label="What needs you no
   // How long typing pauses before the parts are asked for: the server answers one request at a time,
   // so one at each key would hold up every view.
   var TYPING_PAUSE_MS = 250;
+
+  // THE ASKING TO SAVE A RUN (spec 305): the `run` it is about, "" with none open, and `asked`, which
+  // counts the askings, so what one was answered with is never taken for another's. `file` is what the
+  // dash made of the run, under the `name` it is handed over by, null while there is none to accept.
+  var SAVING = { run: "", asked: 0, file: null, name: "" };
+
+  // What a saved copy holds, as it is told before one is handed over and in the copy itself.
+  var COPY_HOLDS =
+    "It holds the run's account, its story and its feed with the whole words of every line.";
+
+  // How long a file handed over is kept for the browser, which may read it after the click returns.
+  var HANDED_OVER_MS = 60000;
 
   // WHAT NEEDS A PERSON NOW (spec 302), beside every view and whatever moment the slider is at: the
   // list `rigger status` prints under "needs you", which the core answers fold_reset and fold_push
@@ -1119,6 +1148,7 @@ __CONSOLE_VIEWS__    <aside class="dock" id="dock" aria-label="What needs you no
     var parsed = parseHash();
     if (parsed.view === STATE.view) select(parsed.selection);
     else openView(parsed.view, parsed.selection);
+    if (SAVING.run !== openRun()) document.getElementById("saveDialog").close();
     if (!STATE.loaded) return;
     stopPlaying();
     goToAddress(parsed.at);
@@ -1133,14 +1163,21 @@ __CONSOLE_VIEWS__    <aside class="dock" id="dock" aria-label="What needs you no
     return Promise.reject(Object.assign(new Error("it is not in this copy"), { status: 404 }));
   }
 
-  // The JSON `url` answers. An answer that is no success fails with its words and its status.
-  function askJson(url) {
-    if (COPY) return heldAnswer(url);
+  // The dash's answer to `url`. One that is no success fails with its words and its status.
+  function askDash(url) {
     return fetch(url).then(function (r) {
-      if (r.ok) return r.json();
+      if (r.ok) return r;
       return r.text().then(function (why) {
         throw Object.assign(new Error(why), { status: r.status });
       });
+    });
+  }
+
+  // The JSON `url` answers, which fails as askDash does.
+  function askJson(url) {
+    if (COPY) return heldAnswer(url);
+    return askDash(url).then(function (r) {
+      return r.json();
     });
   }
 
@@ -1390,7 +1427,101 @@ __CONSOLE_VIEWS__    <aside class="dock" id="dock" aria-label="What needs you no
         goTo(STATE.positions[0], false);
         togglePlay();
       }
+    } else if (cmd.kind === "save") {
+      askToSave();
     }
+  }
+
+  // The id of the run the address opens in the Briefing, "" where it opens none. The run the other
+  // views follow is not opened by that.
+  function openRun() {
+    return STATE.view === "brief" ? STATE.selection.join("/") : "";
+  }
+
+  // Ask the owner whether to save the open run: the dash makes its file once, and they are told how
+  // large it is and what is in it before they are handed that very file, or nothing.
+  function askToSave() {
+    var mine = ++SAVING.asked;
+    SAVING.run = openRun();
+    var refused = "";
+    if (COPY) refused = needsDashboard("Saving a run");
+    else if (!SAVING.run) refused = "A run must be open to be saved. The Briefing lists the runs to open.";
+    // Said before the dialog opens, which it does on the first button that shows.
+    saySaving([refused || "The file is being made."], refused ? "Close" : "Cancel");
+    document.getElementById("saveDialog").showModal();
+    if (refused) return;
+    askDash("/api/console/run/file?id=" + encodeURIComponent(SAVING.run))
+      .then(function (r) {
+        return r.blob();
+      })
+      .then(
+        function (file) {
+          if (mine === SAVING.asked) offerFile(file);
+        },
+        function (err) {
+          if (mine !== SAVING.asked) return;
+          saySaving(["The file could not be made: " + err.message], "Close");
+        }
+      );
+  }
+
+  // `lines` are said, each on its own, with nothing to accept, over the button `leave`, which ends the
+  // asking.
+  function saySaving(lines, leave) {
+    SAVING.file = null;
+    var said = document.getElementById("saveSaid");
+    said.replaceChildren.apply(
+      said,
+      lines.map(function (line) {
+        return textEl("p", "", line);
+      })
+    );
+    document.getElementById("saveAccept").hidden = true;
+    document.getElementById("saveCancel").textContent = leave;
+  }
+
+  // Tell the owner of `file`, just made of the run asked about, which they may now accept.
+  function offerFile(file) {
+    saySaving(
+      [
+        "The file of the run " + SAVING.run + " is " + (file.size / 1e6).toFixed(1) + " MB.",
+        COPY_HOLDS,
+        "Know that nobody has checked this for secrets, and that the words of every record are saved" +
+          " as recorded, with nothing masked. Those words can hold paths on this machine.",
+      ],
+      "Cancel"
+    );
+    SAVING.file = file;
+    SAVING.name = fileName(SAVING.run, Date.now());
+    document.getElementById("saveAccept").hidden = false;
+  }
+
+  // The name of the file of the run `id` made at `ms` after the epoch: the run, with a hyphen where it
+  // has what a file name cannot, and the day it is for the reader.
+  function fileName(id, ms) {
+    var at = new Date(ms);
+    var day = [at.getFullYear(), at.getMonth() + 1, at.getDate()].map(function (part) {
+      return String(part).padStart(2, "0");
+    });
+    var run = id.replace(/[\\/:*?"<>|\u0000-\u001f\u007f]+/g, "-");
+    return "rigger-run-" + run + "-" + day.join("-") + ".html";
+  }
+
+  function wireSaving() {
+    var dialog = document.getElementById("saveDialog");
+    document.getElementById("saveCancel").addEventListener("click", function () {
+      dialog.close();
+    });
+    document.getElementById("saveAccept").addEventListener("click", function () {
+      var link = document.createElement("a");
+      link.href = URL.createObjectURL(SAVING.file);
+      link.download = SAVING.name;
+      link.click();
+      setTimeout(function () {
+        URL.revokeObjectURL(link.href);
+      }, HANDED_OVER_MS);
+      dialog.close();
+    });
   }
 
   function runHighlightedPaletteCommand() {
@@ -1414,9 +1545,11 @@ __CONSOLE_VIEWS__    <aside class="dock" id="dock" aria-label="What needs you no
     var args = STATE.live ? {} : { position: STATE.cursor };
     var commands = callOp("palette_commands", args).commands || [];
     // A saved copy has no moments to go to.
-    PALETTE.commands = commands.filter(function (cmd) {
-      return !COPY || cmd.kind === "view";
-    });
+    PALETTE.commands = commands
+      .filter(function (cmd) {
+        return !COPY || cmd.kind === "view";
+      })
+      .concat({ kind: "save", label: "Save the open run" });
     input.value = "";
     filterPalette("");
     overlay.hidden = false;
@@ -1475,6 +1608,7 @@ __CONSOLE_VIEWS__    <aside class="dock" id="dock" aria-label="What needs you no
       play.addEventListener("click", togglePlay);
     }
     document.addEventListener("keydown", function (e) {
+      if (document.getElementById("saveDialog").open) return; // its keys are its own
       // Ctrl-K / Cmd-K opens the palette (Design: "THE PALETTE AND KEYS") - checked
       // BEFORE the input-tag guard below, since a chorded shortcut like this must open
       // the palette regardless of what currently has focus (e.g. the time scrubber).
@@ -1504,6 +1638,7 @@ __CONSOLE_VIEWS__    <aside class="dock" id="dock" aria-label="What needs you no
       }
     });
     wirePalette();
+    wireSaving();
   }
 
   // The tabs and the address, which work whether or not the run loads.
@@ -1523,8 +1658,7 @@ __CONSOLE_VIEWS__    <aside class="dock" id="dock" aria-label="What needs you no
     var line = document.getElementById("copyLine");
     line.textContent =
       "A saved copy of a run of " + COPY.project + ", saved " + whenText(COPY.saved) +
-      ". It holds the run's account, its story and its feed with the whole words of every line." +
-      " Nobody has checked this for secrets.";
+      ". " + COPY_HOLDS + " Nobody has checked this for secrets.";
     line.hidden = false;
     document.getElementById("app").className = "copy";
     ["projsel", "runid", "health", "dock", "scrub", "statusline"].forEach(function (id) {
