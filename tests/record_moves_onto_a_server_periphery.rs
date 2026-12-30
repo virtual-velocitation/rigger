@@ -1044,18 +1044,25 @@ fn every_record_the_old_file_took_while_it_moved_is_on_the_server() {
         let root = dir.path();
         record_the_first_run(root, 10);
         let over = AtomicBool::new(false);
+        let (recorded, heard) = std::sync::mpsc::channel();
         let moving = std::thread::scope(|scope| {
             scope.spawn(|| {
                 with_run_store(root, |store| loop {
                     // One more is asked for once the move is over, so a file that takes it is caught.
                     let last = over.load(Ordering::SeqCst);
                     let lesson = [ev("LessonLearned", r#"{"id":"l"}"#)];
-                    let _ = store.append("run", ExpectedRevision::Any, &lesson);
+                    let taken = store.append("run", ExpectedRevision::Any, &lesson);
+                    recorded.send(taken.is_ok()).unwrap();
                     if last {
                         break;
                     }
+                    // The file is free between two records, so the move is never starved of it.
+                    std::thread::sleep(Duration::from_millis(20));
                 })
             });
+            // The writer is at work before the move begins.
+            let next = || heard.recv_timeout(Duration::from_secs(60)).unwrap();
+            assert_eq!([next(), next()], [true; 2]);
             let moved = onto(root, conn, &[]);
             over.store(true, Ordering::SeqCst);
             moved
