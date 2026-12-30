@@ -179,7 +179,8 @@ fn the_memorys_route_reads_the_memory_alone() {
 /// stands there, each paragraph as its words and each table as its label and its rows of cells, each
 /// cell as its own texts; `links`, each link there as its words and address; `memory`, the answer that
 /// holds `records` in force beside `historical`; `record`, one record with what `given` says of it;
-/// and `answer`, which answers the latest request.
+/// `answer`, which answers the latest request; and `again`, which leaves the memory for the groups and
+/// comes back to it.
 fn over_the_memory(drive: &str) -> String {
     format!(
         r##"
@@ -195,6 +196,7 @@ fn over_the_memory(drive: &str) -> String {
         const record = function(given){{ return Object.assign({{ kind: "decision", id: "d-1", summary: "one", at: 1000000000,
           run: {{ kind: "outside" }}, mark: null }}, given); }};
         const answer = async function(ok, body){{ askedMemory[askedMemory.length - 1](ok, body); await settle(); }};
+        const again = async function(){{ for (const hash of ["#/map", "#/map/memory"]) {{ location.hash = hash; await settle(); }} }};
         const HEAD = [["Kind"], ["Record"], ["Recorded"], ["Run"]];
         {drive}"##
     )
@@ -267,7 +269,7 @@ fn a_person_reads_each_record_in_force_and_goes_to_its_address() {
         const LINKS = [["l/1 %2F?<b>", "#/map/memory/record/l/1 %252F%3F<b>"], ["f-1", "#/map/memory/record/f-1"],
           ["d-1", "#/map/memory/record/d-1"], ["id: not recorded", "#/map/memory/record/"]];
         same(links(), LINKS, "each leads to its address");
-        if (document.getElementById("range").disabled) return;
+        if (document.getElementById("range").disabled !== false) return; // no run is loaded to step back in
         const stood = shown(); slide(1);
         same([links(), shown(), askedMemory.length],
           [LINKS.map(function(l){ return [l[0], l[1] + "?at=1"]; }), stood, 2], "at the slider's moment, and as it is today");
@@ -315,7 +317,7 @@ fn a_historical_record_is_marked_with_its_reason_which_leads_to_what_replaced_it
 /// WHAT STANDS WHERE THERE IS NO LIST: with no record at all, that nothing is learned yet; with records
 /// of which none is in force, that, and how many are historical; and where the memory could not be
 /// read, why, as text, while the rest of the page goes on and the next answer takes the words away.
-/// The memory is asked for each time the view is shown at its address, by no timer, what stands
+/// The memory is asked for each time it comes to be shown at its address, by no timer, what stands
 /// staying until the answer, and an older answer never takes a newer one's place.
 #[test]
 fn an_empty_memory_or_one_that_cannot_be_read_says_so_in_the_lists_place() {
@@ -329,7 +331,7 @@ fn an_empty_memory_or_one_that_cannot_be_read_says_so_in_the_lists_place() {
           ["no record", memory([]), {nothing}],
           ["one historical", memory([], 1), "No record is in force: 1 is historical."],
           ["several historical", memory([], 12), "No record is in force: 12 are historical."],
-        ]) {{ await answer(true, given); same(shown(), [words], what); tab("map"); await settle(); same(shown(), [words], what + " stands"); }}
+        ]) {{ await answer(true, given); same(shown(), [words], what); await again(); same(shown(), [words], what + " stands"); }}
         const WHY = "dash: reading the store failed: <b>why</b>";
         for (const [end, why] of [
           [function(asked){{ asked(false, WHY); }}, WHY],
@@ -339,14 +341,16 @@ fn an_empty_memory_or_one_that_cannot_be_read_says_so_in_the_lists_place() {
           same(shown(), ["The memory could not be read: " + why], why);
           same(failures("map").filter(function(said){{ return /failed:/.test(said); }}), [], "said once");
           slide(1); cursor("event 1/5 . replay", "the slider goes on"); key("End");
-          tab("map"); await answer(true, memory([record({{}})])); same(shown(), ONE, "read again");
-          tab("map");
+          await again(); await answer(true, memory([record({{}})])); same(shown(), ONE, "read again");
+          await again();
         }}
-        const n = askedMemory.length; tab("map"); count(n + 1, "shown again it asks again");
+        const n = askedMemory.length; await again(); count(n + 1, "shown again it asks again");
         await answer(true, memory([record({{}})]));
         askedMemory[n - 1](true, memory([])); await settle(); same(shown(), ONE, "an older answer comes last");
         same([elapse(), askedMemory.length], [[], n + 1], "no timer asks");
-        tab("plan"); push("UnitStarted"); await settle(); count(n + 1, "left, it asks for nothing");
+        source.readyState = EventSource.CLOSED; source.onerror(); await settle();
+        count(n + 2, "a stream opened anew asks"); await answer(true, memory([]));
+        tab("plan"); push("UnitStarted"); await settle(); count(n + 2, "left, it asks for nothing");
         "##,
         nothing = json!(NOTHING_LEARNED),
     ));
@@ -371,7 +375,7 @@ fn the_page_draws_the_built_dashs_own_answers() {
         r#"
         await settle(); await answer(true, {empty});
         same(shown(), [{nothing}], "no record");
-        tab("map"); await answer(true, {one});
+        await again(); await answer(true, {one});
         same(shown()[0][2].filter(function(_, n){{ return n !== 2; }}), [["lesson"], ["l-1", "a <b>lesson</b>"], ["recorded outside a run"]], "one");
         "#,
         nothing = json!(NOTHING_LEARNED),
