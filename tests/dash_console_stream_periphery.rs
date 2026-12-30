@@ -113,6 +113,7 @@ where
             3,
             |_, _| "rigger-run".to_string(),
             "origin/main",
+            common::served::PROJECT,
         );
     });
     addr

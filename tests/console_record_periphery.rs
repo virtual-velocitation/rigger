@@ -21,7 +21,7 @@ use common::served::{
     body_of, get_raw_reading_record, header_value, http_probe, memory_of, split_response,
 };
 use rigger::contextgraph::part::Standing;
-use rigger::contextgraph::{TYPE_LESSON_LEARNED, TYPE_REVIEW_FINDING};
+use rigger::contextgraph::{TYPE_DECISION_MADE, TYPE_LESSON_LEARNED, TYPE_REVIEW_FINDING};
 use rigger::eventstore::Event;
 use rigger::run::stamp::META_CLONE;
 use rigger::spawn::META_SPAWN;
@@ -57,9 +57,16 @@ fn ruling(mut body: Value) -> Event {
     decision(body)
 }
 
-/// When the latest of `root`'s records whose id is `id` was recorded, in Unix seconds.
-fn recorded(root: &Path, id: &str) -> u64 {
-    let named = |e: &&Event| e.decode::<Value>().is_some_and(|body| body["id"] == id);
+/// When the latest of `root`'s records of `kind` whose id is `id` was recorded, in Unix seconds.
+fn recorded(root: &Path, kind: &str, id: &str) -> u64 {
+    let type_ = match kind {
+        "decision" => TYPE_DECISION_MADE,
+        "finding" => TYPE_REVIEW_FINDING,
+        "lesson" => TYPE_LESSON_LEARNED,
+        _ => panic!("no record is a {kind}"),
+    };
+    let named =
+        |e: &&Event| e.type_ == type_ && e.decode::<Value>().is_some_and(|body| body["id"] == id);
     let log = read_run_events(root);
     rigger::console::unix_seconds(log.iter().rfind(named).unwrap().recorded_at)
 }
@@ -103,7 +110,7 @@ fn the_built_dash_answers_every_record_of_an_id() {
     let (outside, none) = (json!({"kind": "outside"}), json!({"kind": "not-recorded"}));
     let to = |id: &str, listed: bool| json!({"id": id, "listed": listed});
     let blank = |kind: &str, id: &str| {
-        json!({"kind": kind, "id": id, "summary": format!("{id} is so"), "at": recorded(root, id),
+        json!({"kind": kind, "id": id, "summary": format!("{id} is so"), "at": recorded(root, kind, id),
                "run": none, "mark": null, "reviewer": null, "by": null, "steps": [], "others": [],
                "replaces": null, "places": []})
     };

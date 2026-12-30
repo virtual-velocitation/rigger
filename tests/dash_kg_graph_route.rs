@@ -1400,6 +1400,7 @@ fn the_served_graph_route_reads_the_lazy_provider_only_and_never_on_the_state_po
                 3,
                 |_, _| "rigger-run".to_string(),
                 "origin/main",
+                common::served::PROJECT,
             );
         });
 

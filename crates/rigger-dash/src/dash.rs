@@ -14,9 +14,10 @@
 //!   - **No async runtime.** The HTTP layer is hand-rolled and synchronous over
 //!     [`std::net::TcpListener`], loopback only. The default build gains no tokio/axum and
 //!     no new dependency at all. Every request is answered one at a time on the accept
-//!     loop's own thread, with ONE exception (spec 94, criterion 2): `GET
-//!     /api/console/stream` is a long-lived `text/event-stream` connection a console tab
-//!     holds open for as long as it is open, so `handle_conn` hands it to its own plain
+//!     loop's own thread, with TWO exceptions: `GET /api/console/stream` (spec 94, criterion
+//!     2) is a long-lived `text/event-stream` connection a console tab holds open for as long
+//!     as it is open, and `GET /api/console/run/file` (spec 305) makes a whole run into one
+//!     file, however long that run is. `handle_conn` hands each to its own plain
 //!     `std::thread` (never an async task - the hard line above is unaffected) and returns
 //!     immediately, so the accept loop keeps answering every other request - including a
 //!     second open stream - without waiting on it.
@@ -118,6 +119,19 @@ const CONSOLE_PAGE: &str = include_str!("console.html");
 
 /// The token in [`CONSOLE_PAGE`] that [`CONSOLE_VIEWS`] take the place of.
 const CONSOLE_VIEWS_PLACEHOLDER: &str = "__CONSOLE_VIEWS__";
+
+/// The token in [`CONSOLE_PAGE`] that stands for the saved run the page holds ([`saved_copy`]), on the
+/// right of a JS assignment: `null` in the page the dash serves.
+const CONSOLE_COPY_PLACEHOLDER: &str = "__CONSOLE_COPY__";
+
+/// The routes that answer about one run, a saved copy of which holds each answer under its route.
+const RUN_ROUTE: &str = "/api/console/run";
+const RUN_ACCOUNT_ROUTE: &str = "/api/console/run/account";
+const RUN_STORY_ROUTE: &str = "/api/console/run/story";
+const RUN_FEED_ROUTE: &str = "/api/console/run/feed";
+
+/// Where the page asks for its fonts, each a suffix of [`CONSOLE_FONTS`].
+const CONSOLE_FONTS_ROUTE: &str = "/console/fonts/";
 
 /// The seven views, in the order of the tabs, each one file holding its own markup, style and
 /// script (spec 300).
@@ -1652,21 +1666,43 @@ pub struct FeedLineView {
     pub at: u64,
     #[serde(flatten)]
     pub line: FeedLine,
+    /// All the words of its record, in a saved copy alone and where the line is cut.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub words: Option<String>,
 }
 
 impl FeedView {
     /// The lines of `run`'s feed past the position `after` that hold `text`.
     pub fn of(run: &OpenedRun, after: Option<Position>, text: &str) -> Self {
         let part = feed::part(run, after, text);
-        let lines = part.lines.into_iter().map(|line| FeedLineView {
+        let lines = part.lines.into_iter().map(|line| (line, None));
+        Self::holding(run, lines, part.more)
+    }
+
+    /// Every line of `run`'s feed, each one that is cut with all its words.
+    fn whole(run: &OpenedRun) -> Self {
+        let lines = feed::every_line(run).map(|(line, words)| {
+            let words = line.cut.then_some(words);
+            (line, words)
+        });
+        Self::holding(run, lines, false)
+    }
+
+    fn holding(
+        run: &OpenedRun,
+        lines: impl Iterator<Item = (FeedLine, Option<String>)>,
+        more: bool,
+    ) -> Self {
+        let lines = lines.map(|(line, words)| FeedLineView {
             at: unix_seconds(line.at),
             line,
+            words,
         });
         FeedView {
             latest: run.latest,
             archive: run.archive.clone(),
             lines: lines.collect(),
-            more: part.more,
+            more,
         }
     }
 }
@@ -3646,8 +3682,75 @@ pub fn live_page() -> String {
 /// The Mission Control page as one document (spec 94 criterion 1, spec 300): [`CONSOLE_PAGE`]
 /// with each of [`CONSOLE_VIEWS`] in its place, and [`CONSOLE_SYSTEM_LINE`], [`CONSOLE_PART`],
 /// [`CONSOLE_PART_RECORDS`], [`CONSOLE_MEMORY`] and [`CONSOLE_RECORD`] inside the Knowledge view. All of
-/// it is embedded at compile time, and unlike [`live_page`] it carries no state.
+/// it is embedded at compile time, and it holds no run.
 pub fn console_page() -> String {
+    console_page_unfilled().replacen(CONSOLE_COPY_PLACEHOLDER, "null", 1)
+}
+
+/// The run `id`, read as `run`, as one file (spec 305): [`console_page`] with its core, its fonts and
+/// the answers of the run's routes inside it, which says it is of `project` and was saved at `saved`.
+/// An earlier run whose archive could not be read is not saved: `Err` is why it could not. The latest
+/// run lacks nothing for want of the archive ([`OpenedRun::may_hold_more`]), and why that could not be
+/// read names where the project is on disk, so the file holds that it was.
+fn saved_copy(
+    mut run: OpenedRun,
+    id: &str,
+    project: &str,
+    saved: SystemTime,
+) -> Result<String, String> {
+    if let Archive::Unreadable { reason } = run.may_hold_more() {
+        return Err(reason.clone());
+    }
+    if let Archive::Unreadable { .. } = run.archive {
+        run.archive = Archive::Read;
+    }
+    let copy = serde_json::json!({
+        "project": project,
+        "run": id,
+        "saved": unix_seconds(saved),
+        "core": base64(CONSOLE_CORE_WASM),
+        "answers": {
+            RUN_ROUTE: OpenedRunView::of(&run),
+            RUN_ACCOUNT_ROUTE: AccountView::of(&run),
+            RUN_STORY_ROUTE: RunStoryView::of(&run),
+            RUN_FEED_ROUTE: FeedView::whole(&run),
+        },
+    });
+    let mut page = console_page_unfilled();
+    for (name, content_type, bytes) in CONSOLE_FONTS {
+        let inside = format!("url(\"data:{content_type};base64,{}\")", base64(bytes));
+        page = page.replace(&format!("url(\"{CONSOLE_FONTS_ROUTE}{name}\")"), &inside);
+    }
+    // Last, so nothing a record says is taken for a part of the page.
+    Ok(page.replacen(
+        CONSOLE_COPY_PLACEHOLDER,
+        &escape_for_script(&copy.to_string()),
+        1,
+    ))
+}
+
+/// `bytes` in base64 (RFC 4648), padded, as a `data:` address and the page's `atob` read it.
+fn base64(bytes: &[u8]) -> String {
+    const DIGITS: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = String::with_capacity(bytes.len().div_ceil(3) * 4);
+    for chunk in bytes.chunks(3) {
+        let byte = |at| u32::from(chunk.get(at).copied().unwrap_or(0));
+        let bits = byte(0) << 16 | byte(1) << 8 | byte(2);
+        for digit in 0..4 {
+            let sextet = (bits >> (18 - 6 * digit)) & 63;
+            let held = digit <= chunk.len();
+            out.push(if held {
+                DIGITS[sextet as usize] as char
+            } else {
+                '='
+            });
+        }
+    }
+    out
+}
+
+/// [`console_page`] with [`CONSOLE_COPY_PLACEHOLDER`] still standing in it.
+fn console_page_unfilled() -> String {
     let opening = CONSOLE_MAP_OPENING;
     let end = "</section>";
     let inside =
@@ -4100,8 +4203,8 @@ fn route_hiding(
         // THE ASSETS (spec 94 criterion 1): the embedded fonts and their OFL license
         // text, matched against the fixed [`CONSOLE_FONTS`] table - never a filesystem
         // read, so a path-traversal attempt is just an unmatched suffix (a 404).
-        p if p.starts_with("/console/fonts/") => {
-            console_font_response(p.trim_start_matches("/console/fonts/"))
+        p if p.starts_with(CONSOLE_FONTS_ROUTE) => {
+            console_font_response(p.trim_start_matches(CONSOLE_FONTS_ROUTE))
         }
         // THE SNAPSHOT (spec 94, criterion 2): the console's own bootstrap read - run
         // identity, the console-event feed, progress lines, liveness ages, and the
@@ -4392,17 +4495,44 @@ fn request_resolution(target: &str) -> f64 {
         .unwrap_or(rigger_domain::community::DEFAULT_RESOLUTION)
 }
 
-/// What `view` makes of the run `target` names by its `id` (spec 301), as JSON: a 404 when the
-/// project has no such run, told apart from a read of the store that failed.
+/// What `view` makes of the run `target` names by its `id` (spec 301), as JSON ([`of_run`]).
 fn about_run<T: Serialize>(
     target: &str,
     run_provider: &impl Fn(&str) -> Result<Option<OpenedRun>, String>,
     view: impl FnOnce(&OpenedRun) -> T,
 ) -> Response {
+    of_run(target, run_provider, |_, run| {
+        Response::listed(Ok(view(&run)))
+    })
+}
+
+/// The run `target` names by its `id` as the one file the dash of `project` makes of it now (spec
+/// 305), whose length the answer's headers say ([`of_run`]), or why it could not be read whole.
+fn run_file(
+    target: &str,
+    run_provider: &impl Fn(&str) -> Result<Option<OpenedRun>, String>,
+    project: &str,
+) -> Response {
+    of_run(target, run_provider, |id, run| {
+        match saved_copy(run, id, project, SystemTime::now()) {
+            Ok(file) => Response::rendered(200, HTML_CONTENT_TYPE, file),
+            Err(e) => Response::store_unread(&e),
+        }
+    })
+}
+
+/// What `answer` makes of the run `target` names by its `id`, handed that id too: a 404 when the
+/// project has no such run, told apart from a read of the store that failed.
+fn of_run(
+    target: &str,
+    run_provider: &impl Fn(&str) -> Result<Option<OpenedRun>, String>,
+    answer: impl FnOnce(&str, OpenedRun) -> Response,
+) -> Response {
     let id = query_param(target, "id").map(percent_decode);
-    match run_provider(&id.unwrap_or_default()) {
+    let id = id.unwrap_or_default();
+    match run_provider(&id) {
         Ok(None) => Response::text(404, "dash: no run of this project has that id"),
-        Ok(Some(run)) => Response::listed(Ok(view(&run))),
+        Ok(Some(run)) => answer(&id, run),
         Err(e) => Response::store_unread(&e),
     }
 }
@@ -4499,7 +4629,8 @@ fn report_error(
 /// spec 303). So no poll but the state
 /// poll reads a graph, and none reads the whole one.
 ///
-/// One connection at a time, synchronously: loopback single-operator traffic needs no
+/// One connection at a time, synchronously, but for the console's stream and a run made into one
+/// file, each on a thread of its own: loopback single-operator traffic needs no more
 /// concurrency, and a serial loop keeps the sqlite reads and the whole server free of any
 /// async runtime. Only the `/api/*` paths consult a provider; the static page and the
 /// method/not-found guards need no store read, so the page still serves before a run has
@@ -4516,7 +4647,8 @@ fn report_error(
 /// stream reads the runs before the current one. `owed_provider` reads what is owed across them
 /// (spec 213) the same way, consulted ONLY on a `/api/console/owed` request. `run_provider` reads the
 /// one run of that project with the id it is handed (spec 301), or none, consulted ONLY on a request
-/// about one run (`/api/console/run` and the paths under it). `workflow_provider` reads the workflow
+/// about one run (`/api/console/run` and the paths under it), one of which makes that run into one file
+/// (spec 305) that says it is of `project`, the name of the dash's own project's folder. `workflow_provider` reads the workflow
 /// the project declares today (spec 302), or why there is none to read, consulted ONLY on a
 /// `/api/console/workflow` request. `words_provider` reads the parts of the code the words it is
 /// handed name (spec 303), or why it names none, consulted ONLY on a `/api/console/words` request,
@@ -4553,6 +4685,7 @@ pub fn serve_on<F, S, M, G, R, H, L, O, P, W, D, K, E, A, I, C, B>(
     configured_max_retries: u32,
     run_branch: B,
     base: &str,
+    project: &str,
 ) -> io::Result<()>
 where
     F: Fn(Option<&str>) -> Result<DashInputs, String> + Send + Sync + 'static,
@@ -4563,7 +4696,7 @@ where
     H: Fn() -> Vec<InstanceView>,
     L: Fn() -> Result<RunsView, String>,
     O: Fn() -> Result<OwedView, String>,
-    P: Fn(&str) -> Result<Option<OpenedRun>, String>,
+    P: Fn(&str) -> Result<Option<OpenedRun>, String> + Send + Sync + 'static,
     W: Fn() -> Result<WorkflowView, String>,
     D: Fn(&[String]) -> Result<Parts, String>,
     K: Fn(&str) -> Result<Found, String>,
@@ -4574,10 +4707,11 @@ where
     B: Fn(Option<&str>, &[Event]) -> String,
 {
     announce_serving(&mut io::stderr().lock(), listener.local_addr()?)?;
-    // Shared so THE STREAM (spec 94 c2) can clone a handle onto its own thread per open
-    // connection (`d-u94c2-stream-threading`) without cloning `F` itself, which is not
-    // generally `Clone` - see `handle_conn`'s own doc.
+    // Shared so THE STREAM (spec 94 c2) and a run made into one file (spec 305) can each clone a
+    // handle onto its own thread per connection (`d-u94c2-stream-threading`) without cloning `F`
+    // or `P` itself, which is not generally `Clone` - see `handle_conn`'s own doc.
     let provider = Arc::new(provider);
+    let run_provider = Arc::new(run_provider);
     for stream in listener.incoming() {
         match stream {
             Ok(s) => {
@@ -4600,6 +4734,7 @@ where
                     configured_max_retries,
                     &run_branch,
                     base,
+                    project,
                 ) {
                     whole_line::on_stderr(|err| report_error(err, "connection", &e));
                 }
@@ -4669,7 +4804,7 @@ fn handle_conn<F, S, M, G, R, H, L, O, P, W, D, K, E, A, I, C, B>(
     instances_provider: &H,
     runs_provider: &L,
     owed_provider: &O,
-    run_provider: &P,
+    run_provider: &Arc<P>,
     workflow_provider: &W,
     words_provider: &D,
     part_provider: &K,
@@ -4678,6 +4813,7 @@ fn handle_conn<F, S, M, G, R, H, L, O, P, W, D, K, E, A, I, C, B>(
     configured_max_retries: u32,
     run_branch: B,
     base: &str,
+    project: &str,
 ) -> io::Result<()>
 where
     F: Fn(Option<&str>) -> Result<DashInputs, String> + Send + Sync + 'static,
@@ -4688,7 +4824,7 @@ where
     H: Fn() -> Vec<InstanceView>,
     L: Fn() -> Result<RunsView, String>,
     O: Fn() -> Result<OwedView, String>,
-    P: Fn(&str) -> Result<Option<OpenedRun>, String>,
+    P: Fn(&str) -> Result<Option<OpenedRun>, String> + Send + Sync + 'static,
     W: Fn() -> Result<WorkflowView, String>,
     D: Fn(&[String]) -> Result<Parts, String>,
     K: Fn(&str) -> Result<Found, String>,
@@ -4788,11 +4924,26 @@ where
             });
             return Ok(());
         }
+        // A RUN AS ONE FILE (spec 305): read, made and written on a thread of its own, since a long
+        // run takes a while and every other request waits on this loop.
+        if method == "GET" && path == "/api/console/run/file" {
+            let run_provider = Arc::clone(run_provider);
+            let (target, project) = (target.clone(), project.to_string());
+            std::thread::spawn(move || {
+                let file = run_file(&target, run_provider.as_ref(), &project);
+                if let Err(e) = file.write_to(&mut stream) {
+                    whole_line::on_stderr(|err| report_error(err, "connection", &e));
+                }
+            });
+            return Ok(());
+        }
     }
 
     // Every other path reads through the plain `&F` the pre-existing dispatch below always
-    // expected - shadowed here so that body stays byte-identical to before this criterion.
+    // expected - shadowed here so that body stays byte-identical to before this criterion - and
+    // through the plain `&P` likewise.
     let provider = provider.as_ref();
+    let run_provider = run_provider.as_ref();
     // The graph a whole-graph read drew, freed once the answer is written and its connection
     // closed, so the answer never waits on the freeing. It is freed here, before the next
     // connection is read, not on a thread of its own: a freeing beside the next read contends
@@ -4874,13 +5025,13 @@ where
                         answer
                     }
                 }
-            } else if method == "GET" && path == "/api/console/run" {
+            } else if method == "GET" && path == RUN_ROUTE {
                 about_run(&target, run_provider, OpenedRunView::of)
-            } else if method == "GET" && path == "/api/console/run/account" {
+            } else if method == "GET" && path == RUN_ACCOUNT_ROUTE {
                 about_run(&target, run_provider, AccountView::of)
-            } else if method == "GET" && path == "/api/console/run/story" {
+            } else if method == "GET" && path == RUN_STORY_ROUTE {
                 about_run(&target, run_provider, RunStoryView::of)
-            } else if method == "GET" && path == "/api/console/run/feed" {
+            } else if method == "GET" && path == RUN_FEED_ROUTE {
                 let after = query_param(&target, "after").and_then(|v| v.parse().ok());
                 let text = query_param(&target, "text").map(percent_decode);
                 about_run(&target, run_provider, |run| {
@@ -5904,6 +6055,7 @@ mod tests {
                 3,
                 |_, _| "rigger-run".to_string(),
                 "origin/main",
+                "a project",
             ) {
                 let _ = serve_failed.send(e.to_string());
             }
@@ -9168,6 +9320,25 @@ mod tests {
         );
     }
 
+    /// Base64 as RFC 4648 gives it (its own vectors), over each length a last group can have, and its
+    /// last two digits.
+    #[test]
+    fn base64_is_the_padded_standard_one() {
+        let cases: [(&[u8], &str); 8] = [
+            (b"", ""),
+            (b"f", "Zg=="),
+            (b"fo", "Zm8="),
+            (b"foo", "Zm9v"),
+            (b"foob", "Zm9vYg=="),
+            (b"fooba", "Zm9vYmE="),
+            (b"foobar", "Zm9vYmFy"),
+            (&[0xfb, 0xff, 0xfe], "+//+"),
+        ];
+        for (bytes, text) in cases {
+            assert_eq!(base64(bytes), text, "{bytes:?}");
+        }
+    }
+
     #[test]
     fn decision_view_strikes_through_superseded_entries() {
         let node = |id: &str, kind: &str, summary: &str| Node {
@@ -12059,7 +12230,7 @@ mod tests {
                 &instances_provider,
                 &runs_unread,
                 &owed_unread,
-                &run_unread,
+                &Arc::new(run_unread),
                 &workflow_unread,
                 &words_unread,
                 &part_unread,
@@ -12068,6 +12239,7 @@ mod tests {
                 3,
                 |_, _| "rigger-run".to_string(),
                 "origin/main",
+                "a project",
             )
             .unwrap();
         });
@@ -12507,7 +12679,7 @@ mod tests {
                 &instances_provider,
                 &runs_unread,
                 &owed_unread,
-                &run_unread,
+                &Arc::new(run_unread),
                 &workflow_unread,
                 &words_unread,
                 &part_unread,
@@ -12516,6 +12688,7 @@ mod tests {
                 3,
                 |_, _| "rigger-run".to_string(),
                 "origin/main",
+                "a project",
             )
             .unwrap();
         });
@@ -12606,7 +12779,7 @@ mod tests {
                     &instances_provider,
                     &runs_unread,
                     &owed_unread,
-                    &run_unread,
+                    &Arc::new(run_unread),
                     &workflow_unread,
                     &words_unread,
                     &part_unread,
@@ -12615,6 +12788,7 @@ mod tests {
                     3,
                     |_, _| "rigger-run".to_string(),
                     "origin/main",
+                    "a project",
                 )
                 .unwrap();
             });
@@ -12754,7 +12928,7 @@ mod tests {
                     &Vec::new,
                     &runs_unread,
                     &owed_unread,
-                    &run_unread,
+                    &Arc::new(run_unread),
                     &workflow_unread,
                     &words_unread,
                     &part_unread,
@@ -12763,6 +12937,7 @@ mod tests {
                     3,
                     |_, _| "rigger-run".to_string(),
                     "origin/main",
+                    "a project",
                 )
                 .unwrap();
             });
@@ -12868,7 +13043,7 @@ mod tests {
                     &Vec::new,
                     &runs_unread,
                     &owed_unread,
-                    &run_unread,
+                    &Arc::new(run_unread),
                     &workflow_unread,
                     &words_unread,
                     &part_unread,
@@ -12877,6 +13052,7 @@ mod tests {
                     3,
                     |_, _| "rigger-run".to_string(),
                     "origin/main",
+                    "a project",
                 )
                 .unwrap();
             });
@@ -12973,7 +13149,7 @@ mod tests {
                     &Vec::new,
                     &runs_unread,
                     &owed_unread,
-                    &run_unread,
+                    &Arc::new(run_unread),
                     &workflow_unread,
                     &words_unread,
                     &part_unread,
@@ -12982,6 +13158,7 @@ mod tests {
                     3,
                     |_, _| "rigger-run".to_string(),
                     "origin/main",
+                    "a project",
                 )
                 .unwrap();
             });
@@ -13072,7 +13249,7 @@ mod tests {
                 &instances_provider,
                 &runs_unread,
                 &owed_unread,
-                &run_unread,
+                &Arc::new(run_unread),
                 &workflow_unread,
                 &words_unread,
                 &part_unread,
@@ -13081,6 +13258,7 @@ mod tests {
                 3,
                 |_, _| "rigger-run".to_string(),
                 "origin/main",
+                "a project",
             )
             .unwrap();
         });
@@ -13168,7 +13346,7 @@ mod tests {
                     &instances_provider,
                     &runs_unread,
                     &owed_unread,
-                    &run_unread,
+                    &Arc::new(run_unread),
                     &workflow_unread,
                     &words_unread,
                     &part_unread,
@@ -13177,6 +13355,7 @@ mod tests {
                     3,
                     |_, _| "rigger-run".to_string(),
                     "origin/main",
+                    "a project",
                 )
                 .unwrap();
             }
@@ -13314,7 +13493,7 @@ mod tests {
                         &instances_provider,
                         &runs_unread,
                         &owed_unread,
-                        &run_unread,
+                        &Arc::new(run_unread),
                         &workflow_unread,
                         &words_unread,
                         &part_unread,
@@ -13323,6 +13502,7 @@ mod tests {
                         3,
                         |_, _| "rigger-run".to_string(),
                         "origin/main",
+                        "a project",
                     )
                     .unwrap();
                 });
@@ -13396,7 +13576,7 @@ mod tests {
             &Vec::new,
             &runs_unread,
             &owed_unread,
-            &run_unread,
+            &Arc::new(run_unread),
             &workflow_unread,
             &words_unread,
             &part_unread,
@@ -13405,6 +13585,7 @@ mod tests {
             3,
             |_, _| "rigger-run".to_string(),
             "origin/main",
+            "a project",
         )
         .unwrap();
         let mut status = String::new();

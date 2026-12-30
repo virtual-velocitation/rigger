@@ -18,6 +18,9 @@ use rigger::lookup::Parts;
 use rigger::run::opened::OpenedRun;
 use rigger::sidecar::Sidecar;
 
+/// The name of the project of a dash served here.
+pub const PROJECT: &str = "a project";
+
 /// The project's memory of `records`, the oldest first.
 pub fn memory_of(records: &[Event]) -> Sidecar {
     let store = Store::open(":memory:").unwrap();
@@ -158,7 +161,7 @@ pub fn get_raw_reading_owed(
 /// [`get_raw`] against a dash whose provider of an opened run alone answers, with `run`.
 pub fn get_raw_reading_run(
     target: &str,
-    run: impl Fn(&str) -> Result<Option<OpenedRun>, String> + Send + 'static,
+    run: impl Fn(&str) -> Result<Option<OpenedRun>, String> + Send + Sync + 'static,
 ) -> Vec<u8> {
     get_raw_reading(
         target,
@@ -274,13 +277,46 @@ fn get_raw_reading(
     target: &str,
     runs: impl Fn() -> Result<RunsView, String> + Send + 'static,
     owed: impl Fn() -> Result<OwedView, String> + Send + 'static,
-    run: impl Fn(&str) -> Result<Option<OpenedRun>, String> + Send + 'static,
+    run: impl Fn(&str) -> Result<Option<OpenedRun>, String> + Send + Sync + 'static,
     workflow: impl Fn() -> Result<WorkflowView, String> + Send + 'static,
     words: impl Fn(&[String]) -> Result<Parts, String> + Send + 'static,
     part: impl Fn(&str) -> Result<Found, String> + Send + 'static,
     memory: impl Fn() -> Result<Sidecar, String> + Send + 'static,
     places: impl Fn(&[String]) -> Result<Vec<Standing>, String> + Send + 'static,
 ) -> Vec<u8> {
+    let addr = serving(runs, owed, run, workflow, words, part, memory, places);
+    raw_answer(addr, target)
+}
+
+/// The address of a dash whose provider of an opened run alone answers, with `run`.
+pub fn serving_run(
+    run: impl Fn(&str) -> Result<Option<OpenedRun>, String> + Send + Sync + 'static,
+) -> SocketAddr {
+    serving(
+        runs_unread,
+        owed_unread,
+        run,
+        workflow_unread,
+        words_unread,
+        part_unread,
+        memory_unread,
+        places_unread,
+    )
+}
+
+/// The address of a dash served on an ephemeral loopback port over the providers
+/// [`get_raw_reading`] names, every other one panicking.
+#[allow(clippy::too_many_arguments)]
+fn serving(
+    runs: impl Fn() -> Result<RunsView, String> + Send + 'static,
+    owed: impl Fn() -> Result<OwedView, String> + Send + 'static,
+    run: impl Fn(&str) -> Result<Option<OpenedRun>, String> + Send + Sync + 'static,
+    workflow: impl Fn() -> Result<WorkflowView, String> + Send + 'static,
+    words: impl Fn(&[String]) -> Result<Parts, String> + Send + 'static,
+    part: impl Fn(&str) -> Result<Found, String> + Send + 'static,
+    memory: impl Fn() -> Result<Sidecar, String> + Send + 'static,
+    places: impl Fn(&[String]) -> Result<Vec<Standing>, String> + Send + 'static,
+) -> SocketAddr {
     let provider = |_instance: Option<&str>| -> Result<DashInputs, String> {
         panic!("the served route reads no run-scoped store input")
     };
@@ -328,9 +364,14 @@ fn get_raw_reading(
             3,
             |_, _| "rigger-run".to_string(),
             "origin/main",
+            PROJECT,
         );
     });
+    addr
+}
 
+/// The raw bytes the dash at `addr` answers `GET target` with.
+pub fn raw_answer(addr: SocketAddr, target: &str) -> Vec<u8> {
     let deadline = Instant::now() + Duration::from_secs(3);
     let mut client = loop {
         match TcpStream::connect(addr) {
@@ -411,6 +452,7 @@ where
             3,
             |_, _| "rigger-run".to_string(),
             "origin/main",
+            PROJECT,
         );
     });
 
@@ -792,6 +834,8 @@ pub fn run_page_harness(page: &str, harness_src: &str) -> (bool, String, String)
     std::fs::write(&script_path, script).expect("write the served page script");
 
     let out = Command::new("node")
+        // Without it a wasm memory reserves more address space than the test runner's cap allows.
+        .arg("--disable-wasm-trap-handler")
         .arg(&harness_path)
         .arg(&script_path)
         .output()
