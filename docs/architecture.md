@@ -943,7 +943,19 @@ the one rule of what meets what, and the labels open the record's summary, so wh
 shows them. An ask (`--ask`) is a message that also carries `owed`, so `obligations::open` lists it, in
 every clone, until a decision supersedes it, and an answer (`--answers`) is a message whose
 `supersedes` names the ask (`messages::Act`); it also goes to the clone that asked, whatever its
-labels, and one whose id is no ask's is refused before anything is recorded. The same hook in an orchestrator's own session, or, under a host that runs no hook,
+labels, and one whose id is no ask's is refused before anything is recorded.
+
+rigger itself sends one kind of message, a record marked its own: that a started piece of one live run
+and one of another clone's name the same files, landed or not. `run::live::meetings` is the fold that
+finds each such pair, over the files the criteria of the pieces name and never the wider set
+`BlastRadiusComputed` also holds, and `message_store::tell_of_meetings` sends the message, labelled
+with both runs and each shared file and given to the clone whose driver sent it too. A driver looks
+when it takes the run up and after each start and each radius of a piece it records. The message names
+the pair in its key, and `message_store::say` sends none for a pair one names already, asked as it
+lands, so two drivers that find a pair at once send one. The look decides nothing: one that fails is
+logged and made again, and no piece is stopped, held or reordered by it.
+
+The same hook in an orchestrator's own session, or, under a host that runs no hook,
 `rigger say --read` or the `rigger_messages` tool of `rigger mcp`, takes what the clone was not given
 yet (`message_store::take`), and `rigger watch` prints each as it arrives. `rigger_say` and
 `rigger_listen` are the tools of the other two acts; the server asks all three of `messages::Talk`,

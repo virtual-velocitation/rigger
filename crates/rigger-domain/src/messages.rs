@@ -4,13 +4,14 @@
 //! when it was sent and, for one with labels (spec 223), what it is about and the clones that listened
 //! to that then. An ask (spec 222) is a message that also carries `owed`, so it is an obligation
 //! ([`crate::obligations`]) until a decision supersedes it, and an answer one that supersedes its ask
-//! ([`Act`]). The summary opens with the ask an answer names and with the labels, so whatever shows a
-//! decision by its summary shows them. This module holds who has recorded, by name ([`note`]), the event that sends a message
-//! ([`sent`]), its reading back ([`message`]), the one rule of which clones it is given to
-//! ([`Message::is_for`]), the words it is told in ([`line`], [`words`], [`view`]) and the emit guard's
-//! refusal of one, and of a choice to listen ([`refuse_emit`]). Nothing here reads whom its words name.
-//! It is pure and reads no clock: the store crate's `message_store` appends a message and keeps what
-//! each clone was given.
+//! ([`Act`]). That two runs meet in a file is a message too, one no orchestrator sends: rigger itself does
+//! ([`Saying::of`]). The summary opens with the ask an answer names and with the labels, so whatever
+//! shows a decision by its summary shows them. This module holds who has recorded, by name ([`note`]), the
+//! event that sends a message ([`sent`]), its reading back ([`message`]), the one rule of which clones it
+//! is given to ([`Message::is_for`]), the words it is told in ([`line`], [`words`], [`view`]) and the emit
+//! guard's refusal of one, and of a choice to listen ([`refuse_emit`]). Nothing here reads whom its words
+//! name. It is pure and reads no clock: the store crate's `message_store` appends a message and keeps
+//! what each clone was given.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::time::SystemTime;
@@ -20,18 +21,21 @@ use serde_json::{json, Value};
 
 use crate::contextgraph::{superseded, LIST_SEP, TYPE_DECISION_MADE};
 use crate::eventstore::{utc, Event, Revision, META_GROUP};
-use crate::labels::{Label, Listens};
+use crate::labels::{Kind, Label, Listens};
 use crate::listening::{Asked, LISTENING_KEY};
 use crate::obligations::{is_obligation, Owed};
 use crate::prompt_surface::{
     debug_escaped, fill, ASK_CLOSES, ASK_OWNER, ASK_REASON, LISTENING_REFUSED_EMIT, MESSAGES,
-    MESSAGE_ABOUT, MESSAGE_ANSWERS, MESSAGE_ASKS, MESSAGE_LINE, MESSAGE_REFUSED_EMIT, MESSAGE_ROW,
+    MESSAGE_ABOUT, MESSAGE_ANSWERS, MESSAGE_ASKS, MESSAGE_FROM_RIGGER, MESSAGE_LINE, MESSAGE_MEETS,
+    MESSAGE_REFUSED_EMIT, MESSAGE_ROW,
 };
 use crate::questions::{made_at_a_terminal, payload, stamped_by};
 use crate::reply::one_line;
+use crate::run::live::{Meeting, Piece};
 use crate::run::read::CARRY_OVER_TYPES;
 use crate::run::stamp::{
     clone_of, orchestrator_of, owned, riggers_own, CloneId, Stamp, META_ORCHESTRATOR,
+    META_RIGGERS_OWN,
 };
 use crate::run::{graph_node_id, TYPE_RUN_STARTED};
 
@@ -71,6 +75,8 @@ pub enum Act {
     Asks,
     /// It answers the ask of this id, and so closes it: from the asker's own clone it withdraws it.
     Answers(String),
+    /// It says that these two pieces meet, which rigger itself says ([`Saying::of`]).
+    Meets([Piece; 2]),
 }
 
 impl Act {
@@ -89,12 +95,20 @@ impl Act {
     pub fn answers(&self) -> Option<&str> {
         match self {
             Act::Answers(ask) => Some(ask),
-            Act::Tells | Act::Asks => None,
+            Act::Tells | Act::Asks | Act::Meets(_) => None,
+        }
+    }
+
+    /// The two pieces it says meet.
+    pub fn meets(&self) -> Option<&[Piece; 2]> {
+        match self {
+            Act::Meets(pieces) => Some(pieces),
+            Act::Tells | Act::Asks | Act::Answers(_) => None,
         }
     }
 }
 
-/// What an orchestrator says: its words, what they are about and what they do.
+/// What an orchestrator, or rigger itself, says: its words, what they are about and what they do.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Saying {
     pub text: String,
@@ -102,15 +116,46 @@ pub struct Saying {
     pub act: Act,
 }
 
+impl Saying {
+    /// WHAT RIGGER ITSELF SAYS OF `meeting` (spec 222): the two pieces, their runs, the orchestrators and
+    /// the files the pieces share, about both runs and each of those files.
+    pub fn of(meeting: Meeting) -> Self {
+        let Meeting { pieces, files } = meeting;
+        let [one, other] = &pieces;
+        let runs = pieces.each_ref().map(|piece| (Kind::Run, &piece.run));
+        let about = files.iter().map(|file| (Kind::File, file)).chain(runs);
+        let slots = [
+            ("piece", &*one.unit),
+            ("run", &one.run),
+            ("orchestrator", &one.orchestrator),
+            ("other_piece", &other.unit),
+            ("other_run", &other.run),
+            ("other_orchestrator", &other.orchestrator),
+            (
+                "files",
+                &files.iter().cloned().collect::<Vec<_>>().join(LIST_SEP),
+            ),
+        ];
+        Saying {
+            text: fill(MESSAGE_MEETS, &slots),
+            about: about.map(|(kind, of)| Label::new(kind, of)).collect(),
+            act: Act::Meets(pieces),
+        }
+    }
+}
+
 /// What [`MESSAGE_KEY`] holds: every clone that had recorded when the message was sent; the same clones
-/// each with its name ([`Named`]), none on one from before labels; and what one with labels adds. `recorded`
-/// is written still because a rigger from before labels reads whom a message is for from it alone.
+/// each with its name ([`Named`]), none on one from before labels; what one with labels adds; and the two
+/// pieces one of rigger's own says meet, by which a pair is known as told. `recorded` is written still
+/// because a rigger from before labels reads whom a message is for from it alone.
 #[derive(Serialize, Deserialize)]
 struct Sent {
     recorded: BTreeSet<CloneId>,
     named: Option<Vec<(CloneId, String)>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     labelled: Option<Labelled>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    meets: Option<[Piece; 2]>,
 }
 
 /// What a message with labels adds: the labels, the clones that listened to one of them when it was sent,
@@ -122,8 +167,9 @@ struct Labelled {
     text: String,
 }
 
-/// One message as the log holds it: its words, its labels, what it does, who sent it from which clone and when, and
-/// the clones it was sent to, its sender's among them where that is one.
+/// One message as the log holds it: its words, its labels, what it does, who sent it, an orchestrator or
+/// rigger itself ([`MESSAGE_FROM_RIGGER`]), from which clone and when, and the clones it was sent to, its
+/// sender's among them where that is one.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Message {
     pub id: String,
@@ -141,17 +187,18 @@ pub struct Message {
 
 impl Message {
     /// WHICH CLONES A MESSAGE IS GIVEN TO, decided here alone: each it was sent to ([`sent`]), but its
-    /// sender's.
+    /// sender's. One rigger itself sends is for the clone whose driver sent it too.
     pub fn is_for(&self, clone: &CloneId) -> bool {
-        self.to.contains(clone) && self.clone != *clone
+        self.to.contains(clone) && (self.clone != *clone || self.act.meets().is_some())
     }
 }
 
-/// The event by which the orchestrator of the clone `by` names says `saying`, its text whole, and the id of
-/// its own it is under. It goes to each clone that listens to one of its labels ([`Listens::covering`]), by
-/// `listening`, what each listens to, and to `asker`, the clone whose ask it answers; with no label, to
-/// every clone `named`, which a clone that asked is one of. An ask is owed by the others, says who asked
-/// and how it is answered; an answer supersedes its ask.
+/// The event by which the orchestrator of the clone `by` names, or rigger itself where two pieces meet, says
+/// `saying`, its text whole, and the id of its own it is under. It goes to each clone that listens to one of
+/// its labels ([`Listens::covering`]), by `listening`, what each listens to, and to `asker`, the clone whose
+/// ask it answers; with no label, to every clone `named`, which a clone that asked is one of. An ask is owed
+/// by the others, says who asked and how it is answered; an answer supersedes its ask; and what rigger says
+/// is marked its own.
 pub fn sent(
     saying: &Saying,
     by: &Stamp,
@@ -178,6 +225,7 @@ pub fn sent(
         recorded: named.keys().cloned().collect(),
         named: Some(named.clone().into_iter().collect()),
         labelled,
+        meets: act.meets().cloned(),
     };
     let mut data = json!({
         "id": id,
@@ -188,6 +236,7 @@ pub fn sent(
         Act::Tells => {}
         Act::Asks => data["owed"] = json!(owed(&id, by)),
         Act::Answers(ask) => data["supersedes"] = json!(ask),
+        Act::Meets(_) => event = event.with_meta(META_RIGGERS_OWN, "true"),
     }
     event.data = data.to_string().into_bytes();
     (id, event)
@@ -214,15 +263,16 @@ fn closes(id: &str) -> String {
 }
 
 /// The message `event` is, `None` for any other record. A spawn's record is none: only an
-/// orchestrator sends one.
+/// orchestrator or rigger itself sends one.
 pub fn message(event: &Event) -> Option<Message> {
     let mut data = made_at_a_terminal(event)?;
     let sent: Sent = serde_json::from_value(data.get_mut(MESSAGE_KEY)?.take()).ok()?;
     let supersedes = data.get("supersedes").and_then(Value::as_str);
-    let act = match supersedes.and_then(superseded) {
-        Some(ask) => Act::Answers(ask.to_string()),
-        None if is_obligation(event) => Act::Asks,
-        None => Act::Tells,
+    let act = match (sent.meets, supersedes.and_then(superseded)) {
+        (Some(pieces), _) => Act::Meets(pieces),
+        (None, Some(ask)) => Act::Answers(ask.to_string()),
+        (None, None) if is_obligation(event) => Act::Asks,
+        (None, None) => Act::Tells,
     };
     let Labelled { about, to, text } = match sent.labelled {
         Some(labelled) => labelled,
@@ -241,8 +291,11 @@ pub fn message(event: &Event) -> Option<Message> {
         id: graph_node_id(event)?,
         text,
         about,
+        orchestrator: match act.meets() {
+            Some(_) => MESSAGE_FROM_RIGGER.to_string(),
+            None => event.meta.get(META_ORCHESTRATOR)?.clone(),
+        },
         act,
-        orchestrator: event.meta.get(META_ORCHESTRATOR)?.clone(),
         clone: owned(clone_of(event)?),
         at: event.recorded_at,
         to,
@@ -269,7 +322,7 @@ pub fn line(message: &Message) -> String {
     let (clone, host) = &message.clone;
     let asks = match message.act {
         Act::Asks => fill(MESSAGE_ASKS, &[("closes", &closes(&message.id))]),
-        Act::Tells | Act::Answers(_) => String::new(),
+        Act::Tells | Act::Answers(_) | Act::Meets(_) => String::new(),
     };
     let slots = [
         ("id", &*message.id),
@@ -436,6 +489,80 @@ mod tests {
             let to: BTreeSet<_> = sent_to.iter().map(|name| clone(name)).collect();
             assert_eq!(answer.to, to, "{about:?}");
         }
+    }
+
+    /// WHAT RIGGER ITSELF SAYS WHERE TWO PIECES MEET (spec 222): it reads back whole, about both runs and
+    /// each file, for each clone that listens to one of them, that of the driver that sent it too; it is from
+    /// rigger itself, whatever name that driver records under, is marked rigger's own and is owed by nobody.
+    #[test]
+    fn a_notice_that_two_pieces_meet_is_riggers_own_and_for_the_clone_that_sent_it_too() {
+        let piece = |run: &str, unit: &str, orchestrator: &str| Piece {
+            run: run.to_string(),
+            unit: unit.to_string(),
+            orchestrator: orchestrator.to_string(),
+        };
+        let pieces = [piece("r-1", "u1", "engine"), piece("r-2", "u7", "rigger")];
+        let files = ["b.rs", "a.rs"].map(String::from).into();
+        let pieces_meet = pieces.clone();
+        let saying = Saying::of(Meeting { pieces, files });
+        let listens = |(name, label): (&str, &str)| {
+            let given = labels(&[label]);
+            (
+                clone(name),
+                Listens {
+                    given,
+                    ..Listens::default()
+                },
+            )
+        };
+        let listening = [
+            ("a", "run:r-1"),
+            ("b", "run:r-2"),
+            ("c", "file:a.rs"),
+            ("d", "run:r-3"),
+        ];
+        let listening = listening.map(listens).into();
+        let driver = Stamp::of_clone("/work/a", "host", Some("engine".to_string()));
+        let (_, event) = sent(&saying, &driver, None, &a_and_b(), &listening);
+        let mut event = driver.mark(event);
+        event.recorded_at = SystemTime::UNIX_EPOCH;
+
+        let about = ["file:a.rs", "file:b.rs", "run:r-1", "run:r-2"];
+        let text =
+            "two live runs meet: the criteria of piece u1 of run r-1 (engine) and of piece u7 of \
+                    run r-2 (rigger) both name a.rs, b.rs";
+        let id = format!("message-{}", event.id);
+        let read = Message {
+            id: id.clone(),
+            text: text.to_string(),
+            about: labels(&about),
+            act: Act::Meets(pieces_meet),
+            orchestrator: "rigger itself".to_string(),
+            clone: clone("a"),
+            at: SystemTime::UNIX_EPOCH,
+            to: ["a", "b", "c"].map(clone).into(),
+            named: Some(a_and_b()),
+            revision: event.revision,
+        };
+        let notice = message(&event).unwrap();
+        assert_eq!(notice, read);
+        let given = ["a", "b", "c", "d"].map(|name| notice.is_for(&clone(name)));
+        assert_eq!(given, [true, true, true, false]);
+        assert_eq!(riggers_own(&event), Some("rigger"));
+        assert_eq!(riggers_own(&said("hi")), None, "an orchestrator's");
+        assert_eq!(open(&[event], SystemTime::UNIX_EPOCH), []);
+        assert_eq!(
+            line(&notice),
+            format!(
+                "message {id} | from rigger itself (/work/a on host), 1970-01-01T00:00:00Z | about \
+                 file:a.rs, file:b.rs, run:r-1, run:r-2 | {text}"
+            )
+        );
+        let whole = json!({
+            "id": id, "orchestrator": "rigger itself", "clone": "/work/a", "host": "host",
+            "at": "1970-01-01T00:00:00Z", "about": about, "asks": false, "answers": null, "text": text,
+        });
+        assert_eq!(view(&notice), whole);
     }
 
     /// A message asks, answers or does neither, and not both.

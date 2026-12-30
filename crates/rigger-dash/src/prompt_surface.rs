@@ -133,7 +133,7 @@ pub const LOOKUP_RIGGER_LISTEN_STOP: &str = "end the choice of `label` (default 
 /// CONTRACT: the lookup surface's `rigger_messages` description: whose words it gives, that each
 /// is given once, and which session has to ask.
 pub const LOOKUP_RIGGER_MESSAGES: &str =
-    "Read what the orchestrators of this project's other clones said to this one that no session of it was given yet, and mark it given: each message is given once, one line each, with who sent it. A session whose host runs `rigger hook tell` is given the same before its tool calls and has nothing to ask; any other session asks here. Same as `rigger say --read`.";
+    "Read what the orchestrators of this project's other clones, and rigger itself where this one's run meets another's in a file, said to this one that no session of it was given yet, and mark it given: each message is given once, one line each, with who sent it. A session whose host runs `rigger hook tell` is given the same before its tool calls and has nothing to ask; any other session asks here. Same as `rigger say --read`.";
 
 /// The dash's groups by surface, the spawn-bound and lookup tool lists in turn, each in
 /// the document order of the descriptions `tool_list` advertises on it; a shared const is a group
