@@ -310,6 +310,15 @@ never perceptibly late. A frame of the map at full extent stays under 8 ms of co
    GET /api/console/run/feed/words?id=&at=
                                         --->  all the words of that run's record at the position
                                                `at`, asked for when a line cut to fit is opened
+   GET /api/console/run/file?id=        --->  that run as one HTML file that opens with no server
+                                               and no network: the console page with its core, its
+                                               fonts and what the rows above answer of the run
+                                               inside it, every line of the feed with its whole
+                                               words, naming its project by its folder's name and
+                                               when it was saved; its length is the size of the
+                                               file; missing as the run itself is, or why the run
+                                               could not be read whole. Made on a thread of its own,
+                                               so the dash answers other requests meanwhile
    GET /api/console/workflow            --->  the workflow the dash's own project declares today:
                                                each stage with its needs and whether it is the one
                                                that fans out, or why it could not be read, asked for

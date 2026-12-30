@@ -15,7 +15,8 @@
    page is served as one document with the seven in their place, an open part of the code
    (`console/part.html`), its records (`console/part-records.html`), the project's memory
    (`console/memory.html`) and an open record of it (`console/record.html`) inside the
-   Knowledge view. What a view may use of
+   Knowledge view. A run saved as one file (spec 305) is this same page with that run, the
+   core and the faces inside it. What a view may use of
    this file is the `page` its script is handed (`pageFor`, below) and the styles here:
    the colour variables, `.mono`, `.ui`, `.hint`, the `.runs` table and the `.records`
    one. Until a run is
@@ -56,8 +57,9 @@
 }
 
 /* THE ASSETS (spec 94 criterion 1): the three faces, Latin-subset woff2, served from
-   this same origin under /console/fonts/<family>/ - never fetched from a network
-   font host, so the served page references no URL outside its own origin. */
+   this same origin under /console/fonts/<family>/, and inside the file of a saved run -
+   never fetched from a network font host, so the page references no URL outside its own
+   origin. */
 @font-face{font-family:"Sora";font-style:normal;font-weight:400;font-display:swap;src:url("/console/fonts/sora/Sora-400.woff2") format("woff2");}
 @font-face{font-family:"Sora";font-style:normal;font-weight:500;font-display:swap;src:url("/console/fonts/sora/Sora-500.woff2") format("woff2");}
 @font-face{font-family:"Sora";font-style:normal;font-weight:600;font-display:swap;src:url("/console/fonts/sora/Sora-600.woff2") format("woff2");}
@@ -79,6 +81,8 @@ kbd{font-family:var(--mono);font-size:11px;border:1px solid var(--line2);border-
 
 /* ---------- shell ---------- */
 #app{display:grid;grid-template-rows:auto auto 1fr auto auto;height:100vh;min-height:640px}
+#app.copy{grid-template-rows:auto auto auto 1fr auto auto}
+.copyline{margin:0;padding:8px 18px;border-bottom:1px solid var(--line);background:var(--accent-soft);font-size:13.5px;overflow-wrap:anywhere}
 header.top{display:flex;align-items:center;gap:18px;padding:10px 18px;border-bottom:1px solid var(--line);background:var(--surface)}
 .brand{font-family:var(--ui);font-weight:600;font-size:15px;letter-spacing:.01em;display:flex;align-items:center;gap:10px}
 .brand .dot{width:9px;height:9px;border-radius:50%;background:var(--accent);box-shadow:0 0 0 3px var(--accent-soft)}
@@ -178,6 +182,11 @@ footer.scrub{display:grid;grid-template-columns:auto 1fr auto;gap:14px;align-ite
 @media (prefers-reduced-motion: reduce){*{animation:none!important;transition:none!important}}
 </style>
 <script>
+// THE SAVED RUN (spec 305) this page is a copy of, null in the page the dash serves: the `project`
+// it is of, the `run`'s id, when it was `saved` in seconds after the epoch, the console's `core` in
+// base64, and what the dash answered of that run, in `answers`, each under the path of its address.
+// The feed there is whole, and each line of it that is cut has all its `words`.
+var COPY = __CONSOLE_COPY__;
 // A view's script is one call of this, with its `data-view` and what runs when the page
 // starts it, handed the `page` that `pageFor` makes: all a view may use of the frame.
 var VIEWS = [];
@@ -188,6 +197,7 @@ function view(name, start) {
 </head>
 <body>
 <div id="app">
+  <p class="copyline" id="copyLine" hidden></p>
   <header class="top">
     <div class="brand"><span class="dot"></span>Rigger Mission Control</div>
     <select class="projsel" id="projsel" aria-label="Project"><option value="rigger">rigger</option></select>
@@ -312,11 +322,23 @@ __CONSOLE_VIEWS__    <aside class="dock" id="dock" aria-label="What needs you no
   var WASM_URL = "/console/core.wasm";
   var core = null; // { alloc, free, call, memory } once loadCore() resolves
 
+  // The core's own bytes: those a saved copy holds, or the ones the dash serves.
+  function coreBytes() {
+    if (COPY) {
+      var held = atob(COPY.core);
+      return Promise.resolve(
+        Uint8Array.from(held, function (byte) {
+          return byte.charCodeAt(0);
+        })
+      );
+    }
+    return fetch(WASM_URL).then(function (r) {
+      return r.arrayBuffer();
+    });
+  }
+
   function loadCore() {
-    return fetch(WASM_URL)
-      .then(function (r) {
-        return r.arrayBuffer();
-      })
+    return coreBytes()
       .then(function (bytes) {
         return WebAssembly.instantiate(bytes, {});
       })
@@ -569,6 +591,9 @@ __CONSOLE_VIEWS__    <aside class="dock" id="dock" aria-label="What needs you no
       };
     }
     return {
+      // Whether this page is a saved copy (spec 305): it holds one run as it stood when it was saved,
+      // and nothing in it asks a server.
+      isCopy: COPY !== null,
       // The core's answer to operation `op` over `input`. It throws until the core has loaded.
       callOp: callOp,
       // The event the slider is at and whether that is live. `at` is 0 until the run has loaded.
@@ -838,7 +863,9 @@ __CONSOLE_VIEWS__    <aside class="dock" id="dock" aria-label="What needs you no
     });
   }
 
+  // A saved copy holds no moments, so nothing moves it.
   function goTo(position, live) {
+    if (COPY) return updateHash();
     STATE.cursor = position;
     STATE.live = !!live;
     render();
@@ -1026,8 +1053,16 @@ __CONSOLE_VIEWS__    <aside class="dock" id="dock" aria-label="What needs you no
     goToAddress(parsed.at);
   }
 
+  // What a saved copy holds of the answer to `url`, which is about its run or is not held.
+  function heldAnswer(url) {
+    var asked = url.split("?id=");
+    var held = asked[1] === encodeURIComponent(COPY.run) && COPY.answers[asked[0]];
+    return held ? Promise.resolve(held) : Promise.reject(new Error("it is not in this copy"));
+  }
+
   // The JSON `url` answers. An answer that is no success fails with its words and its status.
   function askJson(url) {
+    if (COPY) return heldAnswer(url);
     return fetch(url).then(function (r) {
       if (r.ok) return r.json();
       return r.text().then(function (why) {
@@ -1403,7 +1438,22 @@ __CONSOLE_VIEWS__    <aside class="dock" id="dock" aria-label="What needs you no
     window.addEventListener("hashchange", followAddress);
   }
 
+  // Over every view of a saved copy: what it is, of which project, when it was saved, what it holds
+  // and that nobody checked it. The run line and the project's list are of the dash, and go.
+  function sayCopy() {
+    var line = document.getElementById("copyLine");
+    line.textContent =
+      "A saved copy of a run of " + COPY.project + ", saved " + whenText(COPY.saved) +
+      ". It holds the run's account, its story and its feed with the whole words of every line." +
+      " Nobody has checked this for secrets.";
+    line.hidden = false;
+    document.getElementById("app").className = "copy";
+    document.getElementById("projsel").hidden = true;
+    document.getElementById("runid").hidden = true;
+  }
+
   function boot() {
+    if (COPY) sayCopy();
     VIEWS.forEach(function (view) {
       contained(view.name, function () {
         return view.start(pageFor(view.name));
@@ -1411,13 +1461,15 @@ __CONSOLE_VIEWS__    <aside class="dock" id="dock" aria-label="What needs you no
     });
     wireViews();
     var opened = parseHash();
+    // A saved copy opened with no address opens at its run.
+    if (COPY && !location.hash) opened = { view: "brief", selection: pathParts(COPY.run) };
     openView(opened.view, opened.selection);
     loadCore()
-      .then(readSnapshot)
+      .then(COPY ? null : readSnapshot)
       .then(function () {
         STATE.loaded = true;
         wireControls();
-        connectStream(STATE.head);
+        if (!COPY) connectStream(STATE.head);
         goToAddress(parseHash().at);
         // The shown view asked before the stream was open, so an event recorded since is in neither
         // that answer nor the stream.

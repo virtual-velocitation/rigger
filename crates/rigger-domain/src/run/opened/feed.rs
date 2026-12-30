@@ -1,6 +1,6 @@
 //! THE FEED OF AN OPENED RUN (spec 301): every record of the run in log order, one line each, read
-//! a bounded part at a time ([`part`]) and narrowed over the whole of it. A line shows the start of
-//! its record's words; [`whole`] gives all of them. The code-index entries rigger derives are no
+//! a bounded part at a time ([`part`]) and narrowed over the whole of it, or whole at once
+//! ([`every_line`]). A line shows the start of its record's words; [`whole`] gives all of them. The code-index entries rigger derives are no
 //! line of it, and the agents' progress lines are in a store of their own.
 
 use std::time::SystemTime;
@@ -106,12 +106,17 @@ pub fn part(run: &OpenedRun, after: Option<Position>, text: &str) -> FeedPart {
     let text = folded(&normalize_ws(text));
     let mut lines: Vec<FeedLine> = records(run)
         .filter(|e| after.is_none_or(|after| e.position > after))
-        .filter_map(|e| line(e, &text))
+        .filter_map(|e| Some(line(e, &text)?.0))
         .take(LINES + 1)
         .collect();
     let more = lines.len() > LINES;
     lines.truncate(LINES);
     FeedPart { lines, more }
+}
+
+/// Every line of `run`'s feed with all the words of its record, in one pass over the run.
+pub fn every_line(run: &OpenedRun) -> impl Iterator<Item = (FeedLine, String)> + '_ {
+    records(run).filter_map(|e| line(e, ""))
 }
 
 /// All the words of `run`'s record at the position `at`, `None` when the feed has none there.
@@ -125,8 +130,9 @@ fn records(run: &OpenedRun) -> impl Iterator<Item = &Event> {
     (run.events.iter()).filter(|e| class_of(&e.type_) == Class::Kept)
 }
 
-/// The line of the record `e`, `None` when it does not hold `text`, which is [`folded`].
-fn line(e: &Event, text: &str) -> Option<FeedLine> {
+/// The line of the record `e` with all its words, `None` when it does not hold `text`, which is
+/// [`folded`].
+fn line(e: &Event, text: &str) -> Option<(FeedLine, String)> {
     let body = e.decode();
     let words = words(body.as_ref());
     let one_line = normalize_ws(&words);
@@ -138,7 +144,7 @@ fn line(e: &Event, text: &str) -> Option<FeedLine> {
     } else {
         passage(&one_line, found(&one_line, text)?.saturating_sub(LEAD_IN))
     };
-    Some(FeedLine {
+    let line = FeedLine {
         position: e.position,
         at: e.valid_from,
         kind: e.type_.clone(),
@@ -146,7 +152,8 @@ fn line(e: &Event, text: &str) -> Option<FeedLine> {
         by: by.to_string(),
         cut: said != words,
         said,
-    })
+    };
+    Some((line, words))
 }
 
 /// The piece the record `e` of `body` concerns, or that it concerns the run, and who recorded it. A
@@ -388,6 +395,26 @@ mod tests {
                 None,
             ]
         );
+    }
+
+    /// THE WHOLE FEED AT ONCE is every line the parts give, past the first of them too, each beside
+    /// all the words of its record.
+    #[test]
+    fn every_line_is_the_feed_part_after_part_with_all_its_words() {
+        let mut events = vec![ev(DERIVED_TYPES[0], "{}"), ev("DecisionMade", "{")];
+        let long = json!({"summary": "a\nb", "detail": "w".repeat(SAID + 1)});
+        events.extend((0..LINES + 1).map(|_| ev_at(0, "DecisionMade", long.clone())));
+        let run = a_run(events);
+        let first = part(&run, None, "");
+        let rest = part(&run, first.lines.last().map(|line| line.position), "");
+        assert_eq!((first.more, rest.lines.len(), rest.more), (true, 2, false));
+        let parts: Vec<(FeedLine, String)> = (first.lines.into_iter().chain(rest.lines))
+            .map(|line| {
+                let words = whole(&run, line.position).unwrap();
+                (line, words)
+            })
+            .collect();
+        assert_eq!(every_line(&run).collect::<Vec<_>>(), parts);
     }
 
     /// WHICH PIECE A LINE NAMES AND WHO RECORDED IT, for each kind of record: rigger for what only

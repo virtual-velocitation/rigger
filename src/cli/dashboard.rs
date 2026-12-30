@@ -301,6 +301,13 @@ pub(crate) fn cmd_dash(args: &[String]) -> Res {
         move || dash_read_owed(&loc).map_err(|e| e.to_string())
     };
 
+    // What a saved run says it is a run of (spec 305): the folder's name, never where it is on disk.
+    let project = {
+        let root = loc.repo_root();
+        let folder = Path::new(&root).file_name().unwrap_or_default();
+        folder.to_string_lossy().into_owned()
+    };
+
     // One run of the dash's own project by its id (spec 301), read only for what the console asks
     // about the run its address names.
     let run_provider = {
@@ -490,6 +497,7 @@ pub(crate) fn cmd_dash(args: &[String]) -> Res {
                         max_retries,
                         run_branch_at,
                         &release_base,
+                        &project,
                     )?;
                     Ok(())
                 }

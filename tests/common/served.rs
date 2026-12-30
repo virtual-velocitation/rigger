@@ -161,7 +161,7 @@ pub fn get_raw_reading_owed(
 /// [`get_raw`] against a dash whose provider of an opened run alone answers, with `run`.
 pub fn get_raw_reading_run(
     target: &str,
-    run: impl Fn(&str) -> Result<Option<OpenedRun>, String> + Send + 'static,
+    run: impl Fn(&str) -> Result<Option<OpenedRun>, String> + Send + Sync + 'static,
 ) -> Vec<u8> {
     get_raw_reading(
         target,
@@ -277,7 +277,7 @@ fn get_raw_reading(
     target: &str,
     runs: impl Fn() -> Result<RunsView, String> + Send + 'static,
     owed: impl Fn() -> Result<OwedView, String> + Send + 'static,
-    run: impl Fn(&str) -> Result<Option<OpenedRun>, String> + Send + 'static,
+    run: impl Fn(&str) -> Result<Option<OpenedRun>, String> + Send + Sync + 'static,
     workflow: impl Fn() -> Result<WorkflowView, String> + Send + 'static,
     words: impl Fn(&[String]) -> Result<Parts, String> + Send + 'static,
     part: impl Fn(&str) -> Result<Found, String> + Send + 'static,
@@ -290,7 +290,7 @@ fn get_raw_reading(
 
 /// The address of a dash whose provider of an opened run alone answers, with `run`.
 pub fn serving_run(
-    run: impl Fn(&str) -> Result<Option<OpenedRun>, String> + Send + 'static,
+    run: impl Fn(&str) -> Result<Option<OpenedRun>, String> + Send + Sync + 'static,
 ) -> SocketAddr {
     serving(
         runs_unread,
@@ -310,7 +310,7 @@ pub fn serving_run(
 fn serving(
     runs: impl Fn() -> Result<RunsView, String> + Send + 'static,
     owed: impl Fn() -> Result<OwedView, String> + Send + 'static,
-    run: impl Fn(&str) -> Result<Option<OpenedRun>, String> + Send + 'static,
+    run: impl Fn(&str) -> Result<Option<OpenedRun>, String> + Send + Sync + 'static,
     workflow: impl Fn() -> Result<WorkflowView, String> + Send + 'static,
     words: impl Fn(&[String]) -> Result<Parts, String> + Send + 'static,
     part: impl Fn(&str) -> Result<Found, String> + Send + 'static,
@@ -364,6 +364,7 @@ fn serving(
             3,
             |_, _| "rigger-run".to_string(),
             "origin/main",
+            PROJECT,
         );
     });
     addr
@@ -451,6 +452,7 @@ where
             3,
             |_, _| "rigger-run".to_string(),
             "origin/main",
+            PROJECT,
         );
     });
 

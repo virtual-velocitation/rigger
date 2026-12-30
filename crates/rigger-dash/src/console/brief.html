@@ -50,6 +50,7 @@
           <h3>Feed</h3>
           <p class="hint" id="feedOut">Everything the run recorded, in order. Left out: the agents' progress lines and the code index entries rigger derives.</p>
           <p class="hint" id="feedArchive" hidden></p>
+          <p class="hint" id="feedNarrow" hidden>Narrowing the feed needs the dashboard.</p>
           <input type="search" id="feedText" aria-label="Narrow the feed" placeholder="Narrow by kind, piece, who or words">
           <table class="runs feed" id="feedTable" aria-label="The run's feed, in order">
             <thead><tr><th scope="col">When</th><th scope="col">Kind</th><th scope="col">Piece</th><th scope="col">Recorded by</th><th scope="col">Words</th></tr></thead>
@@ -163,6 +164,7 @@ view("brief", function (page) {
   // it is narrowed to, the position of its last line, null with none drawn, and whether more follow;
   // and `feedAsked` is the text and the position the request under way asks for. What is drawn is
   // only added to, at its end, until the text changes, so nothing the reader is looking at moves.
+  // A saved copy holds the feed whole, as its one part, and narrows none of it (spec 305).
   var feedText = document.getElementById("feedText");
   var feedLines = document.getElementById("feedLines");
   var feedMore = document.getElementById("feedMore");
@@ -177,6 +179,7 @@ view("brief", function (page) {
     from: function (about) {
       var text = feedText.value;
       var after = text === feed.text ? feed.last : null;
+      if (after !== null && page.isCopy) return "";
       if (after !== null && feed.more && !nearFeedEnd()) return "";
       feedAsked = { text: text, after: after };
       if (after !== null) about += "&after=" + after;
@@ -532,9 +535,11 @@ view("brief", function (page) {
       row.appendChild(textEl("td", "", text));
     });
     var words = document.createElement("td");
-    var said = textEl("div", "", line.said);
+    // A saved copy holds all the words of a line that is cut, and shows them as they stand.
+    var held = "words" in line;
+    var said = textEl("div", held ? "whole" : "", held ? line.words : line.said);
     words.appendChild(said);
-    if (line.cut) words.appendChild(wholeButton(line, said));
+    if (line.cut && !held) words.appendChild(wholeButton(line, said));
     row.appendChild(words);
     return row;
   }
@@ -677,6 +682,11 @@ view("brief", function (page) {
     document.getElementById("lists").hidden = openRun() !== "";
     document.getElementById("open").hidden = openRun() === "";
   }
+
+  // A saved copy holds no list of runs to go back to, and no server narrows its feed.
+  document.getElementById("openBack").hidden = page.isCopy;
+  feedText.hidden = page.isCopy;
+  document.getElementById("feedNarrow").hidden = !page.isCopy;
 
   page.onShown(sayAsOfToday);
   page.onMoved(sayAsOfToday);
