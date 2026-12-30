@@ -33,7 +33,9 @@ dashboard was started in and the run the page shows.
 ## Constraints
 
 - The project is named by its folder's name alone, the same name a saved copy of that project
-  says it is of. No path stands in the header.
+  says it is of. Where the project is on this machine never stands in the header.
+- The run's spec is written as the record holds it, a path inside the project such as
+  `specs/308-the-header-names-the-project-and-the-run.md`, as the Briefing writes it.
 - The selector stays one option. Listing another project, a quiet one among them, and opening
   it are spec 196's.
 - The header's run is the run the footer's status line describes. The two never name
@@ -47,11 +49,12 @@ dashboard was started in and the run the page shows.
   that project's folder: `rigger2` for a dashboard started in a folder named `rigger2`, and the
   name a saved copy of the same project says it is of.
 - [ ] With a run recorded, the header names it in place of "no run recorded": the run's id as
-  `rigger status` prints it, and the spec it was started from. A run that starts while the page
-  is open is named in the header by the time the footer's status line describes it, with no
-  reload.
+  `rigger status` prints it, and the spec it was started from. A run whose start records no
+  spec is named by its id with "spec not recorded". A run that starts while the page is open is
+  named in the header by the time the footer's status line describes it, with no reload.
 - [ ] With no run recorded, the header says "no run recorded; start one with
-  `rigger run <spec>`", as today.
+  `rigger run <spec>`", as today. Where the page could not read whether a run is recorded, the
+  header does not say that none is: it says the run could not be read.
 
 ## Out
 
