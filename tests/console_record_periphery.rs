@@ -604,3 +604,61 @@ fn the_page_draws_the_built_dashs_own_records() {
     let claim = "the page draws the built dash's own records";
     drive_page("#/map/memory/record/old", "UTC", true, &drive, claim);
 }
+
+/// THE WAY FROM A RECORD TO THE RECORDS AND THE CODE IT NAMES, over the built dash's own answers to
+/// exactly what the page asks: from a decision back to the one it replaced, whose id needs escaping, and
+/// from each place that one names which the built graph holds to that part's own page, a cited line
+/// dropped; the place that is gone leads nowhere.
+#[cfg(feature = "symbols")]
+#[test]
+fn a_record_leads_to_the_parts_the_built_dash_opens() {
+    const ODD: &str = "d/1 %2F?<b>&at=2#x+\u{e9}";
+    const ODD_ASKED: &str = "d%2F1%20%252F%3F%3Cb%3E%26at%3D2%23x%2B%C3%A9";
+    let project = temp_project();
+    let root = project.path();
+    write_files(root, &[("src/a.rs", "pub fn f() {}\n")]);
+    git_commit_all(root, "source");
+    init_event_log(root);
+    let governs = ["src/a.rs::f", "src/a.rs:1", "src/gone.rs"];
+    for record in [
+        json!({"id": ODD, "summary": "was", "governs": governs}),
+        json!({"id": "new", "summary": "is", "supersedes": ODD}),
+    ] {
+        run_rigger_ok(root, &["emit", "DecisionMade", &record.to_string()]);
+    }
+    run_rigger_ok(root, &["graph", "build"]);
+    let state = tempfile::tempdir().unwrap();
+    let (_dash, served) = dash_over(root, state.path());
+    // Each request the page is to send, in order, with what the dash answers it.
+    let part = |id: &str| format!("/api/console/part?id={id}");
+    let [new, odd, f, file] = [
+        format!("{RECORD}?id=new"),
+        format!("{RECORD}?id={ODD_ASKED}"),
+        part("src%2Fa.rs%3A%3Af"),
+        part("src%2Fa.rs"),
+    ]
+    .map(|url| json!([url, json_at(&served, &url)]));
+    let drive = over_a_record(&format!(
+        r##"
+        const ODD = {id};
+        const given = async function(asked, sent){{ await settle(); const last = asked[asked.length - 1];
+          same(last.url, sent[0], "what the page asks"); last(true, sent[1]); await settle(); }};
+        const opened = function(){{ return [stands(), at("partRead").kids[0].textContent]; }};
+        await given(askedRecord, {new});
+        same([shown()[0], anchors().map(function(a){{ return a.textContent; }})], ["new", [ODD]], "the replacement");
+        anchors()[0].click(); await given(askedRecord, {odd});
+        const old = location.hash;
+        same([shown()[0], shown()[1][0]], [ODD, "was"], "the replaced one");
+        same(shown()[1][1].slice(-1), [["Places it names", "src/a.rs::f", "src/a.rs:1", "src/gone.rs", ": not in the code today"]], "its places");
+        same(anchors().slice(-2).map(function(a){{ return a.textContent; }}), ["src/a.rs::f", "src/a.rs:1"], "those that lead");
+        anchors().slice(-2)[0].click(); await given(askedPart, {f});
+        same(opened(), [["part"], "f"], "the definition's page");
+        location.hash = old; await given(askedRecord, {odd});
+        anchors().slice(-1)[0].click(); await given(askedPart, {file});
+        same(opened(), [["part"], "src/a.rs"], "the file's page");
+        "##,
+        id = json!(ODD),
+    ));
+    let claim = "a record leads to the parts the built dash opens";
+    drive_page("#/map/memory/record/new", "UTC", true, &drive, claim);
+}
