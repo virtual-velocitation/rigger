@@ -346,6 +346,18 @@ pub fn drive_this_page(page: &str, hash: &str, tz: &str, boots: bool, drive: &st
     node_harness_claims_on(page, &harness, "DROVE", claim);
 }
 
+/// `drive` over the core the driven saved copy holds, once that has loaded.
+pub fn over_its_own_core(drive: &str) -> String {
+    // The stand-in core steps aside for node's own, which takes turns of the event loop to answer.
+    format!(
+        r##"
+        WebAssembly.instantiate = globalThis.WebAssembly.instantiate;
+        const turn = process.mainModule.require("timers").setImmediate;
+        for (let i = 0; i < 10000 && location.hash === ""; i++) await new Promise(function(done){{ turn(done); }});
+        {drive}"##
+    )
+}
+
 /// `drive` with `open`, which opens the palette, `type`, which types a text into it, `press`, which
 /// presses a key there, `ask`, which lets the pause in typing pass, and `shown`, what the palette
 /// lists: each entry a person can choose as its own texts, the highlighted one after a `>`, and each

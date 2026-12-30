@@ -8,7 +8,7 @@
 use crate::common;
 use crate::console_page::{
     assert_whole_in_itself, copy_in, dash_over, drive_page, drive_this_page, file_in, json_at, now,
-    over_the_palette, run_of, MARKED_WORDS, WHEN,
+    over_its_own_core, over_the_palette, run_of, MARKED_WORDS, WHEN,
 };
 
 use common::cli::{seed_run_events, temp_project};
@@ -474,16 +474,9 @@ fn the_core_a_copy_holds_offers_its_views_and_no_moment() {
         same([fetched, source], [[], null], "nothing is asked");
         "##,
     );
-    // The stand-in core steps aside for node's own, which takes turns of the event loop to answer.
-    let real = format!(
-        r##"
-        WebAssembly.instantiate = globalThis.WebAssembly.instantiate;
-        const turn = process.mainModule.require("timers").setImmediate;
-        for (let i = 0; i < 10000 && location.hash === ""; i++) await new Promise(function(done){{ turn(done); }});
-        {drive}"##
-    );
     let claim = "a saved copy's own core offers its views and nothing that acts";
-    drive_this_page(file_in(raw.as_bytes()), "", "UTC", false, &real, claim);
+    let drive = over_its_own_core(&drive);
+    drive_this_page(file_in(raw.as_bytes()), "", "UTC", false, &drive, claim);
 }
 
 /// NOTHING IN A COPY READS AS HAPPENING NOW: the list of what needs a person, the health lights, the

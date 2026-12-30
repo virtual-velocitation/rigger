@@ -7,16 +7,17 @@
 
 use crate::common;
 use crate::console_page::{
-    assert_whole_in_itself, copy_in, drive_this_page, escaped, file_in, now, read_label, run_of,
-    MARKED_WORDS, WHEN,
+    assert_whole_in_itself, copy_in, drive_this_page, escaped, file_in, now, over_its_own_core,
+    read_label, run_of, MARKED_WORDS, WHEN,
 };
 
 use common::fixtures::{
-    at, decision, ev_at, ev_value, kinded_def_node, node_with_attrs, one_community_graph,
-    open_obligation, ONE_COMMUNITY,
+    at, decision, ev_at, ev_value, kinded_def_node, lens_finding, node_with_attrs,
+    one_community_graph, open_obligation, stamped, started, ONE_COMMUNITY,
 };
 use common::served::{
-    log_of, memory_in, memory_of, raw_answer, serving_understanding, split_response, PROJECT,
+    log_of, memory_in, memory_of, raw_answer, served_console_body, serving_understanding,
+    split_response, PROJECT,
 };
 use rigger::code_view::{Compared, Tests};
 use rigger::contextgraph::part::Standing;
@@ -24,6 +25,7 @@ use rigger::contextgraph::{Graph, KIND_FILE, TYPE_LESSON_LEARNED};
 use rigger::dash::{GraphLabel, GraphRead, OwedView, RunsView};
 use rigger::eventstore::Event;
 use rigger::run::list::Archive;
+use rigger::spawn::META_SPAWN;
 use rigger_domain::code_graph::LANG_ATTR;
 use serde_json::{json, Map, Value};
 use std::net::SocketAddr;
@@ -101,8 +103,14 @@ fn whole() -> Reads {
     }
 }
 
-/// The address of a dash over `reads`, and each read made of a part so far.
+/// The address of a dash over `reads` and the memory of [`records`], and each read made of a part so
+/// far.
 fn serving(reads: Reads) -> (SocketAddr, Arc<Mutex<Vec<String>>>) {
+    serving_memory(reads, records())
+}
+
+/// [`serving`] over the memory of `records`, the oldest first.
+fn serving_memory(reads: Reads, records: Vec<Event>) -> (SocketAddr, Arc<Mutex<Vec<String>>>) {
     let made = Arc::new(Mutex::new(Vec::new()));
     let note = |part: &'static str| {
         let made = Arc::clone(&made);
@@ -118,7 +126,7 @@ fn serving(reads: Reads) -> (SocketAddr, Arc<Mutex<Vec<String>>>) {
         places: stand,
     } = reads;
     // Recorded once, so each read of it tells the same times.
-    let log = Mutex::new(log_of(&records()));
+    let log = Mutex::new(log_of(&records));
     let addr = serving_understanding(
         move |instance, tests, resolution| {
             assert_eq!((instance, tests, resolution), (None, Tests::Exclude, 1.0));
@@ -376,7 +384,7 @@ fn the_built_dash_makes_the_projects_understanding_into_one_file() {
     use common::cli::{
         build_head, identified_git_project, rigger_file, seed_on_the_run, start_run,
     };
-    use common::fixtures::{lens_finding, obligation, write_files};
+    use common::fixtures::{obligation, write_files};
     use common::served::{body_of, http_probe};
 
     let project = identified_git_project();
@@ -588,4 +596,184 @@ fn an_address_in_a_saved_understanding_opens_there_or_is_named_as_not_in_it() {
             drive_this_page(&file, opened, "UTC", false, &drive, &claim);
         }
     }
+}
+
+/// What `page`, the page a dash serves or a file it made, shows at each of `at`, an address and the
+/// elements read there: the texts of each, null for one that is hidden. The dash at `addr` answers what
+/// the page asks. None where there is no node to run it.
+fn shown_at(page: &str, addr: SocketAddr, at: &[(&str, &[&str])]) -> Option<Value> {
+    let kept = tempfile::tempdir().unwrap();
+    let kept = kept.path().join("shown.json");
+    let drive = format!(
+        r##"
+        const http = process.mainModule.require("http");
+        const dash = function(answer){{ return new Promise(function(done, failed){{
+          http.get("http://{addr}" + answer.url, function(r){{
+            let body = "";
+            r.setEncoding("utf8");
+            r.on("data", function(part){{ body += part; }});
+            r.on("end", function(){{ const ok = r.statusCode === 200; answer(ok, ok ? JSON.parse(body) : body, r.statusCode); done(); }});
+          }}).on("error", failed); }}); }};
+        const QUEUES = [asked, askedOwed, askedGroups, askedSystem, askedMemory, askedRecord];
+        const seen = {{}};
+        for (const [address, ids] of {at}) {{
+          location.hash = address; await settle();
+          for (let due; (due = QUEUES.flatMap(function(q){{ return q.splice(0); }})).length;) {{
+            await Promise.all(due.map(dash)); await settle();
+          }}
+          seen[address] = ids.map(function(id){{ const e = document.getElementById(id); return e.hidden ? null : texts(e); }});
+        }}
+        process.mainModule.require("fs").writeFileSync({kept:?}, JSON.stringify(seen));
+        "##,
+        at = json!(at),
+    );
+    let claim = "what a page shows of the project's understanding can be read";
+    drive_this_page(page, "#/map", "UTC", true, &drive, claim);
+    let seen = std::fs::read_to_string(kept).ok()?;
+    Some(serde_json::from_str(&seen).unwrap())
+}
+
+/// THE FILE SHOWS WHAT THE PAGE SHOWED: at each address of the understanding, the page the dash serves
+/// and the file that dash made read the same, of a project with nothing on record yet, which says so of
+/// each part, and of one whose memory holds records of every kind, of runs and of agents, replaced in
+/// steps and twice over, two of them of one id, which stand on its one page, the newest first.
+#[test]
+fn the_file_reads_as_the_page_did_at_every_address() {
+    let of = |run: &'static str| [run, "/work/a", "host", "console"];
+    let ruling = |id: &str, body: Value| {
+        let mut body = body;
+        body["id"] = json!(id);
+        body["summary"] = json!(format!("{id} is so"));
+        decision(body)
+    };
+    let again = json!({"id": "é 100%", "summary": "said again"});
+    let records = vec![
+        started(of("run-1")),
+        ruling("a", json!({"governs": ["src/a.rs", "src/gone.rs"]})),
+        stamped(lens_finding("f-1"), of("run-1")).with_meta(META_SPAWN, "u1/adversary#0"),
+        stamped(ruling("b", json!({"supersedes": "a"})), of("run-1")),
+        ruling("c", json!({"supersedes": "a", "by": "mia"})),
+        ruling(
+            "é 100%",
+            json!({"supersedes": "b", "governs": ["src/a.rs"]}),
+        ),
+        ev_value(TYPE_LESSON_LEARNED, again),
+    ];
+    let map: &[&str] = &["systemLine", "groupsRead"];
+    let memory: &[&str] = &["memoryCount", "memoryRead"];
+    let brief: &[&str] = &[
+        "owedBound",
+        "owedNone",
+        "owed",
+        "runsArchive",
+        "runsNone",
+        "runs",
+    ];
+    let record: &[&str] = &["recordRead"];
+    let views = [
+        ("#/map", map),
+        ("#/map/memory", memory),
+        ("#/map/memory/historical", memory),
+        ("#/brief", brief),
+    ];
+    let both = "#/map/memory/record/é 100%25";
+    let pages = ["a", "b", "c", "f-1"].map(|id| format!("#/map/memory/record/{id}"));
+    let pages = (pages.iter().map(String::as_str))
+        .chain([both])
+        .map(|a| (a, record));
+
+    let empty = serving_understanding(
+        |_, _, _| GraphRead {
+            label: Some(read_label(Compared::Overlaid(0), 0)),
+            ..GraphRead::default()
+        },
+        || Ok(RunsView::of(&[], Archive::Read)),
+        || {
+            let bound = "the bound".to_string();
+            Ok(OwedView::of(Vec::new(), 0, at(WHEN), None, bound))
+        },
+        || Ok(memory_of(&[])),
+        common::served::places_unread,
+    );
+    let (filled, _) = serving_memory(whole(), records);
+    let every: Vec<(&str, &[&str])> = views.into_iter().chain(pages).collect();
+    let [nothing, all] = [(empty, &views[..]), (filled, &every[..])].map(|(addr, addresses)| {
+        let raw = raw_answer(addr, FILE);
+        let page = shown_at(&served_console_body(), addr, addresses);
+        let file = shown_at(file_in(&raw), addr, addresses);
+        assert_eq!(file, page);
+        file
+    });
+    let (Some(nothing), Some(all)) = (nothing, all) else {
+        return;
+    };
+    let learned = json!([null, ["nothing learned yet; this fills as work is done"]]);
+    assert_eq!(nothing["#/map/memory"], learned);
+    assert_eq!(nothing["#/map/memory/historical"], learned);
+    let none = json!([
+        ["As of Jan 1, 2026, 11:30 PM: the bound"],
+        ["nothing owed"],
+        [""],
+        null,
+        ["no runs yet"],
+        [""]
+    ]);
+    assert_eq!(nothing["#/brief"], none);
+    let system =
+        "nobody has described this yet: not recorded. The graph holds 0 files, test files \
+                  left out. It describes abc. 0 parts withheld.";
+    assert_eq!(nothing["#/map"][0], json!([system]));
+    let groups = nothing["#/map"][1].as_array().unwrap();
+    let none = [
+        "There is no group in this reading.",
+        "In no group: 0 parts.",
+    ];
+    assert_eq!(groups[1..], none);
+    let read = all[both][0].as_array().unwrap();
+    assert_eq!(
+        read[..5],
+        [
+            "é 100%",
+            "2 records carry this id, the newest first.",
+            "said again",
+            "Kind",
+            "lesson"
+        ]
+    );
+    let second = read.iter().position(|said| said == "é 100% is so").unwrap();
+    assert_eq!(read[second + 1..second + 3], ["Kind", "decision"]);
+}
+
+/// WHERE THE FILE'S OWN LINKS LEAD, with the core it holds and no stand-in for it: it opens at the map,
+/// a record of the memory's list opens on its page and the way back leads to the list, and a run of the
+/// list of runs is named as not in the copy, with the way back to that list.
+#[test]
+fn the_links_of_a_saved_understanding_lead_where_they_did_on_the_page() {
+    let drive = over_its_own_core(
+        r##"
+        const by = function(id){ return document.getElementById(id); };
+        const links = function(e){ return (e.tagName === "A" ? [e] : []).concat(e.kids.flatMap(links)); };
+        const follow = async function(within, words){
+          const link = links(by(within)).find(function(a){ return a.textContent === words; });
+          if (!link) throw new Error(within + " holds no link " + words);
+          link.click(); await settle(); };
+        await settle();
+        same([location.hash, saidBy(["statusline"]), by("groups").hidden], ["#/map", [null], false], "the core loaded, at the map");
+        await follow("groupsMemory", "The project's memory");
+        same([location.hash, by("memory").hidden], ["#/map/memory", false], "the memory");
+        await follow("memoryRead", "d-1");
+        same([location.hash, texts(by("recordRead")).slice(0, 2), saidBy(["addressHeld"])],
+          ["#/map/memory/record/d-1", ["d-1", "d-1 is so"], [null]], "a record");
+        await follow("recordBack", "Back to the memory");
+        same([location.hash, by("memory").hidden, by("record").hidden], ["#/map/memory", false, true], "back to the memory");
+        tab("brief"); await settle();
+        el("runs").kids[0].fire("click", { preventDefault: function(){} }); await settle();
+        same([location.hash, el("lists").hidden, saidBy(["addressHeld"])], ["#/brief/r/1", true, ["The run r/1 is not in this copy."]], "a run");
+        await follow("openBack", "Back to the runs");
+        same([location.hash, el("lists").hidden, rows("runs").length, saidBy(["addressHeld"])], ["#/brief", false, 1, [null]], "back to the runs");
+        same([fetched, source], [[], null], "nothing is asked");
+        "##,
+    );
+    let claim = "a saved understanding's own links lead where they did";
+    drive_this_page(&file_of(whole()), "", "UTC", false, &drive, claim);
 }
