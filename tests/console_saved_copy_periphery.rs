@@ -3,14 +3,16 @@
 //! cannot save whole and to hold up no other request while it makes the file; and the file's own
 //! script is run under node, over the stand-in browser of `console_page` with nothing there to
 //! answer it, for what a person who opens it reads. The served page is run there too, for how its
-//! owner asks for the file, what they are told of it first and what they are given.
+//! owner asks for that file or for the one of the project's understanding (spec 306), what they are
+//! told of it first and what they are given.
 
 use crate::common;
 use crate::console_page::{
-    dash_over, drive_page, drive_this_page, json_at, over_the_palette, run_of, WHEN,
+    assert_whole_in_itself, copy_in, dash_over, drive_page, drive_this_page, file_in, json_at, now,
+    over_its_own_core, over_the_palette, run_of, MARKED_WORDS, WHEN,
 };
 
-use common::cli::{seed_run_events, temp_project};
+use common::cli::{run_rigger_ok, seed_run_events, temp_project};
 use common::fixtures::{ev, ev_at, init_repo, subdirectory_of};
 use common::git::relocated_worktree;
 use common::served::{
@@ -21,13 +23,15 @@ use rigger::eventstore::Event;
 use rigger::run::list::Archive;
 use rigger::run::opened::feed::{LINES, SAID};
 use rigger::run::opened::OpenedRun;
-use serde::Deserialize;
 use serde_json::{json, Value};
 use std::sync::{mpsc, Mutex};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::Duration;
 
 /// The route that makes the file of the run its `id` names.
 const FILE: &str = "/api/console/run/file";
+
+/// The route that makes the file of the project's understanding.
+const UNDERSTANDING: &str = "/api/console/understanding/file";
 
 /// The routes whose answers about the run the file holds.
 const ANSWERS: [&str; 4] = [
@@ -41,23 +45,6 @@ const ANSWERS: [&str; 4] = [
 const ID: &str = "r 2/é&id=r1";
 const ID_ASKED: &str = "r%202%2F%C3%A9%26id%3Dr1";
 
-/// What the page `page` holds of a saved run: `null` for the served one.
-fn copy_in(page: &str) -> Value {
-    let (_, held) = page.split_once("var COPY = ").expect("the page says it");
-    // The value ends where the script goes on.
-    Value::deserialize(&mut serde_json::Deserializer::from_str(held)).unwrap()
-}
-
-/// The page the raw answer `raw` hands over, as an HTML page whose length its headers say.
-fn file_in(raw: &[u8]) -> &str {
-    let (headers, body) = split_response(raw);
-    let length = body.len().to_string();
-    let said = ["Content-Type", "Content-Length"].map(|name| header_value(headers, name));
-    assert_eq!(headers.lines().next(), Some("HTTP/1.1 200 OK"));
-    assert_eq!(said, [Some("text/html; charset=utf-8"), Some(&length[..])]);
-    std::str::from_utf8(body).unwrap()
-}
-
 /// The file the dash makes of `run`, asked for as the run [`ID`].
 fn file_of(run: OpenedRun) -> String {
     let raw = get_raw_reading_run(&format!("{FILE}?id={ID_ASKED}"), move |id| {
@@ -65,11 +52,6 @@ fn file_of(run: OpenedRun) -> String {
         Ok(Some(run.clone()))
     });
     file_in(&raw).to_string()
-}
-
-fn now() -> u64 {
-    let since = SystemTime::now().duration_since(UNIX_EPOCH).unwrap();
-    since.as_secs()
 }
 
 /// GIVEN a project of two runs, WHEN its dash is asked to save each, THEN the answer is one page
@@ -193,12 +175,9 @@ fn a_copy_names_a_projects_folder_whose_name_is_not_utf8() {
     assert_eq!(copy["project"], "owning-\u{fffd}-root");
 }
 
-/// What a saved record says: more than a line of the feed shows, on two lines, with markup that
-/// would end the script that holds it, a path and a credential.
+/// What a saved record says: [`MARKED_WORDS`], and more than a line of the feed shows.
 fn long_words() -> String {
-    let start =
-        "a </script><b>bold</b> & /home/mia/work postgres://mia:hunter2@db/x\n__CONSOLE_VIEWS__ ";
-    format!("{start}{}", "w".repeat(SAID))
+    format!("{MARKED_WORDS} {}", "w".repeat(SAID))
 }
 
 /// A run with one piece landed, a record of [`long_words`] and as many decisions as fill a part of
@@ -499,16 +478,9 @@ fn the_core_a_copy_holds_offers_its_views_and_no_moment() {
         same([fetched, source], [[], null], "nothing is asked");
         "##,
     );
-    // The stand-in core steps aside for node's own, which takes turns of the event loop to answer.
-    let real = format!(
-        r##"
-        WebAssembly.instantiate = globalThis.WebAssembly.instantiate;
-        const turn = process.mainModule.require("timers").setImmediate;
-        for (let i = 0; i < 10000 && location.hash === ""; i++) await new Promise(function(done){{ turn(done); }});
-        {drive}"##
-    );
     let claim = "a saved copy's own core offers its views and nothing that acts";
-    drive_this_page(file_in(raw.as_bytes()), "", "UTC", false, &real, claim);
+    let drive = over_its_own_core(&drive);
+    drive_this_page(file_in(raw.as_bytes()), "", "UTC", false, &drive, claim);
 }
 
 /// NOTHING IN A COPY READS AS HAPPENING NOW: the list of what needs a person, the health lights, the
@@ -554,24 +526,7 @@ fn a_copy_draws_no_place_the_page_fills_from_the_live_record() {
 fn a_saved_run_names_nothing_outside_its_file() {
     let run = run_of(vec![ev("RunStarted", "{}")], Archive::Read, true);
     let file = file_of(run);
-    let faces = |page: &str, from: &str| page.matches(&format!("src:url(\"{from}")).count();
-    let counts = |page: &str| {
-        [
-            faces(page, ""),
-            faces(page, "data:font/woff2;base64,d09GMg"),
-        ]
-    };
-    assert_eq!(counts(&served_console_body()), [8, 0]);
-    assert_eq!(counts(&file), [8, 8], "every face opens as a woff2 does");
-    let core = copy_in(&file)["core"].as_str().unwrap().to_string();
-    assert_eq!(
-        &core[..10],
-        "AGFzbQEAAA",
-        "the core opens as a wasm module does"
-    );
-    for outside in ["http://", "https://", "@import", "<link", " src="] {
-        assert!(!file.contains(outside), "{outside}");
-    }
+    assert_whole_in_itself(&file);
 }
 
 /// WHAT A COPY SAYS OF ITSELF IS SAID IN ONE WAY: each of these sentences is spelled once in the page,
@@ -658,14 +613,16 @@ fn the_dash_answers_others_while_it_makes_a_file() {
     assert_eq!(copy_in(file_in(&file.join().unwrap()))["run"], "slow");
 }
 
-/// [`over_the_palette`] with the asking to save: `dialog`, its `accept` and `cancel`, `said`, what it
-/// says line by line, `files`, the requests for a run's file, and `save`, which picks the command that
-/// asks.
+/// [`over_the_palette`] with the asking to save: `dialog`, its `title`, `accept` and `cancel`, `said`,
+/// what it says line by line, `files`, the requests for a run's file, `save`, which picks the command
+/// that asks for one, and `saveWhole`, which picks the one that asks for the project's understanding,
+/// whose requests are `askedUnderstanding`.
 fn over_the_asking(drive: &str) -> String {
     over_the_palette(&format!(
         r##"
         const dialog = document.getElementById("saveDialog"), accept = document.getElementById("saveAccept");
-        const cancel = document.getElementById("saveCancel");
+        const cancel = document.getElementById("saveCancel"), title = document.getElementById("saveTitle");
+        const saveWhole = async function(){{ open(); type("understanding"); press("Enter"); await settle(); }};
         const said = function(){{ return texts(document.getElementById("saveSaid")); }};
         const files = function(){{ return askedRun.filter(function(a){{ return a.url.startsWith("{FILE}?"); }}); }};
         const save = async function(){{ open(); type("save"); press("Enter"); await settle(); }};
@@ -673,60 +630,138 @@ fn over_the_asking(drive: &str) -> String {
     ))
 }
 
-/// What the owner is told of the file of the run `id`, `size` large, before it is handed over.
-fn told(id: &str, size: &str) -> Value {
+/// What the owner is told of the file of `of`, `size` large, that `holds`, before it is handed over.
+fn told_of(of: &str, size: &str, holds: &str) -> Value {
     json!([
-        format!("The file of the run {id} is {size}."),
-        "It holds the run's account, its story and its feed with the whole words of every line.",
+        format!("The file of {of} is {size}."),
+        holds,
         "Know that nobody has checked this for secrets, and that the words of every record are saved as recorded, with nothing masked. Those words can hold paths on this machine.",
     ])
 }
 
-/// GIVEN an open run, WHEN its owner looks for a way to save it, THEN nothing of saving is drawn until
-/// the palette offers it; WHEN they ask, THEN the file is asked for once, the page says it is being
-/// made, and then how large it is, what it holds and what nobody checked, with nothing handed over;
-/// WHEN they accept, THEN those same bytes are handed over once, named for the run and the day it is
-/// where they are, and let go of later.
+/// [`told_of`] the file of the run `id`.
+fn told(id: &str, size: &str) -> Value {
+    told_of(
+        &format!("the run {id}"),
+        size,
+        "It holds the run's account, its story and its feed with the whole words of every line.",
+    )
+}
+
+/// [`told_of`] the file of the project's understanding.
+fn told_whole(size: &str) -> Value {
+    told_of(
+        "the project's understanding",
+        size,
+        "It holds the account of the system, the map of the code, every record of the memory, the list of runs and what is owed.",
+    )
+}
+
+/// GIVEN the served page, with a run open or none, WHEN its owner looks for a way to save the run or
+/// the project's understanding, THEN nothing of saving is drawn until the palette offers both; WHEN they
+/// ask for one, THEN its file alone is asked for, once, the page says it is being made, and then how
+/// large it is, what it holds and what nobody checked, with nothing handed over; WHEN they accept,
+/// THEN those same bytes are handed over once, named for the run, or for the project as the dash
+/// names it, and the day it is where they are, and let go of later.
 #[test]
-fn the_owner_of_an_open_run_is_told_of_its_file_and_accepting_hands_it_over() {
+fn the_owner_is_told_of_the_file_and_accepting_hands_it_over() {
     // Late on 1 January 2026 UTC, and just before the day after.
     let (late, midnight) = (WHEN, 1_767_312_000);
-    // (the run, the file's bytes, the size told, the moment, the zone, the file's name)
-    let cases = [
-        ("r1", 1_449_999, "1.4 MB", late, "UTC", "2026-01-01"),
-        ("r1", 1_460_000, "1.5 MB", late, "Asia/Tokyo", "2026-01-02"),
-        ("r1", 1_000_000, "1.0 MB", midnight - 1, "UTC", "2026-01-01"),
-        ("r1", 23_000_000, "23.0 MB", midnight, "UTC", "2026-01-02"),
-        (ID, 2_000_000, "2.0 MB", 1_792_000_000, "UTC", "2026-10-14"),
-    ];
-    for (id, bytes, size, now, tz, day) in cases {
+    let day_one = "2026-01-01";
+    let run = |id, bytes, size, now, tz, day| {
         let named = if id == ID { "r 2-é&id=r1" } else { id };
         let asked = if id == ID { ID_ASKED } else { id };
+        (
+            format!("#/brief/{id}"),
+            None,
+            format!("{FILE}?id={asked}"),
+            (bytes, told(id, size), now, tz),
+            format!("rigger-run-{named}-{day}.html"),
+        )
+    };
+    // `project` is the name as the dash states it, in a header's escapes.
+    let whole = |address: &str, project: &str, bytes, size, named: &str| {
+        (
+            address.to_string(),
+            Some(project.to_string()),
+            UNDERSTANDING.to_string(),
+            (bytes, told_whole(size), late, "UTC"),
+            format!("rigger-understanding-{named}-{day_one}.html"),
+        )
+    };
+    // (the address, the project of an understanding, what is asked for, then the file's bytes, what
+    // is told, the moment and the zone, and the file's name)
+    let cases = [
+        run("r1", 1_449_999, "1.4 MB", late, "UTC", day_one),
+        run("r1", 1_460_000, "1.5 MB", late, "Asia/Tokyo", "2026-01-02"),
+        run("r1", 1_000_000, "1.0 MB", midnight - 1, "UTC", day_one),
+        run("r1", 23_000_000, "23.0 MB", midnight, "UTC", "2026-01-02"),
+        run(ID, 2_000_000, "2.0 MB", 1_792_000_000, "UTC", "2026-10-14"),
+        whole("", "rigger", 240_478_789, "240.5 MB", "rigger"),
+        whole("#/brief/r1", "a project", 1_460_000, "1.5 MB", "a project"),
+        whole(
+            "#/plan",
+            "caf%C3%A9: 100%25",
+            1_000_000,
+            "1.0 MB",
+            "café- 100%",
+        ),
+    ];
+    for (address, project, asked, (bytes, told, now, tz), name) in cases {
+        let (label, title) = match project {
+            None => ("save the open", "Save the open run as one file"),
+            Some(_) => (
+                "understanding",
+                "Save the project's understanding as one file",
+            ),
+        };
+        let headers = json!({"x-rigger-project": project});
         let drive = over_the_asking(&format!(
             r##"
             Date.now = function(){{ return {now} * 1000; }};
             const FILE = {{ size: {bytes} }};
-            same([dialog.open, said(), files().length], [false, [""], 0], "nothing of saving is drawn");
-            open(); same(shown(), [picked(PLAN), AGENT, SAVE], "the palette offers it");
-            press("ArrowUp"); press("Enter"); await settle();
-            same([overlay.hidden, dialog.open, said(), accept.hidden, cancel.textContent],
-              [true, true, ["The file is being made."], true, "Cancel"], "while it is made");
-            same(files().map(function(a){{ return a.url; }}), ["{FILE}?id={asked}"], "it is asked for once");
-            files()[0](true, FILE); await settle();
+            const asks = function(){{ return files().concat(askedUnderstanding); }};
+            same([dialog.open, said(), asks().length], [false, [""], 0], "nothing of saving is drawn");
+            open(); same(shown(), [picked(PLAN), AGENT, SAVE, SAVE_WHOLE], "the palette offers both");
+            type({label:?}); press("Enter"); await settle();
+            same([overlay.hidden, dialog.open, title.textContent, said(), accept.hidden, cancel.textContent],
+              [true, true, {title:?}, ["The file is being made."], true, "Cancel"], "while it is made");
+            same(asks().map(function(a){{ return a.url; }}), [{asked}], "it is asked for once");
+            asks()[0].headers = {headers};
+            asks()[0](true, FILE); await settle();
             same([dialog.open, said(), accept.hidden, cancel.textContent], [true, {told}, false, "Cancel"], "what is told");
             same(downloads, [], "nothing is handed over yet");
             Date.now = function(){{ return ({now} + 86400) * 1000; }};
             accept.click(); await settle();
-            same([dialog.open, downloads, files().length], [false, [["rigger-run-{named}-{day}.html", FILE]], 1], "accepting");
+            same([dialog.open, downloads, asks().length], [false, [[{name}, FILE]], 1], "accepting");
             same(downloads[0][1] === FILE, true, "the very bytes told of");
             same([__files.size, elapse(), __files.size], [1, [60000], 0], "they are let go of once read");
             "##,
-            told = told(id, size),
+            asked = json!(asked),
+            name = json!(name),
         ));
-        let claim =
-            format!("the owner is told of the file of {id:?} and accepting gives {named}-{day}");
-        drive_page(&format!("#/brief/{id}"), tz, true, &drive, &claim);
+        let claim = format!("at {address:?} accepting {asked} gives {name}");
+        drive_page(&address, tz, true, &drive, &claim);
     }
+}
+
+/// The page's own requests answered by the built dash at `served`: `dash` answers one and gives the
+/// bytes it answered.
+fn through_the_dash(served: &str) -> String {
+    format!(
+        r##"
+        const http = process.mainModule.require("http"), {{ Blob, Buffer }} = process.mainModule.require("buffer");
+        const dash = function(answer){{ return new Promise(function(done, failed){{
+          http.get("http://{served}" + answer.url, function(r){{
+            const parts = [];
+            r.on("data", function(part){{ parts.push(part); }});
+            r.on("end", function(){{
+              const body = Buffer.concat(parts), ok = r.statusCode === 200;
+              answer.headers = r.headers;
+              answer(ok, ok ? new Blob([body]) : body.toString(), r.statusCode); done(body); }});
+          }}).on("error", failed); }}); }};
+        "##
+    )
 }
 
 /// GIVEN a run of a project whose built dash serves the page, WHEN its owner asks to save it and the
@@ -750,15 +785,7 @@ fn what_the_owner_is_handed_is_the_file_the_built_dash_made() {
     let kept = state.path().join("kept.html");
     let drive = over_the_asking(&format!(
         r##"
-        const http = process.mainModule.require("http"), {{ Blob, Buffer }} = process.mainModule.require("buffer");
-        const dash = function(answer){{ return new Promise(function(done, failed){{
-          http.get("http://{served}" + answer.url, function(r){{
-            const parts = [];
-            r.on("data", function(part){{ parts.push(part); }});
-            r.on("end", function(){{
-              const body = Buffer.concat(parts), ok = r.statusCode === 200;
-              answer(ok, ok ? new Blob([body]) : body.toString(), r.statusCode); done(body); }});
-          }}).on("error", failed); }}); }};
+        {dash}
         Date.now = function(){{ return {WHEN} * 1000; }};
         await save();
         const body = await dash(files()[0]); await settle();
@@ -773,6 +800,7 @@ fn what_the_owner_is_handed_is_the_file_the_built_dash_made() {
         same([said(), accept.hidden, cancel.textContent, downloads.length],
           [["The file could not be made: dash: no run of this project has that id"], true, "Close", 1], "a run not on record");
         "##,
+        dash = through_the_dash(&served),
         told = told(ID, &format!("{:.1} MB", bytes as f64 / 1e6)),
     ));
     let page = http_probe(&served, "/console").unwrap();
@@ -797,6 +825,105 @@ fn what_the_owner_is_handed_is_the_file_the_built_dash_made() {
     drive_this_page(&file, "", "UTC", false, &opened, claim);
 }
 
+/// GIVEN a project in a folder whose name holds what a header and a file name cannot, served by the
+/// built dash, WHEN its owner asks to save the project's understanding and accepts, THEN they are
+/// told the size of what that dash made and handed every byte of it, named for that folder.
+#[test]
+fn what_the_owner_is_handed_of_the_understanding_is_what_the_built_dash_made() {
+    let holder = tempfile::tempdir().unwrap();
+    let root = holder.path().join("café: 100%");
+    std::fs::create_dir(&root).unwrap();
+    init_repo(&root);
+    seed_run_events(&root, &[("DecisionMade", r#"{"id":"d","summary":"so"}"#)]);
+    run_rigger_ok(&root, &["graph", "build"]);
+    let state = tempfile::tempdir().unwrap();
+    let (_dash, served) = dash_over(&root, state.path());
+    let kept = state.path().join("kept.html");
+    let drive = over_the_asking(&format!(
+        r##"
+        {dash}
+        Date.now = function(){{ return {WHEN} * 1000; }};
+        await saveWhole();
+        const body = await dash(askedUnderstanding[0]); await settle();
+        same(said(), {told}.map(function(line){{ return line.replace("SIZE", (body.length / 1e6).toFixed(1) + " MB"); }}), "the size told is the file's");
+        accept.click();
+        same(downloads.map(function(d){{ return d[0]; }}), ["rigger-understanding-café- 100%-2026-01-01.html"], "it is handed over once");
+        const kept = Buffer.from(await downloads[0][1].arrayBuffer());
+        same(kept.equals(body), true, "every byte of it");
+        process.mainModule.require("fs").writeFileSync({kept:?}, kept);
+        "##,
+        dash = through_the_dash(&served),
+        told = told_whole("SIZE"),
+    ));
+    let page = http_probe(&served, "/console").unwrap();
+    let (_, page) = split_response(page.as_bytes());
+    let page = std::str::from_utf8(page).unwrap();
+    let claim = "the owner is handed the understanding the built dash made";
+    drive_this_page(page, "", "UTC", true, &drive, claim);
+    // Without node nothing was driven, so nothing was kept.
+    let Ok(file) = std::fs::read_to_string(kept) else {
+        return;
+    };
+    let copy = copy_in(&file);
+    assert_eq!(
+        (&copy["project"], &copy["run"]),
+        (&json!("café: 100%"), &json!(null))
+    );
+}
+
+/// GIVEN a project whose folder's name holds what a header cannot, WHEN its dash is started below that
+/// folder or in a worktree of it elsewhere and asked for the understanding, THEN the answer's header
+/// names the project's own folder alone, as the file itself does; and an answer that hands over no
+/// understanding, for want of a graph or as a run's file, names no project.
+#[test]
+fn the_answer_with_the_understanding_names_its_project_from_wherever_its_dash_is_started() {
+    let holder = tempfile::tempdir().unwrap();
+    let root = holder.path().join("café: 100%");
+    std::fs::create_dir(&root).unwrap();
+    init_repo(&root);
+    seed_run_events(
+        &root,
+        &[("RunStarted", r#"{"run":"r1","spec":"specs/1-a.md"}"#)],
+    );
+    let places = [
+        subdirectory_of(&root),
+        relocated_worktree(&root, "rigger-wt-whole"),
+    ];
+    let of_run = format!("{FILE}?id=r1");
+    let (ok, failed) = ("HTTP/1.1 200 OK", "HTTP/1.1 500 Internal Server Error");
+    // (whether the graph is built, what is asked for, the status line, the project named)
+    let cases = [
+        (false, UNDERSTANDING, failed, None),
+        (true, UNDERSTANDING, ok, Some("caf%C3%A9: 100%25")),
+        (true, &of_run, ok, None),
+    ];
+    let mut built = false;
+    for (graph, asked, status, project) in cases {
+        if graph && !built {
+            run_rigger_ok(&root, &["graph", "build"]);
+            built = true;
+        }
+        for place in &places {
+            let state = tempfile::tempdir().unwrap();
+            let (_dash, served) = dash_over(place, state.path());
+            let raw = http_probe(&served, asked).unwrap();
+            let (headers, _) = split_response(raw.as_bytes());
+            assert_eq!(
+                (
+                    headers.lines().next(),
+                    header_value(headers, "X-Rigger-Project")
+                ),
+                (Some(status), project),
+                "{asked} at {}",
+                place.display()
+            );
+            if project.is_some() {
+                assert_eq!(copy_in(file_in(raw.as_bytes()))["project"], "café: 100%");
+            }
+        }
+    }
+}
+
 /// A run's id that holds what no file name can: each run of such characters is one hyphen.
 #[test]
 fn a_files_name_holds_nothing_a_file_name_cannot() {
@@ -815,13 +942,14 @@ fn a_files_name_holds_nothing_a_file_name_cannot() {
 }
 
 /// WHAT HANDS OVER NOTHING: cancelling, by its button or by Escape, before the file is made and after;
-/// another run or none being opened meanwhile; and a file that could not be made, whose reason is said
-/// as text with nothing to accept. An answer to an asking that is over never speaks in a later one.
+/// for a run's file, another run or none being opened meanwhile, which ends no asking about the
+/// project's understanding; and a file that could not be made, whose reason is said as text with
+/// nothing to accept. An answer to an asking that is over never speaks in a later one.
 #[test]
 fn a_file_is_not_handed_over_unless_its_own_asking_is_accepted() {
     let drive = over_the_asking(&format!(
         r##"
-        const FILE = {{ size: 2000000 }}, MAKING = ["The file is being made."], TOLD = {told};
+        const FILE = {{ size: 2000000 }}, MAKING = ["The file is being made."], TOLD = {told}, WHOLE = {whole};
         const last = function(){{ return files().pop(); }};
         const opens = [], show = dialog.showModal;
         dialog.showModal = function(){{ opens.push(accept.hidden); show.call(dialog); }};
@@ -853,10 +981,31 @@ fn a_file_is_not_handed_over_unless_its_own_asking_is_accepted() {
             [true, ["The file could not be made: " + why], true, "Close"], "a failure is said");
           cancel.click();
         }}
+        const lastWhole = function(){{ return askedUnderstanding[askedUnderstanding.length - 1]; }};
+        for (const [what, end] of ends.slice(0, 2)) for (const made of [false, true]) {{
+          await saveWhole();
+          const answer = lastWhole(); answer.headers = {{ "x-rigger-project": "p" }};
+          if (made) answer(true, FILE);
+          await settle(); same(said(), made ? WHOLE : MAKING, what + " finds the understanding's");
+          end(); await settle(); same(dialog.open, false, what + " ends it");
+          if (!made) answer(true, FILE);
+          await settle(); same([dialog.open, downloads], [false, []], what + " hands over nothing of it");
+        }}
+        location.hash = "#/brief/r1"; await settle(); await save(); cancel.click(); await saveWhole();
+        for (const [what, end] of ends.slice(2)) {{
+          end(); await settle(); same([dialog.open, said()], [true, MAKING], what + " leaves the understanding's asking");
+        }}
+        cancel.click(); await save(); const ofRun = last(); cancel.click(); await saveWhole();
+        ofRun(true, FILE); await settle(); same([said(), accept.hidden], [MAKING, true], "a run's file is not the understanding's");
+        lastWhole()(false, "dash: reading the store failed: why"); await settle();
+        same([dialog.open, said(), accept.hidden, cancel.textContent],
+          [true, ["The file could not be made: dash: reading the store failed: why"], true, "Close"], "its failure is said");
+        cancel.click();
         same(downloads, [], "nothing was handed over");
-        same(opens, Array(16).fill(true), "each asking opens with nothing to accept, though the last had a file");
+        same(opens, Array(24).fill(true), "each asking opens with nothing to accept, though the last had a file");
         "##,
         told = told("r1", "2.0 MB"),
+        whole = told_whole("2.0 MB"),
     ));
     let claim = "only an accepted asking hands over its file";
     drive_page("#/brief/r1", "UTC", true, &drive, claim);

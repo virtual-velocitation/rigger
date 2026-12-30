@@ -181,14 +181,17 @@ pub fn file_of(id: &str) -> Option<&str> {
 pub fn sans_line_span(path: &str) -> &str {
     let is_line_span = |s: &str| {
         let (from, to) = s.split_once('-').unwrap_or((s, s));
-        [from, to]
-            .iter()
-            .all(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
+        is_line_number(from) && is_line_number(to)
     };
     match path.rsplit_once(':') {
         Some((file, span)) if is_line_span(span) => file,
         _ => path,
     }
+}
+
+/// Whether `n` is written as a line's number: a non-empty run of ASCII digits.
+fn is_line_number(n: &str) -> bool {
+    !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit())
 }
 
 /// The node id a record's reference names - an entry of a decision's `governs` or of a lesson's or
@@ -212,7 +215,8 @@ pub fn referenced_id(reference: &str) -> &str {
 /// Whether `place`, a reference a record names, is the part `part` or is inside it (spec 304): the id it
 /// names ([`place_id`]) is the part's own, or the part's followed by `::` or `/` and more, as a
 /// definition's is by its file's, a method's by its type's and a file's by a folder's above it; or,
-/// where the part is a definition, by `.` and more, as a field's is by its type's.
+/// where the part is a definition, by `.` and more, as a field's is by its type's; or, where the part
+/// is a file, by `#` and more ([`is_anchor_in`]).
 pub fn is_within(place: &str, part: &str) -> bool {
     let part = place_id(part);
     let is_definition = split_id(part).1.is_some();
@@ -225,6 +229,22 @@ pub fn is_within(place: &str, part: &str) -> bool {
     place_id(place)
         .strip_prefix(part)
         .is_some_and(|rest| rest.is_empty() || inside(rest))
+        || is_anchor_in(place, part)
+}
+
+/// Whether `place`, a reference a record names, is written with `#` after the file `file`: a section of
+/// a document (`docs/d.md#why`) or a rationale line (`src/a.rs#L2`). A file is what [`file_of`] reads
+/// whole; only a file has lines, so a line's anchor counts after a name with no extension too
+/// (`Makefile#L2`). An id does not say whether such a name is a file's, so a line's anchor written after
+/// a folder's name or a record's id counts too; the graph writes none.
+pub fn is_anchor_in(place: &str, file: &str) -> bool {
+    let file = place_id(file);
+    let anchor = (place_id(place).strip_prefix(file)).and_then(|rest| rest.strip_prefix('#'));
+    anchor.is_some_and(|anchor| {
+        let is_line = anchor.strip_prefix('L').is_some_and(is_line_number);
+        let is_plain = split_id(file).1.is_none() && !file.contains('#');
+        !anchor.is_empty() && (file_of(file) == Some(file) || is_line && is_plain)
+    })
 }
 
 /// Whether `place`, a reference a record names, is the part `part` itself ([`place_id`]), whatever line
@@ -3292,11 +3312,12 @@ mod line_citation_tests {
         assert_eq!(kept.map(referenced_id), kept);
     }
 
-    /// A PLACE IS WITHIN A PART when it is the part, or is inside it: a definition within its file, a
-    /// method or a field within its type, a file within each folder above it, whatever line it cites. A
-    /// name that only begins as the part's does is another part, a dot after a file's or a folder's name
-    /// begins no field, and a part is within nothing it holds. The part is read as the place is: a line
-    /// it cites and a slash it ends with are no part of its name.
+    /// A PLACE IS WITHIN A PART when it is the part, or is inside it: a definition, a section or a
+    /// rationale line within its file, a method or a field within its type, a file within each folder
+    /// above it, whatever line it cites. A name that only begins as the part's does is another part, a
+    /// dot after a file's or a folder's name begins no field, a `#` counts after a file alone, and a part
+    /// is within nothing it holds. The part is read as the place is: a line it cites and a slash it ends
+    /// with are no part of its name.
     #[test]
     fn a_place_is_within_a_part_it_is_or_is_inside() {
         // (the place a record names, the part, whether it is within it)
@@ -3338,6 +3359,27 @@ mod line_citation_tests {
             ("./src/a.rs", "././src/a.rs", true),
             ("../src/a.rs", "src", false),
             (".src/a.rs", "src", false),
+            // A section of a document and a rationale line are written with `#` after their file.
+            ("docs/d.md#why", "docs/d.md", true),
+            ("docs/d.md#why", "docs", true),
+            ("docs/d.md#Type::new", "docs/d.md", true),
+            ("src/a.rs#L2", "src/a.rs", true),
+            ("./src/a.rs#L2", "src/a.rs:7", true),
+            ("docs/d.md#why", "docs/d.md#why", true),
+            // Only a file has lines, so a line's anchor counts after a name with no extension too.
+            ("Makefile#L2", "Makefile", true),
+            ("Makefile#why", "Makefile", false),
+            ("Makefile#L", "Makefile", false),
+            ("Makefile#L2a", "Makefile", false),
+            ("docs/d.md2#why", "docs/d.md", false),
+            ("docs/d.md#", "docs/d.md", false),
+            ("docs#why", "docs", false),
+            ("src/a.rs::T#why", "src/a.rs::T", false),
+            ("src/a.rs::T#L2", "src/a.rs::T", false),
+            ("docs/d.md#how", "docs/d.md#why", false),
+            ("docs/d.md#why#more", "docs/d.md#why", false),
+            ("docs/d.md#why#L2", "docs/d.md#why", false),
+            ("docs/d.md", "docs/d.md#why", false),
         ];
         for (place, part, within) in cases {
             assert_eq!(is_within(place, part), within, "{place} within {part}");

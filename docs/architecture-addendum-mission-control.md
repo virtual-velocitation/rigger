@@ -321,6 +321,21 @@ never perceptibly late. A frame of the map at full extent stays under 8 ms of co
                                                so the dash answers other requests meanwhile;
                                                asked for when the palette's command to save the
                                                open run is chosen
+   GET /api/console/understanding/file  --->  the project's understanding as one HTML file of the
+                                               same kind: inside it is what the rows of this table
+                                               answer of the list of runs, what is owed, the whole
+                                               system, the code as groups by code with tests left
+                                               out, the memory in force and with its historical
+                                               records, each list whole, and every record of it. An
+                                               archive that could not be read is held as that,
+                                               without the reason, and where an answer gives the
+                                               path of the project's folder its name stands there,
+                                               as a spec elsewhere is told by its file's name, so
+                                               a path on this machine is in the words of records
+                                               alone; its X-Rigger-Project header names the
+                                               project; where any part cannot be read, why, and no
+                                               file. Each part is read once, on a
+                                               thread of its own
    GET /api/console/workflow            --->  the workflow the dash's own project declares today:
                                                each stage with its needs and whether it is the one
                                                that fans out, or why it could not be read, asked for
@@ -355,7 +370,9 @@ never perceptibly late. A frame of the map at full extent stays under 8 ms of co
    GET /api/console/part/records?id=&shown=
                                         --->  the decisions, lessons and findings that name that
                                                part, then those that name a place inside it or the
-                                               file it is defined in, each group newest first, each
+                                               file it is defined in, by its path or by a section or
+                                               rationale line of it written with `#`, each group
+                                               newest first, each
                                                record as the memory gives it, a HISTORICAL one with
                                                the reason `rigger peers` gives: how many there are
                                                and the first of them, 50 past the `shown` the page
@@ -585,6 +602,14 @@ stands. With no record it says that nothing is learned yet, with none in force h
 with none that fits that none does, and it says why where it could not be read. Of this section the tab
 draws those groups, that memory and those words alone today.
 
+A saved copy of the project's understanding draws the tab from what the file holds: the groups by code
+with tests left out, the memory in force or with its historical records, and each record's page. In the
+place of what it cannot answer it says that another reading, the tests, opening a group and narrowing
+the memory each need the dashboard. The address of a narrowed list shows the records in force. A part,
+a run, a record or a moment the file does not hold is named as not in the copy, and in the place of the
+first three stands only the way back. A place that was gone reads as not in the code when the copy was
+saved.
+
 #### 6.5 Plan
 
 The unit DAG (needs edges, the critical path - the longest chain of unlanded units - drawn in
@@ -716,12 +741,14 @@ runs the first command that matches, and with none the first part. The parts are
 it stands today whatever moment the slider shows, and the palette says so while it is back. A list cut
 short says how many of how many, and a word nothing fits says so, with the nearest names.
 
-The palette's last command saves the run the Briefing has open as one file. Choosing it asks the
-dash for that file and tells the owner how large it is, what it holds, that nobody has checked it for
-secrets, and that the words of every record are in it as recorded, paths on this machine included.
-Accepting hands over that same file, named for the run and the day; cancelling, by its button or
-`Escape`, or opening another run hands over nothing. With no run open it says a run must be open, and
-in a saved copy that saving needs the dashboard.
+The palette's last two commands save the run the Briefing has open, and the project's understanding,
+each as one file. Choosing one asks the dash for that file and tells the owner how large it is, what it
+holds, that nobody has checked it for secrets, and that the words of every record are in it as
+recorded, paths on this machine included. Accepting hands over that same file, named for the run, or
+for the project by its folder's name, and the day; cancelling, by its button or `Escape`, hands over
+nothing, and so does opening another run while a run's file is asked about. Saving a run needs one
+open and says so with none; the understanding is saved with or without. In a saved copy the palette
+says that saving needs the dashboard, and a run's copy offers to save the run alone.
 
 ### 7. Guarded actions
 

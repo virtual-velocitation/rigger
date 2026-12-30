@@ -5,7 +5,7 @@
 //! asks for, and what stands when there is no graph or no answer.
 
 use crate::common;
-use crate::console_page::{dash_over, drive_page, json_at};
+use crate::console_page::{dash_over, drive_page, json_at, read_label};
 
 use common::cli::temp_rigger_project;
 use common::fixtures::{kinded_def_node, plain};
@@ -13,24 +13,12 @@ use common::served::{
     body_of, fetch_with_retry, header_value, http_probe, split_response, try_fetch_over,
 };
 use rigger::code_view::{Compared, Tests};
-use rigger::composed::Label;
 use rigger::contextgraph::{Graph, KIND_CODE_ENTITY};
 use rigger::dash::{GraphLabel, GraphRead};
 use serde_json::{json, Value};
 
 /// The route the page asks for the code as groups.
 const GROUPS: &str = "/api/console/groups";
-
-/// The label of a read of `worktree` that `compared` says.
-fn label(compared: Compared, withheld: usize) -> GraphLabel {
-    GraphLabel::Read(Label {
-        describes: "abc".to_string(),
-        worktree: "the worktree".to_string(),
-        compared,
-        behind: None,
-        withheld,
-    })
-}
 
 /// THE ROUTE READS THE GRAPH ALONE, that of the dash's own project whatever instance the request
 /// names, at the reading and with the tests the request names, and says how many tests that read
@@ -72,7 +60,7 @@ fn the_groups_route_answers_from_the_graph_read_or_says_why_it_cannot() {
         "tests_hidden": 4,
         "code_withheld": null,
     });
-    let compared = || Some(label(Compared::Overlaid(0), 0));
+    let compared = || Some(read_label(Compared::Overlaid(0), 0));
     // (the request, what the read describes, the answer or its status and why there is none)
     type Case = (
         &'static str,
@@ -95,7 +83,7 @@ fn the_groups_route_answers_from_the_graph_read_or_says_why_it_cannot() {
         ("?lens=files&group=src%2Fa.rs", compared(), Ok(opened)),
         (
             "?lens=files",
-            Some(label(Compared::Uncomparable, 3)),
+            Some(read_label(Compared::Uncomparable, 3)),
             Ok(whole(
                 4,
                 json!("describes abc; the worktree cannot be compared; 3 withheld"),

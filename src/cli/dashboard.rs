@@ -152,7 +152,8 @@ pub(crate) fn cmd_dash(args: &[String]) -> Res {
     let reap_registry_dir = reap_on_idle.then(rigger::registry::default_dir).flatten();
 
     // The SEPARATE, lazy graph provider for `/api/graph` (spec 45, criteria 1+2). It opens the
-    // projection and reads the graph ONLY when a graph request arrives - never on the 1.5s state
+    // projection and reads the graph ONLY when a graph request, or one for the project's understanding
+    // as one file (spec 306), arrives - never on the 1.5s state
     // poll - so a whole-graph read never rides the poll. It reads the WHOLE projection DIRECTLY
     // (`dash_read_whole_graph`), NOT the records around `graph_seeds(events)` the state
     // graph provider draws, so the overview and the seeded neighborhood reach any node the
@@ -245,7 +246,8 @@ pub(crate) fn cmd_dash(args: &[String]) -> Res {
     };
 
     // Where the places a record of that project's memory names stand in its code (spec 304), read
-    // near them only when the console opens the record.
+    // near them only when the console opens the record, or near those of every record when the
+    // project's understanding is made into one file (spec 306).
     let places_provider = {
         let (graph_db, identity) = (graph_db.clone(), identity.clone());
         let root = loc.repo_root();
@@ -301,7 +303,8 @@ pub(crate) fn cmd_dash(args: &[String]) -> Res {
         move || dash_read_owed(&loc).map_err(|e| e.to_string())
     };
 
-    // What a saved run says it is a run of (spec 305): the folder's name, never where it is on disk.
+    // What a saved run says it is a run of (spec 305), and a saved understanding that it is of (spec
+    // 306): the folder's name, never where it is on disk.
     let project = {
         let root = loc.owner();
         root.file_name()
@@ -317,7 +320,7 @@ pub(crate) fn cmd_dash(args: &[String]) -> Res {
         move |id: &str| dash_read_opened_run(&events_db, &identity, id).map_err(|e| e.to_string())
     };
 
-    // That project's memory (spec 304), read only when the console shows it.
+    // That project's memory (spec 304), read only when the console shows it or it is made into a file.
     let memory_provider = {
         let (events_db, identity, clone) = (events_db.clone(), identity.clone(), clone_stamp(&loc));
         move || dash_read_memory(&events_db, &identity, &clone).map_err(|e| e.to_string())

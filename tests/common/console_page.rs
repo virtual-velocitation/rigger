@@ -5,16 +5,20 @@
 use crate::common::cli::rigger_command;
 use crate::common::fixtures::at;
 use crate::common::served::{
-    body_of, http_probe, node_harness_claims_on, page_blocks, served_console_body, started_dash,
-    EPHEMERAL_DASH,
+    body_of, header_value, http_probe, node_harness_claims_on, page_blocks, served_console_body,
+    split_response, started_dash, EPHEMERAL_DASH,
 };
 use crate::vm_harness::vm_harness;
-use rigger::dash::ReapedChild;
+use rigger::code_view::Compared;
+use rigger::composed::Label;
+use rigger::dash::{GraphLabel, ReapedChild};
 use rigger::eventstore::{Event, Position};
 use rigger::run::list::Archive;
 use rigger::run::opened::OpenedRun;
+use serde::Deserialize;
 use serde_json::{json, Value};
 use std::path::Path;
+use std::time::{SystemTime, UNIX_EPOCH};
 
 /// The built binary's dash over `root`, with the `host:port` it serves at.
 pub fn dash_over(root: &Path, state: &Path) -> (ReapedChild, String) {
@@ -27,6 +31,78 @@ pub fn dash_over(root: &Path, state: &Path) -> (ReapedChild, String) {
 pub fn json_at(served: &str, target: &str) -> Value {
     let answer = http_probe(served, target).expect("the dash answers");
     serde_json::from_str(body_of(&answer)).unwrap_or_else(|e| panic!("{e}: {answer}"))
+}
+
+/// What the page `page` holds as a saved copy: `null` for the served one.
+pub fn copy_in(page: &str) -> Value {
+    let (_, held) = page.split_once("var COPY = ").expect("the page says it");
+    // The value ends where the script goes on.
+    Value::deserialize(&mut serde_json::Deserializer::from_str(held)).unwrap()
+}
+
+/// The page the raw answer `raw` hands over, as an HTML page whose length its headers say.
+pub fn file_in(raw: &[u8]) -> &str {
+    let (headers, body) = split_response(raw);
+    let length = body.len().to_string();
+    let said = ["Content-Type", "Content-Length"].map(|name| header_value(headers, name));
+    assert_eq!(headers.lines().next(), Some("HTTP/1.1 200 OK"));
+    assert_eq!(said, [Some("text/html; charset=utf-8"), Some(&length[..])]);
+    std::str::from_utf8(body).unwrap()
+}
+
+/// This moment, in Unix seconds.
+pub fn now() -> u64 {
+    let since = SystemTime::now().duration_since(UNIX_EPOCH).unwrap();
+    since.as_secs()
+}
+
+/// THE FILE IS WHOLE IN ITSELF: each of the page's faces and its core stand inside the saved copy
+/// `file`, and it names nothing outside it to load, while the served page still asks the dash for them.
+pub fn assert_whole_in_itself(file: &str) {
+    let faces = |page: &str, from: &str| page.matches(&format!("src:url(\"{from}")).count();
+    let counts = |page: &str| {
+        [
+            faces(page, ""),
+            faces(page, "data:font/woff2;base64,d09GMg"),
+        ]
+    };
+    assert_eq!(counts(&served_console_body()), [8, 0]);
+    assert_eq!(counts(file), [8, 8], "every face opens as a woff2 does");
+    let core = copy_in(file)["core"].as_str().unwrap().to_string();
+    assert_eq!(
+        &core[..10],
+        "AGFzbQEAAA",
+        "the core opens as a wasm module does"
+    );
+    for outside in ["http://", "https://", "@import", "<link", " src="] {
+        assert!(!file.contains(outside), "{outside}");
+    }
+}
+
+/// Words a saved record says on two lines, with markup that would end the script that holds it, a
+/// path, a credential and a token the page itself is made from.
+pub const MARKED_WORDS: &str =
+    "a </script><b>bold</b> & /home/mia/work postgres://mia:hunter2@db/x\n__CONSOLE_VIEWS__";
+
+/// `text` as a request names it: every character that is no letter or digit escaped.
+pub fn escaped(text: &str) -> String {
+    (text.bytes())
+        .map(|b| match b.is_ascii_alphanumeric() {
+            true => char::from(b).to_string(),
+            false => format!("%{b:02X}"),
+        })
+        .collect()
+}
+
+/// The label of a read of `worktree` that `compared` says.
+pub fn read_label(compared: Compared, withheld: usize) -> GraphLabel {
+    GraphLabel::Read(Label {
+        describes: "abc".to_string(),
+        worktree: "the worktree".to_string(),
+        compared,
+        behind: None,
+        withheld,
+    })
 }
 
 /// 23:30 on 1 January 2026 UTC in Unix seconds, the next day in Tokyo: the time of every record of
@@ -88,8 +164,9 @@ fn page_elements(page: &str) -> Value {
 /// code in `askedPart` with its `url`, each for the records of one part in `askedPartRecords` with its
 /// `url`, each for the code as groups in `askedGroups` with its `url`, each
 /// for the line about the whole system in `askedSystem`, each for the project's memory in
-/// `askedMemory` with its `url` and each for the records of one id in `askedRecord` with its `url`,
-/// until the driver answers it. A wait set
+/// `askedMemory` with its `url`, each for the records of one id in `askedRecord` with its `url` and each
+/// for the file of the project's understanding in `askedUnderstanding` with its `url`, until the
+/// driver answers it, with the `headers` it first put on it, under their names in lower case. A wait set
 /// with `setTimeout` stands in `__waits` until the driver runs it, by itself or with every other by
 /// `elapse`. An address set on `location`, or by a click on a link, is told as a browser tells it, and
 /// one written through `history` is not.
@@ -185,10 +262,11 @@ const SNAPSHOT = { events: [{ position: 1 }, { position: 5 }], head: 5 };
 let snapshotRefused = null;
 const asked = [], askedOwed = [], askedAgents = [], askedFleet = [], askedRun = [], askedWorkflow = [];
 const askedWords = [], askedPart = [], askedGroups = [], askedSystem = [], askedMemory = [];
-const askedPartRecords = [], askedRecord = [], fetched = [];
+const askedPartRecords = [], askedRecord = [], askedUnderstanding = [], fetched = [];
 const atob = function(text){ return process.mainModule.require("buffer").Buffer.from(text, "base64").toString("latin1"); };
 const fetch = function(url){ fetched.push(url); return new Promise(function(resolve, reject){
   const answer = function(ok, body, status){ resolve({ ok: ok, status: status || (ok ? 200 : 500),
+    headers: { get: function(name){ return (answer.headers || {})[name.toLowerCase()] ?? null; } },
     json: function(){ return Promise.resolve(body); }, arrayBuffer: function(){ return Promise.resolve(body); },
     blob: function(){ return Promise.resolve(body); },
     text: function(){ return Promise.resolve(String(body)); } }); };
@@ -196,6 +274,7 @@ const fetch = function(url){ fetched.push(url); return new Promise(function(reso
   answer.lost = function(why){ reject(new TypeError(why)); };
   if (url === "/api/console/runs") asked.push(answer);
   else if (url === "/api/console/owed") askedOwed.push(answer);
+  else if (url === "/api/console/understanding/file") askedUnderstanding.push(answer);
   else if (url === "/api/console/agents") askedAgents.push(answer);
   else if (url === "/api/instances") askedFleet.push(answer);
   else if (/^\/api\/console\/run[?/]/.test(url)) askedRun.push(answer);
@@ -270,16 +349,29 @@ pub fn drive_this_page(page: &str, hash: &str, tz: &str, boots: bool, drive: &st
     node_harness_claims_on(page, &harness, "DROVE", claim);
 }
 
+/// `drive` over the core the driven saved copy holds, once that has loaded.
+pub fn over_its_own_core(drive: &str) -> String {
+    // The stand-in core steps aside for node's own, which takes turns of the event loop to answer.
+    format!(
+        r##"
+        WebAssembly.instantiate = globalThis.WebAssembly.instantiate;
+        const turn = process.mainModule.require("timers").setImmediate;
+        for (let i = 0; i < 10000 && location.hash === ""; i++) await new Promise(function(done){{ turn(done); }});
+        {drive}"##
+    )
+}
+
 /// `drive` with `open`, which opens the palette, `type`, which types a text into it, `press`, which
 /// presses a key there, `ask`, which lets the pause in typing pass, and `shown`, what the palette
 /// lists: each entry a person can choose as its own texts, the highlighted one after a `>`, and each
-/// other line as its text. The core offers two commands, and the page `SAVE` after them.
+/// other line as its text. The core offers two commands, and the served page `SAVE` and then
+/// `SAVE_WHOLE` after them.
 pub fn over_the_palette(drive: &str) -> String {
     format!(
         r##"
         CORE.palette_commands = function(){{ return {{ commands: [
           {{ kind: "view", id: "plan", label: "Plan" }}, {{ kind: "agent", id: "u-1/implementer#0", label: "u-1/implementer#0" }}] }}; }};
-        const PLAN = ["Plan", "view"], AGENT = ["u-1/implementer#0", "agent"], SAVE = ["Save the open run", "save"], NONE = "No matching command";
+        const PLAN = ["Plan", "view"], AGENT = ["u-1/implementer#0", "agent"], SAVE = ["Save the open run", "save"], SAVE_WHOLE = ["Save the project's understanding", "save"], NONE = "No matching command";
         const LOOKING = "Looking for the parts of the code these words name";
         const input = document.getElementById("paletteInput"), overlay = document.getElementById("paletteOverlay");
         const open = function(){{ key("k", {{ ctrlKey: true }}); }};
