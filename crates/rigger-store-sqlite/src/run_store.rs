@@ -21,6 +21,7 @@ use rigger_domain::agent::{
 use rigger_domain::hold_probe::is_for_answers;
 use rigger_domain::ledger::{holds, item_of, project, Hold, RunState};
 use rigger_domain::progress::AtWork;
+use rigger_domain::run::landing::{self, Landed};
 use rigger_domain::run::live::run_of_each;
 use rigger_domain::run::stamp::{made_by_rigger, marked_as};
 use rigger_domain::telling::{self, Due};
@@ -731,6 +732,17 @@ pub fn tell(
         Ok(telling::entry(&due, spawn, at))
     })?;
     Ok(due)
+}
+
+/// RECORD THAT RIGGER FOUND `landed` ([`landing::entry`]), of the run `start` starts, unless one is on
+/// record of that run already: of two clones that find it at once, one records it.
+pub fn record_landing(store: &dyn EventStore, start: &Event, landed: &Landed) -> Result<(), Error> {
+    let decisions = TypeSelection::Only(&[TYPE_DECISION_MADE]);
+    append_at_head(store, decisions, "a run's landing", |read| {
+        let on_record = landing::recorded(read, &landed.run).is_some();
+        Ok((!on_record).then(|| landing::entry(start, landed)))
+    })
+    .map(drop)
 }
 
 /// The current run's hold as one read of [`append_on_hold`] folds it.

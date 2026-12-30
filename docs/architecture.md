@@ -387,6 +387,20 @@ account says what the approved one said. `run::accounts` is the one read of them
 prints what each piece changed; a run started before accounts were recorded reads "not recorded" for
 good, since its `RunStarted` does not say it records them.
 
+**A landing is on record.** Each poll of `rigger watch` looks for every done run not yet found, whichever
+clone's, on the base that run recorded (`Landings::record_found`), and the first time the whole of its
+work is there records it: a `DecisionMade` whose `landed` names the run, the base and the base's commit
+then, stamped as that run's and as rigger's own, whose recorded time is when it was found. A run's work is
+what its pieces landed, never its item branch's tip, and it is there only where git's history or git's own
+merge shows all of it (`landed_since`). Of two clones that find it at once one records it
+(`run_store::record_landing`), and work once found stays found. Where git cannot show it, as after a fix
+made on the pull request alone, an orchestrator records the same `landed` by hand; a run's agents may not
+(`run::landing::refuse_emit`). `run::landing::of` is the one read of it, for the terminal and the console
+alike, and `rigger status`, which only reads, tells it: found, with when and by whom where by hand; "not
+found on the main line" or "cannot tell yet", each with when this clone's base was last brought up to date;
+or that there was nothing to land. A base that names an item is never looked on, and a run from before
+accounts were recorded reads "not recorded" for good.
+
 ```mermaid
 flowchart LR
   S["spec"] --> RDY{"loop-ready?<br/>(enumerable<br/>Done-when criteria)"}

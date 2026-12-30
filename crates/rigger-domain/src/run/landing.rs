@@ -1,4 +1,244 @@
-//! Where a run's work landed (spec 218).
+//! Where a run's work landed (spec 218): the first time rigger finds the whole of a done run's work on
+//! its base it records so, as a `DecisionMade` whose `landed` names the run, the base and the base's
+//! commit then ([`entry`]); the record's own time is when it was found, and no event type is added. An
+//! orchestrator may record one by hand, where git cannot show it, and a run's agents may not: this
+//! module declares the record's shape and the emit guard's step that refuses any other
+//! ([`refuse_emit`]), the runs rigger is still to look for ([`read_awaited`]) and the one read of a
+//! run's landing ([`of`]), which the terminal and the console both use. What git shows of a run's work
+//! is the caller's to ask ([`Shown`]). It is pure and compiles in the `core` lane.
+
+use std::collections::BTreeSet;
+use std::time::SystemTime;
+
+use serde::{Deserialize, Serialize};
+use serde_json::json;
+
+use super::accounts::is_from_before;
+use super::live::started_run;
+use super::stamp::{made_by_rigger, marked_as, orchestrator_of, riggers_own};
+use super::{current_run_base, current_run_id, read_decisions, TYPE_RUN_STARTED};
+use crate::contextgraph::{object_of, TYPE_DECISION_MADE};
+use crate::eventstore::{Error, Event, EventStore, TypeSelection};
+use crate::ledger::{
+    self, TYPE_DAG_RECORDED, TYPE_DEFERRED_GATE_FAILED, TYPE_UNIT_ESCALATED, TYPE_UNIT_FAILED,
+    TYPE_UNIT_INTEGRATED, TYPE_UNIT_RESUMED, TYPE_UNIT_STARTED, TYPE_UNIT_STATUS,
+};
+use crate::prompt_surface::{
+    debug_escaped, fill, LANDING_NEAR_RUNS, LANDING_REFUSED_AGENT, LANDING_REFUSED_RUN,
+    LANDING_REFUSED_SHAPE, QUESTION_NO_NAME,
+};
+use crate::questions::{carried, payload, stamp};
+use crate::run::graph_node_id;
+
+/// The key a `DecisionMade` that is a landing carries it under.
+const LANDED_KEY: &str = "landed";
+
+/// The types whose records say whether a run is done ([`is_done`]), with the starts: what a look for the
+/// landings of many runs reads of them.
+pub const DONE_TYPES: [&str; 9] = [
+    TYPE_RUN_STARTED,
+    TYPE_UNIT_STARTED,
+    TYPE_UNIT_STATUS,
+    TYPE_UNIT_FAILED,
+    TYPE_UNIT_ESCALATED,
+    TYPE_UNIT_RESUMED,
+    TYPE_UNIT_INTEGRATED,
+    TYPE_DEFERRED_GATE_FAILED,
+    TYPE_DAG_RECORDED,
+];
+
+/// The `landed` a `DecisionMade` carries: the run whose whole work was found, the base it was found on
+/// and that base's commit then. Unknown keys are admitted and ignored.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Landed {
+    pub run: String,
+    pub base: String,
+    pub commit: String,
+}
+
+/// A landing on record: what it says, when it was recorded, and by whom where that was not rigger.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Found {
+    pub landed: Landed,
+    pub at: SystemTime,
+    pub by: Option<String>,
+}
+
+/// What git shows, in one clone, of the whole work of a done run on its base. A time is when that
+/// clone's base was last brought up to date, none where it is not known.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Shown {
+    /// It is there, the base being at this commit.
+    There(String),
+    /// The run left nothing to land.
+    Nothing,
+    NotThere(Option<SystemTime>),
+    CannotTell(Option<SystemTime>),
+}
+
+/// Where a run's work landed, as a person reads it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Landing {
+    /// The run is from before landings were recorded.
+    NotRecorded,
+    /// The run is not done, or none has started.
+    NotDone,
+    Found(Found),
+    /// None is on record of a done run, and this is what git shows.
+    Shown(Shown),
+}
+
+/// The one read of `event` as a landing: `None` for one that carries no `landed`, or a `null` one, and
+/// the emit guard's refusal for one that is malformed or that a run's agent made.
+fn read(event: &Event) -> Result<Option<Landed>, String> {
+    let Some(payload) = payload(event) else {
+        return Ok(None);
+    };
+    let Some(landed) = carried(&payload, LANDED_KEY) else {
+        return Ok(None);
+    };
+    let id = debug_escaped(&graph_node_id(event).unwrap_or_default());
+    if stamp(event).is_some() {
+        return Err(fill(LANDING_REFUSED_AGENT, &[("id", &id)]));
+    }
+    let refused = |why: String| fill(LANDING_REFUSED_SHAPE, &[("id", &id), ("why", &why)]);
+    let landed: Landed = object_of(landed.clone()).map_err(refused)?;
+    let parts = [
+        ("run", &landed.run),
+        ("base", &landed.base),
+        ("commit", &landed.commit),
+    ];
+    match parts.iter().find(|(_, said)| said.trim().is_empty()) {
+        Some((part, _)) => Err(refused(format!("its {part} is blank"))),
+        None => Ok(Some(landed)),
+    }
+}
+
+/// The landing `event` is, if any.
+fn told(event: &Event) -> Option<Landed> {
+    read(event).ok().flatten()
+}
+
+/// Whether `event` is a landing, which rules nothing.
+pub fn is_a_landing(event: &Event) -> bool {
+    told(event).is_some()
+}
+
+/// The emit guard's landing step: it refuses a `DecisionMade` whose `landed` is malformed or a run's
+/// agent's ([`read`]), or names no run whose landing is ever read: one that is not on record by that
+/// whole id, or is from before landings were recorded. `starts` answers every run's start and is asked
+/// for a landing alone.
+pub fn refuse_emit(
+    event: &Event,
+    starts: impl FnOnce() -> Result<Vec<Event>, String>,
+) -> Result<(), String> {
+    let Some(Landed { run, .. }) = read(event)? else {
+        return Ok(());
+    };
+    let starts = starts()?;
+    let keeps = starts.iter().filter(|start| !is_a_start_from_before(start));
+    let ids: Vec<String> = keeps.filter_map(started_run).collect();
+    if ids.contains(&run) {
+        return Ok(());
+    }
+    let near: Vec<&str> = (ids.iter().map(String::as_str))
+        .filter(|id| id.starts_with(&run))
+        .collect();
+    let near = match near.is_empty() {
+        true => String::new(),
+        false => fill(LANDING_NEAR_RUNS, &[("runs", &near.join(" or "))]),
+    };
+    let id = debug_escaped(&graph_node_id(event).unwrap_or_default());
+    let slots = [("id", &*id), ("run", &debug_escaped(&run)), ("near", &near)];
+    Err(fill(LANDING_REFUSED_RUN, &slots))
+}
+
+/// Whether the run `start` starts is from before landings were recorded, which is from before accounts
+/// were ([`is_from_before`]).
+fn is_a_start_from_before(start: &Event) -> bool {
+    is_from_before(std::slice::from_ref(start))
+}
+
+/// Rigger's record that it found `landed`, of the run `start` starts and so stamped as that run's.
+pub fn entry(start: &Event, landed: &Landed) -> Event {
+    let Landed { run, base, commit } = landed;
+    let data = json!({
+        "id": format!("landing-{run}"),
+        "summary": format!("the whole work of run {run} was found on {base}, at its commit {commit}"),
+        LANDED_KEY: landed,
+    });
+    let event = Event::new(TYPE_DECISION_MADE, data.to_string().into_bytes());
+    marked_as(start, made_by_rigger(event))
+}
+
+/// The landing of the run `run` on record among `decisions`: the first, since work once found stays
+/// found.
+pub fn recorded(decisions: &[Event], run: &str) -> Option<Found> {
+    let its = |event: &Event| told(event).filter(|landed| landed.run == run);
+    let (event, landed) = decisions.iter().find_map(|e| Some((e, its(e)?)))?;
+    let by = riggers_own(event).is_none().then(|| orchestrator_of(event));
+    Some(Found {
+        landed,
+        at: event.recorded_at,
+        by: by.map(|name| match name.is_empty() {
+            true => QUESTION_NO_NAME.to_string(),
+            false => name,
+        }),
+    })
+}
+
+/// Whether `run`, the records of one run, prove it done.
+pub fn is_done(run: &[Event]) -> bool {
+    ledger::project(run).is_ok_and(|state| state.done())
+}
+
+/// WHERE A RUN'S WORK LANDED, the one read of it, `run` being the records of that run. Its own records
+/// hold its landing where rigger found it, or where it was recorded by hand while the run was live in
+/// that clone; `decisions` answers those of the whole record, where one recorded by hand since stands,
+/// and `look` what git shows. Each is asked for a done run alone, once what comes before it says
+/// nothing.
+pub fn of<E>(
+    run: &[Event],
+    decisions: impl FnOnce() -> Result<Vec<Event>, E>,
+    look: impl FnOnce() -> Shown,
+) -> Result<Landing, E> {
+    if is_from_before(run) {
+        return Ok(Landing::NotRecorded);
+    }
+    let Some(id) = current_run_id(run) else {
+        return Ok(Landing::NotDone);
+    };
+    if let Some(found) = recorded(run, &id) {
+        return Ok(Landing::Found(found));
+    }
+    if !is_done(run) {
+        return Ok(Landing::NotDone);
+    }
+    Ok(match recorded(&decisions()?, &id) {
+        Some(found) => Landing::Found(found),
+        None => Landing::Shown(look()),
+    })
+}
+
+/// The starts of the runs on `stream` whose landing rigger is still to find, done or not, in log order:
+/// each with none on record that is not from before landings were recorded, on the base its start
+/// recorded. A base that names an item ([`ledger::names_an_item`]) is no main line, so nothing is looked
+/// for there. The decisions are read only where some run may be waiting.
+pub fn read_awaited(store: &dyn EventStore, stream: &str) -> Result<Vec<Event>, Error> {
+    let mut starts =
+        store.read_stream_typed(stream, 0, TypeSelection::Only(&[TYPE_RUN_STARTED]))?;
+    starts.retain(|start| {
+        let base = current_run_base(std::slice::from_ref(start));
+        !is_a_start_from_before(start) && base.is_some_and(|base| !ledger::names_an_item(&base))
+    });
+    if starts.is_empty() {
+        return Ok(starts);
+    }
+    let decisions = read_decisions(store, stream)?;
+    let found: BTreeSet<String> = decisions.iter().filter_map(told).map(|of| of.run).collect();
+    starts.retain(|start| started_run(start).is_some_and(|run| !found.contains(&run)));
+    Ok(starts)
+}
 
 #[cfg(test)]
 mod tests {

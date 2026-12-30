@@ -13,7 +13,7 @@ use crate::contextgraph;
 use crate::contextgraph::query::referenced_id;
 use crate::eventstore::{self, Event, EventStore, Position};
 use crate::run::{
-    self, accounts,
+    self, accounts, landing,
     stamp::{clone_of, is_from, riggers_own},
     META_RUN_ID,
 };
@@ -349,8 +349,9 @@ fn is_ceremony(e: &Event) -> bool {
 /// a spec, an answer to one or a claim on one ([`questions::concerns_a_question`], spec 201): a
 /// question's recommendation would read as a ruling, and an answer or a claim reads with its
 /// question; and the entry saying what a session at work was told ([`telling::is_a_telling`], spec
-/// 211), a clone's choice of what it listens to ([`listening::is_a_listening`], spec 223) and a
-/// piece's account ([`accounts::is_an_account`], spec 218), which rule nothing. The one rule the
+/// 211), a clone's choice of what it listens to ([`listening::is_a_listening`], spec 223), a
+/// piece's account ([`accounts::is_an_account`]) and a run's landing ([`landing::is_a_landing`], both
+/// spec 218), which rule nothing. The one rule the
 /// peer reads and `rigger prime` leave a record out by.
 pub fn is_listed(e: &Event) -> bool {
     (!obligations::is_obligation(e) || messages::message(e).is_some())
@@ -358,6 +359,7 @@ pub fn is_listed(e: &Event) -> bool {
         && !telling::is_a_telling(e)
         && !listening::is_a_listening(e)
         && !accounts::is_an_account(e)
+        && !landing::is_a_landing(e)
 }
 
 /// `site` with the question its id raised, answered or claimed on among the records `seen`

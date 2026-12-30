@@ -1,8 +1,12 @@
-//! What git shows of a run's work on its base (spec 218), and whether that is merged (spec 206): the
-//! one judgement `rigger status` and the dashboard take the release-ready handoff back on.
+//! What git shows of a run's work on its base (spec 218): of its item, whether that is merged (spec
+//! 206), the one judgement `rigger status` and the dashboard take the release-ready handoff back on;
+//! and of what the run's own pieces landed, which `rigger status` tells and `rigger watch` records once
+//! the whole of it is there ([`Landings::record_found`]).
 
 use crate::cli::*;
-use rigger::worktree::Landing;
+use rigger::worktree::{Error, Landing};
+use rigger_domain::run::landing::{self, Landed, Shown};
+use rigger_domain::run::RunStarted;
 use std::cell::RefCell;
 use std::collections::HashMap;
 
@@ -21,11 +25,7 @@ impl ItemAt {
     /// where `base` does as last fetched: at the item's branch, or, once that is deleted, at the
     /// last commit the run landed ([`conductor::last_landed_commit`]). A run that recorded no start
     /// reads as started at its tip. `None` when the repository does not hold the base or the tip.
-    fn of(
-        repo: &str,
-        run: &[Event],
-        base: &str,
-    ) -> Result<Option<ItemAt>, rigger::worktree::Error> {
+    fn of(repo: &str, run: &[Event], base: &str) -> Result<Option<ItemAt>, Error> {
         let commit = |rev: &str| rigger::worktree::ref_commit(repo, rev);
         let item = conductor::current_run_item(run);
         let tip = match commit(&format!("refs/heads/{item}"))? {
@@ -51,7 +51,7 @@ impl ItemAt {
     /// ([`rigger::worktree::landed_since`]), or, for a run that added nothing to an item already
     /// moved or recorded no start, whatever moved the item
     /// ([`rigger::worktree::landed_branch_tip`]).
-    fn landing(&self, repo: &str) -> Result<Landing, rigger::worktree::Error> {
+    fn landing(&self, repo: &str) -> Result<Landing, Error> {
         let own = rigger::worktree::landed_since(repo, &self.start, &self.tip, &self.base)?;
         let moved = || rigger::worktree::landed_branch_tip(repo, &self.item, &self.base);
         Ok(match own {
@@ -61,8 +61,9 @@ impl ItemAt {
     }
 }
 
-/// The last answer for each repository and where the item and the base stood when it was given, so
-/// a dashboard polled every 1.5 s walks a base's history again only once one of them moved.
+/// The last answer for each repository, and for each run looked for by its id, with where the work and
+/// the base stood when it was given, so a dashboard polled every 1.5 s, or a watch, walks a base's
+/// history again only once one of them moved.
 #[derive(Default)]
 pub(crate) struct Landings(RefCell<HashMap<String, (ItemAt, Landing)>>);
 
@@ -88,22 +89,144 @@ impl Landings {
         }
     }
 
-    /// The answer held for `repo` while its item stands `at` where it stood, else `judge`'s, held
-    /// from then on unless git could not give one.
-    fn judged(
+    /// What git shows, in the repository at `repo`, of the whole work of the done run whose events are
+    /// `run` on the base it recorded ([`Self::whole_work`]), `as_of` answering when that base was last
+    /// brought up to date, asked only where the work is not shown there. A base that names an item
+    /// ([`ledger::names_an_item`]) is no main line, so the work is not there; and git cannot tell where
+    /// it does not hold the base or the work, the run recorded no base, or git fails.
+    pub(crate) fn shown(
         &self,
         repo: &str,
+        run: &[Event],
+        as_of: impl FnOnce(&str) -> Option<std::time::SystemTime>,
+    ) -> Shown {
+        let base = runscope::current_run_base(run).unwrap_or_default();
+        if ledger::names_an_item(&base) {
+            return Shown::NotThere(as_of(&base));
+        }
+        match self.whole_work(repo, run, &base) {
+            Ok(None) => Shown::Nothing,
+            Ok(Some((Landing::There, commit))) => Shown::There(commit),
+            Ok(Some((Landing::NotThere, _))) => Shown::NotThere(as_of(&base)),
+            Ok(Some((Landing::CannotTell, _))) | Err(_) => Shown::CannotTell(as_of(&base)),
+        }
+    }
+
+    /// What git shows on `base` of what the run whose events are `run` landed itself, with the commit
+    /// `base` is at; `None` where that is nothing: it landed no commit, or none that its item did not
+    /// hold, or as it was, when it started. It is judged at each commit a piece landed that no other of
+    /// them holds, and never at the item's tip, which may hold work that is not the run's or lack some
+    /// that is: the whole is there only where all of them are.
+    fn whole_work(
+        &self,
+        repo: &str,
+        run: &[Event],
+        base: &str,
+    ) -> Result<Option<(Landing, String)>, Error> {
+        let landed: Vec<String> = conductor::landed_commits(run).collect();
+        if landed.is_empty() {
+            return Ok(None);
+        }
+        let lacks = |what: &str| Error(format!("the run recorded no {what} this repository holds"));
+        let start = runscope::current_run_base_tip(run).ok_or_else(|| lacks("start"))?;
+        let mut args = vec!["merge-base", "--independent", &start];
+        args.extend(landed.iter().map(String::as_str));
+        let last = rigger::worktree::git_output(repo, &args, rigger::worktree::GitOutput::Stdout)
+            .map_err(|e| Error(String::from_utf8_lossy(&e).into_owned()))?;
+        let last = String::from_utf8_lossy(&last).into_owned();
+        let holds = |commit: &str| rigger::worktree::object_id(repo, &format!("{commit}^{{tree}}"));
+        let began = holds(&start)?;
+        let mut works = Vec::new();
+        for commit in last.lines().filter(|commit| *commit != start) {
+            if holds(commit)? != began {
+                works.push(commit);
+            }
+        }
+        if works.is_empty() {
+            return Ok(None);
+        }
+        let commit = rigger::worktree::ref_commit(repo, base)?.ok_or_else(|| lacks("base"))?;
+        let at = ItemAt {
+            item: conductor::current_run_item(run),
+            start,
+            tip: works.join(" "),
+            base: commit.clone(),
+        };
+        let run = runscope::current_run_id(run).unwrap_or_default();
+        let landing = self.judged(&run, at, |at| {
+            let mut whole = Landing::There;
+            for work in &works {
+                match rigger::worktree::landed_since(repo, &at.start, work, &at.base)? {
+                    Landing::There => {}
+                    Landing::NotThere => return Ok(Landing::NotThere),
+                    Landing::CannotTell => whole = Landing::CannotTell,
+                }
+            }
+            Ok(whole)
+        });
+        Ok(Some((landing, commit)))
+    }
+
+    /// LOOK FOR EVERY DONE RUN NOT YET FOUND, whichever clone's, on the base that run recorded, in the
+    /// repository of the store at `loc`, and record the landing of each whose whole work is there
+    /// ([`rigger::run_store::record_landing`]). A run is judged done by the log and the episode archive
+    /// beside it, where an ended run's plan is, so an archive that cannot be read is an error.
+    pub(super) fn record_found(&self, loc: &StoreLocation, selection: &StoreSelection) -> Res {
+        let done = runscope::landing::DONE_TYPES;
+        let done = rigger::eventstore::TypeSelection::Only(&done);
+        let (awaited, events) = over_the_run_store_at(loc, selection, |store| {
+            let awaited = landing::read_awaited(store, conductor::STREAM)?;
+            let events = match awaited.first() {
+                None => Vec::new(),
+                Some(first) => store.read_stream_typed(conductor::STREAM, first.revision, done)?,
+            };
+            Ok((awaited, events))
+        })?;
+        if awaited.is_empty() {
+            return Ok(());
+        }
+        let (events, archive) = joined_with_archive(&loc.record(), selection, events, |store| {
+            store.read_stream_typed(conductor::STREAM, 0, done)
+        });
+        if let Archive::Unreadable { reason } = archive {
+            return Err(reason.into());
+        }
+        let repo = loc.repo_root();
+        for start in &awaited {
+            let Some(RunStarted { run, .. }) = start.decode() else {
+                continue;
+            };
+            let records = runscope::live::records_of(&events, &run);
+            if !landing::is_done(&records) {
+                continue;
+            }
+            if let Shown::There(commit) = self.shown(&repo, &records, |_| None) {
+                let base = runscope::current_run_base(&records).unwrap_or_default();
+                let landed = Landed { run, base, commit };
+                on_the_run(|_, store| {
+                    Ok(rigger::run_store::record_landing(store, start, &landed)?)
+                })?;
+            }
+        }
+        Ok(())
+    }
+
+    /// The answer held for `of`, a repository or a run, while its work stands `at` where it stood, else
+    /// `judge`'s, held from then on unless git could not give one.
+    fn judged(
+        &self,
+        of: &str,
         at: ItemAt,
-        judge: impl FnOnce(&ItemAt) -> Result<Landing, rigger::worktree::Error>,
+        judge: impl FnOnce(&ItemAt) -> Result<Landing, Error>,
     ) -> Landing {
         let mut held = self.0.borrow_mut();
-        if let Some((_, landing)) = held.get(repo).filter(|(stood, _)| *stood == at) {
+        if let Some((_, landing)) = held.get(of).filter(|(stood, _)| *stood == at) {
             return *landing;
         }
         let Ok(landing) = judge(&at) else {
             return Landing::CannotTell;
         };
-        held.insert(repo.to_string(), (at, landing));
+        held.insert(of.to_string(), (at, landing));
         landing
     }
 }

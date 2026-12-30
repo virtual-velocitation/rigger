@@ -10863,7 +10863,7 @@ impl CriterionHistory<'_> {
     }
 }
 
-/// The fields [`criterion_history`] and [`last_landed_commit`] read from a
+/// The fields [`criterion_history`] and [`landed_commits`] read from a
 /// [`ledger::TYPE_UNIT_INTEGRATED`] event: the unit,
 /// the commit it records and, for a unit that landed with no spawn ([`RunCtx::land_if_landed`]),
 /// the earlier commit its `landed_from` carries.
@@ -10899,11 +10899,17 @@ impl IntegratedProbe {
 /// The last commit a unit of the run whose events are `events` put on its run branch
 /// ([`IntegratedProbe::branch_commit`]), or `None` when none put one there.
 pub fn last_landed_commit(events: &[Event]) -> Option<String> {
+    landed_commits(events).next()
+}
+
+/// Every commit the units of the run whose events are `events` put on its run branch
+/// ([`IntegratedProbe::branch_commit`]), the newest record's first.
+pub fn landed_commits(events: &[Event]) -> impl Iterator<Item = String> + '_ {
     (events.iter().rev())
         .filter(|e| e.type_ == ledger::TYPE_UNIT_INTEGRATED)
         .filter_map(Event::decode::<IntegratedProbe>)
         .map(IntegratedProbe::branch_commit)
-        .find(|commit| !commit.is_empty())
+        .filter(|commit| !commit.is_empty())
 }
 
 /// The [`CriterionHistory`] of `criterion_id` under `target_spec` (a spec stem,
