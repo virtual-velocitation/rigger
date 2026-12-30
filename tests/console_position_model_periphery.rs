@@ -363,61 +363,87 @@ fn status_run_and_line(root: &std::path::Path) -> [String; 2] {
     [(); 2].map(|()| lines.next().expect(&printed).to_string())
 }
 
-/// GIVEN the console opened on a run of the built dash, over the core the dash serves, WHEN a run
-/// whose start records no spec starts while the page is open, THEN the header names each run by the
-/// id `rigger status` prints and by its spec beside the status line `rigger status` prints of it,
-/// from the dash's own snapshot and stream, and the slider moved back names the earlier one again.
+/// GIVEN the console opened on a run of the built dash, over the core the dash serves, WHEN another
+/// run starts while the page is open, THEN the header names each run by the id `rigger status` prints
+/// and by its spec beside the status line `rigger status` prints of it, from the dash's own snapshot
+/// and stream, and the slider moved back names the earlier one again. A spec recorded by its whole
+/// path is told with no path on this machine, by its place in the project or, outside it, by its
+/// file's name.
 #[test]
 fn the_header_names_the_run_rigger_status_prints_over_the_built_dashs_core_and_stream() {
-    let project = temp_store_project();
-    let root = project.path();
-    start_run(
-        root,
-        "45426cd5-5ff1-4d37-aa19-ad48090f84a5",
-        "specs/308-a.md",
-    );
-    seed_run_events(root, &[("UnitStarted", r#"{"id":"u"}"#)]);
+    const NEXT: &str = "9b0e7c21-0d3a-4c55-8f0e-2a6b1c9d4e7f";
+    // (the spec the open run records and what the header says of it, the same of the run that
+    // starts), ROOT being the project's folder
+    let cases = [
+        (
+            ["specs/308-a.md", "specs/308-a.md"],
+            (None, "spec not recorded"),
+        ),
+        (
+            ["ROOT/specs/308-a.md", "specs/308-a.md"],
+            (Some("ROOT-2/specs/b.md"), "b.md"),
+        ),
+        (
+            ["ROOT-2/specs/b.md", "b.md"],
+            (Some("ROOT/specs/308-a.md"), "specs/308-a.md"),
+        ),
+    ];
+    for ([spec, told], (next_spec, next_told)) in cases {
+        let project = temp_store_project();
+        let root = project.path();
+        let recorded = |spec: &str| spec.replace("ROOT", root.to_str().unwrap());
+        start_run(
+            root,
+            "45426cd5-5ff1-4d37-aa19-ad48090f84a5",
+            &recorded(spec),
+        );
+        seed_run_events(root, &[("UnitStarted", r#"{"id":"u"}"#)]);
 
-    let state = tempfile::tempdir().unwrap();
-    let (_dash, served) = dash_over(root, state.path());
-    let snapshot = json_at(&served, "/api/console/snapshot");
-    let head = snapshot["head"].as_u64().unwrap();
-    let mut stream = open_stream(served.parse().unwrap(), head);
-    let first = status_run_and_line(root);
-    assert_eq!(first[0], "run 45426cd5-5ff");
+        let state = tempfile::tempdir().unwrap();
+        let (_dash, served) = dash_over(root, state.path());
+        let snapshot = json_at(&served, "/api/console/snapshot");
+        let head = snapshot["head"].as_u64().unwrap();
+        let mut stream = open_stream(served.parse().unwrap(), head);
+        let first = status_run_and_line(root);
+        assert_eq!(first[0], "run 45426cd5-5ff");
 
-    let next = r#"{"run":"9b0e7c21-0d3a-4c55-8f0e-2a6b1c9d4e7f"}"#;
-    seed_run_events(root, &[(TYPE_RUN_STARTED, next)]);
-    let frame = read_frame(&mut stream).expect("the stream sends the new run's start");
-    let second = status_run_and_line(root);
-    assert_eq!(second[0], "run 9b0e7c21-0d3");
-    assert_ne!(
-        first[1], second[1],
-        "the two status lines tell the runs apart"
-    );
+        let next = match next_spec {
+            Some(spec) => json!({"run": NEXT, "spec": recorded(spec)}),
+            None => json!({"run": NEXT}),
+        };
+        seed_run_events(root, &[(TYPE_RUN_STARTED, &next.to_string())]);
+        let frame = read_frame(&mut stream).expect("the stream sends the new run's start");
+        let second = status_run_and_line(root);
+        assert_eq!(second[0], "run 9b0e7c21-0d3");
+        assert_ne!(
+            first[1], second[1],
+            "the two status lines tell the runs apart"
+        );
 
-    let core = state.path().join("core.wasm");
-    std::fs::write(&core, split_response(&get_raw("/console/core.wasm")).1).unwrap();
-    let header = |said: &[String; 2], spec: &str| json!([format!("{} . {spec}", said[0]), said[1]]);
-    let drive = format!(
-        r#"
-        await settle();
-        const says = function(want, when){{ same(saidBy(["runid", "statusline"]), want, when); }};
-        says({opened}, "opened");
-        source.on.event({{ data: {data} }});
-        await settle();
-        says({started}, "a run starts");
-        slide({head});
-        says({opened}, "back before its start");
-        "#,
-        opened = header(&first, "specs/308-a.md"),
-        data = json!(frame.data),
-        started = header(&second, "spec not recorded"),
-    );
-    let drive = format!(
-        "Object.assign(SNAPSHOT, {snapshot});\n{}",
-        over_the_core_at(&core, &drive)
-    );
-    let claim = "the header names the run rigger status prints, over the built dash's own records";
-    drive_page("", "UTC", true, &drive, claim);
+        let core = state.path().join("core.wasm");
+        std::fs::write(&core, split_response(&get_raw("/console/core.wasm")).1).unwrap();
+        let header =
+            |said: &[String; 2], spec: &str| json!([format!("{} . {spec}", said[0]), said[1]]);
+        let drive = format!(
+            r#"
+            await settle();
+            const says = function(want, when){{ same(saidBy(["runid", "statusline"]), want, when); }};
+            says({opened}, "opened");
+            source.on.event({{ data: {data} }});
+            await settle();
+            says({started}, "a run starts");
+            slide({head});
+            says({opened}, "back before its start");
+            "#,
+            opened = header(&first, told),
+            data = json!(frame.data),
+            started = header(&second, next_told),
+        );
+        let drive = format!(
+            "Object.assign(SNAPSHOT, {snapshot});\n{}",
+            over_the_core_at(&core, &drive)
+        );
+        let claim = format!("the header names a run of {spec} and then one of {next_spec:?}");
+        drive_page("", "UTC", true, &drive, &claim);
+    }
 }

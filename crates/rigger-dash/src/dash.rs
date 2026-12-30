@@ -8843,6 +8843,50 @@ mod tests {
         assert_eq!(v["definition"]["gates"], serde_json::json!(["cargo test"]));
     }
 
+    /// Only the spec a run's start records is told with no path on this machine: one within the
+    /// project, one empty and one of no record stand as they are, and another record's field of
+    /// that name is sent as it was made.
+    #[test]
+    fn the_snapshot_tells_the_spec_of_a_runs_start_alone_with_no_path_on_this_machine() {
+        let whole = r#"{"id":"u","spec":"/w/p/specs/1-a.md"}"#;
+        // (the record, the spec the snapshot sends of it)
+        let cases = [
+            (
+                ev("RunStarted", r#"{"run":"r","spec":"/w/p/specs/1-a.md"}"#),
+                serde_json::json!("1-a.md"),
+            ),
+            (
+                ev("RunStarted", r#"{"run":"r","spec":"./specs/1-a.md"}"#),
+                serde_json::json!("./specs/1-a.md"),
+            ),
+            (
+                ev("RunStarted", r#"{"run":"r","spec":""}"#),
+                serde_json::json!(""),
+            ),
+            (ev("RunStarted", r#"{"run":"r"}"#), serde_json::Value::Null),
+            (
+                ev("UnitStarted", whole),
+                serde_json::json!("/w/p/specs/1-a.md"),
+            ),
+        ];
+        for (record, told) in cases {
+            let r = route(
+                "GET",
+                "/api/console/snapshot",
+                &positioned(vec![record.clone()]),
+                &Graph::default(),
+                &[],
+                &HashMap::new(),
+                3,
+                "rigger-run",
+                "origin/main",
+                &[],
+            );
+            let v: serde_json::Value = serde_json::from_slice(&r.body).unwrap();
+            assert_eq!(v["events"][0]["data"]["spec"], told, "{record:?}: {v}");
+        }
+    }
+
     #[test]
     fn state_carries_the_live_agent_activity() {
         // spec 14, unit 4: the present view carries each in-flight agent's live activity +
@@ -13248,6 +13292,8 @@ mod tests {
             ("/w/p/specs/1-a.md", "/w/p", "it/specs/1-a.md"),
             ("/w/p-2/specs/1-a.md", "/w/p", "1-a.md"),
             ("/w/1-a.md", "/w/p", "1-a.md"),
+            ("/w/p/../p/specs/1-a.md", "/w/p", "it/specs/1-a.md"),
+            ("/w/p/../q/1-a.md", "/w/p", "1-a.md"),
             ("/w/p/specs/1-a.md", "", "1-a.md"),
             ("specs/1-a.md", "", "specs/1-a.md"),
         ];
