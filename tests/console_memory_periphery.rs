@@ -1,6 +1,7 @@
 //! Periphery tests for spec 304: the Knowledge view leads to the project's memory at `#/map/memory`.
 //! The built binary's dash is asked for it over a record two clones write, where it answers what
-//! `rigger peers` says in the same folder, over a project with no record and over a store that cannot
+//! `rigger peers` says in the same folder, over more records than that command prints and a reset of the
+//! runs, over a project with no record and over a store that cannot
 //! be read; the route is proven to read the memory alone; and the served page's own script is run
 //! under node, over a stand-in browser built from the served markup, for how a person comes to the
 //! memory and back, what is read of each record, and what stands in the list's place where there is
@@ -10,8 +11,8 @@ use crate::common;
 use crate::console_page::{dash_over, drive_page, drive_this_page, json_at};
 
 use common::cli::{
-    clone_at, init_event_log, read_run_events, rigger_file, run_rigger_ok, seed_on_the_run,
-    temp_project, this_host,
+    clone_at, init_event_log, read_run_events, rigger_file, run_rigger_envs, run_rigger_ok,
+    seed_on_the_run, temp_project, this_host,
 };
 use common::fixtures::{
     a_harm, a_question, answering, claiming, decision, ev_value, lens_finding, raising, stamped,
@@ -133,6 +134,52 @@ fn the_built_dash_lists_what_rigger_peers_says_is_in_force() {
     let listed: Vec<(&str, &str)> = listed.iter().map(|(n, s)| (n.as_str(), *s)).collect();
     assert_eq!(marked("LIVE"), listed, "{printed}");
     assert_eq!(marked("HISTORICAL: ").len(), 3, "{printed}");
+}
+
+/// GIVEN more records in force than `rigger peers` prints before it says how many it left out, each
+/// with a summary longer than its line holds, and one of a run that ended, WHEN the built dash is asked
+/// for the memory, THEN it lists every one with its summary whole. `rigger reset --runs`, which takes
+/// the ended run's decision out of the graph, takes nothing out of the memory.
+#[test]
+fn the_memory_is_whole_where_the_peers_reply_is_cut_and_outlives_a_reset_of_the_runs() {
+    let project = temp_project();
+    let root = project.path();
+    init_event_log(root);
+    let (clone, host) = (clone_at(root).0, this_host());
+    let of = |run: &'static str| [run, clone.as_str(), host.as_str(), "engine"];
+    let long = "w".repeat(600);
+    let long_of = |id: &str| json!({"id": id, "summary": long});
+    seed_on_the_run(root, started(of("run-1")));
+    let ended = long_of("d-ended").to_string();
+    run_rigger_ok(root, &["emit", TYPE_DECISION_MADE, &ended]);
+    seed_on_the_run(root, started(of("run-2")));
+    let mut ids = vec!["d-ended".to_string()];
+    for n in 0..90 {
+        let id = format!("d-{n}");
+        seed_on_the_run(root, stamped(decision(long_of(&id)), of("run-2")));
+        ids.push(id);
+    }
+    ids.reverse();
+    let state = tempfile::tempdir().unwrap();
+    let holds_all = |when: &str| {
+        let (_dash, served) = dash_over(root, state.path());
+        let answer = json_at(&served, MEMORY);
+        let read: Vec<(&str, &str)> = (answer["records"].as_array().unwrap().iter())
+            .map(|r| (r["id"].as_str().unwrap(), r["summary"].as_str().unwrap()))
+            .collect();
+        let whole: Vec<(&str, &str)> = ids.iter().map(|id| (id.as_str(), long.as_str())).collect();
+        assert_eq!(read, whole, "{when}");
+        assert_eq!(answer["historical"], 0, "{when}");
+    };
+    let printed = run_rigger_ok(root, &["peers"]);
+    let lines = printed.lines().filter(|line| line.contains(" | LIVE | "));
+    assert!(lines.count() < ids.len(), "the reply is cut: {printed}");
+
+    holds_all("before the reset");
+    let envs = [("XDG_STATE_HOME", state.path().to_str().unwrap())];
+    let (out, err, ok) = run_rigger_envs(root, &["reset", "--runs"], &envs);
+    assert!(ok && out.contains("pruned 1 "), "{out}\n{err}");
+    holds_all("after the reset");
 }
 
 /// GIVEN a project with no log, WHEN its dash is asked for the memory, THEN it answers one that holds
