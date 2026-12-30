@@ -9,7 +9,7 @@
 use crate::common;
 use crate::console_page::{dash_over, drive_page, json_at};
 
-use common::cli::{emit, init_event_log, run_rigger_ok, temp_project};
+use common::cli::{run_rigger_ok, temp_project};
 use common::fixtures::{git_commit_all, git_out, write_files};
 use common::served::{body_of, get_raw_reading_part, header_value, http_probe, split_response};
 use rigger::contextgraph::part::{Comment, Found, Listed, Part, PartRef, TestRef, UsedBy, Uses};

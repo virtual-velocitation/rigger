@@ -273,7 +273,7 @@ fn the_route_of_a_parts_records_reads_the_memory_and_the_part_alone() {
 /// cells, each cell as its own texts; `links`, each link there as its words and address; `urls`, what
 /// each request so far asks for; `record`, one record with what `given` says of it; `records`, the
 /// answer that lists `shown` of `total`, `untold` saying why its file's cannot be told; `answer`, which
-/// answers the latest request; and `again`, which leaves the view and comes back to it.
+/// answers the latest request; and `again`, which has the open part shown anew, as when a closed stream is recovered.
 fn over_the_records(drive: &str) -> String {
     format!(
         r##"
@@ -291,7 +291,7 @@ fn over_the_records(drive: &str) -> String {
         const records = function(shown, total, untold){{
           return {{ total: total === undefined ? shown.length : total, shown: shown, file_untold: untold || null }}; }};
         const answer = async function(ok, body){{ askedPartRecords[askedPartRecords.length - 1](ok, body); await settle(); }};
-        const again = async function(){{ tab("plan"); tab("map"); await settle(); }};
+        const again = async function(){{ source.readyState = EventSource.CLOSED; source.onerror(); await settle(); }};
         const NONE = "no record names this part", READING = "Reading the records of this part.";
         const HEAD = [["Kind"], ["Record"], ["Recorded"], ["Run"]];
         const T = new Date(1e12).toLocaleString(undefined, {{ dateStyle: "medium", timeStyle: "short" }});
@@ -332,8 +332,8 @@ fn a_person_reads_the_records_of_a_part() {
           [records([], 0, "<b>why</b>"), [NONE, UNTOLD]],
           [records([record({})], 1, "<b>why</b>"), ["1 record.", UNTOLD, ONE]],
         ]) {
-          await again(); await answer(true, given);
-          same([shown(), at("partRecordsMore").hidden], [stands, true], JSON.stringify(stands));
+          location.hash = "#/map"; await settle(); location.hash = "#/map/src/a.rs::run"; await settle();
+          await answer(true, given); same([shown(), at("partRecordsMore").hidden], [stands, true], JSON.stringify(stands));
         }
         "##,
     );
@@ -363,7 +363,9 @@ fn a_person_asks_for_more_of_a_parts_records_until_all_are_shown() {
         same(said(), ["5 records. The first 4 of 5 are listed.", 4, false], "more");
         more.click(); await settle(); asks("one&shown=4", "asked for the rest");
         await answer(true, records(many(5))); same(said(), ["5 records.", 5, true], "all");
+        const count = askedPartRecords.length;
         await again(); asks("one&shown=4", "shown again it asks for as many"); await answer(true, records(many(5)));
+        same([askedPartRecords.length, said()], [count + 1, ["5 records.", 5, true]], "once, and as many stand");
         location.hash = "#/map/two"; await settle(); asks("two&shown=0", "another part");
         same([shown(), more.hidden], [[READING], true], "of which nothing stands yet");
         "##,
@@ -383,6 +385,7 @@ fn a_parts_records_and_the_part_fail_apart() {
         r##"
         const part = function(){ return at("partRead").textContent; };
         const answerPart = async function(ok, body){ askedPart[askedPart.length - 1](ok, body); await settle(); };
+        await settle();
         for (const [ok, body, words] of [
           [false, "no graph", "This part could not be read: no graph"],
           [true, { found: "nothing" }, "This address names no part: the graph holds none with the id src/gone.rs."],
