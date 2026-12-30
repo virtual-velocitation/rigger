@@ -2777,14 +2777,16 @@ mod tests {
     /// THE REAP (spec 163): an item is deleted, with its clean, unheld tree, only when its run
     /// reads done on its base; each other arm keeps it, saying why in one line - git's words
     /// re-asked where git refused - and leaves its tree, its branch and any process holding the
-    /// tree as they were. Its last step names the unnamed directories (spec 169): with no item
+    /// tree as they were. The item's tree is found under whatever root its run kept it (spec 224), so
+    /// each arm that has one answers the same under another scratch root as under the one the reap
+    /// is handed. Its last step names the unnamed directories (spec 169): with no item
     /// it removes an empty `rigger-item-` directory, named, and where the items cannot be read
     /// it says git's words alone and the directory stays.
     #[test]
     fn reap_items_deletes_a_landed_item_with_its_tree_and_keeps_every_other_saying_why() {
         use crate::test_support::{
-            git_answer, git_ok, item_deleted_line, item_kept_line, item_run,
-            unnamed_dir_removed_line, waiting_shell, OwnedChild,
+            git_answer, git_ok, item_deleted_line, item_kept_line, item_run, unnamed_dir_kept_line,
+            unnamed_dir_removed_line, waiting_shell, OwnedChild, GIT_LISTS_NO_TREE,
         };
         #[derive(Clone, Copy, PartialEq)]
         enum Case {
@@ -2794,43 +2796,84 @@ mod tests {
             RegistryUnreadable,
             TreeHeld,
             TreeDirty,
+            TreeLocked,
+            TreeGone,
+            LeftoverAtTheName,
             PlainDirAtTheName,
             OtherBranchAtTheName,
             BranchHeldElsewhere,
             LandedWithItsTree,
             LandedWithNoTree,
         }
+        /// The scratch root a row's item tree is under.
+        #[derive(Clone, Copy, PartialEq)]
+        enum Root {
+            /// The one the reap is handed.
+            Handed,
+            /// Another, the one the item's run was started with.
+            Another,
+        }
+        use Root::{Another, Handed};
         let rows = [
-            ("a desk holding no repository", Case::NoRepository),
-            ("a repository with no item", Case::NoItem),
-            ("an item no run names", Case::NoRunNamesIt),
+            ("a desk holding no repository", Case::NoRepository, Handed),
+            ("a repository with no item", Case::NoItem, Handed),
+            ("an item no run names", Case::NoRunNamesIt, Handed),
+            ("a tree a process holds", Case::TreeHeld, Handed),
+            ("a tree a process holds", Case::TreeHeld, Another),
+            ("a tree with an untracked file", Case::TreeDirty, Handed),
+            ("a tree with an untracked file", Case::TreeDirty, Another),
+            ("a locked tree", Case::TreeLocked, Handed),
+            ("a locked tree", Case::TreeLocked, Another),
+            ("a tree gone from disk", Case::TreeGone, Handed),
+            ("a tree gone from disk", Case::TreeGone, Another),
             (
-                "a worktree registry git cannot read",
-                Case::RegistryUnreadable,
-            ),
-            ("a landed item whose tree a process holds", Case::TreeHeld),
-            (
-                "a landed item whose tree holds an untracked file",
-                Case::TreeDirty,
+                "a tree, and a leftover at its name under the root the reap is handed",
+                Case::LeftoverAtTheName,
+                Another,
             ),
             (
                 "a plain directory at the item's tree name",
                 Case::PlainDirAtTheName,
+                Handed,
             ),
             (
                 "another branch's tree at the item's tree name",
                 Case::OtherBranchAtTheName,
+                Handed,
             ),
             (
-                "a landed item a tree elsewhere has checked out",
+                "a landed item a tree of another name has checked out",
                 Case::BranchHeldElsewhere,
+                Handed,
             ),
-            ("a landed item with its tree", Case::LandedWithItsTree),
-            ("a landed item with no tree", Case::LandedWithNoTree),
+            (
+                "a landed item with its tree",
+                Case::LandedWithItsTree,
+                Handed,
+            ),
+            (
+                "a landed item with its tree",
+                Case::LandedWithItsTree,
+                Another,
+            ),
+            ("a landed item with no tree", Case::LandedWithNoTree, Handed),
+            (
+                "a worktree registry git cannot read",
+                Case::RegistryUnreadable,
+                Handed,
+            ),
         ];
         let item = "rigger/item/x";
-        for (row, case) in rows {
-            let (_repo, repo_desk, _scratch, root, tree, tip) = item_repo();
+        for (row, case, under) in rows {
+            let (_repo, repo_desk, _scratch, root, handed_tree, tip) = item_repo();
+            let another = tempfile::tempdir().unwrap();
+            let (row, tree) = match under {
+                Handed => (row.to_string(), handed_tree.clone()),
+                Another => (
+                    format!("{row}, under another scratch root"),
+                    handed_tree.replace(&root, &crate::test_support::physical(another.path())),
+                ),
+            };
             let plain = tempfile::tempdir().unwrap();
             let desk = match case {
                 Case::NoRepository => plain.path().to_str().unwrap().to_string(),
@@ -2841,9 +2884,16 @@ mod tests {
                 _ => "specs/x.md",
             };
             let events = item_run("r1", spec, "main", true);
-            // An empty directory with the item-tree prefix that no item names.
-            let unnamed = format!("{root}/rigger-item-unnamed");
-            if matches!(case, Case::NoRepository | Case::NoItem) {
+            // A directory with the item-tree prefix that no item names, empty but where it is the
+            // leftover at the name of an item the reap deletes.
+            let unnamed = match case {
+                Case::LeftoverAtTheName => handed_tree,
+                _ => format!("{root}/rigger-item-unnamed"),
+            };
+            if matches!(
+                case,
+                Case::NoRepository | Case::NoItem | Case::LeftoverAtTheName
+            ) {
                 std::fs::create_dir(&unnamed).unwrap();
             }
             let mut child = None;
@@ -2854,7 +2904,12 @@ mod tests {
                 Case::RegistryUnreadable => {
                     git_ok(&desk, &["config", "worktree.guessRemote", "garbage"]);
                 }
-                Case::TreeHeld | Case::TreeDirty | Case::LandedWithItsTree => {
+                Case::TreeHeld
+                | Case::TreeDirty
+                | Case::TreeLocked
+                | Case::TreeGone
+                | Case::LeftoverAtTheName
+                | Case::LandedWithItsTree => {
                     git_ok(&desk, &["worktree", "add", "-q", &tree, item]);
                 }
                 Case::PlainDirAtTheName => std::fs::create_dir(&tree).unwrap(),
@@ -2880,6 +2935,13 @@ mod tests {
                         "{row}: the child holds the tree"
                     );
                     child = Some(held);
+                }
+                Case::TreeLocked => {
+                    git_ok(&desk, &["worktree", "lock", &tree]);
+                }
+                Case::TreeGone => std::fs::remove_dir_all(&tree).unwrap(),
+                Case::LeftoverAtTheName => {
+                    std::fs::write(format!("{unnamed}/left.txt"), "left\n").unwrap()
                 }
                 _ => {}
             }
@@ -2929,7 +2991,7 @@ mod tests {
                 ),
                 Case::RegistryUnreadable => (
                     kept(
-                        rigger::worktree::registered_branch_at(&desk, &tree)
+                        rigger::worktree::checked_out_branches(&desk)
                             .unwrap_err()
                             .to_string(),
                     ),
@@ -2949,7 +3011,7 @@ mod tests {
                     Some(true),
                     false,
                 ),
-                Case::TreeDirty => (
+                Case::TreeDirty | Case::TreeLocked => (
                     kept(
                         rigger::worktree::remove_clean_worktree_at(&desk, &tree)
                             .unwrap_err()
@@ -2974,7 +3036,17 @@ mod tests {
                     None,
                     false,
                 ),
-                Case::LandedWithItsTree | Case::LandedWithNoTree => (
+                Case::LeftoverAtTheName => (
+                    vec![
+                        item_deleted_line(item, &tip),
+                        unnamed_dir_kept_line(&unnamed, GIT_LISTS_NO_TREE),
+                    ],
+                    false,
+                    false,
+                    None,
+                    true,
+                ),
+                Case::LandedWithItsTree | Case::LandedWithNoTree | Case::TreeGone => (
                     vec![item_deleted_line(item, &tip)],
                     false,
                     false,
