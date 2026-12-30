@@ -3,7 +3,7 @@
 //!
 //! The problem: a run is done only when every unit folds to `UnitIntegrated`, and only the
 //! conductor mints that event (`rigger emit` refuses it). A unit the operator lands by hand - its
-//! branch merged onto its run's item while no driver is alive - therefore never receives its terminal
+//! branch merged onto its run's item while no driver of its clone is alive - therefore never receives its terminal
 //! event, so `rigger status` reports the run as still working forever and every later verb treats
 //! it as the active run. `reset --runs` records the missing `UnitIntegrated` for exactly such a
 //! unit: its branch carries work of its own, that work is an ancestor of the run's item, every
@@ -11,8 +11,9 @@
 //! re-parks one answered only by its liveness fault, whatever its marker says; a dead run's
 //! hung spawn is named with its `rigger result` remedy), and nothing is driving the run - no
 //! `rigger run` holds the step lock, no in-flight spawn's liveness marker is younger than its
-//! wall-clock bound, and no DRIVER registration for the store is younger than the idle window (spec
-//! 101's liveness, the one both reset modes read). A courier's (`emit`, `result`, `progress`)
+//! wall-clock bound, and no DRIVER registration of this clone's for the store is younger than the idle
+//! window (spec 101's liveness; what another clone's driver holds back is
+//! `tests/named_record_periphery.rs`'s). A courier's (`emit`, `result`, `progress`)
 //! discovery refresh of the registry is not a driver's: the operator's own courier seconds before
 //! the reset never keeps a hand-landed unit open.
 //!

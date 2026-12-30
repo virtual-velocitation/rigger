@@ -2138,7 +2138,8 @@ mod tests {
     /// Spec 143, IN RESET --RUNS: the episode move is refused by a whole line naming why - a
     /// server-backed log first, whatever its liveness, then a live run with every reason it is
     /// live joined by `; ` - and is let through, `None`, exactly when the log is the embedded one
-    /// and nothing drives the run.
+    /// and nothing drives a run on it, each other clone whose driver is alive named after this
+    /// clone's own reasons.
     #[test]
     fn episode_move_refusal_names_each_reason() {
         const SERVER: &str = "reset --runs: the episode move removes rows of the event log, a \
@@ -2160,47 +2161,79 @@ mod tests {
         let registration = live_writer_reasons(false, &[], 1).remove(0);
         let spawn =
             live_writer_reasons(false, &[live_spawn("a/implementer#0", 12, 300)], 0).remove(0);
+        let other = |clone: &str| {
+            format!(
+                "a `rigger run` of another clone, {clone}, may be advancing its run on this \
+                 record: its driver registration heartbeat within the last 900s"
+            )
+        };
         let cases = [
             (
                 "server, quiet",
                 &server,
                 facts(false, &[], 0),
+                vec![],
                 Some(SERVER.to_string()),
             ),
             (
                 "server, live",
                 &server,
                 facts(true, &[], 1),
+                vec!["/work/b"],
                 Some(SERVER.to_string()),
             ),
             (
                 "sqlite, step lock",
                 &sqlite,
                 facts(true, &[], 0),
+                vec![],
                 live(STEP_LOCK_REASON),
             ),
             (
                 "sqlite, live spawn",
                 &sqlite,
                 facts(false, &["a/implementer#0"], 0),
+                vec![],
                 live(&spawn),
             ),
             (
                 "sqlite, registration",
                 &sqlite,
                 facts(false, &[], 1),
+                vec![],
                 live(&registration),
             ),
             (
                 "sqlite, lock and registration",
                 &sqlite,
                 facts(true, &[], 1),
+                vec![],
                 live(&format!("{STEP_LOCK_REASON}; {registration}")),
             ),
-            ("sqlite, quiet", &sqlite, facts(false, &[], 0), None),
+            (
+                "sqlite, another clone's driver",
+                &sqlite,
+                facts(false, &[], 0),
+                vec!["/work/b"],
+                live(&other("/work/b")),
+            ),
+            (
+                "sqlite, lock and two other clones' drivers",
+                &sqlite,
+                facts(true, &[], 0),
+                vec!["/work/b", "/work/c"],
+                live(&format!(
+                    "{STEP_LOCK_REASON}; {}; {}",
+                    other("/work/b"),
+                    other("/work/c")
+                )),
+            ),
+            ("sqlite, quiet", &sqlite, facts(false, &[], 0), vec![], None),
         ];
-        for (case, selection, facts, expected) in cases {
-            assert_eq!(episode_move_refusal(selection, &facts), expected, "{case}");
+        for (case, selection, facts, others, expected) in cases {
+            let others: Vec<PathBuf> = others.into_iter().map(PathBuf::from).collect();
+            let refusal = episode_move_refusal(selection, &facts, &others);
+            assert_eq!(refusal, expected, "{case}");
         }
     }
 
@@ -2308,14 +2341,23 @@ mod tests {
     ) -> LiveWriterFacts {
         let root = "/home/dev/proj";
         let (state, _entry) = seed_registry("proj", root, heartbeat_ms, writer);
-        let dir = rigger::registry::instances_dir(state.path());
-        let root = Path::new(root);
-        let loc = StoreLocation::at(root.join(RIGGER_DIR));
-        let store = registry_store_identity(&StoreSelection::Sqlite, &loc, root);
+        let loc = StoreLocation::at(Path::new(root).join(RIGGER_DIR));
+        let env = registry_env(rigger::registry::instances_dir(state.path()), now_ms);
+        let every = DriversOf::EveryClone;
         LiveWriterFacts {
             step_lock_held: false,
             live_spawns: Vec::new(),
-            driver_registrations: live_driver_registrations(&dir, &store, None, now_ms),
+            driver_registrations: driving_clones(&loc, &StoreSelection::Sqlite, &env, every).len(),
+        }
+    }
+
+    /// The [`ResetEnv`] that reads the registry at `dir` as of `now_ms`, and names no scratch root.
+    fn registry_env(dir: PathBuf, now_ms: u64) -> ResetEnv {
+        ResetEnv {
+            workdir: String::new(),
+            scratch_root: String::new(),
+            registry_dir: Some(dir),
+            now_ms,
         }
     }
 
@@ -2368,16 +2410,16 @@ mod tests {
         );
     }
 
-    /// Given a record two clones name, a driver of each registered live on it, a probe of every
-    /// clone's counts both, and one of a single clone's counts the one under its root, however that
-    /// is spelled, and none for a clone with no driver.
+    /// Given a record two clones name, a driver of each registered live on it, one asked after every
+    /// clone's drivers names both, one asked after its own names the one under its root, however that
+    /// is spelled, and none for a clone with no driver, and one asked after the others' names the
+    /// rest, in the order of their paths.
     #[test]
-    fn a_probe_counts_the_drivers_of_the_clones_it_asks_after() {
+    fn the_clones_driving_a_record_are_those_the_caller_asks_after() {
         let dir = tempfile::tempdir().unwrap();
         let [one, other, idle] = ["one", "other", "idle"].map(|name| dir.path().join(name));
-        let store = rigger::registry::StoreIdentity::Local {
-            path: "/shared/events.db".to_string(),
-        };
+        let conn = StoreSelection::Server("esdb://shared:2113?tls=false".to_string());
+        let store = store_identity(&conn, String::new());
         let registry = dir.path().join("registry");
         for root in [&one, &other] {
             std::fs::create_dir(root).unwrap();
@@ -2390,16 +2432,27 @@ mod tests {
             };
             rigger::registry::write(&registry, &driver).unwrap();
         }
+        let env = registry_env(registry, 1_500);
         let spelled_apart = other.join("..").join("one");
-        for (under, counted) in [
-            (None, 2),
-            (Some(&one), 1),
-            (Some(&spelled_apart), 1),
-            (Some(&idle), 0),
+        let [at_one, at_other] = [&one, &other].map(|root| root.canonicalize().unwrap());
+        let both = vec![at_one.clone(), at_other.clone()];
+        for (from, own, others) in [
+            (&one, vec![at_one.clone()], vec![at_other.clone()]),
+            (&spelled_apart, vec![at_one.clone()], vec![at_other]),
+            (&other, vec![both[1].clone()], vec![at_one]),
+            (&idle, vec![], both.clone()),
         ] {
-            let under = under.map(PathBuf::as_path);
-            let found = live_driver_registrations(&registry, &store, under, 1_500);
-            assert_eq!(found, counted, "under {under:?}");
+            let loc = StoreLocation::at(from.join(RIGGER_DIR));
+            let driving = |of| driving_clones(&loc, &conn, &env, of);
+            assert_eq!(
+                [
+                    driving(DriversOf::EveryClone),
+                    driving(DriversOf::ThisClone),
+                    driving(DriversOf::OtherClones),
+                ],
+                [both.clone(), own, others],
+                "from {from:?}"
+            );
         }
     }
 
