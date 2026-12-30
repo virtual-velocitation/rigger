@@ -78,7 +78,7 @@ button:focus-visible,[tabindex]:focus-visible,input:focus-visible{outline:2px so
 kbd{font-family:var(--mono);font-size:11px;border:1px solid var(--line2);border-bottom-width:2px;border-radius:4px;padding:0 5px;color:var(--ink2)}
 
 /* ---------- shell ---------- */
-#app{display:grid;grid-template-rows:auto auto 1fr auto auto;height:100vh;min-height:640px}
+#app{display:grid;grid-template-rows:auto auto auto 1fr auto auto;height:100vh;min-height:640px}
 header.top{display:flex;align-items:center;gap:18px;padding:10px 18px;border-bottom:1px solid var(--line);background:var(--surface)}
 .brand{font-family:var(--ui);font-weight:600;font-size:15px;letter-spacing:.01em;display:flex;align-items:center;gap:10px}
 .brand .dot{width:9px;height:9px;border-radius:50%;background:var(--accent);box-shadow:0 0 0 3px var(--accent-soft)}
@@ -97,6 +97,8 @@ nav.tabs .health{margin-left:auto;display:flex;align-items:center;gap:14px;font-
 .sig i{width:8px;height:8px;border-radius:50%;display:inline-block;background:var(--good)}
 .sig.warn i{background:var(--warn)} .sig.crit i{background:var(--crit)} .sig.stale i{background:var(--stale)}
 
+/* What the address asked for that the page does not have; it takes no room while it says nothing. */
+#addressSaid p{margin:0;padding:6px 18px;border-bottom:1px solid var(--line);background:var(--surface);color:var(--ink2);overflow-wrap:anywhere}
 main.body{display:grid;grid-template-columns:1fr 300px;min-height:0}
 section.view{min-width:0;min-height:0;overflow:auto;padding:18px 20px 24px}
 aside.dock{border-left:1px solid var(--line);background:var(--surface);min-height:0;overflow:auto;padding:16px}
@@ -210,6 +212,11 @@ function view(name, start) {
       <span class="sig stale"><i></i>store</span>
     </div>
   </nav>
+
+  <div id="addressSaid" role="status">
+    <p id="addressView" hidden></p>
+    <p id="addressMoment" hidden></p>
+  </div>
 
   <main class="body">
 __CONSOLE_VIEWS__    <aside class="dock" id="dock" aria-label="What needs you now">
@@ -433,9 +440,14 @@ __CONSOLE_VIEWS__    <aside class="dock" id="dock" aria-label="What needs you no
 
   function sayStopped(words) {
     NEEDS.stopped = words;
-    var stopped = document.getElementById("needsStopped");
-    stopped.textContent = words;
-    stopped.hidden = words === "";
+    sayAt("needsStopped", words);
+  }
+
+  // `words` show in the element `id`, or with "" it is hidden.
+  function sayAt(id, words) {
+    var said = document.getElementById(id);
+    said.textContent = words;
+    said.hidden = words === "";
   }
 
   function render() {
@@ -839,6 +851,7 @@ __CONSOLE_VIEWS__    <aside class="dock" id="dock" aria-label="What needs you no
   }
 
   function goTo(position, live) {
+    sayAt("addressMoment", ""); // what was said of a moment is of the one shown until now
     STATE.cursor = position;
     STATE.live = !!live;
     render();
@@ -948,7 +961,7 @@ __CONSOLE_VIEWS__    <aside class="dock" id="dock" aria-label="What needs you no
     var atMatch = query.match(/(?:^|&)at=(\d+)/);
     var end = (path + "/").indexOf("/");
     return {
-      view: path.slice(0, end) || "fleet",
+      view: decoded(path.slice(0, end)) || "fleet",
       selection: pathParts(path.slice(end + 1)).map(decoded),
       at: atMatch ? parseInt(atMatch[1], 10) : null,
     };
@@ -989,7 +1002,7 @@ __CONSOLE_VIEWS__    <aside class="dock" id="dock" aria-label="What needs you no
   }
 
   // Show `view` with `selection`: its tab, the palette or the address opened it. A `view` that is
-  // none of the seven leaves the one shown standing.
+  // none of the seven leaves the one shown standing, and is said by name.
   function openView(view, selection) {
     if (view === STATE.view) {
       select(selection);
@@ -998,8 +1011,14 @@ __CONSOLE_VIEWS__    <aside class="dock" id="dock" aria-label="What needs you no
       STATE.selection = selection;
       updateHash();
     }
-    if (document.querySelector('nav.tabs button[data-view="' + view + '"]')) STATE.shown = view;
-    document.querySelectorAll("nav.tabs button[data-view]").forEach(function (tab) {
+    var tabs = Array.from(document.querySelectorAll("nav.tabs button[data-view]"));
+    var known = tabs.some(function (tab) {
+      return tab.getAttribute("data-view") === view;
+    });
+    if (known) STATE.shown = view;
+    sayAt("addressView", known ? "" : "No view of this page is named " + view + ".");
+    sayAt("addressMoment", "");
+    tabs.forEach(function (tab) {
       if (tab.getAttribute("data-view") === STATE.shown) tab.setAttribute("aria-current", "page");
       else tab.removeAttribute("aria-current");
     });
@@ -1009,10 +1028,19 @@ __CONSOLE_VIEWS__    <aside class="dock" id="dock" aria-label="What needs you no
     tell("shown");
   }
 
-  // Go to the moment the address names, or live when it names none.
+  // Go to the moment the address names, or live when it names none. One past the last shows the
+  // last and says so; the head is 0 while no moment is recorded.
   function goToAddress(at) {
-    if (at !== null) goTo(Math.min(at, STATE.head), false);
-    else goTo(STATE.head, true);
+    if (at === null) return goTo(STATE.head, true);
+    goTo(Math.min(at, STATE.head), false);
+    if (at <= STATE.head) return;
+    sayAt(
+      "addressMoment",
+      "The address named moment " + at +
+        (STATE.head
+          ? ", past the last; moment " + STATE.head + " is shown."
+          : ", and no moment was recorded.")
+    );
   }
 
   // The address changed in the open page. Until the run is loaded only the view is taken from it,
