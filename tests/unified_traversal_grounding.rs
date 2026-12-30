@@ -30,7 +30,7 @@ use common::git::temp_git_project_with_commit;
 use source_audit::gate_name_in;
 
 use rigger::code_facts::FileFacts;
-use rigger::conductor::{run, AgentDriver, AgentResult, Deps, Error, SpawnOpts};
+use rigger::conductor::{AgentDriver, AgentResult, Deps, Error, SpawnOpts};
 use rigger::config::{AgentDef, Config, Gate, Stage};
 use rigger::contextgraph::sqlite::Projector;
 use rigger::contextgraph::{
@@ -52,6 +52,7 @@ use common::fixtures::assert_carries_each;
 use common::fixtures::assert_task_prompt_carries_only_the_reviewer_contract;
 use common::fixtures::declare_test_author;
 use common::fixtures::language_marker_hits;
+use common::fixtures::run_isolated as run;
 use common::fixtures::test_spawn_host;
 use common::fixtures::{define_member, file_half, NESTED_METHOD, RANGE_ARTIFACT};
 use common::fixtures::{

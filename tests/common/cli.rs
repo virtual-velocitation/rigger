@@ -3530,6 +3530,14 @@ pub fn handover_contract() -> String {
     rigger_domain::prompt_surface::fill(AUTHOR_HANDOVER, &[("line", AUTHOR_HANDOVER_LINE)])
 }
 
+/// What the conductor appends to the task of the writer of the piece `unit`: the ask for its account
+/// (spec 218), then the [`handover_contract`].
+pub fn writers_contract(unit: &str) -> String {
+    use rigger_conductor::prompt_surface::{ACCOUNT_SHAPE, AUTHOR_ACCOUNT};
+    let slots = [("shape", ACCOUNT_SHAPE), ("unit", unit)];
+    rigger_domain::prompt_surface::fill(AUTHOR_ACCOUNT, &slots) + &handover_contract()
+}
+
 /// The environment a run of [`install_fake_claude`]'s fake takes: `path_env` and the scratch root
 /// `scratch`.
 pub fn fake_claude_env<'a>(path_env: &'a str, scratch: &'a Path) -> [(&'a str, &'a str); 2] {

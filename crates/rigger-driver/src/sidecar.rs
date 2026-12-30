@@ -13,7 +13,7 @@ use crate::contextgraph;
 use crate::contextgraph::query::referenced_id;
 use crate::eventstore::{self, Event, EventStore, Position};
 use crate::run::{
-    self,
+    self, accounts,
     stamp::{clone_of, is_from, riggers_own},
     META_RUN_ID,
 };
@@ -349,13 +349,15 @@ fn is_ceremony(e: &Event) -> bool {
 /// a spec, an answer to one or a claim on one ([`questions::concerns_a_question`], spec 201): a
 /// question's recommendation would read as a ruling, and an answer or a claim reads with its
 /// question; and the entry saying what a session at work was told ([`telling::is_a_telling`], spec
-/// 211) and a clone's choice of what it listens to ([`listening::is_a_listening`], spec 223), which
-/// rule nothing. The one rule the peer reads and `rigger prime` leave a record out by.
+/// 211), a clone's choice of what it listens to ([`listening::is_a_listening`], spec 223) and a
+/// piece's account ([`accounts::is_an_account`], spec 218), which rule nothing. The one rule the
+/// peer reads and `rigger prime` leave a record out by.
 pub fn is_listed(e: &Event) -> bool {
     (!obligations::is_obligation(e) || messages::message(e).is_some())
         && !questions::concerns_a_question(e)
         && !telling::is_a_telling(e)
         && !listening::is_a_listening(e)
+        && !accounts::is_an_account(e)
 }
 
 /// `site` with the question its id raised, answered or claimed on among the records `seen`
@@ -540,8 +542,9 @@ pub struct Sidecar {
 }
 
 impl Sidecar {
-    /// Read the peer records of the current run on `stream`, leaving out every obligation but an ask, and
-    /// every question, answer to one and claim ([`is_listed`]). One pass first gathers the evidence each record's [`Label`] reads
+    /// Read the peer records of the current run on `stream`, leaving out what [`is_listed`] does,
+    /// every obligation but an ask, every question, answer to one and claim, and every piece's
+    /// account among them. One pass first gathers the evidence each record's [`Label`] reads
     /// over the whole read, those included, so an obligation's `supersedes` and its id are
     /// evidence: the superseding decisions' positions, the latest position of each id's carrier,
     /// and the read's latest `RunStarted`; every before and after it compares is an

@@ -40,9 +40,10 @@ use crate::common;
 
 use std::path::Path;
 
+use common::fixtures::run_isolated as run;
 use common::fixtures::test_spawn_host;
 
-use rigger::conductor::{run, Deps};
+use rigger::conductor::Deps;
 use rigger::config::{self, AgentDef, Config, Stage};
 use rigger::driver::cli;
 use rigger::eventstore::sqlite::Store;

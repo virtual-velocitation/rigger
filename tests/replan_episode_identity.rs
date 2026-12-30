@@ -103,11 +103,12 @@
 //! is the contract the implementer is handed and the ledger records.
 
 use crate::common;
+use common::fixtures::run_isolated as run;
 use common::fixtures::test_spawn_host;
 use common::fixtures::{critique_stage, fan_out_stage, plan_stage, workflow_cfg};
 
 use rigger::conductor::{
-    run, AgentDriver, AgentResult, Deps, Error, SpawnOpts, META_SPAWN, STREAM, TYPE_UNIT_PROPOSED,
+    AgentDriver, AgentResult, Deps, Error, SpawnOpts, META_SPAWN, STREAM, TYPE_UNIT_PROPOSED,
 };
 use rigger::config::{AgentDef, Config};
 use rigger::eventstore::sqlite::Store;

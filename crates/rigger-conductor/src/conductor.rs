@@ -31,7 +31,7 @@ use crate::ledger::{
 use crate::liveness;
 use crate::playbooks::fnv1a_64;
 use crate::prompt_surface::*;
-use crate::run::{fault_text, Definition};
+use crate::run::{accounts, fault_text, Definition};
 use crate::safety;
 use crate::spawn::{
     self, implementer_retry, review_retry_window, review_step_role, spawn_id, spawn_retry_id,
@@ -273,11 +273,7 @@ const STATUS_BRANCH_QUARANTINED: &str = "branch-quarantined";
 /// deterministic [`spawn::speculation_group_id`].
 pub const META_SPEC_GROUP: &str = "speculation_group";
 
-/// The metadata key naming a speculation group's WINNING candidate (spec 13, unit 3) on the
-/// winner's `UnitIntegrated`: the deterministic implementer spawn id
-/// ([`spawn::spawn_id`]`(unit, `[`ROLE_IMPLEMENTER`]`, lane)`) of the candidate that passed
-/// its gates AND the adjudicator first and integrated.
-pub const META_SPEC_WINNER: &str = "speculation_winner";
+pub use crate::spawn::META_SPEC_WINNER;
 
 /// The metadata key naming a speculation group's CANCELLED candidates (spec 13, unit 3) on
 /// the winner's `UnitIntegrated`: a comma-separated list of the losing candidates'
@@ -4232,20 +4228,31 @@ impl RunCtx<'_> {
             .map_err(infra_fault)
     }
 
+    /// Whether the implementer of `st`, on its one lane or on each it is raced in, owes an account of
+    /// a piece (spec 218): a producer writes none, and the check-in stage writes no piece.
+    fn owes_account(&self, st: &Stage) -> bool {
+        !is_producer(st) && !is_check_in(st, &self.cfg.workflow.stages)
+    }
+
     /// The missed handover of author spawn `id`'s `result`, naming the author `who`, when it did
-    /// not hand its work over ([`author_handed_over`]), read against the request the current
-    /// run recorded for `id`, if any: the ONE handover check the implementer, the test author
-    /// and each speculation lane take. The miss carries the result's last line and the
-    /// permission denials the run's recorded result for `id` counts, when one was recorded. A
-    /// result with no session, or one ending on the hand-over line, reads no log; a would-be miss
-    /// reads only the run's spawn requests and results.
+    /// not hand its work over ([`author_handed_over`]), or when it `owes_account` of its piece
+    /// (spec 218) and itself recorded none ([`accounts::account_of`]), read against the request the
+    /// current run recorded for `id`, if any: the ONE handover check the implementer, the test
+    /// author and each speculation lane take. A session told of no account owes none: one whose
+    /// recorded prompt asked for none, launched before any did, or whose result the log holds
+    /// without its request. A driver that runs no session has no hand-over line to miss and an
+    /// account to record as any other. The miss says what is missing, and carries the result's last
+    /// line and the permission denials the run's recorded result for `id` counts, when one was
+    /// recorded. A result that owes no account and has no session, or ends on the hand-over line,
+    /// reads no log; any other reads only the run's spawn requests and results and its decisions.
     fn handover_miss(
         &self,
         who: &str,
         id: &str,
         result: &AgentResult,
+        owes_account: bool,
     ) -> Result<Option<HandoverMiss>, Error> {
-        if author_handed_over(result, None) {
+        if !owes_account && author_handed_over(result, None) {
             return Ok(None);
         }
         let events = crate::run::read::read_current_run_typed(
@@ -4255,26 +4262,32 @@ impl RunCtx<'_> {
                 crate::run::TYPE_RUN_STARTED,
                 spawn::TYPE_SPAWN_REQUESTED,
                 spawn::TYPE_SPAWN_RESULT,
+                contextgraph::TYPE_DECISION_MADE,
             ],
         )
         .map_err(infra_fault)?;
-        let recorded = spawn::recorded_request_lenient(&events, id);
-        if author_handed_over(result, recorded.as_ref().map(|req| req.prompt.as_str())) {
-            return Ok(None);
-        }
+        let request = spawn::recorded_request_lenient(&events, id);
+        let told = request.as_ref().map(|req| req.prompt.as_str());
         // A result body that cannot be read leaves the count unknown: the miss is the finding,
         // the count only its context.
-        let denials = spawn::result_of(&events, id)
-            .ok()
-            .flatten()
-            .and_then(|res| {
-                res.meta
-                    .get(spawn::META_PERMISSION_DENIALS)
-                    .and_then(Value::as_u64)
-            });
+        let answered = spawn::result_of(&events, id).ok().flatten();
+        let asked = told.map_or(answered.is_none(), |told| told.contains(ACCOUNT_SHAPE));
+        let missing = Missing {
+            line: !author_handed_over(result, told),
+            account: owes_account && asked && accounts::account_of(&events, id).is_none(),
+        };
+        if missing == Missing::default() {
+            return Ok(None);
+        }
+        let denials = answered.and_then(|res| {
+            res.meta
+                .get(spawn::META_PERMISSION_DENIALS)
+                .and_then(Value::as_u64)
+        });
         Ok(Some(HandoverMiss {
             who: who.to_string(),
             id: id.to_string(),
+            missing,
             last_line: bounded_last_line(&result.output),
             denials,
         }))
@@ -5141,17 +5154,18 @@ impl RunCtx<'_> {
         // that missed; its fresh prompt, read when that session cannot be continued, says the
         // tree holds that session's partial work. A speculation candidate (ordinal 0) never
         // reruns.
-        let missed_session = if ordinal > 0 {
+        let missed_before = if ordinal > 0 {
             missed_handover(
                 &self.read_current_run()?,
                 &st.name,
                 ROLE_SDET_AUTHOR,
                 attempt,
+                false,
             )
         } else {
             None
         };
-        sdet_prompt.push_str(missed_handover_note(missed_session.as_deref()));
+        sdet_prompt.push_str(missed_handover_note(missed_before.as_ref()));
         sdet_prompt.push_str(&handover);
         if !resume_task.is_empty() {
             resume_task.push_str(&handover);
@@ -5184,8 +5198,8 @@ impl RunCtx<'_> {
                 // re-run after a refusal starts fresh rather than continuing the session that
                 // printed the refused record.
                 Ok(opts) if retry == first_retry => {
-                    match missed_session.as_deref().filter(|s| !s.is_empty()) {
-                        Some(session) => resume_missed(opts, session, &handover),
+                    match missed_before.as_ref().filter(|m| !m.session.is_empty()) {
+                        Some(missed) => resume_missed(opts, missed, &handover),
                         None => self.continue_prior_session(
                             opts,
                             ROLE_SDET_AUTHOR,
@@ -5224,6 +5238,8 @@ impl RunCtx<'_> {
                         &format!("stage {:?} sdet author: the sdet author", st.name),
                         &opts.id,
                         &result,
+                        // The test author writes no piece, so it owes no account of one.
+                        false,
                     )
                 }
                 // A PARKED spawn (its driver reached an unrecorded frontier, [`is_parked`]):
@@ -5609,32 +5625,38 @@ impl RunCtx<'_> {
                 // The check-in stage's attempts are the run's note sweep until one fails: such a
                 // prompt ends with the notes the run's review upheld, read from the log at stage
                 // entry. An attempt after a failure answers its gates, as every stage's does.
-                if !failed_before && is_check_in(st, &self.cfg.workflow.stages) {
+                let checks_in = is_check_in(st, &self.cfg.workflow.stages);
+                if !failed_before && checks_in {
                     let notes = run_notes(&events).map_err(infra_fault)?;
                     prompt.push_str(&notes_block(&notes));
                 }
                 // An implementer is an author: its prompt and its resumed task end with the
-                // handover contract, which its result is checked against below. A producer
-                // writes no attempt to check, so it carries none.
-                let handover = if is_producer(st) {
-                    String::new()
-                } else {
-                    author_handover()
-                };
+                // handover contract, which its result is checked against below, after the ask for
+                // its account where it owes one ([`Self::owes_account`]). A producer writes no
+                // attempt to check, so it carries neither.
+                let owes_account = self.owes_account(st);
+                let mut handover = String::new();
+                if owes_account {
+                    handover.push_str(&author_account(&st.name));
+                }
+                if !is_producer(st) {
+                    handover.push_str(&author_handover());
+                }
                 // A rerun after this attempt's implementer missed its handover continues the
                 // session that missed; its fresh prompt, read when that session cannot be
                 // continued, says the tree holds that session's partial work.
-                let missed_session = if infra.ordinal > 0 {
+                let missed_before = if infra.ordinal > 0 {
                     missed_handover(
                         &self.read_current_run()?,
                         &st.name,
                         ROLE_IMPLEMENTER,
                         attempts,
+                        owes_account,
                     )
                 } else {
                     None
                 };
-                prompt.push_str(missed_handover_note(missed_session.as_deref()));
+                prompt.push_str(missed_handover_note(missed_before.as_ref()));
                 prompt.push_str(&handover);
                 // spec 72 round-2 REJECT fix (adv-u72c1-metaspawn-remedy-viable-but-
                 // undercosted): stamp META_SPAWN alongside the actor, not only the actor,
@@ -5719,8 +5741,8 @@ impl RunCtx<'_> {
                     },
                     ..self.spawn_opts()
                 };
-                let opts = match missed_session.as_deref().filter(|s| !s.is_empty()) {
-                    Some(session) => resume_missed(fresh, session, &handover),
+                let opts = match missed_before.filter(|missed| !missed.session.is_empty()) {
+                    Some(missed) => resume_missed(fresh, &missed, &handover),
                     None => self.continue_prior_session(
                         fresh,
                         ROLE_IMPLEMENTER,
@@ -5739,12 +5761,14 @@ impl RunCtx<'_> {
                         &format!("agent {:?}: the implementer", st.agent),
                         &opts.id,
                         result,
+                        owes_account,
                     )?,
                     _ => None,
                 };
                 match spawned {
                     // An implementer session that ended without handing over (a denied
-                    // command, a turn that ended mid-work) stopped before its work was done: it
+                    // command, a turn that ended mid-work) stopped before its work was done, and
+                    // one with no account of its piece is not taken: it
                     // takes the crash arm's disposition below, before any `green` stamp or
                     // checkpoint, and reruns uncharged over the tree it left, continuing the
                     // session that missed.
@@ -6428,8 +6452,13 @@ impl RunCtx<'_> {
                 GroundingSlice::Implement,
                 &dir,
             )?;
-            // A lane's implementer is an author: its prompt ends with the handover contract,
-            // and a session that ended without the line loses the lane as a crash does.
+            // A lane's implementer is an author: its prompt ends with the ask for its account, where
+            // it owes one ([`Self::owes_account`]), and the handover contract, and a session that
+            // ended without either loses the lane as a crash does.
+            let owes_account = self.owes_account(st);
+            if owes_account {
+                prompt.push_str(&author_account(&st.name));
+            }
             prompt.push_str(&author_handover());
             let emit = |t: &str, v: Value| self.emit_agent(t, v, &st.agent, &impl_id);
             let isolation_check = self.assert_isolated_cwd("implementer", &st.agent, &dir);
@@ -6498,6 +6527,7 @@ impl RunCtx<'_> {
                         "the speculation lane's implementer",
                         &impl_id,
                         &result,
+                        owes_account,
                     )? {
                         None => Ok(result),
                         Some(miss) => Err(Error(miss.evidence())),
@@ -11406,6 +11436,14 @@ fn later_attempt_block(
     fill(LATER_ATTEMPT, &[("causes", &causes.join("; and "))])
 }
 
+/// The ask for the account the writer of the piece `unit` owes with its work (spec 218), ahead of
+/// [`author_handover`] in the prompt and the resumed task of its single-lane implementer and of each
+/// speculation lane's. [`RunCtx::handover_miss`] reads the account it asks for off the run's log.
+fn author_account(unit: &str) -> String {
+    let slots = [("shape", ACCOUNT_SHAPE), ("unit", &debug_escaped(unit))];
+    fill(AUTHOR_ACCOUNT, &slots)
+}
+
 /// The handover contract that closes the prompt and the resumed task the conductor writes every
 /// author spawn: the single-lane implementer that is not a producer, each speculation lane's
 /// implementer and the test author. At the launch the questions already asked about the run's spec
@@ -11435,13 +11473,33 @@ fn author_handed_over(result: &AgentResult, recorded: Option<&str>) -> bool {
             == Some(AUTHOR_HANDOVER_LINE)
 }
 
-/// An author session that ended without handing over its work ([`RunCtx::handover_miss`]).
+/// What a hand-back lacks: its [`AUTHOR_HANDOVER_LINE`], the account of its piece, or both.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+struct Missing {
+    line: bool,
+    account: bool,
+}
+
+impl Missing {
+    /// What is missing, as [`HandoverMiss::evidence`] names it.
+    fn named(self) -> String {
+        let line = (self.line).then(|| format!("no {AUTHOR_HANDOVER_LINE} line"));
+        let account = (self.account).then(|| "no account of its piece".to_string());
+        let missing: Vec<String> = line.into_iter().chain(account).collect();
+        missing.join(" and ")
+    }
+}
+
+/// An author session whose work is not taken: it ended without handing it over, or with no account
+/// of its piece ([`RunCtx::handover_miss`]).
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct HandoverMiss {
     /// The author, as its arm names it.
     who: String,
     /// The spawn that missed: the id its infra-retry mark names ([`META_SPAWN`]).
     id: String,
+    /// What its hand-back lacked.
+    missing: Missing,
     /// The result's last non-blank line, bounded ([`bounded_last_line`]).
     last_line: String,
     /// The tool calls the session was denied, from the run's recorded result for the spawn
@@ -11450,16 +11508,18 @@ struct HandoverMiss {
 }
 
 impl HandoverMiss {
-    /// What the miss failed with: the author, the missing line, the session's last line and its
-    /// denial count, so an operator tells a refused tool call from a forgotten line.
+    /// What the miss failed with: the author, what is missing, the session's last line and its
+    /// denial count, so an operator tells a refused tool call from a forgotten line or account.
     fn evidence(&self) -> String {
         let denials = self
             .denials
             .map_or_else(|| "unknown".to_string(), |n| n.to_string());
         format!(
-            "{}: the session ended without handing over (no {AUTHOR_HANDOVER_LINE} line); its \
-             last line {:?}; permission denials: {denials}",
-            self.who, self.last_line
+            "{}: the session ended without handing over ({}); its last line {:?}; permission \
+             denials: {denials}",
+            self.who,
+            self.missing.named(),
+            self.last_line
         )
     }
 }
@@ -11481,12 +11541,26 @@ fn bounded_last_line(output: &str) -> String {
     cut
 }
 
-/// The session to continue `role`'s rerun at `attempt` of `unit` with after a missed handover:
-/// `Some` when `unit`'s latest infra-retry mark at `attempt` records a miss of a `role` spawn
-/// ([`META_SPAWN`]), holding the session that spawn ran as, or empty when it recorded none (a
-/// rerun that cannot be continued, whose fresh prompt then says the tree holds that session's
-/// partial work); `None` when the latest rerun at `attempt` was no miss of `role`'s.
-fn missed_handover(events: &[Event], unit: &str, role: &str, attempt: u32) -> Option<String> {
+/// A missed handover a rerun follows ([`missed_handover`]).
+struct Missed {
+    /// The session that missed, empty when it recorded none: a rerun that cannot be continued,
+    /// whose fresh prompt then says the tree holds that session's partial work.
+    session: String,
+    /// Whether it owed an account of its piece and recorded none.
+    no_account: bool,
+}
+
+/// The missed handover `role`'s rerun at `attempt` of `unit` follows: `Some` when `unit`'s latest
+/// infra-retry mark at `attempt` records a miss of a `role` spawn ([`META_SPAWN`]), which
+/// `owes_account` of its piece or does not; `None` when the latest rerun at `attempt` was no miss
+/// of `role`'s.
+fn missed_handover(
+    events: &[Event],
+    unit: &str,
+    role: &str,
+    attempt: u32,
+    owes_account: bool,
+) -> Option<Missed> {
     let missed = unit_status_marks(events, unit, &[STATUS_INFRA_RETRY])
         .filter(|(_, at, _)| *at == u64::from(attempt))
         .last()?
@@ -11495,18 +11569,19 @@ fn missed_handover(events: &[Event], unit: &str, role: &str, attempt: u32) -> Op
         .get(META_SPAWN)
         .filter(|id| crate::spawn::spawn_role(id) == role)?
         .clone();
-    Some(
-        unit_status_marks(events, unit, &[STATUS_SPAWN_SESSION])
+    Some(Missed {
+        session: unit_status_marks(events, unit, &[STATUS_SPAWN_SESSION])
             .filter(|(_, _, e)| e.meta.get(META_SPAWN) == Some(&missed))
             .last()
             .and_then(|(_, _, e)| e.meta.get(META_SESSION_ID).cloned())
             .unwrap_or_default(),
-    )
+        no_account: owes_account && accounts::account_of(events, &missed).is_none(),
+    })
 }
 
 /// What an author rerun's fresh prompt says after a `missed` handover ([`missed_handover`]):
 /// [`PRIOR_PARTIAL_WORK`], read when the session that missed cannot be continued, else nothing.
-fn missed_handover_note(missed: Option<&str>) -> &'static str {
+fn missed_handover_note(missed: Option<&Missed>) -> &'static str {
     if missed.is_some() {
         PRIOR_PARTIAL_WORK
     } else {
@@ -11514,12 +11589,18 @@ fn missed_handover_note(missed: Option<&str>) -> &'static str {
     }
 }
 
-/// `opts` continuing `session`, the author session that missed its handover, sent
-/// [`MISSED_HANDOVER`] and the `handover` contract: the rerun finishes that session's work.
-fn resume_missed(opts: SpawnOpts, session: &str, handover: &str) -> SpawnOpts {
+/// `opts` continuing the author session that `missed` its handover, sent what it missed
+/// ([`MISSED_ACCOUNT`] or [`MISSED_HANDOVER`]) and the `handover` contract, the ask for its account
+/// included where it owes one: the rerun finishes that session's work.
+fn resume_missed(opts: SpawnOpts, missed: &Missed, handover: &str) -> SpawnOpts {
+    let lacked = if missed.no_account {
+        MISSED_ACCOUNT
+    } else {
+        MISSED_HANDOVER
+    };
     SpawnOpts {
-        resumed_from: session.to_string(),
-        resume_task: format!("{MISSED_HANDOVER}{handover}"),
+        resumed_from: missed.session.clone(),
+        resume_task: format!("{lacked}{handover}"),
         ..opts
     }
 }

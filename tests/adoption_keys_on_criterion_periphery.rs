@@ -151,6 +151,7 @@
 //! `STATUS_ADOPTION_RECORDED` mark (which the fix's own ordering only ever writes AFTER a
 //! successful `branch_tip`).
 
+use common::fixtures::run_isolated as run;
 use common::fixtures::{critique_stage, fan_out_stage, plan_stage, workflow_cfg};
 use common::git::init_repo;
 use common::git::{commit_files, git_answer};
@@ -163,8 +164,7 @@ use common::fixtures::{bare_deps, conductor_fault_hold, holds_in, physical, stam
 use common::git::git_ok;
 
 use rigger::conductor::{
-    run, AgentDriver, AgentResult, Deps, Error, SpawnOpts, META_REPLAY_KEY, STREAM,
-    TYPE_UNIT_PROPOSED,
+    AgentDriver, AgentResult, Deps, Error, SpawnOpts, META_REPLAY_KEY, STREAM, TYPE_UNIT_PROPOSED,
 };
 use rigger::conductor::{META_COMPENSATED, META_CONTRADICTION};
 use rigger::config::{AgentDef, Config, Stage};

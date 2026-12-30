@@ -3,6 +3,8 @@ use rigger::labels::Label;
 use rigger::obligations;
 use rigger::prompt_surface::{NOTHING_OWED, OWED_BOUND, OWED_BOUND_UNREADABLE, OWED_NO_BOUND};
 use rigger_domain::prompt_surface::fill;
+use rigger_domain::reply::normalize_ws;
+use rigger_domain::run::accounts;
 use rigger_process::host::{clone_is_gone, is_this_machine};
 use std::time::{Duration, SystemTime};
 
@@ -525,6 +527,9 @@ fn status_over(
             println!("  {line}");
         }
     }
+    for line in piece_account_lines(run_events) {
+        println!("{line}");
+    }
     let alive = |run: &runscope::LiveElsewhere| {
         let store = Path::new(&run.clone).join(RIGGER_DIR);
         is_this_machine(&run.host).then(|| relaunch::driver_at_work(&store))
@@ -537,6 +542,23 @@ fn status_over(
         println!("{line}");
     }
     Ok(())
+}
+
+/// What `rigger status` says each piece of the run of `events` changed (spec 218), in its writer's
+/// words, with what was asked and not done where anything was; that it is not recorded for a run from
+/// before accounts were, and nothing while no piece has told its account.
+fn piece_account_lines(events: &[Event]) -> Vec<String> {
+    let Some(pieces) = accounts::pieces(events) else {
+        return vec!["what each piece changed: not recorded".to_string()];
+    };
+    let of_each = pieces.iter().flat_map(|piece| {
+        let not_done = normalize_ws(&piece.not_done);
+        let not_done = (!not_done.is_empty()).then(|| format!("      not done: {not_done}"));
+        let said = format!("  {}: {}", piece.unit, normalize_ws(&piece.summary));
+        std::iter::once(said).chain(not_done)
+    });
+    let heading = (!pieces.is_empty()).then(|| "what each piece changed:".to_string());
+    heading.into_iter().chain(of_each).collect()
 }
 
 /// What `rigger status` says, ahead of a done run's hand-over, of the runs other clones have live on the

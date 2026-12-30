@@ -43,6 +43,9 @@ pub mod stamp;
 /// The run a record belongs to, a clone's own run and the live runs (spec 215).
 pub mod live;
 
+/// What a run says of itself: the account each piece's writer records (spec 218).
+pub mod accounts;
+
 /// The run's event stream name. Defined here (spec 93, criterion 1) rather than in
 /// [`crate::conductor`] (which re-exports it): this module is `core`, `conductor` is the
 /// `store`-gated orchestration use case excluded from `core`, and this module needs the
@@ -211,13 +214,15 @@ impl RunStarted {
     /// [`META_RUN_ID`] so the RunStarted itself belongs to its own run's slice, and the
     /// resolved run-branch base stamped in [`META_BASE`] (only when non-empty) so status/dash
     /// can name the run's actual base (spec 38, criterion 3), and the workflow it started with in
-    /// [`META_WORKFLOW`] likewise. `pub` because its one caller
+    /// [`META_WORKFLOW`] likewise, and with [`accounts::META_ACCOUNTS`], which says the run records
+    /// its accounts (spec 218). `pub` because its one caller
     /// outside this module, the impure mint path (`run_store::begin`), lives in the
     /// `rigger-store-sqlite` adapter crate.
     #[cfg_attr(all(feature = "core", not(feature = "store")), allow(dead_code))] // only called from the *_store sibling under core-only
     pub fn to_event(&self) -> Result<Event, serde_json::Error> {
         let mut ev = Event::new(TYPE_RUN_STARTED, serde_json::to_vec(self)?)
-            .with_meta(META_RUN_ID, &self.run);
+            .with_meta(META_RUN_ID, &self.run)
+            .with_meta(accounts::META_ACCOUNTS, "recorded");
         if !self.base.is_empty() {
             ev = ev.with_meta(META_BASE, &self.base);
         }

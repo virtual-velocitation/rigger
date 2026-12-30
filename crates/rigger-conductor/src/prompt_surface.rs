@@ -2,8 +2,9 @@
 //! whose doc comment opens with its class: the decision and finding protocols, how to raise a
 //! question about the run's spec, the planner's refine protocol, the models the session host
 //! offers, the adjudicator's verdict contract, the retry, review-round and gate-evidence blocks,
-//! what the attempt after an answer is told, the grounding sections and their elision notes, the DAG critique and re-plan prompts, and the
-//! canary's review and adjudicator prompts. A renderer in the `conductor` module or
+//! what the attempt after an answer is told, the grounding sections and their elision notes, the DAG critique and re-plan prompts, the
+//! canary's review and adjudicator prompts, and how a piece's writer records its account and what
+//! its reviewers are given of it. A renderer in the `conductor` module or
 //! `canary_store.rs` formats from these through `fill` wherever a const carries a `{slot}`. The
 //! registry types and `fill` are `rigger_domain::prompt_surface`'s.
 //! The module holds the consts and their registry, [`prompt_groups`], both pure, so it compiles
@@ -130,10 +131,34 @@ pub const AUTHOR_HANDOVER: &str = "\n\nWhen your work is complete, end your fina
      work is done: a session that ends without it is treated as stopped mid-work and is run \
      again.";
 
+/// CONTRACT: how a piece's writer (the implementer, a speculation lane) records its account before
+/// it hands its work over (spec 218), ahead of [`AUTHOR_HANDOVER`], `{shape}` holding
+/// [`ACCOUNT_SHAPE`] and `{unit}` the piece's id: the hand-back is refused where the session that
+/// made it recorded none.
+pub const AUTHOR_ACCOUNT: &str = "\n\nBefore you hand your work over, record your account of it by \
+     calling the rigger_emit tool with type \"DecisionMade\" and data:\n{\"id\":\"account-{unit}\",\
+     \"summary\":\"<your account>\",{shape},\"unit\":\"{unit}\",\"not_done\":\"<what was asked and not \
+     done, or empty>\"}}\nYour account says, in a few plain sentences for a person who does not read \
+     code, what your change does to the system as a whole and why: what is different now, never \
+     which files or functions changed. \"The system behaves as before; this makes X easier to \
+     change\" is an account, and so is one that says the work was already there. Your reviewers \
+     read it with the change. Every hand-back needs its own: record it again in this session where \
+     an earlier one stands, in the same words where nothing it says has changed. Work handed over \
+     without one is not taken, and you are run again.";
+
+/// CONTRACT: how a piece's account opens in the data [`AUTHOR_ACCOUNT`] shows, by which the
+/// conductor tells a prompt that asked for one from a prompt recorded before any did.
+pub const ACCOUNT_SHAPE: &str = "\"account\":{\"of\":\"piece\"";
+
 /// FRAMING: the task a rerun continues an author session with after that session's last result
 /// ended without its hand-over line, before [`AUTHOR_HANDOVER`].
 pub const MISSED_HANDOVER: &str = "Your last result ended without the hand-over line, so rigger \
      has not taken your work. Finish the work if it is unfinished, then hand it over.";
+
+/// FRAMING: the task a rerun continues a piece's writer's session with after it handed back with no
+/// account of its work, before [`AUTHOR_ACCOUNT`].
+pub const MISSED_ACCOUNT: &str = "Your last result came with no account of your work, so rigger \
+     has not taken it. Finish the work if it is unfinished, record its account, then hand it over.";
 
 /// FRAMING: what a rerun's fresh prompt says, read when the session that missed its hand-over
 /// cannot be continued: the worktree holds that session's partial work.
@@ -392,6 +417,18 @@ pub const GATE_EVIDENCE_HEADER: &str = "\n\nGATE EVIDENCE for the commit under r
 
 /// FRAMING: one gate's row, its `{gate}`, its `{verdict}` and its input `{digest}`.
 pub const GATE_EVIDENCE_ROW: &str = "- {gate}: {verdict} (input digest {digest})\n";
+
+/// FRAMING: the account a piece's writer recorded with the change a review round judges (spec 218),
+/// ahead of the review packet: the piece in `{unit}`, the account on one line in `{summary}` and what
+/// it says was asked and not done, or [`REVIEW_ACCOUNT_ALL_DONE`], in `{not_done}`.
+pub const REVIEW_ACCOUNT: &str =
+    "\n\nTHE WRITER'S ACCOUNT of {unit}, recorded with the change under \
+     review for a person who does not read code: {summary}\nAsked and not done, by that account: \
+     {not_done}\nJudge the account with the change: where the two disagree, or it leaves out \
+     something its reader would want to know, that is a finding like any other.\n";
+
+/// FRAMING: what fills [`REVIEW_ACCOUNT`]'s `{not_done}` where the account names nothing.
+pub const REVIEW_ACCOUNT_ALL_DONE: &str = "nothing.";
 
 /// FRAMING: the review packet's header: the range `{base}..{head}` a review round judges, read
 /// from git when the round started.
@@ -730,6 +767,7 @@ pub fn prompt_groups() -> &'static [rigger_domain::prompt_surface::Group] {
         ],
         "conductor::round_findings_block" => [ROUND_FINDINGS_YOURS, ROUND_FINDINGS_ALL, ROUND_NO_FINDING],
         "conductor::gate_evidence_block" => [GATE_EVIDENCE_HEADER, GATE_EVIDENCE_ROW],
+        "conductor::account_block" => [REVIEW_ACCOUNT, REVIEW_ACCOUNT_ALL_DONE],
         "conductor::ReviewPacket::block" => [
             REVIEW_PACKET_HEADER,
             PACKET_UNREADABLE,
@@ -754,8 +792,9 @@ pub fn prompt_groups() -> &'static [rigger_domain::prompt_surface::Group] {
             LATER_ATTEMPT_REFUSED_CAUSE,
         ],
         "conductor::doc_only_round" => [DOC_ONLY_ROUND],
+        "conductor::author_account" => [AUTHOR_ACCOUNT, ACCOUNT_SHAPE],
         "conductor::author_handover" => [AUTHOR_HANDOVER, AUTHOR_HANDOVER_LINE],
-        "conductor::resume_missed" => [MISSED_HANDOVER],
+        "conductor::resume_missed" => [MISSED_HANDOVER, MISSED_ACCOUNT],
         "conductor::missed_handover_note" => [PRIOR_PARTIAL_WORK],
         "conductor::write_peers_pointer" => [PEERS_POINTER, LOOKUP_LEAD_IN, LOOKUP_VERBS],
         "conductor::write_lookup_pointer" => [LOOKUP_LEAD_IN, LOOKUP_VERBS],
@@ -832,6 +871,8 @@ mod tests {
 
     /// THE CLASS TABLE's conductor rows: each const and the class its doc comment opens with.
     const CLASS_TABLE: &[(&str, &str)] = &[
+        ("ACCOUNT_SHAPE", "CONTRACT"),
+        ("AUTHOR_ACCOUNT", "CONTRACT"),
         ("AUTHOR_HANDOVER", "CONTRACT"),
         ("AUTHOR_HANDOVER_LINE", "CONTRACT"),
         ("CANARY_FINDINGS_LEAD", "FRAMING"),
@@ -891,6 +932,7 @@ mod tests {
         ("LESSONS_HEADER", "FRAMING"),
         ("LOOKUP_LEAD_IN", "FRAMING"),
         ("LOOKUP_VERBS", "CONTRACT"),
+        ("MISSED_ACCOUNT", "FRAMING"),
         ("MISSED_HANDOVER", "FRAMING"),
         ("NEXT_PROTOCOL", "CONTRACT"),
         ("PACKET_BINARY_ROW", "FRAMING"),
@@ -935,6 +977,8 @@ mod tests {
         ("REVIEWER_DISCIPLINE", "FRAMING"),
         ("REVIEW_FINDING_LIVE", "FRAMING"),
         ("REVIEW_FINDING_PROTOCOL", "CONTRACT"),
+        ("REVIEW_ACCOUNT", "FRAMING"),
+        ("REVIEW_ACCOUNT_ALL_DONE", "FRAMING"),
         ("REVIEW_PACKET_HEADER", "FRAMING"),
         ("ROUND_FINDINGS_ALL", "FRAMING"),
         ("ROUND_FINDINGS_YOURS", "FRAMING"),
