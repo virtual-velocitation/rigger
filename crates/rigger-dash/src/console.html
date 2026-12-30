@@ -13,8 +13,8 @@
    views are not in this file (spec 300): each is a file of its own beside it,
    `console/<data-view>.html`, holding that view's style, markup and script, and the
    page is served as one document with the seven in their place, an open part of the code
-   (`console/part.html`) and the project's memory (`console/memory.html`) inside the
-   Knowledge view. What a view may use of
+   (`console/part.html`), its records (`console/part-records.html`) and the project's memory
+   (`console/memory.html`) inside the Knowledge view. What a view may use of
    this file is the `page` its script is handed (`pageFor`, below) and the styles here:
    the colour variables, `.mono`, `.ui`, `.hint`, the `.runs` table and the `.records`
    one. Until a run is
@@ -705,8 +705,9 @@ __CONSOLE_VIEWS__    <aside class="dock" id="dock" aria-label="What needs you no
 
   // THE MEMORY'S RECORDS (spec 304), wherever a view lists them, as the server answers them: a table
   // called `about`, a row for each: its kind; its id, which leads to its own page, over its summary and,
-  // of a historical one, the reason, which leads to the record that replaced it where the memory holds
-  // that; when it was recorded; and its run. The view's `links` keep those addresses.
+  // in a list of a part's records, that it names the part itself, and, of a historical one, the reason,
+  // which leads to the record that replaced it where the memory holds that; when it was recorded; and
+  // its run. The view's `links` keep those addresses.
   function recordsTable(about, records, links) {
     function lead(id, a) {
       return links.lead(a, ["memory", "record", id]);
@@ -716,6 +717,7 @@ __CONSOLE_VIEWS__    <aside class="dock" id="dock" aria-label="What needs you no
         lead(record.id, textEl("a", "mono", record.id || "id: not recorded")),
         textEl("div", "summary", record.summary || "summary: not recorded"),
       ];
+      if (record.names_part) said.push(textEl("div", "hint", "Names this part itself"));
       if (record.mark) said.push(markOf(record.mark, lead));
       return [[record.kind], said, [whenText(record.at)], [runOf(record.run)]];
     });

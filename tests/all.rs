@@ -92,6 +92,7 @@ mod console_needs_you_periphery;
 mod console_owed_list_periphery;
 mod console_palette_periphery;
 mod console_part_periphery;
+mod console_part_records_periphery;
 mod console_position_model_periphery;
 mod console_run_account_periphery;
 mod console_run_feed_periphery;

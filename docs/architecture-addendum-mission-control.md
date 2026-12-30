@@ -337,11 +337,21 @@ never perceptibly late. A frame of the map at full extent stays under 8 ms of co
                                                id, as its graph describes it now: where it is
                                                defined, its group and concepts, the code's comment,
                                                what it uses, what uses it and the tests that refer
-                                               to it, each list at most 50 entries with its total,
-                                               and how many decisions and findings name it; that the
-                                               graph holds no such part or withholds it; or why it
-                                               could not be read. Asked for only while the
+                                               to it, each list at most 50 entries with its total;
+                                               that the graph holds no such part or withholds it; or
+                                               why it could not be read. Asked for only while the
                                                Knowledge view shows that part
+   GET /api/console/part/records?id=&shown=
+                                        --->  the decisions, lessons and findings that name that
+                                               part, then those that name a place inside it or the
+                                               file it is defined in, each group newest first, each
+                                               record as the memory gives it, a HISTORICAL one with
+                                               the reason `rigger peers` gives: how many there are
+                                               and the first of them, 50 past the `shown` the page
+                                               has; and why those of its file cannot be told, where
+                                               the graph cannot say; or why the records could not be
+                                               read. Asked for only while the Knowledge view shows
+                                               that part
    GET /api/console/memory?historical=&kind=&run=&outside=&unrecorded=&part=&no_part=&shown=
                                         --->  the project's decisions, lessons and findings that
                                                `rigger peers` marks LIVE in the dash's own folder,
