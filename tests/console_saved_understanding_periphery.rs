@@ -376,8 +376,8 @@ fn the_file_names_the_projects_folder_where_an_answer_gives_its_path() {
 }
 
 /// NOR DOES THE LIST OF RUNS GIVE ONE: a run started from a spec typed by its whole path is on record by
-/// that path, and the file has the project's folder by its name there too, a spec elsewhere on this
-/// machine giving no place at all, while a run started from a spec by its place in the project reads as
+/// that path, and the file has the project's folder by its name there too, and a spec elsewhere on this
+/// machine by its file's name alone, while a run started from a spec by its place in the project reads as
 /// answered. The list itself goes on giving each path as recorded.
 #[test]
 fn the_file_gives_no_path_of_the_spec_a_run_was_started_from() {
@@ -416,10 +416,8 @@ fn the_file_gives_no_path_of_the_spec_a_run_was_started_from() {
     assert_eq!(listed(&answer(addr, RUNS)), answered);
     let file = file_in(&raw_answer(addr, FILE)).to_string();
     let saved = listed(&copy_in(&file)["answers"][RUNS]);
-    assert_eq!(
-        saved[1..],
-        [json!(format!("{PROJECT}/specs/2-b.md")), json!(first)]
-    );
+    let inside = format!("{PROJECT}/specs/2-b.md");
+    assert_eq!(saved, ["3-c.md", &inside, first].map(|spec| json!(spec)));
     assert!(!file.contains("/home/mia"), "where a spec is");
 }
 
