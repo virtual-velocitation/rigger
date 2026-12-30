@@ -232,6 +232,8 @@ const ALLOW_LIST: &[Allowed] = &[
             "rigger_ground: no grounder is wired on this server",
             "rigger_graph: no lookup is wired on this server",
             "rigger_graph: pass `lookup` <term>..., `show` <entity> or `a",
+            "`owner` is true, or a time of day in a string",
+            "`owner` stands beside no other argument: its words are the l",
             "rigger_listen: `stop` ends the `label` named beside it, and ",
             "{tool}: no clone's messages are wired on this server",
             "No message this clone was not given already.",
@@ -262,6 +264,16 @@ const ALLOW_LIST: &[Allowed] = &[
         "crates/rigger-domain/src/instructions.rs",
         OperatorMessage,
         &["warning: built-in instruction {} is {by}"],
+    ),
+    (
+        "crates/rigger-domain/src/messages.rs",
+        ToolOutput,
+        &[
+            "{given:?} is no time of day, HH:MM or HH:MM:SS",
+            "the host's record of this session holds no line a person typ",
+            "more than one line a person typed fits {}, and a time two sh",
+            "the line a person typed at {} holds no words",
+        ],
     ),
     (
         "crates/rigger-domain/src/questions.rs",
