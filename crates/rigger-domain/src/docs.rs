@@ -362,7 +362,11 @@ fn discipline_body(ctx: &DocsContext) -> String {
          `rigger setup`, delete its `.rigger/graph.db` first, since that graph does not say which \
          record it was built from. The clones are of \
          one project, holding the same committed `.rigger/project.id`, and `rigger status` ends \
-         its status line with the record a clone is set to. No two clones work under one scratch \
+         its status line with the record a clone is set to. For clones on several machines the \
+         record is on a KurrentDB server: `rigger reset --onto <connection string>`, run in one \
+         clone on the local record while no driver is alive on it, copies the whole record there \
+         and sets that clone to the server; each other clone names the server in its own \
+         `.rigger/store.conn` and runs `rigger setup`. No two clones work under one scratch \
          root: a `rigger run` or `rigger critique` whose scratch root (`RIGGER_TMPDIR`, \
          `defaults.workdir`) another clone works under is refused, naming both, as is a `rigger \
          reset --build-cache` there. Any \
@@ -1169,7 +1173,8 @@ fn render_reset_store_skill(_ctx: &DocsContext) -> String {
     render_operation_skill(
         "rigger-reset-store",
         "Store hygiene for rigger's own state - growing .rigger/ disk usage, \
-         the bloat advisory from `rigger validate`, or replay running slow. \
+         the bloat advisory from `rigger validate`, replay running slow, or moving the record \
+         from its local file onto a server. \
          Read this before running `rigger reset` or touching any store file by hand.",
         &[
             "rigger keeps four files under `.rigger/`, and only two of them hold anything \
@@ -1178,7 +1183,8 @@ fn render_reset_store_skill(_ctx: &DocsContext) -> String {
              and run milestone rigger has ever recorded, in the order it happened, and each \
              run's mechanics (spawn requests, gate verdicts) until `rigger reset \
              --runs` moves an ended run's to the episode archive. Nothing else derives it; it \
-             derives everything else. Where `.rigger/store.conn` names a local record \
+             derives everything else. Where `.rigger/store.conn` names a server, the event log is \
+             there and the other files are this clone's own. Where it names a local record \
              (`sqlite:<path>/events.db`), the event log and the episode archive beside it are the \
              two files in that directory, shared by every clone that names them, and the other \
              two files are this clone's own under its `.rigger/`.",
@@ -1252,8 +1258,20 @@ fn render_reset_store_skill(_ctx: &DocsContext) -> String {
              still running keeps its scratch. It checks each entry for a live holder first - a \
              process whose working directory or open file is inside - and leaves a held entry \
              where it is. It needs no event-store backend.",
-            "- The flags compose: `rigger reset --runs --derived` sheds both store \
-             accumulations in one pass.\n",
+            "- `rigger reset --onto <connection string>` moves the project's whole record onto a \
+             KurrentDB server. Run in a clone that records on its local file, it copies every \
+             record of the event log and of the episode archive there, each with the times it had, \
+             starts \
+             `progress.db` afresh and names the server in `.rigger/store.conn`, so this clone \
+             records there from then on; the two local files stand as they were. It refuses, \
+             changing nothing, while a driver is alive on the record, and where the server holds \
+             records of this project that are not the start of this one. Stopped partway, run it \
+             again: it copies only what is missing. Then run `rigger setup`, which rebuilds \
+             `graph.db` from the server. Every other clone is set to the server by the connection \
+             string in its own `.rigger/store.conn`, readable by you alone, and a `rigger setup` \
+             there.",
+            "- The prunes compose: `rigger reset --runs --derived` sheds both store \
+             accumulations in one pass. `--onto` is given by itself.\n",
         ],
         "Never touch `events.db`, `graph.db`, or `progress.db` with raw SQL, `rm`, or any \
          tool outside `rigger reset`. The event log is append-only truth: a hand-edit or a \

@@ -441,7 +441,8 @@ fn print_orientation() {
 ///   graph read rewrites.
 /// - `.rigger/*.bak-*`: a store file's backup, named `<store file>.bak-<suffix>`.
 /// - `.rigger/tmp`: the run's scratch (unit and review worktrees, liveness markers, the shared
-///   build cache) when it falls back to the repository, with no cache home to key it on.
+///   build cache) when it falls back to the repository, with no cache home to key it on, and the
+///   `store.conn` `rigger reset --onto` writes there before it renames it into place.
 /// - `.rigger/playbooks`: the playbook pool, a projection of the log
 ///   `rigger playbooks --rebuild` remakes.
 const RUNTIME_IGNORES: [&str; 16] = [

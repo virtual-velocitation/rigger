@@ -7,6 +7,223 @@
 //! is missing. Anything else a server holds of the project is another history, which is refused before
 //! a record is appended.
 
+use std::collections::BTreeMap;
+use std::iter::Peekable;
+
+use rigger_domain::{canary, retention, run};
+
+use crate::eventstore::kurrentdb::pinned;
+use crate::eventstore::namespace::Namespaced;
+use crate::eventstore::{
+    Appended, Error, Event, EventStore, ExpectedRevision, Filter, Position, Revision, NO_STREAM,
+};
+
+/// How many events one read of a log hands over.
+const PAGE: usize = 500;
+
+/// The most events, and the most bytes of payload, one append holds: well inside what a server takes
+/// in one append, whatever it is set to. A record larger than the bytes alone goes alone.
+const BATCH_EVENTS: usize = 500;
+const BATCH_BYTES: usize = 512 * 1024;
+
+/// The whole names of the streams `project`'s record is: its runs, its canaries' scores and its
+/// critiques. They are named and not found by their prefix, which opens the names of the streams of a
+/// project whose id opens with this one's too.
+fn streams_of(project: &str) -> [String; 3] {
+    let critiques = Namespaced::critiques_of(project);
+    [
+        Namespaced::scoped_name(project, run::STREAM),
+        Namespaced::scoped_name(project, canary::STREAM),
+        Namespaced::scoped_name(&critiques, run::STREAM),
+    ]
+}
+
+/// `project`'s whole record in `log`, with what a reset moved from it to `archive`, as one: each event
+/// once, in the order they were made, the log's copy where both hold a position, each named by the
+/// stream it has in the log. No event of a derived type is among them: the tree derives those again,
+/// and no store takes one. A page of each log is held at a time, never the record.
+pub fn record_of<'a>(
+    project: &str,
+    log: &'a dyn EventStore,
+    archive: Option<&'a dyn EventStore>,
+) -> impl Iterator<Item = Result<Event, Error>> + 'a {
+    let streams = streams_of(project);
+    let of_the_project = Filter {
+        stream_prefix: Some(Namespaced::prefix_for(project)),
+    };
+    let mut log = in_order(log, of_the_project).peekable();
+    // The archive is this record's alone and names its streams bare.
+    let mut archive = (archive.into_iter())
+        .flat_map(|archive| in_order(archive, Filter::default()))
+        .peekable();
+    let project = project.to_string();
+    let whole = std::iter::from_fn(move || {
+        let (logged, archived) = (place(log.peek()), place(archive.peek()));
+        if logged == archived && matches!(logged, Some(Some(_))) {
+            archive.next();
+        }
+        match (logged, archived) {
+            (Some(logged), Some(archived)) if logged <= archived => log.next(),
+            (Some(_), None) => log.next(),
+            _ => archive.next().map(|event| {
+                event.map(|mut event| {
+                    event.stream = Namespaced::scoped_name(&project, &event.stream);
+                    event
+                })
+            }),
+        }
+    });
+    whole.filter(move |event| {
+        event.as_ref().map_or(true, |event| {
+            streams.contains(&event.stream)
+                && retention::class_of(&event.type_) != retention::Class::Derived
+        })
+    })
+}
+
+/// Where the next event of a log lies, a failed read ahead of every event; `None` at the log's end.
+fn place(next: Option<&Result<Event, Error>>) -> Option<Option<Position>> {
+    next.map(|event| event.as_ref().ok().map(|event| event.position))
+}
+
+/// Every event `filter` admits of `store`, oldest first, read a page at a time from the last event in
+/// hand; a read that fails is the last thing handed.
+fn in_order(
+    store: &dyn EventStore,
+    filter: Filter,
+) -> impl Iterator<Item = Result<Event, Error>> + '_ {
+    let mut last: Option<Position> = None;
+    let mut ended = false;
+    let pages = std::iter::from_fn(move || {
+        if ended {
+            return None;
+        }
+        let page = store.read_all_page(last.unwrap_or(0), &filter, PAGE);
+        let page = page.map(|mut page| {
+            // A server's log may open at position 0, and a page from 0 opens with what is there.
+            page.retain(|event| last.is_none_or(|last| event.position > last));
+            page
+        });
+        match &page {
+            Ok(page) => match page.last() {
+                Some(event) => last = Some(event.position),
+                None => ended = true,
+            },
+            Err(_) => ended = true,
+        }
+        Some(page)
+    });
+    pages.flat_map(|page| match page {
+        Ok(page) => page.into_iter().map(Ok).collect(),
+        Err(e) => vec![Err(e)],
+    })
+}
+
+/// What a finished move did: the records the server held already, and those it copied there.
+#[derive(Debug, PartialEq, Eq)]
+pub struct Moved {
+    pub there: usize,
+    pub copied: usize,
+}
+
+/// Why a move was not finished.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Unmoved {
+    /// The server holds another history of the project, and nothing was copied: its record number
+    /// `at`, counted from 1, is `there`, where the local record holds `here`, or nothing.
+    Another {
+        at: usize,
+        there: Box<Event>,
+        here: Option<Box<Event>>,
+    },
+    /// A read or an append failed, for this reason. What was copied before it stays, and running the
+    /// move again goes on from there.
+    Fault(String),
+}
+
+impl From<Error> for Unmoved {
+    fn from(e: Error) -> Self {
+        Unmoved::Fault(e.to_string())
+    }
+}
+
+/// Finish the move of the record `local` onto the server that holds `held` of it: check that what is
+/// there is the start of `local`, then append the rest through `copy`, in order, each append of one
+/// stream's events and pinned to the revision that stream ends at there, so that a record another
+/// writer put there meanwhile stops the move. A server that holds the whole of `local` and more after
+/// it holds a finished copy that was recorded on since; one that holds anything beside an empty
+/// `local` holds another history.
+pub fn finish(
+    local: impl Iterator<Item = Result<Event, Error>>,
+    held: impl Iterator<Item = Result<Event, Error>>,
+    mut copy: impl FnMut(&str, ExpectedRevision, &[Event]) -> Result<Appended, Error>,
+) -> Result<Moved, Unmoved> {
+    let mut local = local.peekable();
+    let mut ends: BTreeMap<String, Revision> = BTreeMap::new();
+    let mut done = Moved {
+        there: 0,
+        copied: 0,
+    };
+    for there in held {
+        let there = there?;
+        match local.next().transpose()? {
+            Some(here) if is_kept(&here, &there) => {}
+            None if done.there > 0 => break,
+            here => {
+                return Err(Unmoved::Another {
+                    at: done.there + 1,
+                    there: Box::new(there),
+                    here: here.map(Box::new),
+                })
+            }
+        }
+        ends.insert(there.stream, there.revision);
+        done.there += 1;
+    }
+    loop {
+        let batch = next_append(&mut local)?;
+        let Some(first) = batch.first() else {
+            return Ok(done);
+        };
+        let end = ends.entry(first.stream.clone()).or_insert(NO_STREAM);
+        copy(&first.stream, pinned(*end), &batch)?;
+        *end += batch.len() as Revision;
+        done.copied += batch.len();
+    }
+}
+
+/// Whether `there` is the record `here`, copied: everything a record keeps through a move is the same.
+/// Its id is not among it, since a server takes no id that is not a UUID.
+fn is_kept(here: &Event, there: &Event) -> bool {
+    fn kept(e: &Event) -> impl PartialEq + '_ {
+        let times = (e.valid_from, e.recorded_at);
+        (&e.stream, &e.type_, &e.data, &e.meta, times)
+    }
+    kept(here) == kept(there)
+}
+
+/// The next events of `local` one append holds, none at its end: events of one stream in a row, as
+/// many as [`BATCH_EVENTS`] and [`BATCH_BYTES`] allow and at least one.
+fn next_append(
+    local: &mut Peekable<impl Iterator<Item = Result<Event, Error>>>,
+) -> Result<Vec<Event>, Error> {
+    let mut batch: Vec<Event> = Vec::new();
+    let mut bytes = 0;
+    while let Some(next) = local.next_if(|next| {
+        let (Some(first), Ok(next)) = (batch.first(), next) else {
+            return true;
+        };
+        next.stream == first.stream
+            && batch.len() < BATCH_EVENTS
+            && bytes + next.data.len() <= BATCH_BYTES
+    }) {
+        let next = next?;
+        bytes += next.data.len();
+        batch.push(next);
+    }
+    Ok(batch)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

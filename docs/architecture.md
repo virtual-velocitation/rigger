@@ -535,7 +535,7 @@ pub struct Event {
     pub data: Vec<u8>,         // the opaque (usually JSON) payload
     pub meta: BTreeMap<String, String>, // causation / correlation / actor
     pub valid_from: SystemTime,  // bi-temporal valid-time: when the fact became true
-    pub recorded_at: SystemTime, // store-stamped ingest time
+    pub recorded_at: SystemTime, // store-stamped ingest time, kept by a copy onto a server
     pub position: Position,    // global order (store-assigned on append)
     pub revision: Revision,    // per-stream order (store-assigned on append)
 }
@@ -553,8 +553,9 @@ pub struct Filter { pub stream_prefix: Option<String> }
 - **`kurrentdb` (the server backend, compiled into every build).** A thin adapter over an
   event-sourcing server's client, bridging its async gRPC API onto the sync interface through a
   runtime: `append` -> append-to-stream, `read_all` -> the global read, `subscribe_all` ->
-  a filtered catch-up subscription. It connects eagerly and **fails fast on an unreachable
-  server**. It carries **no build-time feature flag** - it is always in the binary and
+  a filtered catch-up subscription. A record's time is the server's own, but for one copied there
+  from a local file, which keeps the time it had in its envelope (`append_as_recorded`). It
+  connects eagerly and **fails fast on an unreachable server**. It carries **no build-time feature flag** - it is always in the binary and
   chosen by store resolution (section 5.1.1), so a consumer of the default build can point
   at a shared team store without a recompile.
 
@@ -605,6 +606,17 @@ clone without one is refused too. A gate's store fence still wins over the file.
 a `rigger run` or `rigger critique` claims its scratch root for its clone, in `clone.lock` there,
 before it writes or sweeps anything, and is refused, naming both clones, where another clone that
 still stands holds that root.
+
+**A record moves from its local file onto a server whole.** `rigger reset --onto <connection
+string>` (`src/cli/onto.rs`) reads the log and the episode archive beside it as one, in position
+order, and copies every record but the derived ones onto the server (`record_move::finish`), each
+with its type, data, metadata and both its times; then it starts the clone's progress store afresh
+and, last, renames a new `store.conn` naming the server into place, so a move that stops anywhere
+leaves the clone on its local record. The server must hold nothing of the project, or the start of
+that record: a rerun compares what is there record by record and appends the rest, each append pinned
+to the revision its stream ends at. It refuses, changing nothing, where the two part, while a driver
+is alive on the record, and in a project whose record is not yet filed under a `.rigger/project.id`.
+The local file and its archive are never written.
 
 **Projections stay local and rebuildable regardless of backend.** The knowledge graph and
 the progress view are folds Rigger maintains locally under `.rigger/` from the resolved
@@ -1106,6 +1118,7 @@ structurally.
 | Superseded decision still in the graph | Bi-temporal `valid_to` set on supersession; `subgraph` filters live edges by default |
 | Store selected but no connection string | The store resolver errors and names all three credential channels (`--conn`, `KURRENTDB_CONN`, `.rigger/store.conn`) |
 | `store.conn` names a local record by a relative path, in a directory that is not there, or by another file name | Every command refuses, naming the line and what is wrong with it; no store is made |
+| A move of the record onto a server stops partway | The clone still records on its local file; `rigger reset --onto` run again copies what the server lacks, and no record twice |
 | Two clones would work under one scratch root | The second `rigger run` or `rigger critique` refuses, naming both clones, before it writes anything |
 | An unreadable secret file or config | Surfaces LOUDLY; never a silent fall-through to the sqlite default that would fracture the run's store |
 | Server backend unreachable | Fail fast at startup with a clear (redacted) error; the `sqlite` default never has this failure mode |

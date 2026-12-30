@@ -57,6 +57,7 @@ mod hold;
 mod hygiene;
 mod merged;
 mod observe;
+mod onto;
 mod prime;
 mod relaunch;
 mod run;
@@ -910,7 +911,8 @@ fn store_selection_in(
 /// Construct the selected event-log backend as a boxed interface (§48, "one resolution authority").
 /// This is the ONLY place a concrete event-log backend is handed to a command: every command
 /// routes its backend through here (the isolated replay store and the local identity migration
-/// pass an explicit [`StoreSelection::Sqlite`], being local by construction), so store selection
+/// pass an explicit [`StoreSelection::Sqlite`], being local by construction, and the move of a record
+/// onto a server opens the server it is given), so store selection
 /// is uniform. `sqlite_path` is where the embedded sqlite log lives when sqlite is selected; it
 /// is ignored for the server backend, whose entire address is its connection string.
 fn resolve_store(
@@ -919,10 +921,17 @@ fn resolve_store(
 ) -> Result<Box<dyn EventStore>, Box<dyn std::error::Error>> {
     match sel {
         StoreSelection::Sqlite => Ok(Box::new(open_sqlite_store(sqlite_path)?)),
-        StoreSelection::Server(conn) => {
-            Ok(Box::new(rigger::eventstore::kurrentdb::Store::open(conn)?))
-        }
+        StoreSelection::Server(conn) => Ok(Box::new(open_server_store(conn)?)),
     }
+}
+
+/// Open the server's event log at `conn`: the one server constructor, which [`resolve_store`] boxes as
+/// the interface for every command, and the move of a record onto a server ([`onto`]) takes as the
+/// concrete store that keeps a copied record's time.
+fn open_server_store(
+    conn: &str,
+) -> Result<rigger::eventstore::kurrentdb::Store, rigger::eventstore::Error> {
+    rigger::eventstore::kurrentdb::Store::open(conn)
 }
 
 /// The CREDENTIAL-FREE store identity for the machine-global instance registry (spec 50),
@@ -2215,8 +2224,8 @@ fn clone_stamp(loc: &StoreLocation) -> Stamp {
 }
 
 /// The host the newest record of the progress store at `loc` names, where it names the clone at
-/// `path`: that store is the clone's own whatever record it is set to, and each driver writes to it as
-/// it starts to drive. `None` where the clone has no such store, which is never made here, and where
+/// `path`: that store is the clone's own whatever record it is set to, each driver writes to it as
+/// it starts to drive, and a move of the record onto a server keeps that name in it. `None` where the clone has no such store, which is never made here, and where
 /// it cannot be read.
 fn known_host(loc: &StoreLocation, path: &str) -> Option<String> {
     let progress_db = loc.file("progress.db");
@@ -2751,12 +2760,24 @@ fn with_archived_episodes(
     }
 }
 
+/// The episode archive beside the log at `db` ([`archive_beside`]), or `None` where no archive file
+/// stands there: asked before any open, since [`open_sqlite_store`] creates a missing file. One that
+/// cannot be looked at is not absent: the open that follows fails and says why.
+fn archive_of(db: &str) -> Option<PathBuf> {
+    let archive = PathBuf::from(archive_beside(db));
+    let absent = match std::fs::metadata(&archive) {
+        Ok(found) => !found.is_file(),
+        Err(e) => e.kind() == std::io::ErrorKind::NotFound,
+    };
+    (!absent).then_some(archive)
+}
+
 /// `live`, read from the log at `db`, merged with what `read` answers of the episode archive
 /// ([`rigger::retention::EPISODE_ARCHIVE`], spec 143) beside it, the log's copy kept where both
 /// hold a position ([`runscope::read::merged_by_position`]), and what stands of that archive.
 /// `live` comes back unchanged with [`Archive::Read`] when `selection` is not the embedded sqlite
 /// store, whose log alone has episodes moved; with [`Archive::Absent`] when no archive file stands
-/// there, checked before any open, since [`open_sqlite_store`] creates a missing file; and with
+/// there ([`archive_of`]); and with
 /// [`Archive::Unreadable`], naming the file and how to read the log alone, when the archive cannot
 /// be looked at, opened or read. The read creates no archive and appends to it nothing; opening an
 /// archive file that holds no events table (a move stopped before its schema committed leaves an
@@ -2772,14 +2793,9 @@ fn joined_with_archive(
     if !selection.is_sqlite() {
         return (live, Archive::Read);
     }
-    let archive = PathBuf::from(archive_beside(db));
-    let absent = match std::fs::metadata(&archive) {
-        Ok(found) => !found.is_file(),
-        Err(e) => e.kind() == std::io::ErrorKind::NotFound,
-    };
-    if absent {
+    let Some(archive) = archive_of(db) else {
         return (live, Archive::Absent);
-    }
+    };
     match open_sqlite_store(&archive.to_string_lossy()).and_then(|store| Ok(read(&store)?)) {
         Ok(archived) => (
             runscope::read::merged_by_position(live, archived),

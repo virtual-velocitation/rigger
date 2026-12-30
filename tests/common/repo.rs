@@ -669,6 +669,7 @@ pub fn production_main_rs() -> String {
         "src/cli/guard.rs",
         "src/cli/hygiene.rs",
         "src/cli/observe.rs",
+        "src/cli/onto.rs",
         "src/cli/run.rs",
         "src/cli/setup.rs",
         "src/cli/validate.rs",

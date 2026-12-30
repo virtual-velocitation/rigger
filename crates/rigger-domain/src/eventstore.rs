@@ -109,10 +109,10 @@ pub struct GroupHead {
     pub meta: BTreeMap<String, String>,
 }
 
-/// Event is a single immutable fact. Callers populate the input fields; the store
-/// stamps `recorded_at`, `position`, and `revision` on append (and `stream` to the
-/// target stream). `valid_from` is the bi-temporal valid-time - when the fact
-/// became true - and defaults to the append time unless the caller sets it.
+/// Event is a single immutable fact. Callers populate the input fields; the store stamps
+/// `recorded_at` (a record copied from another store keeps its own), `position`, and `revision` on
+/// append (and `stream` to the target stream). `valid_from` is the bi-temporal valid-time - when the
+/// fact became true - and defaults to the append time unless the caller sets it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Event {
     pub id: String,
@@ -123,7 +123,7 @@ pub struct Event {
     pub meta: BTreeMap<String, String>,
     /// When the fact became true (caller-supplied; defaults to the append time).
     pub valid_from: SystemTime,
-    /// When the store ingested it (store-stamped).
+    /// When the store recorded it (store-stamped, and kept by a copy to another store).
     pub recorded_at: SystemTime,
     pub position: Position,
     pub revision: Revision,
