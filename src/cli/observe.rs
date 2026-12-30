@@ -542,7 +542,7 @@ fn status_over(
 /// What `rigger status` says, ahead of a done run's hand-over, of the runs other clones have live on the
 /// record (spec 216), nothing where they have none: of each its orchestrator, its spec, the run, clone
 /// and machine it is, whether its driver is `alive`, `None` where that cannot be read from here, and the
-/// files its pieces at work might touch.
+/// files its pieces at work name.
 fn live_elsewhere_lines(
     runs: &[runscope::LiveElsewhere],
     alive: impl Fn(&runscope::LiveElsewhere) -> Option<bool>,

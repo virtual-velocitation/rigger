@@ -13,7 +13,7 @@ use super::{windows, RunStarted, META_RUN_ID, TYPE_RUN_STARTED};
 use crate::eventstore::{Event, Position};
 use crate::labels::{Kind, Label};
 use crate::ledger::RunState;
-use crate::metrics::{named_files, recorded_radius};
+use crate::metrics::named_files;
 
 /// The run each of `events` belongs to, in their order: the one it names; none for a record that
 /// names its clone and no run, which is the project's; and for a record that says neither, from
@@ -102,47 +102,38 @@ pub fn live_runs(events: &[Event], gone: impl Fn(&str, &str) -> bool) -> Vec<&Ev
     live
 }
 
-/// The files the pieces at work might touch, by `records`, one run's own ([`records_of`]), each once and
-/// in path order: those the latest radius recorded of each unit started and not landed names
-/// ([`recorded_radius`]). A unit the run plans in is no piece of its work. Empty while no such unit has
-/// one recorded.
+/// The files the pieces at work name, by `records`, one run's own ([`records_of`]), each once and in path
+/// order: those the criteria of each unit started and not landed name, by the latest radius recorded of
+/// it ([`named_files`]), never one it only might touch. A unit the run plans in is no piece of its work.
+/// Empty while no such unit has one recorded.
 pub fn files_at_work(records: &[Event]) -> Vec<String> {
-    files_of_work(records, recorded_radius)
-        .into_iter()
-        .collect()
+    let mut state = RunState::new();
+    let mut named = BTreeMap::new();
+    for record in records {
+        // A record no fold applies says nothing of the other pieces.
+        let _ = state.apply(record);
+        named.extend(named_files(record));
+    }
+    named.retain(|unit, _| {
+        let started = state.units.contains_key(unit) && !state.planning.contains(unit);
+        started && !state.landed(unit)
+    });
+    let files: BTreeSet<String> = named.into_values().flatten().collect();
+    files.into_iter().collect()
 }
 
 /// WHAT A LIVE RUN MAKES ITS CLONE LISTEN TO (spec 223), by `records`, its own ([`records_of`]): the run
-/// `run`, the spec at `spec`, none for a run of none, and each file the criteria of its pieces at work
-/// name ([`named_files`]), never one they only might touch. None is recorded where the project's grounder
+/// `run`, the spec at `spec`, none for a run of none, and each file its pieces at work name
+/// ([`files_at_work`]). None is recorded where the project's grounder
 /// keeps no index.
 pub fn listened_to(run: &str, spec: &str, records: &[Event]) -> BTreeSet<Label> {
-    let files = files_of_work(records, named_files);
+    let files = files_at_work(records);
     let files = files.iter().map(|file| Label::new(Kind::File, file));
     let run = [Label::new(Kind::Run, run)];
     run.into_iter()
         .chain(Label::of_spec(spec))
         .chain(files)
         .collect()
-}
-
-/// The files `view` reads of the latest radius recorded of each piece at work, by `records`.
-fn files_of_work(
-    records: &[Event],
-    view: impl Fn(&Event) -> Option<(String, Vec<String>)>,
-) -> BTreeSet<String> {
-    let mut state = RunState::new();
-    let mut named = BTreeMap::new();
-    for record in records {
-        // A record no fold applies says nothing of the other pieces.
-        let _ = state.apply(record);
-        named.extend(view(record));
-    }
-    named.retain(|unit, _| {
-        let started = state.units.contains_key(unit) && !state.planning.contains(unit);
-        started && !state.landed(unit)
-    });
-    named.into_values().flatten().collect()
 }
 
 /// The runs that have not ended for a reset, live or done: the newest of each clone ([`kept`]).
@@ -486,13 +477,13 @@ mod tests {
 
     /// THE FILES A RUN IS AT WORK ON (spec 216): given one run's records, then its files are those the
     /// latest radius of each unit started and not landed names, each once and in path order; a unit not
-    /// started, one landed and one the run plans in name none, one escalated still does, and a record no
-    /// fold reads hides nothing.
+    /// started, one landed and one the run plans in name none, one escalated still does, none is a file a unit only
+    /// might touch, and a record no fold reads hides nothing.
     #[test]
     fn a_run_is_at_work_on_the_files_its_started_and_unlanded_units_name() {
         let did = |type_: &str, unit: &str| ev(type_, &format!(r#"{{"id":"{unit}"}}"#));
-        let names = |unit: &str, safe: &[&str]| {
-            let radius = serde_json::json!({"id": unit, "precise": ["p.rs"], "safe": safe});
+        let names = |unit: &str, named: &[&str]| {
+            let radius = serde_json::json!({"id": unit, "precise": named, "safe": ["wide.rs"]});
             ev("BlastRadiusComputed", &radius.to_string())
         };
         let begins = |unit: &str| did("UnitStarted", unit);

@@ -379,7 +379,8 @@ fn a_clones_status_names_the_run_another_clone_drives_and_its_files_until_it_is_
                 let begun = read_run_events(two.shared.path());
                 let unit = begun.iter().find(|e| e.type_ == "UnitStarted").unwrap();
                 let id = unit.decode::<serde_json::Value>().unwrap()["id"].clone();
-                let radius = json!({"id": id, "precise": [], "safe": ["src/b.rs", "src/a.rs"]});
+                let named = ["src/b.rs", "src/a.rs"];
+                let radius = json!({"id": id, "precise": named, "safe": ["src/wide.rs"]});
                 let radius = ev("BlastRadiusComputed", &radius.to_string());
                 let whose = stamps(unit).map(Option::unwrap);
                 seed_on_the_run(two.shared.path(), stamped(radius, whose));
@@ -411,7 +412,8 @@ fn a_clones_status_names_the_run_another_clone_drives_and_its_files_until_it_is_
 
 /// THE FILES A RUN RECORDS ITSELF (spec 216): given two clones that name one record, when one drives a run
 /// that grounds its piece on the code, then the other's status names, while that piece is at work, the
-/// file that defines what its criterion names and the one that calls it, and not a file apart from both.
+/// file that defines what its criterion names, and neither the one that only calls it nor a file apart
+/// from both.
 #[cfg(feature = "symbols")]
 #[test]
 fn a_clones_status_names_the_files_another_clones_run_recorded_as_its_piece_began() {
@@ -448,7 +450,7 @@ fn a_clones_status_names_the_files_another_clones_run_recorded_as_its_piece_bega
             }
         });
     assert!(ok, "the run lands; stderr:\n{err}\nstdout:\n{out}");
-    let told = two.told_of_the_run_of(1, "console", "alive", "src/caller.rs, src/named.rs");
+    let told = two.told_of_the_run_of(1, "console", "alive", "src/named.rs");
     assert_eq!(seen.expect("the agent was at work"), told);
 }
 

@@ -526,7 +526,7 @@ impl std::fmt::Display for BuiltElsewhere {
 
 /// A live run another clone started, as every clone on the record sees it (spec 216): its id, the
 /// clone it was started from by its path and host, the orchestrator whose it is, the path of its spec,
-/// empty for a run of none, and the files its pieces at work might touch ([`live::files_at_work`]),
+/// empty for a run of none, and the files its pieces at work name ([`live::files_at_work`]),
 /// empty while none is recorded.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct LiveElsewhere {
