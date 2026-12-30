@@ -466,8 +466,9 @@ fn said_with_no_run() -> String {
 
 /// GIVEN the console page, WHEN its header names no run, THEN it says that none is recorded only
 /// where a read answered so, says the run could not be read where it was not read, and says nothing
-/// before the first read is answered or at a moment before the recorded run's start (spec 308). A run
-/// already named stays where a later read fails.
+/// before the first read is answered or at a moment before the recorded run's start (spec 308). While
+/// the page has stopped updating it does not say that none is recorded, and a run already named stays.
+/// The footer says nothing of a run that was not read.
 #[test]
 fn the_header_that_names_no_run_says_only_what_was_read() {
     // `head` is what a fold at the head answers, and a fold at a moment before `from` holds no run.
@@ -503,8 +504,10 @@ fn the_header_that_names_no_run_says_only_what_was_read() {
             false,
             r#"
             says("", "before the first read is answered");
+            cursor("", "the footer before the first read is answered");
             await settle();
             says(UNREAD, "not loaded");
+            cursor("", "the footer, not loaded");
             "#,
         ),
         (
@@ -584,6 +587,31 @@ fn the_header_that_names_no_run_says_only_what_was_read() {
             r#"
             await settle(); await rereadRefused();
             says(UNREAD, "not read again");
+            "#,
+        ),
+        (
+            "none recorded, then the stream drops and opens again",
+            true,
+            r#"
+            await settle();
+            source.readyState = 0; source.onerror();
+            says(UNREAD, "dropped"); slide(1); says(UNREAD, "a moment back");
+            source.onopen();
+            says(NONE, "open again");
+            source.readyState = EventSource.CLOSED; source.onerror(); await settle();
+            says(UNREAD, "closed, read again and not open yet");
+            source.onopen();
+            says(NONE, "opened anew");
+            "#,
+        ),
+        (
+            "a run named, then the stream drops",
+            true,
+            r#"
+            head = oneRun; from = 3; await settle();
+            source.readyState = 0; source.onerror();
+            says(NAMED, "dropped");
+            slide(2); says("", "before its start");
             "#,
         ),
         (
