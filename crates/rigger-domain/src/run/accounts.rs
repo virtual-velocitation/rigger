@@ -152,6 +152,7 @@ pub fn pieces(run: &[Event]) -> Option<Vec<PieceAccount>> {
 mod tests {
     use super::*;
     use crate::contextgraph::{TYPE_DECISION_MADE, TYPE_LESSON_LEARNED, TYPE_UNIT_INTEGRATED};
+    use crate::ledger::TYPE_UNIT_STATUS;
     use crate::run::RunStarted;
     use crate::spawn::META_SPAWN;
     use crate::test_support::ev_value;
@@ -178,9 +179,15 @@ mod tests {
         }
     }
 
-    /// The landing of `unit` as the lane of the session `winner`.
+    /// The first record of `unit` that names the session `winner`'s lane as the one that won.
     fn won_by(unit: &str, winner: &str) -> Event {
-        ev_value(TYPE_UNIT_INTEGRATED, json!({"id": unit})).with_meta(META_SPEC_WINNER, winner)
+        ev_value(TYPE_UNIT_STATUS, json!({"id": unit, "status": "green"}))
+            .with_meta(META_SPEC_WINNER, winner)
+    }
+
+    /// The landing of `unit`, which names no lane.
+    fn landed(unit: &str) -> Event {
+        ev_value(TYPE_UNIT_INTEGRATED, json!({"id": unit}))
     }
 
     /// An account is an object naming a piece, recorded by that piece's writer with words for a
@@ -360,8 +367,9 @@ mod tests {
     }
 
     /// A piece's account is its newest, whichever session recorded it, and where lanes raced for it
-    /// the winner's from its landing on, though another's is newer; a winner that recorded none
-    /// leaves the piece none. A run tells every piece's, in the order last told.
+    /// the winner's from the record that names it on, though another's is newer, until a later attempt
+    /// tells its own; a winner that recorded none leaves the piece none. A run tells every piece's, in
+    /// the order last told.
     #[test]
     fn a_piece_reads_its_newest_account_or_the_lane_that_won() {
         let mine = |spawn: &str, words: &str| an_account(spawn, "u", words, "");
@@ -394,6 +402,27 @@ mod tests {
                     won_by("u", "u/implementer#0"),
                 ],
                 vec![others(), of_u("lane 0")],
+            ),
+            (
+                "the lane that won, landed by a record that names none",
+                vec![
+                    mine("u/implementer#0", "lane 0"),
+                    mine("u/implementer#1", "lane 1"),
+                    won_by("u", "u/implementer#0"),
+                    landed("u"),
+                ],
+                vec![of_u("lane 0")],
+            ),
+            (
+                "a later attempt's, after a lane won",
+                vec![
+                    mine("u/implementer#0", "lane 0"),
+                    mine("u/implementer#1", "lane 1"),
+                    won_by("u", "u/implementer#0"),
+                    mine("u/implementer#2", "two"),
+                    landed("u"),
+                ],
+                vec![of_u("two")],
             ),
             (
                 "a winner that recorded none",

@@ -18763,6 +18763,9 @@ enum AttemptOne {
     Unchanged,
     /// That tree, handed back with an account in other words than the one round 0 judged.
     ToldOtherwise,
+    /// That tree, which round 0 judged as the lane that won a race, handed back in the words of
+    /// the lane that lost, told after the winner's.
+    ToldAsTheLostLane,
     /// That tree and the `fix1.rs` attempt 1's implementer writes.
     Fixed,
     /// That tree and a gitlink a later commit on the unit's branch adds, which the
@@ -18813,8 +18816,9 @@ fn hide_a_gitlink_on(repo: &str, branch: &str, commit: &str) {
 }
 
 /// The log a [`ReuseRow`] seeds for unit `s`, whose branch's tip is `tip`: the unit started, the
-/// account attempt 0 was handed back with, round 0's start mark when the row has one, the review tier it recorded, its verdict, and
-/// the failure that sent the unit back to attempt 1.
+/// account attempt 0 was handed back with, and the lost lane's where it raced one, round 0's start
+/// mark when the row has one, the review tier it recorded, the lane that won where it raced, its
+/// verdict, and the failure that sent the unit back to attempt 1.
 fn reuse_row_log(row: &ReuseRow, tip: &str) -> Vec<Event> {
     let status = |key: &str, payload: Value, metas: &[(&str, &str)]| {
         let mut e = Event::new(
@@ -18856,13 +18860,20 @@ fn reuse_row_log(row: &ReuseRow, tip: &str) -> Vec<Event> {
         )
     };
     let told = match row.attempt_one {
-        AttemptOne::ToldOtherwise => "It said something else.",
+        AttemptOne::ToldOtherwise | AttemptOne::ToldAsTheLostLane => "It said something else.",
         _ => SAME_AS_BEFORE,
     };
-    let account = piece_account("s", told, "");
-    let account = crate::test_support::ev_value(contextgraph::TYPE_DECISION_MADE, account)
-        .with_meta(META_SPAWN, spawn_id("s", ROLE_IMPLEMENTER, 0));
-    let mut log = vec![started_on_branch("s"), account];
+    let raced = row.attempt_one == AttemptOne::ToldAsTheLostLane;
+    let lane = |n| spawn_id("s", ROLE_IMPLEMENTER, n);
+    let account = |n, told| {
+        let account = piece_account("s", told, "");
+        crate::test_support::ev_value(contextgraph::TYPE_DECISION_MADE, account)
+            .with_meta(META_SPAWN, lane(n))
+    };
+    let mut log = vec![started_on_branch("s"), account(0, told)];
+    if raced {
+        log.push(account(1, SAME_AS_BEFORE));
+    }
     if row.started {
         log.push(status(
             &review_round_start_key("s", 0),
@@ -18875,6 +18886,13 @@ fn reuse_row_log(row: &ReuseRow, tip: &str) -> Vec<Event> {
             "s/review-tier#0",
             json!({"id": "s", "status": STATUS_REVIEW_TIER, "evidence": {"review-tier": tier}}),
             &[],
+        ));
+    }
+    if raced {
+        log.push(status(
+            "s/green#0",
+            json!({"id": "s", "status": "green"}),
+            &[(META_SPEC_WINNER, &lane(0))],
         ));
     }
     log.extend(match row.verdict {
@@ -18924,6 +18942,14 @@ fn a_later_round_reuses_the_approve_of_an_unchanged_tree_and_fails_closed() {
             RoundZero::ApprovedAtTip,
             None,
             AttemptOne::ToldOtherwise,
+            false,
+        ),
+        row(
+            "the lost lane's account, which the winner's reviewers never read, runs the panel",
+            true,
+            RoundZero::ApprovedAtTip,
+            None,
+            AttemptOne::ToldAsTheLostLane,
             false,
         ),
         row(
@@ -51199,10 +51225,18 @@ fn a_session_its_prompt_asked_for_no_account_is_not_refused_for_want_of_one() {
 }
 
 /// An account is asked of a piece's writer alone. The planner that decomposes the work, the test
-/// author, a reviewer and the check-in stage are asked for none, and the run lands with none of
-/// theirs.
+/// author, a reviewer and the check-in stage, worked on by one session or raced in lanes, are asked
+/// for none, and the run lands with none of theirs.
 #[test]
 fn an_account_is_asked_of_a_pieces_writer_alone() {
+    for checkin_lanes in [1, 2] {
+        an_account_is_asked_of_no_other(checkin_lanes);
+    }
+}
+
+/// [`an_account_is_asked_of_a_pieces_writer_alone`] where the check-in is worked on in
+/// `checkin_lanes` lanes.
+fn an_account_is_asked_of_no_other(checkin_lanes: u32) {
     let mut cfg = reviewed_checkin_cfg();
     declare_test_author(&mut cfg, ROLE_SDET_AUTHOR);
     cfg.agents.insert("planner".into(), agent("planner"));
@@ -51215,6 +51249,8 @@ fn an_account_is_asked_of_a_pieces_writer_alone() {
     cfg.workflow.stages.insert("plan".into(), plan);
     let implement = cfg.workflow.stages.get_mut("implement").unwrap();
     implement.needs = vec!["plan".into()];
+    let checkin = cfg.workflow.stages.get_mut("checkin").unwrap();
+    checkin.speculation_width = checkin_lanes;
     let driver = approving_panel_stub(&["lens", "planner"]);
     let repo = temp_git_project_with_commit();
     let st = Store::open(":memory:").unwrap();
@@ -51231,9 +51267,16 @@ fn an_account_is_asked_of_a_pieces_writer_alone() {
         .unwrap()
         .id;
     for unit in [piece.as_str(), "checkin"] {
-        assert_eq!(rs.units[unit].status, ledger::Status::Integrated, "{unit}");
+        assert_eq!(
+            rs.units[unit].status,
+            ledger::Status::Integrated,
+            "{unit}, {checkin_lanes} lanes"
+        );
     }
     let ids = driver.spawn_ids();
+    let checkin_writers = format!("checkin/{ROLE_IMPLEMENTER}#");
+    let lanes = ids.iter().filter(|id| id.starts_with(&checkin_writers));
+    assert_eq!(lanes.count(), checkin_lanes as usize, "premise: {ids:?}");
     let agents = driver.call_order.lock().unwrap().clone();
     let mut nth: HashMap<String, usize> = HashMap::new();
     let mut asked = Vec::new();
@@ -51347,17 +51390,25 @@ fn every_reviewer_reads_the_newest_account_in_every_round() {
 }
 
 /// Lanes that race for a piece each hand back an account of their own: a lane's reviewers read that
-/// lane's, a lane that hands back none is lost, and the piece's is that of the lane that lands.
+/// lane's, a lane that hands back none is lost, and the piece's is that of the lane that won, whether
+/// it lands at once, lands once a run that stopped after it won is driven again, or never merges.
 #[test]
 fn a_racing_lane_is_reviewed_on_its_own_account_and_the_winners_is_the_pieces() {
     let lane = |n| spawn_id("s", ROLE_IMPLEMENTER, n);
     let both = [(lane(0), "Lane 0.", ""), (lane(1), "Lane 1.", "")];
-    // (the case, the accounts handed back, what each lane's judge says, the piece's account, and the
-    // reviewers' ids with the lane each read of)
     let approve = r#"{"verdict":"approve"}"#;
+    let (landed, unmerged) = (
+        ("merge", ledger::Status::Integrated),
+        ("none", ledger::Status::Reviewed),
+    );
+    // (the case, what the stage does on a pass and how the piece ends, the record a first drive
+    // stops at, the accounts handed back, what each lane's judge says, the piece's account, and the
+    // lanes whose account each reviewer read)
     let cases = [
         (
             "the first lands",
+            landed,
+            None,
             &both[..],
             [approve, approve],
             "Lane 0.",
@@ -51365,6 +51416,8 @@ fn a_racing_lane_is_reviewed_on_its_own_account_and_the_winners_is_the_pieces() 
         ),
         (
             "the second lands",
+            landed,
+            None,
             &both[..],
             [REJECT_FEATURE, approve],
             "Lane 1.",
@@ -51372,13 +51425,33 @@ fn a_racing_lane_is_reviewed_on_its_own_account_and_the_winners_is_the_pieces() 
         ),
         (
             "the first has none",
+            landed,
+            None,
             &both[1..],
             [approve, approve],
             "Lane 1.",
             vec![1],
         ),
+        (
+            "the first wins and never merges",
+            unmerged,
+            None,
+            &both[..],
+            [approve, approve],
+            "Lane 0.",
+            vec![0],
+        ),
+        (
+            "the first lands once the run that stopped after it won is driven again",
+            landed,
+            Some(r#""status":"verified""#),
+            &both[..],
+            [approve, approve],
+            "Lane 0.",
+            vec![0],
+        ),
     ];
-    for (case, handed_back, says, wins, reviewed) in cases {
+    for (case, (on_pass, ends), stops_at, handed_back, says, wins, reviewed) in cases {
         let mut driver = accounting_panel(handed_back);
         driver.output_by_agent.insert("adj".into(), approve.into());
         for (n, says) in says.into_iter().enumerate() {
@@ -51390,13 +51463,22 @@ fn a_racing_lane_is_reviewed_on_its_own_account_and_the_winners_is_the_pieces() 
         }
         let repo = temp_git_project_with_commit();
         let st = Store::open(":memory:").unwrap();
-        let deps = Deps {
-            run_branch: branch_of(repo.path().to_str().unwrap()),
-            repo: repo.path().to_str().unwrap().to_string(),
-            ..stub_deps(&st, &driver, Vec::new())
+        let mut cfg = spec_cfg(2);
+        cfg.workflow.stages.get_mut("s").unwrap().on_pass = on_pass.into();
+        let drive = |store: &dyn EventStore| {
+            let deps = Deps {
+                run_branch: branch_of(repo.path().to_str().unwrap()),
+                repo: repo.path().to_str().unwrap().to_string(),
+                ..stub_deps(store, &driver, Vec::new())
+            };
+            run(&cfg, &deps)
         };
-        let rs = run(&spec_cfg(2), &deps).expect(case);
-        assert_eq!(rs.units["s"].status, ledger::Status::Integrated, "{case}");
+        if let Some(needle) = stops_at {
+            let stopping = FailAppendContaining { inner: &st, needle };
+            assert!(drive(&stopping).is_err(), "{case}: premise: it stops");
+        }
+        let rs = drive(&st).expect(case);
+        assert_eq!(rs.units["s"].status, ends, "{case}");
         let told = accounts::pieces(&run_log(&st));
         assert_eq!(told, Some(vec![an_account_of("s", wins, "")]), "{case}");
         for agent in ["lens", "adj"] {
