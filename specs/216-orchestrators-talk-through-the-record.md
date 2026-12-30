@@ -47,8 +47,8 @@ who reads one board; and every orchestrator can see who else is at work and on w
   not a session has been given it, and a watch that is started prints those no session in its
   clone has been given yet.
 - The session-start text leaves messages out, as it leaves out obligations and questions.
-- The files a run is shown with are those its pieces that have started and not yet landed might
-  touch, as recorded. A run with none recorded says its files are not known yet. A live run
+- The files a run is shown with are those the criteria of its pieces that have started and not
+  yet landed name, as recorded, never the wider set a piece might touch. A run with none recorded says its files are not known yet. A live run
   whose driver is not alive is listed and says so. An orchestrator with no live run is not listed.
 - One command is added, to send a message. Nothing else is added: reading is `rigger watch`, the
   session hook and `rigger status`.
