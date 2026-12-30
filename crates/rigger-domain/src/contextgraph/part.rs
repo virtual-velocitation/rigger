@@ -1042,7 +1042,14 @@ mod tests {
     #[test]
     fn a_place_is_a_part_or_unmapped_or_gone() {
         use Standing::{Gone, Part, Unmapped};
-        let folder = ["src", "src/a.rs", "docs/d.md", "Cargo.toml", "page.html"];
+        let folder = [
+            "src",
+            "src/a.rs",
+            "docs/d.md",
+            "Cargo.toml",
+            "page.html",
+            "Makefile",
+        ];
         let rows = [
             ("src/a.rs", Part),
             ("src/a.rs::run", Part),
@@ -1055,6 +1062,7 @@ mod tests {
             ("src", Unmapped),
             ("Cargo.toml", Unmapped),
             ("Cargo.toml::dependencies", Unmapped),
+            ("Makefile::all", Unmapped),
             ("page.html", Unmapped),
             ("page.html#L9", Unmapped),
             ("src/a.rs::Nope", Gone),

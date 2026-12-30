@@ -601,8 +601,9 @@ fn the_address_holds_what_the_list_is_narrowed_to() {
 /// the others, at the moment the slider shows: the kinds; the runs the records name, beside any run,
 /// those recorded outside one and those whose run is not recorded, and one the address names that no
 /// record does; a typed path, without the spaces around it, which gives way to no place and no place to
-/// it. A new record leaves the run that is chosen and a path half typed as they are, and a key pressed in
-/// a control is the control's, never the page's.
+/// it. A new record leaves the run that is chosen and a path half typed as they are. A key pressed in a
+/// choice or in the path is its own, never the page's, and Space on a focused button is the button's, which
+/// it presses, while the page keeps its other keys there.
 #[test]
 fn the_owner_narrows_the_list_and_each_choice_is_in_the_address() {
     let drive = over_the_memory(
@@ -649,6 +650,13 @@ fn the_owner_narrows_the_list_and_each_choice_is_in_the_address() {
           document.activeElement = at(focused);
           for (const k of ["3", " ", "ArrowRight", "End"]) key(k);
           await settle(); stands("/lesson/run/gone?at=1"); same(__tick, null, "a key pressed in " + focused + " is its own");
+        }
+        const kept = [];
+        for (const focused of ["memoryNoPart", "memoryHistorical", "memoryMore"]) {
+          document.activeElement = at(focused);
+          key(" ", { preventDefault: function(){ kept.push(focused); } });
+          same([__tick, kept], [null, []], "Space is left to press " + focused);
+          key("End"); stands("/lesson/run/gone"); slide(1);
         }
         "##,
     );

@@ -3296,6 +3296,12 @@ mod line_citation_tests {
             ("src/a.rs:3", "src/a.rs:12-20", true),
             ("srcs/a.rs", "src/", false),
             ("src", "src/cli/", false),
+            // Either may be written from the folder it is in.
+            ("src/cli/a.rs", "./src/cli", true),
+            ("./src/cli/a.rs:3", "src/cli/", true),
+            ("./src/a.rs", "././src/a.rs", true),
+            ("../src/a.rs", "src", false),
+            (".src/a.rs", "src", false),
         ];
         for (place, part, within) in cases {
             assert_eq!(is_within(place, part), within, "{place} within {part}");

@@ -17,12 +17,13 @@ use common::fixtures::{
     decision, ev_value, git_commit_all, git_out, lens_finding, stamped, started, write_files,
     NOT_A_DATABASE, NOT_A_DATABASE_BYTES,
 };
-use common::served::{body_of, get_raw_reading_record, header_value, http_probe, split_response};
+use common::served::{
+    body_of, get_raw_reading_record, header_value, http_probe, memory_of, split_response,
+};
 use rigger::contextgraph::part::Standing;
 use rigger::contextgraph::{TYPE_LESSON_LEARNED, TYPE_REVIEW_FINDING};
-use rigger::eventstore::{sqlite::Store, Event, EventStore, ExpectedRevision};
+use rigger::eventstore::Event;
 use rigger::run::stamp::META_CLONE;
-use rigger::sidecar::Sidecar;
 use rigger::spawn::META_SPAWN;
 use serde_json::{json, Value};
 use std::path::Path;
@@ -200,8 +201,8 @@ fn the_built_dash_answers_every_record_of_an_id() {
 }
 
 /// EACH PLACE A RECORD NAMES (spec 304), once and as it writes it: one that is a record's id is that
-/// record's, whether or not the graph holds a part of that id; one the graph holds is a part, a cited
-/// line dropped; one it holds nothing for is unmapped where the project's folder holds it and gone
+/// record's, whether or not the graph holds a part of that id; one the graph holds is a part, test code
+/// too, a cited line dropped; one it holds nothing for is unmapped where the project's folder holds it and gone
 /// elsewhere, no place outside that folder being looked for; and before the graph is built, or while it
 /// withholds its code, where a place stands cannot be told, and why. The record is answered all the while.
 #[cfg(feature = "symbols")]
@@ -211,7 +212,11 @@ fn each_place_a_record_names_is_a_record_a_part_unmapped_or_gone() {
     let root = project.path();
     write_files(
         root,
-        &[("src/a.rs", "pub fn f() {}\n"), ("notes/plan.txt", "x\n")],
+        &[
+            ("src/a.rs", "pub fn f() {}\n"),
+            ("tests/t.rs", "#[test]\nfn checks() {}\n"),
+            ("notes/plan.txt", "x\n"),
+        ],
     );
     git_commit_all(root, "source");
     init_event_log(root);
@@ -222,6 +227,7 @@ fn each_place_a_record_names_is_a_record_a_part_unmapped_or_gone() {
         "src/a.rs",
         "src/a.rs",
         "src/a.rs::f",
+        "tests/t.rs::checks",
         "d-1",
         "src/a.rs::gone",
         "src/b.rs",
@@ -245,6 +251,7 @@ fn each_place_a_record_names_is_a_record_a_part_unmapped_or_gone() {
         let named = [
             ("src/a.rs", "src/a.rs", "part"),
             ("src/a.rs::f", "src/a.rs::f", "part"),
+            ("tests/t.rs::checks", "tests/t.rs::checks", "part"),
             ("d-1", "d-1", ""),
             ("src/a.rs::gone", "src/a.rs::gone", "gone"),
             ("src/b.rs", "src/b.rs", "gone"),
@@ -283,7 +290,7 @@ fn each_place_a_record_names_is_a_record_a_part_unmapped_or_gone() {
     let head = git_out(root, &["rev-parse", "HEAD"]);
     let worktree = root.canonicalize().unwrap().display().to_string();
     std::fs::write(root.join(".git").join("index"), "unreadable").unwrap();
-    let why = format!("describes {head}; {worktree} cannot be compared; 2 withheld");
+    let why = format!("describes {head}; {worktree} cannot be compared; 3 withheld");
     assert_eq!(places(&served), read(&untold(why)), "while it is withheld");
 }
 
@@ -316,14 +323,11 @@ fn a_record_that_cannot_be_read_says_why() {
 #[test]
 fn a_records_route_reads_the_memory_and_where_its_places_stand_alone() {
     let memory = || {
-        let store = Store::open(":memory:").unwrap();
-        let events = [
+        Ok(memory_of(&[
             ruling(json!({"id": "d-1", "governs": ["src/a.rs:3", "d-2", "src"]})),
             ruling(json!({"id": "d-2", "governs": ["d-1"]})),
             ruling(json!({"id": "d-1", "governs": ["src/a.rs", "src/b.rs"]})),
-        ];
-        store.append("run", ExpectedRevision::Any, &events).unwrap();
-        Sidecar::read(&store, "run").map_err(|e| e.to_string())
+        ]))
     };
     let read = |id: &str, stands: Result<Vec<Standing>, String>| {
         let asked = Arc::new(Mutex::new(Vec::new()));

@@ -1,8 +1,7 @@
 //! Periphery tests for spec 304: a part's page lists the records of the project's memory that concern
 //! the part. The built binary's dash is asked for them over a real project whose graph was built, not
 //! built, and cannot be compared, over a reset of the runs, whose answers the page draws, and over a
-//! store that cannot be read; the route is proven to read
-//! the memory and the part alone; and the served page's own script is run under node, over a stand-in
+//! store that cannot be read; the route is proven to read the memory alone; and the served page's own script is run under node, over a stand-in
 //! browser built from the served markup, for what a person reads of them, how they ask for more, and
 //! what stands when there is none or they cannot be read.
 
@@ -14,17 +13,14 @@ use common::cli::{
     seed_on_the_run, temp_project, this_host,
 };
 use common::fixtures::{
-    decision, ev_value, git_commit_all, git_out, stamped, started, write_files, NOT_A_DATABASE,
+    decision, ev_value, git_commit_all, stamped, started, write_files, NOT_A_DATABASE,
     NOT_A_DATABASE_BYTES,
 };
 use common::served::{
-    body_of, get_raw_reading_memory, get_raw_reading_part_and_memory, header_value, http_probe,
-    split_response,
+    body_of, get_raw_reading_memory, header_value, http_probe, memory_of, split_response,
 };
-use rigger::contextgraph::part::Found;
 use rigger::contextgraph::{TYPE_LESSON_LEARNED, TYPE_REVIEW_FINDING};
 use rigger::eventstore::Event;
-use rigger::sidecar::Sidecar;
 use serde_json::{json, Value};
 
 /// The route the page asks for the records of one part.
@@ -56,7 +52,7 @@ fn listed(answer: &Value) -> Vec<(&str, bool)> {
 /// for a type of which only a method and a field are named, for a file, a folder, a concept and a
 /// decision, and for a file since removed, which the graph holds no part for. A historical record is
 /// marked as `rigger peers` marks it. Where the part's code is withheld, or the project has no graph,
-/// it lists those naming the part or a place inside it, and says why those of its file cannot be told.
+/// it lists the same records.
 #[cfg(feature = "symbols")]
 #[test]
 fn the_built_dash_lists_the_records_of_a_part() {
@@ -142,8 +138,7 @@ fn the_built_dash_lists_the_records_of_a_part() {
             .chain(rest.iter().map(|id| (*id, false)))
             .collect();
         assert_eq!(listed(&answer), want, "{id}");
-        let (total, untold) = (&answer["total"], &answer["file_untold"]);
-        assert_eq!((total, untold), (&json!(want.len()), &json!(null)), "{id}");
+        assert_eq!(answer["total"], want.len(), "{id}");
     }
 
     let answer = records_at(&served, "src/a.rs::run", 0);
@@ -179,22 +174,11 @@ fn the_built_dash_lists_the_records_of_a_part() {
         assert!(printed.contains(&line), "{line}: {printed}");
     }
 
-    let untold = |why: &str| {
-        let answer = records_at(&served, "src/a.rs::run", 0);
-        let naming = [("d-new", true), ("l-both", true), ("d-old", true)];
-        assert_eq!(listed(&answer), naming, "{why}");
-        assert_eq!(answer["file_untold"], why);
-    };
-    let head = git_out(root, &["rev-parse", "HEAD"]);
-    let at = root.canonicalize().unwrap();
     std::fs::write(root.join(".git").join("index"), "unreadable").unwrap();
-    untold(&format!(
-        "the graph withholds its code: describes {head}; {} cannot be compared; 1 withheld",
-        at.display()
-    ));
-    let graph = at.join(".rigger/graph.db");
-    std::fs::remove_file(&graph).unwrap();
-    untold(&format!("no graph has been built at {}", graph.display()));
+    assert_eq!(records_at(&served, "src/a.rs::run", 0), answer, "withheld");
+    let graph = root.canonicalize().unwrap().join(".rigger/graph.db");
+    std::fs::remove_file(graph).unwrap();
+    assert_eq!(records_at(&served, "src/a.rs::run", 0), answer, "no graph");
 }
 
 /// GIVEN a function that a decision and a finding of an ended run name, beside an obligation naming it
@@ -303,24 +287,23 @@ fn the_records_of_a_part_are_listed_until_all_are_and_a_broken_store_says_why() 
 }
 
 /// THE RECORDS OF A PART ARE ASKED FOR BY THEMSELVES: their route answers from the memory's provider
-/// and the part's, handed the whole id the address escapes, every other refusing to be asked. A part
-/// that cannot be read is no failure of theirs, and a memory that cannot be read asks for no part.
+/// alone, for the whole id the address escapes, every other refusing to be asked, the part's among them.
 #[test]
-fn the_route_of_a_parts_records_reads_the_memory_and_the_part_alone() {
+fn the_route_of_a_parts_records_reads_the_memory_alone() {
     let target = format!("{RECORDS}?id=%2Fa%20b%3Fe%3D%2541%26f&shown=0");
-    let of = |part: fn(&str) -> Result<Found, String>| {
-        let raw = get_raw_reading_part_and_memory(&target, part, || Ok(Sidecar::default()));
-        let (headers, body) = split_response(&raw);
-        assert_eq!(headers.lines().next(), Some("HTTP/1.1 200 OK"));
-        let type_ = header_value(headers, "Content-Type");
-        assert_eq!(type_, Some("application/json"));
-        serde_json::from_slice::<Value>(body).unwrap()
-    };
-    let none = |untold: Value| json!({"total": 0, "shown": [], "file_untold": untold});
-    assert_eq!(of(|_| Ok(Found::Nothing)), none(json!(null)));
+    let memory = || Ok(memory_of(&[ruling("d-1", &["/a b?e=%41&f"])]));
+    let raw = get_raw_reading_memory(&target, memory);
+    let (headers, body) = split_response(&raw);
+    assert_eq!(headers.lines().next(), Some("HTTP/1.1 200 OK"));
+    let type_ = header_value(headers, "Content-Type");
+    assert_eq!(type_, Some("application/json"));
+    let mut answer: Value = serde_json::from_slice(body).unwrap();
+    assert_eq!(listed(&answer), [("d-1", true)]);
+    answer["shown"].take();
     assert_eq!(
-        of(|id| Err(format!("{id} is unread"))),
-        none(json!("/a b?e=%41&f is unread"))
+        answer,
+        json!({"total": 1, "shown": null}),
+        "and nothing else"
     );
 
     let raw = get_raw_reading_memory(&target, || Err("why".to_string()));
@@ -338,8 +321,7 @@ fn the_route_of_a_parts_records_reads_the_memory_and_the_part_alone() {
 /// `shown`, what stands there, each paragraph as its words and each table as its label and its rows of
 /// cells, each cell as its own texts; `links`, each link there as its words and address; `urls`, what
 /// each request so far asks for; `record`, one record with what `given` says of it; `records`, the
-/// answer that lists `shown` of `total`, `untold` saying why its file's cannot be told; `answer`, which
-/// answers the latest request; and `again`, which has the open part shown anew, as when a closed stream is recovered.
+/// answer that lists `shown` of `total`; `answer`, which answers the latest request; and `again`, which has the open part shown anew, as when a closed stream is recovered.
 fn over_the_records(drive: &str) -> String {
     format!(
         r##"
@@ -354,8 +336,8 @@ fn over_the_records(drive: &str) -> String {
         const urls = function(){{ return askedPartRecords.map(function(a){{ return a.url; }}); }};
         const record = function(given){{ return Object.assign({{ kind: "decision", id: "d-1", summary: "one", at: 1000000000,
           run: {{ kind: "outside" }}, mark: null, names_part: false }}, given); }};
-        const records = function(shown, total, untold){{
-          return {{ total: total === undefined ? shown.length : total, shown: shown, file_untold: untold || null }}; }};
+        const records = function(shown, total){{
+          return {{ total: total === undefined ? shown.length : total, shown: shown }}; }};
         const answer = async function(ok, body){{ askedPartRecords[askedPartRecords.length - 1](ok, body); await settle(); }};
         const again = async function(){{ source.readyState = EventSource.CLOSED; source.onerror(); await settle(); }};
         const NONE = "no record names this part", READING = "Reading the records of this part.";
@@ -370,7 +352,7 @@ fn over_the_records(drive: &str) -> String {
 /// console's core loads: how many there are, then each in the order the answer has them, with its kind,
 /// its id leading to its own page, its summary, when it was recorded and its run, one that names the
 /// part marked so and a historical one marked with its reason. Text that holds markup shows as text.
-/// With none, that no record names the part; and where those of its file cannot be told, that and why.
+/// With none, that no record names the part.
 #[test]
 fn a_person_reads_the_records_of_a_part() {
     let drive = over_the_records(
@@ -390,13 +372,10 @@ fn a_person_reads_the_records_of_a_part() {
           [["finding"], ["f-1", "one", "Historical: ", "recorded before this run"], [T], ["run not recorded"]]]], "the records");
         same(links(), [["l/1", "#/map/memory/record/l/1"], ["d-1", "#/map/memory/record/d-1"],
           ["superseded by d-2", "#/map/memory/record/d-2"], ["f-1", "#/map/memory/record/f-1"]], "each leads to its page");
-        const UNTOLD = "The records of the file this part is defined in cannot be told: <b>why</b>";
         // (what is answered, what stands)
         for (const [given, stands] of [
           [records([record({})]), ["1 record.", ONE]],
           [records([]), [NONE]],
-          [records([], 0, "<b>why</b>"), [NONE, UNTOLD]],
-          [records([record({})], 1, "<b>why</b>"), ["1 record.", UNTOLD, ONE]],
         ]) {
           location.hash = "#/map"; await settle(); location.hash = "#/map/src/a.rs::run"; await settle();
           await answer(true, given); same([shown(), at("partRecordsMore").hidden], [stands, true], JSON.stringify(stands));

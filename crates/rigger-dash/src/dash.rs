@@ -12424,6 +12424,7 @@ mod tests {
                 7,
             ),
             ("part=src%2Fcli", &["l-dir"], 7),
+            ("part=.%2Fsrc%2Fcli", &["l-dir"], 7),
             (
                 "part=src%2F",
                 &["d-last", "d-longer", "l-dir", "f-in", "d-line"],

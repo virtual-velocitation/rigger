@@ -13,10 +13,17 @@ use rigger::contextgraph::{CallGraph, Direction, Graph};
 use rigger::dash::{
     self, route, DashInputs, GraphRead, InstanceView, OwedView, Response, RunsView, WorkflowView,
 };
-use rigger::eventstore::Event;
+use rigger::eventstore::{sqlite::Store, Event, EventStore, ExpectedRevision};
 use rigger::lookup::Parts;
 use rigger::run::opened::OpenedRun;
 use rigger::sidecar::Sidecar;
+
+/// The project's memory of `records`, the oldest first.
+pub fn memory_of(records: &[Event]) -> Sidecar {
+    let store = Store::open(":memory:").unwrap();
+    store.append("run", ExpectedRevision::Any, records).unwrap();
+    Sidecar::read(&store, "run").unwrap()
+}
 
 /// A state graph provider that draws no run-seeded graph.
 pub fn no_state_graph(_: Option<&str>, _: &[Event]) -> GraphRead {
@@ -255,26 +262,6 @@ pub fn get_raw_reading_record(
         part_unread,
         memory,
         places,
-    )
-}
-
-/// [`get_raw`] against a dash whose part provider, `part`, and whose provider of the project's memory,
-/// `memory`, alone answer.
-pub fn get_raw_reading_part_and_memory(
-    target: &str,
-    part: impl Fn(&str) -> Result<Found, String> + Send + 'static,
-    memory: impl Fn() -> Result<Sidecar, String> + Send + 'static,
-) -> Vec<u8> {
-    get_raw_reading(
-        target,
-        runs_unread,
-        owed_unread,
-        run_unread,
-        workflow_unread,
-        words_unread,
-        part,
-        memory,
-        places_unread,
     )
 }
 
