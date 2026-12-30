@@ -1874,21 +1874,20 @@ fn quiet_rev_parse(repo: &str, args: &[&str]) -> Result<Option<String>, Error> {
 /// Three records tell of it, and the latest of them is the answer. The branch's own (its reflog)
 /// holds when it last moved, but nothing of a fetch that found nothing new. `FETCH_HEAD` holds what
 /// the last fetch found, whether or not anything was new, and its time is that fetch's; each
-/// worktree has one of its own, so all are read, and one counts only when it names this branch at
-/// the commit `base` is at: a fetch of another branch names that one alone, and a fetch that failed
-/// names none. A remote's branch that never moved since `git clone` made it has neither, and the
-/// clone is in the record of the remote's own name.
+/// worktree has one of its own, so all are read. One counts only when it names the remote's branch
+/// that `base` is the copy of or, for a branch of the clone's own, the one it follows, found at the
+/// commit `base` is at and at that remote's address: a fetch of another branch, or of another
+/// remote's branch of that name, names that one alone, and a fetch that failed names none. A
+/// remote's branch that never moved since `git clone` made it has neither, and the clone is in the
+/// record of the remote's own name.
 pub fn last_brought_up_to_date(
     dir: &str,
     base: &str,
 ) -> Result<Option<std::time::SystemTime>, Error> {
-    use crate::discover::{rev_parse, Location};
     let named = quiet_rev_parse(dir, &["--symbolic-full-name", base])?.unwrap_or_default();
-    let remote = named.strip_prefix("refs/remotes/");
-    let remote = remote.and_then(|branch| branch.split_once('/'));
-    let branch = remote.map(|(_, branch)| branch);
-    let (Some(branch), Some(at)) = (
-        branch.or_else(|| named.strip_prefix("refs/heads/")),
+    let of_the_clone = named.starts_with("refs/heads/");
+    let (true, Some(at)) = (
+        of_the_clone || named.starts_with("refs/remotes/"),
         ref_commit(dir, base)?,
     ) else {
         return Ok(None);
@@ -1901,34 +1900,50 @@ pub fn last_brought_up_to_date(
         let seconds = seconds.and_then(|(_, seconds)| seconds.parse().ok());
         Ok(seconds.map(|s| std::time::UNIX_EPOCH + std::time::Duration::from_secs(s)))
     };
-    let mut times = vec![logged(&named, &[])?];
-    if let Some((remote, _)) = remote {
-        let name = format!("refs/remotes/{remote}/HEAD");
-        if ref_present(dir, &name)? {
-            times.push(logged(&name, &["--grep-reflog=^clone: "])?);
-        }
+    let moved = logged(&named, &[])?;
+    // The remote's branch it is the copy of, or the one it follows.
+    let fetched_as = match of_the_clone {
+        true => git(dir, &["for-each-ref", "--format=%(upstream)", &named])?,
+        false => named,
+    };
+    let fetched_as = fetched_as.trim().strip_prefix("refs/remotes/");
+    let (Some((remote, branch)), Some((common, linked))) = (
+        fetched_as.and_then(|branch| branch.split_once('/')),
+        admin_dirs(dir).map_err(Error)?,
+    ) else {
+        return Ok(moved);
+    };
+    let mut times = vec![moved];
+    let name = format!("refs/remotes/{remote}/HEAD");
+    if !of_the_clone && ref_present(dir, &name)? {
+        times.push(logged(&name, &["--grep-reflog=^clone: "])?);
     }
-    let common = rev_parse(std::path::Path::new(dir), Location::CommonDir).map_err(Error)?;
-    let common = std::path::Path::new(dir).join(common.unwrap_or_default());
-    let linked = std::fs::read_dir(common.join("worktrees"));
-    let linked = linked
-        .into_iter()
-        .flatten()
-        .flatten()
-        .map(|tree| tree.path());
+    let url = git(dir, &["ls-remote", "--get-url", remote])?;
     let found = format!("branch '{branch}' of ");
-    for tree in linked.chain([common]) {
+    for tree in linked.into_iter().chain([common]) {
         let file = tree.join("FETCH_HEAD");
         // The time first: a fetch made between the two reads is then no later than it was.
         let fetched = std::fs::metadata(&file).and_then(|file| file.modified());
         let names = std::fs::read(&file).unwrap_or_default();
         let names_base = String::from_utf8_lossy(&names).lines().any(|line| {
             let mut fields = line.splitn(3, '\t');
-            fields.next() == Some(&*at) && fields.nth(1).is_some_and(|n| n.starts_with(&found))
+            let at_base = fields.next() == Some(&*at);
+            let from = fields.nth(1).and_then(|named| named.strip_prefix(&found));
+            at_base && from.is_some_and(|from| address(from) == address(url.trim()))
         });
         times.push(fetched.ok().filter(|_| names_base));
     }
     Ok(times.into_iter().max().flatten())
+}
+
+/// The address `url` of a remote, less its scheme and what git leaves out of an address it writes to
+/// `FETCH_HEAD`: the user and the password, the slashes it ends with, and its `.git`.
+fn address(url: &str) -> &str {
+    let at = url.split_once("://").map_or(url, |(_, at)| at);
+    let host = at.split('/').next().unwrap_or_default();
+    let at = &at[host.rfind('@').map_or(0, |user| user + 1)..];
+    let at = at.trim_end_matches('/');
+    at.strip_suffix(".git").unwrap_or(at).trim_end_matches('/')
 }
 
 /// The ref the tree of the unit whose branch is `branch` is kept on ([`Worktree::keep_tree_aside`]):
@@ -3768,26 +3783,13 @@ fn reap_dir_before_removal(dir: &str, authorized_root: &str) {
 /// An entry whose marker is missing or empty but that is not proven older than
 /// [`HEAL_GRACE_PERIOD`] is left, and `log` is told so, naming the bound.
 pub fn heal_corrupt_worktree_admin(repo: &str, log: &mut dyn FnMut(&str)) {
-    use crate::discover::{rev_parse, Location};
     // A heal that cannot find the common directory heals nothing, whether `repo` lies in no
     // repository or git refuses there: the `git worktree add` it precedes runs git in the same
     // repository and fails, naming git's refusal.
-    let Ok(Some(common)) = rev_parse(std::path::Path::new(repo), Location::CommonDir) else {
+    let Ok(Some((_, linked))) = admin_dirs(repo) else {
         return;
     };
-    let common_path = {
-        let p = std::path::Path::new(&common);
-        if p.is_absolute() {
-            p.to_path_buf()
-        } else {
-            std::path::Path::new(repo).join(p)
-        }
-    };
-    let Ok(entries) = std::fs::read_dir(common_path.join("worktrees")) else {
-        return;
-    };
-    for entry in entries.flatten() {
-        let admin = entry.path();
+    for admin in linked {
         if !admin.is_dir() {
             continue;
         }
@@ -3805,6 +3807,22 @@ pub fn heal_corrupt_worktree_admin(repo: &str, log: &mut dyn FnMut(&str)) {
             AdminEntry::Leave => {}
         }
     }
+}
+
+/// The administrative directories of the repository `repo` lies in: the one its worktrees share, and
+/// what its `worktrees` holds, one for each linked worktree. None where `repo` lies in no
+/// repository, and a failure naming git's refusal where git refuses there.
+fn admin_dirs(repo: &str) -> Result<Option<(std::path::PathBuf, Vec<std::path::PathBuf>)>, String> {
+    use crate::discover::{rev_parse, Location};
+    let repo = std::path::Path::new(repo);
+    // Git names it in full, or from `repo`.
+    let common = rev_parse(repo, Location::CommonDir)?.map(|common| repo.join(common));
+    Ok(common.map(|common| {
+        let linked = std::fs::read_dir(common.join("worktrees"));
+        let linked = linked.into_iter().flatten().flatten();
+        let linked = linked.map(|worktree| worktree.path()).collect();
+        (common, linked)
+    }))
 }
 
 /// Per-repository in-process mutual exclusion across EVERY in-process mutation of a
@@ -4928,39 +4946,59 @@ pub fn in_history(dir: &str, ancestor: &str, descendant: &str) -> Result<bool, E
 /// base commit rewrote or undid is not on it. Any other answer of git (an object the repository
 /// lacks, unrelated histories, a git too old for `--write-tree`) is an error in git's words.
 pub fn on_the_base(dir: &str, tip: &str, base: &str) -> Result<bool, Error> {
-    Ok(in_history(dir, tip, base)? || merged_over(dir, &[], tip, base)?.is_none())
+    Ok(in_history(dir, tip, base)? || merged_over(dir, None, tip, base)?.is_none())
 }
 
-/// What `git merge-tree --write-tree <over> <base> <tip>` would change of `base`, `over` naming the
-/// merge base to take in place of git's own, or nothing: `None` when it merges cleanly to `base`'s
-/// own tree, else whether it merges cleanly, and the paths at which the tree it writes, conflicts
-/// and all, is not `base`'s with those it conflicts at, a file it merges no lines of among them,
-/// which that tree leaves as it is.
+/// What git's merge of some work into a base would change there ([`merged_over`]).
+struct Merge {
+    /// The tree git writes, conflicts and all.
+    tree: String,
+    /// Whether git merges it without a conflict.
+    clean: bool,
+    /// The paths at which that tree is not the base's.
+    paths: std::collections::HashSet<String>,
+}
+
+/// What `git merge-tree --write-tree <base> <tip>` would change of `base`, or `None` when it merges
+/// cleanly to `base`'s own tree; `over` names the commit to take as their merge base in place of
+/// git's own.
 fn merged_over(
     dir: &str,
-    over: &[&str],
+    over: Option<&str>,
     tip: &str,
     base: &str,
-) -> Result<Option<(bool, std::collections::HashSet<String>)>, Error> {
-    use crate::discover::{rev_parse, Location};
-    let listed = ["-z", "--name-only", "--no-messages"];
-    let args = [
-        &["merge-tree", "--write-tree"],
-        &listed[..],
-        over,
-        &[base, tip],
-    ]
-    .concat();
-    // Git names a conflict's path from the directory it runs in, and a difference's from the top.
-    let top = rev_parse(std::path::Path::new(dir), Location::Toplevel);
-    let top = top.ok().flatten().unwrap_or_else(|| dir.to_string());
-    let (clean, written) = finish_git_answer(start_git(top, &args))
+) -> Result<Option<Merge>, Error> {
+    let over = over.map(|over| format!("--merge-base={over}"));
+    let mut args = vec!["merge-tree", "--write-tree"];
+    args.extend(over.as_deref());
+    args.extend([base, tip]);
+    let (clean, written) = finish_git_answer(start_git(dir, &args))
         .map_err(|out| git_failed(&args, String::from_utf8_lossy(&out).trim()))?;
-    let written = nul_paths(&String::from_utf8_lossy(&written));
-    let (tree, conflicts) = written.split_first().map_or(("", &[][..]), |(t, c)| (t, c));
-    let mut paths = changed_between(dir, base, tree)?;
-    paths.extend(conflicts.iter().cloned());
-    Ok((!clean || !paths.is_empty()).then_some((clean, paths)))
+    let written = String::from_utf8_lossy(&written);
+    let tree = written.lines().next().unwrap_or_default().to_string();
+    let paths = changed_between(dir, base, &tree)?;
+    Ok((!clean || !paths.is_empty()).then_some(Merge { tree, clean, paths }))
+}
+
+/// A commit that holds `tree` alone, the same one however often it is asked for: git before 2.45
+/// merges over a commit and no bare tree. It is handed to git whole, since `git commit-tree` would
+/// ask who its author is.
+fn commit_of(dir: &str, tree: &str) -> Result<String, Error> {
+    use std::{io::Write, process::Stdio};
+    let args = ["hash-object", "-t", "commit", "-w", "--stdin"];
+    let commit = format!("tree {tree}\nauthor rigger <> 0 +0000\ncommitter rigger <> 0 +0000\n\n");
+    let started = crate::subprocess::git_in(dir).and_then(|mut git| {
+        let git = git.args(args).stdin(Stdio::piped());
+        let mut git = git.stdout(Stdio::piped()).stderr(Stdio::piped()).spawn()?;
+        // Where git ended before it read this, its own words say why.
+        if let Some(mut input) = git.stdin.take() {
+            let _ = input.write_all(commit.as_bytes());
+        }
+        Ok(git)
+    });
+    finish_git(started, GitOutput::Stdout)
+        .map(|id| String::from_utf8_lossy(&id).trim().to_string())
+        .map_err(|out| git_failed(&args, String::from_utf8_lossy(&out).trim()))
 }
 
 /// The paths at which the trees `from` and `to` name differ, a renamed file at both its paths.
@@ -4986,40 +5024,34 @@ struct Hunk {
     /// The lines of the first commit's file that stood there, counted from none: empty, between two
     /// lines, where lines were only added.
     span: std::ops::Range<usize>,
-    /// The lines removed there and those added, as git's patch writes them, `-` or `+` first.
-    lines: Vec<Vec<u8>>,
+    /// The lines added there.
+    added: Vec<Vec<u8>>,
 }
 
 impl Hunk {
-    /// The lines added there, as git's patch writes them.
-    fn added(&self) -> impl Iterator<Item = &Vec<u8>> {
-        self.lines.iter().filter(|line| line.starts_with(b"+"))
-    }
-
     /// Whether `base`, a place at which the same file differs between the same first commit and
-    /// another, makes this change: it covers this place, and it adds these lines, alone or in this
-    /// order among others. Among others, lines that hold no word (a closing brace, an empty line)
-    /// tell nothing, and nor does a deletion: another change may have put them there.
-    fn made_by(&self, base: &Hunk) -> bool {
-        let mut there = base.added();
-        let worded = |line: &Vec<u8>| {
-            line.iter()
-                .any(|byte| byte.is_ascii_alphanumeric() || !byte.is_ascii())
-        };
-        base.span.start <= self.span.start
-            && self.span.end <= base.span.end
-            && (self.added().eq(base.added())
-                || self.added().any(worded) && self.added().all(|line| there.any(|by| by == line)))
-    }
-
-    /// Whether `base`, as [`Self::made_by`] reads it, changed this place: a line that stood there,
-    /// or, where none did, a line on either side of it.
+    /// another, changed this place: a line that stood there, or, where none did, a line on either
+    /// side of it.
     fn changed_by(&self, base: &Hunk) -> bool {
         if self.span.is_empty() {
             base.span.start <= self.span.start && self.span.end <= base.span.end
         } else {
             base.span.start < self.span.end && self.span.start < base.span.end
         }
+    }
+
+    /// Whether `base`, as [`Self::changed_by`] reads it, may hold part of this change: it changed
+    /// this place, and adds a line this adds, or this adds none, and one of the lines it removes is
+    /// gone. A line that holds no word (a closing brace, an empty line) tells nothing.
+    fn shown_by(&self, base: &Hunk) -> bool {
+        let worded = |line: &[u8]| {
+            line.iter()
+                .any(|byte| byte.is_ascii_alphanumeric() || !byte.is_ascii())
+        };
+        let mut added = self.added.iter();
+        self.changed_by(base)
+            && (self.added.is_empty()
+                || added.any(|line| worded(line) && base.added.contains(line)))
     }
 }
 
@@ -5057,13 +5089,13 @@ fn hunks(dir: &str, from: &str, to: &str, path: &str) -> Result<Vec<Hunk>, Error
             let start = first.saturating_sub(usize::from(count > 0));
             hunks.push(Hunk {
                 span: start..start + count,
-                lines: Vec::new(),
+                added: Vec::new(),
             });
             in_place = true;
         } else if line.starts_with(b"diff ") {
             in_place = false;
-        } else if let (true, Some(hunk), [b'-' | b'+', ..]) = (in_place, hunks.last_mut(), line) {
-            hunk.lines.push(line.to_vec());
+        } else if let (true, Some(hunk), [b'+', added @ ..]) = (in_place, hunks.last_mut(), line) {
+            hunk.added.push(added.to_vec());
         }
     }
     Ok(hunks)
@@ -5073,79 +5105,47 @@ fn hunks(dir: &str, from: &str, to: &str, path: &str) -> Result<Vec<Hunk>, Error
 struct Work<'a> {
     from: &'a str,
     to: &'a str,
+    /// The commit git is to merge it over, or none where git finds one by itself.
+    over: Option<&'a str>,
     /// The files it changes.
     paths: std::collections::HashSet<String>,
-    /// The arguments that name `from` to `git merge-tree`, none where git finds it by itself.
-    over: &'a [&'a str],
-    /// The two commits of the base between which it changed what `to` took in from it since `from`,
-    /// which is no work of `to`'s; one commit twice where it took in nothing.
-    taken_in: (&'a str, &'a str),
 }
 
-impl Work<'_> {
-    /// The places at which the work changes the file at `path`, less those it took in from the
-    /// base; none at all where git shows no line of it changed.
-    fn hunks(&self, dir: &str, path: &str) -> Result<Option<Vec<Hunk>>, Error> {
-        let mut own = hunks(dir, self.from, self.to, path)?;
-        if own.is_empty() {
-            return Ok(None);
-        }
-        let (before, after) = self.taken_in;
-        if before != after {
-            let taken = hunks(dir, before, after, path)?;
-            own.retain(|hunk| !taken.iter().any(|by| by.lines == hunk.lines));
-        }
-        Ok(Some(own))
-    }
-
-    /// The paths at which `commit` lacks some of the work, `None` where it holds all of it: git
-    /// merges it there and changes nothing, or, in each file it changes, `commit` made each change
-    /// of the work's itself ([`Hunk::made_by`]).
-    fn lacking(
-        &self,
+impl<'a> Work<'a> {
+    /// What commit `to` changed since commit `from`, for git to merge over `over`.
+    fn between(
         dir: &str,
-        commit: &str,
-    ) -> Result<Option<std::collections::HashSet<String>>, Error> {
-        let Some((_, changed)) = merged_over(dir, self.over, self.to, commit)? else {
-            return Ok(None);
-        };
-        let since = changed_between(dir, self.from, commit)?;
-        let (before, after) = self.taken_in;
-        let mut lacking = std::collections::HashSet::new();
-        for path in changed {
-            // A file `commit` left as it was holds none of the work, but for what `to` took in.
-            if before == after && !since.contains(&path) {
-                lacking.insert(path);
-                continue;
-            }
-            let made = match self.hunks(dir, &path)? {
-                Some(own) => {
-                    let base = hunks(dir, self.from, commit, &path)?;
-                    own.iter()
-                        .all(|hunk| base.iter().any(|by| hunk.made_by(by)))
-                }
-                None => false,
-            };
-            if !made {
-                lacking.insert(path);
-            }
-        }
-        Ok((!lacking.is_empty()).then_some(lacking))
+        from: &'a str,
+        to: &'a str,
+        over: Option<&'a str>,
+    ) -> Result<Work<'a>, Error> {
+        let paths = changed_between(dir, from, to)?;
+        Ok(Work {
+            from,
+            to,
+            over,
+            paths,
+        })
     }
 
-    /// Whether `commit` may hold the work in another form: it holds part of it, or changed every
-    /// place the work changes. Where git merges the work into it cleanly and changes it, it left one
-    /// of those places as it was.
+    /// Whether `commit`, where git does not show the work, may hold it in another form: it holds part
+    /// of it, or changed every place the work changes.
+    ///
+    /// Git tells by its merge of the work's undoing: where that changes nothing, `commit` holds none
+    /// of the work and left its places as they were, and what it takes out cleanly is the part
+    /// `commit` holds. Only where that conflicts are the places read, line by line.
     fn altered_in(&self, dir: &str, commit: &str) -> Result<bool, Error> {
-        let Some((mut left, _)) = merged_over(dir, self.over, self.to, commit)? else {
-            return Ok(true);
-        };
+        match merged_over(dir, Some(self.to), self.from, commit)? {
+            None => return Ok(false),
+            Some(undoing) if undoing.clean => return Ok(true),
+            Some(_) => {}
+        }
         let since = changed_between(dir, self.from, commit)?;
-        left |= !self.paths.is_subset(&since);
+        let mut left = !self.paths.is_subset(&since);
         for path in self.paths.intersection(&since) {
             let base = hunks(dir, self.from, commit, path)?;
-            for hunk in self.hunks(dir, path)?.unwrap_or_default() {
-                if base.iter().any(|by| hunk.made_by(by)) {
+            for hunk in hunks(dir, self.from, self.to, path)? {
+                if base.iter().any(|by| hunk.shown_by(by)) {
                     return Ok(true);
                 }
                 left |= !base.iter().any(|by| hunk.changed_by(by));
@@ -5172,17 +5172,17 @@ pub enum Landing {
 ///
 /// When `base`'s history holds `tip` ([`in_history`]: a merge commit, a fast-forward landing), it
 /// was when `tip` is not `start`: an item at its start holds no commit of its run's to have landed.
-/// Otherwise it was when `base` held it at a first-parent commit made since the item last took
-/// `base` in (their merge base, the fork) - a squash landing, later rewritten or undone included -
-/// or holds it now. A commit holds it when git merges it there and changes nothing, or, in a file
-/// git cannot merge so, when `base` made each of its changes itself ([`Work::lacking`]): so a squash
-/// that also carried a merge of `base` is seen by what it holds, and one that added more to the
-/// item's files too. An item that changed no path landed nothing.
+/// Otherwise it was when it was on `base` ([`on_the_base`]) at a first-parent commit made since the
+/// item last took `base` in (their merge base, the fork) - a squash landing, later rewritten or
+/// undone included, and one that also carried a merge of `base` - or is on it now. That git merges
+/// the work there and changes nothing is the only sign of it: no likeness of lines is one. An item
+/// that changed no path landed nothing.
 ///
 /// Where the fork lacks what the item held at `start`, earlier work of the item's may have landed
 /// alone since, and a run that only undoes part of it leaves an item that is on `base` all the same.
-/// There the run's own change, `start` to `tip`, less what it took in from `base`, must have been on
-/// `base` too, merged over `start`.
+/// There the run's own change must have been on `base` too, merged over what the run was made on:
+/// what the item held at `start` with what it took in from `base` since, as git merges the two, or
+/// `start` alone where the two conflict.
 ///
 /// Work lands after it is made, on a `base` that holds what it was made on. So the landing comes
 /// neither before the first commit of `base` dated as late as `start`, nor before the first at which
@@ -5191,18 +5191,19 @@ pub enum Landing {
 /// held `start` as it was (squashed with the later run that undid some of it, or altered on its way
 /// in), the date alone bounds the walk, so a run that only takes back what a run never landed had
 /// changed reads as landed where the rest of its item has; and an item left with no change from the
-/// fork, which is on every base, did not land.
+/// fork, which is on every base, is not shown to have landed.
 ///
-/// A merge is made only at a commit by which `base` had changed every path it lacked at the last
-/// (before the work's first, each path of it), since a path `base` has not touched since merges as
-/// it did. Any read git cannot answer is an error in git's words.
+/// A merge is made only at a commit by which `base` had changed every path the last merge left
+/// changed (before the work's first, each path of it), since a path `base` has not touched since
+/// merges as it did. Any read git cannot answer is an error in git's words.
 ///
-/// Git cannot tell of work it does not find when `base`, at a commit made since `start` that was
-/// asked, held part of it or had changed each place it changes ([`Work::altered_in`]): a squash may
-/// have changed the item's own lines on its way in (a fix made on the pull request alone), and so
-/// may another's work at the same lines have; and a squash into a file `base` had renamed reads so
-/// where git cannot merge the two. Where `base` never held `start` as it was, that is asked of the
-/// whole item's work too, since `base` then differs from `start` by all it never took.
+/// Git cannot tell of work it does not show when `base`, at a commit made since `start` that was
+/// asked, may have held it in another form ([`Work::altered_in`]): a squash may have changed the
+/// item's own lines on its way in, by a fix made on the pull request alone or by its merge of a
+/// `base` that had changed them or the lines beside them, and so may another's work at the same
+/// lines have. Where `base` never held `start` as it was, that is asked of the whole item's work
+/// too, since `base` then differs from `start` by all it never took; and of an item left with no
+/// change from the fork, only once `base` may have held what its run undid.
 ///
 /// One landing may read as not there: that of several runs squashed as one, once `base` by a change
 /// of its own came to hold what the last began with.
@@ -5219,111 +5220,96 @@ pub fn landed_since(dir: &str, start: &str, tip: &str, base: &str) -> Result<Lan
         Ok(git(dir, &["merge-base", commit, base])?.trim().to_string())
     };
     let (fork, begun) = (merge_base(tip)?, merge_base(start)?);
-    let whole = Work {
-        from: &fork,
-        to: tip,
-        paths: changed_between(dir, &fork, tip)?,
-        over: &[],
-        taken_in: (&fork, &fork),
-    };
-    let earlier = Work {
-        from: &begun,
-        to: start,
-        paths: changed_between(dir, &begun, start)?,
-        over: &[],
-        taken_in: (&begun, &begun),
-    };
-    let over_start = format!("--merge-base={start}");
-    let mut own = Work {
-        from: start,
-        to: tip,
-        paths: HashSet::new(),
-        over: &[&over_start],
-        taken_in: (&begun, &fork),
-    };
-    if earlier.lacking(dir, &fork)?.is_some() {
-        for path in changed_between(dir, start, tip)? {
-            // A file the run only took in from `base` is no work of its own.
-            if begun == fork || own.hunks(dir, &path)?.is_none_or(|own| !own.is_empty()) {
-                own.paths.insert(path);
-            }
+    let whole = Work::between(dir, &fork, tip, None)?;
+    let as_the_fork = whole.paths.is_empty();
+    // What the run was made on, where the fork lacks what the item held at `start`.
+    let made_on = match merged_over(dir, None, start, &fork)? {
+        None if as_the_fork => {
+            // The fork holds all the item does: work it took back from `base`, if it ever had any.
+            return Ok(there(!changed_between(dir, &begun, tip)?.is_empty()));
         }
-    } else if whole.paths.is_empty() {
-        // The fork holds all the item does: work it took back from `base`, if it ever had any.
-        return Ok(there(!changed_between(dir, &begun, tip)?.is_empty()));
-    }
-    // The work judged, and what a base that holds what it was made on holds.
-    let (judged, made_on): (&[&Work], Work) = if own.paths.is_empty() {
-        let fork_alone = Work {
-            to: &fork,
-            paths: HashSet::new(),
-            ..whole
-        };
-        (&[&whole], fork_alone)
-    } else {
-        (&[&own, &whole], earlier)
+        None => None,
+        Some(took) if took.clean => Some(commit_of(dir, &took.tree)?),
+        Some(_) => Some(start.to_string()),
     };
+    // The work judged, and the work a base that holds what it was made on holds.
+    let (mut judged, mut earlier) = (vec![whole], Work::between(dir, &fork, &fork, None)?);
+    if let Some(made_on) = &made_on {
+        let own = Work::between(dir, made_on, tip, Some(made_on))?;
+        if !own.paths.is_empty() {
+            judged.insert(0, own);
+            earlier = Work::between(dir, &begun, start, None)?;
+        }
+    }
+    let paths: HashSet<&String> = judged.iter().flat_map(|work| &work.paths).collect();
+    let paths: Vec<String> = paths.into_iter().map(|path| top_pathspec(path)).collect();
     let since = format!("{fork}..{base}");
     let mut args = vec!["rev-list", "--timestamp", "--first-parent", "--reverse"];
     args.extend([&since, "--"]);
-    let paths = whole.paths.union(&own.paths);
-    let paths: Vec<String> = paths.map(|path| top_pathspec(path)).collect();
     args.extend(paths.iter().map(String::as_str));
     let touching = git(dir, &args)?;
     let commits: Vec<(u64, &str)> = touching.lines().map(dated).collect();
-    let lacks = |commit: &str, works: &[&Work]| {
+    let lacks = |commit: &str, works: &[Work]| {
         for work in works {
-            if let Some(lacking) = work.lacking(dir, commit)? {
-                return Ok(Some(lacking));
+            if let Some(merge) = merged_over(dir, work.over, work.to, commit)? {
+                return Ok(Some(merge.paths));
             }
         }
         Ok::<_, Error>(None)
     };
-    // The first of `commits` that held all of `works`; each one asked before it is handed to `short`.
-    let first = |commits: &[(_, &str)],
-                 works: &[&Work],
-                 short: &mut dyn FnMut(&str) -> Result<(), Error>| {
+    // Which of `commits` first held all of `works`, and which were asked before it.
+    let first = |commits: &[(u64, &str)], works: &[Work]| {
         let (mut seen, mut lacking) = (works[0].from.to_string(), works[0].paths.clone());
+        let mut asked = Vec::new();
         for (at, (_, commit)) in commits.iter().enumerate() {
             if lacking.is_subset(&changed_between(dir, &seen, commit)?) {
                 match lacks(commit, works)? {
-                    None => return Ok(Some(at)),
+                    None => return Ok((Some(at), asked)),
                     Some(found) => (seen, lacking) = (commit.to_string(), found),
                 }
-                short(commit)?;
+                asked.push(at);
             }
         }
-        Ok::<_, Error>(None)
+        Ok::<_, Error>((None, asked))
     };
     // Where `base` first held what the work was made on, and where it was first as late as the run.
-    let held = first(&commits, &[&made_on], &mut |_| Ok(()))?;
-    if held.is_none() && whole.paths.is_empty() {
-        return Ok(Landing::NotThere);
-    }
+    let (held, _) = first(&commits, std::slice::from_ref(&earlier))?;
     let started = git(dir, &["rev-list", "--timestamp", "--max-count=1", start])?;
     let made = commits.iter().position(|at| at.0 >= dated(&started).0);
-    let after = &commits[made.unwrap_or(commits.len()).max(held.unwrap_or(0))..];
-    let asked = if held.is_some() { &judged[..1] } else { judged };
-    let mut altered = false;
-    let mut short = |commit: &str| {
-        if !altered {
-            altered = true;
-            for work in asked {
-                altered = altered && work.altered_in(dir, commit)?;
+    let made = made.unwrap_or(commits.len());
+    if held.is_none() && as_the_fork {
+        // The item is as the fork is, and so on every base: `base` can have taken the run's undoing
+        // only where it may have held what that undid.
+        let mut took = false;
+        for (at, (_, commit)) in commits.iter().enumerate() {
+            took = took || earlier.altered_in(dir, commit)?;
+            if took && at >= made && judged[0].altered_in(dir, commit)? {
+                return Ok(Landing::CannotTell);
             }
         }
-        Ok(())
-    };
-    if first(after, judged, &mut short)?.is_some() || lacks(base, judged)?.is_none() {
+        return Ok(Landing::NotThere);
+    }
+    let after = &commits[made.max(held.unwrap_or(0))..];
+    let (landed, asked) = first(after, &judged)?;
+    if landed.is_some() || lacks(base, &judged)?.is_none() {
         return Ok(Landing::There);
     }
-    if !after.is_empty() {
-        short(base)?;
+    let works = if held.is_some() {
+        &judged[..1]
+    } else {
+        &judged[..]
+    };
+    let now = (!after.is_empty()).then_some(base);
+    for commit in asked.into_iter().map(|at| after[at].1).chain(now) {
+        let mut altered = true;
+        for work in works {
+            altered = altered && work.altered_in(dir, commit)?;
+        }
+        if altered {
+            return Ok(Landing::CannotTell);
+        }
     }
-    Ok(match altered {
-        true => Landing::CannotTell,
-        false => Landing::NotThere,
-    })
+    Ok(Landing::NotThere)
 }
 
 /// A line of `git rev-list --timestamp`: a commit's committer time, in seconds, and its id.

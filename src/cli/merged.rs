@@ -55,7 +55,7 @@ impl ItemAt {
         let own = rigger::worktree::landed_since(repo, &self.start, &self.tip, &self.base)?;
         let moved = || rigger::worktree::landed_branch_tip(repo, &self.item, &self.base);
         Ok(match own {
-            Landing::NotThere | Landing::CannotTell if moved().is_some() => Landing::There,
+            Landing::NotThere if moved().is_some() => Landing::There,
             own => own,
         })
     }
