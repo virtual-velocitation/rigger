@@ -39351,8 +39351,8 @@ fn setup_registers_the_operator_mcp_server_and_lookup_hook() {
 }
 
 /// Given a project set up with the scaffolded workflow, which declares `defaults.grep_guard`, and
-/// a `.claude/settings.json` whose `PreToolUse` array holds, ahead of setup's own grep-guard
-/// block, a foreign `Write` hook, an already-empty `Write` block and a `Bash` block running the
+/// a `.claude/settings.json` whose `PreToolUse` array holds, ahead of setup's own grep-guard and
+/// message-hook blocks, a foreign `Write` hook, an already-empty `Write` block and a `Bash` block running the
 /// guard beside a foreign hook: when the operator keeps or drops the key and reruns `rigger
 /// setup`, then setup reports its one lookup-hook edit, and the file loses rigger's own guard
 /// alone - from the `Bash` block either way, and setup's own block with it when the key is not
@@ -39375,17 +39375,19 @@ fn setup_edits_only_its_own_lookup_hook_whether_the_grep_guard_is_declared_or_no
             serde_json::from_str(&std::fs::read_to_string(&settings_path).unwrap()).unwrap()
         };
         let mut guarded = read_settings();
+        let tell = ["rigger", "hook", "tell"].map(str::to_string).to_vec();
         assert_eq!(
             hook_words(&guarded, "PreToolUse"),
-            [grep_guard_hook()],
-            "setup's own PreToolUse entry is the guard alone: {guarded}"
+            [grep_guard_hook(), (String::new(), tell)],
+            "setup's own PreToolUse entries are the guard and the message hook: {guarded}"
         );
         let own = guarded["hooks"]["PreToolUse"][0].clone();
+        let tell = guarded["hooks"]["PreToolUse"][1].clone();
         let prettier = serde_json::json!({"type": "command", "command": "prettier --write"});
         let foreign = serde_json::json!({"matcher": "Write", "hooks": [prettier]});
         let empty = serde_json::json!({"matcher": "Write", "hooks": []});
         let mixed = serde_json::json!({"matcher": "Bash", "hooks": [own["hooks"][0], prettier]});
-        guarded["hooks"]["PreToolUse"] = serde_json::json!([foreign, empty, mixed, own]);
+        guarded["hooks"]["PreToolUse"] = serde_json::json!([foreign, empty, mixed, own, tell]);
         std::fs::write(&settings_path, serde_json::to_vec_pretty(&guarded).unwrap()).unwrap();
         let workflow_path = root.join(".rigger").join("workflow.yml");
         let workflow = std::fs::read_to_string(&workflow_path).unwrap();
@@ -39407,6 +39409,7 @@ fn setup_edits_only_its_own_lookup_hook_whether_the_grep_guard_is_declared_or_no
         if declared {
             kept.push(own);
         }
+        kept.push(tell);
         let mut expected = guarded.clone();
         expected["hooks"]["PreToolUse"] = serde_json::Value::Array(kept);
         assert_eq!(read_settings(), expected, "declared: {declared}");
@@ -39456,11 +39459,11 @@ fn setup_rewrites_a_session_hook_carried_as_a_shell_line_in_exec_form() {
         serde_json::from_str(&std::fs::read_to_string(&settings_path).unwrap()).unwrap()
     };
     let mut in_lines = read_settings();
-    let line = |matcher: &str, command: &str| {
-        serde_json::json!([common::fixtures::hook_block(matcher, command)])
-    };
-    in_lines["hooks"]["SessionStart"] = line("", "rigger prime");
-    in_lines["hooks"]["PreToolUse"] = line("Grep|Bash", "rigger grep-guard");
+    let prime = common::fixtures::hook_block("", "rigger prime");
+    in_lines["hooks"]["SessionStart"] = serde_json::json!([prime]);
+    let tell = in_lines["hooks"]["PreToolUse"][1].clone();
+    let guard = common::fixtures::hook_block("Grep|Bash", "rigger grep-guard");
+    in_lines["hooks"]["PreToolUse"] = serde_json::json!([guard, tell]);
     std::fs::write(
         &settings_path,
         serde_json::to_vec_pretty(&in_lines).unwrap(),
@@ -39485,10 +39488,8 @@ fn setup_rewrites_a_session_hook_carried_as_a_shell_line_in_exec_form() {
     let mut expected = in_lines.clone();
     expected["hooks"]["SessionStart"] =
         serde_json::json!([common::fixtures::exec_block("", &["rigger", "prime"])]);
-    expected["hooks"]["PreToolUse"] = serde_json::json!([common::fixtures::exec_block(
-        "Grep|Bash",
-        &["rigger", "grep-guard"]
-    )]);
+    let guard = common::fixtures::exec_block("Grep|Bash", &["rigger", "grep-guard"]);
+    expected["hooks"]["PreToolUse"] = serde_json::json!([tell, guard]);
     assert_eq!(read_settings(), expected);
     assert_eq!(settings_warnings(), Vec::<String>::new());
 }

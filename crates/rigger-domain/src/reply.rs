@@ -1,5 +1,26 @@
 //! The count-and-byte budget rule a bounded reply is cut by: [`within_budget`], and the
-//! [`Budget`] admission rule it walks by.
+//! [`Budget`] admission rule it walks by; and the one line a record's words are told on
+//! ([`one_line`]).
+
+/// The longest a record's words run on one line, in bytes, before they are clipped with `...`: the line
+/// names the record, and `rigger graph --show <id>` reads the whole of it.
+pub const LINE_BYTES: usize = 480;
+
+/// `text` on one line: its whitespace runs collapsed to single spaces, and clipped at [`LINE_BYTES`],
+/// on a character boundary, with `...`.
+#[cfg(any(feature = "store", not(feature = "core")))]
+pub fn one_line(text: &str) -> String {
+    let mut line = crate::wave::normalize_ws(text);
+    if line.len() > LINE_BYTES {
+        let mut cut = LINE_BYTES - "...".len();
+        while !line.is_char_boundary(cut) {
+            cut -= 1;
+        }
+        line.truncate(cut);
+        line.push_str("...");
+    }
+    line
+}
 
 /// The ONE budget rule its callers share - the conductor's `DagOverlap::block`, `packet_rows`
 /// and prompt sections (through `render_capped_section`), and `rigger peers` / the

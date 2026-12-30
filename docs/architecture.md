@@ -927,6 +927,17 @@ the headless Claude Code host runs, `rigger hook tell` gives it each answer and 
 recorded since it began, once (`telling::due`), and records on the log which session was told which
 (`telling::entry`). `rigger peers` and `rigger prime` leave that entry out: it rules nothing.
 
+What the orchestrators of a project's clones say to each other goes the same way. `rigger say`
+appends a `DecisionMade` in the group `messages`, naming every clone that had recorded by then
+(`messages::sent`), and `messages::Message::is_for` alone decides which clones it is given to. The
+same hook in an orchestrator's own session, or `rigger say --read` under a host that runs no hook,
+takes what the clone was not given yet (`message_store::take`), and `rigger watch` prints each as it
+arrives. Each look reads the group from the last message it read (`EventStore::read_group`), never
+the log; where that message no longer stands at its place, the record was put back to an earlier
+copy and the group is read from its start. What a clone was given is kept in its own `progress.db`,
+by the messages' ids, so no record says who heard a message, and a clone that changes its record or
+whose record is put back is given none twice.
+
 ### 5.7 Grounding: structural, and pulled rather than pushed
 
 Grounding seeds each agent with exactly the code and memory it needs, on two axes:

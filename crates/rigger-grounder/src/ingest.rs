@@ -243,6 +243,10 @@ where
         self.store.latest_in_group(stream, group)
     }
 
+    fn read_group(&self, stream: &str, group: &str, after: Position) -> Result<Vec<Event>, Error> {
+        self.store.read_group(stream, group, after)
+    }
+
     fn read_by_record_id(
         &self,
         stream: &str,

@@ -3,11 +3,11 @@ use rigger::conductor::TreeDuty;
 use rigger::prompt_surface::{
     GUARD_WRITE_DENY, GUARD_WRITE_NO_ROOT, GUARD_WRITE_PAYLOAD_UNREADABLE, GUARD_WRITE_ROOT_EMPTY,
     GUARD_WRITE_ROOT_MISSING, GUARD_WRITE_ROOT_RELATIVE, GUARD_WRITE_STDERR_PREFIX,
-    GUARD_WRITE_UNKNOWN_ARG, STOP_HOOK_HELD, STOP_HOOK_UNCOMMITTED, TELL_HOOK_REFUSAL,
-    TELL_HOOK_REFUSED,
+    GUARD_WRITE_UNKNOWN_ARG, STOP_HOOK_HELD, STOP_HOOK_UNCOMMITTED, TELL_HOOK_OPERATOR,
+    TELL_HOOK_ORCHESTRATORS, TELL_HOOK_REFUSAL, TELL_HOOK_REFUSED,
 };
 use rigger_domain::prompt_surface::{debug_escaped, fill};
-use rigger_domain::telling::{self, Due};
+use rigger_domain::telling;
 
 /// A `rigger grep-guard` decision: pass the tool call through untouched, or block it with the
 /// reason shown to the agent (spec 92, criterion 4: the graph-first lookup hook's stated
@@ -598,7 +598,8 @@ pub(crate) fn cmd_guard_write(args: &[String]) -> Res {
 }
 
 /// `rigger hook <subcommand>` - the shared namespace for hook commands the per-spawn
-/// `--settings` JSON installs ([`cmd_hook_stop_failure`], [`cmd_hook_stop`] and [`cmd_hook_tell`];
+/// `--settings` JSON installs ([`cmd_hook_stop_failure`], [`cmd_hook_stop`] and [`cmd_hook_tell`],
+/// which `rigger setup` installs in the operator's own settings too;
 /// `guard-write` predates this namespace and keeps its own top-level command name for compatibility).
 pub(crate) fn cmd_hook(args: &[String]) -> Res {
     match args.first().map(String::as_str) {
@@ -703,38 +704,73 @@ fn cmd_hook_stop_failure(args: &[String]) -> Res {
     Ok(())
 }
 
-/// `rigger hook tell`: a session's `PreToolUse` hook for every tool (spec 211), which gives the agent
-/// at work, before the call runs and so by its result, what the operator recorded since its session
-/// began ([`what_is_due`]), in the output [`tell_output`] composes. The session is the one of the
-/// spawn its environment names ([`rigger::driver::SPAWN_ENV`]). It tells, and never judges the call:
-/// whatever it cannot read is said on stderr, and the call goes ahead with exit 0.
+/// `rigger hook tell`: a session's `PreToolUse` hook for every tool, which gives the session, before the
+/// call runs and so by its result, what it is to be told ([`what_is_due`]): an agent of a run what the
+/// operator recorded since its session began (spec 211), an orchestrator what those of the project's
+/// other clones said (spec 216), in the output [`tell_output`] composes. It tells, and never judges the
+/// call: whatever it cannot read is said on stderr, and the call goes ahead with exit 0.
 fn cmd_hook_tell() -> Res {
     let due = what_is_due().unwrap_or_else(|e| {
         eprintln!("rigger hook tell: {e}; the call goes ahead");
-        Vec::new()
+        None
     });
-    println!("{}", tell_output(&due));
+    println!("{}", tell_output(due));
     Ok(())
 }
 
-/// What the session whose tool call the payload on stdin describes is to be told, recorded as told
+/// What a session is to be told.
+struct Telling {
+    words: String,
+    /// The records the words tell of, by id.
+    ids: Vec<String>,
+    /// Whose they are, as [`TELL_HOOK_REFUSED`] says it.
+    said: &'static str,
+}
+
+/// What the session whose tool call the payload on stdin describes is to be told, recorded as told;
+/// `None` when nothing is. Nothing for a call a helper of the session makes (`agent_id`), whose words
+/// would reach the helper alone. The session is an agent's where its environment names a spawn
+/// ([`rigger::driver::SPAWN_ENV`]), which is told of [`rulings_due`], and otherwise the
+/// orchestrator's own, which is given each message this clone was not given
+/// ([`untold_messages_in_time`]), unless it runs inside a run all the same
+/// ([`relaunch::inside_a_run`]).
+fn what_is_due() -> Result<Option<Telling>, Box<dyn std::error::Error>> {
+    let mut input = String::new();
+    std::io::Read::read_to_string(&mut std::io::stdin(), &mut input)?;
+    let payload: serde_json::Value = serde_json::from_str(input.trim())?;
+    if !payload["agent_id"].is_null() {
+        return Ok(None);
+    }
+    let spawn = std::env::var(rigger::driver::SPAWN_ENV).unwrap_or_default();
+    if !spawn.is_empty() {
+        let due = rulings_due(&spawn)?;
+        return Ok((!due.is_empty()).then(|| Telling {
+            words: telling::words(&due),
+            ids: due.into_iter().map(|due| due.id).collect(),
+            said: TELL_HOOK_OPERATOR,
+        }));
+    }
+    if relaunch::inside_a_run() {
+        return Ok(None);
+    }
+    let untold = untold_messages_in_time()?;
+    Ok((!untold.is_empty()).then(|| Telling {
+        words: rigger::messages::words(&untold),
+        ids: untold.into_iter().map(|message| message.id).collect(),
+        said: TELL_HOOK_ORCHESTRATORS,
+    }))
+}
+
+/// What the session at work of `spawn` is to be told of what the operator recorded, recorded as told
 /// ([`rigger::run_store::tell`]), so a file whose record moved, which could not keep that, is refused
-/// ([`IfMoved::Refuse`]). Nothing for a call a helper of the agent makes (`agent_id`), whose
-/// words would reach the helper alone, outside a spawn, in a run started from no spec, and for a
+/// ([`IfMoved::Refuse`]). Nothing in a run started from no spec, and for a
 /// spawn with no session at work ([`rigger::progress_store::at_work`]).
 ///
 /// It folds the entry it appends into no graph: a fold waits on another writer of the graph for longer
 /// than the host waits for this hook, and once the entry is on the log no later call has the words. In
 /// a project set up, the next record of the run a writer folds takes the entry with it
 /// ([`Projector::catch_up`](rigger::contextgraph::sqlite::Projector::catch_up)).
-fn what_is_due() -> Result<Vec<Due>, Box<dyn std::error::Error>> {
-    let mut input = String::new();
-    std::io::Read::read_to_string(&mut std::io::stdin(), &mut input)?;
-    let payload: serde_json::Value = serde_json::from_str(input.trim())?;
-    let spawn = std::env::var(rigger::driver::SPAWN_ENV).unwrap_or_default();
-    if spawn.is_empty() || !payload["agent_id"].is_null() {
-        return Ok(Vec::new());
-    }
+fn rulings_due(spawn: &str) -> Result<Vec<telling::Due>, Box<dyn std::error::Error>> {
     let (loc, selection) = require_store_dir(IfMoved::Refuse)?;
     over_the_run_store_at(&loc, &selection, |store| {
         let started = runscope::read::read_current_run_typed(
@@ -749,11 +785,11 @@ fn what_is_due() -> Result<Vec<Due>, Box<dyn std::error::Error>> {
         let run_id = runscope::current_run_id(&started).unwrap_or_default();
         let prog_backend = Store::open(&loc.file("progress.db"))?;
         let prog_store = Namespaced::new(&prog_backend, &loc.identity()?);
-        let Some(at) = rigger::progress_store::at_work(&prog_store, &run_id, &spawn)? else {
+        let Some(at) = rigger::progress_store::at_work(&prog_store, &run_id, spawn)? else {
             return Ok(Vec::new());
         };
         let root = PathBuf::from(loc.repo_root());
-        Ok(rigger::run_store::tell(store, &spawn, &at, &spec, &root)?)
+        Ok(rigger::run_store::tell(store, spawn, &at, &spec, &root)?)
     })
 }
 
@@ -763,21 +799,22 @@ fn what_is_due() -> Result<Vec<Due>, Box<dyn std::error::Error>> {
 /// since a refusal's reason reaches the session whole whatever its length, and name each record
 /// beside it: of two hooks refusing one call the session is shown the reason of the one that
 /// answered last, and what a hook adds always reaches it.
-fn tell_output(due: &[Due]) -> serde_json::Value {
-    if due.is_empty() {
+fn tell_output(due: Option<Telling>) -> serde_json::Value {
+    let Some(Telling { words, ids, said }) = due else {
         return GuardDecision::Allow.hook_output();
-    }
-    let words = telling::words(due);
+    };
     if words.encode_utf16().count() <= rigger::hooks::ADDED_CONTEXT_CAP {
         return serde_json::json!({
             "hookSpecificOutput": {"hookEventName": "PreToolUse", "additionalContext": words}
         });
     }
-    let ids: Vec<&str> = due.iter().map(|due| &*due.id).collect();
     let refusal = fill(TELL_HOOK_REFUSAL, &[("words", &words)]);
     let mut output = GuardDecision::Deny(refusal).hook_output();
-    output["hookSpecificOutput"]["additionalContext"] =
-        fill(TELL_HOOK_REFUSED, &[("ids", &ids.join(", "))]).into();
+    output["hookSpecificOutput"]["additionalContext"] = fill(
+        TELL_HOOK_REFUSED,
+        &[("said", said), ("ids", &ids.join(", "))],
+    )
+    .into();
     output
 }
 

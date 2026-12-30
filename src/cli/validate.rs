@@ -617,8 +617,9 @@ fn behind_the_tree_advisory(
 
 /// The warnings on the checkout's `.claude/settings.json`, in order: one when it lacks any of
 /// the session settings `rigger setup` installs (the prime hook and the status line, and the
-/// grep-guard when `grep_guard`, the workflow's `defaults.grep_guard`, declares it), and one when
-/// it carries the grep-guard the workflow does not declare. A headless spawn gets its settings
+/// grep-guard when `grep_guard`, the workflow's `defaults.grep_guard`, declares it), one when
+/// it carries the grep-guard the workflow does not declare, and one when it lacks the message hook
+/// ([`rigger::hooks::install_tell_hook`]). A headless spawn gets its settings
 /// from the host, but the operator's own interactive session reads them from here.
 fn session_hooks_advisory(root: &Path, grep_guard: bool) -> Vec<String> {
     let settings = std::fs::read(root.join(".claude").join("settings.json")).unwrap_or_default();
@@ -640,6 +641,14 @@ fn session_hooks_advisory(root: &Path, grep_guard: bool) -> Vec<String> {
             "warning: .claude/settings.json carries the PreToolUse grep-guard, which the \
              workflow does not declare (`defaults.grep_guard` is not true), so it still denies a \
              grep in an interactive session in this checkout. Run `rigger setup` to remove it.",
+        );
+    }
+    if !rigger::hooks::carries_tell_hook(&settings) {
+        advisories.push(
+            "warning: .claude/settings.json does not carry rigger's message hook (`rigger hook \
+             tell` before every tool call), so an interactive session in this checkout is not given \
+             what the project's other orchestrators send with `rigger say`. Run `rigger setup` to \
+             install it.",
         );
     }
     advisories.into_iter().map(str::to_string).collect()
@@ -1468,7 +1477,8 @@ mod tests {
 
     /// The settings advisories over the checkout's `.claude/settings.json`, by what it carries and
     /// whether the workflow declares the grep-guard: the missing-hooks warning names the guard
-    /// only when declared, and a guard the workflow does not declare is named stale.
+    /// only when declared, a guard the workflow does not declare is named stale, and a missing message
+    /// hook is named on its own.
     #[test]
     fn session_hooks_advisory_reads_the_declared_grep_guard() {
         let missing_guarded = "warning: .claude/settings.json does not carry rigger's session \
@@ -1481,12 +1491,23 @@ mod tests {
         let stale = "warning: .claude/settings.json carries the PreToolUse grep-guard, which the \
              workflow does not declare (`defaults.grep_guard` is not true), so it still denies a \
              grep in an interactive session in this checkout. Run `rigger setup` to remove it.";
-        let primed = rigger::hooks::install_session_settings(b"", false).unwrap();
-        let guarded = rigger::hooks::install_session_settings(b"", true).unwrap();
-        let guard_alone = rigger::hooks::install_grep_guard(b"").unwrap();
+        let untold =
+            "warning: .claude/settings.json does not carry rigger's message hook (`rigger \
+             hook tell` before every tool call), so an interactive session in this checkout is not \
+             given what the project's other orchestrators send with `rigger say`. Run `rigger \
+             setup` to install it.";
+        let told = |settings: Result<Vec<u8>, rigger::hooks::Error>| {
+            rigger::hooks::install_tell_hook(&settings.unwrap()).unwrap()
+        };
+        let session = rigger::hooks::install_session_settings;
+        let primed = told(session(b"", false));
+        let guarded = told(session(b"", true));
+        let guard_alone = told(rigger::hooks::install_grep_guard(b""));
+        let not_told = session(b"", false).unwrap();
         let rows = [
-            (None, true, vec![missing_guarded]),
-            (None, false, vec![missing]),
+            (None, true, vec![missing_guarded, untold]),
+            (None, false, vec![missing, untold]),
+            (Some(not_told.as_slice()), false, vec![untold]),
             (Some(primed.as_slice()), false, vec![]),
             (Some(primed.as_slice()), true, vec![missing_guarded]),
             (Some(guarded.as_slice()), true, vec![]),

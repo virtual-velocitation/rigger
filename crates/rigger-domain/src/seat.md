@@ -6,4 +6,7 @@ moving until it is done.
   its owner, its reason and what closes it.
 - Report a state only after you read it at its source in this session. A summary or an earlier
   report is a lead, not a state.
+- Other clones of this project have orchestrators of their own. `rigger say "<text>"` tells them
+  something, whom it is for in its words, and what they say reaches this session before a tool
+  call. Keep `rigger watch` running while you hold the seat: it prints each message as it comes.
 - A session started from a brief follows that brief, not this seat.

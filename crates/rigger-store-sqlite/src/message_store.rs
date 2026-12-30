@@ -1,0 +1,442 @@
+//! The store half of [`rigger_domain::messages`] (spec 216): [`say`] sends a message on the project's
+//! record, and [`take`] answers the messages a clone was not given yet and marks them given. What a
+//! clone was given is its own to know, so the mark is kept in the clone's progress store, on a stream
+//! of its own ([`GIVEN`]), and never on the project's record. Every look for messages costs the last one
+//! read and those sent since ([`EventStore::read_group`]), never the record.
+
+use std::collections::{BTreeSet, HashSet};
+
+use rigger_domain::messages::{message, sent, Message, GROUP};
+use rigger_domain::run::stamp::{clone_of, owned, CloneId};
+use serde::{Deserialize, Serialize};
+use serde_json::json;
+
+use crate::eventstore::{
+    Direction, Error, Event, EventStore, ExpectedRevision, Position, Revision, NO_STREAM,
+};
+use crate::progress::TYPE_AGENT_PROGRESS;
+use crate::run::STREAM;
+
+/// How many records [`say`] holds at once while it reads who has recorded.
+const BATCH: usize = 500;
+
+/// SEND `text` to every clone that has recorded on the project: the id of the message. The clones are
+/// those of the newest message, its sender's with them, and those of each record since, so a send reads
+/// what was recorded after the last one and only the first reads the record whole. It lands right
+/// behind the last record read, so a clone that records first while it is sent is among them.
+pub fn say(store: &dyn EventStore, text: &str) -> Result<String, Error> {
+    let newest = newest(store)?;
+    let (mut recorded, mut from) =
+        newest.map_or((BTreeSet::new(), 0), |last| (last.recorded, last.revision));
+    let mut last = NO_STREAM;
+    loop {
+        store.read_stream_batched(STREAM, from, BATCH, &mut |events, _| {
+            recorded.extend(events.iter().filter_map(clone_of).map(owned));
+            last = events.last().map_or(last, |event| event.revision);
+            Ok(())
+        })?;
+        let (id, event) = sent(text, &recorded);
+        let landed = store.append(STREAM, ExpectedRevision::after(last), &[event]);
+        match landed {
+            Ok(appended) => return appended.one("the message").map(|_| id),
+            Err(Error::Conflict { actual, .. }) => {
+                from = last + 1;
+                last = last.max(actual);
+            }
+            Err(e) => return Err(e),
+        }
+    }
+}
+
+/// The newest message on the project's record.
+fn newest(store: &dyn EventStore) -> Result<Option<Message>, Error> {
+    let Some(head) = store.latest_in_group(STREAM, GROUP)? else {
+        return Ok(None);
+    };
+    let from = head.position.saturating_sub(1);
+    let newest = store.read_group(STREAM, GROUP, from)?;
+    Ok(newest.last().and_then(message))
+}
+
+/// The stream of a clone's progress store that says which messages the clone was given.
+const GIVEN: &str = "messages-given";
+
+/// A message on a record: its position there, and its event's id.
+type Place = (Position, String);
+
+/// One entry of [`GIVEN`]: which record the clone read, the last message it read there, and the messages
+/// it was given then.
+#[derive(Serialize, Deserialize)]
+struct Given {
+    record: String,
+    last: Option<Place>,
+    ids: Vec<String>,
+}
+
+/// How far a reader is through the messages of one record.
+#[derive(Default)]
+pub struct Heard {
+    /// The last message read, `None` before the first.
+    last: Option<Place>,
+    /// The messages given already, on whichever record: a place is one record's own, so where the clone
+    /// changed its record, or that was put back to an earlier copy, their ids alone say so.
+    pub given: HashSet<String>,
+}
+
+impl Heard {
+    /// How far the clone whose progress store is `progress` was given the messages of `record`, the name
+    /// that clone knows its record by.
+    pub fn of(progress: &dyn EventStore, record: &str) -> Result<Self, Error> {
+        Ok(heard_at(progress, record)?.1)
+    }
+
+    /// THE MESSAGES SENT SINCE that are for `clone` ([`Message::is_for`]), in the order sent, and past
+    /// which this reader now is. It reads from the last message it read on; where that one no longer
+    /// stands at its place the record was put back to an earlier copy, and is read from its start.
+    pub fn hear(&mut self, store: &dyn EventStore, clone: &CloneId) -> Result<Vec<Message>, Error> {
+        let place = |event: &Event| (event.position, event.id.clone());
+        let before = self.last.as_ref().map_or(0, |(at, _)| at.saturating_sub(1));
+        let mut read = store.read_group(STREAM, GROUP, before)?;
+        if self.last.is_some() && read.first().map(place) == self.last {
+            read.remove(0);
+        } else {
+            if before > 0 {
+                read = store.read_group(STREAM, GROUP, 0)?;
+            }
+            self.last = None;
+        }
+        self.last = read.last().map(place).or(self.last.take());
+        Ok(read
+            .iter()
+            .filter_map(message)
+            .filter(|message| message.is_for(clone) && self.given.insert(message.id.clone()))
+            .collect())
+    }
+}
+
+/// [`Heard::of`], and the revision of the entry it was read from, [`NO_STREAM`] for none.
+fn heard_at(progress: &dyn EventStore, record: &str) -> Result<(Revision, Heard), Error> {
+    let Some(last) = progress.last_position(GIVEN, TYPE_AGENT_PROGRESS)? else {
+        return Ok((NO_STREAM, Heard::default()));
+    };
+    let entries = entries(progress)?;
+    let newest = entries.last().filter(|given| given.record == record);
+    let heard = Heard {
+        last: newest.and_then(|given| given.last.clone()),
+        given: entries.into_iter().flat_map(|given| given.ids).collect(),
+    };
+    Ok((last, heard))
+}
+
+/// The entries of [`GIVEN`], oldest first.
+fn entries(progress: &dyn EventStore) -> Result<Vec<Given>, Error> {
+    let events = progress.read_stream(GIVEN, 0, Direction::Forward)?;
+    let given = |event: &Event| {
+        let mut data: serde_json::Value = event.decode()?;
+        serde_json::from_value(data.get_mut("given")?.take()).ok()
+    };
+    Ok(events.iter().filter_map(given).collect())
+}
+
+/// Every message the clone whose progress store is `progress` was given, on whichever record.
+pub fn given_ids(progress: &dyn EventStore) -> Result<Vec<String>, Error> {
+    let entries = entries(progress)?;
+    Ok(entries.into_iter().flat_map(|given| given.ids).collect())
+}
+
+/// Say in `progress` that the clone was given the messages `ids`, for a progress store begun afresh as
+/// the clone changes its record.
+pub fn keep_given(progress: &dyn EventStore, ids: Vec<String>) -> Result<(), Error> {
+    let kept = Given {
+        record: String::new(),
+        last: None,
+        ids,
+    };
+    let entry = entry(kept, "kept which messages this clone was given");
+    let kept = progress.append(GIVEN, ExpectedRevision::Any, &[entry])?;
+    kept.one("the messages a clone was given").map(drop)
+}
+
+/// The entry of [`GIVEN`] that says `given`, whose line of progress is `activity`.
+fn entry(given: Given, activity: &str) -> Event {
+    let data = json!({"id": "rigger say", "activity": activity, "given": given});
+    Event::new(TYPE_AGENT_PROGRESS, data.to_string().into_bytes())
+}
+
+/// WHAT A CLONE WAS NOT GIVEN YET, MARKED GIVEN: the messages for `clone` on `store`, the record it
+/// knows by the name `record`, that no session of it was given, `progress` being the clone's own
+/// progress store. The mark lands right behind the one it was read from, so of calls made at once one
+/// is given a message. A clone nothing was sent on the record of since costs that look alone.
+pub fn take(
+    store: &dyn EventStore,
+    progress: &dyn EventStore,
+    record: &str,
+    clone: &CloneId,
+) -> Result<Vec<Message>, Error> {
+    loop {
+        let (last, mut heard) = heard_at(progress, record)?;
+        let before = heard.last.clone();
+        let messages = heard.hear(store, clone)?;
+        if heard.last == before {
+            return Ok(messages);
+        }
+        let given = Given {
+            record: record.to_string(),
+            last: heard.last,
+            ids: messages.iter().map(|message| message.id.clone()).collect(),
+        };
+        let activity = format!("gave a session {} message(s)", messages.len());
+        let marked = [entry(given, &activity)];
+        match progress.append(GIVEN, ExpectedRevision::after(last), &marked) {
+            Ok(marked) => {
+                return marked
+                    .one("the messages a session was given")
+                    .map(|_| messages)
+            }
+            Err(Error::Conflict { .. }) => {}
+            Err(e) => return Err(e),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::eventstore::namespace::Namespaced;
+    use crate::eventstore::sqlite::Store;
+    use crate::test_support::{CountedRead, ReadCountingStore};
+    use rigger_domain::run::stamp::Stamp;
+
+    fn memory() -> Store {
+        Store::open(":memory:").unwrap()
+    }
+
+    fn clone(name: &str) -> CloneId {
+        (format!("/work/{name}"), "host".to_string())
+    }
+
+    /// `store` as the clone `name` appends to it.
+    fn of<'a>(store: &'a dyn EventStore, name: &str) -> Namespaced<'a> {
+        let (path, host) = clone(name);
+        Namespaced::new(store, "p").stamped(Some(Stamp::of_clone(&path, &host, None)))
+    }
+
+    /// Have the clone `name` record something on `store`.
+    fn records(store: &dyn EventStore, name: &str) {
+        let work = Event::new("Work", b"{}".to_vec());
+        let store = of(store, name);
+        store
+            .append(STREAM, ExpectedRevision::Any, &[work])
+            .unwrap();
+    }
+
+    /// The clones the newest message on `store` says had recorded.
+    fn recorded(store: &dyn EventStore) -> Vec<String> {
+        let newest = newest(&of(store, "a")).unwrap().unwrap();
+        newest.recorded.into_iter().map(|(path, _)| path).collect()
+    }
+
+    fn texts(messages: Vec<Message>) -> Vec<String> {
+        messages.into_iter().map(|m| m.text).collect()
+    }
+
+    /// WHO HAD RECORDED, AT WHAT COST: the first message reads the record whole, and each later one
+    /// from the message before it, whose clones and whose sender it keeps, so a send costs what was
+    /// recorded since.
+    #[test]
+    fn a_send_reads_what_was_recorded_since_the_last_message() {
+        let backend = memory();
+        for name in ["a", "b", "a"] {
+            records(&backend, name);
+        }
+        let counted = ReadCountingStore::new(&backend);
+        let mut read = 0;
+        let mut costs = |said: &str| {
+            say(&of(&counted, "s"), said).unwrap();
+            let cost = counted.materialized() - read;
+            read += cost;
+            cost
+        };
+        assert_eq!(costs("first"), 3, "the record whole");
+        assert_eq!(recorded(&backend), ["/work/a", "/work/b"]);
+        records(&backend, "c");
+        assert_eq!(costs("second"), 1 + 2, "the message, and from it on");
+        assert_eq!(
+            recorded(&backend),
+            ["/work/a", "/work/b", "/work/c", "/work/s"]
+        );
+        assert_eq!(costs("third"), 1 + 1);
+    }
+
+    /// A clone that records first while a message is being sent is among those it is for, and its record
+    /// stands before the message.
+    #[test]
+    fn a_record_that_lands_while_a_message_is_sent_is_read_first() {
+        let backend = memory();
+        records(&backend, "a");
+        let counted = ReadCountingStore::new(&backend);
+        // The look for the newest message, then the read of the record.
+        counted.after_call(1, |inner| records(inner, "late"));
+        say(&of(&counted, "a"), "hi").unwrap();
+        assert_eq!(recorded(&backend), ["/work/a", "/work/late"]);
+        let log = of(&backend, "a");
+        let log = log.read_stream(STREAM, 0, Direction::Forward).unwrap();
+        let types: Vec<_> = log.iter().map(|e| e.type_.as_str()).collect();
+        assert_eq!(types, ["Work", "Work", "DecisionMade"]);
+    }
+
+    /// ONCE, AND FOR WHAT IS NEW: a take answers what was sent to the clone since its last one, in
+    /// order, its own messages passed over, and one with nothing new asks the group once, is handed the
+    /// last message it read and no other, and marks nothing.
+    #[test]
+    fn a_take_answers_each_message_once_and_costs_the_new_ones() {
+        let (backend, progress) = (memory(), memory());
+        for name in ["a", "b"] {
+            records(&backend, name);
+        }
+        let counted = ReadCountingStore::new(&backend);
+        let taken = || take(&of(&counted, "b"), &progress, "r", &clone("b"));
+        assert_eq!(texts(taken().unwrap()), [""; 0]);
+        for (from, text) in [("a", "one"), ("b", "mine"), ("a", "two")] {
+            say(&of(&backend, from), text).unwrap();
+        }
+        assert_eq!(texts(taken().unwrap()), ["one", "two"]);
+        assert_eq!(counted.materialized(), 3);
+        let marks = || progress.read_stream(GIVEN, 0, Direction::Forward).unwrap();
+        assert_eq!(marks().len(), 1);
+        assert_eq!(texts(taken().unwrap()), [""; 0]);
+        assert_eq!(counted.materialized(), 3 + 1, "the last one read alone");
+        assert_eq!(marks().len(), 1);
+        let groups = |read: &CountedRead| matches!(read, CountedRead::Group { .. });
+        assert!(counted.reads().iter().all(groups), "{:?}", counted.reads());
+        say(&of(&backend, "b"), "mine again").unwrap();
+        assert_eq!(texts(taken().unwrap()), [""; 0]);
+        assert_eq!(marks().len(), 2, "its own is read past once");
+    }
+
+    /// Of two takes at once the one whose mark lands second is given only what the first was not.
+    #[test]
+    fn a_take_another_overtakes_is_given_what_is_left() {
+        let (backend, progress) = (memory(), memory());
+        records(&backend, "b");
+        say(&of(&backend, "a"), "one").unwrap();
+        let counted = ReadCountingStore::new(&backend);
+        let other = &progress;
+        counted.after_call(0, move |inner| {
+            let first = take(&of(inner, "b"), other, "r", &clone("b")).unwrap();
+            assert_eq!(texts(first), ["one"]);
+        });
+        let store = of(&counted, "b");
+        let second = take(&store, &progress, "r", &clone("b")).unwrap();
+        assert_eq!(texts(second), [""; 0]);
+    }
+
+    /// A CLONE THAT CHANGES ITS RECORD: positions are one record's own, so on another it is given each
+    /// message it was not given before, by its id, wherever that one stands, and once; and so with a
+    /// progress store begun afresh that kept what it was given.
+    #[test]
+    fn a_clone_on_another_record_is_given_only_what_it_was_not_given() {
+        let (first, progress, second) = (memory(), memory(), memory());
+        records(&first, "b");
+        for text in ["one", "two"] {
+            say(&of(&first, "a"), text).unwrap();
+        }
+        let b = clone("b");
+        assert_eq!(
+            texts(take(&of(&first, "b"), &progress, "r", &b).unwrap()),
+            ["one", "two"]
+        );
+        say(&of(&first, "a"), "three").unwrap();
+        let log = of(&first, "a").read_stream(STREAM, 0, Direction::Forward);
+        // Every record one place further on: "two" stands where "three" did.
+        let copied = [vec![Event::new("Work", b"{}".to_vec())], log.unwrap()].concat();
+        let there = Namespaced::new(&second, "p");
+        there
+            .append(STREAM, ExpectedRevision::NoStream, &copied)
+            .unwrap();
+        let afresh = memory();
+        keep_given(&afresh, given_ids(&progress).unwrap()).unwrap();
+        for progress in [&progress, &afresh] {
+            let taken = || texts(take(&there, progress, "other", &b).unwrap());
+            assert_eq!(taken(), ["three"]);
+            assert_eq!(taken(), [""; 0]);
+        }
+    }
+
+    /// A RECORD PUT BACK: where the record a clone knows by one name is put back to an earlier copy, a
+    /// take and a running reader are given each message sent on it since and none again, whether it is
+    /// shorter than the clone had read, as long, or longer; and so where the whole one is put back again.
+    #[test]
+    fn a_record_put_back_gives_what_was_sent_on_it_since_and_nothing_twice() {
+        let b = clone("b");
+        for since in 0..4 {
+            let (whole, earlier, progress) = (memory(), memory(), memory());
+            records(&whole, "b");
+            say(&of(&whole, "a"), "one").unwrap();
+            let log = of(&whole, "a").read_stream(STREAM, 0, Direction::Forward);
+            let copy = Namespaced::new(&earlier, "p");
+            copy.append(STREAM, ExpectedRevision::NoStream, &log.unwrap())
+                .unwrap();
+            for text in ["two", "three"] {
+                say(&of(&whole, "a"), text).unwrap();
+            }
+            let mut running = Heard::of(&progress, "r").unwrap();
+            let mut look = |record: &Store| {
+                let store = of(record, "b");
+                let rung = texts(running.hear(&store, &b).unwrap());
+                let taken = || texts(take(&store, &progress, "r", &b).unwrap());
+                let first = taken();
+                assert_eq!(rung, first, "{since} since");
+                assert_eq!(taken(), [""; 0], "{since} since, again");
+                first
+            };
+            assert_eq!(look(&whole), ["one", "two", "three"]);
+
+            let said: Vec<String> = (0..since).map(|at| format!("since {at}")).collect();
+            for text in &said {
+                say(&of(&earlier, "a"), text).unwrap();
+            }
+            assert_eq!(look(&earlier), said);
+            say(&of(&earlier, "a"), "next").unwrap();
+            assert_eq!(look(&earlier), ["next"], "{since} since");
+
+            assert_eq!(look(&whole), [""; 0], "{since} since, the whole one");
+            say(&of(&whole, "a"), "four").unwrap();
+            assert_eq!(look(&whole), ["four"], "{since} since");
+        }
+    }
+
+    /// A RECORD BEGUN AGAIN: one that holds no message yet is read past nothing, and the messages the
+    /// clone was given stay given where the record that held them is put back.
+    #[test]
+    fn a_record_begun_again_forgets_no_message_given() {
+        let (whole, empty, progress) = (memory(), memory(), memory());
+        let b = clone("b");
+        records(&whole, "b");
+        say(&of(&whole, "a"), "one").unwrap();
+        for (record, given) in [(&whole, &["one"][..]), (&empty, &[]), (&whole, &[])] {
+            let taken = take(&of(record, "b"), &progress, "r", &b).unwrap();
+            assert_eq!(texts(taken), given);
+        }
+    }
+
+    /// A reader keeps its own place: what it heard is not marked given, and it starts from what was.
+    #[test]
+    fn a_reader_hears_each_message_once_and_marks_nothing() {
+        let (backend, progress) = (memory(), memory());
+        records(&backend, "b");
+        let b = clone("b");
+        let store = of(&backend, "b");
+        for text in ["one", "two"] {
+            say(&of(&backend, "a"), text).unwrap();
+            if text == "one" {
+                take(&store, &progress, "r", &b).unwrap();
+            }
+        }
+        for _ in 0..2 {
+            let mut heard = Heard::of(&progress, "r").unwrap();
+            assert_eq!(texts(heard.hear(&store, &b).unwrap()), ["two"]);
+            assert_eq!(texts(heard.hear(&store, &b).unwrap()), [""; 0]);
+        }
+    }
+}

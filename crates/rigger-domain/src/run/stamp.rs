@@ -47,6 +47,14 @@ pub const STAMPS: [(&str, &str); 4] = [
     (META_ORCHESTRATOR, ORCHESTRATOR_ENV),
 ];
 
+/// A clone, by its path and its host, held by itself: what [`Stamp::clone_id`] and [`clone_of`] name.
+pub type CloneId = (String, String);
+
+/// The clone `(path, host)` names, held by itself.
+pub fn owned((path, host): (&str, &str)) -> CloneId {
+    (path.to_string(), host.to_string())
+}
+
 /// Whose the records appended through one store are.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Stamp {

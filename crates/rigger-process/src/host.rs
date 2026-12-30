@@ -12,11 +12,16 @@ pub fn host_name() -> String {
     }
 }
 
+/// Whether `host`, the name a clone is known by, is this machine's.
+pub fn is_this_machine(host: &str) -> bool {
+    host == host_name()
+}
+
 /// Whether the clone at `path` on the machine `host` is gone, so that its runs can never go on
 /// (spec 215): only where `host` is this machine and nothing stands at `path`. One on another
 /// machine, and one whose path cannot be read, may stand.
 pub fn clone_is_gone(path: &str, host: &str) -> bool {
-    host == host_name() && matches!(Path::new(path).try_exists(), Ok(false))
+    is_this_machine(host) && matches!(Path::new(path).try_exists(), Ok(false))
 }
 
 #[cfg(test)]

@@ -2533,6 +2533,14 @@ mod tests {
         ) -> Result<Option<crate::eventstore::GroupHead>, crate::eventstore::Error> {
             Err(FailingReadStore::read_failure())
         }
+        fn read_group(
+            &self,
+            _stream: &str,
+            _group: &str,
+            _after: crate::eventstore::Position,
+        ) -> Result<Vec<crate::eventstore::Event>, crate::eventstore::Error> {
+            Err(FailingReadStore::read_failure())
+        }
         fn read_by_record_id(
             &self,
             _stream: &str,

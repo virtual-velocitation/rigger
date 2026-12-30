@@ -96,6 +96,8 @@ pub use rigger_domain::gate_channel;
 pub use rigger_domain::hold_probe;
 pub use rigger_domain::instructions;
 pub use rigger_domain::ledger;
+#[cfg(any(feature = "store", not(feature = "core")))]
+pub use rigger_domain::messages;
 pub use rigger_domain::metrics;
 pub use rigger_domain::obligations;
 pub use rigger_domain::progress;
@@ -153,6 +155,9 @@ pub use rigger_process::whole_line;
 /// The one advisory lock-file guard every rigger lock is held through: see that module's own doc.
 #[cfg(any(feature = "store", not(feature = "core")))]
 pub use rigger_store_sqlite::lockfile;
+/// Messages between the orchestrators of a project's clones: see that module's own doc.
+#[cfg(any(feature = "store", not(feature = "core")))]
+pub use rigger_store_sqlite::message_store;
 /// The write half of [`progress`] (spec 93, criterion 1): see that module's own doc.
 #[cfg(any(feature = "store", not(feature = "core")))]
 pub use rigger_store_sqlite::progress_store;

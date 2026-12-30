@@ -1058,12 +1058,17 @@ fn told_at_a_terminal(
 /// A CLONE'S COMMANDS SEE AND ACT ON ITS OWN RUN ALONE (criterion 2): given another clone's run live
 /// on this clone's record, when a person in this clone, whose own run began before it, after it or
 /// never, reads the status, holds, releases and watches, then each command says what it says with this
-/// clone's own records alone on the record, and what it records is of this clone's run.
+/// clone's own records alone on the record, the readable status naming the other's run after all of
+/// it (spec 216), and what it records is of this clone's run.
 #[test]
 fn a_clones_status_hold_and_release_are_of_its_own_run_alone() {
     for ours_first in [Some(true), Some(false), None] {
         let (told, left) = told_at_a_terminal(ours_first, true);
-        let (alone, left_alone) = told_at_a_terminal(ours_first, false);
+        let (mut alone, left_alone) = told_at_a_terminal(ours_first, false);
+        alone[0].0.push_str(
+            "live runs of other clones:\n  console: no spec (run run-b in /work/b on host-b)\n      \
+             driver: not known from this machine\n      files: not known yet\n",
+        );
         assert_eq!(told, alone, "begun first: {ours_first:?}");
         assert_eq!(left, left_alone, "begun first: {ours_first:?}");
         let (hold, records) = match ours_first {
@@ -1325,8 +1330,8 @@ fn the_records_of_another_runs_unit_of_the_same_name_do_not_rank_as_the_agents_o
 /// WHAT IS OWED IS THE RECORD'S, WHAT STATUS ASKS IS THE RUN'S (criterion 2): given this clone's run
 /// done, and another clone's newer live run on another spec, each with an obligation and a question
 /// about its own spec, when a person here asks what is owed and reads the status, then `rigger owed`
-/// lists both obligations and both questions, whoever recorded them, and the status hands over this
-/// clone's run with the question about its own spec alone.
+/// lists both obligations and both questions, whoever recorded them, and the status names the other's
+/// live run (spec 216) and then hands over this clone's run with the question about its own spec alone.
 #[test]
 fn owed_lists_every_runs_and_status_the_questions_of_its_own_clones_run() {
     let dir = temp_store_project();
@@ -1365,4 +1370,62 @@ fn owed_lists_every_runs_and_status_the_questions_of_its_own_clones_run() {
     let status = run_rigger_ok(root, &["status"]);
     let asked = question_lines(root, &["q-a"]);
     assert_eq!(printed_of_questions(&status), Some(Some(asked)), "{status}");
+    let named = "  console: specs/y.md (run run-b in /work/b on host-b)";
+    let at = |said: &str| status.lines().position(|line| line.starts_with(said));
+    let (named, handed_over) = (at(named).unwrap(), at("  gh pr create ").unwrap());
+    assert!(named < handed_over, "{status}");
+}
+
+/// EACH OTHER RUN IS NAMED WITH ITS OWN FILES (spec 216): given this clone's run live beside those of two
+/// others, each with a unit of the same name at work, when a person here reads the status, then it names
+/// both others in the order they started, each with its own orchestrator, spec and files: those of its
+/// units started and not landed, and none of a unit that landed, of one not started or of this clone's.
+#[test]
+fn a_clones_status_names_each_of_the_other_live_runs_with_the_files_of_its_own_pieces() {
+    const OF_C: [&str; 4] = ["run-c", "/work/c", "host-c", "engine"];
+    let dir = temp_store_project();
+    let root = dir.path();
+    let (clone, host) = (clone_at(root).0, this_host());
+    let of_a = of_this_clone("run-a", &clone, &host);
+    let start = |whose: [&str; 4], spec: &str| {
+        let body = json!({"run": whose[0], "criteria": [], "spec": spec});
+        stamped(ev_value(TYPE_RUN_STARTED, body), whose)
+    };
+    let of_unit = |type_: &str, unit: &str, files: &[&str], whose: [&str; 4]| {
+        let body = json!({"id": unit, "precise": [], "safe": files});
+        stamped(ev_value(type_, body), whose)
+    };
+    let radius = "BlastRadiusComputed";
+    for event in [
+        start(OF_C, "specs/z.md"),
+        start(of_a, SPEC),
+        start(OF_B, "specs/y.md"),
+        of_unit(radius, "u1", &["src/a.rs"], of_a),
+        of_unit(radius, "u1", &["src/b1.rs"], OF_B),
+        of_unit(radius, "u2", &["src/b2.rs"], OF_B),
+        of_unit(radius, "u3", &["src/b3.rs"], OF_B),
+        of_unit(radius, "u1", &["src/c.rs", "src/both.rs"], OF_C),
+        of_u1("UnitStarted", of_a),
+        of_u1("UnitStarted", OF_B),
+        of_unit("UnitStarted", "u2", &[], OF_B),
+        of_u1("UnitStarted", OF_C),
+        of_u1("UnitIntegrated", OF_B),
+    ] {
+        seed_on_the_run(root, event);
+    }
+
+    let status = run_rigger_ok(root, &["status"]);
+
+    let heading = "live runs of other clones:";
+    let named: Vec<&str> = status.lines().skip_while(|l| *l != heading).collect();
+    let expected = [
+        heading,
+        "  engine: specs/z.md (run run-c in /work/c on host-c)",
+        "      driver: not known from this machine",
+        "      files: src/both.rs, src/c.rs",
+        "  console: specs/y.md (run run-b in /work/b on host-b)",
+        "      driver: not known from this machine",
+        "      files: src/b2.rs",
+    ];
+    assert_eq!(named, expected, "{status}");
 }

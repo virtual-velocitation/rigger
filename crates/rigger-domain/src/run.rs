@@ -524,6 +524,20 @@ impl std::fmt::Display for BuiltElsewhere {
     }
 }
 
+/// A live run another clone started, as every clone on the record sees it (spec 216): its id, the
+/// clone it was started from by its path and host, the orchestrator whose it is, the path of its spec,
+/// empty for a run of none, and the files its pieces at work might touch ([`live::files_at_work`]),
+/// empty while none is recorded.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LiveElsewhere {
+    pub run: String,
+    pub clone: String,
+    pub host: String,
+    pub orchestrator: String,
+    pub spec: String,
+    pub files: Vec<String>,
+}
+
 /// The outcome of ensuring a definition-pinned run (spec 13, unit 1).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum RunStart {

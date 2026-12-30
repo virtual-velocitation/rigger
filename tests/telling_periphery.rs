@@ -12,17 +12,16 @@
 
 use crate::common;
 use common::cli::{
-    courier_project, read_run_events, rigger_db, run_rigger_ok, setup_ok, stamps, with_store_file,
-    ORCHESTRATOR,
+    courier_project, hook_adding as adding, hook_handed, hook_printed as printed, read_run_events,
+    rigger_db, run_rigger_ok, setup_ok, stamps, with_store_file, ORCHESTRATOR,
 };
 use common::fixtures::{
     answering, append_decisions, asking_about, ev_value, not_knowing, run_started_with_spec,
     stamped, told_line, wait_until_for, with_graph_locked,
 };
 
-use std::io::Write;
 use std::path::Path;
-use std::process::{Child, Output, Stdio};
+use std::process::Child;
 
 use rigger::contextgraph::TYPE_DECISION_MADE;
 use rigger::driver::SPAWN_ENV;
@@ -117,37 +116,6 @@ fn hook(root: &Path, spawn: Option<&str>, extra: Value) -> Child {
     hook_handed(root, &handed, extra)
 }
 
-/// [`hook`] in a session whose environment is `handed`.
-fn hook_handed(root: &Path, handed: &[(&str, &str)], extra: Value) -> Child {
-    let mut command = common::rigger_courier();
-    command
-        .args(["hook", "tell"])
-        .current_dir(root)
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .envs(handed.iter().copied());
-    let mut payload = json!({
-        "session_id": "s", "hook_event_name": "PreToolUse", "tool_name": "Read", "tool_input": {},
-    });
-    let fields = payload.as_object_mut().unwrap();
-    fields.extend(extra.as_object().unwrap().clone());
-    let mut child = command.spawn().expect("the rigger binary runs");
-    let mut stdin = child.stdin.take().unwrap();
-    stdin.write_all(payload.to_string().as_bytes()).unwrap();
-    child
-}
-
-/// What an ended hook printed: exit 0 and one JSON object, whatever it had to say.
-fn printed(case: &str, out: &Output) -> Value {
-    let (stdout, stderr) = (
-        String::from_utf8_lossy(&out.stdout),
-        String::from_utf8_lossy(&out.stderr),
-    );
-    assert!(out.status.success(), "{case}: the hook exits 0: {stderr}");
-    serde_json::from_str(&stdout).unwrap_or_else(|e| panic!("{case}: {e}: {stdout:?} {stderr}"))
-}
-
 /// What the hook prints for a tool call of `spawn`'s agent, saying nothing on stderr.
 fn call(root: &Path, spawn: &str, case: &str) -> Value {
     let out = hook(root, Some(spawn), json!({}))
@@ -183,11 +151,6 @@ fn a_session_on_the_old_file_of_a_record_that_moved_is_told_nothing_and_says_whe
          server, to record there; the call goes ahead\n"
     );
     assert_eq!(read_run_events(root).len(), before);
-}
-
-/// The answer of a hook that adds `words` to the call and leaves whether it runs to the host.
-fn adding(words: &str) -> Value {
-    json!({"hookSpecificOutput": {"hookEventName": "PreToolUse", "additionalContext": words}})
 }
 
 /// How a governing decision is told.

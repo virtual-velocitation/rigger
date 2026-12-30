@@ -12,13 +12,15 @@ use std::process::Command;
 
 /// The run markers: the variables any one of which, set, puts a rigger invocation inside a run -
 /// a run's spawn ([`rigger::driver::SPAWN_ENV`]), a gate's store fence
-/// ([`rigger::gate::STORE_FENCE_ENV`]) or a gate's channel
-/// ([`rigger::gate_channel::GATE_SOCKET_ENV`]). A gate sets one on its whole subprocess tree, this
-/// suite included, so [`outside_a_run`] strips all three from a spawn of the product.
-pub const RUN_MARKERS: [&str; 3] = [
+/// ([`rigger::gate::STORE_FENCE_ENV`]), a gate's channel
+/// ([`rigger::gate_channel::GATE_SOCKET_ENV`]) or the clone a session was handed
+/// ([`rigger::run::stamp::CLONE_ENV`]). A gate sets one on its whole subprocess tree, this
+/// suite included, so [`outside_a_run`] strips every one from a spawn of the product.
+pub const RUN_MARKERS: [&str; 4] = [
     rigger::driver::SPAWN_ENV,
     rigger::gate::STORE_FENCE_ENV,
     rigger::gate_channel::GATE_SOCKET_ENV,
+    rigger::run::stamp::CLONE_ENV,
 ];
 
 /// `cmd` with every [`RUN_MARKERS`] variable removed, and every variable a session is handed whose

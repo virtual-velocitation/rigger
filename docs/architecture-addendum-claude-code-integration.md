@@ -164,7 +164,11 @@ runs each once.
   added beside the call (`additionalContext`); past the 10,000 characters the host shows whole,
   the hook refuses that one call with the words as its reason, which the host shows whole at any
   length, and the session makes the call again. A call with nothing to tell, a subagent's call and
-  any error leave the call as it was.
+  any error leave the call as it was. `rigger setup` installs the same hook in the checkout's
+  `.claude/settings.json`: in the operator's own session, which names no spawn, it gives what the
+  orchestrators of the project's other clones sent with `rigger say`, each message once to the
+  clone, and keeps which it gave in that clone's `progress.db`. It waits at most two seconds for
+  the project's record to open; past that the call goes ahead and the messages stay due.
 - `StopFailure`, one entry per error category, runs `rigger hook stop-failure --spawn <id>
   --class <category>`: the category that ended a turn is recorded even when the stream's
   last line is lost.
