@@ -1015,6 +1015,11 @@ impl Defaults {
 const FALLBACK_PLACES: usize = 3;
 
 /// Stage is one node of the workflow DAG.
+///
+/// It is also a durable record format: a run's record keeps its stages in this form
+/// ([`RecordedStage`](crate::run::workflow::RecordedStage)). A key retired or renamed here, or in a
+/// type a stage holds, must stay readable in the workflows already recorded, or they read as not
+/// recorded; a key added needs a default.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Stage {
