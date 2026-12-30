@@ -279,7 +279,7 @@ the record a clone set to another than its own reads;\n                         
 neither names another clone's run. The readable form also\n                              \
 names each run another clone has live on the record: its\n                              \
 orchestrator, its spec, whether its driver is alive and\n                              \
-the files its pieces at work might touch\n  \
+the files its pieces at work name\n  \
 rigger dash [--port <n>]    serve the read-only observability page on 127.0.0.1\n                              \
 (default port 7420) with live past/present/future views;\n                              \
 --export <path> writes the equivalent static snapshot\n  \

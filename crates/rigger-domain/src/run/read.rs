@@ -277,7 +277,7 @@ pub fn read_run_building(
 
 /// THE RUNS OTHER CLONES HAVE LIVE (spec 216): each live run ([`live_runs`], a clone `gone` asked by its
 /// path and host) another clone than `clone` started, in the order they started, with what its start
-/// says of it and the files its pieces at work might touch. A run whose start names no clone is every
+/// says of it and the files its pieces at work name. A run whose start names no clone is every
 /// clone's own, so no other's.
 pub fn read_live_elsewhere(
     store: &dyn EventStore,
@@ -802,7 +802,8 @@ mod tests {
             of(ev(TYPE_RUN_STARTED, &body.to_string()), whose)
         };
         let u1 = |type_: &str, whose: [&str; 3]| {
-            let body = serde_json::json!({"id": "u1", "safe": [format!("{}.rs", whose[0])]});
+            let named = [format!("{}.rs", whose[0])];
+            let body = serde_json::json!({"id": "u1", "precise": named, "safe": ["wide.rs"]});
             of(ev(type_, &body.to_string()), whose)
         };
         let radius = "BlastRadiusComputed";

@@ -1392,7 +1392,7 @@ fn a_clones_status_names_each_of_the_other_live_runs_with_the_files_of_its_own_p
         stamped(ev_value(TYPE_RUN_STARTED, body), whose)
     };
     let of_unit = |type_: &str, unit: &str, files: &[&str], whose: [&str; 4]| {
-        let body = json!({"id": unit, "precise": [], "safe": files});
+        let body = json!({"id": unit, "precise": files, "safe": ["src/wide.rs"]});
         stamped(ev_value(type_, body), whose)
     };
     let radius = "BlastRadiusComputed";
