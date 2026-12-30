@@ -216,7 +216,7 @@ function view(name, start) {
   <header class="top">
     <div class="brand"><span class="dot"></span>Rigger Mission Control</div>
     <select class="projsel" id="projsel" aria-label="Project"><option>__CONSOLE_PROJECT__</option></select>
-    <div class="runid mono" id="runid">no run recorded; start one with <span class="mono">rigger run &lt;spec&gt;</span></div>
+    <div class="runid mono" id="runid"></div>
     <span class="spacer"></span>
     <button class="themebtn" id="themebtn" title="Toggle theme" aria-label="Toggle theme">Theme</button>
     <button class="themebtn" id="palbtn" title="Command palette" aria-label="Command palette"><kbd>&#8984;K</kbd></button>
@@ -511,8 +511,20 @@ __CONSOLE_VIEWS__    <aside class="dock" id="dock" aria-label="What needs you no
   // is what is said of the page having stopped updating, "" while it has not.
   var NEEDS = { entries: null, stopped: "" };
 
-  // Keep the list a fold at the head answers with, or why it could not be folded.
+  // THE RUN THE HEADER NAMES (spec 308): `shown` is the one the status line describes, and `head` the
+  // one a fold at the head holds, null where none is recorded and undefined while that was not read.
+  var RUN = { shown: null, head: undefined };
+
+  // Keep what a fold at the head says of the run. Where it could not be folded, a run already known
+  // stays and that none is recorded is no longer said.
+  function keepHeadRun(fold) {
+    RUN.head = fold.error ? RUN.head || undefined : fold.run;
+    sayRun();
+  }
+
+  // Keep the list a fold at the head answers with, or why it could not be folded, and its run.
   function keepNeeds(fold) {
+    keepHeadRun(fold);
     var entries = fold.error ? null : fold.dock;
     NEEDS.entries = entries;
     var list = document.getElementById("needs");
@@ -548,16 +560,25 @@ __CONSOLE_VIEWS__    <aside class="dock" id="dock" aria-label="What needs you no
     if (statusEl && state && state.statusline) {
       statusEl.textContent = state.statusline;
     }
-    sayRun(state.run);
+    if (!state.error) RUN.shown = state.run;
+    sayRun();
     renderCursor();
     renderTrack();
   }
 
-  // The header names `run`, the one the status line describes; without one it stays as it is.
-  function sayRun(run) {
-    if (!run) return;
-    document.getElementById("runid").textContent =
-      "run " + run.id + " . " + (run.spec || "spec not recorded");
+  // The header names the run shown. With none shown it says that none is recorded or that the run
+  // could not be read, and nothing at a moment before the start of the head's run.
+  function sayRun() {
+    var el = document.getElementById("runid");
+    var run = RUN.shown;
+    if (run) {
+      el.textContent = "run " + run.id + " . " + (run.spec || "spec not recorded");
+    } else if (RUN.head === null) {
+      el.textContent = "no run recorded; start one with ";
+      el.appendChild(textEl("span", "mono", "rigger run <spec>"));
+    } else {
+      el.textContent = RUN.head ? "" : "the run could not be read";
+    }
   }
 
   function renderCursor() {
@@ -1330,6 +1351,7 @@ __CONSOLE_VIEWS__    <aside class="dock" id="dock" aria-label="What needs you no
           tell("shown");
         })
         .catch(function (err) {
+          keepHeadRun({ error: err.message });
           sayStopped(NEEDS.stopped + " It could not be read again: " + err.message + ". Reload the page.");
         });
     };
