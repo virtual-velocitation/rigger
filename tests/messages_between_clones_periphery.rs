@@ -651,6 +651,86 @@ fn a_running_watch_prints_a_message_within_five_seconds() {
     assert_eq!(started.next(), two.line(0, "engine", &id, "fourth"));
 }
 
+/// WHOM IT IS FOR IS SETTLED AS IT IS SENT (spec 223): given a watch running in each of two clones, one
+/// with a run live, when a third says something about that run's spec, then that clone's watch alone
+/// prints it. Once that run is done and its orchestrator goes by another name, nothing about the run,
+/// its spec, its file or the old name goes to it, and what is about the new name does; and once the
+/// other clone starts a run of the same spec, the spec's messages go there. Each session is then given
+/// what its clone listened to as it was sent, though the clone listens to it no more, and nothing
+/// older than its listening.
+#[test]
+fn a_message_is_for_the_clones_that_listened_as_it_was_sent_whatever_they_do_after() {
+    const CONSOLE: usize = 1;
+    const DOCS: usize = 2;
+    let three = Clones::on_one_record(3, 3);
+    let started = |run| json!({"run": run, "spec": "specs/042-the-page.md"});
+    let radius = json!({"id": "u1", "precise": ["src/page.rs"], "safe": ["src/page.rs"]});
+    let of_the_run = [
+        ("RunStarted", started("run-c")),
+        ("UnitStarted", json!({"id": "u1"})),
+        ("BlastRadiusComputed", radius),
+    ];
+    three.run_records(CONSOLE, "run-c", "console", &of_the_run);
+    let [consoles, docs] = [CONSOLE, DOCS].map(|at| Watch::start(three.root(at)));
+    let said = |labels: &[&str], text: &str| {
+        let id = say_about(three.root(0), "engine", labels, text);
+        let about = labels.join(", ");
+        three.line(0, "engine", &id, &format!("about {about} | {text}"))
+    };
+
+    let live = said(&["spec:42"], "while it is live");
+    assert_eq!(consoles.next(), live);
+
+    let landed = [("UnitIntegrated", json!({"id": "u1"}))];
+    three.run_records(CONSOLE, "run-c", "console", &landed);
+    three.records_as(CONSOLE, "pages");
+    let over = ["file:src/page.rs", "spec:42", "run:run-c", "to:console"];
+    said(&over, "once it is done");
+    let renamed = said(&["to:pages"], "by the new name");
+    assert_eq!(consoles.next(), renamed, "and nothing between");
+
+    three.run_records(
+        DOCS,
+        "run-d",
+        "docs",
+        &[
+            ("RunStarted", started("run-d")),
+            ("UnitStarted", json!({"id": "u1"})),
+        ],
+    );
+    let elsewhere = said(&["spec:42"], "while it is live elsewhere");
+    assert_eq!(docs.next(), elsewhere, "the first its watch prints");
+
+    assert_eq!(call(three.root(CONSOLE)), given(&[live, renamed]));
+    assert_eq!(call(three.root(DOCS)), given(&[elsewhere]));
+}
+
+/// A LABEL STANDS ON EITHER SIDE OF THE TEXT (spec 223): given a clone that listens to its orchestrator's
+/// name, when `--about` comes after the text, or one before it and one after, then the message is given
+/// to that clone alone, with every label.
+#[test]
+fn a_label_is_read_before_the_text_or_after_it() {
+    let three = Clones::on_one_record(3, 3);
+    three.records_as(1, "console");
+    let rows: [(&[&str], &str); 2] = [
+        (
+            &["say", "hi", "--about", "to:console"],
+            "about to:console | hi",
+        ),
+        (
+            &["say", "--about", "to:console", "hi", "--about", "tag:a"],
+            "about tag:a, to:console | hi",
+        ),
+    ];
+    for (args, told) in rows {
+        let said = run_rigger_envs_ok(three.root(0), args, &[(ORCHESTRATOR, "engine")]);
+        let id = said.trim_end().strip_prefix("said ").unwrap();
+        let line = three.line(0, "engine", id, told);
+        assert_eq!(call(three.root(1)), given(&[line]), "{args:?}");
+        assert_eq!(call(three.root(2)), json!({}), "{args:?}");
+    }
+}
+
 /// ON A SERVER, AND ACROSS A MOVE ONTO ONE: given a clone on a local record that was given one message
 /// and not the next, when its record is moved onto a server, then its next tool call there is given
 /// the second alone, and once; and what it then says there reaches the clone that sent those.
