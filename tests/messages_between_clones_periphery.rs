@@ -3,8 +3,9 @@
 //! say`; each other clone that had recorded is given the message once, by the hook `rigger setup`
 //! installed in its session settings or by `rigger say --read`, and a running `rigger watch` there
 //! prints it. And for spec 223: one sent with `--about` goes to the clones that listen to one of its
-//! labels alone, and is shown with them (criterion 1), and a clone chooses what it listens to with
-//! `rigger listen` (criterion 2).
+//! labels alone, and is shown with them (criterion 1), a clone chooses what it listens to with
+//! `rigger listen` (criterion 2), and each of these acts has a `--json` form and a tool of `rigger mcp`
+//! that does the same (criterion 4).
 //!
 //! NOT OWNED HERE: what an agent of a run is told by the same hook (`tests/telling_periphery.rs`), and
 //! how each backend finds a message, which the store crate's contract suite asks of it.
@@ -12,14 +13,15 @@
 use crate::common;
 use common::cli::{
     clone_at, emit_decision, failure_line, hook_adding, hook_handed, hook_printed, init_event_log,
-    pin_identity, read_run_events, refusal_line, rigger_command, rigger_file, run_rigger,
-    run_rigger_envs, run_rigger_envs_ok, run_rigger_ok, seed_on_the_run, setup_ok,
+    moved_away, pin_identity, read_run_events, refusal_line, rigger_command, rigger_file,
+    run_rigger, run_rigger_envs, run_rigger_envs_ok, run_rigger_ok, seed_on_the_run, setup_ok,
     temp_rigger_project, this_host, two_at_once, write_store_conn, ORCHESTRATOR,
 };
 use common::fixtures::{
     ev_value, stamped, temp_git_project_with_commit, with_kurrentdb, OwnedChild,
 };
 use common::git::linked_worktree;
+use common::mcp::McpSession;
 use common::repo::hook_words;
 
 use std::io::{BufRead, Read};
@@ -484,7 +486,8 @@ fn a_message_is_shown_with_its_labels() {
 /// started it is given no message by the hook either, and takes none from the orchestrator's own.
 #[test]
 fn an_agent_sends_no_message_and_is_given_none() {
-    const USAGE: &str = "rigger say [--about <label>]... \"<text>\" | rigger say --read [--json]";
+    const USAGE: &str =
+        "rigger say [--json] [--about <label>]... \"<text>\" | rigger say --read [--json]";
     let two = Clones::on_one_record(2, 2);
     let agent: &[(&str, &str)] = &[(SPAWN_ENV, "u/worker#0")];
     let handed: &[(&str, &str)] = &[("RIGGER_CLONE", "/work/a"), ("RIGGER_HOST", "host")];
@@ -508,7 +511,7 @@ fn an_agent_sends_no_message_and_is_given_none() {
             "{label:?} is no label: one is `<kind>:<value>`, its kind one of topic, tag, file, spec, run, to"
         ))
     };
-    let rows: [Row; 16] = [
+    let rows: [Row; 17] = [
         (&["say", "hi"], agent, an_agents.clone()),
         (&["say", "hi"], handed, an_agents.clone()),
         (&["say", "hi"], gates, an_agents.clone()),
@@ -522,7 +525,8 @@ fn an_agent_sends_no_message_and_is_given_none() {
             &[],
             usage("expected one text, in quotes, got 2 arguments"),
         ),
-        (&["say", "--json"], &[], unknown("--json")),
+        (&["say", "--json"], &[], usage("expected a text")),
+        (&["say", "hi", "--all"], &[], unknown("--all")),
         (&["say", "--read", "--all"], &[], unknown("--all")),
         (
             &["say", "--read", "--about", "tag:a"],
@@ -798,7 +802,7 @@ fn a_clone_is_given_what_is_about_a_label_it_chose_until_it_stops() {
 /// of the same, ended another and was named in a message, when `rigger listen` is run in each, then it
 /// prints what that clone chose, apart from that what its work gives it, and every label a message or a
 /// listening has named, an ended one included, with the orchestrators that chose that label now. What
-/// only the run gives the console is in its own list alone. A run with no files on record says so, and
+/// only the run gives the console is in its own list alone. A run none of whose files is known says so, and
 /// a clone that never recorded listens to nothing.
 #[test]
 fn listen_alone_prints_what_the_clone_listens_to_and_who_chose_each_label() {
@@ -821,7 +825,7 @@ fn listen_alone_prints_what_the_clone_listens_to_and_who_chose_each_label() {
          - spec:42\n\
          - run:run-c\n\
          - to:console\n\
-         - its run's files: not known yet\n\
+         - its run's files: none known\n\
          labels named so far, each with the orchestrators that chose it: none\n"
     );
 
@@ -937,7 +941,7 @@ fn stop_ends_a_label_the_clone_chose_and_says_what_still_covers_it() {
 /// refused and nothing is recorded.
 #[test]
 fn a_listening_is_an_orchestrators_and_of_one_label() {
-    const USAGE: &str = "rigger listen | rigger listen [--stop] <label>";
+    const USAGE: &str = "rigger listen [--json] | rigger listen [--json] [--stop] <label>";
     let one = Clones::on_one_record(1, 1);
     let agent: &[(&str, &str)] = &[(SPAWN_ENV, "u/worker#0")];
     let gate: &[(&str, &str)] = &[(rigger::gate::STORE_FENCE_ENV, "/fence")];
@@ -953,7 +957,7 @@ fn a_listening_is_an_orchestrators_and_of_one_label() {
     let usage = |why: &str| format!("listen: {why}: {USAGE}");
     /// A row: what is run, its environment, and why it is refused.
     type Row<'a> = (&'a [&'a str], &'a [(&'a str, &'a str)], String);
-    let rows: [Row; 9] = [
+    let rows: [Row; 10] = [
         (&["listen", "tag:a"], agent, agents.clone()),
         (&["listen"], gate, agents.clone()),
         (&["listen", "--stop", "tag:a"], agent, agents),
@@ -972,6 +976,11 @@ fn a_listening_is_an_orchestrators_and_of_one_label() {
             usage("expected one label, got 2 arguments"),
         ),
         (&["listen", "--stop"], &[], usage("--stop expects a label")),
+        (
+            &["listen", "--stop", "--json"],
+            &[],
+            usage("--stop expects a label"),
+        ),
         (
             &["listen", "--all"],
             &[],
@@ -1075,6 +1084,357 @@ fn a_choice_holds_across_a_move_onto_a_server_and_is_made_and_ended_there() {
         assert_eq!(given_there(), ["tag:there"]);
         listen(docs, "docs", &["--stop", "tag:there"]);
         assert_eq!(given_there(), [""; 0]);
+    });
+}
+
+/// `rigger mcp` in `root`, as the host of a session of the orchestrator `who` runs it, `handed` in its
+/// environment too.
+fn tools_of(root: &Path, who: &str, handed: &[(&str, &str)]) -> McpSession {
+    let envs = [&[(ORCHESTRATOR, who)], handed].concat();
+    McpSession::from_command(rigger_command(root, &["mcp"], &envs, root))
+}
+
+/// What the tool `name` answers `arguments` with as JSON, its text the same.
+fn answered(session: &mut McpSession, name: &str, arguments: Value) -> Value {
+    let reply = session.tool_call(name, arguments);
+    let answer = reply["result"]["structuredContent"].clone();
+    let text = reply["result"]["content"][0]["text"].as_str();
+    let text = text.unwrap_or_else(|| panic!("{reply}"));
+    assert_eq!(serde_json::from_str::<Value>(text).unwrap(), answer);
+    answer
+}
+
+/// The whole result of `rigger_messages`, which is text alone.
+fn messages_given(session: &mut McpSession) -> Value {
+    session.tool_call("rigger_messages", json!({}))["result"].clone()
+}
+
+/// The result of a tool whose answer is `text` alone.
+fn as_text(text: &str) -> Value {
+    json!({"content": [{"type": "text", "text": text}]})
+}
+
+/// What `rigger_messages` says where the clone was given every message sent to it.
+const NOTHING_NEW: &str = "No message this clone was not given already.";
+
+/// What `rigger <args>` prints in `root`, run by the orchestrator `docs`, read as JSON.
+fn printed_json(root: &Path, args: &[&str]) -> Value {
+    let printed = run_rigger_envs_ok(root, args, &[(ORCHESTRATOR, "docs")]);
+    serde_json::from_str(&printed).unwrap_or_else(|e| panic!("{args:?}: {e}: {printed:?}"))
+}
+
+/// EVERY ACT IN JSON, BY A COMMAND OR A TOOL (spec 223): given two clones alike, when the orchestrator of
+/// the one runs `rigger listen` in each of its forms with `--json`, and that of the other calls
+/// `rigger_listen` for the same, then each answers the same: whether the choice is new, what still covers
+/// a label ended, and, of the listing, what the clone chose apart from what its work gives it, whether
+/// that work's files are known and every label with who chose it.
+#[test]
+fn listening_answers_the_same_json_by_command_and_by_tool() {
+    type Listens<'a> = &'a mut dyn FnMut(&[&str], Value) -> Value;
+    let acts = |clones: &Clones, listens: Listens| {
+        let docs = json!({
+            "chosen": [], "given": ["to:docs"], "files_known": null, "labels": {},
+        });
+        assert_eq!(listens(&[], json!({})), docs, "with no run live");
+        for (args, asked, answer) in [
+            (
+                &["topic:a"][..],
+                json!({"label": "topic:a"}),
+                json!({"chosen": "topic:a", "new": true}),
+            ),
+            (
+                &["topic:a"],
+                json!({"label": "topic:a", "stop": false}),
+                json!({"chosen": "topic:a", "new": false}),
+            ),
+            (
+                &["topic:a/b"],
+                json!({"label": "topic:a/b"}),
+                json!({"chosen": "topic:a/b", "new": true}),
+            ),
+            (
+                &["to:docs"],
+                json!({"label": "to:docs"}),
+                json!({"chosen": "to:docs", "new": true}),
+            ),
+            (
+                &["--stop", "topic:a/b"],
+                json!({"label": "topic:a/b", "stop": true}),
+                json!({"ended": "topic:a/b", "covered_by": {"topic:a": "chosen"}}),
+            ),
+            (
+                &["--stop", "to:docs"],
+                json!({"label": "to:docs", "stop": true}),
+                json!({"ended": "to:docs", "covered_by": {"to:docs": "given by its work"}}),
+            ),
+            (
+                &["--stop", "topic:a"],
+                json!({"label": "topic:a", "stop": true}),
+                json!({"ended": "topic:a", "covered_by": {}}),
+            ),
+            (
+                &["spec:042"],
+                json!({"label": "spec:042"}),
+                json!({"chosen": "spec:42", "new": true}),
+            ),
+        ] {
+            assert_eq!(listens(args, asked), answer, "{args:?}");
+        }
+        let started = [
+            (
+                "RunStarted",
+                json!({"run": "run-d", "spec": "specs/042-the-page.md"}),
+            ),
+            ("UnitStarted", json!({"id": "u1"})),
+        ];
+        clones.run_records(0, "run-d", "docs", &started);
+        let listing = |given: &[&str], known: bool| {
+            json!({
+                "chosen": ["spec:42"], "given": given, "files_known": known,
+                "labels": {"topic:a": [], "topic:a/b": [], "spec:42": ["docs"], "to:docs": []},
+            })
+        };
+        let given = ["spec:42", "run:run-d", "to:docs"];
+        assert_eq!(listens(&[], json!({})), listing(&given, false));
+        let radius = json!({"id": "u1", "precise": ["src/page.rs"], "safe": []});
+        clones.run_records(0, "run-d", "docs", &[("BlastRadiusComputed", radius)]);
+        let given = ["file:src/page.rs", "spec:42", "run:run-d", "to:docs"];
+        assert_eq!(listens(&[], json!({})), listing(&given, true));
+    };
+    let one = Clones::on_one_record(1, 0);
+    one.records_as(0, "docs");
+    acts(&one, &mut |args, _| {
+        printed_json(one.root(0), &[&["listen", "--json"], args].concat())
+    });
+    let one = Clones::on_one_record(1, 0);
+    one.records_as(0, "docs");
+    let mut session = tools_of(one.root(0), "docs", &[]);
+    acts(&one, &mut |_, asked| {
+        answered(&mut session, "rigger_listen", asked)
+    });
+    session.finish_cleanly();
+}
+
+/// A SESSION OF ANY HOST TAKES PART THROUGH THE TOOLS (spec 223): given an engine and a docs clone whose
+/// session runs no hook, when the engine posts by the tool, or by `rigger say --json`, about a topic docs
+/// chose by the tool, about one nobody follows and about nothing, then each answers the id of its message,
+/// and docs's one `rigger_messages` gives it, in the very words the hook would have, those it listens to
+/// and the one with no label; and neither its next call, its hook nor `rigger say --read` gives any again.
+/// What its hook gave first the tool gives no more. The session works on through all of it.
+#[test]
+fn a_session_with_no_hook_posts_listens_and_is_given_the_hooks_words_once_by_tools() {
+    let two = Clones::on_one_record(2, 2);
+    let (from, to) = (two.root(0), two.root(1));
+    let mut engine = tools_of(from, "engine", &[]);
+    let mut docs = tools_of(to, "docs", &[]);
+    assert_eq!(messages_given(&mut docs), as_text(NOTHING_NEW), "at first");
+    answered(
+        &mut docs,
+        "rigger_listen",
+        json!({"label": "topic:release"}),
+    );
+
+    let mut post = |arguments: Value| {
+        let mut said = answered(&mut engine, "rigger_say", arguments);
+        let id = said["id"].take();
+        assert_eq!(said, json!({"id": null}), "its id alone");
+        id.as_str().unwrap().to_string()
+    };
+    let about = json!(["to:nobody", "topic:release/notes"]);
+    let labelled = post(json!({"text": "one\nof two lines", "about": about}));
+    post(json!({"text": "for nobody", "about": ["topic:rel"]}));
+    let unlabelled = post(json!({"text": "two"}));
+    let args = ["say", "three", "--json", "--about", "topic:release"];
+    let printed = printed_json(from, &args);
+    let by_command = printed["id"].as_str().unwrap();
+    assert_eq!(printed, json!({"id": by_command}), "the command's");
+    let lines = [
+        two.line(
+            0,
+            "engine",
+            &labelled,
+            "about topic:release/notes, to:nobody | one of two lines",
+        ),
+        two.line(0, "engine", &unlabelled, "two"),
+        two.line(0, "docs", by_command, "about topic:release | three"),
+    ];
+    assert_eq!(messages_given(&mut docs), as_text(&heard(&lines)));
+    assert_eq!(messages_given(&mut docs), as_text(NOTHING_NEW), "again");
+    assert_eq!(call(to), json!({}), "its hook, after the tool");
+    assert_eq!(run_rigger_ok(to, &["say", "--read"]), "", "the command");
+    assert_eq!(call(from), json!({}), "the sender's");
+
+    let id = post(json!({"text": "four", "about": []}));
+    let line = two.line(0, "engine", &id, "four");
+    assert_eq!(call(to), given(&[line]), "its hook first");
+    assert_eq!(messages_given(&mut docs), as_text(NOTHING_NEW), "then");
+    engine.finish_cleanly();
+    docs.finish_cleanly();
+}
+
+/// WHAT A TOOL IS NOT ASKED RIGHT IT DOES NOT DO (spec 223): given a session's tools, when it posts with no
+/// text, a blank one, what is no label, labels that are no list, or under a name the tool does not know,
+/// or ends no label, one it did not choose, or says to with a word, then each is refused with why and
+/// nothing is recorded: a mistaken `about` never sends a message to every clone.
+#[test]
+fn a_tool_asked_wrongly_says_why_and_records_nothing() {
+    let two = Clones::on_one_record(2, 2);
+    let mut session = tools_of(two.root(0), "engine", &[]);
+    let no_label = "\"release\" is no label: one is `<kind>:<value>`, its kind one of topic, tag, \
+                    file, spec, run, to";
+    let before = read_run_events(two.shared.path()).len();
+    for (tool, arguments, code, why) in [
+        (
+            "rigger_say",
+            json!({}),
+            -32602,
+            "rigger_say: missing field `text`".to_string(),
+        ),
+        (
+            "rigger_say",
+            json!({"text": " \n"}),
+            -32603,
+            "say: expected a text".to_string(),
+        ),
+        (
+            "rigger_say",
+            json!({"text": "hi", "about": ["release"]}),
+            -32602,
+            format!("rigger_say: {no_label}"),
+        ),
+        (
+            "rigger_say",
+            json!({"text": "hi", "about": "tag:a"}),
+            -32602,
+            "rigger_say: invalid type: string \"tag:a\", expected a sequence".to_string(),
+        ),
+        (
+            "rigger_say",
+            json!({"text": "hi", "label": "tag:a"}),
+            -32602,
+            "rigger_say: unknown field `label`, expected `text` or `about`".to_string(),
+        ),
+        (
+            "rigger_listen",
+            json!({"label": "release"}),
+            -32602,
+            format!("rigger_listen: {no_label}"),
+        ),
+        (
+            "rigger_listen",
+            json!({"stop": true}),
+            -32602,
+            "rigger_listen: `stop` ends the `label` named beside it, and none is".to_string(),
+        ),
+        (
+            "rigger_listen",
+            json!({"label": "tag:a", "stop": "yes"}),
+            -32602,
+            "rigger_listen: invalid type: string \"yes\", expected a boolean".to_string(),
+        ),
+        (
+            "rigger_listen",
+            json!({"label": "tag:a", "stop": true}),
+            -32603,
+            "listen: this clone has not chosen to listen to tag:a; none of its listenings covers it"
+                .to_string(),
+        ),
+    ] {
+        let reply = session.tool_call(tool, arguments.clone());
+        let refused = json!({"code": code, "message": why});
+        assert_eq!(reply["error"], refused, "{tool} {arguments}: {reply}");
+    }
+    assert_eq!(read_run_events(two.shared.path()).len(), before);
+    assert_eq!(call(two.root(1)), json!({}));
+    session.finish_cleanly();
+}
+
+/// NO SESSION OF A RUN TAKES PART BY THEM (spec 223): given a message for a clone, when a session a run
+/// started there, or a gate, calls the tools, then each is refused as its command is, nothing is recorded
+/// and the message is still given to the orchestrator's own session; and the server bound to a spawn has
+/// none of them.
+#[test]
+fn a_session_of_a_run_takes_part_by_no_tool() {
+    let two = Clones::on_one_record(2, 2);
+    let to = two.root(1);
+    let id = say(two.root(0), "engine", "hi");
+    let before = read_run_events(two.shared.path()).len();
+    let a_say =
+        "say: a session of a run sends no message and is given none: `rigger say` is for an \
+                 orchestrator at its terminal";
+    let a_listen =
+        "listen: a session of a run listens to nothing of its own: `rigger listen` is for \
+                    an orchestrator at its terminal";
+    let calls = [
+        ("rigger_say", json!({"text": "hi"}), a_say),
+        ("rigger_messages", json!({}), a_say),
+        ("rigger_listen", json!({}), a_listen),
+        ("rigger_listen", json!({"label": "tag:a"}), a_listen),
+    ];
+    let spawn = [(SPAWN_ENV, "u/worker#0")];
+    let handed = [("RIGGER_CLONE", "/work/a"), ("RIGGER_HOST", "host")];
+    for envs in [&spawn[..], &handed] {
+        let mut session = tools_of(to, "docs", envs);
+        for (tool, arguments, why) in &calls {
+            let reply = session.tool_call(tool, arguments.clone());
+            let refused = json!({"code": -32603, "message": why});
+            assert_eq!(reply["error"], refused, "{tool} {envs:?}: {reply}");
+        }
+        session.finish_cleanly();
+    }
+    let mut bound = McpSession::start_with(to, &["mcp", "--spawn", "u/worker#0"]);
+    for (tool, arguments, _) in calls {
+        let reply = bound.tool_call(tool, arguments);
+        let unknown = json!({"code": -32602, "message": format!("unknown tool {tool}")});
+        assert_eq!(reply["error"], unknown, "bound to a spawn: {reply}");
+    }
+    bound.finish_cleanly();
+    assert_eq!(read_run_events(two.shared.path()).len(), before);
+    let line = two.line(0, "engine", &id, "hi");
+    assert_eq!(call(to), given(&[line]), "the orchestrator's own session");
+}
+
+/// A SESSION OUTLIVES THE RECORD IT OPENED ON (spec 223): given a session's tools at work in a clone on a
+/// local record, when another clone moves that record onto a server, then each of the tools is refused,
+/// saying where it moved, and once the clone names the server they work there: a message sent there is
+/// given once by the tool, and so is one it posts.
+#[test]
+fn a_session_at_work_as_its_record_moves_is_told_and_then_works_there() {
+    with_kurrentdb(|conn| {
+        let two = Clones::on_one_record(2, 2);
+        let (engine, docs) = (two.root(0), two.root(1));
+        let mut session = tools_of(docs, "docs", &[]);
+        assert_eq!(messages_given(&mut session), as_text(NOTHING_NEW));
+        let onto_the_server = |root: &Path| {
+            let (out, err, ok) = run_rigger(root, &["reset", "--onto", conn]);
+            assert!(ok, "{out}{err}");
+        };
+        onto_the_server(engine);
+        for (tool, arguments) in [
+            ("rigger_say", json!({"text": "hi"})),
+            ("rigger_listen", json!({})),
+            ("rigger_listen", json!({"label": "tag:a"})),
+            ("rigger_messages", json!({})),
+        ] {
+            let reply = session.tool_call(tool, arguments);
+            let moved = json!({"code": -32603, "message": moved_away(conn)});
+            assert_eq!(reply["error"], moved, "{tool}: {reply}");
+        }
+        onto_the_server(docs);
+
+        let args = ["say", "--json", "there"];
+        let id = printed_json(engine, &args)["id"].take();
+        let told = messages_given(&mut session);
+        let told = told["content"][0]["text"].as_str().unwrap();
+        let line = format!("\n- message {} | from docs (", id.as_str().unwrap());
+        assert!(told.starts_with(&format!("{HEARD}{line}")), "{told}");
+        assert!(told.ends_with(" | there"), "{told}");
+        assert_eq!(messages_given(&mut session), as_text(NOTHING_NEW));
+        let id = answered(&mut session, "rigger_say", json!({"text": "back"}));
+        let printed = printed_json(engine, &["say", "--read", "--json"]);
+        assert_eq!(printed[0]["id"], id["id"], "{printed}");
+        assert_eq!(printed.as_array().map(Vec::len), Some(1), "{printed}");
+        session.finish_cleanly();
     });
 }
 

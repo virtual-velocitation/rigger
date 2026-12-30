@@ -2471,18 +2471,28 @@ mod tests {
     // `mcp_*` tests prove the same thing end to end through the real `rigger mcp` binary.
     // =======================================================================================
 
-    /// Wiring a grounder switches `tool_list` to exactly the operator's three lookups, in the
-    /// order `rigger mcp` advertises them - never the spawn-bound surface's write tools.
+    /// The tools a server with no spawn bound advertises, in order.
+    const OPERATORS_TOOLS: [&str; 6] = [
+        "rigger_peers",
+        "rigger_ground",
+        "rigger_graph",
+        "rigger_say",
+        "rigger_listen",
+        "rigger_messages",
+    ];
+
+    /// With no spawn bound `tool_list` is exactly the operator's three lookups and the three tools
+    /// orchestrators talk by, in the order `rigger mcp` advertises them - never the spawn-bound
+    /// surface's write tools.
     #[test]
-    fn tool_list_with_a_grounder_is_exactly_the_operator_lookup_surface() {
+    fn tool_list_with_no_spawn_bound_is_exactly_the_operators_surface() {
         use crate::grounder::Nop;
 
         let store = Store::open(":memory:").unwrap();
         let grounder = Nop;
         let server = Server::new(&store, "run").with_grounder(Ok(&grounder));
 
-        let names = tool_names(&server);
-        assert_eq!(names, vec!["rigger_peers", "rigger_ground", "rigger_graph"]);
+        assert_eq!(tool_names(&server), OPERATORS_TOOLS);
     }
 
     // =======================================================================================
@@ -2892,15 +2902,8 @@ mod tests {
         let server = Server::new(&store, "run")
             .with_grounder(Err("grounder \"turbovec\" was retired".to_string()));
 
-        // Still the lookup surface - the exact same three tools, tool-list-wise.
-        let names: Vec<String> = server
-            .tool_list()
-            .as_array()
-            .unwrap()
-            .iter()
-            .map(|t| t["name"].as_str().unwrap().to_string())
-            .collect();
-        assert_eq!(names, vec!["rigger_peers", "rigger_ground", "rigger_graph"]);
+        // Still the operator's surface - the exact same tools, tool-list-wise.
+        assert_eq!(tool_names(&server), OPERATORS_TOOLS);
 
         // rigger_peers, unrelated to grounding, still answers from the real store.
         let peers_input = r#"{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"rigger_peers","arguments":{}}}"#;
