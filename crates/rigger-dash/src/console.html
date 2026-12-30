@@ -288,10 +288,11 @@ __CONSOLE_VIEWS__    <aside class="dock" id="dock" aria-label="What needs you no
   </div>
 </div>
 
-<!-- THE ASKING TO SAVE A RUN (spec 305), drawn once the palette's command opens it. It opens on the
-     button that hands over nothing, as Escape does: the other shows only once there is a file. -->
+<!-- THE ASKING TO SAVE A RUN (spec 305) or the project's understanding (spec 306), drawn once a
+     command of the palette opens it, which names it. It opens on the button that hands over nothing,
+     as Escape does: the other shows only once there is a file. -->
 <dialog class="saving" id="saveDialog" aria-labelledby="saveTitle">
-  <h2 id="saveTitle">Save the open run as one file</h2>
+  <h2 id="saveTitle"></h2>
   <div id="saveSaid" role="status"></div>
   <button class="themebtn" id="saveAccept" hidden>Save the file</button>
   <button class="themebtn" id="saveCancel">Cancel</button>
@@ -469,9 +470,10 @@ __CONSOLE_VIEWS__    <aside class="dock" id="dock" aria-label="What needs you no
   // so one at each key would hold up every view.
   var TYPING_PAUSE_MS = 250;
 
-  // THE ASKING TO SAVE A RUN (spec 305): the `run` it is about, "" with none open, and `asked`, which
-  // counts the askings, so what one was answered with is never taken for another's. `file` is what the
-  // dash made of the run, under the `name` it is handed over by, null while there is none to accept.
+  // THE ASKING TO SAVE A RUN (spec 305) or the project's understanding (spec 306): the `run` it is
+  // about, "" with none open and null for the understanding, and `asked`, which counts the askings, so
+  // what one was answered with is never taken for another's. `file` is what the dash made of it, under
+  // the `name` it is handed over by, null while there is none to accept.
   var SAVING = { run: "", asked: 0, file: null, name: "" };
 
   // What a saved copy of a run holds, as it is told before one is handed over and in the copy itself.
@@ -1177,7 +1179,8 @@ __CONSOLE_VIEWS__    <aside class="dock" id="dock" aria-label="What needs you no
     var parsed = parseHash();
     if (parsed.view === STATE.view) select(parsed.selection);
     else openView(parsed.view, parsed.selection);
-    if (SAVING.run !== openRun()) document.getElementById("saveDialog").close();
+    // The asking about the project's understanding is about no run.
+    if (SAVING.run !== null && SAVING.run !== openRun()) document.getElementById("saveDialog").close();
     if (!STATE.loaded) return;
     stopPlaying();
     goToAddress(parsed.at);
@@ -1465,7 +1468,7 @@ __CONSOLE_VIEWS__    <aside class="dock" id="dock" aria-label="What needs you no
         togglePlay();
       }
     } else if (cmd.kind === "save") {
-      askToSave();
+      askToSave(cmd.id === "understanding");
     }
   }
 
@@ -1477,31 +1480,39 @@ __CONSOLE_VIEWS__    <aside class="dock" id="dock" aria-label="What needs you no
     return named || (COPY && COPY.run) || "";
   }
 
-  // Ask the owner whether to save the open run: the dash makes its file once, and they are told how
-  // large it is and what is in it before they are handed that very file, or nothing.
-  function askToSave() {
+  // Ask the owner whether to save the open run, or where `whole` the project's understanding: the
+  // dash makes its file once, and they are told how large it is and what is in it before they are
+  // handed that very file, or nothing.
+  function askToSave(whole) {
     var mine = ++SAVING.asked;
-    SAVING.run = openRun();
+    var run = whole ? null : openRun();
+    SAVING.run = run;
+    document.getElementById("saveTitle").textContent =
+      "Save " + (whole ? "the project's understanding" : "the open run") + " as one file";
     var refused = "";
-    if (COPY) refused = needsDashboard("Saving a run");
-    else if (!SAVING.run) refused = "A run must be open to be saved. The Briefing lists the runs to open.";
+    if (COPY) refused = needsDashboard("Saving " + (whole ? "the project's understanding" : "a run"));
+    else if (run === "") refused = "A run must be open to be saved. The Briefing lists the runs to open.";
     // Said before the dialog opens, which it does on the first button that shows.
     saySaving([refused || "The file is being made."], refused ? "Close" : "Cancel");
     document.getElementById("saveDialog").showModal();
     if (refused) return;
-    askDash("/api/console/run/file?id=" + encodeURIComponent(SAVING.run))
+    askDash(
+      whole ? "/api/console/understanding/file" : "/api/console/run/file?id=" + encodeURIComponent(run)
+    )
       .then(function (r) {
-        return r.blob();
-      })
-      .then(
-        function (file) {
-          if (mine === SAVING.asked) offerFile(file);
-        },
-        function (err) {
+        return r.blob().then(function (file) {
           if (mine !== SAVING.asked) return;
-          saySaving(["The file could not be made: " + err.message], "Close");
-        }
-      );
+          if (!whole) return offerFile(file, "the run " + run, COPY_HOLDS, fileName("run", run));
+          // The dash names the project, which the served page does not know.
+          var project = decodeURIComponent(r.headers.get("X-Rigger-Project"));
+          var name = fileName("understanding", project);
+          offerFile(file, "the project's understanding", UNDERSTANDING_HOLDS, name);
+        });
+      })
+      .catch(function (err) {
+        if (mine !== SAVING.asked) return;
+        saySaving(["The file could not be made: " + err.message], "Close");
+      });
   }
 
   // `lines` are said, each on its own, with nothing to accept, over the button `leave`, which ends the
@@ -1519,31 +1530,32 @@ __CONSOLE_VIEWS__    <aside class="dock" id="dock" aria-label="What needs you no
     document.getElementById("saveCancel").textContent = leave;
   }
 
-  // Tell the owner of `file`, just made of the run asked about, which they may now accept.
-  function offerFile(file) {
+  // Tell the owner of `file`, just made of `of`, that it holds what `holds` says. They may now accept
+  // it under `name`.
+  function offerFile(file, of, holds, name) {
     saySaving(
       [
-        "The file of the run " + SAVING.run + " is " + (file.size / 1e6).toFixed(1) + " MB.",
-        COPY_HOLDS,
+        "The file of " + of + " is " + (file.size / 1e6).toFixed(1) + " MB.",
+        holds,
         "Know that " + UNCHECKED + ", and that the words of every record are saved" +
           " as recorded, with nothing masked. Those words can hold paths on this machine.",
       ],
       "Cancel"
     );
     SAVING.file = file;
-    SAVING.name = fileName(SAVING.run, Date.now());
+    SAVING.name = name;
     document.getElementById("saveAccept").hidden = false;
   }
 
-  // The name of the file of the run `id` made at `ms` after the epoch: the run, with a hyphen where it
-  // has what a file name cannot, and the day it is for the reader.
-  function fileName(id, ms) {
-    var at = new Date(ms);
+  // The name of the file of the `kind` of thing named `of`, made now: it, with a hyphen where it has
+  // what a file name cannot, and the day it is for the reader.
+  function fileName(kind, of) {
+    var at = new Date(Date.now());
     var day = [at.getFullYear(), at.getMonth() + 1, at.getDate()].map(function (part) {
       return String(part).padStart(2, "0");
     });
-    var run = id.replace(/[\\/:*?"<>|\u0000-\u001f\u007f]+/g, "-");
-    return "rigger-run-" + run + "-" + day.join("-") + ".html";
+    var safe = of.replace(/[\\/:*?"<>|\u0000-\u001f\u007f]+/g, "-");
+    return "rigger-" + kind + "-" + safe + "-" + day.join("-") + ".html";
   }
 
   function wireSaving() {
@@ -1583,12 +1595,17 @@ __CONSOLE_VIEWS__    <aside class="dock" id="dock" aria-label="What needs you no
     // cursor readout the way an ambient core cursor could.
     var args = STATE.live ? {} : { position: STATE.cursor };
     var commands = callOp("palette_commands", args).commands || [];
-    // A saved copy has no moments to go to.
+    // A saved copy has no moments to go to, and one of a run no understanding to save.
     PALETTE.commands = commands
       .filter(function (cmd) {
         return !COPY || cmd.kind === "view";
       })
-      .concat({ kind: "save", label: "Save the open run" });
+      .concat(
+        { kind: "save", label: "Save the open run" },
+        COPY && !IS_UNDERSTANDING
+          ? []
+          : { kind: "save", id: "understanding", label: "Save the project's understanding" }
+      );
     input.value = "";
     filterPalette("");
     overlay.hidden = false;

@@ -164,8 +164,9 @@ fn page_elements(page: &str) -> Value {
 /// code in `askedPart` with its `url`, each for the records of one part in `askedPartRecords` with its
 /// `url`, each for the code as groups in `askedGroups` with its `url`, each
 /// for the line about the whole system in `askedSystem`, each for the project's memory in
-/// `askedMemory` with its `url` and each for the records of one id in `askedRecord` with its `url`,
-/// until the driver answers it. A wait set
+/// `askedMemory` with its `url`, each for the records of one id in `askedRecord` with its `url` and each
+/// for the file of the project's understanding in `askedUnderstanding` with its `url`, until the
+/// driver answers it, with the `headers` it first put on it, under their names in lower case. A wait set
 /// with `setTimeout` stands in `__waits` until the driver runs it, by itself or with every other by
 /// `elapse`. An address set on `location`, or by a click on a link, is told as a browser tells it, and
 /// one written through `history` is not.
@@ -261,10 +262,11 @@ const SNAPSHOT = { events: [{ position: 1 }, { position: 5 }], head: 5 };
 let snapshotRefused = null;
 const asked = [], askedOwed = [], askedAgents = [], askedFleet = [], askedRun = [], askedWorkflow = [];
 const askedWords = [], askedPart = [], askedGroups = [], askedSystem = [], askedMemory = [];
-const askedPartRecords = [], askedRecord = [], fetched = [];
+const askedPartRecords = [], askedRecord = [], askedUnderstanding = [], fetched = [];
 const atob = function(text){ return process.mainModule.require("buffer").Buffer.from(text, "base64").toString("latin1"); };
 const fetch = function(url){ fetched.push(url); return new Promise(function(resolve, reject){
   const answer = function(ok, body, status){ resolve({ ok: ok, status: status || (ok ? 200 : 500),
+    headers: { get: function(name){ return (answer.headers || {})[name.toLowerCase()] ?? null; } },
     json: function(){ return Promise.resolve(body); }, arrayBuffer: function(){ return Promise.resolve(body); },
     blob: function(){ return Promise.resolve(body); },
     text: function(){ return Promise.resolve(String(body)); } }); };
@@ -272,6 +274,7 @@ const fetch = function(url){ fetched.push(url); return new Promise(function(reso
   answer.lost = function(why){ reject(new TypeError(why)); };
   if (url === "/api/console/runs") asked.push(answer);
   else if (url === "/api/console/owed") askedOwed.push(answer);
+  else if (url === "/api/console/understanding/file") askedUnderstanding.push(answer);
   else if (url === "/api/console/agents") askedAgents.push(answer);
   else if (url === "/api/instances") askedFleet.push(answer);
   else if (/^\/api\/console\/run[?/]/.test(url)) askedRun.push(answer);
@@ -361,13 +364,14 @@ pub fn over_its_own_core(drive: &str) -> String {
 /// `drive` with `open`, which opens the palette, `type`, which types a text into it, `press`, which
 /// presses a key there, `ask`, which lets the pause in typing pass, and `shown`, what the palette
 /// lists: each entry a person can choose as its own texts, the highlighted one after a `>`, and each
-/// other line as its text. The core offers two commands, and the page `SAVE` after them.
+/// other line as its text. The core offers two commands, and the served page `SAVE` and then
+/// `SAVE_WHOLE` after them.
 pub fn over_the_palette(drive: &str) -> String {
     format!(
         r##"
         CORE.palette_commands = function(){{ return {{ commands: [
           {{ kind: "view", id: "plan", label: "Plan" }}, {{ kind: "agent", id: "u-1/implementer#0", label: "u-1/implementer#0" }}] }}; }};
-        const PLAN = ["Plan", "view"], AGENT = ["u-1/implementer#0", "agent"], SAVE = ["Save the open run", "save"], NONE = "No matching command";
+        const PLAN = ["Plan", "view"], AGENT = ["u-1/implementer#0", "agent"], SAVE = ["Save the open run", "save"], SAVE_WHOLE = ["Save the project's understanding", "save"], NONE = "No matching command";
         const LOOKING = "Looking for the parts of the code these words name";
         const input = document.getElementById("paletteInput"), overlay = document.getElementById("paletteOverlay");
         const open = function(){{ key("k", {{ ctrlKey: true }}); }};

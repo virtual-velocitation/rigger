@@ -3994,6 +3994,9 @@ pub struct Response {
     /// What the graph reads behind a graph view describe, one per open, which the response states
     /// in its [`GRAPH_LABEL_HEADER`] and [`GRAPH_ERROR_HEADER`] for the page's header to show.
     pub graph_labels: Vec<GraphLabel>,
+    /// The project the response says it is of, in its `X-Rigger-Project` header as
+    /// [`header_encode`] writes it: the file of a project's understanding alone says it.
+    pub project: Option<String>,
 }
 
 impl Response {
@@ -4004,6 +4007,7 @@ impl Response {
             content_type,
             body,
             graph_labels: Vec::new(),
+            project: None,
         }
     }
     /// A rendered text body of `content_type` ([`HTML_CONTENT_TYPE`] for a page,
@@ -4048,6 +4052,12 @@ impl Response {
     /// This response, stating what the graph reads behind it describe.
     fn labelled(mut self, labels: impl IntoIterator<Item = GraphLabel>) -> Self {
         self.graph_labels.extend(labels);
+        self
+    }
+
+    /// This response, stating in its [`PROJECT_HEADER`] that it is of `project`.
+    fn of_project(mut self, project: &str) -> Self {
+        self.project = Some(header_encode(project));
         self
     }
 
@@ -4096,7 +4106,7 @@ impl Response {
     fn write_to(&self, w: &mut impl Write) -> io::Result<()> {
         let header = format!(
             "HTTP/1.1 {} {}\r\nContent-Type: {}\r\nContent-Length: {}\r\n\
-             {}: {}\r\n{}Cache-Control: no-store\r\nConnection: close\r\n\r\n",
+             {}: {}\r\n{}{}Cache-Control: no-store\r\nConnection: close\r\n\r\n",
             self.status,
             self.reason(),
             self.content_type,
@@ -4104,6 +4114,9 @@ impl Response {
             DASH_HEADER,
             env!("CARGO_PKG_VERSION"),
             self.graph_label_lines(),
+            (self.project.as_deref())
+                .map(|name| format!("{PROJECT_HEADER}: {name}\r\n"))
+                .unwrap_or_default(),
         );
         w.write_all(header.as_bytes())?;
         w.write_all(&self.body)?;
@@ -4153,6 +4166,10 @@ pub const GRAPH_LABEL_HEADER: &str = "X-Rigger-Graph-Label";
 /// The response header stating why a graph view holds no graph: the reason its store could not be
 /// opened or read, percent-encoded.
 pub const GRAPH_ERROR_HEADER: &str = "X-Rigger-Graph-Error";
+
+/// The response header of the file of a project's understanding (spec 306) naming that project, which
+/// the page names the file for, percent-encoded.
+const PROJECT_HEADER: &str = "X-Rigger-Project";
 
 /// `text` as one header value: every byte outside printable ASCII, and `%` itself, as `%XX`, which
 /// the page reads back with `decodeURIComponent`.
@@ -5134,7 +5151,7 @@ where
                 );
                 let file = made.map_or_else(
                     |refused| refused,
-                    |file| Response::rendered(200, HTML_CONTENT_TYPE, file),
+                    |file| Response::rendered(200, HTML_CONTENT_TYPE, file).of_project(&project),
                 );
                 if let Err(e) = file.write_to(&mut stream) {
                     whole_line::on_stderr(|err| report_error(err, "connection", &e));
