@@ -28,19 +28,18 @@ use runscope::{superseded_edge_boundary, superseded_graph_nodes};
 /// [`reset_modes`]'s existing refusal exactly as before this menu existed, so that refusal and
 /// its tests are untouched.
 ///
-/// PRECHECKS FIRST, and exactly what they promise. The flags are parsed, and the scratch root,
-/// registry and instant the modes read are resolved once ([`ResetEnv`], fail-closed) BEFORE the
-/// first prune runs when a selected mode reads them ([`ResetModes::reads_env`]), so a composed
+/// PRECHECKS FIRST, and exactly what they promise. The flags are parsed, `--runs` given with
+/// `--derived` on a server-backed record is refused ([`derived_backend_refusal`]), and the scratch
+/// root, registry and instant the modes read are resolved once ([`ResetEnv`], fail-closed) BEFORE
+/// the first prune runs when a selected mode reads them ([`ResetModes::reads_env`]), so a composed
 /// invocation never starts work an environment it cannot resolve would stop. A mode that reads none
 /// of that environment (`--scratch-orphans`, and `--derived --force-live`, whose override skips the
 /// live-writer guard entirely) never resolves it, so selected without a mode that reads it, it is
-/// never failed by what it does not read. The `--derived` backend refusal is the one precheck that
-/// follows its sibling modes, by design: it is settled inside `--derived`'s own block, after
-/// `--runs`, `--build-cache` and `--scratch-orphans` have run, because a sibling mode with no
-/// backend dependency of its own is never dropped by it (spec 77, criterion 4) - so `reset --runs
-/// --derived` on a server-backed project prunes the graph, reports it, and then refuses the
-/// compaction. Each mode's own prune is atomic (one transaction over one file), and the modes run
-/// in order: if a prune fails on a genuine IO or lock fault after an earlier one committed, the
+/// never failed by what it does not read. Without `--runs`, the `--derived` backend refusal is
+/// settled inside `--derived`'s own block, after `--build-cache` and `--scratch-orphans` have run,
+/// because a sibling mode with no backend dependency of its own is never dropped by it (spec 77,
+/// criterion 4). Each mode's own prune is atomic (one transaction over one file), and the modes
+/// run in order: if a prune fails on a genuine IO or lock fault after an earlier one committed, the
 /// earlier prune HAS happened and is reported on stdout above the error. `--runs` also removes
 /// files besides pruning its graph (what a session's keeper left running, a rebuild's stale pruned
 /// copy, a relaunched driver's output, an item its done run landed with its tree, and an empty
@@ -72,6 +71,11 @@ pub(crate) fn cmd_reset(args: &[String]) -> Res {
         true => IfMoved::Refuse,
         false => IfMoved::Say,
     })?;
+    // `--runs` prunes on any backend, so beside a `--derived` this record cannot take, the whole
+    // reset is refused before anything changes.
+    if modes.runs && modes.derived && !selection.is_sqlite() {
+        return Err(derived_backend_refusal().into());
+    }
     // Resolved here, before the identity migration and the first prune, when a selected mode
     // reads it; every reading mode below then takes this one resolution.
     let mut env = None;
@@ -114,20 +118,10 @@ pub(crate) fn cmd_reset(args: &[String]) -> Res {
         // Decided up front, before deleting: deleting rows and reclaiming the file are mechanics
         // of the embedded log, not interface operations, so `--derived` names the backend it needs
         // rather than quietly doing nothing on one the delete does not run on.
-        // Checked HERE (inside this mode's own block), not as an early top-level return
-        // before `--runs`/`--build-cache` even run - both those modes complete regardless
-        // of what `--derived` decides, matching the SAME "each mode sheds only its own
-        // accumulation, and an earlier prune's completion is reported before a later
-        // refusal" honesty the live-writer guard just below already commits to.
+        // With `--runs` it was refused above. Checked HERE otherwise, so `--build-cache` and
+        // `--scratch-orphans` complete whatever `--derived` decides.
         if !selection.is_sqlite() {
-            return Err(format!(
-                "reset --derived: the delete removes rows of the event log and vacuums the \
-                 file, which is a mechanic of the embedded {RIGGER_DIR}/events.db store; this \
-                 project is configured for the server-backed store, where the delete does not \
-                 run. Re-run it against a project on the sqlite backend. Refusing rather than \
-                 reporting a delete that did not happen."
-            )
-            .into());
+            return Err(derived_backend_refusal().into());
         }
         // THE DELETE REFUSES LIVE WRITERS (spec 71, criterion 2): `--derived` leaves revision
         // gaps by design, and a writer built before this delete ran can reissue one of those
@@ -152,6 +146,17 @@ pub(crate) fn cmd_reset(args: &[String]) -> Res {
         }
     }
     Ok(())
+}
+
+/// What `--derived` says of a record the delete does not run on.
+fn derived_backend_refusal() -> String {
+    format!(
+        "reset --derived: the delete removes rows of the event log and vacuums the \
+         file, which is a mechanic of the embedded {RIGGER_DIR}/events.db store; this \
+         project is configured for the server-backed store, where the delete does not \
+         run. Re-run it against a project on the sqlite backend. Refusing rather than \
+         reporting a delete that did not happen."
+    )
 }
 
 /// What `rigger reset`'s modes and `rigger setup`'s new rebuild read from outside the store:
