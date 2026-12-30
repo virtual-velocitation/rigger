@@ -3,7 +3,7 @@
 //!
 //! The problem: a run is done only when every unit folds to `UnitIntegrated`, and only the
 //! conductor mints that event (`rigger emit` refuses it). A unit the operator lands by hand - its
-//! branch merged onto its run's item while no driver is alive - therefore never receives its terminal
+//! branch merged onto its run's item while no driver of its clone is alive - therefore never receives its terminal
 //! event, so `rigger status` reports the run as still working forever and every later verb treats
 //! it as the active run. `reset --runs` records the missing `UnitIntegrated` for exactly such a
 //! unit: its branch carries work of its own, that work is an ancestor of the run's item, every
@@ -11,15 +11,16 @@
 //! re-parks one answered only by its liveness fault, whatever its marker says; a dead run's
 //! hung spawn is named with its `rigger result` remedy), and nothing is driving the run - no
 //! `rigger run` holds the step lock, no in-flight spawn's liveness marker is younger than its
-//! wall-clock bound, and no DRIVER registration for the store is younger than the idle window (spec
-//! 101's liveness, the one both reset modes read). A courier's (`emit`, `result`, `progress`)
+//! wall-clock bound, and no DRIVER registration of this clone's for the store is younger than the idle
+//! window (spec 101's liveness; what another clone's driver holds back is
+//! `tests/named_record_periphery.rs`'s). A courier's (`emit`, `result`, `progress`)
 //! discovery refresh of the registry is not a driver's: the operator's own courier seconds before
 //! the reset never keeps a hand-landed unit open.
 //!
 //! After the close, the same reset reaps the project's items (spec 163). It deletes an item whose
-//! last run is done on the base that run recorded, together with its tree, but only when nothing
-//! drives a run and the store's owning root is its repository's main checkout. It keeps every
-//! other item and names each one. Where it judges, it then names each `rigger-item-` directory
+//! last run is done on the base that run recorded, together with its tree, under whatever scratch
+//! root that run kept it (spec 224), but only when nothing drives a run and the store's owning
+//! root is its repository's main checkout. It keeps every other item and names each one. Where it judges, it then names each `rigger-item-` directory
 //! under the scratch root that no item names (spec 169), removing an empty one git lists no tree
 //! at and leaving every other.
 //!
@@ -32,7 +33,7 @@ use crate::common;
 use common::cli::{
     clone_at, configure_workdir, hold_step_lock, init_event_log, liveness_fault_body, plant_marker,
     read_run_events, real_result_body, rigger_file, run_rigger_envs, run_rigger_ok,
-    seed_on_the_run, seed_run_events, stamps, this_host, with_run_store,
+    run_rigger_without, seed_on_the_run, seed_run_events, stamps, this_host, with_run_store,
 };
 use common::fixtures::{
     closed_unit_line, git_answer, git_ok, git_ok_with_identity, git_out, item_deleted_line,
@@ -1043,6 +1044,34 @@ fn reset_runs_deletes_an_item_its_done_run_landed_and_keeps_every_other() {
             "{row}: the close records nothing"
         );
     }
+}
+
+/// A RESET FINDS AN ITEM'S TREE WHERE ITS RUN KEPT IT (spec 224): given a landed item whose tree is
+/// under the scratch root its run was started with, when `rigger reset --runs` runs from a shell
+/// that names no scratch root, then the item goes with that tree.
+#[test]
+fn reset_runs_from_a_shell_naming_no_scratch_root_deletes_a_landed_item_with_its_tree() {
+    let dir = temp_git_project_with_commit();
+    let root = dir.path();
+    git_ok(root, &["checkout", "-q", "-b", "rigger-run"]);
+    init_event_log(root);
+    let runs_root = tempfile::tempdir().unwrap();
+    let landed = ItemRun {
+        base: "rigger-run",
+        done: true,
+    };
+    stand_up_item(root, runs_root.path().to_str().unwrap(), landed);
+    let tip = git_out(root, &["rev-parse", ITEM]);
+
+    let (out, err, ok) = run_rigger_without(root, &["reset", "--runs"], &["RIGGER_TMPDIR"]);
+
+    assert!(ok, "rigger reset --runs must exit 0; stderr:\n{err}");
+    let trees_left = std::fs::read_dir(runs_root.path()).unwrap().count();
+    assert_eq!(
+        (reap_lines(&out), item_and_tree(root), trees_left),
+        (vec![item_deleted_line(ITEM, &tip)], (false, false), 0),
+        "stdout:\n{out}"
+    );
 }
 
 /// THE ITEM OF A LIVE RUN STAYS (spec 215): given this clone's run of [`ITEM_SPEC`] and a run of another

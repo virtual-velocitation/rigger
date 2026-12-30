@@ -66,8 +66,8 @@ fn started_run(start: rigger::run::RunStarted, landed: Option<&str>) -> Vec<Even
 /// `tip` is landed on the run's item `item`, before whatever it adds about the fold.
 pub fn closed_unit_line(unit: &str, tip: &str, item: &str) -> String {
     format!(
-        "reset --runs: closed unit {unit:?} of run r1: no driver is alive and its branch tip {tip} \
-         is landed on {item}, so its UnitIntegrated is recorded (by operator)"
+        "reset --runs: closed unit {unit:?} of run r1: no driver of this clone is alive and its \
+         branch tip {tip} is landed on {item}, so its UnitIntegrated is recorded (by operator)"
     )
 }
 

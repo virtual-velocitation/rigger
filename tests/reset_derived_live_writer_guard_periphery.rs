@@ -1236,8 +1236,8 @@ fn the_help_and_the_rendered_skills_state_that_the_guard_reads_liveness() {
     );
     assert!(
         help.contains(
-            "When no driver is alive and every spawn of the run has ended on a real result, it \
-             also closes the units of this clone's own run whose branch work is landed on its run's \
+            "When no driver of this clone is alive and every spawn of the run has ended on a real \
+             result, it also closes the units of this clone's own run whose branch work is landed on its run's \
              item"
         ) && help.contains(
             "a dead run's hung spawn (answered only by its liveness fault) keeps them open \
@@ -1266,9 +1266,18 @@ fn the_help_and_the_rendered_skills_state_that_the_guard_reads_liveness() {
         rigger::spawn::ITEM_TREE_PREFIX
     );
     assert!(
-        help.contains(&format!("With no driver alive, it also {reap}")),
+        help.contains(&format!(
+            "With no driver of this clone alive, it also {reap}"
+        )),
         "the --runs help must state the reap and what it does with a directory no item names; \
          got {help:?}"
+    );
+    assert!(
+        help.contains(
+            "Another clone's driver on a shared local record holds back this move alone, and \
+             the reset names that clone."
+        ),
+        "the --runs help must state what another clone's driver holds back; got {help:?}"
     );
 
     let (out, err, ok) = run_rigger(root, &["docs"]);
@@ -1284,10 +1293,10 @@ fn the_help_and_the_rendered_skills_state_that_the_guard_reads_liveness() {
     let reset_store = skill("rigger-reset-store");
     assert!(
         reset_store.contains(
-            "When no driver is alive (no `rigger run` holds the lock, no \
+            "When no driver of this clone is alive (no `rigger run` holds the lock, no \
              in-flight spawn's liveness marker is younger than its wall-clock bound, no driver \
-             registration for the store has a heartbeat inside the idle window) and every spawn \
-             of the run has ended on a real result, it also closes the units of this clone's own \
+             registration of this clone's for the store has a heartbeat inside the idle window) \
+             and every spawn of the run has ended on a real result, it also closes the units of this clone's own \
              run"
         ) && reset_store.contains(
             "a dead run with a hung spawn stays open and the reset names it: record its real \
@@ -1300,7 +1309,7 @@ fn the_help_and_the_rendered_skills_state_that_the_guard_reads_liveness() {
     assert!(
         reset_store.contains(
             "Every `rigger run` registers as the run's driver, so a hand-landed unit closes \
-             once the last run's stamp is older than the idle window; a courier's (`emit`, `result`, `progress`) discovery refresh never counts as a driver"
+             once the stamp of this clone's last run is older than the idle window; a courier's (`emit`, `result`, `progress`) discovery refresh never counts as a driver"
         ),
         "the reset-store skill must state which registrations count as a driver; got \
          {reset_store:?}"
@@ -1313,11 +1322,15 @@ fn the_help_and_the_rendered_skills_state_that_the_guard_reads_liveness() {
         "the reset-store skill must state the branch the close reads and where a hand landing \
          merges; got {reset_store:?}"
     );
-    let reaps = format!("With no driver alive, `rigger reset --runs` also {reap}");
+    let reaps = format!(
+        "With no driver of this clone alive, `rigger reset --runs` also {reap} Another clone's \
+         driver on a shared local record holds back the episode move alone, and the reset \
+         names that clone."
+    );
     assert!(
         reset_store.contains(&reaps),
-        "the reset-store skill must state the reap and what it does with a directory no item \
-         names; got {reset_store:?}"
+        "the reset-store skill must state the reap, what it does with a directory no item names \
+         and what another clone's driver holds back; got {reset_store:?}"
     );
     assert!(
         !reset_store.contains("no spawn awaits a result"),
@@ -1346,8 +1359,8 @@ fn the_help_and_the_rendered_skills_state_that_the_guard_reads_liveness() {
     );
     assert!(
         using.contains(&reaps),
-        "the using-rigger skill must state the reap and what it does with a directory no item \
-         names; got {using:?}"
+        "the using-rigger skill must state the reap, what it does with a directory no item names \
+         and what another clone's driver holds back; got {using:?}"
     );
     assert!(
         !using.contains("not yet terminal"),

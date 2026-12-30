@@ -3154,6 +3154,21 @@ pub fn registered_branch_at(repo: &str, dir: &str) -> Result<Option<String>, Err
     Ok(branch)
 }
 
+/// Each worktree git lists in a directory named `name`, whatever directory that lies in and
+/// whether or not it is still there: its path, as git lists it, and the branch, short form, it has
+/// checked out, `None` where its HEAD is detached. A list git refuses is the error, in git's words.
+pub fn registered_trees_named(
+    repo: &str,
+    name: &str,
+) -> Result<Vec<(String, Option<String>)>, Error> {
+    let out = git(repo, &["worktree", "list", "--porcelain"])?;
+    let named = |path: &str| std::path::Path::new(path).file_name() == Some(name.as_ref());
+    Ok(listed(&out)
+        .filter(|entry| named(entry.path))
+        .map(|entry| (entry.path.to_string(), entry.branch.map(str::to_string)))
+        .collect())
+}
+
 /// The branch, short form, of every entry `git worktree list --porcelain` gives for `repo`
 /// ([`listed`]): the repository's own checkout's, each linked tree's, and that of an entry git
 /// marks `locked` or `prunable`; a tree whose HEAD is detached adds none. Each is a ref a tree

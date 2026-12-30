@@ -11,6 +11,8 @@
 //! Beside it, that two clones never work under one scratch root: the second to start is refused,
 //! naming both, on whatever record each is (`rigger critique`'s refusal is in
 //! `tests/spec_critique_periphery.rs`), and so is a sweep of its caches from the other.
+//! And what `rigger reset --runs` cleans up in one clone while another's driver is alive on the
+//! record, and what of the record waits on that driver (spec 224).
 //!
 //! NOT OWNED HERE: the order the store selection reads its sources in (`tests/store_precedence.rs`),
 //! which rows a reset moves on a record two clones share (`tests/reset_two_clones_periphery.rs`),
@@ -20,8 +22,8 @@ use crate::common;
 
 use common::cli::{
     a_run_ended_mid_units, assert_selected_server, assert_stopped_at_the_grounder, clone_at,
-    declare_default, driver_record, emit_decision, exported_state, failure_line, init_event_log,
-    live_run_refusal_line, one_registration_reason, pin_identity, provenance_nodes,
+    declare_default, driver_record, emit_decision, exported_state, failure_line, idle_window_secs,
+    init_event_log, live_run_refusal_line, one_registration_reason, pin_identity, provenance_nodes,
     read_run_events, refusal_line, release_the_unit, rigger_file, run_on_arms_beside_with,
     run_payloads, run_rigger, run_rigger_envs, run_rigger_envs_ok, run_rigger_ok, run_starts,
     run_stream_identity, scratch_of_another_clone, scratch_store_fence, seed_derived_duplicates,
@@ -30,10 +32,12 @@ use common::cli::{
     REVIEWLESS_GIT_UNIT_WORKFLOW, SPAWN,
 };
 use common::fixtures::{
-    cleanup, commit_definitions, ev, git_ok, git_ok_with_identity, linked_worktree,
-    registry_entries, run_started, sorted_dir_names, stamped, temp_git_project_with_commit,
+    cleanup, closed_unit_line, commit_definitions, ev, git_ok, git_ok_with_identity, git_out,
+    item_deleted_line, item_tree, linked_worktree, physical, registry_entries, run_started,
+    sorted_dir_names, stamped, temp_git_project_with_commit,
 };
 use common::mcp::{peer_listing, peer_surfaces, McpSession};
+use rigger::registry;
 use rigger::retention::EPISODE_ARCHIVE;
 use rigger::worktree::SHARED_BUILD_CACHE_NAME;
 use serde_json::json;
@@ -156,6 +160,22 @@ fn landing(spec: &str) -> String {
 fn start_under(root: &Path, spec: &str, scratch: &Path) -> (String, String, bool) {
     let envs = [("RIGGER_TMPDIR", scratch.to_str().unwrap())];
     run_rigger_envs(root, &["run", spec], &envs)
+}
+
+/// The reason a reset gives for the driver of the clone at `root`, another than the one it runs in,
+/// registered on the record both name and heartbeating inside the idle window.
+fn another_clone_reason(root: &Path) -> String {
+    format!(
+        "a `rigger run` of another clone, {}, may be advancing its run on this record: its driver \
+         registration heartbeat within the last {}s",
+        clone_at(root).0,
+        idle_window_secs()
+    )
+}
+
+/// The line a reset gives when it moves no ended run's mechanics for `reasons`.
+fn nothing_moved(reasons: &str) -> String {
+    format!("reset --runs: moved no episode row, since a run is live: {reasons}")
 }
 
 /// The decision `id`, governing `src/<id>.rs`.
@@ -645,8 +665,8 @@ fn setup_builds_the_graph_of_a_clone_from_the_record_it_now_names() {
 /// record another clone writes, when `rigger setup` runs there while the clones a row names each have
 /// a driver registered live on that record, then another clone's alone does not hold it back: its
 /// graph holds that record's decision and none of its own old one's, and what would rewrite the
-/// record, the delete of the derived events it holds, waits for that driver, in setup and in both
-/// resets; and its own driver, the only one named, refuses it, the graph standing as it stood.
+/// record, the delete of the derived events it holds and the move of ended runs' mechanics, waits for
+/// that driver, in setup and in both resets, the move's line naming that clone; and its own driver, the only one named, refuses it, the graph standing as it stood.
 #[test]
 fn setup_joins_a_record_beside_another_clones_live_driver_and_waits_for_its_own() {
     const DRIVING: usize = 0;
@@ -688,10 +708,214 @@ fn setup_joins_a_record_beside_another_clones_live_driver_and_waits_for_its_own(
             let (_, err, ok) = run_rigger_envs(joining, &["reset", "--derived"], &registry);
             assert!(!ok && err.contains(&live), "{err}");
             let out = run_rigger_envs_ok(joining, &["reset", "--runs"], &registry);
-            let kept = format!("reset --runs: moved no episode row, since a run is live: {live}");
+            let kept = nothing_moved(&another_clone_reason(two.roots()[DRIVING]));
             assert_eq!(out.lines().next(), Some(&*kept), "{out}");
         }
     }
+}
+
+/// The item of the resetting clone's run that landed, the second of [`SPECS`]'.
+const LANDED_ITEM: &str = "rigger/item/y";
+
+/// What a reset in the clone at `root` has to clean up: its ended run `r0`, whose mechanics are due,
+/// and then `r1`, whose unit was landed by hand on [`LANDED_ITEM`], the item on the base with its
+/// tree standing under `scratch`, both on `record`; with `beside`, the run `r2` of the clone there
+/// started among them, the newest on the record. Answers the tree and the tip the item stands at.
+fn a_unit_landed_by_hand(
+    root: &Path,
+    record: &Path,
+    scratch: &Path,
+    beside: Option<&Path>,
+) -> (PathBuf, String) {
+    let base = git_out(root, &["rev-parse", "--abbrev-ref", "HEAD"]);
+    git_ok(root, &["checkout", "-q", "-b", "rigger/u/u1"]);
+    git_ok_with_identity(root, &["commit", "-q", "--allow-empty", "-m", "the work"]);
+    git_ok(root, &["checkout", "-q", &base]);
+    git_ok(root, &["merge", "-q", "--ff-only", "rigger/u/u1"]);
+    git_ok(root, &["branch", LANDED_ITEM]);
+    let tree = item_tree(root, scratch, LANDED_ITEM);
+    let at_tree = tree.to_str().unwrap();
+    git_ok(root, &["worktree", "add", "-q", at_tree, LANDED_ITEM]);
+    let tip = git_out(root, &["rev-parse", LANDED_ITEM]);
+    let request = json!({"id": SPAWN, "unit": "a", "stage": "implement", "prompt": "go"});
+    let start = rigger::run::RunStarted {
+        run: "r1".to_string(),
+        spec: SPECS[1].to_string(),
+        base,
+        ..Default::default()
+    };
+    let unit = r#"{"id":"u1","branch":"rigger/u/u1"}"#;
+    let verdict = r#"{"gate":"test","unit":"a","pass":true}"#;
+    let rows = [
+        Some((root, "r0", run_started("r0", &[]))),
+        Some((root, "r0", ev("SpawnRequested", &request.to_string()))),
+        Some((root, "r0", ev("GateVerdict", verdict))),
+        Some((root, "r1", start.to_event().unwrap())),
+        beside.map(|other| (other, "r2", run_started("r2", &[]))),
+        Some((root, "r1", ev("UnitStarted", unit))),
+        beside.map(|other| (other, "r2", ev("UnitStarted", unit))),
+    ];
+    for (at, run, event) in rows.into_iter().flatten() {
+        let (clone, host) = (clone_at(at).0, this_host());
+        seed_on_the_run(record, stamped(event, [run, &clone, &host, "orchestrator"]));
+    }
+    (tree, tip)
+}
+
+/// WHAT A RESET WAITS FOR (spec 224): given two clones that name one record, the resetting one's last
+/// run landed, one unit of it by hand, its item on the base with its tree standing, and an ended run
+/// of its own before that whose mechanics are due, while the other's run is the newest on the record,
+/// when `rigger reset --runs` runs beside the live drivers a row names, then its own driver alone
+/// keeps the unit open and the item with its tree, and any driver keeps every run's mechanics on the
+/// record, the line naming the other clone where that one's driver is alive.
+#[test]
+fn a_reset_cleans_up_its_own_clone_beside_another_clones_driver_and_moves_no_runs_mechanics() {
+    const RESETTING: usize = 0;
+    const OTHER: usize = 1;
+    for drivers in [vec![OTHER], vec![RESETTING], vec![RESETTING, OTHER], vec![]] {
+        let two = Clones::naming_one_record();
+        let [root, other] = two.roots();
+        let (record, scratch) = (two.shared.path(), two.scratch[RESETTING].path());
+        init_event_log(record);
+        let (tree, tip) = a_unit_landed_by_hand(root, record, scratch, Some(other));
+        let state = tempfile::tempdir().unwrap();
+        for &at in &drivers {
+            let driver = registry::Instance {
+                project: "one-project".to_string(),
+                root: two.roots()[at].to_str().unwrap().to_string(),
+                store: registry::StoreIdentity::Local {
+                    path: physical(two.record()),
+                },
+                heartbeat_ms: registry::now_ms(),
+                writer: registry::Writer::Driver,
+            };
+            registry::write(&registry::instances_dir(state.path()), &driver).unwrap();
+        }
+        let envs = [
+            ("XDG_STATE_HOME", state.path().to_str().unwrap()),
+            ("RIGGER_TMPDIR", scratch.to_str().unwrap()),
+        ];
+
+        let out = run_rigger_envs_ok(root, &["reset", "--runs"], &envs);
+
+        let own_is_live = drivers.contains(&RESETTING);
+        let own = own_is_live.then(one_registration_reason);
+        let others = drivers.contains(&OTHER);
+        let reasons: Vec<String> = own
+            .iter()
+            .cloned()
+            .chain(others.then(|| another_clone_reason(other)))
+            .collect();
+        let archive = rigger_file(record, EPISODE_ARCHIVE);
+        let cleaned = match &own {
+            None => vec![
+                closed_unit_line("u1", &tip, LANDED_ITEM),
+                format!("reset --runs: {}", item_deleted_line(LANDED_ITEM, &tip)),
+            ],
+            Some(live) => vec![format!(
+                "reset --runs: judged no item, since a run is live: {live}"
+            )],
+        };
+        let moved = match reasons.is_empty() {
+            true => format!(
+                "reset --runs: moved 2 of 2 episode row(s) of ended runs to {}",
+                archive.display()
+            ),
+            false => nothing_moved(&reasons.join("; ")),
+        };
+        let expected: Vec<String> = cleaned.into_iter().chain([moved]).collect();
+        let said: Vec<&str> = out.lines().take(expected.len()).collect();
+        assert_eq!(said, expected, "drivers {drivers:?}; stdout:\n{out}");
+        let item = git_out(
+            root,
+            &["for-each-ref", &format!("refs/heads/{LANDED_ITEM}")],
+        );
+        assert_eq!(
+            (!item.is_empty(), tree.exists(), archive.exists()),
+            (own_is_live, own_is_live, drivers.is_empty()),
+            "drivers {drivers:?}: the item, its tree and the archive"
+        );
+        let mut rows = vec!["r0 RunStarted"];
+        if !drivers.is_empty() {
+            rows.extend(["r0 SpawnRequested", "r0 GateVerdict"]);
+        }
+        rows.extend(["r1 RunStarted", "r2 RunStarted"]);
+        rows.extend(["r1 UnitStarted", "r2 UnitStarted"]);
+        if !own_is_live {
+            rows.push("r1 UnitIntegrated");
+        }
+        let recorded: Vec<String> = read_run_events(record)
+            .iter()
+            .map(|e| format!("{} {}", e.meta["run_id"], e.type_))
+            .collect();
+        assert_eq!(recorded, rows, "drivers {drivers:?}: the record");
+    }
+}
+
+/// A RESET BESIDE A REAL RUN OF ANOTHER CLONE (spec 224): given two clones that name one record, one
+/// whose own last run has a unit landed by hand, when `rigger reset --runs` runs there while the
+/// other's `rigger run` has its agent at work, known by what that driver itself registered, then the
+/// unit is closed and the item goes with its tree, no run's mechanics move, the line naming the other
+/// clone alone, and the other's run goes on to land its unit.
+#[test]
+fn a_reset_beside_another_clones_running_driver_names_it_and_cleans_up_its_own_clone() {
+    let two = Clones::naming_one_record();
+    let [root, other] = two.roots();
+    let record = two.shared.path();
+    write_the_specs(other, &landing(SPECS[0]));
+    init_event_log(record);
+    let (tree, tip) = a_unit_landed_by_hand(root, record, two.scratch[0].path(), None);
+    let state = tempfile::tempdir().unwrap();
+    let registry = ("XDG_STATE_HOME", state.path().to_str().unwrap());
+    let scratch = two.scratch[0].path().to_str().unwrap();
+    let envs = [registry, ("RIGGER_TMPDIR", scratch)];
+    let mut said = None;
+
+    let (out, err, ok, _fake) = run_on_arms_beside_with(
+        other,
+        &["run", SPECS[0]],
+        &[registry],
+        two.scratch[1].path(),
+        HOLDING_WORKER_ARM,
+        |fake| {
+            if said.is_none() && unit_started(fake).exists() {
+                said = Some(run_rigger_envs_ok(root, &["reset", "--runs"], &envs));
+                release_the_unit(fake);
+            }
+        },
+    );
+
+    let said = said.expect("the other clone's agent was at work");
+    let expected = [
+        closed_unit_line("u1", &tip, LANDED_ITEM),
+        format!("reset --runs: {}", item_deleted_line(LANDED_ITEM, &tip)),
+        nothing_moved(&another_clone_reason(other)),
+    ];
+    let lines: Vec<&str> = said.lines().take(expected.len()).collect();
+    assert_eq!(lines, expected, "stdout:\n{said}");
+    let item = git_out(
+        root,
+        &["for-each-ref", &format!("refs/heads/{LANDED_ITEM}")],
+    );
+    let archive = rigger_file(record, EPISODE_ARCHIVE);
+    assert_eq!(
+        (!item.is_empty(), tree.exists(), archive.exists()),
+        (false, false, false),
+        "the item, its tree and the archive"
+    );
+    assert!(ok, "the other run lands; stderr:\n{err}\nstdout:\n{out}");
+    let other_clone = clone_at(other).0;
+    let landed: Vec<String> = read_run_events(record)
+        .into_iter()
+        .filter(|e| e.type_ == "UnitIntegrated")
+        .map(|e| e.meta["clone"].clone())
+        .collect();
+    let closed = clone_at(root).0;
+    assert_eq!(
+        landed,
+        [closed, other_clone],
+        "each unit, once, by its own clone"
+    );
 }
 
 /// A JOIN WHILE ANOTHER CLONE'S AGENT IS AT WORK: given a clone's `rigger run` with its agent at work on

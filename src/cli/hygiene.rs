@@ -10,10 +10,12 @@ use runscope::{superseded_edge_boundary, superseded_graph_nodes};
 /// is handed off before any mode below is read. Each mode sheds a DIFFERENT pile, so they name
 /// themselves explicitly and compose in one invocation.
 ///
-///   - `--runs` (spec 21, unit 2) prunes the CONTEXT GRAPH, and with no driver alive first moves
-///     the ended runs' episodes from the EVENT LOG to the archive beside it (spec 143) and
+///   - `--runs` (spec 21, unit 2) prunes the CONTEXT GRAPH. First, with no driver of this clone
+///     alive, it closes the units of the clone's own run landed by hand and
 ///     deletes every item whose last run is done on the base that run recorded, with its clean,
-///     unheld tree, naming each item it keeps and why (spec 163); it also judges each
+///     unheld tree, naming each item it keeps and why (spec 163), and with no driver of any clone on
+///     the record alive it moves the ended runs' episodes from the EVENT LOG to the archive beside
+///     it (spec 143), naming each other clone it waits on (spec 224); the reap also judges each
 ///     `rigger-item-` directory under the scratch root that no item names, removing one at which
 ///     git lists no tree of this repository and that holds no `.git`, no file and no process,
 ///     and naming each other with what this repository's git reports there, leaving it for the
@@ -28,19 +30,18 @@ use runscope::{superseded_edge_boundary, superseded_graph_nodes};
 /// [`reset_modes`]'s existing refusal exactly as before this menu existed, so that refusal and
 /// its tests are untouched.
 ///
-/// PRECHECKS FIRST, and exactly what they promise. The flags are parsed, and the scratch root,
-/// registry and instant the modes read are resolved once ([`ResetEnv`], fail-closed) BEFORE the
-/// first prune runs when a selected mode reads them ([`ResetModes::reads_env`]), so a composed
+/// PRECHECKS FIRST, and exactly what they promise. The flags are parsed, `--runs` given with
+/// `--derived` on a server-backed record is refused ([`derived_backend_refusal`]), and the scratch
+/// root, registry and instant the modes read are resolved once ([`ResetEnv`], fail-closed) BEFORE
+/// the first prune runs when a selected mode reads them ([`ResetModes::reads_env`]), so a composed
 /// invocation never starts work an environment it cannot resolve would stop. A mode that reads none
 /// of that environment (`--scratch-orphans`, and `--derived --force-live`, whose override skips the
 /// live-writer guard entirely) never resolves it, so selected without a mode that reads it, it is
-/// never failed by what it does not read. The `--derived` backend refusal is the one precheck that
-/// follows its sibling modes, by design: it is settled inside `--derived`'s own block, after
-/// `--runs`, `--build-cache` and `--scratch-orphans` have run, because a sibling mode with no
-/// backend dependency of its own is never dropped by it (spec 77, criterion 4) - so `reset --runs
-/// --derived` on a server-backed project prunes the graph, reports it, and then refuses the
-/// compaction. Each mode's own prune is atomic (one transaction over one file), and the modes run
-/// in order: if a prune fails on a genuine IO or lock fault after an earlier one committed, the
+/// never failed by what it does not read. Without `--runs`, the `--derived` backend refusal is
+/// settled inside `--derived`'s own block, after `--build-cache` and `--scratch-orphans` have run,
+/// because a sibling mode with no backend dependency of its own is never dropped by it (spec 77,
+/// criterion 4). Each mode's own prune is atomic (one transaction over one file), and the modes
+/// run in order: if a prune fails on a genuine IO or lock fault after an earlier one committed, the
 /// earlier prune HAS happened and is reported on stdout above the error. `--runs` also removes
 /// files besides pruning its graph (what a session's keeper left running, a rebuild's stale pruned
 /// copy, a relaunched driver's output, an item its done run landed with its tree, and an empty
@@ -72,6 +73,11 @@ pub(crate) fn cmd_reset(args: &[String]) -> Res {
         true => IfMoved::Refuse,
         false => IfMoved::Say,
     })?;
+    // `--runs` prunes on any backend, so beside a `--derived` this record cannot take, the whole
+    // reset is refused before anything changes.
+    if modes.runs && modes.derived && !selection.is_sqlite() {
+        return Err(derived_backend_refusal().into());
+    }
     // Resolved here, before the identity migration and the first prune, when a selected mode
     // reads it; every reading mode below then takes this one resolution.
     let mut env = None;
@@ -114,20 +120,10 @@ pub(crate) fn cmd_reset(args: &[String]) -> Res {
         // Decided up front, before deleting: deleting rows and reclaiming the file are mechanics
         // of the embedded log, not interface operations, so `--derived` names the backend it needs
         // rather than quietly doing nothing on one the delete does not run on.
-        // Checked HERE (inside this mode's own block), not as an early top-level return
-        // before `--runs`/`--build-cache` even run - both those modes complete regardless
-        // of what `--derived` decides, matching the SAME "each mode sheds only its own
-        // accumulation, and an earlier prune's completion is reported before a later
-        // refusal" honesty the live-writer guard just below already commits to.
+        // With `--runs` it was refused above. Checked HERE otherwise, so `--build-cache` and
+        // `--scratch-orphans` complete whatever `--derived` decides.
         if !selection.is_sqlite() {
-            return Err(format!(
-                "reset --derived: the delete removes rows of the event log and vacuums the \
-                 file, which is a mechanic of the embedded {RIGGER_DIR}/events.db store; this \
-                 project is configured for the server-backed store, where the delete does not \
-                 run. Re-run it against a project on the sqlite backend. Refusing rather than \
-                 reporting a delete that did not happen."
-            )
-            .into());
+            return Err(derived_backend_refusal().into());
         }
         // THE DELETE REFUSES LIVE WRITERS (spec 71, criterion 2): `--derived` leaves revision
         // gaps by design, and a writer built before this delete ran can reissue one of those
@@ -152,6 +148,17 @@ pub(crate) fn cmd_reset(args: &[String]) -> Res {
         }
     }
     Ok(())
+}
+
+/// What `--derived` says of a record the delete does not run on.
+fn derived_backend_refusal() -> String {
+    format!(
+        "reset --derived: the delete removes rows of the event log and vacuums the \
+         file, which is a mechanic of the embedded {RIGGER_DIR}/events.db store; this \
+         project is configured for the server-backed store, where the delete does not \
+         run. Re-run it against a project on the sqlite backend. Refusing rather than \
+         reporting a delete that did not happen."
+    )
 }
 
 /// What `rigger reset`'s modes and `rigger setup`'s new rebuild read from outside the store:
@@ -681,7 +688,7 @@ fn reclamation_lines(
 ///   - `driver_registrations`: entries in the machine-global instance registry (spec 50) for THIS
 ///     project's exact store, of the clones the caller asks after ([`DriversOf`]), whose DRIVER
 ///     heartbeat is younger than
-///     [`rigger::registry::DEFAULT_IDLE_MS`] ([`live_driver_registrations`]): a `rigger run`
+///     [`rigger::registry::DEFAULT_IDLE_MS`] ([`driving_clones`]): a `rigger run`
 ///     (which holds `step.lock` too) elsewhere on this machine. A courier's discovery refresh is
 ///     not one.
 ///
@@ -800,11 +807,15 @@ fn refuse_derived_reset_if_live(
     })
 }
 
-/// Whose driver registrations a live-writer probe counts, where several clones share a record.
-#[derive(Clone, Copy, PartialEq, Eq)]
+/// Whose driver registrations a caller asks after ([`driving_clones`]), where several clones share a
+/// record.
+#[derive(Clone, Copy)]
 pub(super) enum DriversOf {
-    /// This clone's alone: what the caller writes is this clone's own, as its `graph.db` is.
+    /// This clone's alone: what the caller writes is this clone's own, as its `graph.db`, its items
+    /// and the units of its own run are.
     ThisClone,
+    /// Every clone's but this one's: whose runs the record waits on once this clone is idle.
+    OtherClones,
     /// Every clone's: what the caller deletes from, rewrites or moves is the record itself.
     EveryClone,
 }
@@ -861,8 +872,9 @@ pub(super) fn refuse_if_live(
 
 /// The three facts [`live_writer_reasons`] composes, gathered once so every consumer reads the
 /// same liveness: the refusals of `reset --derived` ([`refuse_derived_reset_if_live`]) and of
-/// `rigger setup` and `reset --onto` ([`refuse_if_live`]), and `reset --runs`'s dead-driver test, which both its close
-/// ([`close_landed_units`]) and its episode move ([`episode_move_refusal`]) pass on.
+/// `rigger setup` and `reset --onto` ([`refuse_if_live`]), and `reset --runs`'s dead-driver test, which its close
+/// ([`close_landed_units`]) and its reap ([`reap_project_items`]) pass on, and its episode move
+/// ([`episode_move_refusal`]) where no other clone's driver is alive either.
 struct LiveWriterFacts {
     step_lock_held: bool,
     live_spawns: Vec<rigger::liveness::LiveSpawn>,
@@ -878,15 +890,15 @@ impl LiveWriterFacts {
         )
     }
 
-    /// Every [`reasons`](Self::reasons) entry in one clause, joined by `; `: what the line of an
-    /// episode move held back by a driver names.
+    /// Every [`reasons`](Self::reasons) entry in one clause, joined by `; `: what the line of a
+    /// reap held back by a driver names.
     fn joined_reasons(&self) -> String {
         self.reasons().join("; ")
     }
 
     /// Nothing is driving the run: none of the facts that show a driver at work holds - the one
     /// definition [`refuse_if_live`] passes on and `reset --runs` closes
-    /// ([`close_landed_units`]) and moves episodes ([`episode_move_refusal`]) by. A non-terminal
+    /// ([`close_landed_units`]) and reaps ([`reap_project_items`]) by. A non-terminal
     /// unit, a spawn with no marker, or a spawn whose marker has outlived its bound (whether it
     /// has no result or only its liveness fault) is not a driver - it is exactly what a dead
     /// driver leaves behind.
@@ -962,55 +974,52 @@ fn live_writer_facts(
         std::time::UNIX_EPOCH + std::time::Duration::from_millis(env.now_ms),
     )?;
 
-    let driver_registrations = env
-        .registry_dir
-        .as_deref()
-        .map(|dir| {
-            let owner = loc.owner();
-            let expected = registry_store_identity(selection, loc, &owner);
-            let under = (drivers == DriversOf::ThisClone).then_some(owner.as_path());
-            live_driver_registrations(dir, &expected, under, env.now_ms)
-        })
-        .unwrap_or(0);
-
     Ok(LiveWriterProbe {
         facts: LiveWriterFacts {
             step_lock_held: step_lock.is_none(),
             live_spawns,
-            driver_registrations,
+            driver_registrations: driving_clones(loc, selection, env, drivers).len(),
         },
         step_lock,
     })
 }
 
-/// How many entries in the machine-global registry at `dir` record a live DRIVER of the store
-/// `expected` as of `now_ms` ([`rigger::registry::Instance::driver_live`]), of the clone at
-/// `under` alone where one is given: clones that share a record register the same store, each under
-/// its own root. A courier's discovery
+/// The root of each entry in `env`'s machine-global registry that records a live DRIVER of the store
+/// `selection` selects at `loc`, as of `env`'s one instant
+/// ([`rigger::registry::Instance::driver_live`]), of the clones `drivers` asks after: clones that
+/// share a record register the same store, each under its own root. Each root is as the filesystem
+/// resolves it, in path order; with no registry there is none. A courier's discovery
 /// re-stamp (`emit`, `result`, `progress`) is not one: it drives nothing, and counting it would
 /// read an operator's own courier, seconds before a reset, as the live driver that keeps the
 /// reset from closing a hand-landed unit. A courier entry still counts while it carries a fresh
 /// driver stamp, so a live driver's own agent never hides that driver.
-fn live_driver_registrations(
-    dir: &Path,
-    expected: &rigger::registry::StoreIdentity,
-    under: Option<&Path>,
-    now_ms: u64,
-) -> usize {
-    let under = under.map(canonical_or_spelled);
+fn driving_clones(
+    loc: &StoreLocation,
+    selection: &StoreSelection,
+    env: &ResetEnv,
+    drivers: DriversOf,
+) -> Vec<PathBuf> {
+    let Some(dir) = env.registry_dir.as_deref() else {
+        return Vec::new();
+    };
+    let expected = registry_store_identity(selection, loc, &loc.owner());
+    let this = canonical_or_spelled(&loc.owner());
+    let idle_ms = rigger::registry::DEFAULT_IDLE_MS;
     // `read_live_no_prune`, not `read_live`: this probe must never delete a foreign project's
     // registry entry as a side effect of checking THIS store for live writers (spec 62
     // criterion 5 round 4 - see `read_live_no_prune`'s doc).
-    rigger::registry::read_live_no_prune(dir, now_ms, rigger::registry::DEFAULT_IDLE_MS)
+    let mut roots: Vec<PathBuf> = rigger::registry::read_live_no_prune(dir, env.now_ms, idle_ms)
         .into_iter()
-        .filter(|inst| {
-            inst.store == *expected
-                && inst.driver_live(now_ms, rigger::registry::DEFAULT_IDLE_MS)
-                && under
-                    .as_ref()
-                    .is_none_or(|root| canonical_or_spelled(Path::new(&inst.root)) == *root)
+        .filter(|inst| inst.store == expected && inst.driver_live(env.now_ms, idle_ms))
+        .map(|inst| canonical_or_spelled(Path::new(&inst.root)))
+        .filter(|root| match drivers {
+            DriversOf::ThisClone => *root == this,
+            DriversOf::OtherClones => *root != this,
+            DriversOf::EveryClone => true,
         })
-        .count()
+        .collect();
+    roots.sort();
+    roots
 }
 
 /// `rigger reset --runs` (spec 21, unit 2) - drop the decisions and findings of every
@@ -1019,16 +1028,21 @@ fn live_driver_registrations(
 /// without deleting the whole store: this prune DELETES NO EVENT - only the graph the grounder
 /// reads is pruned (there is no way to shed the noise today short of wiping `graph.db` wholesale).
 ///
+/// WHAT WAITS ON WHOM (spec 224): what is this clone's own - its run's hand-landed units, its items
+/// and their trees - waits on this clone's drivers and spawns alone; the episode move rewrites the
+/// record every clone on it shares, so it waits on every clone's driver.
+///
 /// THE EPISODE MOVE (spec 143), before the prune and while the probe's step lock is held: with no
-/// driver alive and an embedded log, every episodic row of the runs that ended
+/// driver of any clone alive and an embedded log, every episodic row of the runs that ended
 /// ([`runscope::live::ended_rows`]: all but the newest of each clone that still stands, by the run
 /// each row names) moves to the archive beside the log and the log's file gives back the space they held
 /// ([`move_episodes`]); every lesson, decision and finding, and every row of a live run, whichever
-/// clone started it, stay in the log. A live run, or a server-backed log, moves nothing and
-/// says why ([`episode_move_refusal`]), and the prune goes on either way.
+/// clone started it, stay in the log. A driver alive, or a server-backed log, moves nothing and
+/// says why, naming each other clone whose driver is alive ([`episode_move_refusal`]), and the prune
+/// goes on either way.
 ///
 /// THE REAP (spec 163), after the close and before the move, under the same lock: with no driver
-/// alive, it deletes an item whose last run is done on the base that run recorded, with its clean,
+/// of this clone alive, it deletes an item whose last run is done on the base that run recorded, with its clean,
 /// unheld tree and any file git ignores in it, and names each item it keeps and why; it also
 /// judges each `rigger-item-` directory under the scratch root that no item names, removing one
 /// at which git lists no tree of this repository and that holds no `.git`, no file and no
@@ -1089,9 +1103,9 @@ fn reset_runs(loc: &StoreLocation, selection: &StoreSelection, env: &ResetEnv) -
 
         let graph = open_graph(loc, &loc.identity()?, selection, "reset --runs")?;
         // The probe's step lock is held until the close, the reap and the episode move return, so
-        // no `rigger run` starts against a run this reset is closing, an item it is deleting or a
-        // log it is moving rows of; the graph prune below takes no part in it.
-        let probe = live_writer_facts(loc, selection, env, &events, DriversOf::EveryClone)?;
+        // no `rigger run` of this clone starts against a run this reset is closing, an item it is
+        // deleting or a log it is moving rows of; the graph prune below takes no part in it.
+        let probe = live_writer_facts(loc, selection, env, &events, DriversOf::ThisClone)?;
         // A driver holding the step lock may be the relaunched one still writing its output.
         if !probe.facts.step_lock_held && relaunch::forget_driver_output(&loc.dir)? {
             println!(
@@ -1101,7 +1115,8 @@ fn reset_runs(loc: &StoreLocation, selection: &StoreSelection, env: &ResetEnv) -
         }
         close_landed_units(loc, store, &graph, &events, &probe.facts)?;
         reap_project_items(loc, store, env, &probe.facts)?;
-        let moved = match episode_move_refusal(selection, &probe.facts) {
+        let others = driving_clones(loc, selection, env, DriversOf::OtherClones);
+        let moved = match episode_move_refusal(selection, &probe.facts, &others) {
             Some(refusal) => vec![refusal],
             None => match runscope::live::ended_rows(&events, clone_is_gone) {
                 Some(ended) => move_episodes(loc, &ended)?,
@@ -1139,19 +1154,33 @@ fn reset_runs(loc: &StoreLocation, selection: &StoreSelection, env: &ResetEnv) -
 }
 
 /// Why `reset --runs` moves no episode row, or `None` when it may: a server-backed log keeps its
-/// episodes, since the move removes rows of the embedded store's file, and with that store a run
-/// some fact of [`LiveWriterFacts`] shows live keeps them, named by each fact that holds.
-fn episode_move_refusal(selection: &StoreSelection, facts: &LiveWriterFacts) -> Option<String> {
+/// episodes, since the move removes rows of the embedded store's file, and with that store a run of
+/// this clone that some fact of [`LiveWriterFacts`] shows live keeps them, named by each fact that
+/// holds, and so does the driver of each of the `others`, the clones it names by their roots.
+fn episode_move_refusal(
+    selection: &StoreSelection,
+    facts: &LiveWriterFacts,
+    others: &[PathBuf],
+) -> Option<String> {
     if let StoreSelection::Server(_) = selection {
         return Some(format!(
             "reset --runs: the episode move removes rows of the event log, a mechanic of the \
              embedded {RIGGER_DIR}/events.db store, so this server-backed log keeps its episodes"
         ));
     }
-    (!facts.driver_dead()).then(|| {
+    let mut reasons = facts.reasons();
+    reasons.extend(others.iter().map(|clone| {
+        format!(
+            "a `rigger run` of another clone, {}, may be advancing its run on this record: its \
+             driver registration heartbeat within the last {}s",
+            clone.display(),
+            rigger::registry::DEFAULT_IDLE_MS / 1000,
+        )
+    }));
+    (!reasons.is_empty()).then(|| {
         format!(
             "reset --runs: moved no episode row, since a run is live: {}",
-            facts.joined_reasons()
+            reasons.join("; ")
         )
     })
 }
@@ -1207,8 +1236,8 @@ pub(crate) fn pruned_line(stats: &PruneStats) -> String {
 }
 
 /// Close the hand-landed units of this clone's own run ([`runscope::live::own_records`]), whichever run
-/// is the newest on the record: when nothing drives the run
-/// ([`LiveWriterFacts::driver_dead`]) and every spawn of the run has ended on a real result
+/// is the newest on the record and whichever other clone's driver is alive on it: when nothing
+/// drives this clone's run ([`LiveWriterFacts::driver_dead`]) and every spawn of the run has ended on a real result
 /// ([`rigger::liveness::unended_spawns`], the one authority the run teardown reads too), record
 /// the `UnitIntegrated` the conductor never minted for every unit whose branch work is landed on
 /// its run's item ([`conductor::current_run_item`], read by
@@ -1216,7 +1245,7 @@ pub(crate) fn pruned_line(stats: &PruneStats) -> String {
 /// otherwise stays "working" forever, because only the conductor mints that event and `rigger
 /// emit` refuses it. Appends only - no event is deleted or rewritten - and a live run is never
 /// touched. The reap [`reset_runs`] runs next re-reads the stream, so a unit this closes counts
-/// toward its run reading done there, and with no driver alive deletes an item whose last run is
+/// toward its run reading done there, and with no driver of this clone alive deletes an item whose last run is
 /// done on the base that run recorded, with its clean, unheld tree and any file git ignores in it,
 /// naming each item it keeps and why; it also judges each `rigger-item-` directory under the
 /// scratch root that no item names, removing one at which git lists no tree of this repository
@@ -1278,8 +1307,8 @@ fn close_landed_units(
     let lost = fold_loss_clause(&done.fold);
     for (unit, tip) in &landed {
         println!(
-            "reset --runs: closed unit {unit:?} of run {run_id}: no driver is alive and its \
-             branch tip {tip} is landed on {item}, so its UnitIntegrated is recorded \
+            "reset --runs: closed unit {unit:?} of run {run_id}: no driver of this clone is alive \
+             and its branch tip {tip} is landed on {item}, so its UnitIntegrated is recorded \
              (by operator){lost}"
         );
     }
@@ -1302,13 +1331,14 @@ fn landed_units(
 /// `reset --runs`' reap of this project's items ([`reap_items`]), printing each line as `reset
 /// --runs: <line>`. Its repository is the one the store's owning root lies in: with none it does
 /// nothing, since no item can exist, and git's refusal to read it is one line. It judges nothing
-/// while `facts` show a run live, nor where the owning root, its git top-level and the main
+/// while `facts` show this clone's run live, nor where the owning root, its git top-level and the main
 /// checkout are not one path (a store below its repository's top, or in a linked worktree), and
 /// then says one line why when an item exists. Otherwise it re-reads the whole run stream from
 /// `store`, so a unit [`close_landed_units`] just closed counts, and reaps over the main checkout
-/// and the scratch root its runs write under ([`marker_root`] of the top-level); only there, with
-/// or without an item, is a `rigger-item-` directory no item names judged (spec 169). The items are
-/// this clone's repository's, so the records of another clone's runs are left out of what judges them
+/// and the scratch root this process resolves ([`marker_root`] of the top-level); only there, with
+/// or without an item, is a `rigger-item-` directory no item names judged (spec 169), while an
+/// item's tree is found under whatever root its run kept it (spec 224). The items are this clone's
+/// repository's, so the records of another clone's runs are left out of what judges them
 /// ([`runscope::stamp::is_from`], spec 215).
 fn reap_project_items(
     loc: &StoreLocation,
@@ -1361,23 +1391,25 @@ fn reap_project_items(
 
 /// THE REAP (spec 163): every item branch of `desk`, the main checkout, in name order, is deleted
 /// when its last run is done on the base that run recorded ([`item_landed`], over `events`, this
-/// clone's runs' part of the run stream), with its tree under `scratch` when git has the item
-/// checked out there, clean and held by no process ([`rigger::worktree::remove_clean_worktree_at`]). Its last step
-/// judges each `rigger-item-` directory under `scratch` that none of those items names
-/// ([`name_unnamed_item_dirs`], spec 169). `say` takes git's words alone when the items cannot
-/// be read, and nothing is judged then; every other line names an item, a `rigger-item-`
-/// directory no item names or the path in one that a read or a removal failed on, the scratch
+/// clone's runs' part of the run stream), with its tree, under `scratch` or any other root its run
+/// kept it (spec 224), when that is clean and held by no process
+/// ([`rigger::worktree::remove_clean_worktree_at`]). Its last step judges each `rigger-item-`
+/// directory under `scratch` that no item it kept names ([`name_unnamed_item_dirs`], spec 169), so
+/// a leftover at the name of an item just deleted is judged too. `say` takes git's words alone when
+/// the items cannot be read, and nothing is judged then; every other line names an item, a
+/// `rigger-item-` directory no item names or the path in one that a read or a removal failed on, the scratch
 /// root a walk failed on, an entry whose type could not be read, or the desk whose worktree list
 /// git refused, and what was done or why. With no item the reap names only the unnamed
 /// directories. It deletes no unit branch, makes no tree, reaps no process, forces nothing and
 /// writes no event.
 fn reap_items(desk: &str, scratch: &str, events: &[Event], mut say: impl FnMut(String)) {
-    let items = match rigger::worktree::item_branches(desk) {
+    let mut items = match rigger::worktree::item_branches(desk) {
         Ok(items) => items,
         Err(e) => return say(e.to_string()),
     };
-    for item in &items {
-        say(match reap_item(desk, scratch, events, item) {
+    items.retain(|item| {
+        let reaped = reap_item(desk, scratch, events, item);
+        say(match &reaped {
             Ok(tip) => format!(
                 "deleted the item {item} at {tip}; its tree, if it had one, went with any file \
                  git ignores in it; git branch {item} {tip} restores it until git prunes the \
@@ -1386,39 +1418,47 @@ fn reap_items(desk: &str, scratch: &str, events: &[Event], mut say: impl FnMut(S
             ),
             Err(why) => format!("kept the item {item}: {why}"),
         });
-    }
+        reaped.is_err()
+    });
     name_unnamed_item_dirs(desk, scratch, &items, say);
 }
 
-/// One item of [`reap_items`]: its judged tip once its tree, if git has it checked out at
-/// `<scratch>/<item_tree_name>`, and its branch are gone, or why it is kept.
+/// One item of [`reap_items`]: its judged tip once its tree and its branch are gone, or why it is
+/// kept. Its tree is the one git lists with the item checked out in a directory named
+/// [`item_tree_name`](rigger::spawn::item_tree_name), under whatever scratch root its run was
+/// started with; a tree of any other name on the item is a person's and is never touched, git then
+/// refusing the branch. With no such tree, anything at that name under `scratch`, or where git
+/// lists a tree of that name off the item, keeps the item.
 fn reap_item(desk: &str, scratch: &str, events: &[Event], item: &str) -> Result<String, String> {
     let tip = item_landed(desk, item, events)?;
-    let tree = format!("{scratch}/{}", rigger::spawn::item_tree_name(desk, item));
+    let name = rigger::spawn::item_tree_name(desk, item);
     let words = |e: rigger::worktree::Error| e.to_string();
-    match rigger::worktree::registered_branch_at(desk, &tree).map_err(words)? {
-        Some(branch) if branch == item => {
-            let held = rigger::worktree::remove_clean_worktree_at(desk, &tree).map_err(words)?;
-            if !held.is_empty() {
-                return Err(held
-                    .iter()
-                    .map(|&pid| {
-                        let command = rigger::os_process::command(pid);
-                        format!("its tree {tree} is held by process {pid} ({command})")
-                    })
-                    .collect::<Vec<_>>()
-                    .join(", "));
-            }
+    let trees = rigger::worktree::registered_trees_named(desk, &name).map_err(words)?;
+    let on_item = trees.iter().find(|(_, on)| on.as_deref() == Some(item));
+    if let Some((tree, _)) = on_item {
+        let held = rigger::worktree::remove_clean_worktree_at(desk, tree).map_err(words)?;
+        if !held.is_empty() {
+            return Err(held
+                .iter()
+                .map(|&pid| {
+                    let command = rigger::os_process::command(pid);
+                    format!("its tree {tree} is held by process {pid} ({command})")
+                })
+                .collect::<Vec<_>>()
+                .join(", "));
         }
-        _ if std::fs::symlink_metadata(&tree).is_ok() => {
+    } else {
+        let there = std::iter::once(format!("{scratch}/{name}"))
+            .chain(trees.into_iter().map(|(tree, _)| tree))
+            .find(|tree| std::fs::symlink_metadata(tree).is_ok());
+        if let Some(tree) = there {
             return Err(format!(
                 "{tree} is there but git has not the item checked out there; git -C {desk} \
                  worktree remove {tree} removes it, refusing in git's words one holding \
                  uncommitted work, and where git answers '{tree}' is not a working tree, rm -r \
                  {tree} removes it once nothing in it is wanted"
-            ))
+            ));
         }
-        _ => {}
     }
     rigger::worktree::delete_branch_at(desk, item, &tip).map_err(words)?;
     Ok(tip)
@@ -1426,7 +1466,7 @@ fn reap_item(desk: &str, scratch: &str, events: &[Event], item: &str) -> Result<
 
 /// THE UNNAMED DIRECTORIES (spec 169), [`reap_items`]' last step: each directory directly under
 /// `scratch` whose name starts with [`ITEM_TREE_PREFIX`](rigger::spawn::ITEM_TREE_PREFIX) and
-/// that none of `items`, the items the reap listed for `desk`, names
+/// that none of `items`, the items of `desk` the reap kept, names
 /// ([`item_tree_name`](rigger::spawn::item_tree_name)) is judged, in name order, and `say` takes
 /// one line for it. A link, a file, a directory an item names and any other name are passed
 /// over.
@@ -2138,7 +2178,8 @@ mod tests {
     /// Spec 143, IN RESET --RUNS: the episode move is refused by a whole line naming why - a
     /// server-backed log first, whatever its liveness, then a live run with every reason it is
     /// live joined by `; ` - and is let through, `None`, exactly when the log is the embedded one
-    /// and nothing drives the run.
+    /// and nothing drives a run on it, each other clone whose driver is alive named after this
+    /// clone's own reasons.
     #[test]
     fn episode_move_refusal_names_each_reason() {
         const SERVER: &str = "reset --runs: the episode move removes rows of the event log, a \
@@ -2160,47 +2201,79 @@ mod tests {
         let registration = live_writer_reasons(false, &[], 1).remove(0);
         let spawn =
             live_writer_reasons(false, &[live_spawn("a/implementer#0", 12, 300)], 0).remove(0);
+        let other = |clone: &str| {
+            format!(
+                "a `rigger run` of another clone, {clone}, may be advancing its run on this \
+                 record: its driver registration heartbeat within the last 900s"
+            )
+        };
         let cases = [
             (
                 "server, quiet",
                 &server,
                 facts(false, &[], 0),
+                vec![],
                 Some(SERVER.to_string()),
             ),
             (
                 "server, live",
                 &server,
                 facts(true, &[], 1),
+                vec!["/work/b"],
                 Some(SERVER.to_string()),
             ),
             (
                 "sqlite, step lock",
                 &sqlite,
                 facts(true, &[], 0),
+                vec![],
                 live(STEP_LOCK_REASON),
             ),
             (
                 "sqlite, live spawn",
                 &sqlite,
                 facts(false, &["a/implementer#0"], 0),
+                vec![],
                 live(&spawn),
             ),
             (
                 "sqlite, registration",
                 &sqlite,
                 facts(false, &[], 1),
+                vec![],
                 live(&registration),
             ),
             (
                 "sqlite, lock and registration",
                 &sqlite,
                 facts(true, &[], 1),
+                vec![],
                 live(&format!("{STEP_LOCK_REASON}; {registration}")),
             ),
-            ("sqlite, quiet", &sqlite, facts(false, &[], 0), None),
+            (
+                "sqlite, another clone's driver",
+                &sqlite,
+                facts(false, &[], 0),
+                vec!["/work/b"],
+                live(&other("/work/b")),
+            ),
+            (
+                "sqlite, lock and two other clones' drivers",
+                &sqlite,
+                facts(true, &[], 0),
+                vec!["/work/b", "/work/c"],
+                live(&format!(
+                    "{STEP_LOCK_REASON}; {}; {}",
+                    other("/work/b"),
+                    other("/work/c")
+                )),
+            ),
+            ("sqlite, quiet", &sqlite, facts(false, &[], 0), vec![], None),
         ];
-        for (case, selection, facts, expected) in cases {
-            assert_eq!(episode_move_refusal(selection, &facts), expected, "{case}");
+        for (case, selection, facts, others, expected) in cases {
+            let others: Vec<PathBuf> = others.into_iter().map(PathBuf::from).collect();
+            let refusal = episode_move_refusal(selection, &facts, &others);
+            assert_eq!(refusal, expected, "{case}");
         }
     }
 
@@ -2308,14 +2381,23 @@ mod tests {
     ) -> LiveWriterFacts {
         let root = "/home/dev/proj";
         let (state, _entry) = seed_registry("proj", root, heartbeat_ms, writer);
-        let dir = rigger::registry::instances_dir(state.path());
-        let root = Path::new(root);
-        let loc = StoreLocation::at(root.join(RIGGER_DIR));
-        let store = registry_store_identity(&StoreSelection::Sqlite, &loc, root);
+        let loc = StoreLocation::at(Path::new(root).join(RIGGER_DIR));
+        let env = registry_env(rigger::registry::instances_dir(state.path()), now_ms);
+        let every = DriversOf::EveryClone;
         LiveWriterFacts {
             step_lock_held: false,
             live_spawns: Vec::new(),
-            driver_registrations: live_driver_registrations(&dir, &store, None, now_ms),
+            driver_registrations: driving_clones(&loc, &StoreSelection::Sqlite, &env, every).len(),
+        }
+    }
+
+    /// The [`ResetEnv`] that reads the registry at `dir` as of `now_ms`, and names no scratch root.
+    fn registry_env(dir: PathBuf, now_ms: u64) -> ResetEnv {
+        ResetEnv {
+            workdir: String::new(),
+            scratch_root: String::new(),
+            registry_dir: Some(dir),
+            now_ms,
         }
     }
 
@@ -2368,16 +2450,16 @@ mod tests {
         );
     }
 
-    /// Given a record two clones name, a driver of each registered live on it, a probe of every
-    /// clone's counts both, and one of a single clone's counts the one under its root, however that
-    /// is spelled, and none for a clone with no driver.
+    /// Given a record two clones name, a driver of each registered live on it, one asked after every
+    /// clone's drivers names both, one asked after its own names the one under its root, however that
+    /// is spelled, and none for a clone with no driver, and one asked after the others' names the
+    /// rest, in the order of their paths.
     #[test]
-    fn a_probe_counts_the_drivers_of_the_clones_it_asks_after() {
+    fn the_clones_driving_a_record_are_those_the_caller_asks_after() {
         let dir = tempfile::tempdir().unwrap();
         let [one, other, idle] = ["one", "other", "idle"].map(|name| dir.path().join(name));
-        let store = rigger::registry::StoreIdentity::Local {
-            path: "/shared/events.db".to_string(),
-        };
+        let conn = StoreSelection::Server("esdb://shared:2113?tls=false".to_string());
+        let store = store_identity(&conn, String::new());
         let registry = dir.path().join("registry");
         for root in [&one, &other] {
             std::fs::create_dir(root).unwrap();
@@ -2390,16 +2472,27 @@ mod tests {
             };
             rigger::registry::write(&registry, &driver).unwrap();
         }
+        let env = registry_env(registry, 1_500);
         let spelled_apart = other.join("..").join("one");
-        for (under, counted) in [
-            (None, 2),
-            (Some(&one), 1),
-            (Some(&spelled_apart), 1),
-            (Some(&idle), 0),
+        let [at_one, at_other] = [&one, &other].map(|root| root.canonicalize().unwrap());
+        let both = vec![at_one.clone(), at_other.clone()];
+        for (from, own, others) in [
+            (&one, vec![at_one.clone()], vec![at_other.clone()]),
+            (&spelled_apart, vec![at_one.clone()], vec![at_other]),
+            (&other, vec![both[1].clone()], vec![at_one]),
+            (&idle, vec![], both.clone()),
         ] {
-            let under = under.map(PathBuf::as_path);
-            let found = live_driver_registrations(&registry, &store, under, 1_500);
-            assert_eq!(found, counted, "under {under:?}");
+            let loc = StoreLocation::at(from.join(RIGGER_DIR));
+            let driving = |of| driving_clones(&loc, &conn, &env, of);
+            assert_eq!(
+                [
+                    driving(DriversOf::EveryClone),
+                    driving(DriversOf::ThisClone),
+                    driving(DriversOf::OtherClones),
+                ],
+                [both.clone(), own, others],
+                "from {from:?}"
+            );
         }
     }
 
@@ -2777,14 +2870,16 @@ mod tests {
     /// THE REAP (spec 163): an item is deleted, with its clean, unheld tree, only when its run
     /// reads done on its base; each other arm keeps it, saying why in one line - git's words
     /// re-asked where git refused - and leaves its tree, its branch and any process holding the
-    /// tree as they were. Its last step names the unnamed directories (spec 169): with no item
+    /// tree as they were. The item's tree is found under whatever root its run kept it (spec 224), so
+    /// each arm that has one answers the same under another scratch root as under the one the reap
+    /// is handed. Its last step names the unnamed directories (spec 169): with no item
     /// it removes an empty `rigger-item-` directory, named, and where the items cannot be read
     /// it says git's words alone and the directory stays.
     #[test]
     fn reap_items_deletes_a_landed_item_with_its_tree_and_keeps_every_other_saying_why() {
         use crate::test_support::{
-            git_answer, git_ok, item_deleted_line, item_kept_line, item_run,
-            unnamed_dir_removed_line, waiting_shell, OwnedChild,
+            git_answer, git_ok, item_deleted_line, item_kept_line, item_run, unnamed_dir_kept_line,
+            unnamed_dir_removed_line, waiting_shell, OwnedChild, GIT_LISTS_NO_TREE,
         };
         #[derive(Clone, Copy, PartialEq)]
         enum Case {
@@ -2794,43 +2889,95 @@ mod tests {
             RegistryUnreadable,
             TreeHeld,
             TreeDirty,
+            TreeLocked,
+            TreeGone,
+            LeftoverAtTheName,
             PlainDirAtTheName,
             OtherBranchAtTheName,
+            OtherBranchTreeGone,
             BranchHeldElsewhere,
             LandedWithItsTree,
             LandedWithNoTree,
         }
+        /// The scratch root a row's item tree is under.
+        #[derive(Clone, Copy, PartialEq)]
+        enum Root {
+            /// The one the reap is handed.
+            Handed,
+            /// Another, the one the item's run was started with.
+            Another,
+        }
+        use Root::{Another, Handed};
         let rows = [
-            ("a desk holding no repository", Case::NoRepository),
-            ("a repository with no item", Case::NoItem),
-            ("an item no run names", Case::NoRunNamesIt),
+            ("a desk holding no repository", Case::NoRepository, Handed),
+            ("a repository with no item", Case::NoItem, Handed),
+            ("an item no run names", Case::NoRunNamesIt, Handed),
+            ("a tree a process holds", Case::TreeHeld, Handed),
+            ("a tree a process holds", Case::TreeHeld, Another),
+            ("a tree with an untracked file", Case::TreeDirty, Handed),
+            ("a tree with an untracked file", Case::TreeDirty, Another),
+            ("a locked tree", Case::TreeLocked, Handed),
+            ("a locked tree", Case::TreeLocked, Another),
+            ("a tree gone from disk", Case::TreeGone, Handed),
+            ("a tree gone from disk", Case::TreeGone, Another),
             (
-                "a worktree registry git cannot read",
-                Case::RegistryUnreadable,
-            ),
-            ("a landed item whose tree a process holds", Case::TreeHeld),
-            (
-                "a landed item whose tree holds an untracked file",
-                Case::TreeDirty,
+                "a tree, and a leftover at its name under the root the reap is handed",
+                Case::LeftoverAtTheName,
+                Another,
             ),
             (
                 "a plain directory at the item's tree name",
                 Case::PlainDirAtTheName,
+                Handed,
             ),
             (
                 "another branch's tree at the item's tree name",
                 Case::OtherBranchAtTheName,
+                Handed,
             ),
             (
-                "a landed item a tree elsewhere has checked out",
-                Case::BranchHeldElsewhere,
+                "another branch's tree at the item's tree name",
+                Case::OtherBranchAtTheName,
+                Another,
             ),
-            ("a landed item with its tree", Case::LandedWithItsTree),
-            ("a landed item with no tree", Case::LandedWithNoTree),
+            (
+                "another branch's tree at the item's tree name, gone from disk",
+                Case::OtherBranchTreeGone,
+                Another,
+            ),
+            (
+                "a landed item a tree of another name has checked out",
+                Case::BranchHeldElsewhere,
+                Handed,
+            ),
+            (
+                "a landed item with its tree",
+                Case::LandedWithItsTree,
+                Handed,
+            ),
+            (
+                "a landed item with its tree",
+                Case::LandedWithItsTree,
+                Another,
+            ),
+            ("a landed item with no tree", Case::LandedWithNoTree, Handed),
+            (
+                "a worktree registry git cannot read",
+                Case::RegistryUnreadable,
+                Handed,
+            ),
         ];
         let item = "rigger/item/x";
-        for (row, case) in rows {
-            let (_repo, repo_desk, _scratch, root, tree, tip) = item_repo();
+        for (row, case, under) in rows {
+            let (_repo, repo_desk, _scratch, root, handed_tree, tip) = item_repo();
+            let another = tempfile::tempdir().unwrap();
+            let (row, tree) = match under {
+                Handed => (row.to_string(), handed_tree.clone()),
+                Another => (
+                    format!("{row}, under another scratch root"),
+                    handed_tree.replace(&root, &crate::test_support::physical(another.path())),
+                ),
+            };
             let plain = tempfile::tempdir().unwrap();
             let desk = match case {
                 Case::NoRepository => plain.path().to_str().unwrap().to_string(),
@@ -2841,9 +2988,16 @@ mod tests {
                 _ => "specs/x.md",
             };
             let events = item_run("r1", spec, "main", true);
-            // An empty directory with the item-tree prefix that no item names.
-            let unnamed = format!("{root}/rigger-item-unnamed");
-            if matches!(case, Case::NoRepository | Case::NoItem) {
+            // A directory with the item-tree prefix that no item names, empty but where it is the
+            // leftover at the name of an item the reap deletes.
+            let unnamed = match case {
+                Case::LeftoverAtTheName => handed_tree,
+                _ => format!("{root}/rigger-item-unnamed"),
+            };
+            if matches!(
+                case,
+                Case::NoRepository | Case::NoItem | Case::LeftoverAtTheName
+            ) {
                 std::fs::create_dir(&unnamed).unwrap();
             }
             let mut child = None;
@@ -2854,11 +3008,16 @@ mod tests {
                 Case::RegistryUnreadable => {
                     git_ok(&desk, &["config", "worktree.guessRemote", "garbage"]);
                 }
-                Case::TreeHeld | Case::TreeDirty | Case::LandedWithItsTree => {
+                Case::TreeHeld
+                | Case::TreeDirty
+                | Case::TreeLocked
+                | Case::TreeGone
+                | Case::LeftoverAtTheName
+                | Case::LandedWithItsTree => {
                     git_ok(&desk, &["worktree", "add", "-q", &tree, item]);
                 }
                 Case::PlainDirAtTheName => std::fs::create_dir(&tree).unwrap(),
-                Case::OtherBranchAtTheName => {
+                Case::OtherBranchAtTheName | Case::OtherBranchTreeGone => {
                     git_ok(&desk, &["worktree", "add", "-q", "-b", "other", &tree]);
                 }
                 Case::BranchHeldElsewhere => {
@@ -2880,6 +3039,15 @@ mod tests {
                         "{row}: the child holds the tree"
                     );
                     child = Some(held);
+                }
+                Case::TreeLocked => {
+                    git_ok(&desk, &["worktree", "lock", &tree]);
+                }
+                Case::TreeGone | Case::OtherBranchTreeGone => {
+                    std::fs::remove_dir_all(&tree).unwrap()
+                }
+                Case::LeftoverAtTheName => {
+                    std::fs::write(format!("{unnamed}/left.txt"), "left\n").unwrap()
                 }
                 _ => {}
             }
@@ -2929,7 +3097,7 @@ mod tests {
                 ),
                 Case::RegistryUnreadable => (
                     kept(
-                        rigger::worktree::registered_branch_at(&desk, &tree)
+                        rigger::worktree::checked_out_branches(&desk)
                             .unwrap_err()
                             .to_string(),
                     ),
@@ -2949,7 +3117,7 @@ mod tests {
                     Some(true),
                     false,
                 ),
-                Case::TreeDirty => (
+                Case::TreeDirty | Case::TreeLocked => (
                     kept(
                         rigger::worktree::remove_clean_worktree_at(&desk, &tree)
                             .unwrap_err()
@@ -2974,7 +3142,20 @@ mod tests {
                     None,
                     false,
                 ),
-                Case::LandedWithItsTree | Case::LandedWithNoTree => (
+                Case::LeftoverAtTheName => (
+                    vec![
+                        item_deleted_line(item, &tip),
+                        unnamed_dir_kept_line(&unnamed, GIT_LISTS_NO_TREE),
+                    ],
+                    false,
+                    false,
+                    None,
+                    true,
+                ),
+                Case::LandedWithItsTree
+                | Case::LandedWithNoTree
+                | Case::TreeGone
+                | Case::OtherBranchTreeGone => (
                     vec![item_deleted_line(item, &tip)],
                     false,
                     false,
