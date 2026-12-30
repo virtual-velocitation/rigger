@@ -742,11 +742,27 @@ pub fn superseded(supersedes: &str) -> Option<&str> {
 
 /// The field a payload parse error's `path` names: `None` at the payload's root, which
 /// `serde_path_to_error` prints as `.`. The one reading the fold's shape judge
-/// (`check_fold_payload`) and the obligation step's shape check
-/// ([`crate::obligations::refuse_emit`]) each word their refusal around.
+/// (`check_fold_payload`) and [`object_of`] each word their refusal around.
 pub fn path_field(path: &serde_path_to_error::Path) -> Option<String> {
     let field = path.to_string();
     (field != ".").then_some(field)
+}
+
+/// `value`, what a record carries under a key of its own, as a `T`: the one shape check the emit
+/// guard's steps for an obligation and an account share, its error naming the field it met when it
+/// met one. It holds `value` to a JSON object before it builds `T`, whose derived parse would also
+/// read an array by position.
+pub(crate) fn object_of<T: serde::de::DeserializeOwned>(
+    value: serde_json::Value,
+) -> Result<T, String> {
+    let object: serde_json::Map<String, serde_json::Value> =
+        serde_json::from_value(value).map_err(|e| e.to_string())?;
+    serde_path_to_error::deserialize(serde_json::Value::Object(object)).map_err(
+        |e| match path_field(e.path()) {
+            None => e.inner().to_string(),
+            Some(field) => format!("`{field}`: {}", e.inner()),
+        },
+    )
 }
 
 // Event type discriminators carried in Event.type_.

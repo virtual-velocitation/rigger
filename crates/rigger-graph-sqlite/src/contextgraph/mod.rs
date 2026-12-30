@@ -176,6 +176,8 @@ pub fn check_fold_payload(type_: &str, data: &[u8]) -> Result<(), String> {
 /// fold, then a lesson or finding naming no location ([`refuse_a_record_naming_no_location`]),
 /// then a decision carrying a message to other orchestrators or a choice to listen, whoever emits it
 /// ([`rigger_domain::messages::refuse_emit`]),
+/// then a decision whose `account` is malformed, blank or not its piece's writer's
+/// ([`rigger_domain::run::accounts::refuse_emit`]),
 /// then a decision whose `owed` is malformed or leaves a field empty, and a record a run's spawn
 /// wrote that writes the ledger of what is owed ([`rigger_domain::obligations::refuse_emit`]),
 /// then a question about a spec that lacks a part, rules something, takes the id of a decision,
@@ -207,6 +209,7 @@ pub fn check_emit(store: &dyn EventStore, stream: &str, event: &Event) -> Result
     check_fold_payload(&event.type_, &event.data).map_err(|e| format!("refusing to emit: {e}"))?;
     refuse_a_record_naming_no_location(event)?;
     rigger_domain::messages::refuse_emit(event)?;
+    run::accounts::refuse_emit(event)?;
     let stamped =
         seat(event).filter(|_| run::read::CARRY_OVER_TYPES.contains(&event.type_.as_str()));
     let read_run = || run::read::read_run(store, stream).map_err(|e| e.to_string());

@@ -1,4 +1,152 @@
-//! What a run says of itself (spec 218).
+//! What a run says of itself (spec 218): the account each piece's writer records of its change, in
+//! words a person who does not read code can follow. An account is a `DecisionMade` whose `summary`
+//! is those words and whose `account` says of what it is and what was asked and not done; no event
+//! type is added. This module declares the record's shape, the emit guard's step that refuses a
+//! malformed one or another's ([`refuse_emit`]), and the one read of each fact for a run: the
+//! account a hand-back carries ([`account_of`]), a piece's newest ([`of_piece`]), every piece's
+//! ([`pieces`]), and whether the run is from before this work ([`is_from_before`]), which reads
+//! "not recorded" for good. It is pure and compiles in the `core` lane, so the terminal and the
+//! console tell the same facts.
+
+use serde::Deserialize;
+
+use crate::contextgraph::object_of;
+use crate::eventstore::Event;
+use crate::prompt_surface::{
+    debug_escaped, fill, ACCOUNT_REFUSED_EMPTY, ACCOUNT_REFUSED_SHAPE, ACCOUNT_REFUSED_WRITER,
+};
+use crate::questions::{carried, payload, stamp};
+use crate::run::{graph_node_id, TYPE_RUN_STARTED};
+use crate::spawn::{is_builder, spawn_role, unit_of, META_SPEC_WINNER, ROLE_IMPLEMENTER};
+
+/// The metadata key every run's start carries since a run records its accounts
+/// ([`crate::run::RunStarted::to_event`]); its absence is what [`is_from_before`] reads.
+pub const META_ACCOUNTS: &str = "accounts";
+
+/// The key a `DecisionMade` that is an account carries it under.
+const ACCOUNT_KEY: &str = "account";
+
+/// A piece's account: the piece, what its change does and why, and what was asked and not done,
+/// empty where all of it was.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PieceAccount {
+    pub unit: String,
+    pub summary: String,
+    pub not_done: String,
+}
+
+/// What an `account` says it is of.
+#[derive(Deserialize)]
+#[serde(rename_all = "lowercase")]
+enum Of {
+    Piece,
+}
+
+/// The `account` a `DecisionMade` carries. Unknown keys are admitted and ignored.
+#[derive(Deserialize)]
+struct Carried {
+    of: Of,
+    unit: String,
+    not_done: String,
+}
+
+/// The one read of `event` as an account: `None` for one that carries no `account`, or a `null`
+/// one, and the emit guard's refusal for one that is malformed, whose summary is blank or that its
+/// piece's writer did not record.
+fn read(event: &Event) -> Result<Option<PieceAccount>, String> {
+    let Some(payload) = payload(event) else {
+        return Ok(None);
+    };
+    let Some(account) = carried(&payload, ACCOUNT_KEY) else {
+        return Ok(None);
+    };
+    let id = debug_escaped(&graph_node_id(event).unwrap_or_default());
+    let Carried {
+        of: Of::Piece,
+        unit,
+        not_done,
+    } = object_of(account.clone())
+        .map_err(|why| fill(ACCOUNT_REFUSED_SHAPE, &[("id", &id), ("why", &why)]))?;
+    let summary = payload["summary"].as_str().unwrap_or_default();
+    if summary.trim().is_empty() {
+        return Err(fill(ACCOUNT_REFUSED_EMPTY, &[("id", &id)]));
+    }
+    if stamp(event).filter(|by| is_writer(by)).and_then(unit_of) != Some(&unit) {
+        let slots = [("id", &*id), ("unit", &debug_escaped(&unit))];
+        return Err(fill(ACCOUNT_REFUSED_WRITER, &slots));
+    }
+    Ok(Some(PieceAccount {
+        unit,
+        summary: summary.to_string(),
+        not_done,
+    }))
+}
+
+/// Whether the spawn `id` writes its piece's change: the implementer, but not the test author,
+/// a reviewer or the session that resolves a conflict its landing met.
+fn is_writer(id: &str) -> bool {
+    spawn_role(id) == ROLE_IMPLEMENTER && is_builder(id)
+}
+
+/// The emit guard's account step: it refuses a `DecisionMade` whose `account` is malformed, whose
+/// summary is blank or that the writer of its piece did not record ([`read`]).
+pub fn refuse_emit(event: &Event) -> Result<(), String> {
+    read(event).map(drop)
+}
+
+/// The account `event` is, if any.
+fn told(event: &Event) -> Option<PieceAccount> {
+    read(event).ok().flatten()
+}
+
+/// Whether `event` is an account, which rules nothing.
+pub fn is_an_account(event: &Event) -> bool {
+    told(event).is_some()
+}
+
+/// The account the session `spawn` recorded for its own hand-back, its newest: another session's,
+/// an earlier attempt's or an earlier try's of the same attempt among them, is not it.
+pub fn account_of(events: &[Event], spawn: &str) -> Option<PieceAccount> {
+    let own = events.iter().filter(|e| stamp(e) == Some(spawn));
+    own.rev().find_map(told)
+}
+
+/// The newest account of each piece `events` hold, in the order those were told. Where a piece was
+/// tried in lanes side by side, the lane that won is the piece's, from its landing on.
+fn newest(events: &[Event]) -> Vec<PieceAccount> {
+    let mut newest: Vec<PieceAccount> = Vec::new();
+    for event in events {
+        let account = if let Some(winner) = event.meta.get(META_SPEC_WINNER) {
+            newest.retain(|kept| Some(&*kept.unit) != unit_of(winner));
+            account_of(events, winner)
+        } else {
+            told(event)
+        };
+        if let Some(account) = account {
+            newest.retain(|kept| kept.unit != account.unit);
+            newest.push(account);
+        }
+    }
+    newest
+}
+
+/// The account of the piece `unit` among a run's `events`: its newest, or the winning lane's.
+pub fn of_piece(events: &[Event], unit: &str) -> Option<PieceAccount> {
+    newest(events).into_iter().find(|of| of.unit == unit)
+}
+
+/// THE ONE TEST OF A RUN FROM BEFORE THIS WORK, over the records of that run: its start says
+/// nothing of accounts ([`META_ACCOUNTS`]). It is so for good, whatever a resume records.
+pub fn is_from_before(run: &[Event]) -> bool {
+    let start = run.iter().find(|e| e.type_ == TYPE_RUN_STARTED);
+    start.is_some_and(|start| !start.meta.contains_key(META_ACCOUNTS))
+}
+
+/// What each piece of `run`, the records of one run, changed, in the order last told; `None` where
+/// the run is from before this work, so it is not recorded.
+pub fn pieces(run: &[Event]) -> Option<Vec<PieceAccount>> {
+    (!is_from_before(run)).then(|| newest(run))
+}
 
 #[cfg(test)]
 mod tests {

@@ -480,21 +480,21 @@ pub(super) fn infra_halt(unit: &str, attempt: u32, cause: &str, evidence: &str) 
 }
 
 /// The halt error a unit's stage returns once its infra reruns reach the taxonomy's infra limit
-/// on an author's missed handover ([`CAUSE_INFRA_HANDOVER`]): [`infra_halt`]'s shape, naming the
-/// handover, how many `misses` the bound counted, and what the infra-retry marks hold to tell a
+/// on an author's missed handover ([`CAUSE_INFRA_HANDOVER`]): [`infra_halt`]'s shape, naming what
+/// a handover is, how many `misses` the bound counted, and what the infra-retry marks hold to tell a
 /// refused tool call from a session that stopped or printed a last line of its own.
 pub(super) fn handover_halt(unit: &str, attempt: u32, misses: u32, evidence: &str) -> Error {
     let times = if misses == 1 { "time" } else { "times" };
     Error(fault_text(
         format!(
             "{INFRA_MARKER}infra: unit {unit:?}'s author session ended without its hand-over line \
-             ({AUTHOR_HANDOVER_LINE}) at attempt {attempt}, past the failure taxonomy's infra \
-             limit, so the step halts and the unit is charged no attempt"
+             ({AUTHOR_HANDOVER_LINE}) or the account of its piece at attempt {attempt}, past the \
+             failure taxonomy's infra limit, so the step halts and the unit is charged no attempt"
         ),
         format!(
-            "It ended so {misses} {times}. Each infra-retry mark records the session's last line \
-             and its permission denials: denials mean a tool call the session needed was refused, \
-             so grant it; none mean the session stopped early or printed a last line of its own, \
+            "It ended so {misses} {times}. Each infra-retry mark records what was missing, the \
+             session's last line and its permission denials: denials mean a tool call the session \
+             needed was refused, so grant it; none mean the session stopped early or printed a last line of its own, \
              so check the author persona asks for no final line. Then re-run: the unit resumes at \
              the same attempt with a fresh bound.\n{evidence}"
         ),
@@ -596,8 +596,9 @@ impl InfraRetries {
 ///   unit's own tree or on its landed merge alike;
 ///   [`CAUSE_INFRA_REVIEW`] an adjudicator reject blaming infrastructure
 ///   ([`spawn::rejects_for_infra`]); [`CAUSE_INFRA_HANDOVER`] an author session (the
-///   implementer or the sdet-author) that ended without its handover line
-///   ([`RunCtx::handover_miss`]), whose rerun continues that session.
+///   implementer or the sdet-author) that ended without its handover line, or a piece's writer
+///   that recorded no account of it ([`RunCtx::handover_miss`]), whose rerun continues that
+///   session.
 /// - [`CAUSE_GIT_REFUSED`]: a content step refused the unit's own work after its session ended
 ///   (git refusing a checkpoint commit or the merge of the run branch into its worktree, or
 ///   the conflict-marker guard refusing the commit before git ran): the unit's failure,

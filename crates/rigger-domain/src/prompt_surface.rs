@@ -8,8 +8,8 @@
 //! crate's list. This module holds the registry types, [`fill`] and [`debug_escaped`], and the
 //! domain's own texts: the spec critique prompt's, the composed system prompt's heading, the
 //! emit guard's obligation refusals, of a malformed `owed` and of a run's spawn writing the
-//! ledger, an open obligation's line with its overdue mark, the watch's overdue-obligation
-//! signal name with its response, the emit guard's refusals of a question, of an answer to one and
+//! ledger, its refusals of an account of a piece, an open obligation's line with its overdue mark,
+//! the watch's overdue-obligation signal name with its response, the emit guard's refusals of a question, of an answer to one and
 //! of a claim on one, a question's line with its parts, its answers and its claims and what any
 //! answer to one that holds a piece does, what a claimant is told of its claim, what whoever answers
 //! is told of the pieces the answer was waited for by, a question's line where what is owed is listed, what an agent is told of
@@ -139,6 +139,27 @@ pub const OBLIGATION_REFUSED_SPAWN: &str = "refusing to emit {type} \"{id}\": a 
      wrote it, and its `{field}` writes the ledger of what is owed, which only the operator \
      writes. A spawn records what it found as a decision or finding of its own, under an id no \
      open obligation holds and carrying no `owed`.";
+
+/// FRAMING: the emit guard's refusal of a `DecisionMade` whose `account` is not a piece's account
+/// (spec 218), the decision's id in `{id}` as its `Debug` form prints it between its quotes and the
+/// parse's account of the shape it met in `{why}`.
+pub const ACCOUNT_REFUSED_SHAPE: &str = "refusing to emit DecisionMade \"{id}\": its `account` is \
+     not a piece's account, an object whose of is \"piece\", whose unit is the piece's id and whose \
+     not_done says what was asked and not done, or is empty where all of it was: {why}";
+
+/// FRAMING: the emit guard's refusal of an account whose summary is blank (spec 218), its slot as
+/// [`ACCOUNT_REFUSED_SHAPE`]'s id.
+pub const ACCOUNT_REFUSED_EMPTY: &str = "refusing to emit DecisionMade \"{id}\": it carries an \
+     `account` and its summary is empty, and the summary is the account: what the change does and \
+     why, in plain words";
+
+/// FRAMING: the emit guard's refusal of an account the writer of its piece did not record (spec
+/// 218), the decision's id in `{id}` and the piece's in `{unit}`, each as its `Debug` form prints it
+/// between its quotes.
+pub const ACCOUNT_REFUSED_WRITER: &str =
+    "refusing to emit DecisionMade \"{id}\": its `account` is \
+     of the piece \"{unit}\", and a piece's account is recorded by the session that writes that \
+     piece alone";
 
 /// FRAMING: one open obligation's line (spec 138): its age in whole seconds in `{age}`, its id in
 /// `{id}`, [`OBLIGATION_OVERDUE`] or nothing in `{overdue}`, and its owner, summary, reason and
@@ -656,9 +677,9 @@ pub const QUESTION_OPEN_RESPONSE: &str =
 
 /// The domain's groups: the composed system prompt's heading, then the spec critique prompt's
 /// four in render order, then the emit guard's three obligation refusals, of a malformed `owed`
-/// and of a spawn's record writing the ledger, then an open obligation's line and its overdue
-/// mark, then the watch's overdue-obligation signal name and its response and its open-question
-/// signal name and its response, then the emit guard's five question refusals, five answer
+/// and of a spawn's record writing the ledger, then its three refusals of an account of a piece,
+/// then an open obligation's line and its overdue mark, then the watch's overdue-obligation signal
+/// name and its response and its open-question signal name and its response, then the emit guard's five question refusals, five answer
 /// refusals with the parts one of those names and four claim refusals, then a question's line and
 /// what fills it, its answers and its claims included, then what a claimant is told, then a
 /// question's line where what is owed is listed, then what an agent is told of the questions
@@ -679,6 +700,11 @@ pub fn prompt_groups() -> &'static [Group] {
             OBLIGATION_REFUSED_SHAPE,
             OBLIGATION_REFUSED_EMPTY,
             OBLIGATION_REFUSED_SPAWN,
+        ],
+        "run::accounts::refuse_emit" => [
+            ACCOUNT_REFUSED_SHAPE,
+            ACCOUNT_REFUSED_EMPTY,
+            ACCOUNT_REFUSED_WRITER,
         ],
         "obligations::line" => [OBLIGATION_LINE, OBLIGATION_OVERDUE],
         "watch::detect" => [
@@ -805,6 +831,9 @@ mod tests {
 
     /// THE CLASS TABLE's domain rows: each const and the class its doc comment opens with.
     const CLASS_TABLE: &[(&str, &str)] = &[
+        ("ACCOUNT_REFUSED_EMPTY", "FRAMING"),
+        ("ACCOUNT_REFUSED_SHAPE", "FRAMING"),
+        ("ACCOUNT_REFUSED_WRITER", "FRAMING"),
         ("ANSWER_BRINGS_BACK", "FRAMING"),
         ("ANSWER_CLAIM", "FRAMING"),
         ("ANSWER_LINE", "FRAMING"),

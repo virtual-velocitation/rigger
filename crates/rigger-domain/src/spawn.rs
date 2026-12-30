@@ -367,6 +367,12 @@ pub fn speculation_group_id(unit: &str) -> String {
     format!("{unit}/spec-group")
 }
 
+/// The metadata key naming a speculation group's WINNING candidate (spec 13, unit 3) on the
+/// winner's `UnitIntegrated`: the deterministic implementer spawn id
+/// ([`spawn_id`]`(unit, `[`ROLE_IMPLEMENTER`]`, lane)`) of the candidate that passed
+/// its gates AND the adjudicator first and integrated.
+pub const META_SPEC_WINNER: &str = "speculation_winner";
+
 /// The ROLE token of a spawn id `{unit}/{role}#{attempt}` (a `~retry{n}` respawn suffix
 /// and the `#{attempt}` ordinal both trimmed), or the whole id when it carries no `/`.
 /// The inverse of the `{unit}/{role}` half [`spawn_id`] renders, and the single authority

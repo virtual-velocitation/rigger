@@ -1708,7 +1708,7 @@ pub(crate) fn payload(event: &Event) -> Option<Value> {
 }
 
 /// What `object` carries under `key`, a `null` read as an absent one.
-fn carried<'a>(object: &'a Value, key: &str) -> Option<&'a Value> {
+pub(crate) fn carried<'a>(object: &'a Value, key: &str) -> Option<&'a Value> {
     object.get(key).filter(|value| !value.is_null())
 }
 
