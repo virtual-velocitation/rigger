@@ -6,7 +6,7 @@ use std::collections::HashSet;
 use serde::Serialize;
 
 use super::{Label, Remembered, Sidecar};
-use crate::contextgraph::query::{file_named, is_same_place, is_within};
+use crate::contextgraph::query::{file_named, is_anchor_in, is_same_place, is_within};
 use crate::eventstore::Event;
 use crate::run::live::said_run;
 
@@ -110,11 +110,13 @@ impl Sidecar {
 
     /// The records of the part `id`, each with whether it names the part itself: those that do, then the
     /// rest of those that name a place inside it ([`is_within`]) or the file it is defined in
-    /// ([`file_named`]), each the newest first.
+    /// ([`file_named`]), by its path or by a place written with `#` in it ([`is_anchor_in`]), each the
+    /// newest first.
     pub fn of_part(&self, id: &str) -> Vec<(bool, Remembered<'_>)> {
         let file = file_named(id);
         let concerns = |place: &String| {
-            is_within(place, id) || file.is_some_and(|file| is_same_place(place, file))
+            let in_file = |file| is_same_place(place, file) || is_anchor_in(place, file);
+            is_within(place, id) || file.is_some_and(in_file)
         };
         let mut records: Vec<(bool, Remembered)> = (self.memory().into_iter())
             .filter(|record| record.places.iter().any(concerns))

@@ -212,7 +212,8 @@ pub fn referenced_id(reference: &str) -> &str {
 /// Whether `place`, a reference a record names, is the part `part` or is inside it (spec 304): the id it
 /// names ([`place_id`]) is the part's own, or the part's followed by `::` or `/` and more, as a
 /// definition's is by its file's, a method's by its type's and a file's by a folder's above it; or,
-/// where the part is a definition, by `.` and more, as a field's is by its type's.
+/// where the part is a definition, by `.` and more, as a field's is by its type's; or, where the part
+/// is a file, by `#` and more ([`is_anchor_in`]).
 pub fn is_within(place: &str, part: &str) -> bool {
     let part = place_id(part);
     let is_definition = split_id(part).1.is_some();
@@ -225,6 +226,22 @@ pub fn is_within(place: &str, part: &str) -> bool {
     place_id(place)
         .strip_prefix(part)
         .is_some_and(|rest| rest.is_empty() || inside(rest))
+        || is_anchor_in(place, part)
+}
+
+/// Whether `place`, a reference a record names, is written with `#` after the file `file`: a section of
+/// a document (`docs/d.md#why`) or a rationale line (`src/a.rs#L2`). A file is what [`file_of`] reads
+/// whole; only a file has lines, so a line's anchor counts after a name with no extension too
+/// (`Makefile#L2`).
+pub fn is_anchor_in(place: &str, file: &str) -> bool {
+    let file = place_id(file);
+    let anchor = (place_id(place).strip_prefix(file)).and_then(|rest| rest.strip_prefix('#'));
+    anchor.is_some_and(|anchor| {
+        let line = anchor.strip_prefix('L');
+        let is_line = line.is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()));
+        let is_plain = split_id(file).1.is_none() && !file.contains('#');
+        !anchor.is_empty() && (file_of(file) == Some(file) || is_line && is_plain)
+    })
 }
 
 /// Whether `place`, a reference a record names, is the part `part` itself ([`place_id`]), whatever line
