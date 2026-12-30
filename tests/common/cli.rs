@@ -18,6 +18,7 @@ use rigger::run::{RunHeld, RunReleased, TYPE_RUN_HELD, TYPE_RUN_RELEASED};
 
 pub use super::fixtures::keyed;
 use super::fixtures::{dated_ago, run_held_event, OwnedChild, CLEAN_CRITIQUE, STAMPS};
+use super::served::{http_probe, served_ok_json, started_dash_saying, EPHEMERAL_DASH};
 
 /// A throwaway project directory that is its own (commit-less) git repo, so the project
 /// identity the binary resolves for it is its basename, stable across every call a test makes.
@@ -1923,15 +1924,37 @@ pub fn state_of_questions(state: &serde_json::Value) -> SaidOfQuestions {
     Some(named.map(|named| serde_json::from_value(named.clone()).expect("a list of lines")))
 }
 
-/// The run snapshot `rigger dash --export`, run in `dir`, embeds in the page it writes there.
-pub fn exported_state(dir: &Path) -> serde_json::Value {
-    run_rigger_ok(dir, &DASH_SNAPSHOT_ARGS);
-    let page = std::fs::read_to_string(dir.join("snapshot.html")).unwrap();
-    let state = (page.lines())
-        .find_map(|line| line.strip_prefix("const EMBEDDED_STATE = "))
-        .and_then(|state| state.strip_suffix(';'))
-        .expect("the page embeds its state");
-    serde_json::from_str(state).unwrap()
+/// The run snapshot a `rigger dash` started in `dir` serves of its own project.
+pub fn served_state(dir: &Path) -> serde_json::Value {
+    let ([state], err, ok) = dash_answers(dir, ["/api/state"]);
+    assert!(ok, "rigger dash ends well; stderr:\n{err}");
+    state
+}
+
+/// The JSON a `rigger dash` started in `dir` answers each of `views` with, then, once its stdin is
+/// closed and it has ended, what it said on its error output and whether it ended well.
+pub fn dash_answers<const N: usize>(
+    dir: &Path,
+    views: [&str; N],
+) -> ([serde_json::Value; N], String, bool) {
+    let state = tempfile::tempdir().expect("create a temp XDG_STATE_HOME for the dash");
+    let said = tempfile::NamedTempFile::new().expect("create the dash's error output");
+    let dash = rigger_command(dir, &EPHEMERAL_DASH, &[], state.path());
+    let (mut dash, served) = started_dash_saying(dash, said.reopen().unwrap().into());
+    let answers = views.map(|view| served_ok_json(view, http_probe(&served, view)));
+    let ended = dash.wait().expect("the dash ends once its stdin closes");
+    let said = std::fs::read_to_string(said.path()).unwrap();
+    (answers, said, ended.success())
+}
+
+/// [`run_rigger`], for a list of commands that read: `rigger dash`, which serves until it is ended,
+/// is asked for its run's state, the output it answers with here ([`dash_answers`]).
+pub fn run_reading(cwd: &Path, args: &[&str]) -> (String, String, bool) {
+    if args != ["dash"] {
+        return run_rigger(cwd, args);
+    }
+    let ([state], err, ok) = dash_answers(cwd, ["/api/state"]);
+    (state.to_string(), err, ok)
 }
 
 /// The position of the newest event in `root`'s namespaced run stream ([`read_run_events`]).
@@ -2276,10 +2299,6 @@ pub const BOTH_CAUSES_REBUILD_LINE: &str = "rebuilding graph.db from the event l
 /// verdict, never named here.
 pub const REBUILD_OWED_TEXT: &str = "graph.db owes one rebuild from the event log (it was folded \
      under an older fold rule) - run `rigger setup` to rebuild it";
-
-/// The arguments of `rigger dash --export` writing its snapshot to `snapshot.html` in the
-/// project root.
-pub const DASH_SNAPSHOT_ARGS: [&str; 3] = ["dash", "--export", "snapshot.html"];
 
 /// What `rigger setup` prints once its rebuild is in place.
 pub const REBUILT_LINE: &str = "rebuilt graph.db from the event log";
