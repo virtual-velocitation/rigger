@@ -1,16 +1,17 @@
 //! ANY NUMBER OF RUNS ON ONE RECORD (spec 215): the run a record belongs to, the run that is a clone's
-//! own, the runs that are live and the runs that ended, each a pure fold of the run stream and each
-//! answered here alone.
+//! own, the runs that are live, the files one is at work on (spec 216) and the runs that ended, each a
+//! pure fold of the run stream and each answered here alone.
 //! A start says which clone it was made from ([`super::stamp`]). One from before the stamps names
 //! none and is read as it always was: the newest run on the record is every clone's own, until a
 //! stamped start follows it.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use super::stamp::{clone_of, is_from, Stamp, META_CLONE};
 use super::{windows, RunStarted, META_RUN_ID, TYPE_RUN_STARTED};
 use crate::eventstore::{Event, Position};
 use crate::ledger::RunState;
+use crate::metrics::recorded_radius;
 
 /// The run each of `events` belongs to, in their order: the one it names; none for a record that
 /// names its clone and no run, which is the project's; and for a record that says neither, from
@@ -104,8 +105,19 @@ pub fn live_runs(events: &[Event], gone: impl Fn(&str, &str) -> bool) -> Vec<&Ev
 /// ([`recorded_radius`]). A unit the run plans in is no piece of its work. Empty while no such unit has
 /// one recorded.
 pub fn files_at_work(records: &[Event]) -> Vec<String> {
-    let _ = records;
-    Vec::new()
+    let mut state = RunState::new();
+    let mut named = BTreeMap::new();
+    for record in records {
+        // A record no fold applies says nothing of the other pieces.
+        let _ = state.apply(record);
+        named.extend(recorded_radius(record));
+    }
+    named.retain(|unit, _| {
+        let started = state.units.contains_key(unit) && !state.planning.contains(unit);
+        started && !state.landed(unit)
+    });
+    let files: BTreeSet<String> = named.into_values().flatten().collect();
+    files.into_iter().collect()
 }
 
 /// The runs that have not ended for a reset, live or done: the newest of each clone ([`kept`]).

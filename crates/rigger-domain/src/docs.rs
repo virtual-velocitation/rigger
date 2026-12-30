@@ -352,7 +352,12 @@ fn discipline_body(ctx: &DocsContext) -> String {
          writer declared it, an outage hold included, so the next launch goes at once instead of \
          after the next probe. With no hold open it records nothing and says so. Where several \
          clones share a record, `rigger status`, `rigger hold` and `rigger release` show and act \
-         on the clone's own run alone, whichever run of another clone is live beside it, and a \
+         on the clone's own run alone, whichever run of another clone is live beside it. `rigger \
+         status` also names each run another clone has live, for you to see who else is at \
+         work and on what: its orchestrator, its spec, whether its driver is alive, which is \
+         known only of a clone on this machine, and the files its started and unlanded pieces \
+         might touch, or that none is known yet; `--json` and `--line` leave them out. A driver \
+         that was killed, or that ended under a hold, reads as alive for up to 15 minutes more. A \
          `rigger run` of a spec that a live run of another clone is building is refused, naming \
          that run: it is live until it is done or its clone starts another. Several clones on one \
          machine share a local record when each names it in its `.rigger/store.conn`, one line, \

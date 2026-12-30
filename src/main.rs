@@ -271,7 +271,11 @@ its heartbeat age, and how long since its last store event\n                    
 (the blackout). --json prints the dash machine shape;\n                              \
 --line prints only the one-line statusline (the same line\n                              \
 `rigger setup` registers as the editor's status bar), with\n                              \
-the record a clone set to another than its own reads\n  \
+the record a clone set to another than its own reads;\n                              \
+neither names another clone's run. The readable form also\n                              \
+names each run another clone has live on the record: its\n                              \
+orchestrator, its spec, whether its driver is alive and\n                              \
+the files its pieces at work might touch\n  \
 rigger dash [--port <n>]    serve the read-only observability page on 127.0.0.1\n                              \
 (default port 7420) with live past/present/future views;\n                              \
 --export <path> writes the equivalent static snapshot\n  \

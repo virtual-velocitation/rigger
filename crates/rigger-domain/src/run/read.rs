@@ -10,8 +10,8 @@
 //! its agents' the run they were started for, a person's the newest their clone started, and for a
 //! store that names nobody the newest on the record. A clone that has started none on a record others
 //! did reads no run. No read hands back another run's start, nor any of its records but the
-//! knowledge the read carries over ([`own_and_carried`]), but the one that answers which runs are live
-//! ([`read_live_starts`]).
+//! knowledge the read carries over ([`own_and_carried`]), but those that answer which runs are live
+//! ([`read_live_starts`]) and what the ones other clones have are at work on ([`read_live_elsewhere`]).
 
 use std::time::SystemTime;
 
@@ -26,8 +26,10 @@ use crate::progress::{self, closed_after_release};
 use crate::questions::concerns_a_question;
 use crate::retention::PERCEPTION_TYPES;
 
-use super::live::{live_runs, own_and_carried, own_run, standing_starts, started_run};
-use super::stamp::{clone_of, Stamp};
+use super::live::{
+    files_at_work, live_runs, own_and_carried, own_run, records_of, standing_starts, started_run,
+};
+use super::stamp::{clone_of, Stamp, META_ORCHESTRATOR};
 use super::{
     BuiltElsewhere, LiveElsewhere, RunStarted, TYPE_RUN_HELD, TYPE_RUN_RELEASED, TYPE_RUN_STARTED,
 };
@@ -232,7 +234,7 @@ pub fn read_live_starts(
     stream: &str,
     gone: impl Fn(&str, &str) -> bool,
 ) -> Result<Vec<Event>, Error> {
-    read_live(store, stream, gone, |_| true)
+    read_live(store, stream, gone, |_| true, |start, _| start.clone())
 }
 
 /// THE RUN THAT BUILDS A SPEC ELSEWHERE: the first live run ([`live_runs`], a clone `gone` asked by
@@ -263,8 +265,9 @@ pub fn read_run_building(
             item: item.clone(),
         })
     };
-    let live = read_live(store, stream, gone, |start| elsewhere(start).is_some())?;
-    Ok(live.first().and_then(elsewhere))
+    let asked = |start: &Event| elsewhere(start).is_some();
+    let live = read_live(store, stream, gone, asked, |start, _| elsewhere(start))?;
+    Ok(live.into_iter().flatten().next())
 }
 
 /// THE RUNS OTHER CLONES HAVE LIVE (spec 216): each live run ([`live_runs`], a clone `gone` asked by its
@@ -277,20 +280,38 @@ pub fn read_live_elsewhere(
     clone: &Stamp,
     gone: impl Fn(&str, &str) -> bool,
 ) -> Result<Vec<LiveElsewhere>, Error> {
-    let _ = (store, stream, clone, &gone);
-    Ok(Vec::new())
+    let asked = |start: &Event| clone_of(start).is_some_and(|by| by != clone.clone_id());
+    let live = read_live(store, stream, gone, asked, |start, runs| {
+        let (path, host) = clone_of(start)?;
+        let RunStarted { run, spec, .. } = start.decode()?;
+        Some(LiveElsewhere {
+            files: files_at_work(&records_of(runs, &run)),
+            run,
+            clone: path.to_string(),
+            host: host.to_string(),
+            orchestrator: start
+                .meta
+                .get(META_ORCHESTRATOR)
+                .cloned()
+                .unwrap_or_default(),
+            spec,
+        })
+    })?;
+    Ok(live.into_iter().flatten().collect())
 }
 
-/// The starts of the live runs ([`live_runs`]) that `asked` picks. The starts are read alone, then
+/// What `told` makes of the start of each live run ([`live_runs`]) that `asked` picks, and of the
+/// records read, which hold every one of that run's but perception. The starts are read alone, then
 /// every run from the first picked one no later start ends, to tell which are done, perception
 /// refused; so no run its clone has followed since is read whole unless one that stands began before
 /// it, and where none picked stands the starts are all that is read.
-fn read_live(
+fn read_live<T>(
     store: &dyn EventStore,
     stream: &str,
     gone: impl Fn(&str, &str) -> bool,
     asked: impl Fn(&Event) -> bool,
-) -> Result<Vec<Event>, Error> {
+    told: impl Fn(&Event, &[Event]) -> T,
+) -> Result<Vec<T>, Error> {
     let starts = store.read_stream_typed(stream, 0, TypeSelection::Only(&[TYPE_RUN_STARTED]))?;
     let standing = standing_starts(&starts, &gone);
     let Some(first) = standing.into_iter().find(|start| asked(start)) else {
@@ -299,7 +320,8 @@ fn read_live(
     let of_a_run = TypeSelection::Except(&PERCEPTION_TYPES);
     let runs = store.read_stream_typed(stream, first.revision, of_a_run)?;
     let live = live_runs(&runs, gone).into_iter();
-    Ok(live.filter(|start| asked(start)).cloned().collect())
+    let picked = live.filter(|start| asked(start));
+    Ok(picked.map(|start| told(start, &runs)).collect())
 }
 
 /// THE RECORDS OF A CLONE'S OWN RUN, READ ONCE: [`read_current_run`]'s records for the clone `clone`

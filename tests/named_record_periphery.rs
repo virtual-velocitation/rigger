@@ -94,6 +94,28 @@ impl Clones {
         write_store_conn(joining, &format!("sqlite:{}", self.record().display()));
     }
 
+    /// What a clone is told of the live run the clone `at` started of its spec, by `orchestrator`, whose
+    /// driver is `driver` and whose files are `files` ([`other_live_runs`]).
+    fn told_of_the_run_of(
+        &self,
+        at: usize,
+        orchestrator: &str,
+        driver: &str,
+        files: &str,
+    ) -> [String; 4] {
+        let (clone, host) = (clone_at(self.roots()[at]).0, this_host());
+        let events = read_run_events(self.shared.path()).into_iter();
+        let mut starts = events.filter(|e| e.type_ == "RunStarted" && e.meta["clone"] == clone);
+        let run = &starts.next().unwrap().meta["run_id"][..12];
+        let spec = SPECS[at];
+        [
+            "live runs of other clones:".to_string(),
+            format!("  {orchestrator}: {spec} (run {run} in {clone} on {host})"),
+            format!("      driver: {driver}"),
+            format!("      files: {files}"),
+        ]
+    }
+
     /// Assert neither clone holds a record or an archive of its own.
     fn assert_none_of_their_own(&self) {
         for root in self.roots() {
@@ -306,52 +328,40 @@ fn each_clone_shows_registers_and_holds_its_own_run_on_the_record_both_name() {
     two.assert_none_of_their_own();
 }
 
+/// The lines the readable `rigger status` of the clone at `root`, no hand-over of its own to make, ends with
+/// of the runs other clones have live, its machine's registry under `state`; none where it names none.
+fn other_live_runs(root: &Path, state: &Path) -> Vec<String> {
+    let envs = [("XDG_STATE_HOME", state.to_str().unwrap())];
+    let shown = run_rigger_envs_ok(root, &["status"], &envs);
+    let lines = shown.lines();
+    let from = lines.skip_while(|line| *line != "live runs of other clones:");
+    from.map(String::from).collect()
+}
+
 /// WHAT ELSE IS LIVE ON THE RECORD (spec 216): given two clones that name one record, when one drives a
-/// run, then the readable status of the other, which has started none, ends naming that run: its
+/// run, then the readable status of the other, which has started none, names that run: its
 /// orchestrator, its spec, that its driver is alive, and the files its piece names once they are
-/// recorded; and nothing of it once the run is done. When each clone starts a run whose driver ends, then
-/// each names the other's run and never its own, and says its driver is not alive. The machine shape and
-/// the one line say nothing of another's run.
+/// recorded; and nothing of it once the run is done. Its own status names none, and the machine shape
+/// and the one line of the other's say nothing of it.
 #[test]
-fn a_clones_status_names_each_run_another_clone_has_live_with_its_files_and_its_driver() {
+fn a_clones_status_names_the_run_another_clone_drives_and_its_files_until_it_is_done() {
     let two = Clones::naming_one_record();
     let [asking, driving] = two.roots();
     write_the_specs(driving, &landing(SPECS[1]));
     let state = tempfile::tempdir().unwrap();
-    let registry = ("XDG_STATE_HOME", state.path().to_str().unwrap());
-    let status = |root: &Path, form: &[&str]| {
-        run_rigger_envs_ok(root, &[&["status"], form].concat(), &[registry])
-    };
-    let others = |root: &Path| {
-        let shown = status(root, &[]);
-        let lines = shown
-            .lines()
-            .skip_while(|line| *line != "live runs of other clones:");
-        lines.map(String::from).collect::<Vec<_>>()
-    };
-    // What another clone is told of the newest run of the clone at `root`.
-    let named = |root: &Path, orchestrator: &str, spec: &str, driver: &str, files: &str| {
-        let (clone, host) = (clone_at(root).0, this_host());
-        let events = read_run_events(two.shared.path()).into_iter();
-        let mut starts = events.filter(|e| e.type_ == "RunStarted" && e.meta["clone"] == clone);
-        let run = &starts.next_back().unwrap().meta["run_id"][..12];
-        [
-            "live runs of other clones:".to_string(),
-            format!("  {orchestrator}: {spec} (run {run} in {clone} on {host})"),
-            format!("      driver: {driver}"),
-            format!("      files: {files}"),
-        ]
-    };
-
     let mut seen = None;
     let (out, err, ok, _fake) = run_on_arms_beside_with(
         driving,
         &["run", SPECS[1]],
-        &[registry, ("RIGGER_ORCHESTRATOR", "console")],
+        &[
+            ("XDG_STATE_HOME", state.path().to_str().unwrap()),
+            ("RIGGER_ORCHESTRATOR", "console"),
+        ],
         two.scratch[1].path(),
         HOLDING_WORKER_ARM,
         |fake| {
             if seen.is_none() && unit_started(fake).exists() {
+                let others = |root| other_live_runs(root, state.path());
                 let unknown = others(asking);
                 let begun = read_run_events(two.shared.path());
                 let unit = begun.iter().find(|e| e.type_ == "UnitStarted").unwrap();
@@ -360,7 +370,7 @@ fn a_clones_status_names_each_run_another_clone_has_live_with_its_files_and_its_
                 let radius = ev("BlastRadiusComputed", &radius.to_string());
                 let whose = stamps(unit).map(Option::unwrap);
                 seed_on_the_run(two.shared.path(), stamped(radius, whose));
-                let short = ["--json", "--line"].map(|form| status(asking, &[form]));
+                let short = ["--json", "--line"].map(|f| run_rigger_ok(asking, &["status", f]));
                 seen = Some((unknown, others(asking), others(driving), short));
                 release_the_unit(fake);
             }
@@ -368,31 +378,36 @@ fn a_clones_status_names_each_run_another_clone_has_live_with_its_files_and_its_
     );
     assert!(ok, "the run lands; stderr:\n{err}\nstdout:\n{out}");
     let (unknown, known, own, short) = seen.expect("the agent was at work");
-    let told = |files| named(driving, "console", SPECS[1], "alive", files);
+    let told = |files| two.told_of_the_run_of(1, "console", "alive", files);
     assert_eq!(unknown, told("not known yet"));
     assert_eq!(known, told("src/a.rs, src/b.rs"));
     assert_eq!(own, [""; 0], "a clone's own run is no other's");
     let record = two.record().display().to_string();
     let line = format!("- . 0/0 units . healthy . record {record}\n");
     assert_eq!(short, ["[]\n".to_string(), line]);
-    assert_eq!(others(asking), [""; 0], "a run that is done");
+    let done = other_live_runs(asking, state.path());
+    assert_eq!(done, [""; 0], "a run that is done");
+}
 
-    write_the_specs(
-        driving,
-        &stopping_at_the_grounder(REVIEWLESS_GIT_UNIT_WORKFLOW.body),
-    );
+/// A LIVE RUN WHOSE DRIVER ENDED IS STILL NAMED (spec 216): given two clones that name one record, each
+/// with a run whose driver has just ended, then the status of each names the other's run and never its
+/// own, by the directory name an orchestrator that named itself nothing goes by, and says that its driver
+/// is not alive.
+#[test]
+fn each_clones_status_names_the_others_live_run_whose_driver_has_ended() {
+    let two = Clones::naming_one_record();
+    let state = tempfile::tempdir().unwrap();
+    let registry = ("XDG_STATE_HOME", state.path().to_str().unwrap());
     for (at, root) in two.roots().into_iter().enumerate() {
         let scratch = ("RIGGER_TMPDIR", two.scratch[at].path().to_str().unwrap());
-        let started = run_rigger_envs(root, &["run", SPECS[at], "--fresh"], &[registry, scratch]);
+        let started = run_rigger_envs(root, &["run", SPECS[at]], &[registry, scratch]);
         assert_stopped_at_the_grounder(&started, SPECS[at]);
     }
-    let ended = |at: usize| {
-        let root = two.roots()[at];
-        let name = clone_at(root).1;
-        named(root, &name, SPECS[at], "not alive", "not known yet")
-    };
-    assert_eq!(others(asking), ended(1));
-    assert_eq!(others(driving), ended(0));
+    for (asking, other) in [(0, 1), (1, 0)] {
+        let name = clone_at(two.roots()[other]).1;
+        let told = two.told_of_the_run_of(other, &name, "not alive", "not known yet");
+        assert_eq!(other_live_runs(two.roots()[asking], state.path()), told);
+    }
 }
 
 /// WHAT ANOTHER CLONE RECORDED SINCE IS READ: given a clone whose graph has folded the record to its

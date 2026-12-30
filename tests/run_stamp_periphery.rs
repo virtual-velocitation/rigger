@@ -1330,8 +1330,8 @@ fn the_records_of_another_runs_unit_of_the_same_name_do_not_rank_as_the_agents_o
 /// WHAT IS OWED IS THE RECORD'S, WHAT STATUS ASKS IS THE RUN'S (criterion 2): given this clone's run
 /// done, and another clone's newer live run on another spec, each with an obligation and a question
 /// about its own spec, when a person here asks what is owed and reads the status, then `rigger owed`
-/// lists both obligations and both questions, whoever recorded them, and the status hands over this
-/// clone's run with the question about its own spec alone.
+/// lists both obligations and both questions, whoever recorded them, and the status names the other's
+/// live run (spec 216) and then hands over this clone's run with the question about its own spec alone.
 #[test]
 fn owed_lists_every_runs_and_status_the_questions_of_its_own_clones_run() {
     let dir = temp_store_project();
@@ -1370,4 +1370,8 @@ fn owed_lists_every_runs_and_status_the_questions_of_its_own_clones_run() {
     let status = run_rigger_ok(root, &["status"]);
     let asked = question_lines(root, &["q-a"]);
     assert_eq!(printed_of_questions(&status), Some(Some(asked)), "{status}");
+    let named = "  console: specs/y.md (run run-b in /work/b on host-b)";
+    let at = |said: &str| status.lines().position(|line| line.starts_with(said));
+    let (named, handed_over) = (at(named).unwrap(), at("  gh pr create ").unwrap());
+    assert!(named < handed_over, "{status}");
 }

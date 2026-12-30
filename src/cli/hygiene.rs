@@ -1017,15 +1017,17 @@ fn live_driver_registrations(
 /// one registered there in the registry at `dir` is live as of `now_ms`
 /// ([`live_driver_registrations`]) and the clone's step lock holds a driver's record
 /// ([`relaunch::holds_a_record`]), which a driver empties as it ends, while its registration stays
-/// fresh for the idle window after. The lock is never taken, which would refuse a driver starting there.
+/// fresh for the idle window after. One killed, or ended under a hold, leaves its record, so it reads as
+/// alive until that window has passed. The lock is never taken, which would refuse a driver starting
+/// there.
 pub(super) fn a_driver_is_alive_in(
     clone: &Path,
     dir: &Path,
     record: &rigger::registry::StoreIdentity,
     now_ms: u64,
 ) -> bool {
-    let _ = (clone, dir, record, now_ms);
-    false
+    live_driver_registrations(dir, record, Some(clone), now_ms) > 0
+        && relaunch::holds_a_record(&clone.join(RIGGER_DIR))
 }
 
 /// `rigger reset --runs` (spec 21, unit 2) - drop the decisions and findings of every

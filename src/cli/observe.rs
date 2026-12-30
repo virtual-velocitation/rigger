@@ -2,7 +2,7 @@ use super::*;
 use rigger::obligations;
 use rigger::prompt_surface::{NOTHING_OWED, OWED_BOUND, OWED_BOUND_UNREADABLE, OWED_NO_BOUND};
 use rigger_domain::prompt_surface::fill;
-use rigger_process::host::clone_is_gone;
+use rigger_process::host::{clone_is_gone, host_name};
 use std::time::{Duration, SystemTime};
 
 /// `rigger stats` - print the operator metrics of this clone's own run, or with `--all` of every
@@ -221,7 +221,8 @@ pub(crate) fn cmd_progress(args: &[String]) -> Res {
 const NO_RUN_RECORDED_LINE: &str = "no run recorded; start one with `rigger run <spec>`";
 
 /// `rigger status [--json|--line]` - present the live per-agent view of the current run (spec
-/// 14, unit 2). Rigger CONSOLIDATES its three signals for every in-flight spawn - the
+/// 14, unit 2) and, in the readable form, each run another clone has live on the record
+/// ([`live_elsewhere_lines`], spec 216). Rigger CONSOLIDATES its three signals for every in-flight spawn - the
 /// run-stream milestone, the latest progress report, and the liveness-marker age it reads in
 /// Rust here (so no consumer stats a file) - into one view: what each agent is at, what it is
 /// doing, how long since its last activity and heartbeat, and how long since its last store
@@ -319,12 +320,18 @@ fn status_over(
 
     // One read of the run stream: the records of this clone's own run with its id, and beside them
     // the questions of every other run with their answers and claims, which the open questions about
-    // the run's spec fold over, and none of those runs' other records (spec 206).
-    let read = over_the_run_store_at(loc, selection, |run_store| {
-        Ok(runscope::read::read_run_with_questions(
-            run_store,
-            conductor::STREAM,
-        )?)
+    // the run's spec fold over, and none of those runs' other records (spec 206). The readable form
+    // alone then reads the runs other clones have live.
+    let (read, elsewhere) = over_the_run_store_at(loc, selection, |run_store| {
+        let read = runscope::read::read_run_with_questions(run_store, conductor::STREAM)?;
+        if json || line {
+            return Ok((read, Vec::new()));
+        }
+        let clone = handed_stamp().unwrap_or_else(|| clone_stamp(loc));
+        let stream = conductor::STREAM;
+        let elsewhere =
+            runscope::read::read_live_elsewhere(run_store, stream, &clone, clone_is_gone)?;
+        Ok((read, elsewhere))
     })?;
     let (run_slice, run_id) = runscope::read::current_of(&read);
     let run_events = run_slice.as_slice();
@@ -517,11 +524,52 @@ fn status_over(
             println!("  {line}");
         }
     }
-    // Non-empty only when the run is done and its work not merged.
+    let record = registry_store_identity(selection, loc, &loc.owner());
+    let alive = |run: &runscope::LiveElsewhere| {
+        let dir = rigger::registry::default_dir().filter(|_| run.host == host_name())?;
+        let (clone, now_ms) = (Path::new(&run.clone), rigger::registry::now_ms());
+        Some(hygiene::a_driver_is_alive_in(clone, &dir, &record, now_ms))
+    };
+    for line in live_elsewhere_lines(&elsewhere, alive) {
+        println!("{line}");
+    }
+    // Non-empty only when the run is done and its work not merged; the hand-over comes last.
     for line in &release_lines {
         println!("{line}");
     }
     Ok(())
+}
+
+/// What `rigger status` says, ahead of a done run's hand-over, of the runs other clones have live on the
+/// record (spec 216), nothing where they have none: of each its orchestrator, its spec, the run, clone
+/// and machine it is, whether its driver is `alive`, `None` where that cannot be read from here, and the
+/// files its pieces at work might touch.
+fn live_elsewhere_lines(
+    runs: &[runscope::LiveElsewhere],
+    alive: impl Fn(&runscope::LiveElsewhere) -> Option<bool>,
+) -> Vec<String> {
+    let or = |said: String, none: &str| if said.is_empty() { none.into() } else { said };
+    let of_each = runs.iter().flat_map(|run| {
+        let driver = match alive(run) {
+            Some(true) => "alive",
+            Some(false) => "not alive",
+            None => "not known from this machine",
+        };
+        [
+            format!(
+                "  {}: {} (run {} in {} on {})",
+                run.orchestrator,
+                or(run.spec.clone(), "no spec"),
+                ledger::short_run_id(&run.run),
+                run.clone,
+                run.host
+            ),
+            format!("      driver: {driver}"),
+            format!("      files: {}", or(run.files.join(", "), "not known yet")),
+        ]
+    });
+    let heading = (!runs.is_empty()).then(|| "live runs of other clones:".to_string());
+    heading.into_iter().chain(of_each).collect()
 }
 
 /// The HELD line `rigger status` opens with on a held run (spec 105, WHAT A PERSON SEES): how
