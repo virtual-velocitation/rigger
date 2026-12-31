@@ -48,14 +48,20 @@ for.
 ## Constraints
 
 - Every run with a check-in still ends with a closing account that the check-in's writer wrote
-  and its review checked, as spec 218 says. A hand-back without it is refused as today.
-- A merged tree lands only with every one of the check-in's gates green on the commit that
-  lands, and with its review's approval. Where the commit that lands is not the one the gates
-  judged, the gates run on it, as today.
-- A red gate is never answered from the record. It runs again, as today.
+  and its review checked, as spec 218 says. A hand-back without it is refused as today, and a
+  review's refusal of the account holds the check-in back in every round, whatever else that
+  round says.
+- A check-in ends only with every one of its gates green on the run branch's tip as the
+  check-in leaves it, and with its review's approval. Where that tip is not the commit the gates
+  judged, the gates run on it, also where the check-in lands no change of its own.
+- A gate is answered by its command and commit only from a green the same driver recorded. A
+  gate that was red before the writer runs again after the hand-back.
 - The gates run before the writer once, when the last piece comes in. An attempt after a failed
   one starts with its writer, who is answering that failure, as today.
-- A driver that is started again runs the gates again, as today.
+- A driver started again before the check-in's writer was requested runs the first gates
+  again. One started again after a hand-back replays what that attempt recorded, as it does for
+  any piece today.
+- A check-in is built by one writer, whatever racing width the workflow sets.
 - A piece that is not a check-in works in the order it works in today.
 - The check-in's bound on attempts counts its writer's attempts, as today.
 - A note is fixed at most once, by the check-in, as today.
