@@ -59,20 +59,29 @@ meeting ends. Its words are recorded as its turn, printed, and given to the othe
 **Given.** What is given is what spec 229 hands a seat. A seat is given nothing while it works. What
 was recorded during its turn is given to it when the turn ends, in one message, which asks it for
 its next turn. An idle seat is woken the same way. So a turn counts as having been given what was
-recorded before it was asked, and `meeting` reads turns as it does today. Another seat's
-`Nothing to add.` wakes nobody.
+recorded before it was asked.
 
-**A standing remark.** A seat is asked only when there is something it was not given. A seat whose
-last word is a remark, with nothing new since, is not asked again: its remark stands, the text is
-not settled, to this call and to `rigger run` alike, and the remark waits for the author.
+**What a turn says.** A turn is one of three things, told apart by its words in one place, beside
+`Turn::is_remark`. `Nothing to add.`, exactly, says nothing of that seat's is open. A turn that
+begins `For the author:` holds what follows open for the author and wakes no seat. Anything else is
+a remark, given to every other seat. The last two hold the text open, to this call and to
+`rigger run` alike. With every turn it is asked for, a seat is told the three and that
+`Nothing to add.` lets go of anything it had open. Turns already on the record read as they do
+today.
+
+**Asked.** A seat is asked when there is something it was not given. When the room is quiet (no seat
+is speaking and none has anything left to be given), each seat whose last word is a remark is asked
+whether anything in it still waits for the author, and answers `Nothing to add.` or `For the
+author:` with the question said again. A seat is asked at most eight times between two decisions of
+the author's. Past that it is not asked, and its last word waits for the author.
 
 **The cold read.** The critic reads each text cold, as today: until its first turn on the text is
 recorded it is given nothing a seat said, for it stands for the builder. The others do not wait for
 it, and what they said is given to it right after.
 
-**The author.** When the room is quiet (no seat is speaking and none has anything left to be given)
-and a remark stands, the call prints which seats' remarks stand, how the author answers and the line
-that closes the meeting, and waits. The author reads the
+**The author.** When the room is quiet and no seat is left to ask, the call prints what waits for
+the author, each seat's turn in its own words, how the author answers and the line that closes the
+meeting, and waits. The author reads the
 questions there, and answers as today, by a decision governing the spec recorded at a terminal,
 which calls the seats back at once. The wait ends after the critic's `max_wall_clock`; where that is
 unbounded, when the author acts or ends the call. An idle seat is not a silent one: its own bound
@@ -87,8 +96,8 @@ finishes on the text it was asked on, and its seat is given the new text when it
 the text it closes: one recorded after an edit closes the old text, and the call ends and says the
 file holds a text no seat has spoken on.
 
-**The end.** The meeting ends when the text is settled or closed, when the wait for the author ends,
-or when a seat that has taken eight turns in the call owes another. Every session is then ended as
+**The end.** The meeting ends when the text is settled or closed, or when the wait for the author
+ends. Every session is then ended as
 the host ends one today, and the call says which it was and where the text stands, and exits 0. A
 seat still speaking has no turn recorded.
 
@@ -106,7 +115,7 @@ clones on one record may each hold the meeting, and a seat may then speak twice,
 
 **One record.** Nothing the meeting needs to go on lives only in a process, and nothing reaps what
 an open session uses between its turns. No event type, command, flag or config key is added. The
-eight turns are the one new bound: nothing that exists counts turns.
+eight asks are the one new bound: nothing that exists counts turns.
 
 **What goes.** The walk that asks each seat once a call, the order it kept, and every text that
 tells the author to call again for a round. Each piece brings the skills and pages it makes wrong up
@@ -124,18 +133,22 @@ wait and answer what they are given. No test reads the words of a prompt or a pa
   others and answers until the text is settled. Landed as one piece, because the reading, the open
   sessions and who is asked next can only be proven together: `cmd_critique`, `SeatHost`, `meeting`,
   `turns`, `AgentDriver` and the headless host.
-  - One seat asks another by name, the other answers and the first says `Nothing to add.`, in one
-    call, with no seat's session started twice. `rigger run` then begins on that text.
+  - One seat asks another by name, the other answers and the first says `Nothing to add.` The
+    answering seat, asked whether anything waits for the author, says the same, and the text is
+    settled in that one call, with no seat's session started twice. `rigger run` then begins on it.
   - A seat at work when another speaks is given the remark when its turn ends, in the same session,
     and answers it. An idle one is woken by it. The critic's first turn was given no seat's words.
-  - Two seats that keep answering each other are stopped when one owes a ninth turn: the call says
-    who owes a turn and exits 0. A seat whose eighth turn leaves nobody owing settles the text.
+  - Two seats that keep answering each other are each asked eight times and no more. The call then
+    prints their last words and waits for the author, whose decision has each asked again.
   - With a stand-in that ends after every turn, the same conversation settles in one call.
 - [ ] The author is in the room (`cmd_critique`, `turns_owed`).
-  - A seat asks the author something and the others say `Nothing to add.` The seat is not asked
-    again, the call prints its remark, waits and stays open, and `rigger run` asked then reads the
-    text as not settled. A decision recorded at a terminal reaches the seats, and the text is
-    settled in that call by the same sessions.
+  - A seat's turn begins `For the author:` and the others say `Nothing to add.` No seat is woken by
+    it or asked again, the call prints the question, waits and stays open, and `rigger run` asked
+    then reads the text as not settled. A decision recorded at a terminal reaches the seats, and the
+    text is settled in that call by the same sessions.
+  - Two seats each address the author while two others hold an exchange that ends. The call prints
+    both questions and waits. A seat that addressed the author and later says `Nothing to add.` has
+    let its question go, and the call no longer prints it.
   - A decision recorded while seats work is given to each when its turn ends, the critic after its
     cold read.
   - A close recorded while a seat speaks ends the call, and the text reads as closed.
