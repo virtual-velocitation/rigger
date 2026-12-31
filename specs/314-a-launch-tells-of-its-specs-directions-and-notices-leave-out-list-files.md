@@ -41,9 +41,14 @@ collide: on 31 December seven notices in under an hour each named `src/cli/mod.r
 
 ## Constraints
 
-- A decision reaches a session once: from its launch where it was recorded at or before the
-  launch's mark, from the telling where it was recorded past it. A launch that continues a
-  session hands it none again.
+- A decision reaches a session once: from the launch that began the session where it was
+  recorded at or before that launch's mark, from the telling where it was recorded past it.
+- The decisions are in the full prompt a launch carries, which a new session is sent, also the
+  new session a launch falls back to when the one it was to continue is gone. A session that
+  is continued is sent none, old or new: the telling gives it what was recorded since its
+  first session began.
+- The decisions a launch hands over and its mark come from one read of the log, so a decision
+  recorded during a launch is in the prompt or past the mark, never both and never neither.
 - A launch hands over what the telling would: a decision recorded at a terminal, by no agent
   of a run, that governs the run's spec. Each is handed as it was recorded, in the order
   recorded, and whether one supersedes another is not read, as in the spec's meeting.
@@ -60,19 +65,24 @@ collide: on 31 December seven notices in under an hour each named `src/cli/mod.r
 
 ## Done when
 
-- [ ] A launch of a session of a run is handed, beside the questions about the run's spec,
-  each decision recorded at a terminal that governs that spec and was recorded at or before
-  the launch's mark (`AskedDriver`, `told_up_to`), each as it was recorded and in the order
-  recorded. This criterion owns what a launch is handed of the spec's decisions; what a
-  session is told while it works is `rulings`' and is unchanged. A test proves that a decision
-  recorded after the run began and before the check-in's session launched is in that
-  session's prompt, that one recorded past the launch is told by the telling and is not in
-  the prompt, that a decision an agent of the run made is not handed, and that a launch which
-  continues a session hands none again.
+- [ ] The full prompt of a launch of a run's session holds, whether or not a question was
+  asked about the run's spec, each decision recorded at a terminal that governs that spec and
+  was recorded at or before the launch's mark (`AskedDriver`, `told_up_to`), each as it was
+  recorded and in the order recorded. A session that is continued is sent none of them
+  (`LaunchSession`). This criterion owns what a launch is handed of the spec's decisions; what
+  a session is told while it works is `rulings`' and is unchanged. A test proves that a
+  decision recorded after the run began and before the check-in's session launched is in what
+  that session is sent, and that one recorded past the launch is told by the telling and is
+  not. Tests prove that a session resumed, or relaunched after an interruption, is sent none
+  and is told once of one recorded since its first session began; that the new session of a
+  launch whose session is gone is sent them; that a decision an agent of the run made is
+  handed to none; that a spec with a decision and no question has it; and that a decision
+  landing behind the launch's read is in the prompt or past the mark.
 - [ ] A workflow lists, under the key `list_files`, globs of the files nearly every piece adds
   a line to (`Workflow`, `glob_matches`), and a notice that two live runs meet leaves out
   each file a glob of the sending driver's workflow matches: it names the other files the pair
-  shares, and a pair that shares no other file is sent no notice (`meetings`,
+  shares, in its words and in its labels, and a pair that shares no other file is sent no
+  notice (`meetings`,
   `tell_of_meetings`). The key and the notice are landed as one piece, because the key can be
   observed only through the notice. This criterion owns which files a notice names. A test
   proves a pair that shares a listed file and another is told of the other alone, that a pair
@@ -82,7 +92,8 @@ collide: on 31 December seven notices in under an hour each named `src/cli/mod.r
 ## Out
 
 - This project's own workflow listing its files. The key is set here only once the installed
-  binary knows it, since a workflow with a key the binary does not know is refused.
+  binary knows it, since a workflow with a key the binary does not know is refused: the
+  author sets it, as config alone, after the binary that carries this is installed.
 - Finding list files with no list, from what the record holds of the files pieces changed.
 - The files `rigger status` prints for another clone's run, and what a clone listens to.
 - A limit on how many decisions a launch hands over.
