@@ -4831,7 +4831,10 @@ impl RecordRead {
             reads.under_way = true;
             let record = Arc::clone(&self);
             std::thread::spawn(move || {
-                let last = (record.read)().map_err(|e| format!("the record cannot be read: {e}"));
+                // A read that panics ends too, or every later request would wait for it.
+                let read = std::panic::catch_unwind(std::panic::AssertUnwindSafe(&record.read))
+                    .unwrap_or_else(|_| Err("the read of it panicked".to_string()));
+                let last = read.map_err(|e| format!("the record cannot be read: {e}"));
                 let mut reads = record.reads.lock().unwrap();
                 let ended = reads.ended + 1;
                 *reads = Reads {
