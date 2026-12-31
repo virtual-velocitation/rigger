@@ -1565,6 +1565,130 @@ fn a_decision_that_lands_as_the_first_seats_are_asked_is_in_the_turn_of_each() {
     }
 }
 
+/// Record the decision `payload` under `root` as its author does, and do `next` right after it, before a
+/// call under way can read that decision: until then the log holds it on a stream of its own.
+fn decide_and_before_it_is_read(root: &Path, payload: &Value, next: impl FnOnce()) {
+    let log = rigger_db(root, "events.db");
+    log.execute_batch(
+        "CREATE TRIGGER held_back AFTER INSERT ON events WHEN NEW.type = 'DecisionMade'
+         BEGIN
+             UPDATE events SET stream = 'held-back:' || NEW.stream WHERE position = NEW.position;
+         END;",
+    )
+    .unwrap();
+    emit_decision(root, payload);
+    next();
+    let shown = "UPDATE events SET stream = substr(stream, length('held-back:') + 1)
+                 WHERE stream LIKE 'held-back:%'";
+    log.execute_batch("DROP TRIGGER held_back").unwrap();
+    assert_eq!(log.execute(shown, []).unwrap(), 1, "the decision held back");
+}
+
+/// A TEXT SAVED AFTER A DECISION IS NOT THE ONE IT CAME WITH (spec 232): given a call that waits for its
+/// author, when the author records a decision that governs the spec, and the file holds an edited text
+/// right after it, saved there or written before the decision and only then moved there, and no decision
+/// follows, then every seat is given the decision in the session it has, on the text it had, no seat is
+/// asked on the edited one, the call says that text waits for the next decision, and it ends on the text
+/// its seats spoke on, saying the file holds another.
+#[test]
+fn a_text_saved_after_the_authors_decision_is_not_the_one_it_came_with() {
+    let ruled = "the frame stays";
+    let edited = SPEC.replace("The widget renders.", "The widget ren");
+    let hash = critique_hash(&edited);
+    for (name, is_moved) in [("saved there", false), ("moved there", true)] {
+        let dir = temp_project();
+        let root = dir.path();
+        scaffold(root, SEATS_WORKFLOW);
+        let draft = root.join("draft.md");
+        std::fs::write(&draft, &edited).unwrap();
+        let (work, path) = seats_stub(&[("builder", &[ASKS_THE_AUTHOR, NOTHING])]);
+        let mut call = live_critique(root, &path, &root.join("scratch"));
+        let waiting = call.waiting("");
+        decide_and_before_it_is_read(root, &deciding("d-1", ruled), || {
+            if is_moved {
+                std::fs::rename(&draft, root.join(SPEC_REL)).unwrap();
+            } else {
+                edit_spec(root, &edited);
+            }
+        });
+        let (out, err, ok) = call.ended();
+
+        assert!(ok, "{name}: the call exits 0; stderr:\n{err}");
+        let after = out.strip_prefix(&*waiting);
+        let after = after.expect("the call goes on from what it printed");
+        assert_eq!(
+            after_turns(after, SPEC_HASH, &SEATS.map(|seat| (seat, NOTHING))),
+            Standing::settled(),
+            "{name}: each seat has one turn more, on the text it had:\n{after}"
+        );
+        for seat in SEATS {
+            let given = critique_stub_given(work.path(), seat, 1);
+            assert_eq!(words_in(&given, &[ruled]), [ruled], "{name}: {seat}");
+        }
+        assert_eq!(
+            session_seats(work.path()),
+            ["builder", "critic", "lens", "tester"],
+            "{name}: one session a seat"
+        );
+        let of_the_edited = json!(critique_unit(&hash));
+        let asked = requests(root);
+        let asked = asked.iter().filter(|r| r["unit"] == of_the_edited);
+        assert_eq!(asked.count(), 0, "{name}: no seat is asked on that text");
+        assert_eq!(left_for_the_next(&err), 1, "{name}: said once:\n{err}");
+        let of_the_file = after.lines().filter(|l| l.starts_with(&verb_head(&hash)));
+        let of_the_file: Vec<bool> = of_the_file
+            .map(|line| line.contains("no seat has spoken on it"))
+            .collect();
+        assert_eq!(of_the_file, [true], "{name}:\n{after}");
+    }
+}
+
+/// How often a call that wrote `err` said of [`SPEC_REL`], open on [`SPEC`], that its file was saved after
+/// the author's decision and waits for the next.
+fn left_for_the_next(err: &str) -> usize {
+    let of_the_text = verb_head(SPEC_HASH);
+    let lines = err.lines().filter(|line| line.starts_with(&of_the_text));
+    lines
+        .filter(|line| line.contains("saved after the author's decision"))
+        .count()
+}
+
+/// THE NEXT DECISION BRINGS IT IN (spec 232): given a text saved after a decision, which the open call has
+/// left alone, when the author records another decision that governs the spec, the file as it was, then
+/// the call takes that text and settles it.
+#[test]
+fn a_text_left_alone_for_a_decision_before_it_is_taken_with_the_next_one() {
+    let dir = temp_project();
+    let root = dir.path();
+    scaffold(root, SEATS_WORKFLOW);
+    let edited = SPEC.replace("The widget renders.", "The widget renders twice.");
+    let hash = critique_hash(&edited);
+    let (_work, path) = seats_stub(&[("builder", &[ASKS_THE_AUTHOR, ASKS_THE_AUTHOR, NOTHING])]);
+    let mut call = live_critique(root, &path, &root.join("scratch"));
+    let waiting = call.waiting("");
+    decide_and_before_it_is_read(root, &deciding("d-1", "the frame stays"), || {
+        edit_spec(root, &edited);
+    });
+    let left = call.waiting(&waiting);
+    assert_eq!(said_on(root, &hash), [], "the text is left alone:\n{left}");
+
+    emit_decision(root, &deciding("d-2", "it renders twice"));
+    let (out, err, ok) = call.ended();
+    assert!(ok, "the call exits 0; stderr:\n{err}");
+    let after = out.strip_prefix(&*left);
+    let after = after.expect("the call goes on from what it printed");
+    assert_eq!(
+        after_turns(after, &hash, &SEATS.map(|seat| (seat, NOTHING))),
+        Standing::settled(),
+        "the text is settled:\n{after}"
+    );
+    assert_eq!(
+        left_for_the_next(&err),
+        1,
+        "said for the first alone:\n{err}"
+    );
+}
+
 /// AN EDIT WITH NO DECISION AFTER IT CHANGES NOTHING IN THE ROOM (spec 232): given a text edited while the
 /// call holds the meeting on the one before, when no decision governing the spec follows, then no seat is
 /// asked on the edited text, and the call ends on the text its seats spoke on, settled by them or closed
