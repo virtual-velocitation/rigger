@@ -218,6 +218,14 @@ const ALLOW_LIST: &[Allowed] = &[
         ],
     ),
     (
+        "crates/rigger-conductor/src/room.rs",
+        OperatorMessage,
+        &[
+            "{seat}'s session has ended, so a new one is handed the recor",
+            "{seat}'s session had ended before it was asked",
+        ],
+    ),
+    (
         "crates/rigger-dash/src/mcpserver.rs",
         OperatorMessage,
         &[
@@ -291,7 +299,7 @@ const ALLOW_LIST: &[Allowed] = &[
         OperatorMessage,
         &[
             "The author closes the meeting on this text of the spec.",
-            "a spawn request recorded on the critique stream is unreadabl",
+            "a spawn request recorded on {of} is unreadable: {e}",
         ],
     ),
     (
@@ -381,10 +389,6 @@ const ALLOW_LIST: &[Allowed] = &[
             "{}the spec's file was saved after the author's decision, so ",
             "{}the text the file holds now is not taken, and the meeting ",
             "{head}the file holds this text now, and no seat has spoken o",
-            "{head}asking {seat} at attempt {attempt}",
-            "{head}{seat}'s session has ended, so a new one is handed the",
-            "{head}{seat}'s session had ended before it was asked",
-            "{head}no turn of {seat} was recorded - {why}",
             "{head}the room is quiet, and these last words wait for the a",
             "answer by a decision that governs the spec, recorded at a te",
         ],
