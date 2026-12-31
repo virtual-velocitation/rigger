@@ -17,11 +17,12 @@ use common::cli::{
     seed_run_events, LOG_LEFT_AS_IT_STANDS_LINE, NOTHING_TO_DELETE_LINE,
 };
 use common::episodes::{
-    masked, seed_a_log_put_back_after_a_move, seed_a_new_log_beside_an_old_archive, seed_episodes,
-    Episodes, LIVE, PRUNE,
+    masked, move_the_archive_aside, seed_a_log_put_back_after_a_move,
+    seed_a_new_log_beside_an_old_archive, seed_episodes, Episodes, LIVE, PRUNE,
 };
 use common::fixtures::{
-    archive_not_the_logs, unreadable_archive, NOT_A_DATABASE, NOT_A_DATABASE_BYTES,
+    archive_not_the_logs, unreadable_archive, NOT_A_DATABASE, NOT_A_DATABASE_BYTES, NO_STORE,
+    NO_STORE_SQL,
 };
 use rigger::retention::EPISODE_ARCHIVE;
 use rigger::run::TYPE_RUN_STARTED;
@@ -62,6 +63,24 @@ fn with_no_database_for_an_archive(seeded: Episodes) -> Episodes {
     seeded
 }
 
+/// `seeded` with its archive, where any stands, a database that can be looked at and opens as no
+/// store, already in the journal mode the refused open sets.
+fn with_an_archive_no_store_opens(seeded: Episodes) -> Episodes {
+    drop(move_the_archive_aside(seeded.root()));
+    rigger_db(seeded.root(), EPISODE_ARCHIVE)
+        .execute_batch(&format!("PRAGMA journal_mode = WAL; {NO_STORE_SQL}"))
+        .unwrap();
+    seeded
+}
+
+/// [`seed_episodes`]'s project after a reset moved its ended runs' episodes, so none is due.
+fn with_none_due() -> Episodes {
+    let seeded = seed_episodes();
+    let (out, err, ok) = seeded.reset();
+    assert!(ok, "the first reset succeeds; stderr: {err}\n{out}");
+    seeded
+}
+
 /// What the reset says of the archive at a path.
 type Words = fn(&Path) -> String;
 
@@ -70,6 +89,9 @@ const NOT_THE_LOGS: Words = |archive| archive_not_the_logs(archive.display());
 
 /// The words a read says of an archive that is no database.
 const CANNOT_BE_OPENED: Words = |archive| unreadable_archive(archive.display(), NOT_A_DATABASE);
+
+/// The words a read says of an archive that can be looked at and opens as no store.
+const OPENS_AS_NO_STORE: Words = |archive| unreadable_archive(archive.display(), NO_STORE);
 
 /// One row: (case, the pair, what the reset says of the archive).
 type Case = (&'static str, fn() -> Episodes, Words);
@@ -83,7 +105,7 @@ fn moves_nothing(words: &str) -> String {
 /// stdout, prunes, and ends as a failure with the same line; and with a run live it says that too.
 #[test]
 fn reset_runs_beside_an_archive_it_must_not_touch_says_so_prunes_and_fails() {
-    let cases: [Case; 10] = [
+    let cases: [Case; 12] = [
         (
             "a new log before its first row",
             seed_a_new_log_beside_an_old_archive,
@@ -157,13 +179,18 @@ fn reset_runs_beside_an_archive_it_must_not_touch_says_so_prunes_and_fails() {
         ),
         (
             "an archive that is no database, none due",
-            || {
-                let seeded = seed_episodes();
-                let (out, err, ok) = seeded.reset();
-                assert!(ok, "the first reset succeeds; stderr: {err}\n{out}");
-                with_no_database_for_an_archive(seeded)
-            },
+            || with_no_database_for_an_archive(with_none_due()),
             CANNOT_BE_OPENED,
+        ),
+        (
+            "an archive that opens as no store, rows due",
+            || with_an_archive_no_store_opens(seed_episodes()),
+            OPENS_AS_NO_STORE,
+        ),
+        (
+            "an archive that opens as no store, none due",
+            || with_an_archive_no_store_opens(with_none_due()),
+            OPENS_AS_NO_STORE,
         ),
     ];
     for (case, pair, words) in cases {

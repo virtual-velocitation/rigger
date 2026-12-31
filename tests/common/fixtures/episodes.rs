@@ -60,14 +60,22 @@ pub fn seed_episode_rows(log: &dyn EventStore, stream: &str) -> (Vec<Position>, 
 pub const NOT_A_DATABASE_BYTES: &[u8] = b"this file is not a sqlite database\n";
 
 /// The error a reader of the episode archive at `archive` fails on when SQLite answers `sqlite`
-/// for it (the shared `NOT_A_DATABASE` for a file holding [`NOT_A_DATABASE_BYTES`]): the file
-/// named, and how to read the log alone.
+/// for it (the shared `NOT_A_DATABASE` for a file holding [`NOT_A_DATABASE_BYTES`], or [`NO_STORE`]):
+/// the file named, and how to read the log alone.
 pub fn unreadable_archive(archive: impl std::fmt::Display, sqlite: &str) -> String {
     format!(
         "the episode archive {archive} could not be read: event store: {sqlite}; move it aside \
          with its -wal and -shm to read the log alone"
     )
 }
+
+/// The SQL that makes a new database file one that can be looked at and that the store's open refuses
+/// with [`NO_STORE`], as it refuses an empty file it may not write: its `events` is a view, which takes
+/// no index.
+pub const NO_STORE_SQL: &str = "CREATE VIEW events AS SELECT 1 AS position, 'a' AS id WHERE 0;";
+
+/// What SQLite answers the store's open of a file [`NO_STORE_SQL`] made.
+pub const NO_STORE: &str = "views may not be indexed";
 
 /// Append to the archive `archive` a whole run of another log's history, from its first position on: its
 /// start, its plan and a gate's verdict. It is not the archive of any log that has handed out no

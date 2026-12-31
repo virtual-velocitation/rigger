@@ -14445,7 +14445,7 @@ mod tests {
     fn with_archived_episodes_reads_only_an_archive_file_beside_a_sqlite_log() {
         use crate::test_support::{
             archive_not_the_logs, seed_another_history, unreadable_archive, NOT_A_DATABASE,
-            NOT_A_DATABASE_BYTES,
+            NOT_A_DATABASE_BYTES, NO_STORE, NO_STORE_SQL,
         };
         /// What stands at the archive's path before the read.
         #[derive(Clone, Copy, PartialEq)]
@@ -14463,8 +14463,7 @@ mod tests {
             AnotherLogs,
             /// A store holding a row, beside a log that is no database.
             BesideNoDatabase,
-            /// A database that can be looked at and that the store's open refuses, as it refuses an empty
-            /// file it may not write: its `events` is a view, which takes no index.
+            /// A database [`NO_STORE_SQL`] made, which can be looked at and opens as no store.
             NoStore,
         }
         let live = || {
@@ -14479,7 +14478,7 @@ mod tests {
         };
         let server = StoreSelection::Server("esdb://localhost:2113".to_string());
         let unreadable = || unreadable_archive("{archive}", NOT_A_DATABASE);
-        let no_store = || unreadable_archive("{archive}", "views may not be indexed");
+        let no_store = || unreadable_archive("{archive}", NO_STORE);
         let another_logs = || archive_not_the_logs("{archive}");
         let unchecked = || {
             format!(
@@ -14600,7 +14599,7 @@ mod tests {
                 Setup::Directory => std::fs::create_dir(&archive).unwrap(),
                 Setup::NoStore => rusqlite::Connection::open(&archive)
                     .unwrap()
-                    .execute_batch("CREATE VIEW events AS SELECT 1 AS position, 'a' AS id WHERE 0;")
+                    .execute_batch(NO_STORE_SQL)
                     .unwrap(),
                 Setup::Own => {
                     let events = ["Live", "Archived"].map(|t| Event::new(t, b"{}".to_vec()));
