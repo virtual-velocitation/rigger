@@ -13,9 +13,10 @@ repository = "https://github.com/virtual-velocitation/rigger"
 # on ONLY this package by default (cargo's documented default-members rule: a non-virtual
 # workspace's default members are the root package alone, unless overridden; empirically
 # verified via `cargo metadata --no-deps` and by grepping a real build/clippy run's output
-# for `console-core`, 0 hits). `crates/console-core` is reached only via `-p console-core`,
-# `--workspace`, or `cd`ing into it, so a build of the root package never takes it in,
-# matching THE FEATURE SPLIT's own promise. The one exception is `cargo fmt --check`, which
+# for `console-core`, 0 hits). `crates/console-core` is built as a workspace member only via
+# `-p console-core`, `--workspace`, or `cd`ing into it; a build of the root package reaches it
+# only through rigger-dash's build script, which compiles it for the browser and embeds it. The
+# one command that takes the member in unasked is `cargo fmt --check`, which
 # formats every workspace member regardless of default-members (also verified) - harmless,
 # since `crates/console-core` is kept fmt-clean in its own right. `resolver = "2"` is
 # edition 2021's default for a non-virtual root anyway; named explicitly so the workspace's

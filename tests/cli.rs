@@ -2559,7 +2559,7 @@ fn ground_states_what_the_worktree_puts_in_doubt() {
 /// End-to-end selection wiring (spec 15, unit 4): with `defaults.grounder: symbols`, `rigger
 /// ground` resolves the real `Symbols` grounder through `select_grounder` - reading the code
 /// store over the project - and ranks a DEFINITION above an incidental prose
-/// mention. This drives the whole feature-on path (config -> select_grounder -> Symbols::over ->
+/// mention. This drives the whole path (config -> select_grounder -> Symbols::over ->
 /// code view -> ground) that a lib test rooted at `.` cannot exercise over a controlled tree.
 #[test]
 fn ground_via_symbols_grounder_ranks_a_definition_first() {
