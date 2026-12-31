@@ -1,0 +1,7 @@
+# The one Rust toolchain of this project: a workstation's gates and CI both build with it, so a
+# lint cannot pass one and fail the other. Raise it on purpose, in a change of its own.
+[toolchain]
+channel = "1.95.0"
+components = ["clippy", "rustfmt"]
+# crates/rigger-dash's build script cross-compiles crates/console-core for this target.
+targets = ["wasm32-unknown-unknown"]
