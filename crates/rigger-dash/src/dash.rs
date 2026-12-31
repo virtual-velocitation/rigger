@@ -14,11 +14,12 @@
 //!   - **No async runtime.** The HTTP layer is hand-rolled and synchronous over
 //!     [`std::net::TcpListener`], loopback only. The default build gains no tokio/axum and
 //!     no new dependency at all. Every request is answered one at a time on the accept
-//!     loop's own thread, with TWO exceptions: `GET /api/console/stream` (spec 94, criterion
+//!     loop's own thread, with THREE exceptions: `GET /api/console/stream` (spec 94, criterion
 //!     2) is a long-lived `text/event-stream` connection a console tab holds open for as long
-//!     as it is open, and `GET /api/console/run/file` (spec 305) and
+//!     as it is open, `GET /api/console/run/file` (spec 305) and
 //!     `GET /api/console/understanding/file` (spec 306) each make one file of a whole run or of
-//!     the project's understanding, however large. `handle_conn` hands each to its own plain
+//!     the project's understanding, however large, and `GET /liveness` (spec 307) waits for a
+//!     record that may not answer. `handle_conn` hands each to its own plain
 //!     `std::thread` (never an async task - the hard line above is unaffected) and returns
 //!     immediately, so the accept loop keeps answering every other request - including a
 //!     second open stream - without waiting on it.
@@ -30,7 +31,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::io::{self, BufRead, BufReader, Read, Write};
 use std::net::{SocketAddr, TcpListener, TcpStream};
 use std::path::Path;
-use std::sync::Arc;
+use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant, SystemTime};
 
 use rigger_process::whole_line;
@@ -79,6 +80,7 @@ use rigger_domain::config::Workflow;
 use rigger_domain::contextgraph::part::{self, Found, Listed, Standing};
 use rigger_domain::obligations::{self, Obligation};
 use rigger_domain::questions;
+use rigger_domain::reply::one_line;
 use rigger_domain::run::list::{runs_of, Archive, Count, SetOut};
 use rigger_domain::run::opened::account::{account, Plan, Stood};
 use rigger_domain::run::opened::feed::{self, FeedLine};
@@ -141,6 +143,9 @@ const MEMORY_ROUTE: &str = "/api/console/memory";
 const RECORD_ROUTE: &str = "/api/console/memory/record";
 
 const GROUPS_ROUTE: &str = "/api/console/groups";
+
+/// The route that says whether the dash can read its project's record ([`Response::liveness`]).
+const LIVENESS_ROUTE: &str = "/liveness";
 
 /// Where the page asks for its fonts, each a suffix of [`CONSOLE_FONTS`].
 const CONSOLE_FONTS_ROUTE: &str = "/console/fonts/";
@@ -4015,6 +4020,14 @@ impl Response {
     fn store_unread(e: &str) -> Self {
         Self::text(500, &format!("dash: reading the store failed: {e}"))
     }
+    /// What `GET /liveness` answers (spec 307): `healthy` where the project's record was `read`, and
+    /// otherwise what is wrong, on one line.
+    fn liveness(read: Result<(), String>) -> Self {
+        match read {
+            Ok(()) => Self::text(200, "healthy"),
+            Err(wrong) => Self::text(503, &one_line(&wrong)),
+        }
+    }
     /// The JSON of the list or the run `read` answers, or why the store it reads could not be read.
     fn listed<T: Serialize>(read: Result<T, String>) -> Self {
         Self::json_of(read).unwrap_or_else(|e| Self::store_unread(&e))
@@ -4084,6 +4097,7 @@ impl Response {
             410 => "Gone",
             431 => "Request Header Fields Too Large",
             500 => "Internal Server Error",
+            503 => "Service Unavailable",
             _ => "OK",
         }
     }
@@ -4773,6 +4787,72 @@ fn answer_apart(mut stream: TcpStream, make: impl FnOnce() -> Response + Send + 
     });
 }
 
+/// How long `GET /liveness` waits for the project's record: [`DASH_PROBE_WINDOW_MS`] less the third
+/// that is left for the asker to connect and read the answer in.
+const RECORD_WINDOW: Duration = Duration::from_millis(DASH_PROBE_WINDOW_MS * 2 / 3);
+
+/// The read `GET /liveness` makes of the project's record, one at a time: a request that finds one
+/// under way waits for that one, so a record that never answers holds one thread and not one for each
+/// request.
+struct RecordRead {
+    read: Box<dyn Fn() -> Result<(), String> + Send + Sync>,
+    reads: Mutex<Reads>,
+    /// Told each time a read ends.
+    over: Condvar,
+}
+
+/// The reads a [`RecordRead`] has made.
+struct Reads {
+    under_way: bool,
+    /// How many have ended.
+    ended: usize,
+    /// What the last one to end answered.
+    last: Result<(), String>,
+}
+
+impl RecordRead {
+    fn new(read: impl Fn() -> Result<(), String> + Send + Sync + 'static) -> Arc<Self> {
+        Arc::new(RecordRead {
+            read: Box::new(read),
+            reads: Mutex::new(Reads {
+                under_way: false,
+                ended: 0,
+                last: Ok(()),
+            }),
+            over: Condvar::new(),
+        })
+    }
+
+    /// Whether the record was read, or what is wrong, in no longer than [`RECORD_WINDOW`].
+    fn answer(self: Arc<Self>) -> Result<(), String> {
+        let mut reads = self.reads.lock().unwrap();
+        let before = reads.ended;
+        if !reads.under_way {
+            reads.under_way = true;
+            let record = Arc::clone(&self);
+            std::thread::spawn(move || {
+                let last = (record.read)().map_err(|e| format!("the record cannot be read: {e}"));
+                let mut reads = record.reads.lock().unwrap();
+                let ended = reads.ended + 1;
+                *reads = Reads {
+                    under_way: false,
+                    ended,
+                    last,
+                };
+                record.over.notify_all();
+            });
+        }
+        let (reads, _) = (self.over)
+            .wait_timeout_while(reads, RECORD_WINDOW, |reads| reads.ended == before)
+            .unwrap();
+        if reads.ended == before {
+            let waited = RECORD_WINDOW.as_millis();
+            return Err(format!("the record did not answer within {waited} ms"));
+        }
+        reads.last.clone()
+    }
+}
+
 /// Say on `out` that the dash's `failed` step (`connection` or `accept`) failed with `error`, in
 /// one write ([`whole_line`]), on the stderr a run's dash shares with the run.
 fn report_error(
@@ -4800,10 +4880,10 @@ fn report_error(
 /// spec 303), and for the project's understanding as one file (below). So no poll but the state
 /// poll reads a graph, and none reads the whole one.
 ///
-/// One connection at a time, synchronously, but for the console's stream, a run made into one file
-/// and the project's understanding made into one, each on a thread of its own: loopback single-operator traffic needs no more
+/// One connection at a time, synchronously, but for the console's stream, a run made into one file,
+/// the project's understanding made into one and the dash's liveness, each on a thread of its own: loopback single-operator traffic needs no more
 /// concurrency, and a serial loop keeps the sqlite reads and the whole server free of any
-/// async runtime. Only the `/api/*` paths consult a provider; the pages and the
+/// async runtime. Only the `/api/*` paths and `/liveness` consult a provider; the pages and the
 /// method/not-found guards need no store read, so a page still serves before a run has
 /// created the store. The header of the console's page (`/`, `/index.html` and `/console`) names
 /// `project`, the name of the dash's own project's folder.
@@ -4836,13 +4916,17 @@ fn report_error(
 /// says it is of `project` too, and consults `graph_provider`, `runs_provider`, `owed_provider`,
 /// `memory_provider` and `places_provider` beside the requests above, each once.
 ///
+/// `record_provider` says whether the record of that project can be read, or why not (spec 307),
+/// consulted ONLY on a `/liveness` request, by one read at a time, which the answer does not wait for
+/// past the time its askers wait for it ([`RecordRead`]).
+///
 /// `run_branch` answers a run's branch from the repository root its inputs were read at
 /// ([`DashInputs`]' last element) and its events (the first). A route that reads the branch -
 /// `/api/state`, and any later one acting on it - calls it over the root and the run events of its
 /// own one `provider` call, never a second resolve of the attach, which could answer another root
 /// or none. No route that reads the branch is handed `""` for it.
 #[allow(clippy::too_many_arguments)]
-pub fn serve_on<F, S, M, G, R, H, L, O, P, W, D, K, E, A, I, C, B>(
+pub fn serve_on<F, S, M, G, R, H, L, O, P, W, D, K, E, A, V, I, C, B>(
     listener: TcpListener,
     provider: F,
     state_graph_provider: S,
@@ -4858,6 +4942,7 @@ pub fn serve_on<F, S, M, G, R, H, L, O, P, W, D, K, E, A, I, C, B>(
     part_provider: K,
     memory_provider: E,
     places_provider: A,
+    record_provider: V,
     configured_max_retries: u32,
     run_branch: B,
     base: &str,
@@ -4878,6 +4963,7 @@ where
     K: Fn(&str) -> Result<Found, String>,
     E: Fn() -> Result<Sidecar, String> + Send + Sync + 'static,
     A: Fn(&[String]) -> Result<Vec<Standing>, String> + Send + Sync + 'static,
+    V: Fn() -> Result<(), String> + Send + Sync + 'static,
     I: Fn(Option<&str>, &[String], Direction, i64, &str, Tests) -> C,
     C: Into<CallsRead>,
     B: Fn(Option<&str>, &[Event]) -> String,
@@ -4894,6 +4980,7 @@ where
     let owed_provider = Arc::new(owed_provider);
     let memory_provider = Arc::new(memory_provider);
     let places_provider = Arc::new(places_provider);
+    let record = RecordRead::new(record_provider);
     for stream in listener.incoming() {
         match stream {
             Ok(s) => {
@@ -4913,6 +5000,7 @@ where
                     &part_provider,
                     &memory_provider,
                     &places_provider,
+                    &record,
                     configured_max_retries,
                     &run_branch,
                     base,
@@ -4971,7 +5059,7 @@ fn is_loopback_host(value: &str) -> bool {
 /// them, one of those runs, that project's workflow, the parts of its code that words name, one part of
 /// its code, its memory, the records of one part, the records of one id, and its code as groups,
 /// whatever instance the request names. So is `/api/console/understanding/file`, from the providers
-/// [`serve_on`] names.
+/// [`serve_on`] names, and `/liveness`, from `record`, the read of the dash's own project's record.
 ///
 /// `run_branch` is called once, for `/api/state`, over the root and the run events the one
 /// `provider` call answered ([`serve_on`]). That route, and any later one acting on the branch,
@@ -4994,6 +5082,7 @@ fn handle_conn<F, S, M, G, R, H, L, O, P, W, D, K, E, A, I, C, B>(
     part_provider: &K,
     memory_provider: &Arc<E>,
     places_provider: &Arc<A>,
+    record: &Arc<RecordRead>,
     configured_max_retries: u32,
     run_branch: B,
     base: &str,
@@ -5116,6 +5205,13 @@ where
             answer_apart(stream, move || {
                 run_file(&target, run_provider.as_ref(), &project)
             });
+            return Ok(());
+        }
+        // WHETHER THE DASH IS HEALTHY (spec 307), on a thread of its own likewise, since the record may
+        // never answer.
+        if method == "GET" && path == LIVENESS_ROUTE {
+            let record = Arc::clone(record);
+            answer_apart(stream, move || Response::liveness(record.answer()));
             return Ok(());
         }
         // THE PROJECT'S UNDERSTANDING AS ONE FILE (spec 306), on a thread of its own likewise.
@@ -6265,6 +6361,7 @@ mod tests {
                 part_unread,
                 memory_unread,
                 places_unread,
+                record_unread,
                 3,
                 |_, _| "rigger-run".to_string(),
                 "origin/main",
@@ -12422,6 +12519,7 @@ mod tests {
                 &part_unread,
                 &Arc::new(memory_unread),
                 &Arc::new(places_unread),
+                &RecordRead::new(record_unread),
                 3,
                 |_, _| "rigger-run".to_string(),
                 "origin/main",
@@ -12498,6 +12596,11 @@ mod tests {
     /// A provider of where places stand in the code that no test of this module's routes may consult.
     fn places_unread(_: &[String]) -> Result<Vec<Standing>, String> {
         panic!("only a record's request reads where its places stand")
+    }
+
+    /// A provider of whether the record can be read that no request but the liveness's may consult.
+    fn record_unread() -> Result<(), String> {
+        panic!("only the liveness reads whether the record can be read")
     }
 
     /// Each row says whether its obligation is past the bound, on both sides of it, at the age the
@@ -12872,6 +12975,7 @@ mod tests {
                 &part_unread,
                 &Arc::new(memory_unread),
                 &Arc::new(places_unread),
+                &RecordRead::new(record_unread),
                 3,
                 |_, _| "rigger-run".to_string(),
                 "origin/main",
@@ -12972,6 +13076,7 @@ mod tests {
                     &part_unread,
                     &Arc::new(memory_unread),
                     &Arc::new(places_unread),
+                    &RecordRead::new(record_unread),
                     3,
                     |_, _| "rigger-run".to_string(),
                     "origin/main",
@@ -13121,6 +13226,7 @@ mod tests {
                     &part_unread,
                     &Arc::new(memory_unread),
                     &Arc::new(places_unread),
+                    &RecordRead::new(record_unread),
                     3,
                     |_, _| "rigger-run".to_string(),
                     "origin/main",
@@ -13256,6 +13362,7 @@ mod tests {
                     &part_unread,
                     &Arc::new(memory_unread),
                     &Arc::new(places_unread),
+                    &RecordRead::new(record_unread),
                     3,
                     |_, _| "rigger-run".to_string(),
                     "origin/main",
@@ -13362,6 +13469,7 @@ mod tests {
                     &part_unread,
                     &Arc::new(memory_unread),
                     &Arc::new(places_unread),
+                    &RecordRead::new(record_unread),
                     3,
                     |_, _| "rigger-run".to_string(),
                     "origin/main",
@@ -13462,6 +13570,7 @@ mod tests {
                 &part_unread,
                 &Arc::new(memory_unread),
                 &Arc::new(places_unread),
+                &RecordRead::new(record_unread),
                 3,
                 |_, _| "rigger-run".to_string(),
                 "origin/main",
@@ -13560,6 +13669,7 @@ mod tests {
                     &part_unread,
                     &Arc::new(memory_unread),
                     &Arc::new(places_unread),
+                    &RecordRead::new(record_unread),
                     3,
                     |_, _| "rigger-run".to_string(),
                     "origin/main",
@@ -13707,6 +13817,7 @@ mod tests {
                         &part_unread,
                         &Arc::new(memory_unread),
                         &Arc::new(places_unread),
+                        &RecordRead::new(record_unread),
                         3,
                         |_, _| "rigger-run".to_string(),
                         "origin/main",
@@ -13790,6 +13901,7 @@ mod tests {
             &part_unread,
             &Arc::new(memory_unread),
             &Arc::new(places_unread),
+            &RecordRead::new(record_unread),
             3,
             |_, _| "rigger-run".to_string(),
             "origin/main",

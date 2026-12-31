@@ -94,6 +94,11 @@ pub fn places_unread(_: &[String]) -> Result<Vec<Standing>, String> {
     panic!("only a record's request reads where its places stand")
 }
 
+/// A provider of whether the record can be read that no request but the liveness's may consult.
+pub fn record_unread() -> Result<(), String> {
+    panic!("only the liveness reads whether the record can be read")
+}
+
 /// `GET target` through the in-process dash router over `graph` (no events, no liveness),
 /// asserting it is served 200.
 pub fn served(graph: &Graph, target: &str) -> Response {
@@ -407,6 +412,7 @@ fn serving(
             part,
             memory,
             places,
+            record_unread,
             3,
             |_, _| "rigger-run".to_string(),
             "origin/main",
@@ -495,6 +501,7 @@ where
             part_unread,
             memory_unread,
             places_unread,
+            record_unread,
             3,
             |_, _| "rigger-run".to_string(),
             "origin/main",

@@ -124,6 +124,7 @@ where
             common::served::part_unread,
             common::served::memory_unread,
             common::served::places_unread,
+            common::served::record_unread,
             3,
             run_branch,
             "origin/main",
