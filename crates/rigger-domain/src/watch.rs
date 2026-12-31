@@ -781,7 +781,7 @@ pub fn detect(inputs: &WatchInputs) -> Vec<Anomaly> {
     out.extend(inputs.questions.iter().map(|q| Anomaly {
         signal: Signal::QuestionOpen,
         subject: q.id.clone(),
-        magnitude: q.restated + (q.answers.len() + q.claims.len()) as u32,
+        magnitude: (q.stated.len() - 1 + q.answers.len() + q.claims.len()) as u32,
         detail: questions::one_line(q),
     }));
 

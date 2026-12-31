@@ -107,8 +107,8 @@ pub struct Choice {
 }
 
 /// A question as [`asked`] folds it: its id, the summary and `question` its id was last stated with
-/// while no answer stood, how often it was `restated` until then, and who asked, on which piece and
-/// when, each read from the id's first record. A record a
+/// while no answer stood, each time it was `stated` until then, the asking first, and who asked, on
+/// which piece and when, each read from the id's first record. A record a
 /// run's spawn stamped was asked by that spawn's role on its unit, whatever name it gives; any
 /// other was asked by the `by` it gives, or by [`QUESTION_NO_NAME`], on no piece. Its `answers` are
 /// every [`Answer`] recorded to it and its `claims` every [`Claim`], each in log order.
@@ -120,9 +120,17 @@ pub struct Asked {
     pub by: String,
     pub piece: Option<String>,
     pub at: SystemTime,
-    pub restated: u32,
+    pub stated: Vec<Stated>,
     pub answers: Vec<Answer>,
     pub claims: Vec<Claim>,
+}
+
+/// One statement of a question, its asking or its words stated again: the log position of its record
+/// and the path of the spec those words were about, as given.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Stated {
+    pub position: Position,
+    pub spec: String,
 }
 
 /// One answer to a question: its id, what it `says`, one of the question's choices or the
@@ -273,7 +281,8 @@ impl Asked {
 /// THE FOLD of what was asked, answered and claimed: every question `events` holds, settled ones
 /// included, once per id, in the order each id was first asked. `events` is any read holding, in log
 /// order, every record that concerns a question ([`concerns_a_question`]). A question restated under
-/// its id takes the newest summary and `question` and keeps its first record's asker, piece and time, and its answers. Once an answer
+/// its id takes the newest summary and `question` and keeps its first record's asker, piece and time, its answers and
+/// each earlier statement. Once an answer
 /// stands ([`Asked::standing`]) a restatement changes nothing, so the question reads with the words
 /// that answer was given to: the emit guard refuses one, and this passes over one that reached the
 /// log another way. A later record of that id without `question` drops nothing, and neither does
@@ -311,7 +320,7 @@ fn fold(events: &[Event], next: Option<&str>) -> Vec<Asked> {
                 Some(first) if first.is_open() => {
                     first.summary = next.summary;
                     first.question = next.question;
-                    first.restated += 1;
+                    first.stated.extend(next.stated);
                 }
                 Some(_) => {}
                 None => asked.push(next),
@@ -1645,14 +1654,18 @@ fn shown_id(event: &Event) -> String {
 /// `question`, has no id or lacks a part ([`parse`]).
 fn read_question(event: &Event, payload: &Value) -> Option<Asked> {
     let spawn = stamp(event);
+    let question = parse(carried(payload, QUESTION_KEY)?).ok()?;
     Some(Asked {
         id: said(payload, "id")?,
         summary: said(payload, "summary").unwrap_or_default(),
-        question: parse(carried(payload, QUESTION_KEY)?).ok()?,
+        stated: vec![Stated {
+            position: event.position,
+            spec: question.spec.clone(),
+        }],
+        question,
         by: by(event, payload),
         piece: spawn.and_then(unit_of).map(str::to_string),
         at: event.recorded_at,
-        restated: 0,
         answers: Vec::new(),
         claims: Vec::new(),
     })

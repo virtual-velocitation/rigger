@@ -1,7 +1,8 @@
 //! The review logic: the fail-closed verdict-line reading on the result channel (re-exported from
-//! [`crate::spawn`], where every lane reads it), the risk-tiered review-depth routing, the review rosters, and the spec critique (spec 112): its
+//! [`crate::spawn`], where every lane reads it), the risk-tiered review-depth routing, the review rosters, the spec critique (spec 112): its
 //! prompt, its finding lines and the record keyed on a spec's content hash, the union of every
-//! pass recorded for the hash (spec 123).
+//! pass recorded for the hash (spec 123); and a spec's meeting (spec 229): the record of a seat's
+//! turn on the critique stream ([`turns`]) and where the meeting stands on one text ([`meeting`]).
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Component, Path, PathBuf};
@@ -20,11 +21,11 @@ use crate::prompt_surface::{
     fill, CRITIQUE_FRAMING, CRITIQUE_OUTPUT_CONTRACT, CRITIQUE_RECORDED_FINDINGS,
     CRITIQUE_SPEC_TAIL,
 };
-use crate::questions::{self, Asked};
+use crate::questions::{self, is_about, made_at_a_terminal, Asked};
 use crate::spawn::{
     attempt_of, last_verdict, latest_results_lenient, requests, result_of, review_step_role,
-    spawn_id, Adjudication, ReviewKind, SpawnEvent, SpawnResult, ROLE_ADVERSARY,
-    TYPE_SPAWN_REQUESTED, TYPE_SPAWN_RESULT,
+    spawn_id, spawn_role, unit_of, Adjudication, ReviewKind, SpawnEvent, SpawnRequest, SpawnResult,
+    ROLE_ADVERSARY, TYPE_SPAWN_REQUESTED, TYPE_SPAWN_RESULT,
 };
 pub use crate::spawn::{has_verdict_line, verdict_approves, VERDICT_APPROVE};
 
@@ -742,6 +743,229 @@ pub fn open_findings(
                 .map(|finding| finding.id.clone())
         })
         .collect()
+}
+
+/// The words of a turn of a seat that has nothing to say on the text.
+const NOTHING_TO_ADD: &str = "Nothing to add.";
+
+/// What the role token of a turn's spawn opens with, before its seat's persona id: no pass of the
+/// critique, recorded under [`ROLE_ADVERSARY`] whatever its critic is called, reads as a turn.
+const SEAT_ROLE_PREFIX: &str = "seat:";
+
+/// The spawn id of a turn of the persona `seat` on the text of `hash`, `attempt` telling its turns
+/// on that text apart. The turn's record is this spawn's request, its title the spec's path and its
+/// roster ([`SpawnRequest::reviews`]) the seats the meeting is held with, and its result, on the
+/// critique's own stream, where [`turns`] reads it.
+pub fn turn_spawn_id(hash: &str, seat: &str, attempt: u32) -> String {
+    let role = format!("{SEAT_ROLE_PREFIX}{seat}");
+    spawn_id(&critique_unit(hash), &role, attempt)
+}
+
+/// One turn of a spec's meeting (spec 229): the words of one seat on one text.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Turn {
+    /// The persona id of the seat.
+    pub seat: String,
+    /// The hash of the text ([`critique_hash`]).
+    pub hash: String,
+    /// The persona ids of the seats the meeting was held with when the turn was started.
+    pub seats: Vec<String>,
+    /// The log position the turn was started at: what was recorded before it, its seat was handed.
+    pub started: Position,
+    /// The log position its words were recorded at.
+    pub recorded: Position,
+    pub words: String,
+}
+
+impl Turn {
+    /// Whether the turn is a remark: its words, the blank space around them aside, are anything but
+    /// [`NOTHING_TO_ADD`].
+    pub fn is_remark(&self) -> bool {
+        self.words.trim() != NOTHING_TO_ADD
+    }
+}
+
+/// Every turn of the meeting of the spec at `spec`, a path in the project at `root`, on whichever
+/// text, in the order their words were recorded. `critiques` is the critique's own stream, in log
+/// order. A turn is a result with words and no error of a spawn [`turn_spawn_id`] names, requested
+/// for that path. It starts where its id was first requested: two calls at once can request one id,
+/// and the words of either then count as said with no more than the first was handed. A record that
+/// cannot be read is no turn.
+pub fn turns(critiques: &[Event], spec: &str, root: &Path) -> Vec<Turn> {
+    let spec = spec_name(root, spec);
+    let started_by = |event: &Event| {
+        let request = SpawnRequest::from_event(event).ok()?;
+        let hash = unit_of(&request.id)?.strip_prefix(CRITIQUE_RUN_PREFIX)?;
+        let seat = spawn_role(&request.id).strip_prefix(SEAT_ROLE_PREFIX)?;
+        let turn = Turn {
+            seat: seat.to_string(),
+            hash: hash.to_string(),
+            seats: request.reviews,
+            started: event.position,
+            recorded: event.position,
+            words: String::new(),
+        };
+        (spec_name(root, &request.title) == spec).then_some((request.id, turn))
+    };
+    let mut started: BTreeMap<String, Turn> = BTreeMap::new();
+    let mut turns = Vec::new();
+    for event in critiques {
+        if event.type_ == TYPE_SPAWN_REQUESTED {
+            if let Some((id, turn)) = started_by(event) {
+                started.entry(id).or_insert(turn);
+            }
+        } else if event.type_ == TYPE_SPAWN_RESULT {
+            let said = SpawnResult::from_event(event).ok();
+            let said = said.filter(|said| !said.is_error() && !said.output.trim().is_empty());
+            turns.extend(said.and_then(|said| {
+                Some(Turn {
+                    recorded: event.position,
+                    words: said.output,
+                    ..started.get(&said.id)?.clone()
+                })
+            }));
+        }
+    }
+    turns
+}
+
+/// WHERE A SPEC'S MEETING STANDS on one text (spec 229), as [`meeting`] reads it. Every seat has had
+/// a turn on a text that is settled or closed.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Meeting {
+    /// At some moment no seat owed a turn on the text.
+    Settled,
+    /// Its author closed the meeting on the text while the seats `owed`, in seat order, owed a turn.
+    Closed { owed: Vec<String> },
+    /// The text is neither.
+    Owing {
+        /// The seats that owe a turn on it, in seat order.
+        seats: Vec<String>,
+        /// Whether every seat has had a turn on it, so that a close recorded now counts.
+        all_spoke: bool,
+        /// The seats that had had no turn on it when its last close was recorded, which is why that
+        /// close does not count; empty where none was recorded.
+        unheard_at_close: Vec<String>,
+    },
+}
+
+/// THE ONE READING of where the meeting of the spec at `spec`, a path in the project at `root`,
+/// stands on the text of `hash`, with `seats` the persona ids of the seats the workflow names now,
+/// in seat order: the critic first, so never none. `turns` are the meeting's ([`turns`]), `decisions`
+/// hold every decision of the project's record, and `asked` every question about the spec, as
+/// [`questions::asked`] folds them. A caller that reads the turns first misses no decision or
+/// question that a later turn it counts was started after.
+///
+/// The record is read event by event, and the first moment that settles or closes the text decides:
+/// nothing recorded later undoes it.
+///
+/// - A SEAT OWES A TURN when it has none on the text, when its last, the one started later, is a
+///   remark, or when, since that one was started, another seat's remark on the text was recorded, a
+///   terminal's decision governing the spec ([`made_at_a_terminal`], [`governs_spec`]), a statement
+///   of a question about it, or an answer to one that says something. The critic's first turn on a
+///   text is a cold read, handed nothing a seat said, so any remark on the text counts as recorded
+///   since it.
+/// - THE TEXT IS SETTLED once no seat owes a turn.
+/// - A CLOSE is such a decision that names the text's critique ([`critique_unit`]) in `resolves`. It
+///   counts when every seat had had a turn on the text by then: each named now, and each the meeting
+///   was held with when a turn on the text was last started, so that removing a seat that had not
+///   spoken makes no earlier close count. One that does not count is a decision like any other.
+pub fn meeting(
+    seats: &[String],
+    turns: &[Turn],
+    decisions: &[Event],
+    asked: &[Asked],
+    spec: &str,
+    root: &Path,
+    hash: &str,
+) -> Meeting {
+    let on_text: Vec<&Turn> = turns.iter().filter(|turn| turn.hash == hash).collect();
+    // Where each record that calls every seat back stands, and which of them close the text.
+    let mut calls: Vec<Position> = Vec::new();
+    let mut closes: Vec<Position> = Vec::new();
+    let critique = critique_unit(hash);
+    for event in decisions {
+        let ruling = made_at_a_terminal(event).filter(|ruling| governs_spec(ruling, spec, root));
+        let Some(ruling) = ruling else { continue };
+        calls.push(event.position);
+        if string_entries(&ruling["resolves"]).any(|id| id == critique) {
+            closes.push(event.position);
+        }
+    }
+    let name = spec_name(root, spec);
+    for question in asked {
+        let stated = question.stated.iter();
+        let of_the_spec = stated.filter(|stated| spec_name(root, &stated.spec) == name);
+        calls.extend(of_the_spec.map(|stated| stated.position));
+        if is_about(question, spec, root) {
+            let settling = question
+                .answers
+                .iter()
+                .filter(|answer| answer.says.is_some());
+            calls.extend(settling.map(|answer| answer.position));
+        }
+    }
+
+    // Each of these reads what was recorded before the position `until`.
+    let last_turn = |seat: &str, until: Position| {
+        let had = (on_text.iter()).filter(|turn| turn.seat == seat && turn.recorded < until);
+        had.max_by_key(|turn| (turn.started, turn.recorded))
+    };
+    let owes = |seat: &str, until: Position| {
+        let Some(last) = last_turn(seat, until) else {
+            return true;
+        };
+        let is_cold = seat == seats[0] && last_turn(seat, last.started).is_none();
+        let since = |at: Position| at > last.started && at < until;
+        let unheard = |turn: &&Turn| {
+            let another = turn.seat != seat && seats.contains(&turn.seat);
+            let handed = !is_cold && turn.recorded < last.started;
+            another && turn.is_remark() && turn.recorded < until && !handed
+        };
+        last.is_remark() || calls.iter().any(|at| since(*at)) || on_text.iter().any(unheard)
+    };
+    let owing = |until: Position| -> Vec<String> {
+        let owing = seats.iter().filter(|seat| owes(seat, until));
+        owing.cloned().collect()
+    };
+    let unspoken = |until: Position| -> Vec<String> {
+        let started = on_text.iter().filter(|turn| turn.started < until);
+        let held_with = started
+            .max_by_key(|turn| turn.started)
+            .map(|turn| &turn.seats);
+        let removed = held_with
+            .into_iter()
+            .flatten()
+            .filter(|seat| !seats.contains(seat));
+        let seated = seats.iter().chain(removed);
+        seated
+            .filter(|seat| last_turn(seat, until).is_none())
+            .cloned()
+            .collect()
+    };
+
+    // Only a turn can leave no seat owing one, and only a close can close: the moments that decide.
+    let turned = on_text.iter().map(|turn| (turn.recorded, false));
+    let mut moments: Vec<(Position, bool)> = turned
+        .chain(closes.into_iter().map(|at| (at, true)))
+        .collect();
+    moments.sort_unstable();
+    let mut unheard_at_close = Vec::new();
+    for (at, is_close) in moments {
+        if is_close {
+            unheard_at_close = unspoken(at);
+            if unheard_at_close.is_empty() {
+                return Meeting::Closed { owed: owing(at) };
+            }
+        } else if owing(at + 1).is_empty() {
+            return Meeting::Settled;
+        }
+    }
+    Meeting::Owing {
+        seats: owing(Position::MAX),
+        all_spoke: unspoken(Position::MAX).is_empty(),
+        unheard_at_close,
+    }
 }
 
 /// One upheld review finding a workflow's check-in stage fixes before its gates: the finding's id,

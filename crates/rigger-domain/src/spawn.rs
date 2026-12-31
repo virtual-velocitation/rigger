@@ -788,6 +788,8 @@ pub struct SpawnRequest {
     /// plus [`ROLE_ADVERSARY`] for the adjudicator after that adversary, and a later step of a
     /// kind under its own token) - stamped by the CONDUCTOR from the actually-routed panel (light
     /// or full), never guessed by the driver, so a replayed or tier-reduced roster is never stale.
+    /// On a turn of a spec's meeting ([`crate::review::turn_spawn_id`]), the persona ids of the
+    /// seats the meeting was held with.
     /// Omitted from the wire when empty (a lens spawn, an empty panel, or an older conductor) - a purely additive,
     /// back-compatible field.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
