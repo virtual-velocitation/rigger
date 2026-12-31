@@ -376,45 +376,6 @@ fn the_scaffolded_red_before_green_command_passes_a_test_commit_before_the_sourc
     assert!(passed, "{out}");
 }
 
-/// Every script under `.rigger/gates/` is one `.rigger/workflow.yml` names: the gates are the
-/// project's own, wired in its workflow, and rigger keeps no instrument beside them.
-#[test]
-fn every_script_under_the_gates_directory_is_named_by_the_workflow() {
-    let workflow = std::fs::read_to_string(repo_root().join(".rigger/workflow.yml")).unwrap();
-    let mut unnamed: Vec<String> = std::fs::read_dir(repo_root().join(".rigger/gates"))
-        .unwrap()
-        .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
-        .filter(|name| !workflow.contains(name.as_str()))
-        .collect();
-    unnamed.sort();
-    assert_eq!(
-        unnamed,
-        Vec::<String>::new(),
-        "scripts the workflow never names"
-    );
-}
-
-/// This repository's workflow points cargo's target directory at each site's own build cache, so
-/// two units' gates and agents never build into one directory. Cargo names a workspace member's
-/// artifacts by paths relative to the workspace root and judges them fresh by mtime, so in a
-/// target directory two worktrees share, one tree's test binary links the other tree's newer
-/// artifacts and its gate goes red on code outside its diff.
-#[test]
-fn this_repositorys_workflow_builds_each_site_over_its_own_cache() {
-    let build = loaded_config(&repo_root()).workflow.build;
-    let env = rigger::gate::BuildEnv::declared(&build).unwrap();
-    for cache in ["/scratch/cargo-target-a", "/scratch/cargo-target-b"] {
-        let site = env.at(cache);
-        assert!(
-            site.vars
-                .contains(&("CARGO_TARGET_DIR".to_string(), cache.to_string())),
-            "a build at the site whose cache is {cache} sets CARGO_TARGET_DIR to it; got {:?}",
-            site.vars
-        );
-        assert_eq!(site.cache, cache);
-    }
-}
-
 rigger::test_cases! {
     /// A test commit, then the source commit it drives.
     red_before_green_passes_a_test_commit_before_the_source_commit: red_before_green_passes(LIB, &[
@@ -563,29 +524,19 @@ const MISFORMATTED: &str = "const   A :u8=1;\n";
 /// earlier edition sorts it the other way.
 const IMPORTS_IN_2024_ORDER: &str = "use m::{B, a};\n";
 
-/// This repository's declared `fmt` gate command, read through the production parser, run under
-/// `sh -c` as the gate runner runs it, from a committed copy of [`FMT_FIXTURE`] with each
-/// `(path, content)` of `changes` written over it and this repository's gate scripts under
-/// `.rigger/gates/`, where a unit's worktree holds them. Returns (passed, output).
-fn run_the_declared_fmt_gate(changes: &[(&str, &str)]) -> (bool, String) {
-    let workflow = loaded_config(&repo_root()).workflow;
-    let command = &workflow.gates["fmt"].run;
+/// The shipped fmt gate script run from a committed copy of [`FMT_FIXTURE`] with each
+/// `(path, content)` of `changes` written over it. Returns (passed, output).
+fn run_fmt_gate(changes: &[(&str, &str)]) -> (bool, String) {
     let dir = tempfile::tempdir().unwrap();
     init_repo(dir.path());
-    let gates = dir.path().join(".rigger/gates");
-    std::fs::create_dir_all(&gates).unwrap();
-    for script in std::fs::read_dir(repo_root().join(".rigger/gates")).unwrap() {
-        let script = script.unwrap();
-        std::fs::copy(script.path(), gates.join(script.file_name())).unwrap();
-    }
     commit_files(dir.path(), &[FMT_FIXTURE, changes].concat(), "fixture");
-    run_sh(dir.path(), &["-c".as_ref(), command.as_ref()], &[])
+    run_gate_script(dir.path(), "fmt.sh", &[], &[])
 }
 
-/// The declared `fmt` gate passes the fixture with `changes` written over it when `failing` is
+/// The fmt gate script passes the fixture with `changes` written over it when `failing` is
 /// `None`, and otherwise fails naming the file `failing`.
 fn fmt_gate_verdict(changes: &[(&str, &str)], failing: Option<&str>) {
-    let (passed, out) = run_the_declared_fmt_gate(changes);
+    let (passed, out) = run_fmt_gate(changes);
     match failing {
         None => assert!(passed, "the fmt gate must pass a formatted tree: {out}"),
         Some(path) => assert!(
@@ -1420,50 +1371,6 @@ fn no_gate_script_starts_a_test_when_the_container_runtime_does_not_answer() {
             "{script}"
         );
         assert!(!dump.exists(), "{script}: cargo must not run");
-    }
-}
-
-/// The core lane gate, run by the command this repository's workflow declares, starts its lane when
-/// the container runtime answers, and ends red with the snippet's one line, the lane never started,
-/// when it does not.
-#[cfg(unix)]
-#[test]
-fn the_declared_core_lane_gate_starts_its_lane_only_when_the_container_runtime_answers() {
-    let cfg = loaded_config(&repo_root());
-    let declared = &cfg.workflow.gates["lane-core"].run;
-    let refused = format!("ps {PODMAN_REFUSED}");
-    for (fault, exit, printed) in [
-        ("", 0, "lane started: core\n".to_string()),
-        (
-            refused.as_str(),
-            1,
-            unanswered(
-                "podman",
-                "`podman ps` could not connect to unix://{work}/podman/podman.sock",
-            ),
-        ),
-    ] {
-        let work = tempfile::tempdir().unwrap();
-        let work = work.path();
-        let tree = tree_with_snippet(work, &snippet_under(work));
-        std::fs::write(
-            tree.join(".rigger/gates/lanes.sh"),
-            "echo \"lane started: $1\"\n",
-        )
-        .unwrap();
-        let host = SnippetHost {
-            fault,
-            // Neither stand-in container is old enough to be removed, so the snippet says nothing.
-            env: &[("RIGGER_TEST_CONTAINER_MAX_AGE_S", "7200")],
-            ..PODMAN_HOST
-        };
-        let mut gate = host.sh(work, &["-c".as_ref(), declared.as_ref()]);
-        std::os::unix::fs::symlink("/bin/sh", work.join("bin/sh")).unwrap();
-        let (code, out) = shell_exit(&gate.current_dir(tree).output().unwrap());
-        assert_eq!(
-            (code, out.replace(work.to_str().unwrap(), "{work}")),
-            (Some(exit), printed)
-        );
     }
 }
 

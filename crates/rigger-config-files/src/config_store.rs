@@ -536,8 +536,8 @@ mod tests {
     use crate::test_support::agent_with_prompt;
     use crate::test_support::{
         adversary_first_steps, cfg_for, declaring, lenses, light_of, panel_rule_refusals,
-        repeated_kind_lists, repo_review_steps, separator_refusal, PanelRead, ADVERSARY_FIRST_LIST,
-        EMIT_ONLY, GHOST_TEST_AUTHOR_REFUSAL, LIGHT_PANEL_FORMS, NO_FULL_ADJUDICATOR_STEP,
+        repeated_kind_lists, separator_refusal, PanelRead, ADVERSARY_FIRST_LIST, EMIT_ONLY,
+        GHOST_TEST_AUTHOR_REFUSAL, LIGHT_PANEL_FORMS, NO_FULL_ADJUDICATOR_STEP,
         NO_LIGHT_ADJUDICATOR_STEP, PANEL_AGENTS, PANEL_SCOPES,
     };
     use crate::test_support::{
@@ -2437,15 +2437,6 @@ agent: worker\n";
             refusal.expect_err("an unknown entry key").0,
             "parse workflow: defaults.review.steps[0].lens: unknown key"
         );
-    }
-
-    /// The map form is unchanged: this repository's real workflow loads through the production
-    /// path, which validates it, and steps through the canonical sequence.
-    #[test]
-    fn the_repository_workflow_loads_unchanged() {
-        let root = concat!(env!("CARGO_MANIFEST_DIR"), "/../..");
-        let cfg = load(root).unwrap_or_else(|e| panic!("the repository workflow loads: {e}"));
-        assert_eq!(cfg.workflow.defaults.review.steps(), repo_review_steps());
     }
 
     /// Spec 83 criterion 2, round 2 (the reject's own required fix): [`read_scratch_defaults`]

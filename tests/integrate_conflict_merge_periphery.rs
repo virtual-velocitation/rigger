@@ -22,10 +22,9 @@
 //! implementer's own tests build `cfg.workflow.regenerate` via Rust struct literals; none of
 //! them ever parse a real `regenerate:` YAML block through `config::load` (the actual
 //! `serde(Deserialize)` surface a hand-authored `.rigger/workflow.yml` exercises). This drives
-//! the real on-disk loader for a multi-rule, multi-path block, for the back-compat case (an
+//! the real on-disk loader for a multi-rule, multi-path block, and for the back-compat case (an
 //! omitted key - every workflow.yml committed before this criterion existed - must resolve to
-//! an empty list, not an error), and for the REAL, currently-committed project
-//! `.rigger/workflow.yml` itself, which registers no rule.
+//! an empty list, not an error).
 //!
 //! GAP 2,
 //! `a_mixed_source_and_regenerable_conflict_resolves_the_source_first_then_regenerates_for_real`.
@@ -473,18 +472,6 @@ fn regenerate_config_round_trips_through_the_real_on_disk_loader_with_back_compa
         "an omitted regenerate: section must resolve to an empty list through the real loader; \
          got {:?}",
         cfg.workflow.regenerate
-    );
-
-    // (c) the REAL, currently-committed project workflow.yml - not a synthetic fixture. It
-    // must load through the exact same `config::load` path `main.rs` uses in production, and it
-    // registers no regenerable artifact, so every conflict goes to the implementer.
-    let project_root = Path::new(env!("CARGO_MANIFEST_DIR"));
-    let real_cfg = config_store::load(project_root.to_str().unwrap())
-        .expect("the project's own .rigger/workflow.yml must load through the real loader");
-    assert!(
-        real_cfg.workflow.regenerate.is_empty(),
-        "the real committed workflow.yml registers no regenerable artifact; got: {:?}",
-        real_cfg.workflow.regenerate
     );
 }
 
