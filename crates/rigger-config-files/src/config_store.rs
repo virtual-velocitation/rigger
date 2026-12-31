@@ -2175,6 +2175,7 @@ agent: worker\n";
                 high_risk_paths: vec!["src/conductor.rs".into()],
             })),
             later_rounds: Default::default(),
+            meeting: false,
         };
         assert!(
             cfg.validate().is_ok(),
@@ -2324,6 +2325,105 @@ agent: worker\n";
         for (workflow, refusal) in panel_rule_refusals() {
             let validated = config_of(&workflow).validate();
             assert_eq!(validated.expect_err(&refusal).0, refusal, "{workflow}");
+        }
+    }
+
+    /// A PANEL IS A MEETING WHERE IT SAYS SO (spec 234), in either form and in every scope, and a light
+    /// panel reads its own key: neither panel is one for the other's saying so.
+    #[test]
+    fn a_panel_is_a_meeting_where_it_says_so_and_a_light_panel_reads_its_own_key() {
+        // (the panel, whether it is a meeting, whether its light panel is)
+        let light = |light: &str| format!("tiers: {{ light: {light} }}");
+        let rows = [
+            ("{ lenses: [a], adjudicator: z }".to_string(), false, None),
+            (
+                "{ meeting: false, lenses: [a], adjudicator: z }".to_string(),
+                false,
+                None,
+            ),
+            (
+                "{ meeting: true, lenses: [a], adjudicator: z, later_rounds: all }".to_string(),
+                true,
+                None,
+            ),
+            (
+                "{ meeting: true, steps: [{ adversary: x }, { adjudicator: z }] }".to_string(),
+                true,
+                None,
+            ),
+            (
+                format!(
+                    "{{ meeting: true, lenses: [a], adjudicator: z, {} }}",
+                    light("{ lenses: [b], adjudicator: z }")
+                ),
+                true,
+                Some(false),
+            ),
+            (
+                format!(
+                    "{{ lenses: [a], adjudicator: z, {} }}",
+                    light("{ meeting: true, lenses: [b], adjudicator: z }")
+                ),
+                false,
+                Some(true),
+            ),
+        ];
+        for (panel, is_meeting, is_light_one) in &rows {
+            for (scope, template, read) in &PANEL_SCOPES[..2] {
+                let cfg = config_declaring(template, panel);
+                if let Err(e) = cfg.validate() {
+                    panic!("{scope} must accept {panel}: {e}");
+                }
+                let panel_read = read(&cfg.workflow);
+                let light = panel_read.depth().map(|depth| depth.light.meeting);
+                assert_eq!(
+                    (panel_read.meeting, light),
+                    (*is_meeting, *is_light_one),
+                    "{scope}: {panel}"
+                );
+            }
+        }
+    }
+
+    /// A MEETING NEEDS ITS STAGE'S BUILDER (spec 234): one is refused on every stage that would hold it
+    /// and has none, its own panel's or the default's, its light one's included. A planner and a review
+    /// stage never review themselves on the default panel, so they are not refused for it.
+    #[test]
+    fn validate_refuses_a_meeting_on_a_stage_with_no_builder() {
+        let meets = "meeting: true, lenses: [a], adjudicator: z";
+        let light = format!("adjudicator: z, tiers: {{ light: {{ {meets} }} }}");
+        let whole = |panel: &str| format!("defaults:\n  review: {{ {panel} }}\n");
+        let stage = |keys: &str| format!("stages:\n  s: {{ {keys} }}\n");
+        // (the workflow, whether a meeting on its stage `s` is refused)
+        let rows = [
+            (whole(meets) + &stage("agent: a"), false),
+            (whole(meets) + &stage("agent: a, strategy: fan-out"), false),
+            (whole(meets) + &stage("agent: a, produces: dag"), false),
+            (whole(meets) + &stage("agents: [a], adjudicator: z"), false),
+            (whole(meets) + &stage("strategy: fan-out"), false),
+            (whole(meets) + &stage("needs: []"), true),
+            (whole(&light) + &stage("needs: []"), true),
+            (
+                whole(meets) + &stage("review: { lenses: [a], adjudicator: z }"),
+                false,
+            ),
+            (stage(&format!("agent: a, review: {{ {meets} }}")), false),
+            (stage(&format!("agent: a, review: {{ {light} }}")), false),
+            (stage(&format!("review: {{ {meets} }}")), true),
+            (
+                stage(&format!("agent: a, produces: dag, review: {{ {meets} }}")),
+                true,
+            ),
+            (stage(&format!("agents: [a], review: {{ {meets} }}")), true),
+            (stage(&format!("agents: [a], review: {{ {light} }}")), true),
+        ];
+        let refusal =
+            "stage \"s\" is reviewed in a meeting and has no builder: the agent that built \
+                       a piece answers its reviewers there";
+        for (workflow, is_refused) in rows {
+            let refused = config_of(&workflow).validate().err().map(|e| e.0);
+            let expected = is_refused.then(|| refusal.to_string());
+            assert_eq!(refused, expected, "{workflow}");
         }
     }
 

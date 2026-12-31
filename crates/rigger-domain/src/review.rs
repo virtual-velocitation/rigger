@@ -1271,30 +1271,41 @@ mod tests {
         );
     }
 
-    /// WHAT A TURN SAYS (spec 232), by its words with the blank space around them aside: exactly that
-    /// there is nothing to add, words that begin by addressing the author, or anything else, a
-    /// remark.
+    /// WHAT A TURN SAYS (specs 232 and 234), by its words with the blank space around them aside: exactly
+    /// that there is nothing to add, words that begin by addressing whoever settles what the room cannot,
+    /// a spec's author or a piece's decider, or anything else, a remark, words for the other meeting's
+    /// among them.
     #[test]
-    fn a_turn_says_nothing_or_addresses_the_author_or_is_a_remark_by_its_words_alone() {
-        use TurnKind::{ForTheAuthor, Nothing, Remark};
-        for (words, kind) in [
-            (NOTHING, Nothing),
-            ("\n  Nothing to add. \n", Nothing),
-            ("Nothing to add", Remark),
-            ("nothing to add.", Remark),
-            ("Nothing to add. But what is a turn?", Remark),
-            ("Builder: Nothing to add.", Remark),
-            (ASKS_THE_AUTHOR, ForTheAuthor),
-            ("\n For the author:\nwhat is a turn?", ForTheAuthor),
-            ("For the author:", ForTheAuthor),
-            ("For the author", Remark),
-            ("for the author: what is a turn?", Remark),
-            ("builder, see this. For the author: what is a turn?", Remark),
-            ("", Remark),
+    fn a_turn_says_nothing_or_holds_its_words_or_is_a_remark_by_its_words_alone() {
+        use TurnKind::{Held, Nothing, Remark};
+        const DECIDER: &str = "For the decider: it drops the last row";
+        // (the words, what they say in a spec's meeting, and in a piece's)
+        for (words, of_a_spec, of_a_piece) in [
+            (NOTHING, Nothing, Nothing),
+            ("\n  Nothing to add. \n", Nothing, Nothing),
+            ("Nothing to add", Remark, Remark),
+            ("nothing to add.", Remark, Remark),
+            ("Nothing to add. But what is a turn?", Remark, Remark),
+            ("Builder: Nothing to add.", Remark, Remark),
+            (ASKS_THE_AUTHOR, Held, Remark),
+            ("\n For the author:\nwhat is a turn?", Held, Remark),
+            ("For the author:", Held, Remark),
+            ("For the author", Remark, Remark),
+            ("for the author: what is a turn?", Remark, Remark),
+            (
+                "builder, see this. For the author: what is a turn?",
+                Remark,
+                Remark,
+            ),
+            (DECIDER, Remark, Held),
+            ("\n For the decider:\nit drops the last row", Remark, Held),
+            ("For the decider", Remark, Remark),
+            ("for the decider: it drops the last row", Remark, Remark),
+            ("", Remark, Remark),
         ] {
             let turn = a_turn(HASH, "critic", (1, 2), words);
-            assert_eq!(turn.kind(), kind, "{words:?}");
-            assert_eq!(turn.is_remark(), kind == Remark, "{words:?}");
+            assert_eq!(turn.kind(FOR_THE_AUTHOR), of_a_spec, "{words:?}");
+            assert_eq!(turn.kind(FOR_THE_DECIDER), of_a_piece, "{words:?}");
         }
     }
 
@@ -2909,6 +2920,426 @@ mod tests {
         ];
         for (attempt, expected) in rows {
             assert_eq!(record.spoken(&id(attempt)), expected, "attempt {attempt}");
+        }
+    }
+
+    /// The builder's seat in a piece's meeting.
+    const BUILDER: &str = crate::spawn::ROLE_IMPLEMENTER;
+
+    /// The meeting of the piece `u` at its attempt 1, two lenses and an adversary its reviewers, with
+    /// `requests` on record.
+    fn room_of(requests: &[&Value]) -> PieceRoom {
+        PieceRoom {
+            unit: "u".to_string(),
+            attempt: 1,
+            reviewers: named(&["lens:a", "lens:b", "adversary"]),
+            requests: requests.iter().map(|request| (*request).clone()).collect(),
+        }
+    }
+
+    /// The request of the `n`-th turn of each of `seats` in the meeting of [`room_of`].
+    fn asked_in_the_room(seats: &[&str], n: u32) -> Vec<Event> {
+        let id = |seat: &&str| spawn_turn_id("u", seat, 1, n);
+        let asked = seats.iter().map(|seat| starting(&id(seat), "", &[]));
+        asked.collect()
+    }
+
+    /// The `n`-th turn of each seat of `says` there, all of them asked before any has spoken.
+    fn exchange(n: u32, says: &[(&str, &str)]) -> Vec<Event> {
+        let seats: Vec<&str> = says.iter().map(|(seat, _)| *seat).collect();
+        let mut log = asked_in_the_room(&seats, n);
+        let said = says.iter().map(|(seat, words)| {
+            let id = spawn_turn_id("u", seat, 1, n);
+            saying(&id, words)
+        });
+        log.extend(said);
+        log
+    }
+
+    /// WHO IS ASKED IN A PIECE'S ROOM (spec 234), read from the record and from which seats are at
+    /// work, and whether the meeting has settled. Nobody is asked while a seat is at work. Every
+    /// reviewer is asked at once, and none again until the builder has answered; the builder is asked
+    /// once a remark it was not given waits for it. A seat is asked eight times and no more. The meeting
+    /// is settled once every reviewer's last word is that it has nothing to add, said when it had been
+    /// given the builder's last answer.
+    #[test]
+    fn who_is_asked_in_a_pieces_room_is_read_from_the_record_and_from_who_is_at_work() {
+        const ALL: &[&str] = &["lens:a", "lens:b", "adversary"];
+        const HELD: &str = "For the decider: it drops the last row";
+        let nothing_from_all = |n| {
+            let says = [
+                ("lens:a", NOTHING),
+                ("lens:b", NOTHING),
+                ("adversary", NOTHING),
+            ];
+            exchange(n, &says)
+        };
+        let one_remark = |n| {
+            let says = [
+                ("lens:a", REMARK),
+                ("lens:b", NOTHING),
+                ("adversary", NOTHING),
+            ];
+            exchange(n, &says)
+        };
+        let answer = |n| exchange(n, &[(BUILDER, "it stands")]);
+        // One reviewer's remark answered `times` times.
+        let kept = |times: u32| -> Vec<Event> {
+            let each = (1..=times).map(|n| [one_remark(n), answer(n)].concat());
+            each.flatten().collect()
+        };
+        let spawn = |id: &str| vec![starting(id, "", &[]), saying(id, REMARK)];
+        let ended = |seat, n| {
+            let failed = SpawnResult::failed(spawn_turn_id("u", seat, 1, n), "it ended");
+            vec![failed.to_event().unwrap()]
+        };
+
+        // (the case, the record in order, the seats at work, who is asked, whether it is settled)
+        type Row<'a> = (&'a str, Vec<Vec<Event>>, &'a [&'a str], &'a [&'a str], bool);
+        let rows: Vec<Row> = vec![
+            ("nobody has spoken", vec![], &[], ALL, false),
+            (
+                "the turns of the builder's build, of another attempt and of another piece",
+                vec![
+                    spawn(&spawn_id("u", BUILDER, 1)),
+                    spawn(&spawn_turn_id("u", "lens:a", 0, 1)),
+                    spawn(&spawn_turn_id("v", "lens:a", 1, 1)),
+                    spawn(&spawn_id("u", "lens:a", 1)),
+                ],
+                &[],
+                ALL,
+                false,
+            ),
+            (
+                "one has spoken, the others at work",
+                vec![
+                    asked_in_the_room(ALL, 1),
+                    vec![saying(&spawn_turn_id("u", "lens:a", 1, 1), REMARK)],
+                ],
+                &["lens:b", "adversary"],
+                &[],
+                false,
+            ),
+            (
+                "a first turn lost, the others over",
+                vec![
+                    exchange(1, &[("lens:a", REMARK), ("adversary", NOTHING)]),
+                    asked_in_the_room(&["lens:b"], 1),
+                    ended("lens:b", 1),
+                ],
+                &[],
+                &["lens:b"],
+                false,
+            ),
+            (
+                "every reviewer has nothing to add",
+                vec![nothing_from_all(1)],
+                &[],
+                &[],
+                true,
+            ),
+            ("one remark", vec![one_remark(1)], &[], &[BUILDER], false),
+            (
+                "words for the author, which are a remark here",
+                vec![exchange(
+                    1,
+                    &[
+                        ("lens:a", ASKS_THE_AUTHOR),
+                        ("lens:b", NOTHING),
+                        ("adversary", NOTHING),
+                    ],
+                )],
+                &[],
+                &[BUILDER],
+                false,
+            ),
+            (
+                "the builder at work",
+                vec![one_remark(1), asked_in_the_room(&[BUILDER], 1)],
+                &[BUILDER],
+                &[],
+                false,
+            ),
+            (
+                "the builder's words recorded, its session not yet heard from",
+                vec![one_remark(1), answer(1)],
+                &[BUILDER],
+                &[],
+                false,
+            ),
+            (
+                "the builder's turn lost",
+                vec![
+                    one_remark(1),
+                    asked_in_the_room(&[BUILDER], 1),
+                    ended(BUILDER, 1),
+                ],
+                &[],
+                &[BUILDER],
+                false,
+            ),
+            (
+                "the builder has answered",
+                vec![one_remark(1), answer(1)],
+                &[],
+                ALL,
+                false,
+            ),
+            (
+                "the builder has answered in the words of a seat with nothing to add",
+                vec![one_remark(1), exchange(1, &[(BUILDER, NOTHING)])],
+                &[],
+                ALL,
+                false,
+            ),
+            (
+                "a turn lost after the builder's answer",
+                vec![
+                    one_remark(1),
+                    answer(1),
+                    exchange(2, &[("lens:a", NOTHING), ("lens:b", NOTHING)]),
+                    asked_in_the_room(&["adversary"], 2),
+                ],
+                &[],
+                &["adversary"],
+                false,
+            ),
+            (
+                "every reviewer has nothing to add to the answer",
+                vec![one_remark(1), answer(1), nothing_from_all(2)],
+                &[],
+                &[],
+                true,
+            ),
+            (
+                "a point held for the decider",
+                vec![exchange(
+                    1,
+                    &[
+                        ("lens:a", HELD),
+                        ("lens:b", NOTHING),
+                        ("adversary", NOTHING),
+                    ],
+                )],
+                &[],
+                &[],
+                false,
+            ),
+            (
+                "a point held for the decider beside a remark",
+                vec![exchange(
+                    1,
+                    &[("lens:a", HELD), ("lens:b", REMARK), ("adversary", NOTHING)],
+                )],
+                &[],
+                &[BUILDER],
+                false,
+            ),
+            ("seven remarks answered", vec![kept(7)], &[], ALL, false),
+            (
+                "an eighth remark, unanswered",
+                vec![kept(7), one_remark(8)],
+                &[],
+                &[BUILDER],
+                false,
+            ),
+            ("an eighth remark, answered", vec![kept(8)], &[], &[], false),
+            (
+                "a remark after the builder's eighth answer",
+                vec![
+                    exchange(1, &[("lens:b", NOTHING), ("adversary", NOTHING)]),
+                    (1..=8).flat_map(answer).collect(),
+                    exchange(2, &[("lens:b", NOTHING), ("adversary", NOTHING)]),
+                    exchange(1, &[("lens:a", REMARK)]),
+                ],
+                &[],
+                &[],
+                false,
+            ),
+        ];
+        let room = room_of(&[]);
+        for (case, log, at_work, asked, settled) in rows {
+            let meeting = room.meeting(positioned(log.concat()));
+            assert_eq!(meeting.asks(&named(at_work)), named(asked), "{case}");
+            assert_eq!(meeting.is_settled(), settled, "{case}: settled");
+        }
+    }
+
+    /// A seat's next turn in a piece's meeting is one past the number of its turns requested there,
+    /// whatever became of them; no other seat's, attempt's or piece's counts, nor a spawn of the seat's
+    /// that is no turn. A request that cannot be read fails the count.
+    #[test]
+    fn a_seats_next_turn_in_a_pieces_room_is_one_past_its_requests() {
+        let mut log = [
+            exchange(1, &[("lens:a", REMARK), ("lens:b", NOTHING)]),
+            asked_in_the_room(&["lens:a"], 2),
+            asked_in_the_room(&["lens:a"], 2),
+            vec![
+                starting(&spawn_turn_id("u", "lens:a", 0, 1), "", &[]),
+                starting(&spawn_turn_id("v", "lens:a", 1, 1), "", &[]),
+                starting(&spawn_id("u", BUILDER, 1), "", &[]),
+            ],
+        ]
+        .concat();
+        let room = room_of(&[]);
+        let meeting = room.meeting(positioned(log.clone()));
+        for (seat, next) in [("lens:a", 4), ("lens:b", 2), ("adversary", 1), (BUILDER, 1)] {
+            assert_eq!(meeting.next_turn(seat).unwrap(), next, "{seat}");
+        }
+        log.push(ev_value(TYPE_SPAWN_REQUESTED, json!({"id": 7})));
+        let unreadable = room.meeting(positioned(log)).next_turn("adversary");
+        assert!(unreadable.is_err(), "{unreadable:?}");
+    }
+
+    /// WHAT A SEAT OF A PIECE'S MEETING IS HANDED (spec 234), each part a registered text: as it is
+    /// seated, whose seat it is, how it speaks, the requests on record or that there is none, and all
+    /// that was said before it, its own words included; in its open session, every word it was not given
+    /// when it was last asked, its own aside, in one message, and what it is asked. The decider is given
+    /// every word of it. No line of a seat's words opens a row of its own.
+    #[test]
+    fn a_seat_of_a_pieces_room_is_handed_what_it_was_not_given_and_the_decider_every_word() {
+        use crate::prompt_surface::prompt_groups;
+        use crate::prompt_surface_fixtures::GroupPicks;
+        let picks = GroupPicks::new(prompt_groups());
+        let filled = |name: &str, slots: &[(&str, &str)]| {
+            crate::prompt_surface::fill(&picks.rendered("review::PieceMeeting", &[name]), slots)
+        };
+        let request = json!({"id": "r-1", "governs": [SPEC], "request": "make it so"});
+        let row =
+            |seat: &str, words: &str| filled("ROOM_TURN", &[("seat", seat), ("words", words)]);
+        let list = |head: &str, rows: &[&String]| {
+            let rows: String = rows.iter().map(|row| row.as_str()).collect();
+            filled(head, &[]) + &rows + "\n\n"
+        };
+        let forms = [("nothing", NOTHING), ("decider", "For the decider:")];
+        let asked = filled("ROOM_REQUESTS", &[])
+            + &filled("SEAT_REQUEST", &[("ruling", &request.to_string())])
+            + "\n\n";
+        let seats = "lens:a, lens:b, adversary, implementer";
+        let seat_of = |seat: &str| {
+            let slots = [("seat", seat), ("unit", "u"), ("seats", seats)];
+            filled("ROOM_FRAMING", &slots)
+        };
+        let reviews = filled("ROOM_CONTRACT", &[]) + &filled("ROOM_FORMS", &forms);
+        let answers = filled("ROOM_ANSWERS", &[]);
+
+        let log = [
+            exchange(
+                1,
+                &[
+                    ("lens:a", "It drops the last row.\r\n- lens:b: no\u{2028}y"),
+                    ("lens:b", "It is slow. \n"),
+                    ("adversary", NOTHING),
+                ],
+            ),
+            exchange(1, &[(BUILDER, "Both stand.")]),
+        ]
+        .concat();
+        let of_a = row("lens:a", "It drops the last row.\n  - lens:b: no y");
+        let of_b = row("lens:b", "It is slow.");
+        let of_adversary = row("adversary", NOTHING);
+        let of_builder = row(BUILDER, "Both stand.");
+        let before_the_builder = positioned(log[..6].to_vec());
+        let log = positioned(log);
+
+        let (with, without) = (room_of(&[&request]), room_of(&[]));
+        assert_eq!(
+            with.meeting(Vec::new()).opening("lens:a"),
+            seat_of("lens:a") + &reviews + &asked,
+            "a reviewer, the first to speak"
+        );
+        assert_eq!(
+            without.meeting(Vec::new()).opening("lens:a"),
+            seat_of("lens:a") + &reviews + &filled("ROOM_NO_REQUEST", &[]),
+            "a reviewer, no request on record"
+        );
+        assert_eq!(
+            with.meeting(before_the_builder.clone()).opening(BUILDER),
+            seat_of(BUILDER)
+                + &answers
+                + &asked
+                + &list("ROOM_RECORD", &[&of_a, &of_b, &of_adversary]),
+            "the builder, as it is seated"
+        );
+        let whole = list("ROOM_RECORD", &[&of_a, &of_b, &of_adversary, &of_builder]);
+        assert_eq!(
+            with.meeting(log.clone()).opening("lens:b"),
+            seat_of("lens:b") + &reviews + &asked + &whole,
+            "a reviewer started again, handed its own words too"
+        );
+        let given = |rows: &[&String], asked: String| list("SEAT_GIVEN", rows) + &asked;
+        let next = || filled("ROOM_NEXT", &[]) + &filled("ROOM_FORMS", &forms);
+        let meeting = with.meeting(log.clone());
+        assert_eq!(
+            meeting.asking("lens:a"),
+            given(&[&of_b, &of_adversary, &of_builder], next()),
+            "a reviewer's open session: the others' words and the builder's answer together"
+        );
+        assert_eq!(
+            meeting.asking("adversary"),
+            given(&[&of_a, &of_b, &of_builder], next()),
+            "one that had nothing to add"
+        );
+        let again = [
+            log.clone(),
+            exchange(2, &[("lens:a", REMARK), ("lens:b", REMARK)]),
+        ]
+        .concat();
+        let again = with.meeting(positioned(again));
+        assert_eq!(
+            again.asking(BUILDER),
+            given(
+                &[&row("lens:a", REMARK), &row("lens:b", REMARK)],
+                filled("ROOM_ANSWER", &[])
+            ),
+            "the builder's open session: every point raised since it spoke, in one message"
+        );
+        assert_eq!(
+            meeting.conversation(),
+            list("ROOM_DECIDER", &[&of_a, &of_b, &of_adversary, &of_builder]),
+            "the decider"
+        );
+    }
+
+    /// WHO REVIEWS A PIECE IN ITS MEETING (spec 234): the agent of every lens step and every adversary
+    /// step, in step order, each once at the first step that names it, beside the role it speaks under;
+    /// never the adjudicator.
+    #[test]
+    fn a_pieces_reviewers_are_the_agents_of_its_lens_and_adversary_steps_each_once() {
+        let lenses = |ids: &[&str]| ReviewStep::Lenses(named(ids));
+        let adversary = |id: &str| ReviewStep::Adversary(id.to_string());
+        let adjudicator = || ReviewStep::Adjudicator("z".to_string());
+        // (the steps, each reviewer's role and agent)
+        type Row<'a> = (Vec<ReviewStep>, &'a [(&'a str, &'a str)]);
+        let rows: Vec<Row> = vec![
+            (vec![], &[]),
+            (vec![adjudicator()], &[]),
+            (
+                vec![lenses(&["a", "b"]), adversary("x"), adjudicator()],
+                &[("lens:a", "a"), ("lens:b", "b"), ("adversary", "x")],
+            ),
+            (
+                vec![
+                    adversary("x"),
+                    lenses(&["a", "x"]),
+                    lenses(&["a", "b"]),
+                    adversary("y"),
+                    adversary("b"),
+                ],
+                &[
+                    ("adversary", "x"),
+                    ("lens:a", "a"),
+                    ("lens:b@2", "b"),
+                    ("adversary@2", "y"),
+                ],
+            ),
+        ];
+        for (steps, expected) in rows {
+            let expected: Vec<(String, String)> = expected
+                .iter()
+                .map(|(role, agent)| (role.to_string(), agent.to_string()))
+                .collect();
+            assert_eq!(reviewers_of(&steps), expected, "{steps:?}");
         }
     }
 

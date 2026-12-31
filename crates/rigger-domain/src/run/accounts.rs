@@ -1268,6 +1268,26 @@ mod tests {
             let written = Closing::Written(closed("All"), checked);
             assert_eq!(closing(&run), written, "{case}");
         }
+        // A MEETING THAT SETTLED (spec 234) had no adjudicator: its reviewers checked what it approved.
+        let settled = |evidence: Value| {
+            let body = json!({"id": "checkin", "status": "reviewed", "evidence": evidence});
+            let run = [
+                started(&checking_in()),
+                mine(0),
+                ev_value(TYPE_UNIT_STATUS, body),
+            ];
+            closing(&run)
+        };
+        for (evidence, who) in [
+            (
+                json!({"review": "r", "settled": "lens, breaker"}),
+                "lens, breaker",
+            ),
+            (json!({"review": "r"}), "inspector"),
+        ] {
+            let written = Closing::Written(closed("All"), by(who));
+            assert_eq!(settled(evidence.clone()), written, "{evidence}");
+        }
         // (the case, the workflow, the tier its review was routed to, the agent that checked it)
         let tiered = || building(&[a_check_in(judged())]);
         let named = [

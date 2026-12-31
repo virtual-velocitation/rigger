@@ -2346,6 +2346,49 @@ mod tests {
         assert_eq!((CONFLICT_RESOLVE_BOUND, first), (3, 4));
     }
 
+    /// A TURN OF A PIECE'S MEETING (spec 234) is a spawn of its own: its id names the turn, and every
+    /// reader of the grammar reads it as its role's spawn at its attempt, the builder's in the room as
+    /// a builder's and never as a conflict resolver's, and a reviewer's as decided by a verdict on
+    /// that attempt or a later one. No other id names a turn.
+    #[test]
+    fn a_meeting_turns_id_names_its_turn_and_reads_as_its_roles_spawn_at_its_attempt() {
+        // (the role, the attempt, the turn, the id, whether it builds the piece)
+        let rows = [
+            (ROLE_IMPLEMENTER, 0, 1, "u1/implementer#0~turn1", true),
+            (ROLE_IMPLEMENTER, 2, 12, "u1/implementer#2~turn12", true),
+            ("lens:sdet@2", 1, 8, "u1/lens:sdet@2#1~turn8", false),
+            (ROLE_ADVERSARY, 3, 1, "u1/adversary#3~turn1", false),
+        ];
+        for (role, attempt, turn, id, builds) in rows {
+            assert_eq!(spawn_turn_id("u1", role, attempt, turn), id);
+            assert_eq!(turn_of(id), Some(turn), "{id}");
+            assert_eq!(unit_of(id), Some("u1"), "{id}");
+            assert_eq!(spawn_role(id), role, "{id}");
+            assert_eq!(unit_role_of(id), format!("u1/{role}"), "{id}");
+            assert_eq!(attempt_of(id), attempt, "{id}");
+            assert_eq!(retry_of(id), 0, "{id}");
+            assert_eq!(is_builder(id), builds, "{id}");
+            assert!(!resolves_conflict(id), "{id}");
+            let verdict = |attempt| spawn_id("u1", ROLE_ADJUDICATOR, attempt);
+            assert!(decides_review(&verdict(attempt), id), "{id}");
+            assert!(decides_review(&verdict(attempt + 1), id), "{id}");
+            let earlier = attempt.checked_sub(1).map(verdict);
+            assert!(!earlier.is_some_and(|v| decides_review(&v, id)), "{id}");
+            let next = spawn_turn_id("u1", role, attempt, turn + 1);
+            assert!(!respawns(&next, id), "{next} is a turn, no respawn");
+        }
+        for id in [
+            "u1/implementer#0",
+            "u1/adjudicator#1~retry2",
+            "u1/lens:turn2#0",
+            "u1/lens:sdet#0~turn",
+            "u1/lens:sdet#0~turnx",
+            "",
+        ] {
+            assert_eq!(turn_of(id), None, "{id:?}");
+        }
+    }
+
     /// The infra rerun a review spawn's retry id is of: each owns the ids of one
     /// [`review_retry_window`], both its ends included.
     #[test]
