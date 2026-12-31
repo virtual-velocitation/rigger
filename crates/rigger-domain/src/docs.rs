@@ -1714,12 +1714,15 @@ fn render_watch_a_run_skill(ctx: &DocsContext) -> String {
 /// dashboard serving again. `ctx` is accepted only to match the registry's uniform
 /// signature; nothing here is drift-prone enough to interpolate from it.
 fn render_restore_the_dash_skill(_ctx: &DocsContext) -> String {
+    let wrong = crate::watch::DASH_SAYS_WRONG;
     render_operation_skill(
         "rigger-restore-the-dash",
-        "Get the run dashboard serving again when its URL does not answer, \
-         `rigger watch` reports it not serving or says the dash answers that something is wrong, \
-         or a browser just spins. Read this before \
-         restarting the dash or touching its marker file by hand.",
+        &format!(
+            "Get the run dashboard serving again when its URL does not answer, \
+             `rigger watch` reports it not serving or says the dash {wrong}, \
+             or a browser just spins. Read this before \
+             restarting the dash or touching its marker file by hand."
+        ),
         &[],
         &[
             "The dash is a SINGLETON per project: at most one `rigger dash` serves a given \
@@ -1727,24 +1730,28 @@ fn render_restore_the_dash_skill(_ctx: &DocsContext) -> String {
              rigger dash already answers on reports that address and exits 0 rather than binding \
              a second one - so a not-serving dash is never \"already running somewhere else\", it \
              is genuinely down.\n",
-            "`rigger status`'s dashboard line probes the recorded dash URL's own port and says \
-             `not serving` when nothing answers there. `rigger watch --once` verifies the \
-             recorded marker by actually probing its port, and prints a `dash liveness` line \
-             naming the dead PID when nothing answers there. With no marker recorded, \
-             `rigger watch` probes the recorded dash URL's OWN port directly, and its \
-             `dash liveness` line names no pid. Once the run is done the only `dash liveness` line \
-             `rigger watch` prints is that of a dash that answers that something is wrong, so read \
-             `rigger status` then.\n",
-            "When that line says the dash `answers that something is wrong`, the dash is up and \
-             restarting it is not the cure: a second `rigger dash` only reports its address. What \
-             follows is the dash's own account of why it cannot read its project's record, and \
-             `rigger status` prints it too. Put right what it names: `the record cannot be read` \
-             gives the reason, and `the record did not answer` is a record that is slow or on a \
-             server that cannot be reached, so ask again, and where it stands look at that server. \
-             The dash reads its record afresh each time it is asked, so the next `rigger status` \
-             shows the cure with no restart. The command that printed the words read this \
-             project's record itself, so where nothing is wrong with it, see whose dash that is: \
-             the page at its address names its project in the header.\n",
+            &format!(
+                "`rigger status`'s dashboard line probes the recorded dash URL's own port and says \
+                 `not serving` when nothing answers there. `rigger watch --once` verifies the \
+                 recorded marker by actually probing its port, and prints a `dash liveness` line \
+                 naming the dead PID when nothing answers there. With no marker recorded, \
+                 `rigger watch` probes the recorded dash URL's OWN port directly, and its \
+                 `dash liveness` line names no pid. Once the run is done the only `dash liveness` line \
+                 `rigger watch` prints is that of a dash that {wrong}, so read \
+                 `rigger status` then.\n"
+            ),
+            &format!(
+                "When that line says the dash `{wrong}`, the dash is up and \
+                 restarting it is not the cure: a second `rigger dash` only reports its address. What \
+                 follows is the dash's own account of why it cannot read its project's record, and \
+                 `rigger status` prints it too. Put right what it names: `the record cannot be read` \
+                 gives the reason, and `the record did not answer` is a record that is slow or on a \
+                 server that cannot be reached, so ask again, and where it stands look at that server. \
+                 The dash reads its record afresh each time it is asked, so the next `rigger status` \
+                 shows the cure with no restart. The command that printed the words read this \
+                 project's record itself, so where nothing is wrong with it, see whose dash that is: \
+                 the page at its address names its project in the header.\n"
+            ),
             "Restart with a plain `rigger dash` (no flags needed for the default address). The \
              singleton bind then does the right thing either way: if the address is genuinely \
              free it binds and serves; if a live rigger dash is already there after all, it \

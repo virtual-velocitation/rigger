@@ -3,6 +3,7 @@ use rigger::labels::Label;
 use rigger::obligations;
 use rigger::prompt_surface::{NOTHING_OWED, OWED_BOUND, OWED_BOUND_UNREADABLE, OWED_NO_BOUND};
 use rigger_domain::prompt_surface::fill;
+use rigger_domain::watch::DASH_SAYS_WRONG;
 use rigger_process::host::{clone_is_gone, is_this_machine};
 use std::time::{Duration, SystemTime};
 
@@ -131,7 +132,7 @@ fn dash_status_line(status: &dash::DashStatus) -> Option<String> {
                 .to_string(),
         ),
         dash::DashStatus::Unhealthy { url, pid, words } => Some(format!(
-            "dashboard: {url}{} answers that something is wrong: {words}",
+            "dashboard: {url}{} {DASH_SAYS_WRONG}: {words}",
             named(pid)
         )),
         dash::DashStatus::Unresponsive { url, pid } => Some(format!(

@@ -789,6 +789,10 @@ pub fn detect(inputs: &WatchInputs) -> Vec<Anomaly> {
     out
 }
 
+/// How a dash that serves and cannot read its record is told of, ahead of its words, by `rigger
+/// watch` and `rigger status` alike, and quoted by the `rigger-restore-the-dash` skill.
+pub const DASH_SAYS_WRONG: &str = "answers that something is wrong";
+
 /// The Signal 3 detail a dash probe warrants, or `None` when it warrants none (never recorded,
 /// or serving). A dash that did not answer within the probe window is reported busy, and one
 /// whose probe failed is reported with the probe's error - never with the dead /
@@ -799,7 +803,7 @@ fn dash_anomaly_detail(probe: &DashProbe) -> Option<String> {
     Some(match probe {
         DashProbe::NotRecorded | DashProbe::Serving => return None,
         DashProbe::Unhealthy { pid, port, words } => format!(
-            "dash on port {port}{} answers that something is wrong: {words}",
+            "dash on port {port}{} {DASH_SAYS_WRONG}: {words}",
             named(pid)
         ),
         DashProbe::Unresponsive {
