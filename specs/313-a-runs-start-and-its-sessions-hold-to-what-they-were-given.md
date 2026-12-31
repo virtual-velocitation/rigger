@@ -51,9 +51,11 @@ running. Each is closed.
 - [ ] With the scratch root set to a folder outside the project, an agent's session writes a
   file in its own scratch with its file-writing tool, and is still refused a write in any other
   folder outside its own.
-- [ ] `rigger run` on an item it reuses, where the item's copy of the spec and the text it was
-  given differ, refuses to start, names the item and the spec, and says the two must be made
-  the same and how. Where they are the same, or the item holds no copy, it starts as today. A
+- [ ] `rigger run` on an item it reuses or is about to cut, where the item's copy of the spec
+  and the text it was given differ, refuses to start, names the item and the spec, and says the
+  two must be made the same and how. For an item about to be cut, its copy is the spec at the
+  commit it is cut from, and the how names that ref. Where they are the same, or the item holds
+  no copy, it starts as today. A
   relaunch rigger makes of a run already going (a release, an answer, an adoption, a login)
   starts as today and says the difference in one line. The handbook's steps for amending a spec
   mid-run say that the amendment goes on the run's branch and in the main checkout alike.
