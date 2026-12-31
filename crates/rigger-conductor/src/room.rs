@@ -51,6 +51,16 @@ pub trait Meeting {
 
     /// Write a [`line`](Self::line) on the meeting's log.
     fn log(&self, line: &str);
+
+    /// Why a session was lost, as the meeting's log says the error `why` its host ended it in.
+    fn cause(&self, why: &Error) -> String {
+        why.to_string()
+    }
+
+    /// What ends a meeting one of whose seats was lost twice with no turn between, which `line` says.
+    fn lost_twice(&self, line: String) -> Error {
+        Error(line)
+    }
 }
 
 /// What a meeting does next ([`Meeting::step`]).
@@ -375,7 +385,7 @@ fn hear<M: Meeting>(
     session.open = !is_over;
     let failed = match failed {
         Some(why) if is_parked(&why) => return Err(why),
-        failed => failed.map(|why| why.to_string()),
+        failed => failed.map(|why| meeting.cause(&why)),
     };
     let Some(turn) = session.turn.take() else {
         return Ok(());
@@ -398,7 +408,7 @@ fn hear<M: Meeting>(
     let said = format!("no turn of {seat} was recorded - {why}");
     let said = meeting.line(&turn, &said);
     if !lost.insert(seat.clone()) {
-        return Err(Error(said));
+        return Err(meeting.lost_twice(said));
     }
     meeting.log(&said);
     session.end();

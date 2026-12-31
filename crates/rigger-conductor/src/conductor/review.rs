@@ -1,6 +1,11 @@
+use rigger_domain::agent::task_of;
 use rigger_domain::questions;
+use rigger_domain::review::{reviewers_of, standing_requests, start_turns};
+use rigger_domain::review::{PieceMeeting, PieceRoom};
 
 use super::*;
+use crate::room::{self, speaking, Asked, Meeting, Session};
+use crate::spawn_store;
 
 /// The fault [`run_reviewer`](RunCtx::run_reviewer) says through [`Deps::log`] when the
 /// GATING spawn `id` (`agent`'s `tier` in `stage`) exits with no verdict line and its review is
@@ -18,6 +23,184 @@ pub(super) fn no_verdict_line(
          once as a fresh attempt and the unit is charged nothing. Its output ended: {}",
         output_tail(output)
     )
+}
+
+/// A unit's meeting (spec 234) as its review holds it ([`room::hold`]): the domain's reading of it
+/// ([`PieceMeeting`]) over the run's record, and the spawn each of its turns is.
+struct UnitMeeting<'m, 'r> {
+    run: &'m RunCtx<'r>,
+    st: &'m Stage,
+    /// The unit's tree, where every seat works.
+    dir: &'m str,
+    wt: Option<&'m Worktree>,
+    room: &'m PieceRoom,
+    /// The agent id of each reviewer, in the room's seat order.
+    agents: &'m [String],
+    /// What the round judges, which every seat is first given.
+    packet: &'m str,
+}
+
+impl<'m> UnitMeeting<'m, '_> {
+    /// The meeting as the run's record holds it now.
+    fn read(&self) -> Result<PieceMeeting<'m>, Error> {
+        Ok(self.room.meeting(self.run.read_current_run()?))
+    }
+
+    /// Record the request of the `turn`-th turn of `seat`, which is asked with `message`: by its open
+    /// session where it `is_open`, else by a session started on it. A reviewer runs as any reviewer of the
+    /// unit does ([`RunCtx::reviewer_spawn_opts`]), a verdict following its claims; the builder as its own
+    /// agent over the unit's own build cache, and answers in words: no checkpoint takes what it leaves in
+    /// the tree, which the round puts back ([`RunCtx::guard_review_round_tree`]).
+    fn request(&self, seat: &str, turn: u32, message: &str, is_open: bool) -> Result<Asked, Error> {
+        let UnitMeeting { run, st, dir, .. } = *self;
+        let (id, attempt) = (self.room.turn_id(seat, turn), self.room.attempt);
+        let of_the_seat = self.room.reviewers.iter().position(|role| role == seat);
+        let (agent_id, cache) = match of_the_seat {
+            Some(at) => (&self.agents[at], reviewer_cache(dir, seat)),
+            None => (&st.agent, worktree::unit_cache_sibling(dir)),
+        };
+        let is_reviewer = of_the_seat.is_some();
+        let opts = SpawnOpts {
+            verdict_follows: is_reviewer,
+            ..run.reviewer_spawn_opts(
+                &id,
+                seat,
+                agent_id,
+                dir,
+                attempt,
+                is_reviewer,
+                st,
+                &[],
+                cache,
+            )?
+        };
+        let agent = run.stage_agent(st, seat, agent_id, attempt)?;
+        let (message, opts) = if is_open {
+            (message.to_string(), opts)
+        } else {
+            self.starting(seat, message, opts)?
+        };
+        let request = spawn_request(&agent, &message, &opts);
+        let root = run.scratch_root();
+        spawn_store::park_in_run(run.deps.store, &request, &run.run_id, &root)
+            .map_err(infra_fault)?;
+        Ok(Asked {
+            seat: seat.to_string(),
+            turn: id,
+            message,
+            starts: (!is_open).then_some((agent, opts)),
+        })
+    }
+
+    /// The prompt a session of `seat`'s is started on, and `opts` with the session it continues where one
+    /// is on record: a reviewer's of an earlier attempt, and the builder's own, the one that built this
+    /// attempt before any other. Either is given the gates' verdicts, what the round judges and `opening`,
+    /// the meeting's own words to it; a session that continues none is given all else the unit's
+    /// reviewers are, its criterion first.
+    fn starting(
+        &self,
+        seat: &str,
+        opening: &str,
+        opts: SpawnOpts,
+    ) -> Result<(String, SpawnOpts), Error> {
+        let UnitMeeting {
+            run,
+            st,
+            dir,
+            packet,
+            ..
+        } = *self;
+        if let Some(wt) = self.wt {
+            git_step(wt.ensure_present())?;
+        }
+        let is_builder = seat == ROLE_IMPLEMENTER;
+        let discipline = match is_builder {
+            true => String::new(),
+            false => reviewer_discipline(run.reviewer_has_build_cache(dir)?),
+        };
+        let base = run.review_base_prompt(st, dir, opts.attempt, packet)?;
+        let prompt = task_of([base.trim_end(), discipline.trim_start(), opening]);
+        let evidence = run.review_gate_evidence(st, dir)? + packet;
+        let resume = task_of([evidence.trim(), opening]);
+        let before = opts.attempt + u32::from(is_builder);
+        Ok((
+            prompt,
+            run.continue_session(opts, seat, before, Some(resume))?,
+        ))
+    }
+}
+
+impl<'m> Meeting for UnitMeeting<'m, '_> {
+    type Record = PieceMeeting<'m>;
+
+    /// Ask every seat the record has asked for a turn ([`PieceMeeting::asks`]), all their requests recorded
+    /// before one of them is given its message; hear while any is at work; else the room is quiet, and the
+    /// meeting over.
+    fn step(
+        &mut self,
+        record: PieceMeeting<'m>,
+        sessions: &[Session],
+    ) -> Result<(PieceMeeting<'m>, room::Step), Error> {
+        let at_work = speaking(sessions);
+        let is_open = |seat: &str| sessions.iter().any(|s| s.open && s.seat == seat);
+        let messages = |meeting: &PieceMeeting| {
+            let message = |seat: String| {
+                let message = match is_open(&seat) {
+                    true => meeting.asking(&seat),
+                    false => meeting.opening(&seat),
+                };
+                (seat, message)
+            };
+            meeting.asks(&at_work).into_iter().map(message).collect()
+        };
+        let mut requested: Vec<Asked> = Vec::new();
+        let request = |seat: &str, turn: u32, message: &str| {
+            requested.push(self.request(seat, turn, message, is_open(seat))?);
+            Ok::<_, Error>(())
+        };
+        let next = |meeting: &PieceMeeting, seat: &str| meeting.next_turn(seat);
+        let (record, turns) = start_turns(record, messages, next, || self.read(), request)?;
+        let is_started = |asked: &Asked| {
+            let mut turns = turns.iter();
+            turns.any(|(seat, turn, _)| self.room.turn_id(seat, *turn) == asked.turn)
+        };
+        requested.retain(is_started);
+        let step = match (requested.is_empty(), at_work.is_empty()) {
+            (false, _) => room::Step::Ask(requested),
+            (true, false) => room::Step::Hear,
+            (true, true) => room::Step::Over,
+        };
+        Ok((record, step))
+    }
+
+    /// Nobody outside the room speaks in it, so the record is read again only once a session was heard.
+    fn read_again(&mut self, heard: bool) -> Result<Option<PieceMeeting<'m>>, Error> {
+        heard.then(|| self.read()).transpose()
+    }
+
+    fn spoken(&self, record: &PieceMeeting<'m>, id: &str) -> Result<String, Option<String>> {
+        record.spoken(id)
+    }
+
+    /// Nothing more to note: the words are on the run's record.
+    fn said(&self, _seat: &str, _words: &str) {}
+
+    fn line(&self, id: &str, said: &str) -> String {
+        format!("{id}: {said}")
+    }
+
+    fn log(&self, line: &str) {
+        (self.run.deps.log)(line);
+    }
+
+    fn cause(&self, why: &Error) -> String {
+        strip_failure_marker(why)
+    }
+
+    /// An outage of the attempt, uncharged, as a reviewer's is.
+    fn lost_twice(&self, line: String) -> Error {
+        spawn_crash(line)
+    }
 }
 
 impl RunCtx<'_> {
@@ -90,7 +273,8 @@ impl RunCtx<'_> {
     /// the reviewer is judging: the UNIT'S worktree (where the implementer committed
     /// the diff under review). So a reviewer runs IN that worktree - it reads the
     /// unit's actual code, and any accidental write lands in the throwaway worktree,
-    /// never the main repo. `assert_isolated_cwd` enforces the dir is a real worktree.
+    /// never the main repo. `assert_isolated_cwd` enforces the dir is a real worktree. The builder's
+    /// seat in its unit's meeting (spec 234) runs on them too: it answers there and writes nothing.
     // The reviewer coordinates (id, tier role, agent, worktree dir, attempt, parallelism,
     // stage, roster, build cache) are each a distinct spawn input threaded straight into one
     // SpawnOpts; the same primitive-argument shape run_reviewer carries, allowed for the same
@@ -247,7 +431,8 @@ impl RunCtx<'_> {
     /// of `round_start_sha` in `wt` being the tree of the round's base, record
     /// that approve again as this attempt's `reviewed` status and return it, spawning no
     /// reviewer. Its evidence names the approve it reuses and the sha that round judged
-    /// ([`approve_reused`]) above that approve's own evidence; it carries that round's
+    /// ([`approve_reused`]) above that approve's own evidence, with who settled that round where it
+    /// was a meeting that did; it carries that round's
     /// adjudicator model and this round's start sha, `round_start_sha`. `None`, so the whole
     /// panel runs, when there is no such approve or the log cannot be read. The outcome names no
     /// compensation target: the round that rendered the verdict queued its own.
@@ -269,10 +454,9 @@ impl RunCtx<'_> {
         else {
             return Ok(None);
         };
-        let prior = approve
-            .decode::<Value>()
-            .and_then(|v| v["evidence"]["review"].as_str().map(str::to_string))
-            .unwrap_or_default();
+        let evidence = approve.decode::<Value>().unwrap_or_default()["evidence"].take();
+        let said = |key: &str| evidence[key].as_str().unwrap_or_default();
+        let (prior, settled) = (said("review"), said(accounts::EVIDENCE_SETTLED));
         let reason = format!("{}\n{prior}", approve_reused(&key, &round.base));
         if let Some(w) = wt {
             git_step(w.ensure_present())?;
@@ -281,7 +465,11 @@ impl RunCtx<'_> {
         self.emit_keyed_meta(
             &reviewed_key(unit, attempt),
             ledger::TYPE_UNIT_STATUS,
-            json!({"id": unit, "status": "reviewed", "evidence": review_evidence(&reason)}),
+            json!({
+                "id": unit,
+                "status": "reviewed",
+                "evidence": unit_review_evidence(&reason, settled),
+            }),
             &[
                 (META_MODEL_ALIAS, &model(META_MODEL_ALIAS)),
                 (META_MODEL_RESOLVED, &model(META_MODEL_RESOLVED)),
@@ -352,6 +540,13 @@ impl RunCtx<'_> {
     /// Run the review of THIS unit's diff over the routed panel's steps
     /// ([`ReviewPanel::steps`](crate::config::ReviewPanel::steps)), in step order, and return
     /// the outcome (whether it is approved, plus the adjudicator's verdict reasoning) (section 3.2).
+    ///
+    /// A panel that is a MEETING ([`ReviewPanel::meeting`](crate::config::ReviewPanel::meeting), spec
+    /// 234) runs no step: its lenses and its adversary talk with the unit's builder ([`Self::confer`]).
+    /// Where they settle it the unit is approved with no adjudicator called, and its `reviewed` evidence
+    /// names them; where they cannot, the adjudicator is given their conversation and its verdict is the
+    /// review's, as after steps. What follows on the steps is of every other panel.
+    ///
     /// The steps communicate THROUGH THE CONTEXT GRAPH - the system's actual cross-agent
     /// memory - not through the conductor hand-threading one agent's stdout into the
     /// next agent's prompt. A LENS step: the expert lenses review the diff in parallel and
@@ -552,7 +747,50 @@ impl RunCtx<'_> {
         let told = (!defer_reviewed).then_some((&in_force, unit_agents.as_slice(), offered));
         let judged = step_adjudicator(&steps).is_some();
         let mut verdict = None;
-        for (index, step) in steps.iter().enumerate() {
+        // A REVIEW ROUND LEAVES THE TREE IT REVIEWED even on a genuine crash (spec 103,
+        // criterion 6, adv-u103c6-guard-skipped-on-tier-err): a step has no LATER step to
+        // guard the tree on its behalf if ITS OWN spawn is what errors, and residue an
+        // earlier step committed must not outlive that crash either, so each step guards
+        // itself via `map_err` before the `?` unwinds, and so does a meeting.
+        let guarded =
+            |e| self.guard_review_round_tree_on_tier_err(wt, dir, &st.name, &round_start_sha, e);
+        // A re-entry past the approve reads the verdicts back for a lane whose tree is its landing's by
+        // now, so it leaves that tree as it is.
+        let guard = || match self.door_checks_started(&st.name, attempt) {
+            true => Ok(()),
+            false => self.guard_review_round_tree(wt, dir, &st.name, &round_start_sha),
+        };
+        // A PANEL THAT IS A MEETING RUNS NO STEP (spec 234): its reviewers talk with the unit's builder
+        // ([`Self::confer`]), and the adjudicator is called, given the conversation, only for what they
+        // could not settle. The rule on what lies outside a later round's delta binds no meeting: a
+        // reject of it keeps every item, and each seat is told what the round before required.
+        let mut settled = String::new();
+        let round = if panel.meeting {
+            let packet = packet.clone() + &round.map(|round| round.reviews()).unwrap_or_default();
+            let (roles, agents): (Vec<String>, Vec<String>) =
+                reviewers_of(&steps).into_iter().unzip();
+            let met = self.confer(st, dir, attempt, ordinal, wt, (&roles, &agents), &packet);
+            match met.map_err(guarded)? {
+                None => settled = agents.join(", "),
+                Some(conversation) => {
+                    guard()?;
+                    // `rigger validate` refuses a meeting with no adjudicator; an unknown one fails.
+                    let id = step_adjudicator(&steps).unwrap_or_default();
+                    let packet = packet + &conversation;
+                    let judged = self
+                        .run_adjudicator(
+                            st, id, dir, attempt, ordinal, wt, &roles, None, &packet, told,
+                        )
+                        .map_err(guarded)?;
+                    verdict = Some((id, judged));
+                }
+            }
+            None
+        } else {
+            round
+        };
+        let in_sequence = steps.iter().enumerate().filter(|_| !panel.meeting);
+        for (index, step) in in_sequence {
             let k = step_ordinal(&steps, index);
             let roster: Vec<String> = step_roster(&steps, index, review_step_role)
                 .into_iter()
@@ -616,27 +854,21 @@ impl RunCtx<'_> {
                     )
                     .map(|judged| verdict = Some((id.as_str(), judged))),
             };
-            // A REVIEW ROUND LEAVES THE TREE IT REVIEWED even on a genuine crash (spec 103,
-            // criterion 6, adv-u103c6-guard-skipped-on-tier-err): a step has no LATER step to
-            // guard the tree on its behalf if ITS OWN spawn is what errors, and residue an
-            // earlier step committed must not outlive that crash either, so each step guards
-            // itself via `map_err` before the `?` unwinds.
-            ran.map_err(|e| {
-                self.guard_review_round_tree_on_tier_err(wt, dir, &st.name, &round_start_sha, e)
-            })?;
+            ran.map_err(guarded)?;
         }
         // The round's last result is now recorded (the last step's own spawn): guard the tree
         // BEFORE acting on the verdict either way, so a reject sees the judged sha too
         // (`failed_sha` below reads `dir` after this returns) and an approve's own stamp (right
-        // below) never has to re-derive it. A re-entry past the approve reads the verdicts back
-        // for a lane whose tree is its landing's by now, so it leaves that tree as it is.
-        if !self.door_checks_started(&st.name, attempt) {
-            self.guard_review_round_tree(wt, dir, &st.name, &round_start_sha)?;
-        }
-        // A panel with no adjudicator step renders no gating verdict, so it approves.
-        let Some((adjudicator, (approved, reason, adj_resolved))) = verdict else {
-            return Ok(ReviewOutcome::approved(String::new()));
+        // below) never has to re-derive it.
+        guard()?;
+        let (adjudicator, (approved, reason, adj_resolved)) = match verdict {
+            Some((id, judged)) => (Some(id), judged),
+            // A meeting that settled approves the unit with no adjudicator called.
+            None if !settled.is_empty() => (None, (true, String::new(), String::new())),
+            // A panel with no adjudicator step renders no gating verdict, so it approves.
+            None => return Ok(ReviewOutcome::approved(String::new())),
         };
+        let alias = adjudicator.map(|id| self.agent_model(st, id, attempt));
         // A COMPENSATION target (spec 12, unit 4): the verdict may name a PRIOR integrated
         // unit as the real defect source, INDEPENDENTLY of whether it approves this unit.
         // Carried on the outcome so the run loop can roll that unit back after the wave.
@@ -666,6 +898,7 @@ impl RunCtx<'_> {
                 // exhaustive gate run, and on the merge path `integrate_and_emit`) has
                 // had a chance to move `dir`'s tip past it.
                 outcome.round_start_sha = round_start_sha.clone();
+                outcome.settled = settled;
                 return Ok(outcome);
             }
             // Ensure-on-park, defense in depth (spec 64 criterion 3, round 4,
@@ -686,20 +919,18 @@ impl RunCtx<'_> {
             // reached `reviewed` but does not merge (on_pass: none) re-runs its review
             // over the recorded verdicts every step, so the status is appended once
             // (spec 04, criterion 4). It is the adjudicator SPAWN's unit event, so it
-            // carries the adjudicator's requested alias and resolved id (spec 05 line 52).
+            // carries the adjudicator's requested alias and resolved id (spec 05 line 52),
+            // and, of a meeting that called none, who settled it instead.
             self.emit_keyed_meta(
                 &reviewed_key(&st.name, attempt),
                 ledger::TYPE_UNIT_STATUS,
                 json!({
                     "id": st.name,
                     "status": "reviewed",
-                    "evidence": review_evidence(&reason),
+                    "evidence": unit_review_evidence(&reason, &settled),
                 }),
                 &[
-                    (
-                        META_MODEL_ALIAS,
-                        &self.agent_model(st, adjudicator, attempt),
-                    ),
+                    (META_MODEL_ALIAS, &alias.unwrap_or_default()),
                     (META_MODEL_RESOLVED, &adj_resolved),
                     // The approved worktree sha (spec 11, unit 1): pairs with a prior
                     // reject on the SAME sha to surface reviewer flip-flop. THE sha the
@@ -720,6 +951,63 @@ impl RunCtx<'_> {
             outcome.run_at = run_at;
             Ok(outcome)
         }
+    }
+
+    /// HOLD THE MEETING on `st`'s unit at `attempt` (spec 234), from where the record of the run has it, so
+    /// a rerun goes on from what was said: `reviewers`, by role token and by agent id, and the unit's
+    /// builder talk in open sessions in its tree at `dir` ([`room::hold`]), each first given `packet`, what
+    /// the round judges, with the requests its run's spec answers. Returns the conversation where the
+    /// adjudicator is called on it: a reviewer holds a point for it or has no asks left and has not let its
+    /// point go, or a claim made in the meeting waits for the verdict of the round's infra `ordinal`; `None`
+    /// where the meeting settled. Each session is recorded as it ended, so a later attempt continues it.
+    // Each argument is a distinct review input `review_unit` already holds, the shape its other
+    // spawns' helpers carry this allow for.
+    #[allow(clippy::too_many_arguments)]
+    fn confer(
+        &self,
+        st: &Stage,
+        dir: &str,
+        attempt: u32,
+        ordinal: u32,
+        wt: Option<&Worktree>,
+        (roles, agents): (&[String], &[String]),
+        packet: &str,
+    ) -> Result<Option<String>, Error> {
+        let read_log = || questions::read_log(self.deps.store, STREAM).map_err(infra_fault);
+        let requests = match &self.deps.spawn_host.spec {
+            Some(spec) => standing_requests(&read_log()?, &spec.recorded, &spec.root),
+            None => Vec::new(),
+        };
+        let room = PieceRoom {
+            unit: st.name.clone(),
+            attempt,
+            reviewers: roles.to_vec(),
+            requests: requests.into_iter().map(|(_, request)| request).collect(),
+        };
+        let mut meeting = UnitMeeting {
+            run: self,
+            st,
+            dir,
+            wt,
+            room: &room,
+            agents,
+            packet,
+        };
+        let record = meeting.read()?;
+        let (met, sessions) = room::hold(&mut meeting, self.deps.driver, record);
+        for session in &sessions {
+            if let Some(ended) = &session.ended {
+                self.record_session(&session.opts, ended)?;
+            }
+        }
+        let met = met?;
+        // Read as they will be once the adjudicator is asked for, so a verdict of this round on record
+        // already is asked for again and not passed over.
+        let window = review_retry_window(ordinal);
+        let verdict = spawn_retry_id(&st.name, ROLE_ADJUDICATOR, attempt, *window.start());
+        let asked = questions::asked_once_requested(&read_log()?, &verdict);
+        let is_settled = met.is_settled() && questions::to_decide(&asked, &st.name).is_empty();
+        Ok((!is_settled).then(|| met.conversation()))
     }
 
     /// Split a review round's reject (`reason`, the adjudicator's output) into what still holds
@@ -786,9 +1074,10 @@ impl RunCtx<'_> {
     /// tier), is residue: a reviewer's own tooling breaking protocol, or an out-of-band actor,
     /// never legitimate implementer work (the implementer already committed and gated before
     /// the round began). Called from `review_unit` on EVERY exit (spec 103 criterion 6, round 2,
-    /// adv-u103c6-guard-skipped-on-tier-err): directly, once after the step loop on the
-    /// SUCCESS path (whichever of the adjudicator, the adversary, or the lenses actually ran
-    /// last), before the verdict is acted on either way; and via
+    /// adv-u103c6-guard-skipped-on-tier-err): directly, once after the step loop or the meeting on
+    /// the SUCCESS path (whichever of the adjudicator, the adversary, or the lenses actually ran
+    /// last), before the verdict is acted on either way, and once more between a meeting (spec 234),
+    /// whose builder answers in words alone, and the adjudicator it calls; and via
     /// [`Self::guard_review_round_tree_on_tier_err`] on the ERROR path, when
     /// any tier's own spawn returns a genuine (non-parked) error - so residue an EARLIER
     /// tier left behind before a LATER tier's crash is still named and restored rather than
@@ -872,8 +1161,8 @@ impl RunCtx<'_> {
     /// implementer's own committed work: exactly the failure this criterion exists to
     /// prevent.
     ///
-    /// Called from the step loop's one call site in `review_unit` via `.map_err(...)`, so it
-    /// sees EVERY step's error, parked or not - and only acts on the genuine ones. A PARKED exit
+    /// Called on the error of every step of `review_unit`, and of a meeting and its adjudicator there,
+    /// via `.map_err(...)`, so it sees EVERY such error, parked or not - and only acts on the genuine ones. A PARKED exit
     /// (`is_parked`) is not a crash: the driver has not resolved this spawn yet (an
     /// unrecorded frontier, [`is_parked`]), so THIS call could not have left new residue,
     /// and the caller must unwind with the tree untouched for a later step to resume - the
@@ -1480,8 +1769,9 @@ impl RunCtx<'_> {
             // degenerate or verdict-less) is told its own, and the adjudicator every one.
             let run = self.read_current_run()?;
             let found = round_findings(&run, &st.name, attempt);
-            let unstamped = unstamped_round_authors(&run, &st.name, attempt);
-            let mut block = round_findings_block(&found, role, whole_round, reviews, &unstamped);
+            let mut not_silent = unstamped_round_authors(&run, &st.name, attempt);
+            not_silent.append(&mut seats_of_the_meeting(&run, &st.name, attempt));
+            let mut block = round_findings_block(&found, role, whole_round, reviews, &not_silent);
             if whole_round {
                 // The claims its verdict decides, read as afresh: an earlier run may have asked the
                 // question one is made on, so the read is the log's, not the run's. It reads as it
@@ -1819,7 +2109,8 @@ impl RunCtx<'_> {
     /// verdict reason: it is folded into the unit's `reviewed` evidence on approval
     /// (item 4) and into the next attempt's prompt on a reject (item 5). `roster` is the
     /// step's routed review roster (spec 67, criterion 4) - the CALLER's already-computed value
-    /// over the routed panel (light or full), [`step_roster`] or [`adjudicator_roster`] -
+    /// over the routed panel (light or full), [`step_roster`] or [`adjudicator_roster`], or the
+    /// reviewers of the meeting that calls it (spec 234), whose conversation ends its `packet` -
     /// stamped verbatim as this spawn's [`SpawnOpts::reviews`].
     /// Its prompt carries the [`adjudicator_contract`] - which findings its verdict line upholds
     /// ([`UPHELD_PROTOCOL`]), how a reject names its REQUIRED list ([`REQUIRED_PROTOCOL`]) and,

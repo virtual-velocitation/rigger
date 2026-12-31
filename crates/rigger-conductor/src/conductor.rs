@@ -1646,8 +1646,8 @@ impl GateRatchet {
     }
 }
 
-/// The outcome of a unit's three-tier review: whether the adjudicator approved, and
-/// its verdict reasoning (the adjudicator's raw output). On approval the reason is
+/// The outcome of a unit's review: whether the adjudicator approved, or the unit's meeting settled with
+/// none called (spec 234), and the verdict reasoning (the adjudicator's raw output, empty with none). On approval the reason is
 /// folded into the unit's `reviewed` evidence (item 4); on a reject it is threaded
 /// into the next attempt's prompt (item 5).
 struct ReviewOutcome {
@@ -1664,7 +1664,8 @@ struct ReviewOutcome {
     /// re-emits the deferred `reviewed` keyed by its lane, so it must carry the same resolved id
     /// the inline single-lane emit would have. Empty when the emit was not deferred, or no
     /// adjudicator rendered the verdict (an empty/adjudicator-less panel approves trivially and
-    /// emits no `reviewed`, exactly like the single-lane path).
+    /// emits no `reviewed`, exactly like the single-lane path; a meeting that settled is
+    /// [`Self::settled`]).
     adj_resolved: String,
     /// THE sha `review_unit`'s own round judged (spec 103, criterion 6) - captured ONLY
     /// when the `reviewed` status emit is DEFERRED (speculation, `defer_reviewed`), same
@@ -1674,7 +1675,8 @@ struct ReviewOutcome {
     /// path, after `integrate_and_emit`'s own `catch_up_owed_regeneration`) - either of
     /// which can have moved `dir`'s tip past the sha the round actually reviewed, the same
     /// live-re-read bug class criterion 6 already closed for the single-lane stamp. Empty
-    /// when the emit was not deferred, or no adjudicator rendered the verdict.
+    /// when the emit was not deferred, or no adjudicator rendered the verdict and no meeting
+    /// settled it.
     round_start_sha: String,
     /// A reject's REQUIRED list: the items the next attempt must fix and the next review
     /// round holds it to. Empty on an approve.
@@ -1682,11 +1684,15 @@ struct ReviewOutcome {
     /// What a reject chooses the unit's agents to run at from the next attempt on. Empty on an
     /// approve, a converged reject's included.
     run_at: RunAtMap,
+    /// Who settled the unit's meeting where it called no adjudicator (spec 234), as its `reviewed`
+    /// evidence names them ([`unit_review_evidence`]). Empty for every other review.
+    settled: String,
 }
 
 impl ReviewOutcome {
     /// The one constructor: a bare `approved` verdict carrying `reason`, with no rollback, no
-    /// adjudicator resolution, no round-start sha, no REQUIRED list and no choice.
+    /// adjudicator resolution, no round-start sha, no REQUIRED list, no choice and nobody who
+    /// settled it.
     fn verdict(approved: bool, reason: String) -> Self {
         ReviewOutcome {
             approved,
@@ -1696,6 +1702,7 @@ impl ReviewOutcome {
             round_start_sha: String::new(),
             required: Vec::new(),
             run_at: RunAtMap::default(),
+            settled: String::new(),
         }
     }
     fn approved(reason: String) -> Self {
@@ -2798,11 +2805,28 @@ fn unstamped_round_authors(run: &[Event], unit: &str, attempt: u32) -> BTreeSet<
         .collect()
 }
 
+/// The seats asked for a turn in the meeting on `unit` at `attempt` (spec 234), by role token: a
+/// reviewer there says what it found in the meeting, which its adjudicator is given whole, and records no
+/// finding, so [`round_findings_block`] never calls it silent.
+fn seats_of_the_meeting(run: &[Event], unit: &str, attempt: u32) -> BTreeSet<String> {
+    let requested = run
+        .iter()
+        .filter(|e| e.type_ == spawn::TYPE_SPAWN_REQUESTED);
+    let requested = requested.filter_map(Event::decode::<spawn::SpawnRequest>);
+    let of_it = requested.map(|request| request.id).filter(|id| {
+        spawn::turn_of(id).is_some()
+            && spawn::unit_of(id) == Some(unit)
+            && spawn::attempt_of(id) == attempt
+    });
+    of_it.map(|id| spawn::spawn_role(&id).to_string()).collect()
+}
+
 /// The block a review spawn's task closes on over its round's `findings`: for a unit's
 /// adjudicator (`all`) every one under [`ROUND_FINDINGS_ALL`], whatever file it names, which
 /// the graph slice of its prompt may leave out, then a [`ROUND_NO_FINDING`] row for each role
 /// of its `roster` that recorded none, so a silent reviewer reads as one - never for a role
-/// `unstamped` names ([`unstamped_round_authors`]), whose finding may be the round's; for any
+/// `not_silent` names: an [`unstamped_round_authors`], whose finding may be the round's, or one of
+/// the [`seats_of_the_meeting`]; for any
 /// other step's `role` the ones it recorded itself under [`ROUND_FINDINGS_YOURS`], so a
 /// reviewer re-driven within its round knows what it already recorded. Empty when there is
 /// none to list.
@@ -2811,7 +2835,7 @@ fn round_findings_block(
     role: &str,
     all: bool,
     roster: &[String],
-    unstamped: &BTreeSet<String>,
+    not_silent: &BTreeSet<String>,
 ) -> String {
     let mut lines: String = findings
         .iter()
@@ -2820,7 +2844,7 @@ fn round_findings_block(
         .collect();
     if all {
         for silent in roster.iter().filter(|member| {
-            !findings.iter().any(|f| &f.role == *member) && !unstamped.contains(*member)
+            !findings.iter().any(|f| &f.role == *member) && !not_silent.contains(*member)
         }) {
             lines.push_str(&fill(ROUND_NO_FINDING, &[("role", silent)]));
         }
@@ -5023,15 +5047,28 @@ impl RunCtx<'_> {
     /// be read is a fault the caller propagates, never a reason to start cold.
     fn continue_prior_session(
         &self,
+        opts: SpawnOpts,
+        role: &str,
+        resume_task: Option<String>,
+    ) -> Result<SpawnOpts, Error> {
+        let before = opts.attempt;
+        self.continue_session(opts, role, before, resume_task)
+    }
+
+    /// [`Self::continue_prior_session`] of the session `role`'s latest spawn at an attempt before
+    /// `before` ran as.
+    fn continue_session(
+        &self,
         mut opts: SpawnOpts,
         role: &str,
+        before: u32,
         resume_task: Option<String>,
     ) -> Result<SpawnOpts, Error> {
         let Some(task) = resume_task.filter(|t| !t.trim().is_empty()) else {
             return Ok(opts);
         };
         let events = self.read_current_run()?;
-        if let Some(prior) = recorded_session(&events, &opts.unit, role, opts.attempt, &opts.dir) {
+        if let Some(prior) = recorded_session(&events, &opts.unit, role, before, &opts.dir) {
             opts.resumed_from = prior;
             opts.resume_task = task;
         }
@@ -5040,7 +5077,8 @@ impl RunCtx<'_> {
 
     /// Record the session spawn `opts` ran as on a [`STATUS_SPAWN_SESSION`] mark keyed by its
     /// spawn id, with the session it was asked to continue and the one it did continue, so a
-    /// later attempt reads it back from the log and the log tells a fallback (asked, but none
+    /// later attempt, and the builder's seat in its attempt's meeting (spec 234), read it back from
+    /// the log and the log tells a fallback (asked, but none
     /// continued: the session was gone, so it ran fresh) from an ordinary fresh spawn. A result
     /// naming no session records nothing. A fallback is also said on the operator's log, when
     /// the spawn ran as a session other than the one it was asked to continue: a spawn the
@@ -9099,6 +9137,16 @@ fn review_evidence(reason: &str) -> BTreeMap<String, String> {
     m
 }
 
+/// [`review_evidence`] of a unit's own review, with `settled`, the reviewers whose meeting settled the
+/// unit with no adjudicator called (spec 234), under [`accounts::EVIDENCE_SETTLED`] where there are any.
+fn unit_review_evidence(reason: &str, settled: &str) -> BTreeMap<String, String> {
+    let mut m = review_evidence(reason);
+    if !settled.is_empty() {
+        m.insert(accounts::EVIDENCE_SETTLED.to_string(), settled.to_string());
+    }
+    m
+}
+
 /// The decision protocol every stage's prompt carries: how it records a decision
 /// ([`EMIT_PROTOCOL`]) and what the record does ([`EMIT_LIVE`]).
 fn emit_protocol() -> String {
@@ -9720,10 +9768,22 @@ impl ReviewRound {
                 .any(|path| required_names(&item.path, path))
     }
 
-    /// The block every review tier's prompt ends with on this round: what it reviews (the
-    /// delta, each path escaped ([`debug_escaped`]), and the REQUIRED list) and the rule for
-    /// what it finds outside the delta, which the check-in's holds back too.
+    /// The block every review tier's prompt ends with on this round: what it reviews
+    /// ([`Self::reviews`]) and the rule for what it finds outside the delta, which the check-in's
+    /// holds back too.
     fn block(&self) -> String {
+        let outside = if self.check_in {
+            ROUND_CHECK_IN
+        } else {
+            ROUND_OUTSIDE_DELTA
+        };
+        self.reviews() + outside
+    }
+
+    /// What this round reviews: the delta, each path escaped ([`debug_escaped`]), and the REQUIRED
+    /// list. All a meeting's seats and its decider are told of it (spec 234), since the rule on what
+    /// lies outside the delta binds no meeting.
+    fn reviews(&self) -> String {
         let delta = if self.delta.is_empty() {
             DELTA_NONE.to_string()
         } else {
@@ -9740,15 +9800,7 @@ impl ReviewRound {
                 )
             )
         };
-        let outside = if self.check_in {
-            ROUND_CHECK_IN
-        } else {
-            ROUND_OUTSIDE_DELTA
-        };
-        format!(
-            "{}{required}{outside}",
-            fill(ROUND_LEAD_IN, &[("base", &self.base), ("delta", &delta)])
-        )
+        fill(ROUND_LEAD_IN, &[("base", &self.base), ("delta", &delta)]) + &required
     }
 }
 
