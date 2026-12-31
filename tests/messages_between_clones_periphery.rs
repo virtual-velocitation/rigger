@@ -1936,7 +1936,8 @@ fn a_running_watch_prints_a_message_within_five_seconds() {
 /// when the other clone says something, asks something and says something about two labels, then the first
 /// prints a notice of each as it arrives, its id, sender and labels and none of its words; so do one started
 /// then and one asked `--once`. None marks a message given, so a session is then given each whole, once. An
-/// anomaly is printed as a watch not asked for notices prints it, the words it quotes included.
+/// anomaly is printed by one asked `--once`, and by a running one beside its notices, as a watch not asked for
+/// notices prints it, the words it quotes included.
 #[test]
 fn a_watch_asked_for_notices_prints_one_in_place_of_each_message() {
     let two = Clones::on_one_record(2, 2);
@@ -1984,14 +1985,14 @@ fn a_watch_asked_for_notices_prints_one_in_place_of_each_message() {
     std::fs::write(rigger_file(console, "workflow.yml"), workflow).unwrap();
     // Past the bound by the ask's age in whole seconds, which is what its line prints.
     std::thread::sleep(Duration::from_secs(2));
+    let overdue = format!("obligation overdue: {ask} - ");
+    let less_age = |line: &str| match line.strip_prefix(&overdue) {
+        Some(aged) => format!("{overdue}{}", less_its_age(aged)),
+        None => line.to_string(),
+    };
     let once = |flags: &[&str]| {
         let args = [&["watch"], flags].concat();
         let printed = run_rigger_ok(console, &args);
-        let overdue = format!("obligation overdue: {ask} - ");
-        let less_age = |line: &str| match line.strip_prefix(&overdue) {
-            Some(aged) => format!("{overdue}{}", less_its_age(aged)),
-            None => line.to_string(),
-        };
         printed.lines().map(less_age).collect::<Vec<_>>()
     };
     let whole = once(&["--once"]);
@@ -2004,6 +2005,13 @@ fn a_watch_asked_for_notices_prints_one_in_place_of_each_message() {
         assert_eq!(noted[..3], notices, "{flags:?}");
         assert_eq!(&noted[3..], anomalies, "{flags:?}");
     }
+    // The bell and the poll of a running watch print side by side, in no order between them.
+    let running = Watch::start_with(console, &["--notices"]);
+    let printed = (0..4).map(|_| less_age(&running.next()));
+    let (noted, raised): (Vec<_>, Vec<_>) = printed.partition(|line| line.starts_with("message "));
+    assert_eq!(noted, notices);
+    assert_eq!(raised, anomalies);
+    drop(running);
 
     assert_eq!(call(console), given(&lines), "no notice gave anything");
     assert_eq!(call(console), json!({}));
