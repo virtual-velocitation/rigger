@@ -5,10 +5,11 @@
 use crate::common::cli::rigger_command;
 use crate::common::fixtures::at;
 use crate::common::served::{
-    body_of, header_value, http_probe, node_harness_claims_on, page_blocks, served_console_body,
-    split_response, started_dash, EPHEMERAL_DASH,
+    body_of, get_raw, header_value, http_probe, node_harness_claims_on, page_blocks,
+    served_console_body, split_response, started_dash, EPHEMERAL_DASH,
 };
 use crate::vm_harness::vm_harness;
+use miniz_oxide::inflate::decompress_to_vec_zlib;
 use rigger::code_view::Compared;
 use rigger::composed::Label;
 use rigger::dash::{GraphLabel, ReapedChild};
@@ -33,11 +34,60 @@ pub fn json_at(served: &str, target: &str) -> Value {
     serde_json::from_str(body_of(&answer)).unwrap_or_else(|e| panic!("{e}: {answer}"))
 }
 
-/// What the page `page` holds as a saved copy: `null` for the served one.
-pub fn copy_in(page: &str) -> Value {
+/// What the page `page` holds as a saved copy, as it stands in the page: `null` for the served one.
+fn copy_as_held(page: &str) -> Value {
     let (_, held) = page.split_once("var COPY = ").expect("the page says it");
     // The value ends where the script goes on.
     Value::deserialize(&mut serde_json::Deserializer::from_str(held)).unwrap()
+}
+
+/// [`copy_as_held`] with its `answers` decompressed.
+pub fn copy_in(page: &str) -> Value {
+    let mut copy = copy_as_held(page);
+    if !copy.is_null() {
+        let held = copy["answers"]
+            .as_str()
+            .expect("what a copy holds is compressed");
+        let opened = decompress_to_vec_zlib(&from_base64(held)).expect("as a zlib stream");
+        copy["answers"] = serde_json::from_slice(&opened).unwrap();
+    }
+    copy
+}
+
+/// The bytes that `text`, base64 with its padding, stands for.
+fn from_base64(text: &str) -> Vec<u8> {
+    let sextet = |digit: u8| match digit {
+        b'A'..=b'Z' => digit - b'A',
+        b'a'..=b'z' => digit - b'a' + 26,
+        b'0'..=b'9' => digit - b'0' + 52,
+        b'+' => 62,
+        b'/' => 63,
+        _ => panic!("no base64 digit: {digit}"),
+    };
+    (text.trim_end_matches('=').as_bytes().chunks(4))
+        .flat_map(|digits| {
+            let bits = (digits.iter().zip([18, 12, 6, 0])).fold(0, |bits, (digit, at)| {
+                bits | u32::from(sextet(*digit)) << at
+            });
+            bits.to_be_bytes()[1..digits.len()].to_vec()
+        })
+        .collect()
+}
+
+/// All the text of the saved copy `file`: its page as it stands, and after it what it holds,
+/// decompressed, which no search of the page alone finds.
+pub fn all_text_of(file: &str) -> String {
+    format!("{file}\n{}", copy_in(file)["answers"])
+}
+
+/// WHAT THE FILE HOLDS IS COMPRESSED IN IT: `words`, which the saved copy `file` holds, stand nowhere
+/// in its page, and what it holds takes less room there than it would as written.
+pub fn assert_held_compressed(file: &str, words: &str) {
+    let written = copy_in(file)["answers"].to_string();
+    assert!(written.contains(words), "premise: it holds {words:?}");
+    assert!(!file.contains(words), "{words:?} stands in the page");
+    let taken = copy_as_held(file)["answers"].as_str().unwrap().len();
+    assert!(taken < written.len(), "{taken} of {}", written.len());
 }
 
 /// The page the raw answer `raw` hands over, as an HTML page whose length its headers say.
@@ -68,7 +118,7 @@ pub fn assert_whole_in_itself(file: &str) {
     };
     assert_eq!(counts(&served_console_body()), [8, 0]);
     assert_eq!(counts(file), [8, 8], "every face opens as a woff2 does");
-    let core = copy_in(file)["core"].as_str().unwrap().to_string();
+    let core = copy_as_held(file)["core"].as_str().unwrap().to_string();
     assert_eq!(
         &core[..10],
         "AGFzbQEAAA",
@@ -174,7 +224,8 @@ fn page_elements(page: &str) -> Value {
 /// says whether the console's core and snapshot load, and `snapshotRefused`, once the driver sets it,
 /// is what each later request for the snapshot is refused with. `fetched` is the address of every
 /// request the page made, in order. A dialog is `open` from `showModal` to `close`, which Escape calls in a
-/// browser, and `downloads` is each file a link handed over, as its name and the file itself.
+/// browser, and `downloads` is each file a link handed over, as its name and the file itself. What a page
+/// decompresses with is node's own, which takes turns of the event loop to answer.
 const BROWSER: &str = r##"
 process.env.TZ = "__TZ__";
 const BOOTS = __BOOTS__;
@@ -290,6 +341,8 @@ const fetch = function(url){ fetched.push(url); return new Promise(function(reso
   else if (url === "/api/console/snapshot" && snapshotRefused !== null) answer(false, snapshotRefused);
   else answer(true, url === "/api/console/snapshot" ? SNAPSHOT : null);
 }); };
+[globalThis.Response, globalThis.DecompressionStream] =
+  process.mainModule.require("vm").runInThisContext("[Response, DecompressionStream]");
 let source = null;
 class EventSource { constructor(url){ this.url = url; this.on = {}; this.readyState = 1; source = this; }
   addEventListener(t, f){ this.on[t] = f; } }
@@ -301,7 +354,9 @@ EventSource.CLOSED = 2;
 /// unless the page says it is at just that moment, `saidBy`, what each of the elements named says or null
 /// while it is hidden, `shownViews`, the views that show, `pick`, which opens the palette and runs its first
 /// command, `elapse`, which runs every wait that stands and answers how long each was set for in
-/// milliseconds, and `same`, which fails the harness naming what differed.
+/// milliseconds, `until`, which waits through turns of the event loop for what `holds` to say so,
+/// `settle`, which lets all that is under way be done, a saved copy's opening, which ends in a view
+/// that shows, included, and `same`, which fails the harness naming what differed.
 const DRIVER_HELPERS: &str = r##"
 const el = function(id){ const e = document.getElementById(id);
   if (!e || e.within !== "brief") throw new Error("the Briefing holds no element " + id); return e; };
@@ -310,7 +365,10 @@ const rows = function(list){ return el(list || "runs").kids.map(function(tr){ re
 const note = function(id){ return el(id).hidden ? null : el(id).textContent; };
 const same = function(got, want, what){ const g = JSON.stringify(got), w = JSON.stringify(want);
   if (g !== w) throw new Error(what + "\n got " + g + "\nwant " + w); };
-const settle = async function(){ for (let i = 0; i < 60; i++) await null; };
+const until = async function(holds){ const wait = process.mainModule.require("timers").setTimeout;
+  for (let i = 0; i < 10000 && !holds(); i++) await new Promise(function(done){ wait(done, 1); }); };
+const settle = async function(){ await until(function(){ return !COPY || shownViews().length > 0; });
+  for (let i = 0; i < 60; i++) await null; };
 const tab = function(view){ document.querySelector('nav.tabs button[data-view="' + view + '"]').click(); };
 const push = function(type){ source.on.event({ data: JSON.stringify({ type: type, position: 6 }) }); };
 const key = function(k, held){ __KEYS.fire("keydown", Object.assign({ key: k, preventDefault: function(){} }, held)); };
@@ -329,6 +387,19 @@ const elapse = function(){ const due = __waits.splice(0);
 const run = function(drive){ drive().then(function(){ console.log("DROVE"); },
   function(e){ console.error(e.stack); process.exitCode = 1; }); };
 "##;
+
+/// `page` with `script` as one more script of each of `views`, run as a view's own is: handed
+/// `page`, with the view's name in `VIEW`.
+pub fn with_a_script_in(page: &str, views: &[&str], script: &str) -> String {
+    let after_the_views = "<aside class=\"dock\"";
+    assert_eq!(page.matches(after_the_views).count(), 1);
+    let scripts: String = (views.iter())
+        .map(|view| {
+            format!("<script>view(\"{view}\", function (page) {{ const VIEW = \"{view}\"; {script} }});</script>")
+        })
+        .collect();
+    page.replace(after_the_views, &format!("{scripts}{after_the_views}"))
+}
 
 /// Run `drive`, the body of an async function over [`DRIVER_HELPERS`], against the served console
 /// page opened at `hash` in the zone `tz`, its core and snapshot loading when `boots`; `claim` is
@@ -358,9 +429,11 @@ pub fn over_its_own_core(drive: &str) -> String {
     )
 }
 
-/// `drive` over the core at `wasm` in place of the stand-in, once the served page has loaded it,
-/// read its snapshot and opened its stream.
-pub fn over_the_core_at(wasm: &Path, drive: &str) -> String {
+/// `drive` over the core the dash serves, which node reads from the folder `state`, in place of the
+/// stand-in, once the served page has loaded it, read its snapshot and opened its stream.
+pub fn over_the_served_core(state: &Path, drive: &str) -> String {
+    let wasm = state.join("core.wasm");
+    std::fs::write(&wasm, split_response(&get_raw("/console/core.wasm")).1).unwrap();
     let path = json!(wasm);
     let instantiate = format!(
         r#"function(){{ return globalThis.WebAssembly.instantiate(
@@ -375,8 +448,7 @@ fn over_a_real_core(instantiate: &str, loaded: &str, drive: &str) -> String {
     format!(
         r##"
         WebAssembly.instantiate = {instantiate};
-        const turn = process.mainModule.require("timers").setImmediate;
-        for (let i = 0; i < 10000 && !({loaded}); i++) await new Promise(function(done){{ turn(done); }});
+        await until(function(){{ return {loaded}; }});
         {drive}"##
     )
 }

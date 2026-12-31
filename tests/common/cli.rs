@@ -1770,6 +1770,20 @@ pub fn spawn_streaming_watch(root: &Path) -> Child {
         .expect("failed to spawn `rigger watch`")
 }
 
+/// The lines `printed` holds, each as it comes.
+pub fn lines_of(printed: impl std::io::Read + Send + 'static) -> std::sync::mpsc::Receiver<String> {
+    use std::io::BufRead;
+    let (tx, lines) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let printed = std::io::BufReader::new(printed).lines();
+        // Read to its end whether or not anyone listens, so the process is never blocked on it.
+        printed.map_while(Result::ok).for_each(|line| {
+            let _ = tx.send(line);
+        })
+    });
+    lines
+}
+
 /// The variable an orchestrator names itself with.
 pub const ORCHESTRATOR: &str = "RIGGER_ORCHESTRATOR";
 
@@ -2187,11 +2201,11 @@ pub fn run_state_line(unit: &str, reads: &str) -> String {
 pub type SaidOfQuestions = Option<Option<Vec<String>>>;
 
 /// What `printed`, the stdout of a command that hands a ready run over, says of questions: what
-/// follows the PR commands, the hand-over's last lines.
+/// follows the commands that land the run, the hand-over's last lines.
 pub fn printed_of_questions(printed: &str) -> SaidOfQuestions {
-    let (_, after) = printed.split_once("  gh pr create ")?;
-    let (_, said) = after.split_once('\n').expect("the command ends its line");
-    let mut lines = said.lines();
+    let (_, after) = printed.split_once("release-ready: ")?;
+    let command = |line: &&str| line.starts_with("  git ") || line.starts_with("  gh ");
+    let mut lines = after.lines().skip(1).skip_while(command);
     Some(match lines.next() {
         None => None,
         Some("  open questions about its spec: none") => {

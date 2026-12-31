@@ -1219,8 +1219,8 @@ fn reconcile_open_launches(
 }
 
 /// The standalone CLI path: ground, host the agents as headless `claude` sessions
-/// ([`claude_code::Driver`]), each launch told the questions already asked about the run's spec
-/// ([`AskedDriver`]), behind the [`HeldDriver`] that launches nothing while the run is
+/// ([`claude_code::Driver`]), each launch told the questions already asked about the run's spec and
+/// each new session the operator's decisions on it ([`AskedDriver`]), behind the [`HeldDriver`] that launches nothing while the run is
 /// held, drive the DAG to integration with the supervisor [`beating`] and the hold controller
 /// ([`rigger::hold_controller::probe_an_owed_hold`] each [`HOLD_POLL_INTERVAL`]) [`ticking`] beside it, and reclaim a done
 /// run's scratch. The store is selected by flag and wrapped in the per-project namespace
@@ -1243,15 +1243,6 @@ fn run_cli(
     left: &std::cell::OnceCell<(StoreLocation, StoreSelection)>,
 ) -> Res {
     let command = "rigger run";
-    // DISCOVERABILITY (spec 66, criterion 5): `rigger run <spec>` is a REAL pre-launch
-    // surface that genuinely holds the spec path in production (unlike the SessionStart-only
-    // `rigger prime` hook, which the installed hook always invokes with zero args - see
-    // `spec_lint_next_step`'s doc comment). Printed FIRST, before any config load or base
-    // check, so the reminder survives every downstream refusal or failure path, not only a
-    // successful run.
-    if let Some(spec) = &parsed.spec {
-        println!("{}", spec_lint_next_step(spec));
-    }
     // THE RUN RESOLVES THE MAIN WORKTREE (spec 89, criterion 4): resolved and refused-or-not
     // FIRST, in a repository with a main checkout - see `resolve_run_checkout_or_refuse`'s doc
     // comment.
@@ -1303,11 +1294,13 @@ fn run_cli(
     // THE ITEM (spec 164): in a repository this start drives its spec's item, read here from
     // the spec path alone, so no store opens for it, in the item's own tree under the scratch
     // root, named for the main checkout. A project with no repository has no item. Its anchor is
-    // planned here too, over the base the refusals below judge and a mint records.
+    // planned here too, over the base the refusals below judge. A mint records `recorded_base`,
+    // which is that base but where the default one does not resolve ([`recorded_run_base`]).
     let (base, base_explicit) = resolve_run_base(
         parsed.base.as_deref(),
         std::env::var("RIGGER_BASE").ok().as_deref(),
     );
+    let recorded_base = recorded_run_base(&repo, &base, base_explicit);
     let item = match scratch.as_deref() {
         Some(scratch) => {
             let stem = ledger::spec_stem(parsed.spec.as_deref().unwrap_or(""));
@@ -1525,7 +1518,7 @@ fn run_cli(
         parsed,
         &folding,
         &criteria,
-        &base,
+        &recorded_base,
         &base_tip,
         &tree,
         &RunStartCritique {
@@ -1581,7 +1574,7 @@ fn run_cli(
         containment: session_containment(),
     };
     // Inside the held-run decorator, so each launch it lets through, a hold's relaunch included,
-    // is told the questions asked by then.
+    // is told the questions asked, and a new session the decisions made, by then.
     let asked = AskedDriver::new(&driver, &folding);
     // The decorator records the errors it hands the conductor on the folding store the host
     // records results on, so the graph folds them as it folds the host's.
@@ -1736,14 +1729,14 @@ fn run_cli(
     // the base PERSISTED on this run's RunStarted, so the end-of-run summary, `rigger status`,
     // and `rigger dash` all name the ONE base the run anchored on. A run started before base
     // persistence existed (or without a repo) carries none, so fall back to the base this
-    // start resolved. The same read answers the open questions about the run's spec, from any run
+    // start records. The same read answers the open questions about the run's spec, from any run
     // (spec 201), and what each unit waiting for its questions waits on (spec 202); one that
     // fails says so, since the handoff below then names none.
     let read = read_back(
         runscope::read::read_run(&store, conductor::STREAM),
         &mut stderr_line,
     );
-    let release_base = runscope::current_run_base(&read).unwrap_or(base);
+    let release_base = runscope::current_run_base(&read).unwrap_or(recorded_base);
     let project = loc.repo_root();
     let waiting = rigger::questions::waiting(&read);
     print_run_state(
@@ -1751,6 +1744,7 @@ fn run_cli(
         &waiting,
         deps.run_branch.as_deref(),
         &release_base,
+        || hand_over(&project, &release_base),
         || rigger::questions::open_about_run(&read, Path::new(&project)),
     );
     if let Some(line) = halted_line(&rs) {
@@ -1928,9 +1922,9 @@ fn ended_held(command: &str, run: &str, hold: Option<&ledger::Hold>, ended: &str
 /// supersession and continues, and a run whose recorded spec names another item is refused
 /// (spec 165). A fresh or unchanged run continues silently.
 ///
-/// `base` is the base the caller resolved (the `--base` flag, then the `RIGGER_BASE` env override,
-/// then the default) and its refusals judged, persisted on the `RunStarted` this mints (spec 38,
-/// criterion 3). Persisted only on a mint (a `--fresh` boundary or a new campaign); an adopted
+/// `base` is the base the caller's start records ([`recorded_run_base`]: the `--base` flag, then the
+/// `RIGGER_BASE` env override, then the default, or the checkout's branch where that does not
+/// resolve), persisted on the `RunStarted` this mints (spec 38, criterion 3). Persisted only on a mint (a `--fresh` boundary or a new campaign); an adopted
 /// resume keeps its original stamp.
 ///
 /// `base_tip` is the run branch's tip commit sha the caller anchored at (spec 91), resolved via
@@ -2148,8 +2142,8 @@ impl RunStartCritique<'_> {
         if runscope::adopted_run(&started, criteria, fresh, true).is_some() {
             return Ok(());
         }
-        let path = review::normalize_spec_path(self.root, spec);
-        let named = review::spec_name(self.root, spec);
+        let path = rigger::spec_path::normalize_spec_path(self.root, spec);
+        let named = rigger::spec_path::spec_name(self.root, spec);
         let seats = rigger::wave::meeting_seats(self.workflow);
         if seats.is_empty() {
             rigger::whole_line::say(format_args!(
@@ -2647,6 +2641,7 @@ fn print_run_state(
     waiting: &std::collections::BTreeMap<String, rigger::questions::Waiting>,
     run_branch: Option<&str>,
     base: &str,
+    to_land: impl FnOnce() -> HandOver,
     questions: impl FnOnce() -> Option<Vec<rigger::questions::Asked>>,
 ) {
     println!("run state:");
@@ -2664,12 +2659,15 @@ fn print_run_state(
         println!("incomplete: not every unit integrated");
     }
     // The ready-to-release handoff (spec 38, criterion 3): on a DONE run, surface the run
-    // branch, the release-target base, the integrated-unit count, the exact PR command
-    // the human runs to open the release PR, and the open `questions` about its spec - the same
+    // branch, the release-target base, the integrated-unit count, the exact commands
+    // the human runs to land it as `to_land` answers, and the open `questions` about its spec - the same
     // one-authority render `rigger status` shows. The loop STOPS here: it surfaces the handoff, it
     // never merges to the base. A run with no repository has no run branch (`None`), so it has
     // nothing to hand over.
-    if let Some(rr) = run_branch.and_then(|branch| rs.release_ready(branch, base, questions)) {
+    let to_land = || Some(to_land());
+    if let Some(rr) =
+        run_branch.and_then(|branch| rs.release_ready(branch, base, to_land, questions))
+    {
         for line in rr.lines() {
             println!("{line}");
         }
@@ -3570,7 +3568,7 @@ mod tests {
     /// that item's last run, read once over the log and the episodes moved beside it. There an
     /// item that exists must read landed, on the base its last run recorded or by a landing
     /// recorded by hand in any clone, and a gone item's last run must read done, base or none, for
-    /// the branch to be deleted, its line naming the restore; every other answer, an unreadable archive among them, keeps it, named. Two
+    /// the branch to be deleted, its line naming the restore; every other answer, an archive that is unreadable or another log's among them, keeps it, named. Two
     /// branches going to a last run are each judged, in name order whichever started first,
     /// on that one read of each kind. A deletion git refuses keeps the branch, a branch
     /// another tree holds is not judged, a repository with no unheld unit branch is read no
@@ -3580,9 +3578,10 @@ mod tests {
     #[test]
     fn the_orphan_sweep_reaps_a_dead_runs_unit_branch_with_its_stranded_tree() {
         use crate::test_support::{
-            git_ok, git_ok_long_ago, git_out, init_repo, kept_branch_line, landed_by_hand, run_git,
-            unreadable_archive, write_file, CountedRead, ReadCountingStore, GONE_AND_NOT_DONE,
-            NOT_A_DATABASE, NOT_A_DATABASE_BYTES, NO_UNIT_START_RECORDS_IT,
+            archive_not_the_logs, git_ok, git_ok_long_ago, git_out, init_repo, kept_branch_line,
+            landed_by_hand, run_git, seed_another_history, unreadable_archive, write_file,
+            CountedRead, ReadCountingStore, GONE_AND_NOT_DONE, NOT_A_DATABASE,
+            NOT_A_DATABASE_BYTES, NO_UNIT_START_RECORDS_IT,
         };
         use rigger::eventstore::{Direction, EventStore, ExpectedRevision};
         /// The base every run but one whose corner is a missing base records.
@@ -3681,6 +3680,8 @@ mod tests {
             Moved,
             /// A file that is no database.
             NotADatabase,
+            /// The archive of another log.
+            AnotherLogs,
         }
         /// What the sweep says after its summary line.
         #[derive(Clone, Copy)]
@@ -3720,7 +3721,7 @@ mod tests {
             /// line, its `{tip}` that commit.
             beside: Option<&'static str>,
             /// `{tip}` is the branch's tip, `{unreadable}` the error of an archive that is no
-            /// database, `{refused}` git's words and `{restore}` [`RESTORE`].
+            /// database, `{another_logs}` the words for another log's, `{refused}` git's words and `{restore}` [`RESTORE`].
             said: Said,
             /// The reads made beyond `read_own_run`'s, in order.
             reads: &'static [Read],
@@ -3915,6 +3916,16 @@ mod tests {
                 archive: Archive::NotADatabase,
                 said: Said::Kept(
                     "the last run of its item rigger/item/1-old could not be read: {unreadable}",
+                ),
+                reads: HISTORY,
+                ..ROW
+            },
+            Row {
+                name: "a branch reaching the last run's read beside another log's archive",
+                events: &[OLD_RUN, START, NEW_RUN],
+                archive: Archive::AnotherLogs,
+                said: Said::Kept(
+                    "the last run of its item rigger/item/1-old could not be read: {another_logs}",
                 ),
                 reads: HISTORY,
                 ..ROW
@@ -4131,6 +4142,10 @@ mod tests {
                     );
                 }
                 Archive::NotADatabase => std::fs::write(&archive, NOT_A_DATABASE_BYTES).unwrap(),
+                Archive::AnotherLogs => seed_another_history(
+                    &Store::open(archive.to_str().unwrap()).unwrap(),
+                    conductor::STREAM,
+                ),
             }
             let mut workflow = config::Workflow::default();
             if row.declared {
@@ -4189,6 +4204,7 @@ mod tests {
                         "{unreadable}",
                         &unreadable_archive(archive.display(), NOT_A_DATABASE),
                     )
+                    .replace("{another_logs}", &archive_not_the_logs(archive.display()))
                     .replace("{refused}", &refused)
             });
             let reclaimed = has_branch

@@ -100,7 +100,7 @@ pub const GREP_FALLBACK_PREFIX: &str = "grep-fallback:";
 pub const MCP_SERVERS_PREFIX: &str = "mcp servers:";
 
 /// What [`consolidate`] says an agent is doing while no line says otherwise.
-pub const STARTING: &str = "starting";
+pub const STARTING: &str = "nothing reported yet";
 
 /// One fine-grained progress report: the spawn it belongs to and a short human line of what
 /// that agent just did (a grep, a build, a commit, a decision). The event's recorded
@@ -883,9 +883,9 @@ mod tests {
         r#"mcp servers: [Object {"name": String("rigger"), "status": String("connected")}]"#;
 
     crate::test_cases! {
-        a_spawn_with_no_line_reads_as_starting: assert_reads_as_doing(&[], "starting", None);
+        a_spawn_with_no_line_reads_as_starting: assert_reads_as_doing(&[], STARTING, None);
         a_spawn_with_only_mcp_servers_lines_reads_as_starting:
-            assert_reads_as_doing(&[(SERVERS, 90), ("mcp servers: []", 20)], "starting", None);
+            assert_reads_as_doing(&[(SERVERS, 90), ("mcp servers: []", 20)], STARTING, None);
         a_host_line_after_the_mcp_servers_line_shows: assert_reads_as_doing(
             &[(SERVERS, 90), ("waiting: rate_limit (attempt 1, retrying in 618ms)", 20)],
             "waiting: rate_limit (attempt 1, retrying in 618ms)",

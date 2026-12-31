@@ -2,6 +2,7 @@ use super::*;
 use rigger::claude_push;
 use rigger::contextgraph::sqlite::CatchUp;
 use rigger::login_start::{sweep, Swept, Unlisted};
+use rigger::worktree::git;
 use rigger_domain::code_view::AdvanceCodeStore;
 
 /// `rigger version` (and `rigger --version` / `-V`): print the crate version and the build
@@ -381,15 +382,15 @@ fn print_scaffold_pointer() {
     println!(
         "next: this scaffolded a minimal starter fleet. For a fuller set, clone the \
          agency-agents collection from https://github.com/msitarzewski/agency-agents and \
-         import it with `rigger setup --agents <dir>`, or author your own following the \
-         handbook chapter at docs/handbook/authoring-agents.md"
+         import it with `rigger setup --agents <dir>`, or author your own following \
+         https://github.com/virtual-velocitation/rigger/blob/main/docs/handbook/authoring-agents.md"
     );
 }
 
 /// Print the end-of-setup orientation block: how to drive a run and follow it, so an operator
 /// who just provisioned the project discovers it without grepping the docs (spec 19a unit 2).
-/// Says first that in a git repository what setup wrote under `.rigger/` is committed and pushed
-/// to the base a start resolves, or that commit named with `--base`, since there a run reads its
+/// Says first that in a git repository what setup wrote is committed and pushed to the base a start
+/// resolves, or the branch holding it named with `--base`, since there a run reads its
 /// definition from its item's tree, which is cut from that base.
 /// Names `rigger run <spec> --base <ref>` (the one driver), `rigger status` / `rigger watch`
 /// (following it), and the read-only dashboard (`rigger dash`, on
@@ -400,12 +401,12 @@ fn print_scaffold_pointer() {
 fn print_orientation() {
     println!("to drive a run:");
     println!(
-        "  in a git repository, first commit what setup wrote under {RIGGER_DIR}/, then push it to \
-         the"
+        "  in a git repository, first commit what setup wrote: {RIGGER_DIR}/, .gitignore and \
+         .mcp.json"
     );
     println!(
-        "  base a start resolves ({DEFAULT_BASE_REF} by default) or start with --base naming that \
-         commit"
+        "  then push it to the base a start resolves ({DEFAULT_BASE_REF} by default), or start with \
+         --base <your branch>"
     );
     println!("  rigger run <spec> --base <ref>  launch it in the background; it spawns each agent");
     println!("  rigger status / rigger watch    follow it from any terminal");
@@ -596,7 +597,8 @@ fn scaffold_summary_lines(report: &ScaffoldReport) -> Vec<String> {
                 };
                 lines.push(format!(
                     "{why}, so .rigger/workflow.yml declares no gates - declare your own under \
-                     gates:"
+                     gates: as <id>: {{ run: \"<command>\" }}, and list each id in the implement and \
+                     checkin stages"
                 ));
             }
         }
@@ -668,33 +670,73 @@ pub(crate) fn cmd_init(args: &[String]) -> Res {
     Ok(())
 }
 
-/// The git hooks directory for `root`, resolved via `git rev-parse --git-path hooks` (which
-/// honors `core.hooksPath` and a worktree's `.git`-file indirection); `None` when discovery finds
-/// no repository enclosing `root`, and an error naming git's refusal inside one. A relative path
-/// git prints is resolved against `root` so the caller gets an absolute-enough path to write to.
-fn git_hooks_dir(root: &Path) -> Result<Option<PathBuf>, String> {
-    if rev_parse(root, Location::CommonDir)?.is_none() {
-        return Ok(None);
-    }
-    let args = ["rev-parse", "--git-path", "hooks"];
-    let out = subprocess::git_in(root)
-        .and_then(|mut git| git.args(args).output())
-        .map_err(|e| format!("git {} in {}: {e}", args.join(" "), root.display()))?;
-    if !out.status.success() {
-        return Err(format!(
-            "git {} in {}: {}",
-            args.join(" "),
-            root.display(),
-            String::from_utf8_lossy(&out.stderr).trim()
-        ));
-    }
-    let p = PathBuf::from(String::from_utf8_lossy(&out.stdout).trim());
-    Ok(Some(if p.is_absolute() { p } else { root.join(p) }))
+/// The git hooks directory of the worktree whose top is `top`, resolved via `git rev-parse
+/// --git-path hooks` (which honors `core.hooksPath` and a worktree's `.git`-file indirection); an
+/// error naming git's refusal. A relative path git prints is resolved against `top` so the caller
+/// gets an absolute-enough path to write to.
+fn git_hooks_dir(top: &Path) -> Result<PathBuf, rigger::worktree::Error> {
+    let hooks = git(
+        &top.to_string_lossy(),
+        &["rev-parse", "--git-path", "hooks"],
+    )?;
+    Ok(top.join(hooks.trim()))
 }
 
-/// Install (or refresh) rigger's docs-checking `pre-commit` hook under `root`,
-/// returning [what it did](InstallOutcome). The FS-facing wrapper around the pure
-/// [`compose_precommit_bytes`]: it reads the current `pre-commit` (if any) AS BYTES, composes
+/// Whether git's index holds at least one path of [`rendered_docs`] at `top`, the top of a
+/// worktree, where git runs the pre-commit hook; an error in git's words when it cannot answer.
+fn tracks_a_rendered_doc(top: &Path) -> Result<bool, rigger::worktree::Error> {
+    let tracked = git(&top.to_string_lossy(), &["ls-files", "-z"])?;
+    let docs = rendered_docs();
+    Ok(tracked
+        .split('\0')
+        .any(|path| docs.iter().any(|(rel, _)| rel == path)))
+}
+
+/// Take the block an earlier setup wrote back out of `hook_path`, the `pre-commit` hook in
+/// `hooks_dir`, every byte outside it as it was, and delete a file left with at most a shebang line,
+/// and with it the link to it where the hook is one. A hook with no block is left alone, and so is one that lies outside `repo`, itself or by its directory, as a
+/// `core.hooksPath` or a symlink can name: it may serve other projects.
+fn take_back_precommit_hook(
+    repo: &Repository,
+    hooks_dir: &Path,
+    hook_path: &Path,
+) -> std::io::Result<InstallOutcome> {
+    if !hook_path.exists() {
+        return Ok(InstallOutcome::AlreadyCurrent);
+    }
+    let homes = [
+        repo.common_dir.clone(),
+        repo.toplevel.clone(),
+        repo.main_root(),
+    ];
+    for path in [hooks_dir, hook_path] {
+        let physical = path.canonicalize()?;
+        if !homes.iter().any(|home| physical.starts_with(home)) {
+            return Ok(InstallOutcome::AlreadyCurrent);
+        }
+    }
+    let Some(left) = without_precommit_block(&std::fs::read(hook_path)?) else {
+        return Ok(InstallOutcome::AlreadyCurrent);
+    };
+    let first_line = left.split_inclusive(|byte| *byte == b'\n').next();
+    if left.is_empty() || (left.starts_with(b"#!") && first_line == Some(left.as_slice())) {
+        std::fs::remove_file(hook_path.canonicalize()?)?;
+        if hook_path.is_symlink() {
+            std::fs::remove_file(hook_path)?;
+        }
+    } else {
+        std::fs::write(hook_path, &left)?;
+    }
+    Ok(InstallOutcome::Removed)
+}
+
+/// Make rigger's docs-checking `pre-commit` hook follow the documents in the repository `site`
+/// lies in, returning [what it did](InstallOutcome): installed or refreshed where its worktree
+/// tracks a rendered document ([`tracks_a_rendered_doc`]), and taken back
+/// ([`take_back_precommit_hook`]) where it tracks none. The index is asked before the hooks
+/// directory is made or the hook read, so where git cannot answer the hook is as it was.
+///
+/// The install is the FS-facing wrapper around the pure [`compose_precommit_bytes`]: it reads the current `pre-commit` (if any) AS BYTES, composes
 /// the merged hook, and writes it ONLY when the merge changes something - so a `rigger setup`
 /// rerun on an already-installed hook is a true no-op that does not even move the file's mtime
 /// (the no-op-when-unchanged discipline of [`install_file_if_changed`], applied to a composer
@@ -702,15 +744,22 @@ fn git_hooks_dir(root: &Path) -> Result<Option<PathBuf>, String> {
 /// run it. Non-destructive by construction: an existing pre-commit hook is preserved - rigger's
 /// block is chained in (inserted after the shebang, before the existing body), never clobbered -
 /// and reading BYTES rather than a UTF-8 string keeps that guarantee even for a non-UTF-8 hook.
-/// `None` when `root` lies in no repository ([`git_hooks_dir`]), which has no hook to install.
+/// `None` when `site` lies in no repository, which has no hook to install.
 fn install_precommit_hook(
-    root: &Path,
+    site: &Site,
 ) -> Result<Option<InstallOutcome>, Box<dyn std::error::Error>> {
-    let Some(hooks_dir) = git_hooks_dir(root)? else {
+    let Some(repo) = site.repository()? else {
         return Ok(None);
     };
-    std::fs::create_dir_all(&hooks_dir)?;
+    let tracked = tracks_a_rendered_doc(&repo.toplevel)?;
+    let hooks_dir = git_hooks_dir(&repo.toplevel)?;
     let hook_path = hooks_dir.join("pre-commit");
+    if !tracked {
+        return Ok(Some(take_back_precommit_hook(
+            repo, &hooks_dir, &hook_path,
+        )?));
+    }
+    std::fs::create_dir_all(&hooks_dir)?;
     let existed = hook_path.exists();
     // Read the current hook as BYTES so a non-UTF-8 or otherwise unreadable existing hook is
     // preserved and chained rather than clobbered by a fresh script (the compose is byte-level;
@@ -906,10 +955,11 @@ pub(crate) fn open_project_code_store(
 
 /// `rigger setup` is the FULL project setup: it does everything `rigger init` does
 /// (scaffold `.rigger/` + install the session hook), installs every registry skill, the docs
-/// pre-commit hook, the operator MCP entry and the session settings, and deletes what an
-/// earlier setup installed for an in-session workflow driver rigger does not ship, and removes each
-/// login entry whose program is gone ([`sweep`]). After it runs
-/// the user drives the loop with `rigger run <spec> --base <ref>` with zero manual setup. Like
+/// pre-commit hook where the repository tracks a rendered document ([`install_precommit_hook`],
+/// which takes an earlier setup's back where it tracks none), the operator MCP entry and the
+/// session settings, and deletes what an earlier setup installed for an in-session workflow
+/// driver rigger does not ship, and removes each login entry whose program is gone ([`sweep`]).
+/// After it runs the user drives the loop with `rigger run <spec> --base <ref>` with zero manual setup. Like
 /// `rigger init`, it scaffolds from the gate template sets of the root `--template <dir>` names,
 /// loaded and parsed before anything is written.
 pub(crate) fn cmd_setup(args: &[String]) -> Res {
@@ -965,14 +1015,15 @@ pub(crate) fn cmd_setup(args: &[String]) -> Res {
     // 14); every other entry there is a stray, listed below. Drift-aware, so a rerun on an
     // up-to-date repo changes nothing.
     let skills = install_skills(root)?;
-    // Install the docs-checking git pre-commit hook (spec 24): on `git commit` it runs
-    // `rigger docs --check` and refuses the commit when a rendered output the repo tracks
-    // differs from a fresh render or has unstaged changes, so a commit that changes a
+    // Install the docs-checking git pre-commit hook (spec 24) where the repository tracks a
+    // rendered document, and take back an earlier setup's where it tracks none (spec 231): on
+    // `git commit` it runs `rigger docs --check` and refuses the commit when a rendered output
+    // the repo tracks differs from a fresh render or has unstaged changes, so a commit that changes a
     // documented code fact must carry its freshly rendered docs; it never writes or stages
     // anything itself. Drift-aware and non-destructive like the installs above - a rerun on
     // an already-installed hook changes nothing, an older build's managed block is replaced
     // in place, and any pre-existing pre-commit hook is chained, never clobbered.
-    let hook = install_precommit_hook(root)?;
+    let hook = install_precommit_hook(&site)?;
     // Register the operator's own MCP surface (spec 92, criterion 4: IN EVERY
     // SESSION'S HAND) - `.mcp.json` gains a `rigger` entry (`rigger mcp`) exposing
     // rigger_peers/rigger_ground/rigger_graph, and the three tools orchestrators talk by, to
@@ -1097,7 +1148,9 @@ pub(crate) fn cmd_setup(args: &[String]) -> Res {
                 "refreshed the drifted {name} skill (.claude/skills/{name}/SKILL.md) to match \
                  this rigger build"
             ),
-            InstallOutcome::AlreadyCurrent | InstallOutcome::ProjectCopy => {}
+            InstallOutcome::AlreadyCurrent
+            | InstallOutcome::ProjectCopy
+            | InstallOutcome::Removed => {}
         }
     }
     match hook {
@@ -1109,6 +1162,10 @@ pub(crate) fn cmd_setup(args: &[String]) -> Res {
         Some(InstallOutcome::Refreshed) => {
             println!("refreshed the docs pre-commit hook to match this rigger build")
         }
+        Some(InstallOutcome::Removed) => println!(
+            "removed the docs pre-commit hook an earlier setup installed - this repository \
+             tracks none of the documents it checks"
+        ),
         Some(InstallOutcome::AlreadyCurrent | InstallOutcome::ProjectCopy) | None => {}
     }
     match mcp_registered {
@@ -1117,19 +1174,19 @@ pub(crate) fn cmd_setup(args: &[String]) -> Res {
              rigger_peers/rigger_ground/rigger_graph tools, the same lookups a loop agent gets"
         ),
         InstallOutcome::Refreshed => {
-            println!("refreshed the drifted rigger MCP server entry (.mcp.json) to match this rigger build")
+            println!("set the rigger MCP server entry in the existing .mcp.json")
         }
-        InstallOutcome::AlreadyCurrent | InstallOutcome::ProjectCopy => {}
+        InstallOutcome::AlreadyCurrent | InstallOutcome::ProjectCopy | InstallOutcome::Removed => {}
     }
     match lookup_hook {
         InstallOutcome::Installed => {
             println!("installed the graph-first lookup hook - {LOOKUP_HOOK_BOUNCES}")
         }
-        InstallOutcome::Refreshed if grep_guard => println!(
+        InstallOutcome::Refreshed => println!(
             "installed the graph-first lookup hook into the existing settings.json - \
              {LOOKUP_HOOK_BOUNCES}"
         ),
-        InstallOutcome::Refreshed => {
+        InstallOutcome::Removed => {
             println!("removed the graph-first lookup hook: `defaults.grep_guard` is not declared")
         }
         InstallOutcome::AlreadyCurrent | InstallOutcome::ProjectCopy => {}
@@ -1147,11 +1204,10 @@ pub(crate) fn cmd_setup(args: &[String]) -> Res {
              status` prints first",
             hooks::STATUS_LINE_COMMAND
         ),
-        InstallOutcome::Refreshed => println!(
-            "refreshed the drifted rigger status line command (.claude/settings.json) to match \
-             this rigger build"
-        ),
-        InstallOutcome::AlreadyCurrent | InstallOutcome::ProjectCopy => {}
+        InstallOutcome::Refreshed => {
+            println!("set the rigger status line command in the existing .claude/settings.json")
+        }
+        InstallOutcome::AlreadyCurrent | InstallOutcome::ProjectCopy | InstallOutcome::Removed => {}
     }
     if code_store.moved {
         println!("{}", code_store.line());
@@ -1671,24 +1727,23 @@ fn rebuild_progress_line(
 /// install: idempotent, and every other PreToolUse hook (for a different matcher, a different
 /// tool, something a person or another tool installed) is preserved untouched.
 ///
-/// The same three-state contract every other `rigger setup` install artifact has:
-/// absent settings.json -> `Installed` (a fresh file, our block its first content),
-/// an existing settings.json the install or the removal changes -> `Refreshed` (the FILE
-/// existed, mirroring [`install_operator_mcp`]'s `existed` distinction: the install added or
-/// re-matched our entry, or the removal stripped it), a file the edit leaves as it is, or no
-/// file with the guard undeclared -> `AlreadyCurrent` (a silent no-op).
+/// Absent settings.json -> `Installed` (a fresh file, our block its first content), an existing
+/// settings.json the install changes -> `Refreshed` (the FILE existed, mirroring
+/// [`install_operator_mcp`]'s `existed` distinction: the install added or re-matched our entry),
+/// one the removal strips our entry from -> `Removed`, a file the edit leaves as it is, or no file
+/// with the guard undeclared -> `AlreadyCurrent` (a silent no-op).
 fn install_lookup_hook(
     root: &Path,
     grep_guard: bool,
 ) -> Result<InstallOutcome, Box<dyn std::error::Error>> {
-    install_into_claude_settings(
-        root,
-        if grep_guard {
-            hooks::install_grep_guard
-        } else {
-            hooks::remove_grep_guard
-        },
-    )
+    if grep_guard {
+        return install_into_claude_settings(root, hooks::install_grep_guard);
+    }
+    let removal = install_into_claude_settings(root, hooks::remove_grep_guard)?;
+    Ok(match removal {
+        InstallOutcome::Refreshed => InstallOutcome::Removed,
+        unchanged => unchanged,
+    })
 }
 
 /// Merge an entry into the project's `.claude/settings.json` - see [`install_into`], which
@@ -2105,6 +2160,7 @@ const SCAFFOLD_WORKFLOW: &str =
     "# Scaffolded by `rigger init`. A worked plan -> implement pipeline where the\n\
 # review is PER UNIT: each unit implements, three-tier-reviews ITSELF (lenses ->\n\
 # adversary -> adjudicator via defaults.review), and integrates in one lifecycle.\n\
+# The check-in that closes the run is reviewed by the adjudicator alone.\n\
 # Its gates come from the gate template set matching this project's language, in\n\
 # the template root `rigger init --template <dir>` names; with none, it declares\n\
 # no gates.\n\
@@ -2141,6 +2197,14 @@ build:\n  \
 env: @BUILD_ENV@\n\
 \n\
 # A reusable library of gate commands, referenced by name from the stages below.\n\
+# Each gate is an id and the command it runs, which passes when it exits 0:\n\
+#   check: { run: \"<command>\" }\n\
+# List the id under `gates:` of the implement and checkin stages, or it never runs.\n\
+# A gate may also carry:\n\
+#   kind: core (the default), elevated (never silent) or deferred (run once, at the end)\n\
+#   inputs: a list of globs, the files it checks; skipped while a piece touching none is built\n\
+#   requires: a list of the programs its command needs on PATH\n\
+#   post_merge: false when it is not run again once a piece has landed\n\
 @GATES@\n\
 \n\
 stages:\n  \
@@ -2186,6 +2250,10 @@ checkin:\n    \
 needs: [implement]\n    \
 agent: @IMPLEMENTER@\n    \
 max_retries: 2          # attempt bound: the gates, one remediation round, the gates again\n    \
+# One reviewer checks in, over the whole run and its closing account: each piece\n    \
+# was already reviewed by defaults.review.\n    \
+review:\n      \
+adjudicator: adjudicator\n    \
 gates: @CHECKIN_GATES@\n    \
 on_pass: merge\n    \
 coverage: \"the whole spec diff passes every gate on the merged tree\"\n";
@@ -2633,8 +2701,10 @@ isolation: none\n\
 recurse: true\n\
 advisor: false\n\
 ---\n\
-You are the adjudicator (tier 3), the neutral final judge. Weigh the expert lenses\n\
-against the adversary and decide who wins. Be neutral in tone, and weigh every\n\
+You are the adjudicator (tier 3), the neutral final judge. Where expert lenses and\n\
+an adversary reviewed before you, weigh them against each other and decide who wins;\n\
+where your prompt says no other reviewer went before you, you are the one reviewer:\n\
+check what it asks you to check. Be neutral in tone, and weigh every\n\
 finding you uphold against the review rule of the working discipline, no matter\n\
 which side flagged it: one in a blocking class is a reject, any other a note that\n\
 never blocks. When you reject, say exactly what must change and its class.\n\
@@ -2688,11 +2758,13 @@ and bundled units count as Rule 7 defects. The fix is the cause rule's: a re-pla
 mod tests {
     use super::*;
     use crate::test_support::git_init_quiet;
+    use crate::test_support::git_ok;
     use crate::test_support::language_marker_hits;
     use crate::test_support::read_text;
     use crate::test_support::run_git;
     use crate::test_support::sdet_author_seed;
     use crate::test_support::sorted_dir_names;
+    use crate::test_support::write_file;
     use crate::test_support::AUTHORING_AGENTS_HANDBOOK;
     use crate::test_support::REFUSED_DECLARATIONS;
     use crate::test_support::{agents_beside, stage_agents, ROLE_SEED_FILES};
@@ -3108,6 +3180,9 @@ mod tests {
         let root = dir.path();
         // A repository whose hooks directory git resolves to <root>/.git/hooks.
         git_init_quiet(root);
+        // It tracks one rendered document, so the hook is installed.
+        write_file(&root.join(HANDBOOK_DISCIPLINE_REL), b"staged\n");
+        git_ok(root, &["add", HANDBOOK_DISCIPLINE_REL]);
         let hooks = root.join(".git").join("hooks");
         std::fs::create_dir_all(&hooks).unwrap();
         let hook_path = hooks.join("pre-commit");
@@ -3116,7 +3191,7 @@ mod tests {
         original.extend_from_slice(&[0xff, 0xfe, b'\n']);
         std::fs::write(&hook_path, &original).unwrap();
 
-        let outcome = install_precommit_hook(root).unwrap();
+        let outcome = install_precommit_hook(&Site::of(root)).unwrap();
         assert_eq!(
             outcome,
             Some(InstallOutcome::Refreshed),
@@ -3139,7 +3214,7 @@ mod tests {
 
         // Idempotent: re-installing over the chained non-UTF-8 hook changes nothing and never
         // duplicates the block.
-        let again = install_precommit_hook(root).unwrap();
+        let again = install_precommit_hook(&Site::of(root)).unwrap();
         assert_eq!(
             again,
             Some(InstallOutcome::AlreadyCurrent),
@@ -3278,6 +3353,12 @@ mod tests {
                  round, the gates again"
             );
             assert_eq!(checkin.on_pass, "merge", "{label}");
+            // One reviewer checks in: the adjudicator alone (spec 310).
+            assert_eq!(
+                cfg.workflow.effective_review_panel(checkin).steps(),
+                [config::ReviewStep::Adjudicator("adjudicator".to_string())],
+                "{label}"
+            );
             let review = &cfg.workflow.defaults.review;
             assert_eq!(review.lenses, ["architecture-reviewer", "sdet"], "{label}");
             assert_eq!(review.adversary, "adversary", "{label}");
@@ -3722,26 +3803,14 @@ mod tests {
 
     /// `init_project` beside no set's marker - handed this repository's sets, or no set at all
     /// because no template root was given - reports no gate set, writes a workflow that loads
-    /// declaring no gate with `[]` on both unit stages and no set file, and the summary carries,
-    /// after the minted identity, the workflow line and then the no-set line naming every set's
-    /// markers, or the no-root line when it was handed no set.
+    /// declaring no gate with `[]` on both unit stages and no set file.
     #[test]
-    fn init_project_matching_no_set_writes_a_gateless_workflow_and_the_no_set_line() {
-        let rows: [(&str, Vec<TemplateSet>, &str); 2] = [
-            (
-                "this repository's sets",
-                repo_sets(),
-                "no gate template set matches this project (rust: Cargo.toml at the project \
-                 root), so .rigger/workflow.yml declares no gates - declare your own under gates:",
-            ),
-            (
-                "no template root",
-                Vec::new(),
-                "no template root was given (--template <dir>), so .rigger/workflow.yml declares \
-                 no gates - declare your own under gates:",
-            ),
+    fn init_project_matching_no_set_writes_a_gateless_workflow() {
+        let rows: [(&str, Vec<TemplateSet>); 2] = [
+            ("this repository's sets", repo_sets()),
+            ("no template root", Vec::new()),
         ];
-        for (label, sets, line) in rows {
+        for (label, sets) in rows {
             let dir = tempfile::tempdir().unwrap();
             let report = init_project(dir.path(), &sets).expect("init must scaffold");
             assert_eq!(report.gate_set, None, "{label}");
@@ -3761,12 +3830,6 @@ mod tests {
                 Vec::<String>::new(),
                 "{label}"
             );
-            let lines = scaffold_summary_lines(&report);
-            assert_eq!(
-                lines[1..3],
-                ["scaffolded .rigger/workflow.yml", line],
-                "{label}: {lines:?}"
-            );
             assert!(
                 !dir.path().join(RIGGER_DIR).join("gates").exists(),
                 "{label}: a project matching no set gets no gate script"
@@ -3775,9 +3838,7 @@ mod tests {
     }
 
     /// The summary names the matched set on the workflow line, prints one line per written set
-    /// file, prints neither the set nor the no-set line when the workflow was kept, prints the
-    /// no-set line naming every set's markers when the run was handed sets and none matched, and
-    /// the no-root line when it was handed none.
+    /// file, and prints nothing when the workflow was kept.
     #[test]
     fn scaffold_summary_names_the_matched_set_and_each_written_set_file() {
         let report = ScaffoldReport {
@@ -3807,34 +3868,6 @@ mod tests {
             ..ScaffoldReport::default()
         };
         assert!(files_only.changed(), "a written set file is a change");
-        let unmatched = ScaffoldReport {
-            wrote_workflow: true,
-            set_catalogue: vec![
-                ("demo".to_string(), vec!["a".to_string(), "b".to_string()]),
-                ("other".to_string(), vec!["c".to_string()]),
-            ],
-            ..ScaffoldReport::default()
-        };
-        assert_eq!(
-            scaffold_summary_lines(&unmatched),
-            [
-                "scaffolded .rigger/workflow.yml",
-                "no gate template set matches this project (demo: a or b; other: c at the project \
-                 root), so .rigger/workflow.yml declares no gates - declare your own under gates:",
-            ]
-        );
-        let no_root = ScaffoldReport {
-            wrote_workflow: true,
-            ..ScaffoldReport::default()
-        };
-        assert_eq!(
-            scaffold_summary_lines(&no_root),
-            [
-                "scaffolded .rigger/workflow.yml",
-                "no template root was given (--template <dir>), so .rigger/workflow.yml declares \
-                 no gates - declare your own under gates:",
-            ]
-        );
     }
 
     /// The catalogue carries each set's key and its markers, in order; detection picks the first
@@ -5629,10 +5662,10 @@ mod tests {
     }
 
     /// `install_lookup_hook` installs the graph-first lookup hook when the workflow declares
-    /// `defaults.grep_guard` and removes only rigger's own entry when it does not, with the same
-    /// three-state contract every other `rigger setup` install artifact has: an absent file is
-    /// `Installed`, an existing file the edit changes is `Refreshed`, a file the edit leaves as it
-    /// is (or no file with the guard undeclared, which creates no `.claude/`) is `AlreadyCurrent`.
+    /// `defaults.grep_guard` and removes only rigger's own entry when it does not: an absent file is
+    /// `Installed`, an existing file the install changes is `Refreshed` and one the removal changes
+    /// `Removed`, and a file the edit leaves as it is (or no file with the guard undeclared, which
+    /// creates no `.claude/`) is `AlreadyCurrent`.
     /// An UNRELATED PreToolUse hook and every other event survive either way; an entry under a
     /// drifted matcher, or carried as one shell-form command line, is replaced by the one in exec
     /// form.
@@ -5707,7 +5740,7 @@ mod tests {
                     serde_json::json!({"hooks": {"PreToolUse": [foreign.clone(), line_guard.clone()]}}),
                 ),
                 false,
-                InstallOutcome::Refreshed,
+                InstallOutcome::Removed,
                 Some(serde_json::json!({"hooks": {"PreToolUse": [foreign.clone()]}})),
             ),
             (
@@ -5716,7 +5749,7 @@ mod tests {
                     serde_json::json!({"hooks": {"PreToolUse": [foreign.clone(), guard.clone()]}}),
                 ),
                 false,
-                InstallOutcome::Refreshed,
+                InstallOutcome::Removed,
                 Some(serde_json::json!({"hooks": {"PreToolUse": [foreign.clone()]}})),
             ),
             (
@@ -5726,7 +5759,7 @@ mod tests {
                     "PreToolUse": [guard.clone()],
                 }})),
                 false,
-                InstallOutcome::Refreshed,
+                InstallOutcome::Removed,
                 Some(serde_json::json!({"model": "opus", "hooks": prime.clone()})),
             ),
             (

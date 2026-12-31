@@ -13,7 +13,7 @@ SEPARATE infra-caused attempts before judging the rest: a finding about a delete
 
 Once the infra noise is set aside, look at what remains: if the SURVIVING, factually-correct findings keep citing the SAME constraint against different, otherwise-reasonable diffs, the spec itself is self-contradictory - no implementation can satisfy a contradiction, so every attempt is individually correct to reject and the run will churn forever without a spec change. Fix it with the amendment protocol (`planning-a-spec`: amend Design and Global constraints only, on the run's branch and in the main checkout alike when no step is mid-flight, then `rigger emit DecisionMade` naming the spec file so in-flight reviewers see it through the graph immediately).
 
-For any OTHER recurring pattern, match the SIGNATURE you found against `planning-a-spec`'s own "Quick reference: churn signature -> planning defect" table - it maps what a rejection loop looks like (twinned units, a bundled checkbox, an unresolved either/or, findings blaming process-local state, a paraphrased criterion) to the specific catalog class and its fix at spec time, so the diagnosis names the actual defect class rather than just "it keeps failing".
+For any OTHER recurring pattern, match the SIGNATURE you found against `planning-a-spec`'s own "Quick reference: churn signature -> planning defect" table - it maps what a rejection loop looks like (twinned units, a bundled checkbox, an unresolved either/or, findings blaming process-local state, a criterion built in part) to the specific catalog class and its fix at spec time, so the diagnosis names the actual defect class rather than just "it keeps failing".
 
 ## Anti-move
 

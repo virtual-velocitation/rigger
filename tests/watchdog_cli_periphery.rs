@@ -157,6 +157,7 @@ fn watch_once_reads_ci_at_the_tip_of_the_current_runs_item() {
             git_ok(root, &["branch", branch]);
         }
         start_run(root, "r", "specs/x.md");
+        git_ok(root, &["remote", "add", "origin", "."]);
         let bin = tempfile::tempdir().unwrap();
         let path = stub_path(bin.path(), "gh", Some("gh-failed-check.sh"));
 

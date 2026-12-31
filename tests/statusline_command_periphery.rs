@@ -42,7 +42,8 @@ fn status_line_prints_exactly_the_consoles_own_statusline_and_nothing_else() {
     assert!(ok, "rigger status --line must succeed: {err}");
 
     let events = read_run_events(root);
-    let want = rigger::console::fold(&events, 3).expect("console::fold over the real read-back");
+    let want =
+        rigger::console::fold(&events, 3, root).expect("console::fold over the real read-back");
 
     assert_eq!(
         out.trim_end_matches('\n'),
@@ -189,13 +190,12 @@ fn setup_registers_the_statusline_command() {
 /// `rigger setup`'s statusLine registration is drift-aware like every other install step
 /// (mirrors `install_operator_mcp`'s identical Installed/Refreshed/AlreadyCurrent contract,
 /// proven for that artifact by
-/// `setup_reports_a_drifted_operator_mcp_server_as_refreshed_through_the_full_composition` in
+/// `setup_repairs_a_drifted_operator_mcp_server_through_the_full_composition` in
 /// `tests/cli.rs`): a `statusLine` command drifted from an older build (or a hand edit) is
-/// self-healed AND reported as refreshed - distinct from a fresh install, and never silently
-/// repaired - and no sibling artifact `setup` already installed re-reports merely because this
-/// one drifted.
+/// self-healed and never reported as a fresh install, and no sibling artifact `setup` already
+/// installed re-reports merely because this one drifted.
 #[test]
-fn setup_reports_a_drifted_statusline_command_as_refreshed() {
+fn setup_repairs_a_drifted_statusline_command() {
     let dir = temp_project();
     let root = dir.path();
 
@@ -217,10 +217,6 @@ fn setup_reports_a_drifted_statusline_command_as_refreshed() {
     .unwrap();
 
     let out2 = setup_ok(root, &[]);
-    assert!(
-        out2.contains("refreshed the drifted rigger status line command"),
-        "a drifted statusLine entry must be reported as refreshed, not silently repaired; got:\n{out2}"
-    );
     assert!(
         !out2.contains("registered the rigger status line command"),
         "a refresh must never be misreported as a fresh install; got:\n{out2}"

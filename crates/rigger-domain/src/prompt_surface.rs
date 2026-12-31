@@ -13,8 +13,8 @@
 //! of a claim on one, a question's line with its parts, its answers and its claims and what any
 //! answer to one that holds a piece does, what a claimant is told of its claim, what whoever answers
 //! is told of the pieces the answer was waited for by, a question's line where what is owed is listed, what an agent is told of
-//! the questions already asked about its spec, what an agent at work is told of what the operator
-//! records after its session began, what a session is told of the messages other orchestrators sent and
+//! the questions already asked about its spec, what a new session is sent of the operator's decisions
+//! on it, what an agent at work is told of what the operator records after its session began, what a session is told of the messages other orchestrators sent and
 //! the emit guard's refusal of one, and the watch's open-question signal name with its
 //! response. It is pure and compiles in the `core` lane.
 
@@ -678,7 +678,14 @@ pub const TELLING: &str = "From rigger: the operator of this run has recorded wh
      your session began. It is on the run's log and is told to you once. Work and judge by it from \
      here on, in place of anything earlier it contradicts.";
 
-/// FRAMING: one decision the operator recorded that governs the run's spec, in a [`TOLD_ROW`] after [`TELLING`]: its id
+/// FRAMING: the lead-in to the operator's decisions that govern a run's spec and stood as a session of it was
+/// launched (spec 314), a [`TELLING_DECISION`] each after it. What is recorded later comes under [`TELLING`].
+pub const DECIDED_BEFORE: &str = "The operator of this run recorded what follows before you were \
+     started: each decision that governs the spec you are working on, as it was recorded, in the order \
+     recorded. Work and judge by them, each in place of anything earlier it contradicts.";
+
+/// FRAMING: one decision the operator recorded that governs the run's spec, in a [`TOLD_ROW`] after [`DECIDED_BEFORE`]
+/// or [`TELLING`]: its id
 /// in `{id}`, when it was recorded in UTC in `{at}` and its data as the log holds it in `{record}`.
 pub const TELLING_DECISION: &str = "The operator's decision {id}, which governs this run's \
      spec, as recorded at {at}: {record}";
@@ -787,7 +794,7 @@ pub const MESSAGE_AGENTS: &str = "from {agent} ({clone} on {host}) | ";
 
 /// FRAMING: what rigger itself says where pieces of two live runs name the same files (spec 222): each
 /// piece in `{piece}` and `{other_piece}`, its run in `{run}` and `{other_run}`, that run's orchestrator in
-/// `{orchestrator}` and `{other_orchestrator}`, and the files both name in `{files}`.
+/// `{orchestrator}` and `{other_orchestrator}`, and the files both name, listed ones aside, in `{files}`.
 pub const MESSAGE_MEETS: &str = "two live runs meet: the criteria of piece {piece} of run {run} \
      ({orchestrator}) and of piece {other_piece} of run {other_run} ({other_orchestrator}) both name \
      {files}";
@@ -849,7 +856,8 @@ pub const QUESTION_OPEN_RESPONSE: &str =
 /// what fills it, its answers and its claims included, then what a claimant is told, then a
 /// question's line where what is owed is listed, then what an agent is told of the questions
 /// already asked about its spec, then what an adjudicator is told of the claims its verdict decides,
-/// then what an agent at work is told of what the operator records, then what a session is told of
+/// then what a new session is sent of the operator's decisions on its spec, then what an agent at work is
+/// told of what the operator records, then what a session is told of
 /// other orchestrators' messages, agents' and rigger's own, what rigger says where two runs meet, what an ask says
 /// it owes and the emit guard's refusal of a message.
 pub fn prompt_groups() -> &'static [Group] {
@@ -989,6 +997,7 @@ pub fn prompt_groups() -> &'static [Group] {
             QUESTIONS_ASKED_OPEN,
         ],
         "questions::to_decide" => [CLAIMS_TO_DECIDE, CLAIMS_TO_DECIDE_ROW],
+        "telling::at_launch" => [DECIDED_BEFORE, TOLD_ROW, TELLING_DECISION],
         "telling::words" => [
             TELLING,
             TOLD_ROW,

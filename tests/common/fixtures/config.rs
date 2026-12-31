@@ -185,6 +185,10 @@ pub fn declaring(template: &str, panel: &str) -> String {
 /// A read of one scope's panel out of a parsed workflow.
 pub type PanelRead = fn(&Workflow) -> &ReviewPanel;
 
+/// What the parser's refusal of an unknown key in one entry of `review.steps` lists after
+/// `unknown key`, ahead of the position.
+pub const STEP_KEYS_LISTED: &str = ", expected one of `lenses`, `adversary`, `adjudicator`";
+
 /// The four scopes a panel is declared in, each as the name its refusal gives the scope, a
 /// workflow declaring the flow mapping `{panel}` there and the read of that panel. The two
 /// full scopes come first: only a light panel owes an adjudicator step of itself, so a row

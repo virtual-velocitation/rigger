@@ -11,8 +11,9 @@
 //!
 //! Beside it: a move that stopped partway is finished by running it again, wherever it stopped; and
 //! a move is refused, changing nothing on either side, while a driver is alive on the record, where
-//! the server already holds another history of this project, and wherever the clone does not record
-//! on a local file it could move.
+//! the server already holds another history of this project, wherever the clone does not record
+//! on a local file it could move, and beside an episode archive that is not the log's (spec 315)
+//! or cannot be opened.
 //!
 //! Once a record moved, its old file takes no more: from any clone still on it, each command that would
 //! record there is refused and each that reads it answers as it did, both saying the record moved and
@@ -34,8 +35,9 @@ use common::cli::{
     write_store_conn, DriverTraces, SeatTurn, SPAWN,
 };
 use common::fixtures::{
-    asking_about, commit_definitions, ev, ev_value, git_out, init_repo, lens_finding, obligation,
-    of_u1, stamped, started, with_kurrentdb, NOTHING, OF_B,
+    archive_not_the_logs, asking_about, commit_definitions, ev, ev_value, git_out, init_repo,
+    lens_finding, obligation, of_u1, stamped, started, with_kurrentdb, NOTHING, NOT_A_DATABASE,
+    NOT_A_DATABASE_BYTES, OF_B,
 };
 use common::mcp::McpSession;
 
@@ -613,17 +615,18 @@ fn a_clone_on_a_renamed_machine_still_reads_its_own_run_once_moved() {
     });
 }
 
-/// What a refused move may not have touched: every row of the clone's log, archive and progress,
-/// everything its log's file is made of, its `store.conn`, and what the server holds of the project,
-/// where there is a server.
+/// What a refused move may not have touched: every row of the clone's log and progress, its archive's
+/// bytes, everything its log's file is made of, its `store.conn`, and what the server holds of the
+/// project, where there is a server.
 fn standing(root: &Path, conn: Option<&str>) -> impl PartialEq + std::fmt::Debug {
-    let files = ["events.db", EPISODE_ARCHIVE, "progress.db"].map(|file| rows(root, file));
+    let files = ["events.db", "progress.db"].map(|file| rows(root, file));
+    let archive = std::fs::read(rigger_file(root, EPISODE_ARCHIVE)).ok();
     let log = rigger_db(root, "events.db");
     let mut made_of = log.prepare("SELECT name FROM sqlite_master").unwrap();
     let made_of = made_of.query_map([], |row| row.get(0)).unwrap();
     let made_of: Vec<String> = made_of.map(Result::unwrap).collect();
     let there = conn.map(|conn| on_the_server(conn, PROJECT));
-    (files, made_of, conn_file(root), there)
+    (files, archive, made_of, conn_file(root), there)
 }
 
 /// The refusal of a move onto `conn` whose server holds, as its record number `at` of this project,
@@ -708,9 +711,10 @@ fn driver_alive(reason: &str) -> String {
 
 /// A CLONE THAT CANNOT MOVE CHANGES NOTHING: given a clone whose record a driver is alive on, that
 /// records on a server already, whose project has no id or whose log is still filed under its
-/// directory's name, or a process of a gate, which has a store of its own, when a move is asked for,
-/// then it is refused naming the cause, before any server is reached, and the log, the progress and
-/// `store.conn` stand as they were.
+/// directory's name, whose episode archive is not the log's or cannot be opened, or a process of a
+/// gate, which has a store of its own, when a move is asked for, then it is refused naming the cause,
+/// before any server is reached, and the log, the archive, the progress and `store.conn` stand as
+/// they were.
 #[test]
 fn a_clone_that_cannot_move_its_record_is_refused_with_the_cause_and_changes_nothing() {
     const ON: &str = "kurrentdb://10.0.0.9:2113?tls=false";
@@ -721,7 +725,7 @@ fn a_clone_that_cannot_move_its_record_is_refused_with_the_cause_and_changes_not
     /// What the environment of the command sets.
     type Envs = &'static [(&'static str, &'static str)];
     let driver_alive_here = "a `rigger run` is running right now (it holds .rigger/step.lock)";
-    let cases: [(&str, Prepare, Envs, String); 6] = [
+    let cases: [(&str, Prepare, Envs, String); 10] = [
         (
             "a run at work here",
             |root| Some(hold_step_lock(root)),
@@ -782,6 +786,55 @@ fn a_clone_that_cannot_move_its_record_is_refused_with_the_cause_and_changes_not
                  had a .rigger/project.id. {SETUP_FIRST}"
             )),
         ),
+        (
+            "an archive holding another event at the log's first position",
+            |root| {
+                with_store_file(root, EPISODE_ARCHIVE, |store| {
+                    let other = [ev("DecisionMade", "{}")];
+                    let appended = store.append("run", ExpectedRevision::Any, &other);
+                    appended.expect("the other event lands");
+                });
+                None
+            },
+            &[],
+            unmoved(&archive_not_the_logs("{archive}")),
+        ),
+        (
+            "a log put back, one row behind the archive that holds all of its own",
+            |root| {
+                let log = rigger_file(root, "events.db");
+                std::fs::copy(log, rigger_file(root, EPISODE_ARCHIVE)).unwrap();
+                with_store_file(root, EPISODE_ARCHIVE, |store| {
+                    let later = [ev("DecisionMade", "{}")];
+                    let appended = store.append("run", ExpectedRevision::Any, &later);
+                    appended.expect("the later event lands");
+                });
+                None
+            },
+            &[],
+            unmoved(&archive_not_the_logs("{archive}")),
+        ),
+        (
+            "a new log, with no row, beside the archive of an old one",
+            |root| {
+                let log = rigger_file(root, "events.db");
+                std::fs::rename(log, rigger_file(root, EPISODE_ARCHIVE)).unwrap();
+                with_store_file(root, "events.db", |_| ());
+                None
+            },
+            &[],
+            unmoved(&archive_not_the_logs("{archive}")),
+        ),
+        (
+            "an archive that is no database",
+            |root| {
+                let archive = rigger_file(root, EPISODE_ARCHIVE);
+                std::fs::write(archive, NOT_A_DATABASE_BYTES).unwrap();
+                None
+            },
+            &[],
+            unmoved(&format!("event store: {NOT_A_DATABASE}")),
+        ),
     ];
     for (case, prepare, envs, refused) in cases {
         let dir = a_clone_of(PROJECT);
@@ -790,6 +843,8 @@ fn a_clone_that_cannot_move_its_record_is_refused_with_the_cause_and_changes_not
         seed_a_supervisor_beat(root);
         let _held = prepare(root);
         let before = standing(root, None);
+        let archive = rigger_file(root, EPISODE_ARCHIVE);
+        let refused = refused.replace("{archive}", &archive.display().to_string());
         assert_eq!(onto(root, NOWHERE, envs), Err(refused), "{case}");
         assert_eq!(standing(root, None), before, "{case}");
     }

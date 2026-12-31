@@ -7,25 +7,12 @@
 //! second script of their own beside the one its file holds.
 
 use crate::common;
-use crate::console_page::{drive_page, drive_this_page};
+use crate::console_page::{drive_page, drive_this_page, with_a_script_in};
 
 use common::served::served_console_body;
 use rigger::console::VIEWS;
 use serde_json::json;
 use std::path::Path;
-
-/// `page` with `script` as one more script of each of `views`, run as a view's own is: handed
-/// `page`, with the view's name in `VIEW`.
-fn with_a_script_in(page: &str, views: &[&str], script: &str) -> String {
-    let after_the_views = "<aside class=\"dock\"";
-    assert_eq!(page.matches(after_the_views).count(), 1);
-    let scripts: String = (views.iter())
-        .map(|view| {
-            format!("<script>view(\"{view}\", function (page) {{ const VIEW = \"{view}\"; {script} }});</script>")
-        })
-        .collect();
-    page.replace(after_the_views, &format!("{scripts}{after_the_views}"))
-}
 
 /// A view's script that notes in `window.told` each thing the view is told, as `[the view, what it
 /// was told, the position shown, whether that is live, the selection]`.

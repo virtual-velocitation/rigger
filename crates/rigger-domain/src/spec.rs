@@ -46,10 +46,9 @@ fn criterion_block_boundary(line: &str) -> bool {
 /// the text a planner verbatim-copies a criterion LABEL from. [`extract_criteria`]'s full
 /// text (spec 80's JOINING RULE) is real, load-bearing content for its actual consumers
 /// (`resolve_served_criterion` et al.) but is the wrong input for a SHAPE lint calibrated
-/// against `MAX_CRITERION_LEN` and clause-coordinator counts on committed spec prose - an
-/// OWNS/exclusion sentence on a continuation line routinely crosses the length threshold or
-/// adds a `"; "` coordinator, which is genuine required content, not a bundling/copyability
-/// defect.
+/// against clause-coordinator counts on committed spec prose - an OWNS/exclusion sentence on a
+/// continuation line routinely adds a `"; "` coordinator, which is genuine required content,
+/// not a bundling defect.
 fn checkbox_opening_lines(text: &str) -> Vec<&str> {
     text.lines().filter_map(checkbox_text).collect()
 }
@@ -179,17 +178,11 @@ fn checkbox_text(line: &str) -> Option<&str> {
 
 /// The single recommendation every spec-shape advisory ends with: keep each Done-when
 /// criterion to ONE observable behavior, and move type shapes / structural detail into a
-/// non-criteria Notes section. A criterion that packs several behaviors, hides a
-/// sub-criterion in an indented bullet, or runs long is exactly the shape a planner
-/// paraphrases or truncates when told to copy it verbatim, which then fails the
-/// baseline-id match the conductor reconciles proposals against.
+/// non-criteria Notes section. It answers a criterion that packs several behaviors or hides a
+/// sub-criterion in an indented bullet.
 pub const SHAPE_RECOMMENDATION: &str =
     "one observable behavior per criterion; put type shapes and detail in a non-criteria \
      Notes section";
-
-/// A criterion longer than this many characters is flagged `over-long`: a verbatim
-/// planner copy of a criterion this long is unreliable (it paraphrases or truncates).
-const MAX_CRITERION_LEN: usize = 240;
 
 /// Which spec-shape rule an advisory fired on. The lint is ADVISORY only - it never
 /// hard-fails - so a heuristic false negative just misses a warning, and the rules are
@@ -201,8 +194,6 @@ pub enum ShapeRule {
     MultiBehavior,
     /// A plain indented bullet under a checkbox that reads as a separate criterion.
     SubBulletAsUnit,
-    /// A criterion long enough that a verbatim planner copy is unreliable.
-    OverLong,
 }
 
 impl ShapeRule {
@@ -211,7 +202,6 @@ impl ShapeRule {
         match self {
             ShapeRule::MultiBehavior => "multi-behavior",
             ShapeRule::SubBulletAsUnit => "sub-bullet-as-unit",
-            ShapeRule::OverLong => "over-long",
         }
     }
 }
@@ -240,12 +230,10 @@ impl std::fmt::Display for ShapeAdvisory {
 }
 
 /// Heuristic spec-shape advisories over a spec document's Done-when criteria - warnings
-/// only, NEVER a hard failure (a heuristic must not block a run). Flags three shapes that
-/// a planner paraphrases or truncates when told to copy a criterion verbatim:
+/// only, NEVER a hard failure (a heuristic must not block a run). Flags two shapes:
 ///   - `multi-behavior`: a checkbox that packs several observable behaviors;
 ///   - `sub-bullet-as-unit`: a plain indented bullet under a checkbox that reads as its
-///     own criterion;
-///   - `over-long`: a criterion long enough that a verbatim copy is unreliable.
+///     own criterion.
 ///
 /// Deliberately biased against FALSE POSITIVES so a clean single-behavior spec stays
 /// silent: false negatives (an unusual shape it misses) are acceptable. Advisories are
@@ -274,16 +262,6 @@ pub fn spec_shape_advisories(text: &str) -> Vec<ShapeAdvisory> {
                 criterion: n,
                 detail: format!(
                     "an indented sub-bullet reads as a separate criterion (\"{bullet}\")"
-                ),
-            });
-        }
-        let len = criterion.chars().count();
-        if len > MAX_CRITERION_LEN {
-            out.push(ShapeAdvisory {
-                rule: ShapeRule::OverLong,
-                criterion: n,
-                detail: format!(
-                    "is {len} characters; a verbatim planner copy of a criterion this long is unreliable"
                 ),
             });
         }
@@ -945,7 +923,7 @@ pub fn spec_lint_advisories(text: &str) -> Vec<LintAdvisory> {
         .map(|a| LintAdvisory {
             class: match a.rule {
                 ShapeRule::MultiBehavior => "F2 bundling",
-                ShapeRule::SubBulletAsUnit | ShapeRule::OverLong => "F6 copyability",
+                ShapeRule::SubBulletAsUnit => "F6 copyability",
             },
             // The criterion number is already named inside `detail` (ShapeAdvisory's own
             // Display), so it is not duplicated here.
@@ -1526,55 +1504,13 @@ mod tests {
         );
     }
 
-    /// A criterion long enough that a verbatim planner copy is unreliable is flagged
-    /// `over-long`, and a short criterion beside it is not.
-    #[test]
-    fn over_long_criterion_is_flagged() {
-        let long = "x".repeat(MAX_CRITERION_LEN + 1);
-        let text =
-            format!("## Done when\n\n- [ ] the store passes the contract suite\n- [ ] {long}\n");
-        let advisories = spec_shape_advisories(&text);
-        let hit = advisories
-            .iter()
-            .find(|a| a.rule == ShapeRule::OverLong)
-            .expect("a criterion over the length threshold must be flagged over-long");
-        assert_eq!(hit.criterion, 2, "the long criterion is the second");
-        assert!(
-            !advisories.iter().any(|a| a.criterion == 1),
-            "the short criterion 1 must stay silent; got: {advisories:?}"
-        );
-    }
-
     // -----------------------------------------------------------------------------------
     // Spec 80 (unit c1): spec_shape_advisories must keep scanning a checkbox's FIRST
     // PHYSICAL LINE ONLY (its pre-existing, corpus-calibrated behavior), never extract_criteria's new full-JOINING-RULE text - an
     // OWNS/exclusion sentence on a continuation line is real content, not a shape defect,
-    // and routinely crosses MAX_CRITERION_LEN or adds a clause-coordinator that would
-    // false-positive over-long/multi-behavior if the shape lint scanned it too.
+    // and can add a clause-coordinator that would false-positive multi-behavior if the shape
+    // lint scanned it too.
     // -----------------------------------------------------------------------------------
-
-    /// A checkbox whose FIRST line is short stays silent on `over-long` even when its
-    /// continuation line (an OWNS sentence, this repo's own convention) pushes the FULL
-    /// joined text past MAX_CRITERION_LEN - the shape lint must not have started scanning
-    /// extract_criteria's new full text.
-    #[test]
-    fn spec_shape_advisories_ignores_length_added_by_a_continuation_line() {
-        let filler = "x".repeat(MAX_CRITERION_LEN);
-        let text = format!(
-            "## Done when\n\n\
-             - [ ] a short first line\n\
-             \x20\x20This criterion OWNS a great deal of following detail: {filler}\n\
-             - [ ] a second, unrelated criterion\n"
-        );
-        assert!(
-            !spec_shape_advisories(&text)
-                .iter()
-                .any(|a| a.rule == ShapeRule::OverLong),
-            "the checkbox's first physical line is short; length added by its continuation \
-             line must not trigger over-long; got: {:?}",
-            spec_shape_advisories(&text)
-        );
-    }
 
     crate::test_cases! {
         /// A checkbox whose FIRST line carries no clause coordinators stays silent on

@@ -116,6 +116,15 @@ pub const RUN_NOTES_HEADER: &str = "\n\nRUN NOTES: the review of this run upheld
 pub const RUN_NOTES_CLOSING: &str =
     "Fix every note that is still true; leave a note that is false or already fixed.\n";
 
+/// FRAMING: the header of what the gates a check-in starts with found, printed to its writer only
+/// when one was red.
+pub const RED_GATES_HEADER: &str = "\n\nRED GATES: this check-in's gates ran on the merged tree \
+     before you started, and these were red:\n";
+
+/// FRAMING: what the writer does with the red gates, closing their block.
+pub const RED_GATES_CLOSING: &str = "Put right what each of them found, where it still stands; \
+     they run again once you hand your work over.\n";
+
 /// FRAMING: a re-run's task after the emit guard refused its record: the role's `{prompt}`,
 /// then the refusal, `{refusal}` holding the emit tool's recorded refusal.
 pub const REFUSED_RECORD_NOTE: &str =
@@ -439,6 +448,23 @@ pub const ROUND_OUTSIDE_DELTA: &str = "A finding outside that delta blocks only 
      defect (`\"correctness\":true`); any other finding outside it is recorded for the operator \
      and never blocks. A reject this round names every item it requires in `required`.\n";
 
+/// FRAMING: what closes a later round's block in place of [`ROUND_OUTSIDE_DELTA`] where the unit
+/// is the run's check-in, whose reject keeps every item.
+pub const ROUND_CHECK_IN: &str = "Every item a reject of the check-in requires holds it back, \
+     inside that delta or outside it. A reject this round names every item it requires in \
+     `required`.\n";
+
+/// FRAMING: what a check-in's adjudicator is told of the closing account, after its contract.
+pub const CHECK_IN_ACCOUNT: &str = "\n\nTHIS IS THE RUN'S CHECK-IN. A closing account that is \
+     wrong blocks whatever its mark: reject, and name what it must say in `required`.";
+
+/// FRAMING: what a check-in's adjudicator is told after [`CHECK_IN_ACCOUNT`] where no other
+/// reviewer went before it.
+pub const CHECK_IN_ALONE: &str = " No other reviewer went before you, so there is no lens or \
+     adversary finding to weigh: check the closing account against the whole run, and look \
+     yourself for defects in what the check-in changed, a note's fix among them. You owe no fresh \
+     hunt for defects across every piece: each piece's own review approved it.";
+
 /// FRAMING: the header over the findings a reviewer re-driven within its round already recorded
 /// that round, printed only when it recorded one.
 pub const ROUND_FINDINGS_YOURS: &str =
@@ -481,7 +507,7 @@ pub const REVIEW_CLOSING_ACCOUNT: &str =
      review for a person who does not read code: {summary}\nPlanned: {planned}\nDelivered: \
      {delivered}\nChanged or dropped: {changed}\nYour round checks it, and the record says so: where \
      it disagrees with what the run set out to do, its pieces' accounts or the change, or leaves out \
-     something its reader would want to know, that is a finding like any other.\n";
+     something its reader would want to know, that is a finding.\n";
 
 /// FRAMING: the review packet's header: the range `{base}..{head}` a review round judges, read
 /// from git when the round started.
@@ -786,6 +812,7 @@ pub fn prompt_groups() -> &'static [rigger_domain::prompt_surface::Group] {
             REVIEWER_BUILD_CACHE,
         ],
         "conductor::notes_block" => [RUN_NOTES_HEADER, RUN_NOTES_CLOSING],
+        "conductor::red_gates_block" => [RED_GATES_HEADER, RED_GATES_CLOSING],
         "conductor::RefusedRecord::task" => [REFUSED_RECORD_NOTE],
         "conductor::RunCtx::spec_line" => [SPEC_LINE],
         "conductor::RunCtx::question_ask" => [QUESTION_ASK],
@@ -817,7 +844,9 @@ pub fn prompt_groups() -> &'static [rigger_domain::prompt_surface::Group] {
             PATTERN_LABEL,
             ROUND_PATTERN,
             ROUND_OUTSIDE_DELTA,
+            ROUND_CHECK_IN,
         ],
+        "conductor::check_in_contract" => [CHECK_IN_ACCOUNT, CHECK_IN_ALONE],
         "conductor::round_findings_block" => [ROUND_FINDINGS_YOURS, ROUND_FINDINGS_ALL, ROUND_NO_FINDING],
         "conductor::gate_evidence_block" => [GATE_EVIDENCE_HEADER, GATE_EVIDENCE_ROW],
         "conductor::account_block" => [REVIEW_ACCOUNT, REVIEW_ACCOUNT_ALL_DONE],

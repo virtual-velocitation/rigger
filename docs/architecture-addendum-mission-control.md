@@ -319,10 +319,14 @@ never perceptibly late. A frame of the map at full extent stays under 8 ms of co
                                                fonts and what the rows above answer of the run
                                                inside it, every line of the feed with its whole
                                                words, naming its project by its folder's name and
-                                               when it was saved; its length is the size of the
-                                               file; missing as the run itself is, or why the run
-                                               could not be read whole. Made on a thread of its own,
-                                               so the dash answers other requests meanwhile;
+                                               when it was saved; those answers are compressed in
+                                               it, and the page decompresses them with what the
+                                               browser itself provides, or says in place of its
+                                               views that this browser cannot; its length is the
+                                               size of the file; missing as the run itself is, or
+                                               why the run could not be read whole. Made on a thread
+                                               of its own, so the dash answers other requests
+                                               meanwhile;
                                                asked for when the palette's command to save the
                                                open run is chosen
    GET /api/console/understanding/file  --->  the project's understanding as one HTML file of the
@@ -330,7 +334,9 @@ never perceptibly late. A frame of the map at full extent stays under 8 ms of co
                                                answer of the list of runs, what is owed, the whole
                                                system, the code as groups by code with tests left
                                                out, the memory in force and with its historical
-                                               records, each list whole, and every record of it. An
+                                               records, each list whole, and every record of it.
+                                               It holds each record of the memory once, and the page
+                                               makes both lists and each record's page from that. An
                                                archive that could not be read is held as that,
                                                without the reason, and where an answer gives the
                                                path of the project's folder its name stands there,
@@ -707,8 +713,9 @@ rules on a unit in review; an implementer finishes a round; a rejected unit re-s
 next round; a blocked unit unblocks when its needs land; the capstone runs; release-ready) -
 the current one highlighted. **Needs you** is the attention list: every `AttentionEntry` the
 ledger already computes (escalated, halted, reject recurrence, stalled
-frontier), plus release-ready and stale heartbeats; each item carries the exact command chips
-(copyable) and, for the two actions the console may perform, a guarded button. When the list
+frontier), plus each open question about the run's spec, whichever run asked it, that no piece
+listed as handed back waits on, plus release-ready and stale heartbeats; each item carries the
+exact command chips (copyable) and, for the two actions the console may perform, a guarded button. When the list
 is empty it says so:
 "Nothing needs a human right now. Walk away - you will be tapped." **Run** is the key-value
 block (spec, base, steps, agents, decisions, findings, the latest decision).
@@ -811,9 +818,10 @@ new dependencies, read-only over existing projections. For the console it become
   all served from the binary.
 - **Served from the binary** replaces "inline JavaScript": the page may load its own script,
   the core module and font files from the same origin, never from anywhere else.
-- **Zero new crate dependencies** - unchanged; no binding generator, no framework, no chart
-  library. A build *target* (`wasm32-unknown-unknown`) is added; it is an operator and CI
-  install, never a crate.
+- **One new crate dependency** replaces "zero": a compression library written in Rust alone
+  (`miniz_oxide`), which the dash compresses what a saved copy holds with. Still no binding
+  generator, no framework, no chart library, and no script library in the page. A build *target*
+  (`wasm32-unknown-unknown`) is added; it is an operator and CI install, never a crate.
 - **Reads projections; writes only through the guarded action set** replaces "read-only": the
   two actions in section 7, each a CLI-equivalent library call recorded on the log. Transcript
   ingestion writes the progress store, as `rigger progress` already does.

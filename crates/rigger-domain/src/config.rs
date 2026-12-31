@@ -42,9 +42,11 @@ pub fn err(msg: impl Into<String>) -> Error {
 
 /// Parse `body` as YAML into `T`, naming the dotted path of a `deny_unknown_fields`
 /// violation as `<path>.<field>: unknown key` (spec 102 criterion 3) so every such
-/// violation, on any config struct, at any nesting depth, reads the same way. Every OTHER
-/// parse error (a type mismatch, a missing field, malformed YAML, ...) is not this shape
-/// and passes through with `serde_yaml`'s own message unchanged.
+/// violation, on any config struct, at any nesting depth, reads the same way. What the
+/// parser wrote after the field's name follows: the keys it accepts there, and the position
+/// where it gives one (spec 231). Every OTHER parse error (a type mismatch, a missing field,
+/// malformed YAML, ...) is not this shape and passes through with `serde_yaml`'s own message
+/// unchanged.
 ///
 /// THE DOTTED PATH IS TRACKED STRUCTURALLY (spec 102 Design, amended at
 /// rigger-run@3df56f8): it comes from [`serde_path_to_error`] wrapping the `serde_yaml`
@@ -112,11 +114,11 @@ where
         } else {
             format!("{raw_parent}: unknown field `{field}`")
         };
-        if inner_msg.starts_with(&expected_prefix) {
+        if let Some(accepted) = inner_msg.strip_prefix(&expected_prefix) {
             // The path REPORTED to the operator is a separate, escaped rendering of the
             // FULL path (including `field`, the final segment) - see the doc comment above.
             let escaped_path = render_path_segments(&segments, true);
-            format!("{escaped_path}: unknown key")
+            format!("{escaped_path}: unknown key{accepted}")
         } else {
             inner_msg
         }
@@ -255,7 +257,10 @@ where
 
 /// Gate is a verification command plus how much it is trusted.
 #[derive(Clone, Debug, Deserialize)]
-#[serde(deny_unknown_fields)]
+#[serde(
+    deny_unknown_fields,
+    expecting = "a gate, written { run: \"<command>\" }"
+)]
 pub struct Gate {
     #[serde(default)]
     pub run: String,
@@ -930,7 +935,8 @@ pub struct Defaults {
     /// The first candidate to pass its gates AND the adjudicator wins and integrates;
     /// the rest are cancelled. `0`/`1` (the default) means OFF - one candidate, the
     /// historical single-implementer path byte-for-byte. A stage's own
-    /// `speculation_width` overrides this default.
+    /// `speculation_width` overrides this default, and a check-in is built by one candidate
+    /// whatever either says ([`Workflow::effective_speculation_width`]).
     #[serde(default)]
     pub speculation_width: u32,
     /// The wave-width bound (spec 102): the maximum number of implement-fan-out stages the
@@ -1073,7 +1079,8 @@ pub struct Stage {
     /// deterministic speculation group and integrates the first gate-green
     /// adjudicator-approved one, cancelling the rest. Unset (`0`) inherits
     /// `defaults.speculation_width`; the effective width `1` is the historical
-    /// single-implementer path unchanged (speculation defaults OFF).
+    /// single-implementer path unchanged (speculation defaults OFF), and the one a check-in
+    /// always has ([`Workflow::effective_speculation_width`]).
     #[serde(default)]
     pub speculation_width: u32,
     /// This stage's own remediation depth (spec 91, criterion 1, rule 2): overrides
@@ -1451,6 +1458,11 @@ pub struct Workflow {
     /// so every conflict re-parks the implementer exactly as it would otherwise.
     #[serde(default)]
     pub regenerate: Vec<RegenerateRule>,
+    /// Globs ([`crate::glob::glob_matches`]) of the files nearly every piece adds a line to (spec
+    /// 314): a notice that two live runs meet ([`crate::run::live::meetings`]) names none a glob
+    /// matches. Empty (the default) leaves none out.
+    #[serde(default)]
+    pub list_files: Vec<String>,
     /// The extractors the project declares by name (spec 125, THE EXTRACTORS KEY), checked by
     /// [`check_extractors`]; absent (every workflow.yml committed before this key existed) is the
     /// empty map, under which the bundled grammars extract every file alone.
@@ -1509,8 +1521,13 @@ impl Workflow {
 
     /// The first-green-wins speculation width of stage `st`'s units (spec 13, unit 3): its own
     /// `speculation_width` when set (`> 0`), else `defaults.speculation_width`, with a floor of 1,
-    /// at which one candidate is built and nothing is raced.
+    /// at which one candidate is built and nothing is raced. A check-in ([`is_check_in`]) is built
+    /// by one candidate whatever either key says (spec 310): one writer settles the run's notes and
+    /// closes its account.
     pub fn effective_speculation_width(&self, st: &Stage) -> u32 {
+        if is_check_in(st, &self.stages) {
+            return 1;
+        }
         match st.speculation_width {
             0 => self.defaults.speculation_width.max(1),
             own => own,
@@ -2144,6 +2161,34 @@ mod tests {
         }
     }
 
+    /// A stage is raced at its own width, else the defaults', else one, and a check-in by one writer
+    /// whatever either sets (spec 310).
+    #[test]
+    fn a_checkin_is_built_by_one_writer_whatever_width_the_workflow_sets() {
+        let implement = "implement: {agent: worker, strategy: fan-out}";
+        // (the defaults' width, the stage, the width it is raced at)
+        let rows = [
+            (0, "{agent: worker}", 1),
+            (2, "{agent: worker}", 2),
+            (2, "{agent: worker, speculation_width: 3}", 3),
+            (0, "{agent: worker, needs: [implement]}", 1),
+            (2, "{agent: worker, needs: [implement]}", 1),
+            (
+                2,
+                "{agent: worker, needs: [implement], speculation_width: 3}",
+                1,
+            ),
+        ];
+        for (width, stage, want) in rows {
+            let text = format!(
+                "defaults: {{speculation_width: {width}}}\nstages:\n  {implement}\n  s: {stage}\n"
+            );
+            let workflow: Workflow = serde_yaml::from_str(&text).unwrap();
+            let raced = workflow.effective_speculation_width(&workflow.stages["s"]);
+            assert_eq!(raced, want, "{text}");
+        }
+    }
+
     /// A unit routed to the light tier runs the depth policy's light panel; any other tier, and any at
     /// all where there is no policy, runs the whole one.
     #[test]
@@ -2267,10 +2312,11 @@ mod tests {
     }
 
     /// THE EXTRACTORS KEY parses into the workflow's declared map: absent is the empty map, a
-    /// declaration is its name, extensions and run as written, and a field an extractor does not
-    /// take is refused at its dotted path.
+    /// declaration is its name, extensions and run as written, and a key the workflow or an
+    /// extractor does not take is refused at its dotted path.
     #[test]
     fn the_extractors_key_parses_into_the_declared_map_refusing_an_unknown_field() {
+        use crate::extractors_fixtures::ROOT_KEYS_LISTED;
         let lua = ExtractorDecl {
             extensions: vec!["lua".to_string(), "luau".to_string()],
             run: "lua facts.lua".to_string(),
@@ -2282,8 +2328,16 @@ mod tests {
                 Ok(BTreeMap::from([("lua_5-4".to_string(), lua)])),
             ),
             (
+                "nonsense: 1",
+                Err(format!("nonsense: unknown key{ROOT_KEYS_LISTED}")),
+            ),
+            (
                 "extractors: { zig: { extensions: [zig], run: zig-tags, args: [] } }",
-                Err("extractors.zig.args: unknown key".to_string()),
+                Err(
+                    "extractors.zig.args: unknown key, expected `extensions` or `run` at \
+                     line 1 column 56"
+                        .to_string(),
+                ),
             ),
         ] {
             let parsed = parse_yaml_naming_unknown_keys::<Workflow>(workflow);
@@ -2480,11 +2534,14 @@ mod tests {
     /// unknown key, and a stage without it loads with no choice.
     #[test]
     fn a_workflow_stage_that_authors_run_at_is_refused_as_an_unknown_key() {
+        use crate::extractors_fixtures::STAGE_KEYS_LISTED;
         for (stage, choices) in [
             ("{ agent: worker }", Ok(RunAtMap::default())),
             (
                 "{ agent: worker, run_at: { worker: { effort: high } } }",
-                Err("stages.s.run_at: unknown key".to_string()),
+                Err(format!(
+                    "stages.s.run_at: unknown key{STAGE_KEYS_LISTED} at line 2 column 23"
+                )),
             ),
         ] {
             let parsed =

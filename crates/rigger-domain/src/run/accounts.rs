@@ -178,7 +178,7 @@ fn refuse_closer(event: &Event, run: &str) -> String {
 
 /// Whether the spawn `id` writes its piece's change: the implementer, but not the test author,
 /// a reviewer or the session that resolves a conflict its landing met.
-fn is_writer(id: &str) -> bool {
+pub fn is_writer(id: &str) -> bool {
     spawn_role(id) == ROLE_IMPLEMENTER && is_builder(id)
 }
 

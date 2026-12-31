@@ -15,7 +15,7 @@ use rigger_domain::quoting::single_quoted;
 use rigger_domain::run::stamp::Stamp;
 use rusqlite::{params, Connection, OptionalExtension, TransactionBehavior};
 
-use crate::sqlite::{open_connection, truncate_log};
+use crate::sqlite::{open_connection, open_read_only, truncate_log};
 
 use super::{
     from_nanos, to_nanos, AliasHistory, Appended, ContentIdentity, Direction, Error, Event,
@@ -221,6 +221,72 @@ fn page_sql() -> String {
 /// highest position the table has issued. Deleting the top event leaves the row standing, and a
 /// table that has issued no position has no row.
 const LOG_HEAD_SQL: &str = "SELECT seq FROM sqlite_sequence WHERE name = 'events'";
+
+/// The last position the log `conn` opened has handed out, or `None` for a log that has handed out
+/// none ([`LOG_HEAD_SQL`]).
+fn head_of(conn: &Connection) -> Result<Option<Position>, Error> {
+    let seq: Option<i64> = conn
+        .query_row(LOG_HEAD_SQL, [], |r| r.get(0))
+        .optional()
+        .map_err(be)?;
+    Ok(seq.map(|seq| seq as Position))
+}
+
+/// Which file of a log and archive pair a fault is of ([`is_the_logs_archive`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PairFile {
+    Log,
+    Archive,
+}
+
+/// Whether the episode archive file `archive` is that of the log file `log` (spec 315), judged over
+/// the two whole files, every stream in them. It is not where it holds a row past the last position
+/// the log has handed out ([`head_of`]), so a move that emptied the log's top changes nothing, or
+/// where the two hold events of different ids at one position. An archive that holds no row, one with
+/// no events table included, is any log's; a log file that is not there has handed out no position.
+/// The error is of the file it names, the archive or the log, which cannot be opened or read.
+///
+/// Neither file is written, and none is created ([`open_read_only`]). The archive's newest position is
+/// read before the log's head, so an append or a move between the two reads makes no archive look
+/// foreign to its own log.
+pub fn is_the_logs_archive(log: &str, archive: &str) -> Result<bool, (PairFile, Error)> {
+    let of_archive = |e| (PairFile::Archive, be(e));
+    let of_log = |e| (PairFile::Log, be(e));
+    let archived = open_read_only(archive).map_err(of_archive)?;
+    if !holds(&archived, "events").map_err(|e| (PairFile::Archive, e))? {
+        return Ok(true);
+    }
+    let newest: Option<i64> = archived
+        .query_row("SELECT MAX(position) FROM events", [], |r| r.get(0))
+        .map_err(of_archive)?;
+    let Some(newest) = newest else {
+        return Ok(true);
+    };
+    if matches!(std::path::Path::new(log).try_exists(), Ok(false)) {
+        return Ok(false);
+    }
+    let conn = open_read_only(log).map_err(of_log)?;
+    let head = head_of(&conn).map_err(|e| (PairFile::Log, e))?;
+    if head.is_none_or(|head| head < newest as Position) {
+        return Ok(false);
+    }
+    conn.execute("ATTACH DATABASE ?1 AS archive", params![archive])
+        .map_err(of_archive)?;
+    conn.query_row(
+        "SELECT NOT EXISTS (SELECT 1 FROM archive.events a JOIN main.events l \
+         ON l.position = a.position WHERE l.id <> a.id)",
+        [],
+        |r| r.get(0),
+    )
+    .map_err(|e| {
+        // The join reads both files: the fault is the log's where the log's ids do not read alone.
+        let ids = "SELECT MAX(LENGTH(id)) FROM main.events NOT INDEXED";
+        match conn.query_row(ids, [], |r| r.get::<_, Option<i64>>(0)) {
+            Err(fault) => of_log(fault),
+            Ok(_) => of_archive(e),
+        }
+    })
+}
 
 /// Where a typed read from revision `?2` starts in the log: the position of the stream's first
 /// event at or above that revision - one seek of the `(stream, revision)` index.
@@ -1407,12 +1473,7 @@ impl EventStore for Store {
     }
 
     fn log_head(&self) -> Result<Option<Position>, Error> {
-        let conn = self.conn.lock().unwrap();
-        let seq: Option<i64> = conn
-            .query_row(LOG_HEAD_SQL, [], |r| r.get(0))
-            .optional()
-            .map_err(be)?;
-        Ok(seq.map(|seq| seq as Position))
+        head_of(&self.conn.lock().unwrap())
     }
 
     fn subscribe_all(&self, from: Position, filter: &Filter) -> Result<Subscription, Error> {
@@ -3301,6 +3362,198 @@ mod tests {
                      databases the log's connection holds attached"
                 );
             }
+        }
+    }
+
+    /// THE PAIR IS JUDGED BY ITS TWO FILES (spec 315): an archive is the log's unless it holds a row
+    /// past the last position the log handed out, a position whose row a move took still counting, or
+    /// another id at a position both hold, whatever stream each row is of. Neither file is created or
+    /// changed. One of the two that cannot be read is the error, which names that file: as the store's own
+    /// error for a file that is no database, and for one whose rows alone are damaged as SQLite's.
+    #[test]
+    fn an_archive_is_the_logs_unless_a_row_of_it_is_past_the_log_or_another_event() {
+        use crate::test_support::NOT_A_DATABASE_BYTES;
+        /// What stands at a file's path.
+        #[derive(Clone, Copy)]
+        enum File {
+            /// Nothing.
+            Absent,
+            /// No byte: what a move stopped before its schema committed leaves.
+            Empty,
+            /// [`NOT_A_DATABASE_BYTES`].
+            NotADatabase,
+            /// A store that handed out positions up to the first, and holds these `(position, id)`.
+            Store(i64, &'static [(i64, &'static str)]),
+            /// A store holding rows 1 and 2, each on a page of its own, the page of row 1 overwritten.
+            Damaged,
+        }
+        use File::{Absent, Damaged, Empty, NotADatabase, Store as Holds};
+        const PAGE: usize = 4096;
+        let long = |id: &str| id.repeat(PAGE * 3 / 4);
+        let plant = |path: &std::path::Path, stream: &str, file: File| match file {
+            Absent => {}
+            Empty => std::fs::write(path, b"").unwrap(),
+            NotADatabase => std::fs::write(path, NOT_A_DATABASE_BYTES).unwrap(),
+            Holds(head, rows) => {
+                drop(Store::open(path.to_str().unwrap()).unwrap());
+                let conn = Connection::open(path).unwrap();
+                let insert = "INSERT OR IGNORE INTO events \
+                              VALUES (?1, ?3, 't', ?2, x'', '{}', 0, 0, ?1)";
+                let top = [(head, "moved")];
+                for (position, id) in rows.iter().chain(top.iter().filter(|_| head > 0)) {
+                    conn.execute(insert, params![position, id, stream]).unwrap();
+                }
+                conn.execute("DELETE FROM events WHERE id = 'moved'", [])
+                    .unwrap();
+            }
+            Damaged => {
+                drop(Store::open(path.to_str().unwrap()).unwrap());
+                let conn = Connection::open(path).unwrap();
+                for (position, id) in [(1, "a"), (2, "b")] {
+                    let insert = "INSERT INTO events VALUES (?1, ?3, 't', ?2, x'', '{}', 0, 0, ?1)";
+                    (conn.execute(insert, params![position, long(id), stream])).unwrap();
+                }
+                drop(conn);
+                let mut bytes = std::fs::read(path).unwrap();
+                let row = long("a").into_bytes();
+                let holding: Vec<usize> = (0..bytes.len() / PAGE)
+                    .filter(|page| {
+                        let page = &bytes[page * PAGE..][..PAGE];
+                        page.windows(row.len()).any(|at| at == row)
+                    })
+                    .collect();
+                assert_eq!(holding.len(), 1, "one page holds the row");
+                bytes[holding[0] * PAGE..][..PAGE].fill(0xff);
+                std::fs::write(path, bytes).unwrap();
+            }
+        };
+        let no_database = {
+            let dir = tempfile::tempdir().unwrap();
+            let file = dir.path().join("none.db");
+            std::fs::write(&file, NOT_A_DATABASE_BYTES).unwrap();
+            (Store::open(file.to_str().unwrap()).err())
+                .expect("no store opens on it")
+                .to_string()
+        };
+        let damaged = Error::Backend("database disk image is malformed".into()).to_string();
+        // (case, the log, the archive, whether it is the log's, or the file at fault and its error)
+        type Judged<'a> = Result<bool, (PairFile, &'a str)>;
+        let cases: [(&str, File, File, Judged); 17] = [
+            (
+                "the log's top row moved",
+                Holds(3, &[(1, "a")]),
+                Holds(3, &[(3, "c")]),
+                Ok(true),
+            ),
+            (
+                "both hold a row, a move stopped",
+                Holds(3, &[(2, "b"), (3, "c")]),
+                Holds(3, &[(2, "b"), (3, "c")]),
+                Ok(true),
+            ),
+            (
+                "the log is past the archive",
+                Holds(4, &[(4, "d")]),
+                Holds(3, &[(3, "c")]),
+                Ok(true),
+            ),
+            (
+                "a row one past the log's head",
+                Holds(3, &[(3, "c")]),
+                Holds(4, &[(4, "d")]),
+                Ok(false),
+            ),
+            (
+                "another event at the head",
+                Holds(3, &[(3, "c")]),
+                Holds(3, &[(3, "z")]),
+                Ok(false),
+            ),
+            (
+                "another event below the head",
+                Holds(9, &[(2, "b"), (9, "i")]),
+                Holds(3, &[(2, "z"), (3, "c")]),
+                Ok(false),
+            ),
+            (
+                "a log with no position handed out",
+                Holds(0, &[]),
+                Holds(1, &[(1, "a")]),
+                Ok(false),
+            ),
+            ("no log file", Absent, Holds(1, &[(1, "a")]), Ok(false)),
+            (
+                "no log file, an archive with no row",
+                Absent,
+                Holds(0, &[]),
+                Ok(true),
+            ),
+            (
+                "an archive with no row",
+                Holds(1, &[(1, "a")]),
+                Holds(0, &[]),
+                Ok(true),
+            ),
+            (
+                "an archive whose rows were taken out",
+                Holds(1, &[(1, "a")]),
+                Holds(9, &[]),
+                Ok(true),
+            ),
+            (
+                "an archive with no schema",
+                Holds(1, &[(1, "a")]),
+                Empty,
+                Ok(true),
+            ),
+            (
+                "an archive that is no database",
+                Holds(1, &[(1, "a")]),
+                NotADatabase,
+                Err((PairFile::Archive, &no_database)),
+            ),
+            (
+                "a log that is no database",
+                NotADatabase,
+                Holds(1, &[(1, "a")]),
+                Err((PairFile::Log, &no_database)),
+            ),
+            (
+                "neither is a database",
+                NotADatabase,
+                NotADatabase,
+                Err((PairFile::Archive, &no_database)),
+            ),
+            (
+                "a log with a damaged row",
+                Damaged,
+                Holds(1, &[(1, "a")]),
+                Err((PairFile::Log, &damaged)),
+            ),
+            (
+                "an archive with a damaged row",
+                Holds(2, &[(1, "a"), (2, "b")]),
+                Damaged,
+                Err((PairFile::Archive, &damaged)),
+            ),
+        ];
+        for (case, log_file, archive_file, expected) in cases {
+            let dir = tempfile::tempdir().unwrap();
+            let (log, archive) = (dir.path().join("events.db"), dir.path().join("episodes.db"));
+            plant(&log, "proj-p-run", log_file);
+            plant(&archive, "run", archive_file);
+            let bytes = || (std::fs::read(&log).ok(), std::fs::read(&archive).ok());
+            let before = bytes();
+            let judged = is_the_logs_archive(log.to_str().unwrap(), archive.to_str().unwrap());
+            assert_eq!(
+                judged.map_err(|(file, e)| (file, e.to_string())),
+                expected.map_err(|(file, e)| (file, e.to_string())),
+                "{case}"
+            );
+            assert!(
+                bytes() == before,
+                "{case}: neither file is created or changed"
+            );
         }
     }
 

@@ -12,8 +12,8 @@
 //!
 //! Two hard lines the spec draws, enforced structurally:
 //!   - **No async runtime.** The HTTP layer is hand-rolled and synchronous over
-//!     [`std::net::TcpListener`], loopback only. The default build gains no tokio/axum and
-//!     no new dependency at all. Each connection's request is read on a plain `std::thread` of
+//!     [`std::net::TcpListener`], loopback only. Serving brings the default build no tokio/axum
+//!     and no dependency at all. Each connection's request is read on a plain `std::thread` of
 //!     its own (never an async task - the hard line above is unaffected), so none waits for
 //!     another to send one, and every request is then answered one at a time on the serving
 //!     thread, with THREE exceptions. `GET /liveness` (spec 307) is answered where it was read,
@@ -37,6 +37,7 @@ use std::sync::mpsc::{channel, Sender};
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant, SystemTime};
 
+use miniz_oxide::deflate::compress_to_vec_zlib;
 use rigger_process::whole_line;
 use rigger_process::xml_text::xml_text;
 use serde::Serialize;
@@ -130,8 +131,8 @@ const RUN_ACCOUNT_ROUTE: &str = "/api/console/run/account";
 const RUN_STORY_ROUTE: &str = "/api/console/run/story";
 const RUN_FEED_ROUTE: &str = "/api/console/run/feed";
 
-/// The routes that answer about the project, a saved copy of whose understanding holds each answer under
-/// what the page asks for it.
+/// The routes that answer about the project, a saved copy of whose understanding holds what they answer
+/// as [`understanding_file`] says.
 const RUNS_ROUTE: &str = "/api/console/runs";
 const OWED_ROUTE: &str = "/api/console/owed";
 const SYSTEM_ROUTE: &str = "/api/console/system";
@@ -1020,26 +1021,26 @@ impl Questions {
 
 /// What the dash says of a run beyond the run's own events: the ready-to-release handoff of a done
 /// run (spec 38, criterion 3), from the run branch and the serving command's fallback
-/// release-target base, what the log of questions says of the run ([`Questions`]), and whether the
-/// run's work has landed, which takes the handoff back (specs 206 and 311).
+/// release-target base, what the log of questions says of the run ([`Questions`]), and how the
+/// run's work is landed, or that it has, which takes the handoff back (specs 206 and 311).
 pub struct Release<'a> {
     pub run_branch: &'a str,
     pub base: &'a str,
     pub questions: Questions,
-    /// Whether the work of the run of these events, on this base, has landed: its landing is on record
-    /// or git shows it merged. Asked only of a done run.
-    pub landed: &'a dyn Fn(&[Event], &str) -> bool,
+    /// How a person lands the work of the run of these events on this base, or `None` once it has
+    /// landed: its landing is on record or git shows it merged. Asked only of a done run.
+    pub to_land: &'a dyn Fn(&[Event], &str) -> Option<ledger::HandOver>,
 }
 
 impl<'a> Release<'a> {
     /// A release over a run read with no log of the questions beside it, which says nothing of
-    /// them, and with no record or repository to find it landed in.
+    /// them, and with no record or repository to find it landed in, so a pull request lands it.
     pub fn unasked(run_branch: &'a str, base: &'a str) -> Release<'a> {
         Release {
             run_branch,
             base,
             questions: Questions::none(),
-            landed: &|_, _| false,
+            to_land: &|_, _| Some(ledger::HandOver::PullRequest),
         }
     }
 }
@@ -1151,11 +1152,11 @@ pub struct StateView {
     pub tree: Vec<TreeNode>,
     /// The ready-to-release handoff (spec 38, criterion 3): present ONLY when the run is done
     /// (every unit integrated, every deferred gate passed), naming the run branch, the
-    /// release-target base, the integrated-unit count, the PR command, and the open questions about
+    /// release-target base, the integrated-unit count, the commands that land it, and the open questions about
     /// the run's spec - so the dash and `rigger status` surface the SAME handoff from the SAME
     /// authority ([`ledger::RunState::release_ready`]). Absent (`None`) for a run that is not done, so an
     /// unfinished run surfaces no release-ready signal here either, and for one whose work has
-    /// landed ([`Release::landed`]).
+    /// landed ([`Release::to_land`]).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub release_ready: Option<ledger::ReleaseReady>,
 }
@@ -1924,13 +1925,20 @@ pub struct RecordView {
     pub records: Vec<RecordedView>,
 }
 
-/// One record as its own page shows it: what a list says of it, who recorded it, the steps to its
-/// latest replacement and the other decisions that replaced it ([`sidecar::Replacements`]), what it
-/// replaced, `null` where it says it replaced nothing, and the places it names.
+/// One record as its own page shows it: what a list says of it, and what that page adds.
 #[derive(Debug, Serialize)]
 pub struct RecordedView {
     #[serde(flatten)]
     pub row: MemoryRowView,
+    #[serde(flatten)]
+    pub adds: RecordAddsView,
+}
+
+/// What a record's own page adds to its row in a list: who recorded it, the steps to its latest
+/// replacement and the other decisions that replaced it ([`sidecar::Replacements`]), what it replaced,
+/// `null` where it says it replaced nothing, and the places it names.
+#[derive(Debug, Serialize)]
+pub struct RecordAddsView {
     #[serde(flatten)]
     pub recorder: Recorder,
     pub steps: Vec<RecordRefView>,
@@ -1968,11 +1976,17 @@ impl RecordView {
         let held: HashSet<String> = all.iter().map(|r| r.peer.id.clone()).collect();
         let records: Vec<Remembered> = all.into_iter().filter(|r| r.peer.id == id).collect();
         let (stand, _) = standings_of(&records, &held, places);
-        Self::told(memory, &held, &stand, id.to_string(), records)
+        let recorded = |record| RecordedView::of(memory, &held, &stand, record);
+        RecordView {
+            id: id.to_string(),
+            records: records.into_iter().map(recorded).collect(),
+        }
     }
+}
 
-    /// The records of every id `memory` holds, each as [`Self::of`] answers them. `places` is asked once
-    /// for all of them; where it cannot tell, why is the answer.
+impl RecordedView {
+    /// Every record of `memory`, the newest first, each as [`RecordView::of`] answers it. `places` is
+    /// asked once for all of them; where it cannot tell, why is the answer.
     fn of_each(
         memory: &Sidecar,
         places: impl FnOnce(&[String]) -> Result<Vec<Standing>, String>,
@@ -1983,50 +1997,40 @@ impl RecordView {
         if let Some(why) = untold {
             return Err(why);
         }
-        let mut of_id: BTreeMap<String, Vec<Remembered>> = BTreeMap::new();
-        for record in all {
-            let of_its_id = of_id.entry(record.peer.id.clone()).or_default();
-            of_its_id.push(record);
-        }
-        let told = |(id, records)| Self::told(memory, &held, &stand, id, records);
-        Ok(of_id.into_iter().map(told).collect())
+        let recorded = |record| Self::of(memory, &held, &stand, record);
+        Ok(all.into_iter().map(recorded).collect())
     }
 
-    /// `records`, those of `memory` whose id is `id`: `held` are the ids it holds, and `stand` says where
-    /// each place they name that is none of those stands in the code.
-    fn told(
+    /// `record`, one of `memory`: `held` are the ids it holds, and `stand` says where each place the
+    /// record names that is none of those stands in the code.
+    fn of(
         memory: &Sidecar,
         held: &HashSet<String>,
         stand: &HashMap<String, Standing>,
-        id: String,
-        records: Vec<Remembered>,
+        record: Remembered<'_>,
     ) -> Self {
         let refer = |id: String| RecordRefView {
             listed: held.contains(&id),
             id,
         };
-        let recorded = |record: Remembered<'_>| {
-            let replaced = memory.replacements(&record);
-            let place = |named: &str| {
-                let id = referenced_id(named);
-                PlaceView {
-                    named: named.to_string(),
-                    id: id.to_string(),
-                    code: stand.get(id).cloned(),
-                }
-            };
-            RecordedView {
+        let replaced = memory.replacements(&record);
+        let place = |named: &str| {
+            let id = referenced_id(named);
+            PlaceView {
+                named: named.to_string(),
+                id: id.to_string(),
+                code: stand.get(id).cloned(),
+            }
+        };
+        RecordedView {
+            adds: RecordAddsView {
                 recorder: record.recorder(),
                 steps: replaced.steps.into_iter().map(refer).collect(),
                 others: replaced.others.into_iter().map(refer).collect(),
                 replaces: record.replaces.clone().map(refer),
                 places: places_of(&record).into_iter().map(place).collect(),
-                row: MemoryRowView::of(record),
-            }
-        };
-        RecordView {
-            id,
-            records: records.into_iter().map(recorded).collect(),
+            },
+            row: MemoryRowView::of(record),
         }
     }
 }
@@ -2135,9 +2139,12 @@ pub fn build_state(
     let effective_base =
         crate::run::current_run_base(events).unwrap_or_else(|| release.base.to_string());
     let Questions { open, waiting, .. } = release.questions;
-    let release_ready = run
-        .release_ready(release.run_branch, &effective_base, open)
-        .filter(|_| !(release.landed)(events, &effective_base));
+    let release_ready = run.release_ready(
+        release.run_branch,
+        &effective_base,
+        || (release.to_land)(events, &effective_base),
+        open,
+    );
     let m = metrics::project(events);
     let step = spawn::step_result(events)?;
     // The live per-agent view, folded from the frontier + this run's progress + the marker
@@ -3574,22 +3581,30 @@ fn is_console_event(e: &Event) -> bool {
 /// additive fourth - the wall-clock second `console::scrub_track`'s hour ticks need, since a
 /// core-built `Event` has no clock of its own and reads its time off exactly this wire field),
 /// and, each on a record that says it, `spawn`, its [`spawn::META_SPAWN`] stamp, which tells the page's
-/// fold the piece a claim holds (spec 202), and `run`, `clone` and `host`, whose the record is, which
-/// tell it another run's claim from this run's (spec 215).
+/// fold the piece a claim holds (spec 202), `run`, `clone` and `host`, whose the record is, which
+/// tell it another run's claim from this run's (spec 215), and `actor`, the agent named on it, by
+/// which it says who asked a question (spec 231).
 /// `data` is the event's own JSON body embedded whole (parsed once here, never re-derived into
 /// a truncated summary like [`event_view`]'s `EventView`) so the served page hands this value
 /// straight to `fold_reset`/`fold_push` with zero reshaping, but for the spec of a run's start,
-/// which the page's header writes: it is told with no path on this machine ([`spec_by_name`]), by its
+/// which the page's header writes, and the one a question is about, which the page's fold holds
+/// against it (spec 231): each is told with no path on this machine ([`spec_by_name`]), by its
 /// place in the project's folder at `root`, "" where that is not known (spec 308). A malformed body (never produced
 /// by this codebase's own writers, but never trusted blindly either) degrades to `null`
 /// rather than failing the whole feed.
 fn console_event_wire(e: &Event, root: &str) -> serde_json::Value {
     let mut data: serde_json::Value =
         serde_json::from_slice(&e.data).unwrap_or(serde_json::Value::Null);
-    if e.type_ == run::TYPE_RUN_STARTED {
-        if let Some(serde_json::Value::String(spec)) = data.get_mut("spec") {
-            *spec = spec_by_name(spec, root, "");
-        }
+    let spec = match e.type_.as_str() {
+        run::TYPE_RUN_STARTED => data.get_mut("spec"),
+        crate::contextgraph::TYPE_DECISION_MADE => data.pointer_mut("/question/spec"),
+        _ => None,
+    };
+    // shortcut: a spec outside the project reads on the page as any other of its file name outside it
+    // and as one of that name at the project's top; send what tells them apart if runs of specs
+    // outside their project become usual.
+    if let Some(serde_json::Value::String(spec)) = spec {
+        *spec = spec_by_name(spec, root, "");
     }
     let mut wire = serde_json::json!({
         "type": e.type_,
@@ -3602,6 +3617,7 @@ fn console_event_wire(e: &Event, root: &str) -> serde_json::Value {
         ("run", run::META_RUN_ID),
         ("clone", run::stamp::META_CLONE),
         ("host", run::stamp::META_HOST),
+        ("actor", crate::contextgraph::META_ACTOR),
     ] {
         if let Some(said) = e.meta.get(stamp) {
             wire[key] = serde_json::json!(said);
@@ -3825,9 +3841,12 @@ fn saved_run(
 /// The understanding of `project` as one file (spec 306), as the dash's providers of the whole graph, the
 /// runs, what is owed, the memory and where places stand in the code read it, each of them once: what the
 /// page asks of each part, saved ([`saved_copy`]) under the address it asks for it, its escapes undone.
-/// Each list of the memory is whole, not cut as the page asks for it. Where the project is on disk stands
-/// in the words of its records alone: elsewhere its folder's path is `project`, that folder's name, a
-/// spec outside that folder is its file's name, and the reason an archive could not be read is left out.
+/// The memory alone is held otherwise, each record once: all of them stand under [`RECORD_ROUTE`], the
+/// newest first, each its row in a list and what its own page adds, and each list's answer stands under
+/// its address with no record in it. From these the page makes both lists whole and every record's page.
+/// Where the project is on disk stands in the words of its records alone: elsewhere its folder's path is
+/// `project`, that folder's name, a spec outside that folder is its file's name, and the reason an
+/// archive could not be read is left out.
 /// A part that cannot be read is why there is no file, in the answer its own route gives.
 fn understanding_file(
     graph: impl FnOnce(Option<&str>, Tests, f64) -> GraphRead,
@@ -3871,11 +3890,9 @@ fn understanding_file(
         OWED_ROUTE: owed,
     });
     for list in ["", "?historical=yes"].map(|asked| format!("{MEMORY_ROUTE}{asked}")) {
-        let whole = MemoryAsked {
-            shown: usize::MAX,
-            ..MemoryAsked::of(&list)
-        };
-        answers[list] = serde_json::json!(MemoryView::of(&memory, &whole));
+        let mut answer = MemoryView::of(&memory, &MemoryAsked::of(&list));
+        answer.records.clear();
+        answers[list] = serde_json::json!(answer);
     }
     let places = |ids: &[String]| {
         let mut stand = places(ids)?;
@@ -3886,10 +3903,9 @@ fn understanding_file(
         }
         Ok(stand)
     };
-    for record in RecordView::of_each(&memory, places).map_err(why)? {
-        let asked = format!("{RECORD_ROUTE}?id={}", record.id);
-        answers[asked] = serde_json::json!(record);
-    }
+    let records = RecordedView::of_each(&memory, places).map_err(why)?;
+    let once = |record: RecordedView| serde_json::json!({"row": record.row, "adds": record.adds});
+    answers[RECORD_ROUTE] = records.into_iter().map(once).collect();
     Ok(saved_copy(None, project, SystemTime::now(), answers))
 }
 
@@ -3904,7 +3920,7 @@ fn by_name(said: &str, path: &str, project: &str) -> String {
 
 /// The spec a run was started from, recorded as `spec`, with no path on this machine: one named by its
 /// whole path is told by its place in the project's folder at `path`
-/// ([`normalize_spec_path`](rigger_domain::review::normalize_spec_path)), under that folder's name
+/// ([`normalize_spec_path`](rigger_domain::spec_path::normalize_spec_path)), under that folder's name
 /// `project` or, where that is "", alone, or, outside it or where `path` is "", not known, by its
 /// file's name alone.
 fn spec_by_name(spec: &str, path: &str, project: &str) -> String {
@@ -3913,7 +3929,7 @@ fn spec_by_name(spec: &str, path: &str, project: &str) -> String {
         return spec.to_string();
     }
     let within = (!path.is_empty())
-        .then(|| rigger_domain::review::normalize_spec_path(Path::new(path), spec))
+        .then(|| rigger_domain::spec_path::normalize_spec_path(Path::new(path), spec))
         .flatten();
     match within {
         Some(within) if project.is_empty() => within,
@@ -3923,20 +3939,23 @@ fn spec_by_name(spec: &str, path: &str, project: &str) -> String {
 }
 
 /// [`console_page`] as one file that opens with no server: its core, its fonts and `answers`, what the
-/// page finds in the place of asking for it, inside it. It says it is of `project`, of its run `run` or
-/// with none of its understanding, and was saved at `saved`.
+/// page finds in the place of asking for it, inside it. The answers are compressed, as a zlib stream,
+/// which a browser decompresses by itself. It says it is of `project`, of its run `run` or with none of
+/// its understanding, and was saved at `saved`.
 fn saved_copy(
     run: Option<&str>,
     project: &str,
     saved: SystemTime,
     answers: serde_json::Value,
 ) -> String {
+    // The level zlib takes where none is named.
+    let answers = compress_to_vec_zlib(answers.to_string().as_bytes(), 6);
     let copy = serde_json::json!({
         "project": project,
         "run": run,
         "saved": unix_seconds(saved),
         "core": base64(CONSOLE_CORE_WASM),
-        "answers": answers,
+        "answers": base64(&answers),
     });
     let mut page = console_page_unfilled();
     for (name, content_type, bytes) in CONSOLE_FONTS {
@@ -3983,14 +4002,14 @@ fn console_page_unfilled() -> String {
 
 /// Neutralize a serialized-JSON payload for safe inlining inside an HTML `<script>` element.
 ///
-/// `serde_json` escapes none of `<`, `>`, `&`, so a string field carrying `</script>` - an
-/// agent-authored `DecisionMade`/`ReviewFinding` summary, a unit `spec_criterion`, or any other
-/// words of the record that a saved copy ([`saved_copy`]) holds - would close the script element
-/// and inject executing markup into the shared file. Rewriting each to its `\uXXXX` JSON escape - plus the U+2028/U+2029 line separators, which are valid inside a
-/// JSON string but terminate a JavaScript statement - keeps the value byte-identical once the
-/// browser parses the object literal while making a `</script>` breakout impossible. These five
-/// characters only ever occur inside JSON string content (structural JSON uses none of them), so
-/// a blanket rewrite of the serialized form stays valid JSON.
+/// `serde_json` escapes none of `<`, `>`, `&`, so a string field carrying `</script>` - the name of
+/// the project's folder or the id of the run that a saved copy ([`saved_copy`]) says it is of - would
+/// close the script element and inject executing markup into the shared file. Rewriting each to its
+/// `\uXXXX` JSON escape - plus the U+2028/U+2029 line separators, which are valid inside a JSON
+/// string but terminate a JavaScript statement - keeps the value byte-identical once the browser
+/// parses the object literal while making a `</script>` breakout impossible. These five characters
+/// only ever occur inside JSON string content (structural JSON uses none of them), so a blanket
+/// rewrite of the serialized form stays valid JSON.
 fn escape_for_script(json: &str) -> String {
     let mut out = String::with_capacity(json.len());
     for c in json.chars() {
@@ -4912,8 +4931,8 @@ fn report_error(
 /// inputs (events, progress, liveness) every `/api/*` request rides but those another provider
 /// answers alone - including a poll of the state and every console stream poll - what the log of questions says of the run, and the
 /// repository root they were read at, while `state_graph_provider` draws the run-seeded graph
-/// from those events for `/api/state` alone, `landed_provider` says for `/api/state` whether a done
-/// run's work has landed, and `graph_provider` opens the projection and reads
+/// from those events for `/api/state` alone, `to_land_provider` says for `/api/state` how a done
+/// run's work is landed, or that it has, and `graph_provider` opens the projection and reads
 /// the whole graph LAZILY, consulted ONLY on a `/api/graph` request and on one for the console's
 /// groups or its line about the whole system (`/api/console/groups` and `/api/console/system`,
 /// spec 303), and for the project's understanding as one file (below). So no poll but the state
@@ -4972,7 +4991,7 @@ pub fn serve_on<F, S, M, G, R, H, L, O, P, W, D, K, E, A, V, I, C, B>(
     listener: TcpListener,
     provider: F,
     state_graph_provider: S,
-    landed_provider: M,
+    to_land_provider: M,
     graph_provider: G,
     calls_provider: I,
     instances_provider: H,
@@ -4993,7 +5012,7 @@ pub fn serve_on<F, S, M, G, R, H, L, O, P, W, D, K, E, A, V, I, C, B>(
 where
     F: Fn(Option<&str>) -> Result<DashInputs, String> + Send + Sync + 'static,
     S: Fn(Option<&str>, &[Event]) -> GraphRead,
-    M: Fn(Option<&str>, &[Event], &str) -> bool,
+    M: Fn(Option<&str>, &[Event], &str) -> Option<ledger::HandOver>,
     G: Fn(Option<&str>, Tests, f64) -> R + Send + Sync + 'static,
     R: Into<GraphRead>,
     H: Fn() -> Vec<InstanceView>,
@@ -5030,7 +5049,7 @@ where
             request,
             &provider,
             &state_graph_provider,
-            &landed_provider,
+            &to_land_provider,
             &graph_provider,
             &calls_provider,
             &instances_provider,
@@ -5186,7 +5205,7 @@ fn accept_on(listener: &TcpListener, record: &Arc<RecordRead>, requests: &Sender
 ///
 /// The graph is sourced by need (spec 45, criterion 1): every other `/api/*` path reads the
 /// run-scoped inputs from `provider`, and of those only `/api/state` draws the run-seeded graph
-/// through `state_graph_provider`, and asks `landed_provider` whether a done run's work has landed;
+/// through `state_graph_provider`, and asks `to_land_provider` how a done run's work is landed, or whether it has;
 /// a `/api/graph` request opens the whole-graph projection through `graph_provider`, so the state
 /// poll never rides a whole-graph read, and reads `provider` only for a unit seed it re-points. A
 /// request for the console's groups, or for its line about the whole system (`/api/console/system`), opens it too,
@@ -5218,7 +5237,7 @@ fn handle_conn<F, S, M, G, R, H, L, O, P, W, D, K, E, A, I, C, B>(
     request: Request,
     provider: &Arc<F>,
     state_graph_provider: &S,
-    landed_provider: &M,
+    to_land_provider: &M,
     graph_provider: &Arc<G>,
     calls_provider: &I,
     instances_provider: &H,
@@ -5238,7 +5257,7 @@ fn handle_conn<F, S, M, G, R, H, L, O, P, W, D, K, E, A, I, C, B>(
 where
     F: Fn(Option<&str>) -> Result<DashInputs, String> + Send + Sync + 'static,
     S: Fn(Option<&str>, &[Event]) -> GraphRead,
-    M: Fn(Option<&str>, &[Event], &str) -> bool,
+    M: Fn(Option<&str>, &[Event], &str) -> Option<ledger::HandOver>,
     G: Fn(Option<&str>, Tests, f64) -> R + Send + Sync + 'static,
     R: Into<GraphRead>,
     H: Fn() -> Vec<InstanceView>,
@@ -5516,7 +5535,9 @@ where
                                     run_branch: &run_branch,
                                     base,
                                     questions,
-                                    landed: &|events, base| landed_provider(instance, events, base),
+                                    to_land: &|events, base| {
+                                        to_land_provider(instance, events, base)
+                                    },
                                 },
                                 &[],
                                 root.as_deref().unwrap_or_default(),
@@ -6809,29 +6830,69 @@ mod tests {
 
     /// `console_event_wire` carries whose a record is (spec 215): its run, its clone and its host, each
     /// a record names, which console-core's `WireEvent` restores so the page's fold tells another run's
-    /// question, answer or claim from the run's own, and none a record does not.
+    /// question, answer or claim from the run's own, and the actor stamped on it, by which the page names
+    /// who asked as `rigger status` does (spec 231). None a record does not name is sent.
     #[test]
-    fn console_event_wire_carries_the_run_the_clone_and_the_host_a_record_names() {
+    fn console_event_wire_carries_the_run_the_clone_the_host_and_the_actor_a_record_names() {
         let decided = || ev(crate::contextgraph::TYPE_DECISION_MADE, r#"{"id":"c-1"}"#);
         let of_a_run = crate::test_support::stamped(decided(), ["r1", "/work/a", "host", "engine"]);
         let of_a_clone = decided().with_meta(run::stamp::META_CLONE, "/work/a");
+        let of_an_agent = decided().with_meta(crate::contextgraph::META_ACTOR, "rust-engineer");
         for (case, e, want) in [
             (
                 "of a run",
                 of_a_run,
-                [Some("r1"), Some("/work/a"), Some("host")],
+                [Some("r1"), Some("/work/a"), Some("host"), None],
             ),
             (
                 "of a clone alone",
                 of_a_clone,
-                [None, Some("/work/a"), None],
+                [None, Some("/work/a"), None, None],
             ),
-            ("from before the stamps", decided(), [None; 3]),
+            (
+                "of an agent",
+                of_an_agent,
+                [None, None, None, Some("rust-engineer")],
+            ),
+            ("from before the stamps", decided(), [None; 4]),
         ] {
             let v = console_event_wire(&e, "");
-            let said = ["run", "clone", "host"].map(|key| v.get(key).cloned());
+            let said = ["run", "clone", "host", "actor"].map(|key| v.get(key).cloned());
             let want = want.map(|value| value.map(|value| serde_json::json!(value)));
             assert_eq!(said, want, "{case}: {v}");
+        }
+    }
+
+    /// `console_event_wire` names the spec a question is about as it names a run's start's (specs 231
+    /// and 308), so the page, which knows no project's folder, reads the two as one spec however either
+    /// path was written, and is sent no path on this machine. The rest of a question is sent as given,
+    /// and a decision that asks nothing keeps every word.
+    #[test]
+    fn console_event_wire_names_the_spec_of_a_question_as_that_of_a_runs_start() {
+        use crate::contextgraph::TYPE_DECISION_MADE;
+        use crate::test_support::asking_about;
+        let start = |spec: &str| serde_json::json!({"run": "r1", "spec": spec});
+        let plain = |spec: &str| serde_json::json!({"id": "d-1", "summary": spec, "spec": spec});
+        // (the spec as recorded, the project's folder, as sent)
+        for (spec, root, sent) in [
+            ("/w/p/specs/x.md", "/w/p", "specs/x.md"),
+            ("specs/x.md", "/w/p", "specs/x.md"),
+            ("./specs/x.md", "/w/p", "./specs/x.md"),
+            ("/w/q/x.md", "/w/p", "x.md"),
+            ("/w/p/specs/x.md", "", "x.md"),
+        ] {
+            for (type_, recorded, want) in [
+                (run::TYPE_RUN_STARTED, start(spec), start(sent)),
+                (
+                    TYPE_DECISION_MADE,
+                    asking_about("q-1", spec),
+                    asking_about("q-1", sent),
+                ),
+                (TYPE_DECISION_MADE, plain(spec), plain(spec)),
+            ] {
+                let v = console_event_wire(&ev(type_, &recorded.to_string()), root);
+                assert_eq!(v["data"], want, "{type_} of {spec} in {root:?}");
+            }
         }
     }
 
@@ -7097,7 +7158,7 @@ mod tests {
                  "latest_activity": "ran <b>the tests</b>", "activity_age_s": 45,
                  "liveness_age_s": 15, "last_milestone": "UnitStarted", "milestone_age_s": 300},
                 {"id": "v/lens:sdet#1~retry2", "unit": "v", "stage": "build", "role": "lens:sdet",
-                 "latest_activity": "starting"},
+                 "latest_activity": progress::STARTING},
             ]})
         );
 
@@ -7618,16 +7679,17 @@ mod tests {
         }
     }
 
-    /// Regression (adjudicator-blocked stored XSS): words a person or an agent wrote, which flow
-    /// verbatim into a saved copy, must never break out of the `<script>` container that holds it.
+    /// Regression (adjudicator-blocked stored XSS): words a person or an agent chose, a folder's name and
+    /// a run's id, which flow verbatim into a saved copy, must never break out of the `<script>`
+    /// container that holds it.
     /// `serde_json` escapes none of `< > &` nor the line separators U+2028 and U+2029, so a payload
     /// carrying `</script>` would close the script element and inject executing markup into the
     /// shared file.
     #[test]
-    fn a_saved_copy_neutralizes_a_script_breakout_in_the_answers_it_holds() {
+    fn a_saved_copy_neutralizes_a_script_breakout_in_what_it_says_it_is_of() {
         let words = "</script><img src=x onerror=alert(1)>&\u{2028}\u{2029}";
-        let answers = serde_json::json!({"/api/x": words});
-        let page = saved_copy(None, "it", SystemTime::UNIX_EPOCH, answers);
+        let answers = serde_json::json!({});
+        let page = saved_copy(Some(words), words, SystemTime::UNIX_EPOCH, answers);
 
         // No script closes in the copy but those that close in the served page.
         let closed = |page: &str| page.matches("</script>").count();
@@ -7638,9 +7700,9 @@ mod tests {
         let held = &held[..held.find(";\n").unwrap()];
         let escaped =
             r"\u003c/script\u003e\u003cimg src=x onerror=alert(1)\u003e\u0026\u2028\u2029";
-        assert!(held.contains(&format!("\"{escaped}\"")));
+        assert_eq!(held.matches(&format!("\"{escaped}\"")).count(), 2);
         let copy: serde_json::Value = serde_json::from_str(held).unwrap();
-        assert_eq!(copy["answers"]["/api/x"], words);
+        assert_eq!([&copy["project"], &copy["run"]], [words, words]);
     }
 
     /// Base64 as RFC 4648 gives it (its own vectors), over each length a last group can have, and its
@@ -10325,7 +10387,7 @@ mod tests {
             let asked = std::cell::RefCell::new(Vec::new());
             let judge = |of: &[Event], base: &str| {
                 asked.borrow_mut().push((of.len(), base.to_string()));
-                landed
+                (!landed).then_some(ledger::HandOver::PullRequest)
             };
             let state = build_state(
                 &events,
@@ -10335,7 +10397,7 @@ mod tests {
                 &HashMap::new(),
                 3,
                 Release {
-                    landed: &judge,
+                    to_land: &judge,
                     ..Release::unasked("rigger-run", "origin/main")
                 },
             )
@@ -10478,9 +10540,9 @@ mod tests {
         GraphRead::default()
     }
 
-    /// A merged provider for which no run is merged into its base.
-    fn unmerged(_: Option<&str>, _: &[Event], _: &str) -> bool {
-        false
+    /// A landing provider for which no run has landed and a pull request lands each.
+    fn unmerged(_: Option<&str>, _: &[Event], _: &str) -> Option<ledger::HandOver> {
+        Some(ledger::HandOver::PullRequest)
     }
 
     /// A runs provider no request but the runs list's may consult.

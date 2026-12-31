@@ -1289,7 +1289,7 @@ mod tests {
             crate::config::parse_yaml_naming_unknown_keys::<Outer>("inner:\n  knwon: x\n")
                 .expect_err("must fail to parse");
         assert_eq!(
-            nested_err, "inner.knwon: unknown key",
+            nested_err, "inner.knwon: unknown key, expected `known` at line 2 column 3",
             "a nested unknown field recomposes the tracked path and the leaf field name into \
              one dotted token"
         );
@@ -1297,7 +1297,7 @@ mod tests {
         let root_err = crate::config::parse_yaml_naming_unknown_keys::<Outer>("bogus: 1\n")
             .expect_err("must fail to parse");
         assert_eq!(
-            root_err, "bogus: unknown key",
+            root_err, "bogus: unknown key, expected `inner`",
             "a root-level unknown field (no parent path) names the bare field"
         );
 
@@ -1344,7 +1344,7 @@ mod tests {
             crate::config::parse_yaml_naming_unknown_keys::<Outer>("weird`field: 1\n")
                 .expect_err("must fail to parse");
         assert_eq!(
-            backtick_field_err, "weird`field: unknown key",
+            backtick_field_err, "weird`field: unknown key, expected `inner`",
             "a field name that itself contains a backtick is named in full"
         );
 
@@ -1369,7 +1369,7 @@ mod tests {
             crate::config::parse_yaml_naming_unknown_keys::<ManyFields>("\"z`, y\": 1\n")
                 .expect_err("must fail to parse");
         assert_eq!(
-            terminator_embedded_err, "z`, y: unknown key",
+            terminator_embedded_err, "z`, y: unknown key, expected one of `a`, `b`, `c`",
             "a field name that itself embeds the backtick-comma-space terminator is recovered \
              in full: {terminator_embedded_err}"
         );
@@ -1382,7 +1382,8 @@ mod tests {
             )
             .expect_err("must fail to parse");
         assert_eq!(
-            marker_embedded_at_root_err, "evil: unknown field `x: unknown key",
+            marker_embedded_at_root_err,
+            "evil: unknown field `x: unknown key, expected one of `a`, `b`, `c`",
             "a root-level field name that embeds marker-shaped text is still named in full, \
              not mistaken for a nested path: {marker_embedded_at_root_err}"
         );
@@ -1404,7 +1405,7 @@ mod tests {
         )
         .expect_err("must fail to parse");
         assert_eq!(
-            boundary_echoing_err, "inner.a: unknown field `b: unknown key",
+            boundary_echoing_err, "inner.a: unknown field `b: unknown key, expected one of `a`, `b`, `c` at line 2 column 3",
             "a key that echoes the reformatter's own path/marker boundary text is still named \
              in full, structurally, never declined: {boundary_echoing_err}"
         );
@@ -1448,7 +1449,7 @@ mod tests {
     fn parse_yaml_naming_unknown_keys_recomposes_paths_through_colon_and_marker_bearing_map_keys() {
         let map_key_err = unknown_key_err::<WithStages>("stages:\n  \"foo: bar\":\n    gatez: x\n");
         assert_eq!(
-            map_key_err, "stages.foo: bar.gatez: unknown key",
+            map_key_err, "stages.foo: bar.gatez: unknown key, expected `agent` at line 3 column 5",
             "a map-key path segment containing its own ': ' is recovered in full: {map_key_err}"
         );
 
@@ -1467,7 +1468,8 @@ mod tests {
         }
         let boundary_err = unknown_key_err::<Workflow>("defaults:\n  \"z: unknown field `y\": 1\n");
         assert_eq!(
-            boundary_err, "defaults.z: unknown field `y: unknown key",
+            boundary_err,
+            "defaults.z: unknown field `y: unknown key, expected `autonomy` at line 2 column 3",
             "the dotted path is named even when the key itself echoes the path/marker \
              boundary text: {boundary_err}"
         );
@@ -1503,7 +1505,7 @@ mod tests {
         )
         .expect_err("must fail to parse");
         assert_eq!(
-            seq_err, "items[1].bogus: unknown key",
+            seq_err, "items[1].bogus: unknown key, expected `known` at line 3 column 5",
             "an unknown field inside a Vec<T> element names the dotted path with NO \
              separator before the [N] index, matching serde_yaml's own rendering: {seq_err}"
         );
@@ -1523,7 +1525,8 @@ mod tests {
         let dotted_key_err =
             unknown_key_err::<WithStages>("stages:\n  \"foo.bar\":\n    bogus_field: 1\n");
         assert_eq!(
-            dotted_key_err, "stages.foo\\.bar.bogus_field: unknown key",
+            dotted_key_err,
+            "stages.foo\\.bar.bogus_field: unknown key, expected `agent` at line 3 column 5",
             "a literal '.' inside a single map key is backslash-escaped so it cannot read as \
              a separator between two segments: {dotted_key_err}"
         );
@@ -1552,7 +1555,8 @@ mod tests {
             "stages:\n  foo:\n    bar:\n      bogus_field: 1\n",
         );
         assert_eq!(
-            genuinely_nested_err, "stages.foo.bar.bogus_field: unknown key",
+            genuinely_nested_err,
+            "stages.foo.bar.bogus_field: unknown key, expected `known` at line 4 column 7",
             "true nesting (a stage \"foo\" containing substructure \"bar\") has no embedded \
              dot to escape, so it stays plain-dotted: {genuinely_nested_err}"
         );
@@ -2378,10 +2382,15 @@ agent: worker\n";
     /// A key no entry takes fails the parse, naming its path.
     #[test]
     fn a_step_entry_with_an_unknown_key_fails_the_parse_naming_its_path() {
+        use crate::test_support::STEP_KEYS_LISTED;
+
         let refusal = parse_workflow("defaults:\n  review:\n    steps:\n      - lens: [a]\n");
         assert_eq!(
             refusal.expect_err("an unknown entry key").0,
-            "parse workflow: defaults.review.steps[0].lens: unknown key"
+            format!(
+                "parse workflow: defaults.review.steps[0].lens: unknown key{STEP_KEYS_LISTED} \
+                 at line 4 column 9"
+            )
         );
     }
 
@@ -2906,11 +2915,13 @@ class: product\n";
     /// holding it, and a file `load_workflow` cannot read never reaches the parse.
     #[test]
     fn parse_workflow_refuses_an_unknown_key_as_load_workflow_does() {
+        use crate::test_support::ROOT_KEYS_LISTED;
+
         let tmp = tempfile::tempdir().expect("tempdir");
         let path = tmp.path().join("workflow.yml");
         std::fs::write(&path, "bogus: 1\n").expect("write workflow.yml");
 
-        let refused = "config: parse workflow: bogus: unknown key";
+        let refused = format!("config: parse workflow: bogus: unknown key{ROOT_KEYS_LISTED}");
         assert_eq!(
             parse_workflow("bogus: 1\n").unwrap_err().to_string(),
             refused
@@ -2930,6 +2941,8 @@ class: product\n";
     /// is the refusal [`load_workflow`] gives, never the none an absent file gives.
     #[test]
     fn a_project_workflow_is_none_only_when_the_file_is_absent() {
+        use crate::test_support::ROOT_KEYS_LISTED;
+
         /// What stands at a project's workflow path.
         enum At {
             NoRiggerDir,
@@ -2949,7 +2962,9 @@ class: product\n";
             ),
             (
                 At::Text("bogus: 1\n"),
-                Err("config: parse workflow: bogus: unknown key".to_string()),
+                Err(format!(
+                    "config: parse workflow: bogus: unknown key{ROOT_KEYS_LISTED}"
+                )),
             ),
             (
                 At::Directory,

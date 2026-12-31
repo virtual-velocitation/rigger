@@ -2,18 +2,22 @@
 //! hands back with no closing account, then with one its review sends back, then with one it approves,
 //! over the stand-in session host, and is read for what the check-in and its reviewers are given and
 //! what a person then reads in `rigger status`; runs whose closing account was refused, was checked by
-//! nobody or never came, or whose one piece's account serves for one; one whose check-in never records any
-//! until it is released and driven again; and one lanes race to close. `rigger emit` and a session's own
-//! `rigger_emit` tool are asked to record closing accounts no session may, and `rigger status` for a
-//! run from before accounts were recorded and for runs still at work.
+//! nobody or never came, or whose one piece's account serves for one; one whose check-in has one
+//! reviewer, or the default panel, that refuses its account; one whose check-in never records any
+//! until it is released and driven again; and one whose check-in's stage sets a racing width. One more
+//! is watched for the order its check-in works in (spec 310): its gates on the merged tree, then its
+//! writer, told each that was red; and more for what follows a writer that changes nothing.
+//! `rigger emit` and a session's own `rigger_emit` tool are asked to record closing accounts no session may, and `rigger status` for a run from before accounts were
+//! recorded and for runs still at work.
 
 use crate::common;
 use common::cli::{
     append_whole_events, courier_project, loaded_config, project_of_agents, read_run_events,
-    run_on_arms, run_rigger_envs, run_rigger_ok, started_run,
+    run_on_arms, run_on_arms_beside, run_rigger_envs, run_rigger_ok, started_run,
 };
 use common::fixtures::{
-    closing_account, ev_value, read_text, recorded_task, released_event, status_markers,
+    closing_account, ev_value, git_out, item_tree, read_text, recorded_task, released_event,
+    status_markers,
 };
 use common::mcp::McpSession;
 
@@ -48,13 +52,14 @@ stages:
     review: { lenses: [lens], adjudicator: inspector }
 "#;
 
-/// The agents of [`CHECKS_IN`], each with its persona.
-const AGENTS: [(&str, &str); 5] = [
+/// The agents of [`CHECKS_IN`], each with its persona, and `tester`, a test author it does not declare.
+const AGENTS: [(&str, &str); 6] = [
     ("worker", "Do the unit."),
     ("closer", "Close the run."),
     ("lens", "Review it."),
     ("judge", "Judge it."),
     ("inspector", "Inspect it."),
+    ("tester", "Test it."),
 ];
 
 /// The arms of every agent of [`CHECKS_IN`] but the closer, the inspector sending back the first
@@ -119,16 +124,31 @@ const NEVER_CLOSES: &str = r#"  *"Close the run."*)
     ;;
 "#;
 
-/// The closer of each lane that races for the check-in records a closing account naming its lane, the
-/// second lane's only after the first's.
-const EACH_LANE_CLOSES: &str = r#"  *"Close the run."*)
+/// The closer records at each try a closing account naming it.
+const EACH_TRY_CLOSES: &str = r#"  *"Close the run."*)
     own_account=1
-    lane=${RIGGER_SPAWN##*#}
+    try=${RIGGER_SPAWN##*#}
     run=$(account_asked "$first" run run)
-    await_first_lane "$here"
-    "$RIGGER_TEST_BIN" emit DecisionMade '{"id":"closing-account-'"$run"'","summary":"Lane '"$lane"'.","account":{"of":"run","run":"'"$run"'","planned":"What was asked.","delivered":"All of it.","changed":"Nothing."}}' >&2
-    first_lane_told "$here"
+    "$RIGGER_TEST_BIN" emit DecisionMade '{"id":"closing-account-'"$run"'","summary":"Try '"$try"'.","account":{"of":"run","run":"'"$run"'","planned":"What was asked.","delivered":"All of it.","changed":"Nothing."}}' >&2
     ;;
+"#;
+
+/// The shell that notes in the directory `$marks` that `$1` started, then waits there until a person
+/// beside the run has read what stands of it.
+const STARTS: &str = r#"starts() {
+    echo "$1" >> "$marks/started"
+    n=$(($(wc -l < "$marks/started")))
+    while [ ! -e "$marks/read-$n" ]; do sleep 0.05; done
+}
+"#;
+
+/// A gate of the check-in, `$2`, which notes its start in the directory `$1`: `tidy` is green, and each
+/// other red until the tree holds a file named for it, printing how many pieces the tree holds.
+const GATE: &str = r#"marks=$1
+starts "$2"
+[ "$2" = tidy ] || [ -e "$2.txt" ] && exit 0
+echo "error: $(ls unit_*.rs | wc -l) pieces lack $2.txt"
+exit 1
 "#;
 
 /// A committed project that declares `workflow` and [`AGENTS`], with a spec, `spec.md`, of `criteria`.
@@ -250,6 +270,70 @@ fn a_check_in_lands_only_with_a_closing_account_its_reviewers_read_and_a_person_
     }
 }
 
+/// GIVEN a check-in that changes nothing and whose closing account is refused by an item marked no
+/// correctness defect and about no file, WHEN the run is driven, THEN that refusal holds the check-in
+/// back in its first round and in a later one over the unchanged tree, and `rigger status` names who
+/// refused the account or, once it is approved, who checked it. A check-in that declares one reviewer
+/// is reviewed by that one alone, given in its first round every piece's change; one that declares
+/// none is reviewed by the default panel.
+#[test]
+fn a_refused_closing_account_holds_back_a_check_in_of_one_reviewer_or_of_the_default_panel() {
+    let own = "    review: { lenses: [lens], adjudicator: inspector }\n";
+    let marked = r#""path":"work.rs","correctness":true"#;
+    assert!(CHECKS_IN.contains(own), "premise: the check-in's panel");
+    assert!(reviewing(0).contains(marked), "premise: the reject's item");
+    let alone = CHECKS_IN.replace(own, "    review: { adjudicator: inspector }\n");
+    let default_panel = CHECKS_IN.replace(own, "").replacen(
+        "defaults:\n",
+        "defaults:\n  review: { lenses: [lens], adjudicator: inspector }\n",
+        1,
+    );
+    let criteria = ["work can be asked for", "work is answered"];
+    // (the panel, the workflow, whether a lens reviews, how many hand-backs are refused, whether the
+    // check-in lands, how `rigger status` heads the closing account)
+    let refused = "the run's closing account, refused by inspector:";
+    let checked = "the run's closing account, checked by inspector:";
+    let cases = [
+        ("one reviewer", &alone, false, 1, true, checked),
+        ("one reviewer", &alone, false, 2, false, refused),
+        ("the default panel", &default_panel, true, 2, false, refused),
+    ];
+    for (panel, workflow, lens, sent_back, lands, heading) in cases {
+        let case = format!("{panel}, {sent_back} refused");
+        let project = project(workflow, &criteria);
+        let root = project.path();
+        let scratch = tempfile::tempdir().unwrap();
+        let arms =
+            reviewing(sent_back).replace(marked, r#""path":"","correctness":false"#) + CLOSES;
+        let (out, err, ok, fake) = run_on_arms(root, &["run", "spec.md"], scratch.path(), &arms);
+        assert!(ok, "{case}: {out}\n{err}");
+        let bin = fake.path().join("bin");
+        let ran = [
+            "lens-0",
+            "inspector-0",
+            "lens-1",
+            "inspector-1",
+            "inspector-2",
+        ]
+        .map(|reviewer| bin.join(reviewer).exists());
+        assert_eq!(ran, [lens, true, lens, true, false], "{case}");
+        let events = read_run_events(root);
+        let landed = (events.iter())
+            .filter(|e| e.type_ == TYPE_UNIT_INTEGRATED)
+            .any(|e| e.decode::<Value>().unwrap()["id"] == "checkin");
+        assert_eq!(landed, lands, "{case}");
+        assert_eq!(told_of_the_run(root)[0], heading, "{case}");
+
+        let first = recorded_task(&bin.join("inspector-0"));
+        for (n, serves) in (1..).zip(criteria) {
+            let spawn = format!("{}/implementer#0", unit_slug(n, serves));
+            let written = spawn.replace(|c: char| !matches!(c, 'a'..='z' | '0'..='9'), "_");
+            let change = format!("{written}.rs");
+            assert!(first.contains(&change), "{case}: {change} in {first}");
+        }
+    }
+}
+
 /// GIVEN a check-in that hands back with no closing account every time, WHEN the run is driven, THEN it
 /// halts at the bound of three tries saying what is missing, the check-in is reviewed by nobody and is
 /// not integrated, and `rigger status` tells no closing account of a run that can still go on; WHEN the
@@ -297,16 +381,20 @@ fn a_check_in_that_never_records_a_closing_account_is_not_integrated_until_it_do
     assert_eq!(told_of_the_run(root)[0], heading);
 }
 
-/// GIVEN a check-in two lanes race for, each handing back a closing account of its own and the second
-/// lane's told last, WHEN the run is driven, THEN `rigger status` tells that of the lane that won and
-/// who approved it, whether that is the first lane or the second once the first was sent back, and
-/// whether the check-in merges or not.
+/// GIVEN a check-in whose stage sets a racing width, WHEN the run is driven, THEN one writer closes it,
+/// a second only once the first was sent back (spec 310), and `rigger status` tells the closing account
+/// of the one that was approved and who approved it, whether the check-in merges or not.
 #[test]
-fn a_raced_check_in_is_told_in_the_words_of_the_lane_that_won_and_who_checked_it() {
+fn a_check_in_with_a_racing_width_is_told_in_the_words_of_its_one_writer_and_who_checked_it() {
     let merges = "    on_pass: merge\n    review: { lenses: [lens], adjudicator: inspector }";
     assert!(CHECKS_IN.contains(merges), "premise: the check-in's stage");
-    // (what the check-in does on a pass, how many lanes are sent back, the lane that wins)
-    for (on_pass, sent_back, winner) in [("merge", 0, 0), ("none", 0, 0), ("merge", 1, 1)] {
+    // (what the check-in does on a pass, how many tries are sent back, each try's writer)
+    let (first, second) = ("checkin/implementer#0", "checkin/implementer#1");
+    for (on_pass, sent_back, writers) in [
+        ("merge", 0, vec![first]),
+        ("none", 0, vec![first]),
+        ("merge", 1, vec![first, second]),
+    ] {
         let case = format!("{on_pass}, {sent_back} sent back");
         let raced = merges.replace("merge", &format!("{on_pass}\n    speculation_width: 2"));
         let project = project(
@@ -315,7 +403,7 @@ fn a_raced_check_in_is_told_in_the_words_of_the_lane_that_won_and_who_checked_it
         );
         let root = project.path();
         let scratch = tempfile::tempdir().unwrap();
-        let arms = reviewing(sent_back) + EACH_LANE_CLOSES;
+        let arms = reviewing(sent_back) + EACH_TRY_CLOSES;
         let (out, err, ok, _fake) = run_on_arms(root, &["run", "spec.md"], scratch.path(), &arms);
         assert!(ok, "{case}: {out}\n{err}");
         let events = read_run_events(root);
@@ -324,16 +412,247 @@ fn a_raced_check_in_is_told_in_the_words_of_the_lane_that_won_and_who_checked_it
             .filter_map(|e| e.meta.get(META_SPAWN).map(String::as_str))
             .filter(|by| by.starts_with("checkin/"))
             .collect();
-        let lanes = ["checkin/implementer#0", "checkin/implementer#1"];
-        assert_eq!(told_by, lanes, "{case}: premise: the second lane's is last");
+        assert_eq!(told_by, writers, "{case}");
         let told = [
             "the run's closing account, checked by inspector:".to_string(),
-            format!("  Lane {winner}."),
+            format!("  Try {sent_back}."),
             "      planned: What was asked.".to_string(),
             "      delivered: All of it.".to_string(),
             "      changed: Nothing.".to_string(),
         ];
         assert_eq!(told_of_the_run(root), told, "{case}");
+    }
+}
+
+/// GIVEN a run of two pieces, the review of each upholding a note, whose check-in names a green gate
+/// between two that are red on the merged tree, WHEN it is driven, THEN once both pieces are in all
+/// three gates run on the tree that holds them before any agent of the check-in starts, while `rigger
+/// status` shows it in its checks; its writer starts next, told each red gate by its name with what it
+/// printed, and no green one, between the run's notes and the ask for the closing account; and once it
+/// put them right its gates run again, its review follows and the run lands (spec 310).
+#[test]
+fn a_check_in_runs_its_gates_on_the_merged_tree_first_and_its_writer_is_told_each_that_was_red() {
+    let marks = tempfile::tempdir().unwrap();
+    let at = marks.path().to_str().unwrap();
+    std::fs::write(marks.path().join("gate.sh"), format!("{STARTS}{GATE}")).unwrap();
+    let gate = |id: &str| format!("  {id}: {{ run: \"sh {at}/gate.sh {at} {id}\", kind: core }}\n");
+    let declared = ["sweep", "tidy", "lint"].map(gate).concat();
+    let (pieces, check_in) = CHECKS_IN.split_once("  checkin:").unwrap();
+    let workflow = format!(
+        "{}  checkin:{}",
+        pieces.replace("gates:\n  ok:", &format!("gates:\n{declared}  ok:")),
+        check_in.replace("gates: [ok]", "gates: [sweep, tidy, lint]")
+    );
+    let criteria = ["work can be asked for", "work is answered"];
+    let project = project(&workflow, &criteria);
+    let root = project.path();
+    let scratch = tempfile::tempdir().unwrap();
+    let arms = format!(
+        r#"  *"Review it."*)
+    case "$RIGGER_SPAWN" in
+        checkin/*) echo lens >> "{at}/started" ;;
+        *) "$RIGGER_TEST_BIN" emit ReviewFinding '{{"id":"note-'"${{RIGGER_SPAWN%%/*}}"'","summary":"name the bound","about":["work.rs"]}}' >&2 ;;
+    esac
+    echo "no blocker"
+    ;;
+  *"Judge it."*)
+    echo '{{"verdict":"approve","upheld":["note-'"${{RIGGER_SPAWN%%/*}}"'"]}}'
+    ;;
+  *"Close the run."*)
+    marks={at}
+    printf '%s\n' "$first" > "$here/closer"
+    {STARTS}
+    starts closer
+    echo done > sweep.txt
+    echo done > lint.txt
+    ;;
+{}"#,
+        reviewing(0)
+    );
+    let mut shown = Vec::new();
+    let started = || -> Vec<String> {
+        let started = std::fs::read_to_string(marks.path().join("started")).unwrap_or_default();
+        started.lines().map(String::from).collect()
+    };
+    let read = |_: &Path| {
+        if let Some(what) = started().get(shown.len()) {
+            let status = run_rigger_ok(root, &["status"]);
+            let of_the_check_in: Vec<&str> = (status.lines())
+                .filter(|line| line.trim_start().starts_with("checkin: "))
+                .map(str::trim_start)
+                .collect();
+            shown.push((what.clone(), of_the_check_in.join("\n")));
+            std::fs::write(marks.path().join(format!("read-{}", shown.len())), "").unwrap();
+        }
+    };
+    let (out, err, ok, fake) =
+        run_on_arms_beside(root, &["run", "spec.md"], scratch.path(), &arms, read);
+    assert!(ok, "the run lands: {out}\n{err}");
+
+    let order = [
+        "sweep", "tidy", "lint", "closer", "sweep", "tidy", "lint", "lens",
+    ];
+    assert_eq!(started(), order);
+    let checking = "checkin: checking the merged tree (its gates run before its writer starts)";
+    let building = "checkin: building (attempt 1)";
+    let states = [
+        checking, checking, checking, building, building, building, building,
+    ];
+    let seen = order.iter().map(|what| what.to_string());
+    let seen: Vec<_> = seen.zip(states.map(String::from)).collect();
+    assert_eq!(shown[..states.len()], seen);
+
+    let told = recorded_task(&fake.path().join("bin").join("closer"));
+    let notes = criteria.iter().enumerate().map(|(n, serves)| {
+        let piece = unit_slug(n + 1, serves);
+        format!("- note-{piece} (work.rs): name the bound\n")
+    });
+    let red = "\n\nRED GATES: this check-in's gates ran on the merged tree before you started, and \
+               these were red:\n\
+               - sweep: FAIL\nerror: 2 pieces lack sweep.txt\n\
+               - lint: FAIL\nerror: 2 pieces lack lint.txt\n\
+               Put right what each of them found, where it still stands; they run again once you hand \
+               your work over.\n";
+    let (before, after) = told.split_once(red).unwrap_or_else(|| panic!("{told}"));
+    for note in notes {
+        assert_eq!(before.matches(&note).count(), 1, "{note}{told}");
+    }
+    let ask = "Before you hand your work over, record the run's closing account";
+    assert_eq!(after.matches(ask).count(), 1, "{told}");
+    let landed = read_run_events(root).iter().any(|e| {
+        e.type_ == TYPE_UNIT_INTEGRATED && e.decode::<Value>().unwrap()["id"] == "checkin"
+    });
+    assert!(landed, "the check-in lands");
+}
+
+/// GIVEN a check-in of two gates whose workflow declares a test author, WHEN its writer hands back the
+/// tree those gates last judged, THEN no test author starts, a gate green there does not run again and
+/// the run lands on that verdict, while a gate red there runs again and, still red, sends the writer
+/// back before any review; WHEN the writer changed a file, THEN the test author and both gates follow;
+/// and WHEN the run branch moved on during the review, THEN a check-in with nothing to land runs both
+/// gates on its new tip, a red there sending the writer back to work from that tip (spec 310).
+#[test]
+fn a_check_in_whose_writer_changes_nothing_keeps_its_green_gates_and_ends_on_the_run_branchs_tip() {
+    const ITEM: &str = "rigger/item/spec";
+    let own = "    needs: [implement]\n    gates: [ok]\n";
+    assert!(CHECKS_IN.contains(own), "premise: the check-in's gates");
+    // (the case, which runs of `lint` are red, what the writer does, whether the run branch moves
+    // during the first review, what starts in the check-in, in order)
+    let cases = [
+        (
+            "both green",
+            "",
+            ":",
+            false,
+            "sweep lint closer lens inspector",
+        ),
+        (
+            "one red, then green",
+            "1",
+            ":",
+            false,
+            "sweep lint closer lint lens inspector",
+        ),
+        (
+            "one that stays red",
+            "1 2",
+            ":",
+            false,
+            "sweep lint closer lint closer lint lens inspector",
+        ),
+        (
+            "a file changed",
+            "",
+            "echo done > note.txt",
+            false,
+            "sweep lint closer tester sweep lint lens inspector",
+        ),
+        (
+            "the run branch moves",
+            "",
+            ":",
+            true,
+            "sweep lint closer lens inspector sweep@tip lint@tip",
+        ),
+        (
+            "the run branch moves, one red there",
+            "2",
+            ":",
+            true,
+            "sweep lint closer lens inspector sweep@tip lint@tip closer@tip lint@tip lens@tip \
+             inspector@tip",
+        ),
+    ];
+    for (case, reds, writer, moves, order) in cases {
+        let marks = tempfile::tempdir().unwrap();
+        let at = marks.path().to_str().unwrap();
+        // Each start is noted, `@tip` where the tree it works in holds what moved the run branch.
+        let notes = format!(
+            r#"notes() {{ if [ -e moved.txt ]; then set -- "$1@tip"; fi; echo "$1" >> "{at}/started"; }}"#
+        );
+        let gate = format!(
+            r#"{notes}
+notes "$1"
+[ "$1" = lint ] || exit 0
+echo >> "{at}/lints"
+run=$(($(wc -l < "{at}/lints")))
+for red in {reds}; do [ "$red" != "$run" ] || exit 1; done
+"#
+        );
+        std::fs::write(marks.path().join("gate.sh"), gate).unwrap();
+        let gates = ["sweep", "lint"]
+            .map(|id| format!("  {id}: {{ run: \"sh {at}/gate.sh {id}\", kind: core }}\n"))
+            .concat();
+        let workflow = CHECKS_IN
+            .replace(own, &own.replace("[ok]", "[sweep, lint]"))
+            .replace("gates:\n  ok:", &format!("gates:\n{gates}  ok:"))
+            .replace("defaults:\n", "defaults:\n  test_author: tester\n");
+        let project = project(&workflow, &["work can be asked for"]);
+        let root = project.path();
+        let scratch = tempfile::tempdir().unwrap();
+        let item = item_tree(root, scratch.path(), ITEM);
+        let item = item.to_str().unwrap();
+        let arms = format!(
+            r#"  *"Test it."*)
+    {notes}
+    case "$RIGGER_SPAWN" in checkin/*) notes tester ;; esac
+    ;;
+  *"Close the run."*)
+    {notes}
+    notes closer
+    {writer}
+    ;;
+  *"Review it."*)
+    {notes}
+    case "$RIGGER_SPAWN" in checkin/*) notes lens ;; esac
+    echo "no blocker"
+    ;;
+  *"Inspect it."*)
+    {notes}
+    notes inspector
+    if {moves} && [ ! -e "{item}/moved.txt" ]; then
+        echo moved > "{item}/moved.txt"
+        git -C "{item}" add moved.txt >&2
+        git -C "{item}" -c user.name=t -c user.email=t@t commit -q -m moved >&2
+    fi
+    echo '{{"verdict":"approve"}}'
+    ;;
+{}"#,
+            reviewing(0)
+        );
+        let (out, err, ok, _fake) = run_on_arms(root, &["run", "spec.md"], scratch.path(), &arms);
+        assert!(ok, "{case}: {out}\n{err}");
+        let started = read_text(&marks.path().join("started"));
+        let started: Vec<&str> = started.lines().collect();
+        assert_eq!(started, order.split(' ').collect::<Vec<_>>(), "{case}");
+        let landed: Vec<Value> = (read_run_events(root).iter())
+            .filter(|e| e.type_ == TYPE_UNIT_INTEGRATED)
+            .map(|e| e.decode::<Value>().unwrap()["id"].clone())
+            .collect();
+        let piece = unit_slug(1, "work can be asked for");
+        assert_eq!(landed, [piece.as_str(), "checkin"], "{case}");
+        let tip = git_out(root, &["log", "-1", "--format=%s", ITEM]);
+        assert_eq!(tip == "moved", moves, "{case}: {tip}");
     }
 }
 

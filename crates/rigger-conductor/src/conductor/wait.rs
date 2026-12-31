@@ -234,7 +234,9 @@ pub(super) fn stood(run: &[Event], unit: &str, attempt: u32) -> Result<Option<St
                 let of_unit = event.meta.get(META_GATE_UNIT).is_some_and(|of| of == unit);
                 let number =
                     (event.meta.get(META_REPLAY_KEY)).and_then(|key| gate_key_attempt(key));
-                let of_lane = of_unit && own(ran_at, number);
+                // The gates a check-in starts with ran before any of its work, and its writer's
+                // prompt says what they found ([`red_gates_block`]).
+                let of_lane = of_unit && !is_of_a_first_gate(event) && own(ran_at, number);
                 if let Some(ran) = event.decode::<GateVerdictData>().filter(|_| of_lane) {
                     checked.insert(ran.gate, (ran.pass, ran.evidence));
                 }

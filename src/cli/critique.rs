@@ -251,7 +251,7 @@ pub(crate) fn cmd_critique(args: &[String]) -> Res {
     refuse_unless_one_root(&cwd, &repo, scratch.as_deref(), COMMAND)?;
     let scratch_root = scratch.unwrap_or_default();
     let root = review::spec_root(&cwd, &repo);
-    let spec = review::normalize_spec_path(&root, &parsed.spec).ok_or_else(|| {
+    let spec = rigger::spec_path::normalize_spec_path(&root, &parsed.spec).ok_or_else(|| {
         format!(
             "{COMMAND}: refusing to critique {}: {}",
             parsed.spec,

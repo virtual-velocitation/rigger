@@ -162,6 +162,12 @@ from the implement-stage prompt**.
   launches, so a question asked or answered while the run was held is in it, and none is left out
   for length. Each seat `rigger critique` starts before a run is handed the
   same questions and answers, in the order of the meeting's record.
+- **A new session is sent the operator's decisions on its spec.** The full prompt of each launch
+  holds, ahead of those questions, every decision recorded at a terminal that governs the spec, from
+  any run and whether or not a question was asked: each as it was recorded, in the order recorded, none
+  left out for length, as the log holds them at the launch. A session that is resumed or relaunched is
+  sent none; one recorded since its first session began reaches it at its next tool call. An agent's
+  decision is handed to none this way.
 - **The guaranteed layer is unchanged.** `write_design_intent` already renders exactly the bound
   governing intent, deterministically ordered; it stays. This is the measured, immediate-ROI step.
 

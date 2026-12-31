@@ -2,17 +2,21 @@
 //! before its work is on its base, once it is there, and once `rigger watch` has found and recorded it,
 //! which it does once and for every run not yet found, another clone's and one whose plan a reset moved
 //! to the archive included, and only once every piece's work is there; one recorded by hand, which a
-//! run's agent may not do; the runs with no landing to find; and that `rigger status` and the dashboard
-//! offer a done run for release no longer once its landing is on record (spec 311).
+//! run's agent may not do; the runs with no landing to find; that `rigger status` and the dashboard
+//! offer a done run for release no longer once its landing is on record (spec 311); and that a run
+//! in a repository with no remote is landed by the commands it hands over, and each run is handed over
+//! for the base its start names (spec 231).
 
 use crate::common;
 use common::cli::{
-    clone_at, pin_identity, read_run_events, rigger_command, rigger_file, run_rigger,
-    run_rigger_envs, run_rigger_ok, run_stream_identity, served_state, spawn_streaming_watch,
-    stamps, this_host, with_run_store, write_store_conn,
+    clone_at, current_run_id_of, fake_claude_env, install_fake_claude, lines_of, path_without,
+    pin_identity, read_run_events, rigger_command, rigger_file, run_rigger, run_rigger_envs,
+    run_rigger_ok, run_stream_identity, served_state, spawn_streaming_watch, stamps, this_host,
+    with_run_store, write_spec_project, write_store_conn, REVIEWLESS_GIT_UNIT_WORKFLOW,
 };
+use common::episodes::{move_the_archive_aside, EpisodeArchive};
 use common::fixtures::{
-    add_origin_main, ev, ev_value, git_ok_with_identity, git_out, stamped,
+    add_origin_main, commit_definitions, ev, ev_value, git_ok_with_identity, git_out, stamped,
     temp_git_project_with_commit, wait_until_for, write_file, OwnedChild,
 };
 use common::served::{http_answer, served_ok_json, started_dash, EPHEMERAL_DASH};
@@ -317,29 +321,88 @@ fn a_landing_recorded_by_hand_is_told_with_who_recorded_it() {
     assert_eq!(told(root), [by_hand]);
 }
 
-/// GIVEN a done run whose work is on its base and an episode archive that cannot be read, WHEN `rigger
-/// watch --once` looks, THEN it still answers, says on stderr that it did not look and why, and records
-/// nothing, since whether each run is done is not known; once the archive is gone it records it.
+/// GIVEN a done run whose work is on its base and an episode archive that cannot be read or is another
+/// log's, WHEN `rigger watch --once` looks, THEN it still answers, says on stderr that it did not look
+/// and why, at each look, and records nothing, since whether each run is done is not known; once the
+/// archive is moved aside the next look records it and says nothing of it; and once it is recorded no
+/// look reads an archive, so none says anything of one put there again.
 #[test]
 fn a_watch_that_cannot_look_says_so_and_still_watches() {
-    let (dir, start) = project();
-    let root = dir.path();
-    let work = work_on(root, "rigger/item/r", "work");
-    append(root, &run_of("r", "main", &start, Some(&work)));
-    squash(root, "rigger/item/r");
-    let archive = rigger_file(root, "episodes.db");
-    write_file(&archive, b"no archive");
+    for kind in EpisodeArchive::EACH {
+        let (dir, start) = project();
+        let root = dir.path();
+        let work = work_on(root, "rigger/item/r", "work");
+        append(root, &run_of("r", "main", &start, Some(&work)));
+        let landed = squash(root, "rigger/item/r");
+        let look = || {
+            let (_, err, ok) = run_rigger(root, &["watch", "--once"]);
+            assert!(ok, "{kind:?}: {err}");
+            let said = err.lines().filter(|line| line.contains("archive"));
+            said.map(str::to_string).collect::<Vec<_>>()
+        };
+        let archive = kind.stands_beside(root);
+        let why = kind.words(&archive.canonicalize().unwrap());
+        for _ in 0..2 {
+            let not_looked = format!("rigger: watch: landings not looked for: {why}");
+            assert_eq!(look(), [not_looked], "{kind:?}");
+            assert_eq!(landings(root), [], "{kind:?}");
+        }
 
-    let (_, err, ok) = run_rigger(root, &["watch", "--once"]);
-    assert!(ok, "{err}");
-    let said = "rigger: watch: landings not looked for: the episode archive ";
-    let lines: Vec<&str> = err.lines().filter(|line| line.starts_with(said)).collect();
-    assert_eq!(lines.len(), 1, "{err}");
-    assert_eq!(landings(root), []);
+        let _aside = move_the_archive_aside(root);
+        assert_eq!(look(), [""; 0], "{kind:?}: moved aside");
+        let said: Vec<[String; 3]> = landings(root).into_iter().map(|(said, _)| said).collect();
+        let found = [["r", "main", &landed].map(str::to_string)];
+        assert_eq!(said, found, "{kind:?}: moved aside");
 
-    std::fs::remove_file(&archive).unwrap();
-    run_rigger_ok(root, &["watch", "--once"]);
-    assert_eq!(landings(root).len(), 1);
+        kind.stands_beside(root);
+        assert_eq!(look(), [""; 0], "{kind:?}: no run is awaited");
+    }
+}
+
+/// GIVEN a watch already running beside an episode archive that cannot be read or is another log's, and a
+/// done run whose work is on its base, WHEN it has said at two polls why it did not look, THEN nothing is
+/// recorded and the archive's file is as it was; WHEN the archive is moved aside, THEN that same watch
+/// records the landing, having said nothing else of the archive.
+#[test]
+fn a_running_watch_records_the_landing_once_the_archive_is_moved_aside() {
+    for kind in EpisodeArchive::EACH {
+        let (dir, start) = project();
+        let root = dir.path();
+        let work = work_on(root, "rigger/item/r", "work");
+        append(root, &run_of("r", "main", &start, Some(&work)));
+        let landed = squash(root, "rigger/item/r");
+        let archive = kind.stands_beside(root);
+        let as_it_was = std::fs::read(&archive).unwrap();
+        let why = kind.words(&archive.canonicalize().unwrap());
+        let not_looked = format!("rigger: watch: landings not looked for: {why}");
+
+        let mut watch = OwnedChild::new(spawn_streaming_watch(root));
+        let _printed = lines_of(watch.child().stdout.take().unwrap());
+        let said = lines_of(watch.child().stderr.take().unwrap());
+        for _ in 0..2 {
+            let of_the_archive = || loop {
+                let line = said.recv_timeout(Duration::from_secs(30));
+                let line = line.expect("the watch says at each poll why it did not look");
+                if line.contains("archive") {
+                    return line;
+                }
+            };
+            assert_eq!(of_the_archive(), not_looked, "{kind:?}");
+        }
+        assert_eq!(landings(root), [], "{kind:?}");
+
+        let aside = move_the_archive_aside(root);
+        let moved = std::fs::read(aside.path().join("episodes.db")).unwrap();
+        assert!(moved == as_it_was, "{kind:?}: a poll changed the archive");
+        let recorded = wait_until_for(1200, || !landings(root).is_empty());
+        assert_eq!(watch.child().try_wait().unwrap(), None, "it still watches");
+        assert!(recorded, "{kind:?}: the running watch records it");
+        let found: Vec<[String; 3]> = landings(root).into_iter().map(|(said, _)| said).collect();
+        assert_eq!(found, [["r", "main", &landed].map(str::to_string)]);
+        let others = |line: &String| line.contains("archive") && *line != not_looked;
+        let others: Vec<String> = said.try_iter().filter(others).collect();
+        assert_eq!(others, [""; 0], "{kind:?}: moved aside");
+    }
 }
 
 /// GIVEN a done run of two pieces on a remote's branch and a watch already running, WHEN the remote takes
@@ -503,17 +566,28 @@ fn a_run_whose_plan_was_archived_is_still_judged_done_by_it() {
     assert_eq!(said, [["done", "main", &landed].map(str::to_string)]);
 }
 
-/// The handoff `rigger status` prints of a done run `r` of one piece on `main`.
+/// The handoff `rigger status` prints of a done run `r` of one piece on `main`, in a project with no
+/// remote.
 const OFFER: [&str; 4] = [
+    "release-ready: run branch \"rigger/item/r\" is ready to merge into \"main\" \
+     (1 unit integrated)",
+    "  git switch main",
+    "  git merge rigger/item/r",
+    "  open questions about its spec: none",
+];
+
+/// The command the console offers to release that run with.
+const OFFERED_COMMAND: &str = "git switch main\ngit merge rigger/item/r";
+
+/// [`OFFER`] and [`OFFERED_COMMAND`] of that run in a project with a remote.
+const PUSHED: [&str; 4] = [
     "release-ready: run branch \"rigger/item/r\" is ready to open a PR to \"main\" \
      (1 unit integrated)",
     "  git push origin rigger/item/r:pr/r-r",
     "  gh pr create --base main --head pr/r-r",
     "  open questions about its spec: none",
 ];
-
-/// The command the console offers to release that run with.
-const OFFERED_COMMAND: &str =
+const PUSHED_COMMAND: &str =
     "git push origin rigger/item/r:pr/r-r\ngh pr create --base main --head pr/r-r";
 
 /// The ready-to-release handoff `rigger status` prints of `root`'s run, which closes what it says.
@@ -608,6 +682,7 @@ fn a_run_whose_landing_is_on_record_is_offered_for_release_no_more() {
 /// GIVEN two clones of a project on one record, each with a done run git does not show on its base, WHEN
 /// one records by hand the landing of the other's run, which is then no record of that run's own, THEN
 /// neither `rigger status` nor the console offers that run for release, and both still offer its own.
+/// Each is offered as its own clone is, the cloned one alone having a remote.
 #[test]
 fn a_landing_recorded_in_another_clone_takes_the_offer_back() {
     let (dir, start, beside) = two_clones();
@@ -622,8 +697,8 @@ fn a_landing_recorded_in_another_clone_takes_the_offer_back() {
         let events = run_of(run, "main", &start, Some(&work));
         append(recording, &stamped_as(events, whose));
     }
-    let command = || Some(OFFERED_COMMAND.to_string());
-    assert_eq!(status_offers(ran), OFFER);
+    let command = || Some(PUSHED_COMMAND.to_string());
+    assert_eq!(status_offers(ran), PUSHED);
     assert_eq!(console_offers(ran, recording), [command(), command()]);
     let own = (
         status_offers(recording),
@@ -642,4 +717,186 @@ fn a_landing_recorded_in_another_clone_takes_the_offer_back() {
         console_offers(recording, recording),
     );
     assert_eq!(still, own);
+}
+
+/// A project with no remote on its one branch `trunk`, whose spec `specs/x.md` has the one criterion
+/// `criterion`, all of it committed, in which each of `git` was then run.
+fn on_trunk(criterion: &str, git: &[&[&str]]) -> tempfile::TempDir {
+    let dir = temp_git_project_with_commit();
+    let root = dir.path();
+    git_ok_with_identity(root, &["branch", "-M", "trunk"]);
+    let workflow = &REVIEWLESS_GIT_UNIT_WORKFLOW;
+    write_spec_project(
+        root,
+        &[("worker", workflow.worker)],
+        &format!("{}    coverage: {criterion}\n", workflow.body),
+        "specs/x.md",
+        &format!("# X\n\n## Done when\n\n- [ ] {criterion}\n"),
+    );
+    commit_definitions(root);
+    for args in git {
+        git_ok_with_identity(root, args);
+    }
+    dir
+}
+
+/// What `rigger run specs/x.md` of `root` prints, given `args` and `envs` too and no `cargo` on `PATH`,
+/// once its one piece has written `work.txt` and it has finished.
+fn finished(root: &Path, args: &[&str], envs: &[(&str, &str)]) -> String {
+    const ARM: &str = "  *\"Do the unit.\"*)\n    echo 'work' > work.txt\n    ;;\n";
+    let scratch = tempfile::tempdir().unwrap();
+    let (fake, _) = install_fake_claude(ARM);
+    let path = format!(
+        "{}:{}",
+        fake.path().join("bin").display(),
+        path_without("cargo")
+    );
+    let envs = [&fake_claude_env(&path, scratch.path())[..], envs].concat();
+    let args = [&["run", "specs/x.md"], args].concat();
+    let (ended, err, ok) = run_rigger_envs(root, &args, &envs);
+    assert!(ok, "the run succeeds; stderr: {err}\nstdout: {ended}");
+    ended
+}
+
+/// The commands the hand-over in `printed` gives, each as a person would type it.
+fn commands(printed: &str) -> Vec<String> {
+    let lines = printed.lines();
+    let handed = lines.skip_while(|line| !line.starts_with("release-ready:"));
+    let commands = handed.filter_map(|line| line.strip_prefix("  "));
+    let commands = commands.filter(|line| line.starts_with("git ") || line.starts_with("gh "));
+    commands.map(str::to_string).collect()
+}
+
+/// Run each of the git `commands` in `root` as it stands.
+fn run_as_they_stand(root: &Path, commands: &[String]) {
+    for command in commands {
+        let args: Vec<&str> = command.split(' ').skip(1).collect();
+        git_ok_with_identity(root, &args);
+    }
+}
+
+/// GIVEN a repository with no remote whose one branch is `trunk`, WHEN `rigger run` is started there
+/// with no `--base` and no `cargo` on `PATH` and finishes, THEN its end, `rigger status` and the
+/// dashboard's state give the same commands; WHEN those are run as they stand, on `trunk` or on a
+/// branch the person moved to since, THEN the work is on `trunk`, `rigger status` tells the landing,
+/// and neither it nor the dashboard hands the run over any more (spec 231).
+#[test]
+fn a_run_with_no_remote_is_landed_by_the_commands_it_hands_over() {
+    const COMMANDS: [&str; 2] = ["git switch trunk", "git merge rigger/item/x"];
+    for moved_on in [false, true] {
+        let dir = on_trunk("the work", &[]);
+        let root = dir.path();
+        let ended = finished(root, &[], &[]);
+
+        assert_eq!(commands(&ended), COMMANDS, "the end of the run: {ended}");
+        assert_eq!(commands(&run_rigger_ok(root, &["status"])), COMMANDS);
+        assert_eq!(
+            served_state(root)["release_ready"]["pr_command"],
+            COMMANDS.join("\n")
+        );
+        assert_eq!(told(root).len(), 1);
+        assert!(told(root)[0].starts_with("not found"), "{:?}", told(root));
+
+        if moved_on {
+            git_ok_with_identity(root, &["checkout", "-q", "-b", "elsewhere"]);
+        }
+        run_as_they_stand(root, &commands(&ended));
+        assert_eq!(git_out(root, &["show", "trunk:work.txt"]), "work");
+        let there = "on trunk now, and not on record yet: `rigger watch` records it";
+        assert_eq!(told(root), [there]);
+        assert_eq!(status_offers(root), [""; 0]);
+        assert_eq!(served_state(root).get("release_ready"), None);
+    }
+}
+
+/// GIVEN a repository on its one branch `trunk` where `origin/main` does not resolve, WHEN a run there
+/// is started from no branch, on a base that is no branch, on one its environment names, on a spec
+/// that names only a file not there yet, or beside a remote, THEN it finishes, and its end, `rigger
+/// status` and the dashboard's state hand over the same commands, for the base that start names: the
+/// merge alone where that is no local branch, and the push and the pull request where there is a
+/// remote; and the ones for no remote, run as they stand on the branch a person is on, land the work
+/// on `trunk` (spec 231).
+#[test]
+fn a_finished_run_is_handed_over_for_the_base_its_start_names() {
+    const MERGE: &str = "git merge rigger/item/x";
+    const SWITCH_AND_MERGE: &[&str] = &["git switch trunk", MERGE];
+    const ELSEWHERE: &[&str] = &["checkout", "-q", "-b", "elsewhere"];
+    struct Row {
+        case: &'static str,
+        criterion: &'static str,
+        git: &'static [&'static [&'static str]],
+        args: &'static [&'static str],
+        envs: &'static [(&'static str, &'static str)],
+        /// `<head>` stands for the run's own pull request branch.
+        commands: &'static [&'static str],
+        /// The branch a person runs them on, or `None` where they need the remote.
+        run_on: Option<&'static str>,
+    }
+    const DEFAULT: Row = Row {
+        case: "",
+        criterion: "the work",
+        git: &[],
+        args: &[],
+        envs: &[],
+        commands: SWITCH_AND_MERGE,
+        run_on: Some("trunk"),
+    };
+    let rows = [
+        Row {
+            case: "started on no branch",
+            git: &[&["checkout", "-q", "--detach"]],
+            commands: &[MERGE],
+            ..DEFAULT
+        },
+        Row {
+            case: "--base names a tag",
+            git: &[&["tag", "v1"]],
+            args: &["--base", "v1"],
+            commands: &[MERGE],
+            ..DEFAULT
+        },
+        Row {
+            case: "RIGGER_BASE names a branch not checked out",
+            git: &[ELSEWHERE],
+            envs: &[("RIGGER_BASE", "trunk")],
+            run_on: Some("elsewhere"),
+            ..DEFAULT
+        },
+        Row {
+            case: "the spec names only a file not there yet",
+            criterion: "the work is told in notes/work.md",
+            ..DEFAULT
+        },
+        Row {
+            case: "a remote with no main",
+            git: &[&["remote", "add", "origin", "."]],
+            commands: &[
+                "git push origin rigger/item/x:<head>",
+                "gh pr create --base trunk --head <head>",
+            ],
+            run_on: None,
+            ..DEFAULT
+        },
+    ];
+    for row in rows {
+        let case = row.case;
+        let dir = on_trunk(row.criterion, row.git);
+        let root = dir.path();
+        let ended = finished(root, row.args, row.envs);
+
+        let run = current_run_id_of(root).expect("the finished run");
+        let head = format!("pr/x-{}", &run[..12]);
+        let expected = row.commands.join("\n").replace("<head>", &head);
+        let status = run_rigger_ok(root, &["status"]);
+        let served = &served_state(root)["release_ready"]["pr_command"];
+        assert_eq!(commands(&ended).join("\n"), expected, "{case}: {ended}");
+        assert_eq!(commands(&status).join("\n"), expected, "{case}: {status}");
+        assert_eq!(served, &expected, "{case}: the dashboard");
+
+        if let Some(branch) = row.run_on {
+            git_ok_with_identity(root, &["checkout", "-q", branch]);
+            run_as_they_stand(root, &commands(&ended));
+            assert_eq!(git_out(root, &["show", "trunk:work.txt"]), "work", "{case}");
+        }
+    }
 }

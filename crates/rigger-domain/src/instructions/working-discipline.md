@@ -142,8 +142,9 @@ change leaves unmet; (c) a missing test for a behaviour a Done-when criterion na
 finding - docs wording, naming, a fact with two homes, test shape, comment density, a record, a
 principle bent without breaking anything - is a note: raise it with its location; it never fails
 the unit. Where the workflow has a check-in stage - a stage that needs the fan-out implement
-template - that stage fixes the run's notes once, before its gates; without one, the notes stay in
-the run's log for the operator. Check each note against the current tree. A note owes no record
+template - that stage runs its gates on the merged tree first, then its one writer fixes the run's
+notes, once, and what those gates found; without one, the notes stay in the run's log for the
+operator. Check each note against the current tree. A note owes no record
 beyond the commit that fixes it. A blocking finding names its class and, for (b) or (c), the
 criterion it reads; a verdict whose findings are all notes is an approval, and a rejection requires
 only its blocking findings.

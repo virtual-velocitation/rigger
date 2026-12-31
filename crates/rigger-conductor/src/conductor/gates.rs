@@ -11,6 +11,26 @@ pub(super) fn gate_verb_key(unit: &str, gate: &str, sha: &str, n: u32) -> String
     format!("{unit}{GATE_VERB_INFIX}{gate}@{sha}#{n}")
 }
 
+/// The replay-key infix of a verdict of the gates a check-in starts with, before its writer
+/// (spec 310): `{unit}/first-gate:{gate}#{n}` ([`first_gate_key`]). It carries no `/gate:` substring,
+/// so [`unit_of_gate_key`] never takes one for a run of an attempt's own gates.
+const FIRST_GATE_INFIX: &str = "/first-gate:";
+
+/// The replay key of the `n`th run of `gate` among the gates the check-in `unit` starts with.
+fn first_gate_key(unit: &str, gate: &str, n: u32) -> String {
+    format!("{unit}{FIRST_GATE_INFIX}{gate}#{n}")
+}
+
+/// The check-in whose first gates recorded the verdict under `key` ([`first_gate_key`]).
+pub(super) fn unit_of_first_gate_key(key: &str) -> Option<&str> {
+    key.split_once(FIRST_GATE_INFIX).map(|(unit, _)| unit)
+}
+
+/// Whether `event` is recorded under the key of a check-in's first gate ([`first_gate_key`]).
+pub(super) fn is_of_a_first_gate(event: &Event) -> bool {
+    (event.meta.get(META_REPLAY_KEY)).is_some_and(|key| unit_of_first_gate_key(key).is_some())
+}
+
 /// The re-verify key of the `n`th fresh run of the gate recorded under `key` (signed verdicts):
 /// `~reverify{n}` before the attempt tail (`u/gate:g~reverify1#0`), or appended to a key with none
 /// (`deferred/gate:g~reverify1`). It keeps the gate key's grammar, so [`unit_of_gate_key`] and the
@@ -97,11 +117,73 @@ impl RunCtx<'_> {
         infra: &mut InfraRetries,
     ) -> Result<GateOutcome, Error> {
         self.mark(&st.name, STATUS_DOOR_CHECKS_START, attempt, json!({}))?;
+        self.gates_past_outages(&st.name, attempt, infra, |ordinal| {
+            self.run_gates_at(st, dir, attempt, ordinal, GateSelection::Exhaustive)
+        })
+    }
+
+    /// The commit the latest of the gate verdicts whose replay key `of` takes was given on, a verdict
+    /// on no tree left out; empty where there is none.
+    pub(super) fn last_judged(&self, of: impl Fn(&str) -> bool) -> String {
+        let verdicts = self.gate_verdicts.lock().unwrap();
+        let on_a_tree = (verdicts.iter()).filter(|(key, v)| of(key) && !v.commit.is_empty());
+        let latest = on_a_tree.max_by_key(|(_, v)| v.position);
+        latest.map(|(_, v)| v.commit.clone()).unwrap_or_default()
+    }
+
+    /// Whether the tree `wt` of the check-in `unit` holds what the driver's gates last judged of it
+    /// (spec 310): nothing uncommitted, and every file as in that commit. A verdict the check-in's
+    /// writer asked `rigger gate` for is none of those gates'. False where it has no tree, or no gate
+    /// judged one.
+    pub(super) fn is_as_last_judged(
+        &self,
+        unit: &str,
+        wt: Option<&Worktree>,
+    ) -> Result<bool, Error> {
+        let judged = self.last_judged(|key| {
+            ledger::scope_of_gate_record(key) == Some(unit) && !key.contains(GATE_VERB_INFIX)
+        });
+        let Some(wt) = wt.filter(|_| !judged.is_empty()) else {
+            return Ok(false);
+        };
+        git_step(wt.ensure_present())?;
+        Ok(git_step(wt.changed_files())?.is_empty()
+            && wt.same_tree(&judged, "HEAD").unwrap_or(false))
+    }
+
+    /// Run every gate of the check-in `st` on the merged tree at `dir`, before its writer (spec 310),
+    /// between the two marks that say so ([`ledger::STATUS_FIRST_CHECKS_START`]). A pass with an
+    /// outage in it says nothing of the tree: it reruns uncharged under `infra`'s next retry ordinal,
+    /// a red beside the outage or not, until the taxonomy's infra limit halts the step. What the last
+    /// pass found is on the log for the writer's prompt ([`red_gates_block`]). What a gate leaves
+    /// uncommitted, or a driver that died in a pass left, is cleared; a gate's own commit stays.
+    pub(super) fn run_first_gates(
+        &self,
+        st: &Stage,
+        wt: Option<&Worktree>,
+        dir: &str,
+        attempt: u32,
+        infra: &mut InfraRetries,
+    ) -> Result<(), Error> {
+        let mark = |status: &str| {
+            self.emit(
+                ledger::TYPE_UNIT_STATUS,
+                json!({"id": st.name, "status": status}),
+            )
+        };
+        let clear = || {
+            wt.map_or(Ok(()), |w| {
+                git_step(w.ensure_present())?;
+                git_step(w.restore_reviewed_sha(&worktree::head_sha_of(dir)))
+            })
+        };
+        mark(ledger::STATUS_FIRST_CHECKS_START)?;
         loop {
-            let full =
-                self.run_gates_at(st, dir, attempt, infra.ordinal, GateSelection::Exhaustive)?;
-            if !self.gates_rerun(&st.name, attempt, infra, &full)? {
-                return Ok(full);
+            clear()?;
+            let found = self.run_gates(st, dir, attempt, GateSelection::First)?;
+            clear()?;
+            if !self.gates_rerun(&st.name, attempt, infra, found.outage, &found)? {
+                return mark(ledger::STATUS_FIRST_CHECKS_OVER);
             }
         }
     }
@@ -415,8 +497,8 @@ impl RunCtx<'_> {
         // (spec 12, unit 5 / spec 103, criterion 7) runs in its own throwaway worktree yet
         // certifies THIS unit's merged tree, so it borrows the unit's own worktree path
         // ([`Self::postmerge_unit_dir`]) for its cache and gate scratch root.
-        let postmerge_unit_dir = matches!(selection, GateSelection::PostMerge)
-            .then(|| self.postmerge_unit_dir(&st.name));
+        let on_what_landed = matches!(selection, GateSelection::PostMerge | GateSelection::Tip(_));
+        let postmerge_unit_dir = on_what_landed.then(|| self.postmerge_unit_dir(&st.name));
         let inputs = GateInputs::resolve(
             self.cfg,
             &self.deps.repo,
@@ -443,12 +525,29 @@ impl RunCtx<'_> {
             }
             // The post-merge re-gate (spec 12, unit 5) keys apart from the pre-merge
             // `{unit}/gate:` verdict at the SAME `(unit, attempt)`, so it re-verifies the
-            // MERGED tree under its own key instead of REPLAYING the isolation green; every
-            // other selection uses the canonical gate-run key.
+            // MERGED tree under its own key instead of REPLAYING the isolation green, and one on the
+            // run branch's tip names that commit in it. A check-in's
+            // first gates (spec 310) run afresh on each pass, so each run takes the first key of its
+            // gate the run holds no record under. Every other selection uses the canonical gate-run
+            // key.
             let mut key = match selection {
                 GateSelection::PostMerge => {
                     gate_key(GateKey::PostMergeVerdict, &st.name, attempt, ordinal, gid)
                 }
+                GateSelection::Tip(tip) => {
+                    let on_tip = format!("{gid}@{tip}");
+                    gate_key(
+                        GateKey::PostMergeVerdict,
+                        &st.name,
+                        attempt,
+                        ordinal,
+                        &on_tip,
+                    )
+                }
+                GateSelection::First => (0..)
+                    .map(|n| first_gate_key(&st.name, gid, n))
+                    .find(|key| !self.replayed_keys.contains(key))
+                    .unwrap_or_default(),
                 _ => gate_key(GateKey::Verdict, &st.name, attempt, ordinal, gid),
             };
             // The tree this gate begins on, after any earlier gate of the battery ran: the commit
@@ -502,7 +601,7 @@ impl RunCtx<'_> {
             // nothing, so it is SKIPPED and logged (never silent). Only the post-merge pass
             // skips it - the implement, remediate and integrate passes ran it on the diff before
             // the merge. The engine knows no gate by name; the declaration is the project's.
-            if matches!(selection, GateSelection::PostMerge) && !gc.post_merge {
+            if on_what_landed && !gc.post_merge {
                 let reason = format!(
                     "skipped: gate {gid:?} declares post_merge: false, so it judges only the \
                      unit's own diff and the post-merge pass over the landed tree would check \
