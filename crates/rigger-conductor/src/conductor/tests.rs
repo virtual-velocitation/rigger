@@ -52598,12 +52598,64 @@ fn each_account_is_asked_of_no_other(checkin_width: u32) {
     assert_eq!(accounts::of_run(&events), Some(closing));
 }
 
+/// A driven run under `cfg` of one piece, whose writer changes `slice.rs`, and its check-in, `judge`
+/// answering `verdicts` on it in attempt order and approving after them. The run's start records its
+/// base and its workflow. Each of the check-in's first two writers changes the file `changes` gives
+/// it, if any, and records a closing account of its own, `Try <attempt>.`. Returns the run's state,
+/// the driver and the run's records.
+fn run_checked_in(
+    cfg: &Config,
+    verdicts: &[&str],
+    changes: [Option<&str>; 2],
+) -> (RunState, Stub, Vec<Event>) {
+    let asked = vec![SWEEP_CRITERIA[0].to_string()];
+    let repo = temp_git_project_with_commit();
+    let st = Store::open(":memory:").unwrap();
+    let base = git_head(repo.path().to_str().unwrap());
+    let recorded = crate::run::Definition {
+        hash: "",
+        workflow: &recorded_workflow(&cfg.workflow),
+    };
+    let started =
+        crate::run_store::ensure_started_pinned(&st, &asked, recorded, false, "", &base, "")
+            .unwrap();
+    let run_id = started.run().to_string();
+    let unit = sweep_unit(1);
+    let mut driver = approving_panel_stub(&["lens"]);
+    for (n, verdict) in (0..).zip(verdicts) {
+        let judge = spawn_id("checkin", ROLE_ADJUDICATOR, n);
+        (driver.output_by_spawn_id).insert(judge, verdict.to_string());
+    }
+    let mut told = vec![(
+        spawn_id(&unit, ROLE_IMPLEMENTER, 0),
+        piece_account(&unit, "It reads faster.", "The docs."),
+        Some("slice.rs"),
+    )];
+    for (n, change) in (0..).zip(changes) {
+        let account = closing_body(&run_id, &format!("Try {n}."));
+        told.push((spawn_id("checkin", ROLE_IMPLEMENTER, n), account, change));
+    }
+    for (id, account, change) in told {
+        let emits = vec![(contextgraph::TYPE_DECISION_MADE.to_string(), account)];
+        driver.emits_by_spawn_id.insert(id.clone(), emits);
+        let change = change.into_iter().map(str::to_string).collect();
+        driver.write_files_by_spawn_id.insert(id, change);
+    }
+    let deps = Deps {
+        run_branch: branch_of(repo.path().to_str().unwrap()),
+        repo: repo.path().to_str().unwrap().to_string(),
+        ..stub_deps(&st, &driver, asked)
+    };
+    let rs = run(cfg, &deps).unwrap();
+    let events = run_log(&st);
+    (rs, driver, events)
+}
+
 /// Each try of a check-in is given the run its closing account is of, and its reviewers read that
 /// account beside the same: the newest in a first round and a later one, whatever racing width its
 /// stage sets. The run's is that of the try that landed.
 #[test]
 fn a_check_in_and_its_reviewers_are_given_the_run_and_its_closing_account() {
-    let criteria = &SWEEP_CRITERIA[..1];
     let unit = sweep_unit(1);
     let rows = [
         ("sent back once", 1, REJECT_FEATURE, vec![0, 1], 1),
@@ -52626,31 +52678,10 @@ fn a_check_in_and_its_reviewers_are_given_the_run_and_its_closing_account() {
         let mut cfg = reviewed_checkin_cfg();
         let checkin = cfg.workflow.stages.get_mut("checkin").unwrap();
         checkin.speculation_width = width;
-        let st = Store::open(":memory:").unwrap();
-        let asked: Vec<String> = criteria.iter().map(|c| c.to_string()).collect();
-        let run_id = crate::run_store::ensure_started(&st, &asked).unwrap();
         let words = |n: u32| format!("Try {n}.");
-        let mut driver = approving_panel_stub(&["lens"]);
-        let judge = spawn_id("checkin", ROLE_ADJUDICATOR, 0);
-        (driver.output_by_spawn_id).insert(judge, says_first.to_string());
-        let of_the_piece = piece_account(&unit, "It reads faster.", "The docs.");
-        let mut told = vec![(spawn_id(&unit, ROLE_IMPLEMENTER, 0), of_the_piece)];
-        for n in [0, 1] {
-            let id = spawn_id("checkin", ROLE_IMPLEMENTER, n);
-            (driver.write_files_by_spawn_id).insert(id.clone(), vec![format!("{n}.rs")]);
-            told.push((id, closing_body(&run_id, &words(n))));
-        }
-        for (id, account) in told {
-            let emits = vec![(contextgraph::TYPE_DECISION_MADE.to_string(), account)];
-            driver.emits_by_spawn_id.insert(id, emits);
-        }
-        let repo = temp_git_project_with_commit();
-        let deps = Deps {
-            run_branch: branch_of(repo.path().to_str().unwrap()),
-            repo: repo.path().to_str().unwrap().to_string(),
-            ..stub_deps(&st, &driver, asked.clone())
-        };
-        let rs = run(&cfg, &deps).expect(case);
+        let (rs, driver, events) =
+            run_checked_in(&cfg, &[says_first], [Some("0.rs"), Some("1.rs")]);
+        let run_id = &rs.run_id;
         assert_eq!(
             rs.units["checkin"].status,
             ledger::Status::Integrated,
@@ -52662,12 +52693,12 @@ fn a_check_in_and_its_reviewers_are_given_the_run_and_its_closing_account() {
             landed: true,
             account: Some(an_account_of(&unit, "It reads faster.", "The docs.")),
         };
-        let plan = run_plan_block(&asked, &[landed]);
+        let plan = run_plan_block(&[SWEEP_CRITERIA[0].to_string()], &[landed]);
         let written = &driver.prompts_for("worker")[1..];
         assert_eq!(written.len(), reviewed.len(), "{case}");
         for prompt in written {
             assert!(
-                prompt.ends_with(&(plan.clone() + &closers_contract(&run_id))),
+                prompt.ends_with(&(plan.clone() + &closers_contract(run_id))),
                 "{case}: {prompt}"
             );
         }
@@ -52675,7 +52706,7 @@ fn a_check_in_and_its_reviewers_are_given_the_run_and_its_closing_account() {
             let prompts = &driver.prompts_for(agent)[1..];
             let read: Vec<bool> = (prompts.iter().zip(&reviewed))
                 .map(|(prompt, n)| {
-                    let own = closing_block(&a_closing_account_of(&run_id, &words(*n)));
+                    let own = closing_block(&a_closing_account_of(run_id, &words(*n)));
                     prompt.contains(&(own + &plan)) && prompt.matches("Try ").count() == 1
                 })
                 .collect();
@@ -52683,8 +52714,8 @@ fn a_check_in_and_its_reviewers_are_given_the_run_and_its_closing_account() {
             assert_eq!(prompts.len(), reviewed.len(), "{case}: {agent}");
         }
         assert_eq!(
-            accounts::of_run(&run_log(&st)),
-            Some(a_closing_account_of(&run_id, &words(lands))),
+            accounts::of_run(&events),
+            Some(a_closing_account_of(run_id, &words(lands))),
             "{case}"
         );
     }
@@ -58693,12 +58724,9 @@ fn a_finding_line_escapes_what_its_reviewer_wrote() {
 /// file.
 const REFUSED_ACCOUNT: &str = r#"{"verdict":"reject","required":[{"finding":"the account says the docs changed","path":"","correctness":false}]}"#;
 
-/// A driven run of one piece and its check-in of two attempts, which `judge` reviews `alone` or,
-/// else, after the default panel's `lens`, its adjudicator answering `verdicts` in attempt order.
-/// The run's start records its base and its workflow. The check-in's first writer changes `sweep.rs` and its second changes nothing, each recording a
-/// closing account of its own. Returns the run's state, the driver and the run's records.
-fn run_checked_in(alone: bool, verdicts: &[&str]) -> (RunState, Stub, Vec<Event>) {
-    let asked = vec![SWEEP_CRITERIA[0].to_string()];
+/// [`reviewed_checkin_cfg`] whose check-in has two attempts and is reviewed by `judge` `alone` or, else,
+/// by the default panel.
+fn twice_tried_checkin_cfg(alone: bool) -> Config {
     let mut cfg = reviewed_checkin_cfg();
     let checkin = cfg.workflow.stages.get_mut("checkin").unwrap();
     checkin.max_retries = 2;
@@ -58708,46 +58736,7 @@ fn run_checked_in(alone: bool, verdicts: &[&str]) -> (RunState, Stub, Vec<Event>
             ..Default::default()
         };
     }
-    let repo = temp_git_project_with_commit();
-    let st = Store::open(":memory:").unwrap();
-    let base = git_head(repo.path().to_str().unwrap());
-    let recorded = crate::run::Definition {
-        hash: "",
-        workflow: &recorded_workflow(&cfg.workflow),
-    };
-    let started =
-        crate::run_store::ensure_started_pinned(&st, &asked, recorded, false, "", &base, "")
-            .unwrap();
-    let run_id = started.run().to_string();
-    let unit = sweep_unit(1);
-    let mut driver = approving_panel_stub(&["lens"]);
-    for (n, verdict) in (0..).zip(verdicts) {
-        let judge = spawn_id("checkin", ROLE_ADJUDICATOR, n);
-        (driver.output_by_spawn_id).insert(judge, verdict.to_string());
-    }
-    let mut told = vec![(
-        spawn_id(&unit, ROLE_IMPLEMENTER, 0),
-        piece_account(&unit, "It reads faster.", ""),
-        Some("slice.rs"),
-    )];
-    for (n, changes) in [(0, Some("sweep.rs")), (1, None)] {
-        let account = closing_body(&run_id, &format!("Try {n}."));
-        told.push((spawn_id("checkin", ROLE_IMPLEMENTER, n), account, changes));
-    }
-    for (id, account, changes) in told {
-        let emits = vec![(contextgraph::TYPE_DECISION_MADE.to_string(), account)];
-        driver.emits_by_spawn_id.insert(id.clone(), emits);
-        let changes = changes.into_iter().map(str::to_string).collect();
-        driver.write_files_by_spawn_id.insert(id, changes);
-    }
-    let deps = Deps {
-        run_branch: branch_of(repo.path().to_str().unwrap()),
-        repo: repo.path().to_str().unwrap().to_string(),
-        ..stub_deps(&st, &driver, asked)
-    };
-    let rs = run(&cfg, &deps).unwrap();
-    let events = run_log(&st);
-    (rs, driver, events)
+    cfg
 }
 
 /// A REFUSAL OF THE ACCOUNT HOLDS IN EVERY ROUND (spec 310): a later round's reject of a
@@ -58772,9 +58761,11 @@ fn a_refusal_of_a_check_ins_account_holds_it_back_in_every_round() {
         ),
     ];
     for alone in [true, false] {
+        let cfg = twice_tried_checkin_cfg(alone);
         for (case, second, status, checked) in rows.clone() {
             let case = format!("{case}, alone: {alone}");
-            let (rs, _, events) = run_checked_in(alone, &[REFUSED_ACCOUNT, second]);
+            let (rs, _, events) =
+                run_checked_in(&cfg, &[REFUSED_ACCOUNT, second], [Some("sweep.rs"), None]);
             assert_eq!(rs.units["checkin"].status, status, "{case}");
             assert_eq!(
                 lessons_about(&events, ""),
@@ -58801,7 +58792,9 @@ fn a_check_ins_reviewers_are_told_what_holds_it_back_and_a_lone_one_that_none_we
     for alone in [true, false] {
         let case = format!("alone: {alone}");
         let approve = r#"{"verdict":"approve"}"#;
-        let (rs, driver, _) = run_checked_in(alone, &[REFUSED_ACCOUNT, approve]);
+        let cfg = twice_tried_checkin_cfg(alone);
+        let (rs, driver, _) =
+            run_checked_in(&cfg, &[REFUSED_ACCOUNT, approve], [Some("sweep.rs"), None]);
         assert_eq!(
             rs.units["checkin"].status,
             ledger::Status::Integrated,
