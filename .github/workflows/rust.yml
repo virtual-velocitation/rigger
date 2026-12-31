@@ -16,6 +16,7 @@ on:
       - "build.rs"
       - "Cargo.toml"
       - "Cargo.lock"
+      - "rust-toolchain.toml"
       - ".cargo/**"
       - "go-gitsemver.yml"
       - ".rigger/gates/**"
@@ -28,6 +29,7 @@ on:
       - "build.rs"
       - "Cargo.toml"
       - "Cargo.lock"
+      - "rust-toolchain.toml"
       - ".cargo/**"
       - "go-gitsemver.yml"
       - ".rigger/gates/**"
@@ -70,7 +72,7 @@ jobs:
   # is itself a package. The per-unit gates in .rigger/workflow.yml name the workspace for the
   # same reason, so CI runs the battery a unit runs.
   #
-  # The stable toolchain here can be newer than a workstation's, so its new lints show up here.
+  # Every job builds with the toolchain rust-toolchain.toml pins, as a workstation's gates do.
   lint:
     runs-on: ubuntu-latest
     env:
@@ -78,14 +80,8 @@ jobs:
       CARGO_PROFILE_DEV_DEBUG: line-tables-only
     steps:
       - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
-        with:
-          components: clippy, rustfmt
-          # Spec 93 criterion 3: build.rs nested-cross-compiles crates/console-core for
-          # wasm32-unknown-unknown whenever a cargo invocation compiles crates/rigger-dash/src/dash.rs -
-          # the clippy step in this job does - so the target must be
-          # present before it runs. A workflow-level install, never a per-unit one.
-          targets: wasm32-unknown-unknown
+      - name: the toolchain rust-toolchain.toml pins
+        run: rustup toolchain install --no-self-update
       - uses: Swatinem/rust-cache@v2
       - name: fmt
         run: cargo fmt --all --check
@@ -108,14 +104,8 @@ jobs:
           # walks to the nearest reachable tag), so a shallow, tagless checkout would
           # derive garbage; full history keeps the derivation identical to a workstation.
           fetch-depth: 0
-      - uses: dtolnay/rust-toolchain@stable
-        with:
-          components: clippy, rustfmt
-          # Spec 93 criterion 3: build.rs nested-cross-compiles crates/console-core for
-          # wasm32-unknown-unknown whenever a cargo invocation compiles crates/rigger-dash/src/dash.rs -
-          # the default lane in this job does - so the target must be
-          # present before it runs. A workflow-level install, never a per-unit one.
-          targets: wasm32-unknown-unknown
+      - name: the toolchain rust-toolchain.toml pins
+        run: rustup toolchain install --no-self-update
       # The version-derivation periphery tests assert this binary's embedded version is
       # genuinely derived (not +unversioned), which requires go-gitsemver on PATH when the
       # test binary is BUILT (spec 74: derivation is delegated, go-gitsemver.yml is the
@@ -153,9 +143,8 @@ jobs:
           # walks to the nearest reachable tag), so a shallow, tagless checkout would
           # derive garbage; full history keeps the derivation identical to a workstation.
           fetch-depth: 0
-      - uses: dtolnay/rust-toolchain@stable
-        with:
-          components: clippy, rustfmt
+      - name: the toolchain rust-toolchain.toml pins
+        run: rustup toolchain install --no-self-update
       # The version-derivation periphery tests assert this binary's embedded version is
       # genuinely derived (not +unversioned), which requires go-gitsemver on PATH when the
       # test binary is BUILT (spec 74: derivation is delegated, go-gitsemver.yml is the
@@ -194,9 +183,8 @@ jobs:
       CARGO_PROFILE_DEV_DEBUG: line-tables-only
     steps:
       - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
-        with:
-          components: clippy
+      - name: the toolchain rust-toolchain.toml pins
+        run: rustup toolchain install --no-self-update
       - uses: Swatinem/rust-cache@v2
       # One crate on its lightest features: nothing here builds the root package or its wasm32
       # cross-compile.
@@ -238,11 +226,8 @@ jobs:
           # Full history, as `test` checks out: the build script's provenance (`git describe`)
           # names the nearest reachable tag, which a shallow checkout lacks.
           fetch-depth: 0
-      - uses: dtolnay/rust-toolchain@stable
-        with:
-          # Spec 93 criterion 3: `cargo check` runs crates/rigger-dash's build script, which
-          # cross-compiles crates/console-core for this target.
-          targets: wasm32-unknown-unknown
+      - name: the toolchain rust-toolchain.toml pins
+        run: rustup toolchain install --no-self-update
       # The process crate's tests are built once, then run in steps that together run each test
       # once: the reap module's in seven, by the path a process is ended through, then the other
       # modules whose tests start and signal processes, then every other test. Each group's last
