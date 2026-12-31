@@ -409,11 +409,7 @@ rigger::test_cases! {
         both_list(
             "stages:\n  build:\n    agnet: worker\n",
             "stages.build.agnet",
-            &[
-                "agent", "agents", "needs", "strategy", "partition", "gates", "adversary",
-                "adjudicator", "review", "autonomy", "produces", "coverage", "on_pass",
-                "speculation_width", "max_retries",
-            ],
+            &quoted(common::fixtures::STAGE_KEYS_LISTED),
         );
 
     rigger_validate_names_every_key_of_a_list_entry:

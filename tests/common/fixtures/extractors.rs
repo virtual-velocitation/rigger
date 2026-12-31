@@ -3,7 +3,7 @@
 //! malformed one with its exact refusal. One table, read by the domain check's test, by
 //! `Config::validate`'s, by the code store's read of the declared map and by the binary's
 //! periphery suite. Beside them, what the parser's refusal of a key no workflow takes lists,
-//! which the same tests pin.
+//! at the document's root and in a stage, which the tests of an unknown key pin.
 
 /// The `extractors:` mappings the check accepts: none, one, a name of each character class at
 /// each end of its range, a name mixing them with two extensions and a run holding a space, and
@@ -120,3 +120,8 @@ pub fn workflow_declaring_extractors(mapping: &str) -> String {
 /// What the refusal of an unknown key at the workflow document's root lists after `unknown key`.
 pub const ROOT_KEYS_LISTED: &str = ", expected one of `name`, `defaults`, `store`, `dash`, \
      `build`, `gates`, `stages`, `regenerate`, `extractors`";
+
+/// What the refusal of an unknown key in a workflow's stage lists after `unknown key`.
+pub const STAGE_KEYS_LISTED: &str = ", expected one of `agent`, `agents`, `needs`, `strategy`, \
+     `partition`, `gates`, `adversary`, `adjudicator`, `review`, `autonomy`, `produces`, \
+     `coverage`, `on_pass`, `speculation_width`, `max_retries`";

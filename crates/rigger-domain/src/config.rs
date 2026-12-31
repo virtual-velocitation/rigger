@@ -2529,17 +2529,14 @@ mod tests {
     /// unknown key, and a stage without it loads with no choice.
     #[test]
     fn a_workflow_stage_that_authors_run_at_is_refused_as_an_unknown_key() {
+        use crate::extractors_fixtures::STAGE_KEYS_LISTED;
         for (stage, choices) in [
             ("{ agent: worker }", Ok(RunAtMap::default())),
             (
                 "{ agent: worker, run_at: { worker: { effort: high } } }",
-                Err(
-                    "stages.s.run_at: unknown key, expected one of `agent`, `agents`, `needs`, \
-                     `strategy`, `partition`, `gates`, `adversary`, `adjudicator`, `review`, \
-                     `autonomy`, `produces`, `coverage`, `on_pass`, `speculation_width`, \
-                     `max_retries` at line 2 column 23"
-                        .to_string(),
-                ),
+                Err(format!(
+                    "stages.s.run_at: unknown key{STAGE_KEYS_LISTED} at line 2 column 23"
+                )),
             ),
         ] {
             let parsed =

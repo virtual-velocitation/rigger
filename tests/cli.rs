@@ -34171,6 +34171,29 @@ rigger::test_cases! {
             },
             true,
         );
+    /// So is one in a linked worktree that lies outside the main checkout.
+    setup_in_a_linked_worktree_takes_its_block_out_of_the_worktrees_own_hooks_path:
+        assert_setup_takes_the_block_back(
+            |root, beside| {
+                name_the_hooks_path(root, Path::new(".githooks"));
+                let linked = linked_worktree_in(root, beside);
+                (linked.clone(), linked.join(".githooks"))
+            },
+            true,
+        );
+    /// A repository's own directory is in it, wherever the checkout names it.
+    setup_takes_its_block_out_of_the_hooks_of_a_git_directory_kept_apart:
+        assert_setup_takes_the_block_back(
+            |root, beside| {
+                let apart = beside.join("apart.git");
+                git_ok(
+                    root,
+                    &["init", "-q", "--separate-git-dir", apart.to_str().unwrap()],
+                );
+                (root.to_path_buf(), apart.join("hooks"))
+            },
+            true,
+        );
     /// A hooks directory outside the repository may serve other projects.
     setup_leaves_a_hooks_path_outside_the_repository:
         assert_setup_takes_the_block_back(
@@ -34280,7 +34303,7 @@ fn setup_takes_back_the_hook_it_installed_once_no_document_is_tracked() {
 
         git_ok(root, &["rm", "-q", "--cached", "--", SKILL_REL]);
         assert!(root.join(SKILL_REL).exists(), "the document stays on disk");
-        setup_with_the_hook(root);
+        assert_ne!(setup_with_no_cargo(root), "", "setup says what it took out");
         assert_eq!(
             stamped(&hook).map(|(bytes, _)| bytes),
             own.map(escaped),
