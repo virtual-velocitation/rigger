@@ -17,19 +17,9 @@ use crate::common;
 use common::cli::{
     hold_step_lock, read_run_events, refusal_line, rigger_db, rigger_file, run_rigger_envs,
 };
-use common::episodes::{moved, seed_episodes, Episodes};
+use common::episodes::{masked, moved, seed_episodes, Episodes, LIVE, PRUNE};
 use rigger::retention::EPISODE_ARCHIVE;
 use rigger::run::TYPE_RUN_STARTED;
-
-/// The prune's own line with every digit run masked as `#` ([`masked`]).
-const PRUNE: &str = "reset --runs: pruned # dead-run node(s) and reclaimed # superseded edge(s) \
-                     from the context graph, then compacted the graph file (reclaimed # byte(s) \
-                     on disk) - every lesson, each clone's newest run, and every live edge are \
-                     preserved. Besides the episode move, which prints its own lines, this prune deletes no \
-                     event from the log. The one other thing `rigger reset` writes there is the \
-                     one-time identity migration it runs first: on a store still under the \
-                     legacy basename namespace that renames its streams and records one \
-                     DecisionMade, and it prints its own line when it does";
 
 /// The moved line, masked ([`moved`] gives it whole).
 const MOVED: &str =
@@ -43,10 +33,6 @@ const NOTHING_TO_RECLAIM: &str = "reset --runs: the log file holds no reclaimabl
                                   it was left as it stands rather than rewritten to reclaim \
                                   nothing";
 
-/// The live line, naming the held step lock.
-const LIVE: &str = "reset --runs: moved no episode row, since a run is live: a `rigger run` is \
-                    running right now (it holds .rigger/step.lock)";
-
 /// The line a move that could not open the archive at `archive` ends stderr with: the store's own
 /// error for that path between the stopped line's words.
 fn stopped_line(archive: &std::path::Path) -> String {
@@ -58,19 +44,6 @@ fn stopped_line(archive: &std::path::Path) -> String {
          .rigger/episodes.db or in both, and rerunning the reset once the fault named above is \
          cleared completes the move"
     ))
-}
-
-/// `line` with every run of ASCII digits replaced by one `#`.
-fn masked(line: &str) -> String {
-    let mut out = String::new();
-    for c in line.chars() {
-        if !c.is_ascii_digit() {
-            out.push(c);
-        } else if !out.ends_with('#') {
-            out.push('#');
-        }
-    }
-    out
 }
 
 /// One row of the run stream as the comparison reads it.

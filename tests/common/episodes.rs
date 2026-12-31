@@ -3,14 +3,18 @@
 //! earlier runs and the current run, each with episodic and kept rows; whose registry is empty;
 //! whose earlier episodic payloads each exceed a sqlite page, so moving them frees overflow pages
 //! a reclamation can measure; and whose `.rigger/progress.db` holds the current run's
-//! `progress/<run id>` stream. Beside it, the line the move prints ([`moved`]), which every suite
-//! reading a move's report compares against.
+//! `progress/<run id>` stream. Beside it, the lines a reset prints ([`moved`], [`LIVE`], [`PRUNE`]),
+//! which every suite reading its report compares against, and the two ways an archive that is not the
+//! log's comes to stand beside it (spec 315): [`seed_a_new_log_beside_an_old_archive`] and
+//! [`seed_a_log_put_back_after_a_move`].
 
 use super::cli::{
-    real_result_body, rigger_file, run_rigger_envs, scoped_run_stream, seed_a_supervisor_beat,
-    seed_run_events, temp_project,
+    another_project_records, real_result_body, rigger_db, rigger_file, run_rigger_envs,
+    scoped_run_stream, seed_a_supervisor_beat, seed_run_events, temp_project,
 };
 use rigger::contextgraph::TYPE_DECISION_MADE;
+use rigger::eventstore::sqlite::Store;
+use rigger::retention::EPISODE_ARCHIVE;
 use rigger::run::TYPE_RUN_STARTED;
 use rigger::spawn::{TYPE_SPAWN_REQUESTED, TYPE_SPAWN_RESULT};
 use std::path::{Path, PathBuf};
@@ -51,6 +55,51 @@ impl Episodes {
         )]
     }
 
+    /// Put the log file `log` at [`Episodes::events_db`] in place of the one there, its write-ahead
+    /// log and shared memory with it; `None` puts a new log there, which has handed out no position.
+    fn replace_the_log(&self, log: Option<&Path>) {
+        for side in ["", "-wal", "-shm"] {
+            let _ = std::fs::remove_file(format!("{}{side}", self.events_db.display()));
+        }
+        match log {
+            Some(log) => drop(std::fs::copy(log, &self.events_db).expect("put the log back")),
+            None => drop(Store::open(self.events_db.to_str().unwrap()).expect("a new log")),
+        }
+    }
+
+    /// Record rows of another project's stream in the log, one at a time, until its newest position
+    /// is past `position`.
+    pub fn another_stream_grows_past(&self, position: u64) {
+        let head = || {
+            rigger_db(self.root(), "events.db").query_row(
+                "SELECT COALESCE(MAX(position), 0) FROM events",
+                [],
+                |r| r.get::<_, i64>(0),
+            )
+        };
+        while head().unwrap() as u64 <= position {
+            another_project_records(self.root(), &[(TYPE_DECISION_MADE, decision("d-another"))]);
+        }
+    }
+
+    /// The archive's newest position.
+    pub fn archive_newest(&self) -> u64 {
+        rigger_db(self.root(), EPISODE_ARCHIVE)
+            .query_row("SELECT MAX(position) FROM events", [], |r| {
+                r.get::<_, i64>(0)
+            })
+            .expect("the archive holds a row") as u64
+    }
+
+    /// [`Episodes::reset`], which moves the ended runs' episodes and succeeds.
+    fn reset_moves(&self) {
+        let (out, err, ok) = self.reset();
+        assert!(
+            ok && rigger_file(self.root(), EPISODE_ARCHIVE).is_file(),
+            "the reset moves the episodes; stderr: {err}\n{out}"
+        );
+    }
+
     /// `rigger reset --runs` over the project under [`Episodes::envs`]: (stdout, stderr, success).
     pub fn reset(&self) -> (String, String, bool) {
         run_rigger_envs(self.root(), &["reset", "--runs"], &self.envs())
@@ -62,6 +111,34 @@ pub fn moved(moved: usize, due: usize) -> String {
     format!(
         "reset --runs: moved {moved} of {due} episode row(s) of ended runs to .rigger/episodes.db"
     )
+}
+
+/// The prune's own line with every digit run masked as `#` ([`masked`]).
+pub const PRUNE: &str = "reset --runs: pruned # dead-run node(s) and reclaimed # superseded edge(s) \
+                     from the context graph, then compacted the graph file (reclaimed # byte(s) \
+                     on disk) - every lesson, each clone's newest run, and every live edge are \
+                     preserved. Besides the episode move, which prints its own lines, this prune deletes no \
+                     event from the log. The one other thing `rigger reset` writes there is the \
+                     one-time identity migration it runs first: on a store still under the \
+                     legacy basename namespace that renames its streams and records one \
+                     DecisionMade, and it prints its own line when it does";
+
+/// The live line, naming the held step lock.
+pub const LIVE: &str =
+    "reset --runs: moved no episode row, since a run is live: a `rigger run` is \
+                    running right now (it holds .rigger/step.lock)";
+
+/// `line` with every run of ASCII digits replaced by one `#`.
+pub fn masked(line: &str) -> String {
+    let mut out = String::new();
+    for c in line.chars() {
+        if !c.is_ascii_digit() {
+            out.push(c);
+        } else if !out.ends_with('#') {
+            out.push('#');
+        }
+    }
+    out
 }
 
 /// A spawn's request whose prompt is `prompt_bytes` long.
@@ -132,4 +209,40 @@ pub fn seed_episodes() -> Episodes {
         current_run: CURRENT_RUN.to_string(),
         project,
     }
+}
+
+/// [`seed_episodes`]'s project after a reset moved its ended runs' episodes and its log was deleted
+/// with the archive left behind: a new log, which has handed out no position, beside an archive whose
+/// newest row is past it.
+pub fn seed_a_new_log_beside_an_old_archive() -> Episodes {
+    let seeded = seed_episodes();
+    seeded.reset_moves();
+    seeded.replace_the_log(None);
+    seeded
+}
+
+/// The run [`seed_a_log_put_back_after_a_move`] records after its copy.
+const RUN_AFTER_THE_COPY: &str = "r4";
+
+/// [`seed_episodes`]'s project with its log copied, then a run recorded, ended by another's start and
+/// moved to the archive with the runs before it, and the copy put back: the log holds the earlier
+/// runs' episodes the archive holds too, and none of the later run's.
+pub fn seed_a_log_put_back_after_a_move() -> Episodes {
+    let seeded = seed_episodes();
+    let copies = tempfile::tempdir().expect("a directory for the copy");
+    let copy = copies.path().join("events.db");
+    std::fs::copy(&seeded.events_db, &copy).expect("copy the log");
+    let request = spawn_requested(&format!("{RUN_AFTER_THE_COPY}/a#0"), 10);
+    let (started, ending) = (run_started(RUN_AFTER_THE_COPY), run_started("r5"));
+    seed_run_events(
+        seeded.root(),
+        &[
+            (TYPE_RUN_STARTED, &started),
+            (TYPE_SPAWN_REQUESTED, &request),
+            (TYPE_RUN_STARTED, &ending),
+        ],
+    );
+    seeded.reset_moves();
+    seeded.replace_the_log(Some(&copy));
+    seeded
 }

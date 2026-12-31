@@ -1,6 +1,6 @@
 //! Episode archive fixtures (spec 143): the run stream rows the move is seeded with, how they are
 //! seeded, the bytes of a store file that is no database, and what the archive's readers answer
-//! for an archive holding them.
+//! for an archive holding them, or for one that is not the log's.
 
 use rigger::contextgraph::{TYPE_DECISION_MADE, TYPE_GATE_VERDICT};
 use rigger::eventstore::namespace::Namespaced;
@@ -65,5 +65,14 @@ pub fn unreadable_archive(archive: impl std::fmt::Display, sqlite: &str) -> Stri
     format!(
         "the episode archive {archive} could not be read: event store: {sqlite}; move it aside \
          with its -wal and -shm to read the log alone"
+    )
+}
+
+/// What rigger says of the episode archive at `archive` where the log beside it did not write it: the
+/// file named, and how to read the log alone.
+pub fn archive_not_the_logs(archive: impl std::fmt::Display) -> String {
+    format!(
+        "the episode archive {archive} is not this log's: it holds a row this log never recorded; \
+         move it aside with its -wal and -shm to read the log alone"
     )
 }
