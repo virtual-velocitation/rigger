@@ -719,8 +719,9 @@ fn dash_read_decisions(
 
 /// Every run of this project, whichever clone's, for the console's list (spec 212): the records the list folds, by
 /// type, from the log at `events_db` under `identity` and from the episode archive beside it, whose
-/// state the list says. An archive that cannot be read leaves the list what the log holds. An
-/// absent log is no runs, and no file is created ([`with_project_store`]).
+/// state the list says. An archive that cannot be read, or is not that log's, leaves the list what the
+/// log holds. An absent log is no runs, whatever archive stands there, and no file is created
+/// ([`with_project_store`]).
 fn dash_read_runs(
     events_db: &str,
     identity: &str,

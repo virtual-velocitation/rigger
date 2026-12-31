@@ -437,6 +437,7 @@ const ALLOW_LIST: &[Allowed] = &[
             "{verb}: unexpected second positional argument {arg:?}",
             "the episode archive {} could not be read: {e}; {ARCHIVE_ASID",
             "move it aside with its -wal and -shm to read the log alone",
+            "the episode archive {} could not be checked against this log",
             "the episode archive {} is not this log's: it holds a row thi",
             "run: --adopt names the run to adopt, --fresh begins a new on",
             "run: {AT_LOGIN_FLAG} expects a project root",

@@ -2825,7 +2825,8 @@ fn read_project_stream(
 
 /// The run stream's read `live` from the log at `db`, merged with the whole of what `rigger reset
 /// --runs` moved to the episode archive beside it ([`joined_with_archive`]). An empty `live` comes
-/// back unchanged with no archive opened; an archive that cannot be read fails the read.
+/// back unchanged with no archive opened; an archive that cannot be read, or is not that log's, fails
+/// the read.
 fn with_archived_episodes(
     db: &str,
     selection: &StoreSelection,
@@ -2861,10 +2862,12 @@ fn archive_of(db: &str) -> Option<PathBuf> {
 /// `live` comes back unchanged with [`Archive::Read`] when `selection` is not the embedded sqlite
 /// store, whose log alone has episodes moved; with [`Archive::Absent`] when no archive file stands
 /// there ([`archive_of`]); and with
-/// [`Archive::Unreadable`], naming the file and how to read the log alone, when the archive cannot
-/// be looked at, opened or read. The read creates no archive and appends to it nothing; opening an
-/// archive file that holds no events table (a move stopped before its schema committed leaves an
-/// empty one) writes that table and its indexes into it. `read` is handed no [`Namespaced`] view:
+/// [`Archive::Unreadable`], naming the file and how to read the log alone, when the archive is not
+/// this log's ([`is_the_logs_archive`], spec 315), which is judged first and leaves its file as it was,
+/// when it cannot be looked at, opened or read, and when it cannot be checked against the log. The read
+/// creates no archive and appends to it nothing; opening an archive file that holds no events table (a
+/// move stopped before its schema committed leaves an empty one) writes that table and its indexes
+/// into it. `read` is handed no [`Namespaced`] view:
 /// the archive's rows carry the bare stream name, as the log's rows do once a namespaced read
 /// strips them.
 fn joined_with_archive(
@@ -2879,16 +2882,27 @@ fn joined_with_archive(
     let Some(archive) = archive_of(db) else {
         return (live, Archive::Absent);
     };
-    match open_sqlite_store(&archive.to_string_lossy()).and_then(|store| Ok(read(&store)?)) {
-        Ok(archived) => (
-            runscope::read::merged_by_position(live, archived),
-            Archive::Read,
-        ),
-        Err(e) => {
-            let reason = unreadable_archive(&archive, &*e);
-            (live, Archive::Unreadable { reason })
-        }
+    let path = archive.to_string_lossy();
+    // Judged before the open, which writes to the file.
+    let judged = is_the_logs_archive(db, &path);
+    if let Ok(false) = judged {
+        let reason = archive_not_this_logs(&archive);
+        return (live, Archive::Unreadable { reason });
     }
+    // Where the archive is why the pair was not judged, this open or read fails too and says so.
+    let read = open_sqlite_store(&path).and_then(|store| Ok(read(&store)?));
+    let reason = match (read, judged) {
+        (Ok(archived), Ok(_)) => {
+            let joined = runscope::read::merged_by_position(live, archived);
+            return (joined, Archive::Read);
+        }
+        (Err(e), _) => unreadable_archive(&archive, &*e),
+        (Ok(_), Err(e)) => format!(
+            "the episode archive {} could not be checked against this log: {e}; {ARCHIVE_ASIDE}",
+            archive.display()
+        ),
+    };
+    (live, Archive::Unreadable { reason })
 }
 
 /// What rigger says of an episode archive it could not look at, open or read for `e`.
@@ -2909,13 +2923,18 @@ fn archive_kept_out(db: &str) -> Option<String> {
     let archive = archive_of(db)?;
     match is_the_logs_archive(db, &archive.to_string_lossy()) {
         Ok(true) => None,
-        Ok(false) => Some(format!(
-            "the episode archive {} is not this log's: it holds a row this log never recorded; \
-             {ARCHIVE_ASIDE}",
-            archive.display()
-        )),
+        Ok(false) => Some(archive_not_this_logs(&archive)),
         Err(e) => Some(unreadable_archive(&archive, &e)),
     }
+}
+
+/// What rigger says of an episode archive the log beside it did not write.
+fn archive_not_this_logs(archive: &Path) -> String {
+    format!(
+        "the episode archive {} is not this log's: it holds a row this log never recorded; \
+         {ARCHIVE_ASIDE}",
+        archive.display()
+    )
 }
 
 /// `read` over `project`'s namespaced view of the store `sel` resolves at `path` - `None` when
