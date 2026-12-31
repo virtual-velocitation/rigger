@@ -751,7 +751,8 @@ fn release_ready_lines(
 /// manual `rigger-watch-a-run` look would, without polling anything by hand. Each poll also
 /// reads CI ([`run_tip_ci`]) for the tip of the branch [`run_branch_at`] answers for the run the
 /// poll read; when `gh` cannot read it, why is printed on stderr once per distinct reason
-/// ([`unread_ci_note`]), never as an anomaly.
+/// ([`unread_ci_note`]), never as an anomaly. In a repository with no remote there is no CI to
+/// read: `gh` is not run and nothing is said of CI.
 ///
 /// Each poll also looks for the work of every done run not yet found on its base, whichever clone's, and
 /// records the landing of each whose whole work is there (spec 218, [`Landings::record_found`]). That is

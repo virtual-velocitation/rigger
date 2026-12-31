@@ -4244,12 +4244,17 @@ fn watch_poll(
 /// What CI says about the tip of `run_branch` in `repo`: GitHub's check runs for that commit, read
 /// with `gh api` (which resolves `{owner}/{repo}` from the checkout's remote), so the reading
 /// holds wherever the tip was pushed. No `run_branch` reads as [`watch::CiProbe::NoRunTip`], and a
-/// tip the remote does not have as [`watch::CiProbe::Unpushed`]; `gh` missing, not logged in or
-/// failing otherwise reads as [`watch::CiProbe::Unknown`] with its reason.
+/// tip the remote does not have as [`watch::CiProbe::Unpushed`], as does any tip in a repository
+/// with no remote, where `gh` is not run; `gh` missing, not logged in or failing otherwise reads
+/// as [`watch::CiProbe::Unknown`] with its reason.
 fn run_tip_ci(repo: &str, run_branch: &str) -> watch::CiProbe {
     let Ok(sha) = rigger::worktree::branch_tip(repo, run_branch) else {
         return watch::CiProbe::NoRunTip;
     };
+    // A git that cannot answer goes on to `gh`, whose reason is then said.
+    if matches!(rigger::worktree::has_remote(repo), Ok(false)) {
+        return watch::CiProbe::Unpushed;
+    }
     let read = subprocess::command_in("gh", repo)
         .arg("api")
         .arg(format!(
@@ -14973,8 +14978,9 @@ mod tests {
     }
 
     /// The run tip's CI reading starts from the branch it is handed: a checkout without that
-    /// branch has no tip to read CI for, and a tip whose CI `gh` cannot read (here the checkout
-    /// has no GitHub remote at all) reads as unknown with a reason - never as pending or green.
+    /// branch has no tip to read CI for, a tip in a repository with no remote reads as unpushed,
+    /// and a tip whose CI `gh` cannot read (here the checkout's remote is no GitHub one) reads as
+    /// unknown with a reason - never as pending or green.
     /// `item-x` is read after `rigger-run` exists, so a reading of the run branch by name fails.
     /// In a repository holding the current run's item and no `rigger-run`, the branch
     /// [`run_branch_at`] answers is read, where [`RUN_BRANCH`] has no tip.
@@ -14989,6 +14995,16 @@ mod tests {
                 "{run_branch}: no such branch yet"
             );
             crate::test_support::git_ok(dir.path(), &["branch", run_branch]);
+        }
+        for run_branch in [RUN_BRANCH, "item-x"] {
+            assert_eq!(
+                run_tip_ci(repo, run_branch),
+                watch::CiProbe::Unpushed,
+                "{run_branch}: no remote"
+            );
+        }
+        crate::test_support::git_ok(dir.path(), &["remote", "add", "origin", "."]);
+        for run_branch in [RUN_BRANCH, "item-x"] {
             assert!(
                 matches!(run_tip_ci(repo, run_branch), watch::CiProbe::Unknown(reason) if !reason.is_empty()),
                 "{run_branch}: a CI gh cannot read is unknown, with its reason"
@@ -14998,6 +15014,7 @@ mod tests {
         let dir = crate::test_support::temp_git_project_with_commit();
         let repo = dir.path().to_str().unwrap();
         crate::test_support::git_ok(dir.path(), &["branch", "rigger/item/x"]);
+        crate::test_support::git_ok(dir.path(), &["remote", "add", "origin", "."]);
         let events = [crate::test_support::run_started_with_spec("specs/x.md")];
         let ci = run_tip_ci(repo, &run_branch_at(Some(repo), &events));
         assert!(
