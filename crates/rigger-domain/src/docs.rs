@@ -1173,9 +1173,10 @@ const EPISODE_MOVE_COST: &str = "The move needs about twice the moved rows' size
      `events.db` that `--derived` runs, at the cost in memory and disk the using-rigger skill \
      names under WHAT IT COSTS TO RUN.";
 
-/// What `rigger reset --runs` does with a spec's item (spec 163) and with an item-tree directory
-/// no item names (spec 169), and that of what it does another clone's driver holds back the episode
-/// move alone (spec 224): what both skills say after that move's cost.
+/// What `rigger reset --runs` does with a spec's item (spec 163), with an item-tree directory
+/// no item names (spec 169) and with a leftover review tree (spec 312), and that of what it does
+/// another clone's driver holds back the episode move alone (spec 224): what both skills say after
+/// that move's cost.
 const ITEM_REAP: &str = "With no driver of this clone alive, `rigger reset --runs` also deletes \
      an item whose last run is done and landed, with its clean, unheld tree and any file git \
      ignores in it, and names each item it keeps and why. The run has landed where git shows the \
@@ -1184,6 +1185,11 @@ const ITEM_REAP: &str = "With no driver of this clone alive, `rigger reset --run
      directory under the scratch root that no item names, removing one at which git lists no tree \
      of this repository and that holds no `.git`, no file and no process, and naming each other \
      with what this repository's git reports there, leaving it for the operator. \
+     It also removes every review tree a stopped review left under the scratch root, with its \
+     `rigger/review/` branch, whether or not that branch carries a commit, and deletes each such \
+     branch no tree has checked out, naming the files that differ in each; one git marks locked \
+     or a process holds stays, named with the reason. The start of `rigger run` removes the same \
+     trees and ends what still runs in one. \
      Another clone's driver on a shared local record holds back the episode move alone, and the \
      reset names that clone.";
 

@@ -667,6 +667,11 @@ pub fn short_run_id(run_id: &str) -> String {
 /// name, and the orphan sweep where the directory is a `rigger-wt-` tree's.
 pub const ITEM_BRANCHES: &str = "rigger/item/";
 
+/// The branch-name prefix of a review tree's throwaway branch (`rigger/review/<stage>-<attempt>`),
+/// checked out in a directory named [`crate::spawn::REVIEW_TREE_PREFIX`] and the same
+/// `<stage>-<attempt>`.
+pub const REVIEW_BRANCHES: &str = "rigger/review/";
+
 /// A spec file path's stem, sanitized to git-ref-safe characters (spec 82, criterion 1): e.g.
 /// `specs/80-criteria-survive-extraction.md` -> `80-criteria-survive-extraction`. Any
 /// character outside `[A-Za-z0-9._-]` becomes a single `-` (consecutive replacements

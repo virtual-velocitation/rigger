@@ -440,7 +440,11 @@ item names, removing one at which git lists no tree of\n                        
 this repository and that holds no `.git`, no file and\n                              \
 no process, and naming each other with what this\n                              \
 repository's git reports there, leaving it for the\n                              \
-operator.\n                              \
+operator. It also removes each review tree a stopped\n                              \
+review left under the scratch root, with its\n                              \
+`rigger/review/` branch, and each such branch no tree\n                              \
+has checked out, naming the files that differ; one git\n                              \
+marks locked or a process holds stays, named.\n                              \
 It removes a stale graph.db.pruned,\n                              \
 the pruned copy a rebuild's stopped swap\n                              \
 left, unless another `rigger setup` or `rigger reset` holds graph.db.lock\n  \

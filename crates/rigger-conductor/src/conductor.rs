@@ -70,7 +70,7 @@ use rigger_domain::agent::{
     in_producer_output, HostModel, EMIT_REFUSED_MARKER, INTERRUPTED_MARKER, PARKED_MARKER,
 };
 use rigger_domain::gate_channel::{GateChannel, GateReply, GateRequest, GATE_SOCKET_ENV};
-use rigger_domain::prompt_surface::{debug_escaped, fill};
+use rigger_domain::prompt_surface::{debug_escaped, escaped_list, fill};
 use rigger_domain::reply::{within_budget, Budget};
 use rigger_domain::run_at::{RunAt, RunAtMap};
 #[cfg(test)]
@@ -9688,16 +9688,6 @@ fn red_gates_block(events: &[Event], st: &Stage) -> String {
     format!("{RED_GATES_HEADER}{rows}{RED_GATES_CLOSING}")
 }
 
-/// `items` joined by `, `, each escaped ([`debug_escaped`]), so a newline in one cannot end
-/// the line that lists them.
-fn escaped_list(items: &[String]) -> String {
-    items
-        .iter()
-        .map(|item| debug_escaped(item))
-        .collect::<Vec<_>>()
-        .join(", ")
-}
-
 /// A LATER REVIEW ROUND: an earlier round judged the unit at `base` and sent it back, its
 /// worktree has since changed `delta` ([`RunCtx::round_delta`]), and `required` is the
 /// REQUIRED list that round left open - the one this attempt's implementer was handed. A
@@ -12007,9 +11997,14 @@ fn quarantined_branch(
 /// isolated re-planner, and never survives its own stage, so its dir and branch derive
 /// DETERMINISTICALLY from the owning id and attempt (no per-process uuid) - a resumed step
 /// recomputes the same pair and reclaims it instead of leaking a fresh worktree each process.
-/// The kind's tag names both.
+/// The kind's two prefixes open their names.
 #[derive(Clone, Copy)]
-struct Throwaway(&'static str);
+struct Throwaway {
+    /// What its directory's name starts with.
+    tree: &'static str,
+    /// What its branch's name starts with.
+    branches: &'static str,
+}
 
 impl Throwaway {
     /// The worktree a STANDALONE review stage's reviewers (spec 06), or the plan-critique gate's
@@ -12018,9 +12013,13 @@ impl Throwaway {
     /// [`RunCtx::review_only_worktree`] discards any leftover and recreates it off the current
     /// HEAD (never adopting a stale checkout); [`RunCtx::run_fan_out_stage`] and
     /// [`RunCtx::run_plan_critique_gate`] remove both the dir and its branch when the stage or
-    /// gate ends. Its branch is NOT a unit's durable `rigger/u/*` checkpoint, so it must never
-    /// collide with, or survive as, a unit branch.
-    const REVIEW: Throwaway = Throwaway("review");
+    /// gate ends; what a stopped or parked one leaves, [`worktree::remove_review_trees`] removes.
+    /// Its branch is NOT a unit's durable `rigger/u/*` checkpoint, so it must never collide with,
+    /// or survive as, a unit branch.
+    const REVIEW: Throwaway = Throwaway {
+        tree: spawn::REVIEW_TREE_PREFIX,
+        branches: ledger::REVIEW_BRANCHES,
+    };
 
     /// A unit's post-merge re-gate worktree (spec 12, unit 5 / spec 103, criterion 7), keyed by
     /// the unit id and the integrate attempt. The post-merge re-gate certifies the MERGED
@@ -12032,15 +12031,18 @@ impl Throwaway {
     /// landed sha via [`Worktree::create_branch_at`] (so the worktree checks out precisely the
     /// tree `UnitIntegrated` is about to certify) and removes both the instant its gate suite
     /// ends, pass or fail.
-    const POSTMERGE: Throwaway = Throwaway("postmerge");
+    const POSTMERGE: Throwaway = Throwaway {
+        tree: "rigger-postmerge-",
+        branches: "rigger/postmerge/",
+    };
 
     /// The worktree dir `<scratch-root>/rigger-<kind>-<id-slug>-<attempt>` and its branch
     /// `rigger/<kind>/<id-slug>-<attempt>`.
     fn dir_and_branch(self, scratch_root: &str, id: &str, attempt: u32) -> (String, String) {
         let slug = format!("{}-{attempt}", sanitize_for_path(id));
         (
-            format!("{scratch_root}/rigger-{}-{slug}", self.0),
-            format!("rigger/{}/{slug}", self.0),
+            format!("{scratch_root}/{}{slug}", self.tree),
+            format!("{}{slug}", self.branches),
         )
     }
 }

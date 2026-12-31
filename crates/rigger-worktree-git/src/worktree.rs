@@ -9,6 +9,10 @@ use crate::spawn::SpawnEvent;
 
 pub use rigger_domain::worktree::{Error, StepError};
 
+use rigger_domain::ledger::REVIEW_BRANCHES;
+use rigger_domain::prompt_surface::escaped_list;
+use rigger_domain::reply::normalize_ws;
+
 /// Which `git diff` range [`Worktree::diff_names`] compares `from` against `HEAD` with.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum DiffMode {
@@ -1803,10 +1807,16 @@ pub fn delete_branch_at(repo: &str, branch: &str, tip: &str) -> Result<(), Error
 /// event on this answer, and an unprovable landing must leave the unit open.
 pub fn landed_branch_tip(repo: &str, branch: &str, onto: &str) -> Option<String> {
     let tip = branch_tip(repo, branch).ok()?;
-    let moves = logged_moves(repo, &format!("refs/heads/{branch}"), &[]).ok()?;
-    let (_, created) = moves.last()?;
-    let landed = *created != tip && is_ancestor(repo, &tip, onto);
+    let created = cut_at(repo, branch).ok()??;
+    let landed = created != tip && is_ancestor(repo, &tip, onto);
     landed.then_some(tip)
+}
+
+/// The commit local branch `branch` was created at, the oldest entry of its reflog, or `None`
+/// where git kept no log of it.
+fn cut_at(repo: &str, branch: &str) -> Result<Option<String>, Error> {
+    let moves = logged_moves(repo, &format!("refs/heads/{branch}"), &[])?;
+    Ok(moves.into_iter().last().map(|(_, commit)| commit))
 }
 
 /// Whether `r` resolves to a commit in `repo` (a branch, tag, remote-tracking ref,
@@ -2125,6 +2135,12 @@ pub fn branches_under(repo: &str, prefixes: &[&str]) -> Result<Vec<(String, Stri
 /// each with its tip, sorted by name ([`branches_under`]).
 pub fn held_refs(repo: &str) -> Result<Vec<(String, String)>, Error> {
     branches_under(repo, &[KEPT_REFS, ORPHANED_REFS])
+}
+
+/// Every review branch ([`REVIEW_BRANCHES`]) of `repo`, sorted by name ([`branches_under`]). A
+/// listing git refuses is an error.
+pub fn review_branches(repo: &str) -> Result<Vec<String>, Error> {
+    branch_names_under(repo, REVIEW_BRANCHES)
 }
 
 /// Every item branch ([`ITEM_BRANCHES`](rigger_domain::ledger::ITEM_BRANCHES)) of `repo`, sorted
@@ -2504,8 +2520,8 @@ pub fn current_branch(dir: &str) -> Result<Option<String>, Error> {
 // operations) and excluded from `core`. Re-exported so this module's own ~30 call
 // sites are unaffected.
 pub use crate::spawn::{
-    unit_cache_sibling, unit_scratch_slug, unit_sibling, ITEM_TREE_PREFIX, UNIT_CACHE_PREFIX,
-    UNIT_GATE_SCRATCH_PREFIX, UNIT_REVIEW_CACHE_PREFIX, UNIT_WORKTREE_PREFIX,
+    unit_cache_sibling, unit_scratch_slug, unit_sibling, ITEM_TREE_PREFIX, REVIEW_TREE_PREFIX,
+    UNIT_CACHE_PREFIX, UNIT_GATE_SCRATCH_PREFIX, UNIT_REVIEW_CACHE_PREFIX, UNIT_WORKTREE_PREFIX,
 };
 
 /// The shared gate build cache's directory NAME directly under the scratch root (spec 77
@@ -2547,7 +2563,7 @@ pub fn shared_build_cache_guard_path(scratch_root: &str) -> String {
 pub fn review_fence_sibling(worktree_dir: &str) -> Option<String> {
     let path = std::path::Path::new(worktree_dir);
     let name = path.file_name()?.to_str()?;
-    if !name.starts_with("rigger-review-") {
+    if !name.starts_with(REVIEW_TREE_PREFIX) {
         return None;
     }
     Some(format!("{worktree_dir}{}", crate::gate::STORE_FENCE_SUFFIX))
@@ -2762,12 +2778,13 @@ pub fn spawn_fence(events: &[Event], unit: &str) -> SpawnFence {
 /// Sweep the scratch root's TERMINAL worktrees: prune stale registrations ([`prune_gone`], which
 /// keeps a tree git marks `prunable` with its dir there), then remove
 /// every registered worktree under `root` whose branch tip is already an ancestor of
-/// `run_branch` - integrated (or never-advanced review scaffolding), so the worktree
+/// `run_branch` - integrated, so the worktree
 /// serves no in-flight unit. Unmerged branches are in-flight checkpoints and are left
 /// alone, and so is an ITEM's tree, as the run branch's own is: a tree whose directory name
 /// starts with [`ITEM_TREE_PREFIX`], on any branch, and a tree on a branch under
-/// [`ITEM_BRANCHES`](rigger_domain::ledger::ITEM_BRANCHES), under any name. Returns how many
-/// worktrees were removed. This is the "the loop cleans up after itself" half of Gap 14:
+/// [`ITEM_BRANCHES`](rigger_domain::ledger::ITEM_BRANCHES), under any name. A review tree is left
+/// too, for [`remove_review_trees`], which judges each one whatever its branch carries. Returns how
+/// many worktrees were removed. This is the "the loop cleans up after itself" half of Gap 14:
 /// crashed or superseded run processes leak worktrees, and integrate-time removal alone never
 /// reclaims them.
 ///
@@ -2852,6 +2869,7 @@ pub fn sweep_terminal_logged(
     let out = git(repo, &["worktree", "list", "--porcelain"])?;
     let mut removed = 0;
     for entry in listed(&out) {
+        let review = review_branch_of(&entry).is_some();
         let Some(branch) = entry.branch else { continue };
         let d = entry.path;
         // A candidate lies strictly under the work root, compared as resolved paths: a sibling
@@ -2866,6 +2884,7 @@ pub fn sweep_terminal_logged(
             || std::path::Path::new(d)
                 .file_name()
                 .is_some_and(|name| name.to_string_lossy().starts_with(ITEM_TREE_PREFIX))
+            || review
             || owners.iter().any(|owner| live_branches.contains(*owner))
             || !is_ancestor(repo, branch, run_branch)
         {
@@ -2968,13 +2987,124 @@ pub fn sweep_terminal_logged(
     Ok(removed)
 }
 
-/// The leftover review trees of `repo` under the scratch root `root`, and their branches, gone.
+/// The branch of the review tree `entry` lists, or `None` where it is no review tree. It is one by
+/// the review branch checked out there ([`REVIEW_BRANCHES`]) or, where a session took its HEAD off
+/// that branch, by its directory's name ([`REVIEW_TREE_PREFIX`]), which names the branch.
+fn review_branch_of(entry: &Listed<'_>) -> Option<String> {
+    let on = entry.branch.filter(|on| on.starts_with(REVIEW_BRANCHES));
+    on.map(str::to_string).or_else(|| {
+        let name = std::path::Path::new(entry.path).file_name()?.to_str()?;
+        let slug = name.strip_prefix(REVIEW_TREE_PREFIX)?;
+        Some(format!("{REVIEW_BRANCHES}{slug}"))
+    })
+}
+
+/// THE LEFTOVER REVIEW TREES (spec 312): remove every review tree git lists for `repo` strictly
+/// under the scratch root `root`, a gone directory's registration included, with its branch
+/// ([`Worktree::discard_logged`], which ends what runs in the tree first), whether or not the branch
+/// carries a commit, then delete each review branch ([`REVIEW_BRANCHES`]) no tree has checked out.
+/// For a caller that knows no review is in flight, since every step that needs a review tree creates
+/// it again. A tree git marks `locked` stays with its branch, and so does one `keep` answers a
+/// reason for, handed its path; a branch checked out anywhere else, the repository's own checkout
+/// included, stays too.
+///
+/// Best-effort, each outcome one line for `say`: a removal names the tree, its branch, the commit
+/// the branch was at and the files that differ ([`review_files`]); what stays, or what git or the
+/// filesystem refused to remove, is named with the reason, and the next one is judged. A list git
+/// refuses is the one line, and nothing is judged.
 pub fn remove_review_trees(
-    _repo: &str,
-    _root: &str,
-    _keep: &dyn Fn(&str) -> Option<String>,
-    _say: &mut dyn FnMut(&str),
+    repo: &str,
+    root: &str,
+    keep: &dyn Fn(&str) -> Option<String>,
+    say: &mut dyn FnMut(&str),
 ) {
+    let words = |e: Error| normalize_ws(&e.0);
+    let read = git(repo, &["worktree", "list", "--porcelain"])
+        .and_then(|trees| Ok((trees, branches_under(repo, &[REVIEW_BRANCHES])?)));
+    let (trees, branches) = match read {
+        Ok(read) => read,
+        Err(e) => return say(&format!("judged no review tree: {}", words(e))),
+    };
+    let mut alone: std::collections::BTreeMap<String, String> = branches.into_iter().collect();
+    // Git lists the repository's own checkout first, and that is never a leftover.
+    for entry in listed(&trees).skip(1) {
+        let Some(branch) = review_branch_of(&entry) else {
+            continue;
+        };
+        let dir = entry.path;
+        if crate::reap::strictly_under(std::path::Path::new(dir), std::path::Path::new(root))
+            .is_none()
+        {
+            continue;
+        }
+        let its_branch = alone.remove(&branch);
+        let its_branch = its_branch.map(|tip| format!(" and its branch {branch} at {tip}"));
+        let named = format!("the review tree {dir}{}", its_branch.unwrap_or_default());
+        let locked = entry.mark.filter(|mark| mark_word(mark) == "locked");
+        let locked = locked.map(|mark| format!("git marks it `{mark}`"));
+        if let Some(why) = locked.or_else(|| keep(dir)) {
+            say(&format!("kept {named}: {why}"));
+            continue;
+        }
+        let files = review_files(repo, Some(&entry), &branch);
+        match Worktree::discard_logged(repo, dir, &branch, root, say) {
+            Ok(()) => say(&format!("removed {named}; {files}")),
+            Err(e) => say(&format!("could not remove {named}: {}", words(e))),
+        }
+    }
+    for (branch, tip) in alone {
+        let named = format!("the review branch {branch} at {tip}");
+        if let Some(entry) = listed(&trees).find(|entry| entry.branch == Some(&branch)) {
+            say(&format!(
+                "kept {named}: it is checked out at {}, which is no review tree under the scratch \
+                 root {root}",
+                entry.path
+            ));
+            continue;
+        }
+        let files = review_files(repo, None, &branch);
+        match delete_branch_at(repo, &branch, &tip) {
+            Ok(()) => say(&format!(
+                "deleted {named}, which no tree has checked out; {files}"
+            )),
+            Err(e) => say(&format!("could not delete {named}: {}", words(e))),
+        }
+    }
+}
+
+/// The files that differ in the review tree `tree` from the commit its `branch` was cut at, as a
+/// removal says them: committed or not where git can read the tree, and those its commits changed
+/// where its directory is gone or there is no tree. Why they could not be read where git keeps no
+/// such commit or has lost the link of a tree that is there.
+fn review_files(repo: &str, tree: Option<&Listed<'_>>, branch: &str) -> String {
+    let differing = || {
+        let cut = cut_at(repo, branch)?
+            .ok_or_else(|| Error(format!("git keeps no record of where {branch} was cut")))?;
+        match tree {
+            Some(Listed {
+                path, mark: None, ..
+            }) => files_changed_since(path, &cut),
+            Some(Listed {
+                path,
+                mark: Some(mark),
+                ..
+            }) if occupant(path)?.is_some() => Err(Error(format!("git marks it `{mark}`"))),
+            _ => {
+                let changed = changed_between(repo, &cut, &format!("refs/heads/{branch}"))?;
+                let mut files: Vec<String> = changed.into_iter().collect();
+                files.sort();
+                Ok(files)
+            }
+        }
+    };
+    match differing() {
+        Ok(files) if files.is_empty() => "no file differs in it".to_string(),
+        Ok(files) => format!("files that differ in it: {}", escaped_list(&files)),
+        Err(e) => format!(
+            "what differs in it could not be read: {}",
+            normalize_ws(&e.0)
+        ),
+    }
 }
 
 /// Whether `dir` already exists on disk AS the worktree that has `branch` checked out -
@@ -5999,7 +6129,6 @@ mod tests {
     use crate::test_support::sleeper_in;
     use crate::test_support::wait_until;
     use crate::test_support::OwnedChild;
-    use rigger_domain::reply::normalize_ws;
 
     #[test]
     fn a_content_step_is_a_refusal_only_when_git_ran_and_exited_below_128() {

@@ -4906,9 +4906,10 @@ fn reclaim_orphan_scratch(
             reap_then_remove_dir(&path, root_path);
             removed += 1;
         }
-        // Any other entry (agent-scratch, agent-live, a bare cargo-target/target, a review
-        // worktree) is either a live-shared area or not rigger's slug-keyed scratch: spared
-        // here and reclaimed, if ever, by the run-level fixpoint/teardown - never this backstop.
+        // Any other entry (agent-scratch, agent-live, a bare cargo-target/target) is either a
+        // live-shared area or not rigger's slug-keyed scratch: spared here and reclaimed, if
+        // ever, by the run-level fixpoint/teardown - never this backstop. A review tree is
+        // `rigger::worktree::remove_review_trees`' to remove.
     }
     removed
 }

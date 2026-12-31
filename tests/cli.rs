@@ -16701,6 +16701,46 @@ fn rigger_run_reclaims_an_earlier_runs_leftover_worktree_and_cache_at_start() {
     );
 }
 
+/// A REVIEW TREE A STOPPED GATE LEFT, end to end: given one under the scratch root whose branch
+/// carries a commit, `rigger run` removes it with its branch at start and names it, in one line with
+/// the file that differs in it.
+#[cfg(unix)]
+#[test]
+fn rigger_run_removes_a_leftover_review_tree_and_its_branch_at_start() {
+    let dir = temp_git_project_with_commit();
+    let root = dir.path();
+    write_workflow_fixture(root, &REVIEWLESS_GIT_UNIT_WORKFLOW);
+    commit_definitions(root);
+    let scratch_dir = tempfile::tempdir().unwrap();
+    let scratch = scratch_dir.path().canonicalize().unwrap();
+    let (review, branch) = (scratch.join("rigger-review-plan-0"), "rigger/review/plan-0");
+    let at = review.to_str().unwrap();
+    git_ok(root, &["worktree", "add", "-q", "-b", branch, at]);
+    std::fs::write(review.join("plan.md"), "a plan\n").unwrap();
+    git_ok(&review, &["add", "plan.md"]);
+    common::fixtures::git_ok_with_identity(&review, &["commit", "-q", "-m", "a plan"]);
+    let tip = git_answer(root, &["rev-parse", branch]).unwrap();
+
+    let (out, err, ok, _fake) = run_recording(root, &["run"], &scratch);
+
+    assert!(ok, "the run must succeed\nstderr: {err}\nstdout: {out}");
+    let said: Vec<&str> = err.lines().filter(|line| line.contains(at)).collect();
+    let named = common::fixtures::review_tree_named(at, branch, &tip);
+    assert_eq!(
+        (
+            said,
+            review.exists(),
+            git_answer(root, &["rev-parse", "-q", "--verify", branch])
+        ),
+        (
+            vec![format!("rigger run: removed {named}; files that differ in it: plan.md").as_str()],
+            false,
+            None
+        ),
+        "(the lines naming the tree, the tree there, its branch)\nstderr: {err}"
+    );
+}
+
 /// NO ITEM'S TREE IS SWEPT, end to end: given a scratch root holding item trees - a
 /// `rigger-item-` tree on another branch, a tree on an item branch under another name, and a
 /// `rigger-wt-` tree of an undeclared slug on an item branch - each in the run's item's history

@@ -1770,12 +1770,15 @@ fn declared_unit_branches(workflows: &[&config::Workflow]) -> std::collections::
         .collect()
 }
 
-/// Remove the terminal worktrees under `root` (integrated units, review scaffolding) that an
-/// earlier run left, sparing every unit still live in the own run of the clone `clone` names
-/// ([`runscope::read::read_own_run`]), whatever another clone has started since, any branch whose
-/// latest spawn is still in flight and the dirty tree of a unit a stage of `workflows` declares
-/// ([`rigger::worktree::sweep_terminal`], [`declared_unit_branches`]). An unreadable stream skips
-/// the sweep ([`live_branches_for_sweep`]), since liveness may be under- but never over-determined.
+/// Remove the review trees an earlier run left under `root`, each with its branch, ending what
+/// still runs in one ([`rigger::worktree::remove_review_trees`]): no review is in flight at a start,
+/// so this reads no record and goes ahead where the stream cannot be read. Then remove the terminal
+/// worktrees under `root` (integrated units) that an earlier run left, sparing every unit still
+/// live in the own run of the clone `clone` names ([`runscope::read::read_own_run`]), whatever
+/// another clone has started since, any branch whose latest spawn is still in flight and the dirty
+/// tree of a unit a stage of `workflows` declares ([`rigger::worktree::sweep_terminal`],
+/// [`declared_unit_branches`]). An unreadable stream skips that sweep
+/// ([`live_branches_for_sweep`]), since liveness may be under- but never over-determined.
 /// Best-effort: a failure warns and never blocks the run.
 fn sweep_terminal_at_start(
     repo: &str,
@@ -1785,6 +1788,9 @@ fn sweep_terminal_at_start(
     store: &dyn EventStore,
     clone: &Stamp,
 ) {
+    rigger::worktree::remove_review_trees(repo, root, &|_| None, &mut |line| {
+        stderr_line(&format!("rigger run: {line}"))
+    });
     let own = runscope::read::read_own_run(store, conductor::STREAM, clone);
     let Some(live_branches) = live_branches_for_sweep(&own) else {
         return;

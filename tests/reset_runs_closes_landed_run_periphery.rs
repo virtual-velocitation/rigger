@@ -23,7 +23,8 @@
 //! root that run kept it (spec 224), but only when nothing drives a run and the store's owning
 //! root is its repository's main checkout. It keeps every other item and names each one. Where it judges, it then names each `rigger-item-` directory
 //! under the scratch root that no item names (spec 169), removing an empty one git lists no tree
-//! at and leaving every other.
+//! at and leaving every other. Before the items it removes each leftover review tree with its
+//! branch, wherever the store lies in the repository, and names each that stays (spec 312).
 //!
 //! These drive the COMPILED binary against a real git repo and `.rigger/events.db`, because the
 //! observable contract is the log the operator's next `rigger status` folds, and the branches and

@@ -1047,7 +1047,9 @@ fn driving_clones(
 /// judges each `rigger-item-` directory under the scratch root that no item names, removing one
 /// at which git lists no tree of this repository and that holds no `.git`, no file and no
 /// process, and naming each other with what this repository's git reports there, leaving it for
-/// the operator (spec 169) ([`reap_project_items`]).
+/// the operator (spec 169) ([`reap_project_items`]). Before the items, and with no driver of this
+/// clone alive either, every leftover review tree under the scratch root goes with its branch, one
+/// git marks locked or a process holds staying, named (spec 312) ([`reap_review_trees`]).
 ///
 /// Before anything else it prints and removes what a session's keeper left running
 /// (`.rigger/keeper.out`, [`relaunch::left_running_lines`]), whether or not a driver holds the
@@ -1114,6 +1116,7 @@ fn reset_runs(loc: &StoreLocation, selection: &StoreSelection, env: &ResetEnv) -
             );
         }
         close_landed_units(loc, store, &graph, &events, &probe.facts)?;
+        reap_review_trees(loc, env, &probe.facts)?;
         reap_project_items(loc, store, env, &probe.facts)?;
         let others = driving_clones(loc, selection, env, DriversOf::OtherClones);
         let moved = match episode_move_refusal(selection, &probe.facts, &others) {
@@ -1328,6 +1331,44 @@ fn landed_units(
         .collect()
 }
 
+/// `reset --runs`' removal of the review trees a stopped gate left (spec 312), with their branches
+/// ([`rigger::worktree::remove_review_trees`]), printing each line as `reset --runs: <line>`. Its
+/// repository and scratch root are [`reap_project_items`]', which says why git could not read the
+/// repository; no item is judged here, so the store need not lie at the repository's top. A tree a
+/// process holds stays, naming it. While `facts` show this clone's run live it removes none, since a
+/// review may be running in one, and says so in one line where a review branch exists.
+fn reap_review_trees(loc: &StoreLocation, env: &ResetEnv, facts: &LiveWriterFacts) -> Res {
+    let say = |line: &str| println!("reset --runs: {line}");
+    let site = Site::of(Path::new(&loc.repo_root()));
+    let Ok(Some(main)) = site.main_root() else {
+        return Ok(());
+    };
+    let desk = main.to_string_lossy();
+    if !facts.driver_dead() {
+        if rigger::worktree::review_branches(&desk).is_ok_and(|branches| !branches.is_empty()) {
+            say(&format!(
+                "removed no review tree, since a run is live: {}",
+                facts.joined_reasons()
+            ));
+        }
+        return Ok(());
+    }
+    let root = marker_root(&site.toplevel()?, &env.workdir);
+    let held = |tree: &str| held_by("it", &rigger::holders::processes_holding(Path::new(tree)));
+    rigger::worktree::remove_review_trees(&desk, &root, &held, &mut |line| say(line));
+    Ok(())
+}
+
+/// Which processes hold `what`: each of `holders`, by pid and command, or `None` with no holder.
+fn held_by(what: &str, holders: &[u32]) -> Option<String> {
+    let line = |&pid: &u32| {
+        let command = rigger::os_process::command(pid);
+        format!("{what} is held by process {pid} ({command})")
+    };
+    let lines: Vec<String> = holders.iter().map(line).collect();
+    (!lines.is_empty()).then(|| lines.join(", "))
+}
+
 /// `reset --runs`' reap of this project's items ([`reap_items`]), printing each line as `reset
 /// --runs: <line>`. Its repository is the one the store's owning root lies in: with none it does
 /// nothing, since no item can exist, and git's refusal to read it is one line. It judges nothing
@@ -1436,15 +1477,8 @@ fn reap_item(desk: &str, scratch: &str, events: &[Event], item: &str) -> Result<
     let on_item = trees.iter().find(|(_, on)| on.as_deref() == Some(item));
     if let Some((tree, _)) = on_item {
         let held = rigger::worktree::remove_clean_worktree_at(desk, tree).map_err(words)?;
-        if !held.is_empty() {
-            return Err(held
-                .iter()
-                .map(|&pid| {
-                    let command = rigger::os_process::command(pid);
-                    format!("its tree {tree} is held by process {pid} ({command})")
-                })
-                .collect::<Vec<_>>()
-                .join(", "));
+        if let Some(why) = held_by(&format!("its tree {tree}"), &held) {
+            return Err(why);
         }
     } else {
         let there = std::iter::once(format!("{scratch}/{name}"))
