@@ -2,7 +2,8 @@
 //! workflow's `extractors:` key: the well-formed ones the workflow check accepts, and each
 //! malformed one with its exact refusal. One table, read by the domain check's test, by
 //! `Config::validate`'s, by the code store's read of the declared map and by the binary's
-//! periphery suite.
+//! periphery suite. Beside them, what the parser's refusal of a key no workflow takes lists,
+//! which the same tests pin.
 
 /// The `extractors:` mappings the check accepts: none, one, a name of each character class at
 /// each end of its range, a name mixing them with two extensions and a run holding a space, and
@@ -115,3 +116,7 @@ pub const EXTRACTOR_REFUSALS: [(&str, &str); 22] = [
 pub fn workflow_declaring_extractors(mapping: &str) -> String {
     format!("extractors: {mapping}\n")
 }
+
+/// What the refusal of an unknown key at the workflow document's root lists after `unknown key`.
+pub const ROOT_KEYS_LISTED: &str = ", expected one of `name`, `defaults`, `store`, `dash`, \
+     `build`, `gates`, `stages`, `regenerate`, `extractors`";

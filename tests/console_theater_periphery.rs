@@ -97,7 +97,12 @@ fn the_built_dash_answers_the_workflow_the_project_declares_at_that_moment() {
         (Some("defaults: {}\n"), Ok(json!([]))),
         (
             Some("stages:\n  build: {agnet: b}\n"),
-            Err("parse workflow: stages.build.agnet: unknown key"),
+            Err(
+                "parse workflow: stages.build.agnet: unknown key, expected one of `agent`, \
+                 `agents`, `needs`, `strategy`, `partition`, `gates`, `adversary`, \
+                 `adjudicator`, `review`, `autonomy`, `produces`, `coverage`, `on_pass`, \
+                 `speculation_width`, `max_retries` at line 2 column 11",
+            ),
         ),
         (
             None,

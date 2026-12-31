@@ -32803,7 +32803,7 @@ fn rigger_exec_shim_on_path(root: &Path, prelude: &str) -> String {
 }
 
 /// Commit genuinely STALE tracked copies of each rendered output in `rels` under `root`, with
-/// `--no-verify` so a just-installed hook does NOT fire on the seed itself. Shared by the
+/// `--no-verify` so a hook the repo already has does NOT fire on the seed itself. Shared by the
 /// fixtures below that need real, tracked drift for the hook to detect.
 fn commit_stale_outputs(root: &Path, rels: &[&str]) {
     const STALE: &str = "STALE DOC - not a real render\n";
@@ -32840,18 +32840,23 @@ fn seed_stale_tracked_docs(root: &Path) {
     );
 }
 
-/// Turn `root` into a rigger SELF-HOSTING repo that tracks EVERY rendered output as the TRUE
-/// fresh render: `rigger setup` (npm stubbed) installs the hook, then a real `rigger docs` run
-/// seeds every output, all committed with `--no-verify` so the just-installed hook does not
-/// fire on its own seed. Because the seed comes from the SAME compiled binary the hook later
-/// runs (via `stage_rigger_shim`), the hook's check at commit time finds every output fresh -
-/// the "matching render" fixture.
-fn setup_selfhosting_repo_with_fresh_docs(root: &Path) {
+/// `rigger setup` under `root`, which must report installing or refreshing the docs hook: the
+/// repository tracks a rendered output by then.
+fn setup_with_the_hook(root: &Path) {
     let out = setup_ok(root, &[]);
     assert!(
         out.contains("pre-commit hook"),
         "setup must install the pre-commit hook; got:\n{out}"
     );
+}
+
+/// Turn `root` into a rigger SELF-HOSTING repo that tracks EVERY rendered output as the TRUE
+/// fresh render: a real `rigger docs` run seeds every output, all committed with `--no-verify`
+/// so a hook the repo already has does not fire on the seed, then `rigger setup` installs the
+/// hook. Because the seed comes from the SAME compiled binary the hook later runs (via
+/// `stage_rigger_shim`), the hook's check at commit time finds every output fresh - the
+/// "matching render" fixture.
+fn setup_selfhosting_repo_with_fresh_docs(root: &Path) {
     let outputs = rendered_outputs(&run_rigger_ok(root, &["docs"]));
     let add: Vec<&str> = ["add", "--"]
         .into_iter()
@@ -32862,6 +32867,7 @@ fn setup_selfhosting_repo_with_fresh_docs(root: &Path) {
         root,
         &["commit", "-q", "--no-verify", "-m", "seed fresh docs"],
     );
+    setup_with_the_hook(root);
 }
 
 /// Spec 70, crit 1 (THE HOOK REFUSES INSTEAD OF REWRITING, end to end): OWNS the hook behavior.
@@ -32879,11 +32885,8 @@ fn setup_precommit_hook_refuses_when_the_staged_render_has_drifted() {
     let proj = temp_git_project_with_commit();
     let root = proj.path();
 
-    let out = setup_ok(root, &[]);
-    assert!(
-        out.contains("pre-commit hook"),
-        "setup must report installing the pre-commit hook; got:\n{out}"
-    );
+    // Make this a rigger SELF-HOSTING repo with genuinely STALE tracked docs.
+    setup_selfhosting_repo_with_stale_docs(root);
     let hook_path = root.join(".git/hooks/pre-commit");
     assert!(
         hook_path.exists(),
@@ -32897,9 +32900,6 @@ fn setup_precommit_hook_refuses_when_the_staged_render_has_drifted() {
             "the hook must be executable so git runs it; mode {mode:o}"
         );
     }
-
-    // Make this a rigger SELF-HOSTING repo with genuinely STALE tracked docs.
-    seed_stale_tracked_docs(root);
 
     // A `rigger` shim on PATH at commit time - the hook invokes `rigger` BY NAME.
     let commit_path = stage_rigger_shim(root);
@@ -33301,13 +33301,16 @@ fn assert_the_hook_refuses_a_binary_too_old_to_check(prepare: fn(&Path), shim: &
     );
 }
 
-/// An operator project: `rigger setup` (npm stubbed) installs the hook, and the repo tracks
-/// none of the rendered outputs.
-fn setup_operator_repo_with_the_hook(root: &Path) {
-    setup_ok(root, &[]);
-    assert!(
-        root.join(".git/hooks/pre-commit").exists(),
-        "setup must install the pre-commit hook in an operator repo too"
+/// A project whose hook outlived its documents: it tracked one rendered output when `rigger
+/// setup` installed the hook, and has since deleted it, with no setup run after.
+fn setup_repo_with_the_hook_that_dropped_its_docs(root: &Path) {
+    const SKILL_REL: &str = "skills/using-rigger/SKILL.md";
+    commit_stale_outputs(root, &[SKILL_REL]);
+    setup_with_the_hook(root);
+    git_ok(root, &["rm", "-q", "--", SKILL_REL]);
+    git_ok(
+        root,
+        &["commit", "-q", "--no-verify", "-m", "drop the docs"],
     );
 }
 
@@ -33319,11 +33322,11 @@ rigger::test_cases! {
             setup_selfhosting_repo_with_fresh_docs,
             PRE_CHECK_RIGGER_SHIM,
         );
-    /// In an operator project that tracks none of the rendered outputs, a binary too old to
-    /// check is refused the same way and creates no output the operator did not ask for.
-    setup_precommit_hook_refuses_a_binary_too_old_to_check_in_an_operator_repo:
+    /// Where the hook is still installed but none of the rendered outputs is tracked any more, a
+    /// binary too old to check is refused the same way and creates no output nobody asked for.
+    setup_precommit_hook_refuses_a_binary_too_old_to_check_in_a_repo_that_dropped_its_docs:
         assert_the_hook_refuses_a_binary_too_old_to_check(
-            setup_operator_repo_with_the_hook,
+            setup_repo_with_the_hook_that_dropped_its_docs,
             PRE_CHECK_RIGGER_SHIM,
         );
     /// A binary whose `help` fails - one older than the `help` verb answers it as an unknown
@@ -33336,85 +33339,50 @@ rigger::test_cases! {
         );
 }
 
-/// Spec 24, crit 1 (operator repo is NOT polluted, end to end): the docs pre-commit hook is
-/// installed the SAME way everywhere, but it checks ONLY the rendered outputs the repo already
-/// TRACKS. In an OPERATOR project - one driving the operator's own code that tracks none of
-/// these committed docs (spec 20's drift check treats their absence as "nothing to drift") -
-/// the hook stays INERT even with `rigger` on PATH: an ordinary operator
-/// commit carries none of rigger's internal discipline docs and the operator's worktree is not
-/// polluted with them. Guards the operator-scoping (adj-u24-1 / d24-10) against regression.
+/// Spec 24, crit 1 (a repo with no tracked output is NOT polluted, end to end): the docs
+/// pre-commit hook checks ONLY the rendered outputs the repo TRACKS. In a repo that stopped
+/// tracking them with the hook still installed, the hook stays INERT even with `rigger` on PATH:
+/// an ordinary commit carries none of rigger's documents and the worktree is not polluted with
+/// them.
 #[test]
-fn setup_precommit_hook_stays_inert_in_an_operator_repo() {
-    // An OPERATOR repo: it drives the operator's OWN code and never tracks rigger's committed
-    // `using-rigger` docs.
+fn setup_precommit_hook_stays_inert_in_a_repo_that_dropped_its_docs() {
     let proj = temp_git_project_with_commit();
     let root = proj.path();
-    std::fs::write(root.join("README.md"), "operator project\n").unwrap();
-    std::fs::create_dir_all(root.join("src")).unwrap();
-    std::fs::write(root.join("src/app.rs"), "fn main() {}\n").unwrap();
-    git_ok(root, &["add", "README.md", "src/app.rs"]);
-    git_ok(
-        root,
-        &["commit", "-q", "--no-verify", "-m", "operator code"],
-    );
-
-    // `rigger setup` installs the SAME hook here (it cannot know at install time whether the
-    // repo tracks the docs).
-    setup_ok(root, &[]);
-    assert!(
-        root.join(".git/hooks/pre-commit").exists(),
-        "the hook is installed in an operator repo too"
-    );
+    setup_repo_with_the_hook_that_dropped_its_docs(root);
 
     // `rigger` IS on PATH at commit time, so the hook DOES run - the ONLY thing keeping it
     // inert is that this repo does not track the docs.
     let commit_path = stage_rigger_shim(root);
-
-    // An ordinary operator commit of the operator's OWN code.
-    std::fs::write(root.join("src/app.rs"), "fn main() { let _ = 1; }\n").unwrap();
-    git_ok(root, &["add", "src/app.rs"]);
-    let (commit_ok, _) = commit_staged(root, &commit_path, "operator changes their own code");
+    let (commit_ok, stderr) = commit_a_code_change(
+        root,
+        &commit_path,
+        "own code\n",
+        "a change of the project's own",
+    );
     assert!(
         commit_ok,
-        "the commit must succeed - the hook must never block it"
+        "the commit must succeed - the hook must never block it; stderr:\n{stderr}"
     );
-
-    // The hook stayed INERT: the operator's commit carries their OWN change but NONE of
-    // rigger's internal docs.
-    let tree = git_answer(root, &["ls-tree", "-r", "--name-only", "HEAD"]).unwrap_or_default();
-    assert!(
-        tree.contains("src/app.rs"),
-        "the operator's own change is committed; tree:\n{tree}"
+    assert_eq!(
+        git_answer(root, &["ls-tree", "-r", "--name-only", "HEAD"]).as_deref(),
+        Some("code.txt"),
+        "the commit carries the project's own change and none of rigger's documents"
     );
-    assert!(
-        !tree.contains("skills/using-rigger/SKILL.md")
-            && !tree.contains("docs/handbook/using-rigger.md"),
-        "an operator commit must NOT be forced to carry rigger's internal discipline docs; \
-         tree:\n{tree}"
-    );
-
-    // And the worktree is not polluted with them either: the hook's check writes nothing, so
-    // it created no files the operator did not ask for.
     assert!(
         !root.join("skills/using-rigger/SKILL.md").exists()
             && !root.join("docs/handbook/using-rigger.md").exists(),
-        "the hook must not create rigger's committed docs in an operator worktree"
+        "the hook must not create rigger's documents in the worktree"
     );
 }
 
 /// Turn `root` into a rigger SELF-HOSTING repo for the pre-commit-hook SAFETY fixtures (spec 24,
-/// crit 2): run `rigger setup` (npm stubbed) so the hook is installed, then TRACK stale committed
-/// copies of both rendered docs, committed with `--no-verify` so the just-installed hook does NOT
-/// fire and the seed stays genuinely STALE. After this the installed hook has real, tracked work
-/// to do on the next ordinary commit, so any later "not STALE" / "still STALE" assertion actually
-/// discriminates whether that commit's hook regenerated the docs.
+/// crit 2): TRACK stale committed copies of both rendered docs ([`seed_stale_tracked_docs`]),
+/// then run `rigger setup` so the hook is installed. After this the installed hook has real,
+/// tracked work to do on the next ordinary commit, so any later "not STALE" / "still STALE"
+/// assertion actually discriminates whether that commit's hook regenerated the docs.
 fn setup_selfhosting_repo_with_stale_docs(root: &Path) {
-    let out = setup_ok(root, &[]);
-    assert!(
-        out.contains("pre-commit hook"),
-        "setup must install the pre-commit hook; got:\n{out}"
-    );
     seed_stale_tracked_docs(root);
+    setup_with_the_hook(root);
 }
 
 /// Stage a `rigger` shim on `PATH` that is PRESENT (so `command -v rigger` succeeds) but makes
@@ -33668,15 +33636,20 @@ fn setup_precommit_hook_prefers_a_unit_derived_binary_in_a_real_linked_worktree_
     );
 }
 
-/// Spec 24, crit 2 (idempotency, end to end): the hook is SAFE to live in everyone's
+/// The line that opens the managed block of the installed docs hook.
+const BEGIN: &str = "# >>> BEGIN rigger docs pre-commit (managed - do not edit) >>>";
+/// The line that closes it.
+const END: &str = "# <<< END rigger docs pre-commit (managed) <<<";
+
+/// Spec 24, crit 2 (idempotency, end to end): the hook is SAFE to live in a
 /// `.git/hooks` - re-running `rigger setup` does NOT duplicate it. The installed hook is
 /// byte-identical after a second setup, still carries exactly one managed block, and the rerun
 /// does not re-report installing the hook (it is a true no-op).
 #[test]
 fn setup_precommit_hook_is_idempotent_no_duplicate_block_on_rerun() {
-    const BEGIN: &str = "# >>> BEGIN rigger docs pre-commit (managed - do not edit) >>>";
     let proj = temp_git_project_with_commit();
     let root = proj.path();
+    seed_stale_tracked_docs(root);
 
     setup_ok(root, &[]);
     let hook_path = root.join(".git/hooks/pre-commit");
@@ -33711,13 +33684,12 @@ fn setup_precommit_hook_is_idempotent_no_duplicate_block_on_rerun() {
 /// one managed block.
 #[test]
 fn setup_precommit_hook_replaces_an_older_builds_block_in_place() {
-    const BEGIN: &str = "# >>> BEGIN rigger docs pre-commit (managed - do not edit) >>>";
-    const END: &str = "# <<< END rigger docs pre-commit (managed) <<<";
     const OLD_LOOP: &str =
         "for doc in \"skills/using-rigger/SKILL.md\" \"docs/handbook/using-rigger.md\"; do";
     const OLD_RENDER: &str = "\"$rigger_bin\" docs >/dev/null 2>&1";
     let proj = temp_git_project_with_commit();
     let root = proj.path();
+    seed_stale_tracked_docs(root);
     let hooks = root.join(".git/hooks");
     std::fs::create_dir_all(&hooks).unwrap();
     let hook_path = hooks.join("pre-commit");
@@ -33775,8 +33747,8 @@ fn setup_precommit_hook_chains_after_a_terminal_exit_hook_and_still_runs() {
     std::fs::write(&user_hook, "#!/bin/sh\ntouch USER_HOOK_RAN\nexit 0\n").unwrap();
     make_executable(&user_hook);
 
-    // `rigger setup` chains its block onto the pre-existing hook; then make it self-hosting with
-    // ALREADY-FRESH tracked docs so the final commit's hook finds no drift and falls through.
+    // Make it self-hosting with ALREADY-FRESH tracked docs, so the final commit's hook finds no
+    // drift and falls through; `rigger setup` chains its block onto the pre-existing hook.
     setup_selfhosting_repo_with_fresh_docs(root);
     let fresh_skill_before = committed_skill(root);
 
@@ -33936,10 +33908,9 @@ fn setup_precommit_hook_checks_the_one_tracked_output_of_a_partly_tracked_repo()
     let proj = temp_git_project_with_commit();
     let root = proj.path();
 
-    // Install the hook the SAME way everywhere (it cannot know at install time what the repo
-    // will track), then track ONLY a stale copy of the skill.
-    setup_ok(root, &[]);
+    // Track ONLY a stale copy of the skill: one rendered output is enough for the hook.
     commit_stale_outputs(root, &[SKILL_REL]);
+    setup_with_the_hook(root);
 
     let commit_path = stage_rigger_shim(root);
     let (commit_ok, stderr) = commit_a_code_change(
@@ -33989,14 +33960,9 @@ fn setup_precommit_hook_refusal_aborts_a_chained_hook_body() {
     std::fs::write(&user_hook, "#!/bin/sh\ntouch USER_HOOK_RAN\nexit 0\n").unwrap();
     make_executable(&user_hook);
 
-    // `rigger setup` chains its block BEFORE the existing hook body (spec 24); seed genuinely
-    // STALE tracked docs so the final commit's hook has real drift to refuse.
-    let setup_out = setup_ok(root, &[]);
-    assert!(
-        setup_out.contains("pre-commit hook"),
-        "setup must install the pre-commit hook; got:\n{setup_out}"
-    );
-    seed_stale_tracked_docs(root);
+    // Seed genuinely STALE tracked docs so the final commit's hook has real drift to refuse;
+    // `rigger setup` chains its block BEFORE the existing hook body (spec 24).
+    setup_selfhosting_repo_with_stale_docs(root);
 
     let hook = std::fs::read_to_string(&user_hook).unwrap();
     assert!(
@@ -34021,6 +33987,390 @@ fn setup_precommit_hook_refusal_aborts_a_chained_hook_body() {
         "a refusal must abort the WHOLE hook script before reaching the chained body that \
          follows rigger's block - the pre-existing hook's side effect must never appear"
     );
+}
+
+/// `rigger setup` in `cwd` with no `cargo` on `PATH`, as a project of another language runs it:
+/// its stdout.
+fn setup_with_no_cargo(cwd: &Path) -> String {
+    setup_ok(cwd, &[("PATH", &path_without("cargo"))])
+}
+
+/// Each of `bytes` as text, escaped where it is not printable ASCII, so a hook that is not UTF-8
+/// compares exactly and still reads in a failure.
+fn escaped(bytes: &[u8]) -> String {
+    bytes.escape_ascii().to_string()
+}
+
+/// The [`escaped`] bytes and modification time of the file at `path`, or `None` where there is
+/// none.
+fn stamped(path: &Path) -> Option<(String, std::time::SystemTime)> {
+    let bytes = std::fs::read(path).ok()?;
+    let modified = std::fs::metadata(path).unwrap().modified().unwrap();
+    Some((escaped(&bytes), modified))
+}
+
+/// Write `hook` as the executable `pre-commit` hook of the hooks directory `hooks`.
+fn write_the_hook(hooks: &Path, hook: impl AsRef<[u8]>) {
+    std::fs::create_dir_all(hooks).unwrap();
+    let path = hooks.join("pre-commit");
+    std::fs::write(&path, hook).unwrap();
+    make_executable(&path);
+}
+
+/// Run `rigger setup` twice in a repository that tracks none of rigger's documents and whose
+/// `pre-commit` hook is `was`: the first leaves exactly `left`, untouched where that is what was
+/// there, and the second changes nothing and says nothing.
+fn assert_setup_leaves_the_hook(was: Option<&[u8]>, left: Option<&[u8]>) {
+    let proj = temp_git_project_with_commit();
+    let root = proj.path();
+    let hooks = root.join(".git/hooks");
+    if let Some(was) = was {
+        write_the_hook(&hooks, was);
+    }
+    let hook = hooks.join("pre-commit");
+    let before = stamped(&hook);
+
+    setup_with_no_cargo(root);
+    let after = stamped(&hook);
+    assert_eq!(
+        after.as_ref().map(|(bytes, _)| bytes.clone()),
+        left.map(escaped),
+        "the hook setup leaves"
+    );
+    if was == left {
+        assert_eq!(after, before, "a hook with no block is not rewritten");
+    }
+
+    assert_eq!(setup_with_no_cargo(root), "", "a second setup says nothing");
+    assert_eq!(stamped(&hook), after, "a second setup changes nothing");
+}
+
+/// `before`, the managed block an earlier build's setup wrote, then `after`.
+fn around_an_earlier_block(before: &str, after: &str) -> Vec<u8> {
+    format!("{before}{BEGIN}\n\"$rigger_bin\" docs >/dev/null 2>&1\ntrue\n{END}{after}")
+        .into_bytes()
+}
+
+rigger::test_cases! {
+    /// Setup puts nothing in the hooks of a project that is not rigger's own.
+    setup_installs_no_hook_in_a_fresh_repo: assert_setup_leaves_the_hook(None, None);
+    /// A hook of the project's own stays byte for byte, one not spelled in UTF-8 included.
+    setup_leaves_a_projects_own_hook:
+        assert_setup_leaves_the_hook(
+            Some(b"#!/bin/sh\nmake lint \xff\n"),
+            Some(b"#!/bin/sh\nmake lint \xff\n"),
+        );
+    /// A hook of the project's own that is only a shebang line held no block, so it stays.
+    setup_leaves_a_projects_own_hook_of_one_shebang_line:
+        assert_setup_leaves_the_hook(Some(b"#!/bin/sh\n"), Some(b"#!/bin/sh\n"));
+    /// A block that was never closed is not one setup can tell the end of, so it stays.
+    setup_leaves_a_block_with_no_end:
+        assert_setup_leaves_the_hook(
+            Some(format!("#!/bin/sh\n{BEGIN}\nmake lint\n").as_bytes()),
+            Some(format!("#!/bin/sh\n{BEGIN}\nmake lint\n").as_bytes()),
+        );
+    /// The hook an earlier setup made, holding its block alone, goes whole.
+    setup_deletes_the_hook_an_earlier_setup_made:
+        assert_setup_leaves_the_hook(Some(&around_an_earlier_block("#!/bin/sh\n", "\n")), None);
+    /// So does one whose last line has no newline.
+    setup_deletes_the_hook_an_earlier_setup_made_with_no_last_newline:
+        assert_setup_leaves_the_hook(Some(&around_an_earlier_block("#!/bin/sh\n", "")), None);
+    /// So does one that holds the block and not even a shebang line.
+    setup_deletes_a_hook_of_the_block_alone:
+        assert_setup_leaves_the_hook(Some(&around_an_earlier_block("", "\n")), None);
+    /// What stands on both sides of the block stays byte for byte.
+    setup_takes_its_block_out_of_a_projects_own_hook:
+        assert_setup_leaves_the_hook(
+            Some(&around_an_earlier_block("#!/bin/sh\necho before\n", "\n\nmake lint\nexit 0")),
+            Some(b"#!/bin/sh\necho before\n\nmake lint\nexit 0"),
+        );
+    /// A hook with no shebang line keeps its one line, which is not taken for a shebang.
+    setup_takes_its_block_out_of_a_hook_with_no_shebang:
+        assert_setup_leaves_the_hook(
+            Some(&around_an_earlier_block("", "\nmake lint\n")),
+            Some(b"make lint\n"),
+        );
+    /// One blank line beside the shebang is something else in the file, so the file stays.
+    setup_keeps_a_hook_left_with_more_than_its_shebang_line:
+        assert_setup_leaves_the_hook(
+            Some(&around_an_earlier_block("#!/bin/sh\n", "\n\n")),
+            Some(b"#!/bin/sh\n\n"),
+        );
+}
+
+/// Setup in the directory `place` answers takes the block out of the `pre-commit` hook of the
+/// hooks directory it answers when `taken`, and otherwise leaves that hook untouched. `place`
+/// readies the hooks directory for a repository setup has run in once, given its top and an empty
+/// directory outside it.
+fn assert_setup_takes_the_block_back(
+    place: fn(&Path, &Path) -> (std::path::PathBuf, std::path::PathBuf),
+    taken: bool,
+) {
+    let proj = temp_git_project_with_commit();
+    let beside = tempfile::tempdir().unwrap();
+    setup_with_no_cargo(proj.path());
+    let (cwd, hooks) = place(proj.path(), beside.path());
+    write_the_hook(
+        &hooks,
+        around_an_earlier_block("#!/bin/sh\n", "\nmake lint\n"),
+    );
+    let hook = hooks.join("pre-commit");
+    let before = stamped(&hook);
+
+    setup_with_no_cargo(&cwd);
+
+    let after = stamped(&hook);
+    if taken {
+        assert_eq!(
+            after.map(|(bytes, _)| bytes),
+            Some(escaped(b"#!/bin/sh\nmake lint\n")),
+            "the block goes and the project's own line stays"
+        );
+    } else {
+        assert_eq!(
+            after, before,
+            "a hook outside the repository is not touched"
+        );
+    }
+}
+
+/// Name `hooks` as the repository's `core.hooksPath`.
+fn name_the_hooks_path(root: &Path, hooks: &Path) {
+    git_ok(root, &["config", "core.hooksPath", hooks.to_str().unwrap()]);
+}
+
+/// A linked worktree of the repository at `root`, added in `beside`.
+fn linked_worktree_in(root: &Path, beside: &Path) -> std::path::PathBuf {
+    let linked = beside.join("linked");
+    git_ok(
+        root,
+        &[
+            "worktree",
+            "add",
+            "-q",
+            "--detach",
+            linked.to_str().unwrap(),
+        ],
+    );
+    linked
+}
+
+rigger::test_cases! {
+    /// A hooks directory `core.hooksPath` names inside the tree is the project's own.
+    setup_takes_its_block_out_of_a_hooks_path_inside_the_tree:
+        assert_setup_takes_the_block_back(
+            |root, _| {
+                name_the_hooks_path(root, Path::new(".githooks"));
+                (root.to_path_buf(), root.join(".githooks"))
+            },
+            true,
+        );
+    /// A linked worktree's hooks are its repository's, in the common directory.
+    setup_in_a_linked_worktree_takes_its_block_out_of_the_shared_hooks:
+        assert_setup_takes_the_block_back(
+            |root, beside| (linked_worktree_in(root, beside), root.join(".git/hooks")),
+            true,
+        );
+    /// A hooks directory in the main checkout is in the repository for a linked worktree too.
+    setup_in_a_linked_worktree_takes_its_block_out_of_the_main_checkouts_hooks_path:
+        assert_setup_takes_the_block_back(
+            |root, beside| {
+                name_the_hooks_path(root, &root.join(".githooks"));
+                (linked_worktree_in(root, beside), root.join(".githooks"))
+            },
+            true,
+        );
+    /// A hooks directory outside the repository may serve other projects.
+    setup_leaves_a_hooks_path_outside_the_repository:
+        assert_setup_takes_the_block_back(
+            |root, beside| {
+                name_the_hooks_path(root, &beside.join("hooks"));
+                (root.to_path_buf(), beside.join("hooks"))
+            },
+            false,
+        );
+    /// So may one `.git/hooks` is a symlink to.
+    #[cfg(unix)]
+    setup_leaves_a_hooks_directory_linked_from_outside_the_repository:
+        assert_setup_takes_the_block_back(
+            |root, beside| {
+                let hooks = root.join(".git/hooks");
+                std::fs::create_dir_all(&hooks).unwrap();
+                std::fs::rename(&hooks, root.join(".git/hooks-as-made")).unwrap();
+                std::os::unix::fs::symlink(beside, &hooks).unwrap();
+                (root.to_path_buf(), hooks)
+            },
+            false,
+        );
+    /// And so may a hook file that is itself a symlink to one outside.
+    #[cfg(unix)]
+    setup_leaves_a_hook_linked_from_outside_the_repository:
+        assert_setup_takes_the_block_back(
+            |root, beside| {
+                let hooks = root.join(".git/hooks");
+                std::fs::create_dir_all(&hooks).unwrap();
+                std::os::unix::fs::symlink(beside.join("shared"), hooks.join("linked")).unwrap();
+                std::fs::rename(hooks.join("linked"), hooks.join("pre-commit")).unwrap();
+                (root.to_path_buf(), hooks)
+            },
+            false,
+        );
+}
+
+/// Where none of rigger's documents is tracked, setup makes no hooks directory, inside the
+/// repository or outside it.
+#[test]
+fn setup_makes_no_hooks_directory_where_no_document_is_tracked() {
+    let beside = tempfile::tempdir().unwrap();
+    for hooks in [Path::new(".githooks"), &beside.path().join("hooks")] {
+        let proj = temp_git_project_with_commit();
+        let root = proj.path();
+        name_the_hooks_path(root, hooks);
+        setup_with_no_cargo(root);
+        assert!(!root.join(hooks).exists(), "setup made {}", hooks.display());
+    }
+}
+
+/// The hook follows the documents both ways: a repository that tracks one gets it, chained onto a
+/// hook of its own where it has one, and once the document is tracked no more, though still on
+/// disk, the next setup says it took the hook back and leaves what was there before the first.
+#[test]
+fn setup_takes_back_the_hook_it_installed_once_no_document_is_tracked() {
+    const SKILL_REL: &str = "skills/using-rigger/SKILL.md";
+    for own in [None, Some(&b"#!/bin/sh\nmake lint\n"[..])] {
+        let proj = temp_git_project_with_commit();
+        let root = proj.path();
+        let hooks = root.join(".git/hooks");
+        if let Some(own) = own {
+            write_the_hook(&hooks, own);
+        }
+        let hook = hooks.join("pre-commit");
+        commit_stale_outputs(root, &[SKILL_REL]);
+        setup_with_the_hook(root);
+        let installed = std::fs::read_to_string(&hook).unwrap();
+        assert_eq!(
+            (
+                installed.matches(BEGIN).count(),
+                installed.matches(END).count()
+            ),
+            (1, 1),
+            "the hook is installed while the document is tracked; got:\n{installed}"
+        );
+
+        git_ok(root, &["rm", "-q", "--cached", "--", SKILL_REL]);
+        assert!(root.join(SKILL_REL).exists(), "the document stays on disk");
+        setup_with_the_hook(root);
+        assert_eq!(
+            stamped(&hook).map(|(bytes, _)| bytes),
+            own.map(escaped),
+            "the hook is as it was before the first setup"
+        );
+        assert_eq!(setup_with_no_cargo(root), "", "a second setup says nothing");
+    }
+}
+
+/// The index is asked at the top of the worktree, where git runs the hook: from a subdirectory,
+/// a document tracked at the top, staged and not yet committed, gets the repository its hook.
+#[test]
+fn setup_in_a_subdirectory_follows_the_documents_tracked_at_the_top() {
+    const SKILL_REL: &str = "skills/using-rigger/SKILL.md";
+    let proj = temp_git_project_with_commit();
+    let root = proj.path();
+    setup_with_no_cargo(root);
+    std::fs::create_dir_all(root.join("skills/using-rigger")).unwrap();
+    std::fs::write(root.join(SKILL_REL), "staged\n").unwrap();
+    git_ok(root, &["add", "--", SKILL_REL]);
+    let app = root.join("app");
+    std::fs::create_dir(&app).unwrap();
+
+    setup_with_the_hook(&app);
+
+    let hook = std::fs::read_to_string(root.join(".git/hooks/pre-commit")).unwrap();
+    assert!(
+        hook.starts_with(&format!("#!/bin/sh\n{BEGIN}\n")),
+        "the hook is installed at the repository's hooks; got:\n{hook}"
+    );
+}
+
+/// The index asked is that of the worktree setup runs in, not the main checkout's: a linked
+/// worktree that alone tracks a document gets the shared hook, and setup in the main checkout,
+/// which tracks none, takes it back.
+#[test]
+fn setup_follows_the_documents_of_the_worktree_it_runs_in() {
+    const SKILL_REL: &str = "skills/using-rigger/SKILL.md";
+    let proj = temp_git_project_with_commit();
+    let beside = tempfile::tempdir().unwrap();
+    let root = proj.path();
+    setup_with_no_cargo(root);
+    let linked = linked_worktree_in(root, beside.path());
+    let hook = root.join(".git/hooks/pre-commit");
+    commit_stale_outputs(&linked, &[SKILL_REL]);
+
+    setup_with_the_hook(&linked);
+    let installed = std::fs::read_to_string(&hook).unwrap();
+    assert!(
+        installed.starts_with(&format!("#!/bin/sh\n{BEGIN}\n")),
+        "the linked worktree tracks a document; got:\n{installed}"
+    );
+
+    setup_with_no_cargo(root);
+    assert_eq!(stamped(&hook), None, "the main checkout tracks none");
+}
+
+/// A hooks directory outside the repository keeps even a hook that holds rigger's block alone, and
+/// every setup there is silent. Once a document is tracked, the hook is installed there as in any
+/// hooks directory, and a second setup changes nothing.
+#[test]
+fn setup_over_a_hooks_path_outside_the_repository_only_ever_installs() {
+    let proj = temp_git_project_with_commit();
+    let beside = tempfile::tempdir().unwrap();
+    let root = proj.path();
+    let hooks = beside.path().join("hooks");
+    let hook = hooks.join("pre-commit");
+    setup_with_no_cargo(root);
+    name_the_hooks_path(root, &hooks);
+    write_the_hook(&hooks, around_an_earlier_block("#!/bin/sh\n", "\n"));
+
+    let shared = stamped(&hook);
+    for run in ["first", "second"] {
+        assert_eq!(setup_with_no_cargo(root), "", "the {run} setup is silent");
+        assert_eq!(stamped(&hook), shared, "the {run} setup touches nothing");
+    }
+
+    commit_stale_outputs(root, &["skills/using-rigger/SKILL.md"]);
+    setup_with_the_hook(root);
+    let installed = stamped(&hook);
+    assert_ne!(installed, shared, "the earlier build's block is refreshed");
+    assert_eq!(setup_with_no_cargo(root), "", "a second setup is silent");
+    assert_eq!(stamped(&hook), installed, "and changes nothing");
+}
+
+/// Where git cannot read its index, setup fails in git's words and leaves the hook as it was.
+#[test]
+fn setup_fails_in_gits_words_where_git_cannot_read_its_index() {
+    let proj = temp_git_project_with_commit();
+    let root = proj.path();
+    setup_with_no_cargo(root);
+    let hooks = root.join(".git/hooks");
+    write_the_hook(&hooks, around_an_earlier_block("#!/bin/sh\n", "\n"));
+    let hook = hooks.join("pre-commit");
+    let before = stamped(&hook);
+    std::fs::write(
+        root.join(".git/index"),
+        "not an index, whatever its length\n",
+    )
+    .unwrap();
+    let git = common::fixtures::run_git(root, &["ls-files"]);
+    let said = String::from_utf8_lossy(&git.stderr).trim().to_string();
+    assert!(!git.status.success() && !said.is_empty(), "git refuses it");
+
+    let (out, err, ok) = run_rigger(root, &["setup"]);
+
+    assert!(
+        !ok && err.contains(&said),
+        "setup fails saying {said:?}; stdout: {out} stderr: {err}"
+    );
+    assert_eq!(stamped(&hook), before, "the hook is as it was");
 }
 
 // ---------------------------------------------------------------------------
@@ -43770,6 +44120,49 @@ fn commit_definitions_commits_the_definitions_and_nothing_else() {
             (row.commits, row.head, row.status),
             "{}",
             row.name
+        );
+    }
+}
+
+/// WATCH SAYS NOTHING OF CI WITH NO REMOTE (spec 231): over a run whose branch has a tip, the
+/// compiled `rigger watch --once` runs no `gh` and says nothing in a repository with no remote,
+/// and with a remote asks `gh` for the tip's checks and says a CI it cannot read.
+#[cfg(unix)]
+#[test]
+fn watch_reads_no_ci_in_a_repository_with_no_remote() {
+    use common::git::git_ok_with_identity;
+    for remote in [false, true] {
+        let proj = common::cli::temp_store_project();
+        let root = proj.path();
+        git_ok_with_identity(root, &["commit", "-q", "--allow-empty", "-m", "c"]);
+        git_ok(root, &["branch", "rigger-run"]);
+        if remote {
+            git_ok(root, &["remote", "add", "origin", "."]);
+        }
+        common::cli::start_run(root, "r", "specs/x.md");
+        let work = tempfile::tempdir().unwrap();
+        stub_path(work.path(), "gh", Some("gh-recording-unreadable.sh"));
+        let bin = work.path().join("bin");
+        let path = format!("{}:{}", bin.display(), path_without("cargo"));
+
+        let (out, err, ok) = run_rigger_envs(root, &["watch", "--once"], &[("PATH", &path)]);
+
+        let asked = std::fs::read_to_string(bin.join("gh-invocations")).ok();
+        let (said, calls) = if remote {
+            let tip = git_out(root, &["rev-parse", "rigger-run"]);
+            (
+                "rigger: watch: CI not read: gh api failed: gh: HTTP 401: Bad credentials\n",
+                Some(format!(
+                    "api repos/{{owner}}/{{repo}}/commits/{tip}/check-runs?per_page=100\n"
+                )),
+            )
+        } else {
+            ("", None)
+        };
+        assert_eq!(
+            (ok, out.as_str(), err.as_str(), asked),
+            (true, "", said, calls),
+            "with a remote: {remote}"
         );
     }
 }

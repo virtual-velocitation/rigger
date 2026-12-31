@@ -2,6 +2,7 @@ use super::*;
 use rigger::claude_push;
 use rigger::contextgraph::sqlite::CatchUp;
 use rigger::login_start::{sweep, Swept, Unlisted};
+use rigger::worktree::git;
 use rigger_domain::code_view::AdvanceCodeStore;
 
 /// `rigger version` (and `rigger --version` / `-V`): print the crate version and the build
@@ -669,33 +670,70 @@ pub(crate) fn cmd_init(args: &[String]) -> Res {
     Ok(())
 }
 
-/// The git hooks directory for `root`, resolved via `git rev-parse --git-path hooks` (which
-/// honors `core.hooksPath` and a worktree's `.git`-file indirection); `None` when discovery finds
-/// no repository enclosing `root`, and an error naming git's refusal inside one. A relative path
-/// git prints is resolved against `root` so the caller gets an absolute-enough path to write to.
-fn git_hooks_dir(root: &Path) -> Result<Option<PathBuf>, String> {
-    if rev_parse(root, Location::CommonDir)?.is_none() {
-        return Ok(None);
-    }
-    let args = ["rev-parse", "--git-path", "hooks"];
-    let out = subprocess::git_in(root)
-        .and_then(|mut git| git.args(args).output())
-        .map_err(|e| format!("git {} in {}: {e}", args.join(" "), root.display()))?;
-    if !out.status.success() {
-        return Err(format!(
-            "git {} in {}: {}",
-            args.join(" "),
-            root.display(),
-            String::from_utf8_lossy(&out.stderr).trim()
-        ));
-    }
-    let p = PathBuf::from(String::from_utf8_lossy(&out.stdout).trim());
-    Ok(Some(if p.is_absolute() { p } else { root.join(p) }))
+/// The git hooks directory of the worktree whose top is `top`, resolved via `git rev-parse
+/// --git-path hooks` (which honors `core.hooksPath` and a worktree's `.git`-file indirection); an
+/// error naming git's refusal. A relative path git prints is resolved against `top` so the caller
+/// gets an absolute-enough path to write to.
+fn git_hooks_dir(top: &Path) -> Result<PathBuf, rigger::worktree::Error> {
+    let hooks = git(
+        &top.to_string_lossy(),
+        &["rev-parse", "--git-path", "hooks"],
+    )?;
+    Ok(top.join(hooks.trim()))
 }
 
-/// Install (or refresh) rigger's docs-checking `pre-commit` hook under `root`,
-/// returning [what it did](InstallOutcome). The FS-facing wrapper around the pure
-/// [`compose_precommit_bytes`]: it reads the current `pre-commit` (if any) AS BYTES, composes
+/// Whether git's index holds at least one path of [`rendered_docs`] at `top`, the top of a
+/// worktree, where git runs the pre-commit hook; an error in git's words when it cannot answer.
+fn tracks_a_rendered_doc(top: &Path) -> Result<bool, rigger::worktree::Error> {
+    let tracked = git(&top.to_string_lossy(), &["ls-files", "-z"])?;
+    let docs = rendered_docs();
+    Ok(tracked
+        .split('\0')
+        .any(|path| docs.iter().any(|(rel, _)| rel == path)))
+}
+
+/// Take the block an earlier setup wrote back out of the `pre-commit` hook in `hooks_dir`, every
+/// byte outside it as it was, and delete a file left with at most a shebang line. A hook with no
+/// block is left alone, and so is one that lies outside `repo`, itself or by its directory, as a
+/// `core.hooksPath` or a symlink can name: it may serve other projects.
+fn take_back_precommit_hook(
+    repo: &Repository,
+    hooks_dir: &Path,
+) -> std::io::Result<InstallOutcome> {
+    let hook_path = hooks_dir.join("pre-commit");
+    if !hook_path.exists() {
+        return Ok(InstallOutcome::AlreadyCurrent);
+    }
+    let homes = [
+        repo.common_dir.clone(),
+        repo.toplevel.clone(),
+        repo.main_root(),
+    ];
+    for path in [hooks_dir, &hook_path] {
+        let physical = path.canonicalize()?;
+        if !homes.iter().any(|home| physical.starts_with(home)) {
+            return Ok(InstallOutcome::AlreadyCurrent);
+        }
+    }
+    let Some(left) = without_precommit_block(&std::fs::read(&hook_path)?) else {
+        return Ok(InstallOutcome::AlreadyCurrent);
+    };
+    let first_line = left.split_inclusive(|byte| *byte == b'\n').next();
+    if left.is_empty() || (left.starts_with(b"#!") && first_line == Some(left.as_slice())) {
+        std::fs::remove_file(&hook_path)?;
+    } else {
+        std::fs::write(&hook_path, &left)?;
+    }
+    Ok(InstallOutcome::Removed)
+}
+
+/// Make rigger's docs-checking `pre-commit` hook follow the documents in the repository `site`
+/// lies in, returning [what it did](InstallOutcome): installed or refreshed where its worktree
+/// tracks a rendered document ([`tracks_a_rendered_doc`]), and taken back
+/// ([`take_back_precommit_hook`]) where it tracks none. The index is asked before the hooks
+/// directory is made or the hook read, so where git cannot answer the hook is as it was.
+///
+/// The install is the FS-facing wrapper around the pure [`compose_precommit_bytes`]: it reads the current `pre-commit` (if any) AS BYTES, composes
 /// the merged hook, and writes it ONLY when the merge changes something - so a `rigger setup`
 /// rerun on an already-installed hook is a true no-op that does not even move the file's mtime
 /// (the no-op-when-unchanged discipline of [`install_file_if_changed`], applied to a composer
@@ -703,13 +741,18 @@ fn git_hooks_dir(root: &Path) -> Result<Option<PathBuf>, String> {
 /// run it. Non-destructive by construction: an existing pre-commit hook is preserved - rigger's
 /// block is chained in (inserted after the shebang, before the existing body), never clobbered -
 /// and reading BYTES rather than a UTF-8 string keeps that guarantee even for a non-UTF-8 hook.
-/// `None` when `root` lies in no repository ([`git_hooks_dir`]), which has no hook to install.
+/// `None` when `site` lies in no repository, which has no hook to install.
 fn install_precommit_hook(
-    root: &Path,
+    site: &Site,
 ) -> Result<Option<InstallOutcome>, Box<dyn std::error::Error>> {
-    let Some(hooks_dir) = git_hooks_dir(root)? else {
+    let Some(repo) = site.repository()? else {
         return Ok(None);
     };
+    let tracked = tracks_a_rendered_doc(&repo.toplevel)?;
+    let hooks_dir = git_hooks_dir(&repo.toplevel)?;
+    if !tracked {
+        return Ok(Some(take_back_precommit_hook(repo, &hooks_dir)?));
+    }
     std::fs::create_dir_all(&hooks_dir)?;
     let hook_path = hooks_dir.join("pre-commit");
     let existed = hook_path.exists();
@@ -907,10 +950,11 @@ pub(crate) fn open_project_code_store(
 
 /// `rigger setup` is the FULL project setup: it does everything `rigger init` does
 /// (scaffold `.rigger/` + install the session hook), installs every registry skill, the docs
-/// pre-commit hook, the operator MCP entry and the session settings, and deletes what an
-/// earlier setup installed for an in-session workflow driver rigger does not ship, and removes each
-/// login entry whose program is gone ([`sweep`]). After it runs
-/// the user drives the loop with `rigger run <spec> --base <ref>` with zero manual setup. Like
+/// pre-commit hook where the repository tracks a rendered document ([`install_precommit_hook`],
+/// which takes an earlier setup's back where it tracks none), the operator MCP entry and the
+/// session settings, and deletes what an earlier setup installed for an in-session workflow
+/// driver rigger does not ship, and removes each login entry whose program is gone ([`sweep`]).
+/// After it runs the user drives the loop with `rigger run <spec> --base <ref>` with zero manual setup. Like
 /// `rigger init`, it scaffolds from the gate template sets of the root `--template <dir>` names,
 /// loaded and parsed before anything is written.
 pub(crate) fn cmd_setup(args: &[String]) -> Res {
@@ -966,14 +1010,15 @@ pub(crate) fn cmd_setup(args: &[String]) -> Res {
     // 14); every other entry there is a stray, listed below. Drift-aware, so a rerun on an
     // up-to-date repo changes nothing.
     let skills = install_skills(root)?;
-    // Install the docs-checking git pre-commit hook (spec 24): on `git commit` it runs
-    // `rigger docs --check` and refuses the commit when a rendered output the repo tracks
-    // differs from a fresh render or has unstaged changes, so a commit that changes a
+    // Install the docs-checking git pre-commit hook (spec 24) where the repository tracks a
+    // rendered document, and take back an earlier setup's where it tracks none (spec 231): on
+    // `git commit` it runs `rigger docs --check` and refuses the commit when a rendered output
+    // the repo tracks differs from a fresh render or has unstaged changes, so a commit that changes a
     // documented code fact must carry its freshly rendered docs; it never writes or stages
     // anything itself. Drift-aware and non-destructive like the installs above - a rerun on
     // an already-installed hook changes nothing, an older build's managed block is replaced
     // in place, and any pre-existing pre-commit hook is chained, never clobbered.
-    let hook = install_precommit_hook(root)?;
+    let hook = install_precommit_hook(&site)?;
     // Register the operator's own MCP surface (spec 92, criterion 4: IN EVERY
     // SESSION'S HAND) - `.mcp.json` gains a `rigger` entry (`rigger mcp`) exposing
     // rigger_peers/rigger_ground/rigger_graph, and the three tools orchestrators talk by, to
@@ -1098,7 +1143,9 @@ pub(crate) fn cmd_setup(args: &[String]) -> Res {
                 "refreshed the drifted {name} skill (.claude/skills/{name}/SKILL.md) to match \
                  this rigger build"
             ),
-            InstallOutcome::AlreadyCurrent | InstallOutcome::ProjectCopy => {}
+            InstallOutcome::AlreadyCurrent
+            | InstallOutcome::ProjectCopy
+            | InstallOutcome::Removed => {}
         }
     }
     match hook {
@@ -1110,6 +1157,10 @@ pub(crate) fn cmd_setup(args: &[String]) -> Res {
         Some(InstallOutcome::Refreshed) => {
             println!("refreshed the docs pre-commit hook to match this rigger build")
         }
+        Some(InstallOutcome::Removed) => println!(
+            "removed the docs pre-commit hook an earlier setup installed - this repository \
+             tracks none of the documents it checks"
+        ),
         Some(InstallOutcome::AlreadyCurrent | InstallOutcome::ProjectCopy) | None => {}
     }
     match mcp_registered {
@@ -1120,7 +1171,7 @@ pub(crate) fn cmd_setup(args: &[String]) -> Res {
         InstallOutcome::Refreshed => {
             println!("set the rigger MCP server entry in the existing .mcp.json")
         }
-        InstallOutcome::AlreadyCurrent | InstallOutcome::ProjectCopy => {}
+        InstallOutcome::AlreadyCurrent | InstallOutcome::ProjectCopy | InstallOutcome::Removed => {}
     }
     match lookup_hook {
         InstallOutcome::Installed => {
@@ -1133,7 +1184,7 @@ pub(crate) fn cmd_setup(args: &[String]) -> Res {
         InstallOutcome::Refreshed => {
             println!("removed the graph-first lookup hook: `defaults.grep_guard` is not declared")
         }
-        InstallOutcome::AlreadyCurrent | InstallOutcome::ProjectCopy => {}
+        InstallOutcome::AlreadyCurrent | InstallOutcome::ProjectCopy | InstallOutcome::Removed => {}
     }
     if tell_hook.is_change() {
         println!(
@@ -1151,7 +1202,7 @@ pub(crate) fn cmd_setup(args: &[String]) -> Res {
         InstallOutcome::Refreshed => {
             println!("set the rigger status line command in the existing .claude/settings.json")
         }
-        InstallOutcome::AlreadyCurrent | InstallOutcome::ProjectCopy => {}
+        InstallOutcome::AlreadyCurrent | InstallOutcome::ProjectCopy | InstallOutcome::Removed => {}
     }
     if code_store.moved {
         println!("{}", code_store.line());
@@ -2703,11 +2754,13 @@ and bundled units count as Rule 7 defects. The fix is the cause rule's: a re-pla
 mod tests {
     use super::*;
     use crate::test_support::git_init_quiet;
+    use crate::test_support::git_ok;
     use crate::test_support::language_marker_hits;
     use crate::test_support::read_text;
     use crate::test_support::run_git;
     use crate::test_support::sdet_author_seed;
     use crate::test_support::sorted_dir_names;
+    use crate::test_support::write_file;
     use crate::test_support::AUTHORING_AGENTS_HANDBOOK;
     use crate::test_support::REFUSED_DECLARATIONS;
     use crate::test_support::{agents_beside, stage_agents, ROLE_SEED_FILES};
@@ -3123,6 +3176,9 @@ mod tests {
         let root = dir.path();
         // A repository whose hooks directory git resolves to <root>/.git/hooks.
         git_init_quiet(root);
+        // It tracks one rendered document, so the hook is installed.
+        write_file(&root.join(HANDBOOK_DISCIPLINE_REL), b"staged\n");
+        git_ok(root, &["add", HANDBOOK_DISCIPLINE_REL]);
         let hooks = root.join(".git").join("hooks");
         std::fs::create_dir_all(&hooks).unwrap();
         let hook_path = hooks.join("pre-commit");
@@ -3131,7 +3187,7 @@ mod tests {
         original.extend_from_slice(&[0xff, 0xfe, b'\n']);
         std::fs::write(&hook_path, &original).unwrap();
 
-        let outcome = install_precommit_hook(root).unwrap();
+        let outcome = install_precommit_hook(&Site::of(root)).unwrap();
         assert_eq!(
             outcome,
             Some(InstallOutcome::Refreshed),
@@ -3154,7 +3210,7 @@ mod tests {
 
         // Idempotent: re-installing over the chained non-UTF-8 hook changes nothing and never
         // duplicates the block.
-        let again = install_precommit_hook(root).unwrap();
+        let again = install_precommit_hook(&Site::of(root)).unwrap();
         assert_eq!(
             again,
             Some(InstallOutcome::AlreadyCurrent),
