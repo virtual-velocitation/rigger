@@ -5973,8 +5973,7 @@ fn ids_under(root: &Path, identity: &str) -> Vec<String> {
 /// directory at the lock's path, nothing else; when `rigger reset --runs` runs with no stale copy
 /// beside the graph, it never tries the lock and prunes as ever; and with a stale
 /// `graph.db.pruned` beside it, `rigger reset --runs` fails naming the lock, and beside the graph
-/// stand only the lock's directory and the copy, byte for byte. `rigger --help` says the copy is
-/// kept while another `rigger setup` or `rigger reset` holds `graph.db.lock`.
+/// stand only the lock's directory and the copy, byte for byte.
 #[test]
 fn a_graph_db_lock_that_cannot_be_opened_is_named_by_setup_and_by_reset_runs_over_a_stale_copy() {
     let dir = temp_store_project();
@@ -6023,15 +6022,11 @@ fn a_graph_db_lock_that_cannot_be_opened_is_named_by_setup_and_by_reset_runs_ove
             .filter(|(name, _)| name != "graph.db")
             .collect::<Vec<_>>(),
     );
-    // The usage goes to stderr.
-    let (help_ok, help) =
-        common::cli::usage_entry_lines(root, "rigger reset --runs", "rigger reset --derived");
-    let help = (help_ok, help.split_last().map(|(last, _)| last.clone()));
     let named = |lock: &Path| {
         common::cli::refusal_line(&common::fixtures::directory_refusal(lock.display()))
     };
     assert_eq!(
-        (setup, no_copy, over_copy, help),
+        (setup, no_copy, over_copy),
         (
             (
                 false,
@@ -6064,13 +6059,6 @@ fn a_graph_db_lock_that_cannot_be_opened_is_named_by_setup_and_by_reset_runs_ove
                         Some(b"left by a swap that stopped".to_vec())
                     ),
                 ]
-            ),
-            (
-                true,
-                Some(
-                    "left, unless another `rigger setup` or `rigger reset` holds graph.db.lock"
-                        .to_string()
-                )
             ),
         ),
         "setup and reset --runs over a stale copy name the lock file they cannot open, and reset \

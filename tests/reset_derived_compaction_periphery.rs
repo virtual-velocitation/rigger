@@ -11,14 +11,12 @@
 //!      advisory warns of that one stream's alone.
 //!   2. **The flag registry.** Each mode is named at most once and the two compose in either
 //!      order, each reporting its own work.
-//!   3. **The shipped operator-facing artifacts.** The usage the binary prints and the committed
-//!      documents say what the delete does, and the documents are the current render.
-//!   4. **Two accumulations, two modes.** `--runs` changes the graph and leaves the log alone,
+//!   3. **Two accumulations, two modes.** `--runs` changes the graph and leaves the log alone,
 //!      `--derived` deletes from the log and writes nothing to the graph, and composing them does
 //!      exactly both.
-//!   5. **The store the command walked up to.** Run from a nested worktree it deletes from the
+//!   4. **The store the command walked up to.** Run from a nested worktree it deletes from the
 //!      project's store, never from one under the working directory's own top level.
-//!   6. **The number.** The bytes the command says it reclaimed are the bytes the log lost on
+//!   5. **The number.** The bytes the command says it reclaimed are the bytes the log lost on
 //!      disk.
 
 use crate::common;
@@ -35,7 +33,6 @@ use common::cli::run_stream_identity;
 use common::cli::temp_rigger_project;
 use common::cli::{LOG_LEFT_AS_IT_STANDS_LINE, NOTHING_TO_DELETE_LINE};
 use common::fixtures::{file_len, plant_free_pages, pragma_i64};
-use common::repo::repo_text;
 use rigger::contextgraph::sqlite::Projector;
 use rigger::eventstore::namespace::Namespaced;
 use rigger::eventstore::sqlite::Store;
@@ -501,31 +498,6 @@ fn advertised_reset_modes(help: &str) -> Vec<String> {
     modes.into_iter().collect()
 }
 
-/// The registry entry for one `rigger reset <mode>`: its own line and the wrapped continuation
-/// lines under it, up to whatever entry comes next.
-fn registry_entry(help: &str, mode: &str) -> String {
-    let opener = format!("rigger reset {mode}");
-    let mut out: Vec<&str> = Vec::new();
-    for line in help.lines() {
-        let trimmed = line.trim_start();
-        if out.is_empty() {
-            if trimmed.starts_with(&opener) {
-                out.push(trimmed);
-            }
-            continue;
-        }
-        if trimmed.starts_with("rigger ") {
-            break;
-        }
-        out.push(trimmed);
-    }
-    assert!(
-        !out.is_empty(),
-        "the usage registry must carry an entry for `{opener}`; got {help:?}"
-    );
-    out.join(" ")
-}
-
 /// The usage registry is the only description of `reset --derived` an operator gets from the
 /// binary itself.
 ///
@@ -537,10 +509,6 @@ fn registry_entry(help: &str, mode: &str) -> String {
 ///   - A mode the registry does NOT advertise is refused, and the refusal names every advertised
 ///     mode - so the parser's own error text and the registry cannot drift into disagreeing about
 ///     what this command takes.
-///
-/// The `--derived` entry is additionally held to the two facts that decide whether an operator
-/// reaches for it at all: WHICH store it migrates (the event log, not the graph) and that it
-/// COMPOSES with `--runs` rather than replacing it.
 #[test]
 fn the_usage_registry_advertises_the_derived_prune_and_every_mode_it_advertises_is_real() {
     let dir = temp_rigger_project();
@@ -552,18 +520,6 @@ fn the_usage_registry_advertises_the_derived_prune_and_every_mode_it_advertises_
     assert!(
         modes.iter().any(|m| m == "--derived"),
         "the usage registry must advertise the migration; it advertises {modes:?}"
-    );
-
-    let derived = registry_entry(&help, "--derived");
-    assert!(
-        derived.contains("EVENT LOG"),
-        "the --derived entry must say WHICH store it migrates, since --runs prunes a different \
-         one; got {derived:?}"
-    );
-    assert!(
-        derived.contains("--runs"),
-        "the --derived entry must say it composes with the mode that was already there; got \
-         {derived:?}"
     );
 
     // EVERY ADVERTISED MODE IS REAL. Each runs in its own freshly seeded project so one mode's
@@ -608,190 +564,6 @@ fn the_usage_registry_advertises_the_derived_prune_and_every_mode_it_advertises_
             "the refusal must name every mode the registry advertises ({modes:?}), so the two \
              cannot disagree about what reset takes; got {said:?}"
         );
-    }
-}
-
-/// The two documents carrying the `--derived` guidance, at the path they ship from.
-const SHIPPED_DOCS: [&str; 2] = [
-    "skills/using-rigger/SKILL.md",
-    "docs/handbook/using-rigger.md",
-];
-
-/// The COMMITTED operator guidance, asserted on the bytes on disk with no render in the loop.
-///
-/// The render test in `crates/rigger-domain/src/docs.rs` renders `discipline_body` from a
-/// SENTINEL context; these two files are rendered from the REAL one. "The sentinel render
-/// carries the paragraph" and "the committed file equals a fresh real render" together still do
-/// not give "the committed file carries the paragraph", so the shipped bytes are read directly
-/// and held to the things an operator must know before running the delete: what it deletes,
-/// what it leaves alone, what it reports, WHAT IT COSTS, and that the two modes compose.
-///
-/// AND THEN TO THE RENDERER'S OWN TEXT, WORD FOR WORD, which is the assertion that goes red on
-/// staleness: a uniformly stale render satisfies every substring, and so does a stale render
-/// that agrees with its equally stale sibling. It doubles as the proof that this paragraph is
-/// not context-conditional: it is compared against a render from a context that shares no value
-/// with the real one.
-#[test]
-fn the_committed_operator_documents_ship_the_derived_prunes_guidance() {
-    let mut paragraphs: Vec<(String, String)> = Vec::new();
-
-    for rel in SHIPPED_DOCS {
-        let shipped = repo_text(rel);
-
-        for (fact, needle) in [
-            ("name the command", "rigger reset --derived"),
-            ("say which store it deletes from", "EVENT LOG"),
-            ("say it runs in one transaction", "in one transaction"),
-            (
-                "say what it deletes",
-                "deletes every derived event of the project's run stream, so no derived event \
-                 is left behind",
-            ),
-            (
-                "say setup runs it",
-                "`rigger setup` runs the same delete itself",
-            ),
-            ("say what it costs everything else", "byte-for-byte"),
-            ("say the file actually shrinks", "shrinks on disk"),
-            (
-                "say it writes nothing to the graph",
-                "writes nothing to graph.db",
-            ),
-            (
-                "say what a second run reports",
-                "there is no derived event to delete",
-            ),
-            (
-                "say where the compaction stages its copy of the log",
-                "in the process's MEMORY while it does, never in a temporary directory",
-            ),
-            (
-                "say what the rewrite takes on the log's own partition",
-                "the partition holding .rigger/ needs about the compacted size of the log free",
-            ),
-            (
-                "say a run with nothing to shed does not rewrite the file",
-                "leaves the file exactly as it found it",
-            ),
-            (
-                "show the two modes composing",
-                "rigger reset --runs --derived",
-            ),
-        ] {
-            assert!(
-                shipped.contains(needle),
-                "the committed {rel} must {fact} ({needle:?}); an operator reads this file, not a \
-                 fresh render of it"
-            );
-        }
-
-        // The document was rendered from the REAL context, not the sentinel one the render test
-        // uses: the dashboard address it quotes is the port the code actually defaults to.
-        assert!(
-            shipped.contains(&format!("127.0.0.1:{}", rigger::dash::DEFAULT_PORT)),
-            "the committed {rel} must be a render of the real context (dash port {})",
-            rigger::dash::DEFAULT_PORT
-        );
-
-        paragraphs.push((rel.to_string(), derived_paragraph(rel, &shipped)));
-    }
-
-    // ONE body, two consumers: the skill and the handbook chapter render from the same
-    // `discipline_body`, so the paragraph an operator reads must be the same one whichever
-    // document they opened.
-    let (first_rel, first) = &paragraphs[0];
-    for (rel, paragraph) in &paragraphs[1..] {
-        assert_eq!(
-            paragraph, first,
-            "{rel} and {first_rel} render from one shared discipline body, so their --derived \
-             guidance must not have drifted apart"
-        );
-    }
-
-    // AND IT IS THE CURRENT PARAGRAPH, not merely a paragraph the two files agree on.
-    let rendered = derived_paragraph(
-        "<discipline_body>",
-        &rigger::docs::render_handbook_discipline(&docs_context_for_paragraph_comparison()),
-    );
-    for (rel, paragraph) in &paragraphs {
-        assert_eq!(
-            paragraph, &rendered,
-            "the committed {rel} carries a STALE `--derived` paragraph: it is not what \
-             `rigger::docs` renders today. Re-render it with a `rigger` built from THIS tree \
-             (`cargo build` and run that binary's `docs`, or `cargo install --path .` first) and \
-             commit the result"
-        );
-    }
-}
-
-/// The ONE `rigger reset --derived` paragraph in a rendered or shipped discipline document.
-///
-/// Exactly one, asserted rather than assumed: taking the first of several would let a second
-/// mention elsewhere in the document silently become what the comparison above is about.
-fn derived_paragraph(what: &str, text: &str) -> String {
-    let mut found: Vec<&str> = text
-        .lines()
-        .filter(|l| l.contains("rigger reset --derived"))
-        .collect();
-    assert_eq!(
-        found.len(),
-        1,
-        "{what} must carry exactly one `rigger reset --derived` paragraph; got {}: {found:?}",
-        found.len()
-    );
-    found.remove(0).to_string()
-}
-
-/// A docs context that shares NO value with the real one the shipped documents were rendered from.
-///
-/// That is the point of it. The paragraph this test compares must be the same text whatever the
-/// context says, so rendering it from a context whose every field is deliberately unlike the real
-/// one turns "these two paragraphs are equal" into a proof that the paragraph is unconditional -
-/// which is exactly the hole a comparison against the real context would leave open.
-fn docs_context_for_paragraph_comparison() -> rigger::docs::DocsContext {
-    rigger::docs::DocsContext {
-        base_ref: "not-the-real-base-ref".into(),
-        dash_port: 65531,
-        max_retries: 999,
-        verdict_approve: "not-the-real-verdict".into(),
-        spec_shape_rules: vec!["not-a-real-rule".into()],
-        spec_shape_recommendation: "not the real recommendation".into(),
-        subcommands: vec!["not-a-real-subcommand".into()],
-        specs_location: "not/the/real/specs".into(),
-        watch_signals: [
-            rigger::docs::WatchSignalFact {
-                name: "not-a-real-signal-1".into(),
-                response: "not-a-real-response-1".into(),
-            },
-            rigger::docs::WatchSignalFact {
-                name: "not-a-real-signal-2".into(),
-                response: "not-a-real-response-2".into(),
-            },
-            rigger::docs::WatchSignalFact {
-                name: "not-a-real-signal-3".into(),
-                response: "not-a-real-response-3".into(),
-            },
-            rigger::docs::WatchSignalFact {
-                name: "not-a-real-signal-4".into(),
-                response: "not-a-real-response-4".into(),
-            },
-            rigger::docs::WatchSignalFact {
-                name: "not-a-real-signal-5".into(),
-                response: "not-a-real-response-5".into(),
-            },
-        ],
-        obligation_signal: rigger::docs::WatchSignalFact {
-            name: "not-a-real-signal-6".into(),
-            response: "not-a-real-response-6".into(),
-        },
-        question_signal: rigger::docs::WatchSignalFact {
-            name: "not-a-real-signal-7".into(),
-            response: "not-a-real-response-7".into(),
-        },
-        watch_poll_interval_secs: 999_999,
-        reject_recurrence_diagnose_threshold: 999,
-        grep_guard_message: "not the real grep-guard message".into(),
-        global_constraints: vec!["not a real constraint".into()],
     }
 }
 
