@@ -99,12 +99,14 @@ it once its branch carries a commit, and its branch is never removed.
   which names no file starts with none. This is wording, made and read by the reviewer.
 - [ ] A backticked path in what the planner added after the criterion is among the unit's
   files whether or not the tree holds it yet, under any grounder (`grounded_blast_radius_at`).
-  A directory, an absolute path and a path that holds `..` are not. A unit any of whose files
-  the tree does not hold yet is sent to review as a unit with no files is today
-  (`route_review_tier`). This criterion owns what a named path grounds, and what the plan
-  review is told is the next one's. A test proves that two units which name the same new file
-  are listed as sharing it and are not run side by side where the workflow partitions by blast
-  radius.
+  A directory, an absolute path and a path that holds `..` are not. Every file a unit names
+  counts toward its review tier and is matched against the high-risk paths, held or not, and a
+  unit none of whose files the run branch's tree holds is sent to review as a unit with no
+  files is today (`route_review_tier`). This criterion owns what a named path grounds, and
+  what the plan review is told is the next one's. A test proves that two units which name the
+  same new file are listed as sharing it and are not run side by side where the workflow
+  partitions by blast radius. Tests prove the tier of a unit that names only new files, of one
+  that names a held file and a new one, and of one whose new files pass the threshold.
 - [ ] Where one or more proposed units have no file grounded, the plan review is told which
   units those are and that nothing is known of what they share, and is not told that every
   unit's blast radius is disjoint (`DagOverlap`, `DAG_OVERLAP_DISJOINT`). Pairs that share a
@@ -134,15 +136,20 @@ it once its branch carries a commit, and its branch is never removed.
   session changed in that tree, committed or not, is named in a lesson on the gate and in the
   driver's output, which say that a re-planner's file changes do not land. The next round's
   reviewers are handed that lesson, and the re-planner's own task says the same
-  (`re_plan_lead`). A re-plan that changed no file goes on as today and writes no lesson. This
-  criterion owns what becomes of a re-planner's file changes, and the removal of a kept tree
-  is the next one's. A test proves it for a commit, for uncommitted work, for a session that
-  failed after it wrote, and for one that wrote nothing.
+  (`re_plan_lead`). A re-plan that changed no file goes on as today and writes no lesson. A
+  session whose end no driver saw gets no lesson. So the reviewers of a round in which an
+  isolated re-planner proposed are told, by the log alone (`re_plan_proposed`), that a
+  re-planner's file changes do not land. This criterion owns what becomes of a re-planner's
+  file changes, and the removal of a kept tree is the next one's. A test proves it for a
+  commit, for uncommitted work, for a session that failed after it wrote, for one that wrote
+  nothing, and for a driver that died after a proposal was recorded. A test proves the
+  reviewers are not told so where no re-plan proposed, nor where the planner is not isolated.
 - [ ] At the start of `rigger run`, and in `rigger reset --runs` while no driver is alive, every
   review tree git lists for this repository under the scratch root is removed together with its
   `rigger/review/` branch, whether or not the branch carries a commit, and a `rigger/review/`
   branch with no tree is deleted (`sweep_terminal_logged`, `reap_items`). A tree git marks
-  locked stays with its branch. Each removal is said in one line, and a tree that stays or a
+  locked stays with its branch. Each removal is said in one line, which names the files that
+  differ in the tree and not who changed them, and a tree that stays or a
   removal that fails is said with its reason and does not stop the command. With a driver alive
   `rigger reset --runs` removes none. This criterion owns the removal of kept review trees and
   their branches. A test proves a tree whose branch carries a commit goes, and a locked one
