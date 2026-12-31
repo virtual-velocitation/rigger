@@ -42,7 +42,7 @@
 //!    a file before exiting) and checked with `common::is_alive` - a real second observer,
 //!    not the handle that did the reaping - closes that gap.
 //!
-//! NOT OWNED HERE: argv/cwd/env shape (`build_args`, `launch`'s own process plumbing with
+//! NOT OWNED HERE, but for the scratch path rules of spec 313: argv/cwd/env shape (`build_args`, `launch`'s own process plumbing with
 //! both fields already set, INCLUDING the new `--fallback-model` flag - one more field of
 //! the same already-exempted shape) - `crates/rigger-driver/src/driver/claude_code.rs`'s own tests already
 //! drive the real fixture binary and assert every one of those; THE STREAM reader, session
