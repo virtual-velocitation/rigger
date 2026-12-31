@@ -11193,6 +11193,39 @@ fn render_capped_lessons_scoped(lessons: &[(&str, &str, Vec<&str>)], seed: &[Str
     )
 }
 
+/// A lesson too long for the whole section leaves out itself alone: the lessons ranked behind it
+/// are rendered, and the note counts it. One that just fills the section is rendered, and leaves
+/// out what no longer fits.
+#[test]
+fn a_lesson_longer_than_the_section_leaves_out_itself_alone() {
+    let seed = vec!["core.rs".to_string()];
+    let line = |summary: &str| format!("- l-new: {summary}\n").len();
+    let full = LESSONS_BUDGET_BYTES - line("");
+    // (the newest lesson's length, the lessons rendered)
+    for (length, rendered) in [(full, [true, false]), (full + 1, [false, true])] {
+        let lessons = [
+            ("l-old", "an older lesson".to_string()),
+            ("l-new", "x".repeat(length)),
+        ];
+        let section = render_capped_lessons(&lessons, &seed);
+        let there =
+            ["- l-new: ", "- l-old: an older lesson\n"].map(|entry| section.contains(entry));
+        assert_eq!(there, rendered, "{length}");
+        let note = fill(
+            crate::prompt_surface::ELISION_NOTE_RECORDS,
+            &[
+                ("elided", "1"),
+                ("noun", "lesson"),
+                ("recover", crate::prompt_surface::RECORD_RECOVERY),
+            ],
+        );
+        assert!(
+            section.ends_with(&format!("{note}\n")),
+            "{length}: {section}"
+        );
+    }
+}
+
 #[test]
 fn lessons_rank_by_blast_radius_relevance_over_pure_recency() {
     // spec 13b unit 2 / d13b-u2-injection-relevance-seam: the lessons slice ranks by
@@ -41006,6 +41039,11 @@ fn a_file_the_planner_names_after_the_criterion_is_among_the_units_files_held_or
             "OWNS `./src/a.rs`, `src/b.rs:12` and `src/c.rs::Widget::draw`.",
             &["src/a.rs", "src/b.rs", "src/c.rs"],
         ),
+        (
+            "OWNS `src/held.rs#L12` and `src/a.rs#L1-L9`.",
+            &["src/held.rs", "src/a.rs"],
+        ),
+        ("Calls `.clone()`, `.rs`, `...` and `src/...`.", &[]),
         ("OWNS `src/`, `docs/guide` and `new/folder/`.", &[]),
         ("OWNS `/src/new.rs` and `/etc/new.rs`.", &[]),
         ("OWNS `../new.rs`, `src/../new.rs` and `..`.", &[]),
@@ -41075,6 +41113,37 @@ fn a_unit_whose_text_opens_with_no_criterion_names_no_file() {
         let deps = stub_deps(&store, &driver, criteria);
         let safe = RunCtx::for_test(&cfg, &deps).grounded_blast_radius(st).safe;
         assert_eq!(safe, files, "{:?}", st.coverage);
+    }
+}
+
+/// The radius recorded of a unit names, beside its prompt's seed, each file its planner named for
+/// it, once and held by the tree or not: what tells two clones that their pieces meet at a file
+/// neither has made yet.
+#[test]
+fn the_recorded_radius_names_each_file_the_planner_named() {
+    let cfg = Config::default();
+    let store = Store::open(":memory:").unwrap();
+    let driver = Stub::new();
+    let deps = stub_deps(&store, &driver, vec![NAMING_CRITERION.to_string()]);
+    let ctx = RunCtx::for_test(&cfg, &deps);
+    let read = StampedRadius {
+        seed: strs(&["src/held.rs"]),
+        radius: BlastRadius::default(),
+        stamp: "tree-1/tags-v1".into(),
+    };
+    let rows: [(&str, &[&str]); 2] = [
+        ("", &["src/held.rs"]),
+        (
+            "OWNS `src/new.rs` and `src/held.rs`.",
+            &["src/held.rs", "src/new.rs"],
+        ),
+    ];
+    for (attempt, (added, files)) in (0..).zip(rows) {
+        let st = serving_with(added);
+        ctx.record_blast_radius(&st, attempt, &read).unwrap();
+        let events = store.read_stream(STREAM, 0, Direction::Forward).unwrap();
+        let recorded = events.last().and_then(rigger_domain::metrics::named_files);
+        assert_eq!(recorded, Some(("u".to_string(), strs(files))), "{added:?}");
     }
 }
 

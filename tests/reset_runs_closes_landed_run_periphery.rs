@@ -120,6 +120,8 @@ struct Around<'a> {
     marker_secs_ago: Option<u64>,
     /// A `rigger run` holds the step lock for the whole reset.
     step_lock: bool,
+    /// The reset runs in a gate, whose store fence is this directory (`None`: no gate).
+    fence: Option<&'a Path>,
     /// A DRIVER's registration for this store last heartbeat this many ms ago (`None`: no entry).
     heartbeat_ms_ago: Option<u64>,
     /// The operator's own courier (`rigger emit`) re-stamps this store's registry entry seconds
@@ -158,6 +160,7 @@ const QUIET: Around<'static> = Around {
     scratch: None,
     marker_secs_ago: None,
     step_lock: false,
+    fence: None,
     heartbeat_ms_ago: None,
     courier: false,
     item: None,
@@ -195,10 +198,11 @@ fn reset_runs_over(
     if around.courier {
         courier_emits(root, state_home, driver_heartbeat_ms);
     }
-    let envs = [
+    let mut envs = vec![
         ("RIGGER_TMPDIR", scratch_root),
         ("XDG_STATE_HOME", state_home),
     ];
+    envs.extend((around.fence).map(|dir| (rigger::gate::STORE_FENCE_ENV, dir.to_str().unwrap())));
     let before = run_log(root);
     let lock = around.step_lock.then(|| hold_step_lock(root));
     let (out, err, ok) = run_rigger_envs(root, &["reset", "--runs"], &envs);
@@ -1053,7 +1057,9 @@ fn reset_runs_deletes_an_item_its_done_run_landed_and_keeps_every_other() {
 /// branch carries a commit, when `rigger reset --runs` runs, then the tree goes with its branch,
 /// named in one line with the files that differ in it, also where the store lies below the
 /// repository's top and no item is judged; it stays with its branch, said with the reason, where git
-/// marks it locked, a process works in it or a run is live, and the process works on.
+/// marks it locked, a process works in it, a run is live or the reset runs in a gate, whose own store
+/// says nothing of the project's driver, and the process works on. A process' command of several lines
+/// is told on the one line.
 #[cfg(unix)]
 #[test]
 fn reset_runs_removes_a_leftover_review_tree_with_its_branch_or_says_why_it_stays() {
@@ -1063,20 +1069,42 @@ fn reset_runs_removes_a_leftover_review_tree_with_its_branch_or_says_why_it_stay
         Locked,
         Held,
     }
+    #[derive(Clone, Copy, PartialEq)]
+    enum Beside {
+        Nothing,
+        StepLock,
+        Fence,
+    }
     let rows = [
-        ("no driver", StoreAt::Top, Tree::Free, false),
+        ("no driver", StoreAt::Top, Tree::Free, Beside::Nothing),
         (
             "a store in a subdirectory",
             StoreAt::Subdirectory,
             Tree::Free,
-            false,
+            Beside::Nothing,
         ),
-        ("a locked tree", StoreAt::Top, Tree::Locked, false),
-        ("a tree a process works in", StoreAt::Top, Tree::Held, false),
-        ("the step lock held", StoreAt::Top, Tree::Free, true),
+        ("a locked tree", StoreAt::Top, Tree::Locked, Beside::Nothing),
+        (
+            "a tree a process works in",
+            StoreAt::Top,
+            Tree::Held,
+            Beside::Nothing,
+        ),
+        (
+            "the step lock held",
+            StoreAt::Top,
+            Tree::Free,
+            Beside::StepLock,
+        ),
+        (
+            "a gate's store fence",
+            StoreAt::Top,
+            Tree::Free,
+            Beside::Fence,
+        ),
     ];
     let branch = "rigger/review/plan-0";
-    for (row, at, tree, step_lock) in rows {
+    for (row, at, tree, beside) in rows {
         let dir = temp_git_project_with_commit();
         let repo = dir.path();
         let store = match at {
@@ -1085,6 +1113,8 @@ fn reset_runs_removes_a_leftover_review_tree_with_its_branch_or_says_why_it_stay
         };
         init_event_log(&store);
         let scratch = tempfile::tempdir().unwrap();
+        // Inside the repository, where git answers for the fence's directory as for the project's.
+        let fence = repo.join("fence").join(".rigger");
         let review = format!("{}/rigger-review-plan-0", physical(scratch.path()));
         git_ok(repo, &["worktree", "add", "-q", "-b", branch, &review]);
         std::fs::write(format!("{review}/plan.md"), "a plan\n").unwrap();
@@ -1095,30 +1125,36 @@ fn reset_runs_removes_a_leftover_review_tree_with_its_branch_or_says_why_it_stay
             git_ok(repo, &["worktree", "lock", &review]);
         }
         let mut child = (tree == Tree::Held)
-            .then(|| OwnedChild::new(waiting_shell("true", Path::new(&review))));
+            .then(|| OwnedChild::new(waiting_shell("true\ntrue", Path::new(&review))));
 
         let (_, _, out) = reset_runs_over(
             &store,
             &[],
             Around {
                 scratch: Some(scratch.path()),
-                step_lock,
+                step_lock: beside == Beside::StepLock,
+                fence: (beside == Beside::Fence).then_some(fence.as_path()),
                 ..QUIET
             },
         );
 
         let named = review_tree_named(&review, branch, &tip);
-        let line = match (tree, step_lock) {
-            (_, true) => format!("removed no review tree, since a run is live: {STEP_LOCK_REASON}"),
+        let line = match (tree, beside) {
+            (_, Beside::StepLock) => {
+                format!("removed no review tree, since a run is live: {STEP_LOCK_REASON}")
+            }
+            (_, Beside::Fence) => "removed no review tree, since this store is a gate's own and \
+                                   does not tell whether the project's run is live"
+                .to_string(),
             (Tree::Free, _) => format!("removed {named}; files that differ in it: plan.md"),
             (Tree::Locked, _) => format!("kept {named}: git marks it `locked`"),
             (Tree::Held, _) => {
                 let pid = child.as_ref().unwrap().id();
-                let command = rigger::os_process::command(pid);
+                let command = rigger::os_process::command(pid).replace('\n', " ");
                 format!("kept {named}: it is held by process {pid} ({command})")
             }
         };
-        let stays = step_lock || tree != Tree::Free;
+        let stays = beside != Beside::Nothing || tree != Tree::Free;
         let there = git_answer(repo, &["rev-parse", "--verify", "-q", branch]);
         assert_eq!(
             (reap_lines(&out), Path::new(&review).exists(), there),
