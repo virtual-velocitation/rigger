@@ -340,6 +340,13 @@ fn a_launch_allows_writes_in_the_spawns_own_scratch_and_names_no_other_folder() 
         // A rule covers a linked path only beside one for where the link leads, and with no
         // persona file the container does not exist yet.
         (root("link"), "", "", vec![rule("link"), rule("real")]),
+        // The host reads a rule's path as a pattern: what a folder is named is no pattern.
+        (
+            root(r"a[b]*c\d"),
+            "persona",
+            "",
+            vec![rule(r"a\[b\]\*c\\\\d")],
+        ),
     ];
     for (scratch_root, persona, resumed_from, allowed) in rows {
         let (progress_store, run_store) = no_stream_extras();
