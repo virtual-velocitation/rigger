@@ -3027,6 +3027,33 @@ mod tests {
         assert_eq!(out.matches("## Anti-move").count(), 1);
     }
 
+    /// Spec 307: the skill `rigger watch` names on a dash's line says what to do for the one that serves
+    /// and says something is wrong, by the words that line and `rigger status` print, and that such a
+    /// line is printed beside a run that is done.
+    #[test]
+    fn restore_the_dash_says_what_to_do_when_the_dash_says_something_is_wrong() {
+        let out = render_restore_the_dash_skill(&sentinel_ctx());
+        for said in [
+            "When that line says the dash `answers that something is wrong`, the dash is up",
+            "Once the run is done the only `dash liveness` line `rigger watch` prints is that of a \
+             dash that answers that something is wrong",
+        ] {
+            assert!(out.contains(said), "{said:?}: {out}");
+        }
+        let description = out.lines().nth(2).unwrap();
+        assert!(
+            description.contains("says the dash answers that something is wrong"),
+            "{description}"
+        );
+        let watch = render_watch_a_run_skill(&real_watch_facts_ctx());
+        assert!(
+            watch.contains(
+                "`rigger watch` reports it not serving or answering that something is wrong"
+            ),
+            "{watch}"
+        );
+    }
+
     /// Spec 69, criterion 1: `rigger-diagnose-churn` carries the finding-audit procedure WITH
     /// the infra-separation step (F8), pinned against the real diagnose threshold rather than
     /// a hand-typed number, and cross-links `planning-a-spec`'s own churn-signature table and
