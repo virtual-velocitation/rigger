@@ -52,9 +52,12 @@ adversary step, each once, and the piece's builder. The adjudicator is the decid
 reads its own key. `rigger validate` refuses a meeting that names no lens and no adversary, one with
 no adjudicator, one that sets `later_rounds: finders`, and one on a stage with no builder.
 
-**One room.** The room is spec 232's: the same open sessions, the same reading of who is asked, the
-same three kinds of turn, the same eight asks. It is used by both callers and exists once, so the
-loop moves to where the conductor can reach it. What a spec's meeting does stays as spec 232 has it.
+**One room.** The room is spec 232's: the same open sessions, the same reading of what a seat said
+and of what it was not given, the same handling of a lost seat. The loop that holds the sessions and
+the rule of who is asked each exist once and serve both meetings, so the loop moves to where the
+conductor can reach it. Where the two meetings differ (who reads cold, what calls every seat back,
+where the count of asks starts, which seat waits for the others) the difference is an input to that
+one rule. What a spec's meeting does stays as spec 232 has it.
 
 **What is in the room first.** Every seat is given the piece's criterion, the requests on record that
 the spec answers (`standing_requests`), the change, the gates' verdicts on it and the builder's
@@ -63,15 +66,21 @@ of another piece is no point about this one.
 
 **A reviewer's first duty** is to say whether the code as built delivers the criterion. Only then
 does it say what is wrong in it. Before it raises any point it asks itself whether that is a real
-flaw that prevents the implementation of the intent. A point without that effect is not raised, so a
-meeting leaves no notes for the check-in. `Nothing to add.` says the criterion is delivered and
-nothing is wrong. Reviewers keep their personas, models and tools.
+flaw, or a point without substance that changes nothing in what is built. A breach of the project's
+engineering principles is a real flaw, and so is a behaviour the criterion names that no test
+proves. A point without substance is not raised, so a meeting leaves no notes for the check-in: what
+is worth saying is mended in the room. `Nothing to add.` says the criterion is delivered and nothing
+is wrong. Reviewers keep their personas, models and tools.
 
-**Who speaks when.** Every reviewer is started at once, whatever the width of a lens step. Each is
-given the others' words when its own turn ends, and answers there. The builder's seat is started when
-a reviewer first says a remark, continuing the session that built the piece. It is asked once every
-reviewer is idle, with all that was said since it last spoke, and no reviewer works while it does. So
-the tree stands still under everyone who reads it, and one answer costs one run of the gates.
+**Who speaks when.** A meeting goes in exchanges. Every reviewer is started at once, whatever the
+width of a lens step, and speaks once. A reviewer that has spoken is asked nothing more until the
+builder has answered, so no reviewer spends an ask on another reviewer's words alone. When no
+reviewer is at work and any reviewer's last word is a remark, the builder is asked, with all that
+was said since it last spoke. Its seat is started then, continuing the session that built the piece,
+and no reviewer works while it does. So the tree stands still under everyone who reads it, and one
+answer costs one run of the gates. Every reviewer is then given the other reviewers' words and the
+builder's answer together, and owes a turn, one that had nothing to add included. With no remark the
+builder is not asked.
 
 **The builder answers** each point by changing the code, with the test that shows the change, or by
 saying why the code stands. A turn in the room owes no hand-over line. One that makes the piece's
@@ -88,21 +97,26 @@ included.
 leaves there is put back to the builder's last commit and named in a lesson, as today.
 
 **Settled.** The piece is approved when every reviewer's last word is `Nothing to add.`, said when
-it had been given everything on record, the last change included. The commit the gates last judged
-green is the one approved, and it goes on to the door as today.
+it had been given everything on record, the builder's last answer and the last change included. A
+remark always reaches the builder before its reviewer is asked again, so no piece settles over a
+point the builder was not given. The commit the gates last judged green is the one approved, and it
+goes on to the door as today.
 
 **What the room cannot settle.** A reviewer that has heard the builder's answer and still holds its
-point begins its turn `For the decider:` and says the point again, whole. That wakes no seat, as
-words for the author wake none in a spec's meeting. One that finds the fault in a piece already
-landed begins so too, since only the decider's verdict sends that piece back. When the room is
-quiet, a reviewer whose last word is a remark is asked whether it still stands, and answers in one
-of the same two ways. A seat is asked at most eight times in an attempt, a red gate handed to the
-builder counting as one, which also ends two reviewers who keep answering each other.
+point says it again as a remark, which the builder answers in the next exchange, or begins its turn
+`For the decider:` and says the point whole, which the builder is not asked about again. One that
+finds the fault in a piece already landed begins so too, since only the decider's verdict sends that
+piece back. A seat is asked at most eight times in an attempt, a red gate handed to the builder
+counting as one. A reviewer whose eighth turn is a remark is answered by the builder once more, and
+the remark then waits for the decider. Where the builder has no asks left, a remark waits for the
+decider unanswered. The room is quiet when no seat is at work and no remark waits for the builder.
 
 **The decider** is called once in an attempt, when the room is quiet with a point held for it, with
 a reviewer that has no asks left and has not settled, or with a claim that waits for a verdict. It
-is given the whole conversation and the tree, rules on what is open and on nothing else, and ends
-with the verdict line it writes today, which decides the claims too. An approve lands the piece. A
+is given the whole conversation and the tree, and rules on what is open and on nothing else. It
+rules on the commit the gates last judged green, the builder's last change included, whether or not
+a reviewer spoke on that change. It ends with the verdict line it writes today, which decides the
+claims too. An approve lands the piece. A
 reject names what the builder must change and is charged as today: the next attempt starts with the
 builder and that list, and its review is a new meeting whose reviewers continue their sessions. A
 person is reached as today, by the escalation. Where the builder's asks run out on a red gate, no
@@ -115,7 +129,9 @@ Where the claim holds, the piece waits for the answer and does not land.
 **A lost seat.** A seat whose session dies is started again when it is next asked, continuing its
 recorded session where the host can and handed the conversation where it cannot. A host that keeps
 no session open holds the same meeting so, as in spec 232. A second failure of a seat with no turn
-between is an outage of the attempt, uncharged, as that agent's is today. What a builder cut short
+between is an outage of the attempt, uncharged, as that agent's is today. Its rerun goes on with the
+same meeting from the record, as a relaunch does: no turn on record is asked again, and the count of
+asks stands. What a builder cut short
 had changed is kept as a halted builder's work is today.
 
 **A dead driver, and a hold.** The relaunch goes on from the record: a turn on record is not asked
@@ -159,8 +175,12 @@ are given. No test reads the words of a prompt, a persona or a workflow.
   - A reviewer holds its point for the decider. The decider is called once, given the conversation.
     Its approve lands the piece. Its reject is charged, the next attempt's builder is given its list,
     and a second meeting is held. At the bound the piece escalates.
-  - Two reviewers that keep answering each other are each asked eight times and no more, and the
-    decider is called. A reviewer's claim calls it too, with every reviewer having nothing to add.
+  - Two reviewers each raise a point of their own before the builder speaks. Neither is asked again
+    until the builder is, the builder is given both in one message, each reviewer is then given the
+    builder's answer and the other's point together, and the piece lands with no decider called.
+  - A reviewer keeps its point as a remark through every answer of the builder's. It is asked eight
+    times and no more, the builder answers its eighth, and the decider is called with that answer in
+    the conversation. A reviewer's claim calls it too, with every reviewer having nothing to add.
   - A panel without the key runs its lenses, its adversary and its adjudicator as before. Each
     meeting `rigger validate` refuses is refused.
 - [ ] The builder changes the code in the room (`review_unit`, `run_gates_at`, `recorded_verdict`,
@@ -177,7 +197,8 @@ are given. No test reads the words of a prompt, a persona or a workflow.
 - [ ] A piece's meeting outlives a lost session, a dead driver and a hold (`review_unit`,
   `converse`, `HeldDriver`, `continue_prior_session`).
   - A reviewer's session dies in mid turn: it is started again and the piece lands with no attempt
-    charged. One that dies twice running is an outage of the attempt.
+    charged. One that dies twice running is an outage of the attempt, whose rerun asks no turn on
+    record again and lands the piece.
   - A driver stopped with a reviewer at work, with the builder's change uncommitted, with a gate at
     work, and with the decider still to be called, is relaunched each time and ends as an unbroken
     run does, asking no turn and running no gate that has its record.
