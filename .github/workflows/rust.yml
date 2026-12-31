@@ -2,8 +2,10 @@ name: rust
 
 # CI builds and tests code, so it starts only when code changes: the source a binary or a test is
 # compiled from, what decides how it is compiled, and the gate scripts the `lanes` job runs. A
-# manual run tries a change to this file.
+# manual run tries a change to this file. The whole Linux suites run once a week, Sunday 09:00 UTC.
 on:
+  schedule:
+    - cron: "0 9 * * 0"
   push:
     branches: [main]
     paths:
@@ -58,9 +60,8 @@ env:
 
 jobs:
   # What runs when. A pull request runs `lint`, `install-nolock`, `kurrentdb` and `cross-os-check`.
-  # A push to main, or a manual run, also runs the full Linux suites, `test` and `lanes`, side by
-  # side. The project's own gates run both suites on the same commit before a pull request exists,
-  # so a pull request waits only for what CI alone proves.
+  # The weekly run, or a manual run, also runs the full Linux suites, `test` and `lanes`, side by
+  # side: they are the regression check, which no single change waits for.
 
   # `lint` and `test` each name the whole workspace: `--all` on fmt, `--workspace` on
   # clippy, build and test. A bare `cargo clippy`, `cargo build` or `cargo test` at the repository
@@ -93,7 +94,7 @@ jobs:
 
   # The default lane's suite.
   test:
-    if: github.event_name != 'pull_request'
+    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-latest
     env:
       CARGO_BUILD_JOBS: 8
@@ -138,7 +139,7 @@ jobs:
   # The core lane, run through .rigger/gates/lanes.sh, which names every member with a `core`
   # feature itself. The lane compiles no dash.rs, so its toolchain needs no wasm32 target.
   lanes:
-    if: github.event_name != 'pull_request'
+    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-latest
     env:
       CARGO_BUILD_JOBS: 8
