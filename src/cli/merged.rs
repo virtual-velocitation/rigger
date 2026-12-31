@@ -1,7 +1,8 @@
-//! What git shows of a run's work on its base (spec 218): of its item, whether that is merged (spec
-//! 206), the one judgement `rigger status` and the dashboard take the release-ready handoff back on;
-//! and of what the run's own pieces landed, which `rigger status` tells and `rigger watch` records once
-//! the whole of it is there ([`Landings::record_found`]).
+//! Whether a run's work has landed, the one judgement `rigger status` and the dashboard take the
+//! release-ready handoff back on: its landing is on record (spec 311), or git shows its item merged
+//! (spec 206); and what git shows of a run's work on its base (spec 218): of its item, and of what
+//! the run's own pieces landed, which `rigger status` tells and `rigger watch` records once the whole
+//! of it is there ([`Landings::record_found`]).
 
 use crate::cli::*;
 use rigger::worktree::{Error, Landing};
@@ -68,10 +69,27 @@ impl ItemAt {
 pub(crate) struct Landings(RefCell<HashMap<String, (ItemAt, Landing)>>);
 
 impl Landings {
+    /// Whether the work of the run whose events are `run` has landed: git shows it merged into `base`
+    /// in the repository at `repo`, or else its landing is on record, found by rigger or recorded by
+    /// hand, among its own records or, for a done run, among `decisions` ([`landing::of`]). Decisions
+    /// that cannot be read leave what git shows.
+    pub(crate) fn landed<E>(
+        &self,
+        repo: &str,
+        run: &[Event],
+        base: &str,
+        decisions: impl FnOnce() -> Result<Vec<Event>, E>,
+    ) -> bool {
+        self.merged(repo, run, base)
+            || matches!(
+                landing::of(run, decisions, || Shown::Nothing),
+                Ok(landing::Landing::Found(_))
+            )
+    }
+
     /// Whether the work of the run whose events are `run` is merged into `base` in the repository
-    /// at `repo` ([`Self::landing`]). What git cannot tell is a no, so the run is offered as it
-    /// always was.
-    pub(crate) fn merged(&self, repo: &str, run: &[Event], base: &str) -> bool {
+    /// at `repo` ([`Self::landing`]). What git cannot tell is a no.
+    fn merged(&self, repo: &str, run: &[Event], base: &str) -> bool {
         self.landing(repo, run, base) == Landing::There
     }
 
