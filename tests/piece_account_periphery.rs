@@ -2,10 +2,11 @@
 //! back with no account and then with one, over the stand-in session host, and is read for what the
 //! writer is told, what its reviewers are given and what a person then reads of the run in `rigger
 //! status`; one whose writer never records any, which is not integrated; and one lanes race for,
-//! which is told in the winner's words. `rigger emit` and a
-//! session's own `rigger_emit` tool are asked to record accounts no writer may, and `rigger status`
+//! which is told in the winner's words, and as not landed where its stage merges nothing. `rigger emit`
+//! and a session's own `rigger_emit` tool are asked to record accounts no writer may, and `rigger status`
 //! for a run from before accounts were recorded, one that has none yet, one that follows a run that
-//! has, one whose pieces told theirs and one whose piece was raced for by lanes.
+//! has, one whose pieces told theirs, landed, not landed or taken back out, and one whose piece was
+//! raced for by lanes.
 
 use crate::common;
 use common::cli::{
@@ -17,7 +18,7 @@ use common::mcp::McpSession;
 
 use rigger::contextgraph::{TYPE_DECISION_MADE, TYPE_UNIT_INTEGRATED};
 use rigger::driver::SPAWN_ENV;
-use rigger::ledger::TYPE_UNIT_STATUS;
+use rigger::ledger::{TYPE_UNIT_FAILED, TYPE_UNIT_STATUS};
 use rigger::run::TYPE_RUN_STARTED;
 use rigger::spawn::{META_SPAWN, META_SPEC_WINNER};
 use serde_json::{json, Value};
@@ -196,11 +197,15 @@ fn a_piece_whose_writer_never_records_an_account_is_not_integrated() {
 
 /// GIVEN a piece two lanes race for, each handing back an account of its own and the losing lane's
 /// told last, WHEN the run is driven, THEN the adjudicator that approved the first lane read that
-/// lane's account alone, and `rigger status` tells it as the piece's, whether its stage merges or not.
+/// lane's account alone, and `rigger status` tells it as the piece's, whether its stage merges or not,
+/// saying so where the piece has not landed.
 #[test]
 fn a_raced_piece_is_told_in_the_words_of_the_lane_that_won_whether_or_not_it_merges() {
-    // (what the stage does on a pass, how many landings the run records)
-    for (on_pass, landings) in [("merge", 1), ("none", 0)] {
+    // (what the stage does on a pass, how many landings the run records, the piece as it is told)
+    for (on_pass, landings, told) in [
+        ("merge", 1, "  solo: Lane 0."),
+        ("none", 0, "  solo (not landed): Lane 0."),
+    ] {
         let raced = format!("on_pass: {on_pass}\n    speculation_width: 2");
         let project = reviewed_piece_project(&REVIEWED_PIECE.replace("on_pass: merge", &raced));
         let root = project.path();
@@ -225,7 +230,7 @@ fn a_raced_piece_is_told_in_the_words_of_the_lane_that_won_whether_or_not_it_mer
             .map(|said| said.split("\\n").next().unwrap())
             .collect();
         assert_eq!(read, ["Lane 0."], "{on_pass}: {judge}");
-        let told = ["what each piece changed:", "  solo: Lane 0."];
+        let told = ["what each piece changed:", told];
         assert_eq!(told_of_pieces(root), told, "{on_pass}");
     }
 }
@@ -241,7 +246,10 @@ fn a_sessions_emit_tool_records_the_account_of_the_piece_it_writes_alone() {
     let refused = "rigger_emit: refusing to emit DecisionMade \"account-solo\": its `account` is \
                    of the piece \"solo\", and a piece's account is recorded by the session that \
                    writes that piece alone";
-    let told: &[&str] = &["what each piece changed:", "  solo: It reads faster."];
+    let told: &[&str] = &[
+        "what each piece changed:",
+        "  solo (not landed): It reads faster.",
+    ];
     // (the session, why its tool refuses, what `rigger status` then tells)
     let cases = [
         ("solo/lens:lens#0", Some(refused), &[][..]),
@@ -313,8 +321,8 @@ fn rigger_emit_records_an_account_from_the_writer_of_its_piece_alone() {
 /// pieces told theirs, WHEN a person asks `rigger status`, THEN the first says each piece's change is
 /// not recorded, whatever a resume of it recorded since, the second says nothing of it, nor of what the
 /// run before it did, and the third tells each piece's newest words, with what was not done where
-/// anything was; of a piece lanes raced for, the words of the lane that won,
-/// though the record of its landing names none.
+/// anything was and that the piece is not in where it has not landed or was taken back out; of a piece
+/// lanes raced for, the words of the lane that won, though the record of its landing names none.
 #[test]
 fn rigger_status_tells_what_each_piece_changed_or_that_it_is_not_recorded() {
     let account = |attempt: u32, unit: &str, says: &str, not_done: &str| {
@@ -376,9 +384,25 @@ fn rigger_status_tells_what_each_piece_changed_or_that_it_is_not_recorded() {
             ],
             &[
                 "what each piece changed:",
-                "  b: The system behaves as before.",
+                "  b (not landed): The system behaves as before.",
                 "      not done: Speed, mostly.",
-                "  a: It reads faster.",
+                "  a (not landed): It reads faster.",
+            ],
+        ),
+        (
+            "two pieces landed, one taken back out",
+            vec![
+                new(),
+                account(0, "a", "It reads.", ""),
+                ev_value(TYPE_UNIT_INTEGRATED, json!({"id": "a"})),
+                account(0, "b", "It writes.", ""),
+                ev_value(TYPE_UNIT_INTEGRATED, json!({"id": "b"})),
+                ev_value(TYPE_UNIT_FAILED, json!({"id": "a", "attempts": 1})),
+            ],
+            &[
+                "what each piece changed:",
+                "  a (not landed): It reads.",
+                "  b: It writes.",
             ],
         ),
     ];

@@ -51370,6 +51370,35 @@ fn a_session_its_prompt_asked_for_no_account_is_not_refused_for_want_of_one() {
     }
 }
 
+/// A session its prompt asked for no account that ended without its hand-over line is told of the line
+/// alone, though it recorded no account: it is not told it owed one.
+#[test]
+fn a_session_asked_for_no_account_that_missed_its_line_is_told_of_the_line_alone() {
+    let first = spawn_id("s", ROLE_IMPLEMENTER, 0);
+    let mut driver = sdet_lane_driver();
+    driver.sessions = true;
+    driver.withhold_handover_ids = HashSet::from([first.clone()]);
+    let seeded = |st: &Store| {
+        crate::run_store::ensure_started(st, &[]).unwrap();
+        let told = handover_contract();
+        let request = crate::spawn::test_request("s", "s", ROLE_IMPLEMENTER, 0, &told);
+        spawn_store::park_in_run(st, &request, "", "").unwrap();
+    };
+    let withheld = [first.clone()];
+    let (run, _) = run_withholding_accounts(&sdet_lane_cfg(false), &[], &driver, &withheld, seeded);
+    let unit = &run.unwrap().units["s"];
+    assert_eq!(unit.status, ledger::Status::Integrated);
+    let missing = format!("handing over (no {AUTHOR_HANDOVER_LINE} line); its last line");
+    let refused = &unit.evidence["infra-retry"];
+    assert!(refused.contains(&missing), "{refused}");
+    let again = spawn_retry_id("s", ROLE_IMPLEMENTER, 0, implementer_retry(1));
+    let told = format!("{MISSED_HANDOVER}{}", writers_contract("s"));
+    assert_eq!(
+        driver.resume_of(&again),
+        Some((format!("sess-{first}"), told))
+    );
+}
+
 /// Each account is asked of the writer that owes it alone: a piece's of its writer, and the run's
 /// closing one of the check-in's, worked on by one session or raced in lanes. The planner that
 /// decomposes the work, the test author and a reviewer are asked for neither, and the run lands with
