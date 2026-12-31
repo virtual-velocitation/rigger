@@ -58982,7 +58982,7 @@ fn the_plan_critique_and_re_plan_prompts_are_their_groups_on_each_branch() {
                 "{}{}{}{}",
                 dag(&["DAG_CRITIQUE_OPENER", "DAG_UNITS_HEADER"]),
                 unit_rows(&["{name}"], &bare),
-                &unknown,
+                unknown,
                 contract()
             ),
         ),
@@ -59004,7 +59004,7 @@ fn the_plan_critique_and_re_plan_prompts_are_their_groups_on_each_branch() {
                     &["{name}"],
                     &[bare[0], bare[1], bare[2], ("choice", &dag(&["DAG_CHOICE"]))]
                 ),
-                &unknown,
+                unknown,
                 contract()
             ),
         ),
@@ -59046,7 +59046,7 @@ fn the_plan_critique_and_re_plan_prompts_are_their_groups_on_each_branch() {
                     &["{name}"],
                     &[("criterion", r#"keep \"a\\b\" whole"#), bare[1], bare[2]]
                 ),
-                &unknown,
+                unknown,
                 contract()
             ),
         ),
@@ -59197,7 +59197,7 @@ fn the_plan_critique_and_re_plan_prompts_are_their_groups_on_each_branch() {
                     "DAG_UNITS_HEADER"
                 ]),
                 unit_rows(&["{name}"], &bare),
-                &unknown,
+                unknown,
                 contract()
             ),
         ),
@@ -59209,7 +59209,7 @@ fn the_plan_critique_and_re_plan_prompts_are_their_groups_on_each_branch() {
                 dag(&["REPLAN_FILES_DO_NOT_LAND"]),
                 dag(&["DAG_CRITIQUE_OPENER", "DAG_UNITS_HEADER"]),
                 unit_rows(&["{name}"], &bare),
-                &unknown,
+                unknown,
                 contract()
             ),
         ),
@@ -59227,7 +59227,7 @@ fn the_plan_critique_and_re_plan_prompts_are_their_groups_on_each_branch() {
                 dag(&["DAG_PRIOR_REJECT", "DAG_UNCHANGED_SINCE_REJECT"]),
                 dag(&["DAG_CRITIQUE_OPENER", "DAG_UNITS_HEADER"]),
                 unit_rows(&["{name}"], &bare),
-                &unknown,
+                unknown,
                 contract()
             ),
         ),
