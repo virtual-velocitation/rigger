@@ -88,7 +88,7 @@ will (correctly) reject it late.
 ### F6 - Criteria that cannot survive verbatim copying
 
 The planner copies criteria into units verbatim and the conductor reconciles proposals against a
-baseline match. Over-long criteria, sub-bullets-as-units, and multi-sentence checkboxes get
+baseline match. Sub-bullets-as-units and multi-sentence checkboxes get
 paraphrased or truncated in that copy, and the mismatch fails the reconcile. The spec-shape lint
 flags these; heed it before launch rather than after the plan escalates.
 
