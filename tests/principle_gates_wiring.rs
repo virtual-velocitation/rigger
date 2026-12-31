@@ -1406,7 +1406,7 @@ fn no_gate_script_starts_a_test_when_the_container_runtime_does_not_answer() {
         };
         let mut gate = host.sh(work, &[gate.as_ref()]);
         ambient_tools_bin(&work.join("bin"), &["dirname", "git"]);
-        stub_path(work, "cargo", Some("recording-cargo.sh"));
+        stub_test_tools(work);
         gate.current_dir(tree)
             .env("RIGGER_GATE_SCRATCH", work.join("scratch"))
             .env("RIGGER_RUN_BASE", base)
@@ -1513,7 +1513,7 @@ fn a_run_reruns_then_holds_uncharged_when_its_gates_container_runtime_does_not_a
         ..PODMAN_HOST
     };
     let stand_in = machine.stand_in(host);
-    stub_path(host, "cargo", Some("recording-cargo.sh"));
+    stub_test_tools(host);
     let (_fake, fake_path) = install_fake_claude(RECORDING_WORKER_ARM);
     let path = format!("{}:{fake_path}", host.join("bin").display());
     let scratch = tempfile::tempdir().unwrap();
@@ -1573,13 +1573,27 @@ fn a_run_reruns_then_holds_uncharged_when_its_gates_container_runtime_does_not_a
     }
 }
 
-/// `.rigger/gates/test.sh` run in the worktree `tree` - the gate's working directory - with a
-/// stand-in `cargo` (`tests/fixtures/recording-cargo.sh`) that records its argv and the
-/// environment it received. Returns (passed, output, what cargo recorded - empty when cargo never
-/// ran).
-fn run_test_gate(work: &Path, tree: &Path) -> (bool, String, String) {
+/// The two tools the test gate starts its tests through, `cargo` and the `cargo-nextest` it looks
+/// for before it runs anything, each the stand-in `tests/fixtures/recording-cargo.sh`, first on the
+/// PATH returned.
+fn stub_test_tools(work: &Path) -> String {
+    stub_path(work, "cargo-nextest", Some("recording-cargo.sh"));
+    stub_path(work, "cargo", Some("recording-cargo.sh"))
+}
+
+/// The `cargo` calls the test gate makes, in order, as the stand-in records them.
+const TEST_GATE_CALLS: [&str; 2] = [
+    "ARGS:nextest run --workspace --no-fail-fast --status-level fail",
+    "ARGS:test --workspace --doc --no-fail-fast",
+];
+
+/// `.rigger/gates/test.sh` run in the worktree `tree` - the gate's working directory - with
+/// stand-in tools ([`stub_test_tools`]) that record each call's argv and the environment it
+/// received, and fail the calls whose subcommand `fails` names. Returns (passed, output, the
+/// recorded lines - none when cargo never ran).
+fn run_test_gate(work: &Path, tree: &Path, fails: &str) -> (bool, String, Vec<String>) {
     let dump = work.join("cargo.dump");
-    let path = stub_path(work, "cargo", Some("recording-cargo.sh"));
+    let path = stub_test_tools(work);
     let (passed, out) = run_gate_script(
         tree,
         "test.sh",
@@ -1587,13 +1601,18 @@ fn run_test_gate(work: &Path, tree: &Path) -> (bool, String, String) {
         &[
             ("PATH", path.as_ref()),
             ("RECORDING_CARGO_DUMP_FILE", dump.as_os_str()),
+            ("RECORDING_CARGO_FAILS", fails.as_ref()),
         ],
     );
-    (
-        passed,
-        out,
-        std::fs::read_to_string(&dump).unwrap_or_default(),
-    )
+    let recorded = std::fs::read_to_string(&dump).unwrap_or_default();
+    (passed, out, recorded.lines().map(str::to_string).collect())
+}
+
+/// The calls among `recorded`'s lines.
+fn calls_in(recorded: &[String]) -> Vec<&str> {
+    (recorded.iter().map(String::as_str))
+        .filter(|line| line.starts_with("ARGS:"))
+        .collect()
 }
 
 /// A worktree `tree` under `work` holding the container runtime snippet `snippet`.
@@ -1605,19 +1624,57 @@ fn tree_with_snippet(work: &Path, snippet: &str) -> std::path::PathBuf {
     tree
 }
 
-/// A unit's worktree can predate the snippet: the script still runs every workspace crate's
-/// tests, without it.
+/// Every workspace crate's tests run, then their doc tests, whichever of the two fails, and the
+/// gate passes only when both do. The worktree holds no container runtime snippet, as a unit's
+/// worktree that predates it does not: the script runs the tests without it.
 #[test]
-fn the_test_script_runs_the_workspace_tests_in_a_worktree_holding_no_snippet() {
+fn the_test_script_runs_the_tests_then_the_doc_tests_and_fails_when_either_fails() {
+    for (fails, passes) in [
+        ("", true),
+        ("nextest", false),
+        ("test", false),
+        ("nextest test", false),
+    ] {
+        let work = tempfile::tempdir().unwrap();
+        let tree = work.path().join("tree");
+        std::fs::create_dir_all(&tree).unwrap();
+        let (passed, out, recorded) = run_test_gate(work.path(), &tree, fails);
+        assert_eq!(
+            (passed, calls_in(&recorded)),
+            (passes, TEST_GATE_CALLS.to_vec()),
+            "failing calls {fails:?}: {out}"
+        );
+    }
+}
+
+/// On a machine without `cargo-nextest` the script stops before it runs anything, the container
+/// runtime snippet included, with one sentence naming the gate and the missing tool.
+// Unix only: the PATH holding no `cargo-nextest` is built of links to the machine's tools.
+#[cfg(unix)]
+#[test]
+fn the_test_script_stops_before_running_anything_when_nextest_is_not_installed() {
     let work = tempfile::tempdir().unwrap();
-    let tree = work.path().join("tree");
-    std::fs::create_dir_all(&tree).unwrap();
-    let (passed, out, recorded) = run_test_gate(work.path(), &tree);
-    assert!(passed, "{out}");
+    let work = work.path();
+    let tree = tree_with_snippet(work, "echo sourced\n");
+    let bin = ambient_tools_bin(&work.join("bin"), &["sh", "env"]);
+    stub_path(work, "cargo", Some("recording-cargo.sh"));
+    let dump = work.join("cargo.dump");
+    let (passed, out) = run_gate_script(
+        &tree,
+        "test.sh",
+        &[],
+        &[
+            ("PATH", bin.as_os_str()),
+            ("RECORDING_CARGO_DUMP_FILE", dump.as_os_str()),
+        ],
+    );
     assert_eq!(
-        recorded.lines().next(),
-        Some("ARGS:test --workspace"),
-        "{out}"
+        (passed, out.as_str(), dump.exists()),
+        (
+            false,
+            "The test gate needs cargo-nextest, which is not installed, so no test was started.\n",
+            false
+        )
     );
 }
 
@@ -1627,12 +1684,12 @@ fn the_test_script_runs_the_workspace_tests_in_a_worktree_holding_no_snippet() {
 fn the_test_script_fails_before_cargo_runs_when_its_snippet_fails_to_source() {
     let work = tempfile::tempdir().unwrap();
     let tree = tree_with_snippet(work.path(), "false\n");
-    let (passed, out, recorded) = run_test_gate(work.path(), &tree);
+    let (passed, out, recorded) = run_test_gate(work.path(), &tree, "");
     assert!(
         !passed,
         "a snippet that fails to source must fail the gate: {out}"
     );
-    assert!(recorded.is_empty(), "cargo must not run: {recorded}");
+    assert!(recorded.is_empty(), "cargo must not run: {recorded:?}");
 }
 
 /// The script sources the snippet in its own shell before it starts `cargo`, so what the snippet
@@ -1644,12 +1701,20 @@ fn the_test_script_sources_the_snippet_so_its_exports_reach_cargo() {
         work.path(),
         "SNIPPET_EXPORT=sourced\nexport SNIPPET_EXPORT\n",
     );
-    let (passed, out, recorded) = run_test_gate(work.path(), &tree);
+    let (passed, out, recorded) = run_test_gate(work.path(), &tree, "");
     assert!(passed, "{out}");
-    let lines: Vec<&str> = recorded.lines().collect();
-    assert_eq!(lines.first(), Some(&"ARGS:test --workspace"), "{out}");
-    assert!(
-        lines.contains(&"SNIPPET_EXPORT=sourced"),
-        "the snippet's export must reach cargo: {recorded}"
+    let seen: Vec<&str> = (recorded.iter().map(String::as_str))
+        .filter(|line| line.starts_with("ARGS:") || *line == "SNIPPET_EXPORT=sourced")
+        .collect();
+    let [tests, doc_tests] = TEST_GATE_CALLS;
+    assert_eq!(
+        seen,
+        [
+            tests,
+            "SNIPPET_EXPORT=sourced",
+            doc_tests,
+            "SNIPPET_EXPORT=sourced"
+        ],
+        "the snippet's export must reach both cargo calls: {out}"
     );
 }

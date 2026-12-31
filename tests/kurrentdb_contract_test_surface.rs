@@ -439,7 +439,7 @@ fn the_fixture_starts_no_container_while_another_start_holds_the_machines_turn()
     );
 }
 
-/// Nextest, which the mutation gate runs the suite under, ends no single test: a limit on one test
+/// Nextest, which the test and mutation gates run the suite under, ends no single test: a limit on one test
 /// would count its wait for the turn, which grows with every start queued on the machine.
 #[test]
 fn nextest_ends_no_test_that_waits_for_its_turn() {
