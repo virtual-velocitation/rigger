@@ -4741,11 +4741,12 @@ mod tests {
     /// THE ROOM (spec 232): a session its room keeps open takes each message on the one input and
     /// answers it there, each result recorded as the spawn its turn names; it ends when the room
     /// ends it, its input closed, or when it ends by itself, and its launch closes once, then. One
-    /// that ends on a message without a line in answer to it had ended after the turn before, and
-    /// one its room ends with a turn under way is stopped at once, that turn left with no result. An
-    /// idle session is not a silent one: the bound counts from the message it was last given, so
-    /// one idle past its bound answers the next message, and one silent in a turn past it is
-    /// stopped with no result for that turn.
+    /// that ends on a message without a line in answer to it had ended after the turn before; one
+    /// that answers a message as it ends has that turn, though it is seen gone before its answer is
+    /// read; and one its room ends with a turn under way is stopped at once, that turn left with no
+    /// result. An idle session is not a silent one: the bound counts from the message it was last
+    /// given, so one idle past its bound answers the next message, and one silent in a turn past
+    /// it is stopped with no result for that turn.
     #[test]
     fn a_session_its_room_keeps_open_answers_each_message_under_that_turns_own_spawn() {
         const SPAWN: &str = "critique-0123456789abcdef/seat:builder#0";
@@ -4825,6 +4826,18 @@ mod tests {
                 answer: Ok("answer 1"),
                 results: vec![said(0), said(1)],
                 given: &["second", "end unheard"],
+                ended: progress::ENDED_COMPLETED,
+                input_closed: false,
+            },
+            Row {
+                name: "the session ends as it answers, its answer read after it is seen gone",
+                bound: None,
+                ends_after: None,
+                room: vec![turn(1, "answer as you end")],
+                ends_at_work: None,
+                answer: Ok("answer 1"),
+                results: vec![said(0), said(1)],
+                given: &["answer as you end"],
                 ended: progress::ENDED_COMPLETED,
                 input_closed: false,
             },
