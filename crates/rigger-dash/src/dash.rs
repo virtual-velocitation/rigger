@@ -12603,6 +12603,33 @@ mod tests {
         panic!("only the liveness reads whether the record can be read")
     }
 
+    /// A READ THAT PANICS says so, and the next request reads again: it is not taken for a read still
+    /// under way, which no later request would ever see the end of.
+    #[test]
+    fn a_read_of_the_record_that_panics_is_said_and_read_again() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        let panics = Arc::new(AtomicBool::new(true));
+        let of_the_read = Arc::clone(&panics);
+        let record = RecordRead::new(move || {
+            assert!(!of_the_read.load(Ordering::SeqCst), "this read panics");
+            Ok(())
+        });
+        // Asked again where a loaded machine made the read late.
+        let answers =
+            |wanted: Result<(), String>| (0..10).any(|_| Arc::clone(&record).answer() == wanted);
+        let said = "the record cannot be read: the read of it panicked";
+        assert!(answers(Err(said.to_string())), "the panic is said");
+        panics.store(false, Ordering::SeqCst);
+        assert!(answers(Ok(())), "a later read is made");
+    }
+
+    /// WHAT IS WRONG IS ONE LINE, whatever its reason spans, so a terminal prints it as one.
+    #[test]
+    fn what_is_wrong_with_the_record_is_told_on_one_line() {
+        let answer = Response::liveness(Err("cannot be read:\n  line 1\r\n  line 2".to_string()));
+        assert_eq!(answer, Response::text(503, "cannot be read: line 1 line 2"));
+    }
+
     /// Each row says whether its obligation is past the bound, on both sides of it, at the age the
     /// row carries in whole seconds; with no bound none is.
     #[test]
