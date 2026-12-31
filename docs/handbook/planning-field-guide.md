@@ -85,12 +85,13 @@ budgets must say WHERE the authoritative state lives (the log, a file, a lock) a
 reject in-memory stand-ins by name, or an implementer will reach for the easy one and a reviewer
 will (correctly) reject it late.
 
-### F6 - Criteria that cannot survive verbatim copying
+### F6 - Criteria that do not copy as one contract
 
-The planner copies criteria into units verbatim and the conductor reconciles proposals against a
-baseline match. Sub-bullets-as-units and multi-sentence checkboxes get
-paraphrased or truncated in that copy, and the mismatch fails the reconcile. The spec-shape lint
-flags these; heed it before launch rather than after the plan escalates.
+A unit is given its criterion's exact text as its whole contract, and the conductor pairs a
+proposed unit with its criterion by id, so a planner that rewords the text does no harm. The shape
+of the text does: a criterion spread over sub-bullets or many sentences holds several behaviors,
+so a unit easily builds only part of it and reviewers judge it by different parts. The spec-shape
+lint flags these; heed it before launch rather than after the plan escalates.
 
 **Countermeasure:** a criterion is ONE self-contained sentence-or-two, copyable as a unit's
 whole contract. Type shapes, tables, and long detail go in a non-criteria Notes section.

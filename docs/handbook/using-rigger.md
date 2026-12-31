@@ -31,7 +31,7 @@ The EVENT LOG keeps knowledge, never the derived index: the graph re-derives the
 
 ## Spec shape
 
-One observable behavior per criterion, or two where one cannot be built or proven alone and the criterion says so; the atomic unit is one checkbox; put type shapes and structural detail in a non-criteria Notes section. The loop's spec-shape lint flags these shapes because a planner paraphrases or truncates them when told to copy a criterion verbatim, which then fails the baseline match the conductor reconciles proposals against: multi-behavior, sub-bullet-as-unit. Recommendation: one observable behavior per criterion; put type shapes and detail in a non-criteria Notes section.
+One observable behavior per criterion, or two where one cannot be built or proven alone and the criterion says so; the atomic unit is one checkbox; put type shapes and structural detail in a non-criteria Notes section. The loop's spec-shape lint flags these shapes because a unit is given its criterion's exact text as its whole contract, and one that holds several behaviors is easily built in part and hard to judge as one: multi-behavior, sub-bullet-as-unit. Recommendation: one observable behavior per criterion; put type shapes and detail in a non-criteria Notes section.
 
 ## Base anchoring
 
