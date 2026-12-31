@@ -1234,11 +1234,6 @@ fn an_ask_past_the_age_bound_is_overdue_until_it_is_answered() {
     // Past the bound by its age in whole seconds, which is what a line prints.
     std::thread::sleep(Duration::from_secs(2));
 
-    let less_its_age = |line: &str| {
-        let (age, owes) = line.split_once("s ").unwrap();
-        assert!(age.parse::<u64>().unwrap() >= 2, "{line}");
-        owes.to_string()
-    };
     let owes = two.owed_line(
         0,
         "engine",
@@ -1267,6 +1262,13 @@ fn an_ask_past_the_age_bound_is_overdue_until_it_is_answered() {
     say_as(console, "console", &["--answers", &ask], &[], "yes");
     assert_eq!(listed().lines().next(), Some("nothing owed"));
     assert_eq!(raised(), [""; 0]);
+}
+
+/// `line`, which opens with an obligation's age in seconds, without it; the age is past a bound of one.
+fn less_its_age(line: &str) -> String {
+    let (age, owes) = line.split_once("s ").unwrap();
+    assert!(age.parse::<u64>().unwrap() >= 2, "{line}");
+    owes.to_string()
 }
 
 /// AN ASK ON A SERVER, AND ACROSS A MOVE ONTO ONE (spec 222): given an ask made on a local record, when the
@@ -1870,8 +1872,14 @@ struct Watch {
 impl Watch {
     /// `rigger watch` in `root`, at its default interval.
     fn start(root: &Path) -> Self {
+        Self::start_with(root, &[])
+    }
+
+    /// `rigger watch <flags>` in `root`.
+    fn start_with(root: &Path, flags: &[&str]) -> Self {
         let state = tempfile::tempdir().unwrap();
-        let mut watch = rigger_command(root, &["watch"], &[], state.path());
+        let args = [&["watch"], flags].concat();
+        let mut watch = rigger_command(root, &args, &[], state.path());
         watch.stdout(Stdio::piped()).stderr(Stdio::piped());
         let mut watch = OwnedChild::new(watch.spawn().unwrap());
         let lines = lines_of(watch.child().stdout.take().unwrap());
@@ -1922,6 +1930,84 @@ fn a_running_watch_prints_a_message_within_five_seconds() {
     assert_eq!(run_rigger_ok(console, &["watch", "--once"]), "");
     let id = say(engine, "engine", "fourth");
     assert_eq!(started.next(), two.line(0, "engine", &id, "fourth"));
+}
+
+/// NOTICES IN PLACE OF WORDS (spec 226): given a running watch asked for notices beside one that was not,
+/// when the other clone says something, asks something and says something about two labels, then the first
+/// prints a notice of each as it arrives, its id, sender and labels and none of its words; so do one started
+/// then and one asked `--once`. None marks a message given, so a session is then given each whole, once. An
+/// anomaly is printed as a watch not asked for notices prints it, the words it quotes included.
+#[test]
+fn a_watch_asked_for_notices_prints_one_in_place_of_each_message() {
+    let two = Clones::on_one_record(2, 2);
+    let (engine, console) = (two.root(0), two.root(1));
+    listen(console, "console", &["tag:x"]);
+    let words = Watch::start(console);
+    let noted = Watch::start_with(console, &["--notices"]);
+
+    let tell = say(engine, "engine", "leave src/a.rs to me");
+    let ask = say_as(engine, "engine", &["--ask"], &[], "may I merge?");
+    let labels = ["tag:x", "topic:pit"];
+    let labelled = say_about(engine, "engine", &labels, "the pit is done");
+    let closes = answered_by(&ask);
+    let lines = [
+        two.line(0, "engine", &tell, "leave src/a.rs to me"),
+        two.line(
+            0,
+            "engine",
+            &ask,
+            &format!("asks, answer with `{closes}` | may I merge?"),
+        ),
+        two.line(
+            0,
+            "engine",
+            &labelled,
+            "about topic:pit, tag:x | the pit is done",
+        ),
+    ];
+    let notices = [
+        format!("message {tell} | from engine"),
+        format!("message {ask} | from engine"),
+        format!("message {labelled} | about topic:pit, tag:x | from engine"),
+    ];
+    for (line, notice) in lines.iter().zip(&notices) {
+        assert_eq!(&words.next(), line);
+        assert_eq!(&noted.next(), notice);
+    }
+    let started = Watch::start_with(console, &["--interval", "600", "--notices"]);
+    for notice in &notices {
+        assert_eq!(&started.next(), notice);
+    }
+    drop((words, noted, started));
+
+    let workflow = "defaults:\n  obligation_age_bound: 1\n";
+    std::fs::write(rigger_file(console, "workflow.yml"), workflow).unwrap();
+    // Past the bound by the ask's age in whole seconds, which is what its line prints.
+    std::thread::sleep(Duration::from_secs(2));
+    let once = |flags: &[&str]| {
+        let args = [&["watch"], flags].concat();
+        let printed = run_rigger_ok(console, &args);
+        let overdue = format!("obligation overdue: {ask} - ");
+        let less_age = |line: &str| match line.strip_prefix(&overdue) {
+            Some(aged) => format!("{overdue}{}", less_its_age(aged)),
+            None => line.to_string(),
+        };
+        printed.lines().map(less_age).collect::<Vec<_>>()
+    };
+    let whole = once(&["--once"]);
+    assert_eq!(whole[..3], lines);
+    let anomalies = &whole[3..];
+    assert_eq!(anomalies.len(), 1, "the overdue ask alone: {anomalies:?}");
+    assert!(anomalies[0].contains("may I merge?"), "{anomalies:?}");
+    for flags in [["--once", "--notices"], ["--notices", "--once"]] {
+        let noted = once(&flags);
+        assert_eq!(noted[..3], notices, "{flags:?}");
+        assert_eq!(&noted[3..], anomalies, "{flags:?}");
+    }
+
+    assert_eq!(call(console), given(&lines), "no notice gave anything");
+    assert_eq!(call(console), json!({}));
+    assert_eq!(once(&["--once", "--notices"]), anomalies);
 }
 
 /// WHOM IT IS FOR IS SETTLED AS IT IS SENT (spec 223): given a watch running in each of two clones, one
