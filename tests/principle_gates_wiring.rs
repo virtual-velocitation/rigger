@@ -1508,16 +1508,18 @@ fn the_test_script_selects_the_tests_of_what_the_change_touched() {
     let whole = || vec![run("--workspace"), docs("--workspace")];
     let every_root_test = || vec![run("-p rigger -E package(rigger)")];
     let unit_tests = "package(rigger) & (kind(lib) + kind(bin))";
+    // Any production file also selects the sweep, which reads every one of them.
+    let sweep = "binary_id(rigger::all) & test(/^prompt_surface_sweep::/)";
+    let cli = "binary_id(rigger::all) & test(/^cli::/)";
     let unit_tests_alone = || {
         vec![
-            run(&format!("-p rigger -E {unit_tests}")),
+            run(&format!("-p rigger -E {sweep} + {unit_tests}")),
             docs("-p rigger"),
         ]
     };
     let unit_tests_and_cli = || {
-        let cli = "binary_id(rigger::all) & test(/^cli::/)";
         vec![
-            run(&format!("-p rigger -E {cli} + {unit_tests}")),
+            run(&format!("-p rigger -E {cli} + {sweep} + {unit_tests}")),
             docs("-p rigger"),
         ]
     };
@@ -1529,7 +1531,10 @@ fn the_test_script_selects_the_tests_of_what_the_change_touched() {
     for (changed, calls) in [
         (
             &["crates/dir/src/lib.rs", "crates/dir/src/more.rs"][..],
-            vec![run("-p pkg -E package(pkg)"), docs("-p pkg")],
+            vec![
+                run(&format!("-p pkg -p rigger -E package(pkg) + {sweep}")),
+                docs("-p pkg"),
+            ],
         ),
         (&["src/lib.rs"], unit_tests_alone()),
         (&["src/own.rs"], unit_tests_alone()),
@@ -1555,7 +1560,9 @@ fn the_test_script_selects_the_tests_of_what_the_change_touched() {
         (
             &["crates/dir/src/lib.rs", "docs/note.md", "tests/cli.rs"],
             vec![
-                run("-p pkg -p rigger -E package(pkg) + binary_id(rigger::all) & test(/^cli::/)"),
+                run(&format!(
+                    "-p pkg -p rigger -E package(pkg) + {cli} + {sweep}"
+                )),
                 docs("-p pkg"),
             ],
         ),

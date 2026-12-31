@@ -546,7 +546,7 @@ const ALLOW_LIST: &[Allowed] = &[
             "rigger replay: candidate helpers at {rev:?}: {e}",
             "rigger replay: candidate definition hash at {rev:?}: {e}",
             "replay stats diff (baseline run {run_id} vs candidate config",
-            "FAIL\ngate {}: not covered by the replayed trajectory (a cand",
+            "FAIL\ngate {}: not covered by the replayed trajectory (a gate",
             "watch: --interval expects an integer number of seconds, got",
             "watch: unknown argument {other:?} (usage: rigger watch [--in",
             "warning: residue found under the scratch root (surfaced only",
