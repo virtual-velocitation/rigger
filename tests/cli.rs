@@ -3765,23 +3765,27 @@ fn assert_a_real_worktree_sha(
 /// Spec 105's THE COMPOSITION ROOT, end to end: given a project, when the operator runs `rigger
 /// run`, then the agent is hosted on a stream-json session, its `--allowed-tools` pre-approves
 /// the bound server's record, progress, scratch and message tools after the agent's own and the helpers',
-/// and that bound server runs the running executable for the spawn.
+/// then a write in the spawn's own scratch, and that bound server runs the running executable for the spawn.
 #[cfg(unix)]
 #[test]
 fn run_hosts_its_agents_granting_each_launch_its_bound_tools() {
     let (dir, scratch) = a_project_to_run();
     let root = dir.path();
+    let scratch = std::fs::canonicalize(scratch.path()).unwrap();
     commit_definitions(root);
-    let (out, err, ok, fake) = run_recording(root, &["run"], scratch.path());
+    let (out, err, ok, fake) = run_recording(root, &["run"], &scratch);
     assert!(ok, "the run succeeds; stderr: {err}\nstdout: {out}");
+    let run = common::cli::current_run_id_of(root).unwrap();
     let argv = recorded_argv(&fake.path().join("bin/argv"));
     assert_eq!(flag_value(&argv, "--input-format"), "stream-json");
     assert_eq!(flag_value(&argv, "--output-format"), "stream-json");
     assert_eq!(
         flag_value(&argv, "--allowed-tools"),
-        "Read,Edit,mcp__rigger__rigger_graph,mcp__rigger__rigger_ground,\
-         mcp__rigger__rigger_peers,mcp__rigger__rigger_emit,mcp__rigger__rigger_progress,\
-         mcp__rigger__rigger_scratch,mcp__rigger__rigger_say,mcp__rigger__rigger_messages"
+        format!(
+            "Read,Edit,mcp__rigger__rigger_graph,mcp__rigger__rigger_ground,\
+             mcp__rigger__rigger_peers,{}",
+            common::repo::bound_grant(&scratch, &run, "a/implementer#0")
+        )
     );
     let mcp: serde_json::Value =
         serde_json::from_str(flag_value(&argv, "--mcp-config")).expect("the server config is JSON");
@@ -3794,6 +3798,67 @@ fn run_hosts_its_agents_granting_each_launch_its_bound_tools() {
         }),
         "the spawn's bound server runs the running executable, its tools loaded up front"
     );
+}
+
+/// Spec 313's OWN SCRATCH, end to end: given a scratch root outside the project, when `rigger run`
+/// launches an agent, then the folder its `rigger_scratch` tool names is the one folder the launch's
+/// path rules let a file tool write in and the launch's write guard admits it, while a file in
+/// another spawn's scratch, in the scratch root, in a folder whose name its own begins or in the
+/// operator's checkout is under no rule and refused by the guard.
+#[cfg(unix)]
+#[test]
+fn a_session_may_write_in_its_own_scratch_outside_the_project_and_in_no_other_folder() {
+    let (dir, scratch) = a_project_to_run();
+    let root = &std::fs::canonicalize(dir.path()).unwrap();
+    let scratch = &std::fs::canonicalize(scratch.path()).unwrap();
+    commit_definitions(root);
+    let (out, err, ok, fake) = run_recording(root, &["run"], scratch);
+    assert!(ok, "the run succeeds; stderr: {err}\nstdout: {out}");
+
+    let argv = recorded_argv(&fake.path().join("bin/argv"));
+    let cwd = std::fs::read_to_string(fake.path().join("bin/cwd")).unwrap();
+    let cwd = cwd.trim_end();
+    let own = spawn_scratch_tool(root, "a/implementer#0", |cmd| {
+        cmd.env("RIGGER_TMPDIR", scratch);
+    });
+    let rules: Vec<&str> = flag_value(&argv, "--allowed-tools")
+        .split(',')
+        .filter(|entry| entry.contains('('))
+        .collect();
+    assert_eq!(rules, [common::repo::scratch_rule(&own)]);
+
+    let settings = serde_json::from_str(flag_value(&argv, "--settings")).unwrap();
+    let (matcher, guard) = &common::repo::hook_words(&settings, "PreToolUse")[0];
+    assert_eq!(matcher, "Edit|MultiEdit|Write|NotebookEdit");
+    let guard: Vec<&str> = guard[1..].iter().map(String::as_str).collect();
+    let refused = serde_json::json!({
+        "hookSpecificOutput": {
+            "hookEventName": "PreToolUse",
+            "permissionDecision": "deny",
+            "permissionDecisionReason": format!("write target is outside the allowed root: {cwd}"),
+        }
+    });
+    let longer = PathBuf::from(format!("{}1", own.display()));
+    for (folder, decision) in [
+        (own.clone(), serde_json::json!({})),
+        (own.join("probe/src"), serde_json::json!({})),
+        (own.with_file_name("b_2fimplementer_230"), refused.clone()),
+        (longer, refused.clone()),
+        (scratch.clone(), refused.clone()),
+        (root.clone(), refused),
+    ] {
+        let payload = serde_json::json!({
+            "tool_name": "Write",
+            "cwd": cwd,
+            "tool_input": {"file_path": folder.join("notes.txt")},
+        });
+        assert_eq!(
+            run_hook_verb(root, &guard, &payload.to_string()),
+            decision,
+            "a write in {}",
+            folder.display()
+        );
+    }
 }
 
 /// A git project with a commit whose workflow is [`LIVENESS_WORKFLOW`], and a scratch root to run
@@ -12069,7 +12134,7 @@ fn every_launch_of_a_run_defines_the_helpers_from_the_items_copies() {
         OPERATOR_HELPER_TOOLS,
     };
     use common::repo::{
-        handed_helpers_agents_json, launch_helpers, BOUND_TOOLS, EMBEDDED_HELPER_TOOLS,
+        bound_grant, handed_helpers_agents_json, launch_helpers, EMBEDDED_HELPER_TOOLS,
     };
     let [lookup, verify] = OPERATOR_HELPER_COPIES;
     // Each row: the copies the item commits as the run starts, the copies the implementer's
@@ -12098,7 +12163,8 @@ fn every_launch_of_a_run_defines_the_helpers_from_the_items_copies() {
         let staged = tempfile::tempdir().unwrap();
         write_helper_copies(staged.path(), mid_run);
         let scratch = tempfile::tempdir().unwrap();
-        let tree = common::fixtures::item_tree(root, scratch.path(), NO_SPEC_ITEM);
+        let scratch = std::fs::canonicalize(scratch.path()).unwrap();
+        let tree = common::fixtures::item_tree(root, &scratch, NO_SPEC_ITEM);
         let arms = format!(
             r#"  *)
 {RECORD_EACH_LAUNCH}    if [ -e .claude/agents ]; then : > "$here/worktree-holds-copies"; fi
@@ -12116,7 +12182,7 @@ fn every_launch_of_a_run_defines_the_helpers_from_the_items_copies() {
             tree = tree.display(),
         );
         commit_definitions(root);
-        let (out, err, ok, fake) = run_on_arms(root, &["run"], scratch.path(), &arms);
+        let (out, err, ok, fake) = run_on_arms(root, &["run"], &scratch, &arms);
         assert!(ok, "{name}: the run succeeds; stderr: {err}\nstdout: {out}");
         assert_eq!(
             fake.path().join("bin/worktree-holds-copies").exists(),
@@ -12129,6 +12195,7 @@ fn every_launch_of_a_run_defines_the_helpers_from_the_items_copies() {
             "{name}: the item's tree holds the copies it started with and those written mid-run"
         );
 
+        let run = common::cli::current_run_id_of(root).unwrap();
         let launches = launch_helpers(&fake.path().join("bin/launches"));
         let expected: Vec<(String, serde_json::Value, String)> = [
             ("solo/adjudicator#0", "Read"),
@@ -12141,7 +12208,10 @@ fn every_launch_of_a_run_defines_the_helpers_from_the_items_copies() {
             (
                 spawn.to_string(),
                 handed_helpers_agents_json(copies),
-                format!("{own},{helper_tools},{BOUND_TOOLS}"),
+                format!(
+                    "{own},{helper_tools},{}",
+                    bound_grant(&scratch, &run, spawn)
+                ),
             )
         })
         .collect();
@@ -12163,7 +12233,7 @@ fn every_launch_of_a_run_defines_the_helpers_from_the_items_copies() {
 fn a_run_reads_its_helpers_from_the_run_branch_it_checks_out() {
     use common::cli::failure_line;
     use common::fixtures::{OPERATOR_HELPER_COPIES, OPERATOR_HELPER_TOOLS};
-    use common::repo::{handed_helpers_agents_json, launch_helpers, BOUND_TOOLS};
+    use common::repo::{bound_grant, handed_helpers_agents_json, launch_helpers};
     let lookup = OPERATOR_HELPER_COPIES[0];
     let arms = format!(
         r#"  *)
@@ -12181,21 +12251,26 @@ fn a_run_reads_its_helpers_from_the_run_branch_it_checks_out() {
         "the operator's branch holds no helper copy"
     );
     let scratch = tempfile::tempdir().unwrap();
-    let (out, err, ok, fake) = run_on_arms(root, &["run"], scratch.path(), &arms);
+    let scratch = std::fs::canonicalize(scratch.path()).unwrap();
+    let (out, err, ok, fake) = run_on_arms(root, &["run"], &scratch, &arms);
     assert!(
         ok,
         "rigger run drives the run; stderr: {err}\nstdout: {out}"
     );
+    let run = common::cli::current_run_id_of(root).unwrap();
     assert_eq!(
         launch_helpers(&fake.path().join("bin/launches")),
         [(
             "solo/implementer#0".to_string(),
             handed_helpers_agents_json(&[lookup]),
-            format!("Read,Edit,{OPERATOR_HELPER_TOOLS},{BOUND_TOOLS}"),
+            format!(
+                "Read,Edit,{OPERATOR_HELPER_TOOLS},{}",
+                bound_grant(&scratch, &run, "solo/implementer#0")
+            ),
         )],
         "each spawn the run drove, with its helpers and pre-approval"
     );
-    let (out, err, ok, fake) = run_on_arms(root, &["run"], scratch.path(), &arms);
+    let (out, err, ok, fake) = run_on_arms(root, &["run"], &scratch, &arms);
     assert_eq!(
         (
             failure_line(ok, &err),
@@ -20075,6 +20150,27 @@ const BAR_SPEC: &str = "specs/bar.md";
 /// The text of [`FOO_SPEC`].
 const FOO_SPEC_TEXT: &str = "# S\n\n## Done when\n\n- [ ] foo\n";
 
+/// The item of a spec no test holds: another spec's item.
+const OTHER_ITEM: &str = "rigger/item/other";
+
+/// The end of a name refusal that tells the operator to rename the spec.
+const RENAME: &str = "so it refuses and made no item; rename the spec, and if a run recorded this \
+                      path, start the renamed spec with `--fresh`";
+
+/// The refusal of an item git cannot hold as a branch name.
+fn unholdable(item: &str) -> String {
+    format!("rigger run: git cannot hold the item {item:?} as a branch name, {RENAME}")
+}
+
+/// The refusal of a start whose base `base` names an item.
+fn on_an_item(base: &str) -> String {
+    format!(
+        "rigger run: the base {base:?} names an item, so it refuses and made no item; start again \
+         with `--base` and `RIGGER_BASE` naming no item, such as the branch that item lands on \
+         once it has landed"
+    )
+}
+
 /// The repository a row of [`a_start_drives_its_run_in_the_items_tree`] starts in: a desk one
 /// commit ahead of its `origin/main`, which commits the row's definitions, holding [`FOO_SPEC`]
 /// untracked, and the scratch root its starts resolve.
@@ -20370,14 +20466,6 @@ fn a_start_drives_its_run_in_the_items_tree() {
     fn copy_the_spec_to(desk: &ItemDesk, spec: &str) {
         std::fs::write(desk.root().join(spec), FOO_SPEC_TEXT).unwrap();
     }
-    /// The end of a name refusal that tells the operator to rename the spec.
-    const RENAME: &str = "so it refuses and made no item; rename the spec, and if a run recorded \
-                          this path, start the renamed spec with `--fresh`";
-    /// The refusal of an item git cannot hold as a branch name.
-    fn unholdable(item: &str) -> String {
-        format!("rigger run: git cannot hold the item {item:?} as a branch name, {RENAME}")
-    }
-    const OTHER_ITEM: &str = "rigger/item/other";
     /// [`OTHER_ITEM`], another spec's item, made by git with a commit nothing landed.
     fn make_the_other_item(desk: &ItemDesk) {
         let tip = desk.git(&[
@@ -20396,14 +20484,6 @@ fn a_start_drives_its_run_in_the_items_tree() {
         let bases: Vec<Option<String>> = desk.started().into_iter().map(|(_, base)| base).collect();
         assert_eq!(bases, [Some("origin/main".to_string())]);
         make_the_other_item(desk);
-    }
-    /// The refusal of a start whose base `base` names an item.
-    fn on_an_item(base: &str) -> String {
-        format!(
-            "rigger run: the base {base:?} names an item, so it refuses and made no item; start \
-             again with `--base` and `RIGGER_BASE` naming no item, such as the branch that item \
-             lands on once it has landed"
-        )
     }
     let remove_the_tree: fn(&ItemDesk) =
         |desk| drop(desk.git(&["worktree", "remove", &desk.tree(FOO_ITEM)]));
@@ -21154,6 +21234,435 @@ fn a_start_drives_its_run_in_the_items_tree() {
                  record it leaves; stdout: {out}\nstderr: {err}"
             );
         }
+    }
+}
+
+/// [`FOO_SPEC`]'s text before an amendment that left its one criterion as it was.
+const FOO_SPEC_BEFORE: &str = "# S\n\nAs first written.\n\n## Done when\n\n- [ ] foo\n";
+
+/// What a dead driver left in the step lock, as far as a start that reads none of it goes.
+const A_DEAD_DRIVERS_RECORD: &str = "a dead driver's record";
+
+/// `text` at `spec` in the checkout `dir`, committed there.
+fn commit_the_spec(dir: impl AsRef<Path>, spec: &str, text: &str) {
+    let dir = dir.as_ref();
+    write_file(&dir.join(spec), text.as_bytes());
+    git_ok(dir, &["add", spec]);
+    git_ok(dir, &["commit", "-q", "-m", "the spec"]);
+}
+
+/// How a start says that its item's copy of [`FOO_SPEC`] is not the main checkout's text (spec
+/// 313), the item starting `from`: the copy, the commit that holds it, and what makes the two the
+/// same.
+fn spec_difference(desk: &ItemDesk, from: StartsFrom) -> String {
+    let (copy, remedy) = match from {
+        StartsFrom::TheItem => (
+            format!(
+                "the copy of {FOO_SPEC} committed on the item {FOO_ITEM} at {}",
+                desk.commit(FOO_ITEM)
+            ),
+            format!(
+                "commit the text you want onto {FOO_ITEM}, whose tree path is {}, and put it in \
+                 the main checkout too",
+                desk.tree(FOO_ITEM)
+            ),
+        ),
+        StartsFrom::Head => (
+            format!(
+                "the copy of {FOO_SPEC} in HEAD at {}, which the item {FOO_ITEM} is about to be \
+                 cut from,",
+                desk.commit("HEAD")
+            ),
+            "commit the text you want at the main checkout".to_string(),
+        ),
+        StartsFrom::Base(base) => (
+            format!(
+                "the copy of {FOO_SPEC} in {base} at {}, which the item {FOO_ITEM} is about to \
+                 be cut from,",
+                desk.commit(base)
+            ),
+            format!(
+                "put the text you want in {base}, or start with `--base` and a ref that holds \
+                 it, and put it in the main checkout too"
+            ),
+        ),
+    };
+    format!(
+        "{copy} is not the text this start was given, the main checkout's, and the run's pieces \
+         are built from the item's copy; the two must be made the same: {remedy}"
+    )
+}
+
+/// How one start of [`a_start_refuses_a_spec_its_item_holds_another_text_of`] ends.
+#[derive(Clone, Copy)]
+enum SpecStartEnds {
+    /// It gets past its run start, saying nothing of the two texts.
+    Starts,
+    /// It gets past its run start, saying in one line how the two texts differ.
+    StartsSaying(StartsFrom),
+    /// It refuses to start for how the two texts differ, and changes nothing.
+    Refused(StartsFrom),
+    /// It ends as it would were the two texts the same: on this refusal.
+    RefusedAsToday(fn() -> String),
+    /// Another driver holds the step lock while it runs, and it ends on that alone.
+    Busy,
+}
+
+/// One `rigger run` of a row of [`a_start_refuses_a_spec_its_item_holds_another_text_of`].
+#[derive(Clone, Copy)]
+struct SpecStart {
+    /// What the row does to its repository before this start.
+    before: fn(&ItemDesk),
+    args: fn(&ItemDesk) -> Vec<String>,
+    ends: SpecStartEnds,
+}
+
+/// A START HOLDS TO THE SPEC IT WAS GIVEN (spec 313): given an item whose copy of the spec, the
+/// one committed on it, is another text than the main checkout's, or one about to be cut from a
+/// commit that holds another text, when the operator runs `rigger run`, then it refuses, naming
+/// the item, the spec and what makes the two the same: the item and its tree for an item that
+/// exists, the ref it is cut from for one that does not. It makes no item, registers no login
+/// entry and leaves what a dead driver recorded as it was. An edit in the item's tree that is not
+/// committed is no copy. A start that adopts a run goes on and says the difference in one line.
+/// Where the two texts are the same, or differ only in how their lines end, or the item holds no
+/// copy, and for a spec outside the project, the start says nothing of it. A driver at work, an
+/// item name git cannot hold and a base naming an item are refused as they were.
+#[test]
+fn a_start_refuses_a_spec_its_item_holds_another_text_of() {
+    use SpecStartEnds::{Busy, Refused, RefusedAsToday, Starts, StartsSaying};
+    use StartsFrom::{Base, Head, TheItem};
+    fn args(args: &[&str]) -> Vec<String> {
+        args.iter().map(|arg| arg.to_string()).collect()
+    }
+    /// `text` at `spec` in the commit `origin/main` names, the desk's own.
+    fn land_the_spec(desk: &ItemDesk, spec: &str, text: &str) {
+        commit_the_spec(desk.root(), spec, text);
+        desk.git(&["update-ref", "refs/remotes/origin/main", "HEAD"]);
+    }
+    /// `text` at `spec` on the desk, uncommitted.
+    fn write_the_spec(desk: &ItemDesk, spec: &str, text: &str) {
+        std::fs::write(desk.root().join(spec), text).unwrap();
+    }
+    let start: fn(&ItemDesk) -> Vec<String> = |_| args(&["run", FOO_SPEC]);
+    // The desk holds the spec untracked, so nothing the item is cut from holds a copy of it.
+    let with_no_copy = SpecStart {
+        before: |_| {},
+        args: start,
+        ends: Starts,
+    };
+    let rows: &[(&str, &[SpecStart])] = &[
+        (
+            "an item to be cut from origin/main, then once origin/main holds the text",
+            &[
+                SpecStart {
+                    before: |desk| {
+                        land_the_spec(desk, FOO_SPEC, FOO_SPEC_BEFORE);
+                        write_the_spec(desk, FOO_SPEC, FOO_SPEC_TEXT);
+                    },
+                    args: start,
+                    ends: Refused(Base("origin/main")),
+                },
+                SpecStart {
+                    before: |desk| land_the_spec(desk, FOO_SPEC, FOO_SPEC_TEXT),
+                    args: start,
+                    ends: Starts,
+                },
+            ],
+        ),
+        (
+            "an item to be cut from the desk's HEAD, then once the desk commits the text",
+            &[
+                SpecStart {
+                    before: |desk| {
+                        commit_the_spec(desk.root(), FOO_SPEC, FOO_SPEC_BEFORE);
+                        write_the_spec(desk, FOO_SPEC, FOO_SPEC_TEXT);
+                    },
+                    args: |_| args(&["run", "--base", "absent", FOO_SPEC]),
+                    ends: Refused(Head),
+                },
+                SpecStart {
+                    before: |desk| commit_the_spec(desk.root(), FOO_SPEC, FOO_SPEC_TEXT),
+                    args: |_| args(&["run", "--base", "absent", FOO_SPEC]),
+                    ends: Starts,
+                },
+            ],
+        ),
+        (
+            "a reused item: no copy on it, another text, that adopted, the text in its tree \
+             alone, a driver at work, then the text committed",
+            &[
+                with_no_copy,
+                SpecStart {
+                    before: |desk| commit_the_spec(desk.tree(FOO_ITEM), FOO_SPEC, FOO_SPEC_BEFORE),
+                    args: start,
+                    ends: Refused(TheItem),
+                },
+                SpecStart {
+                    before: |_| {},
+                    args: |desk| args(&["run", "--adopt", &desk.run(), FOO_SPEC]),
+                    ends: StartsSaying(TheItem),
+                },
+                SpecStart {
+                    before: |desk| {
+                        let copy = Path::new(&desk.tree(FOO_ITEM)).join(FOO_SPEC);
+                        std::fs::write(copy, FOO_SPEC_TEXT).unwrap();
+                    },
+                    args: |_| args(&["run", "--relaunch-at-login", FOO_SPEC]),
+                    ends: Refused(TheItem),
+                },
+                SpecStart {
+                    before: |_| {},
+                    args: start,
+                    ends: Busy,
+                },
+                SpecStart {
+                    before: |desk| commit_the_spec(desk.tree(FOO_ITEM), FOO_SPEC, FOO_SPEC_TEXT),
+                    args: start,
+                    ends: Starts,
+                },
+            ],
+        ),
+        (
+            "a reused item whose copy's lines end in LF, the desk's in CRLF",
+            &[
+                with_no_copy,
+                SpecStart {
+                    before: |desk| {
+                        commit_the_spec(desk.tree(FOO_ITEM), FOO_SPEC, FOO_SPEC_TEXT);
+                        write_the_spec(desk, FOO_SPEC, &FOO_SPEC_TEXT.replace('\n', "\r\n"));
+                    },
+                    args: start,
+                    ends: Starts,
+                },
+            ],
+        ),
+        (
+            "a reused item, and a spec of its name outside the project",
+            &[
+                with_no_copy,
+                SpecStart {
+                    before: |desk| {
+                        commit_the_spec(desk.tree(FOO_ITEM), FOO_SPEC, FOO_SPEC_BEFORE);
+                        std::fs::write(desk.scratch.path().join("foo.md"), FOO_SPEC_TEXT).unwrap();
+                    },
+                    args: |desk| args(&["run", &format!("{}/foo.md", desk.scratch())]),
+                    ends: Starts,
+                },
+            ],
+        ),
+        #[cfg(unix)]
+        (
+            "a spec that is a link to one the item is cut from holds",
+            &[SpecStart {
+                before: |desk| {
+                    let link = "specs/link.md";
+                    std::os::unix::fs::symlink("foo.md", desk.root().join(link)).unwrap();
+                    desk.git(&["add", link]);
+                    land_the_spec(desk, FOO_SPEC, FOO_SPEC_TEXT);
+                },
+                args: |_| args(&["run", "specs/link.md"]),
+                ends: Starts,
+            }],
+        ),
+        (
+            "an item git cannot hold as a branch name",
+            &[SpecStart {
+                before: |desk| {
+                    land_the_spec(desk, "specs/a..b.md", FOO_SPEC_BEFORE);
+                    write_the_spec(desk, "specs/a..b.md", FOO_SPEC_TEXT);
+                },
+                args: |_| args(&["run", "specs/a..b.md"]),
+                ends: RefusedAsToday(|| unholdable("rigger/item/a..b")),
+            }],
+        ),
+        (
+            "a base naming an item that holds another text",
+            &[SpecStart {
+                before: |desk| {
+                    commit_the_spec(desk.root(), FOO_SPEC, FOO_SPEC_BEFORE);
+                    desk.git(&["branch", OTHER_ITEM]);
+                    write_the_spec(desk, FOO_SPEC, FOO_SPEC_TEXT);
+                },
+                args: |_| args(&["run", "--base", OTHER_ITEM, FOO_SPEC]),
+                ends: RefusedAsToday(|| on_an_item(OTHER_ITEM)),
+            }],
+        ),
+    ];
+    for (row, starts) in rows {
+        let desk = ItemDesk::new(false);
+        for (n, start) in starts.iter().enumerate() {
+            let what = format!("{row}, start {}", n + 1);
+            (start.before)(&desk);
+            let lock = common::cli::rigger_file(desk.root(), "step.lock");
+            std::fs::write(lock, A_DEAD_DRIVERS_RECORD).unwrap();
+            let before = desk.seen();
+            let args = (start.args)(&desk);
+            let args: Vec<&str> = args.iter().map(String::as_str).collect();
+            let holder =
+                matches!(start.ends, Busy).then(|| common::cli::hold_step_lock(desk.root()));
+            let (out, err, ok, _fake) =
+                run_on_arms(desk.root(), &args, desk.scratch.path(), WORK_WRITING_ARM);
+            drop(holder);
+            let said =
+                common::cli::lines_where(&err, |line| line.contains("must be made the same"));
+            let refusal = match start.ends {
+                Starts | StartsSaying(_) => {
+                    assert_stopped_at_the_grounder(&(out.clone(), err.clone(), ok), &what);
+                    let line = match start.ends {
+                        StartsSaying(from) => {
+                            vec![format!("rigger run: {}", spec_difference(&desk, from))]
+                        }
+                        _ => Vec::new(),
+                    };
+                    assert_eq!(
+                        said, line,
+                        "{what}: what it says of the two texts; stderr: {err}"
+                    );
+                    continue;
+                }
+                Busy => {
+                    assert_eq!(
+                        (ok, err.contains("Refusing to run concurrently"), said.len()),
+                        (false, true, 0),
+                        "{what}: the driver at work is what it is refused for; stderr: {err}"
+                    );
+                    continue;
+                }
+                Refused(from) => format!(
+                    "rigger run: refusing to start: {}",
+                    spec_difference(&desk, from)
+                ),
+                RefusedAsToday(refusal) => refusal(),
+            };
+            let (ended, refusal) = ended_on(&err, &refusal);
+            assert_eq!(
+                (ok, ended),
+                (false, refusal),
+                "{what}: the refusal ending its stderr; stdout: {out}\nstderr: {err}"
+            );
+            assert_eq!(
+                desk.seen(),
+                before,
+                "{what}: the desk, the branches, the trees, the runs and the dead driver's \
+                 record as before the start; stderr: {err}"
+            );
+        }
+    }
+    assert_eq!(
+        recorded_login_starts(),
+        Vec::<String>::new(),
+        "a start refused for its spec registers no login entry"
+    );
+}
+
+/// A RUN ALREADY GOING IS BROUGHT BACK OVER TWO TEXTS OF ITS SPEC (spec 313): given a run whose
+/// driver is gone and whose item now holds another text of the spec than the main checkout, when
+/// the operator releases its hold, answers the question its piece waits for, or logs in again, then
+/// rigger's own relaunch drives the same run to its end, and its output says how the two texts
+/// differ in one line.
+#[cfg(unix)]
+#[test]
+fn a_relaunch_rigger_makes_drives_on_over_two_texts_of_the_spec_and_says_so_in_one_line() {
+    use common::cli::{run_payloads, HOLDING_WORKER_ARM};
+    use common::fixtures::{a_harm, a_question, answering, claiming, raising};
+    use common::fixtures::{ANSWER_ID, QUESTION_ID};
+    use rigger::ledger::{TYPE_UNIT_FAILED, TYPE_UNIT_INTEGRATED};
+    let claim = [claiming("c-up", QUESTION_ID, a_harm())];
+    let waits = format!(": > \"$here/started\"; {}", writes_work());
+    let waiting = claiming_arm("solo/implementer#0", &claim, &waits)
+        + &builder_arm("solo/implementer#1", ":");
+    let waiting = solo_arms(&waiting);
+    let answer = answering(ANSWER_ID, QUESTION_ID, "keep the rows").to_string();
+    let ends_by_itself = |driver: &mut std::process::Child| {
+        driver.wait().unwrap();
+    };
+    // (what brings the run back, how the run is started, its sessions, how its driver ends once
+    // one is at work, what follows that end, the act)
+    type Ends = fn(&mut std::process::Child);
+    type Row<'a> = (
+        &'a str,
+        &'a [&'a str],
+        &'a str,
+        Ends,
+        fn(&Path),
+        &'a [&'a str],
+    );
+    let rows: [Row; 3] = [
+        (
+            "a release",
+            &["run", FOO_SPEC],
+            HOLDING_WORKER_ARM,
+            common::fixtures::cleanup,
+            hold_the_run,
+            &["release"],
+        ),
+        (
+            "an answer",
+            &["run", FOO_SPEC],
+            &waiting,
+            ends_by_itself,
+            |_| {},
+            &["emit", "DecisionMade", &answer],
+        ),
+        (
+            "a login",
+            &["run", "--relaunch-at-login", FOO_SPEC],
+            HOLDING_WORKER_ARM,
+            common::fixtures::cleanup,
+            |_| {},
+            &["run", "--at-login"],
+        ),
+    ];
+    for (case, start, arms, ends, then, act) in rows {
+        let desk = ItemDesk::new(true);
+        let root = desk.root();
+        common::cli::init_event_log(root);
+        common::cli::emit_decision(root, &raising(QUESTION_ID, "wait?", &a_question()));
+        let ended = common::cli::a_run_ended_mid_units(
+            root,
+            start,
+            desk.scratch.path(),
+            &[],
+            arms,
+            &["started"],
+            ends,
+        );
+        common::cli::release_the_unit(ended.fake.path());
+        then(root);
+        commit_the_spec(desk.tree(FOO_ITEM), FOO_SPEC, FOO_SPEC_BEFORE);
+        let line = format!(
+            "rigger run: {}",
+            spec_difference(&desk, StartsFrom::TheItem)
+        );
+
+        // A login entry names the project it is for.
+        let path = desk.path();
+        let mut act = act.to_vec();
+        if act.last() == Some(&"--at-login") {
+            act.push(&path);
+        }
+        let (out, err, ok) = run_rigger_envs(root, &act, &real_relaunch_envs(&ended));
+        assert_eq!(
+            (ok, err.matches(RELAUNCHED).count()),
+            (true, 1),
+            "{case} relaunches the run; stdout: {out}\nstderr: {err}"
+        );
+        let over = common::fixtures::wait_until_for(POLLS_BESIDE_A_RUN, || {
+            common::cli::driver_record(root).is_empty() && common::cli::step_lock_free(root)
+        });
+        let output = std::fs::read_to_string(common::cli::rigger_file(root, "driver.out"));
+        let output = output.unwrap_or_default();
+        assert!(over, "{case}: the relaunched driver ends; {output}");
+        assert_eq!(
+            (
+                common::cli::lines_where(&output, |line| line.contains("must be made the same")),
+                desk.started().len(),
+                run_payloads(root, TYPE_UNIT_INTEGRATED).len(),
+                run_payloads(root, TYPE_UNIT_FAILED),
+            ),
+            (vec![line.as_str()], 1, 1, vec![]),
+            "{case}: the same run lands its piece, the difference said in one line; {output}"
+        );
     }
 }
 

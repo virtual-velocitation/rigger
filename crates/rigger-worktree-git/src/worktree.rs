@@ -1847,6 +1847,23 @@ pub fn object_id(repo: &str, object: &str) -> Result<Option<String>, Error> {
     quiet_rev_parse(repo, &[object])
 }
 
+/// Whether the file `commit` holds at `path` in `repo` is the text `text`: line for line, whether
+/// its lines end in LF or CRLF, or else as git would store `text` at that path, through its clean
+/// filter. `None` where `commit` holds nothing there; a read git cannot answer is an error.
+pub fn holds_text(repo: &str, commit: &str, path: &str, text: &str) -> Result<Option<bool>, Error> {
+    let Some(held) = object_id(repo, &format!("{commit}:{path}"))? else {
+        return Ok(None);
+    };
+    let args = ["cat-file", "blob", &held];
+    let copy = git_output(repo, &args, GitOutput::Stdout)
+        .map_err(|out| git_failed(&args, String::from_utf8_lossy(&out).trim()))?;
+    let lf = |text: &str| text.replace("\r\n", "\n");
+    Ok(Some(
+        lf(&String::from_utf8_lossy(&copy)) == lf(text)
+            || stdin_object_id(repo, &["--path", path], text)? == held,
+    ))
+}
+
 /// What `git rev-parse --verify --quiet <args>` answers in `repo`, read fail-closed:
 /// `Ok(Some(answer))` when git names one, `Ok(None)` when git answers that there is none, and an
 /// error naming the arguments when git cannot answer (it cannot start, `repo` cannot be entered or
@@ -5021,15 +5038,21 @@ fn merged_over(
 /// merges over a commit and no bare tree. It is handed to git whole, since `git commit-tree` would
 /// ask who its author is.
 fn commit_of(dir: &str, tree: &str) -> Result<String, Error> {
-    use std::{io::Write, process::Stdio};
-    let args = ["hash-object", "-t", "commit", "-w", "--stdin"];
     let commit = format!("tree {tree}\nauthor rigger <> 0 +0000\ncommitter rigger <> 0 +0000\n\n");
+    stdin_object_id(dir, &["-t", "commit", "-w"], &commit)
+}
+
+/// The id of the object `git hash-object` makes in `dir` of `input`, handed on its standard input,
+/// under `options`.
+fn stdin_object_id(dir: &str, options: &[&str], input: &str) -> Result<String, Error> {
+    use std::{io::Write, process::Stdio};
+    let args = [&["hash-object", "--stdin"], options].concat();
     let started = crate::subprocess::git_in(dir).and_then(|mut git| {
-        let git = git.args(args).stdin(Stdio::piped());
+        let git = git.args(&args).stdin(Stdio::piped());
         let mut git = git.stdout(Stdio::piped()).stderr(Stdio::piped()).spawn()?;
         // Where git ended before it read this, its own words say why.
-        if let Some(mut input) = git.stdin.take() {
-            let _ = input.write_all(commit.as_bytes());
+        if let Some(mut stdin) = git.stdin.take() {
+            let _ = stdin.write_all(input.as_bytes());
         }
         Ok(git)
     });
@@ -16621,6 +16644,53 @@ mod tests {
         use std::os::unix::fs::MetadataExt;
         let made = tempfile::NamedTempFile::new().unwrap();
         made.as_file().metadata().unwrap().uid() == 0
+    }
+
+    /// A COMMIT'S FILE AGAINST A TEXT (spec 313): [`holds_text`] answers yes where the file a commit
+    /// holds is the text, where the two differ only in whether their lines end in LF or CRLF, and
+    /// where git would store that file for the text through the path's clean filter; no for any
+    /// other text, a missing last line end included; none where the commit holds no file there;
+    /// and an error where git cannot read.
+    #[test]
+    fn holds_text_reads_two_texts_as_one_where_only_line_ends_or_a_clean_filter_part_them() {
+        let repo = init_repo();
+        let p = repo.path().to_str().unwrap();
+        for (file, text) in [
+            (".gitattributes", "stamped.md ident\n"),
+            ("lf.md", "one\ntwo\n"),
+            ("crlf.md", "one\r\ntwo\r\n"),
+            ("stamped.md", "$Id$\n"),
+        ] {
+            std::fs::write(repo.path().join(file), text).unwrap();
+        }
+        run_git(p, &["config", "core.autocrlf", "false"]).unwrap();
+        run_git(p, &["add", "."]).unwrap();
+        run_git(p, &["commit", "-q", "-m", "the texts"]).unwrap();
+        let rows = [
+            ("lf.md", "one\ntwo\n", Some(true)),
+            ("lf.md", "one\r\ntwo\r\n", Some(true)),
+            ("crlf.md", "one\ntwo\n", Some(true)),
+            ("crlf.md", "one\r\ntwo\r\n", Some(true)),
+            ("stamped.md", "$Id: 0123456789 $\n", Some(true)),
+            ("lf.md", "$Id: 0123456789 $\n", Some(false)),
+            ("lf.md", "one\nthree\n", Some(false)),
+            ("lf.md", "one\ntwo", Some(false)),
+            ("lf.md", "", Some(false)),
+            ("absent.md", "one\ntwo\n", None),
+        ];
+        for (path, text, expected) in rows {
+            assert_eq!(
+                holds_text(p, "HEAD", path, text).unwrap(),
+                expected,
+                "{path} against {text:?}"
+            );
+        }
+        let nowhere = tempfile::tempdir().unwrap();
+        let nowhere = nowhere.path().to_str().unwrap();
+        assert!(
+            holds_text(nowhere, "HEAD", "lf.md", "one\n").is_err(),
+            "no repository to read is no absent copy"
+        );
     }
 
     /// What a row of [`uncommitted_files_lists_each_path_once_with_its_blob_or_fails`] expects.

@@ -1055,10 +1055,12 @@ fn a_clone_adopts_its_own_run_of_the_spec_past_a_later_run_of_another_clone() {
     assert_run_proceeds(root, (SPEC_REL, &[]), SPEC_REL, (0, 2));
 }
 
-/// Existing data, an item holding another copy of the spec: the meeting is read on the bytes
-/// the run reads at the desk, so settling the desk's text lets the run begin though
-/// the anchor puts the other copy in the item's tree; the desk keeps its copy, so the next start
-/// reads the settled bytes again, adopts that run and is refused nothing.
+/// Existing data, an item holding another copy of the spec. One of another text refuses the start
+/// though the desk's text is settled (spec 313), and no run begins. Once the item's copy is that
+/// text, in bytes no meeting was held on (its lines end in CRLF), the meeting is read on the bytes
+/// the run reads at the desk, so the run begins though the anchor puts the other copy in the
+/// item's tree; the desk keeps its copy, so the next start reads the settled bytes again, adopts
+/// that run and is refused nothing.
 #[test]
 fn a_run_branch_holding_another_copy_of_the_spec_cannot_change_the_settled_bytes() {
     let dir = temp_git_project_with_commit();
@@ -1069,12 +1071,37 @@ fn a_run_branch_holding_another_copy_of_the_spec_cannot_change_the_settled_bytes
     git_ok(root, &["add", SPEC_REL]);
     git_ok(root, &["commit", "-q", "-m", "the spec"]);
     let item = "rigger/item/7-gadget";
-    git_ok(root, &["checkout", "-q", "-b", item]);
-    std::fs::write(root.join(SPEC_REL), SPEC_DROPPED).unwrap();
-    git_ok(root, &["commit", "-q", "-am", "the item's copy"]);
-    git_ok(root, &["checkout", "-q", &home]);
+    git_ok(root, &["branch", item]);
+    let commit_on_the_item = |text: &str| {
+        git_ok(root, &["checkout", "-q", item]);
+        std::fs::write(root.join(SPEC_REL), text).unwrap();
+        git_ok(root, &["commit", "-q", "-am", "the item's copy"]);
+        git_ok(root, &["checkout", "-q", &home]);
+    };
     settle_spec(root, SPEC_REL);
 
+    commit_on_the_item(SPEC_DROPPED);
+    let (out, err, ok) = run(root, SPEC_REL, &[]);
+    let refusal = format!(
+        "rigger: rigger run: refusing to start: the copy of {SPEC_REL} committed on the item \
+         {item} at {} is not the text this start was given",
+        git_out(root, &["rev-parse", item])
+    );
+    assert_eq!(
+        (
+            ok,
+            err.lines()
+                .last()
+                .map(|line| line.starts_with(refusal.as_str())),
+            run_payloads(root, "RunStarted").len(),
+        ),
+        (false, Some(true), 0),
+        "a start on an item of another text is refused and begins no run; stdout:\n{out}\n\
+         stderr:\n{err}"
+    );
+
+    let other_bytes = SPEC.replace('\n', "\r\n");
+    commit_on_the_item(&other_bytes);
     assert_run_proceeds(root, (SPEC_REL, &[]), SPEC_REL, (0, 1));
     let tree = common::fixtures::item_tree(root, &common::default_scratch_root(root), item);
     assert_eq!(
@@ -1082,7 +1109,7 @@ fn a_run_branch_holding_another_copy_of_the_spec_cannot_change_the_settled_bytes
             git_out(root, &["rev-parse", "--abbrev-ref", "HEAD"]),
             git_out(&tree, &["rev-parse", "--abbrev-ref", "HEAD"]),
         ),
-        (home, item.to_string()),
+        (home.clone(), item.to_string()),
         "the run anchored the item in its tree, the desk on its branch"
     );
     assert_eq!(
@@ -1090,7 +1117,7 @@ fn a_run_branch_holding_another_copy_of_the_spec_cannot_change_the_settled_bytes
             std::fs::read_to_string(root.join(SPEC_REL)).unwrap(),
             std::fs::read_to_string(tree.join(SPEC_REL)).unwrap(),
         ),
-        (SPEC.to_string(), SPEC_DROPPED.to_string()),
+        (SPEC.to_string(), other_bytes),
         "the anchor put the item's copy in its tree, the desk's copy as it was"
     );
     assert_eq!(

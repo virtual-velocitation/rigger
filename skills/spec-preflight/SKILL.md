@@ -107,8 +107,9 @@ When a review or plan-critique reject names a defect in the spec itself:
 1. Take the defect to the spec's meeting (the `spec-meeting` skill) and amend Design and Global
    constraints only, to what it settles; a criterion edit orphans the live run, and a
    plan-critique stop is closed by settling the amended spec's meeting (`rigger critique <spec>`),
-   then relaunching on it, which begins a new run.
-2. Land the amendment between steps, never while a step is mid-flight.
+   landing the text as step 2 says, then relaunching on it, which begins a new run.
+2. Land the amendment between steps, never while a step is mid-flight, on the run's branch and in
+   the main checkout alike: `rigger run <spec>` refuses to start while the two texts differ.
 3. `rigger emit DecisionMade` with the spec path in `governs`, so in-flight agents see it through
    the graph.
 4. Run Steps 1-3 on the amended spec before the next step spawns.
