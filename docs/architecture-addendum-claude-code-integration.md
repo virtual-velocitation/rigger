@@ -158,8 +158,8 @@ runs each once.
   session what the operator recorded about the run's spec since it began, each once: an answer to
   a question about it, and a decision that governs it. With them comes each message sent since it
   began about a file the criteria of the agent's piece name, whoever sent it and from whichever run,
-  but for its own, and each decision recorded since about such a file by an agent, of its run or of another
-  live one, that does not work on its piece. Where a session began is the run log's
+  but for its own, and each decision recorded since about such a file by an agent, of its run or of any
+  other, that does not work on its piece. Where a session began is the run log's
   revision its launch was told the questions up to, or in a run of no spec that of the newest
   decision then, which the launch's open `SpawnLaunched` records. What was told is itself a `DecisionMade` of the spawn, `told-<session>-<position>`,
   naming the session and each record, appended before the words are handed over; the hook waits on

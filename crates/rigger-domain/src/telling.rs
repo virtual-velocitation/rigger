@@ -204,19 +204,6 @@ fn is_untold(event: &Event, since: Revision, told: &HashSet<Position>) -> bool {
     event.revision > since && !told.contains(&event.position)
 }
 
-/// The other runs whose agents made a decision that `events` hold and that is still to be told `hearer`:
-/// those [`due`] is to know of whether they are live.
-pub fn runs_that_decided(events: &[Event], hearer: &Hearer) -> BTreeSet<String> {
-    let anothers = |due: Due| match due.what {
-        What::Decision(by) => Some(by.run).filter(|run| run != hearer.run),
-        What::Ruling(_) | What::Message(_) => None,
-    };
-    let told = told_to(events, hearer.at);
-    of_others(events, hearer, &told)
-        .filter_map(anothers)
-        .collect()
-}
-
 /// WHAT `hearer` IS STILL TO BE TOLD, in the order recorded:
 ///
 /// - each decision the operator recorded that governs its run's spec ([`governs_spec`]), past the point
@@ -227,36 +214,18 @@ pub fn runs_that_decided(events: &[Event], hearer: &Hearer) -> BTreeSet<String> 
 /// - each message it hears ([`Hearer::hears`]), whoever sent it and of whichever run, past the point the
 ///   first session it continues began;
 /// - each decision about its piece's files by an agent that does not work on that piece ([`Hearer::heeds`]),
-///   past that same point, made in its own run or in one of `live`, runs live on the record.
+///   past that same point, of whichever run, whatever has become of that run since.
 ///
 /// None when it or a session it continues was told that record. A record is known by its
 /// position, so one the operator states again under its id is told again. `events` holds, in log
 /// order, every [`TYPE_DECISION_MADE`] since that first session began, and, where one of them is an
-/// answer still to be told ([`holds_an_untold_answer`]), every record that concerns a question. `live` need
-/// name none but those that decided something still to be told ([`runs_that_decided`]).
-pub fn due(events: &[Event], hearer: &Hearer, live: &BTreeSet<String>) -> Vec<Due> {
+/// answer still to be told ([`holds_an_untold_answer`]), every record that concerns a question.
+pub fn due(events: &[Event], hearer: &Hearer) -> Vec<Due> {
     let told = told_to(events, hearer.at);
     let mut due = rulings(events, hearer, &told);
-    due.extend(
-        of_others(events, hearer, &told).filter(|due| match &due.what {
-            What::Decision(by) => by.run == hearer.run || live.contains(&by.run),
-            What::Ruling(_) | What::Message(_) => true,
-        }),
-    );
-    due.sort_by_key(|due| due.position);
-    due
-}
-
-/// What others said and decided, whichever run they are of, that concerns the piece of `hearer`, `told` the
-/// positions already told.
-fn of_others<'a>(
-    events: &'a [Event],
-    hearer: &'a Hearer,
-    told: &'a HashSet<Position>,
-) -> impl Iterator<Item = Due> + 'a {
     let since = hearer.at.began_at;
-    let untold = (events.iter()).filter(move |event| is_untold(event, since, told));
-    untold.filter_map(|event| {
+    let untold = (events.iter()).filter(|event| is_untold(event, since, &told));
+    due.extend(untold.filter_map(|event| {
         let heard = message(event).filter(|message| hearer.hears(message));
         let what = match heard {
             Some(message) => What::Message(Box::new(message)),
@@ -267,7 +236,9 @@ fn of_others<'a>(
             position: event.position,
             what,
         })
-    })
+    }));
+    due.sort_by_key(|due| due.position);
+    due
 }
 
 /// What the operator recorded for the spec of `hearer`'s run that [`due`] tells of, `told` the positions
@@ -459,8 +430,8 @@ mod tests {
     const PEER: (&str, &str) = ("r", "v/implementer#0");
 
     /// What the session [`at_work`] in the run `r`, started from `spec`, whose piece names `a.rs` and `b.rs`, is
-    /// told of `events` while the run `live` is live beside its own, and the other runs asked about.
-    fn told_beside(events: &[Event], spec: &str) -> (Vec<Due>, BTreeSet<String>) {
+    /// told of `events`.
+    fn told_of(events: &[Event], spec: &str) -> Vec<Due> {
         let hearer = Hearer {
             spawn: "u/implementer#1",
             run: "r",
@@ -471,14 +442,7 @@ mod tests {
                 .map(|file| file.parse().unwrap())
                 .into(),
         };
-        let live = ["live".to_string()].into();
-        let asked = runs_that_decided(events, &hearer);
-        (due(events, &hearer, &live), asked)
-    }
-
-    /// What [`told_beside`] tells.
-    fn told_of(events: &[Event], spec: &str) -> Vec<Due> {
-        told_beside(events, spec).0
+        due(events, &hearer)
     }
 
     fn ids(events: &[Event]) -> Vec<String> {
@@ -553,9 +517,8 @@ mod tests {
     }
 
     /// WHICH DECISIONS AN AGENT IS TOLD (spec 225): each that an agent of another piece of its run, or of any
-    /// piece of a run live beside it, made and that governs a file it listens to, asked of no run but that of
-    /// such a decision whether it is live; and none of its own piece's, of a run no longer live, of no run or
-    /// clone, of the operator's, or that `rigger peers` lists as no decision.
+    /// piece of another run, made and that governs a file it listens to; and none of its own piece's, of no run
+    /// or clone, of the operator's, or that `rigger peers` lists as no decision.
     #[test]
     fn an_agent_is_told_the_decisions_of_other_pieces_about_a_file_it_listens_to() {
         let governs = |files: &[&str]| json!({"id": "d", "governs": files});
@@ -569,62 +532,50 @@ mod tests {
         let question = asking_about("q", "specs/x.md")["question"].clone();
         let claim = json!({"question": "q", "ground": "harm", "harm": "h"});
         let telling = json!({"session": "z", "records": []});
-        // (who made it, its data, whether it is told, the other run asked whether it is live)
-        type Row<'a> = ((&'a str, &'a str), Value, bool, &'a [&'a str]);
-        let rows: [Row; 18] = [
-            (PEER, a.clone(), true, &[]),
-            (("r", "plan/planner#0"), a.clone(), true, &[]),
-            (("r", "v/adjudicator#0"), a.clone(), true, &[]),
-            (PEER, governs(&["c.rs", "./b.rs:7"]), true, &[]),
-            (PEER, governs(&["c.rs", "src/a.rs"]), false, &[]),
-            (PEER, json!({"id": "d"}), false, &[]),
-            (("r", "u/implementer#1"), a.clone(), false, &[]),
-            (("r", "u/reviewer#0"), a.clone(), false, &[]),
-            (("live", "v/implementer#0"), a.clone(), true, &["live"]),
-            (("live", "u/implementer#1"), a.clone(), true, &["live"]),
-            (("over", "v/implementer#0"), a.clone(), false, &["over"]),
-            (("live", "v/implementer#0"), governs(&["c.rs"]), false, &[]),
-            (("", "v/implementer#0"), a.clone(), false, &[]),
-            (PEER, json!({"governs": ["a.rs"]}), false, &[]),
-            (PEER, with("owed", owed), false, &[]),
-            (PEER, with("question", question), false, &[]),
-            (PEER, with("claim", claim), false, &[]),
-            (PEER, with("told", telling), false, &[]),
+        // (who made it, its data, whether it is told)
+        let rows = [
+            (PEER, a.clone(), true),
+            (("r", "plan/planner#0"), a.clone(), true),
+            (("r", "v/adjudicator#0"), a.clone(), true),
+            (PEER, governs(&["c.rs", "./b.rs:7"]), true),
+            (PEER, governs(&["c.rs", "src/a.rs"]), false),
+            (PEER, json!({"id": "d"}), false),
+            (("r", "u/implementer#1"), a.clone(), false),
+            (("r", "u/reviewer#0"), a.clone(), false),
+            (("r-2", "v/implementer#0"), a.clone(), true),
+            (("r-2", "u/implementer#1"), a.clone(), true),
+            (("r-2", "v/implementer#0"), governs(&["c.rs"]), false),
+            (("", "v/implementer#0"), a.clone(), false),
+            (PEER, json!({"governs": ["a.rs"]}), false),
+            (PEER, with("owed", owed), false),
+            (PEER, with("question", question), false),
+            (PEER, with("claim", claim), false),
+            (PEER, with("told", telling), false),
         ];
-        let assert_told = |record: Event, tells: bool, asked: &[&str], case: &str| {
-            let (due, runs) = told_beside(&[record], "specs/x.md");
+        let assert_told = |record: Event, tells: bool, case: &str| {
+            let due = told_of(&[record], "specs/x.md");
             let due: Vec<_> = (due.iter())
                 .map(|due| (&*due.id, due.is_of_others()))
                 .collect();
             let expected = if tells { vec![("d", true)] } else { vec![] };
             assert_eq!(due, expected, "{case}");
-            assert_eq!(
-                runs,
-                asked.iter().map(|run| run.to_string()).collect(),
-                "{case}"
-            );
         };
-        for (by, data, tells, asked) in rows {
+        for (by, data, tells) in rows {
             let case = format!("{by:?} {data}");
-            assert_told(decided(6, by, data), tells, asked, &case);
+            assert_told(decided(6, by, data), tells, &case);
         }
         let mut lesson = decided(6, PEER, a.clone());
         lesson.type_ = "LessonLearned".to_string();
-        assert_told(lesson, false, &[], "a lesson");
+        assert_told(lesson, false, "a lesson");
         let mut of_no_clone = decided(6, PEER, a.clone());
         of_no_clone.meta.remove("clone");
-        assert_told(of_no_clone, false, &[], "of no clone");
-        assert_told(recorded(6, a.clone()), false, &[], "the operator's");
+        assert_told(of_no_clone, false, "of no clone");
+        assert_told(recorded(6, a.clone()), false, "the operator's");
 
-        let another = decided(6, ("live", "v/implementer#0"), a);
+        let another = decided(6, ("r-2", "v/implementer#0"), a);
         let told = told_of(std::slice::from_ref(&another), "");
         let entry = standing(entry(&told, "u/implementer#1", &at_work()).unwrap(), 7);
-        let again = told_beside(&[another, entry], "");
-        assert_eq!(
-            again,
-            (vec![], [].into()),
-            "told once, and asked about no more"
-        );
+        assert_eq!(told_of(&[another, entry], ""), [], "told once");
     }
 
     /// RULINGS AND MESSAGES DUE AT ONCE (spec 225) are one list in the order recorded, told apart: the

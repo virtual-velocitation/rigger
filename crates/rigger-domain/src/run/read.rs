@@ -11,10 +11,10 @@
 //! store that names nobody the newest on the record. A clone that has started none on a record others
 //! did reads no run. No read hands back another run's start, nor any of its records but the
 //! knowledge the read carries over ([`own_and_carried`]), but those that answer which runs are live
-//! ([`read_live_starts`], [`read_live_among`]), what the ones other clones have are at work on ([`read_live_elsewhere`]) and
+//! ([`read_live_starts`]), what the ones other clones have are at work on ([`read_live_elsewhere`]) and
 //! what each makes its clone listen to ([`read_listening`]).
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 use std::time::SystemTime;
 
 use crate::contextgraph::{TYPE_DECISION_MADE, TYPE_LESSON_LEARNED, TYPE_REVIEW_FINDING};
@@ -240,23 +240,6 @@ pub fn read_live_starts(
     gone: impl Fn(&str, &str) -> bool,
 ) -> Result<Vec<Event>, Error> {
     read_live(store, stream, gone, |_| true, |start, _| start.clone())
-}
-
-/// WHICH OF `runs` ARE LIVE ([`live_runs`], a clone `gone` asked by its path and host), at the cost of the
-/// runs that began since the first of them that stands, or of the starts where none does, and of nothing for
-/// no `runs`.
-pub fn read_live_among(
-    store: &dyn EventStore,
-    stream: &str,
-    runs: &BTreeSet<String>,
-    gone: impl Fn(&str, &str) -> bool,
-) -> Result<BTreeSet<String>, Error> {
-    if runs.is_empty() {
-        return Ok(BTreeSet::new());
-    }
-    let asked = |start: &Event| started_run(start).is_some_and(|run| runs.contains(&run));
-    let live = read_live(store, stream, gone, asked, |start, _| started_run(start))?;
-    Ok(live.into_iter().flatten().collect())
 }
 
 /// THE RUN THAT BUILDS A SPEC ELSEWHERE: the first live run ([`live_runs`], a clone `gone` asked by
@@ -755,8 +738,7 @@ mod tests {
     /// THE STARTS OF THE LIVE RUNS: every clone's, whoever the store is for, read from the first start no
     /// later start ends, so no run a clone has since followed is read; one that is done or whose clone is
     /// gone is not among them, and where every clone is gone, or no run has started, the starts alone are
-    /// read. Perception is refused. Asked which of some runs are live, it is read from the first of those that
-    /// stands, the starts alone where none does, and nothing for none.
+    /// read. Perception is refused.
     #[test]
     fn the_live_runs_are_read_from_the_first_start_no_later_one_ends() {
         let of = |run: &str, clone: &str, event: Event| stamped(event, [run, clone, "host", "me"]);
@@ -788,11 +770,7 @@ mod tests {
         let rows: [Row; 3] = [
             (&[], &["b-1", "a-2"], vec![starts.clone(), runs(2, 6)]),
             (&["/work/b"], &["a-2"], vec![starts.clone(), runs(3, 5)]),
-            (
-                &["/work/a", "/work/b", "/work/c"],
-                &[],
-                vec![starts.clone()],
-            ),
+            (&["/work/a", "/work/b", "/work/c"], &[], vec![starts]),
         ];
         for (gone, live, reads) in rows {
             let store = ReadCountingStore::new(&log);
@@ -807,28 +785,6 @@ mod tests {
         }
         let none = read_live_starts(&SilentStore, STREAM, |_, _| false).unwrap();
         assert_eq!(none, vec![], "an empty record");
-
-        // (the runs asked about, those live with the clone of b-1 at work, the reads that answered)
-        let rows: [Row; 6] = [
-            (&[], &[], vec![]),
-            (&["b-1"], &["b-1"], vec![starts.clone(), runs(2, 6)]),
-            (&["a-2", "c-1"], &["a-2"], vec![starts.clone(), runs(3, 5)]),
-            (&["c-1"], &[], vec![starts.clone(), runs(4, 4)]),
-            (&["a-1", "x"], &[], vec![starts.clone()]),
-            (&["d-1"], &[], vec![starts]),
-        ];
-        for (asked, live, reads) in rows {
-            let store = ReadCountingStore::new(&log);
-            let [among, live] =
-                [asked, live].map(|runs| runs.iter().map(|r| r.to_string()).collect());
-            let found = read_live_among(&store, STREAM, &among, |_, _| false).unwrap();
-            assert_eq!(found, live, "asked: {asked:?}");
-            assert_eq!(store.reads(), reads, "asked: {asked:?}");
-        }
-        let gone = read_live_among(&log, STREAM, &["b-1".to_string()].into(), |clone, _| {
-            clone == "/work/b"
-        });
-        assert_eq!(gone.unwrap(), BTreeSet::new(), "its clone is gone");
     }
 
     /// THE RUNS OTHER CLONES HAVE LIVE (spec 216): given the runs of several clones, one of them another

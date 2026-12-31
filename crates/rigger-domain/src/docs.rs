@@ -446,8 +446,8 @@ fn discipline_body(ctx: &DocsContext) -> String {
          question, and passes on no word of the owner's. One at work is given, at its next tool call, \
          each message sent since its session began whose `file:` label is a file its own piece's \
          criteria name, yours and rigger's own included, whole and once, and no other; and each \
-         decision that governs such a file, recorded since by an agent of its run or of another live \
-         one that does not work on that piece. So to tell the \
+         decision that governs such a file, recorded since by an agent, of its run or of any other, \
+         that does not work on that piece. So to tell the \
          agents at work on a file something, say it with `--about file:<path>`, and to change what \
          they are to do, answer or decide with `rigger emit`, since a message binds nobody.\n"
     );

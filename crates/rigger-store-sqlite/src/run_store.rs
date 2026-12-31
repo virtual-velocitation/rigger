@@ -30,8 +30,8 @@ use crate::eventstore::{
 };
 use crate::retention::PERCEPTION_TYPES;
 use crate::run::read::{
-    fold_holds, merged_by_position, read_landed, read_live_among, read_run, read_run_at_head,
-    read_run_building, HOLD_TYPES,
+    fold_holds, merged_by_position, read_landed, read_run, read_run_at_head, read_run_building,
+    HOLD_TYPES,
 };
 use crate::run::{
     adopted_run, carrying_workflow, current_run, current_run_id, current_run_start,
@@ -699,16 +699,14 @@ pub(crate) fn append_at_head(
 
 /// TELL THE AGENT AT WORK `hearer` what the operator recorded since its session began (spec 211), and each
 /// message sent and each decision an agent of another piece made since about what it listens to (spec 225):
-/// answers what it is to
-/// be told now ([`telling::due`]), having recorded that it was ([`telling::entry`]). Both are
-/// decided in one compare-and-append ([`append_at_head`]), so of calls made at once one tells a
-/// record.
+/// answers what it is to be told now ([`telling::due`]), having recorded that it was
+/// ([`telling::entry`]). Both are decided in one compare-and-append ([`append_at_head`]), so of calls
+/// made at once one tells a record.
 ///
 /// It is asked before every tool call of every session, and nearly every time nothing is due, so it
 /// first decides over the decisions recorded since the session began alone, a message being one, with the
-/// records that concern a question only while one of them is an answer still to be told and whether
-/// another run is live only while one is a decision of that run's still to be told ([`due`]), and reads the run
-/// only once something is due.
+/// records that concern a question only while one of them is an answer still to be told, and reads the run
+/// only once something is due. It never asks whether a run is live.
 pub fn tell(store: &dyn EventStore, hearer: &Hearer) -> Result<Vec<Due>, Error> {
     let at = hearer.at;
     let decisions = TypeSelection::Only(&[TYPE_DECISION_MADE]);
@@ -716,24 +714,16 @@ pub fn tell(store: &dyn EventStore, hearer: &Hearer) -> Result<Vec<Due>, Error> 
     if telling::holds_an_untold_answer(&since, hearer) {
         since = merged_by_position(store.read_question_records(STREAM)?, since);
     }
-    let mut due = self::due(store, &since, hearer)?;
+    let mut due = telling::due(&since, hearer);
     if due.is_empty() {
         return Ok(due);
     }
     let landed = TypeSelection::Except(&PERCEPTION_TYPES);
     append_at_head(store, landed, "what a session at work was told", |read| {
-        due = self::due(store, read, hearer)?;
+        due = telling::due(read, hearer);
         Ok(telling::entry(&due, hearer.spawn, at))
     })?;
     Ok(due)
-}
-
-/// [`telling::due`] of `events` for `hearer`, having read which of the other runs that decided something of it
-/// ([`telling::runs_that_decided`]) are live ([`read_live_among`]).
-fn due(store: &dyn EventStore, events: &[Event], hearer: &Hearer) -> Result<Vec<Due>, Error> {
-    let decided = telling::runs_that_decided(events, hearer);
-    let live = read_live_among(store, STREAM, &decided, clone_is_gone)?;
-    Ok(telling::due(events, hearer, &live))
 }
 
 /// The current run's hold as one read of [`append_on_hold`] folds it.

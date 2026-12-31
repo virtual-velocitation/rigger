@@ -937,7 +937,7 @@ whoever sent it and from whichever run, and leaves out what the session, or one 
 It adds too each decision recorded since then that governs one of those files, by an agent that does not work
 on the hearer's own piece (`Hearer::heeds`): a decision is what `rigger peers` lists as one
 (`telling::is_listed`, the one rule both read), a piece is one of its run, and a decision of another run is
-given only while that run is live, which `run::read::read_live_among` reads only when such a decision is due.
+given whatever has become of that run since: no run's liveness is read before a tool call.
 What the operator or rigger itself records is no agent's, so none is given twice.
 `telling::words` gives messages and decisions last, whole and in the order recorded, under a lead-in of their
 own (`TELLING_MESSAGES`) that says they bind the agent to nothing. `rigger say --read` and the `rigger_messages` tool in the agent's session take
