@@ -58,28 +58,37 @@ is open, a seat whose last request has no result reads as asked then, with no an
 that a later one of its seat's replaced is not drawn: a call can leave one so with nothing lost.
 
 **Where a meeting ends.** What the meeting hears that was recorded before its first turn stands
-first, since the seats were handed it. What was recorded after its end, such as that the spec landed,
-is no part of it, unless a turn was asked for later.
+first, since the seats were handed it. Every turn is drawn, whenever it was recorded: one asked for
+before the end and recorded after it stands after the end's mark and says so. Any other record made
+after the end, such as that the spec landed, is no part of the meeting, unless a turn was asked for
+later.
 
 **A decision and its message.** The record of a decision is the message that made it. It stands in
 the transcript where it was recorded, and the list beside leads there. With it the room names each
 seat whose last word was open at that moment, leading to those words, and says that they were open
-then, never that the decision answers them. Nothing new is recorded for this. A request and a close
-are in the list, each named for what it is.
+then, never that the decision answers them. Nothing new is recorded for this. A request, a close and
+an answer to a question about the spec are in the list, each named for what it is. An answer that
+says the answer is not known decides nothing and is not listed. A record that is both a decision and
+an answer is drawn once.
 
 **An orchestrator's message** is drawn when no agent, rigger or person sent it, its labels name the
 spec by its number or its file or it answers one that is drawn, and it was recorded while the meeting
-was in progress: after the first turn was asked for on a text and before that text's end. It stays
-once the meeting has ended, and says that the seats were not given it. No other message is drawn, and
+was in progress: after its first turn was asked for and before the end of the last text a turn had
+been asked on by then. A changed text carries the meeting on, and a turn asked for after an end
+opens it again from that request. It stays once the meeting has ended, and says that the seats were
+not given it. No other message is drawn, and
 one that passes on a person's words never is. A decision that governs the spec is no message: it is
 drawn as a decision, whoever recorded it.
 
 **Live.** The room asks for itself again while it is shown, as soon after an answer as the Agents
 view does, by the frame's own `asker`. Nothing is added to the stream, and there is no other
-transport. An asking after which nothing was recorded reads no meeting again (`Watch`,
-`crates/rigger-domain/src/eventstore.rs`), so what the page already asks for is not made slower. A
+transport. An asking reads what was recorded since the one before it and no more (`Watch`,
+`crates/rigger-domain/src/eventstore.rs`): with nothing recorded, or with only records the room does
+not draw, it reads no meeting again, so a run that records often does not make the page slower. A
+message the room draws is new to show, like a turn. A
 reader at the last message is kept at the last. One further up stays there and sees that there is
-more. A read that fails leaves what was drawn, and says since when and why.
+more. A read that fails leaves what was drawn, and says since when and why, and the next that
+succeeds shows all that was recorded meanwhile.
 
 **Stepping back.** At a moment the slider is at, the room shows what was recorded by then and nothing
 later: the meetings there were, where each stood, its messages and its decisions.
@@ -121,34 +130,30 @@ shapes where a corner needs one. They ask the built dash and drive the served pa
   - Two seats address the author, a third has nothing to add, and the author decides. A click on the
     decision goes to its message, which names those two seats and leads to their words. One made when
     no word was open names none. A request made before the first turn stands first, and a decision
-    that the spec landed, recorded after the end, is not drawn.
+    that the spec landed, recorded after the end, is not drawn. A turn asked for before a close and
+    recorded after it is drawn after the close. An answer to a question about the spec is listed
+    as an answer, and one record that is a decision and an answer is drawn once.
   - A message about the spec, by number or by file, sent in mid meeting is drawn, and the answer to
-    it. Not drawn: one sent before or after, one about another spec, one with no label, an agent's,
-    rigger's own, and the owner's word.
+    it. Not drawn: one sent before or after, one sent after the settlement of a meeting whose text
+    had changed, one about another spec, one with no label, an agent's, rigger's own, and the
+    owner's word.
 - [ ] The room is live, and steps back with the slider (`asker`, `Watch`).
-  - With the page open, a turn, a decision and a new meeting recorded by another process each appear
-    with no reload. The meeting shown stays the one shown, and a reader further up is not moved.
-  - Asked twice with nothing recorded between, the server reads no meeting's events the second time.
-  - A read that fails keeps the transcript and says why, and the next that succeeds clears that.
+  - With the page open, a turn, a decision, a new meeting and an orchestrator's message about the
+    spec, the last with nothing recorded after it, each recorded by another process, appear with no
+    reload. The meeting shown stays the one shown, and a reader further up is not moved.
+  - Asked twice with nothing recorded between, and again after a decision about something else, the
+    server reads no meeting's events the second and third time.
+  - A turn is recorded, then a read fails: the transcript is kept and says why, and the next read
+    that succeeds clears that and shows the turn.
   - At a moment between two turns the room holds the first and not the second, as open a meeting that
     settled later, and no meeting that began later. A turn landing then changes nothing shown.
-- [ ] A piece's meeting inside a run is shown by the same reading and the same view (`MeetingRecord`,
-  `dash_read_opened_run`, `palette_commands`). This piece alone waits on spec 234, and lands last, on
-  a main that holds the whole of it.
-  - The room lists the meetings of the run the page shows, and those of an earlier run when its id is
-    given, archived rows included, each by its piece and attempt. A point held for the decider is
-    told apart, and a red gate handed to the builder stands where it fell.
-  - Its decisions are those the spawns of its turns recorded, each leading to that spawn's turn, and
-    the decider's ruling, whose message is the decider's own. No orchestrator's message is drawn,
-    since no label names a piece.
-  - A meeting settled in the room, one the decider ruled on and one a dead driver left each read as
-    what they are. A piece reviewed by a panel that is no meeting is not listed, and the palette
-    offers a meeting only for a piece that has one.
 
 ## Out
 
 - What agents and orchestrators say to each other otherwise: the Messages view.
 - Answering, closing or speaking from the page.
+- A piece's meeting inside a run. Spec 234, which makes one, is not built, so what its record holds
+  cannot be said here: it is a spec of its own once 234 is on main, shown by this reading and view.
 - The review of a piece by a panel that is no meeting, and the board spec 96 describes.
 - Which place in the text a decision changed, what a seat says before its turn is recorded, and
   whether a call is running now: nothing records them.
