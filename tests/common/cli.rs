@@ -240,6 +240,18 @@ pub fn emit_unit_proposed(unit: &serde_json::Value) -> String {
     )
 }
 
+/// The path of every output `rigger docs` reports rendering in its `stdout`, in its order.
+pub fn rendered_outputs(stdout: &str) -> Vec<String> {
+    stdout
+        .lines()
+        .map(|line| {
+            line.strip_prefix("rendered ./")
+                .unwrap_or_else(|| panic!("`rigger docs` prints `rendered ./<path>`; got {line:?}"))
+                .to_string()
+        })
+        .collect()
+}
+
 /// Run `rigger <args...>` in `cwd`, asserting it exits 0 (naming its stderr when it does not),
 /// and return its stdout.
 pub fn run_rigger_ok(cwd: &Path, args: &[&str]) -> String {

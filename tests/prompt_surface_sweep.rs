@@ -16,8 +16,14 @@
 //! group `rigger::prompt_surface::all_groups()` returns contains it. Every other qualifying literal
 //! outside a `prompt_surface` module is in [`ALLOW_LIST`], one prefix entry per literal; a
 //! qualifying module literal no group carries fails whatever the list holds.
+//!
+//! The suite also holds THE CHECK OF THE COMMITTED DOCUMENTS (spec 233): each document `rigger
+//! docs` renders is committed as the binary built from this tree renders it. It is here because
+//! the test gate runs this suite for every change to production code, templates included, and to
+//! a document.
 
-use crate::common::fixtures::production_files;
+use crate::common::cli::{rendered_outputs, run_rigger_ok, temp_project};
+use crate::common::fixtures::{production_files, read_text};
 use crate::common::repo::{repo_root, rs_files_under};
 use crate::source_audit::{is_comment_line, tokenize, RawKind};
 use std::collections::BTreeMap;
@@ -577,7 +583,6 @@ const ALLOW_LIST: &[Allowed] = &[
             "{}: specs_location {declared:?} names no directory inside th",
             "# >>> BEGIN rigger docs pre-commit (managed - do not edit) >",
             "# <<< END rigger docs pre-commit (managed) <<<",
-            "__BEGIN__\n# Check rigger's code-derived docs before THIS com",
             "next: `rigger validate {spec_path}` checks the spec's shape",
         ],
     ),
@@ -1278,4 +1283,23 @@ fn unescape(body: &str) -> String {
         }
     }
     value
+}
+
+/// The built binary renders into an empty project, and each file it renders there is the one this
+/// repository holds at the same path: a document that differs, or is missing, is named.
+#[test]
+fn every_committed_rendered_document_is_its_render() {
+    let project = temp_project();
+    let stale: Vec<String> = rendered_outputs(&run_rigger_ok(project.path(), &["docs"]))
+        .into_iter()
+        .filter(|rel| {
+            let committed = std::fs::read_to_string(repo_root().join(rel)).ok();
+            committed != Some(read_text(&project.path().join(rel)))
+        })
+        .collect();
+    assert!(
+        stale.is_empty(),
+        "these rendered documents differ from a fresh render or are missing: {stale:?}; run \
+         `rigger docs` and commit the result"
+    );
 }

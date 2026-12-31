@@ -209,6 +209,10 @@ jobs:
       # binary is still a failure, so prove it runs (prints usage, exits without a crash).
       - name: run the installed binary
         run: "$RUNNER_TEMP/rigger-install/bin/rigger --help"
+      # The binary just built from this tree fails the job when a committed rendered document
+      # differs from its render.
+      - name: check the committed rendered documents
+        run: "$RUNNER_TEMP/rigger-install/bin/rigger docs --check"
 
   # The KurrentDB EventStore adapter is compiled into every build now (spec 47: its
   # build-time feature flag is retired), so this job carries no `--features kurrentdb`.

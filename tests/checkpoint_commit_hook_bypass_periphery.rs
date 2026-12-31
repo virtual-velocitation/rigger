@@ -15,9 +15,8 @@
 //! WHAT THAT LEAVES UNTESTED. Nothing anywhere drives the CONDUCTOR'S own pre-gate attempt
 //! commit through a real, installed, refusing hook. This matters concretely: this exact
 //! call site is the one the commit message's own incident names ("the docs-drift pre-commit
-//! hook, in the incident") - `rigger setup` installs a real docs-drift-checking pre-commit hook
-//! into every self-hosting repo (`tests/cli.rs`'s own `pre-commit hook` fixtures), so a unit
-//! whose docs are not yet regenerated at attempt-commit time (gates - including any docs-drift
+//! hook, in the incident"): under a hook that enforces content, a unit whose docs are not yet
+//! regenerated at attempt-commit time (gates - including any docs-drift
 //! gate - run AFTER this commit, never before) would have its own implementer's and SDET's work
 //! silently refused and lost if this call site ever regressed back to the hook-respecting
 //! `Worktree::commit`. A grep-only regression guard (asserting the literal token
