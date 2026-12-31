@@ -1118,7 +1118,7 @@ pub(crate) fn cmd_setup(args: &[String]) -> Res {
              rigger_peers/rigger_ground/rigger_graph tools, the same lookups a loop agent gets"
         ),
         InstallOutcome::Refreshed => {
-            println!("refreshed the drifted rigger MCP server entry (.mcp.json) to match this rigger build")
+            println!("set the rigger MCP server entry in the existing .mcp.json")
         }
         InstallOutcome::AlreadyCurrent | InstallOutcome::ProjectCopy => {}
     }
@@ -1149,8 +1149,7 @@ pub(crate) fn cmd_setup(args: &[String]) -> Res {
             hooks::STATUS_LINE_COMMAND
         ),
         InstallOutcome::Refreshed => println!(
-            "refreshed the drifted rigger status line command (.claude/settings.json) to match \
-             this rigger build"
+            "set the rigger status line command in the existing .claude/settings.json"
         ),
         InstallOutcome::AlreadyCurrent | InstallOutcome::ProjectCopy => {}
     }

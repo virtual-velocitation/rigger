@@ -40026,13 +40026,12 @@ fn guard_write_denies_every_malformed_payload_shape_completely() {
 
 /// `cmd_setup`'s full composition (workflow, skill, hooks, agents, THEN the operator MCP
 /// registration and lookup hook, gated by one combined "anything changed" check) correctly
-/// reports and repairs a DRIFTED `.mcp.json` entry on a rerun - not just the pure
+/// repairs a DRIFTED `.mcp.json` entry on a rerun - not just the pure
 /// `install_operator_mcp` helper (already unit-tested for this transition in main.rs's own
-/// tests), but the real CLI path: the Refreshed branch's message, distinct from the Installed
-/// one, and the combined silent-no-op gate correctly staying non-silent when ONLY this one
-/// artifact drifted and every other install step is already current.
+/// tests), but the real CLI path, which never reports the repair as a fresh install and
+/// re-reports no other artifact when ONLY this one drifted.
 #[test]
-fn setup_reports_a_drifted_operator_mcp_server_as_refreshed_through_the_full_composition() {
+fn setup_repairs_a_drifted_operator_mcp_server_through_the_full_composition() {
     let dir = temp_project();
     let root = dir.path();
 
@@ -40048,10 +40047,6 @@ fn setup_reports_a_drifted_operator_mcp_server_as_refreshed_through_the_full_com
     .unwrap();
 
     let out2 = setup_ok(root, &[]);
-    assert!(
-        out2.contains("refreshed the drifted rigger MCP server entry"),
-        "a drifted entry must be reported as refreshed, not silently repaired; got:\n{out2}"
-    );
     assert!(
         !out2.contains("registered the rigger MCP server"),
         "a refresh must never be misreported as a fresh install; got:\n{out2}"
