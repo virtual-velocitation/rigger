@@ -42,9 +42,15 @@ pub const PLAN_PAIRING: &str = "The conductor pairs your unit with its baseline 
      supersedes the one baseline (no duplicate). A wrong or missing `criterion_id` is what makes \
      your unit run as an EXTRA unit on top of the baseline (duplicated work). ";
 
-/// CONTRACT: the criterion text a proposal still carries in its `criterion` field.
-pub const PLAN_COPY_TEXT: &str =
-    "Still copy the criterion text into `criterion` (verbatim is safest). ";
+/// CONTRACT: the units a planner proposes, one for every criterion, and what each one's
+/// `criterion` field carries: the criterion word for word, then the OWNS sentence that lists
+/// the unit's files.
+pub const PLAN_COPY_TEXT: &str = "Propose a unit for every criterion, one you would leave as its \
+     baseline included. In `criterion`, copy the criterion's text word for word, then add one \
+     sentence that begins with the word OWNS and lists each file the unit changes as a \
+     backticked path (in a part of a split it is the one OWNS sentence that names the part). The \
+     conductor keeps that sentence only where `criterion` opens with the criterion's exact \
+     words, and a unit which names no file starts with none. ";
 
 /// FRAMING: what several units echoing one id do.
 pub const PLAN_REAL_SPLIT: &str =
@@ -53,7 +59,7 @@ pub const PLAN_REAL_SPLIT: &str =
 /// CONTRACT: how the planner proposes a unit, the `rigger_emit` call and the `UnitProposed` JSON
 /// shape the conductor harvests, `{implementer}` holding the implementer agent id, and what its
 /// `run_at` states and an entry left out of it keeps.
-pub const PLAN_UNIT_PROPOSED: &str = "Propose each refinement by calling the rigger_emit tool \
+pub const PLAN_UNIT_PROPOSED: &str = "Propose each unit by calling the rigger_emit tool \
      with type \"UnitProposed\" and data:\n{\"id\":\"<short-id>\",\"agent\":\"{implementer}\",\
      \"criterion\":\"<the spec criterion it serves>\",\"criterion_id\":\"<the id shown in \
      [brackets] next to that criterion>\",\"needs\":[\"<unit ids it depends on>\"],\
@@ -93,8 +99,8 @@ pub const PLAN_UNMATCHED: &str = "A unit whose `criterion_id` is none of the ids
 /// CONTRACT: the acceptance criteria a proposal echoes, `{criteria}` holding one `- [{id}]
 /// {text}` line per criterion, or [`PLAN_NO_CRITERIA`] when the spec enumerates none.
 pub const PLAN_CRITERIA_LEAD: &str = "The acceptance criteria to refine against (echo the [id] \
-     shown next to each criterion into that unit's `criterion_id`, and copy the text into \
-     `criterion`):\n{criteria}";
+     shown next to each criterion into that unit's `criterion_id`, and copy the text word for \
+     word into `criterion`):\n{criteria}";
 
 /// FRAMING: what fills [`PLAN_CRITERIA_LEAD`]'s `{criteria}` when the spec enumerates no
 /// criterion.
