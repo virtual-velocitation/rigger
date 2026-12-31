@@ -381,8 +381,8 @@ fn print_scaffold_pointer() {
     println!(
         "next: this scaffolded a minimal starter fleet. For a fuller set, clone the \
          agency-agents collection from https://github.com/msitarzewski/agency-agents and \
-         import it with `rigger setup --agents <dir>`, or author your own following the \
-         handbook chapter at docs/handbook/authoring-agents.md"
+         import it with `rigger setup --agents <dir>`, or author your own following \
+         https://github.com/virtual-velocitation/rigger/blob/main/docs/handbook/authoring-agents.md"
     );
 }
 

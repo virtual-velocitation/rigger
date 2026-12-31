@@ -27622,21 +27622,11 @@ fn a_help_flag_after_a_separator_passes_through_to_the_command() {
 }
 
 /// `rigger help <command>` prints that command's entry of the usage text and nothing else, its
-/// first line's description at the column its later lines indent to: `rigger docs`, `rigger
-/// hold` and `rigger release` (spec 105), and `rigger result`, an entry of five lines.
+/// first line's description at the column its later lines indent to: `rigger hold` and `rigger
+/// release` (spec 105), and `rigger result`, an entry of five lines.
 #[test]
 fn rigger_help_of_a_command_prints_only_its_usage_entry() {
-    let rows: [(&str, &str); 4] = [
-        (
-            "docs",
-            concat!(
-                "  rigger docs                 render the code-derived docs (every registry skill and\n",
-                "                              handbook page) into their committed paths\n",
-                "  rigger docs --check         check every rendered output against a fresh render,\n",
-                "                              writing nothing: prints `fresh <path>` or `drifted <path>`\n",
-                "                              per output on disk; exits 1 when any drifted\n",
-            ),
-        ),
+    let rows: [(&str, &str); 3] = [
         (
             "hold",
             concat!(

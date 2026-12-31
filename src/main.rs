@@ -525,8 +525,10 @@ rigger setup [--template <dir>] [--agents <dir>]\n                              
 full setup: everything `init` does, PLUS install the\n                              \
 registry skills, the MCP server entry and the session\n                              \
 settings. After it: `rigger run <spec> --base <ref>`\n  \
-rigger docs                 render the code-derived docs (every registry skill and\n                              \
-handbook page) into their committed paths\n  \
+rigger docs                 for work on rigger itself: render the documents its own\n                              \
+repository commits (skills/ and two pages of\n                              \
+docs/handbook/). Another project needs neither:\n                              \
+`rigger setup` installs the skills\n  \
 rigger docs --check         check every rendered output against a fresh render,\n                              \
 writing nothing: prints `fresh <path>` or `drifted <path>`\n                              \
 per output on disk; exits 1 when any drifted\n  \

@@ -554,10 +554,12 @@ description: Use when writing, splitting, or amending a spec for a rigger loop r
 
 ## Overview
 
-A loop run's outcome is mostly decided at spec time. This skill is the authoring procedure for
-the failure catalog in `docs/handbook/planning-field-guide.md`; the shape rules live in
-`docs/handbook/authoring-loops.md` (rules 1-8). Follow the recipe in order - each step exists
-because skipping it has a recorded escalation attached.
+A loop run's outcome is mostly decided at spec time. This skill is the whole authoring procedure.
+For the reasons behind it, read the
+[failure catalog](https://github.com/virtual-velocitation/rigger/blob/main/docs/handbook/planning-field-guide.md)
+and the
+[shape rules](https://github.com/virtual-velocitation/rigger/blob/main/docs/handbook/authoring-loops.md).
+Follow the recipe in order - each step exists because skipping it has a recorded escalation attached.
 
 ## The recipe
 
