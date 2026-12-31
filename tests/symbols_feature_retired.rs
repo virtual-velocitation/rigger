@@ -215,6 +215,12 @@ const PARSERLESS_BUILD_PHRASINGS: &[&str] = &[
     "grounder is a cargo feature",
     "not built in",
     "built without the",
+    "without the extraction grammar",
+    "built without that feature",
+    "build with no extractor",
+    "build with no code store",
+    "config / feature",
+    "whichever extractors it links",
 ];
 
 /// `text` on one line, lowercase, each line without its leading comment marker, so a wording a
