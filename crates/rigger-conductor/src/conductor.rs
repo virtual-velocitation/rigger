@@ -9324,8 +9324,9 @@ const DAG_FILES_NAMED: usize = 3;
 const DAG_OVERLAP_BUDGET_BYTES: usize = 64 * 1024;
 
 /// Rule 6's overlap over the critiqued units' blast radii, as the plan critique shows it: how many
-/// units hold each file, the files so many units hold that they stand once in one common row, and
-/// the pairs that share a file and run side by side.
+/// units hold each file, the files so many units hold that they stand once in one common row, the
+/// pairs that share a file and run side by side, and the units with no file, whose overlap is
+/// unknown.
 struct DagOverlap {
     /// How many units hold each file.
     holders: HashMap<String, usize>,
@@ -9338,6 +9339,8 @@ struct DagOverlap {
     common: Vec<String>,
     /// Whether any two units share a file.
     shares: bool,
+    /// The units with no file grounded, in the radii's order.
+    ungrounded: Vec<String>,
     /// The pairs `(a, other, shared)` that share a file and that no `needs` orders, directly or
     /// through other units, each `shared` holding the files it shares outside `common`; the pairs
     /// sharing the most such files come first, so a budget elides those sharing the fewest.
@@ -9362,6 +9365,11 @@ impl DagOverlap {
             .collect();
         let conflicts = blast_radius_conflicts(radii);
         let shares = !conflicts.is_empty();
+        let ungrounded = radii
+            .iter()
+            .filter(|(_, files)| files.is_empty())
+            .map(|(name, _)| format!("`{name}`"))
+            .collect();
         let after: HashMap<&str, BTreeSet<&str>> = radii
             .iter()
             .map(|(name, _)| (name.as_str(), needs_closure(stages, name)))
@@ -9384,6 +9392,7 @@ impl DagOverlap {
             least,
             common,
             shares,
+            ungrounded,
             pairs,
         }
     }
@@ -9416,17 +9425,32 @@ impl DagOverlap {
         (list, rest > 0)
     }
 
-    /// The overlap block: [`DAG_OVERLAP_DISJOINT`] when no two units share a file,
+    /// The overlap block. When no two units share a file it is [`DAG_OVERLAP_DISJOINT`], or
+    /// [`DAG_OVERLAP_UNKNOWN`] alone when any unit has no file. Otherwise it is
     /// [`DAG_OVERLAP_ORDERED`] when `needs` orders every pair that does, else its header, which
     /// says the listed pairs are serialized only when `serialized`, the common row when any file
-    /// is common, and one row per side-by-side pair while the block stays under `budget_bytes`,
-    /// the pairs over it counted in one row. Also whether it left any file or pair out.
+    /// is common, and one row per side-by-side pair, the pairs that do not fit `budget_bytes`
+    /// counted in one row; either of these is followed by [`DAG_OVERLAP_UNKNOWN`] when any unit
+    /// has no file. Also whether it left any file or pair out.
     fn block(&self, serialized: bool, budget_bytes: usize) -> (String, bool) {
+        let unknown = if self.ungrounded.is_empty() {
+            String::new()
+        } else {
+            fill(
+                DAG_OVERLAP_UNKNOWN,
+                &[("units", &self.ungrounded.join(", "))],
+            )
+        };
         if !self.shares {
-            return (DAG_OVERLAP_DISJOINT.to_string(), false);
+            let block = if unknown.is_empty() {
+                DAG_OVERLAP_DISJOINT.to_string()
+            } else {
+                unknown
+            };
+            return (block, false);
         }
         if self.pairs.is_empty() {
-            return (DAG_OVERLAP_ORDERED.to_string(), false);
+            return (format!("{DAG_OVERLAP_ORDERED}{unknown}"), false);
         }
         let mut b = String::from(if serialized {
             DAG_OVERLAP_HEADER
@@ -9460,7 +9484,8 @@ impl DagOverlap {
             );
             (row, capped)
         });
-        let room = budget_bytes.saturating_sub(b.len() + elided_row(self.pairs.len()).len());
+        let room = budget_bytes
+            .saturating_sub(b.len() + elided_row(self.pairs.len()).len() + unknown.len());
         let kept = within_budget(rows, usize::MAX, room, |(row, _)| row.len());
         let elided = self.pairs.len() - kept.len();
         for (row, capped) in &kept {
@@ -9470,6 +9495,7 @@ impl DagOverlap {
         if elided > 0 {
             b.push_str(&elided_row(elided));
         }
+        b.push_str(&unknown);
         (b, left_out || elided > 0)
     }
 }
