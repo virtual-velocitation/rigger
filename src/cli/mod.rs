@@ -13654,7 +13654,8 @@ mod tests {
     }
 
     /// THE JUDGE (spec 163): an item's judged tip is answered only for a done run whose recorded
-    /// base resolves, names no item and holds the item's work; every other arm answers why the
+    /// base resolves and names no item, where that base holds the item's work or the run's landing
+    /// was recorded by hand and the item gained no commit since; every other arm answers why the
     /// item is kept, in git's words where git refused.
     #[test]
     fn item_landed_answers_the_tip_only_for_a_done_run_on_its_base() {
@@ -13734,6 +13735,32 @@ mod tests {
             .map(|event| crate::test_support::of_run(event, "r1", "/work/r1"));
         let mut landed_among_anothers: Vec<Event> = landed.collect();
         landed_among_anothers.insert(2, theirs[0].clone());
+        // The run of the item `spec` names, then its landing recorded this many seconds from now,
+        // by hand or by rigger. Every commit and move of the fixture's is made about now.
+        let hour = std::time::Duration::from_secs(3600);
+        let now = std::time::SystemTime::now();
+        let (before, after) = (now - hour, now + hour);
+        let by_hand = |at| Event {
+            recorded_at: at,
+            ..crate::test_support::landed_by_hand("r1", "main")
+        };
+        let by_rigger = |at| {
+            let landed = runscope::landing::Landed {
+                run: "r1".to_string(),
+                base: "main".to_string(),
+                commit: main.clone(),
+            };
+            Event {
+                recorded_at: at,
+                ..runscope::landing::entry(&run("specs/off.md", "main")[0], &landed)
+            }
+        };
+        let with = |mut events: Vec<Event>, landings: Vec<Event>| {
+            events.extend(landings);
+            events
+        };
+        let off = || run("specs/off.md", "main");
+        let later_commits = || Err(crate::test_support::HOLDS_LATER_COMMITS.to_string());
         // (row, desk, item, events, the answer)
         type Row<'a> = (
             &'a str,
@@ -13882,6 +13909,96 @@ mod tests {
                 "rigger/item/-no-spec",
                 run("", "main"),
                 Ok(main.clone()),
+            ),
+            (
+                "an item off its base, its landing recorded by hand since",
+                desk,
+                "rigger/item/off",
+                with(off(), vec![by_hand(after)]),
+                Ok(tip("rigger/item/off")),
+            ),
+            (
+                "an item git cannot judge, its landing recorded by hand since",
+                desk,
+                "rigger/item/orphan",
+                with(run("specs/orphan.md", "main"), vec![by_hand(after)]),
+                Ok(tip("rigger/item/orphan")),
+            ),
+            (
+                "an item off its base that gained commits once its landing was recorded by hand",
+                desk,
+                "rigger/item/off",
+                with(off(), vec![by_hand(before)]),
+                later_commits(),
+            ),
+            (
+                "an item on its base that gained commits once its landing was recorded by hand",
+                desk,
+                "rigger/item/landed",
+                with(run("specs/landed.md", "main"), vec![by_hand(before)]),
+                Ok(main.clone()),
+            ),
+            (
+                "an item off its base whose landing rigger found",
+                desk,
+                "rigger/item/off",
+                with(off(), vec![by_rigger(after)]),
+                Err("not on main".into()),
+            ),
+            (
+                "a landing recorded by hand after rigger found it, the first being the run's",
+                desk,
+                "rigger/item/off",
+                with(off(), vec![by_rigger(after), by_hand(after)]),
+                Err("not on main".into()),
+            ),
+            (
+                "an item off its base, the landing of an earlier run of it recorded by hand",
+                desk,
+                "rigger/item/off",
+                with(
+                    with(off(), vec![by_hand(after)]),
+                    crate::test_support::item_run("r2", "specs/off.md", "main", true),
+                ),
+                Err("not on main".into()),
+            ),
+            (
+                "a landing recorded by hand of a run that is not done",
+                desk,
+                "rigger/item/off",
+                with(
+                    crate::test_support::item_run("r1", "specs/off.md", "main", false),
+                    vec![by_hand(after)],
+                ),
+                Err("run r1 is not done".into()),
+            ),
+            (
+                "a landing recorded by hand of a run recording no base",
+                desk,
+                "rigger/item/off",
+                with(run("specs/off.md", ""), vec![by_hand(after)]),
+                Err("run r1 recorded no base".into()),
+            ),
+            (
+                "a landing recorded by hand of a run whose base names an item",
+                desk,
+                "rigger/item/off",
+                with(
+                    run("specs/off.md", "rigger/item/landed"),
+                    vec![by_hand(after)],
+                ),
+                Err(
+                    "run r1 recorded the item rigger/item/landed as its base, and a base naming \
+                     an item lands nothing"
+                        .into(),
+                ),
+            ),
+            (
+                "a landing recorded by hand of a run whose base does not resolve",
+                desk,
+                "rigger/item/off",
+                with(run("specs/off.md", "gone"), vec![by_hand(after)]),
+                Err("the base gone run r1 recorded does not resolve".into()),
             ),
         ];
         for (row, at, item, events, expected) in rows {

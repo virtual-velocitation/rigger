@@ -4949,6 +4949,16 @@ pub fn on_the_base(dir: &str, tip: &str, base: &str) -> Result<bool, Error> {
     Ok(in_history(dir, tip, base)? || merged_over(dir, None, tip, base)?.is_none())
 }
 
+/// Whether local branch `branch` of the repository at `dir` gained a commit since `at`.
+pub fn gained_since(
+    _dir: &str,
+    _branch: &str,
+    _tip: &str,
+    _at: std::time::SystemTime,
+) -> Result<bool, Error> {
+    Ok(false)
+}
+
 /// What git's merge of some work into a base would change there ([`merged_over`]).
 struct Merge {
     /// The tree git writes, conflicts and all.
@@ -12919,6 +12929,134 @@ mod tests {
         assert_eq!(
             last_brought_up_to_date(nowhere, "main").map_err(|e| e.0),
             Err(git_failed(&ask, words.trim()).0),
+            "a directory holding no repository"
+        );
+    }
+
+    /// A branch gained a commit since a time where its own log shows one it held at no move made
+    /// before that second, whenever the commit was written; where the log starts later or is gone,
+    /// where a commit it had when the log starts is dated in that second or after.
+    #[test]
+    fn a_branch_gained_a_commit_since_a_time_by_its_own_log_and_else_by_its_commits_dates() {
+        const EPOCH: u64 = 1_700_000_000;
+        /// The second the branch is asked about.
+        const ASKED: u64 = 50;
+        // (the second it is run at, git's arguments, on `item`, cut at 10, one commit made at 20)
+        type Step = (u64, &'static [&'static str]);
+        const COMMIT: &[&str] = &["commit", "-q", "--allow-empty", "-m", "c"];
+        const FORGET: &[&str] = &["reflog", "expire", "--expire=all", "refs/heads/item"];
+        const AWAY: &[&str] = &["checkout", "-q", "--detach"];
+        const DELETE: &[&str] = &["branch", "-D", "item"];
+        let rows: Vec<(&str, Vec<Step>, bool)> = vec![
+            ("nothing since", vec![], false),
+            ("a commit the second before", vec![(49, COMMIT)], false),
+            ("a commit in that second", vec![(50, COMMIT)], true),
+            ("a commit the second after", vec![(51, COMMIT)], true),
+            (
+                "an old commit brought onto it since",
+                vec![(60, &["merge", "-q", "--ff-only", "old"])],
+                true,
+            ),
+            (
+                "moved back to where it was cut",
+                vec![(60, &["reset", "-q", "--hard", "main"])],
+                false,
+            ),
+            (
+                "a commit taken off it before and put back since",
+                vec![
+                    (30, &["reset", "-q", "--hard", "main"]),
+                    (60, &["reset", "-q", "--hard", "item@{1}"]),
+                ],
+                true,
+            ),
+            (
+                "a move since dated before it",
+                vec![(60, COMMIT), (40, COMMIT)],
+                true,
+            ),
+            ("no log, its commits older", vec![(60, FORGET)], false),
+            (
+                "no log, a commit the second before",
+                vec![(49, COMMIT), (60, FORGET)],
+                false,
+            ),
+            (
+                "no log, a commit in that second",
+                vec![(50, COMMIT), (60, FORGET)],
+                true,
+            ),
+            (
+                "deleted and restored since, its commits older",
+                vec![(60, AWAY), (60, DELETE), (61, &["branch", "item", "HEAD"])],
+                false,
+            ),
+            (
+                "deleted since and restored with a later commit",
+                vec![
+                    (60, AWAY),
+                    (60, COMMIT),
+                    (60, DELETE),
+                    (61, &["branch", "item", "HEAD"]),
+                ],
+                true,
+            ),
+            (
+                "deleted and restored since, then an old commit brought onto it",
+                vec![
+                    (60, AWAY),
+                    (60, DELETE),
+                    (61, &["checkout", "-q", "-b", "item"]),
+                    (62, &["merge", "-q", "--ff-only", "old"]),
+                ],
+                true,
+            ),
+        ];
+        let at = |second| std::time::UNIX_EPOCH + std::time::Duration::from_secs(EPOCH + second);
+        for (row, steps, gained) in rows {
+            let dir = tempfile::tempdir().unwrap();
+            let p = dir.path().to_str().unwrap();
+            let git = |(second, args): Step| {
+                let mut command = crate::subprocess::git_in(p).unwrap();
+                command.env("GIT_COMMITTER_DATE", format!("@{} +0000", EPOCH + second));
+                let answer = finish_git(start_command(command, args), GitOutput::StdoutAndStderr);
+                answer.unwrap_or_else(|e| {
+                    panic!("{row}: git {args:?}: {}", String::from_utf8_lossy(&e))
+                });
+            };
+            let made: [Step; 9] = [
+                (0, &["init", "-q", "-b", "main"]),
+                (0, &["config", "user.email", "t@example.com"]),
+                (0, &["config", "user.name", "t"]),
+                (0, COMMIT),
+                (10, &["checkout", "-q", "-b", "item"]),
+                (20, COMMIT),
+                // A commit written before the second asked about, on no branch of the item's.
+                (20, &["checkout", "-q", "-b", "old"]),
+                (30, &["commit", "-q", "--allow-empty", "-m", "old"]),
+                (30, &["checkout", "-q", "item"]),
+            ];
+            made.into_iter().chain(steps).for_each(git);
+            let tip = branch_tip(p, "item").unwrap();
+            // Half a second on: git keeps whole seconds alone.
+            let asked = at(ASKED) + std::time::Duration::from_millis(500);
+            let answer = gained_since(p, "item", &tip, asked).map_err(|e| e.0);
+            assert_eq!(answer, Ok(gained), "{row}");
+        }
+        let nowhere = tempfile::tempdir().unwrap();
+        let nowhere = nowhere.path().to_str().unwrap();
+        let ask = [
+            "log",
+            "-g",
+            "--date=unix",
+            "--format=%gd %H",
+            "refs/heads/item",
+            "--",
+        ];
+        let words = run_git(nowhere, &ask).unwrap_err();
+        assert_eq!(
+            gained_since(nowhere, "item", "HEAD", at(ASKED)).map_err(|e| e.0),
+            Err(git_failed(&ask, words).0),
             "a directory holding no repository"
         );
     }

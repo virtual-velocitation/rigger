@@ -76,9 +76,22 @@ pub fn item_deleted_line(item: &str, tip: &str) -> String {
     format!(
         "deleted the item {item} at {tip}; its tree, if it had one, went with any file git \
          ignores in it; git branch {item} {tip} restores it until git prunes the commit, and the \
-         next reset deletes a restored item again while its run reads done on that base"
+         next reset deletes a restored item again while its run reads landed"
     )
 }
+
+/// The record a person makes by hand that the run `run` landed on `base`.
+pub fn landed_by_hand(run: &str, base: &str) -> Event {
+    let landed = serde_json::json!({"run": run, "base": base, "commit": "abc"});
+    super::ev_value(
+        rigger::contextgraph::TYPE_DECISION_MADE,
+        serde_json::json!({"id": "by-hand", "summary": "merged", "landed": landed}),
+    )
+}
+
+/// Why the reap keeps an item that gained a commit once the landing of its run `r1` was on record.
+pub const HOLDS_LATER_COMMITS: &str =
+    "it holds commits made after the landing of run r1 was recorded";
 
 /// The whole line the reap gives when it keeps `item`, saying `why`.
 pub fn item_kept_line(item: &str, why: &str) -> String {
