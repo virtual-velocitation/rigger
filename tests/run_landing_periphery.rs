@@ -2,22 +2,26 @@
 //! before its work is on its base, once it is there, and once `rigger watch` has found and recorded it,
 //! which it does once and for every run not yet found, another clone's and one whose plan a reset moved
 //! to the archive included, and only once every piece's work is there; one recorded by hand, which a
-//! run's agent may not do; and the runs with no landing to find.
+//! run's agent may not do; the runs with no landing to find; and that `rigger status` and the dashboard
+//! offer a done run for release no longer once its landing is on record (spec 311).
 
 use crate::common;
 use common::cli::{
-    clone_at, pin_identity, read_run_events, rigger_file, run_rigger, run_rigger_envs,
-    run_rigger_ok, spawn_streaming_watch, stamps, this_host, with_run_store, write_store_conn,
+    clone_at, pin_identity, read_run_events, rigger_command, rigger_file, run_rigger,
+    run_rigger_envs, run_rigger_ok, run_stream_identity, served_state, spawn_streaming_watch,
+    stamps, this_host, with_run_store, write_store_conn,
 };
 use common::fixtures::{
     add_origin_main, ev, ev_value, git_ok_with_identity, git_out, stamped,
     temp_git_project_with_commit, wait_until_for, write_file, OwnedChild,
 };
+use common::served::{http_answer, served_ok_json, started_dash, EPHEMERAL_DASH};
 
 use rigger::contextgraph::TYPE_DECISION_MADE;
 use rigger::driver::SPAWN_ENV;
 use rigger::eventstore::{utc, Event, ExpectedRevision};
 use rigger::ledger::{TYPE_DAG_RECORDED, TYPE_UNIT_INTEGRATED, TYPE_UNIT_STARTED};
+use rigger::registry;
 use rigger::run::stamp::riggers_own;
 use rigger::run::{RunStarted, META_RUN_ID, STREAM, TYPE_RUN_STARTED};
 use serde_json::{json, Value};
@@ -485,4 +489,99 @@ fn a_run_whose_plan_was_archived_is_still_judged_done_by_it() {
     run_rigger_ok(root, &["watch", "--once"]);
     let said: Vec<[String; 3]> = landings(root).into_iter().map(|(said, _)| said).collect();
     assert_eq!(said, [["done", "main", &landed].map(str::to_string)]);
+}
+
+/// The ready-to-release handoff `rigger status` prints of `root`'s run, which closes what it says.
+fn status_offers(root: &Path) -> Vec<String> {
+    let status = run_rigger_ok(root, &["status"]);
+    let offer = status
+        .lines()
+        .skip_while(|line| !line.starts_with("release-ready:"));
+    offer.map(str::to_string).collect()
+}
+
+/// The command the console offers to release `root`'s run with: as the dash of that project serves
+/// it, and as a dash of another project serves it for that one, attached.
+fn console_offers(root: &Path) -> [Option<String>; 2] {
+    let command = |state: Value| Some(state.get("release_ready")?["pr_command"].as_str()?.into());
+    let state = tempfile::tempdir().unwrap();
+    let instance = registry::Instance {
+        project: run_stream_identity(root),
+        root: root.to_string_lossy().into_owned(),
+        store: registry::StoreIdentity::Local {
+            path: rigger_file(root, "events.db")
+                .to_string_lossy()
+                .into_owned(),
+        },
+        heartbeat_ms: registry::now_ms(),
+        writer: registry::Writer::Driver,
+    };
+    registry::write(&registry::instances_dir(state.path()), &instance).unwrap();
+    let other = temp_git_project_with_commit();
+    let dash = rigger_command(other.path(), &EPHEMERAL_DASH, &[], state.path());
+    let (_dash, served) = started_dash(dash);
+    let view = format!("/api/state?instance={}", instance.id());
+    let attached = served_ok_json(&view, http_answer(&served, &view));
+    [command(served_state(root)), command(attached)]
+}
+
+/// GIVEN a done run whose work git does not show on its base, THEN `rigger status` and the console,
+/// attached to the project or serving it, offer it for release, a landing on record of another run
+/// notwithstanding; WHEN its own is recorded by hand, or found by rigger and then gone from the base,
+/// THEN neither offers it.
+#[test]
+fn a_run_whose_landing_is_on_record_is_offered_for_release_no_more() {
+    let by_hand = |root: &Path, run: &str| {
+        let record = json!({
+            "id": format!("d-{run}"),
+            "summary": "Merged with a fix of its own.",
+            "landed": {"run": run, "base": "main", "commit": "abc"},
+        });
+        let record = record.to_string();
+        run_rigger_ok(root, &["emit", TYPE_DECISION_MADE, &record]);
+    };
+    let found_by_rigger = |root: &Path, start: &str| {
+        squash(root, "rigger/item/r");
+        run_rigger_ok(root, &["watch", "--once"]);
+        git_ok_with_identity(root, &["reset", "-q", "--hard", start]);
+    };
+    // (the case, the run whose landing is recorded by hand, none where rigger finds the run's own,
+    // whether the run is offered then)
+    let cases = [
+        ("of another run", Some("r-0"), true),
+        ("recorded by hand", Some("r"), false),
+        ("found by rigger", None, false),
+    ];
+    for (case, recorded_by_hand, still_offered) in cases {
+        let (dir, start) = project();
+        let root = dir.path();
+        let work = work_on(root, "rigger/item/r", "work");
+        append(root, &run_of("r-0", "main", &start, Some(&start)));
+        append(root, &run_of("r", "main", &start, Some(&work)));
+
+        let lines = [
+            "release-ready: run branch \"rigger/item/r\" is ready to open a PR to \"main\" \
+             (1 unit integrated)",
+            "  git push origin rigger/item/r:pr/r-r",
+            "  gh pr create --base main --head pr/r-r",
+            "  open questions about its spec: none",
+        ];
+        let command =
+            "git push origin rigger/item/r:pr/r-r\ngh pr create --base main --head pr/r-r";
+        let command = || Some(command.to_string());
+        assert_eq!(status_offers(root), lines, "{case}: none on record");
+        assert_eq!(console_offers(root), [command(), command()], "{case}");
+
+        match recorded_by_hand {
+            Some(run) => by_hand(root, run),
+            None => found_by_rigger(root, &start),
+        }
+        assert_eq!(landings(root).len(), 1, "{case}");
+        let (printed, served) = match still_offered {
+            true => (lines.to_vec(), [command(), command()]),
+            false => (Vec::new(), [None, None]),
+        };
+        assert_eq!(status_offers(root), printed, "{case}");
+        assert_eq!(console_offers(root), served, "{case}");
+    }
 }
