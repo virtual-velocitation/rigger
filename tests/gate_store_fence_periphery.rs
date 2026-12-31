@@ -167,7 +167,7 @@ use std::path::Path;
 use serde_json::Value;
 
 use rigger::budget::BuildBudget;
-use rigger::conductor::{run, AgentDriver, AgentResult, Deps, Error as ConductorError, SpawnOpts};
+use rigger::conductor::{AgentDriver, AgentResult, Deps, Error as ConductorError, SpawnOpts};
 use rigger::config::{self, AgentDef, Config, Stage};
 use rigger::eventstore::sqlite::Store;
 use rigger::gate::{
@@ -179,6 +179,7 @@ mod common;
 use common::cli::open_graph;
 use common::fixtures::fold_shown_tree_finding;
 use common::fixtures::registry_entries;
+use common::fixtures::run_isolated as run;
 use common::fixtures::test_spawn_host;
 use common::git::git_init_quiet;
 use common::git::temp_git_project_with_commit;

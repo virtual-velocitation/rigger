@@ -1,6 +1,6 @@
 //! THE SHORT ACCOUNT OF AN OPEN RUN (spec 301), from the facts it recorded: what was asked, whether
-//! its plan is on record, and where each piece its count counts stood last. No closing account is
-//! among a run's records, so none is told here.
+//! its plan is on record, and where each piece its count counts stood last. What the run says of
+//! itself, its closing account among it, is read by [`crate::run::accounts`] and not told here.
 
 use std::collections::HashMap;
 use std::time::SystemTime;

@@ -35,12 +35,13 @@
 use crate::common;
 use common::git::git_ok;
 
+use common::fixtures::run_isolated as run;
 use common::fixtures::test_spawn_host;
 use common::fixtures::{physical, MergeBreakDriver, MERGE_BREAK_BASE};
 
 use std::path::Path;
 
-use rigger::conductor::{run, Deps};
+use rigger::conductor::Deps;
 use rigger::config::{AgentDef, Config, Gate, ReviewPanel, Stage};
 use rigger::eventstore::sqlite::Store;
 use rigger::gate::ExecRunner;

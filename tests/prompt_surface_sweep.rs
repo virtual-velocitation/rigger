@@ -91,7 +91,7 @@ const ALLOW_LIST: &[Allowed] = &[
             "landing {unit:?} was refused: local content at {} would be o",
             "conductor invariant violated: fan-out unit '{name}' has an e",
             "conductor invariant violated: fan-out unit '{name}' (an unma",
-            "{}: the session ended without handing over (no {AUTHOR_HANDO",
+            "{}: the session ended without handing over ({}); its last li",
             "rigger: the run landed a definition change; re-pinned run {}",
             "rigger run: the run stopped, and its hold could not be recor",
             "refusing to move the run branch: the checkout at {repo} hold",
@@ -289,6 +289,11 @@ const ALLOW_LIST: &[Allowed] = &[
             "a result recorded on the critique stream is unreadable: {e}",
             "a spawn request recorded on the critique stream is unreadabl",
         ],
+    ),
+    (
+        "crates/rigger-domain/src/run/landing.rs",
+        ToolOutput,
+        &["the whole work of run {run} was found on {base}, at its commi"],
     ),
     (
         "crates/rigger-domain/src/telling.rs",
@@ -572,6 +577,11 @@ const ALLOW_LIST: &[Allowed] = &[
             "      doing: {} ({}) | heartbeat {} | last store event: {} (",
             "  Nothing needs a human right now. Walk away - you will be t",
             "rigger: watch: poll failed, will retry: {e}",
+            "{base} was last brought up to date here at {}",
+            "when {base} was last brought up to date here is not known",
+            "{how} at {}, on {base} at its commit {commit}",
+            "on {base} now, and not on record yet: `rigger watch` records it",
+            "rigger: watch: landings not looked for: {e}",
         ],
     ),
     (

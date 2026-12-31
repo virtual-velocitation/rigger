@@ -1314,6 +1314,25 @@ pub fn start_run(root: &Path, run: &str, spec: &str) {
     seed_run_events(root, &[(rigger::run::TYPE_RUN_STARTED, &started)]);
 }
 
+/// The start of the run `run`, driven by `workflow`, none on record for an empty one, as this build
+/// records one.
+pub fn started_run(run: &str, workflow: &str) -> Event {
+    let start = rigger::run::RunStarted {
+        run: run.to_string(),
+        workflow: workflow.to_string(),
+        ..Default::default()
+    };
+    start.to_event().unwrap()
+}
+
+/// Append `events` to `root`'s run stream, in one append.
+pub fn append_whole_events(root: &Path, events: &[Event]) {
+    with_run_store(root, |store| {
+        store.append(rigger::conductor::STREAM, ExpectedRevision::Any, events)
+    })
+    .expect("the events land");
+}
+
 /// Append `(type, json body)` run events to `store`'s run stream, in order, one append each.
 pub fn append_run_events<B: AsRef<str>>(store: &dyn EventStore, events: &[(&str, B)]) {
     for (ty, body) in events {
@@ -1604,6 +1623,18 @@ pub fn progress_events(root: &Path) -> Vec<Event> {
         )
     })
     .unwrap()
+}
+
+/// A streaming `rigger watch --interval 1` in `root`, its stdout and stderr piped.
+pub fn spawn_streaming_watch(root: &Path) -> Child {
+    super::rigger_courier()
+        .args(["watch", "--interval", "1"])
+        .current_dir(root)
+        .env("RIGGER_NO_DASH", "1")
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("failed to spawn `rigger watch`")
 }
 
 /// The variable an orchestrator names itself with.
@@ -3115,6 +3146,20 @@ pub fn write_scaffold(root: &Path, agents: &[(&str, &str)], workflow: &str) {
     std::fs::write(rigger.join("workflow.yml"), workflow).expect("write workflow.yml");
 }
 
+/// A committed project that declares `workflow` and each `(id, persona)` of `agents`.
+pub fn project_of_agents(agents: &[(&str, &str)], workflow: &str) -> tempfile::TempDir {
+    let project = super::fixtures::temp_git_project_with_commit();
+    let agent = |(id, says): &(&str, &str)| {
+        format!("---\nid: {id}\nmodel: sonnet\ntools: [Read, Edit]\n---\n{says}\n")
+    };
+    let defined: Vec<String> = agents.iter().map(agent).collect();
+    let named = agents.iter().zip(&defined);
+    let agents: Vec<(&str, &str)> = named.map(|((id, _), of)| (*id, of.as_str())).collect();
+    write_scaffold(project.path(), &agents, workflow);
+    super::fixtures::commit_definitions(project.path());
+    project
+}
+
 /// Declare `entry`, one `key: value` line, under the `defaults:` block of the workflow a scaffold
 /// writer left under `root`, which opens on a line of its own.
 pub fn declare_default(root: &Path, entry: &str) {
@@ -3528,6 +3573,14 @@ pub fn handed_over(answer: &str) -> String {
 pub fn handover_contract() -> String {
     use rigger_conductor::prompt_surface::{AUTHOR_HANDOVER, AUTHOR_HANDOVER_LINE};
     rigger_domain::prompt_surface::fill(AUTHOR_HANDOVER, &[("line", AUTHOR_HANDOVER_LINE)])
+}
+
+/// What the conductor appends to the task of the writer of the piece `unit`: the ask for its account
+/// (spec 218), then the [`handover_contract`].
+pub fn writers_contract(unit: &str) -> String {
+    use rigger_conductor::prompt_surface::{ACCOUNT_SHAPE, AUTHOR_ACCOUNT};
+    let slots = [("shape", ACCOUNT_SHAPE), ("unit", unit)];
+    rigger_domain::prompt_surface::fill(AUTHOR_ACCOUNT, &slots) + &handover_contract()
 }
 
 /// The environment a run of [`install_fake_claude`]'s fake takes: `path_env` and the scratch root

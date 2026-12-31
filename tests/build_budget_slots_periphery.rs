@@ -61,9 +61,10 @@ use std::sync::Mutex;
 use std::time::Duration;
 
 use common::cli::write_workflow;
+use common::fixtures::run_isolated as run;
 use common::fixtures::test_spawn_host;
 use rigger::budget::BuildBudget;
-use rigger::conductor::{run, AgentDriver, Deps, SpawnOpts};
+use rigger::conductor::{AgentDriver, Deps, SpawnOpts};
 use rigger::config::{self, AgentDef, BuildConfig, Config, Stage};
 use rigger::config_store;
 use rigger::driver::cli;

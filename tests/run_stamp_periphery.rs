@@ -40,7 +40,7 @@ use std::path::Path;
 use rigger::driver::replay::spawn_scratch_path;
 use rigger::eventstore::Event;
 use rigger::progress::{SpawnLaunched, ENDED_INTERRUPTED};
-use rigger::run::{META_RUN_ID, TYPE_RUN_STARTED};
+use rigger::run::{META_DEFINITION, META_RUN_ID, TYPE_RUN_STARTED};
 use rigger::spawn::META_SPAWN;
 use serde_json::json;
 
@@ -162,7 +162,10 @@ fn everything_a_run_appends_says_its_run_its_clone_and_its_orchestrator() {
             assert_eq!(counted(type_), times, "{case}: the {type_} records");
         }
         let told = events.iter().filter(|e| e.type_ == "DecisionMade").count();
-        assert_eq!(told, 3, "{case}: the decision, the rule and its telling");
+        assert_eq!(
+            told, 4,
+            "{case}: the decision, the rule, its telling and the piece's account"
+        );
     }
 }
 
@@ -419,8 +422,14 @@ fn a_resumed_run_keeps_the_orchestrator_that_started_it() {
         });
         let root = dir.path();
         let events = read_run_events(root);
-        let re_pins = events.iter().filter(|e| e.type_ == "DecisionMade").count();
-        assert_eq!(re_pins, usize::from(changed), "{args:?}: the re-pins");
+        let re_pins = events
+            .iter()
+            .filter(|e| e.meta.contains_key(META_DEFINITION));
+        assert_eq!(
+            re_pins.filter(|e| e.type_ == "DecisionMade").count(),
+            usize::from(changed),
+            "{args:?}: the re-pins"
+        );
         assert_eq!(closed_by_a_start(root, &run), 1, "{args:?}");
         let case = format!("{args:?}");
         assert_all_are_of(&events, &run, root, "engine", &case);

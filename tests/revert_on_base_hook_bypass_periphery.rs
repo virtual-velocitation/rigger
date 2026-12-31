@@ -49,11 +49,12 @@
 use crate::common;
 
 use common::fixtures::review_panel;
+use common::fixtures::run_isolated as run;
 use common::fixtures::test_spawn_host;
 use common::fixtures::{git_ok, git_out, temp_git_project_with_commit};
 use common::fixtures::{repo_with_refusing_hook, workflow_cfg};
 use rigger::conductor::{
-    run, AgentDriver, AgentResult, Deps, Error, SpawnOpts, META_COMPENSATED, STREAM,
+    AgentDriver, AgentResult, Deps, Error, SpawnOpts, META_COMPENSATED, STREAM,
 };
 use rigger::config::{AgentDef, Stage};
 use rigger::eventstore::sqlite::Store;

@@ -726,14 +726,15 @@ fn labelled_listing() -> String {
     .concat()
 }
 
-/// The tools the container runtime snippet and its stand-in CLI run.
+/// The tools the container runtime snippet and its stand-in CLI run, but `date`, whose clock
+/// [`SnippetHost::sh`] stops.
 #[cfg(unix)]
-const SNIPPET_TOOLS: &[&str] = &["cat", "date", "id", "mktemp", "rm", "sleep", "timeout"];
+const SNIPPET_TOOLS: &[&str] = &["cat", "id", "mktemp", "rm", "sleep", "timeout"];
 
 /// The machine the container runtime snippet is sourced on, standing in a scratch directory: the
 /// snippet's PATH holds its own tools and `clis` alone, and the machine-wide `/run/user` and
 /// `/var/run/docker.sock` it names are that directory's, so no container runtime of the machine the
-/// tests run on is ever read.
+/// tests run on is ever read. Its clock stands still (`tests/fixtures/still-date.sh`).
 #[cfg(unix)]
 struct SnippetHost<'a> {
     /// What XDG_RUNTIME_DIR is set to.
@@ -824,6 +825,7 @@ impl SnippetHost<'_> {
     /// `/bin/sh` on this machine, standing in `work`, with `args` to run.
     fn sh(&self, work: &Path, args: &[&OsStr]) -> Command {
         let bin = ambient_tools_bin(&work.join("bin"), SNIPPET_TOOLS);
+        stub_path(work, "date", Some("still-date.sh"));
         let mut cmd = Command::new("/bin/sh");
         cmd.args(args)
             .current_dir(work)

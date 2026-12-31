@@ -16,7 +16,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use serde::{Deserialize, Serialize};
 
 use crate::config::Defaults;
-use crate::contextgraph::{path_field, superseded, TYPE_DECISION_MADE};
+use crate::contextgraph::{object_of, superseded, TYPE_DECISION_MADE};
 use crate::eventstore::{age_at, Event};
 use crate::prompt_surface::{
     debug_escaped, fill, OBLIGATION_LINE, OBLIGATION_OVERDUE, OBLIGATION_REFUSED_EMPTY,
@@ -206,11 +206,10 @@ fn refuse_a_spawn_writing_the_ledger(event: &Event, run: &[Event]) -> Result<(),
 /// whose owner, reason or closes is empty ([`OBLIGATION_REFUSED_EMPTY`], naming the first in that
 /// order), from any writer. An absent `owed` and an `owed` of `null` pass, and so does every event
 /// of another type. It reads the decision's `owed` by key, since a malformed one is what it judges
-/// and [`Decision`] cannot parse one, and holds it to a JSON object before it builds [`Owed`],
-/// whose derived parse would also read an array by position; it runs on a payload the fold's
-/// judge has just accepted, so its parse of the payload succeeds.
+/// and [`Decision`] cannot parse one, and builds [`Owed`] through [`object_of`]; it runs on a
+/// payload the fold's judge has just accepted, so its parse of the payload succeeds.
 fn refuse_a_malformed_owed(event: &Event) -> Result<(), String> {
-    use serde_json::{Map, Value};
+    use serde_json::Value;
     if event.type_ != TYPE_DECISION_MADE {
         return Ok(());
     }
@@ -222,14 +221,7 @@ fn refuse_a_malformed_owed(event: &Event) -> Result<(), String> {
     };
     let id = debug_escaped(&crate::run::graph_node_id(event).unwrap_or_default());
     let refused = |why: String| fill(OBLIGATION_REFUSED_SHAPE, &[("id", &id), ("why", &why)]);
-    let owed: Map<String, Value> =
-        serde_json::from_value(owed).map_err(|e| refused(e.to_string()))?;
-    let owed: Owed = serde_path_to_error::deserialize(Value::Object(owed)).map_err(|e| {
-        refused(match path_field(e.path()) {
-            None => e.inner().to_string(),
-            Some(field) => format!("`{field}`: {}", e.inner()),
-        })
-    })?;
+    let owed: Owed = object_of(owed).map_err(refused)?;
     let fields = [
         ("owner", &owed.owner),
         ("reason", &owed.reason),

@@ -23,7 +23,7 @@
 //! The tier filter and the audit fields are always compiled, so these guard the boundary in BOTH
 //! feature lanes.
 
-use rigger::conductor::{run, Deps, STREAM, TYPE_BLAST_RADIUS_COMPUTED};
+use rigger::conductor::{Deps, STREAM, TYPE_BLAST_RADIUS_COMPUTED};
 use rigger::config::{AgentDef, Config, Stage};
 use rigger::contextgraph::sqlite::Projector;
 use rigger::contextgraph::{TYPE_CODE_ENTITY_EXTRACTED, TYPE_EDGE_INFERRED};
@@ -35,6 +35,7 @@ use serde_json::{json, Value};
 
 use crate::common;
 use common::fixtures::apply_next_json;
+use common::fixtures::run_isolated as run;
 use common::fixtures::test_spawn_host;
 use common::fixtures::NoopDriver;
 

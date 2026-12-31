@@ -26,11 +26,12 @@
 //! file does not re-walk each call site separately.
 
 use crate::common;
+use common::fixtures::run_isolated as run;
 use common::fixtures::test_spawn_host;
 use common::fixtures::NoopDriver;
 
 use common::repo::repo_text;
-use rigger::conductor::{run, Deps, STREAM};
+use rigger::conductor::{Deps, STREAM};
 use rigger::config::{AgentDef, Config, Gate, Stage};
 use rigger::eventstore::sqlite::Store;
 use rigger::eventstore::{Direction, EventStore};

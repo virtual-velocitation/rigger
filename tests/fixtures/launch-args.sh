@@ -139,13 +139,66 @@ session_told() {
     printf '%s' "$st_told"
 }
 
-# Prints the handover line, after a blank line, when the task `$1` asks for it: the author
+# Records the account of the piece `$1`, in the same words each time, as this launch's spawn,
+# `RIGGER_SPAWN`, through the rigger under test, whose binary `RIGGER_TEST_BIN` names
+# (`tests/common/mod.rs::rigger_courier`): a piece handed back without one is not taken. A
+# stand-in whose task does not say again what the session it goes on with was asked calls it itself.
+record_account() {
+    own_account=1
+    "$RIGGER_TEST_BIN" emit DecisionMade '{"id":"account-'"$1"'","summary":"The system behaves as before.","account":{"of":"piece","unit":"'"$1"'","not_done":""}}' > /dev/null
+}
+
+# Records the closing account of the run `$1`, in the same words each time, as `record_account` does a
+# piece's.
+record_closing_account() {
+    own_account=1
+    "$RIGGER_TEST_BIN" emit DecisionMade '{"id":"closing-account-'"$1"'","summary":"The system behaves as before.","account":{"of":"run","run":"'"$1"'","planned":"What was asked.","delivered":"All of it.","changed":"Nothing."}}' > /dev/null
+}
+
+# In a lane other than the first of those racing for one unit, waits until the first has told its
+# account (`first_lane_told`), or half a minute, so the account told last is never the first lane's.
+# The mark stands in the directory `$1`.
+await_first_lane() {
+    tries=0
+    until [ "${RIGGER_SPAWN##*#}" = 0 ] || [ -e "$1/lane-0-told" ] || [ "$tries" = 300 ]; do
+        tries=$((tries + 1))
+        sleep 0.1
+    done
+}
+
+# Leaves the mark `await_first_lane` waits for in the directory `$1`, where this is the first lane.
+first_lane_told() {
+    [ "${RIGGER_SPAWN##*#}" != 0 ] || : > "$1/lane-0-told"
+}
+
+# The id the task `$1` names under the key `$3` in the account it asks for of a `$2`, if it asks for one.
+account_asked() {
+    printf '%s\n' "$1" |
+        sed -n 's/.*account\\*":{\\*"of\\*":\\*"'"$2"'\\*",\\*"'"$3"'\\*":\\*"\([^"\\]*\).*/\1/p' | head -n 1
+}
+
+# Records the account the task `$1`, plain or as the JSON of a first user message, asks a piece's
+# writer (`AUTHOR_ACCOUNT`) or a check-in (`CLOSING_ACCOUNT`) for. A task asking for none records
+# nothing, and neither does a stand-in whose `own_account` is set, which recorded its own or hands back
+# none, nor one under a conductor the test runs itself, which names no rigger and records it there
+# (`Accounting`).
+account_for() {
+    [ -z "${own_account-}" ] && [ -n "${RIGGER_TEST_BIN-}" ] || return 0
+    af_unit=$(account_asked "$1" piece unit)
+    [ -z "$af_unit" ] || record_account "$af_unit"
+    af_run=$(account_asked "$1" run run)
+    [ -z "$af_run" ] || record_closing_account "$af_run"
+}
+
+# Hands over what the task `$1` asks an author to: records its account (`account_for`), then
+# prints the handover line, after a blank line, when the task asks for it: the author
 # handover contract the conductor appends to an author's task (`AUTHOR_HANDOVER`) asks the
 # session's final message to end with `RIGGER-HANDOVER`, and a session ending without it is
 # rerun as stopped mid-work. A stand-in prints it last, so its output hands over as a real
 # session that finished its work does; a task with no contract (a reviewer's, a planner's)
 # gets nothing.
 hand_over() {
+    account_for "$1"
     case "$1" in
         *"alone on the last line: RIGGER-HANDOVER"*) printf '\nRIGGER-HANDOVER\n' ;;
     esac

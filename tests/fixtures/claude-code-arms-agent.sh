@@ -15,7 +15,8 @@
 # `exec`s ends the session as what it execs, the very process the host spawned and reaps, with no
 # `result`, and leaves its `reply.<pid>` beside the stand-in. Sharing the stand-in's shell, an arm
 # leaves alone what `frame` below reads: it assigns none of `first`, `told`, `verb` and `reply`,
-# defines no `frame`, sets no `EXIT` trap of its own and never closes fd 3, else the session's
+# defines no `frame`, sets `own_account` only where it records the account of its piece itself or
+# hands back none, sets no `EXIT` trap of its own and never closes fd 3, else the session's
 # answer is lost or misframed with no assertion naming why. A
 # launch whose first argument is `auth` (the `claude auth status --json` read) prints the arm's
 # answer as it stands, with no stream framing. A launch naming no `--system-prompt-file` (the

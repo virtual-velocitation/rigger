@@ -47,12 +47,13 @@ use crate::common;
 use std::path::{Path, PathBuf};
 
 use common::cli::{read_run_events, run_on_arms, temp_repoless_project};
+use common::fixtures::run_isolated as run;
 use common::fixtures::test_spawn_host;
 use common::fixtures::{stand_in_launches, RECORD_EACH_LAUNCH};
 use common::fixtures::{unit_proposal, ProposingPlannerDriver};
 use common::git::commit_definitions;
 use common::git::{git_out, temp_git_project_with_commit};
-use rigger::conductor::{run, Deps};
+use rigger::conductor::Deps;
 use rigger::config::{AgentDef, Config, Gate, Stage};
 use rigger::eventstore::sqlite::Store;
 use rigger::gate::ExecRunner;
