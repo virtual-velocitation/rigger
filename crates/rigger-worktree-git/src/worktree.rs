@@ -4894,8 +4894,8 @@ fn top_pathspec(path: &str) -> String {
 /// [`STATUS_Z`] in `dir` with the `options` after it, which git reads over its own
 /// (`--untracked-files=all` lists each untracked file), limited to the `pathspecs` (git's pathspec
 /// magic, relative to `dir`; none reads the whole tree): the one status read [`path_is_dirty`],
-/// [`tracked_changes`], [`uncommitted_paths`], [`uncommitted_files`], [`commit_refusal`],
-/// [`own_commits_refusals`] and [`paths_in_the_way`] share. The records are git's standard output
+/// [`tracked_changes`], [`uncommitted_paths`], [`uncommitted_files`], [`changed_since`],
+/// [`commit_refusal`], [`own_commits_refusals`] and [`paths_in_the_way`] share. The records are git's standard output
 /// alone, kept as lossy text and as the bytes git gave, and its standard error is kept beside them
 /// as the warning, never read as a record: git warns there when it cannot open a directory in the
 /// tree, or when a pathspec names a directory the tree does not hold.
@@ -4920,11 +4920,31 @@ fn status_read(dir: &str, options: &[&str], pathspecs: &[&str]) -> Result<Status
     })
 }
 
-/// Every path `dir`'s tree changed since `commit`: the paths commits made after it touch, then
-/// the [`uncommitted_paths`], sorted, each once.
+/// Every path `dir`'s tree changed since `commit`: the paths its `HEAD` differs from that commit
+/// at, then the [`uncommitted_paths`], sorted, each once.
 pub fn paths_changed_since(dir: &str, commit: &str) -> Result<Vec<String>, Error> {
-    let mut paths = nul_paths(&git(dir, &["diff", "--name-only", "-z", commit, "HEAD"])?);
-    paths.extend(uncommitted_paths(dir)?);
+    changed_since(dir, commit, &[], &[])
+}
+
+/// [`paths_changed_since`], each file by itself: every file of an untracked directory rather than
+/// the directory, and a rename under both its names. A file git ignores is not named.
+pub fn files_changed_since(dir: &str, commit: &str) -> Result<Vec<String>, Error> {
+    let uncommitted = ["--no-renames", "--untracked-files=all"];
+    changed_since(dir, commit, &["--no-renames"], &uncommitted)
+}
+
+/// The paths `dir`'s tree changed since `commit`, committed or not, sorted, each once: those
+/// `git diff` with the options `committed` names between `commit` and `HEAD`, and those a
+/// [`status_read`] with the options `uncommitted` names.
+fn changed_since(
+    dir: &str,
+    commit: &str,
+    committed: &[&str],
+    uncommitted: &[&str],
+) -> Result<Vec<String>, Error> {
+    let diff = [&["diff", "--name-only", "-z"], committed, &[commit, "HEAD"]].concat();
+    let mut paths = nul_paths(&git(dir, &diff)?);
+    paths.extend(parse_status_z(&status_read(dir, uncommitted, &[])?.records));
     paths.sort();
     paths.dedup();
     Ok(paths)
