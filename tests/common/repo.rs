@@ -274,6 +274,16 @@ pub fn critique_stub_given(work: &Path, seat: &str, turn: usize) -> String {
     message["message"]["content"].as_str().unwrap().to_string()
 }
 
+/// Which of the `known` words `said` holds, in the order it holds them.
+pub fn words_in<'a>(said: &str, known: &[&'a str]) -> Vec<&'a str> {
+    let held = known
+        .iter()
+        .filter_map(|words| Some((said.find(words)?, *words)));
+    let mut held: Vec<(usize, &str)> = held.collect();
+    held.sort_unstable();
+    held.into_iter().map(|(_, words)| words).collect()
+}
+
 /// The critique stub's hold, which stops each turn before it replays while it stands, and the
 /// record a session writes once it is held.
 const CRITIQUE_HOLD: &str = "critique-hold";

@@ -49,7 +49,7 @@ use common::repo::{
     critique_stub_given, critique_stub_launch_helpers, critique_stub_record, critique_stub_seat,
     critique_stub_sessions, critique_stub_spawns, critique_stub_task, critique_stub_writes,
     end_critique_stub_after_each_turn, flag_value, handed_helpers_agents_json, hold_critique_seat,
-    hold_critique_stub, hold_critique_turns, hook_words, stub_path, write_critique_stub,
+    hold_critique_stub, hold_critique_turns, hook_words, stub_path, words_in, write_critique_stub,
     write_critique_stub_reporting, StubEnds, CRITIQUE_CONN, CRITIQUE_SYSTEM_PROMPT,
     SILENT_PAST_THE_POLL,
 };
@@ -312,16 +312,6 @@ fn after_turns(out: &str, hash: &str, turns: &[(&str, &str)]) -> Standing {
 fn assert_settled_by_the_critic(out: &str) {
     let stands = after_turns(out, SPEC_HASH, &[("critic", NOTHING)]);
     assert_eq!(stands, Standing::settled(), "{out}");
-}
-
-/// Which of the `known` words `said` holds, in the order it holds them.
-fn words_in<'a>(said: &str, known: &[&'a str]) -> Vec<&'a str> {
-    let held = known
-        .iter()
-        .filter_map(|words| Some((said.find(words)?, *words)));
-    let mut held: Vec<(usize, &str)> = held.collect();
-    held.sort_unstable();
-    held.into_iter().map(|(_, words)| words).collect()
 }
 
 /// Which of the `known` words `prompt`, one a session is started with, holds ahead of the spec's
