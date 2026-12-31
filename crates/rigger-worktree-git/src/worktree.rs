@@ -2496,6 +2496,12 @@ pub fn current_branch(dir: &str) -> Result<Option<String>, Error> {
     }
 }
 
+/// Whether the repository holding `dir` has any remote, whatever its name. A repository git
+/// cannot be asked about is an error, never one with no remote.
+pub fn has_remote(dir: &str) -> Result<bool, Error> {
+    Ok(!git(dir, &["remote"])?.trim().is_empty())
+}
+
 // UNIT_WORKTREE_PREFIX, UNIT_CACHE_PREFIX, unit_cache_sibling, UNIT_GATE_SCRATCH_PREFIX,
 // UNIT_REVIEW_CACHE_PREFIX, unit_scratch_slug and unit_sibling are defined in `crate::spawn` (spec 93, criterion 1) rather
 // than
@@ -6312,6 +6318,22 @@ mod tests {
             run_git(p, args).unwrap();
         }
         dir
+    }
+
+    /// Any remote at all answers yes, one not named `origin` included; a directory git cannot
+    /// be asked about is an error.
+    #[test]
+    fn has_remote_answers_for_any_remote_and_errs_where_git_cannot_be_asked() {
+        let dir = init_repo();
+        let repo = dir.path().to_str().unwrap();
+        assert!(!has_remote(repo).unwrap(), "no remote");
+        run_git(repo, &["remote", "add", "elsewhere", "."]).unwrap();
+        assert!(has_remote(repo).unwrap(), "a remote named elsewhere");
+        let absent = dir.path().join("absent");
+        assert!(
+            has_remote(absent.to_str().unwrap()).is_err(),
+            "no directory"
+        );
     }
 
     /// Set `path`'s mtime to `secs_ago` seconds in the past (spec 103 criterion 4), so a

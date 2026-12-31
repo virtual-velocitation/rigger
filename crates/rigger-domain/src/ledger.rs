@@ -462,8 +462,9 @@ pub fn holds(run_events: &[Event]) -> Vec<HoldSpan> {
 }
 
 /// One of the signals `AttentionEntry::kind` carries: an escalation, a spec-defect stop
-/// ([`ATTENTION_SPEC_DEFECT`], spec 112), a reject recurrence, and a hold and its
-/// release ([`ATTENTION_HELD`], [`ATTENTION_RELEASED`], spec 105). Closed vocabulary (never
+/// ([`ATTENTION_SPEC_DEFECT`], spec 112), a reject recurrence, an open question
+/// ([`ATTENTION_QUESTION`], spec 231), and a hold and its release ([`ATTENTION_HELD`],
+/// [`ATTENTION_RELEASED`], spec 105). Closed vocabulary (never
 /// inferred downstream) - kept as `&str` constants rather than an enum so the wire value and the
 /// Rust match arm are the same literal, with no separate `as_str`/`parse` translation to drift out
 /// of sync.
@@ -480,16 +481,21 @@ pub const ATTENTION_RELEASED: &str = "released";
 /// ([`AttentionEntry::escalation`]).
 pub const ATTENTION_SPEC_DEFECT: &str = "spec-defect";
 pub const ATTENTION_REJECT_RECURRENCE: &str = "reject-recurrence";
+/// A question about the run's spec is open (spec 231): run-scoped, its detail the question on one
+/// line ([`questions::one_line`]), one per question that no piece listed as handed back waits on.
+pub const ATTENTION_QUESTION: &str = "question";
 
-/// The canonical kind order: held, escalated, spec-defect, reject-recurrence, released.
-/// The console's dock sorts its entries by it (a STABLE sort, so entries of the SAME kind keep
-/// their lexical unit order). An unknown kind sorts last rather than panicking.
+/// The canonical kind order: held, escalated, spec-defect, reject-recurrence, question,
+/// released. The console's dock sorts its entries by it (a STABLE sort, so entries of the SAME kind
+/// keep their lexical unit order, and questions the order they were asked in). An unknown kind sorts
+/// last rather than panicking.
 pub fn attention_kind_rank(kind: &str) -> usize {
-    const ORDER: [&str; 5] = [
+    const ORDER: [&str; 6] = [
         ATTENTION_HELD,
         ATTENTION_ESCALATED,
         ATTENTION_SPEC_DEFECT,
         ATTENTION_REJECT_RECURRENCE,
+        ATTENTION_QUESTION,
         ATTENTION_RELEASED,
     ];
     ORDER.iter().position(|k| *k == kind).unwrap_or(usize::MAX)
@@ -518,7 +524,7 @@ pub fn hold_attention(spans: &[HoldSpan]) -> Option<Vec<AttentionEntry>> {
 
 /// One anomaly a person needs to read (the console's needs-you dock). `kind` is one of the
 /// `ATTENTION_*` constants above; `unit` names the subject for a unit-scoped kind and is empty
-/// (omitted from the wire) for a run-scoped one (`held`, `halted`, `released`); `detail` is the
+/// (omitted from the wire) for a run-scoped one (`held`, `question`, `released`); `detail` is the
 /// human-readable why, so one line names the event and unit with no further log lookup.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct AttentionEntry {
@@ -542,7 +548,7 @@ impl AttentionEntry {
         }
     }
 
-    /// A run-scoped entry (held / halted / released) - no single unit is the
+    /// A run-scoped entry (held / question / released) - no single unit is the
     /// subject.
     pub fn run_scoped(kind: &'static str, detail: impl Into<String>) -> Self {
         Self::unit_scoped(kind, String::new(), detail)

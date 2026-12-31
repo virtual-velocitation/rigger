@@ -23,6 +23,7 @@
 
 use std::borrow::Cow;
 use std::cell::RefCell;
+use std::path::Path;
 
 use rigger_console::console;
 use rigger_console::console::theater::{theater, DeclaredStage, Theater};
@@ -91,7 +92,7 @@ impl ConsoleSession {
             asked_before: Vec::new(),
             unloaded: Some("the run is not loaded yet".to_string()),
             max_retries: 0,
-            current: console::fold(&[], 0).unwrap_or_default(),
+            current: fold_beside(&[], &[], 0).unwrap_or_default(),
             graph: None,
             map: None,
             map_viewport: (0.0, 0.0),
@@ -110,13 +111,18 @@ impl ConsoleSession {
     }
 }
 
-/// `console::fold` of `events` read beside `asked_before` ([`read_beside`]).
+/// `console::fold` of `events` read beside `asked_before` ([`read_beside`]), with no project's folder:
+/// the page is sent each spec's path by its place in it.
 fn fold_beside(
     asked_before: &[Event],
     events: &[Event],
     max_retries: u32,
 ) -> Result<console::ConsoleState, serde_json::Error> {
-    console::fold(&read_beside(asked_before, events), max_retries)
+    console::fold(
+        &read_beside(asked_before, events),
+        max_retries,
+        Path::new(""),
+    )
 }
 
 /// `events` and `asked_before`, the records of questions of other runs, each once and in its place
@@ -2377,7 +2383,7 @@ mod dispatch_tests {
                 with_positions.iter().filter(|e| e.position <= n).collect();
             let want_events: Vec<rigger_domain::eventstore::Event> =
                 want_events.into_iter().cloned().collect();
-            let want = console::fold(&want_events, 0).unwrap();
+            let want = console::fold(&want_events, 0, Path::new("")).unwrap();
             let got = call(&mut s, "fold_at", &format!(r#"{{"position":{n}}}"#));
             assert_eq!(
                 got["units"],

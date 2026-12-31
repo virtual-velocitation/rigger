@@ -3583,17 +3583,23 @@ fn is_console_event(e: &Event) -> bool {
 /// `data` is the event's own JSON body embedded whole (parsed once here, never re-derived into
 /// a truncated summary like [`event_view`]'s `EventView`) so the served page hands this value
 /// straight to `fold_reset`/`fold_push` with zero reshaping, but for the spec of a run's start,
-/// which the page's header writes: it is told with no path on this machine ([`spec_by_name`]), by its
+/// which the page's header writes, and the one a question is about, which the page's fold holds
+/// against it (spec 231): each is told with no path on this machine ([`spec_by_name`]), by its
 /// place in the project's folder at `root`, "" where that is not known (spec 308). A malformed body (never produced
 /// by this codebase's own writers, but never trusted blindly either) degrades to `null`
 /// rather than failing the whole feed.
 fn console_event_wire(e: &Event, root: &str) -> serde_json::Value {
     let mut data: serde_json::Value =
         serde_json::from_slice(&e.data).unwrap_or(serde_json::Value::Null);
-    if e.type_ == run::TYPE_RUN_STARTED {
-        if let Some(serde_json::Value::String(spec)) = data.get_mut("spec") {
-            *spec = spec_by_name(spec, root, "");
-        }
+    let spec = match e.type_.as_str() {
+        run::TYPE_RUN_STARTED => data.get_mut("spec"),
+        crate::contextgraph::TYPE_DECISION_MADE => data.pointer_mut("/question/spec"),
+        _ => None,
+    };
+    // shortcut: two specs outside the project with one file name read as one on the page; send what
+    // tells them apart if runs of specs outside their project become usual.
+    if let Some(serde_json::Value::String(spec)) = spec {
+        *spec = spec_by_name(spec, root, "");
     }
     let mut wire = serde_json::json!({
         "type": e.type_,
@@ -6839,6 +6845,39 @@ mod tests {
             let said = ["run", "clone", "host"].map(|key| v.get(key).cloned());
             let want = want.map(|value| value.map(|value| serde_json::json!(value)));
             assert_eq!(said, want, "{case}: {v}");
+        }
+    }
+
+    /// `console_event_wire` names the spec a question is about as it names a run's start's (specs 231
+    /// and 308), so the page, which knows no project's folder, reads the two as one spec however either
+    /// path was written, and is sent no path on this machine. The rest of a question is sent as given,
+    /// and a decision that asks nothing keeps every word.
+    #[test]
+    fn console_event_wire_names_the_spec_of_a_question_as_that_of_a_runs_start() {
+        use crate::contextgraph::TYPE_DECISION_MADE;
+        use crate::test_support::asking_about;
+        let start = |spec: &str| serde_json::json!({"run": "r1", "spec": spec});
+        let plain = |spec: &str| serde_json::json!({"id": "d-1", "summary": spec, "spec": spec});
+        // (the spec as recorded, the project's folder, as sent)
+        for (spec, root, sent) in [
+            ("/w/p/specs/x.md", "/w/p", "specs/x.md"),
+            ("specs/x.md", "/w/p", "specs/x.md"),
+            ("./specs/x.md", "/w/p", "./specs/x.md"),
+            ("/w/q/x.md", "/w/p", "x.md"),
+            ("/w/p/specs/x.md", "", "x.md"),
+        ] {
+            for (type_, recorded, want) in [
+                (run::TYPE_RUN_STARTED, start(spec), start(sent)),
+                (
+                    TYPE_DECISION_MADE,
+                    asking_about("q-1", spec),
+                    asking_about("q-1", sent),
+                ),
+                (TYPE_DECISION_MADE, plain(spec), plain(spec)),
+            ] {
+                let v = console_event_wire(&ev(type_, &recorded.to_string()), root);
+                assert_eq!(v["data"], want, "{type_} of {spec} in {root:?}");
+            }
         }
     }
 

@@ -5,7 +5,7 @@
 //! ([`MeetingRecord`]).
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::path::{Component, Path, PathBuf};
+use std::path::{Path, PathBuf};
 
 use serde_json::Value;
 
@@ -21,7 +21,8 @@ use crate::prompt_surface::{
     fill, SEAT_CONTRACT, SEAT_DECISION, SEAT_FRAMING, SEAT_RECORD, SEAT_ROSTER, SEAT_SPEC,
     SEAT_TURN,
 };
-use crate::questions::{self, is_about, made_at_a_terminal, Asked};
+use crate::questions::{self, is_about, is_one_spec, made_at_a_terminal, Asked};
+pub use crate::questions::{normalize_spec_path, spec_name};
 use crate::reply::unbroken;
 use crate::spawn::{
     attempt_of, latest_results_lenient, requests, review_step_role, spawn_id, spawn_role, unit_of,
@@ -342,52 +343,6 @@ pub fn spec_root(cwd: &Path, repo: &str) -> PathBuf {
     } else {
         PathBuf::from(repo)
     }
-}
-
-/// `path`'s components resolved lexically: `.` dropped, `..` popping its parent, `None` when a
-/// `..` climbs above the start. No filesystem access.
-fn lexical_parts(path: &Path) -> Option<Vec<String>> {
-    let mut parts: Vec<String> = Vec::new();
-    for component in path.components() {
-        match component {
-            Component::Normal(part) => parts.push(part.to_string_lossy().into_owned()),
-            Component::ParentDir => {
-                parts.pop()?;
-            }
-            Component::CurDir | Component::RootDir | Component::Prefix(_) => {}
-        }
-    }
-    Some(parts)
-}
-
-/// A spec path made relative to `root`, lexically (no filesystem access, so a symlinked absolute
-/// spelling reads as outside): `.` components dropped, `..` resolved, an absolute path stripped
-/// of `root` component by component, the rest joined with `/`. `None` is the outside verdict: an
-/// absolute path not under `root`, or a `..` that climbs above it.
-pub fn normalize_spec_path(root: &Path, path: &str) -> Option<String> {
-    let path = Path::new(path);
-    let parts = lexical_parts(path)?;
-    let relative = if path.is_absolute() {
-        parts
-            .strip_prefix(lexical_parts(root)?.as_slice())?
-            .to_vec()
-    } else {
-        parts
-    };
-    Some(relative.join("/"))
-}
-
-/// The name of the spec at `path`: its place in the project at `root` ([`normalize_spec_path`]),
-/// or, for one outside the project, `path` as it was given. A question names its spec by it, and
-/// two paths name one spec when their names are equal.
-pub fn spec_name(root: &Path, path: &str) -> String {
-    normalize_spec_path(root, path).unwrap_or_else(|| path.to_string())
-}
-
-/// Whether the paths `one` and `other` name one spec of the project at `root` ([`spec_name`]),
-/// however each is written.
-pub(crate) fn is_one_spec(one: &str, other: &str, root: &Path) -> bool {
-    spec_name(root, one) == spec_name(root, other)
 }
 
 /// The string entries of a JSON array, none when `value` is no array.

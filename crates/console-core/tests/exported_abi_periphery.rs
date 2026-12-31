@@ -1509,7 +1509,7 @@ fn console_call_wires_palette_commands_through_the_public_abi() {
     );
     e2.position = 2;
     let events = [e1, e2];
-    let state = console::fold(&events, 0).unwrap();
+    let state = console::fold(&events, 0, std::path::Path::new("")).unwrap();
     let direct = console::palette_commands(&events, &state.units);
     let expected_len = serde_json::to_vec(&serde_json::json!({ "commands": direct }))
         .unwrap()
@@ -1564,7 +1564,7 @@ fn console_call_palette_commands_degrades_on_a_malformed_recorded_spawn_through_
     let mut bad = Event::new("SpawnRequested", br#""not a spawn request""#.to_vec());
     bad.position = 1;
     let events = [bad];
-    let state = console::fold(&events, 0).unwrap();
+    let state = console::fold(&events, 0, std::path::Path::new("")).unwrap();
     let direct = console::palette_commands(&events, &state.units);
     assert!(
         direct.iter().all(|c| c.kind != "agent"),
@@ -1620,7 +1620,7 @@ fn console_call_palette_commands_keeps_a_valid_spawn_alongside_a_malformed_one_t
     let mut bad = Event::new("SpawnRequested", br#""not a spawn request""#.to_vec());
     bad.position = 2;
     let events = [valid, bad];
-    let state = console::fold(&events, 0).unwrap();
+    let state = console::fold(&events, 0, std::path::Path::new("")).unwrap();
     let direct = console::palette_commands(&events, &state.units);
     let agents: Vec<&str> = direct
         .iter()
@@ -1695,7 +1695,7 @@ fn console_call_palette_commands_scopes_to_an_explicit_position_through_the_publ
     );
     e2.position = 2;
     let events = [e1, e2];
-    let state = console::fold(&events, 0).unwrap();
+    let state = console::fold(&events, 0, std::path::Path::new("")).unwrap();
     let direct = console::palette_commands(&events, &state.units);
     let courtrooms: Vec<&str> = direct
         .iter()
@@ -1805,7 +1805,7 @@ fn console_call_palette_commands_answers_the_scrubbed_window_even_after_a_live_p
     );
     e2.position = 2;
     let events = [e1, e2];
-    let state = console::fold(&events, 0).unwrap();
+    let state = console::fold(&events, 0, std::path::Path::new("")).unwrap();
     let direct = console::palette_commands(&events, &state.units);
     assert!(
         !direct.iter().any(|c| c.kind == "courtroom" && c.id == "u2"),

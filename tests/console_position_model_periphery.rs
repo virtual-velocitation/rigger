@@ -12,14 +12,14 @@
 //! project; hyphens, never em dashes.
 
 use crate::common;
-use crate::console_page::{dash_over, drive_page, json_at, over_the_core_at};
+use crate::console_page::{dash_over, drive_page, json_at, over_the_served_core};
 
 use common::cli::{
     rigger_file, run_rigger_ok, seed_run_events, start_run, temp_project, temp_store_project,
 };
 use common::served::read_frame;
-use common::served::{assert_console_body_carries, body_of, get_raw, http_probe, open_stream};
-use common::served::{assert_served_console_page_carries, served_console_body, split_response};
+use common::served::{assert_console_body_carries, body_of, http_probe, open_stream};
+use common::served::{assert_served_console_page_carries, served_console_body};
 use rigger::run::TYPE_RUN_STARTED;
 use serde_json::{json, Value};
 
@@ -426,8 +426,6 @@ fn the_header_names_the_run_rigger_status_prints_over_the_built_dashs_core_and_s
             "the two status lines tell the runs apart"
         );
 
-        let core = state.path().join("core.wasm");
-        std::fs::write(&core, split_response(&get_raw("/console/core.wasm")).1).unwrap();
         let header =
             |said: &[String; 2], spec: &str| json!([format!("{} . {spec}", said[0]), said[1]]);
         let drive = format!(
@@ -447,7 +445,7 @@ fn the_header_names_the_run_rigger_status_prints_over_the_built_dashs_core_and_s
         );
         let drive = format!(
             "Object.assign(SNAPSHOT, {snapshot});\n{}",
-            over_the_core_at(&core, &drive)
+            over_the_served_core(state.path(), &drive)
         );
         let claim = format!("the header names a run of {spec} and then one of {next_spec:?}");
         drive_page("", "UTC", true, &drive, &claim);
@@ -680,8 +678,6 @@ fn the_built_dash_tells_no_run_recorded_from_a_run_it_could_not_read() {
                 "specs/308-a.md",
             );
             let frame = read_frame(&mut stream).expect("the stream sends the run's start");
-            let core = state.path().join("core.wasm");
-            std::fs::write(&core, split_response(&get_raw("/console/core.wasm")).1).unwrap();
             let before = serde_json::from_str::<Value>(&frame.data).unwrap()["position"]
                 .as_u64()
                 .unwrap()
@@ -706,7 +702,7 @@ fn the_built_dash_tells_no_run_recorded_from_a_run_it_could_not_read() {
             format!(
                 "{}Object.assign(SNAPSHOT, {snapshot});\n{}",
                 said_with_no_run(),
-                over_the_core_at(&core, &drive)
+                over_the_served_core(state.path(), &drive)
             )
         } else {
             assert!(
