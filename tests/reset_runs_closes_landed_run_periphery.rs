@@ -1313,6 +1313,73 @@ fn reset_runs_deletes_the_item_of_a_run_its_own_close_just_finished_and_keeps_an
     );
 }
 
+/// THE ITEM OF A RUN WHOSE END-OF-RUN GATE HAS NOT PASSED STAYS (spec 312): given the dead run of
+/// [`ITEM_SPEC`] whose gate passed before the operator landed its last unit by hand, when `rigger reset
+/// --runs` closes that unit, then the run's item, on its base, stays with its tree and the line names
+/// the gate. It stays so at every later reset, once another run ended it and its record of the gate
+/// moved to the archive too.
+#[test]
+fn reset_runs_keeps_the_item_of_a_run_whose_end_of_run_gate_has_not_passed_since_its_last_landing()
+{
+    let dir = project(true, true);
+    let root = dir.path();
+    git_ok(root, &["branch", "landed"]);
+    let scratch = tempfile::tempdir().unwrap();
+    let around = |item| Around {
+        scratch: Some(scratch.path()),
+        item,
+        ..QUIET
+    };
+    let item = ItemRun {
+        base: "landed",
+        done: true,
+    };
+    stand_up_item(root, scratch.path().to_str().unwrap(), item);
+    seed_run_events(
+        root,
+        &[(
+            "DagRecorded",
+            r#"{"units":["a","checkin","u1"],"deferred":["late"]}"#,
+        )],
+    );
+    let passed = Event::new("GateVerdict", br#"{"gate":"late","pass":true}"#.to_vec()).with_meta(
+        rigger::conductor::META_REPLAY_KEY,
+        rigger::ledger::deferred_gate_verdict_key("late"),
+    );
+    seed_on_the_run(root, passed);
+
+    let (before, after, out) = reset_runs_over(root, &DEAD_RUN[1..], around(None));
+    assert_checkin_closed(root, &before, &after, &out, ITEM);
+    let resets = [
+        ("its last unit just closed", out),
+        (
+            "another run started",
+            reset_runs_over(root, LATER_RUN, around(None)).2,
+        ),
+        (
+            "its episodes moved",
+            reset_runs_over(root, &[], around(None)).2,
+        ),
+    ];
+    let defers = |e: &Event| e.type_ == "DagRecorded";
+    assert!(!read_run_events(root).iter().any(defers), "moved");
+    for (case, out) in resets {
+        assert_eq!(
+            reap_lines(&out),
+            [
+                item_kept_line(PROJECT_ITEM, "no run in the log names it"),
+                item_kept_line(
+                    ITEM,
+                    "run r1 is not done: no pass of its end-of-run gate(s) late is recorded since \
+                     its last landing"
+                ),
+            ],
+            "{case}; stdout:\n{out}"
+        );
+    }
+    assert_eq!(item_and_tree(root), (true, true));
+}
+
 // ---------------------------------------------------------------------------------------
 // The reap's last step: a `rigger-item-` directory no item names
 // ---------------------------------------------------------------------------------------

@@ -2084,10 +2084,12 @@ mod tests {
         );
     }
 
-    /// A RUN IS NOT OFFERED WHILE A GATE IT DEFERS HAS NOT PASSED (spec 206): with its one unit
-    /// landed, the hand-over waits for the pass of every gate the latest `DagRecorded` defers. Only
-    /// the deferred gate's own verdict is that pass, whether it was run once or again; `done` never
-    /// waits for it.
+    /// A RUN IS DONE, AND OFFERED, ONLY WITH A PASS OF EACH GATE IT DEFERS SINCE ITS LAST LANDING
+    /// (specs 206 and 312): with every unit landed, both wait for the pass of every gate the latest
+    /// `DagRecorded` defers. Only the deferred gate's own verdict is that pass, whether it was run once
+    /// or again, a verdict from before the last landing answers for nothing, and a failure is answered
+    /// by a later pass. A run whose record names no gate waits for none, and one that failed in it
+    /// keeps it from done until it passes.
     #[test]
     fn release_ready_waits_for_the_pass_of_every_deferred_gate() {
         let dag = |deferred: &[&str]| {
@@ -2108,11 +2110,118 @@ mod tests {
             crate::contextgraph::TYPE_GATE_VERDICT,
             serde_json::json!({"gate": "late", "pass": true}),
         );
-        // (the case, the records beside the landed unit, whether the run is offered)
+        let red = |key: &str| {
+            let failure = ev(TYPE_DEFERRED_GATE_FAILED, r#"{"gate":"late"}"#);
+            [ran(key, "late", false), failure]
+        };
+        let [red_verdict, failure] = red(late);
+        let [red_again, failure_again] = red(again);
+        let lands = |id: &str| {
+            let body = serde_json::json!({"id": id, "commit": "abc"});
+            ev_value(TYPE_UNIT_INTEGRATED, body)
+        };
+        // (the case, the records beside the landed unit, whether the run is done and offered)
         let rows = [
             (
                 "a record that names none, an older run's",
                 vec![ev(TYPE_DAG_RECORDED, r#"{"units":["u1"]}"#)],
+                true,
+            ),
+            (
+                "passed, then a last landing",
+                vec![dag(&["late"]), passed.clone(), lands("u2")],
+                false,
+            ),
+            (
+                "passed, then a last landing, and passed again",
+                vec![
+                    dag(&["late"]),
+                    passed.clone(),
+                    lands("u2"),
+                    ran(again, "late", true),
+                ],
+                true,
+            ),
+            (
+                "failed, then a last landing",
+                vec![
+                    dag(&["late"]),
+                    red_verdict.clone(),
+                    failure.clone(),
+                    lands("u2"),
+                ],
+                false,
+            ),
+            (
+                "failed, then a last landing, and passed",
+                vec![
+                    dag(&["late"]),
+                    red_verdict.clone(),
+                    failure.clone(),
+                    lands("u2"),
+                    ran(again, "late", true),
+                ],
+                true,
+            ),
+            (
+                "failed, and passed when it ran again",
+                vec![
+                    dag(&["late"]),
+                    red_verdict.clone(),
+                    failure.clone(),
+                    ran(again, "late", true),
+                ],
+                true,
+            ),
+            (
+                "failed twice",
+                vec![
+                    dag(&["late"]),
+                    red_verdict.clone(),
+                    failure.clone(),
+                    red_again,
+                    failure_again,
+                ],
+                false,
+            ),
+            (
+                "failed, and a later record drops the gate",
+                vec![
+                    dag(&["late"]),
+                    red_verdict.clone(),
+                    failure.clone(),
+                    dag(&[]),
+                ],
+                true,
+            ),
+            (
+                "passed, then a last landing, no record naming the gate",
+                vec![passed.clone(), lands("u2")],
+                true,
+            ),
+            (
+                "failed, then a last landing, no record naming the gate",
+                vec![failure.clone(), lands("u2")],
+                false,
+            ),
+            (
+                "a red verdict its driver died after, no record naming the gate",
+                vec![red_verdict.clone()],
+                false,
+            ),
+            (
+                "passed, then a last landing, then the record that names the gate",
+                vec![passed.clone(), lands("u2"), dag(&["late"])],
+                false,
+            ),
+            (
+                "failed, then a last landing and the record that names the gate, and passed",
+                vec![
+                    failure,
+                    lands("u2"),
+                    dag(&["late"]),
+                    ran(again, "late", true),
+                ],
                 true,
             ),
             ("not run", vec![dag(&["late"])], false),
@@ -2198,9 +2307,8 @@ mod tests {
                 ev(TYPE_UNIT_INTEGRATED, r#"{"id":"u1","commit":"abc"}"#),
             ];
             let run = project(&[landed, records].concat()).unwrap();
-            assert!(run.done(), "{case}: done");
             let ready = run.release_ready("rigger-run", "origin/main", || None);
-            assert_eq!(ready.is_some(), offered, "{case}: offered");
+            assert_eq!((run.done(), ready.is_some()), (offered, offered), "{case}");
         }
     }
 

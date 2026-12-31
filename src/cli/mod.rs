@@ -13956,6 +13956,19 @@ mod tests {
             .map(|event| crate::test_support::of_run(event, "r1", "/work/r1"));
         let mut landed_among_anothers: Vec<Event> = landed.collect();
         landed_among_anothers.insert(2, theirs[0].clone());
+        // The item's run, which defers two gates to its end, its one unit landed after one of them
+        // passed.
+        let mut gates_to_pass = run("specs/landed.md", "main");
+        let passed = crate::test_support::ev(
+            contextgraph::TYPE_GATE_VERDICT,
+            r#"{"gate":"late","pass":true}"#,
+        );
+        let key = ledger::deferred_gate_verdict_key("late");
+        gates_to_pass.insert(2, passed.with_meta(conductor::META_REPLAY_KEY, key));
+        gates_to_pass.push(crate::test_support::ev(
+            ledger::TYPE_DAG_RECORDED,
+            r#"{"units":["u1"],"deferred":["scan","late"]}"#,
+        ));
         // The run of the item `spec` names, then its landing recorded this many seconds from now,
         // by hand or by rigger. Every commit and move of the fixture's is made about now.
         let hour = std::time::Duration::from_secs(3600);
@@ -14057,6 +14070,17 @@ mod tests {
                 "rigger/item/x",
                 redone,
                 Err("run r2 is not done".into()),
+            ),
+            (
+                "a run whose end-of-run gates have no pass since its last landing",
+                desk,
+                "rigger/item/landed",
+                gates_to_pass,
+                Err(
+                    "run r1 is not done: no pass of its end-of-run gate(s) late, scan is recorded \
+                     since its last landing"
+                        .into(),
+                ),
             ),
             (
                 "an open run among another clone's landing of a unit of the same name",

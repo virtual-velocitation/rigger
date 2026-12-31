@@ -34824,6 +34824,44 @@ fn no_place_says_a_run_is_ready_to_merge_until_its_deferred_gate_has_passed() {
     assert_every_ready_to_merge_place_says(root, Some(None), "its deferred gate has passed");
 }
 
+/// A RUN WHOSE END-OF-RUN GATE FAILED SAYS SO AND RUNS IT AGAIN (spec 312), driven through the built
+/// binary: given a run whose one unit landed and whose gate over the whole tree is red, when `rigger
+/// run` ends, then it says the run is incomplete for that gate and not for a unit, and so at each
+/// start until the gate is green, when the run is done.
+#[test]
+fn a_run_whose_end_of_run_gate_failed_says_so_and_runs_it_again_at_the_next_start() {
+    use common::cli::{DEFERRED_GATE_RAN, DEFERRED_GATE_WORKFLOW};
+    use common::fixtures::gate_outcomes;
+    let dir = temp_git_project_with_commit();
+    let root = dir.path();
+    let scratch = tempfile::tempdir().unwrap();
+    let green = scratch.path().join("green");
+    let body = DEFERRED_GATE_WORKFLOW.body.replace(
+        &format!("touch {DEFERRED_GATE_RAN}"),
+        &format!("test -e {}", green.display()),
+    );
+    let worker = DEFERRED_GATE_WORKFLOW.worker;
+    common::cli::write_scaffold(root, &[("worker", worker)], &body);
+    commit_definitions(root);
+
+    let waits = "incomplete: every unit integrated, and no pass of its end-of-run gate(s) late is \
+                 recorded since its last landing";
+    let ends = [waits, waits, "done: every unit integrated"];
+    for (start, end) in ends.into_iter().enumerate() {
+        if end != waits {
+            std::fs::write(&green, "").unwrap();
+        }
+        let (out, err, ok, _fake) = run_recording(root, &["run"], scratch.path());
+        assert!(ok, "start {start}; stderr:\n{err}");
+        let says = |line: &&str| line.starts_with("incomplete: ") || line.starts_with("done: ");
+        assert_eq!(out.lines().filter(says).collect::<Vec<_>>(), [end]);
+    }
+    let late: Vec<bool> = (gate_outcomes(&read_run_events(root)).into_iter())
+        .filter_map(|(gate, pass)| (gate == "late").then_some(pass))
+        .collect();
+    assert_eq!(late, [false, false, true]);
+}
+
 /// The JSON a `rigger dash` started in `own` serves at each of `views`: of its own project, then of
 /// the project at `attached` as an instance of the registry.
 fn served_own_and_attached<const N: usize>(

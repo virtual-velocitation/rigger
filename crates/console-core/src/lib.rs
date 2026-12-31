@@ -2171,6 +2171,38 @@ mod dispatch_tests {
         assert_eq!(ticks[0]["position"], 2, "{v:?}");
     }
 
+    /// `fold_reset`'s wire events carry an OPTIONAL `replay_key` (spec 312), by which the fold knows
+    /// the verdict of a gate that waits for the run's end: a run that defers one reads done on the
+    /// page once that verdict passed, and not by a verdict that says no key.
+    #[test]
+    fn the_page_reads_a_run_done_once_its_end_of_run_gate_passed() {
+        let run = r#"{"type":"DagRecorded","data":{"units":["u"],"deferred":["late"]},"position":1},
+            {"type":"UnitStarted","data":{"id":"u"},"position":2},
+            {"type":"UnitIntegrated","data":{"id":"u","commit":"abc"},"position":3}"#;
+        let pass = |key: &str| {
+            format!(
+                r#",{{"type":"GateVerdict","data":{{"gate":"late","pass":true}},"position":4{key}}}"#
+            )
+        };
+        for (case, verdict, statusline) in [
+            ("not run", String::new(), "- . 1/1 units . healthy"),
+            ("no key", pass(""), "- . 1/1 units . healthy"),
+            (
+                "passed",
+                pass(r#","replay_key":"deferred/gate:late""#),
+                "- . 1/1 units . done",
+            ),
+        ] {
+            let mut s = ConsoleSession::new();
+            let v = call(
+                &mut s,
+                "fold_reset",
+                &format!(r#"{{"events":[{run}{verdict}]}}"#),
+            );
+            assert_eq!(v["statusline"], statusline, "{case}: {v}");
+        }
+    }
+
     /// `fold_reset`'s wire events carry an OPTIONAL `spawn`, the record's spawn stamp, and its
     /// input an OPTIONAL `asked_before`, the records of questions from before the run (spec 202):
     /// a builder's claim stamped by its spawn holds that spawn's piece, so a piece handed back

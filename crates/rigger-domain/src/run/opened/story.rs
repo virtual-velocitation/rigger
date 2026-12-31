@@ -678,6 +678,32 @@ mod tests {
                 ],
             ),
             (
+                "a check that failed again at the run's end is told again, each failure once",
+                vec![
+                    verdict("deferred/gate:scan", "scan", false),
+                    record(TYPE_DEFERRED_GATE_FAILED, json!({"gate": "scan"})),
+                    verdict("deferred/gate:scan~reverify1", "scan", false),
+                    record(TYPE_DEFERRED_GATE_FAILED, json!({"gate": "scan"})),
+                    verdict("deferred/gate:scan~reverify2", "scan", true),
+                ],
+                vec![
+                    (1, check_failed("scan", None, true)),
+                    (3, check_failed("scan", None, true)),
+                ],
+            ),
+            (
+                "one whose driver died before its second record is told, and the next beside it",
+                vec![
+                    verdict("deferred/gate:scan", "scan", false),
+                    verdict("deferred/gate:scan~reverify1", "scan", false),
+                    record(TYPE_DEFERRED_GATE_FAILED, json!({"gate": "scan"})),
+                ],
+                vec![
+                    (1, check_failed("scan", None, true)),
+                    (2, check_failed("scan", None, true)),
+                ],
+            ),
+            (
                 "a check that failed at the run's end is told once, from either of its records",
                 vec![
                     verdict("deferred/gate:scan", "scan", false),
