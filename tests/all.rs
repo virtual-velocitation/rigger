@@ -211,6 +211,7 @@ mod parallel_ordered_emit;
 mod piece_account_periphery;
 mod plan_critique_spec_defect_stop_periphery;
 mod plan_stage_commit_landing_periphery;
+mod planner_named_files_periphery;
 mod postmerge_gate_error_cleanup_periphery;
 mod postmerge_gate_modified_file_periphery;
 mod principle_gates_wiring;

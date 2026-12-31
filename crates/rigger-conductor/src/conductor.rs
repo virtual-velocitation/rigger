@@ -3612,35 +3612,18 @@ fn drive(
                 }
             }
 
-            // Phase boundary (§4.3): the wave loop has converged - every ready unit reached a
-            // terminal state and integrated on its INLINE gates. Now run the workflow's
-            // deferred gates ONCE, here, at the run's end, rather than per unit inline. Each
-            // deferred gate runs a single time; a failing one is surfaced truthfully (a
-            // DeferredGateFailed event + the run reported not-fully-done).
-            //
-            // The tree is FINAL - a deferred verdict measures the fully-assembled tree, not a
-            // partial one - exactly when NO unit is in a TRANSIENT pending state: none PARKED
-            // (a driver's unrecorded frontier a later step drains and integrates), none
-            // MANUAL-REVIEW-PAUSED (awaiting a human who will approve+integrate it on a later
-            // step). Recording a run-scoped deferred verdict against either partial tree would
-            // lock that result in forever - every later step replays it and the assembled tree is
-            // never validated (findings adv-deferred-replay-locks-partial-tree,
-            // adv-confirm-converged-nonpark-partial-tree). When the tree is not yet final the
-            // deferred gate is DEFERRED to the step that drains the last pending unit.
-            //
-            // We do NOT additionally require every unit to be integrated/terminal. A unit that
-            // ESCALATES is terminal-forever-yet-never-integrated, and `ready_stages` gates its
-            // dependents on INTEGRATED deps, so those dependents never schedule and never enter
-            // `terminal` - `stages.keys().all(terminal.contains)` would then stay false FOREVER
-            // and permanently SUPPRESS the whole-tree deferred gate (e.g. a security scan) for
-            // any workflow that escalates one unit but still assembles+delivers the rest
-            // (finding adv-converged-escalated-dep-suppresses-deferred). Once nothing is
-            // transiently pending, every remaining unit is settled - integrated, escalated,
-            // verified-but-does-not-integrate, or blocked-forever behind such a unit - so the
-            // as-assembled tree IS final and the deferred gate runs against it, once.
-            let converged =
-                !ctx.parked.load(Ordering::SeqCst) && !ctx.manual_review.load(Ordering::SeqCst);
-            ctx.run_deferred_gates(&stages, converged)?;
+            // Phase boundary (§4.3): the wave loop has nothing left to start. The workflow's
+            // deferred gates run ONCE, here, at the run's end, rather than per unit inline, and
+            // only over the tree every piece has settled on (spec 312): the log says each has
+            // ([`accounts::is_settled`]), and this drive left none parked or paused for manual
+            // review. A verdict recorded over any other tree would answer for one it never saw (findings adv-deferred-replay-locks-partial-tree,
+            // adv-confirm-converged-nonpark-partial-tree), so until then the gates wait for the
+            // drive that settles the last piece. A run with a piece escalated for good runs none:
+            // it is never done and releases nothing.
+            let settled = !ctx.parked.load(Ordering::SeqCst)
+                && !ctx.manual_review.load(Ordering::SeqCst)
+                && accounts::is_settled(&ctx.read_current_run()?);
+            ctx.run_deferred_gates(&stages, settled)?;
             if !(ctx.set_going(&stages, &integrated, &mut terminal)?).is_empty() {
                 continue;
             }
@@ -3789,8 +3772,8 @@ struct RunCtx<'a> {
     gate_tracker: Mutex<HashMap<String, Gate>>,
     integrate_mu: Mutex<()>,
     /// Set the moment any in-flight spawn PARKS (its driver hit an unrecorded frontier,
-    /// [`is_parked`]). A parked wave loop empties with units still un-integrated, so the run
-    /// has NOT genuinely converged: a later step over the same log will drain the park and
+    /// [`is_parked`]). A parked wave loop empties with units still un-integrated, so not every
+    /// piece is settled: a later step over the same log will drain the park and
     /// integrate more units. The phase boundary consults this so the DEFERRED gate is held until
     /// the step that fully assembles the tree - never recording a verdict against the
     /// partial/base tree a parked frontier leaves behind (adv-deferred-replay-locks-partial-tree).
@@ -3798,7 +3781,7 @@ struct RunCtx<'a> {
     /// Set the moment a stage PAUSES for human review (§4.3, its effective autonomy is
     /// Manual): the unit emitted ManualReview and returned pending WITHOUT parking, so
     /// it is terminal-inserted but not integrated - and its autonomy does not change
-    /// across steps, so the run can never legitimately converge while it waits. The
+    /// across steps, so not every piece is settled while it waits. The
     /// tree is therefore NOT final: a human has yet to approve, and the unit's work is
     /// missing from the assembled tree. The phase boundary consults this so a DEFERRED
     /// gate is HELD rather than recorded against the partial/base tree the paused unit
@@ -5594,8 +5577,8 @@ impl RunCtx<'_> {
             // membership and the size signal read true structural width, so a beyond-cap high-risk
             // file still forces the full panel - and the seed and radius are recorded as a
             // `BlastRadiusComputed` audit (structural grounder only, incl. the empty-radius
-            // fail-safe). With `grep` or `nop`, `.safe` equals the seed, so routing is
-            // unchanged and no audit is emitted.
+            // fail-safe). With `grep` or `nop`, `.safe` is the seed and the files the planner
+            // named for the unit, and no audit is emitted.
             let stamped =
                 self.grounded_blast_radius_stamped(st, (!dir.is_empty()).then(|| Path::new(dir)));
             self.record_blast_radius(st, attempts, &stamped)?;
@@ -6448,7 +6431,7 @@ impl RunCtx<'_> {
         // unit's two-view radius (spec 16 unit 3) supplies the UNCAPPED `.safe` view that routes
         // each lane's review tier. A speculation group is ONE unit reviewed per lane, so the audit
         // event is recorded once for the unit (keyed at attempt 0); with `grep` or `nop`
-        // `.safe` equals the seed and no audit is emitted.
+        // `.safe` is the seed and the files the planner named for the unit, and no audit is emitted.
         let stamped = self.grounded_blast_radius_stamped(st, None);
         self.record_blast_radius(st, 0, &stamped)?;
         self.tell_of_meetings();
@@ -9338,8 +9321,9 @@ const DAG_OVERLAP_BUDGET_BYTES: usize = 64 * 1024;
 const DAG_LEAVINGS_CHARS: usize = 16 * 1024;
 
 /// Rule 6's overlap over the critiqued units' blast radii, as the plan critique shows it: how many
-/// units hold each file, the files so many units hold that they stand once in one common row, and
-/// the pairs that share a file and run side by side.
+/// units hold each file, the files so many units hold that they stand once in one common row, the
+/// pairs that share a file and run side by side, and the proposed units with no file, whose
+/// overlap is unknown.
 struct DagOverlap {
     /// How many units hold each file.
     holders: HashMap<String, usize>,
@@ -9352,6 +9336,8 @@ struct DagOverlap {
     common: Vec<String>,
     /// Whether any two units share a file.
     shares: bool,
+    /// The proposed units with no file grounded, in the radii's order; a check-in is not one.
+    ungrounded: Vec<String>,
     /// The pairs `(a, other, shared)` that share a file and that no `needs` orders, directly or
     /// through other units, each `shared` holding the files it shares outside `common`; the pairs
     /// sharing the most such files come first, so a budget elides those sharing the fewest.
@@ -9359,8 +9345,14 @@ struct DagOverlap {
 }
 
 impl DagOverlap {
-    /// The overlap of the units of `stages` whose blast radii are `radii`.
-    fn new(stages: &BTreeMap<String, Stage>, radii: &[(String, Vec<String>)]) -> Self {
+    /// The overlap of the units of `stages` whose blast radii are `radii`. `authored`, the
+    /// workflow as authored, says which of them is a check-in ([`is_check_in`]): no planner
+    /// proposes one, so it is never named as a unit with no file.
+    fn new(
+        stages: &BTreeMap<String, Stage>,
+        authored: &BTreeMap<String, Stage>,
+        radii: &[(String, Vec<String>)],
+    ) -> Self {
         let mut holders: HashMap<String, usize> = HashMap::new();
         for (_, files) in radii {
             for file in files.iter().collect::<BTreeSet<_>>() {
@@ -9376,6 +9368,11 @@ impl DagOverlap {
             .collect();
         let conflicts = blast_radius_conflicts(radii);
         let shares = !conflicts.is_empty();
+        let ungrounded = radii
+            .iter()
+            .filter(|(name, files)| files.is_empty() && !is_check_in(&stages[name], authored))
+            .map(|(name, _)| format!("`{name}`"))
+            .collect();
         let after: HashMap<&str, BTreeSet<&str>> = radii
             .iter()
             .map(|(name, _)| (name.as_str(), needs_closure(stages, name)))
@@ -9398,6 +9395,7 @@ impl DagOverlap {
             least,
             common,
             shares,
+            ungrounded,
             pairs,
         }
     }
@@ -9430,17 +9428,32 @@ impl DagOverlap {
         (list, rest > 0)
     }
 
-    /// The overlap block: [`DAG_OVERLAP_DISJOINT`] when no two units share a file,
+    /// The overlap block. When no two units share a file it is [`DAG_OVERLAP_DISJOINT`], or
+    /// [`DAG_OVERLAP_UNKNOWN`] alone when any proposed unit has no file. Otherwise it is
     /// [`DAG_OVERLAP_ORDERED`] when `needs` orders every pair that does, else its header, which
     /// says the listed pairs are serialized only when `serialized`, the common row when any file
-    /// is common, and one row per side-by-side pair while the block stays under `budget_bytes`,
-    /// the pairs over it counted in one row. Also whether it left any file or pair out.
+    /// is common, and one row per side-by-side pair, the pairs that do not fit `budget_bytes`
+    /// counted in one row; either of these is followed by [`DAG_OVERLAP_UNKNOWN`] when any
+    /// proposed unit has no file. Also whether it left any file or pair out.
     fn block(&self, serialized: bool, budget_bytes: usize) -> (String, bool) {
+        let unknown = if self.ungrounded.is_empty() {
+            String::new()
+        } else {
+            fill(
+                DAG_OVERLAP_UNKNOWN,
+                &[("units", &self.ungrounded.join(", "))],
+            )
+        };
         if !self.shares {
-            return (DAG_OVERLAP_DISJOINT.to_string(), false);
+            let block = if unknown.is_empty() {
+                DAG_OVERLAP_DISJOINT.to_string()
+            } else {
+                unknown
+            };
+            return (block, false);
         }
         if self.pairs.is_empty() {
-            return (DAG_OVERLAP_ORDERED.to_string(), false);
+            return (format!("{DAG_OVERLAP_ORDERED}{unknown}"), false);
         }
         let mut b = String::from(if serialized {
             DAG_OVERLAP_HEADER
@@ -9474,7 +9487,8 @@ impl DagOverlap {
             );
             (row, capped)
         });
-        let room = budget_bytes.saturating_sub(b.len() + elided_row(self.pairs.len()).len());
+        let room = budget_bytes
+            .saturating_sub(b.len() + elided_row(self.pairs.len()).len() + unknown.len());
         let kept = within_budget(rows, usize::MAX, room, |(row, _)| row.len());
         let elided = self.pairs.len() - kept.len();
         for (row, capped) in &kept {
@@ -9484,6 +9498,7 @@ impl DagOverlap {
         if elided > 0 {
             b.push_str(&elided_row(elided));
         }
+        b.push_str(&unknown);
         (b, left_out || elided > 0)
     }
 }

@@ -53,12 +53,13 @@ use crate::test_support::{
 };
 use crate::test_support::{
     critique_reject, dag_critique_prompt, dag_critique_prompt_stating,
-    dag_critique_verdict_paragraph, host_models_lead, keyed_index, keyed_payload, leavings_lesson,
-    lessons_of, next_attempt_text, payloads_of_type, plan_protocol_text, run_log,
-    spec_defect_halt_text, stop_records, the_stop_records, wave_lessons, DAG_DISJOINT_OVERLAP,
-    DAG_PRIOR_REJECT_HEADER, HOST_MODELS_STATED, HOST_MODELS_UNREAD, NEXT_ATTEMPT_CHOICE,
-    NO_CHOICE_STATED, REPLAN_CHOICE_RULES, REPLAN_FILES_RULE, STOP_ESCALATED_KEY, STOP_LESSON_KEY,
-    STOP_SPEC_DEFECT_KEY, THIS_ATTEMPT_CHOICE, WIDGET_CRITERION,
+    dag_critique_verdict_paragraph, dag_unknown_overlap, host_models_lead, keyed_index,
+    keyed_payload, leavings_lesson, lessons_of, next_attempt_text, payloads_of_type,
+    plan_protocol_text, run_log, spec_defect_halt_text, stop_records, the_stop_records,
+    wave_lessons, DAG_DISJOINT_OVERLAP, DAG_PRIOR_REJECT_HEADER, HOST_MODELS_STATED,
+    HOST_MODELS_UNREAD, NEXT_ATTEMPT_CHOICE, NO_CHOICE_STATED, REPLAN_CHOICE_RULES,
+    REPLAN_FILES_RULE, STOP_ESCALATED_KEY, STOP_LESSON_KEY, STOP_SPEC_DEFECT_KEY,
+    THIS_ATTEMPT_CHOICE, WIDGET_CRITERION,
 };
 use crate::test_support::{
     critique_stage, fan_out_stage, plan_stage, review_stage_cfg, workflow_cfg,
@@ -14248,7 +14249,12 @@ fn route_review_tier_with_no_policy_is_the_full_panel_unchanged() {
     // Without a `tiers` policy every unit routes to the full panel and `policy` is
     // false, so nothing is logged - the shipped default is byte-for-byte unchanged.
     let full = full_panel_with_tiers(None);
-    let routing = route_review_tier(&full, &strs(&["a.rs", "b.rs", "c.rs", "d.rs"]), true);
+    let routing = route_review_tier(
+        &full,
+        &strs(&["a.rs", "b.rs", "c.rs", "d.rs"]),
+        |_| true,
+        true,
+    );
     assert_eq!(routing.tier, TIER_FULL);
     assert!(!routing.policy, "no policy configured");
     assert_eq!(routing.panel.lenses, ["lensA", "lensB"]);
@@ -14264,7 +14270,7 @@ fn route_review_tier_routes_a_low_risk_unit_to_the_light_panel() {
         ..Default::default()
     };
     let full = full_panel_with_tiers(depth_tiers(light, 3, &["src/conductor.rs"]));
-    let routing = route_review_tier(&full, &strs(&["leaf.rs"]), false);
+    let routing = route_review_tier(&full, &strs(&["leaf.rs"]), |_| true, false);
     assert_eq!(routing.tier, TIER_LIGHT);
     assert!(routing.policy);
     assert_eq!(routing.panel.lenses, ["lensA"], "the light roster runs");
@@ -14286,7 +14292,7 @@ fn route_review_tier_forces_full_on_a_high_risk_path_hit() {
     };
     let full = full_panel_with_tiers(depth_tiers(light, 3, &["src/conductor.rs"]));
     // One small blast-radius file, but it matches a high-risk path => full panel.
-    let routing = route_review_tier(&full, &strs(&["src/conductor.rs"]), false);
+    let routing = route_review_tier(&full, &strs(&["src/conductor.rs"]), |_| true, false);
     assert_eq!(routing.tier, TIER_FULL);
     assert_eq!(
         routing.panel.adversary, "adversary",
@@ -14304,10 +14310,15 @@ fn route_review_tier_forces_full_over_the_size_threshold() {
     };
     let full = full_panel_with_tiers(depth_tiers(light, 3, &[]));
     // Exactly at the threshold stays LOW risk (threshold is the inclusive max)...
-    let at = route_review_tier(&full, &strs(&["a.rs", "b.rs", "c.rs"]), false);
+    let at = route_review_tier(&full, &strs(&["a.rs", "b.rs", "c.rs"]), |_| true, false);
     assert_eq!(at.tier, TIER_LIGHT, "count == threshold is still low-risk");
     // ...one over the threshold forces the full panel.
-    let over = route_review_tier(&full, &strs(&["a.rs", "b.rs", "c.rs", "d.rs"]), false);
+    let over = route_review_tier(
+        &full,
+        &strs(&["a.rs", "b.rs", "c.rs", "d.rs"]),
+        |_| true,
+        false,
+    );
     assert_eq!(over.tier, TIER_FULL, "count > threshold is high-risk");
 }
 
@@ -14321,7 +14332,7 @@ fn route_review_tier_forces_full_when_the_gates_flapped() {
         ..Default::default()
     };
     let full = full_panel_with_tiers(depth_tiers(light, 3, &["src/conductor.rs"]));
-    let routing = route_review_tier(&full, &strs(&["leaf.rs"]), true);
+    let routing = route_review_tier(&full, &strs(&["leaf.rs"]), |_| true, true);
     assert_eq!(routing.tier, TIER_FULL);
     assert!(routing.flapped);
     assert_eq!(routing.panel.adversary, "adversary");
@@ -14343,7 +14354,7 @@ fn route_review_tier_fails_safe_to_full_on_an_empty_blast_radius() {
     let full = full_panel_with_tiers(depth_tiers(light, 0, &["src/conductor.rs"]));
     // Empty radius, gates did NOT flap (attempt 0): the ONLY thing forcing full here is
     // the empty-radius fail-safe, so this pins that arm specifically.
-    let routing = route_review_tier(&full, &strs(&[]), false);
+    let routing = route_review_tier(&full, &strs(&[]), |_| true, false);
     assert_eq!(
         routing.tier, TIER_FULL,
         "an empty blast radius must fail SAFE to the full panel, never light"
@@ -15295,7 +15306,8 @@ fn speculation_low_risk_later_lane_winner_routes_light_not_falsely_flapped() {
     let repo = temp_git_project_with_commit();
     let repo_path = repo.path().to_str().unwrap().to_string();
     // A small, non-high-risk grounded radius so the unit is LOW risk by size AND path:
-    // one file, under threshold 3, not under the high_risk_paths prefix.
+    // one file the run branch holds, under threshold 3, not under the high_risk_paths prefix.
+    commit_on_the_run_branch(&repo_path, &[("leaf.rs", "fn widget() {}\n")]);
     let gdir = tempfile::tempdir().unwrap();
     std::fs::write(gdir.path().join("leaf.rs"), "fn widget() {}\n").unwrap();
     let grep = crate::grounder::Grep {
@@ -24159,24 +24171,17 @@ fn a_piece_whose_resumed_approve_failed_goes_on_with_an_answer() {
     assert_eq!(first, Some(spawn_id("s", ROLE_IMPLEMENTER, 2)));
 }
 
-/// AN ANSWER THAT COMES WHILE THE RUN MAKES ITS LAST CHECKS SETS ITS PIECE GOING (spec 202): with
-/// nothing left but a waiting piece the run runs the checks kept for its end, and is still going
-/// as it does, so an answer recorded meanwhile gives the piece its attempt, with no second act.
+/// AN ANSWER THAT COMES WHILE THE RUN MAKES ITS LAST CHECKS SETS ITS PIECE GOING (spec 202): with its
+/// piece ended unmerged the run runs the checks kept for its end, and is still going as it does, so
+/// a piece claimed and answered meanwhile is given its attempt, with no second act.
 #[test]
 fn an_answer_recorded_as_a_runs_last_checks_run_sets_its_piece_going() {
     use crate::test_support::{answering, QUESTION_ID};
-    let mut cfg = per_unit_panel_cfg(None);
-    let whole = config::Gate {
-        kind: "deferred".into(),
-        ..gate_def("true")
-    };
-    cfg.workflow.gates.insert("whole".into(), whole);
+    let mut cfg = deferring_cfg();
     let stage = cfg.workflow.stages.get_mut("implement").unwrap();
-    stage.gates.push("whole".into());
-    let builder = spawn_id("implement", ROLE_IMPLEMENTER, 0);
+    stage.on_pass = "none".into();
     let driver = Stub {
         output: "reviewed the diff".into(),
-        emits_by_spawn_id: HashMap::from([claims_its_piece(&builder, false)]),
         output_by_agent: HashMap::from([("adj".into(), r#"{"verdict":"approve"}"#.into())]),
         ..Stub::new()
     };
@@ -24186,7 +24191,8 @@ fn an_answer_recorded_as_a_runs_last_checks_run_sets_its_piece_going() {
         contextgraph::TYPE_DECISION_MADE,
         serde_json::to_vec(&answer).unwrap(),
     );
-    let runner = RecordsWhileRunning::new(&store, "whole", vec![answer], GateEnds::Pass);
+    let meanwhile = [orchestrators_claim_on("implement"), vec![answer]].concat();
+    let runner = RecordsWhileRunning::new(&store, "deferred", meanwhile, GateEnds::Pass);
     let deps = Deps {
         gates: &runner,
         ..stub_deps(&store, &driver, Vec::new())
@@ -24194,12 +24200,12 @@ fn an_answer_recorded_as_a_runs_last_checks_run_sets_its_piece_going() {
     let rs = run_isolated(&cfg, &deps).unwrap();
     assert_eq!(
         driver.spawn_ids(),
-        [vec![builder], whole_attempt(1)].concat()
+        [whole_attempt(0), whole_attempt(1)].concat()
     );
     let piece = &rs.units["implement"];
     assert_eq!(
         (piece.status, piece.attempts),
-        (ledger::Status::Integrated, 0)
+        (ledger::Status::Reviewed, 0)
     );
 }
 
@@ -24742,9 +24748,7 @@ fn claim_s(store: &dyn EventStore) -> String {
 /// `files`, each a path and its content, committed on the run branch `repo` has checked out, as
 /// another piece's landing commits them.
 fn commit_on_the_run_branch(repo: &str, files: &[(&str, &str)]) {
-    for (path, content) in files {
-        std::fs::write(Path::new(repo).join(path), content).unwrap();
-    }
+    crate::host_fixtures::write_files(Path::new(repo), files);
     run_git(repo, &["add", "-A"]);
     run_git(repo, &["commit", "-q", "-m", "another piece lands"]);
 }
@@ -40954,6 +40958,196 @@ fn grounded_blast_radius_with_a_graph_grounds_only_on_the_code_a_criterion_names
     );
 }
 
+/// A run's first criterion, which names two files of its own.
+const NAMING_CRITERION: &str = "the widget reads `src/held.rs` and `src/unwritten.rs`";
+
+/// A unit serving [`NAMING_CRITERION`] whose planner added `added` after its words, as a
+/// harvested proposal carries it.
+fn serving_with(added: &str) -> Stage {
+    Stage {
+        name: "u".into(),
+        coverage: planning::part_coverage(NAMING_CRITERION, &format!("{NAMING_CRITERION} {added}")),
+        ..Default::default()
+    }
+}
+
+/// A repository whose run branch holds `src/held.rs` and the folder `docs/guide`, and whose
+/// checkout holds `src/untracked.rs` in no commit; and its path.
+fn repo_holding_a_file_and_a_folder() -> (tempfile::TempDir, String) {
+    let repo = temp_git_project_with_commit();
+    let path = repo.path().to_str().unwrap().to_string();
+    commit_on_the_run_branch(&path, &[("src/held.rs", "\n"), ("docs/guide/a.md", "\n")]);
+    crate::host_fixtures::write_files(repo.path(), &[("src/untracked.rs", "\n")]);
+    (repo, path)
+}
+
+/// Each file the planner names in backticks after the criterion's own words is in the unit's safe
+/// radius, held by the tree or not, and nothing else it writes there is: not a folder, an absolute
+/// path, a path holding `..`, a glob, a command, a symbol or a path out of backticks. The rows
+/// hold with no grounder, with one that grounds nothing, over the context graph and behind a
+/// grounder's own radius, whose seed and precise view stay as they were.
+#[test]
+fn a_file_the_planner_names_after_the_criterion_is_among_the_units_files_held_or_not() {
+    let (_repo, repo) = repo_holding_a_file_and_a_folder();
+    // (what the planner added, the files it names)
+    let rows: &[(&str, &[&str])] = &[
+        ("", &[]),
+        ("OWNS `src/new.rs`.", &["src/new.rs"]),
+        (
+            "OWNS `src/new.rs`, `src/held.rs` and `src/new.rs`.",
+            &["src/new.rs", "src/held.rs"],
+        ),
+        ("Its files are `scripts/run`.", &["scripts/run"]),
+        (
+            "OWNS `.gitignore` and `Cargo.toml`.",
+            &[".gitignore", "Cargo.toml"],
+        ),
+        (
+            "OWNS `./src/a.rs`, `src/b.rs:12` and `src/c.rs::Widget::draw`.",
+            &["src/a.rs", "src/b.rs", "src/c.rs"],
+        ),
+        ("OWNS `src/`, `docs/guide` and `new/folder/`.", &[]),
+        ("OWNS `/src/new.rs` and `/etc/new.rs`.", &[]),
+        ("OWNS `../new.rs`, `src/../new.rs` and `..`.", &[]),
+        (
+            "OWNS `src/*.rs`, `crates/<name>/a.rs` and `src/{a,b}.rs`.",
+            &[],
+        ),
+        (
+            "Run `cargo test src/new.rs` for `Widget::draw` and `store.open`.",
+            &[],
+        ),
+        ("OWNS src/new.rs.", &[]),
+    ];
+    let cfg = Config::default();
+    let store = Store::open(":memory:").unwrap();
+    let driver = Stub::new();
+    let nop = crate::grounder::Nop;
+    let graph = SpyGraph::default();
+    for (added, files) in rows {
+        let st = serving_with(added);
+        let grounded = stub_radii(&[(st.coverage.as_str(), &["src/held.rs"])]);
+        type Grounding<'a> = (Option<&'a dyn Grounder>, Option<&'a dyn OpenGraph>);
+        // (the grounder and the context graph, the files the grounder finds by itself)
+        let groundings: [(&str, Grounding, &[&str]); 4] = [
+            ("no grounder", (None, None), &[]),
+            ("nop", (Some(&nop), None), &[]),
+            ("nop with a graph", (Some(&nop), Some(&graph)), &[]),
+            ("a grounded file", (Some(&grounded), None), &["src/held.rs"]),
+        ];
+        for (which, (grounder, context), base) in groundings {
+            let deps = Deps {
+                repo: repo.clone(),
+                grounder,
+                context,
+                ..stub_deps(&store, &driver, vec![NAMING_CRITERION.to_string()])
+            };
+            let got = RunCtx::for_test(&cfg, &deps).grounded_blast_radius_stamped(&st, None);
+            let mut expected = grounder
+                .map(|g| g.blast_radius_stamped(&st.coverage))
+                .unwrap_or_default();
+            assert_eq!(expected.radius.safe, strs(base), "precondition: {which}");
+            let named = files.iter().filter(|f| !base.contains(f));
+            expected.radius.safe.extend(named.map(|f| f.to_string()));
+            assert_eq!(got, expected, "{which}: {added:?}");
+        }
+    }
+}
+
+/// Only what follows the criterion's own words names a file: a unit whose text opens with no
+/// criterion of the run, or a run with none, adds none.
+#[test]
+fn a_unit_whose_text_opens_with_no_criterion_names_no_file() {
+    let cfg = Config::default();
+    let store = Store::open(":memory:").unwrap();
+    let driver = Stub::new();
+    let serving = serving_with("OWNS `src/new.rs`.");
+    let reworded = Stage {
+        coverage: "the widget is read. OWNS `src/new.rs`.".into(),
+        ..serving.clone()
+    };
+    let criteria = vec![NAMING_CRITERION.to_string()];
+    for (st, criteria, files) in [
+        (&serving, criteria.clone(), vec!["src/new.rs".to_string()]),
+        (&reworded, criteria, Vec::new()),
+        (&serving, Vec::new(), Vec::new()),
+    ] {
+        let deps = stub_deps(&store, &driver, criteria);
+        let safe = RunCtx::for_test(&cfg, &deps).grounded_blast_radius(st).safe;
+        assert_eq!(safe, files, "{:?}", st.coverage);
+    }
+}
+
+/// The tier of a unit by the files it names: each counts toward the size threshold (2 here) and is
+/// matched against the high-risk paths (`src/core/`) whether or not the run branch holds it, and
+/// a unit none of whose files that branch's tree holds is reviewed in full, as one with no file is.
+#[test]
+fn the_review_tier_counts_each_named_file_and_is_full_when_the_run_branch_holds_none() {
+    let (_repo, repo) = repo_holding_a_file_and_a_folder();
+    let light = config::ReviewPanel {
+        lenses: vec!["lensA".into()],
+        adjudicator: "adj".into(),
+        ..Default::default()
+    };
+    let mut cfg = Config::default();
+    cfg.workflow.defaults.review = full_panel_with_tiers(depth_tiers(light, 2, &["src/core/"]));
+    let store = Store::open(":memory:").unwrap();
+    let driver = Stub::new();
+    let nop = crate::grounder::Nop;
+    let deps = Deps {
+        repo,
+        grounder: Some(&nop),
+        ..stub_deps(&store, &driver, vec![NAMING_CRITERION.to_string()])
+    };
+    let ctx = RunCtx::for_test(&cfg, &deps);
+    let core = Some("src/core/new.rs");
+    // (what the planner added, tier, files counted, high-risk file, whether the branch holds none)
+    let rows: &[(&str, &str, usize, Option<&str>, bool)] = &[
+        ("", TIER_FULL, 0, None, true),
+        ("OWNS `src/held.rs`.", TIER_LIGHT, 1, None, false),
+        ("OWNS `src/new.rs`.", TIER_FULL, 1, None, true),
+        ("OWNS `src/new.rs`, `src/b.rs`.", TIER_FULL, 2, None, true),
+        ("OWNS `src/untracked.rs`.", TIER_FULL, 1, None, true),
+        (
+            "OWNS `src/new.rs`, `src/held.rs`.",
+            TIER_LIGHT,
+            2,
+            None,
+            false,
+        ),
+        (
+            "OWNS `src/held.rs`, `src/new.rs`, `src/b.rs`.",
+            TIER_FULL,
+            3,
+            None,
+            false,
+        ),
+        (
+            "OWNS `src/held.rs`, `src/core/new.rs`.",
+            TIER_FULL,
+            2,
+            core,
+            false,
+        ),
+        ("OWNS `src/core/new.rs`.", TIER_FULL, 1, core, true),
+    ];
+    for &(added, tier, counted, high_risk, none_held) in rows {
+        let st = serving_with(added);
+        let radius = ctx.grounded_blast_radius(&st).safe;
+        let routing = ctx.select_review_panel(&st, &radius, false);
+        assert_eq!(
+            (
+                routing.tier,
+                routing.blast_radius,
+                routing.high_risk_hit.as_deref(),
+                routing.empty_radius
+            ),
+            (tier, counted, high_risk, none_held),
+            "{added:?}"
+        );
+    }
+}
+
 /// A grounder that answers through `inner` with its text-search fallback removed: its safe view
 /// is `inner`'s own uncapped structural view. The measurement below reads the structural share
 /// through the production radius with it, so nothing about the radius is re-modelled.
@@ -41898,6 +42092,74 @@ fn run_wave_runs_units_side_by_side_only_when_their_radii_are_disjoint() {
         1,
         "an empty radius never co-schedules",
     );
+}
+
+/// Two proposed units that name one file the tree does not hold are listed to the plan review as
+/// sharing it, and never run side by side under `partition: by-blast-radius`; two that name
+/// different new files share none and do.
+#[test]
+fn units_naming_one_new_file_are_listed_as_sharing_it_and_run_apart() {
+    let (crit_a, crit_b) = ("the alpha view is drawn", "the beta view is drawn");
+    // (the file u-b names, the pairs the plan review is given, units running at once)
+    let rows: &[(&str, &[&str], usize)] = &[
+        (
+            "src/new.rs",
+            &["- units `u-a` and `u-b` both touch 1 file(s): src/new.rs"],
+            1,
+        ),
+        ("src/other.rs", &[], 2),
+    ];
+    for &(other, pairs, peak) in rows {
+        let mut cfg = supersede_cfg();
+        let scratch = tempfile::tempdir().unwrap();
+        cfg.workflow.defaults.workdir = scratch.path().to_str().unwrap().to_string();
+        cfg.workflow.defaults.max_parallel_units = 2;
+        cfg.workflow.defaults.partition = "by-blast-radius".into();
+        let criteria = vec![crit_a.to_string(), crit_b.to_string()];
+        let mut stages = cfg.workflow.stages.clone();
+        let template = stages.remove("implement").unwrap();
+        stages.extend(baseline_units(&template, &criteria, Some("plan")));
+        let store = Store::open(":memory:").unwrap();
+        for (at, id, criterion, file) in
+            [(1, "u-a", crit_a, "src/new.rs"), (2, "u-b", crit_b, other)]
+        {
+            let text = format!("{criterion} OWNS `{file}`.");
+            append_proposal(&store, id, &text, &criterion_stable_id(at, criterion), None);
+        }
+        // Side-by-side units meet inside the probe, so their overlap never rests on timing.
+        let probe = if peak == 2 {
+            OverlapProbe::meeting(2)
+        } else {
+            OverlapProbe::new(&[])
+        };
+        let nop = crate::grounder::Nop;
+        let accounting = Accounting::of(&probe);
+        let deps = Deps {
+            grounder: Some(&nop),
+            ..stub_deps(&store, &accounting, criteria)
+        };
+        let ctx = RunCtx::for_test(&cfg, &deps);
+        ctx.harvest_proposed(
+            &mut stages,
+            &mut HashSet::new(),
+            &mut HashSet::new(),
+            &mut HashSet::new(),
+        )
+        .unwrap();
+        let none = HashSet::new();
+        let radii = ctx.dag_unit_blast_radii(&stages, "gate", &none, &none);
+        let (block, _) =
+            DagOverlap::new(&stages, &cfg.workflow.stages, &radii).block(true, usize::MAX);
+        let listed: Vec<&str> = block
+            .lines()
+            .filter(|line| line.starts_with("- units"))
+            .collect();
+        assert_eq!(listed, pairs, "u-b names {other}");
+        let ready = ["u-a".to_string(), "u-b".to_string()];
+        let integrated = drive_one_wave(&ctx, &stages, &ready, &[]);
+        assert_eq!(integrated.len(), 2, "both units integrate: {integrated:?}");
+        assert_eq!(probe.peak(), peak, "u-b names {other}");
+    }
 }
 
 /// The schedule reads the RECORDED radius: when the log already holds a unit's
@@ -50139,147 +50401,236 @@ fn a_manual_review_paused_unit_defers_the_whole_tree_gate() {
     );
 }
 
+/// [`per_unit_panel_cfg`] with one attempt a piece, its stage `implement` deferring the gate
+/// `deferred` to the run's end.
+fn deferring_cfg() -> Config {
+    let mut cfg = per_unit_panel_cfg(Some(1));
+    let whole = config::Gate {
+        kind: "deferred".into(),
+        ..gate_def("true")
+    };
+    cfg.workflow.gates.insert("deferred".into(), whole);
+    let stage = cfg.workflow.stages.get_mut("implement").unwrap();
+    stage.gates.push("deferred".into());
+    cfg
+}
+
+/// How many times the gate `deferred` ran under `runner`, and how many verdicts of it `store` holds.
+fn deferred_runs(runner: &RecordingRunner, store: &Store) -> (usize, usize) {
+    let verdicts = count_carrying(
+        &run_log(store),
+        contextgraph::TYPE_GATE_VERDICT,
+        "\"gate\":\"deferred\"",
+    );
+    (runs_of(runner, "deferred"), verdicts)
+}
+
+/// AN END-OF-RUN GATE RUNS ONLY ONCE EVERY PIECE IS SETTLED (spec 312): landed, ended unmerged since
+/// its stage never merges, or never started behind such a piece. A piece out of attempts is not
+/// settled, nor is one that waits behind it, so the gate runs beside neither and no verdict of it is
+/// recorded. Started again, the run goes by the same rule and runs a gate it has run no second time.
 #[test]
-fn an_escalated_dep_still_runs_the_whole_tree_deferred_gate() {
-    // SECONDARY BLOCKER (finding adv-converged-escalated-dep-suppresses-deferred,
-    // F59): an escalated unit is terminal-forever-yet-never-integrated, and
-    // `ready_stages` gates its dependents on INTEGRATED deps - so a dependent behind
-    // an escalated dep NEVER becomes ready, never runs, and never enters `terminal`.
-    // The old `stages.all(terminal.contains)` clause then stayed false FOREVER and
-    // permanently SUPPRESSED the whole-tree deferred gate (e.g. a security scan) on
-    // every run and resume - a regression from the pre-diff behavior where the
-    // deferred gate ran unconditionally at run end. When a unit escalates-forever the
-    // tree is as-assembled as it will ever be, so the deferred gate MUST still run
-    // against it, once, rather than be suppressed.
-    let mut cfg = Config::default();
-    cfg.agents.insert("worker".into(), agent("worker"));
-    cfg.agents.insert("lens".into(), agent("lens"));
-    cfg.agents.insert("adversary".into(), agent("adversary"));
-    cfg.agents.insert("adj".into(), agent("adj"));
-    cfg.workflow.gates.insert("inline".into(), gate_def("true"));
-    cfg.workflow.gates.insert(
-        "deferred".into(),
-        config::Gate {
-            run: "true".into(),
-            kind: "deferred".into(),
-            inputs: Vec::new(),
-            requires: Vec::new(),
-            post_merge: true,
-        },
-    );
-    cfg.workflow.defaults.review = config::ReviewPanel {
-        lenses: vec!["lens".into()],
-        adversary: "adversary".into(),
-        adjudicator: "adj".into(),
-        steps: None,
-        tiers: None,
-        later_rounds: Default::default(),
-    };
-    // `s` passes its inline gate but the adjudicator ALWAYS rejects, so it remediates
-    // to the bound and ESCALATES. It also references the deferred whole-tree gate.
-    cfg.workflow.stages.insert(
-        "s".into(),
-        Stage {
-            name: "s".into(),
-            agent: "worker".into(),
-            gates: vec!["inline".into(), "deferred".into()],
-            on_pass: "merge".into(),
-            ..Default::default()
-        },
-    );
-    // `d` depends on `s`. Because `s` escalates (never integrates), `d` is
-    // UNREACHABLE - it never becomes ready and never enters `terminal`.
-    cfg.workflow.stages.insert(
-        "d".into(),
-        Stage {
-            name: "d".into(),
-            agent: "worker".into(),
-            needs: vec!["s".into()],
-            gates: vec!["inline".into()],
-            ..Default::default()
-        },
-    );
+fn an_end_of_run_gate_runs_only_once_every_piece_is_settled() {
+    use ledger::Status::{Escalated, Integrated, Reviewed};
+    // (the case, each piece with its `on_pass` and what it needs, the pieces rejected, the pieces
+    // started and how each ended, how many times the gate ran)
+    type Names = &'static [&'static str];
+    type Piece = (&'static str, &'static str, Names);
+    type Ended = &'static [(&'static str, ledger::Status)];
+    type Row = (&'static str, &'static [Piece], Names, Ended, usize);
+    let rows: [Row; 7] = [
+        (
+            "every piece landed",
+            &[("a", "merge", &[]), ("b", "merge", &["a"])],
+            &[],
+            &[("a", Integrated), ("b", Integrated)],
+            1,
+        ),
+        (
+            "a stage never merges",
+            &[("a", "none", &[]), ("b", "merge", &[])],
+            &[],
+            &[("a", Reviewed), ("b", Integrated)],
+            1,
+        ),
+        (
+            "a piece waits behind one that ended unmerged",
+            &[("a", "none", &[]), ("b", "merge", &["a"])],
+            &[],
+            &[("a", Reviewed)],
+            1,
+        ),
+        (
+            "a piece waits behind one that landed and one that ended unmerged",
+            &[
+                ("a", "none", &[]),
+                ("b", "merge", &[]),
+                ("c", "merge", &["a", "b"]),
+            ],
+            &[],
+            &[("a", Reviewed), ("b", Integrated)],
+            1,
+        ),
+        (
+            "a piece is out of attempts",
+            &[("a", "merge", &[]), ("b", "merge", &[])],
+            &["a"],
+            &[("a", Escalated), ("b", Integrated)],
+            0,
+        ),
+        (
+            "a piece waits behind one out of attempts",
+            &[("a", "merge", &[]), ("b", "merge", &["a"])],
+            &["a"],
+            &[("a", Escalated)],
+            0,
+        ),
+        (
+            "a piece waits behind one out of attempts and one that ended unmerged",
+            &[
+                ("a", "merge", &[]),
+                ("b", "none", &[]),
+                ("c", "merge", &["a", "b"]),
+            ],
+            &["a"],
+            &[("a", Escalated), ("b", Reviewed)],
+            0,
+        ),
+    ];
+    for (case, pieces, rejects, left, ran) in rows {
+        let mut cfg = deferring_cfg();
+        let of = cfg.workflow.stages.remove("implement").unwrap();
+        cfg.workflow.stages = stage_map(pieces.iter().map(|(name, on_pass, needs)| Stage {
+            name: name.to_string(),
+            on_pass: on_pass.to_string(),
+            needs: needs.iter().map(|need| need.to_string()).collect(),
+            ..of.clone()
+        }));
+        let driver = Stub {
+            output: "reviewed the diff".into(),
+            output_by_agent: HashMap::from([("adj".into(), r#"{"verdict":"approve"}"#.into())]),
+            output_by_spawn_id: (rejects.iter())
+                .map(|unit| (spawn_id(unit, ROLE_ADJUDICATOR, 0), REJECT_FEATURE.into()))
+                .collect(),
+            ..Stub::new()
+        };
+        let store = Store::open(":memory:").unwrap();
+        let runner = RecordingRunner::new(&[]);
+        let deps = Deps {
+            gates: &runner,
+            ..stub_deps(&store, &driver, Vec::new())
+        };
+        for start in ["the first start", "the next start"] {
+            let rs = run_isolated(&cfg, &deps).unwrap();
+            let ended: Vec<(&str, ledger::Status)> = (rs.units.values())
+                .map(|unit| (unit.id.as_str(), unit.status))
+                .collect();
+            assert_eq!(ended, left, "{case}, {start}");
+            assert_eq!(
+                deferred_runs(&runner, &store),
+                (ran, ran),
+                "{case}, {start}: the gate's runs and its verdicts"
+            );
+        }
+    }
+}
 
-    let st = Store::open(":memory:").unwrap();
+/// NO END-OF-RUN GATE RUNS WHILE A PIECE WAITS FOR AN ANSWER (spec 312): handed back for a question,
+/// at the start that handed it back and at one that finds it so, the gate does not run and no
+/// verdict of it is recorded. Answered, the piece lands, and the gate then runs once, over the tree
+/// that holds it.
+#[test]
+fn an_end_of_run_gate_waits_for_a_piece_handed_back_for_a_question() {
+    use crate::test_support::{answering, append_decisions, QUESTION_ID};
+    let cfg = deferring_cfg();
+    let builder = spawn_id("implement", ROLE_IMPLEMENTER, 0);
+    let driver = Stub {
+        output: "reviewed the diff".into(),
+        emits_by_spawn_id: HashMap::from([claims_its_piece(&builder, false)]),
+        output_by_agent: HashMap::from([("adj".into(), r#"{"verdict":"approve"}"#.into())]),
+        ..Stub::new()
+    };
+    let store = Store::open(":memory:").unwrap();
     let runner = RecordingRunner::new(&[]);
-    // Every review agent returns a reject verdict; only the adjudicator's gates the
-    // unit, so `s` retries to the bound and escalates.
-    let driver = Stub::answering(r#"{"verdict":"reject","issues":[]}"#);
     let deps = Deps {
-        store: &st,
-        driver: &driver,
         gates: &runner,
-        run_branch: None,
-        repo: String::new(),
-        grounder: None,
-        graph: None,
-        criteria: Vec::new(),
-        log: &|_| {},
-        check_emit: &crate::contextgraph::check_emit,
-        spawn_host: test_spawn_host(),
-        code_store: None,
-        context: None,
+        ..stub_deps(&store, &driver, Vec::new())
     };
-    let rs = run_isolated(&cfg, &deps).unwrap();
-
-    assert_eq!(
-        rs.units["s"].status,
-        ledger::Status::Escalated,
-        "the always-rejected unit must escalate, not integrate"
-    );
-    assert!(
-        !rs.units.contains_key("d"),
-        "the dependent behind the escalated unit is unreachable: it never starts"
-    );
-    assert_eq!(
-        runner
-            .calls()
-            .iter()
-            .filter(|c| c.as_str() == "deferred")
-            .count(),
-        1,
-        "the whole-tree deferred gate must STILL run once against the as-assembled \
-         tree when a unit escalates-forever - not be suppressed permanently"
-    );
-    let deferred_verdicts = |events: &[Event]| {
-        events
-            .iter()
-            .filter(|e| {
-                e.type_ == contextgraph::TYPE_GATE_VERDICT
-                    && String::from_utf8_lossy(&e.data).contains("\"gate\":\"deferred\"")
-            })
-            .count()
+    let drive = || run_isolated(&cfg, &deps).unwrap().units["implement"].status;
+    for start in ["handed back", "found handed back"] {
+        assert_eq!(drive(), ledger::Status::Escalated, "{start}");
+        assert_eq!(deferred_runs(&runner, &store), (0, 0), "{start}");
+    }
+    append_decisions(&store, STREAM, [answering("a-1", QUESTION_ID, "wait")]);
+    for start in ["answered", "landed"] {
+        assert_eq!(drive(), ledger::Status::Integrated, "{start}");
+        assert_eq!(deferred_runs(&runner, &store), (1, 1), "{start}");
+    }
+    let of_the_end = |event: &Event| {
+        event.type_ == ledger::TYPE_UNIT_INTEGRATED
+            || event.meta.get(META_REPLAY_KEY) == Some(&deferred_gate_verdict_key("deferred"))
     };
+    let order: Vec<String> = (run_log(&store).into_iter())
+        .filter(of_the_end)
+        .map(|event| event.type_)
+        .collect();
     assert_eq!(
-        deferred_verdicts(&st.read_stream(STREAM, 0, Direction::Forward).unwrap()),
-        1,
-        "the deferred verdict is recorded once, against the as-assembled escalated tree"
+        order,
+        [
+            ledger::TYPE_UNIT_INTEGRATED,
+            contextgraph::TYPE_GATE_VERDICT
+        ]
     );
+}
 
-    // RESUME: `s` is folded terminal (Escalated) and skipped, `d` stays unreachable,
-    // and nothing is transiently pending - so the tree is still final. The recorded
-    // deferred verdict REPLAYS: the command never re-runs and no duplicate verdict is
-    // appended (spec 04, criterion 4 - replay is idempotent).
-    let rs2 = run_isolated(&cfg, &deps).unwrap();
-    assert_eq!(
-        rs2.units["s"].status,
-        ledger::Status::Escalated,
-        "the escalated unit stays terminal across resume"
-    );
-    assert_eq!(
-        runner
-            .calls()
-            .iter()
-            .filter(|c| c.as_str() == "deferred")
-            .count(),
-        1,
-        "a re-step replays the recorded deferred verdict, never re-running its command"
-    );
-    assert_eq!(
-        deferred_verdicts(&st.read_stream(STREAM, 0, Direction::Forward).unwrap()),
-        1,
-        "no duplicate deferred GateVerdict across the escalated run and its replay"
-    );
+/// A PIECE PARKED OR PAUSED IN THIS START STOPS THE GATE, WHATEVER THE LOG SAYS OF IT (spec 312): its
+/// piece ended unmerged and its end-of-run gate cut off before any verdict, the run is started
+/// again. The gate runs then, unless that start leaves the piece parked or paused for a person.
+#[test]
+fn an_end_of_run_gate_does_not_run_at_a_start_that_leaves_a_piece_parked_or_paused() {
+    let builder = || spawn_id("implement", ROLE_IMPLEMENTER, 0);
+    // (the case, the turns the next start parks, the autonomy it goes by, the gate's verdicts)
+    let rows = [
+        ("neither", vec![], "", 1),
+        ("parked", vec![builder()], "", 0),
+        ("paused", vec![], "manual", 0),
+    ];
+    for (case, parks, autonomy, verdicts) in rows {
+        let mut cfg = deferring_cfg();
+        let stage = cfg.workflow.stages.get_mut("implement").unwrap();
+        stage.on_pass = "none".into();
+        let store = Store::open(":memory:").unwrap();
+        let start = |cfg: &Config, parks: Vec<String>, runner: &RecordingRunner| {
+            let driver = Stub {
+                output: "reviewed the diff".into(),
+                output_by_agent: HashMap::from([("adj".into(), r#"{"verdict":"approve"}"#.into())]),
+                park_spawn_ids: parks.into_iter().collect(),
+                ..Stub::new()
+            };
+            let deps = Deps {
+                gates: runner,
+                ..stub_deps(&store, &driver, Vec::new())
+            };
+            run_isolated(cfg, &deps).map(|_| ()).map_err(|e| e.0)
+        };
+        // Its own check is the first gate the piece runs, and the gate cut off is the next.
+        let cut_off = RecordingRunner::faulting_at(&[], 1);
+        let halted = start(&cfg, vec![], &cut_off);
+        assert_eq!(halted, Err(probe_fault().to_string()), "{case}");
+        assert_eq!(cut_off.calls(), ["ok", "deferred"], "{case}");
+        assert!(
+            crate::run::accounts::is_settled(&run_log(&store)),
+            "{case}: the log says its piece is settled"
+        );
+        cfg.workflow.defaults.autonomy = autonomy.into();
+        let runner = RecordingRunner::new(&[]);
+        assert_eq!(start(&cfg, parks, &runner), Ok(()), "{case}");
+        assert_eq!(
+            deferred_runs(&runner, &store),
+            (verdicts, verdicts),
+            "{case}"
+        );
+    }
 }
 
 #[test]
@@ -53778,10 +54129,11 @@ fn the_gate_critiques_only_not_yet_run_units_and_approves() {
     );
 }
 
-/// Run `critique_cfg`, its fan-out template's `partition` set to `partition`, over proposed
-/// `units`, each `(id, file, criterion)` grounding to its `file`; returns the driver, which
-/// recorded the planner's and the adjudicator's prompts.
-fn critique_over(units: &[(&str, &str, &str)], partition: &str) -> CritiqueDriver {
+/// Run `critique_cfg`, its fan-out template's `partition` set to `partition` and with a
+/// `checkin` stage after the template when `check_in`, over proposed `units`, each
+/// `(id, file, criterion)` grounding to its `file`; returns the driver, which recorded the
+/// planner's and the adjudicator's prompts.
+fn critique_over(units: &[(&str, &str, &str)], partition: &str, check_in: bool) -> CritiqueDriver {
     let dir = tempfile::tempdir().unwrap();
     for (_, file, criterion) in units {
         let path = dir.path().join(file);
@@ -53790,6 +54142,16 @@ fn critique_over(units: &[(&str, &str, &str)], partition: &str) -> CritiqueDrive
     }
     let mut cfg = critique_cfg();
     cfg.workflow.stages.get_mut("implement").unwrap().partition = partition.into();
+    if check_in {
+        let stage = Stage {
+            name: "checkin".into(),
+            agent: "worker".into(),
+            needs: vec!["implement".into()],
+            gates: vec!["ok".into()],
+            ..Stage::default()
+        };
+        cfg.workflow.stages.insert(stage.name.clone(), stage);
+    }
     let st = Store::open(":memory:").unwrap();
     let driver = CritiqueDriver::new(
         units
@@ -53819,7 +54181,7 @@ fn critique_over(units: &[(&str, &str, &str)], partition: &str) -> CritiqueDrive
 
 /// Run `critique_cfg` over one proposed unit serving one criterion; returns the driver, which recorded the planner's and the adjudicator's prompts.
 fn one_unit_critique() -> CritiqueDriver {
-    critique_over(&[("u-a", "feature.rs", WIDGET_CRITERION)], "")
+    critique_over(&[("u-a", "feature.rs", WIDGET_CRITERION)], "", false)
 }
 
 /// The critique method is the persona's: over a disjoint DAG and an overlapping one, the DAG
@@ -53828,7 +54190,9 @@ fn one_unit_critique() -> CritiqueDriver {
 /// unit's blast radius and each pair's shared files stand as a counted file list. The overlap
 /// header says the overlapping units are serialized only when their fan-out template puts
 /// `partition: by-blast-radius` in force for them, and otherwise that they run side by side
-/// unless one `needs` the other, directly or through other units.
+/// unless one `needs` the other, directly or through other units. A declared check-in keeps its
+/// own row, and though no file is grounded for it, the overlap text does not name it: it is no
+/// proposed unit.
 #[test]
 fn the_dag_critique_prompt_is_only_its_framing_and_its_verdict_contract() {
     const WIDGET: &str = "the widget renderer is implemented";
@@ -53838,6 +54202,7 @@ fn the_dag_critique_prompt_is_only_its_framing_and_its_verdict_contract() {
             [("u-a", "a.rs", WIDGET), ("u-b", "b.rs", GADGET)],
             "",
             DAG_DISJOINT_OVERLAP,
+            false,
         ),
         (
             [("u-a", "a.rs", WIDGET), ("u-b", "a.rs", GADGET)],
@@ -53846,6 +54211,7 @@ fn the_dag_critique_prompt_is_only_its_framing_and_its_verdict_contract() {
              force for these units, so units sharing a file run side by side unless one \
              `needs` the other, directly or through other units; only the pairs that run \
              side by side are listed):\n- units `u-a` and `u-b` both touch 1 file(s): a.rs\n",
+            false,
         ),
         (
             [("u-a", "a.rs", WIDGET), ("u-b", "a.rs", GADGET)],
@@ -53853,17 +54219,38 @@ fn the_dag_critique_prompt_is_only_its_framing_and_its_verdict_contract() {
             "\nBlast-radius overlap (informational - the partitioner serializes these into \
              sequential batches; a pair ordered by `needs`, directly or through other units, \
              is not listed):\n- units `u-a` and `u-b` both touch 1 file(s): a.rs\n",
+            false,
+        ),
+        (
+            [("u-a", "a.rs", WIDGET), ("u-b", "b.rs", GADGET)],
+            "",
+            DAG_DISJOINT_OVERLAP,
+            true,
+        ),
+        (
+            [("u-a", "a.rs", WIDGET), ("u-b", "a.rs", GADGET)],
+            "by-blast-radius",
+            "\nBlast-radius overlap (informational - the partitioner serializes these into \
+             sequential batches; a pair ordered by `needs`, directly or through other units, \
+             is not listed):\n- units `u-a` and `u-b` both touch 1 file(s): a.rs\n",
+            true,
         ),
     ];
-    for (units, partition, overlap) in table {
-        let driver = critique_over(&units, partition);
+    for (units, partition, overlap, check_in) in table {
+        let driver = critique_over(&units, partition, check_in);
         let prompt = driver.adj_prompts.lock().unwrap()[0].clone();
         let radius = units.map(|(_, file, _)| format!("1 file(s): {file}"));
-        let rows: Vec<[&str; 4]> = units
+        let mut rows: Vec<[&str; 4]> = units
             .iter()
             .zip(&radius)
             .map(|((id, _, criterion), radius)| [*id, *criterion, "plan-critique", radius])
             .collect();
+        if check_in {
+            rows.insert(
+                0,
+                ["checkin", "(no criterion)", "implement", "(none grounded)"],
+            );
+        }
         assert_eq!(prompt, dag_critique_prompt(&rows, overlap));
     }
 }
@@ -53927,7 +54314,7 @@ fn the_dag_critique_prompt_states_each_units_choices_or_that_it_has_none() {
         let (mut stages, radii) =
             proposed_dag(&[("u-a", "A", &["u-b"], &["a.rs"]), ("u-b", "B", &[], &[])]);
         stages.get_mut("u-a").unwrap().run_at = run_at_map(choices);
-        let overlap = DagOverlap::new(&stages, &radii);
+        let overlap = DagOverlap::new(&stages, &BTreeMap::new(), &radii);
         assert_eq!(
             build_dag_critique_prompt(&stages, &radii, &overlap, true, "", false, None),
             dag_critique_prompt_stating(
@@ -53935,7 +54322,7 @@ fn the_dag_critique_prompt_states_each_units_choices_or_that_it_has_none() {
                     ["u-a", "A", "u-b", "1 file(s): a.rs", stated],
                     ["u-b", "B", "none", "(none grounded)", NO_CHOICE_STATED],
                 ],
-                DAG_DISJOINT_OVERLAP
+                &dag_unknown_overlap("`u-b`")
             ),
             "{stated}"
         );
@@ -54037,7 +54424,8 @@ fn a_proposal_and_a_reject_state_a_choice_in_one_shape_and_by_one_rule() {
 /// row and out of the pair rows. Each pair row counts its shared files and names at most
 /// three, those the fewest units hold first. The block stays under its byte budget by
 /// eliding the pairs that share the fewest files, counted in one row. The flag says whether
-/// any file or pair was left out.
+/// any file or pair was left out. Units with no file grounded are named after what is known,
+/// within the same budget, and the block then never says the radii are disjoint.
 #[test]
 fn the_overlap_block_lists_each_side_by_side_pair_once_within_its_bounds() {
     const SIDE_BY_SIDE: &str = "\nBlast-radius overlap (informational - `partition: \
@@ -54051,7 +54439,8 @@ fn the_overlap_block_lists_each_side_by_side_pair_once_within_its_bounds() {
     const ELIDED: &str = "- (+1 more side-by-side pair(s), sharing the fewest files, \
          elided to keep this prompt under budget)\n";
     let wide = usize::MAX;
-    let table: [(&str, &[Proposed], usize, String, bool); 7] = [
+    let unknown_e = dag_unknown_overlap("`u-e`");
+    let table: [(&str, &[Proposed], usize, String, bool); 11] = [
         (
             "no two units share a file",
             &[("u-a", "", &[], &["a.rs"]), ("u-b", "", &[], &["b.rs"])],
@@ -54138,11 +54527,59 @@ fn the_overlap_block_lists_each_side_by_side_pair_once_within_its_bounds() {
             format!("{SIDE_BY_SIDE}{AB_ROW}{ELIDED}"),
             true,
         ),
+        (
+            "units with no file are named, and nothing is said to be disjoint",
+            &[
+                ("u-a", "", &[], &["a.rs"]),
+                ("u-b", "", &[], &[]),
+                ("u-c", "", &["u-a"], &[]),
+            ],
+            wide,
+            dag_unknown_overlap("`u-b`, `u-c`"),
+            false,
+        ),
+        (
+            "sharing pairs are listed beside the units with no file",
+            &[
+                ("u-a", "", &[], &["a.rs"]),
+                ("u-b", "", &[], &["a.rs"]),
+                ("u-e", "", &[], &[]),
+            ],
+            wide,
+            format!(
+                "{SIDE_BY_SIDE}- units `u-a` and `u-b` both touch 1 file(s): a.rs\n{unknown_e}"
+            ),
+            false,
+        ),
+        (
+            "ordered sharing pairs are said beside the units with no file",
+            &[
+                ("u-a", "", &[], &["a.rs"]),
+                ("u-b", "", &["u-a"], &["a.rs"]),
+                ("u-e", "", &[], &[]),
+            ],
+            wide,
+            format!("{ORDERED}{unknown_e}"),
+            false,
+        ),
+        (
+            "the units with no file count against the budget",
+            &[
+                ("u-c", "", &[], &["c.rs"]),
+                ("u-d", "", &[], &["c.rs"]),
+                ("u-a", "", &[], &["a.rs", "b.rs"]),
+                ("u-b", "", &[], &["a.rs", "b.rs"]),
+                ("u-e", "", &[], &[]),
+            ],
+            SIDE_BY_SIDE.len() + AB_ROW.len() + ELIDED.len() + unknown_e.len(),
+            format!("{SIDE_BY_SIDE}{AB_ROW}{ELIDED}{unknown_e}"),
+            true,
+        ),
     ];
     for (case, units, budget, expected, left_out) in table {
         let (stages, radii) = proposed_dag(units);
         assert_eq!(
-            DagOverlap::new(&stages, &radii).block(false, budget),
+            DagOverlap::new(&stages, &BTreeMap::new(), &radii).block(false, budget),
             (expected, left_out),
             "{case}"
         );
@@ -54160,7 +54597,7 @@ fn a_unit_row_names_its_blast_radius_as_a_count_and_its_most_specific_files() {
         ("u-c", "", &[], &["b.rs", "c.rs"]),
         ("u-d", "", &[], &["c.rs"]),
     ]);
-    let overlap = DagOverlap::new(&stages, &radii);
+    let overlap = DagOverlap::new(&stages, &BTreeMap::new(), &radii);
     let table = [
         ("u-a", "1 file(s): a.rs", false),
         ("u-c", "2 file(s): b.rs, c.rs", false),
@@ -54205,7 +54642,7 @@ fn a_wide_plan_renders_its_critique_prompt_under_the_bound() {
         .map(|(name, radius)| (name.as_str(), criterion.as_str(), none, radius.as_slice()))
         .collect();
     let (stages, radii) = proposed_dag(&units);
-    let overlap = DagOverlap::new(&stages, &radii);
+    let overlap = DagOverlap::new(&stages, &BTreeMap::new(), &radii);
     let prompt = build_dag_critique_prompt(&stages, &radii, &overlap, false, "", false, None);
     assert_eq!(
         (
@@ -58381,7 +58818,7 @@ fn the_plan_critique_and_re_plan_prompts_are_their_groups_on_each_branch() {
                           revised: bool,
                           leavings: Option<&[String]>| {
         let (stages, radii) = proposed_dag(units);
-        let overlap = DagOverlap::new(&stages, &radii);
+        let overlap = DagOverlap::new(&stages, &BTreeMap::new(), &radii);
         build_dag_critique_prompt(
             &stages, &radii, &overlap, serialized, prior, revised, leavings,
         )
@@ -58423,6 +58860,7 @@ fn the_plan_critique_and_re_plan_prompts_are_their_groups_on_each_branch() {
         ("radius", dag(&["DAG_NO_RADIUS"])),
     ];
     let bare = bare.each_ref().map(|(slot, text)| (*slot, text.as_str()));
+    let unknown = fill(&dag(&["DAG_OVERLAP_UNKNOWN"]), &[("units", "`{name}`")]);
     let st = list("2", "{s}, {t}", None);
     let s = list("1", "{s}", None);
     let pair = |header: &str| {
@@ -58454,7 +58892,7 @@ fn the_plan_critique_and_re_plan_prompts_are_their_groups_on_each_branch() {
                 "{}{}{}{}",
                 dag(&["DAG_CRITIQUE_OPENER", "DAG_UNITS_HEADER"]),
                 unit_rows(&["{name}"], &bare),
-                dag(&["DAG_OVERLAP_DISJOINT"]),
+                &unknown,
                 contract()
             ),
         ),
@@ -58466,7 +58904,7 @@ fn the_plan_critique_and_re_plan_prompts_are_their_groups_on_each_branch() {
                     "{agent}",
                     run_at(&["{models}"], "{effort}", "{why}", "{by}"),
                 )]);
-                let overlap = DagOverlap::new(&stages, &radii);
+                let overlap = DagOverlap::new(&stages, &BTreeMap::new(), &radii);
                 build_dag_critique_prompt(&stages, &radii, &overlap, true, "", false, None)
             },
             format!(
@@ -58475,6 +58913,29 @@ fn the_plan_critique_and_re_plan_prompts_are_their_groups_on_each_branch() {
                 unit_rows(
                     &["{name}"],
                     &[bare[0], bare[1], bare[2], ("choice", &dag(&["DAG_CHOICE"]))]
+                ),
+                &unknown,
+                contract()
+            ),
+        ),
+        (
+            "a first plan whose units share no file",
+            critique(
+                &[
+                    ("{a}", "{criterion}", &[], &["{s}"]),
+                    ("{other}", "{criterion}", &[], &["{t}"]),
+                ],
+                true,
+                "",
+                false,
+            ),
+            format!(
+                "{}{}{}{}{}",
+                dag(&["DAG_CRITIQUE_OPENER", "DAG_UNITS_HEADER"]),
+                unit_rows(&["{a}"], &[bare[1], ("radius", &s)]),
+                unit_rows(
+                    &["{other}"],
+                    &[bare[1], ("radius", &list("1", "{t}", None))]
                 ),
                 dag(&["DAG_OVERLAP_DISJOINT"]),
                 contract()
@@ -58495,7 +58956,7 @@ fn the_plan_critique_and_re_plan_prompts_are_their_groups_on_each_branch() {
                     &["{name}"],
                     &[("criterion", r#"keep \"a\\b\" whole"#), bare[1], bare[2]]
                 ),
-                dag(&["DAG_OVERLAP_DISJOINT"]),
+                &unknown,
                 contract()
             ),
         ),
@@ -58570,7 +59031,7 @@ fn the_plan_critique_and_re_plan_prompts_are_their_groups_on_each_branch() {
             build_dag_critique_prompt(
                 &wide_stages,
                 &wide_radii,
-                &DagOverlap::new(&wide_stages, &wide_radii),
+                &DagOverlap::new(&wide_stages, &BTreeMap::new(), &wide_radii),
                 true,
                 "",
                 false,
@@ -58625,7 +59086,9 @@ fn the_plan_critique_and_re_plan_prompts_are_their_groups_on_each_branch() {
             {
                 let (stages, radii) =
                     proposed_dag(&[("{a}", "", &[], &["{s}"]), ("{other}", "", &[], &["{s}"])]);
-                DagOverlap::new(&stages, &radii).block(false, 0).0
+                DagOverlap::new(&stages, &BTreeMap::new(), &radii)
+                    .block(false, 0)
+                    .0
             },
             fill(
                 &dag(&["DAG_OVERLAP_UNSERIALIZED_HEADER", "DAG_OVERLAP_ELIDED"]),
@@ -58644,7 +59107,7 @@ fn the_plan_critique_and_re_plan_prompts_are_their_groups_on_each_branch() {
                     "DAG_UNITS_HEADER"
                 ]),
                 unit_rows(&["{name}"], &bare),
-                dag(&["DAG_OVERLAP_DISJOINT"]),
+                &unknown,
                 contract()
             ),
         ),
@@ -58656,7 +59119,7 @@ fn the_plan_critique_and_re_plan_prompts_are_their_groups_on_each_branch() {
                 dag(&["REPLAN_FILES_DO_NOT_LAND"]),
                 dag(&["DAG_CRITIQUE_OPENER", "DAG_UNITS_HEADER"]),
                 unit_rows(&["{name}"], &bare),
-                dag(&["DAG_OVERLAP_DISJOINT"]),
+                &unknown,
                 contract()
             ),
         ),
@@ -58674,7 +59137,7 @@ fn the_plan_critique_and_re_plan_prompts_are_their_groups_on_each_branch() {
                 dag(&["DAG_PRIOR_REJECT", "DAG_UNCHANGED_SINCE_REJECT"]),
                 dag(&["DAG_CRITIQUE_OPENER", "DAG_UNITS_HEADER"]),
                 unit_rows(&["{name}"], &bare),
-                dag(&["DAG_OVERLAP_DISJOINT"]),
+                &unknown,
                 contract()
             ),
         ),

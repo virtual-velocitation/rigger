@@ -334,7 +334,8 @@ blast-radius size against a `threshold`, whether any blast-radius file matches a
 `high_risk_paths` glob, and whether the unit's gates *flapped* (needed remediation).
 Any high-risk signal runs the full panel; only a small, low-path, first-pass-green unit
 runs a reduced `light` roster. Risk signals **fail safe**: when risk cannot be measured
-(an empty grounded blast radius), the unit routes to the **full** panel, never `light`.
+(an empty blast radius, or one of new files alone, none of which the run branch holds),
+the unit routes to the **full** panel, never `light`.
 The **adjudicator and the full gate suite stay mandatory on every tier**. With no `tiers:`
 block every unit runs the full panel, so existing workflows are unchanged.
 
