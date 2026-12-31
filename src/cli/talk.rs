@@ -1,6 +1,7 @@
 //! The acts by which the orchestrator of this clone takes part in what is said on the project's record,
-//! `rigger say` and `rigger listen` (spec 223), and an agent of a run says something there (spec 225), as a
-//! command prints them and as the tools of `rigger mcp` answer them ([`ThisSession`]).
+//! `rigger say` and `rigger listen` (spec 223), and an agent of a run says something there and reads what is
+//! said about its piece (spec 225), as a command prints them and as the tools of `rigger mcp` answer them
+//! ([`ThisSession`]).
 
 use super::*;
 use rigger::claude_typed::TypedInSession;
@@ -54,7 +55,7 @@ impl Talk for ThisSession {
     }
 
     fn untold(&self) -> Result<String, String> {
-        let did = say::read(IfMoved::Refuse);
+        let did = say::read(IfMoved::Refuse, self.spawn.as_deref());
         did.map(|done| done.words).map_err(|e| e.to_string())
     }
 }

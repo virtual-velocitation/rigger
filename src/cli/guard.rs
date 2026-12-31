@@ -3,12 +3,12 @@ use rigger::conductor::TreeDuty;
 use rigger::prompt_surface::{
     GUARD_WRITE_DENY, GUARD_WRITE_NO_ROOT, GUARD_WRITE_PAYLOAD_UNREADABLE, GUARD_WRITE_ROOT_EMPTY,
     GUARD_WRITE_ROOT_MISSING, GUARD_WRITE_ROOT_RELATIVE, GUARD_WRITE_STDERR_PREFIX,
-    GUARD_WRITE_UNKNOWN_ARG, STOP_HOOK_HELD, STOP_HOOK_UNCOMMITTED, TELL_HOOK_OPERATOR,
-    TELL_HOOK_ORCHESTRATORS, TELL_HOOK_OWNER, TELL_HOOK_OWNER_AND_ORCHESTRATORS, TELL_HOOK_REFUSAL,
-    TELL_HOOK_REFUSED,
+    GUARD_WRITE_UNKNOWN_ARG, STOP_HOOK_HELD, STOP_HOOK_UNCOMMITTED, TELL_HOOK_MESSAGES,
+    TELL_HOOK_OPERATOR, TELL_HOOK_OPERATOR_AND_MESSAGES, TELL_HOOK_ORCHESTRATORS, TELL_HOOK_OWNER,
+    TELL_HOOK_OWNER_AND_ORCHESTRATORS, TELL_HOOK_REFUSAL, TELL_HOOK_REFUSED,
 };
 use rigger_domain::prompt_surface::{debug_escaped, fill};
-use rigger_domain::telling;
+use rigger_domain::telling::{self, Due, Hearer};
 
 /// A `rigger grep-guard` decision: pass the tool call through untouched, or block it with the
 /// reason shown to the agent (spec 92, criterion 4: the graph-first lookup hook's stated
@@ -707,10 +707,11 @@ fn cmd_hook_stop_failure(args: &[String]) -> Res {
 
 /// `rigger hook tell`: a session's `PreToolUse` hook for every tool, which gives the session, before the
 /// call runs and so by its result, what it is to be told ([`what_is_due`]): an agent of a run what the
-/// operator recorded since its session began (spec 211), an orchestrator what those of the project's
-/// other clones said (spec 216), what agents of runs did (spec 225) and what the owner typed in another
-/// clone (spec 227), in the output [`tell_output`] composes. It tells, and never judges the call: whatever it cannot read is said on
-/// stderr, and the call goes ahead with exit 0.
+/// operator recorded since its session began (spec 211) and what others said since about its piece's files
+/// (spec 225), an orchestrator what those of the project's other clones said (spec 216), what agents of runs
+/// did (spec 225) and what the owner typed in another clone (spec 227), in the output [`tell_output`]
+/// composes. It tells, and never judges the call: whatever it cannot read is said on stderr, and the call
+/// goes ahead with exit 0.
 fn cmd_hook_tell() -> Res {
     let due = what_is_due().unwrap_or_else(|e| {
         eprintln!("rigger hook tell: {e}; the call goes ahead");
@@ -732,7 +733,7 @@ struct Telling {
 /// What the session whose tool call the payload on stdin describes is to be told, recorded as told;
 /// `None` when nothing is. Nothing for a call a helper of the session makes (`agent_id`), whose words
 /// would reach the helper alone. The session is an agent's where its environment names a spawn
-/// ([`rigger::driver::SPAWN_ENV`]), which is told of [`rulings_due`], and otherwise the
+/// ([`rigger::driver::SPAWN_ENV`]), which is told of [`due_at_work`], and otherwise the
 /// orchestrator's own, which is given each message this clone was not given
 /// ([`untold_messages_in_time`]), unless it runs inside a run all the same
 /// ([`relaunch::inside_a_run`]).
@@ -745,11 +746,17 @@ fn what_is_due() -> Result<Option<Telling>, Box<dyn std::error::Error>> {
     }
     let spawn = std::env::var(rigger::driver::SPAWN_ENV).unwrap_or_default();
     if !spawn.is_empty() {
-        let due = rulings_due(&spawn)?;
+        let due = due_at_work(&spawn)?.unwrap_or_default();
+        let messages = due.iter().filter(|due| due.is_a_message()).count();
+        let said = [
+            TELL_HOOK_OPERATOR,
+            TELL_HOOK_MESSAGES,
+            TELL_HOOK_OPERATOR_AND_MESSAGES,
+        ];
         return Ok((!due.is_empty()).then(|| Telling {
             words: telling::words(&due),
+            said: whose(messages, due.len(), said),
             ids: due.into_iter().map(|due| due.id).collect(),
-            said: TELL_HOOK_OPERATOR,
         }));
     }
     if relaunch::inside_a_run() {
@@ -757,46 +764,62 @@ fn what_is_due() -> Result<Option<Telling>, Box<dyn std::error::Error>> {
     }
     let untold = untold_messages_in_time()?;
     let owners = untold.iter().filter(|m| m.is_the_owners()).count();
+    let said = [
+        TELL_HOOK_ORCHESTRATORS,
+        TELL_HOOK_OWNER,
+        TELL_HOOK_OWNER_AND_ORCHESTRATORS,
+    ];
     Ok((!untold.is_empty()).then(|| Telling {
         words: rigger::messages::words(&untold),
-        said: match owners {
-            0 => TELL_HOOK_ORCHESTRATORS,
-            all if all == untold.len() => TELL_HOOK_OWNER,
-            _ => TELL_HOOK_OWNER_AND_ORCHESTRATORS,
-        },
+        said: whose(owners, untold.len(), said),
         ids: untold.into_iter().map(|message| message.id).collect(),
     }))
 }
 
-/// What the session at work of `spawn` is to be told of what the operator recorded, recorded as told
-/// ([`rigger::run_store::tell`]), so a file whose record moved, which could not keep that, is refused
-/// ([`IfMoved::Refuse`]). Nothing in a run started from no spec, and for a
-/// spawn with no session at work ([`rigger::progress_store::at_work`]).
+/// Which of three texts says whose `of` records are, `some` of them of one kind: the first where none is of
+/// it, the second where each is, and the third otherwise.
+fn whose(some: usize, of: usize, [none, each, both]: [&'static str; 3]) -> &'static str {
+    match some {
+        0 => none,
+        some if some == of => each,
+        _ => both,
+    }
+}
+
+/// What the session at work of `spawn` is to be told, recorded as told ([`rigger::run_store::tell`]), so a
+/// file whose record moved, which could not keep that, is refused ([`IfMoved::Refuse`]): what the operator
+/// recorded for its run's spec, and each message about a file its piece names
+/// ([`runscope::live::heard_by`]). `None` for a spawn with no session at work
+/// ([`rigger::progress_store::at_work`]). `rigger hook tell` tells it and `rigger say --read` prints it, so
+/// what either gave the other does not.
+///
+/// The run is read once, its start with what says each piece's files, so a call with nothing to be told
+/// costs one read of it, small beside the run.
 ///
 /// It folds the entry it appends into no graph: a fold waits on another writer of the graph for longer
 /// than the host waits for this hook, and once the entry is on the log no later call has the words. In
 /// a project set up, the next record of the run a writer folds takes the entry with it
 /// ([`Projector::catch_up`](rigger::contextgraph::sqlite::Projector::catch_up)).
-fn rulings_due(spawn: &str) -> Result<Vec<telling::Due>, Box<dyn std::error::Error>> {
+pub(super) fn due_at_work(spawn: &str) -> Result<Option<Vec<Due>>, Box<dyn std::error::Error>> {
     let (loc, selection) = require_store_dir(IfMoved::Refuse)?;
     over_the_run_store_at(&loc, &selection, |store| {
-        let started = runscope::read::read_current_run_typed(
-            store,
-            conductor::STREAM,
-            &[runscope::TYPE_RUN_STARTED],
-        )?;
-        let spec = runscope::current_run_spec_path(&started);
-        if spec.is_empty() {
-            return Ok(Vec::new());
-        }
-        let run_id = runscope::current_run_id(&started).unwrap_or_default();
+        let types = &runscope::live::PIECE_TYPES;
+        let run = runscope::read::read_current_run_typed(store, conductor::STREAM, types)?;
+        let run_id = runscope::current_run_id(&run).unwrap_or_default();
         let prog_backend = Store::open(&loc.file("progress.db"))?;
         let prog_store = Namespaced::new(&prog_backend, &loc.identity()?);
         let Some(at) = rigger::progress_store::at_work(&prog_store, &run_id, spawn)? else {
-            return Ok(Vec::new());
+            return Ok(None);
         };
-        let root = PathBuf::from(loc.repo_root());
-        Ok(rigger::run_store::tell(store, spawn, &at, &spec, &root)?)
+        let hearer = Hearer {
+            spawn,
+            run: &run_id,
+            at: &at,
+            spec: &runscope::current_run_spec_path(&run),
+            root: &PathBuf::from(loc.repo_root()),
+            listens: runscope::live::heard_by(&run, spawn),
+        };
+        Ok(Some(rigger::run_store::tell(store, &hearer)?))
     })
 }
 

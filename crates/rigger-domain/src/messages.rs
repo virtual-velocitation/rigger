@@ -12,7 +12,8 @@
 //! sends one too (spec 225), which says its run, its role and the piece it works on ([`Agent`]), its summary
 //! included, and is no orchestrator's: it neither asks nor answers. This module holds who has recorded, by name ([`note`]), the event that sends a message ([`sent`]), its reading back
 //! ([`message`]), the one rule of which clones it is given to ([`Message::is_for`]), the words it is told
-//! in ([`line`], [`view`] and [`words`], which tells the owner's apart from what peers say) and the emit
+//! in ([`line`], [`view`] and [`words`], which tells the owner's apart from what peers say, and [`whole`] for
+//! an agent at work, which [`crate::telling`] picks them for) and the emit
 //! guard's refusal of one, and of a choice to listen ([`refuse_emit`]). Nothing here reads whom its words
 //! name. It is pure and reads no clock: the store crate's `message_store` appends a message and keeps
 //! what each clone was given.
@@ -32,8 +33,8 @@ use crate::obligations::{is_obligation, Owed};
 use crate::prompt_surface::{
     debug_escaped, fill, ASK_CLOSES, ASK_OWNER, ASK_REASON, LISTENING_REFUSED_EMIT, MESSAGES,
     MESSAGE_ABOUT, MESSAGE_AGENTS, MESSAGE_AGENTS_PIECE, MESSAGE_ANSWERS, MESSAGE_ASKS,
-    MESSAGE_FROM_AGENT, MESSAGE_FROM_RIGGER, MESSAGE_LINE, MESSAGE_MEETS, MESSAGE_OWNERS,
-    MESSAGE_REFUSED_EMIT, MESSAGE_ROW, OWNERS_WORDS, OWNERS_WORD_ROW,
+    MESSAGE_ASKS_OTHERS, MESSAGE_FROM_AGENT, MESSAGE_FROM_RIGGER, MESSAGE_LINE, MESSAGE_MEETS,
+    MESSAGE_OWNERS, MESSAGE_REFUSED_EMIT, MESSAGE_ROW, OWNERS_WORDS, OWNERS_WORD_ROW,
 };
 use crate::questions::{payload, stamp, stamped_by};
 use crate::reply::one_line;
@@ -550,10 +551,22 @@ fn opening(act: &Act, about: &BTreeSet<Label>, (clone, host): (&str, &str)) -> S
 /// ([`MESSAGE_ASKS`]), what it opens with ([`opening`]), and its words. Its sender's name, the clone's path and
 /// the words are each as [`one_line`] clips them, so none lays out a line that reads as another's.
 pub fn line(message: &Message) -> String {
+    let asks = fill(MESSAGE_ASKS, &[("closes", &closes(&message.id))]);
+    told(message, &asks, &one_line(&message.text))
+}
+
+/// `message` as an agent of a run is told it (spec 225): as [`line`] tells it, but its words whole, their line
+/// breaks kept, and an ask as one it does not answer ([`MESSAGE_ASKS_OTHERS`]).
+pub fn whole(message: &Message) -> String {
+    told(message, MESSAGE_ASKS_OTHERS, &message.text)
+}
+
+/// `message` on [`MESSAGE_LINE`], `asks` ahead of its words where it asks and `text` what is told of them.
+fn told(message: &Message, asks: &str, text: &str) -> String {
     let (clone, host) = (&*one_line(&message.clone.0), &*message.clone.1);
     let asks = match message.act {
-        Act::Asks => fill(MESSAGE_ASKS, &[("closes", &closes(&message.id))]),
-        Act::Tells | Act::Answers(_) | Act::Meets(_) | Act::Passes(_) => String::new(),
+        Act::Asks => asks,
+        Act::Tells | Act::Answers(_) | Act::Meets(_) | Act::Passes(_) => "",
     };
     let opens = opening(&message.act, &message.about, (clone, host));
     let sender = match &message.agent {
@@ -566,7 +579,7 @@ pub fn line(message: &Message) -> String {
         ("clone", clone),
         ("host", host),
         ("at", &utc(message.at)),
-        ("text", &(asks + &opens + &one_line(&message.text))),
+        ("text", &format!("{asks}{opens}{text}")),
     ];
     fill(MESSAGE_LINE, &slots)
 }
@@ -628,7 +641,8 @@ pub trait Talk {
     fn pass_on(&self, at: Option<&ClockTime>) -> Result<Value, String>;
     /// Do what `asked` asks, as `rigger listen --json` answers it.
     fn listen(&self, asked: Asked) -> Result<Value, String>;
-    /// The [`words`] of the messages this clone was not given yet, given from now on; empty for none.
+    /// The [`words`] of the messages this clone was not given yet, given from now on, or in an agent's session
+    /// what that agent was not told yet ([`crate::telling::words`]); empty for none.
     fn untold(&self) -> Result<String, String>;
 }
 
@@ -899,6 +913,29 @@ mod tests {
         }
     }
 
+    /// AS AN AGENT IS TOLD IT (spec 225): a message's words are whole and unchanged however long and on however
+    /// many lines, after who sent it and what it opens with, on the one line its sender's name cannot break; an
+    /// ask says that the agent does not answer it, and an answer which ask it answers.
+    #[test]
+    fn an_agent_is_told_a_messages_words_whole_and_an_ask_as_none_of_its_own() {
+        let text = format!(" a\n\n  b {} ", "x".repeat(481));
+        let answers = Act::Answers("m-1".to_string());
+        for (act, opens) in [
+            (Act::Tells, "about tag:b | "),
+            (
+                Act::Asks,
+                "asks the orchestrators, not you | about tag:b | ",
+            ),
+            (answers, "answers m-1 | about tag:b | "),
+        ] {
+            let mut said = message(&said_to(act, None, &["tag:b"], &text)).unwrap();
+            said.orchestrator = "engine\n- b".to_string();
+            let sent = "from engine - b (/work/a on host), 1970-01-01T00:00:00Z";
+            let told = format!("message {} | {sent} | {opens}{text}", said.id);
+            assert_eq!(whole(&said), told, "{opens}");
+        }
+    }
+
     /// WHOSE NAME IT IS (spec 223): a clone goes by the name on the newest run start or record its
     /// orchestrator made, whatever name the run's driver and agents record under since; one no such
     /// record names goes by the first there is; and a record of no clone names nobody.
@@ -1034,8 +1071,9 @@ mod tests {
             let shown = format!("from {from} (/work/a on host) | {opens}one\ntwo");
             assert_eq!(summary, shown, "{case}");
             let sent = format!("from {from} (/work/a on host), 1970-01-01T00:00:00Z");
-            let told = format!("message {} | {sent} | {opens}one two", read.id);
-            assert_eq!(line(&read), told, "{case}");
+            let told = |text: &str| format!("message {} | {sent} | {opens}{text}", read.id);
+            assert_eq!(line(&read), told("one two"), "{case}");
+            assert_eq!(super::whole(&read), told("one\ntwo"), "{case}");
             let viewed = json!({"run": "r-1", "role": role, "piece": agent.piece});
             assert_eq!(view(&read)["agent"], viewed, "{case}");
         }

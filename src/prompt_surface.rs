@@ -96,14 +96,23 @@ pub const TELL_HOOK_REFUSAL: &str = "This call was not run, only because the wor
 
 /// FRAMING: what `rigger hook tell` adds beside a [`TELL_HOOK_REFUSAL`], since the session is shown one
 /// refusal of a call and another hook's may be it: whose words they are in `{said}`
-/// ([`TELL_HOOK_OPERATOR`], [`TELL_HOOK_ORCHESTRATORS`], [`TELL_HOOK_OWNER`] or
-/// [`TELL_HOOK_OWNER_AND_ORCHESTRATORS`]), the ids of the records it tells in `{ids}`
-/// and how to read each.
+/// ([`TELL_HOOK_OPERATOR`], [`TELL_HOOK_MESSAGES`] or [`TELL_HOOK_OPERATOR_AND_MESSAGES`] in a run's
+/// session, and [`TELL_HOOK_ORCHESTRATORS`], [`TELL_HOOK_OWNER`] or
+/// [`TELL_HOOK_OWNER_AND_ORCHESTRATORS`] in an orchestrator's own), the ids of the records it tells in
+/// `{ids}` and how to read each.
 pub const TELL_HOOK_REFUSED: &str = "rigger refused this call to give you what {said}: {ids}. If the refusal you see does not hold it, read each \
      id with the rigger_graph tool's `show`. Then make the call again.";
 
-/// FRAMING: the `{said}` of [`TELL_HOOK_REFUSED`] in a run's session.
+/// FRAMING: the `{said}` of [`TELL_HOOK_REFUSED`] in a run's session told what the operator recorded alone.
 pub const TELL_HOOK_OPERATOR: &str = "the operator has recorded since your session began";
+
+/// FRAMING: the `{said}` of [`TELL_HOOK_REFUSED`] in a run's session given messages alone (spec 225).
+pub const TELL_HOOK_MESSAGES: &str =
+    "others have said since your session began about files your piece names";
+
+/// FRAMING: the `{said}` of [`TELL_HOOK_REFUSED`] in a run's session told both.
+pub const TELL_HOOK_OPERATOR_AND_MESSAGES: &str =
+    "the operator has recorded, and others have said about files your piece names, since your session began";
 
 /// FRAMING: the `{said}` of [`TELL_HOOK_REFUSED`] in an orchestrator's own session (spec 216), where none
 /// of the messages is the owner's word.
@@ -203,6 +212,8 @@ pub fn prompt_groups() -> &'static [Group] {
             TELL_HOOK_REFUSAL,
             TELL_HOOK_REFUSED,
             TELL_HOOK_OPERATOR,
+            TELL_HOOK_MESSAGES,
+            TELL_HOOK_OPERATOR_AND_MESSAGES,
             TELL_HOOK_ORCHESTRATORS,
             TELL_HOOK_OWNER,
             TELL_HOOK_OWNER_AND_ORCHESTRATORS,

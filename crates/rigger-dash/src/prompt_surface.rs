@@ -106,6 +106,11 @@ pub const SPAWN_BOUND_RIGGER_SAY: &str =
 /// CONTRACT: the spawn-bound surface's description of `rigger_say`'s `text` argument.
 pub const SPAWN_BOUND_RIGGER_SAY_TEXT: &str = "the message, whole";
 
+/// CONTRACT: the spawn-bound surface's `rigger_messages` description: what an agent is given, that each is
+/// given once, and which session has to ask.
+pub const SPAWN_BOUND_RIGGER_MESSAGES: &str =
+    "Read what was recorded since your session began that concerns your piece and you were not given yet, and mark it given: each message about a file your piece's criteria name, whole, with who sent it, from an orchestrator, from rigger itself or from another agent of this run or any other; and what the operator recorded for your run's spec. Each is given once. A session whose host runs `rigger hook tell` is given the same before its tool calls and has nothing to ask; any other session asks here. Same as `rigger say --read`.";
+
 /// CONTRACT: the lookup surface's `rigger_say` description: whom a message reaches, that no hook is
 /// needed to send one, what an ask and an answer do, that `owner` passes on the owner's own words, and what
 /// it does in a session of a run.
@@ -145,9 +150,9 @@ pub const LOOKUP_RIGGER_LISTEN_LABEL: &str =
 pub const LOOKUP_RIGGER_LISTEN_STOP: &str = "end the choice of `label` (default false)";
 
 /// CONTRACT: the lookup surface's `rigger_messages` description: whose words it gives, the owner's among
-/// them as his own, that each is given once, and which session has to ask.
+/// them as his own, that each is given once, which session has to ask, and what it gives in a session of a run.
 pub const LOOKUP_RIGGER_MESSAGES: &str =
-    "Read what the orchestrators of this project's other clones, and rigger itself where this one's run meets another's in a file, said to this one that no session of it was given yet, and mark it given: each message is given once, one line each, with who sent it. What the owner typed in a session of another clone, and its orchestrator passed on, comes first, whole and as his own words, with where and when he typed it: act on it as on a line he typed here. A session whose host runs `rigger hook tell` is given the same before its tool calls and has nothing to ask; any other session asks here. Same as `rigger say --read`.";
+    "Read what the orchestrators of this project's other clones, agents of runs, and rigger itself where this one's run meets another's in a file, said to this one that no session of it was given yet, and mark it given: each message is given once, one line each, with who sent it. What the owner typed in a session of another clone, and its orchestrator passed on, comes first, whole and as his own words, with where and when he typed it: act on it as on a line he typed here. A session whose host runs `rigger hook tell` is given the same before its tool calls and has nothing to ask; any other session asks here. In a session a run started for an agent, it gives what that agent was not given yet of what was recorded since its session began: each message about a file its piece's criteria name, whole, and what the operator recorded for its run's spec. Same as `rigger say --read`.";
 
 /// The dash's groups by surface, the spawn-bound and lookup tool lists in turn, each in
 /// the document order of the descriptions `tool_list` advertises on it; a shared const is a group
@@ -173,6 +178,7 @@ pub fn prompt_groups() -> &'static [rigger_domain::prompt_surface::Group] {
             SPAWN_BOUND_RIGGER_SAY,
             RIGGER_SAY_ABOUT,
             SPAWN_BOUND_RIGGER_SAY_TEXT,
+            SPAWN_BOUND_RIGGER_MESSAGES,
         ],
         "mcpserver::tool_list::Lookup" => [
             LOOKUP_RIGGER_PEERS,

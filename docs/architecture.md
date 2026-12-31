@@ -928,6 +928,17 @@ the headless Claude Code host runs, `rigger hook tell` gives it each answer and 
 recorded since it began, once (`telling::due`), and records on the log which session was told which
 (`telling::entry`). `rigger peers` and `rigger prime` leave that entry out: it rules nothing.
 
+What others say about its piece's files comes the same way. The agent told is a `telling::Hearer`: its
+session at work, its run and what it listens to, which `run::live::heard_by` reads off its run's records as
+the files the criteria of its own piece name, and nothing for an agent on no piece. `telling::due` adds each
+message sent since the session began with a label that meets one of those files (`labels::Label::meets`),
+whoever sent it and from whichever run, and leaves out what the session, or one it continues, sent itself.
+`telling::words` gives the messages last, whole, under a lead-in of their own (`TELLING_MESSAGES`) that says
+they bind the agent to nothing. `rigger say --read` and the `rigger_messages` tool in the agent's session take
+what is due through the same `run_store::tell`, so whichever of the three gives a record, the others do not. An
+agent of a run started from no spec is told of no ruling and given its messages all the same: `AskedDriver`
+marks where its session began too.
+
 What the orchestrators of a project's clones say to each other goes the same way. `rigger say`
 appends a `DecisionMade` in the group `messages`, naming every clone that had recorded by then
 (`messages::sent`), and `messages::Message::is_for` alone decides which clones it is given to. One
@@ -950,8 +961,9 @@ spawn is bound to. `messages::Agent` is that sender: its run and spawn, which th
 record of an agent's does, and the piece it works on, which `run::live::piece_of` reads off its run's
 records, none for a planner or a review of the plan. The summary opens with the role, the run and the piece
 ahead of the clone. `Message::is_for` gives it to its own run's clone as to any other it was sent to: every
-one that had recorded, or with labels each that listened. `say::sender` alone decides who sends from a
-session, and refuses one that is a gate's, or that was handed a clone and no run, as a spec critic's is. An
+one that had recorded, or with labels each that listened. `say::whose_session` alone decides who sends from a
+session and who is given what is said there, and refuses one that is a gate's, or that was handed a clone and
+no run, as a spec critic's is. An
 agent's `--ask`, `--answers` and `--owner` are refused, since an agent raises a question.
 
 The owner's word is a message too (`--owner`), one that passes on a line he typed in a session of its
@@ -988,11 +1000,11 @@ The same hook in an orchestrator's own session, or, under a host that runs no ho
 `rigger say --read` or the `rigger_messages` tool of `rigger mcp`, takes what the clone was not given
 yet (`message_store::take`), and `rigger watch` prints each as it arrives. `rigger_say` and
 `rigger_listen` are the tools of the other two acts; the server asks all three of `messages::Talk`,
-whose one implementation runs the commands' own code. The server bound to a spawn has `rigger_say` alone
-of the three, and sends as that spawn. Each look reads the group from the last message it read
+whose one implementation runs the commands' own code. The server bound to a spawn has `rigger_say` and
+`rigger_messages` of the three: it sends as that spawn, and gives what that agent is still to be told. Each look reads the group from the last message it read
 (`EventStore::read_group`), never the log; where that message no longer stands at its place, the
 record was put back to an earlier copy and the group is read from its start. What a clone was given
-is kept in its own `progress.db`, by the messages' ids, so no record says who heard a message, and a
+is kept in its own `progress.db`, by the messages' ids, so no record says which clone heard a message, and a
 clone that changes its record or whose record is put back is given none twice.
 
 ### 5.7 Grounding: structural, and pulled rather than pushed

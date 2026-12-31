@@ -356,7 +356,9 @@ the files its pieces at work name and each label it\n                           
 chose (`rigger listen`). A\n                              \
 session of a clone it is for, set up by `rigger setup`,\n                              \
 is given it once, at its next tool call, and a running\n                              \
-`rigger watch` there prints it. Prints the message's id,\n                              \
+`rigger watch` there prints it. An agent at work whose\n                              \
+piece's criteria name a file it is about is given it so\n                              \
+too, in any run. Prints the message's id,\n                              \
 with --json as an object. An agent of a run is refused\n                              \
 --ask, --answers and --owner: it raises a question.\n                              \
 With --ask it asks: `rigger owed` lists it in every clone\n                              \
@@ -378,7 +380,11 @@ of this clone was given yet, the owner's word first,\n                          
 whole and as his own, and mark it given: how a\n                              \
 session whose host runs no `rigger hook tell` gets it,\n                              \
 as by the `rigger_messages` tool of `rigger mcp`.\n                              \
---json prints each message whole\n  \
+--json prints each message whole. In the session of an\n                              \
+agent at work, print instead what that agent was not\n                              \
+given yet: each message about its piece's files, whole,\n                              \
+and what the operator recorded for its run's spec, all\n                              \
+since its session began\n  \
 rigger listen [--json] [<label>]\n                              \
 have this clone listen to <label>, as `rigger say` takes\n                              \
 one, from now on, in every session: it is given each\n                              \
@@ -667,6 +673,8 @@ mod prompt_surface_registry {
         ("STOP_HOOK_HELD", "FRAMING"),
         ("STOP_HOOK_UNCOMMITTED", "FRAMING"),
         ("TELL_HOOK_OPERATOR", "FRAMING"),
+        ("TELL_HOOK_MESSAGES", "FRAMING"),
+        ("TELL_HOOK_OPERATOR_AND_MESSAGES", "FRAMING"),
         ("TELL_HOOK_ORCHESTRATORS", "FRAMING"),
         ("TELL_HOOK_OWNER", "FRAMING"),
         ("TELL_HOOK_OWNER_AND_ORCHESTRATORS", "FRAMING"),

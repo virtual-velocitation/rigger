@@ -156,9 +156,11 @@ runs each once.
   container. A target outside every root is denied with a reason naming the first root.
 - `PreToolUse` on every tool runs `rigger hook tell` with a 60-second timeout: it gives the
   session what the operator recorded about the run's spec since it began, each once: an answer to
-  a question about it, and a decision that governs it. Where a session began is the run log's
-  revision its launch was told the questions up to, which the launch's open `SpawnLaunched`
-  records. What was told is itself a `DecisionMade` of the spawn, `told-<session>-<position>`,
+  a question about it, and a decision that governs it. With them comes each message sent since it
+  began about a file the criteria of the agent's piece name, whoever sent it and from whichever run,
+  but for its own. Where a session began is the run log's
+  revision its launch was told the questions up to, or in a run of no spec that of the newest
+  decision then, which the launch's open `SpawnLaunched` records. What was told is itself a `DecisionMade` of the spawn, `told-<session>-<position>`,
   naming the session and each record, appended before the words are handed over; the hook waits on
   no graph, which takes the entry in with the next record of the run that is folded. The words are
   added beside the call (`additionalContext`); past the 10,000 characters the host shows whole,

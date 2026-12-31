@@ -1228,7 +1228,8 @@ fn parse_mcp_spawn_flag(args: &[String]) -> Result<Option<String>, Box<dyn std::
 /// (`rigger_peers`/`rigger_ground`/`rigger_graph`) and what orchestrators talk by
 /// (`rigger_say`/`rigger_listen`/`rigger_messages`, [`talk::ThisSession`]). With `--spawn <id>` (spec 104, THE SPAWN MCP SERVER,
 /// criterion 3), the launched agent's own spawn-bound surface instead - every write it
-/// serves (`rigger_emit`, `rigger_progress`, `rigger_say`) attributed to `id` BY CONSTRUCTION, over the
+/// serves (`rigger_emit`, `rigger_progress`, `rigger_say`, and what `rigger_messages` records it gave)
+/// attributed to `id` BY CONSTRUCTION, over the
 /// SAME progress-store + scratch-root resolution `cmd_progress` already uses, never a second
 /// parallel one.
 pub(crate) fn cmd_mcp(args: &[String]) -> Res {

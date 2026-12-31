@@ -11,7 +11,6 @@
 //! the `RunStarted`/`RunStart` shapes); this module only ever appends what `run` already
 //! knows how to serialize.
 
-use std::path::Path;
 use std::time::SystemTime;
 
 use rigger_domain::agent::{
@@ -20,10 +19,9 @@ use rigger_domain::agent::{
 };
 use rigger_domain::hold_probe::is_for_answers;
 use rigger_domain::ledger::{holds, item_of, project, Hold, RunState};
-use rigger_domain::progress::AtWork;
 use rigger_domain::run::live::run_of_each;
 use rigger_domain::run::stamp::{made_by_rigger, marked_as};
-use rigger_domain::telling::{self, Due};
+use rigger_domain::telling::{self, Due, Hearer};
 use rigger_process::host::clone_is_gone;
 
 use crate::contextgraph::TYPE_DECISION_MADE;
@@ -699,36 +697,31 @@ pub(crate) fn append_at_head(
     }
 }
 
-/// TELL THE SESSION AT WORK `at`, of `spawn`, what the operator recorded since it began (spec 211), in
-/// the run started from the spec at `spec`, a path in the project at `root`: answers what it is to
+/// TELL THE AGENT AT WORK `hearer` what the operator recorded since its session began (spec 211) and each
+/// message sent since about what it listens to (spec 225): answers what it is to
 /// be told now ([`telling::due`]), having recorded that it was ([`telling::entry`]). Both are
 /// decided in one compare-and-append ([`append_at_head`]), so of calls made at once one tells a
 /// record.
 ///
 /// It is asked before every tool call of every session, and nearly every time nothing is due, so it
-/// first decides over the decisions recorded since the session began alone, with the records that
-/// concern a question only while one of them is an answer still to be told, and reads the run only
+/// first decides over the decisions recorded since the session began alone, a message being one, with the
+/// records that concern a question only while one of them is an answer still to be told, and reads the run only
 /// once something is due.
-pub fn tell(
-    store: &dyn EventStore,
-    spawn: &str,
-    at: &AtWork,
-    spec: &str,
-    root: &Path,
-) -> Result<Vec<Due>, Error> {
+pub fn tell(store: &dyn EventStore, hearer: &Hearer) -> Result<Vec<Due>, Error> {
+    let at = hearer.at;
     let decisions = TypeSelection::Only(&[TYPE_DECISION_MADE]);
     let mut since = store.read_stream_typed(STREAM, at.began_at, decisions)?;
-    if telling::holds_an_untold_answer(&since, at) {
+    if telling::holds_an_untold_answer(&since, hearer) {
         since = merged_by_position(store.read_question_records(STREAM)?, since);
     }
-    let mut due = telling::due(&since, at, spec, root);
+    let mut due = telling::due(&since, hearer);
     if due.is_empty() {
         return Ok(due);
     }
     let landed = TypeSelection::Except(&PERCEPTION_TYPES);
     append_at_head(store, landed, "what a session at work was told", |read| {
-        due = telling::due(read, at, spec, root);
-        Ok(telling::entry(&due, spawn, at))
+        due = telling::due(read, hearer);
+        Ok(telling::entry(&due, hearer.spawn, at))
     })?;
     Ok(due)
 }
@@ -827,8 +820,12 @@ mod tests {
         ReadCountingStore,
     };
     use rigger_domain::agent::API_UNSTABLE;
+    use rigger_domain::labels::{Kind, Label};
+    use rigger_domain::messages::{sent, Named, Saying};
+    use rigger_domain::progress::AtWork;
     use rigger_domain::retention::PERCEPTION_TYPES;
     use rigger_domain::run::stamp::Stamp;
+    use std::path::Path;
     use std::time::{Duration, UNIX_EPOCH};
 
     const LOGIN: &str = "run claude auth login";
@@ -1441,22 +1438,42 @@ mod tests {
         AtWork {
             session: "s".to_string(),
             sessions: vec!["s".to_string()],
+            spawns: vec!["u/implementer#0".to_string()],
             launched_at: revision,
             began_at: revision,
         }
     }
 
-    /// The ids [`tell`] tells the session `at` from `store`, for a run on `specs/run.md`.
+    /// The ids [`tell`] tells the session `at` from `store`, in a run on `specs/run.md` whose piece names
+    /// `a.rs`.
     fn told(store: &dyn EventStore, at: &AtWork) -> Vec<String> {
-        let due = tell(
-            store,
-            "u/implementer#0",
+        told_on("specs/run.md", store, at)
+    }
+
+    /// [`told`], in a run on `spec`, or on none where that is empty.
+    fn told_on(spec: &str, store: &dyn EventStore, at: &AtWork) -> Vec<String> {
+        let hearer = Hearer {
+            spawn: "u/implementer#0",
+            run: "r",
             at,
-            "specs/run.md",
-            Path::new("/p"),
-        )
-        .unwrap();
+            spec,
+            root: Path::new("/p"),
+            listens: ["file:a.rs".parse().unwrap()].into(),
+        };
+        let due = tell(store, &hearer).unwrap();
         due.into_iter().map(|due| due.id).collect()
+    }
+
+    /// An orchestrator's message about `file`, and its id.
+    fn message_about(file: &str) -> (String, Event) {
+        let saying = Saying {
+            text: "hi".to_string(),
+            about: [Label::new(Kind::File, file)].into(),
+            ..Saying::default()
+        };
+        let by = Stamp::of_clone("/work/b", "host", None);
+        let (id, event) = sent(&saying, &by, None, None, &Named::new(), &[].into());
+        (id, by.mark(event))
     }
 
     /// The `DecisionMade` of `payload`.
@@ -1471,7 +1488,8 @@ mod tests {
 
     /// A CALL WITH NOTHING DUE READS LITTLE AND RECORDS NOTHING (spec 211): the decisions since the
     /// session began, none older, with the questions' records only beside an answer it was not told,
-    /// here one about another spec, and never the run.
+    /// here one about another spec, and in a run of no spec not then, and never the run; a message about another
+    /// file, never told, costs no more than any decision (spec 225).
     #[test]
     fn a_session_with_nothing_due_reads_the_decisions_since_it_began_alone() {
         let decisions = |materialized| CountedRead::Typed {
@@ -1485,19 +1503,21 @@ mod tests {
             stream: STREAM.to_string(),
             materialized: 2,
         };
-        // (the decision recorded since the session began, the reads of one call)
+        const RUNS: &str = "specs/run.md";
+        let answer = || Some(decision(answering("a", "q", "wait")));
+        // (the spec of the run, the decision recorded since the session began, the reads of one call)
         let rows = [
-            (None, vec![decisions(1)]),
+            (RUNS, None, vec![decisions(1)]),
             (
+                RUNS,
                 Some(decision(serde_json::json!({"id": "d"}))),
                 vec![decisions(2)],
             ),
-            (
-                Some(decision(answering("a", "q", "wait"))),
-                vec![decisions(2), questions],
-            ),
+            (RUNS, Some(message_about("b.rs").1), vec![decisions(2)]),
+            (RUNS, answer(), vec![decisions(2), questions]),
+            ("", answer(), vec![decisions(2)]),
         ];
-        for (since, reads) in rows {
+        for (spec, since, reads) in rows {
             let asked = decision(asking_about("q", "specs/other.md"));
             let inner = run_holding(vec![asked, ruling("d-old")]);
             if let Some(since) = &since {
@@ -1505,15 +1525,16 @@ mod tests {
             }
             let before = stream(&inner);
             let store = ReadCountingStore::new(&inner);
-            assert!(told(&store, &working_since(2)).is_empty(), "{since:?}");
-            assert_eq!(store.reads(), reads, "{since:?}");
+            let due = told_on(spec, &store, &working_since(2));
+            assert_eq!(due, Vec::<String>::new(), "{spec} {since:?}");
+            assert_eq!(store.reads(), reads, "{spec} {since:?}");
             assert_eq!(stream(&inner), before, "{since:?}");
         }
     }
 
-    /// WHAT LANDS BETWEEN A CALL'S READ AND ITS ENTRY IS DECIDED AGAIN: a second ruling is told with
-    /// the first, in one entry, and the entry of a concurrent call of the session leaves nothing
-    /// to tell and no second entry.
+    /// WHAT LANDS BETWEEN A CALL'S READ AND ITS ENTRY IS DECIDED AGAIN: a second ruling, or a message about
+    /// its file, is told with the first, in one entry, one about another file is not, and the entry of a
+    /// concurrent call of the session leaves nothing to tell and no second entry.
     #[test]
     fn a_record_landing_behind_a_calls_read_is_told_once() {
         let at = working_since(0);
@@ -1521,8 +1542,11 @@ mod tests {
         assert_eq!(told(&of_a_twin, &at), ["d-1"]);
         let twin = stream(&of_a_twin).pop().unwrap();
         // (what lands behind the read of the run, what the call tells, the entries then recorded)
+        let (id, message) = message_about("a.rs");
         let rows = [
             (ruling("d-2"), vec!["d-1", "d-2"], 1),
+            (message, vec!["d-1", &*id], 1),
+            (message_about("b.rs").1, vec!["d-1"], 1),
             (twin, vec![], 1),
             (ev("RunNote", "{}"), vec!["d-1"], 1),
         ];

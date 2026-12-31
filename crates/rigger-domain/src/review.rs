@@ -337,7 +337,7 @@ pub const EDITING_TOOLS: [(&str, &str); 4] = [
 /// every allow source): every tool that builds, records or edits - the shell, the fan-out tools,
 /// the search tool the critic reads through the graph instead, every editing tool, and the
 /// recording tools of the spawn's own rigger server.
-pub const CRITIC_DENIED_TOOLS: [&str; 12] = [
+pub const CRITIC_DENIED_TOOLS: [&str; 13] = [
     "Bash",
     "Agent",
     "Task",
@@ -350,6 +350,7 @@ pub const CRITIC_DENIED_TOOLS: [&str; 12] = [
     SPAWN_BOUND_TOOLS[1],
     SPAWN_BOUND_TOOLS[2],
     SPAWN_BOUND_TOOLS[3],
+    SPAWN_BOUND_TOOLS[4],
 ];
 
 /// The `by` a critique finding's graph copy carries.

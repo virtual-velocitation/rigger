@@ -2,11 +2,12 @@
 //! something, all of them or those whose clone listens to what it is about (spec 223), asks them or
 //! answers what one asked (spec 222), passes on a line the owner typed in its session as his word (spec
 //! 227, [`pass_on`]), and reads what they told it. Inside a run it posts what the agent at work there has to
-//! say (spec 225, [`sender`]). What is here is a clone's side of it: which record
-//! it reads and which progress store keeps what it was given. A session of a host that runs `rigger
-//! hook tell` is given the messages by it ([`untold_messages_in_time`]), one of any other host by
+//! say, and reads what that agent is to be told (spec 225, [`whose_session`]). What is here is a clone's side
+//! of it: which record it reads and which progress store keeps what it was given. A session of a host that runs
+//! `rigger hook tell` is given the messages by it ([`untold_messages_in_time`]), one of any other host by
 //! `rigger say --read` or the `rigger_messages` tool ([`read`]), and all take them through
-//! [`untold_messages`]; a running `rigger watch` prints them through its [`Bell`].
+//! [`untold_messages`], an agent's through [`guard::due_at_work`]; a running `rigger watch` prints the clone's
+//! through its [`Bell`].
 
 use super::talk::{Did, Done};
 use super::*;
@@ -15,6 +16,7 @@ use rigger::eventstore::utc;
 use rigger::message_store::{self, Heard, Said};
 use rigger::messages::{self, Act, ClockTime, Message, Saying, TypedLine, TypedLines};
 use rigger_domain::reply::one_line;
+use rigger_domain::telling;
 use serde_json::json;
 use std::collections::BTreeSet;
 use std::sync::mpsc::{sync_channel, RecvTimeoutError};
@@ -137,24 +139,24 @@ fn refuse_blank(text: &str) -> Result<(), String> {
 /// typed in the session it is run in, or the one typed at the time given, as the owner's word ([`pass_on`]);
 /// `rigger say --read` prints what they said to this clone that no session of it was given, as
 /// a session is told it or, with `--json`, as a list of whole messages, and it is given from then on
-/// ([`read`]). In an agent's session the message is the agent's, which neither asks nor answers, and the
-/// last two are refused.
+/// ([`read`]). In an agent's session the message is the agent's, which neither asks nor answers, `--owner` is
+/// refused, and `--read` prints what that agent is to be told and was not.
 pub(crate) fn cmd_say(args: &[String]) -> Res {
     let (did, json) = match asked(args)? {
         Asked::Send { saying, json } => (send(&saying, None)?, json),
         Asked::PassOn { at, json } => (pass_on(at.as_ref(), TypedInSession::of_a_command)?, json),
-        Asked::Read { json } => (read(IfMoved::Say)?, json),
+        Asked::Read { json } => (read(IfMoved::Say, None)?, json),
     };
     did.print(json);
     Ok(())
 }
 
 /// Say `saying`, for the agent of a run whose session this is or else the orchestrator, `bound` the spawn the
-/// server that asks is bound to: the message's id. Refused where neither is there ([`sender`]), where an
+/// server that asks is bound to: the message's id. Refused where neither is there ([`whose_session`]), where an
 /// agent asks or answers, and where it answers what is no ask.
 pub(super) fn send(saying: &Saying, bound: Option<&str>) -> Did {
     refuse_blank(&saying.text).map_err(|why| format!("say: {why}"))?;
-    let agent = sender(bound)?;
+    let agent = whose_session(bound)?;
     if agent.is_some() && matches!(saying.act, Act::Asks | Act::Answers(_)) {
         return Err(AN_AGENT_ASKS_NOTHING.into());
     }
@@ -173,7 +175,9 @@ pub(super) fn pass_on<L: TypedLines>(
     at: Option<&ClockTime>,
     typed_here: impl FnOnce() -> L,
 ) -> Did {
-    refuse_in_a_run(NO_OWNERS_WORD)?;
+    if relaunch::inside_a_run() {
+        return Err(NO_OWNERS_WORD.into());
+    }
     let line = typed_here().typed();
     let line = line.and_then(|lines| messages::chosen(lines, at));
     let line = line.map_err(|why| format!("say: {why}"))?;
@@ -215,9 +219,18 @@ fn no_ask(id: &str) -> String {
     )
 }
 
-/// The messages this clone was not given yet, given from now on ([`untold_messages`]). Refused inside a run.
-pub(super) fn read(if_moved: IfMoved) -> Did {
-    refuse_in_a_run(NONE_GIVEN)?;
+/// What the agent of a run whose session this is, or that of the spawn `bound` names, is to be told and was
+/// not ([`guard::due_at_work`]), or else the messages this clone was not given yet ([`untold_messages`],
+/// `if_moved` its caller's): given from now on. Refused where neither is there ([`whose_session`]), and for an
+/// agent with no session at work.
+pub(super) fn read(if_moved: IfMoved, bound: Option<&str>) -> Did {
+    if let Some(agent) = whose_session(bound).map_err(|_| NONE_GIVEN)? {
+        let due = guard::due_at_work(&agent)?.ok_or(NOT_AT_WORK)?;
+        return Ok(Done {
+            words: telling::words(&due),
+            view: due.iter().map(telling::view).collect(),
+        });
+    }
     let untold = untold_messages(if_moved, || Ok(()))?;
     Ok(Done {
         words: match untold.is_empty() {
@@ -250,23 +263,21 @@ pub(super) const NO_OWNERS_WORD: &str =
     "say: a session of a run passes on no word of the owner's: `rigger say --owner` is for an \
      orchestrator at its terminal";
 
-/// Why a session of a run reads no message.
+/// Why no message is given to a gate, to a session a run started for no agent, or to an agent of no run.
 const NONE_GIVEN: &str =
-    "say: a session of a run is given no message: `rigger say --read` is for an \
-     orchestrator at its terminal";
+    "say: no message is given here: `rigger say --read` gives an orchestrator's at its terminal, and an \
+     agent's in the session a run started for it";
 
-/// Refuse, saying `why`, inside a run ([`relaunch::inside_a_run`]).
-fn refuse_in_a_run(why: &str) -> Res {
-    match relaunch::inside_a_run() {
-        true => Err(why.into()),
-        false => Ok(()),
-    }
-}
+/// Why an agent whose session is not at work, by the record, is given nothing.
+const NOT_AT_WORK: &str =
+    "say: the project's record shows no session of this agent at work, so nothing is given: an agent is \
+     given what is said while its session works";
 
-/// WHO SAYS SOMETHING FROM THIS SESSION: the agent of a run, by its spawn, the one `bound` names or the one
-/// this session was started for, or `None` for the orchestrator at its terminal. Refused for a gate, for a
-/// session a run started for no agent, and for an agent handed no run.
-fn sender(bound: Option<&str>) -> Result<Option<String>, &'static str> {
+/// WHOSE SESSION THIS IS, who says something from it and is given what others say: the agent of a run, by its
+/// spawn, the one `bound` names or the one this session was started for, or `None` for the orchestrator at its
+/// terminal. Refused, as to one who would send, for a gate, for a session a run started for no agent, and for
+/// an agent handed no run.
+fn whose_session(bound: Option<&str>) -> Result<Option<String>, &'static str> {
     let started_for = || std::env::var(rigger::driver::SPAWN_ENV).ok();
     let spawn = bound.map(String::from).or_else(started_for);
     let is_a_gate = std::env::var_os(rigger::gate::STORE_FENCE_ENV).is_some();

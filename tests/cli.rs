@@ -12428,6 +12428,7 @@ rigger::test_cases! {
                 ("RIGGER_SAY", prompt_surface::SPAWN_BOUND_RIGGER_SAY),
                 ("RIGGER_SAY_ABOUT", prompt_surface::RIGGER_SAY_ABOUT),
                 ("RIGGER_SAY_TEXT", prompt_surface::SPAWN_BOUND_RIGGER_SAY_TEXT),
+                ("RIGGER_MESSAGES", prompt_surface::SPAWN_BOUND_RIGGER_MESSAGES),
             ],
         );
     /// The same at the lookup server: given a project, when the operator's session lists the
@@ -18037,7 +18038,7 @@ fn a_live_runs_launch_is_left_alone_beside_it_and_reconciled_by_the_next_start_o
                 started: open.started,
                 ended: None,
                 class: None,
-                revision: None,
+                revision: Some(rigger::eventstore::NO_STREAM),
                 dir: open.dir.clone(),
                 model: "sonnet".to_string(),
                 fallback_model: String::new(),
@@ -18112,7 +18113,7 @@ fn a_live_runs_launch_is_left_alone_beside_it_and_reconciled_by_the_next_start_o
                 started,
                 ended: None,
                 class: None,
-                revision: None,
+                revision: Some(rigger::eventstore::NO_STREAM),
                 dir: open.dir.clone(),
                 model: "sonnet".to_string(),
                 fallback_model: String::new(),
