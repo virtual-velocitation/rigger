@@ -6,7 +6,7 @@
 //! from its own `prompt_groups()`, grouped by surface and in render order within one, so a
 //! surface's groups concatenate to its render; the binary crate's `all_groups()` collects every
 //! crate's list. This module holds the registry types, [`fill`] and [`debug_escaped`], and the
-//! domain's own texts: those a seat of a spec's meeting is started with, the composed system prompt's heading, the
+//! domain's own texts: those a seat of a spec's meeting is started with and given once its turn has ended, the composed system prompt's heading, the
 //! emit guard's obligation refusals, of a malformed `owed` and of a run's spawn writing the
 //! ledger, its refusals of an account of a piece or a run, an open obligation's line with its overdue
 //! mark, the watch's overdue-obligation signal name with its response, the emit guard's refusals of a question, of an answer to one and
@@ -86,13 +86,13 @@ pub const SEAT_FRAMING: &str = "You hold the seat of `{seat}` in a meeting about
      agents who will build, test and review the work talk its text through here, before any run \
      builds it, until no seat has anything to add. ";
 
-/// FRAMING: the seats of the meeting, in order, in `{seats}`; a cold read is not told them.
-pub const SEAT_ROSTER: &str = "The seats, in the order they speak: {seats}. ";
+/// FRAMING: the seats of the meeting, the critic first, in `{seats}`; a cold read is told them once
+/// its turn has ended.
+pub const SEAT_ROSTER: &str = "The seats of the meeting: {seats}. ";
 
 /// CONTRACT: how a seat takes its turn, whether the text delivers what was asked for ahead of what the
 /// seat needs from it (spec 232), and which of its persona's duties do not apply. The binary
-/// records its final message as its turn, and reads one that is exactly `{nothing}` as nothing to add
-/// and any other as a remark.
+/// records its final message as its turn; [`SEAT_FORMS`] follows it.
 pub const SEAT_CONTRACT: &str = "Speak from your seat only. Your first duty is to say whether the \
      text, as it is written, delivers what was asked for, and to name anything asked for that it \
      leaves out or lists under Out. Only then say what you need that the text does \
@@ -103,10 +103,40 @@ pub const SEAT_CONTRACT: &str = "Speak from your seat only. Your first duty is t
      it is pedantic. Give no verdict, no severity and no rewrite of the text: its author writes \
      the sentences.\n\nIn this meeting your persona's other duties do not apply, whatever your \
      persona says: build nothing, write no tests, run no gates, edit nothing, record nothing, and \
-     write no finding lines and no verdict line.\n\nYour final message is your turn: it is kept \
-     as you write it, and every seat and the author read it. When the text delivers what was \
-     asked for and you have nothing to add, it is exactly this and nothing more, which says both: \
-     {nothing}\n\n";
+     write no finding lines and no verdict line.\n\nYour session stays open for the whole \
+     meeting: what the other seats and the author say reaches you here once your turn has ended, \
+     and you answer it here. Your final message of each turn is that turn: it is kept as you \
+     write it, and every seat and the author read it. ";
+
+/// CONTRACT: the three things a turn says, which every message that asks a seat for a turn ends with
+/// (spec 232). The binary reads a turn that is exactly `{nothing}` as nothing of its seat's being
+/// open, one that begins `{author}` as held open for the author and given to no seat, and any other
+/// as a remark, given to every other seat.
+pub const SEAT_FORMS: &str = "A turn is one of three things, told apart by its words alone. \
+     Exactly `{nothing}` and nothing more: the text delivers what was asked for and nothing of \
+     yours is open, which also lets go of anything you had open before. One that begins \
+     `{author}`: what follows waits for the author, holds the text open and is put to no seat. \
+     Anything else is a remark: it holds the text open and every other seat is given it.\n\n";
+
+/// FRAMING: what opens the lines an open session is given once its turn has ended (spec 232): a
+/// [`SEAT_TURN`], a [`SEAT_REQUEST`], a [`SEAT_DECISION`] or a [`QUESTIONS_ASKED_ROW`] in a
+/// [`TOLD_ROW`] each after it.
+pub const SEAT_GIVEN: &str =
+    "What you were not given when you were last asked, in the order it was \
+     recorded:";
+
+/// FRAMING: what asks an open session for its next turn on the text of `{hash}` (spec 232).
+pub const SEAT_NEXT: &str = "Take your next turn on the text {hash}: answer what you were given. ";
+
+/// CONTRACT: the quiet room's question (spec 232), put to a seat whose last word is a remark once no
+/// seat is speaking and none has anything left to be given: it answers `{nothing}`, or `{author}`
+/// with the question said again.
+pub const SEAT_QUIET: &str =
+    "The room is quiet: no seat is speaking, and no seat has anything left to \
+     be given. Your last turn was a remark, and it holds the text open. Does anything in it still \
+     wait for the author? If nothing does, answer exactly `{nothing}`; if something does, answer \
+     `{author}` and say the question again, whole, so the author can answer it from that turn \
+     alone.\n\n";
 
 /// FRAMING: what opens the requests a spec answers that stand (spec 232), a [`SEAT_REQUEST`] for each
 /// after it.
@@ -821,16 +851,20 @@ pub fn prompt_groups() -> &'static [Group] {
             SEAT_FRAMING,
             SEAT_ROSTER,
             SEAT_CONTRACT,
+            SEAT_FORMS,
             SEAT_REQUESTS,
             SEAT_REQUEST,
             SEAT_NO_REQUEST,
             SEAT_RECORD,
+            SEAT_GIVEN,
             SEAT_TURN,
             SEAT_DECISION,
             TOLD_ROW,
             QUESTIONS_ASKED_ROW,
             QUESTIONS_ASKED_STANDS,
             QUESTIONS_ASKED_OPEN,
+            SEAT_NEXT,
+            SEAT_QUIET,
             SEAT_SPEC,
         ],
         "obligations::refuse_emit" => [

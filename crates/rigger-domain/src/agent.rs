@@ -415,6 +415,10 @@ pub fn task_of<const N: usize>(parts: [&str; N]) -> String {
 /// held-run decorator (`HeldDriver`) only when it is handed the run's hold. The blocking cli
 /// driver `rigger canary` probes with and the critique host, which is handed no hold sink, are
 /// that no-hold case, and neither sits behind the decorator.
+///
+/// A host that can keep a session open past its turn holds a conversation with it
+/// ([`AgentDriver::converse`]); one that cannot holds each turn as a spawn of its own, which is the
+/// default.
 pub trait AgentDriver: Send + Sync {
     fn spawn(
         &self,
@@ -423,6 +427,49 @@ pub trait AgentDriver: Send + Sync {
         opts: &SpawnOpts,
         emit: &dyn Fn(&str, Value) -> Result<(), Error>,
     ) -> Result<AgentResult, Error>;
+
+    /// Hold a conversation with the agent (spec 232): start it on `prompt` as
+    /// [`spawn`](Self::spawn) does and keep its session open past that turn, asking `room` what the
+    /// session is given each time a turn of it has ended ([`Room::next`]), until the room ends it
+    /// or the session ends by itself. Each turn's result is recorded as its own spawn's: the first
+    /// as `opts.id`'s, each later one as the id its [`Next::Turn`] names. Returns the last turn's
+    /// result once the session has ended; a session that ends with a turn under way, by itself or
+    /// because its room ended it there, is an error, and that turn has no result.
+    ///
+    /// The default is a host that keeps no session open: it holds the one turn `spawn` holds and
+    /// never asks `room`, so whoever converses starts a new session for the next turn.
+    fn converse(
+        &self,
+        agent: &AgentDef,
+        prompt: &str,
+        opts: &SpawnOpts,
+        room: &dyn Room,
+    ) -> Result<AgentResult, Error> {
+        let _ = room;
+        self.spawn(agent, prompt, opts, &|_, _| Ok(()))
+    }
+}
+
+/// What a session a host keeps open is given ([`Room::next`]).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Next {
+    /// Nothing yet: the session goes on as it is, and the host asks again.
+    Wait,
+    /// A message, which begins the turn whose result the host records as the spawn `id`'s. Given
+    /// to an idle session alone.
+    Turn { id: String, message: String },
+    /// Nothing more: the host ends the session, an idle one as it ends one whose spawn is over,
+    /// and one at work at once, its turn left with no result.
+    End,
+}
+
+/// Whoever converses with a session a host keeps open ([`AgentDriver::converse`]).
+pub trait Room: Sync {
+    /// What the session is given now. A host asks with `working` false once a turn of the session
+    /// has ended, its result recorded, and again while the session is idle; and with `working`
+    /// true while a turn is under way, when a session is given nothing and only [`Next::End`] is
+    /// acted on.
+    fn next(&self, working: bool) -> Next;
 }
 
 /// The sentinel a parking [`AgentDriver`] embeds in its spawn error to signal

@@ -19,8 +19,8 @@ use serde_json::Value;
 
 use crate::agent::{
     classify_failure, launch_interrupted, no_result_error, store_fault, task_of, AgentDriver,
-    AgentFailure, AgentResult, Disposition, Error, SpawnOpts, API_UNSTABLE, SPAWN_BOUND_TOOLS,
-    SPAWN_PROGRESS_TOOL,
+    AgentFailure, AgentResult, Disposition, Error, Next, Room, SpawnOpts, API_UNSTABLE,
+    SPAWN_BOUND_TOOLS, SPAWN_PROGRESS_TOOL,
 };
 use crate::claude_auth::SessionHost;
 use crate::config::AgentDef;
@@ -69,6 +69,11 @@ fn next_wait(
         bound.saturating_sub(silent).max(UNBOUNDED_POLL)
     })
 }
+
+/// How often a session its room keeps open asks the room what it is given ([`Room::next`]), reading
+/// its stream meanwhile: between two turns, so that a session that ends by itself is seen to, and
+/// with a turn under way, so that the room's end reaches it.
+const ROOM_POLL: std::time::Duration = std::time::Duration::from_millis(50);
 
 /// Bounds the joins of the stderr-drain and stdout-reader threads once a session is finished
 /// with - [`Driver::read_stream`]'s ORDINARY exit and THE STOP ([`Driver::stop_session`]) alike -
@@ -187,7 +192,7 @@ impl Default for Driver<'static> {
 }
 
 /// A started launch: the session's tree handle (stdin open, for THE STREAM, criterion 2, to write
-/// the first message on and close after the first `result`), the session id this host minted or
+/// each message on and close after the first `result` or at its room's end), the session id this host minted or
 /// continued for it, and the exact argv it ran with (kept for the caller's own diagnostics/tests;
 /// not re-derivable from the handle).
 pub struct Launch {
@@ -210,7 +215,7 @@ pub struct Launch {
     /// as long as the launch is, so the session can read it whenever it starts.
     pub persona: SystemPromptFile,
     /// The first user message, the task framed with the live-progress instruction (section
-    /// 4.1, [`first_user_message`]): what [`Driver::read_stream`] writes to the session's input
+    /// 4.1, [`user_message`]): the first [`Driver::read_stream`] gives the session's input
     /// on a thread of its own, so a session that never reads it still reaches THE STOP.
     message: String,
 }
@@ -232,23 +237,33 @@ enum Prelaunch {
     Launch(FirstLaunch),
 }
 
-/// The threads [`Driver::read_stream`] works a launch's pipes on: the writer of its first message
-/// ([`write_first_message`]), which holds the session's input until the host closes it
+/// The threads [`Driver::read_stream`] works a launch's pipes on: the writer of its messages
+/// ([`write_messages`]), which holds the session's input until the host closes it
 /// ([`Pipes::close_input`]), the stderr drain, whose tail a no-result ending carries, and the
 /// stdout reader feeding the stream's lines. Every ending joins them once the child is reaped
 /// ([`Driver::join_pipes`]).
 struct Pipes {
-    /// What the writer waits on to close the session's input: dropping it is the close.
-    input_open: Option<std::sync::mpsc::Sender<()>>,
+    /// What the writer takes each message from ([`Pipes::give`]): dropping it closes the session's
+    /// input.
+    input_open: Option<std::sync::mpsc::Sender<String>>,
     input: Option<std::thread::JoinHandle<std::io::Result<()>>>,
     stderr_drain: Option<std::thread::JoinHandle<Vec<u8>>>,
     stdout_reader: std::thread::JoinHandle<()>,
 }
 
 impl Pipes {
+    /// Give the session `message`, one line of its input, written once every message before it is.
+    /// An input already closed takes none.
+    fn give(&self, message: String) {
+        if let Some(input) = &self.input_open {
+            let _ = input.send(message);
+        }
+    }
+
     /// Close the session's input (THE STREAM: "the host closes the input after the first
-    /// `result`"): at once when the first message's write has returned, and the moment it
-    /// returns when it has not. A write a session never reads returns when the child ends.
+    /// `result`", or once its room ends an open session): at once when every message's write has
+    /// returned, and the moment the last returns when it has not. A write a session never reads
+    /// returns when the child ends.
     fn close_input(&mut self) {
         self.input_open = None;
     }
@@ -451,7 +466,7 @@ impl Driver<'_> {
             // The task, framed with the live-progress instruction, is the first user message on
             // the input stream (section 4.1), which [`Driver::read_stream`] writes. Every launch
             // passes through here, so a resume and a relaunch are framed too.
-            message: first_user_message(&framed(task)),
+            message: user_message(&framed(task)),
         })
     }
 
@@ -546,7 +561,8 @@ impl Driver<'_> {
     }
 
     /// THE STREAM (spec 104 criterion 2): read `launch`'s child stdout line by line to
-    /// completion, close the input after the first `result`, and reap the child. Every
+    /// completion, close the input after the first `result` (or, with a `room`, when the room
+    /// ends the session: THE ROOM below), and reap the child. Every
     /// line touches the spawn's liveness marker and is persisted to the raw stream file
     /// (architecture addendum §4.2) before this function looks at its content, so a line
     /// this reader cannot parse is never silently lost - it still lands liveness, the
@@ -595,7 +611,7 @@ impl Driver<'_> {
     /// stderr tail").
     ///
     /// The first message ([`Launch`]) is written on a thread of its own too
-    /// ([`write_first_message`]), started with the readers, so a session that never reads its
+    /// ([`write_messages`]), started with the readers, so a session that never reads its
     /// input, whatever the task's size, still reaches THE STOP below rather than holding this
     /// host in a write. The writer holds the input until the host closes it
     /// ([`Pipes::close_input`]): after the first `result`, before the clean EOF's wait, and first
@@ -644,6 +660,21 @@ impl Driver<'_> {
     /// falls shows and records its own. A spent list ends in an `is_error` `result` behind a
     /// `model_not_found`, which HOLD above answers.
     ///
+    /// THE ROOM (spec 232): with a `room`, a `result` that answers leaves the session's input open
+    /// and the session idle, and each wake, [`ROOM_POLL`] apart, asks the room what it is given
+    /// ([`Room::next`]). A message is written on that input and begins the next turn, whose
+    /// `result` is recorded as the spawn the message names; from then on the stream reads as a
+    /// launch's first turn does, its silence counted from that message, so an idle session is never
+    /// stopped and one silent in a turn is. The room's end closes the input as the first `result`
+    /// closes a spawn's. A session that ends while idle has ended after its turn was recorded: its
+    /// launch closes `completed` then, as it does after the room's end, and no sooner. So has one
+    /// whose stream ends before it printed a line in answer to a message: the launch's result is the
+    /// turn before, and the message's turn has none. One that ends with a turn under way, a line of
+    /// it printed, ends as a launch with no result does, and an `is_error` `result` closes the input
+    /// whatever the room. While a turn is under way the room is asked too, each [`ROOM_POLL`], and
+    /// given nothing: only its end is acted on, which stops the session at once with that turn left
+    /// without a result ([`Driver::end_for_its_room`]).
+    ///
     /// THE RESUME FALLBACK (spec 105 criterion 1): a `--resume` launch awaits its session until
     /// the first `system/init`. Ending while it still awaits one - at the end of the stream,
     /// silent to the stop, on a read error, with or without the refusal's own `result` line -
@@ -668,6 +699,7 @@ impl Driver<'_> {
         launch: Launch,
         opts: &SpawnOpts,
         max_wall_clock: u64,
+        room: Option<&dyn Room>,
     ) -> Result<StreamEnd, Error> {
         // The session the first `system/init` names when it is not the one the launch named: the
         // launch runs as it from that line on (the `system/init` arm below).
@@ -695,19 +727,19 @@ impl Driver<'_> {
         // over a channel this loop drains with a timeout instead of `BufRead::lines`'s
         // own unbounded blocking iterator.
         let (line_rx, stdout_reader) = crate::child_tree::line_channel(stdout);
-        // The first message goes on its own thread as well (see the doc above), which holds the
+        // The messages go on their own thread as well (see the doc above), which holds the
         // session's input until the host closes it.
-        let (input_open, close) = std::sync::mpsc::channel();
-        let message = launch.message;
+        let (input_open, messages) = std::sync::mpsc::channel();
         let input = reaper
             .take_stdin()
-            .map(|stdin| std::thread::spawn(move || write_first_message(stdin, &message, close)));
+            .map(|stdin| std::thread::spawn(move || write_messages(stdin, messages)));
         let mut pipes = Pipes {
             input_open: Some(input_open),
             input,
             stderr_drain,
             stdout_reader,
         };
+        pipes.give(launch.message);
 
         let marker = liveness::marker_path(&self.scratch_root, &opts.run_id, &opts.id);
         let mut stream_file = open_stream_file(
@@ -718,6 +750,15 @@ impl Driver<'_> {
         // Set by the first fall: from then on `id.model` is a fallback, not the launch's own model.
         let mut fell = false;
         let mut result: Option<AgentResult> = None;
+        // THE ROOM's state: the spawn the turn under way is recorded as, the launch's own for its
+        // first, and whether the session is idle between two turns, its last result recorded and
+        // its input still open.
+        let mut turn = opts.id.clone();
+        let mut idle = false;
+        // The result of the turn before the one under way, until the session prints a line in
+        // answer to the message that began this one: a session that never does had ended by itself
+        // after that turn, which is then the launch's result.
+        let mut unheard: Option<AgentResult> = None;
         // FAILURE CLASS's second-priority source (spec 104 criterion 5, Design: "the last
         // `api_retry.error`"): the category of the MOST RECENT `system/api_retry` line THIS
         // launch's own reader has seen so far - `None` until the first one arrives, then
@@ -752,6 +793,24 @@ impl Driver<'_> {
         let mut armed_for = bound;
 
         loop {
+            if idle {
+                match room.map_or(Next::End, |room| room.next(false)) {
+                    Next::Wait => {}
+                    Next::Turn { id: asked, message } => {
+                        pipes.give(user_message(&message));
+                        turn = asked;
+                        unheard = result.take();
+                        idle = false;
+                        last_line = SystemTime::now();
+                        armed_at = std::time::Instant::now();
+                        armed_for = bound;
+                    }
+                    Next::End => {
+                        pipes.close_input();
+                        idle = false;
+                    }
+                }
+            }
             let recv_timeout = if max_wall_clock == 0 {
                 // Unbounded: still wake periodically rather than an infinite wait, so the
                 // loop can re-check the child (the wake-up arm below) - purely a
@@ -761,6 +820,13 @@ impl Driver<'_> {
                 // Landing exactly on the wait and running past it both mean "expire
                 // without blocking".
                 armed_for.saturating_sub(armed_at.elapsed())
+            };
+            // A room is asked sooner: while its session is idle, and while a turn is under way.
+            let asks_its_room = idle || (room.is_some() && result.is_none());
+            let recv_timeout = if asks_its_room {
+                recv_timeout.min(ROOM_POLL)
+            } else {
+                recv_timeout
             };
 
             let received = if recv_timeout.is_zero() {
@@ -778,8 +844,15 @@ impl Driver<'_> {
                 }
                 // The stream's end: the clean EOF, so ended_via_break stays false.
                 Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => break,
+                // An idle session is not a silent one: the wake asks the room again.
+                Err(std::sync::mpsc::RecvTimeoutError::Timeout) if idle => continue,
                 Err(std::sync::mpsc::RecvTimeoutError::Timeout) if result.is_none() => {
-                    if max_wall_clock != 0 {
+                    if room.is_some_and(|room| room.next(true) == Next::End) {
+                        return self.end_for_its_room(reaper, pipes, opts, id);
+                    }
+                    // A wake that only asked the room, ahead of the wait in hand, reads no silence.
+                    let due = room.is_none() || armed_at.elapsed() >= armed_for;
+                    if max_wall_clock != 0 && due {
                         let silent = self.silence(opts, last_line);
                         if silent.is_some_and(|silent| liveness::past_bound(silent, bound)) {
                             // THE STOP (spec 104 criterion 6): genuine SILENCE with no result
@@ -875,6 +948,7 @@ impl Driver<'_> {
                 }
                 Err(e) => return Err(read_agent_stream_error(opts, &e)),
             };
+            unheard = None;
 
             // "every line touches the spawn's liveness marker - the host proves life,
             // the agent is never asked to" (architecture addendum §4.2).
@@ -1001,9 +1075,13 @@ impl Driver<'_> {
                         // standing.
                         let model = id.model.borrow();
                         let fallback = fell.then_some(model.as_str());
-                        let res = spawn_result_from(&v, opts, &resolved_model, fallback);
+                        let mut res = spawn_result_from(&v, opts, &resolved_model, fallback);
+                        res.id.clone_from(&turn);
                         spawn_store::record_result_unless_ended(self.run_store, &res)?;
-                        self.close(opts, id, progress::ENDED_COMPLETED, "");
+                        // A session a room keeps open closes its launch when it ends, below.
+                        if room.is_none() {
+                            self.close(opts, id, progress::ENDED_COMPLETED, "");
+                        }
                         // The session this launch ran as rides back for the conductor to record:
                         // a resume reaches this arm only once its `system/init` showed the
                         // session, which is the one the launch ran as, the session its spawn
@@ -1017,8 +1095,12 @@ impl Driver<'_> {
                         });
                     }
                     // "the host closes the input after the first `result`"; a session that would
-                    // otherwise wait on more input can now exit.
-                    pipes.close_input();
+                    // otherwise wait on more input can now exit. A room keeps the input of a
+                    // session that answered open, and says what it is given next.
+                    idle = room.is_some() && !errored;
+                    if !idle {
+                        pipes.close_input();
+                    }
                 }
                 _ => {
                     // user turns, hook events, every other subtype, AND a duplicate
@@ -1072,8 +1154,11 @@ impl Driver<'_> {
         // stderr pipe at all.
         let stderr_tail = self.join_pipes(opts, pipes);
 
-        match (result, read_error) {
+        match (result.or(unheard), read_error) {
             (Some(result), _) => {
+                if room.is_some() {
+                    self.close(opts, id, progress::ENDED_COMPLETED, "");
+                }
                 self.say_an_unanswered_stop_check(opts);
                 Ok(StreamEnd::Result(result))
             }
@@ -1099,6 +1184,27 @@ impl Driver<'_> {
                 self.fault(opts, id, class, message, read)
             }
         }
+    }
+
+    /// THE ROOM's end of a session with a turn under way (see [`Driver::read_stream`]'s doc): stop
+    /// the session through THE STOP's own sequence with no grace ([`Driver::stop_session`]), since
+    /// nothing waits for that turn, close the launch `stopped`, and return the error that says so.
+    /// No result is recorded for the turn, and no liveness fault: the session was not silent.
+    fn end_for_its_room(
+        &self,
+        reaper: crate::child_tree::ReapedChild,
+        pipes: Pipes,
+        opts: &SpawnOpts,
+        id: LaunchId,
+    ) -> Result<StreamEnd, Error> {
+        let message = format!(
+            "claude_code driver: {:?}: its room ended the session with a turn under way",
+            opts.id
+        );
+        self.record_progress(opts, &format!("stream: {message}"));
+        self.stop_session(reaper, pipes, opts, std::time::Duration::ZERO);
+        self.close(opts, id, progress::ENDED_STOPPED, "");
+        Err(Error(message))
     }
 
     /// THE RESUME FALLBACK's ending (see [`Driver::read_stream`]'s doc): close the launch
@@ -1721,18 +1827,22 @@ impl Driver<'_> {
     }
 }
 
-/// Write `message` to a session's input and hold the input open until the host closes it by
-/// dropping the sender `close` waits on ([`Pipes::close_input`]): the first message's writer, run
-/// on a thread of its own ([`Driver::read_stream`]) so a session that never reads its input never
-/// holds the host in a write. A write such a session never reads returns when the child ends.
-/// Returns the write's own outcome; the input closes as this returns.
-fn write_first_message(
+/// Write each of `messages` to a session's input, a line each, as the host gives it
+/// ([`Pipes::give`]), and hold the input open until the host closes it by dropping the sender
+/// `messages` reads from ([`Pipes::close_input`]): the session's writer, run on a thread of its own
+/// ([`Driver::read_stream`]) so a session that never reads its input never holds the host in a
+/// write. A write such a session never reads returns when the child ends. Returns the first write
+/// that failed, after which no message is written; the input closes as this returns.
+fn write_messages(
     mut stdin: ChildStdin,
-    message: &str,
-    close: std::sync::mpsc::Receiver<()>,
+    messages: std::sync::mpsc::Receiver<String>,
 ) -> std::io::Result<()> {
-    let written = writeln!(stdin, "{message}");
-    let _ = close.recv();
+    let mut written = Ok(());
+    for message in messages {
+        if written.is_ok() {
+            written = writeln!(stdin, "{message}");
+        }
+    }
     written
 }
 
@@ -1817,6 +1927,38 @@ impl AgentDriver for Driver<'_> {
         opts: &SpawnOpts,
         _emit: &dyn Fn(&str, Value) -> Result<(), Error>,
     ) -> Result<AgentResult, Error> {
+        self.hold(agent, prompt, opts, None)
+    }
+
+    /// THE ROOM (spec 232): [`spawn`](Self::spawn) whose session stays open past its turn. Each
+    /// time a turn has ended, its result recorded as that turn's spawn's, the session is idle and
+    /// the host asks `room` what it is given ([`Driver::read_stream`]): a message begins the next
+    /// turn on the same input, and the end closes the input as the first `result` closes a
+    /// spawn's. The launch's record closes `completed` when the session ends, and its scratch is
+    /// reclaimed then.
+    fn converse(
+        &self,
+        agent: &AgentDef,
+        prompt: &str,
+        opts: &SpawnOpts,
+        room: &dyn Room,
+    ) -> Result<AgentResult, Error> {
+        self.hold(agent, prompt, opts, Some(room))
+    }
+}
+
+impl Driver<'_> {
+    /// What [`AgentDriver::spawn`] and [`AgentDriver::converse`] share, as the former's doc says
+    /// it: the reads before any launch, the launch, its stream read to the session's end, with
+    /// `room` keeping it open past each turn where there is one, the fallback's fresh launch, and
+    /// the reclaim.
+    fn hold(
+        &self,
+        agent: &AgentDef,
+        prompt: &str,
+        opts: &SpawnOpts,
+        room: Option<&dyn Room>,
+    ) -> Result<AgentResult, Error> {
         // THE STOP (spec 104 criterion 6): the agent's own resolved bound (spec 10 unit
         // 3, `AgentDef::max_wall_clock`, already folded from `defaults.max_wall_clock` at
         // config-load time) - 0 stays unbounded, the established convention this field's
@@ -1844,7 +1986,7 @@ impl AgentDriver for Driver<'_> {
             Some(first.ordinal),
         );
         let result = loop {
-            match launched.and_then(|launch| self.read_stream(launch, opts, bound)) {
+            match launched.and_then(|launch| self.read_stream(launch, opts, bound, room)) {
                 Ok(StreamEnd::Result(result)) => break Ok(result),
                 Ok(StreamEnd::NoSession) => {
                     let session = LaunchSession::fresh();
@@ -1902,7 +2044,7 @@ impl HoldProbe for Driver<'_> {
         if let Ok(mut canary) = spawned {
             let mut input = canary.take_stdin();
             if let Some(stdin) = input.as_mut() {
-                let _ = writeln!(stdin, "{}", first_user_message(CANARY_TASK));
+                let _ = writeln!(stdin, "{}", user_message(CANARY_TASK));
             }
             canary.read_lines_until(deadline, |line| {
                 let Ok(v) = serde_json::from_str::<Value>(line) else {
@@ -2229,9 +2371,9 @@ pub fn framed(task: &str) -> String {
     progress_framed(task, &report)
 }
 
-/// The typed stream-json first input message: `{"type":"user","message":{"role":"user",
+/// A typed stream-json input message, which begins a turn: `{"type":"user","message":{"role":"user",
 /// "content":task}}`, one compact line (stream-json is line-delimited).
-fn first_user_message(task: &str) -> String {
+fn user_message(task: &str) -> String {
     serde_json::json!({
         "type": "user",
         "message": { "role": "user", "content": task },
