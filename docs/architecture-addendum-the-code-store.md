@@ -1231,7 +1231,7 @@ hidden test.
  concept evidence        product; "N tests hidden"      both                  tests
  lookups (CLI, MCP)      product hits; test hits as     all hits, marked      test hits
                          a separate count
- explorer code view      product; "Show tests" toggle   product + tests;      tests, each
+ dash `/api/graph`       product; the count hidden      product + tests;      tests, each
                                                         each test marked      marked
  proofs (proven_by,      always computed from test      same                  same
  proof_evidence)         mentions
