@@ -10,8 +10,7 @@ use crate::spawn::SpawnEvent;
 pub use rigger_domain::worktree::{Error, StepError};
 
 use rigger_domain::ledger::REVIEW_BRANCHES;
-use rigger_domain::prompt_surface::escaped_list;
-use rigger_domain::reply::normalize_ws;
+use rigger_domain::reply::{escaped_list, normalize_ws};
 
 /// Which `git diff` range [`Worktree::diff_names`] compares `from` against `HEAD` with.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

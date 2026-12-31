@@ -76,16 +76,6 @@ pub fn debug_escaped(s: &str) -> String {
     quoted[1..quoted.len() - 1].to_string()
 }
 
-/// `items` joined by `, `, each escaped ([`debug_escaped`]), so a newline in one cannot end
-/// the line that lists them.
-pub fn escaped_list(items: &[String]) -> String {
-    items
-        .iter()
-        .map(|item| debug_escaped(item))
-        .collect::<Vec<_>>()
-        .join(", ")
-}
-
 /// FRAMING: the built-in layer's heading, opening the injected layers of every composed system
 /// prompt; `instructions::render` and `rigger prime` print it too, and tests key on it.
 pub const INSTRUCTIONS_HEADING: &str = "# Rigger instructions";

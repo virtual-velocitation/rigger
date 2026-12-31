@@ -70,8 +70,8 @@ use rigger_domain::agent::{
     in_producer_output, HostModel, EMIT_REFUSED_MARKER, INTERRUPTED_MARKER, PARKED_MARKER,
 };
 use rigger_domain::gate_channel::{GateChannel, GateReply, GateRequest, GATE_SOCKET_ENV};
-use rigger_domain::prompt_surface::{debug_escaped, escaped_list, fill};
-use rigger_domain::reply::{within_budget, Budget};
+use rigger_domain::prompt_surface::{debug_escaped, fill};
+use rigger_domain::reply::{escaped_list, within_budget, Budget};
 use rigger_domain::run_at::{RunAt, RunAtMap};
 #[cfg(test)]
 use rigger_domain::wave::{ready_stages, unit_slug};
