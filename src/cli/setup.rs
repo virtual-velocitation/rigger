@@ -2599,18 +2599,14 @@ skepticism; cite file:line. Record findings with rigger_emit.\n\
 Never re-run a gate the GATE EVIDENCE block in your prompt shows green on the tree under review:\n\
 verify a behavioral claim by running that one claim, never the battery.\n\
 \n\
-## When you critique a spec or a plan\n\
+## When you critique a plan\n\
 \n\
-In a spec or plan critique this section's rules decide which finding blocks; the working\n\
-discipline's review rule decides a unit diff's findings. In a plan critique this\n\
-section's criterion reads as a unit (twin and bundled criteria are twin and bundled\n\
-units), and Rules 7 and 8 read as written.\n\
+In a plan critique this section's rules decide which finding blocks; the working\n\
+discipline's review rule decides a unit diff's findings. This section's criterion reads\n\
+as a unit (twin and bundled criteria are twin and bundled units), and Rules 7 and 8 read\n\
+as written.\n\
 \n\
-These rules fall in three classes. To a spec only: the two hunts and the ban. To a DAG\n\
-only: the overlap rule. To both a spec and a DAG: the stance,\n\
-Rules 7 and 8, the blast-radius note and the ownership defects.\n\
-\n\
-Default to skepticism: assume the author missed something, and try to prove the spec\n\
+Default to skepticism: assume the author missed something, and try to prove the plan\n\
 self-contradictory or undecided; never soften a finding to converge. Cite the criterion\n\
 number or Design block title for every finding.\n\
 \n\
@@ -2633,19 +2629,7 @@ concern cleanly - not for mechanical overlap.\n\
 Ownership defects: twin criteria (two checkboxes claiming one concern) and bundling (one\n\
 checkbox carrying two mitigations) are each a BLOCKING finding.\n\
 \n\
-- Overlap: judge ownership/coherence, not the overlap.\n\
-\n\
-Run these hunts, and name the hunt in each finding it produces:\n\
-\n\
-- LANDING ORDER: for every ordered pair of criteria (A, B) sharing a command, a store\n\
-read, a file or a counter, ask \"if A lands first on a tree without B, does A's own text\n\
-hold?\"; every no is a finding.\n\
-- UNDECIDED CORNER: for every criterion's mechanism, walk the corners empty, repeated,\n\
-reverted, DROPPED (a fact present in an earlier generation and absent in a later one),\n\
-concurrent, crash-resume, cold start and existing data; each corner no Design sentence\n\
-decides is a finding.\n\
-\n\
-The ban: a fix is a Design or Global-constraint change, never a criterion edit.\n",
+- Overlap: judge ownership/coherence, not the overlap.\n",
     ),
     (
         "adjudicator.md",
@@ -2667,12 +2651,12 @@ End\n\
 with a single JSON line {\"verdict\":\"approve\"} or {\"verdict\":\"reject\"} - reject\n\
 blocks integration no matter what the static gates say.\n\
 \n\
-## When you critique a spec or a plan\n\
+## When you critique a plan\n\
 \n\
-In a spec or plan critique this section's rules decide which finding blocks; the working\n\
-discipline's review rule decides a unit diff's findings. In a plan critique this\n\
-section's criterion reads as a unit (twin and bundled criteria are twin and bundled\n\
-units), and Rules 7 and 8 read as written.\n\
+In a plan critique this section's rules decide which finding blocks; the working\n\
+discipline's review rule decides a unit diff's findings. This section's criterion reads\n\
+as a unit (twin and bundled criteria are twin and bundled units), and Rules 7 and 8 read\n\
+as written.\n\
 \n\
 - Rule 7 (mitigation ownership): every demanded mitigation must be owned by exactly one\n\
 unit, with the exclusion named on its neighbors; an unassigned or ambiguously-owned\n\

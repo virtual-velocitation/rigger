@@ -595,8 +595,9 @@ demand evidence on.
 /// The `planning-a-spec` skill from step 7 to its end, the text [`render_planning_a_spec_skill`]
 /// sets after the project's constraint list.
 const PLANNING_A_SPEC_FROM_STEP_7: &str = r#"**7. Preflight, the meeting, then launch.** Walk `spec-preflight` Steps 1 and 2, hold the spec's
-meeting with the `spec-meeting` skill, then finish `spec-preflight`: under a workflow with a
-critic, `rigger critique <spec>` on the settled text before launch.
+meeting with `rigger critique <spec>` (the `spec-meeting` skill) until its text is settled or you
+close it, then finish `spec-preflight`: under a workflow with a critic `rigger run` begins a new run
+on no other text.
 `rigger validate` is mandatory (it catches
 model-alias drift - run `rigger canary --if-model-changed` on a warning); `rigger reset --runs`
 before a large run; anchor `--base` on the ref the work must land on. Launch with `rigger run <spec> --base <ref>`
@@ -627,13 +628,12 @@ escalates? Restart fresh: durable branches carry the work.
 "#;
 
 /// The `spec-preflight` skill's body (spec 112, criterion 4): the pre-launch procedure that runs
-/// after `planning-a-spec` - the landing-order simulation and the per-criterion corner walk before
-/// the spec's meeting, then the `rigger critique` adversary pass on the settled text, whose lines
-/// are tabled in that meeting and settled and recorded there. It carries no
+/// after `planning-a-spec` - the landing-order simulation and the per-criterion corner walk, then
+/// the spec's meeting held with `rigger critique` (spec 229). It carries no
 /// code-derived facts, so it is a plain constant.
 const SPEC_PREFLIGHT_BODY: &str = r#"---
 name: spec-preflight
-description: Use before launching any rigger spec, after planning-a-spec - simulate landing order and walk every criterion's corners before the spec's meeting, then after it run rigger critique on the settled text and take every line it prints to that meeting.
+description: Use before launching any rigger spec, after planning-a-spec - simulate landing order and walk every criterion's corners, then hold the spec's meeting with rigger critique until its text is settled or closed by its author.
 ---
 
 # Spec preflight
@@ -650,15 +650,16 @@ planning-a-spec and each costs a whole loop round:
   sentence decides what a later generation that DROPS a fact does to it. The corner walk never
   reaches it, the implementer narrows the fixture, and the round is lost.
 
-This skill makes you EXECUTE two simulations and one adversarial pass before launch. It does not
+This skill makes you EXECUTE two simulations and hold the spec's meeting before launch. It does not
 repeat planning-a-spec (`../planning-a-spec/SKILL.md`); run that recipe first, then this.
 
 ## When
 
 - Steps 1 and 2 after the draft passes planning-a-spec and before its meeting (the `spec-meeting`
-  skill), and again over what the meeting changed before it ends. A "no" found once the meeting has
-  begun is tabled there, not fixed alone.
-- Steps 3 and 4 after the meeting, before `rigger validate`.
+  skill), and again over what an answer to the meeting changes, before the next round. A "no" found
+  once the meeting has begun is put to the seats by a decision that governs the spec, not fixed
+  alone.
+- Steps 3 and 4 after them, before launch.
 - Before any launch or relaunch.
 - Again after any mid-run Design amendment.
 - Never skipped for a small spec.
@@ -717,37 +718,18 @@ Worked example (an identity claim over a compacted log):
     Fix: Design "a generation supersedes the whole prior generation; the comparison surface is
       the live projection, not raw bytes"; the fixture drops a link and drops an entity.
 
-## Step 3: the adversary pass
+## Step 3: the meeting
 
-Run `rigger critique <spec>`. It runs the workflow's critic (the plan-critique gate's adversary,
-else an adversary step in `defaults.review`) over the spec text pass after pass, until a pass adds
-no finding or its attempts reach the ceiling (the effective `max_retries` of the stage it is read
-from), records each pass keyed on the text's content hash, and prints the union of their findings;
-a text exhausted, or at the ceiling with a pass recorded, is answered from the record, and any edit
-is critiqued afresh. Under a workflow naming neither, `rigger critique` refuses and runs are not
-gated, so skip Steps 3 and 4.2. Each finding is one line:
+Hold it with `rigger critique <spec>`, one round a call, as the `spec-meeting` skill says, until a
+round says the text is settled or you close it. Never edit a criterion once a run has built code;
+before any run the meeting may settle a criterion rewrite, and Steps 1 and 2 are then walked again
+over what changed. Under a workflow with no critic `rigger critique` refuses and `rigger run` asks
+for no meeting, so skip this step.
 
-    <id> | BLOCKING or NON-BLOCKING | <criterion or Design block> | <exact reading that breaks> | <smallest Design change that closes it>
+## Step 4: validate and launch
 
-## Step 4: table, settle, record
-
-1. Table every line the critique printed in the spec's meeting (the `spec-meeting` skill), as
-   printed. Do not answer one in the text yourself. Once a run has built code, never edit a
-   criterion. Before any run the meeting may settle a criterion rewrite, and Steps 1 and 2 are then
-   walked again over what changed.
-2. When the meeting has changed the text, run `rigger critique <spec>` on the settled text. Never
-   run it on a text the meeting has not settled.
-3. Close a finding with a recorded resolution instead of a text change in three cases only: the
-   seats of the meeting call it pedantic; the meeting settles that the text stands as it is; or a
-   decision recorded before it already answers it and the seats agree that it does (`<ids>` are the
-   quoted finding ids):
-
-       rigger emit DecisionMade '{"id":"preflight-<short>","governs":["<spec>"],"resolves":[<ids>],"summary":"closed <ids>: <one line each>"}'
-
-4. `rigger validate <spec>`.
-5. Launch.
-
-Refusal rule: do not launch, relaunch, or amend-and-continue with an open BLOCKING finding.
+1. `rigger validate <spec>`.
+2. Launch.
 
 ## Mid-run amendment
 
@@ -755,181 +737,120 @@ When a review or plan-critique reject names a defect in the spec itself:
 
 1. Take the defect to the spec's meeting (the `spec-meeting` skill) and amend Design and Global
    constraints only, to what it settles; a criterion edit orphans the live run, and a
-   plan-critique stop is closed by critiquing the amended spec (`rigger critique <spec>`), then
-   relaunching on it, which begins a new run.
+   plan-critique stop is closed by settling the amended spec's meeting (`rigger critique <spec>`),
+   then relaunching on it, which begins a new run.
 2. Land the amendment between steps, never while a step is mid-flight.
 3. `rigger emit DecisionMade` with the spec path in `governs`, so in-flight agents see it through
    the graph.
 4. Run Steps 1-3 on the amended spec before the next step spawns.
 "#;
 
-/// The `spec-meeting` skill's body (spec 205): the meeting in which a spec is settled. Its words
-/// are that spec's "The skill's text", byte for byte, and they carry no code-derived facts, so
-/// it is a plain constant its registry entry holds as a [`DocBody::Static`].
+/// The `spec-meeting` skill's body (spec 229): the meeting `rigger critique` holds on a spec, what
+/// a round prints, how its author answers and closes, and when a text is settled. It carries no
+/// code-derived facts, so it is a plain constant its registry entry holds as a [`DocBody::Static`].
 const SPEC_MEETING_BODY: &str = r#"---
 name: spec-meeting
-description: Use when a spec draft exists and its landing order and corners are walked, and whenever `rigger critique`, a plan-critique stop or a review raises a point about a spec's words - hold one meeting in which the agents who would build, test, review and run the work ask and answer each other until no seat has anything to add, instead of answering the points yourself. No pedantry.
+description: Use when a spec draft exists and its landing order and corners are walked, and whenever `rigger run` refuses a spec's text or a plan-critique stop or a review raises a point about a spec's words - hold the spec's meeting with `rigger critique`, in which the agents who will build, test and review the work talk its text through until no seat has anything to add, instead of answering the points yourself. No pedantry.
 ---
 
 # Spec meeting
 
 ## Why
 
-A spec refined by its author alone grows. A critic reads it, the author answers each finding in the
-text, each answer adds a case, and the next reading finds a case the answers left out. The count
-does not fall, and every pass costs as much as the last.
-
-The agents who would build, test, review and run the work settle it in one conversation: each hears
-what the others need and says where two of them would do different things. The author puts
-questions to them and writes down what they settle. Nothing the author thought of alone goes into
-the text.
+A spec refined by its author alone grows: one reader raises a point, the author answers it in the
+text, the answer adds a case, and the next reading finds the case the answer left out. The agents
+who will build, test and review the work settle it in one conversation instead. Each hears what the
+others need and says where two of them would do different things.
 
 ## When
 
 - After `planning-a-spec` has a draft and `spec-preflight` Steps 1 and 2 are walked on it.
-- When `rigger critique` prints a line. Its lines are points for the meeting.
+- When `rigger run` refuses the spec's text.
 - When a run stops on a defect in the spec.
 - Never for reviewing code.
 
-## The rules of a meeting
+## Hold a round
 
-1. One meeting settles one text. It ends when every seat has nothing to add.
-2. **No pedantry.** Before raising a point, a seat asks itself whether it is substantive or
-   pedantic: a real flaw that prevents the implementation of the intent, or a point without
-   substance that has no real effect on what will be built. It drops the point if it is pedantic. A
-   pedantic point never blocks and never holds a spec, a meeting or a run: the builder settles it
-   and names it in the hand-back. The author may not call a seat's point pedantic alone. Another
-   seat has to agree.
-3. You are the chair. The author owns the text. You may be both.
-4. Seat every view that matters before the first turn: one seat each for who builds the work, who
-   tests it, who reviews it and who runs it, and one for anyone else the text touches. Each seat is
-   a fresh agent session on the model the project's workflow gives its reviewers. A person may take
-   a seat.
-5. One seat speaks at a time and reads everything said since it last spoke. Never start two seats
-   at once. Never tell a seat anything the record does not hold.
-6. The chair tables questions, never an answer of its own. When a seat asks the author what the
-   text means to say, the author answers in the record. After a round the chair gathers what the
-   seats said, each point with the names of who said it. A gathering is addressed to every seat it
-   names, so each of them owes a turn.
-7. A seat says what it needs and what it would get wrong, and asks and answers the others by name.
-   It gives no verdict, no severity and no rewrite. The author writes the sentences.
-8. The author settles each point, and only between things seats have said, never a third thing of
-   its own. A settlement goes into the record with which seat said what was chosen, the strongest
-   objection in its speaker's own words, the reason it lost, and who still disagrees. The objector
-   has the next turn. An objection the record already answers, raised again with nothing new, does
-   not keep the meeting open.
-9. Someone new tests the text: a fresh session given the text and nothing said before. Seat a new
-   one after every change to the text. It speaks first in the next round and keeps its seat.
-10. "Nothing to add." stands until a remark is addressed to that seat or the text changes. Then that
-    seat owes a turn again. It records that the seat had nothing to add, not that it agreed, and a
-    seat that has not spoken has not agreed.
-11. The chair may go on without a seat by saying so in the record. That seat reads as not heard,
-    never as agreeing. A session that is lost is replaced by a fresh one given the same name and
-    the first-turn words.
-12. Everything that changes the text happens inside the meeting. Before the end the author walks
-    `spec-preflight` Steps 1 and 2 again over what changed and tables each "no". After the meeting
-    ends the text is not edited.
+    rigger critique <spec>
 
-## How to hold one
+The seats are the workflow's own: the critic (the plan-critique gate's adversary, else an adversary
+step in `defaults.review`), the agent of the fan-out stage, `defaults.test_author` and each lens of
+`defaults.review`, each persona once. Under a workflow with no critic `rigger critique` refuses and
+`rigger run` asks for no meeting.
 
-Keep two files beside the draft and outside the committed specs: `<spec>-meeting.md`, the record,
-and `<spec>-roster.md`. The seat texts below are fixed. Fill in only the names and paths in angle
-brackets.
+One call is one round. It walks the seats once in order and starts each one that owes a turn when
+its place comes, so a remark by one seat makes a later seat in the same call speak, and no seat
+speaks twice. Each turn is a new session with the seat's own persona and model and the critic's
+read-only tools: it can build, edit and record nothing. A seat is handed the text, the seats' names,
+every turn of this spec's meeting so far with who made it and on which text, every decision recorded
+at a terminal that governs the spec, and the questions asked about it with the answers that stand.
+The critic's first turn on each text is a cold read: it is handed the text, those decisions and the
+questions and answers, and nothing a seat said.
 
-**The roster.** One line per seat: a name, the seat, and what that seat cares about. Add a line when
-someone joins.
+A turn is a seat's words, not a verdict: no severity, no finding line, no approval. Words that are
+exactly `Nothing to add.`, blank space around them aside, are that. Anything else is a remark.
 
-    - **<name> (<seat>):** <what this seat needs from the text, in one sentence>
+## What a round prints
 
-**The opening.** The chair writes the first entry of the record: what the text is for in two
-sentences, then the points on the table, numbered, each in the words of whoever raised it. Every
-line `rigger critique` printed is copied as printed. The chair adds no answer, and may add a
-question of its own only when it does not know the answer. A new draft may have no points yet: the
-opening then ends after the two sentences, and the first round is each seat saying what it needs.
+Each turn as it is recorded, `<seat>: <its words>`, then where the meeting stands:
 
-**A seat's first turn.** Start the session with exactly this.
+- `settled, no seat has anything to add`: the text may run.
+- `closed by its author, while these seats still owed a turn: <seats>`: the text may run.
+- `these seats owe a turn on its text: <seats>`, then how to answer and, once every seat has had a
+  turn on the text, the `rigger emit DecisionMade` line that closes the meeting on it.
 
-    You are taking a seat in a meeting about a draft spec. You are <name>, <seat>.
+It exits 0 whichever it says. On a settled or closed text it starts no seat. A seat whose session
+ends in an error or with no words has no turn recorded: the call stops with that error, and the next
+call starts that seat again.
 
-    Read, in this order:
-    1. <roster path>: who is in the room.
-    2. <record path>, whole: what has been said.
-    3. <text path>: the text on the table.
+## Answer
 
-    How to take your turn:
-    - Speak from your seat only. You are a participant, not a reviewer: no verdict, no severity, no
-      rewrite of the text, no design of the mechanism.
-    - Say what you need that the text does not give you, or what you would get wrong from it.
-      Answer anyone who asked you something. Ask others by name. Agree, or disagree and say why.
-    - No pedantry. Before you raise a point, ask yourself whether it is substantive or pedantic.
-      If it is pedantic, drop it.
-    - Under 250 words. There will be more turns.
-    - If you have nothing to add, say exactly "Nothing to add." That is a complete turn.
-    - What you say is kept and is read by every seat.
-    - When a fact about today's code matters, read the code and say that you did.
+Read the round before you call again. You answer in two ways: by changing the text, or by a decision
+that governs the spec, recorded at a terminal:
 
-    Add your turn to the end of <record path> in one append, starting with a blank line and
-    `**<name> (<seat>):**`. Read the file again just before you append, and answer anyone who spoke
-    meanwhile. That append is the only change you make to any file. Your final message is the same
-    words.
+    rigger emit DecisionMade '{"id":"<short-id>","summary":"<the answer>","governs":["<spec>"]}'
 
-**Every later turn.** Continue the same session with exactly this.
+Then run `rigger critique <spec>` again. Each decision is handed to the seats as it was recorded;
+the meeting does not read whether one supersedes another. A changed text is a new one to settle, and
+the turns made on the earlier text are still handed to the seats. A spec moved to a new path starts
+a meeting with nothing said.
 
-    <name>, your turn. Read <record path> from your last turn to the end, and <text path> where it
-    changed. Answer whoever asked you something, say if anything settled or gathered is wrong from
-    your seat, whoever said it, or say exactly "Nothing to add." No pedantry: if a point is
-    pedantic, drop it. Append your turn as before and hand back the same words.
+Write into the text only what answers something a seat said, and change nothing for a pedantic
+remark. After a change, walk `spec-preflight` Steps 1 and 2 again over what changed before the next
+round.
 
-**Someone seated to test the text.** Add them to the roster as a new reader, then start the session
-with exactly this.
+## When a text is settled
 
-    You are taking a seat in a meeting about a draft spec. You are <name>, a new reader.
+A seat owes a turn on a text when it has none, when its last one was a remark, or when something
+that changes what it is handed was recorded after that turn started: another seat's remark on the
+text, a decision governing the spec, a question asked about the spec or stated again, or an answer
+that stands. An "I don't know" changes nothing. The critic's cold read was handed no remark, so any
+remark on the text calls the critic back.
 
-    Read <roster path>, then <text path>, whole. Do not read <record path> before you speak: you
-    are here to read the text as someone who was not in the room.
+A text is settled at the first moment no seat owes a turn on it, and stays settled whatever is
+recorded after that: only a change to the text opens a new one. The seats are those the workflow
+names now: a seat added since owes its turn, so a text settled or closed before it joined is
+neither, and a seat removed is not waited for.
 
-    Speak first in this round, from the text alone. Say where someone building this and someone
-    testing it would do two different things, under 250 words. No pedantry: before you raise a
-    point, ask yourself whether it is substantive or pedantic, and drop it if it is pedantic. Ask
-    the seats on the roster by name. Give no verdict, no severity and no rewrite. If the text
-    leaves you with nothing to raise, say exactly "Nothing to add." That is a complete turn.
+## Close
 
-    Add your turn to the end of <record path> in one append, starting with a blank line and
-    `**<name> (new reader):**`, without reading what is above it. That append is the only change
-    you make to any file. Your final message is the same words.
+You may close the meeting over the seats that still have something: run the close line a round
+printed, a decision that governs the spec and names the text's critique, `critique-<hash>`, in
+`resolves`. It counts only when every seat had had a turn on that text as it was recorded; one
+recorded earlier never takes effect later. A closed text may run, reads as closed by its author and
+never as settled, and stays closed whatever is recorded afterwards, a decision that supersedes the
+close included: changing the text is the only way back.
 
-Their second turn is the later-turn text with one change: "Read <record path>, whole, this once".
-After that they are a seat like any other.
+## The run
 
-**A round.** Give a turn to each seat that owes one, a new reader first and the rest in roster
-order, waiting for each to finish before the next starts. Then write the gathering. Go round again
-while any seat owes a turn.
-
-**The end.** The meeting has ended when the last round is every seat saying "Nothing to add." to the
-text as it stands, the newest seat included, apart from any seat the chair went on without.
-
-## After the meeting
-
-Finish `spec-preflight`: `rigger critique` on the settled text. Table every line it prints in the
-same record, as printed, and give the seats a round. They say which lines are pedantic. A line that
-is not goes on like any other point, and the text changes only by a settlement. A pedantic line,
-and a line the meeting settles by leaving the text as it stands, is closed with the recorded
-decision `spec-preflight` Step 4 gives, naming its id and what was settled, and the text does not
-change for it.
-
-## Tells
-
-| You notice | Do |
-|---|---|
-| You are about to write into the text an answer no seat gave | Table it as a question |
-| You are about to tell one seat something the others have not read | Put it in the record |
-| A seat answers only the chair, round after round | Ask it who it is answering |
-| Each new reader finds less, and narrower | Ask the seats whether what is left is pedantry |
+`rigger run` begins a new run only on a text that is settled or closed. Its refusal names the seats
+that owe a turn and `rigger critique <spec>`, and once every seat has had a turn it prints the close
+line too. A run already begun is resumed with no such check.
 
 ## Anti-move
 
-Do not answer a critic's findings in the text and run the critic again. That is the loop this skill
-replaces: it reads as progress and each pass finds a new case.
+Do not answer a remark with a case no seat raised, and do not close the meeting to get a run started
+while a remark that is not pedantry stands unanswered.
 "#;
 
 /// The planning field guide's body, committed as-is at
@@ -1315,7 +1236,7 @@ fn render_reset_store_skill(_ctx: &DocsContext) -> String {
             "- `rigger reset --build-cache` reclaims the rebuildable scratch beside the \
              stores: every dead class `rigger validate`'s footprint names with this verb (dead \
              per-unit caches, dead spawns' registered scratch, an ended critique's scratch, \
-             unowned agent scratch) and the shared gate build cache; a critique whose critic is \
+             unowned agent scratch) and the shared gate build cache; a critique whose seat is \
              still running keeps its scratch. It checks each entry for a live holder first - a \
              process whose working directory or open file is inside - and leaves a held entry \
              where it is. It needs no event-store backend.",
@@ -1489,8 +1410,8 @@ fn render_resume_a_run_skill(_ctx: &DocsContext) -> String {
             "A run its plan-critique gate stopped on a spec defect (its halt opens `amend the \
              spec and relaunch`) is never adopted by a command naming its spec: take the \
              defect to the spec's meeting (the `spec-meeting` skill), amend the spec to what it \
-             settles, critique it with `rigger critique <spec>`, then relaunch on it, which \
-             begins a new run with no `--fresh`.\n",
+             settles, run `rigger critique <spec>` until the amended text is settled or you close \
+             it, then relaunch on it, which begins a new run with no `--fresh`.\n",
             "A run that is HELD, not dead, launches nothing until the hold ends, and its driver \
              decides what ends it. A `rigger run` driver stays alive through the hold, and a \
              passing probe ends an outage hold by itself, save a `model_not_found` hold, which \

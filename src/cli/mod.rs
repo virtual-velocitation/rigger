@@ -8119,10 +8119,13 @@ mod tests {
             assert_skills_reference_only_real_subcommands(&[
             ("spec-preflight", &["critique", "validate", "emit"]),
         ]);
-        /// Spec 205 (the same pin): the one `rigger <cmd>` `spec-meeting` names, `rigger
-        /// critique`, is a real entry in [`SUBCOMMANDS`] and is literally in its render.
+        /// Spec 205 (the same pin): every bare `rigger <cmd>` `spec-meeting` teaches - `rigger
+        /// critique`, `rigger emit` and `rigger run` - names a REAL entry in [`SUBCOMMANDS`] and
+        /// is literally in its render.
         spec_meeting_skill_references_only_real_subcommands:
-            assert_skills_reference_only_real_subcommands(&[("spec-meeting", &["critique"])]);
+            assert_skills_reference_only_real_subcommands(&[
+            ("spec-meeting", &["critique", "emit", "run"]),
+        ]);
     }
 
     /// Spec 20, unit 2; spec 68, criterion 1; spec 66, criterion 2 (the CI-lane guard,

@@ -14,7 +14,7 @@
 //! validate` and `rigger prime` report on it.
 
 /// The section heading a critiquing persona holds the critique method under.
-pub const WHEN_YOU_CRITIQUE_HEADING: &str = "## When you critique a spec or a plan";
+pub const WHEN_YOU_CRITIQUE_HEADING: &str = "## When you critique a plan";
 
 /// The `sdet-author` persona `rigger init` seeds as `.rigger/agents/sdet-author.md` when the
 /// workflow declares it the test author, byte for byte.
