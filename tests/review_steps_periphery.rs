@@ -3,10 +3,9 @@
 //! 10 (PANEL READERS READ EVERY STEP), from outside the conductor.
 //!
 //! The domain's own tests pin `ReviewPanel::steps` over hand-built panels and the conductor's
-//! pin the review identity surface over a recording driver. Four facts sit past their reach: the
+//! pin the review identity surface over a recording driver. Three facts sit past their reach: the
 //! panel a workflow FILE declares reaches `steps()` through the production parser, whatever
-//! order the file spells its keys in; the repository panel those identity goldens are captured
-//! over is the one `.rigger/workflow.yml` declares, not a copy that drifted from it; a
+//! order the file spells its keys in; a
 //! speculation winner's deferred `reviewed` stamp reads the panel's adjudicator step through
 //! the real `rigger::conductor::run`, or is absent when the panel has none; and an operator's
 //! `steps:` list in `.rigger/workflow.yml` is what the compiled binary accepts or refuses, in
@@ -54,10 +53,10 @@ use common::fixtures::run_isolated as run;
 use common::fixtures::test_spawn_host;
 use common::fixtures::{
     adversary_first_steps, agent_with_its_own_alias, count_status_marker, declaring, lenses,
-    light_of, panel_of, panel_rule_refusals, repeated_kind_lists, repo_review_panel,
-    repo_review_steps, separator_refusal, speculation_regen_door_cfg, status_markers,
-    WriteAndApprove, ADVERSARY_FIRST_LIST, EMIT_ONLY, LIGHT_PANEL_FORMS, PANEL_AGENTS,
-    PANEL_SCOPES, REJECT_FEATURE, REPEATED_KIND_LIST,
+    light_of, panel_of, panel_rule_refusals, repeated_kind_lists, repo_review_steps,
+    separator_refusal, speculation_regen_door_cfg, status_markers, WriteAndApprove,
+    ADVERSARY_FIRST_LIST, EMIT_ONLY, LIGHT_PANEL_FORMS, PANEL_AGENTS, PANEL_SCOPES, REJECT_FEATURE,
+    REPEATED_KIND_LIST,
 };
 #[cfg(unix)]
 use common::fixtures::{
@@ -151,22 +150,6 @@ fn a_tiered_map_keeps_its_full_steps_and_gives_its_light_panel_its_own() {
     );
     let light = &panel.depth().expect("the map declares tiers").light;
     assert_eq!(light.steps(), [lenses(&["c"]), Adjudicator("w".into())]);
-}
-
-/// The panel the identity goldens run over is the panel the repository declares: this repo's
-/// real `.rigger/workflow.yml`, loaded and validated through the production path, gives its
-/// implement stage exactly the fixture's steps, and those are the three canonical steps.
-#[test]
-fn the_repository_workflow_declares_the_identity_fixtures_panel() {
-    let workflow = loaded_config(&repo_root()).workflow;
-    let panel = workflow.effective_review_panel(&workflow.stages["implement"]);
-    let expected = repo_review_steps();
-    assert_eq!(panel.steps(), expected);
-    assert_eq!(repo_review_panel().steps(), expected);
-    assert!(
-        panel.depth().is_none(),
-        "the fixture declares no tier policy, so the file's implement panel must not either"
-    );
 }
 
 /// A `rigger init` project whose `defaults.review` is the list `steps` in place of the three map

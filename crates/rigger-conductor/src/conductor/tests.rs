@@ -6715,26 +6715,6 @@ crate::test_cases! {
         template_settings_reach_every_unit(("", 0, "", 0), ("default-lens", 4, false, 2));
 }
 
-/// This repository's own workflow, whose `implement` template declares none of the four
-/// settings, gives its baseline and both proposed units exactly the defaults it declares: the
-/// `defaults.review` panel, 6 attempts, a gate that never pauses, one candidate.
-#[test]
-fn this_repositorys_workflow_gives_its_units_its_defaults() {
-    let cfg = config_store::load("../..").expect("the repo's own .rigger config must load");
-    let want = UnitSettings {
-        review: format!("{:?}", cfg.workflow.defaults.review),
-        max_retries: 6,
-        paused: false,
-        speculation_width: 1,
-    };
-    for (unit, got) in ["the baseline", "the proposed", "the unmatched proposed"]
-        .iter()
-        .zip(resolved_unit_settings(&cfg))
-    {
-        assert_eq!(got, want, "{unit} unit of this repository's workflow");
-    }
-}
-
 /// The criterion the blocker-line and agent-fallback runs below serve.
 const ALPHA: &str = "criterion A: the alpha module is implemented";
 

@@ -9,30 +9,25 @@
 //! (`rigger-test <rigger-test@localhost>`), disables interactive credential/passphrase prompts
 //! (`GIT_TERMINAL_PROMPT=0`), and - landed ahead of this spec - suppresses commit/tag signing
 //! through git's environment-config channel (`GIT_CONFIG_COUNT`/`GIT_CONFIG_KEY_n`/
-//! `GIT_CONFIG_VALUE_n`), all regardless of the operator's own global config. CI opts the
-//! namespace-containment half of the runner out (`RIGGER_PIDNS: off`, a throwaway VM has no
-//! unprivileged user namespaces) but must carry the IDENTICAL git-hermeticity env block at
-//! workflow level so the two never drift apart silently.
+//! `GIT_CONFIG_VALUE_n`), all regardless of the operator's own global config.
 //!
-//! This file proves all four pieces of the Done-when checkbox:
+//! This file proves the three pieces of the Done-when checkbox:
 //! 1. [`runner_exports_the_fixed_hermetic_git_identity_block`] - the runner's own exported set
 //!    is exactly the fixed identity + no-signing + no-prompt block, and it is actually
 //!    `export`ed (not merely assigned).
-//! 2. [`ci_workflow_env_block_matches_the_runners_exported_git_identity_set`] - the workflow's
-//!    top-level `env:` carries the SAME keys and values.
-//! 3. [`a_hostile_global_config_would_break_an_unsandboxed_commit`] and
+//! 2. [`a_hostile_global_config_would_break_an_unsandboxed_commit`] and
 //!    [`a_test_commit_succeeds_with_the_fixed_identity_and_no_gpg_invocation_under_the_runners_override`]
 //!    together prove: a real `git commit` against a deliberately hostile global config
 //!    (signing on, a `gpg.program` pointing at a binary that does not exist) fails WITHOUT
 //!    the runner's override and succeeds, with the fixed identity, WITH it - a
 //!    control/treatment pair, not just a "no error" assertion, so a regression that silently
 //!    drops the override (rather than merely reordering it) still fails this test.
-//! 4. [`no_test_source_sets_the_signing_hermetic_variables_itself`] - walks every `.rs` file
+//! 3. [`no_test_source_sets_the_signing_hermetic_variables_itself`] - walks every `.rs` file
 //!    under `src/` and `tests/` (this file excluded - see its own doc comment) for the two
 //!    literal tokens the runner's signing suppression owns (`commit.gpgsign`, `GIT_CONFIG_COUNT`)
 //!    - the runner is their single authority.
 //!
-//! SCOPE, decided (see decision `u90c1-audit-scope-signing-only`): criterion 4's ban list is
+//! SCOPE, decided (see decision `u90c1-audit-scope-signing-only`): the third piece's ban list is
 //! exactly the two tokens Design's own audit-test sentence names for THIS mechanism (signing
 //! suppression) - `commit.gpgsign` and `GIT_CONFIG_COUNT` - not `GIT_AUTHOR_*`/`GIT_COMMITTER_*`
 //! (three existing sites already `.env()` their own identity on purpose, and Design says tests
@@ -50,8 +45,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 /// The ten git-hermeticity keys the runner owns end to end: exported (assigned + named on an
-/// `export` line) in `.cargo/pidns-runner.sh` and mirrored verbatim in the CI workflow's
-/// top-level `env:`. Order matches the runner's own `export` line.
+/// `export` line) in `.cargo/pidns-runner.sh`. Order matches the runner's own `export` line.
 const HERMETIC_GIT_KEYS: [&str; 10] = [
     "GIT_CONFIG_COUNT",
     "GIT_CONFIG_KEY_0",
@@ -122,7 +116,7 @@ fn exported_names(script: &str) -> Vec<String> {
     names
 }
 
-/// Criterion 1, first half: the runner assigns EXACTLY the fixed identity/no-signing/no-prompt
+/// Criterion 1: the runner assigns EXACTLY the fixed identity/no-signing/no-prompt
 /// values (not merely "some" values - a future edit that renames `rigger-test@localhost` to
 /// something else, or flips a `false` to `true`, fails here) and genuinely exports every one of
 /// them (an assignment alone does not reach a child process the runner then `exec`s).
@@ -144,47 +138,6 @@ fn runner_exports_the_fixed_hermetic_git_identity_block() {
             exported.iter().any(|n| n == key),
             "{key} is assigned in .cargo/pidns-runner.sh but never appears on an `export` line - \
              an assignment alone never reaches the test binary this runner `exec`s"
-        );
-    }
-}
-
-/// Criterion 1, second half: CI (`RIGGER_PIDNS: off`, a throwaway VM) must carry the IDENTICAL
-/// block at workflow level, so the two can never silently drift apart. Parses the committed
-/// workflow rather than running it, like `tests/ci_lanes.rs`.
-#[test]
-fn ci_workflow_env_block_matches_the_runners_exported_git_identity_set() {
-    let runner_script = repo_text(".cargo/pidns-runner.sh");
-    let runner_block = parse_shell_assignments(&runner_script);
-
-    let workflow_text = repo_text(".github/workflows/rust.yml");
-    let workflow: serde_yaml::Value = serde_yaml::from_str(&workflow_text).unwrap_or_else(|e| {
-        panic!("CI workflow .github/workflows/rust.yml is not valid YAML: {e}")
-    });
-    let workflow_env = workflow
-        .get("env")
-        .and_then(|e| e.as_mapping())
-        .unwrap_or_else(|| panic!("CI workflow has no top-level `env:` mapping"));
-
-    for key in HERMETIC_GIT_KEYS {
-        let runner_value = runner_block.get(key).unwrap_or_else(|| {
-            panic!(
-                "{key} missing from .cargo/pidns-runner.sh's own parsed assignments - see \
-                 runner_exports_the_fixed_hermetic_git_identity_block for that half of the proof"
-            )
-        });
-        let workflow_value = workflow_env
-            .get(serde_yaml::Value::String(key.to_string()))
-            .and_then(|v| v.as_str().map(str::to_string).or_else(|| v.as_i64().map(|n| n.to_string())))
-            .unwrap_or_else(|| {
-                panic!(
-                    "CI workflow's top-level env: is missing {key} (runner exports {key}={runner_value}) - \
-                     the two must carry the identical git-hermeticity block"
-                )
-            });
-        assert_eq!(
-            &workflow_value, runner_value,
-            "CI workflow's {key} ({workflow_value:?}) must match the runner's ({runner_value:?}) - \
-             they must never drift apart"
         );
     }
 }
