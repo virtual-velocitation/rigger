@@ -1392,6 +1392,26 @@ fn an_edited_text_is_taken_with_the_authors_decision_and_settled_in_the_same_cal
     }
 }
 
+/// Have the decision `payload` land under `root` as another process's, recorded as the last decision
+/// before it was, right behind the next request the log takes.
+fn lands_behind_the_next_request(root: &Path, payload: &Value) {
+    rigger_db(root, "events.db")
+        .execute_batch(&format!(
+            "CREATE TRIGGER lands_behind AFTER INSERT ON events
+             WHEN NEW.type = 'SpawnRequested'
+                 AND NOT EXISTS (SELECT 1 FROM events WHERE id = 'lands-behind')
+             BEGIN
+                 INSERT INTO events
+                     (stream, type, id, data, meta, valid_from, recorded_at, revision)
+                 SELECT stream, type, 'lands-behind', CAST('{payload}' AS BLOB), meta,
+                     NEW.valid_from, NEW.recorded_at,
+                     (SELECT MAX(revision) + 1 FROM events WHERE stream = last.stream)
+                 FROM events last WHERE type = 'DecisionMade' ORDER BY position DESC LIMIT 1;
+             END;"
+        ))
+        .unwrap();
+}
+
 /// A DECISION THAT LANDS AS THE SEATS ARE ASKED (spec 232): given a text edited while the call waits for
 /// its author, when a question about the spec, which is no decision that governs it, calls the seats
 /// back, and the author's decision lands right behind the first request recorded for that, then no seat
@@ -1407,22 +1427,7 @@ fn no_seat_is_asked_on_the_replaced_text_once_the_authors_decision_has_landed() 
 
     let edited = SPEC.replace("The widget renders.", "The widget renders twice.");
     let hash = edit_spec(root, &edited);
-    // The author's decision, recorded as the question is, right behind the next request.
-    rigger_db(root, "events.db")
-        .execute_batch(&format!(
-            "CREATE TRIGGER lands_behind AFTER INSERT ON events
-             WHEN NEW.type = 'SpawnRequested'
-                 AND NOT EXISTS (SELECT 1 FROM events WHERE id = 'lands-behind')
-             BEGIN
-                 INSERT INTO events
-                     (stream, type, id, data, meta, valid_from, recorded_at, revision)
-                 SELECT stream, type, 'lands-behind', CAST('{}' AS BLOB), meta, NEW.valid_from,
-                     NEW.recorded_at, (SELECT MAX(revision) + 1 FROM events WHERE stream = q.stream)
-                 FROM events q WHERE type = 'DecisionMade' ORDER BY position DESC LIMIT 1;
-             END;",
-            deciding("d-1", "it renders twice")
-        ))
-        .unwrap();
+    lands_behind_the_next_request(root, &deciding("d-1", "it renders twice"));
     emit_decision(root, &asking_about("q-1", SPEC_REL));
     let (out, err, ok) = call.ended();
 
@@ -1441,6 +1446,34 @@ fn no_seat_is_asked_on_the_replaced_text_once_the_authors_decision_has_landed() 
     });
     first.sort_unstable();
     assert_eq!(said_on(root, SPEC_HASH), as_said(&first), "the old text");
+}
+
+/// A DECISION THAT LANDS AS THE FIRST SEATS ARE ASKED (spec 232): given a text no seat has spoken on, when
+/// a decision that governs the spec lands right behind the first request of a call, then every seat's
+/// one turn is given it, and the call, which has had no quiet room, never says it waits for the author.
+#[test]
+fn a_decision_that_lands_as_the_first_seats_are_asked_is_in_the_turn_of_each() {
+    let dir = temp_project();
+    let root = dir.path();
+    scaffold(root, SEATS_WORKFLOW);
+    init_event_log(root);
+    let (before, behind) = ("the frame stays", "the frame goes");
+    emit_decision(root, &deciding("d-1", before));
+    lands_behind_the_next_request(root, &deciding("d-2", behind));
+    let (work, path) = stub(&[NOTHING]);
+    let (out, err, ok) = critique(root, SPEC_REL, &path, &root.join("scratch"));
+
+    assert!(ok, "the call exits 0; stderr:\n{err}");
+    assert_eq!(
+        after_turns(&out, SPEC_HASH, &SEATS.map(|seat| (seat, NOTHING))),
+        Standing::settled(),
+        "{out}"
+    );
+    for seat in SEATS {
+        let given = critique_stub_given(work.path(), seat, 0);
+        let given = words_in(&given, &[before, behind]);
+        assert_eq!(given, [before, behind], "what {seat} was given");
+    }
 }
 
 /// AN EDIT WITH NO DECISION AFTER IT CHANGES NOTHING IN THE ROOM (spec 232): given a text edited while the
