@@ -19,7 +19,9 @@ use runscope::{superseded_edge_boundary, superseded_graph_nodes};
 ///     `rigger-item-` directory under the scratch root that no item names, removing one at which
 ///     git lists no tree of this repository and that holds no `.git`, no file and no process,
 ///     and naming each other with what this repository's git reports there, leaving it for the
-///     operator (spec 169): see [`reset_runs`].
+///     operator (spec 169): see [`reset_runs`]. Beside an archive that is not the log's, or that
+///     cannot be opened, it moves nothing and says why, and the command ends as a failure once every
+///     mode given has run (spec 315).
 ///   - `--derived` deletes the EVENT LOG's derived events: see [`reset_derived`]. Once the delete
 ///     has run it clears the code store's facts memo ([`clear_code_facts_memo`]), so a refused
 ///     `--derived` removes nothing.
@@ -49,8 +51,10 @@ use runscope::{superseded_edge_boundary, superseded_graph_nodes};
 /// of its own taken before the prune: a later
 /// failure leaves each such removal done, and said on stdout above the error. Its episode move,
 /// also before the prune, is two commits over two files ([`move_episodes`]): a move that stops
-/// ends the reset before the prune, saying what it left and that a rerun completes it. That is
-/// the honest statement of the composition, and it is deliberately not called all-or-nothing:
+/// ends the reset before the prune, saying what it left and that a rerun completes it. An archive
+/// `--runs` kept out of the move ([`archive_kept_out`]) ends the command as a failure only after the
+/// last mode, so it holds none back; a mode that fails first ends the command with its own error, the
+/// archive's line on stdout above it. That is the honest statement of the composition, and it is deliberately not called all-or-nothing:
 /// two files cannot be committed together, and claiming otherwise would tell an operator not to
 /// look.
 pub(crate) fn cmd_reset(args: &[String]) -> Res {
@@ -95,9 +99,10 @@ pub(crate) fn cmd_reset(args: &[String]) -> Res {
     if selection.is_sqlite() {
         migrate_identity_at(&loc, None)?;
     }
-    if modes.runs {
-        reset_runs(&loc, &selection, ResetEnv::resolved(&mut env, &loc)?)?;
-    }
+    let kept_out = match modes.runs {
+        true => reset_runs(&loc, &selection, ResetEnv::resolved(&mut env, &loc)?)?,
+        false => None,
+    };
     if modes.build_cache {
         // A pure filesystem reclaim over the scratch root, orthogonal to the event log and
         // graph `--runs`/`--derived` prune, and carrying NO backend requirement at all
@@ -147,7 +152,8 @@ pub(crate) fn cmd_reset(args: &[String]) -> Res {
             println!("{line}");
         }
     }
-    Ok(())
+    // Last, so an archive the reset kept out holds back no mode given beside `--runs`.
+    kept_out.map_or(Ok(()), |line| Err(line.into()))
 }
 
 /// What `--derived` says of a record the delete does not run on.
@@ -1036,7 +1042,7 @@ fn driving_clones(
 /// driver of any clone alive and an embedded log, every episodic row of the runs that ended
 /// ([`runscope::live::ended_rows`]: all but the newest of each clone that still stands, by the run
 /// each row names) moves to the archive beside the log and the log's file gives back the space they held
-/// ([`move_episodes`]); every lesson, decision and finding, and every row of a live run, whichever
+/// ([`move_episodes`]), unless that archive is kept out of the move, below; every lesson, decision and finding, and every row of a live run, whichever
 /// clone started it, stay in the log. A driver alive, or a server-backed log, moves nothing and
 /// says why, naming each other clone whose driver is alive ([`episode_move_refusal`]), and the prune
 /// goes on either way.
@@ -1074,7 +1080,16 @@ fn driving_clones(
 /// node-id lookup (the index-keying contract `run_attribution` documents - a filtered slice
 /// would misattribute); the derived node ids are then handed to the prune, and the rows the episode
 /// move takes are read from the same read.
-fn reset_runs(loc: &StoreLocation, selection: &StoreSelection, env: &ResetEnv) -> Res {
+///
+/// THE ARCHIVE THE LOG DID NOT WRITE (spec 315): beside an embedded log's archive that is not that
+/// log's, or that cannot be opened ([`archive_kept_out`]), judged whether or not a row is due or a run
+/// is live, it says so as soon as it has read the log, moves nothing, and does the rest. The line it
+/// said is the answer, for [`cmd_reset`] to end the command on; `None` where it kept no archive out.
+fn reset_runs(
+    loc: &StoreLocation,
+    selection: &StoreSelection,
+    env: &ResetEnv,
+) -> Result<Option<String>, Box<dyn std::error::Error>> {
     relaunch::print_left_running(&mut relaunch::left_running_lines(&loc.dir));
     // The private pruned copy a rebuild's stopped swap left is a graph file with no other reaper
     // but the next rebuild: removed before the prune, whether or not the graph goes on to refuse
@@ -1095,6 +1110,12 @@ fn reset_runs(loc: &StoreLocation, selection: &StoreSelection, env: &ResetEnv) -
         // ONE whole-stream forward read: it feeds BOTH the attribution and the per-index node-id
         // lookup inside `superseded_graph_nodes`, honoring run_attribution's whole-stream contract.
         let events = the_run_log(store)?;
+        // Said here, before a graph that refuses or a later mode that does can end the command.
+        let kept_out = (selection.is_sqlite())
+            .then(|| archive_kept_out(&loc.record()))
+            .flatten()
+            .map(|why| format!("reset --runs: moves no episode row: {why}"));
+        kept_out.iter().for_each(|line| println!("{line}"));
         let drop = superseded_graph_nodes(&events);
         // Spec 41: the retention cutoff for the superseded-edge reclamation - the first start of the
         // SAME kept runs the node drop-set is derived against. `None` (a legacy store
@@ -1118,6 +1139,7 @@ fn reset_runs(loc: &StoreLocation, selection: &StoreSelection, env: &ResetEnv) -
         let others = driving_clones(loc, selection, env, DriversOf::OtherClones);
         let moved = match episode_move_refusal(selection, &probe.facts, &others) {
             Some(refusal) => vec![refusal],
+            None if kept_out.is_some() => Vec::new(),
             None => match runscope::live::ended_rows(&events, clone_is_gone) {
                 Some(ended) => move_episodes(loc, &ended)?,
                 None => Vec::new(),
@@ -1149,7 +1171,7 @@ fn reset_runs(loc: &StoreLocation, selection: &StoreSelection, env: &ResetEnv) -
              does",
             pruned_line(&removed),
         );
-        Ok(())
+        Ok(kept_out)
     })
 }
 
@@ -1157,6 +1179,7 @@ fn reset_runs(loc: &StoreLocation, selection: &StoreSelection, env: &ResetEnv) -
 /// episodes, since the move removes rows of the embedded store's file, and with that store a run of
 /// this clone that some fact of [`LiveWriterFacts`] shows live keeps them, named by each fact that
 /// holds, and so does the driver of each of the `others`, the clones it names by their roots.
+/// An archive the move must keep out of is [`archive_kept_out`]'s to say, live run or none.
 fn episode_move_refusal(
     selection: &StoreSelection,
     facts: &LiveWriterFacts,

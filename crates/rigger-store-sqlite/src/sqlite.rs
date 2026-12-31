@@ -4,10 +4,11 @@
 //! here, so the connection settings they all rely on are applied once: write-ahead logging, so
 //! readers never block the one writer, and a busy timeout, so a writer that meets a lock queues
 //! instead of failing at once, the opener's own switch into write-ahead logging included. Each
-//! store then applies its own schema to the connection. The truncating checkpoint every store
-//! ends a whole-file rewrite with is here too.
+//! store then applies its own schema to the connection. A file that is only looked at is opened here
+//! too, read-only ([`open_read_only`]), and so is the truncating checkpoint every store ends a
+//! whole-file rewrite with.
 
-use rusqlite::Connection;
+use rusqlite::{Connection, OpenFlags};
 
 /// Open (creating if needed) the SQLite file at `path` (`":memory:"` in tests) with the settings
 /// every store connection shares.
@@ -26,6 +27,16 @@ pub fn open_connection(path: &str) -> rusqlite::Result<Connection> {
         conn.execute_batch("BEGIN EXCLUSIVE; ROLLBACK;")?;
     }
     Ok(conn)
+}
+
+/// Open the SQLite file at `path` to be read and never written: a missing file is an error and is not
+/// created, the file keeps its journal mode and its schema, and so does each file attached to the
+/// connection. Beside a write-ahead-logged file it may leave an empty `-wal` and a `-shm`.
+pub(crate) fn open_read_only(path: &str) -> rusqlite::Result<Connection> {
+    Connection::open_with_flags(
+        path,
+        OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
+    )
 }
 
 /// Fold the write-ahead log of `conn`'s file back into the file and truncate the log to zero

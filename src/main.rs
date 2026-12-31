@@ -427,7 +427,11 @@ newest of a clone that still stands, to\n                              \
 .rigger/episodes.db and reclaims the space they\n                              \
 held; rigger never deletes that file, so delete it,\n                              \
 with its -wal and -shm, once you no longer want those\n                              \
-runs' mechanics. Another clone's driver on a shared\n                              \
+runs' mechanics. Beside an archive this log did not\n                              \
+write, or one that cannot be opened, it moves nothing,\n                              \
+says so and to move that file aside, prunes, runs the\n                              \
+other modes given and then ends as a failure, with a row\n                              \
+to move or none. Another clone's driver on a shared\n                              \
 local record holds back this move alone, and the reset\n                              \
 names that clone. With no driver of this clone alive, it\n                              \
 also deletes an item whose last run is done and landed,\n                              \

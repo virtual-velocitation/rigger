@@ -15,7 +15,7 @@ use rigger_domain::quoting::single_quoted;
 use rigger_domain::run::stamp::Stamp;
 use rusqlite::{params, Connection, OptionalExtension, TransactionBehavior};
 
-use crate::sqlite::{open_connection, truncate_log};
+use crate::sqlite::{open_connection, open_read_only, truncate_log};
 
 use super::{
     from_nanos, to_nanos, AliasHistory, Appended, ContentIdentity, Direction, Error, Event,
@@ -221,6 +221,55 @@ fn page_sql() -> String {
 /// highest position the table has issued. Deleting the top event leaves the row standing, and a
 /// table that has issued no position has no row.
 const LOG_HEAD_SQL: &str = "SELECT seq FROM sqlite_sequence WHERE name = 'events'";
+
+/// The last position the log `conn` opened has handed out, or `None` for a log that has handed out
+/// none ([`LOG_HEAD_SQL`]).
+fn head_of(conn: &Connection) -> Result<Option<Position>, Error> {
+    let seq: Option<i64> = conn
+        .query_row(LOG_HEAD_SQL, [], |r| r.get(0))
+        .optional()
+        .map_err(be)?;
+    Ok(seq.map(|seq| seq as Position))
+}
+
+/// Whether the episode archive file `archive` is that of the log file `log` (spec 315), judged over
+/// the two whole files, every stream in them. It is not where it holds a row past the last position
+/// the log has handed out ([`head_of`]), so a move that emptied the log's top changes nothing, or
+/// where the two hold events of different ids at one position. An archive that holds no row, one with
+/// no events table included, is any log's; a log file that is not there has handed out no position.
+/// The error is an archive or a log that cannot be opened or read.
+///
+/// Neither file is written, and none is created ([`open_read_only`]). The archive's newest position is
+/// read before the log's head, so an append or a move between the two reads makes no archive look
+/// foreign to its own log.
+pub fn is_the_logs_archive(log: &str, archive: &str) -> Result<bool, Error> {
+    let archived = open_read_only(archive).map_err(be)?;
+    if !holds(&archived, "events")? {
+        return Ok(true);
+    }
+    let newest: Option<i64> = archived
+        .query_row("SELECT MAX(position) FROM events", [], |r| r.get(0))
+        .map_err(be)?;
+    let Some(newest) = newest else {
+        return Ok(true);
+    };
+    if matches!(std::path::Path::new(log).try_exists(), Ok(false)) {
+        return Ok(false);
+    }
+    let conn = open_read_only(log).map_err(be)?;
+    if head_of(&conn)?.is_none_or(|head| head < newest as Position) {
+        return Ok(false);
+    }
+    conn.execute("ATTACH DATABASE ?1 AS archive", params![archive])
+        .map_err(be)?;
+    conn.query_row(
+        "SELECT NOT EXISTS (SELECT 1 FROM archive.events a JOIN main.events l \
+         ON l.position = a.position WHERE l.id <> a.id)",
+        [],
+        |r| r.get(0),
+    )
+    .map_err(be)
+}
 
 /// Where a typed read from revision `?2` starts in the log: the position of the stream's first
 /// event at or above that revision - one seek of the `(stream, revision)` index.
@@ -1407,12 +1456,7 @@ impl EventStore for Store {
     }
 
     fn log_head(&self) -> Result<Option<Position>, Error> {
-        let conn = self.conn.lock().unwrap();
-        let seq: Option<i64> = conn
-            .query_row(LOG_HEAD_SQL, [], |r| r.get(0))
-            .optional()
-            .map_err(be)?;
-        Ok(seq.map(|seq| seq as Position))
+        head_of(&self.conn.lock().unwrap())
     }
 
     fn subscribe_all(&self, from: Position, filter: &Filter) -> Result<Subscription, Error> {
@@ -3301,6 +3345,155 @@ mod tests {
                      databases the log's connection holds attached"
                 );
             }
+        }
+    }
+
+    /// THE PAIR IS JUDGED BY ITS TWO FILES (spec 315): an archive is the log's unless it holds a row
+    /// past the last position the log handed out, a position whose row a move took still counting, or
+    /// another id at a position both hold, whatever stream each row is of. Neither file is created or
+    /// changed, and an archive that cannot be read is the store's own error for it.
+    #[test]
+    fn an_archive_is_the_logs_unless_a_row_of_it_is_past_the_log_or_another_event() {
+        use crate::test_support::NOT_A_DATABASE_BYTES;
+        /// What stands at a file's path.
+        #[derive(Clone, Copy)]
+        enum File {
+            /// Nothing.
+            Absent,
+            /// No byte: what a move stopped before its schema committed leaves.
+            Empty,
+            /// [`NOT_A_DATABASE_BYTES`].
+            NotADatabase,
+            /// A store that handed out positions up to the first, and holds these `(position, id)`.
+            Store(i64, &'static [(i64, &'static str)]),
+        }
+        use File::{Absent, Empty, NotADatabase, Store as Holds};
+        let plant = |path: &std::path::Path, stream: &str, file: File| match file {
+            Absent => {}
+            Empty => std::fs::write(path, b"").unwrap(),
+            NotADatabase => std::fs::write(path, NOT_A_DATABASE_BYTES).unwrap(),
+            Holds(head, rows) => {
+                drop(Store::open(path.to_str().unwrap()).unwrap());
+                let conn = Connection::open(path).unwrap();
+                let insert = "INSERT OR IGNORE INTO events \
+                              VALUES (?1, ?3, 't', ?2, x'', '{}', 0, 0, ?1)";
+                let top = [(head, "moved")];
+                for (position, id) in rows.iter().chain(top.iter().filter(|_| head > 0)) {
+                    conn.execute(insert, params![position, id, stream]).unwrap();
+                }
+                conn.execute("DELETE FROM events WHERE id = 'moved'", [])
+                    .unwrap();
+            }
+        };
+        // (case, the log, the archive, whether it is the log's, or `None` where one of the two is no
+        // database, which is refused as an open of that file as a store is)
+        let cases: [(&str, File, File, Option<bool>); 14] = [
+            (
+                "the log's top row moved",
+                Holds(3, &[(1, "a")]),
+                Holds(3, &[(3, "c")]),
+                Some(true),
+            ),
+            (
+                "both hold a row, a move stopped",
+                Holds(3, &[(2, "b"), (3, "c")]),
+                Holds(3, &[(2, "b"), (3, "c")]),
+                Some(true),
+            ),
+            (
+                "the log is past the archive",
+                Holds(4, &[(4, "d")]),
+                Holds(3, &[(3, "c")]),
+                Some(true),
+            ),
+            (
+                "a row one past the log's head",
+                Holds(3, &[(3, "c")]),
+                Holds(4, &[(4, "d")]),
+                Some(false),
+            ),
+            (
+                "another event at the head",
+                Holds(3, &[(3, "c")]),
+                Holds(3, &[(3, "z")]),
+                Some(false),
+            ),
+            (
+                "another event below the head",
+                Holds(9, &[(2, "b"), (9, "i")]),
+                Holds(3, &[(2, "z"), (3, "c")]),
+                Some(false),
+            ),
+            (
+                "a log with no position handed out",
+                Holds(0, &[]),
+                Holds(1, &[(1, "a")]),
+                Some(false),
+            ),
+            ("no log file", Absent, Holds(1, &[(1, "a")]), Some(false)),
+            (
+                "no log file, an archive with no row",
+                Absent,
+                Holds(0, &[]),
+                Some(true),
+            ),
+            (
+                "an archive with no row",
+                Holds(1, &[(1, "a")]),
+                Holds(0, &[]),
+                Some(true),
+            ),
+            (
+                "an archive whose rows were taken out",
+                Holds(1, &[(1, "a")]),
+                Holds(9, &[]),
+                Some(true),
+            ),
+            (
+                "an archive with no schema",
+                Holds(1, &[(1, "a")]),
+                Empty,
+                Some(true),
+            ),
+            (
+                "an archive that is no database",
+                Holds(1, &[(1, "a")]),
+                NotADatabase,
+                None,
+            ),
+            (
+                "a log that is no database",
+                NotADatabase,
+                Holds(1, &[(1, "a")]),
+                None,
+            ),
+        ];
+        for (case, log_file, archive_file, expected) in cases {
+            let dir = tempfile::tempdir().unwrap();
+            let (log, archive) = (dir.path().join("events.db"), dir.path().join("episodes.db"));
+            plant(&log, "proj-p-run", log_file);
+            plant(&archive, "run", archive_file);
+            let bytes = || (std::fs::read(&log).ok(), std::fs::read(&archive).ok());
+            let before = bytes();
+            let judged = is_the_logs_archive(log.to_str().unwrap(), archive.to_str().unwrap());
+            let refused = || {
+                [&log, &archive]
+                    .map(|file| Store::open(file.to_str().unwrap()).err())
+                    .into_iter()
+                    .flatten()
+                    .next()
+                    .expect("one is no database")
+                    .to_string()
+            };
+            assert_eq!(
+                judged.map_err(|e| e.to_string()),
+                expected.ok_or_else(refused),
+                "{case}"
+            );
+            assert!(
+                bytes() == before,
+                "{case}: neither file is created or changed"
+            );
         }
     }
 

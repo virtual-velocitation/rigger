@@ -22,7 +22,8 @@ use rigger::driver::cli;
 use rigger::driver::replay::{reclaim_spawn_registered_scratch, ReplayDriver};
 use rigger::eventstore::namespace::Namespaced;
 use rigger::eventstore::{
-    sqlite::Store, Direction, Event, EventStore, ExpectedRevision, Filter, Position,
+    sqlite::{is_the_logs_archive, Store},
+    Direction, Event, EventStore, ExpectedRevision, Filter, Position,
 };
 use rigger::gate::{
     BuildEnv, ExecRunner, Gate, GateRequirements, GateResult, ProbeFault, Runner, STORE_FENCE_ENV,
@@ -2884,13 +2885,36 @@ fn joined_with_archive(
             Archive::Read,
         ),
         Err(e) => {
-            let reason = format!(
-                "the episode archive {} could not be read: {e}; move it aside with its -wal and \
-                 -shm to read the log alone",
-                archive.display()
-            );
+            let reason = unreadable_archive(&archive, &*e);
             (live, Archive::Unreadable { reason })
         }
+    }
+}
+
+/// What rigger says of an episode archive it could not look at, open or read for `e`.
+fn unreadable_archive(archive: &Path, e: &dyn std::fmt::Display) -> String {
+    format!(
+        "the episode archive {} could not be read: {e}; {ARCHIVE_ASIDE}",
+        archive.display()
+    )
+}
+
+/// How a person goes on past an archive rigger keeps out of what it does.
+const ARCHIVE_ASIDE: &str = "move it aside with its -wal and -shm to read the log alone";
+
+/// Why rigger keeps the episode archive beside the embedded log at `db` out of what it does (spec
+/// 315): the archive is not that log's ([`is_the_logs_archive`]), or it cannot be read. `None` where
+/// it is the log's, and where no archive file stands ([`archive_of`]).
+fn archive_kept_out(db: &str) -> Option<String> {
+    let archive = archive_of(db)?;
+    match is_the_logs_archive(db, &archive.to_string_lossy()) {
+        Ok(true) => None,
+        Ok(false) => Some(format!(
+            "the episode archive {} is not this log's: it holds a row this log never recorded; \
+             {ARCHIVE_ASIDE}",
+            archive.display()
+        )),
+        Err(e) => Some(unreadable_archive(&archive, &e)),
     }
 }
 
