@@ -27,6 +27,7 @@ use common::cli::path_without;
 use common::cli::pin_identity;
 use common::cli::printed_of_questions;
 use common::cli::read_run_events;
+use common::cli::rendered_outputs;
 use common::cli::reported_reclaimed_bytes;
 use common::cli::run_around;
 use common::cli::run_rigger;
@@ -30715,18 +30716,6 @@ rigger::test_cases! {
             ]
             .concat(),
         );
-}
-
-/// The path of every output `rigger docs` reports rendering in its `stdout`, in its order.
-fn rendered_outputs(stdout: &str) -> Vec<String> {
-    stdout
-        .lines()
-        .map(|line| {
-            line.strip_prefix("rendered ./")
-                .unwrap_or_else(|| panic!("`rigger docs` prints `rendered ./<path>`; got {line:?}"))
-                .to_string()
-        })
-        .collect()
 }
 
 /// `rigger <args>` over a project whose docs `rigger docs` just rendered, once each output in

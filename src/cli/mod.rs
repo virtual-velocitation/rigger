@@ -6254,9 +6254,9 @@ const SKILLS_DIR: &str = "skills";
 /// Where `rigger docs` writes a registry skill's rendered content, relative to the project
 /// root: `skills/<name>/SKILL.md`. Committed and drift-checked (spec 20, unit 2; spec 68,
 /// criterion 1) and installed into `.claude/skills/` by `rigger setup` (see
-/// [`skill_install_path`]) - one naming convention, one function, shared by `rigger docs`,
-/// the docs-drift gate, and the CI-lane guard, so the three can never disagree on where a
-/// skill's committed source lives.
+/// [`skill_install_path`]) - one naming convention, one function, shared by `rigger docs` and
+/// the docs-drift gate, so the two can never disagree on where a skill's committed source
+/// lives.
 fn skill_source_rel(name: &str) -> String {
     format!("{SKILLS_DIR}/{name}/SKILL.md")
 }
@@ -7543,30 +7543,6 @@ mod tests {
             assert_skills_reference_only_real_subcommands(&[
             ("spec-meeting", &["critique", "emit", "run"]),
         ]);
-    }
-
-    /// Spec 20, unit 2; spec 68, criterion 1; spec 66, criterion 2 (the CI-lane guard,
-    /// generalized over the whole registry AND every [`HANDBOOK_PAGES`] entry): EVERY REAL
-    /// committed registry skill plus every handbook page must be byte-identical to a fresh
-    /// render of the current code facts, so a changed const/template/registry entry that
-    /// was NOT followed by `rigger docs` reddens `cargo test` in CI - not only `rigger
-    /// validate` on a live checkout (the validate fixture renders fresh in a temp project,
-    /// so it is always in sync THERE and cannot catch real repo drift). Reads the committed
-    /// files from the crate manifest dir.
-    #[test]
-    fn committed_registry_docs_are_in_sync_with_a_fresh_render() {
-        let manifest = Path::new(env!("CARGO_MANIFEST_DIR"));
-        for (rel, fresh) in rendered_docs() {
-            let path = manifest.join(rel);
-            let committed = crate::test_support::read_text(&path);
-            assert_eq!(
-                committed,
-                fresh,
-                "the committed {} has drifted from a fresh render; run `rigger docs` and \
-                 commit the result so the discipline matches the code",
-                path.display()
-            );
-        }
     }
 
     /// Spec 19a, unit 1 (the shared current-blocker classifier): `rigger status` and the
