@@ -14,10 +14,11 @@
 
 use crate::common;
 use common::cli::{
-    courier_project, hook_adding as adding, hook_handed, hook_printed as printed,
-    launch_mark as mark, message_line, read_run_events, record_launch as record, refused_to_give,
-    rigger_command, rigger_db, run_rigger_envs_ok, run_rigger_ok, say_with, session_starts,
-    setup_ok, stamps, this_host, two_at_once, with_store_file, ORCHESTRATOR, SAID_AT_WORK as SAID,
+    courier_project, decided_row, handed, hook_adding as adding, hook_handed,
+    hook_printed as printed, launch_mark as mark, message_line, read_run_events,
+    record_launch as record, recorded, refused_to_give, rigger_command, rigger_db,
+    run_rigger_envs_ok, run_rigger_ok, say_with, session_starts, setup_ok, stamps, this_host,
+    two_at_once, with_store_file, ORCHESTRATOR, SAID_AT_WORK as SAID,
 };
 #[cfg(feature = "symbols")]
 use common::cli::{
@@ -116,13 +117,6 @@ type Whose = [&'static str; 4];
 const OURS: Whose = ["run-a", "/work/a", "host-a", "engine"];
 const THEIRS: Whose = ["run-b", "/work/b", "host-b", "console"];
 
-/// The environment the run of `whose` hands its session of `spawn`.
-fn handed(whose: Whose, spawn: &str) -> Vec<(&'static str, &str)> {
-    let vars = ["RIGGER_RUN", "RIGGER_CLONE", "RIGGER_HOST", ORCHESTRATOR];
-    let whose = vars.into_iter().zip(whose);
-    whose.chain([(SPAWN_ENV, spawn)]).collect()
-}
-
 /// The hook, started in `root` for `spawn`, with a `PreToolUse` payload of any tool holding `extra`
 /// on its stdin.
 fn hook(root: &Path, spawn: Option<&str>, extra: Value) -> Child {
@@ -173,12 +167,6 @@ fn decision_row(id: &str, at: &str, record: &str) -> String {
         "\n- The operator's decision {id}, which governs this run's spec, as recorded at {at}: \
          {record}"
     )
-}
-
-/// The latest record under `id` in `events`.
-fn recorded<'a>(events: &'a [Event], id: &str) -> &'a Event {
-    let holds = |e: &&Event| e.decode::<Value>().is_some_and(|data| data["id"] == id);
-    events.iter().rfind(holds).expect("a recorded id")
 }
 
 /// The words telling an agent the latest records of `ids` on `root`'s log: an answer as an agent
@@ -872,15 +860,6 @@ fn decides(root: &Path, whose: Whose, spawn: &str, data: &Value) {
     run_rigger_envs_ok(root, &args, &handed(whose, spawn));
 }
 
-/// How an agent at work is told the latest decision `id`, which the agent `spawn` of the run of `whose`
-/// recorded: its record as the log holds it.
-fn decided_row(root: &Path, id: &str, [run, clone, host, _]: [&str; 4], spawn: &str) -> String {
-    let events = read_run_events(root);
-    let event = recorded(&events, id);
-    let (at, record) = (utc(event.recorded_at), String::from_utf8_lossy(&event.data));
-    format!("\n- decision {id} | by {spawn} of run {run} ({clone} on {host}), {at} | {record}")
-}
-
 /// AN AGENT AT WORK IS GIVEN EACH DECISION OF ANOTHER PIECE'S ABOUT A FILE ITS PIECE NAMES (spec 225), at its
 /// next tool call, whole and once: GIVEN two live runs, each with a piece of one name, WHEN an agent of either
 /// or the operator records a decision, THEN the builder is told it where an agent that does not work on its
@@ -1140,8 +1119,9 @@ fn an_agent_at_work_is_given_each_message_about_a_file_its_piece_names() {
 
 /// WHO LISTENS (spec 225): GIVEN agents at work on one piece of one run, on the piece of that name of another
 /// run, on a piece started for no criterion and on none, WHEN an orchestrator says something about a file
-/// both pieces name, THEN each agent of those two is told it for itself, though its piece has landed since,
-/// and no other agent is, nor a helper of one, whose call leaves it to the agent's own.
+/// both pieces name and an agent of a third piece decides something about it, THEN each agent of those two is
+/// told both for itself, though its piece has landed since, and no other agent is, nor a helper of one, whose
+/// call leaves them to the agent's own.
 #[test]
 fn each_agent_of_a_piece_that_names_the_file_is_told_for_itself_and_no_other_agent() {
     let project = two_runs();
@@ -1157,13 +1137,16 @@ fn each_agent_of_a_piece_that_names_the_file_is_told_for_itself_and_no_other_age
         starts(root, whose[0], spawn, &format!("s-{n}"), None);
     }
     let id = docs_says(root, &["file:src/a.rs"], "mine");
+    const THIRD: &str = "v/implementer#0";
+    decides(root, OURS, THIRD, &governing("p-1", "src/x.rs"));
     let lands = ev_value("UnitIntegrated", json!({"id": "u"}));
     append(root, stamped(lands, OURS));
 
     let helper = hook_handed(root, &handed(OURS, BUILDER), json!({"agent_id": "helper"}));
     let helper = printed("a helper", &helper.wait_with_output().unwrap());
     assert_eq!(helper, json!({}));
-    let row = said_row(root, &id, "docs", "about file:src/a.rs | mine");
+    let row = said_row(root, &id, "docs", "about file:src/a.rs | mine")
+        + &decided_row(root, "p-1", OURS, THIRD);
     for (whose, spawn, hears) in at_work {
         let case = format!("{spawn} of {}", whose[0]);
         let expected = match hears {
@@ -1176,9 +1159,10 @@ fn each_agent_of_a_piece_that_names_the_file_is_told_for_itself_and_no_other_age
 }
 
 /// SINCE WHEN (spec 225): GIVEN a session that a later spawn of its role continues, WHEN messages about its
-/// file are sent before it began, while it worked, by itself, between its two launches and while it goes on,
-/// THEN it is told each sent since it began that it was not told and did not send, whichever spawn it was then,
-/// and nothing older; and a session that starts afresh is told only what follows its own start.
+/// file are sent before it began, while it worked, by itself, between its two launches and while it goes on, and
+/// another piece's agent decides something about it while it worked and between those launches,
+/// THEN it is told each recorded since it began that it was not told and did not send, whichever spawn it was
+/// then, and nothing older; and a session that starts afresh is told only what follows its own start.
 #[test]
 fn a_session_is_told_what_is_said_from_its_start_to_its_end_whichever_spawn_goes_on_with_it() {
     let project = two_runs();
@@ -1190,19 +1174,25 @@ fn a_session_is_told_what_is_said_from_its_start_to_its_end_whichever_spawn_goes
     starts(root, OURS[0], BUILDER, "s", None);
     assert_eq!(told(root, OURS, BUILDER), json!({}), "sent before");
     let first = says("while it works");
-    let expected = adding(&format!("{SAID}{}", row(&first, "while it works")));
+    let decision = |id: &str| {
+        decides(root, OURS, PLANNER, &governing(id, "src/x.rs"));
+        decided_row(root, id, OURS, PLANNER)
+    };
+    let decided = decision("p-1");
+    let expected = adding(&format!("{SAID}{}{decided}", row(&first, "while it works")));
     assert_eq!(told(root, OURS, BUILDER), expected);
     let own = handed(OURS, BUILDER);
     say_with(root, &own, &[], &["file:src/a.rs"], "its own");
     let end = SpawnLaunched::closed(BUILDER, 0, "s", ENDED_INTERRUPTED, "");
     record(root, OURS[0], &end);
     let between = says("between");
+    let decided = decision("p-2");
     assert_eq!(told(root, OURS, BUILDER), json!({}), "its session is over");
 
     starts(root, OURS[0], SECOND, "fork", Some("s"));
     starts(root, OURS[0], REVIEWER, "fresh", None);
     let last = says("goes on");
-    let rows = [row(&between, "between"), row(&last, "goes on")];
+    let rows = [row(&between, "between") + &decided, row(&last, "goes on")];
     let expected = adding(&format!("{SAID}{}", rows.concat()));
     assert_eq!(told(root, OURS, SECOND), expected);
     assert_eq!(told(root, OURS, SECOND), json!({}));
@@ -1270,40 +1260,45 @@ fn a_ruling_messages_and_a_decision_due_at_once_are_told_apart_in_one_entry_on_t
 }
 
 /// A CALL REFUSED TO GIVE LONG WORDS SAYS WHOSE THEY ARE (spec 225): GIVEN words longer than the host adds
-/// whole, of a message alone or of a ruling beside it, WHEN the agent calls a tool, THEN the call is refused
-/// with all of them, beside a note that names each record and who said it, and is not refused again.
+/// whole, of a message or of another piece's decision, alone or with a ruling beside it, WHEN the agent calls a
+/// tool, THEN the call is refused with all of them, beside a note that names each record and who said it, and is
+/// not refused again.
 #[test]
 fn a_call_refused_to_give_messages_says_that_others_said_them() {
     let long = "x".repeat(10_001);
-    for (rules, said) in [
-        (
-            false,
-            "others have said or decided since your session began about files your piece names",
-        ),
-        (
-            true,
-            "the operator has recorded, and others have said or decided about files your piece names, \
-             since your session began",
-        ),
+    let others =
+        "others have said or decided since your session began about files your piece names";
+    let both =
+        "the operator has recorded, and others have said or decided about files your piece names, \
+                since your session began";
+    for (decides_it, rules, said) in [
+        (false, false, others),
+        (false, true, both),
+        (true, false, others),
+        (true, true, both),
     ] {
+        let case = format!("a decision {decides_it}, a ruling {rules}");
         let project = two_runs();
         let root = project.path();
         starts(root, OURS[0], BUILDER, "s", None);
-        let id = docs_says(root, &["file:src/a.rs"], &long);
-        let row = said_row(root, &id, "docs", &format!("about file:src/a.rs | {long}"));
+        let (mut ids, row) = if decides_it {
+            let decision = json!({"id": "p-1", "summary": long, "governs": ["src/a.rs"]});
+            decides(root, OURS, PLANNER, &decision);
+            ("p-1".to_string(), decided_row(root, "p-1", OURS, PLANNER))
+        } else {
+            let id = docs_says(root, &["file:src/a.rs"], &long);
+            let row = said_row(root, &id, "docs", &format!("about file:src/a.rs | {long}"));
+            (id, row)
+        };
         let mut whole = format!("{SAID}{row}");
-        let mut ids = id;
         if rules {
             operator(root, governing("d-1", SPEC));
             whole = format!("{}\n\n{whole}", words(root, &["d-1"]));
             ids += ", d-1";
         }
-        assert_eq!(
-            told(root, OURS, BUILDER),
-            refused_to_give(said, &ids, &whole),
-            "{said}"
-        );
-        assert_eq!(told(root, OURS, BUILDER), json!({}), "{said}: again");
+        let refused = refused_to_give(said, &ids, &whole);
+        assert_eq!(told(root, OURS, BUILDER), refused, "{case}");
+        assert_eq!(told(root, OURS, BUILDER), json!({}), "{case}: again");
     }
 }
 

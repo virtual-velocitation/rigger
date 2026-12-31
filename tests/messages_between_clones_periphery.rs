@@ -14,18 +14,19 @@
 //! shown marked as his (criterion 2).
 //! And for spec 225: inside a run, `rigger say` and the `rigger_say` tool post the message of the agent at
 //! work, which says who it is and reaches the clone of its own run too (criterion 1); and a message about a file its
-//! piece names is given to an agent at work beside the orchestrators it is for, each for itself (criterion 2).
+//! piece names is given to an agent at work beside the orchestrators it is for, each for itself (criterion 2), and
+//! an agent's decision about one to each clone's agents of other pieces, and to no orchestrator (criterion 3).
 //!
 //! NOT OWNED HERE: what else an agent of a run is told by the same hook, command and tool
 //! (`tests/telling_periphery.rs`), and how each backend finds a message, which the store crate's contract suite asks of it.
 
 use crate::common;
 use common::cli::{
-    clone_at, emit_decision, failure_line, hook_adding, hook_handed, hook_printed, init_event_log,
-    message_line, moved_away, pin_identity, read_run_events, refusal_line, refused_to_give,
-    rigger_command, rigger_file, run_rigger, run_rigger_envs, run_rigger_envs_ok, run_rigger_ok,
-    say_with, seed_on_the_run, session_starts, setup_ok, temp_rigger_project, this_host,
-    two_at_once, write_store_conn, ORCHESTRATOR, SAID_AT_WORK,
+    clone_at, decided_row, emit_decision, failure_line, handed, hook_adding, hook_handed,
+    hook_printed, init_event_log, message_line, moved_away, pin_identity, read_run_events,
+    refusal_line, refused_to_give, rigger_command, rigger_file, run_rigger, run_rigger_envs,
+    run_rigger_envs_ok, run_rigger_ok, say_with, seed_on_the_run, session_starts, setup_ok,
+    temp_rigger_project, this_host, two_at_once, write_store_conn, ORCHESTRATOR, SAID_AT_WORK,
 };
 #[cfg(feature = "symbols")]
 use common::cli::{
@@ -787,19 +788,14 @@ fn an_agent_of_a_driven_run_posts_from_its_worktree_to_its_own_runs_clone_too() 
     }
 }
 
-/// AN AGENT AT WORK AND ITS CLONE'S ORCHESTRATOR ARE EACH GIVEN A MESSAGE FOR THEMSELVES (spec 225): given two
-/// clones on one record, each with a run live and a builder of one name at work on a piece that names one file,
-/// when the engine or the engine's builder says something about that file, then all but who said it are given it
-/// once, whichever of them calls a tool first: each clone's orchestrator in its one line, and each builder, the
-/// one of the sender's own clone among them, whole.
-#[test]
-fn an_agent_and_its_clones_orchestrator_are_each_given_a_message_for_themselves() {
-    const BUILDER: &str = "u/implementer#0";
+/// The builder [`builders_at_work`] has at work in each clone.
+const BUILDER: &str = "u/implementer#0";
+
+/// Two clones on one record, each with a run live and [`BUILDER`] at work on its piece `u`, whose criteria name
+/// `src/a.rs`; and whose each run is: its id, its clone's path and host, and the orchestrator that started it.
+fn builders_at_work() -> (Clones, [[String; 4]; 2]) {
     let two = Clones::on_one_record(2, 2);
-    let host = this_host();
-    let paths = [0, 1].map(|at| clone_at(two.root(at)).0);
-    let runs = [("r-0", "engine"), ("r-1", "console")];
-    for (at, (run, who)) in runs.into_iter().enumerate() {
+    let whose = [(0, "r-0", "engine"), (1, "r-1", "console")].map(|(at, run, who)| {
         let records = [
             ("RunStarted", json!({"run": run, "spec": "specs/x.md"})),
             (
@@ -812,26 +808,23 @@ fn an_agent_and_its_clones_orchestrator_are_each_given_a_message_for_themselves(
             ),
         ];
         two.run_records(at, run, who, &records);
-        let session = format!("s-{at}");
-        session_starts(
-            two.root(at),
-            two.shared.path(),
-            run,
-            BUILDER,
-            &session,
-            None,
-        );
-    }
-    let builders = [0, 1].map(|at| {
-        let (run, who) = runs[at];
-        [
-            ("RIGGER_RUN", run),
-            ("RIGGER_CLONE", &paths[at]),
-            ("RIGGER_HOST", &host),
-            (ORCHESTRATOR, who),
-            (SPAWN_ENV, BUILDER),
-        ]
+        let (root, shared, session) = (two.root(at), two.shared.path(), format!("s-{at}"));
+        session_starts(root, shared, run, BUILDER, &session, None);
+        [run, &clone_at(root).0, &this_host(), who].map(String::from)
     });
+    (two, whose)
+}
+
+/// AN AGENT AT WORK AND ITS CLONE'S ORCHESTRATOR ARE EACH GIVEN A MESSAGE FOR THEMSELVES (spec 225): given two
+/// clones on one record, each with a run live and a builder of one name at work on a piece that names one file,
+/// when the engine or the engine's builder says something about that file, then all but who said it are given it
+/// once, whichever of them calls a tool first: each clone's orchestrator in its one line, and each builder, the
+/// one of the sender's own clone among them, whole.
+#[test]
+fn an_agent_and_its_clones_orchestrator_are_each_given_a_message_for_themselves() {
+    let (two, whose) = builders_at_work();
+    let whose = whose.each_ref().map(|of| of.each_ref().map(|part| &**part));
+    let builders = whose.map(|of| handed(of, BUILDER));
     let engine = [(ORCHESTRATOR, "engine")];
     // Who is given a message: a clone, and whether its builder or its orchestrator.
     let all = [(0, false), (0, true), (1, false), (1, true)];
@@ -865,6 +858,56 @@ fn an_agent_and_its_clones_orchestrator_are_each_given_a_message_for_themselves(
             }
         }
     }
+}
+
+/// A DECISION REACHES THE AGENTS OF OTHER PIECES IN EACH CLONE (spec 225): given two clones on one record, each
+/// with a run live and a builder of one name at work on a piece that names one file, when an agent of either run
+/// records a decision about that file with the `rigger_emit` tool of its own server, then each builder that does
+/// not work on that agent's piece is told it once, and no orchestrator is; and one of a run whose clone has been
+/// deleted by then is told to no builder.
+#[test]
+fn a_decision_an_agent_makes_by_its_tool_is_given_to_the_builders_of_other_pieces_in_each_clone() {
+    const OTHER: &str = "v/implementer#0";
+    let (two, whose) = builders_at_work();
+    let whose = whose.each_ref().map(|of| of.each_ref().map(|part| &**part));
+    let decides = |id: &str, by: usize, spawn: &str| {
+        let root = two.root(by);
+        let outside = &handed(whose[by], spawn)[..4];
+        let server = rigger_command(root, &["mcp", "--spawn", spawn], outside, root);
+        let mut session = McpSession::from_command(server);
+        let data = json!({"id": id, "summary": "it is\nmine", "governs": ["src/a.rs"]});
+        answered(
+            &mut session,
+            "rigger_emit",
+            json!({"type": "DecisionMade", "data": data}),
+        );
+        session.finish_cleanly();
+        decided_row(two.shared.path(), id, whose[by], spawn)
+    };
+    let told = |at: usize| call_with(two.root(at), &handed(whose[at], BUILDER), json!({}));
+    let telling = |row: &str| hook_adding(&format!("{SAID_AT_WORK}{row}"));
+
+    // (the decision, the clone whose run's agent makes it, that agent, which clones' builders are told it)
+    for (id, by, spawn, tells) in [
+        ("p-0", 0, BUILDER, [false, true]),
+        ("p-1", 1, BUILDER, [true, false]),
+        ("p-2", 0, OTHER, [true, true]),
+        ("p-3", 1, OTHER, [true, true]),
+    ] {
+        let row = decides(id, by, spawn);
+        for (at, tells) in tells.into_iter().enumerate() {
+            let expected = if tells { telling(&row) } else { json!({}) };
+            assert_eq!(call(two.root(at)), json!({}), "{id}: orchestrator {at}");
+            assert_eq!(told(at), expected, "{id}: builder {at}");
+            assert_eq!(told(at), json!({}), "{id}: builder {at}, again");
+        }
+    }
+
+    decides("p-gone", 0, OTHER);
+    let ours = decides("p-ours", 1, OTHER);
+    std::fs::remove_dir_all(two.root(0)).unwrap();
+    assert_eq!(told(1), telling(&ours), "its clone deleted");
+    assert_eq!(told(1), json!({}), "its clone deleted, again");
 }
 
 /// WHAT IS NOT SENT: given two clones with no run on their record, when a gate, a session a run started for
