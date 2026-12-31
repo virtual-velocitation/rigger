@@ -4,8 +4,8 @@
 //! states and the words of it a prompt is searched for, the whole DAG
 //! critique prompt, the disjoint overlap text, the line a re-plan
 //! round opens with, what a unit with no choice states and the verdict paragraph it is spelled
-//! from, the adjudicator's reject line and the records a spec-defect stop appends (spec 112,
-//! criterion 5).
+//! from, what is said of a re-planner's file changes, the adjudicator's reject line and the
+//! records a spec-defect stop appends (spec 112, criterion 5).
 
 use rigger::conductor::{META_REPLAY_KEY, TYPE_SPEC_DEFECT};
 use rigger::contextgraph::TYPE_LESSON_LEARNED;
@@ -204,6 +204,20 @@ pub fn spec_defect_halt_text(spec: &str, upheld: &str) -> String {
     format!(
         "amend the spec and relaunch: plan-critique found a spec defect in {spec} ({upheld}); \
          critique the amended spec, then start the run again"
+    )
+}
+
+/// What the re-planner, the lesson on its file changes and the next round's reviewers are all
+/// told of them.
+pub const REPLAN_FILES_RULE: &str = "A re-planner's file changes do not land: the review tree it \
+     works in is thrown away after the re-plan, commits and all, and only the records it makes \
+     are kept.";
+
+/// The lesson on the plan-critique gate that the re-planner's session `spawn` changed `files`.
+pub fn leavings_lesson(spawn: &str, files: &str) -> String {
+    format!(
+        "{REPLAN_FILES_RULE} In the review tree of the plan-critique gate \"plan-critique\", \
+         session {spawn} changed: {files}"
     )
 }
 

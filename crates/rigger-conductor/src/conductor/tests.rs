@@ -53,12 +53,12 @@ use crate::test_support::{
 };
 use crate::test_support::{
     critique_reject, dag_critique_prompt, dag_critique_prompt_stating,
-    dag_critique_verdict_paragraph, host_models_lead, keyed_index, keyed_payload,
-    next_attempt_text, payloads_of_type, plan_protocol_text, run_log, spec_defect_halt_text,
-    stop_records, the_stop_records, wave_lessons, DAG_DISJOINT_OVERLAP, DAG_PRIOR_REJECT_HEADER,
-    HOST_MODELS_STATED, HOST_MODELS_UNREAD, NEXT_ATTEMPT_CHOICE, NO_CHOICE_STATED,
-    REPLAN_CHOICE_RULES, STOP_ESCALATED_KEY, STOP_LESSON_KEY, STOP_SPEC_DEFECT_KEY,
-    THIS_ATTEMPT_CHOICE, WIDGET_CRITERION,
+    dag_critique_verdict_paragraph, host_models_lead, keyed_index, keyed_payload, leavings_lesson,
+    lessons_of, next_attempt_text, payloads_of_type, plan_protocol_text, run_log,
+    spec_defect_halt_text, stop_records, the_stop_records, wave_lessons, DAG_DISJOINT_OVERLAP,
+    DAG_PRIOR_REJECT_HEADER, HOST_MODELS_STATED, HOST_MODELS_UNREAD, NEXT_ATTEMPT_CHOICE,
+    NO_CHOICE_STATED, REPLAN_CHOICE_RULES, REPLAN_FILES_RULE, STOP_ESCALATED_KEY, STOP_LESSON_KEY,
+    STOP_SPEC_DEFECT_KEY, THIS_ATTEMPT_CHOICE, WIDGET_CRITERION,
 };
 use crate::test_support::{
     critique_stage, fan_out_stage, plan_stage, review_stage_cfg, workflow_cfg,
@@ -22021,13 +22021,6 @@ fn attempts_answered(events: &[Event], piece: &str) -> Vec<u64> {
     (payloads_of_type(events, ledger::TYPE_UNIT_STATUS).iter())
         .filter(|mark| mark["status"] == "answered" && mark["id"] == piece)
         .map(|mark| mark["attempt"].as_u64().expect("it numbers its attempt"))
-        .collect()
-}
-
-/// The lessons `events` hold, each its words.
-fn lessons_of(events: &[Event]) -> Vec<String> {
-    (payloads_of_type(events, contextgraph::TYPE_LESSON_LEARNED).iter())
-        .map(|lesson| lesson["summary"].as_str().unwrap().to_string())
         .collect()
 }
 
@@ -55094,20 +55087,6 @@ fn a_critique_round_says_the_dag_was_revised_only_after_a_re_plan_proposed() {
              {unsaid:?}; got:\n{prompt}"
         );
     }
-}
-
-/// What the re-planner, the lesson on its file changes and the next round's reviewers are all
-/// told of them.
-const REPLAN_FILES_RULE: &str = "A re-planner's file changes do not land: the review tree it \
-     works in is thrown away after the re-plan, commits and all, and only the records it makes \
-     are kept.";
-
-/// The lesson on the plan-critique gate that the re-planner's session `spawn` changed `files`.
-fn leavings_lesson(spawn: &str, files: &str) -> String {
-    format!(
-        "{REPLAN_FILES_RULE} In the review tree of the plan-critique gate \"plan-critique\", \
-         session {spawn} changed: {files}"
-    )
 }
 
 /// What the critics of the round after a re-plan are told of the re-planner's file changes.

@@ -308,6 +308,14 @@ pub fn payloads_of_type(events: &[Event], type_: &str) -> Vec<serde_json::Value>
         .collect()
 }
 
+/// The lessons `events` hold, each its words.
+pub fn lessons_of(events: &[Event]) -> Vec<String> {
+    payloads_of_type(events, rigger::contextgraph::TYPE_LESSON_LEARNED)
+        .iter()
+        .map(|lesson| lesson["summary"].as_str().unwrap().to_string())
+        .collect()
+}
+
 /// The `(gate, pass)` of every `GateVerdict` in `events` that records a gate run, in order; a
 /// settle record, the row whose `settled` list cites the passes a gate battery acted on, records
 /// none.
