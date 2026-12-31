@@ -478,7 +478,7 @@ impl RunCtx<'_> {
                 delta,
                 required: prior_required.to_vec(),
                 audit: audit_id(&st.name, attempt),
-                check_in: self.owes_account(st) == Some(AccountOf::Run),
+                check_in: self.owes_the_runs_account(st),
             });
         // AN UNCHANGED TREE KEEPS ITS APPROVE: a later round judging the tree the round it
         // reviews from approved reuses that approve and spawns no reviewer
@@ -498,7 +498,7 @@ impl RunCtx<'_> {
         // no worktree gives it too: a speculation lane's own, else the newest. The check-in's,
         // which is never raced, is the run's closing account, given with the run it is of.
         let events = self.read_current_run()?;
-        let account = if self.owes_account(st) == Some(AccountOf::Run) {
+        let account = if self.owes_the_runs_account(st) {
             let block = |account| closing_block(&account) + &self.run_plan(st, &events);
             accounts::of_run(&events).map(block).unwrap_or_default()
         } else {
@@ -1856,7 +1856,8 @@ impl RunCtx<'_> {
         // driven) - so it carries the SAME reviewer discipline those two tiers get via
         // `review_protocol` (spec 103, criterion 6), appended directly here, its build cache
         // sentence included exactly when its spawn at `dir` carries a build cache.
-        let check_in = (self.owes_account(st) == Some(AccountOf::Run))
+        let check_in = self
+            .owes_the_runs_account(st)
             .then(|| check_in_contract(roster.is_empty()));
         let prompt = format!(
             "{}{}{}{}",

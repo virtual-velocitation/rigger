@@ -1005,7 +1005,7 @@ pub(crate) fn deferred_gate_of(key: &str) -> Option<&str> {
 /// kind of record it is: every one is keyed `{unit}/{infix}:...`, the infix naming the gate or gates
 /// it records. `None` for a key of another shape.
 #[cfg(any(feature = "store", not(feature = "core")))]
-pub(crate) fn scope_of_gate_record(key: &str) -> Option<&str> {
+pub fn scope_of_gate_record(key: &str) -> Option<&str> {
     key.match_indices(':').find_map(|(at, _)| {
         let (scope, infix) = key[..at].rsplit_once('/')?;
         infix.contains("gate").then_some(scope)

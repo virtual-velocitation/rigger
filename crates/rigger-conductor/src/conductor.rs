@@ -3074,6 +3074,8 @@ struct UnitProposed {
 ///
 /// The verdicts of the gates a check-in started with, before its writer, stay out: no pass replays
 /// an earlier one's ([`GateSelection::First`]), so the re-drive records that pass again as its own.
+/// An outage those gates met is not kept: the check-in's writer then ran under a retry id the
+/// re-drive, which meets no outage, never asks for, so such a run replays only up to its check-in.
 ///
 /// Each event is cloned with the stamps of whose it was, its run's, its clone's and its
 /// orchestrator's, stripped ([`crate::run::stamp::unmarked`]): the caller seeds these AFTER a
@@ -4255,6 +4257,12 @@ impl RunCtx<'_> {
         } else {
             Some(AccountOf::Piece)
         }
+    }
+
+    /// Whether the account `st` owes is the run's ([`Self::owes_account`]): it is the check-in that
+    /// closes its run.
+    fn owes_the_runs_account(&self, st: &Stage) -> bool {
+        self.owes_account(st) == Some(AccountOf::Run)
     }
 
     /// What the prompt of the writer of `st` closes with ahead of its hand-over contract, for the
@@ -7804,7 +7812,7 @@ impl RunCtx<'_> {
                     &commit,
                     GateSelection::PostMerge,
                 )?;
-                match self.gates_rerun(&st.name, attempt, infra, &merged) {
+                match self.gates_rerun(&st.name, attempt, infra, merged.infra, &merged) {
                     Ok(true) => {}
                     Ok(false) => break merged,
                     Err(ended) => {

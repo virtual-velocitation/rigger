@@ -140,9 +140,9 @@ impl RunCtx<'_> {
         unit: &str,
         wt: Option<&Worktree>,
     ) -> Result<bool, Error> {
-        let of_unit = format!("{unit}/");
-        let judged =
-            self.last_judged(|key| key.starts_with(&of_unit) && !key.contains(GATE_VERB_INFIX));
+        let judged = self.last_judged(|key| {
+            ledger::scope_of_gate_record(key) == Some(unit) && !key.contains(GATE_VERB_INFIX)
+        });
         let Some(wt) = wt.filter(|_| !judged.is_empty()) else {
             return Ok(false);
         };
@@ -180,10 +180,9 @@ impl RunCtx<'_> {
         mark(ledger::STATUS_FIRST_CHECKS_START)?;
         loop {
             clear()?;
-            let mut found = self.run_gates(st, dir, attempt, GateSelection::First)?;
+            let found = self.run_gates(st, dir, attempt, GateSelection::First)?;
             clear()?;
-            found.infra = found.outage;
-            if !self.gates_rerun(&st.name, attempt, infra, &found)? {
+            if !self.gates_rerun(&st.name, attempt, infra, found.outage, &found)? {
                 return mark(ledger::STATUS_FIRST_CHECKS_OVER);
             }
         }
