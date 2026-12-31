@@ -2260,6 +2260,30 @@ fn write_roots(dir: &str, container: Option<&Path>) -> Result<Vec<String>, Error
         .collect()
 }
 
+/// The permission rules that let the session's file tools write under `root`, an absolute folder.
+/// A rule's absolute path starts `//`, and a path through a link is allowed only when where it
+/// leads is allowed too, a place that need not exist yet. The host reads the path as a pattern, so
+/// what a pattern gives a meaning is escaped, a backslash twice: the host unescapes a rule once
+/// before it reads the pattern.
+// shortcut: a Windows path matches no rule; spell it `//c/...` when a Windows host needs this.
+// shortcut: a `?` stays a pattern for any one character, since the host refuses it escaped; the
+// write guard still refuses the other folders. Escape it when the host takes it.
+fn write_rules(root: &str) -> Vec<String> {
+    let path = Path::new(root);
+    std::iter::once(path.to_path_buf())
+        .chain(crate::reap::resolve_lexically(path).filter(|to| to != path))
+        .map(|folder| {
+            let literal = folder
+                .to_string_lossy()
+                .replace('\\', r"\\\\")
+                .replace('[', r"\[")
+                .replace(']', r"\]")
+                .replace('*', r"\*");
+            format!("Edit(/{literal}/**)")
+        })
+        .collect()
+}
+
 /// The headless stream-json base every launch of this host starts with: print mode, typed
 /// stream-json lines out and in, and every message on the stream.
 fn stream_json_args() -> Vec<String> {
@@ -2284,6 +2308,11 @@ fn stream_json_args() -> Vec<String> {
 /// session through the file `persona` holds (`--system-prompt-file`), omitted for an empty
 /// persona. The launch runs as `session`: `--session-id` for a fresh one, `--resume` to
 /// continue the one the spawn names ([`LaunchSession`], shared with the cli host).
+///
+/// `--allowed-tools` carries, after the tools, the path rules ([`write_rules`]) for every root of
+/// `write_roots` but the first, the session's own folder: the spawn's scratch container, where it
+/// has one. Without them nobody answers the prompt for a write there by an agent whose definition
+/// lacks `Write`.
 ///
 /// `--settings` carries the hooks bound to this spawn ([`hooks::install_spawn_hooks`]) ahead of
 /// the session's own: the write guard rooted at `write_roots`, the hook that tells the session what
@@ -2310,7 +2339,16 @@ pub fn build_args(
     args.extend(model_args(&agent.model_for_attempt(opts.attempt)));
     args.extend(flag_args("--fallback-model", &agent.fallback_model));
     args.extend(effort_args(&agent.effort));
-    args.extend(allowed_tools_args(agent, &opts.host, &SPAWN_BOUND_TOOLS)?);
+    let scratch_rules: Vec<String> = write_roots
+        .iter()
+        .skip(1)
+        .flat_map(|root| write_rules(root))
+        .collect();
+    let added: Vec<&str> = SPAWN_BOUND_TOOLS
+        .into_iter()
+        .chain(scratch_rules.iter().map(String::as_str))
+        .collect();
+    args.extend(allowed_tools_args(agent, &opts.host, &added)?);
     let settings = json_arg(
         hooks::install_spawn_hooks(
             opts.settings_json.as_bytes(),

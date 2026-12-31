@@ -629,9 +629,10 @@ only.
 ## Amending mid-run
 
 Design and Global constraints only - criteria checkboxes are the run's identity (editing one
-orphans the live run). Commit when no step is mid-flight, then `rigger emit DecisionMade` naming
-the spec file so in-flight reviewers see the change through the graph immediately. Still
-escalates? Restart fresh: durable branches carry the work.
+orphans the live run). Commit the amendment on the run's branch when no step is mid-flight and make
+it in the main checkout alike: `rigger run <spec>` refuses to start while the two texts differ. Then
+`rigger emit DecisionMade` naming the spec file so in-flight reviewers see the change through the
+graph immediately. Still escalates? Restart fresh: durable branches carry the work.
 
 ## Quick reference: churn signature -> planning defect
 
@@ -763,8 +764,9 @@ When a review or plan-critique reject names a defect in the spec itself:
 1. Take the defect to the spec's meeting (the `spec-meeting` skill) and amend Design and Global
    constraints only, to what it settles; a criterion edit orphans the live run, and a
    plan-critique stop is closed by settling the amended spec's meeting (`rigger critique <spec>`),
-   then relaunching on it, which begins a new run.
-2. Land the amendment between steps, never while a step is mid-flight.
+   landing the text as step 2 says, then relaunching on it, which begins a new run.
+2. Land the amendment between steps, never while a step is mid-flight, on the run's branch and in
+   the main checkout alike: `rigger run <spec>` refuses to start while the two texts differ.
 3. `rigger emit DecisionMade` with the spec path in `governs`, so in-flight agents see it through
    the graph.
 4. Run Steps 1-3 on the amended spec before the next step spawns.
@@ -1064,7 +1066,9 @@ way). The protocol, validated in production:
 1. Amend Design and Global constraints ONLY. The criteria checkboxes are the RUN'S IDENTITY -
    the conductor adopts a run by matching criteria, so editing a checkbox mid-run orphans the
    live run. Criteria changes wait for a fresh run.
-2. Commit the amendment to the run branch when no step is mid-flight.
+2. Commit the amendment to the run branch when no step is mid-flight, and make it in the main
+   checkout alike. The run's pieces are built from the run branch's copy of the spec and
+   `rigger run <spec>` reads the main checkout's, so a start refuses while the two differ.
 3. Emit the clarification as a decision (`rigger emit DecisionMade ...` naming the spec file) -
    in-flight reviewers ground through the knowledge graph and see it IMMEDIATELY, ahead of
    their worktrees picking up the text.
@@ -1444,7 +1448,9 @@ fn render_resume_a_run_skill(_ctx: &DocsContext) -> String {
              spec and relaunch`) is never adopted by a command naming its spec: take the \
              defect to the spec's meeting (the `spec-meeting` skill), amend the spec to what it \
              settles, run `rigger critique <spec>` until the amended text is settled or you close \
-             it, then relaunch on it, which begins a new run with no `--fresh`.\n",
+             it, commit that text onto the run's branch as it is in the main checkout, since a \
+             start refuses while the two differ, then relaunch on it, which begins a new run with \
+             no `--fresh`.\n",
             "A run that is HELD, not dead, launches nothing until the hold ends, and its driver \
              decides what ends it. A `rigger run` driver stays alive through the hold, and a \
              passing probe ends an outage hold by itself, save a `model_not_found` hold, which \
@@ -1788,9 +1794,10 @@ fn render_diagnose_churn_skill(ctx: &DocsContext) -> String {
              otherwise-reasonable diffs, the spec itself is self-contradictory - no \
              implementation can satisfy a contradiction, so every attempt is individually correct \
              to reject and the run will churn forever without a spec change. Fix it with the \
-             amendment protocol (`planning-a-spec`: amend Design and Global constraints only, \
-             commit when no step is mid-flight, then `rigger emit DecisionMade` naming the spec \
-             file so in-flight reviewers see it through the graph immediately).\n",
+             amendment protocol (`planning-a-spec`: amend Design and Global constraints only, on \
+             the run's branch and in the main checkout alike when no step is mid-flight, then \
+             `rigger emit DecisionMade` naming the spec file so in-flight reviewers see it through \
+             the graph immediately).\n",
             "For any OTHER recurring pattern, match the SIGNATURE you found against \
              `planning-a-spec`'s own \"Quick reference: churn signature -> planning defect\" \
              table - it maps what a rejection loop looks like (twinned units, a bundled \

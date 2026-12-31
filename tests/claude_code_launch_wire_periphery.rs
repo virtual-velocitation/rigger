@@ -42,7 +42,7 @@
 //!    a file before exiting) and checked with `common::is_alive` - a real second observer,
 //!    not the handle that did the reaping - closes that gap.
 //!
-//! NOT OWNED HERE: argv/cwd/env shape (`build_args`, `launch`'s own process plumbing with
+//! NOT OWNED HERE, but for the scratch path rules of spec 313: argv/cwd/env shape (`build_args`, `launch`'s own process plumbing with
 //! both fields already set, INCLUDING the new `--fallback-model` flag - one more field of
 //! the same already-exempted shape) - `crates/rigger-driver/src/driver/claude_code.rs`'s own tests already
 //! drive the real fixture binary and assert every one of those; THE STREAM reader, session
@@ -310,6 +310,77 @@ fn launch_resolves_an_empty_rigger_bin_to_the_literal_rigger_on_path() {
         cfg["mcpServers"]["rigger"]["command"], "rigger",
         "an empty rigger_bin resolves to the literal on $PATH, never an empty argv token"
     );
+}
+
+// ---- spec 313: the session is allowed to write in its own scratch and no other folder ----
+
+#[test]
+#[cfg(unix)]
+fn a_launch_allows_writes_in_the_spawns_own_scratch_and_names_no_other_folder() {
+    let dir = tempfile::tempdir().expect("a folder outside the project");
+    let base = dir
+        .path()
+        .canonicalize()
+        .expect("the folder's resolved path");
+    std::fs::create_dir(base.join("real")).expect("a scratch root");
+    std::os::unix::fs::symlink(base.join("real"), base.join("link")).expect("a link to it");
+    let root = |name: &str| base.join(name).to_string_lossy().into_owned();
+    let id = "u313/implementer#0";
+    let rule = |name: &str| {
+        format!(
+            "Edit(/{}/agent-scratch/r313/u313_2fimplementer_230/**)",
+            root(name)
+        )
+    };
+    // (scratch root, persona, session resumed, the path rules the launch allows)
+    let rows = [
+        (root("real"), "persona", "", vec![rule("real")]),
+        (root("real"), "persona", "s-earlier", vec![rule("real")]),
+        (String::new(), "persona", "", Vec::new()),
+        // A rule covers a linked path only beside one for where the link leads, and with no
+        // persona file the container does not exist yet.
+        (root("link"), "", "", vec![rule("link"), rule("real")]),
+        // The host reads a rule's path as a pattern: what a folder is named is no pattern.
+        (
+            root(r"a[b]*c\d"),
+            "persona",
+            "",
+            vec![rule(r"a\[b\]\*c\\\\d")],
+        ),
+    ];
+    for (scratch_root, persona, resumed_from, allowed) in rows {
+        let (progress_store, run_store) = no_stream_extras();
+        let driver = Driver {
+            host: fixture_bin().into(),
+            rigger_bin: "rigger".to_string(),
+            progress_store: &progress_store,
+            run_store: &run_store,
+            scratch_root: scratch_root.clone(),
+            stop_grace: std::time::Duration::from_secs(30),
+            handed_env: Vec::new(),
+            beat_source: None,
+            hold_sink: None,
+            containment: common::session_containment(),
+        };
+        let store = Store::open(":memory:").expect("in-memory progress store");
+        let mut o = opts(id);
+        o.run_id = "r313".to_string();
+        o.system_prompt = persona.to_string();
+        o.resumed_from = resumed_from.to_string();
+        let mut launch = driver
+            .launch(&AgentDef::default(), "task", &o, &store)
+            .expect("the launch starts");
+        reap(&mut launch.child);
+
+        let row = format!(
+            "scratch root {scratch_root:?}, persona {persona:?}, resumed from {resumed_from:?}"
+        );
+        let flag = launch.args.iter().position(|x| x == "--allowed-tools");
+        let tools = &launch.args[flag.expect("--allowed-tools is always present") + 1];
+        let rules: Vec<&str> = tools.split(',').filter(|t| t.contains('(')).collect();
+        assert_eq!(rules, allowed, "{row}");
+        assert!(!launch.args.iter().any(|x| x == "--add-dir"), "{row}");
+    }
 }
 
 /// Guards every test in this file that reads or writes the real process `PATH` - `cargo

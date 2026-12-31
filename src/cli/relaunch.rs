@@ -15,9 +15,9 @@
 //! the operator's terminal; each relaunch overwrites it and `rigger reset --runs` removes it once no driver holds the step
 //! lock.
 //!
-//! STOPPED ON PURPOSE is every end the driver itself sees: any return of `rigger run` after it
-//! took the step lock (done, escalated with nothing left, a halt, a refusal, an error), a panic
-//! that unwinds it, and the operator's interactive interrupt (Ctrl-C), which the driver answers by
+//! STOPPED ON PURPOSE is every end the driver itself sees: any return of `rigger run` once it
+//! keeps the step lock's record (done, escalated with nothing left, a halt, a refusal, an error), a
+//! panic that unwinds it, and the operator's interactive interrupt (Ctrl-C), which the driver answers by
 //! emptying its record ([`rigger::interrupt`]); a driver started ignoring interrupts is not ended
 //! by one. Each empties the record, so nothing relaunches the run, save an end under a manual hold.
 //!
@@ -173,10 +173,15 @@ struct DriverRecord {
     revived_at: Option<u64>,
     /// The driver's control group as it read when the driver started
     /// ([`rigger_process::os_process::cgroup`]), so a later driver's cwd reaps end what this one
-    /// left in its unit ([`rigger_process::reap::record_driver_cgroup`]). `None` on an OS without
+    /// left in its unit ([`rigger_process::reap::record_driver_units`]). `None` on an OS without
     /// control groups, where it could not be read, and in a record an older driver wrote.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     cgroup: Option<String>,
+    /// The units of the drivers that died before this one, those it took over as it started
+    /// ([`units_to_take_over`]), so the driver after this one takes them over too. Empty where there
+    /// were none and in a record an older driver wrote.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    earlier_units: Vec<String>,
 }
 
 impl DriverRecord {
@@ -202,14 +207,25 @@ fn a_relaunch_is_starting(rigger_dir: &Path) -> bool {
         .is_some_and(|record| record.starting(now_secs()))
 }
 
-/// The control group the driver before this one recorded as it started, read from its record
-/// `prior` before this driver overwrites it, or why there is none.
-fn recorded_cgroup(prior: Option<&DriverRecord>) -> Result<String, String> {
+/// The units of the dead drivers `prior` names, the record the driver before this one left: its own
+/// first, then those it had taken over, each once, without one that `is_gone`; or why it names none.
+fn units_to_take_over(
+    prior: Option<&DriverRecord>,
+    is_gone: impl Fn(&str) -> bool,
+) -> Result<Vec<String>, String> {
     let prior = prior.ok_or("the step lock held no earlier driver's record")?;
-    prior
-        .cgroup
-        .clone()
-        .ok_or_else(|| "the earlier driver's record names no cgroup".to_string())
+    if prior.cgroup.is_none() && prior.earlier_units.is_empty() {
+        return Err("the earlier driver's record names no cgroup".to_string());
+    }
+    let own = (prior.cgroup.as_deref()).and_then(rigger_process::reap::unit_in);
+    let earlier = prior.earlier_units.iter().map(String::as_str);
+    let mut units: Vec<String> = Vec::new();
+    for unit in own.into_iter().chain(earlier) {
+        if !units.iter().any(|taken| taken == unit) && !is_gone(unit) {
+            units.push(unit.to_string());
+        }
+    }
+    Ok(units)
 }
 
 /// Seconds since the Unix epoch, now.
@@ -228,6 +244,9 @@ pub(super) struct KeptRecord {
     lock: HeldLock,
     /// The record a driver before this one left in the lock, when it parses.
     prior: Option<DriverRecord>,
+    /// The units of the dead drivers that record names, or why it names none
+    /// ([`units_to_take_over`]): what this driver's cwd reaps read and its own record carries on.
+    dead_units: Result<Vec<String>, String>,
     /// Whether the record is as this driver leaves it: emptied ([`KeptRecord::run_over`]), or left
     /// for `rigger release` ([`KeptRecord::leave_for_release`]).
     settled: std::cell::Cell<bool>,
@@ -242,17 +261,25 @@ struct AtLogin {
 }
 
 impl KeptRecord {
-    /// Hold `lock`, the step lock this driver took, as the keeper of its record.
+    /// Hold `lock`, the step lock this driver took, as the keeper of its record, and take over the
+    /// units of the dead drivers the record in it names.
     pub(super) fn hold(lock: HeldLock) -> KeptRecord {
+        KeptRecord::holding(lock, rigger_process::os_process::cgroup_is_gone)
+    }
+
+    /// [`KeptRecord::hold`], `is_gone` telling whether a unit no longer exists.
+    fn holding(lock: HeldLock, is_gone: impl Fn(&str) -> bool) -> KeptRecord {
         let prior = lock
             .contents()
             .ok()
             .and_then(|text| serde_json::from_str(&text).ok());
-        rigger_process::reap::record_driver_cgroup(recorded_cgroup(prior.as_ref()));
+        let dead_units = units_to_take_over(prior.as_ref(), is_gone);
+        rigger_process::reap::record_driver_units(dead_units.clone());
         KeptRecord {
             _interrupt: empty_on_interrupt(lock.file()),
             lock,
             prior,
+            dead_units,
             settled: std::cell::Cell::new(false),
             at_login: std::cell::OnceCell::new(),
         }
@@ -372,6 +399,7 @@ impl KeptRecord {
             relaunched_at: None,
             revived_at,
             cgroup: rigger_process::os_process::cgroup(std::process::id()),
+            earlier_units: self.dead_units.clone().unwrap_or_default(),
         };
         let written = serde_json::to_string(&record)
             .map_err(std::io::Error::other)
@@ -697,14 +725,16 @@ fn why_it_stays(dir: &Path, run: &ledger::RunState, claimed_at: SystemTime) -> S
 /// questions' own stands, which that driver ends; else `rigger release` where the step lock holds a
 /// record to relaunch; else a start by hand, once a hold of another cause is released. Nothing does in
 /// a run that stopped on a defect in its spec: a start naming that spec begins a new run
-/// ([`runscope::adopted_run`]).
+/// ([`runscope::adopted_run`]), once the run's branch and the main checkout hold the amended text
+/// alike ([`spec_difference`]).
 pub(crate) fn what_sets_going(dir: &Path, run: &ledger::RunState) -> String {
     let held = (run.hold.as_ref()).is_some_and(|hold| !rigger::hold_probe::is_for_answers(hold));
     let start = format!("rigger run {}", run.spec_path);
     let start = start.trim_end();
     if run.spec_defect_reason().is_some() && !run.spec_path.is_empty() {
         return format!(
-            "nothing sets this run's pieces going, and `{start}` on the amended spec starts a new run"
+            "nothing sets this run's pieces going, and `{start}`, once the spec is amended on the \
+             run's branch and in the main checkout alike, starts a new run"
         );
     }
     match (holds_a_record(dir), held) {
@@ -1168,6 +1198,7 @@ mod tests {
                 relaunched_at: None,
                 revived_at: None,
                 cgroup: None,
+                earlier_units: Vec::new(),
             };
             std::fs::write(
                 dir.path().join("step.lock"),
@@ -1227,52 +1258,171 @@ mod tests {
         );
     }
 
-    /// A driver reads the control group the driver before it recorded from the record that
-    /// driver left in the step lock, and says why there is none: an emptied lock, a record that
-    /// does not parse, or one that names no control group.
+    /// The record a driver of `a-run` left in the project at `/home/dev/project`, naming `cgroup`
+    /// as its own and `earlier` as the units of the drivers that died before it.
+    fn left(cgroup: Option<&str>, earlier: &[&str]) -> DriverRecord {
+        DriverRecord {
+            dir: PathBuf::from("/home/dev/project/.rigger"),
+            cwd: PathBuf::from("/home/dev/project"),
+            args: vec!["run".into(), "--adopt".into(), "a-run".into()],
+            bin: None,
+            run: "a-run".into(),
+            env: BTreeMap::new(),
+            credentials: BTreeSet::new(),
+            relaunched_at: None,
+            revived_at: None,
+            cgroup: cgroup.map(str::to_string),
+            earlier_units: earlier.iter().map(|unit| unit.to_string()).collect(),
+        }
+    }
+
+    /// The cgroup file of a driver in the unit [`LAST`] names.
+    const LAST_FILE: &str = "0::/user@1000.service/app.slice/app-term-3.scope\n";
+    /// The unit the driver that died last ran in.
+    const LAST: &str = "/user@1000.service/app.slice/app-term-3.scope";
+    /// The unit the driver that died before it ran in.
+    const FIRST: &str = "/user@1000.service/app.slice/app-term-1.scope";
+
+    /// A driver takes over the unit of each dead driver the record it finds names, the last one's
+    /// first, each once, and none that is gone, and writes the same units in its own record; or it
+    /// says why there is none: an emptied lock, a record that does not parse, or one that names no
+    /// control group.
     #[test]
-    fn a_driver_reads_the_cgroup_the_driver_before_it_recorded() {
-        let left = |cgroup: Option<&str>| {
-            serde_json::to_string(&DriverRecord {
-                dir: PathBuf::from("/home/dev/project/.rigger"),
-                cwd: PathBuf::from("/home/dev/project"),
-                args: vec!["run".into(), "--adopt".into(), "a-run".into()],
-                bin: None,
-                run: "a-run".into(),
-                env: BTreeMap::new(),
-                credentials: BTreeSet::new(),
-                relaunched_at: None,
-                revived_at: None,
-                cgroup: cgroup.map(str::to_string),
-            })
-            .unwrap()
-        };
-        let scope = "0::/user.slice/user-1000.slice/user@1000.service/app.slice/app-term-3.scope\n";
+    fn a_driver_takes_over_the_units_the_drivers_before_it_recorded() {
         let none = || Err("the step lock held no earlier driver's record".to_string());
-        let rows: [(&str, String, Result<String, String>); 4] = [
-            ("an emptied lock", String::new(), none()),
+        let units = |units: &[&str]| Ok(units.iter().map(|unit| unit.to_string()).collect());
+        let text = |record: DriverRecord| serde_json::to_string(&record).unwrap();
+        let under_last = LAST_FILE.replace(".scope", ".scope/sub");
+        type Row<'a> = (&'a str, String, &'a [&'a str], Result<Vec<String>, String>);
+        let rows: [Row; 12] = [
+            ("an emptied lock", String::new(), &[], none()),
             (
                 "a record that does not parse",
                 "not a record".into(),
+                &[],
                 none(),
             ),
             (
                 "a record that names no cgroup",
-                left(None),
+                text(left(None, &[])),
+                &[],
                 Err("the earlier driver's record names no cgroup".to_string()),
             ),
             (
                 "a record that names one",
-                left(Some(scope)),
-                Ok(scope.to_string()),
+                text(left(Some(LAST_FILE), &[])),
+                &[],
+                units(&[LAST]),
+            ),
+            (
+                "a record that names its own and an earlier one",
+                text(left(Some(LAST_FILE), &[FIRST])),
+                &[],
+                units(&[LAST, FIRST]),
+            ),
+            (
+                "a record that names an earlier one alone",
+                text(left(None, &[FIRST])),
+                &[],
+                units(&[FIRST]),
+            ),
+            (
+                "a record whose own is in no unit",
+                text(left(Some("0::/\n"), &[FIRST])),
+                &[],
+                units(&[FIRST]),
+            ),
+            (
+                "a record that names one unit twice",
+                text(left(Some(&under_last), &[FIRST, LAST, FIRST])),
+                &[],
+                units(&[LAST, FIRST]),
+            ),
+            (
+                "a record whose own unit is gone",
+                text(left(Some(LAST_FILE), &[FIRST])),
+                &[LAST],
+                units(&[FIRST]),
+            ),
+            (
+                "a record whose earlier unit is gone",
+                text(left(Some(LAST_FILE), &[FIRST])),
+                &[FIRST],
+                units(&[LAST]),
+            ),
+            (
+                "a record whose unit is gone and was read in a group under it",
+                text(left(Some(&under_last), &[FIRST])),
+                &[LAST],
+                units(&[FIRST]),
+            ),
+            (
+                "a record whose units are all gone",
+                text(left(Some(LAST_FILE), &[FIRST])),
+                &[LAST, FIRST],
+                units(&[]),
             ),
         ];
-        for (name, text, expected) in rows {
+        for (name, text, gone, expected) in rows {
             let dir = tempfile::tempdir().unwrap();
             std::fs::write(dir.path().join("step.lock"), text).unwrap();
-            let kept = KeptRecord::hold(acquire_step_lock(dir.path()).unwrap());
-            assert_eq!(recorded_cgroup(kept.prior.as_ref()), expected, "{name}");
+            let lock = acquire_step_lock(dir.path()).unwrap();
+            let kept = KeptRecord::holding(lock, |unit| gone.contains(&unit));
+            kept.keep(&RunArgs::default(), dir.path(), dir.path(), "a-run");
+            let record: DriverRecord =
+                serde_json::from_str(&kept.lock.contents().unwrap()).unwrap();
+            assert_eq!(
+                (&kept.dead_units, record.earlier_units),
+                (&expected, expected.clone().unwrap_or_default()),
+                "{name}"
+            );
         }
+    }
+
+    /// The units a record names stay in it when a check stamps it to relaunch its driver, and when
+    /// its driver leaves it for `rigger release`, so the driver after either takes them all over.
+    #[test]
+    fn a_record_stamped_or_left_for_release_keeps_the_units_it_names() {
+        let named = |dir: &Path| {
+            let text = std::fs::read_to_string(dir.join("step.lock")).unwrap();
+            let record: DriverRecord = serde_json::from_str(&text).unwrap();
+            (record.relaunched_at, record.earlier_units)
+        };
+        let dir = tempfile::tempdir().unwrap();
+        let record = DriverRecord {
+            dir: dir.path().canonicalize().unwrap(),
+            bin: Some(standing_executable()),
+            ..left(Some(LAST_FILE), &[FIRST])
+        };
+        std::fs::write(
+            dir.path().join("step.lock"),
+            serde_json::to_string(&record).unwrap(),
+        )
+        .unwrap();
+        let check = Check {
+            now: 1_000,
+            released: false,
+            in_main_checkout: &|| true,
+            manually_held: &|_| false,
+            moved: &|| None,
+            credentials: BTreeSet::new(),
+            drove: None,
+        };
+        revive(dir.path(), &check, &EnvKeeper::default());
+        let stamped = named(dir.path());
+
+        let kept = KeptRecord::holding(acquire_step_lock(dir.path()).unwrap(), |_| false);
+        kept.keep(&RunArgs::default(), dir.path(), dir.path(), "a-run");
+        kept.leave_for_release();
+        drop(kept);
+
+        assert_eq!(
+            (stamped, named(dir.path())),
+            (
+                (Some(1_000), vec![FIRST.to_string()]),
+                (None, vec![LAST.to_string(), FIRST.to_string()])
+            )
+        );
     }
 
     /// A relaunch starts the driver on the PATH the driver that died found its tools on, not the
@@ -1681,6 +1831,7 @@ mod tests {
                 relaunched_at: None,
                 revived_at: None,
                 cgroup: None,
+                earlier_units: Vec::new(),
             })
             .unwrap()
         };

@@ -3077,6 +3077,75 @@ fn helper_copies() -> impl Iterator<Item = (String, &'static str)> {
         .map(move |(file, text)| (at(file), *text))
 }
 
+/// The revision `item` stands at once a start that `planned` its anchor over `base` has made it:
+/// the item's own branch where it exists, else the ref it is cut from.
+fn starts_from(item: &str, base: &str, planned: RunBranchSetup) -> String {
+    match planned {
+        RunBranchSetup::Reused => format!("refs/heads/{item}"),
+        RunBranchSetup::CreatedFromBase => base.to_string(),
+        RunBranchSetup::CreatedFromHead => "HEAD".to_string(),
+    }
+}
+
+/// THE TWO TEXTS OF A SPEC (spec 313): how the copy of `spec` that `item` holds, or will once it is
+/// cut, differs from `text`, the one a start in the main checkout `repo` read there, and what makes
+/// the two the same, as one line; `None` where they are one text
+/// ([`holds_text`](rigger::worktree::holds_text)). The copy is the one in the commit the item
+/// starts from ([`starts_from`]), so an edit in the item's tree that no commit holds is none. An
+/// item with no copy there, a spec outside the project and a ref that names no commit, which the
+/// base refusals name, are `None` too. The spec is placed in the project with links followed, since
+/// git holds a link as the path it names. The line names the item and, for one that exists, `tree`,
+/// the path its tree stands at or will; for one to be cut, the ref it is cut from.
+fn spec_difference(
+    repo: &str,
+    item: &str,
+    tree: &str,
+    base: &str,
+    planned: RunBranchSetup,
+    spec: &str,
+    text: &str,
+) -> Result<Option<String>, rigger::worktree::Error> {
+    let file = canonical_or_spelled(Path::new(spec));
+    let root = canonical_or_spelled(Path::new(repo));
+    let Some(path) = rigger::review::normalize_spec_path(&root, &file.to_string_lossy()) else {
+        return Ok(None);
+    };
+    let from = starts_from(item, base, planned);
+    let Some(commit) = rigger::worktree::ref_commit(repo, &from)? else {
+        return Ok(None);
+    };
+    if rigger::worktree::holds_text(repo, &commit, &path, text)? != Some(false) {
+        return Ok(None);
+    }
+    let cut = format!(
+        "the copy of {path} in {from} at {commit}, which the item {item} is about to be cut from,"
+    );
+    let (copy, remedy) = match planned {
+        RunBranchSetup::Reused => (
+            format!("the copy of {path} committed on the item {item} at {commit}"),
+            format!(
+                "commit the text you want onto {item}, whose tree path is {tree}, and put it in \
+                 the main checkout too"
+            ),
+        ),
+        RunBranchSetup::CreatedFromHead => (
+            cut,
+            "commit the text you want at the main checkout".to_string(),
+        ),
+        RunBranchSetup::CreatedFromBase => (
+            cut,
+            format!(
+                "put the text you want in {from}, or start with `--base` and a ref that holds it, \
+                 and put it in the main checkout too"
+            ),
+        ),
+    };
+    Ok(Some(format!(
+        "{copy} is not the text this start was given, the main checkout's, and the run's pieces \
+         are built from the item's copy; the two must be made the same: {remedy}"
+    )))
+}
+
 /// THE REFUSAL (spec 171): refuse a `cmd` start while the main checkout `repo` holds an
 /// uncommitted definition edit that the commit its `item` starts from would not carry, since
 /// the run reads its definitions from the item and would drive it without the edit, saying
@@ -3104,11 +3173,7 @@ fn refuse_an_uncommitted_definition(
     base: &str,
     planned: RunBranchSetup,
 ) -> Res {
-    let from = match planned {
-        RunBranchSetup::Reused => format!("refs/heads/{item}"),
-        RunBranchSetup::CreatedFromBase => base.to_string(),
-        RunBranchSetup::CreatedFromHead => "HEAD".to_string(),
-    };
+    let from = starts_from(item, base, planned);
     let unread = |why: String| {
         format!(
             "{cmd}: could not read whether the main checkout holds an uncommitted definition \

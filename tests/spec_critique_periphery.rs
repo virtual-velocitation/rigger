@@ -37,10 +37,10 @@ use common::fixtures::{
     NOTHING, OPERATOR_HELPER_COPIES, REMARK,
 };
 use common::repo::{
-    assert_carries_spawn_hooks, collect_files, critique_stub_argv, critique_stub_launch_helpers,
-    critique_stub_record, critique_stub_spawns, critique_stub_task, critique_stub_writes,
-    flag_value, handed_helpers_agents_json, hold_critique_stub, hook_words, stub_path,
-    write_critique_stub, write_critique_stub_reporting, BOUND_TOOLS, CRITIQUE_CONN,
+    assert_carries_spawn_hooks, bound_grant, collect_files, critique_stub_argv,
+    critique_stub_launch_helpers, critique_stub_record, critique_stub_spawns, critique_stub_task,
+    critique_stub_writes, flag_value, handed_helpers_agents_json, hold_critique_stub, hook_words,
+    stub_path, write_critique_stub, write_critique_stub_reporting, CRITIQUE_CONN,
     CRITIQUE_SYSTEM_PROMPT, SILENT_PAST_THE_POLL,
 };
 use common::workflow_probe::{rigger_dir, write_workflow};
@@ -96,11 +96,13 @@ const LENS: &str = "---\nid: lens\nmodel: sonnet\ntools: [Read, Bash]\nisolation
      are the LENS-PERSONA.\n";
 
 /// A seat's `--allowed-tools`: its replacement tools, which already hold every rigger tool the
-/// embedded helpers and the operator's copies declare, then the host's own grant.
-fn seat_pre_approval() -> String {
+/// embedded helpers and the operator's copies declare, then the host's own grant to `spawn` under
+/// the scratch root `scratch`.
+fn seat_pre_approval(scratch: &Path, spawn: &str) -> String {
+    let (critique, _) = spawn.split_once('/').unwrap();
     format!(
-        "Read,Glob,mcp__rigger__rigger_graph,mcp__rigger__rigger_ground,mcp__rigger__rigger_peers,\
-         {BOUND_TOOLS}"
+        "Read,Glob,mcp__rigger__rigger_graph,mcp__rigger__rigger_ground,mcp__rigger__rigger_peers,{}",
+        bound_grant(scratch, critique, spawn)
     )
 }
 
@@ -828,11 +830,9 @@ fn a_critique_launch_defines_the_helpers_from_the_operators_copies() {
         );
 
         let mut expected = SEATS.map(|seat| {
-            (
-                turn_spawn_id(SPEC_HASH, seat, 0),
-                handed_helpers_agents_json(copies),
-                seat_pre_approval(),
-            )
+            let spawn = turn_spawn_id(SPEC_HASH, seat, 0);
+            let granted = seat_pre_approval(&root.join("scratch"), &spawn);
+            (spawn, handed_helpers_agents_json(copies), granted)
         });
         expected.sort_by(|a, b| a.0.cmp(&b.0));
         assert_eq!(
@@ -921,7 +921,7 @@ fn a_critics_stop_failure_hook_leaves_its_record_on_the_run_under_its_own_spawn(
 #[test]
 fn a_seat_runs_read_only_on_its_own_persona_and_a_settled_text_starts_none_until_it_is_edited() {
     let dir = temp_project();
-    let root = dir.path();
+    let root = &std::fs::canonicalize(dir.path()).unwrap();
     scaffold(root, CRITIC_WORKFLOW);
     let scratch = root.join("scratch");
     let (first, first_path) = stub(&[NOTHING]);
@@ -938,7 +938,7 @@ fn a_seat_runs_read_only_on_its_own_persona_and_a_settled_text_starts_none_until
     let argv = critique_stub_argv(first.path());
     assert_eq!(
         flag_value(&argv, "--allowed-tools"),
-        seat_pre_approval(),
+        seat_pre_approval(&scratch, &turn_spawn_id(SPEC_HASH, "critic", 0)),
         "the persona's tools are replaced: no Bash, Agent or Grep, and the host's own grant, which \
          the deny below wins over"
     );

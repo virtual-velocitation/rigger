@@ -45,6 +45,7 @@ std::cfg_select! {
             pub(super) use super::command_file_name as executable_name;
             pub(super) use super::read_then_checked as arguments_of;
             pub(super) use super::no_cgroup as cgroup;
+            pub(super) use super::no_cgroup_is_gone as cgroup_is_gone;
             pub(super) use super::reported_image as running_image;
             pub(super) use super::scan_holders as holders;
 
@@ -111,6 +112,7 @@ std::cfg_select! {
                                 table(),
                                 listening_pid(port),
                                 holders(std::path::Path::new("/")),
+                                cgroup_is_gone("/a.scope"),
                             ),
                             (
                                 parent(me),
@@ -127,7 +129,7 @@ std::cfg_select! {
                             ),
                         ),
                         (
-                            (Vec::new(), Vec::new(), None, Vec::new()),
+                            (Vec::new(), Vec::new(), None, Vec::new(), false),
                             (
                                 None,
                                 None,
@@ -285,6 +287,28 @@ pub fn cgroup(pid: u32) -> Option<String> {
 #[cfg(not(any(target_os = "linux", target_os = "android")))]
 fn no_cgroup(_pid: u32) -> Option<String> {
     None
+}
+
+/// The path of the one group a cgroup file ([`cgroup`]) names on a host with the unified hierarchy
+/// alone: the file is the single line `0::<path>` (`cgroups(7)`). `None` for any other file.
+pub(crate) fn unified_path(cgroup: &str) -> Option<&str> {
+    let mut lines = cgroup.lines();
+    let path = lines.next()?.strip_prefix("0::")?;
+    lines.next().is_none().then_some(path)
+}
+
+/// Whether the control group at `path`, as a cgroup file names it ([`unified_path`]), was looked for
+/// and does not exist. `false` where it exists and where this process cannot tell: the lookup
+/// fails, the groups this process is shown do not hold its own, its own is the root group, as in a
+/// container, or the OS has no control groups.
+pub fn cgroup_is_gone(path: &str) -> bool {
+    native::cgroup_is_gone(path)
+}
+
+/// [`cgroup_is_gone`] on every OS without control groups: never.
+#[cfg(not(any(target_os = "linux", target_os = "android")))]
+fn no_cgroup_is_gone(_path: &str) -> bool {
+    false
 }
 
 /// Process `pid`'s run state as one letter: `R` running, `S` sleeping, `T` stopped, `Z` a zombie
@@ -1162,6 +1186,63 @@ mod tests {
                 Vec::new(),
                 false
             )
+        );
+    }
+
+    /// A control group is gone only where it was looked for and is not there: one whose lookup fails
+    /// (here a link to itself) is not read as gone, nor is any where the groups shown do not hold
+    /// this process's own or it is the root group.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_control_group_is_gone_only_where_it_was_looked_for_and_is_not_there() {
+        let groups = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(groups.path().join("app.slice/own.scope")).unwrap();
+        std::fs::create_dir(groups.path().join("app.slice/left.scope")).unwrap();
+        let unreadable = groups.path().join("app.slice/unreadable.scope");
+        std::os::unix::fs::symlink(&unreadable, &unreadable).unwrap();
+        let own = "/app.slice/own.scope";
+        let rows = [
+            ("a group that stands", own, "/app.slice/left.scope", false),
+            ("a group that does not", own, "/app.slice/dead.scope", true),
+            (
+                "a group whose lookup fails",
+                own,
+                "/app.slice/unreadable.scope",
+                false,
+            ),
+            (
+                "a group beside groups that do not hold our own",
+                "/elsewhere/own.scope",
+                "/app.slice/dead.scope",
+                false,
+            ),
+            (
+                "a group beside our own at the root, as in a container",
+                "/",
+                "/app.slice/dead.scope",
+                false,
+            ),
+        ];
+        let read =
+            rows.map(|(what, own, path, _)| (what, linux::gone_from(groups.path(), own, path)));
+        assert_eq!(read, rows.map(|(what, _, _, gone)| (what, gone)));
+    }
+
+    /// This process's own control group is not gone, and one no service manager made is, where this
+    /// host shows this process's own, not the root group, at the unified hierarchy's mount.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn this_processs_own_control_group_is_not_gone() {
+        let file = cgroup(std::process::id());
+        let own = file.as_deref().and_then(unified_path);
+        let shown = own
+            .is_some_and(|own| own != "/" && Path::new(&format!("/sys/fs/cgroup{own}")).is_dir());
+        assert_eq!(
+            (
+                cgroup_is_gone(own.unwrap_or("/")),
+                cgroup_is_gone("/rigger-made-no-such-unit.scope"),
+            ),
+            (false, shown)
         );
     }
 

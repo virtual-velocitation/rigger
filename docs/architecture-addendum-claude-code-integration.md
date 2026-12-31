@@ -101,7 +101,7 @@ inferred.
 | `--output-format stream-json --input-format stream-json --verbose` | the typed message stream, both directions | blocking on exit, parsing stdout afterwards |
 | `--system-prompt-file` | the persona, written to a file in the spawn's scratch: Linux caps one argument at 131072 bytes, which a full persona can cross | unchanged |
 | `--model`, `--fallback-model`, `--effort` | the attempt's model, the fallback models joined by commas and the effort: the persona's own with any choice for the agent laid over them, each omitted when empty; the launch's `SpawnLaunched` records all three and who chose them | a self-reported model |
-| `--tools`, `--allowed-tools` | the spawn's tool list | unchanged |
+| `--tools`, `--allowed-tools` | the spawn's tool list; `--allowed-tools` also holds an `Edit` path rule for the spawn's own scratch, and one for where that path leads when it runs through a link | a write in the scratch that waits on a prompt, for an agent without `Write` |
 | `--permission-mode` with `--permission-prompts none` | whatever would prompt is denied and reported in the stream | a silent wait on a prompt nobody sees |
 | `--mcp-config` with `--strict-mcp-config` | one server, `rigger mcp --spawn <id>` | shell-outs that must carry `--spawn` |
 | `--settings` | the per-spawn hooks of 4.4 | nothing |
