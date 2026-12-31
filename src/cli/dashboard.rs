@@ -5,6 +5,7 @@ use rigger::messages::{notice, HostPush};
 use rigger_domain::code_view::{Tests, ViewFilter};
 use rigger_domain::composed::{Label, WholeMemo};
 use rigger_domain::contextgraph::part::{part, standings, Found, Standing};
+use rigger_domain::review::MeetingRecord;
 use rigger_domain::run::list::read_runs;
 use rigger_domain::run::opened::{find_run, OpenedRun, RunPlace};
 use rigger_process::host::clone_is_gone;
@@ -358,6 +359,13 @@ pub(crate) fn cmd_dash(args: &[String]) -> Res {
         move || dash_read_memory(&events_db, &identity, &clone).map_err(|e| e.to_string())
     };
 
+    // The meetings held on that project's specs (spec 236), read only when the console shows them.
+    let room_provider = {
+        let (events_db, identity) = (events_db.clone(), identity.clone());
+        let root = loc.repo_root();
+        move || dash_read_room(&events_db, &identity, Path::new(&root)).map_err(|e| e.to_string())
+    };
+
     // Whether that project's record can be read (spec 307), read only when the dash's liveness is
     // asked for.
     let record_provider = {
@@ -509,6 +517,7 @@ pub(crate) fn cmd_dash(args: &[String]) -> Res {
                 part_provider,
                 memory_provider,
                 places_provider,
+                room_provider,
                 record_provider,
                 max_retries,
                 run_branch_at,
@@ -766,6 +775,24 @@ fn dash_read_opened_run(
             latest: place.latest,
         }
     }))
+}
+
+/// Every meeting held on a spec of the project at `root` (spec 236), whichever clone's: read from the
+/// critique's own stream and the project's record under `identity`, both in the log at `events_db`. An
+/// absent log holds none, and no file is created.
+fn dash_read_room(
+    events_db: &str,
+    identity: &str,
+    root: &Path,
+) -> Result<Vec<MeetingRecord>, Box<dyn std::error::Error>> {
+    let sel = store_selection(None, None)?;
+    if sel.log_absent(events_db) {
+        return Ok(Vec::new());
+    }
+    let backend = resolve_store(&sel, events_db)?;
+    let critiques = critique_store(backend.as_ref(), identity);
+    let project = Namespaced::new(backend.as_ref(), identity);
+    Ok(MeetingRecord::read_each(&critiques, &project, root)?)
 }
 
 /// The project's memory (spec 304), read as [`cmd_peers`] reads it in the folder of the clone `clone`

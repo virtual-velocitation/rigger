@@ -226,7 +226,7 @@ function view(name, start) {
     <button data-view="fleet" aria-current="page">Fleet</button>
     <button data-view="theater">Theater</button>
     <button data-view="agents">Agents</button>
-    <button data-view="court">Courtroom</button>
+    <button data-view="room">Conference room</button>
     <button data-view="map">Knowledge</button>
     <button data-view="plan">Plan</button>
     <button data-view="brief">Briefing</button>
@@ -264,7 +264,7 @@ __CONSOLE_VIEWS__    <aside class="dock" id="dock" aria-label="What needs you no
 </div>
 
 <!-- THE PALETTE (spec 94 c4): entries come from the core's own palette_commands op -
-     views, every unit's courtroom, every agent, jump to live, replay from start - never
+     views, every agent, jump to live, replay from start - never
      a second, page-side list of those; after them the page's own, to save the run its
      address opens (spec 305) and the project's understanding (spec 306); and, after them all, the parts of the code the
      typed words name (spec 303), which the server answers as `rigger graph --lookup` does. Opens
@@ -278,7 +278,7 @@ __CONSOLE_VIEWS__    <aside class="dock" id="dock" aria-label="What needs you no
       type="text"
       autocomplete="off"
       spellcheck="false"
-      placeholder="Jump to a view, a courtroom, an agent or a part of the code"
+      placeholder="Jump to a view, an agent or a part of the code"
       aria-label="Command palette"
       role="combobox"
       aria-expanded="true"
@@ -801,9 +801,9 @@ __CONSOLE_VIEWS__    <aside class="dock" id="dock" aria-label="What needs you no
       position: function () {
         return { at: STATE.cursor, live: STATE.live };
       },
-      // What the address names within this view, `["u1", "2"]` for `#/court/u1/2`, however it was
-      // opened: joined by "/" again, the id it names. A view changes it as a link does, by setting the
-      // address.
+      // What the address names within this view, `["u1", "implementer#0"]` for
+      // `#/agents/u1/implementer#0`, however it was opened: joined by "/" again, the id it names. A
+      // view changes it as a link does, by setting the address.
       selection: selection,
       // The id of the run open in the Briefing (openRun, below).
       openRun: openRun,
@@ -910,6 +910,8 @@ __CONSOLE_VIEWS__    <aside class="dock" id="dock" aria-label="What needs you no
       leadToRecord: leadToRecord,
       // Why one of them is historical (markOf, below).
       markOf: markOf,
+      // `words` show in the element of an id, or with "" it is hidden (sayAt, above).
+      sayAt: sayAt,
       // `words` stand in the place of a list, or with "" the list shows (sayInPlaceOf, below).
       sayInPlaceOf: sayInPlaceOf,
       // An element holding `text` from the record as text, never as markup.
@@ -1164,7 +1166,7 @@ __CONSOLE_VIEWS__    <aside class="dock" id="dock" aria-label="What needs you no
   }
 
   // THE URL HASH (Design: "The URL hash carries the view, the selection and the
-  // position (`#/theater?at=N`, `#/court/<unit>/<round>?at=N`) and is restored on
+  // position (`#/theater?at=N`, `#/agents/<spawn>?at=N`) and is restored on
   // load, so a moment is a link"), and is followed when it changes in an open page.
   // `history.replaceState`, never `pushState`: a scrub or a replay tick is not a
   // browser-history-worthy navigation. It raises no `hashchange` either, so what the page
@@ -1592,8 +1594,6 @@ __CONSOLE_VIEWS__    <aside class="dock" id="dock" aria-label="What needs you no
   function runPaletteCommand(cmd) {
     if (cmd.kind === "view") {
       openView(cmd.id, []);
-    } else if (cmd.kind === "courtroom") {
-      openView("court", pathParts(cmd.id));
     } else if (cmd.kind === "agent") {
       openView("agents", pathParts(cmd.id));
     } else if (cmd.kind === "live") {

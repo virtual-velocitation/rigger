@@ -729,7 +729,8 @@ pub fn close_decision(spec: &str, hash: &str) -> Value {
 pub type StartedTurn = (String, u32, String);
 
 /// The record of one spec's meeting (spec 229) as it stood when it was read: what [`meeting`] reads,
-/// and what a seat is handed.
+/// and what a seat is handed. One that [`MeetingRecord::read_each`] makes holds of each stream what is of
+/// its own spec.
 pub struct MeetingRecord {
     /// Every request and result on the critique's own stream, in log order.
     critiques: Vec<Event>,

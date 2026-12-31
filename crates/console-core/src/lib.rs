@@ -381,33 +381,20 @@ struct PaletteCommandsInput {
 /// page still visibly displayed a scrub position. An explicit argument makes the reply
 /// depend only on what the caller asks for, never on call order relative to a push.
 ///
-/// Both the courtroom section (`units`, re-derived below) and the agent section (`events`,
-/// truncated by [`events_up_to`] - the SAME truncation [`op_fold_at`] applies) are computed
-/// from that ONE position, via a fresh [`console::fold`] call, never from `session.current`
-/// (which can equally be stale relative to the requested position) - so the two sections
-/// can never drift the way
-/// adv-u94c4-r3-palette-agent-list-ignores-scrub-cursor-courtroom-list-does-not first found:
-/// one fold feeds both, exactly like [`op_fold_at`] itself derives `current` from a
-/// truncated slice rather than trusting whatever the session already held.
-/// [`console::palette_commands`] itself is the one command-list authority either way (not a
-/// second, independently-derived copy).
+/// The agents come from the session's events truncated to that ONE position by
+/// [`events_up_to`] - the SAME truncation [`op_fold_at`] applies -, never from whatever the
+/// session last folded. [`console::palette_commands`] itself is the one command-list authority
+/// (not a second, independently-derived copy).
 ///
 /// Never errors, matching `scrub_track`: malformed/unparseable input degrades to the live
 /// head (the same "no explicit position" default `{}` already uses, so passing garbage is
-/// never worse than passing nothing), and a `console::fold` failure over `events` (in
-/// practice unreachable here - `console::palette_commands`'s own doc already establishes
-/// neither `ledger::project` nor `blocker::from_state` reads a `SpawnRequested` payload, so
-/// a malformed recorded spawn folds cleanly) falls back to `session.current.units` rather
-/// than surfacing an `{"error": ...}` reply.
+/// never worse than passing nothing).
 fn op_palette_commands(session: &ConsoleSession, input: &[u8]) -> Vec<u8> {
     let position = serde_json::from_slice::<PaletteCommandsInput>(input)
         .unwrap_or_default()
         .position;
     let events = events_up_to(&session.events, position);
-    let units = (session.fold(&events, position))
-        .map(|state| state.units)
-        .unwrap_or_else(|_| session.current.units.clone());
-    let commands = console::palette_commands(&events, &units);
+    let commands = console::palette_commands(&events);
     ok_json(serde_json::json!({ "commands": commands }))
 }
 
@@ -415,7 +402,7 @@ fn op_palette_commands(session: &ConsoleSession, input: &[u8]) -> Vec<u8> {
 /// `fold_at`'s own `current`), a generic, extensible accessor so a later spec adds a view NAME
 /// without ever changing this op's own shape: `units`, `blockers`, `dock` and `statusline`, which
 /// `console::fold` computes. `theater` is no facet of that fold: it is drawn at the position its
-/// input names ([`op_theater`]). Every other name (`courtroom`/`plan`/`brief`/`health`/
+/// input names ([`op_theater`]). Every other name (`plan`/`brief`/`health`/
 /// `next_steps`) is a documented `{"error": ...}` reply, never a stall or a stub return shaped
 /// like real data.
 fn op_view(session: &ConsoleSession, input: &[u8]) -> Vec<u8> {

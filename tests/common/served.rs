@@ -16,6 +16,7 @@ use rigger::dash::{
 use rigger::eventstore::{sqlite::Store, Event, EventStore, ExpectedRevision};
 use rigger::ledger::HandOver;
 use rigger::lookup::Parts;
+use rigger::review::MeetingRecord;
 use rigger::run::opened::OpenedRun;
 use rigger::sidecar::Sidecar;
 
@@ -88,6 +89,11 @@ pub fn part_unread(_: &str) -> Result<Found, String> {
 /// consult.
 pub fn memory_unread() -> Result<Sidecar, String> {
     panic!("only a request for its records reads the memory")
+}
+
+/// A provider of the specs' meetings that no request but the room's may consult.
+pub fn room_unread() -> Result<Vec<MeetingRecord>, String> {
+    panic!("only the room's request reads the meetings")
 }
 
 /// A provider of where places stand in the code that no request but a record's may consult.
@@ -414,6 +420,7 @@ fn serving(
             part,
             memory,
             places,
+            room_unread,
             record_unread,
             3,
             |_, _| "rigger-run".to_string(),
@@ -503,6 +510,7 @@ where
             part_unread,
             memory_unread,
             places_unread,
+            room_unread,
             record_unread,
             3,
             |_, _| "rigger-run".to_string(),

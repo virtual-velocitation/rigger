@@ -29,6 +29,7 @@
 //!     on every path, is refused with `405`. The conductor stays the sole mutation
 //!     authority - control goes through the CLI, never the dash.
 
+use std::cmp::Reverse;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::io::{self, BufRead, BufReader, Read, Write};
 use std::net::{SocketAddr, TcpListener, TcpStream};
@@ -85,6 +86,7 @@ use rigger_domain::contextgraph::part::{self, Found, Listed, Standing};
 use rigger_domain::obligations::{self, Obligation};
 use rigger_domain::questions;
 use rigger_domain::reply::{one_line, unbroken};
+use rigger_domain::review::{Entry, EntryOf, Meeting, MeetingRecord};
 use rigger_domain::run::list::{runs_of, Archive, Count, SetOut};
 use rigger_domain::run::opened::account::{account, Plan, Stood};
 use rigger_domain::run::opened::feed::{self, FeedLine};
@@ -141,6 +143,9 @@ const RECORD_ROUTE: &str = "/api/console/memory/record";
 
 const GROUPS_ROUTE: &str = "/api/console/groups";
 
+/// The route that answers the specs' meetings ([`RoomView`]).
+const ROOM_ROUTE: &str = "/api/console/room";
+
 /// The route that says whether the dash can read its project's record ([`Response::liveness`]).
 const LIVENESS_ROUTE: &str = "/liveness";
 
@@ -153,7 +158,7 @@ const CONSOLE_VIEWS: [&str; 7] = [
     include_str!("console/fleet.html"),
     include_str!("console/theater.html"),
     include_str!("console/agents.html"),
-    include_str!("console/court.html"),
+    include_str!("console/room.html"),
     CONSOLE_MAP,
     include_str!("console/plan.html"),
     include_str!("console/brief.html"),
@@ -1814,6 +1819,94 @@ impl OwedView {
             bound: bound_line,
             questions,
             obligations: rows.collect(),
+        }
+    }
+}
+
+/// The `/api/console/room` body (spec 236): the specs' meetings on record, the open ones first and then
+/// the one last spoken in, and the one asked for whole, as [`MeetingRecord`] reads each: none where the
+/// spec named was never met on, or where there is no meeting.
+#[derive(Debug, Serialize)]
+pub struct RoomView {
+    pub meetings: Vec<MeetingRowView>,
+    pub meeting: Option<MeetingView>,
+}
+
+/// One meeting of [`RoomView`]'s list: its spec, how it stands, and when something was last said or
+/// recorded in it, in Unix seconds.
+#[derive(Debug, Serialize)]
+pub struct MeetingRowView {
+    pub spec: String,
+    pub stands: &'static str,
+    pub last: u64,
+}
+
+/// One meeting whole ([`MeetingRecord::transcript`]).
+#[derive(Debug, Serialize)]
+pub struct MeetingView {
+    pub spec: String,
+    pub stands: &'static str,
+    pub entries: Vec<EntryView>,
+}
+
+/// One [`Entry`] of a meeting, `at` its place on the record, which names it in an address, and `when`
+/// in Unix seconds.
+#[derive(Debug, Serialize)]
+pub struct EntryView {
+    pub at: Position,
+    pub when: u64,
+    pub by: Option<String>,
+    #[serde(flatten)]
+    pub of: EntryOf,
+}
+
+impl RoomView {
+    /// The room of every meeting on record, `read`, open at the meeting on `spec`, or, where none is
+    /// named, at the one last spoken in.
+    fn of(read: &[MeetingRecord], spec: Option<&str>) -> Self {
+        let mut held: Vec<(Entry, MeetingView)> = (read.iter())
+            .filter_map(|meeting| {
+                let stands = match meeting.standing()? {
+                    Meeting::Settled => "settled",
+                    Meeting::Closed { .. } => "closed",
+                    Meeting::Owing { .. } => "open",
+                };
+                let entries = meeting.transcript();
+                let last = entries.last()?.clone();
+                let view = MeetingView {
+                    spec: meeting.spec().to_string(),
+                    stands,
+                    entries: entries.into_iter().map(EntryView::from).collect(),
+                };
+                Some((last, view))
+            })
+            .collect();
+        held.sort_by_key(|(last, view)| (view.stands != "open", Reverse(last.at)));
+        let meetings = (held.iter())
+            .map(|(last, view)| MeetingRowView {
+                spec: view.spec.clone(),
+                stands: view.stands,
+                last: unix_seconds(last.when),
+            })
+            .collect();
+        let named = held
+            .into_iter()
+            .filter(|(_, view)| spec.is_none_or(|spec| view.spec == spec));
+        let meeting = named.max_by_key(|(last, _)| last.at);
+        RoomView {
+            meetings,
+            meeting: meeting.map(|(_, view)| view),
+        }
+    }
+}
+
+impl From<Entry> for EntryView {
+    fn from(entry: Entry) -> Self {
+        EntryView {
+            at: entry.at,
+            when: unix_seconds(entry.when),
+            by: entry.by,
+            of: entry.of,
         }
     }
 }
@@ -4979,7 +5072,8 @@ fn report_error(
 /// in its folder (spec 304), consulted ONLY on a `/api/console/memory` request, on one for a part's
 /// records (`/api/console/part/records`) and on one for the records of an id (`/api/console/memory/record`). `places_provider` says
 /// where each of the ids it is handed stands in that project's code as it is now (spec 304), or why
-/// none can be told, consulted ONLY on that last request.
+/// none can be told, consulted ONLY on that last request. `room_provider` reads every spec's meeting on
+/// that project's record (spec 236), consulted ONLY on a `/api/console/room` request.
 ///
 /// `/api/console/understanding/file` makes that project's understanding into one file (spec 306), which
 /// says it is of `project` too, and consults `graph_provider`, `runs_provider`, `owed_provider`,
@@ -4995,7 +5089,7 @@ fn report_error(
 /// own one `provider` call, never a second resolve of the attach, which could answer another root
 /// or none. No route that reads the branch is handed `""` for it.
 #[allow(clippy::too_many_arguments)]
-pub fn serve_on<F, S, M, G, R, H, L, O, P, W, D, K, E, A, V, I, C, B>(
+pub fn serve_on<F, S, M, G, R, H, L, O, P, W, D, K, E, A, N, V, I, C, B>(
     listener: TcpListener,
     provider: F,
     state_graph_provider: S,
@@ -5011,6 +5105,7 @@ pub fn serve_on<F, S, M, G, R, H, L, O, P, W, D, K, E, A, V, I, C, B>(
     part_provider: K,
     memory_provider: E,
     places_provider: A,
+    room_provider: N,
     record_provider: V,
     configured_max_retries: u32,
     run_branch: B,
@@ -5032,6 +5127,7 @@ where
     K: Fn(&str) -> Result<Found, String>,
     E: Fn() -> Result<Sidecar, String> + Send + Sync + 'static,
     A: Fn(&[String]) -> Result<Vec<Standing>, String> + Send + Sync + 'static,
+    N: Fn() -> Result<Vec<MeetingRecord>, String>,
     V: Fn() -> Result<(), String> + Send + Sync + 'static,
     I: Fn(Option<&str>, &[String], Direction, i64, &str, Tests) -> C,
     C: Into<CallsRead>,
@@ -5069,6 +5165,7 @@ where
             &part_provider,
             &memory_provider,
             &places_provider,
+            &room_provider,
             configured_max_retries,
             &run_branch,
             base,
@@ -5229,10 +5326,12 @@ fn accept_on(listener: &TcpListener, record: &Arc<RecordRead>, requests: &Sender
 /// `/api/console/workflow` from `workflow_provider` alone, `/api/console/words` from
 /// `words_provider` alone, `/api/console/part` from `part_provider` alone, `/api/console/memory` and
 /// `/api/console/part/records` from `memory_provider` alone, `/api/console/memory/record` from
-/// `memory_provider` and `places_provider` alone, and `/api/console/groups` from `graph_provider` alone,
+/// `memory_provider` and `places_provider` alone, `/api/console/room` from `room_provider` alone, and
+/// `/api/console/groups` from `graph_provider` alone,
 /// before `provider` is consulted: the lists of the dash's own project's runs and of what is owed across
 /// them, one of those runs, that project's workflow, the parts of its code that words name, one part of
-/// its code, its memory, the records of one part, the records of one id, and its code as groups,
+/// its code, its memory, the records of one part, the records of one id, its specs' meetings, and its
+/// code as groups,
 /// whatever instance the request names. So is `/api/console/understanding/file`, from the providers
 /// [`serve_on`] names. `/liveness` never comes here: [`take_conn`] answers it.
 ///
@@ -5241,7 +5340,7 @@ fn accept_on(listener: &TcpListener, record: &Arc<RecordRead>, requests: &Sender
 /// never resolves the attach again for it and is never handed `""`, which the other arms that
 /// hand a branch hand, to routes that read none.
 #[allow(clippy::too_many_arguments)]
-fn handle_conn<F, S, M, G, R, H, L, O, P, W, D, K, E, A, I, C, B>(
+fn handle_conn<F, S, M, G, R, H, L, O, P, W, D, K, E, A, N, I, C, B>(
     request: Request,
     provider: &Arc<F>,
     state_graph_provider: &S,
@@ -5257,6 +5356,7 @@ fn handle_conn<F, S, M, G, R, H, L, O, P, W, D, K, E, A, I, C, B>(
     part_provider: &K,
     memory_provider: &Arc<E>,
     places_provider: &Arc<A>,
+    room_provider: &N,
     configured_max_retries: u32,
     run_branch: B,
     base: &str,
@@ -5277,6 +5377,7 @@ where
     K: Fn(&str) -> Result<Found, String>,
     E: Fn() -> Result<Sidecar, String> + Send + Sync + 'static,
     A: Fn(&[String]) -> Result<Vec<Standing>, String> + Send + Sync + 'static,
+    N: Fn() -> Result<Vec<MeetingRecord>, String>,
     I: Fn(Option<&str>, &[String], Direction, i64, &str, Tests) -> C,
     C: Into<CallsRead>,
     B: Fn(Option<&str>, &[Event]) -> String,
@@ -5436,6 +5537,9 @@ where
                 let id = id.unwrap_or_default();
                 let read = memory_provider();
                 Response::listed(read.map(|memory| RecordView::of(&memory, &id, places_provider)))
+            } else if method == "GET" && path == ROOM_ROUTE {
+                let spec = query_param(&target, "spec").map(percent_decode);
+                Response::listed(room_provider().map(|read| RoomView::of(&read, spec.as_deref())))
             } else if method == "GET" && path == "/api/console/words" {
                 let text = query_param(&target, "text").map(percent_decode);
                 let words: Vec<String> = (text.unwrap_or_default().split_whitespace())
@@ -6120,9 +6224,7 @@ mod tests {
                 "missing shell region {region:?}: {body}"
             );
         }
-        for view in [
-            "fleet", "theater", "agents", "room", "map", "plan", "brief",
-        ] {
+        for view in ["fleet", "theater", "agents", "room", "map", "plan", "brief"] {
             assert!(
                 body.contains(&format!("data-view=\"{view}\"")),
                 "missing the {view:?} view region: {body}"
@@ -6470,6 +6572,7 @@ mod tests {
                 part_unread,
                 memory_unread,
                 places_unread,
+                room_unread,
                 record_unread,
                 3,
                 |_, _| "rigger-run".to_string(),
@@ -10583,6 +10686,7 @@ mod tests {
                 &part_unread,
                 &Arc::new(memory_unread),
                 &Arc::new(places_unread),
+                &room_unread,
                 3,
                 |_, _| "rigger-run".to_string(),
                 "origin/main",
@@ -10659,6 +10763,11 @@ mod tests {
     /// A provider of where places stand in the code that no test of this module's routes may consult.
     fn places_unread(_: &[String]) -> Result<Vec<Standing>, String> {
         panic!("only a record's request reads where its places stand")
+    }
+
+    /// A provider of the specs' meetings that no request but the room's may consult.
+    fn room_unread() -> Result<Vec<MeetingRecord>, String> {
+        panic!("only the room's request reads the meetings")
     }
 
     /// A provider of whether the record can be read that no request but the liveness's may consult.
@@ -11068,6 +11177,7 @@ mod tests {
                 &part_unread,
                 &Arc::new(memory_unread),
                 &Arc::new(places_unread),
+                &room_unread,
                 3,
                 |_, _| "rigger-run".to_string(),
                 "origin/main",
@@ -11168,6 +11278,7 @@ mod tests {
                     &part_unread,
                     &Arc::new(memory_unread),
                     &Arc::new(places_unread),
+                    &room_unread,
                     3,
                     |_, _| "rigger-run".to_string(),
                     "origin/main",
@@ -11255,6 +11366,7 @@ mod tests {
                     &part_unread,
                     &Arc::new(memory_unread),
                     &Arc::new(places_unread),
+                    &room_unread,
                     3,
                     |_, _| "rigger-run".to_string(),
                     "origin/main",
@@ -11390,6 +11502,7 @@ mod tests {
                     &part_unread,
                     &Arc::new(memory_unread),
                     &Arc::new(places_unread),
+                    &room_unread,
                     3,
                     |_, _| "rigger-run".to_string(),
                     "origin/main",
@@ -11496,6 +11609,7 @@ mod tests {
                     &part_unread,
                     &Arc::new(memory_unread),
                     &Arc::new(places_unread),
+                    &room_unread,
                     3,
                     |_, _| "rigger-run".to_string(),
                     "origin/main",
@@ -11596,6 +11710,7 @@ mod tests {
                 &part_unread,
                 &Arc::new(memory_unread),
                 &Arc::new(places_unread),
+                &room_unread,
                 3,
                 |_, _| "rigger-run".to_string(),
                 "origin/main",
@@ -11694,6 +11809,7 @@ mod tests {
                     &part_unread,
                     &Arc::new(memory_unread),
                     &Arc::new(places_unread),
+                    &room_unread,
                     3,
                     |_, _| "rigger-run".to_string(),
                     "origin/main",
@@ -11841,6 +11957,7 @@ mod tests {
                         &part_unread,
                         &Arc::new(memory_unread),
                         &Arc::new(places_unread),
+                        &room_unread,
                         3,
                         |_, _| "rigger-run".to_string(),
                         "origin/main",
@@ -11924,6 +12041,7 @@ mod tests {
             &part_unread,
             &Arc::new(memory_unread),
             &Arc::new(places_unread),
+            &room_unread,
             3,
             |_, _| "rigger-run".to_string(),
             "origin/main",
