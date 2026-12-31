@@ -8,16 +8,16 @@
 use crate::common;
 use crate::console_page::{
     assert_whole_in_itself, copy_in, drive_page, drive_this_page, escaped, file_in, now,
-    over_its_own_core, over_the_palette, read_label, run_of, MARKED_WORDS, WHEN,
+    over_its_own_core, over_the_palette, read_label, run_of, with_a_script_in, MARKED_WORDS, WHEN,
 };
 
 use common::fixtures::{
     at, decision, ev_at, ev_value, kinded_def_node, lens_finding, node_with_attrs,
-    one_community_graph, open_obligation, stamped, started, ONE_COMMUNITY,
+    one_community_graph, open_obligation, stamped, started, HandBuiltLog, ONE_COMMUNITY,
 };
 use common::served::{
-    log_of, memory_in, memory_of, raw_answer, served_console_body, serving_understanding,
-    split_response, PROJECT,
+    memory_in, memory_of, raw_answer, served_console_body, serving_understanding, split_response,
+    PROJECT,
 };
 use rigger::code_view::{Compared, Tests};
 use rigger::contextgraph::part::Standing;
@@ -113,7 +113,8 @@ fn serving(reads: Reads) -> (SocketAddr, Arc<Mutex<Vec<String>>>) {
     serving_memory(reads, records())
 }
 
-/// [`serving`] over the memory of `records`, the oldest first.
+/// [`serving`] over the memory of `records`, the oldest first, each recorded a minute after the one
+/// before it.
 fn serving_memory(reads: Reads, records: Vec<Event>) -> (SocketAddr, Arc<Mutex<Vec<String>>>) {
     let made = Arc::new(Mutex::new(Vec::new()));
     let note = |part: &'static str| {
@@ -134,8 +135,12 @@ fn serving_memory(reads: Reads, records: Vec<Event>) -> (SocketAddr, Arc<Mutex<V
         GraphLabel::Read(label) if label.compared.withholds_code() => Some(label.to_string()),
         _ => None,
     };
-    // Recorded once, so each read of it tells the same times.
-    let log = Mutex::new(log_of(&records));
+    let recorded = |(minute, mut record): (u64, Event)| {
+        record.recorded_at = at(WHEN + 60 * minute);
+        record
+    };
+    let records = (0..).zip(records).map(recorded).collect();
+    let log = HandBuiltLog::new("run", records);
     let addr = serving_understanding(
         move |instance, tests, resolution| {
             assert_eq!((instance, tests, resolution), (None, Tests::Exclude, 1.0));
@@ -175,7 +180,7 @@ fn serving_memory(reads: Reads, records: Vec<Event>) -> (SocketAddr, Arc<Mutex<V
         },
         move || {
             memory("");
-            kept.clone().map(|()| memory_in(&log.lock().unwrap()))
+            kept.clone().map(|()| memory_in(&log))
         },
         move |ids| {
             places(&ids.join(" "));
@@ -227,6 +232,42 @@ fn every_answer(ask: impl Fn(&str) -> Value) -> Map<String, Value> {
     held
 }
 
+/// What `drive` hands `keep` as it is driven against `page`, opened at the map, the dash behind it
+/// answering when `boots`; `claim` is what it proves. None where there is no node to run it.
+fn kept_by(page: &str, boots: bool, drive: &str, claim: &str) -> Option<Value> {
+    let place = tempfile::tempdir().unwrap();
+    let place = place.path().join("kept.json");
+    let drive = format!(
+        r##"
+        const keep = function(kept){{ process.mainModule.require("fs").writeFileSync({place:?}, JSON.stringify(kept)); }};
+        {drive}"##
+    );
+    drive_this_page(page, "#/map", "UTC", boots, &drive, claim);
+    let kept = std::fs::read_to_string(place).ok()?;
+    Some(serde_json::from_str(&kept).unwrap())
+}
+
+/// What the file `file` gives a view that asks for each of `addresses`, as [`every_answer`] names them,
+/// under that address. None where there is no node to run it.
+fn answers_in<'a>(file: &str, addresses: impl IntoIterator<Item = &'a String>) -> Option<Value> {
+    let asked = |address: &'a String| match address.strip_prefix(RECORD) {
+        Some(id) => (address, format!("{RECORD}{}", escaped(id))),
+        None => (address, address.clone()),
+    };
+    let asked: Vec<(&String, String)> = addresses.into_iter().map(asked).collect();
+    let drive = format!(
+        r##"
+        await settle();
+        const answers = {{}};
+        for (const [address, url] of {asked}) answers[address] = await window.page.askJson(url);
+        same([fetched, source], [[], null], "nothing is asked of a server");
+        keep(answers);"##,
+        asked = json!(asked),
+    );
+    let page = with_a_script_in(file, &["map"], "window.page = page;");
+    kept_by(&page, false, &drive, "a view is given what the file holds")
+}
+
 /// `held`, what a dash answers, as the file it makes holds it: the system's account names the project's
 /// folder, at `path`, by its `name` alone.
 fn named_by_folder(mut held: Map<String, Value>, path: &str, name: &str) -> Map<String, Value> {
@@ -238,15 +279,16 @@ fn named_by_folder(mut held: Map<String, Value>, path: &str, name: &str) -> Map<
 
 /// GIVEN a memory longer than its list first shows, WHEN the dash is asked for the project's
 /// understanding, THEN the answer is one page whose length is said, of the project and of this moment
-/// and of no run, that holds just what each part's own route answers, its folder by name, each list of the memory whole and
-/// the page of every record of it; and each part was read once for it, the places of all its records
-/// together.
+/// and of no run, that gives a view just what each part's own route answers, its folder by name, each
+/// list of the memory whole and the page of every record of it; and each part was read once for it, the
+/// places of all its records together.
 #[test]
 fn the_file_holds_what_each_parts_route_answers_from_one_read_of_each() {
     let (addr, made) = serving(whole());
     let before = now();
     let raw = raw_answer(addr, FILE);
-    let copy = copy_in(file_in(&raw));
+    let file = file_in(&raw);
+    let copy = copy_in(file);
     let mut made = made.lock().unwrap().clone();
     made.sort();
     let once = [
@@ -272,7 +314,84 @@ fn the_file_holds_what_each_parts_route_answers_from_one_read_of_each() {
         [IN_FORCE, IN_FORCE + 1]
     );
     let held = named_by_folder(held, "the worktree", PROJECT);
-    assert_eq!(copy["answers"], Value::Object(held));
+    if let Some(given) = answers_in(file, held.keys()) {
+        assert_eq!(given, Value::Object(held));
+    }
+}
+
+/// EACH RECORD IS HELD ONCE, and told apart by its place in the memory, never by its id or its words:
+/// the file holds the words of each record as often as records of the memory say them, and gives a view
+/// whole what the dash answers for both lists and every record's page, the records in the same order,
+/// though two say other words under one id, two the same words under one id at different times, and one
+/// is of no id; though an id is the name of what every object of the page has; and though words are
+/// outside ASCII or would end the script that holds them. What no record carries the id of is refused
+/// as not in the copy.
+#[test]
+fn the_file_holds_the_words_of_each_record_once_and_gives_every_answer_whole() {
+    let ruling = |id: &str, summary: &str, supersedes: Option<&str>| {
+        let places = ["src/a.rs", "src/gone.rs", "twin"];
+        let mut body = json!({"id": id, "summary": summary, "governs": places, "by": "mia"});
+        if let Some(old) = supersedes {
+            body["supersedes"] = json!(old);
+        }
+        decision(body)
+    };
+    let odd = vec![
+        ruling("twin", "the first of two under one id", None),
+        ruling("old", "replaced twice over", None),
+        ruling("twin", "the second of two under one id", None),
+        ruling("again", "said twice alike", None),
+        ruling("__proto__", "as an object\u{2028}inherits", Some("old")),
+        ruling("again", "said twice alike", None),
+        stamped(lens_finding("f-1"), ["run-1", "/work/a", "host", "console"]),
+        ruling("toString", "é → 日本 🦀 \"said\" \\", Some("old")),
+        ev_value(
+            TYPE_LESSON_LEARNED,
+            json!({"id": "", "summary": "a lesson of no id"}),
+        ),
+        ruling(ODD, MARKED_WORDS, Some("__proto__")),
+    ];
+    // (the memory, how many of its records are in force, how many pages they have)
+    for (memory, in_force, pages) in [
+        (records(), IN_FORCE, IN_FORCE + 1),
+        (odd, 6, 8),
+        (vec![], 0, 0),
+    ] {
+        let every = memory.len();
+        let (addr, _) = serving_memory(whole(), memory);
+        let raw = raw_answer(addr, FILE);
+        let file = file_in(&raw);
+        let held = every_answer(|target| answer(addr, target));
+        let listed = |of: &str| held[of]["records"].as_array().unwrap();
+        assert_eq!(
+            [listed(MEMORY).len(), listed(HISTORICAL).len(), held.len()],
+            [in_force, every, 6 + pages],
+            "premise"
+        );
+
+        let kept = copy_in(file)["answers"].to_string();
+        for row in listed(HISTORICAL) {
+            let saying = listed(HISTORICAL)
+                .iter()
+                .filter(|r| r["summary"] == row["summary"]);
+            let words = row["summary"].to_string();
+            assert_eq!(kept.matches(&words).count(), saying.count(), "{words}");
+        }
+
+        let held = named_by_folder(held, "the worktree", PROJECT);
+        if let Some(given) = answers_in(file, held.keys()) {
+            assert_eq!(given, Value::Object(held));
+        }
+        let drive = r##"
+            await settle();
+            for (const id of ["constructor", "hasOwnProperty", "no/one"]) {
+              const refused = await window.page.askJson(window.page.recordAsked(id)).then(function(){ return null; }, function(e){ return e.status; });
+              same(refused, 404, "a record of the id " + id);
+            }"##;
+        let page = with_a_script_in(file, &["map"], "window.page = page;");
+        let claim = "an id no record of the memory carries is not in the copy";
+        drive_this_page(&page, "#/map", "UTC", false, drive, claim);
+    }
 }
 
 /// WHAT CANNOT BE READ IS NOT SAVED: with any one part unread, or no telling where the places its
@@ -359,10 +478,14 @@ fn the_file_names_the_projects_folder_where_an_answer_gives_its_path() {
     assert!(!file.contains("/home/mia/kept"), "where it is");
     let held = &copy_in(&file)["answers"];
     let odd = [ODD.to_string(), escaped(ODD)].map(|id| format!("{RECORD}{id}"));
-    for (part, target) in [(SYSTEM, SYSTEM), (GROUPS, GROUPS), (&odd[0], &odd[1])] {
+    let parts = [(SYSTEM, SYSTEM), (GROUPS, GROUPS), (&odd[0], &odd[1])];
+    let given = answers_in(&file, &parts.map(|(part, _)| part.to_string()));
+    for (part, target) in parts {
         let told = answer(addr, target).to_string();
         assert!(told.contains(PATH), "{part}");
-        assert_eq!(held[part].to_string(), told.replace(PATH, PROJECT));
+        if let Some(given) = &given {
+            assert_eq!(given[part].to_string(), told.replace(PATH, PROJECT));
+        }
     }
     let store = format!("cannot write the code store: {PROJECT}/.rigger/store is read-only");
     let withheld = format!("describes abc; {PROJECT} cannot be compared; 3 withheld; {store}");
@@ -526,10 +649,12 @@ fn the_built_dash_makes_the_projects_understanding_into_one_file() {
     build_head(root);
     let raw = http_probe(&served, FILE).unwrap();
     let file = file_in(raw.as_bytes());
-    let mut copy = copy_in(file);
+    let copy = copy_in(file);
     let mut held = every_answer(|target| json_at(&served, target));
+    let mut given = answers_in(file, held.keys());
     // What is owed ages between the two reads of it.
-    for owed in [&mut copy["answers"][OWED], &mut held[OWED]] {
+    let given_owed = given.as_mut().map(|given| &mut given[OWED]);
+    for owed in given_owed.into_iter().chain([&mut held[OWED]]) {
         assert_eq!(owed["obligations"][0]["id"], "o-1");
         owed["obligations"][0]["age"].take();
         owed["as_of"].take();
@@ -537,7 +662,9 @@ fn the_built_dash_makes_the_projects_understanding_into_one_file() {
     let folder = root.file_name().unwrap().to_str().unwrap();
     let at = root.canonicalize().unwrap();
     let held = named_by_folder(held, at.to_str().unwrap(), folder);
-    assert_eq!(copy["answers"], Value::Object(held));
+    if let Some(given) = given {
+        assert_eq!(given, Value::Object(held));
+    }
     assert_eq!(json!([copy["project"], copy["run"]]), json!([folder, null]));
     let drive = format!(
         r##"
@@ -625,10 +752,10 @@ fn the_built_dash_names_no_place_on_this_machine_where_its_code_store_cannot_be_
             );
             let withheld = copy["answers"][GROUPS]["code_withheld"].as_str();
             assert_eq!(withheld.is_some(), !comparable, "{case}: {withheld:?}");
-            // The words stand in each list of the memory and on the record's own page.
+            // The words stand once, for both lists of the memory and the record's own page.
             let places = file.matches(path).count();
             assert_eq!(places, file.matches(&words).count(), "{case}");
-            assert_eq!(places, 3, "{case}");
+            assert_eq!(places, 1, "{case}");
             assert!(!file.contains(elsewhere.to_str().unwrap()), "{case}");
         }
     }
@@ -645,11 +772,11 @@ fn a_saved_understanding_opens_with_nothing_to_ask() {
     let file = file_of(whole());
     assert_whole_in_itself(&file);
     let copy = copy_in(&file);
-    let all = copy["answers"][HISTORICAL]["records"].as_array().unwrap();
-    let told: Vec<Value> = (told_newest_first().iter().zip(all))
-        .map(|((id, summary), row)| {
+    let times = (0..=IN_FORCE as u64).rev().map(|minute| WHEN + 60 * minute);
+    let told: Vec<Value> = (told_newest_first().iter().zip(times))
+        .map(|((id, summary), at)| {
             let kind = if id.is_empty() { "lesson" } else { "decision" };
-            json!({"kind": kind, "id": id, "summary": summary, "at": row["at"]})
+            json!({"kind": kind, "id": id, "summary": summary, "at": at})
         })
         .collect();
     let drive = format!(
@@ -797,8 +924,6 @@ fn an_address_in_a_saved_understanding_opens_there_or_is_named_as_not_in_it() {
 /// elements read there: the texts of each, null for one that is hidden. The dash at `addr` answers what
 /// the page asks. None where there is no node to run it.
 fn shown_at(page: &str, addr: SocketAddr, at: &[(&str, &[&str])]) -> Option<Value> {
-    let kept = tempfile::tempdir().unwrap();
-    let kept = kept.path().join("shown.json");
     let drive = format!(
         r##"
         const http = process.mainModule.require("http");
@@ -818,14 +943,12 @@ fn shown_at(page: &str, addr: SocketAddr, at: &[(&str, &[&str])]) -> Option<Valu
           }}
           seen[address] = ids.map(function(id){{ const e = document.getElementById(id); return e.hidden ? null : texts(e); }});
         }}
-        process.mainModule.require("fs").writeFileSync({kept:?}, JSON.stringify(seen));
+        keep(seen);
         "##,
         at = json!(at),
     );
     let claim = "what a page shows of the project's understanding can be read";
-    drive_this_page(page, "#/map", "UTC", true, &drive, claim);
-    let seen = std::fs::read_to_string(kept).ok()?;
-    Some(serde_json::from_str(&seen).unwrap())
+    kept_by(page, true, &drive, claim)
 }
 
 /// THE FILE SHOWS WHAT THE PAGE SHOWED: at each address of the understanding, the page the dash serves

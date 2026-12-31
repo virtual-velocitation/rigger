@@ -330,6 +330,19 @@ const run = function(drive){ drive().then(function(){ console.log("DROVE"); },
   function(e){ console.error(e.stack); process.exitCode = 1; }); };
 "##;
 
+/// `page` with `script` as one more script of each of `views`, run as a view's own is: handed
+/// `page`, with the view's name in `VIEW`.
+pub fn with_a_script_in(page: &str, views: &[&str], script: &str) -> String {
+    let after_the_views = "<aside class=\"dock\"";
+    assert_eq!(page.matches(after_the_views).count(), 1);
+    let scripts: String = (views.iter())
+        .map(|view| {
+            format!("<script>view(\"{view}\", function (page) {{ const VIEW = \"{view}\"; {script} }});</script>")
+        })
+        .collect();
+    page.replace(after_the_views, &format!("{scripts}{after_the_views}"))
+}
+
 /// Run `drive`, the body of an async function over [`DRIVER_HELPERS`], against the served console
 /// page opened at `hash` in the zone `tz`, its core and snapshot loading when `boots`; `claim` is
 /// what it proves.

@@ -27,14 +27,14 @@ pub fn memory_of(records: &[Event]) -> Sidecar {
 }
 
 /// A log of `records`, the oldest first, each recorded now.
-pub fn log_of(records: &[Event]) -> Store {
+fn log_of(records: &[Event]) -> Store {
     let store = Store::open(":memory:").unwrap();
     store.append("run", ExpectedRevision::Any, records).unwrap();
     store
 }
 
-/// The project's memory as `log` ([`log_of`]) holds it.
-pub fn memory_in(log: &Store) -> Sidecar {
+/// The project's memory as the stream `run` of `log` holds it.
+pub fn memory_in(log: &dyn EventStore) -> Sidecar {
     Sidecar::read(log, "run").unwrap()
 }
 
