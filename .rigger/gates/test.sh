@@ -9,9 +9,11 @@
 #   what decides how the code is built (a Cargo.toml, Cargo.lock, a build.rs, build/, .cargo/,
 #     .config/nextest.toml): every workspace crate's tests and doc tests;
 #   a file of a crate under crates/: that package's tests and doc tests;
-#   a file under the root src/: the root package's unit tests and doc tests;
-#   a helper every root suite shares (tests/common/, tests/fixtures/, tests/all.rs): every test of
-#     the root package;
+#   a file under the root src/: the root package's unit tests and doc tests, and the module of the
+#     `all` executable named after its first component, when there is one (src/cli/: `cli`);
+#   what the root suites share or run (tests/common/, tests/fixtures/, .rigger/gates/, scaffold/):
+#     every test of the root package;
+#   tests/all.rs: nothing, since a suite it mounts is selected by its own path;
 #   any other test file: its own test executable when Cargo.toml declares one, else its module of
 #     the `all` executable. A deleted one selects nothing.
 # A change that selects nothing passes with no test run. A selection that runs no test fails, which
@@ -46,6 +48,11 @@ fi
 . "$(dirname "$0")/base.sh" || exit 1
 gate_base test "$@"
 
+# Whether the root suite $1 is a test executable of its own, which Cargo.toml declares.
+own_executable() {
+    grep -qF "path = \"tests/$1.rs\"" Cargo.toml
+}
+
 # What each changed path read from stdin selects, one line each: `--workspace`, or a package, `doc`
 # when its doc tests run too (else `-`), and the nextest filter of its tests.
 selection() {
@@ -58,15 +65,22 @@ selection() {
             package=$(awk -F '"' '/^name = / { print $2; exit }' "crates/${crate%%/*}/Cargo.toml")
             echo "$package doc package($package)" ;;
         src/*)
-            echo "rigger doc package(rigger) & (kind(lib) + kind(bin))" ;;
-        tests/common/* | tests/fixtures/* | tests/all.rs)
+            echo "rigger doc package(rigger) & (kind(lib) + kind(bin))"
+            suite=${path#src/}
+            suite=${suite%%/*}
+            suite=${suite%.rs}
+            if test -e "tests/$suite.rs" && ! own_executable "$suite"; then
+                echo "rigger - binary_id(rigger::all) & test(/^$suite::/)"
+            fi ;;
+        tests/all.rs) ;;
+        tests/common/* | tests/fixtures/* | .rigger/gates/* | scaffold/*)
             echo "rigger - package(rigger)" ;;
         tests/*.rs | tests/*/*)
             test -e "$path" || continue
             module=${path#tests/}
             suite=${module%%/*}
             suite=${suite%.rs}
-            if grep -qF "path = \"tests/$suite.rs\"" Cargo.toml; then
+            if own_executable "$suite"; then
                 echo "rigger - binary_id(rigger::$suite)"
                 continue
             fi

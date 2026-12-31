@@ -1574,7 +1574,7 @@ fn the_test_script_runs_the_tests_then_the_doc_tests_and_fails_when_either_fails
 #[test]
 fn the_test_script_selects_the_tests_of_what_the_change_touched() {
     const GONE: &str = "tests/gone.rs";
-    const FILES: [(&str, &str); 4] = [
+    const FILES: [(&str, &str); 6] = [
         (
             "Cargo.toml",
             "[[test]]\nname = \"all\"\npath = \"tests/all.rs\"\n\n\
@@ -1585,12 +1585,28 @@ fn the_test_script_selects_the_tests_of_what_the_change_touched() {
             "[package]\nname = \"pkg\"\n\n[lib]\nname = \"other\"\n",
         ),
         ("src/lib.rs", LIB),
+        ("tests/cli.rs", ""),
+        ("tests/own.rs", ""),
         (GONE, ""),
     ];
     let run = |of: &str| format!("ARGS:nextest run {of} --no-fail-fast --status-level fail");
     let docs = |of: &str| format!("ARGS:test {of} --doc --no-fail-fast");
     let whole = || vec![run("--workspace"), docs("--workspace")];
     let every_root_test = || vec![run("-p rigger -E package(rigger)")];
+    let unit_tests = "package(rigger) & (kind(lib) + kind(bin))";
+    let unit_tests_alone = || {
+        vec![
+            run(&format!("-p rigger -E {unit_tests}")),
+            docs("-p rigger"),
+        ]
+    };
+    let unit_tests_and_cli = || {
+        let cli = "binary_id(rigger::all) & test(/^cli::/)";
+        vec![
+            run(&format!("-p rigger -E {cli} + {unit_tests}")),
+            docs("-p rigger"),
+        ]
+    };
     let module = |module: &str| {
         vec![run(&format!(
             "-p rigger -E binary_id(rigger::all) & test(/^{module}::/)"
@@ -1601,13 +1617,10 @@ fn the_test_script_selects_the_tests_of_what_the_change_touched() {
             &["crates/dir/src/lib.rs", "crates/dir/src/more.rs"][..],
             vec![run("-p pkg -E package(pkg)"), docs("-p pkg")],
         ),
-        (
-            &["src/lib.rs"],
-            vec![
-                run("-p rigger -E package(rigger) & (kind(lib) + kind(bin))"),
-                docs("-p rigger"),
-            ],
-        ),
+        (&["src/lib.rs"], unit_tests_alone()),
+        (&["src/own.rs"], unit_tests_alone()),
+        (&["src/cli/setup.rs"], unit_tests_and_cli()),
+        (&["src/cli.rs"], unit_tests_and_cli()),
         (
             &["tests/own.rs"],
             vec![run("-p rigger -E binary_id(rigger::own)")],
@@ -1618,7 +1631,10 @@ fn the_test_script_selects_the_tests_of_what_the_change_touched() {
         (&["tests/cli/rows.txt"], module("cli")),
         (&["tests/common/mod.rs"], every_root_test()),
         (&["tests/fixtures/stub.sh"], every_root_test()),
-        (&["tests/all.rs"], every_root_test()),
+        (&[".rigger/gates/fmt.sh"], every_root_test()),
+        (&["scaffold/rust/set.yml"], every_root_test()),
+        (&["tests/all.rs"], vec![]),
+        (&["tests/all.rs", "tests/new.rs"], module("new")),
         (&["Cargo.lock"], whole()),
         (&["crates/dir/Cargo.toml"], whole()),
         (&["crates/dir/build.rs", "tests/cli.rs"], whole()),
