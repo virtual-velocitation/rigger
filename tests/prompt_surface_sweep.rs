@@ -364,6 +364,7 @@ const ALLOW_LIST: &[Allowed] = &[
             "answer them by a decision that governs the spec or by changi",
             "or close the meeting on this text: rigger emit DecisionMade ",
             "a close counts only once the next round has given every seat",
+            "--eventstore or --conn chose the record read here: give {COM",
             "it is outside the repository {} - move the spec into it",
             "{COMMAND}: {seat:?}, a seat the workflow names, has no defin",
             "{head}asking {seat} at attempt {attempt}",
