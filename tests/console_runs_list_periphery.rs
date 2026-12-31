@@ -1,6 +1,6 @@
 //! Periphery tests for spec 212: the console's Briefing tab lists the project's runs. The built
 //! binary's dash is asked for the list over a real project, before and after `rigger reset --runs`
-//! moved the earlier runs' plans to the episode archive, with that archive gone or unreadable, and
+//! moved the earlier runs' plans to the episode archive, with that archive gone, unreadable or another log's, and
 //! while runs are recorded beside another project's; the route is proven to be asked for by
 //! itself; and the served page's own script is run under node, over a stand-in browser built from
 //! the served markup, for what a person reads in the tab and when the page asks again. A project
@@ -14,6 +14,7 @@ use common::cli::{
     another_project_records, read_run_events, rigger_file, run_rigger_envs, seed_on_the_run,
     seed_run_events, start_run, temp_project, temp_rigger_project,
 };
+use common::episodes::{move_the_archive_aside, EpisodeArchive};
 use common::fixtures::{
     at, ev, ev_at, stamped, unreadable_archive, NOT_A_DATABASE, NOT_A_DATABASE_BYTES,
 };
@@ -69,9 +70,10 @@ fn served_runs(root: &Path, state: &Path) -> Value {
 }
 
 /// GIVEN a project of four runs, WHEN its dash is asked for the list before `rigger reset --runs`,
-/// after it, with the archive it wrote gone, and with that file no database, THEN each run reads
-/// the same before and after the move; without the archive a moved plan is not recorded, and
-/// beside an unreadable one no plan the log lacks is called that; and no read makes an archive.
+/// after it, with the archive it wrote gone, and with that file no database or another log's, THEN
+/// each run reads the same before and after the move; without the archive a moved plan is not
+/// recorded, and beside one that is not joined no plan the log lacks is called that, the list says
+/// why and holds no run of it; and no read makes an archive.
 #[test]
 fn the_built_dash_lists_the_runs_with_the_plans_the_archive_holds() {
     let project = temp_project();
@@ -120,9 +122,7 @@ fn the_built_dash_lists_the_runs_with_the_plans_the_archive_holds() {
         "after the move"
     );
 
-    for suffix in ["", "-wal", "-shm"] {
-        let _ = std::fs::remove_file(rigger_file(root, &format!("{EPISODE_ARCHIVE}{suffix}")));
-    }
+    move_the_archive_aside(root);
     let gone = served_runs(root, state.path());
     assert_eq!(
         gone,
@@ -131,16 +131,39 @@ fn the_built_dash_lists_the_runs_with_the_plans_the_archive_holds() {
     );
     assert!(!archive.exists(), "the read makes no archive");
 
-    std::fs::write(&archive, NOT_A_DATABASE_BYTES).unwrap();
-    let unreadable = served_runs(root, state.path());
-    let named = archive.canonicalize().unwrap();
-    let reason = unreadable_archive(named.display(), NOT_A_DATABASE);
-    let state_of = json!({"state": "unreadable", "reason": reason});
-    assert_eq!(
-        unreadable,
-        list(state_of, without("plan-unreadable")),
-        "unreadable"
-    );
+    for kind in EpisodeArchive::EACH {
+        let named = kind.stands_beside(root).canonicalize().unwrap();
+        let state_of = json!({"state": "unreadable", "reason": kind.words(&named)});
+        assert_eq!(
+            served_runs(root, state.path()),
+            list(state_of, without("plan-unreadable")),
+            "{kind:?}"
+        );
+        move_the_archive_aside(root);
+    }
+}
+
+/// GIVEN another log's archive beside no log, and beside a log with no row, WHEN the dash is asked for
+/// the list, THEN it says the archive is not this log's, holds no run of it, and makes no log.
+#[test]
+fn a_list_with_no_run_says_the_archive_beside_it_is_another_logs() {
+    for has_log in [false, true] {
+        let project = temp_rigger_project();
+        let root = project.path();
+        let state = tempfile::tempdir().unwrap();
+        let log = rigger_file(root, "events.db");
+        if has_log {
+            drop(Store::open(log.to_str().unwrap()).unwrap());
+        }
+        let archive = EpisodeArchive::AnotherLogs.stands_beside(root);
+        let reason = EpisodeArchive::AnotherLogs.words(&archive.canonicalize().unwrap());
+        assert_eq!(
+            served_runs(root, state.path()),
+            json!({"archive": {"state": "unreadable", "reason": reason}, "runs": []}),
+            "a log file: {has_log}"
+        );
+        assert_eq!(log.exists(), has_log, "the read makes no log");
+    }
 }
 
 /// A run `run` of the project "another", with a plan and a landing, in `root`'s log.

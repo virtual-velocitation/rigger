@@ -6,11 +6,16 @@
 //! `progress/<run id>` stream. Beside it, the lines a reset prints ([`moved`], [`LIVE`], [`PRUNE`]),
 //! which every suite reading its report compares against, and the two ways an archive that is not the
 //! log's comes to stand beside it (spec 315): [`seed_a_new_log_beside_an_old_archive`] and
-//! [`seed_a_log_put_back_after_a_move`].
+//! [`seed_a_log_put_back_after_a_move`]. [`EpisodeArchive`] stands one of the archives a read must not join
+//! beside the log of any project, with the words that say so.
 
 use super::cli::{
     another_project_records, real_result_body, rigger_db, rigger_file, run_rigger_envs,
     scoped_run_stream, seed_a_supervisor_beat, seed_run_events, temp_project,
+};
+use super::fixtures::{
+    archive_not_the_logs, seed_another_history, unreadable_archive, NOT_A_DATABASE,
+    NOT_A_DATABASE_BYTES,
 };
 use rigger::contextgraph::TYPE_DECISION_MADE;
 use rigger::eventstore::sqlite::Store;
@@ -219,6 +224,57 @@ pub fn seed_a_new_log_beside_an_old_archive() -> Episodes {
     seeded.reset_moves();
     seeded.replace_the_log(None);
     seeded
+}
+
+/// An archive no read joins, and what rigger says of it.
+#[derive(Clone, Copy, Debug)]
+pub enum EpisodeArchive {
+    /// A file that is no database.
+    NotADatabase,
+    /// The archive of another log, holding a whole run of it ([`seed_another_history`]).
+    AnotherLogs,
+}
+
+impl EpisodeArchive {
+    /// Both of them.
+    pub const EACH: [EpisodeArchive; 2] = [Self::NotADatabase, Self::AnotherLogs];
+
+    /// Put this archive beside `root`'s log, where none stands, and answer where it is.
+    pub fn stands_beside(self, root: &Path) -> PathBuf {
+        let archive = rigger_file(root, EPISODE_ARCHIVE);
+        assert!(!archive.exists(), "no archive stands there yet");
+        match self {
+            Self::NotADatabase => std::fs::write(&archive, NOT_A_DATABASE_BYTES).unwrap(),
+            Self::AnotherLogs => {
+                let store = Store::open(archive.to_str().unwrap()).unwrap();
+                seed_another_history(&store, rigger::conductor::STREAM);
+            }
+        }
+        archive
+    }
+
+    /// What rigger says of it at `archive`.
+    pub fn words(self, archive: &Path) -> String {
+        match self {
+            Self::NotADatabase => unreadable_archive(archive.display(), NOT_A_DATABASE),
+            Self::AnotherLogs => archive_not_the_logs(archive.display()),
+        }
+    }
+}
+
+/// Move the archive beside `root`'s log aside, with its write-ahead log and shared memory, as the words
+/// about one that cannot be joined say to; answer the directory that holds it.
+pub fn move_the_archive_aside(root: &Path) -> tempfile::TempDir {
+    let aside = tempfile::tempdir().expect("a directory to move the archive to");
+    for side in ["", "-wal", "-shm"] {
+        let name = format!("{EPISODE_ARCHIVE}{side}");
+        let file = rigger_file(root, &name);
+        if file.exists() {
+            std::fs::copy(&file, aside.path().join(&name)).expect("copy it aside");
+            std::fs::remove_file(&file).expect("take it from beside the log");
+        }
+    }
+    aside
 }
 
 /// The run [`seed_a_log_put_back_after_a_move`] records after its copy.

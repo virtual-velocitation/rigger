@@ -14419,12 +14419,17 @@ mod tests {
     /// no archive and creating none, when that read is empty, when the log is server-backed or
     /// when no `episodes.db` file stands beside the log, a directory at that path included; an
     /// archive store's run stream rows merge into the live read by position, the live row kept
-    /// where both hold one; and an `episodes.db` that is no database fails the read with an error
-    /// naming it and how to read the log alone. `joined_with_archive` says in each case what stands
-    /// of the archive, a server-backed log's being read since none of its episodes are ever moved.
+    /// where both hold one; and an `episodes.db` that is no database, is another log's (spec 315) or
+    /// cannot be checked against the log fails the read with an error naming it and how to read the log
+    /// alone. `joined_with_archive` says in each case what stands of the archive, a server-backed log's
+    /// being read since none of its episodes are ever moved, and beside one it did not read answers the
+    /// live read as it was.
     #[test]
     fn with_archived_episodes_reads_only_an_archive_file_beside_a_sqlite_log() {
-        use crate::test_support::{unreadable_archive, NOT_A_DATABASE, NOT_A_DATABASE_BYTES};
+        use crate::test_support::{
+            archive_not_the_logs, seed_another_history, unreadable_archive, NOT_A_DATABASE,
+            NOT_A_DATABASE_BYTES,
+        };
         /// What stands at the archive's path before the read.
         #[derive(Clone, Copy, PartialEq)]
         enum Setup {
@@ -14434,8 +14439,13 @@ mod tests {
             NotADatabase,
             /// A directory.
             Directory,
-            /// A store whose run stream holds `Overlapped` at position 1 and `Archived` at 2.
-            Store,
+            /// The log's own: a move of its two rows, `Live` and `Archived`, that stopped before it
+            /// took `Live` out of the log.
+            Own,
+            /// Another log's, beside a log holding `Live`.
+            AnotherLogs,
+            /// A store holding a row, beside a log that is no database.
+            BesideNoDatabase,
         }
         let live = || {
             vec![Event {
@@ -14449,6 +14459,13 @@ mod tests {
         };
         let server = StoreSelection::Server("esdb://localhost:2113".to_string());
         let unreadable = || unreadable_archive("{archive}", NOT_A_DATABASE);
+        let another_logs = || archive_not_the_logs("{archive}");
+        let unchecked = || {
+            format!(
+                "the episode archive {{archive}} could not be checked against this log: event store: \
+                 {NOT_A_DATABASE}; move it aside with its -wal and -shm to read the log alone"
+            )
+        };
         // (row, the live read, the selection, what stands at the archive's path, what is said to
         // stand of the archive, and the answer: the types read, or the error; each reason with
         // `{archive}` for the archive's path)
@@ -14496,12 +14513,42 @@ mod tests {
                 Ok(vec!["Live"]),
             ),
             (
-                "an archive store sharing a position with the live read",
+                "the log's own archive, sharing a position with the live read",
                 live(),
                 &StoreSelection::Sqlite,
-                Setup::Store,
+                Setup::Own,
                 Archive::Read,
                 Ok(vec!["Live", "Archived"]),
+            ),
+            (
+                "another log's archive",
+                live(),
+                &StoreSelection::Sqlite,
+                Setup::AnotherLogs,
+                Archive::Unreadable {
+                    reason: another_logs(),
+                },
+                Err(another_logs()),
+            ),
+            (
+                "an empty live read beside another log's archive",
+                vec![],
+                &StoreSelection::Sqlite,
+                Setup::AnotherLogs,
+                Archive::Unreadable {
+                    reason: another_logs(),
+                },
+                Ok(vec![]),
+            ),
+            (
+                "an archive that reads, beside a log that does not",
+                live(),
+                &StoreSelection::Sqlite,
+                Setup::BesideNoDatabase,
+                Archive::Unreadable {
+                    reason: unchecked(),
+                },
+                Err(unchecked()),
             ),
             (
                 "an archive that is no database",
@@ -14522,22 +14569,41 @@ mod tests {
                 Setup::Absent => {}
                 Setup::NotADatabase => std::fs::write(&archive, NOT_A_DATABASE_BYTES).unwrap(),
                 Setup::Directory => std::fs::create_dir(&archive).unwrap(),
-                Setup::Store => {
-                    let events = ["Overlapped", "Archived"].map(|t| Event::new(t, b"{}".to_vec()));
-                    open_sqlite_store(archive.to_str().unwrap())
-                        .unwrap()
-                        .append(conductor::STREAM, ExpectedRevision::Any, &events)
-                        .unwrap();
+                Setup::Own => {
+                    let events = ["Live", "Archived"].map(|t| Event::new(t, b"{}".to_vec()));
+                    for file in [&db, &archive] {
+                        open_sqlite_store(file.to_str().unwrap())
+                            .unwrap()
+                            .append(conductor::STREAM, ExpectedRevision::Any, &events)
+                            .unwrap();
+                    }
+                }
+                Setup::AnotherLogs | Setup::BesideNoDatabase => {
+                    let store = open_sqlite_store(archive.to_str().unwrap()).unwrap();
+                    seed_another_history(&store, conductor::STREAM);
+                    if let Setup::BesideNoDatabase = setup {
+                        std::fs::write(&db, NOT_A_DATABASE_BYTES).unwrap();
+                    } else {
+                        seed_run(
+                            db.to_str().unwrap(),
+                            "p",
+                            &[Event::new("Live", b"{}".to_vec())],
+                        );
+                    }
                 }
             }
+            let log_stands = db.exists();
             if let Archive::Unreadable { reason } = &mut stands {
                 *reason = reason.replace("{archive}", &archive.display().to_string());
             }
             let of_the_run = |store: &dyn EventStore| {
                 store.read_stream(conductor::STREAM, 0, Direction::Forward)
             };
-            let (_, state) =
+            let (joined, state) =
                 joined_with_archive(db.to_str().unwrap(), selection, read.clone(), of_the_run);
+            if let Archive::Unreadable { .. } = &stands {
+                assert_eq!(joined, read, "{case}: nothing of it is read");
+            }
             assert_eq!(state, stands, "{case}: what stands of the archive");
             let answer = with_archived_episodes(db.to_str().unwrap(), selection, read)
                 .map(|events| events.iter().map(|e| e.type_.clone()).collect::<Vec<_>>())
@@ -14551,7 +14617,7 @@ mod tests {
                 setup != Setup::Absent,
                 "{case}: no archive is created"
             );
-            assert!(!db.exists(), "{case}: no log is created");
+            assert_eq!(db.exists(), log_stands, "{case}: no log is created");
         }
     }
 

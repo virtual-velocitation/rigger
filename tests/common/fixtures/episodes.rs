@@ -1,6 +1,7 @@
 //! Episode archive fixtures (spec 143): the run stream rows the move is seeded with, how they are
 //! seeded, the bytes of a store file that is no database, and what the archive's readers answer
-//! for an archive holding them, or for one that is not the log's.
+//! for an archive holding them, or for one that is not the log's; and the rows that make an archive
+//! another log's ([`seed_another_history`]).
 
 use rigger::contextgraph::{TYPE_DECISION_MADE, TYPE_GATE_VERDICT};
 use rigger::eventstore::namespace::Namespaced;
@@ -66,6 +67,22 @@ pub fn unreadable_archive(archive: impl std::fmt::Display, sqlite: &str) -> Stri
         "the episode archive {archive} could not be read: event store: {sqlite}; move it aside \
          with its -wal and -shm to read the log alone"
     )
+}
+
+/// Append to the archive `archive` a whole run of another log's history, from its first position on: its
+/// start, its plan and a gate's verdict. It is not the archive of any log that has handed out no
+/// position, or that holds an event of its own at its first.
+pub fn seed_another_history(archive: &dyn EventStore, stream: &str) {
+    let rows = [
+        (
+            TYPE_RUN_STARTED,
+            r#"{"run":"foreign","spec":"specs/foreign.md"}"#,
+        ),
+        ("DagRecorded", r#"{"units":["f1"]}"#),
+        (TYPE_GATE_VERDICT, r#"{"gate":"foreign","pass":true}"#),
+    ];
+    let rows = rows.map(|(type_, body)| Event::new(type_, body.as_bytes().to_vec()));
+    (archive.append(stream, ExpectedRevision::Any, &rows)).unwrap();
 }
 
 /// What rigger says of the episode archive at `archive` where the log beside it did not write it: the
