@@ -46,7 +46,6 @@
 //! the route nor these DTOs is feature-gated), so this guards the served contract in both lanes.
 
 use crate::common;
-use crate::vm_harness::{vm_harness, DomShim, Fetch};
 
 use std::collections::BTreeSet;
 
@@ -58,7 +57,6 @@ use common::lens::{
     assert_each_spelling_of_one_reads_grain_one, assert_not_a_grain_is_said, assert_overview_folds,
     assert_underived_grain_is_the_empty_state,
 };
-use common::served::node_harness_passes;
 use common::served::served;
 use common::served::served_json;
 use rigger::community::{grain, DEFAULT_RESOLUTION};
@@ -607,90 +605,4 @@ fn every_spelling_of_grain_one_reads_the_derived_concept_grain() {
 #[test]
 fn a_resolution_that_is_not_a_grain_is_said_to_be_none() {
     assert_not_a_grain_is_said(&lens_graph(), "concepts", C0, C0);
-}
-
-// ---------------------------------------------------------------------------------------------------
-// THE RENDER PROOF (spec 54 c3 Honest-membership Global Constraint). The wire tests above prove the
-// fold FLAGS a multi-concept member with `shared` on the /api/graph body - but a flag the DRILL
-// discards flags nothing to a HUMAN, so honest membership is only met end-to-end once the served page
-// SURFACES it. This layer drives the served page's OWN `renderKgDrill` under node's built-in `vm` (no
-// npm, hermetic - the same runtime discipline as the spec-42 exploration-viz harness) and asserts the
-// concepts-drill SVG surfaces `n.shared`: the shared member's node group gains a `kgshared`
-// distinguishing class (a dashed accent ring, mirroring the `kggodnode` flag pattern), a `[shared]`
-// label tag a human reads without hovering, and a `<title>` tooltip - while its single-concept
-// siblings carry NONE of those. A negative control (a drill with no shared member) renders zero
-// markers, so the marker is CONDITIONED on `n.shared`, never blanket-applied. This is the proof the
-// wire-shape tests structurally cannot make: dropping `renderKgDrill`'s shared branch reddens it.
-
-/// The DOM the drill runs in. No network is needed - the driver calls `renderKgDrill` DIRECTLY with a
-/// fixture neighborhood - so `fetch` just rejects; a stub element lets the pan/zoom binder's
-/// `querySelector` resolve without throwing.
-const DRILL_SHARED_DOM: DomShim = DomShim {
-    fetch: Fetch::Refused(r#""no network""#),
-    ..DomShim::PANEL
-};
-
-/// A driver (JavaScript) that RUNS the served page's OWN `renderKgDrill` under node's built-in `vm`.
-/// It drills a hand-built CONCEPTS neighborhood in which exactly one member realizes multiple concepts
-/// (`shared: true`) and folds here under its primary bucket, then reads the rendered `kgpanel` HTML and
-/// asserts the shared marker reached the SVG (class + label tag + tooltip) exactly once, and that a
-/// shared-free drill renders none. Mutation-proven: dropping the shared branch in `renderKgDrill`, or
-/// blanket-applying it, reddens the driver.
-const DRILL_SHARED_DRIVER: &str = r#"
-;(function(){
-  function count(hay, needle){ let i=0,n=0; while((i=hay.indexOf(needle,i))!==-1){ n++; i+=needle.length; } return n; }
-
-  // A CONCEPTS drill (spec 54 c3): three members, of which exactly ONE (append) realizes multiple
-  // concepts and folds here under its primary bucket flagged shared; the other two are single-concept
-  // members that must carry NO marker.
-  const CONCEPT_DRILL = { seed: "concept/1/0", depth: 0,
-    nodes: [
-      { id: "docs/store.md", kind: "design-doc", label: "the store", degree: 1, god: false },
-      { id: "src/store/log.rs::append", kind: "code-entity", label: "append", degree: 2, god: false, shared: true },
-      { id: "src/index/build.rs::index", kind: "code-entity", label: "index", degree: 1, god: false }
-    ],
-    edges: [ { from: "src/store/log.rs::append", to: "src/index/build.rs::index", rel: "CALLS", tier: "inferred" } ] };
-
-  renderKgDrill(CONCEPT_DRILL);
-  const html = el("kgpanel")._html;
-
-  // (a) the shared member's node group gains the kgshared distinguishing class - EXACTLY once (only
-  // the multi-concept member), so a human SEES which member is multi-concept, never a blanket ring.
-  if (count(html, "kgshared") !== 1)
-    throw new Error("the concepts drill did not mark EXACTLY the shared member with the kgshared class: " + html);
-  // (b) the shared member carries a [shared] label tag - a human reads it without hovering.
-  if (count(html, "[shared]") !== 1)
-    throw new Error("the concepts drill did not tag the shared member's label [shared]: " + html);
-  // (c) a <title> tooltip explains the multi-concept membership on hover.
-  if (html.indexOf("<title>") === -1 || html.toLowerCase().indexOf("multiple concept") === -1)
-    throw new Error("the concepts drill did not attach a shared-membership <title> tooltip: " + html);
-  // The shared member still renders as a normal select-to-seed handle (no regression of the drill).
-  if (html.indexOf("src/store/log.rs::append") === -1 || html.indexOf("data-seed=") === -1)
-    throw new Error("the shared member lost its select-to-seed handle: " + html);
-
-  // (d) NEGATIVE CONTROL: a drill with NO shared member renders ZERO markers, so the marker is
-  // CONDITIONED on n.shared (a blanket ring would falsely mark these single-concept members).
-  const PLAIN_DRILL = { seed: "src", depth: 0,
-    nodes: [
-      { id: "src/a.rs::f", kind: "code-entity", label: "f", degree: 1, god: false },
-      { id: "src/b.rs::g", kind: "code-entity", label: "g", degree: 1, god: false }
-    ],
-    edges: [] };
-  renderKgDrill(PLAIN_DRILL);
-  const plain = el("kgpanel")._html;
-  if (count(plain, "kgshared") !== 0 || count(plain, "[shared]") !== 0)
-    throw new Error("a drill with no shared member falsely rendered the shared marker: " + plain);
-
-  console.log("OK concepts-drill-renders-the-shared-marker");
-})();
-"#;
-
-rigger::test_cases! {
-    /// RUNTIME proof for spec 54 c3's Honest-membership constraint: the served page's OWN concepts DRILL
-    /// renders the `shared` flag the fold computes. It drives the real `renderKgDrill` under node's `vm`
-    /// with a fixture in which one member is multi-concept (`shared`), and asserts the drill SVG surfaces
-    /// that member with a distinguishing class, a `[shared]` label tag, and a `<title>` tooltip - while a
-    /// shared-free drill renders none. This closes the gap the wire-shape tests leave open (they prove the
-    /// flag is SERIALIZED, never that the drill RENDERS it): dropping renderKgDrill's shared branch reddens it.
-    the_concepts_drill_renders_the_shared_marker_to_the_human: node_harness_passes(&vm_harness(&[&DRILL_SHARED_DOM.render()], DRILL_SHARED_DRIVER, "drill-shared-harness.js"), "OK concepts-drill-renders-the-shared-marker");
 }

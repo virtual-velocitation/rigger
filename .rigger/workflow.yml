@@ -137,10 +137,13 @@ gates:                      # the project's verification library, referenced by 
   fmt:    { run: "sh .rigger/gates/fmt.sh",                              kind: core }
   clippy: { run: "cargo clippy --workspace --all-targets -- -D warnings", kind: core }
   build:  { run: "cargo build --workspace",                              kind: core }
-  # The test gate runs every workspace crate's tests, with the container runtime snippet
-  # (.rigger/gates/container-env.sh) sourced first so the container-backed tests run instead of
-  # skipping. The logic lives in `.rigger/gates/test.sh` (its header carries the why of each
-  # clause); `tests/principle_gates_wiring.rs` drives it on fixture worktrees.
+  # The test gate runs every workspace crate's tests side by side under nextest, then their doc
+  # tests, with the container runtime snippet (.rigger/gates/container-env.sh) sourced first so
+  # the container-backed tests run instead of skipping. The logic lives in
+  # `.rigger/gates/test.sh` (its header carries the why of each clause);
+  # `tests/principle_gates_wiring.rs` drives it on fixture worktrees. It declares no `requires`:
+  # a declared requirement refuses every load of this workflow where cargo-nextest is missing,
+  # CI's test job included, so the script itself stops and names the missing tool.
   test:
     run: "sh .rigger/gates/test.sh"
     kind: core

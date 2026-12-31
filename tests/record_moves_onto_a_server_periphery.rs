@@ -28,7 +28,7 @@ use crate::console_page::{dash_over, json_at};
 use common::cli::{
     clone_at, driver_record, emit_decision, failure_line, hold_step_lock, moved_away,
     one_registration_reason, pin_identity, progress_events, recorded_on, refusal_line, rigger_db,
-    rigger_file, run_rigger, run_rigger_envs, run_rigger_ok, seed_a_supervisor_beat,
+    rigger_file, run_reading, run_rigger, run_rigger_envs, run_rigger_ok, seed_a_supervisor_beat,
     seed_critique_spawn, seed_derived_duplicates, seed_on_the_run, setup_ok, temp_rigger_project,
     temp_store_project, this_host, usage_entry_lines, with_run_store, with_store_file,
     write_spec_project, write_store_conn, DriverTraces, SPAWN,
@@ -959,14 +959,14 @@ fn each_command_that_reads_the_old_file_of_a_record_that_moved_says_it_moved() {
             &["graph", "--lookup", "d-1"],
             &["validate"],
             &["replay", "r1", "--against", "HEAD"],
-            &["dash", "--export", "page.html"],
+            &["dash"],
             &["reset"],
             &["graph", "build"],
             &["playbooks", "--rebuild"],
             &["setup"],
         ];
         for args in reading {
-            let (out, err, ok) = run_rigger(root, args);
+            let (out, err, ok) = run_reading(root, args);
             assert!(ok, "{args:?}: {out}{err}");
             let said = err.lines().filter(|line| *line == note).count();
             assert_eq!(said, 1, "{args:?}: {err}");

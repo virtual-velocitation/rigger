@@ -1,6 +1,6 @@
 //! Periphery (API) test for the whole-graph exploration FOLD KEY (spec 42, criterion c1):
 //! [`rigger::dash::cluster_key`] folds every knowledge-graph node `(id, kind)` into one exploration
-//! super-node bucket, so the KG panel can render a ~7k-node graph as a few dozen clusters. A node
+//! super-node bucket, so a reader can render a ~7k-node graph as a few dozen clusters. A node
 //! whose id NAMES A FILE under its kind's arm of `node_file`'s table clusters by that file's
 //! DIRECTORY (its module); a directory-less repo-root file falls back to
 //! [`rigger::dash::CLUSTER_ROOT`]; every node whose id names no file under its kind's arm - a

@@ -281,9 +281,10 @@ names each run another clone has live on the record: its\n                      
 orchestrator, its spec, whether its driver is alive and\n                              \
 the files its pieces at work name, and says where the work\n                              \
 of a done run landed\n  \
-rigger dash [--port <n>]    serve the read-only observability page on 127.0.0.1\n                              \
-(default port 7420) with live past/present/future views;\n                              \
---export <path> writes the equivalent static snapshot\n  \
+rigger dash [--port <n>]    serve the console, the read-only page of this project's\n                              \
+runs, memory and code, on 127.0.0.1 (default port 7420).\n                              \
+A run and the project's understanding each save as one\n                              \
+file from its palette\n  \
 rigger watch [--interval <s>] the driver-independent watchdog: polls the store,\n            \
 [--once]                  process table, and status for the five rigger-watch-a-run\n                              \
 signals (escalated blockers, heartbeat staleness, dash\n                              \

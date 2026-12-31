@@ -5,7 +5,7 @@ name = "rigger-dash"
 version = "0.3.0"
 edition = "2021"
 publish = false
-description = "Rigger's delivery ring: the HTTP dashboard (the run view, the knowledge graph explorer and the Mission Control console page with its embedded WebAssembly core) and the MCP server agents talk to."
+description = "Rigger's delivery ring: the HTTP dashboard (the Mission Control console page with its embedded WebAssembly core, and the read-only JSON routes) and the MCP server agents talk to."
 build = "build.rs"
 
 [lib]

@@ -6,6 +6,12 @@ was - by pointing one parameterized view at a question, rather than staring at a
 whole graph. This addendum owns the human-facing inspector AND the two derivations it stands on (a
 concept layer and coupling communities), because the inspector without them is one lens of three.
 
+**As it is today.** The derivations, the traversals and the `/api/graph` route (section 6) are built
+and answer. The dashboard page whose panel drew them is gone, and with it the two layouts, the lens
+selector and the rationale toggle of section 7. The console that took its place draws the code as
+groups, its parts and their memory in its Knowledge tab (the Mission Control addendum, section 6.4),
+and no page draws a map of the graph, a call query or the rationale overlay.
+
 ## Problem
 
 The panel today clusters the whole graph by filesystem directory. The largest node is `src`, which is
@@ -165,8 +171,8 @@ The whole inspector is one route whose parameters are the two axes plus drill an
 
 `view` and `lens` absent reproduce the existing seeded-neighborhood and directory-overview behaviours
 exactly, so the extension never regresses what exists. Crucially, the graph views **must not** ride the
-dash's polled per-request provider, which reads the decisions and findings around the run's own on every 1.5-second
-state poll: reading the whole projection (or running a directed traversal) on that cadence would be a
+provider of `/api/state`, which reads the decisions and findings around the run's own and which a page may
+poll (the old one did, every 1.5 seconds): reading the whole projection (or running a directed traversal) on that cadence would be a
 quarter-million-edge read per poll on a large repo. Instead, `/api/graph` gets its **own lazy provider**
 - a projection query handle opened only when a graph request arrives (panel load, a drill, a lens flip,
 a call query), never on the state poll. The existing seeded-neighborhood view is moved onto this same

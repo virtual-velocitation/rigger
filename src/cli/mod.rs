@@ -4313,6 +4313,7 @@ fn watch_poll_over(
     // `pid` is the display value (already filtered through `dash::displayable_pid`).
     let probe = |port: u16, pid: Option<u32>| match dash::dash_answer_on(port) {
         dash::DashAnswer::Serving => watch::DashProbe::Serving,
+        dash::DashAnswer::Unhealthy(words) => watch::DashProbe::Unhealthy { pid, port, words },
         dash::DashAnswer::Unresponsive => watch::DashProbe::Unresponsive {
             pid,
             port,
@@ -8219,7 +8220,6 @@ mod tests {
             &events,
             &Graph::default(),
             None,
-            false,
             &[],
             &HashMap::new(),
             max_retries,
@@ -15298,13 +15298,11 @@ mod tests {
     #[test]
     fn watch_once_reports_dash_not_serving_when_the_marker_names_a_dead_holder() {
         let (_dir, loc, _identity) = watch_test_store();
-        // A port nothing listens on: bind an ephemeral port, then drop the listener,
-        // freeing it - a probe against it afterward gets connection-refused, exactly
-        // the "hung holder is gone" case the marker/probe split exists to catch.
-        let dead_port = {
-            let l = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
-            l.local_addr().unwrap().port()
-        };
+        // A port nothing listens on - a probe against it gets connection-refused, exactly the
+        // "hung holder is gone" case the marker/probe split exists to catch. It is the reserved
+        // `tcpmux`, which the OS never hands to a caller that names no port, so no other test
+        // process can be given it.
+        let dead_port = 1;
         let marker_path = std::path::PathBuf::from(loc.file(DASH_MARKER_FILE));
         dash::DashMarker {
             port: dead_port,
@@ -15320,7 +15318,7 @@ mod tests {
         assert_eq!(a.signal, watch::Signal::DashNotServing);
         assert!(a.detail.contains("999999"), "detail: {}", a.detail);
         assert!(
-            a.detail.contains(&dead_port.to_string()),
+            a.detail.ends_with(&format!("on port {dead_port}")),
             "detail: {}",
             a.detail
         );

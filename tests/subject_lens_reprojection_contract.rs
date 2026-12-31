@@ -13,7 +13,7 @@
 //!  - the SERIALIZED FORM: `Reprojection` is the JSON body the browser consumes, and its
 //!    `#[serde(skip_serializing_if)]` on `unresolved` is a wire contract - the key is ABSENT when the
 //!    list is empty (a lean body) and PRESENT when the honesty rule marked a member, and the body is
-//!    byte-identical across two folds of the same input (the determinism the panel relies on);
+//!    byte-identical across two folds of the same input (the determinism a reader relies on);
 //!  - the ROUTE PRECEDENCE: the `seed=`+`lens=` re-projection is dispatched only when NO `cluster=` is
 //!    present, so a `cluster=` drill still drills (the c1 dispatch insertion never hijacks it), and a
 //!    NON-concept subject re-projects over the served route exactly as a concept does.
@@ -272,11 +272,10 @@ rigger::test_cases! {
 
 /// Spec 63 CRITERION 4's purity fix, driven over the SERVED `route` boundary, not just the direct
 /// `reproject` call the tests above use: `arch-u63c4-reprojection-leak-full-trace` established the
-/// leak this criterion fixes was reachable at the live `GET /api/graph?seed=<id>&lens=concepts` route,
-/// the exact one the concepts UI tab issues (dash.html's shared `lensControls` widget). So the fix must
-/// be pinned at that SAME wire boundary, not only against the in-process `Reprojection` value: a served
+/// leak this criterion fixes was reachable at the live `GET /api/graph?seed=<id>&lens=concepts` route.
+/// So the fix must be pinned at that SAME wire boundary, not only against the in-process `Reprojection` value: a served
 /// concepts re-grain of the four-member community (`community_over_concepts_graph`) must never carry a
-/// raw `code-entity` KIND bucket for the concept-less m4 in the JSON `clusters` array a browser parses.
+/// raw `code-entity` KIND bucket for the concept-less m4 in the JSON `clusters` array a reader parses.
 #[test]
 fn the_served_route_excludes_a_membershipless_members_kind_bucket_under_the_concepts_lens() {
     let body = served_json(
@@ -409,7 +408,7 @@ const SOLO: &str = "src/x.rs::solo";
 
 /// A single entity (neither concept, community, nor file) is its OWN singleton member set: under the
 /// files lens it folds to its one defining file, and under a derived lens with no membership it keeps
-/// its kind bucket. So flipping the lens on a leaf never empties the panel - the instrument composes
+/// its kind bucket. So flipping the lens on a leaf never empties the view - the instrument composes
 /// down to a single node.
 #[test]
 fn single_entity_subject_is_its_own_member_set() {
@@ -548,7 +547,7 @@ rigger::test_cases! {
     /// but `has_derived_bucket` must ALSO honor that same exclusion when it decides whether the cell is
     /// "empty" (spec 55 c2): reading the RAW `buckets.membership` (ungated) sees the decision's genuine
     /// membership and wrongly concludes the cell is full, yielding `clusters: []` AND `empty_state: None`
-    /// simultaneously - a silent, unexplained blank the panel cannot present. The one member that DOES
+    /// simultaneously - a silent, unexplained blank a reader cannot present. The one member that DOES
     /// carry a membership is exactly the one member `reprojection_lens_key` says never forms a bucket, so
     /// the cell must fall back to the documented empty-state message, not go blank.
     reprojection_carries_empty_state_when_the_sole_realizer_is_purity_excluded: reprojects_to(

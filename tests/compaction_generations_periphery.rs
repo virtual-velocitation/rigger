@@ -2633,11 +2633,11 @@ fn opens_racing_the_rebuild_neither_wait_nor_undo_it() {
 }
 
 /// The read-only surfaces over `graph.db`, each as the operator runs it: `rigger graph --show`,
-/// `rigger validate` and `rigger dash --export`.
+/// `rigger validate` and `rigger dash`, asked for its run's state ([`common::cli::run_reading`]).
 const READ_ONLY_SURFACES: [&[&str]; 3] = [
     &["graph", "--show", "src/f.rs::gone"],
     &["validate"],
-    &common::cli::DASH_SNAPSHOT_ARGS,
+    &["dash"],
 ];
 
 /// Run the read-only surface `args` ([`READ_ONLY_SURFACES`]) in `root`: its stdout, its stderr,
@@ -2645,7 +2645,7 @@ const READ_ONLY_SURFACES: [&[&str]; 3] = [
 /// opening `note: `, as the one each surface prints while `graph.db` owes its rebuild and the one
 /// `rigger validate` prints while the file counts events passed over, by cause, do.
 fn run_read_only(root: &Path, args: &[&str]) -> (String, String, bool, Vec<String>) {
-    let (out, err, ok) = run_rigger(root, args);
+    let (out, err, ok) = common::cli::run_reading(root, args);
     let notes = common::cli::lines_where(&err, |line| line.starts_with("note: "))
         .into_iter()
         .map(str::to_string)
@@ -2654,7 +2654,7 @@ fn run_read_only(root: &Path, args: &[&str]) -> (String, String, bool, Vec<Strin
 }
 
 /// Given a `graph.db` still at the old fold rule, every read-only surface - `rigger graph --show`,
-/// `rigger validate` and `rigger dash --export` - says once that the rebuild is owed, naming
+/// `rigger validate` and `rigger dash` - says once that the rebuild is owed, naming
 /// `rigger setup`, and writes nothing to the file; once `rigger setup` has paid it, none of them
 /// says it again.
 #[test]
@@ -2697,7 +2697,7 @@ fn the_read_only_surfaces_say_the_rebuild_is_owed_write_nothing_and_stop_once_se
 
     setup_ok(store.root(), &[]);
     for args in surfaces {
-        let (_, err, _) = run_rigger(store.root(), args);
+        let (_, err, _, _) = run_read_only(store.root(), args);
         assert!(
             !err.contains(rigger::contextgraph::REBUILD_OWED),
             "rigger {} says nothing once the rebuild is paid; stderr: {err}",
@@ -3962,13 +3962,12 @@ rigger::test_cases! {
             run_saying(root, &["graph", "--around", "src/f.rs"])
         });
     /// The read-only surfaces over `graph.db` ([`READ_ONLY_SURFACES`]: `rigger graph --show`,
-    /// `rigger validate` and `rigger dash --export`), run in turn, each succeed and print no owed
-    /// note.
+    /// `rigger validate` and `rigger dash`), run in turn, each succeed and print no owed note.
     the_read_only_surfaces_beside_an_owed_mark_on_a_cursored_graph_db_print_no_owed_note:
         a_surface_beside_an_owed_mark_on_a_cursored_graph_db_names_no_rebuild(|root| {
             READ_ONLY_SURFACES.iter().fold((true, String::new()), |(ok, said), args| {
-                let (answered, answer) = run_saying(root, args);
-                (ok && answered, format!("{said}rigger {}: {answer}", args.join(" ")))
+                let (out, err, answered, _) = run_read_only(root, args);
+                (ok && answered, format!("{said}rigger {}: {out}{err}", args.join(" ")))
             })
         });
     /// A `rigger mcp` session's `rigger_graph`, a tool whose answer depends on the fold, answers
@@ -4332,7 +4331,7 @@ fn setup_says_how_many_events_its_rebuild_passed_over_for_a_payload_the_fold_rej
 /// an event it folded and older than the catch-up horizon ([`bury_below_an_applied_event`]) - when
 /// the operator runs each read-only surface, then each answers and writes nothing to the
 /// file, `rigger validate` says once how many events the file passed over, by cause, and `rigger
-/// graph --show` and `rigger dash --export` say nothing of them; once that file also owes its
+/// graph --show` and `rigger dash` say nothing of them; once that file also owes its
 /// rebuild, every surface says so first, and only `rigger validate` then says what it passed over.
 #[test]
 fn validate_alone_says_what_graph_db_passed_over_and_no_read_only_surface_writes_to_it() {
@@ -4342,7 +4341,7 @@ fn validate_alone_says_what_graph_db_passed_over_and_no_read_only_surface_writes
     emit_the_first_decision(root);
     let graph_db = rigger_file(root, "graph.db");
     // The notes each surface of READ_ONLY_SURFACES prints, in its order: graph --show, validate,
-    // dash --export.
+    // dash.
     let each_surface_notes = |elsewhere: &[String], validate: &[String], why: &str| {
         for (args, expected) in READ_ONLY_SURFACES
             .into_iter()

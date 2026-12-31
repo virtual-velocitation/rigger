@@ -94,6 +94,11 @@ pub fn places_unread(_: &[String]) -> Result<Vec<Standing>, String> {
     panic!("only a record's request reads where its places stand")
 }
 
+/// A provider of whether the record can be read that no request but the liveness's may consult.
+pub fn record_unread() -> Result<(), String> {
+    panic!("only the liveness reads whether the record can be read")
+}
+
 /// `GET target` through the in-process dash router over `graph` (no events, no liveness),
 /// asserting it is served 200.
 pub fn served(graph: &Graph, target: &str) -> Response {
@@ -407,6 +412,7 @@ fn serving(
             part,
             memory,
             places,
+            record_unread,
             3,
             |_, _| "rigger-run".to_string(),
             "origin/main",
@@ -495,6 +501,7 @@ where
             part_unread,
             memory_unread,
             places_unread,
+            record_unread,
             3,
             |_, _| "rigger-run".to_string(),
             "origin/main",
@@ -612,6 +619,17 @@ pub fn body_of(resp: &str) -> &str {
         .expect("a served response body")
 }
 
+/// The JSON body of a whole HTTP `response`, asserted served `200` for `view`.
+pub fn served_ok_json(view: &str, response: Option<String>) -> serde_json::Value {
+    let response = response.unwrap_or_else(|| panic!("the dash never served {view}"));
+    assert!(
+        response.starts_with("HTTP/1.1 200"),
+        "{view} is served 200: {response}"
+    );
+    let body = body_of(&response);
+    serde_json::from_str(body).unwrap_or_else(|e| panic!("{view} answers JSON ({e}): {body}"))
+}
+
 /// How long a probe keeps trying to get a complete response out of a just-spawned server
 /// before it gives up and reports that the server never came up. A real dash answers in well
 /// under a second, so 5s keeps ample margin while bounding how long each of the many tests that
@@ -638,10 +656,24 @@ pub fn http_attempt(hostport: &str, path: &str) -> Option<String> {
 
 /// [`http_attempt`] with the request's `method` given.
 pub fn http_send(hostport: &str, method: &str, path: &str) -> Option<String> {
+    http_send_within(
+        hostport,
+        method,
+        path,
+        Duration::from_secs(ATTEMPT_READ_SECS),
+    )
+}
+
+/// One GET of `path` from a dash that has said where it serves ([`started_dash`]), so nothing but
+/// its read is waited for: as long as its start is, since a loaded machine slows both.
+pub fn http_answer(hostport: &str, path: &str) -> Option<String> {
+    http_send_within(hostport, "GET", path, DASH_READY)
+}
+
+/// [`http_send`], each read of the answer waiting at most `wait`.
+fn http_send_within(hostport: &str, method: &str, path: &str, wait: Duration) -> Option<String> {
     let mut stream = TcpStream::connect(hostport).ok()?;
-    stream
-        .set_read_timeout(Some(Duration::from_secs(ATTEMPT_READ_SECS)))
-        .ok()?;
+    stream.set_read_timeout(Some(wait)).ok()?;
     write!(
         stream,
         "{method} {path} HTTP/1.1\r\nHost: {hostport}\r\nConnection: close\r\n\r\n"
@@ -682,16 +714,22 @@ pub fn http_probe(hostport: &str, path: &str) -> Option<String> {
 /// bound and ends once its stdin closes.
 pub const EPHEMERAL_DASH: [&str; 4] = ["dash", "--port-from", "0", "--exit-on-stdin-close"];
 
-/// How long a started dash has to report the address it serves at.
+/// How long a started dash has to report the address it serves at, and then to answer one request of
+/// [`http_answer`].
 const DASH_READY: Duration = Duration::from_secs(30);
 
 /// Start `dash`, a `rigger dash` with [`EPHEMERAL_DASH`]'s arguments, and answer the guard that
 /// owns it from its spawn, ending it when dropped, with the `host:port` it reports serving at.
-pub fn started_dash(mut dash: Command) -> (dash::ReapedChild, String) {
+pub fn started_dash(dash: Command) -> (dash::ReapedChild, String) {
+    started_dash_saying(dash, Stdio::null())
+}
+
+/// [`started_dash`], its error output going to `said`.
+pub fn started_dash_saying(mut dash: Command, said: Stdio) -> (dash::ReapedChild, String) {
     let child = dash
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
-        .stderr(Stdio::null())
+        .stderr(said)
         .spawn()
         .expect("spawn rigger dash");
     let mut dash = dash::ReapedChild::new(child);
@@ -898,18 +936,10 @@ pub fn run_page_harness(page: &str, harness_src: &str) -> (bool, String, String)
     )
 }
 
-/// [`run_node_harness`] against the served client seam, skipped (loudly) when there is no `node` runtime on PATH - node is
+/// Run `harness_src` under node against `page`'s script, asserting node succeeds and prints
+/// `ok_token` - the sentinel that proves the driver ran to its end; a failure reports `claim`,
+/// what the harness proves. Skipped (loudly) when there is no `node` runtime on PATH - node is
 /// present on dev machines and ubuntu-latest CI, so only a machine without it skips.
-pub fn node_harness_passes(harness_src: &str, ok_token: &str) {
-    node_harness_claims(harness_src, ok_token, SERVED_CLIENT_SEAM);
-}
-
-/// [`node_harness_passes`] whose failure reports `claim` - what the harness proves.
-pub fn node_harness_claims(harness_src: &str, ok_token: &str, claim: &str) {
-    node_harness_claims_on(&dash::live_page(), harness_src, ok_token, claim);
-}
-
-/// [`node_harness_claims`] against `page`'s script.
 pub fn node_harness_claims_on(page: &str, harness_src: &str, ok_token: &str, claim: &str) {
     if !super::fixtures::tool_available("node", "--version") {
         eprintln!(
@@ -918,21 +948,6 @@ pub fn node_harness_claims_on(page: &str, harness_src: &str, ok_token: &str, cla
         );
         return;
     }
-    run_node_harness_on(page, harness_src, ok_token, claim);
-}
-
-/// What a served-page runtime harness proves unless its caller names more.
-pub const SERVED_CLIENT_SEAM: &str = "the runtime harness must drive the served client seam";
-
-/// Run `harness_src` against the live served page, asserting node succeeds and prints
-/// `ok_token` - the sentinel that proves the driver ran to its end; a failure reports `claim`,
-/// what the harness proves.
-pub fn run_node_harness(harness_src: &str, ok_token: &str, claim: &str) {
-    run_node_harness_on(&dash::live_page(), harness_src, ok_token, claim);
-}
-
-/// [`run_node_harness`] against `page`'s script.
-fn run_node_harness_on(page: &str, harness_src: &str, ok_token: &str, claim: &str) {
     let (ok, stdout, stderr) = run_page_harness(page, harness_src);
     assert!(
         ok,

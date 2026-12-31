@@ -18,7 +18,7 @@ use std::time::{Duration, Instant};
 // and every suite that spawns the product then dies with a bare NotFound.
 use crate::common;
 use common::git::run_git;
-use common::served::http_probe;
+use common::served::{http_probe, served_ok_json};
 
 use common::cli::build_report_lines;
 use common::cli::edit_worker_prompt;
@@ -16359,10 +16359,7 @@ impl SeenRunDash {
             .expect("a run with its dash on records dash.url beside its marker")
             .trim()
             .to_string();
-        assert!(
-            matches!(http_get(&url), Some(body) if body.contains("rigger dash")),
-            "the run's dash serves at {url}"
-        );
+        assert!(serves_the_console(&url), "the run's dash serves at {url}");
         let started = rigger::reap::pid_starttime(marker.pid)
             .expect("the serving dash's start time, read by its pid");
         let seen = Self {
@@ -16518,12 +16515,11 @@ fn a_run_dash_started_where_another_dash_serves_binds_the_next_free_port_and_rep
         std::ops::ControlFlow::Break(())
     });
     let url = reported.expect("the run's dash reports the address it serves at");
-    let serves = |url: &str| matches!(http_get(url), Some(body) if body.contains("rigger dash"));
     assert_eq!(
         (
             rigger::dash::url_port(&url).is_some_and(|port| port > held),
-            serves(&url),
-            serves(&format!("http://127.0.0.1:{held}/")),
+            serves_the_console(&url),
+            serves_the_console(&format!("http://127.0.0.1:{held}/")),
         ),
         (true, true, true),
         "beside the dash serving port {held}, the run's dash serves at the higher port it \
@@ -28748,74 +28744,43 @@ fn a_run_refuses_to_start_on_an_emit_only_gating_persona_and_starts_on_the_compl
     );
 }
 
-/// Every loopback port THIS TEST BINARY has already handed out, in the order it handed them
-/// out. A TCP port is a process-global resource, so the record of which ones are already
-/// spoken for is process-global too - there is no caller to inject it into, because the
-/// resource being rationed is not owned by any caller.
-///
-/// It exists because a port a test has been HANDED is not a port the OS considers taken: a
-/// test reads an ephemeral port's number, releases the listener, and only then spawns the
-/// child that binds it, so between those two moments the OS is free to offer the very same
-/// port to a test running on another thread. Both then bind servers on one port: one wins,
-/// and the loser probes the WINNER's server. When the winner is one of this suite's
-/// deliberately silent holders, the loser's probe blocks to its read timeout and reports the
-/// server it spawned "never came up" - a red on an unchanged tree. The ledger closes exactly
-/// that window: a port handed out is never handed out again while its owner is still starting.
-static HANDED_OUT_LOOPBACK_PORTS: std::sync::Mutex<Vec<u16>> = std::sync::Mutex::new(Vec::new());
+/// The loopback ports [`reserved_loopback_listener`] hands out. All of them lie below the range
+/// an OS picks from when a caller names no port (Linux's begins at 32768, the others' at 49152),
+/// so no other test's `bind(0)` and no outgoing connection is ever given one. They stand eight
+/// apart, so a dash told to search upward from a port in use finds a free one before it reaches
+/// the next port a test may hold.
+fn test_ports() -> impl Iterator<Item = u16> {
+    (20_000..32_768).step_by(8)
+}
 
-/// How many ports [`reserved_loopback_listener`] will look at before giving up. Generous: a
-/// probe is only rejected when the OS offers a port this process ALREADY holds a reservation
-/// for, and needing more than this many fresh offers means the ephemeral range is exhausted -
-/// a machine condition a test must report, never quietly hand back a colliding port for.
-const LOOPBACK_PROBE_ATTEMPTS: usize = 128;
-
-/// The reservation decision itself, with the OS held at arm's length: keep asking `probe` for
-/// a port until it offers one absent from `handed_out`, record that one, and answer with it -
-/// or `None` when `attempts` offers were all already reserved.
+/// The first of `ports` that no test process on the machine has claimed and nothing listens on:
+/// the claim on it, and a TCP listener bound to it.
 ///
-/// `probe` yields `(port, holder)`: the port, and the live listener still HOLDING it, so a
-/// rejected offer is dropped (releasing the port) while the accepted one is handed on still
-/// bound. Pure with respect to the network - the caller supplies the binding - so the choice
-/// can be driven with an OS that offers the same port twice, which is the whole failure this
-/// exists to prevent and which no test can provoke from a real one on demand.
-fn reserve_first_unheld<H>(
-    handed_out: &mut Vec<u16>,
-    attempts: usize,
-    mut probe: impl FnMut() -> (u16, H),
-) -> Option<(u16, H)> {
-    (0..attempts).find_map(|_| {
-        let (port, holder) = probe();
-        (!handed_out.contains(&port)).then(|| {
-            handed_out.push(port);
-            (port, holder)
-        })
+/// A port a test has been HANDED is not a port the OS considers taken: a test releases the
+/// listener and only then spawns the child that binds the port, and a second test handed the same
+/// port in between probes the wrong server. So each port is claimed by binding the UDP port of the
+/// same number, which no TCP server notices: the OS gives it to one process at a time, across
+/// every test process on the machine, and takes it back when the process ends however it ends. The
+/// claim comes first, so only a port's claimant ever tries to listen on it.
+fn claim_loopback_port(
+    mut ports: impl Iterator<Item = u16>,
+) -> Option<(std::net::UdpSocket, std::net::TcpListener)> {
+    ports.find_map(|port| {
+        let claim = std::net::UdpSocket::bind(("127.0.0.1", port)).ok()?;
+        let listener = std::net::TcpListener::bind(("127.0.0.1", port)).ok()?;
+        Some((claim, listener))
     })
 }
 
-/// A bound loopback listener on a port no other test in this binary has been handed - the ONE
-/// authority every ephemeral bind in this file goes through, so no two tests are ever pointed
-/// at the same port (see [`HANDED_OUT_LOOPBACK_PORTS`]). Callers that need the port HELD (a
-/// deliberate non-dash holder) keep the returned listener; [`free_loopback_port`] drops it.
+/// A bound loopback listener on a port no other test on the machine is handed while this process
+/// lives - the ONE authority every test here that needs a port of its own goes through. Callers
+/// that need the port HELD (a deliberate non-dash holder) keep the returned listener;
+/// [`free_loopback_port`] drops it.
 fn reserved_loopback_listener() -> std::net::TcpListener {
-    // Poisoning carries no meaning here: the ledger is a plain list of numbers, consistent at
-    // every point a panic could unwind through, and a poisoned lock must not turn one test's
-    // failure into a cascade of unrelated ones.
-    let mut handed_out = HANDED_OUT_LOOPBACK_PORTS
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
-    let (_, listener) = reserve_first_unheld(&mut handed_out, LOOPBACK_PROBE_ATTEMPTS, || {
-        let listener =
-            std::net::TcpListener::bind(("127.0.0.1", 0)).expect("bind an ephemeral loopback port");
-        let port = listener.local_addr().expect("read the bound port").port();
-        (port, listener)
-    })
-    .unwrap_or_else(|| {
-        panic!(
-            "no loopback port free of this binary's own {} reservation(s) in \
-             {LOOPBACK_PROBE_ATTEMPTS} attempts - the ephemeral range is exhausted",
-            handed_out.len()
-        )
-    });
+    let (claim, listener) =
+        claim_loopback_port(test_ports()).expect("a loopback port no test process has claimed");
+    // Held until the process ends: the test's child may bind the port at any time before then.
+    std::mem::forget(claim);
     listener
 }
 
@@ -28830,50 +28795,32 @@ fn free_loopback_port() -> u16 {
         .port()
 }
 
-/// AN OS THAT OFFERS ONE PORT TWICE STILL HANDS TWO TESTS TWO PORTS.
-///
-/// The window this closes is not observable from the real network on demand - it needs the OS
-/// to re-offer a port between a test reading its number and the child binding it - so the
-/// choice is driven here against an OS that does exactly that, every time. Without the ledger
-/// both callers are handed `40001`, which is the shape that fails a green suite on an
-/// unchanged tree.
+/// A port another test holds is never handed out, whether that test still has only its claim (its
+/// server not started yet) or a listener on the port, and with nothing else to offer there is no
+/// port rather than one already handed out. The other test's hold is a socket, so what decides is
+/// the OS, the same for a socket of this process and one of another.
 #[test]
-fn a_loopback_port_already_handed_out_is_never_handed_out_a_second_time() {
-    let offers = [40001u16, 40001, 40002];
-    let mut offered = offers.iter().copied();
-    let mut probe = move || (offered.next().expect("the fixture offers enough ports"), ());
-
-    let mut handed_out = Vec::new();
-    let first = reserve_first_unheld(&mut handed_out, 8, &mut probe).expect("a first port");
-    let second = reserve_first_unheld(&mut handed_out, 8, &mut probe).expect("a second port");
-
-    assert_eq!(first.0, 40001, "the first caller takes the first offer");
-    assert_eq!(
-        second.0, 40002,
-        "the second caller must SKIP the re-offered {} and take the next free port",
-        first.0
-    );
-    assert_eq!(
-        handed_out,
-        vec![40001, 40002],
-        "both reservations are recorded, so a third caller skips them too"
-    );
-}
-
-/// A RESERVATION THAT CANNOT BE MADE IS REPORTED, NEVER FAKED.
-///
-/// Handing back a port the process already reserved would reintroduce the exact collision this
-/// authority exists to prevent, silently - so an exhausted probe answers `None` and the caller
-/// fails loudly instead.
-#[test]
-fn an_exhausted_probe_reserves_nothing_rather_than_re_handing_a_reserved_port() {
-    let mut handed_out = vec![40001u16];
-    let taken = reserve_first_unheld(&mut handed_out, 4, || (40001, ()));
+fn a_loopback_port_another_test_holds_is_never_handed_out() {
+    use std::net::{TcpListener, UdpSocket};
+    let ports: Vec<u16> = (0..3).map(|_| free_loopback_port()).collect();
     assert!(
-        taken.is_none(),
-        "an OS with only an already-reserved port to offer must yield no reservation"
+        claim_loopback_port(ports.iter().copied()).is_none(),
+        "every port handed out stays claimed once its listener is released"
     );
-    assert_eq!(handed_out, vec![40001], "and must record nothing new");
+
+    // Ports of this test alone, off the ones handed out: one claimed, one listened on, one free.
+    let [claimed, listened, free] = [ports[0] + 1, ports[1] + 1, ports[2] + 1];
+    let _claim = UdpSocket::bind(("127.0.0.1", claimed)).unwrap();
+    let _listener = TcpListener::bind(("127.0.0.1", listened)).unwrap();
+    for (offered, handed) in [
+        (vec![claimed], None),
+        (vec![listened], None),
+        (vec![claimed, listened, free], Some(free)),
+    ] {
+        let got = claim_loopback_port(offered.iter().copied())
+            .map(|(_, listener)| listener.local_addr().unwrap().port());
+        assert_eq!(got, handed, "offered {offered:?}");
+    }
 }
 
 /// Spec 19b, unit 3 (no orphaned processes): a standalone long-lived `rigger` child - a
@@ -28947,6 +28894,11 @@ fn http_get(url: &str) -> Option<String> {
     Some(resp[body_start..].to_string())
 }
 
+/// Whether the dash at `url` answers its console page within [`http_probe`]'s deadline.
+fn serves_the_console(url: &str) -> bool {
+    matches!(http_get(url), Some(body) if body.contains("Rigger Mission Control"))
+}
+
 /// A minimal HTTP GET of an arbitrary `path` (e.g. `/api/instances`, `/api/state?instance=<id>`)
 /// on a loopback dash at `port`, returning the whole response (status line + headers + body) so a
 /// caller can assert BOTH the `200` status and the body content. Polled on the same bounded
@@ -28974,7 +28926,7 @@ fn serving_dash(root: &Path, port: u16) -> rigger::dash::ReapedChild {
             .expect("failed to spawn a serving `rigger dash`"),
     );
     let url = format!("http://127.0.0.1:{port}/");
-    if !matches!(http_get(&url), Some(body) if body.contains("rigger dash")) {
+    if !serves_the_console(&url) {
         panic!("the serving `rigger dash` never came up at {url}");
     }
     dash
@@ -29003,17 +28955,6 @@ fn a_dash_reading_graph_db_by_its_relative_path_serves_the_code_overview() {
         graph.contains(r#"{"key":"src/lib.rs","count":"#),
         "the overview holds the committed file's cluster; got: {graph}"
     );
-}
-
-/// The JSON body of a whole HTTP `response`, asserted served `200` for `view`.
-fn served_ok_json(view: &str, response: Option<String>) -> serde_json::Value {
-    let response = response.unwrap_or_else(|| panic!("the dash never served {view}"));
-    assert!(
-        response.starts_with("HTTP/1.1 200"),
-        "{view} is served 200: {response}"
-    );
-    let body = &response[response.find("\r\n\r\n").map_or(0, |i| i + 4)..];
-    serde_json::from_str(body).unwrap_or_else(|e| panic!("{view} answers JSON ({e}): {body}"))
 }
 
 /// GIVEN a committed project whose code store is built, WHEN `rigger dash` serves a derived lens at
@@ -29477,6 +29418,43 @@ fn write_dash_breadcrumbs(root: &Path, url: &str, marker_port: u16, pid: u32) {
     .unwrap();
 }
 
+/// Spec 307: given a serving dashboard, when the operator opens the address `rigger status` prints,
+/// then the console answers, naming the dashboard's own project in its header, the address naming
+/// another project included.
+#[test]
+fn the_address_status_prints_for_a_serving_dash_opens_its_own_projects_console() {
+    let dir = temp_store_project();
+    let root = dir.path();
+    let port = free_loopback_port();
+    let dash = serving_dash(root, port);
+    let url = format!("http://127.0.0.1:{port}/");
+    write_dash_breadcrumbs(root, &url, port, dash.id());
+
+    let (out, err, ok) = run_rigger(root, &["status"]);
+    assert!(ok, "rigger status must exit 0; stderr:\n{err}");
+    let printed = out
+        .lines()
+        .find_map(|line| line.strip_prefix("dashboard: "))
+        .unwrap_or_else(|| panic!("status prints the address; stdout:\n{out}"));
+    assert_eq!(printed, url);
+
+    let console = http_get_path(port, "/console").expect("the console answers");
+    let project = root.file_name().unwrap().to_str().unwrap();
+    assert!(
+        console.contains(&format!(
+            "id=\"projsel\" aria-label=\"Project\"><option>{project}</option>"
+        )),
+        "the header names {project}: {console}"
+    );
+    for target in ["/", "/index.html", "/?instance=another-project"] {
+        assert_eq!(
+            http_get_path(port, target).as_ref(),
+            Some(&console),
+            "{target}"
+        );
+    }
+}
+
 /// `rigger status` and `rigger status --json` over the same project, run back to back (so a
 /// live dash can be torn down between reading and asserting).
 struct StatusReads {
@@ -29630,7 +29608,7 @@ fn assert_status_trusts_a_serving_dash_url(beside: BesideUrl) {
             let marker_port = free_loopback_port();
             assert_ne!(
                 port, marker_port,
-                "the shared free_loopback_port ledger guarantees distinct ports"
+                "free_loopback_port hands out no port twice"
             );
             write_dash_breadcrumbs(root, &url, marker_port, 4242);
         }
@@ -29708,7 +29686,7 @@ fn status_reports_not_serving_when_a_mismatched_marker_leaves_a_dead_url_unverif
     let marker_port = free_loopback_port();
     assert_ne!(
         url_port, marker_port,
-        "the shared free_loopback_port ledger guarantees distinct ports"
+        "free_loopback_port hands out no port twice"
     );
     let dash = serving_dash(root, marker_port);
     let marker_pid = dash.id();
@@ -29937,7 +29915,7 @@ fn an_agent_that_has_reported_nothing_reads_as_starting_on_every_surface() {
     }
 
     let (text, json) = StatusReads::of(root).checked();
-    let state = common::cli::exported_state(root);
+    let state = common::cli::served_state(root);
 
     let doing: Vec<&str> = (text.lines())
         .filter_map(|line| line.strip_prefix("      doing: "))
@@ -32075,6 +32053,152 @@ fn watch_once_reports_a_dash_that_holds_its_port_but_does_not_answer_as_unrespon
         )),
         "watch must report the unanswered probe truthfully; stdout:\n{out}"
     );
+}
+
+/// What each asker makes of the dash recorded in one project: the dashboard lines `rigger status`
+/// prints, what `rigger status --json` and `rigger watch --once` print, and what a second `rigger
+/// dash` on its port prints, or `None` where that one is refused.
+#[derive(Debug, PartialEq)]
+struct Askers {
+    status: Vec<String>,
+    json: serde_json::Value,
+    watch: String,
+    second: Option<String>,
+}
+
+impl Askers {
+    /// Asks from the project at `root`, whose breadcrumbs name `port` and `pid`.
+    fn of(root: &Path, port: u16, pid: u32) -> Self {
+        write_dash_breadcrumbs(root, &format!("http://127.0.0.1:{port}/"), port, pid);
+        let (status, json) = StatusReads::of(root).checked();
+        let (second, _, found) = run_rigger(root, &["dash", "--port", &port.to_string()]);
+        Askers {
+            status: (status.lines())
+                .filter(|line| line.starts_with("dashboard:"))
+                .map(str::to_string)
+                .collect(),
+            json,
+            watch: run_rigger_ok(root, &["watch", "--once"]),
+            second: found.then_some(second),
+        }
+    }
+
+    /// What they make of a dash on `port` that serves: it is there, and `wrong` is what it says is
+    /// wrong with it, where it says so.
+    fn of_serving(port: u16, pid: u32, wrong: Option<&str>) -> Self {
+        let url = format!("http://127.0.0.1:{port}/");
+        let (status, json, watch) = match wrong {
+            None => (
+                format!("dashboard: {url}"),
+                serde_json::json!({"status": "serving", "url": url}),
+                String::new(),
+            ),
+            Some(words) => (
+                format!("dashboard: {url} (pid {pid}) answers that something is wrong: {words}"),
+                serde_json::json!({"status": "unhealthy", "url": url, "pid": pid, "words": words}),
+                format!(
+                    "dash liveness: dash - dash on port {port} (pid {pid}) answers that something \
+                     is wrong: {words} (respond: rigger-restore-the-dash)\n"
+                ),
+            ),
+        };
+        Askers {
+            status: vec![status],
+            json: serde_json::json!([{ "dashboard": json }]),
+            watch,
+            second: Some(format!("rigger dash: already serving on {url}\n")),
+        }
+    }
+}
+
+/// Spec 307: GIVEN a dash that serves and whose own project's record cannot be read, or never answers,
+/// WHEN `rigger status`, `rigger watch` and a second `rigger dash` ask for it, THEN each finds it
+/// serving, and the first two print what it says is wrong, beside a run that is done included. The
+/// askers' own project is another one, whose record can be read: a command that cannot read its record
+/// prints no dashboard line.
+#[test]
+fn a_dash_that_cannot_read_its_record_is_found_and_what_it_says_is_printed() {
+    use common::cli::{corrupt_the_store, silent_server, write_store_conn, DID_NOT_ANSWER};
+
+    let (_silent, conn) = silent_server();
+    let unread = format!(
+        "the record cannot be read: event store: {}",
+        common::fixtures::NOT_A_DATABASE
+    );
+    // (what is done to the dash's record, what the dash says is wrong)
+    type Row<'a> = (&'a dyn Fn(&Path), &'a str);
+    let rows: [Row; 2] = [
+        (&corrupt_the_store, &unread),
+        (&|root| write_store_conn(root, &conn), DID_NOT_ANSWER),
+    ];
+    for (done, words) in rows {
+        let (broken, asking) = (temp_store_project(), temp_store_project());
+        done(broken.path());
+        seed_run_events(asking.path(), R1_DONE);
+        let port = free_loopback_port();
+        let dash = serving_dash(broken.path(), port);
+        let wanted = Askers::of_serving(port, dash.id(), Some(words));
+        let mut told = Askers::of(asking.path(), port, dash.id());
+        // A loaded machine may make the dash say once that its record did not answer.
+        for _ in 0..4 {
+            if told == wanted {
+                break;
+            }
+            told = Askers::of(asking.path(), port, dash.id());
+        }
+        assert_eq!(told, wanted);
+    }
+}
+
+/// Spec 307: what the askers make of an answer to `GET /liveness` follows its `X-Rigger-Dash` header
+/// first and its status next. A dash from before the address existed answers 404 under the header and
+/// serves, as today; the words of a 503 are printed on one line with nothing in them a terminal acts
+/// on; and an answer without the header is no dash's, whatever its status.
+#[test]
+fn an_answer_to_the_liveness_probe_is_read_by_its_header_and_its_status() {
+    let answer = |status: &str, header: &str, body: &str| {
+        format!("HTTP/1.1 {status}\r\n{header}Connection: close\r\n\r\n{body}")
+    };
+    let dash = format!("{}: 0.0.1\r\n", rigger::dash::DASH_HEADER);
+    let ok = answer("200 OK", &dash, "healthy");
+    let before_this_spec = answer("404 Not Found", &dash, "not found");
+    let wrong = answer(
+        "503 Service Unavailable",
+        &dash,
+        "the record\r\n\u{1b}[2Jcannot be read\n",
+    );
+    let no_words = answer("503 Service Unavailable", &dash, "");
+    let another = answer("503 Service Unavailable", "", "try again later");
+    let pid = 4242;
+    let not_a_dash = |port: u16| Askers {
+        status: vec![format!(
+            "dashboard: not serving (marker names dead pid {pid}) - run 'rigger dash' or the next \
+             'rigger run' restarts it"
+        )],
+        json: serde_json::json!([{"dashboard": {"status": "not_serving", "pid": pid}}]),
+        watch: format!(
+            "dash liveness: dash - marker names dead pid {pid} on port {port} (respond: \
+             rigger-restore-the-dash)\n"
+        ),
+        second: None,
+    };
+    // (the answer, what a dash that serves says is wrong, or nothing where it is no dash)
+    let rows = [
+        (ok, Some(None)),
+        (before_this_spec, Some(None)),
+        (wrong, Some(Some("the record [2Jcannot be read"))),
+        (no_words, Some(Some("it does not say what"))),
+        (another, None),
+    ];
+    for (reply, serves) in rows {
+        let dir = temp_store_project();
+        let port = common::fixtures::serve_reply(reply.clone());
+        let wanted = match serves {
+            Some(wrong) => Askers::of_serving(port, pid, wrong),
+            None => not_a_dash(port),
+        };
+        assert_eq!(Askers::of(dir.path(), port, pid), wanted, "{reply:?}");
+    }
 }
 
 /// A seeded store under a fresh project whose `.rigger/dash.url` holds `url` when given, and
@@ -34262,63 +34386,105 @@ fn release_ready_is_silent_on_status_for_an_unfinished_run() {
     );
 }
 
-/// `rigger dash --export` threads the run branch and the resolved release base into
-/// `render_export`, so the exported static snapshot carries the SAME handoff on a done run -
-/// and omits it for an unfinished run. This is the ONLY periphery coverage of the `cmd_dash`
-/// export seam (no in-process test drives `cmd_dash`), and it proves the exported artifact -
-/// the file an operator opens - carries the exact PR command.
+/// `rigger dash` threads the run branch and the resolved release base into the state it serves, so
+/// that state carries the SAME handoff on a done run - the exact PR command - and omits it for an
+/// unfinished run.
 #[test]
-fn release_ready_handoff_reaches_the_dash_export_snapshot() {
-    // A done run: the exported HTML carries the exact PR command.
+fn release_ready_handoff_reaches_the_state_the_dash_serves() {
+    let u1_landed = [
+        ("RunStarted", r#"{"run":"r1","criteria":["spec 38"]}"#),
+        ("UnitStarted", r#"{"id":"u1","agent":"worker"}"#),
+        ("UnitIntegrated", r#"{"id":"u1","commit":"abc"}"#),
+    ];
+    // A done run: the state carries the exact PR command. Spec 82, criterion 1: the unique-head
+    // flow (head = `pr/r1`, this run's own id - no spec was seeded, so it degrades to the
+    // run-short-id alone).
     let dir = temp_store_project();
-    let root = dir.path();
-    seed_run_events(
-        root,
-        &[
-            ("RunStarted", r#"{"run":"r1","criteria":["spec 38"]}"#),
-            ("UnitStarted", r#"{"id":"u1","agent":"worker"}"#),
-            ("UnitIntegrated", r#"{"id":"u1","commit":"abc"}"#),
-        ],
-    );
-    let (out, err, ok) = run_rigger(root, &common::cli::DASH_SNAPSHOT_ARGS);
-    assert!(ok, "rigger dash --export must succeed; stderr:\n{err}");
-    assert!(
-        out.contains("wrote dash snapshot"),
-        "the export confirms it wrote the snapshot; got:\n{out}"
-    );
-    let html = std::fs::read_to_string(root.join("snapshot.html"))
-        .expect("the export writes the snapshot file");
-    // Spec 82, criterion 1: the unique-head flow (head = `pr/r1`, this run's own id - no
-    // spec was seeded, so it degrades to the run-short-id alone).
-    assert!(
-        html.contains("gh pr create --base main --head pr/r1"),
-        "the exported snapshot carries the handoff's exact PR command: {html}"
+    seed_run_events(dir.path(), &u1_landed);
+    let state = common::cli::served_state(dir.path());
+    assert_eq!(
+        state["release_ready"]["pr_command"],
+        "git push origin rigger-run:pr/r1\ngh pr create --base main --head pr/r1"
     );
     assert!(
-        !html.contains("--head rigger-run"),
-        "the exported snapshot never carries the literal run-branch-as-head form"
+        !state.to_string().contains("--head rigger-run"),
+        "the state never carries the literal run-branch-as-head form: {state}"
     );
 
-    // An unfinished run: the exported snapshot carries NO release-ready handoff.
-    let dir2 = temp_project();
-    let root2 = dir2.path();
-    seed_store(root2);
+    // An unfinished run: the state carries NO release-ready handoff.
+    let dir = temp_store_project();
+    seed_run_events(dir.path(), &u1_landed);
     seed_run_events(
-        root2,
-        &[
-            ("RunStarted", r#"{"run":"r2","criteria":["spec 38"]}"#),
-            ("UnitStarted", r#"{"id":"u1","agent":"worker"}"#),
-            ("UnitIntegrated", r#"{"id":"u1","commit":"abc"}"#),
-            ("UnitStarted", r#"{"id":"u2","agent":"worker"}"#),
-        ],
+        dir.path(),
+        &[("UnitStarted", r#"{"id":"u2","agent":"worker"}"#)],
     );
-    let (_out, err, ok) = run_rigger(root2, &common::cli::DASH_SNAPSHOT_ARGS);
-    assert!(ok, "rigger dash --export must succeed; stderr:\n{err}");
-    let html = std::fs::read_to_string(root2.join("snapshot.html"))
-        .expect("the export writes the snapshot file");
+    let state = common::cli::served_state(dir.path());
+    assert_eq!(state.get("release_ready"), None);
     assert!(
-        !html.contains("gh pr create"),
-        "an unfinished run's exported snapshot carries no release-ready handoff"
+        !state.to_string().contains("gh pr create"),
+        "an unfinished run's state carries no release-ready handoff: {state}"
+    );
+}
+
+/// THE EXPORT IS REFUSED (spec 307): given a project with a run on its log and a page beside it, and a
+/// directory no project is in, when the operator asks `rigger dash` for `--export` with the path of no
+/// file, with that of the page, with no path, or beside a port on either side of it, then the command
+/// ends failing, says only that the old page is gone and where a run and the project's understanding
+/// are saved, and leaves every file as it was.
+#[test]
+fn dash_export_is_refused_naming_what_saves_instead_and_writes_nothing() {
+    use common::fixtures::dir_snapshot;
+    let project = temp_store_project();
+    seed_run_events(
+        project.path(),
+        &[("RunStarted", r#"{"run":"r1","criteria":["c"]}"#)],
+    );
+    let no_project = tempfile::tempdir().unwrap();
+    let port = free_loopback_port().to_string();
+    let refused = common::cli::refusal_line(
+        "dash: --export is refused: the old page is gone, and a run and the project's \
+         understanding each save as one file from the console's palette",
+    );
+    for root in [project.path(), no_project.path()] {
+        std::fs::write(root.join("page.html"), "as it was").unwrap();
+        let before = dir_snapshot(root, "");
+        for args in [
+            &["dash", "--export", "new.html"][..],
+            &["dash", "--export", "page.html"],
+            &["dash", "--export"],
+            &["dash", "--port", &port, "--export", "new.html"],
+            &["dash", "--export", "new.html", "--port", &port],
+        ] {
+            let (out, err, ok) = common::cli::run_rigger_within(root, args, &[], 1200, |_| ())
+                .unwrap_or_else(|| panic!("{args:?} ends"));
+            assert_eq!(
+                (ok, &out[..], &err[..]),
+                (false, "", &format!("{refused}\n")[..]),
+                "{args:?} in {root:?}"
+            );
+            assert!(
+                dir_snapshot(root, "") == before,
+                "{args:?} in {root:?} changed a file"
+            );
+        }
+    }
+}
+
+/// When the operator asks rigger for its usage, then the entry of `rigger dash` says what the command
+/// serves and where a page of it is saved from, and names no `--export` (spec 307).
+#[test]
+fn the_usage_entry_of_rigger_dash_says_what_it_serves_and_offers_no_export() {
+    let dir = tempfile::tempdir().unwrap();
+    let (ok, lines) = common::cli::usage_entry_lines(dir.path(), "rigger dash", "rigger watch");
+    assert!(ok, "the usage is printed");
+    assert_eq!(
+        lines,
+        [
+            "rigger dash [--port <n>]    serve the console, the read-only page of this project's",
+            "runs, memory and code, on 127.0.0.1 (default port 7420).",
+            "A run and the project's understanding each save as one",
+            "file from its palette",
+        ]
     );
 }
 
@@ -34431,8 +34597,8 @@ fn release_ready_is_silent_on_status_for_a_spec_defective_run() {
 
 /// EVERY PLACE THAT SAYS A RUN'S WORK IS READY TO MERGE NAMES THE OPEN QUESTIONS (spec 201), driven
 /// through the built binary: `rigger status`, from the project root and from a directory below it,
-/// the page `rigger dash --export` writes from below it, and the state a serving dash answers for its own project and for that project attached as an
-/// instance. Given a finished run, each names every question open about the run's spec, asked before
+/// the state a `rigger dash` started below it serves, and the state one started in the root answers
+/// for its own project and for that project attached as an instance. Given a finished run, each names every question open about the run's spec, asked before
 /// any run, in an earlier run or in this one, by either path of the spec, two on the same words
 /// apart, each on one line, one only an "I don't know" was said to included and one an answer
 /// settles left out, or says none where every question is about another spec. For a run
@@ -34500,16 +34666,15 @@ fn every_ready_to_merge_place_names_the_open_questions_about_the_runs_spec_or_no
 
 /// STATUS AND THE DASHBOARD READ OF AN EARLIER RUN ITS QUESTIONS ALONE (spec 206): given a finished
 /// run after earlier runs' questions, an answer to one, and decisions, a lesson and a finding that are
-/// not questions, when each of the latter is made undecodable, then `rigger status`, the page `rigger
-/// dash --export` writes and the state a `rigger dash` serves of its own project and of an attached
-/// one answer what they answered before, the questions an earlier run left open about the run's
-/// spec among it, but for when each state was made and which tree its graph describes, the exported
-/// page being a file of it: a read of one such record would have failed. They answer the same once
+/// not questions, when each of the latter is made undecodable, then `rigger status` and the state a
+/// `rigger dash` serves of its own project and of an attached one answer what they answered before,
+/// the questions an earlier run left open about the run's spec among it, but for when each state was
+/// made and which tree its graph describes: a read of one such record would have failed. They answer the same once
 /// the log lacks the index of its questions, as an older one does. The control then makes an
 /// earlier run's question undecodable, and status fails on it.
 #[test]
 fn status_and_the_dash_materialize_of_an_earlier_run_only_its_questions() {
-    use common::cli::{emit, emit_decision, exported_state, poison, question_lines, start_run};
+    use common::cli::{emit, emit_decision, poison, question_lines, start_run};
     use common::fixtures::{answering, asking_about};
     use serde_json::json;
     let dir = temp_store_project();
@@ -34549,14 +34714,13 @@ fn status_and_the_dash_materialize_of_an_earlier_run_only_its_questions() {
     let shown = || {
         let [states] = served_own_and_attached(root, root, ["/api/state"]);
         let status = run_rigger_ok(root, &["status"]);
-        let exported = of_the_log(exported_state(root));
-        (status, exported, states.map(of_the_log))
+        (status, states.map(of_the_log))
     };
 
     let before = shown();
     let open = Some(Some(question_lines(root, &["q-1", "q-2"])));
     assert_eq!(printed_of_questions(&before.0), open);
-    for state in [&before.1, &before.2[0], &before.2[1]] {
+    for state in &before.1 {
         assert_eq!(state_of_questions(state), open, "{state}");
     }
 
@@ -34581,8 +34745,8 @@ fn status_and_the_dash_materialize_of_an_earlier_run_only_its_questions() {
     assert!(!ok, "a status that reads a poisoned question fails");
 }
 
-/// Assert that `rigger status`, from `root` and from a directory below it, the page `rigger dash
-/// --export` writes from below it, and the state a serving dash answers for its own project and for
+/// Assert that `rigger status`, from `root` and from a directory below it, the state a `rigger dash`
+/// started below it serves, and the state one started in `root` answers for its own project and for
 /// that project attached as an instance each say `expected` of the run in `root`.
 fn assert_every_ready_to_merge_place_says(
     root: &Path,
@@ -34593,7 +34757,7 @@ fn assert_every_ready_to_merge_place_says(
     let below = root.join("below");
     std::fs::create_dir_all(&below).unwrap();
     let from_below = printed_of_questions(&run_rigger_ok(&below, &["status"]));
-    let exported = state_of_questions(&common::cli::exported_state(&below));
+    let served_below = state_of_questions(&common::cli::served_state(&below));
 
     let [[own, attached]] = served_own_and_attached(root, root, ["/api/state"]);
     let [own, attached] = [own, attached].map(|state| state_of_questions(&state));
@@ -34602,14 +34766,14 @@ fn assert_every_ready_to_merge_place_says(
         [
             ("rigger status", status),
             ("rigger status below the root", from_below),
-            ("the exported page", exported),
+            ("the state served below the root", served_below),
             ("the served state", own),
             ("the attached instance's state", attached),
         ],
         [
             "rigger status",
             "rigger status below the root",
-            "the exported page",
+            "the state served below the root",
             "the served state",
             "the attached instance's state",
         ]
@@ -34697,11 +34861,11 @@ fn while_serving_own_and_attached<T>(
 /// THE DASHBOARD IS OF THE RUN OF ITS CLONE (spec 215): given two projects, each with its clone's run
 /// begun before another clone's live one, after it or never, its `u1` handed back and the other's at
 /// work beside a `u2`, when one `rigger dash` serves the state and the console's snapshot of its own
-/// project and of the other attached as an instance, and `rigger dash --export` writes its own, then
-/// each shows that clone's run alone, and no run where the clone has started none.
+/// project and of the other attached as an instance, then each shows that clone's run alone, and no
+/// run where the clone has started none.
 #[test]
 fn a_dashboard_shows_the_run_of_the_clone_it_is_of_beside_another_clones() {
-    use common::cli::{clone_at, exported_state, seed_on_the_run, this_host};
+    use common::cli::{clone_at, seed_on_the_run, this_host};
     use common::fixtures::{ev_value, stamped};
     use serde_json::{json, Value};
     let of = |whose: [&str; 4], type_: &str, body: Value| stamped(ev_value(type_, body), whose);
@@ -34762,7 +34926,6 @@ fn a_dashboard_shows_the_run_of_the_clone_it_is_of_beside_another_clones() {
         };
         let [state, attached] = &states;
         for (place, state) in [
-            ("the exported page", &exported_state(own.path())),
             ("the served state", state),
             ("the attached instance's state", attached),
         ] {
@@ -34781,13 +34944,13 @@ fn a_dashboard_shows_the_run_of_the_clone_it_is_of_beside_another_clones() {
 /// THE DASHBOARD READS A PIECE'S QUESTIONS ACROSS RUNS (spec 215): given this clone's run, whose `u1`
 /// waits for its builder's question, and another clone's newer live run, whose own `u1` and builder of
 /// that name wait for another question, when this clone's question is still open and once it is
-/// answered in the other clone, then `rigger dash --export`, and a `rigger dash` serving its own project
-/// and an attached one, show `u1` waiting for its own question alone and then as answered, and the
+/// answered in the other clone, then the states a `rigger dash` serves of its own project and of an
+/// attached one show `u1` waiting for its own question alone and then as answered, and the
 /// console's snapshot, own and attached, hands the page the other run's records of questions, each
 /// saying whose it is, beside a feed of this clone's run alone.
 #[test]
 fn a_dashboard_shows_a_piece_answered_in_another_clone_and_nothing_of_that_clones_own_piece() {
-    use common::cli::{clone_at, exported_state, seed_on_the_run, this_host};
+    use common::cli::{clone_at, seed_on_the_run, this_host};
     use common::fixtures::{
         a_harm, a_question, answering, claiming, decision, ev_value, raising, stamped,
         what_an_answer_does,
@@ -34832,7 +34995,6 @@ fn a_dashboard_shows_a_piece_answered_in_another_clone_and_nothing_of_that_clone
         let [[own, attached], snapshots] =
             served_own_and_attached(root, root, ["/api/state", "/api/console/snapshot"]);
         for (place, state) in [
-            ("the exported page", exported_state(root)),
             ("the served state", own),
             ("the attached instance's state", attached),
         ] {
@@ -34874,14 +35036,15 @@ fn a_dashboard_shows_a_piece_answered_in_another_clone_and_nothing_of_that_clone
 /// the built binary: given a built project whose current run governs `src/a.rs`, and an earlier
 /// run's records about that file, a function of it, a function it calls and one it does not, when
 /// one `rigger dash` serves the state of its own project and of that project attached as an
-/// instance, and `rigger dash --export` writes it, then each answers the first three and not the
+/// instance, and another started since serves its own, then each answers the first three and not the
 /// fourth, and marks the decision the run replaced; and once an uncommitted edit makes the file
-/// call the other function instead, the same dash answers that one's records in their place. The
+/// call the other function instead, the same dash answers that one's records in their place, as does
+/// one started since. The
 /// run's own decision that names no file is answered throughout, an earlier run's never.
 #[cfg(feature = "symbols")]
 #[test]
 fn the_dash_state_answers_earlier_runs_records_about_the_code_its_run_touches() {
-    use common::cli::{emit, emit_decision, exported_state, start_run};
+    use common::cli::{emit, emit_decision, served_state, start_run};
     use common::fixtures::{git_commit_all, write_files, write_text};
     use serde_json::json;
     let dir = temp_store_project();
@@ -34979,8 +35142,8 @@ fn the_dash_state_answers_earlier_runs_records_about_the_code_its_run_touches() 
                 assert_eq!(drawn(&own), want, "{tree}, {read} read: its own project");
                 assert_eq!(drawn(&attached), want, "{tree}, {read} read: attached");
             }
-            let exported = drawn(&exported_state(root));
-            assert_eq!(exported, want, "{tree}: the exported page");
+            let since = drawn(&served_state(root));
+            assert_eq!(since, want, "{tree}: a dash started since");
         }
     });
 }
@@ -35011,9 +35174,8 @@ fn offered_to_main(branch: &str, head: &str) -> ([String; 4], serde_json::Value)
 }
 
 /// A RUN WHOSE WORK IS MERGED IS NOT OFFERED FOR A PULL REQUEST (spec 206), driven through the built
-/// binary: `rigger status`, the page `rigger dash --export` writes, and the state a serving dash
-/// answers for its own project and for another attached as an instance, each judged in its own
-/// repository. Given a finished run, each offers it while its item is not merged into its base,
+/// binary: `rigger status`, and the state a serving dash answers for its own project and for another
+/// attached as an instance, each judged in its own repository. Given a finished run, each offers it while its item is not merged into its base,
 /// an item holding no commit of its own included, and a deleted one, for which `rigger-run` is
 /// named; and while git cannot tell (spec 218), the base having changed the run's lines otherwise,
 /// by itself or in a squash that also carried a merge of it. None does once the item is merged: by
@@ -35160,17 +35322,9 @@ fn a_run_whose_item_is_merged_is_offered_for_a_pull_request_nowhere() {
             served_own_and_attached(root, projects[next].path(), ["/api/state"]);
         let expected = |offered: Option<&str>| offered_from(offered).map(|(_, state)| state);
         assert_eq!(
-            [
-                offer(&common::cli::exported_state(root)),
-                offer(&own),
-                offer(&attached),
-            ],
-            [
-                expected(*offered),
-                expected(*offered),
-                expected(cases[next].3)
-            ],
-            "{case}: the exported page, the served state, and the attached state of the item {}",
+            [offer(&own), offer(&attached)],
+            [expected(*offered), expected(cases[next].3)],
+            "{case}: the served state, and the attached state of the item {}",
             cases[next].0
         );
     }
@@ -35280,7 +35434,7 @@ fn each_run_merged_at_its_remote_is_offered_until_fetched_by_status_and_a_dash_a
 /// THE DASHBOARD NAMES THE ITEM (spec 168): given two projects whose runs on one spec are done, one
 /// holding that run's item and one not, when a `rigger dash` started in the one without it serves
 /// both, then its own state names `rigger-run` and the attached instance's names the item; and the
-/// page `rigger dash --export` writes in the instance's root names the item too.
+/// state of one started in the instance's root names the item too.
 #[test]
 fn the_dashboard_names_a_runs_item_where_the_project_it_reads_holds_it() {
     use serde_json::json;
@@ -35300,7 +35454,7 @@ fn the_dashboard_names_a_runs_item_where_the_project_it_reads_holds_it() {
     git_ok(instance.path(), &["branch", "rigger/item/x"]);
 
     let [[served, attached]] = served_own_and_attached(own.path(), instance.path(), ["/api/state"]);
-    let exported = common::cli::exported_state(instance.path());
+    let in_the_instance = common::cli::served_state(instance.path());
 
     let named = |state: serde_json::Value| {
         let ready = &state["release_ready"];
@@ -35316,12 +35470,12 @@ fn the_dashboard_names_a_runs_item_where_the_project_it_reads_holds_it() {
         [
             ("the dash's own project", named(served)),
             ("the attached instance", named(attached)),
-            ("the instance's exported page", named(exported)),
+            ("a dash in the instance", named(in_the_instance)),
         ],
         [
             ("the dash's own project", naming("rigger-run")),
             ("the attached instance", naming("rigger/item/x")),
-            ("the instance's exported page", naming("rigger/item/x")),
+            ("a dash in the instance", naming("rigger/item/x")),
         ]
     );
 }
@@ -35351,8 +35505,8 @@ fn said_of_pieces(state: &serde_json::Value) -> [serde_json::Value; 3] {
 /// handed back, resumed by hand since with nothing started on it, or approved on a stage that does not
 /// merge, while its builder's claim holds it for a question asked before the run and the operator's
 /// for one asked in it, beside a piece handed back that no question holds, when each question is answered in
-/// turn, then `rigger status`, `rigger watch --once`, the page `rigger dash --export` writes, and the
-/// state a `rigger dash` serves of its own project and of an attached one each name both questions
+/// turn, then `rigger status`, `rigger watch --once` and the state a `rigger dash` serves of its own
+/// project and of an attached one each name both questions
 /// and those left, and read the other piece as escalated; the refusal of a resume by hand names the
 /// same, and what sets the piece going once none is left, and grants nothing; and the console's snapshot, own and attached, carries the question asked
 /// before the run, and no plain decision, beside a feed whose claim names its spawn.
@@ -35375,7 +35529,7 @@ fn every_place_a_waiting_piece_is_shown_names_its_questions_and_those_left() {
 /// [`every_place_a_waiting_piece_is_shown_names_its_questions_and_those_left`] for a piece `u1` whose
 /// last records are `over`.
 fn a_waiting_piece_shows_its_questions_everywhere(over: &[(&str, &str)]) {
-    use common::cli::{emit_decision, exported_state, run_payloads, start_run};
+    use common::cli::{emit_decision, run_payloads, start_run};
     use common::fixtures::{a_harm, a_question, answering, claiming, on_piece, raising};
     use serde_json::{json, Value};
     let dir = temp_store_project();
@@ -35454,7 +35608,6 @@ fn a_waiting_piece_shows_its_questions_everywhere(over: &[(&str, &str)]) {
         let [[own, attached], snapshots] =
             served_own_and_attached(root, root, ["/api/state", "/api/console/snapshot"]);
         for (place, state) in [
-            ("the exported page", exported_state(root)),
             ("the served state", own),
             ("the attached instance's state", attached),
         ] {
@@ -35499,13 +35652,12 @@ fn a_waiting_piece_shows_its_questions_everywhere(over: &[(&str, &str)]) {
 
 /// A PIECE THAT WENT ON WITH ITS ANSWER READS AS ANSWERED AND BY WHOM WHEREVER IT IS SHOWN (spec 202):
 /// given a piece handed back for a question `sam` answered, when a run sets it going, then `rigger
-/// status`, the page `rigger dash --export` writes, and the state a `rigger dash` serves of its own
-/// project and of an attached one each name sam and the question, and none reads granted attempts;
+/// status` and the state a `rigger dash` serves of its own project and of an attached one each name sam and the question, and none reads granted attempts;
 /// `rigger watch --once` reports no piece handed back; and once that attempt fails each reads the
 /// piece as any whose attempt failed.
 #[test]
 fn every_place_a_piece_that_went_on_is_shown_reads_as_answered_and_by_whom() {
-    use common::cli::{emit_decision, exported_state, start_run};
+    use common::cli::{emit_decision, start_run};
     use common::fixtures::{a_harm, a_question, answering, claiming, named, on_piece, raising};
     use serde_json::json;
     let dir = temp_store_project();
@@ -35556,7 +35708,6 @@ fn every_place_a_piece_that_went_on_is_shown_reads_as_answered_and_by_whom() {
 
         let [[own, attached]] = served_own_and_attached(root, root, ["/api/state"]);
         for (place, state) in [
-            ("the exported page", exported_state(root)),
             ("the served state", own),
             ("the attached instance's state", attached),
         ] {
@@ -35873,10 +36024,7 @@ impl WatchedDash {
 
     /// The dash is genuinely SERVING its read-only page (not merely a blocked-but-dead pipe).
     fn serving(&self) -> bool {
-        matches!(
-            http_get(&format!("http://127.0.0.1:{}/", self.port)),
-            Some(body) if body.contains("rigger dash")
-        )
+        serves_the_console(&format!("http://127.0.0.1:{}/", self.port))
     }
 
     /// The dash must not exit within `ms` - a read arriving here is a premature self-reap.
@@ -36052,8 +36200,7 @@ fn a_reap_on_idle_singleton_survives_one_run_ending_while_another_project_is_liv
         b.store(true, Ordering::Relaxed);
     };
 
-    if !matches!(http_get(&format!("http://127.0.0.1:{port}/")), Some(body) if body.contains("rigger dash"))
-    {
+    if !serves_the_console(&format!("http://127.0.0.1:{port}/")) {
         stop_all(&stop_a, &stop_b);
         let _ = hb_a.join();
         let _ = hb_b.join();
@@ -36076,7 +36223,7 @@ fn a_reap_on_idle_singleton_survives_one_run_ending_while_another_project_is_liv
     }
     // It is still genuinely serving B's machine (not merely a blocked-but-dead pipe).
     assert!(
-        matches!(http_get(&format!("http://127.0.0.1:{port}/")), Some(body) if body.contains("rigger dash")),
+        serves_the_console(&format!("http://127.0.0.1:{port}/")),
         "the singleton must still serve while project B is live"
     );
 
@@ -36836,7 +36983,7 @@ fn dash_is_a_fixed_address_singleton_a_second_invocation_reports_and_exits_clean
             .expect("failed to spawn the first `rigger dash`"),
     );
 
-    if !matches!(http_get(&url), Some(body) if body.contains("rigger dash")) {
+    if !serves_the_console(&url) {
         panic!("the first `rigger dash` never served its page at {url}");
     }
 
@@ -37657,7 +37804,7 @@ fn many_claimants_racing_a_live_serving_singleton_all_defer_cleanly() {
             .expect("failed to spawn the serving `rigger dash`"),
     );
 
-    if !matches!(http_get(&url), Some(body) if body.contains("rigger dash")) {
+    if !serves_the_console(&url) {
         panic!("the serving `rigger dash` never came up at {url}");
     }
 
@@ -37802,8 +37949,8 @@ fn a_cold_race_for_a_port_taken_after_its_probe_re_races_on_a_fresh_port() {
 /// the sibling singleton test proves the deferral only by CONSEQUENCE. Asserting the header
 /// DIRECTLY on a real response localizes a regression: a dropped or renamed header would
 /// otherwise surface only as a confusing "the second invocation refused to defer" failure
-/// elsewhere. The header rides the root page every dash already serves, so the dash stays
-/// read-only and gains no endpoint. The dash is a real, long-lived process, owned
+/// elsewhere. The header rides every answer a dash gives, the one to `GET /liveness` that the
+/// probe asks for included. The dash is a real, long-lived process, owned
 /// from its spawn so a failed assertion never leaks a dashboard.
 #[test]
 fn every_dash_response_carries_the_rigger_dash_recognition_header() {
@@ -37828,7 +37975,7 @@ fn every_dash_response_carries_the_rigger_dash_recognition_header() {
     );
 
     // Wait until the dash genuinely serves its page (the body helper polls the startup window).
-    if !matches!(http_get(&url), Some(body) if body.contains("rigger dash")) {
+    if !serves_the_console(&url) {
         panic!("`rigger dash` never served its page at {url}");
     }
 
@@ -39111,10 +39258,7 @@ fn describe_held_port_public_contract_holds_at_the_crate_boundary() {
     // Same exact-phrase check as above, for the same reason (pid 1 under the mandatory
     // pid-namespace sandbox would otherwise make a raw substring check vacuous, not a genuine
     // no-self-attribution proof).
-    let free_addr = {
-        let probe = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
-        probe.local_addr().unwrap()
-    };
+    let free_addr = std::net::SocketAddr::from(([127, 0, 0, 1], free_loopback_port()));
     let unheld_msg = describe_held_port(free_addr);
     assert!(
         unheld_msg.contains(&free_addr.to_string()),
@@ -39180,10 +39324,7 @@ fn describe_held_port_if_confirmed_public_contract_holds_at_the_crate_boundary()
     // Unheld: learn a free port and release it before describing it - nothing rebinds it in
     // between, so nothing can be independently confirmed holding it: the crate-boundary call
     // must resolve None, never a claim, unlike `describe_held_port`'s always-Some contract.
-    let free_addr = {
-        let probe = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
-        probe.local_addr().unwrap()
-    };
+    let free_addr = std::net::SocketAddr::from(([127, 0, 0, 1], free_loopback_port()));
     if Path::new("/proc").is_dir() {
         assert_eq!(
             describe_held_port_if_confirmed(free_addr),
@@ -39335,10 +39476,7 @@ fn held_port_holder_public_contract_holds_at_the_crate_boundary() {
     // address. Unlike the pid-attribution message checks above, `None`-equality here does not
     // depend on any pid value at all, so it needs no special handling under the pid-namespace
     // test sandbox.
-    let free_addr = {
-        let probe = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
-        probe.local_addr().unwrap()
-    };
+    let free_addr = std::net::SocketAddr::from(([127, 0, 0, 1], free_loopback_port()));
     if Path::new("/proc").is_dir() {
         assert_eq!(
             held_port_holder(free_addr),

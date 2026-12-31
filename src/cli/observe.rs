@@ -7,6 +7,7 @@ use rigger_domain::prompt_surface::fill;
 use rigger_domain::reply::normalize_ws;
 use rigger_domain::run::accounts::{self, Checked, Closing};
 use rigger_domain::run::landing::{self, Landing, Shown};
+use rigger_domain::watch::DASH_SAYS_WRONG;
 use rigger_process::host::{clone_is_gone, is_this_machine};
 use std::time::{Duration, SystemTime};
 
@@ -117,7 +118,8 @@ fn canary_stats_lines(
 /// line instead - naming the matching marker's pid when one is known, or naming none when only
 /// a mismatched marker (or none at all) was recorded (round 3: a mismatched marker's pid
 /// belongs to an unrelated dash and must never be printed as though it were this URL's) - plus
-/// both self-heal paths, so an operator is never sent chasing a URL nothing answers. A probe
+/// both self-heal paths, so an operator is never sent chasing a URL nothing answers. A dash that
+/// answers that something is wrong prints its URL with its words (spec 307). A probe
 /// that failed on this side prints its error, never a busy or a dead dash.
 fn dash_status_line(status: &dash::DashStatus) -> Option<String> {
     let named = |pid: &Option<u32>| pid.map(|p| format!(" (pid {p})")).unwrap_or_default();
@@ -133,6 +135,10 @@ fn dash_status_line(status: &dash::DashStatus) -> Option<String> {
              next 'rigger run' restarts it"
                 .to_string(),
         ),
+        dash::DashStatus::Unhealthy { url, pid, words } => Some(format!(
+            "dashboard: {url}{} {DASH_SAYS_WRONG}: {words}",
+            named(pid)
+        )),
         dash::DashStatus::Unresponsive { url, pid } => Some(format!(
             "dashboard: {url}{} did not answer within {}ms - busy, not dead",
             named(pid),
@@ -158,6 +164,9 @@ fn dash_status_json(status: &dash::DashStatus) -> Option<serde_json::Value> {
         dash::DashStatus::Serving(url) => serde_json::json!({"status": "serving", "url": url}),
         dash::DashStatus::NotServing { pid } => {
             serde_json::json!({"status": "not_serving", "pid": pid})
+        }
+        dash::DashStatus::Unhealthy { url, pid, words } => {
+            serde_json::json!({"status": "unhealthy", "url": url, "pid": pid, "words": words})
         }
         dash::DashStatus::Unresponsive { url, pid } => {
             serde_json::json!({"status": "unresponsive", "url": url, "pid": pid})
@@ -1182,6 +1191,19 @@ mod tests {
             ),
             "a probe that failed locally prints its error, never a busy or a dead dash"
         );
+        assert_eq!(
+            dash_status_line(&dash::DashStatus::Unhealthy {
+                url: "http://127.0.0.1:7420/".into(),
+                pid: None,
+                words: "the record did not answer within 500 ms".into(),
+            }),
+            Some(
+                "dashboard: http://127.0.0.1:7420/ answers that something is wrong: the record did \
+                 not answer within 500 ms"
+                    .to_string()
+            ),
+            "a dash that says something is wrong is there, and its words are printed"
+        );
     }
 
     /// Spec 69, criterion 4's third clause ("`--json` carries the same truth"): the JSON
@@ -1243,6 +1265,22 @@ mod tests {
                 }
             })),
             "a probe that failed locally carries its url and its error, never not_serving"
+        );
+        assert_eq!(
+            dash_status_json(&dash::DashStatus::Unhealthy {
+                url: "http://127.0.0.1:7420/".into(),
+                pid: None,
+                words: "the record did not answer within 500 ms".into(),
+            }),
+            Some(serde_json::json!({
+                "dashboard": {
+                    "status": "unhealthy",
+                    "url": "http://127.0.0.1:7420/",
+                    "pid": null,
+                    "words": "the record did not answer within 500 ms"
+                }
+            })),
+            "a dash that says something is wrong carries its url and its words"
         );
     }
 
