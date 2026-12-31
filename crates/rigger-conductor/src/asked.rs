@@ -13,9 +13,14 @@
 //! continues a session sends it none: it was sent those its first launch read and is told each later one as
 //! it works ([`telling::due`]). The options carry too the point on the run's log all of these were read
 //! up to ([`SpawnOpts::told_up_to`]), past which a session at work is told of an answer or a decision (spec
-//! 211) and given a message (spec 225), so a launch in a run of no spec carries that point too.
+//! 211) and given a message (spec 225), so a launch in a run of no spec carries that point too. A
+//! conversation ([`AgentDriver::converse`]) is one launch: its later turns are given to a session at work.
 
-use rigger_domain::agent::{store_fault, task_of, AgentDriver, AgentResult, Error, SpawnOpts};
+use std::borrow::Cow;
+
+use rigger_domain::agent::{
+    store_fault, task_of, AgentDriver, AgentResult, Error, Room, SpawnOpts,
+};
 use rigger_domain::{questions, telling};
 use serde_json::Value;
 
@@ -38,20 +43,17 @@ impl<'a> AskedDriver<'a> {
     pub fn new(inner: &'a dyn AgentDriver, store: &'a dyn EventStore) -> Self {
         AskedDriver { inner, store }
     }
-}
 
-impl AgentDriver for AskedDriver<'_> {
-    /// Launch `inner` with the decisions that govern the run's spec and the questions about it read now,
-    /// and the revision of the newest decision of that one read, so a decision or an answer is told by it or
-    /// recorded past it, never both and never neither. In a run of no spec there is neither to read, and the
-    /// launch carries the revision of the newest decision alone. A read that fails is a store fault, since no launch ran.
-    fn spawn(
+    /// What `inner` is launched with in place of `prompt` and `opts`: them, with the decisions that govern
+    /// the run's spec and the questions about it read now, and the revision of the newest decision of that one
+    /// read, so a decision or an answer is told by the launch or recorded past it, never both and never
+    /// neither. In a run of no spec there is neither to read, and the launch carries the revision of the
+    /// newest decision alone. A read that fails is a store fault, since no launch ran.
+    fn told<'p>(
         &self,
-        agent: &AgentDef,
-        prompt: &str,
+        prompt: &'p str,
         opts: &SpawnOpts,
-        emit: &dyn Fn(&str, Value) -> Result<(), Error>,
-    ) -> Result<AgentResult, Error> {
+    ) -> Result<(Cow<'p, str>, SpawnOpts), Error> {
         let Some(spec) = &opts.host.spec else {
             let newest = self.store.last_position(STREAM, TYPE_DECISION_MADE);
             let newest = newest.map_err(|e| store_fault(Error::from(e)))?;
@@ -59,7 +61,7 @@ impl AgentDriver for AskedDriver<'_> {
                 told_up_to: Some(newest.unwrap_or(NO_STREAM)),
                 ..opts.clone()
             };
-            return self.inner.spawn(agent, prompt, &marked, emit);
+            return Ok((Cow::Borrowed(prompt), marked));
         };
         let read = questions::read_log(self.store, STREAM);
         let read = read.map_err(|e| store_fault(Error::from(e)))?;
@@ -72,7 +74,31 @@ impl AgentDriver for AskedDriver<'_> {
         };
         let decided = telling::at_launch(&read, &spec.recorded, &spec.root);
         let prompt = task_of([prompt, &decided, &told.questions]);
+        Ok((Cow::Owned(prompt), told))
+    }
+}
+
+impl AgentDriver for AskedDriver<'_> {
+    fn spawn(
+        &self,
+        agent: &AgentDef,
+        prompt: &str,
+        opts: &SpawnOpts,
+        emit: &dyn Fn(&str, Value) -> Result<(), Error>,
+    ) -> Result<AgentResult, Error> {
+        let (prompt, told) = self.told(prompt, opts)?;
         self.inner.spawn(agent, &prompt, &told, emit)
+    }
+
+    fn converse(
+        &self,
+        agent: &AgentDef,
+        prompt: &str,
+        opts: &SpawnOpts,
+        room: &dyn Room,
+    ) -> Result<AgentResult, Error> {
+        let (prompt, told) = self.told(prompt, opts)?;
+        self.inner.converse(agent, &prompt, &told, room)
     }
 }
 

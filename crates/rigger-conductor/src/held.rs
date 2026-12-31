@@ -39,6 +39,10 @@
 //! spawn, so it records nothing and a restart relaunches the spawn. It writes no other event but
 //! the hold on a refusal: any other hold, a release and a spawn's close each have their author. Its count of relaunches lives in memory
 //! over one supervisor's life, so a restarted supervisor starts it again.
+//!
+//! A conversation ([`AgentDriver::converse`]) is launched the same way, under its first turn's spawn id. Once
+//! that turn's result is recorded the id has ended, so an error of the session past it reaches whoever
+//! holds the conversation, who asks the seat anew.
 
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -46,7 +50,7 @@ use std::sync::Mutex;
 
 use rigger_domain::agent::{
     failure_class, parked_spawn, store_fault, strip_failure_marker, AgentDriver, AgentFailure,
-    AgentResult, Error, SpawnOpts,
+    AgentResult, Error, Room, SpawnOpts,
 };
 use serde_json::Value;
 
@@ -247,6 +251,49 @@ impl<'a> HeldDriver<'a> {
             );
         }
     }
+
+    /// Launch the spawn `opts` names on `prompt` through `inner`, once the run is not held, and again after
+    /// each error that carries across, as the module says.
+    fn launch(
+        &self,
+        prompt: &str,
+        opts: &SpawnOpts,
+        inner: impl Fn() -> Result<AgentResult, Error>,
+    ) -> Result<AgentResult, Error> {
+        let mut relaunched = None;
+        loop {
+            self.wait_out_the_hold(&opts.id, relaunched.take())?;
+            match inner() {
+                Err(e) if is_rejected(&e) => match self.park_the_refused(&e, prompt, opts) {
+                    Some(parked) => return Err(parked),
+                    None => {
+                        self.record_error(&e, &opts.id);
+                        return Err(e);
+                    }
+                },
+                Ok(result) => {
+                    self.relaunch_counts
+                        .lock()
+                        .expect("relaunch count lock")
+                        .remove(&opts.id);
+                    return Ok(result);
+                }
+                Err(e) if self.carries_across(&e, &opts.id) => {
+                    if self.try_spend_relaunch(&opts.id) {
+                        relaunched = Some(e);
+                    } else {
+                        let e = past_the_bound(&e, &opts.id);
+                        self.record_error(&e, &opts.id);
+                        return Err(e);
+                    }
+                }
+                Err(e) => {
+                    self.record_error(&e, &opts.id);
+                    return Err(e);
+                }
+            }
+        }
+    }
 }
 
 /// Whether `e` is the API's refusal of a spawn the host closed `fault`: its class's row rejects. A
@@ -279,39 +326,19 @@ impl AgentDriver for HeldDriver<'_> {
         opts: &SpawnOpts,
         emit: &dyn Fn(&str, Value) -> Result<(), Error>,
     ) -> Result<AgentResult, Error> {
-        let mut relaunched = None;
-        loop {
-            self.wait_out_the_hold(&opts.id, relaunched.take())?;
-            match self.inner.spawn(agent, prompt, opts, emit) {
-                Err(e) if is_rejected(&e) => match self.park_the_refused(&e, prompt, opts) {
-                    Some(parked) => return Err(parked),
-                    None => {
-                        self.record_error(&e, &opts.id);
-                        return Err(e);
-                    }
-                },
-                Ok(result) => {
-                    self.relaunch_counts
-                        .lock()
-                        .expect("relaunch count lock")
-                        .remove(&opts.id);
-                    return Ok(result);
-                }
-                Err(e) if self.carries_across(&e, &opts.id) => {
-                    if self.try_spend_relaunch(&opts.id) {
-                        relaunched = Some(e);
-                    } else {
-                        let e = past_the_bound(&e, &opts.id);
-                        self.record_error(&e, &opts.id);
-                        return Err(e);
-                    }
-                }
-                Err(e) => {
-                    self.record_error(&e, &opts.id);
-                    return Err(e);
-                }
-            }
-        }
+        self.launch(prompt, opts, || self.inner.spawn(agent, prompt, opts, emit))
+    }
+
+    fn converse(
+        &self,
+        agent: &AgentDef,
+        prompt: &str,
+        opts: &SpawnOpts,
+        room: &dyn Room,
+    ) -> Result<AgentResult, Error> {
+        self.launch(prompt, opts, || {
+            self.inner.converse(agent, prompt, opts, room)
+        })
     }
 }
 
