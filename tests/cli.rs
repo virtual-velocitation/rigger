@@ -3765,23 +3765,27 @@ fn assert_a_real_worktree_sha(
 /// Spec 105's THE COMPOSITION ROOT, end to end: given a project, when the operator runs `rigger
 /// run`, then the agent is hosted on a stream-json session, its `--allowed-tools` pre-approves
 /// the bound server's record, progress, scratch and message tools after the agent's own and the helpers',
-/// and that bound server runs the running executable for the spawn.
+/// then a write in the spawn's own scratch, and that bound server runs the running executable for the spawn.
 #[cfg(unix)]
 #[test]
 fn run_hosts_its_agents_granting_each_launch_its_bound_tools() {
     let (dir, scratch) = a_project_to_run();
     let root = dir.path();
+    let scratch = std::fs::canonicalize(scratch.path()).unwrap();
     commit_definitions(root);
-    let (out, err, ok, fake) = run_recording(root, &["run"], scratch.path());
+    let (out, err, ok, fake) = run_recording(root, &["run"], &scratch);
     assert!(ok, "the run succeeds; stderr: {err}\nstdout: {out}");
+    let run = common::cli::current_run_id_of(root).unwrap();
     let argv = recorded_argv(&fake.path().join("bin/argv"));
     assert_eq!(flag_value(&argv, "--input-format"), "stream-json");
     assert_eq!(flag_value(&argv, "--output-format"), "stream-json");
     assert_eq!(
         flag_value(&argv, "--allowed-tools"),
-        "Read,Edit,mcp__rigger__rigger_graph,mcp__rigger__rigger_ground,\
-         mcp__rigger__rigger_peers,mcp__rigger__rigger_emit,mcp__rigger__rigger_progress,\
-         mcp__rigger__rigger_scratch,mcp__rigger__rigger_say,mcp__rigger__rigger_messages"
+        format!(
+            "Read,Edit,mcp__rigger__rigger_graph,mcp__rigger__rigger_ground,\
+             mcp__rigger__rigger_peers,{}",
+            common::repo::bound_grant(&scratch, &run, "a/implementer#0")
+        )
     );
     let mcp: serde_json::Value =
         serde_json::from_str(flag_value(&argv, "--mcp-config")).expect("the server config is JSON");
@@ -3794,6 +3798,67 @@ fn run_hosts_its_agents_granting_each_launch_its_bound_tools() {
         }),
         "the spawn's bound server runs the running executable, its tools loaded up front"
     );
+}
+
+/// Spec 313's OWN SCRATCH, end to end: given a scratch root outside the project, when `rigger run`
+/// launches an agent, then the folder its `rigger_scratch` tool names is the one folder the launch's
+/// path rules let a file tool write in and the launch's write guard admits it, while a file in
+/// another spawn's scratch, in the scratch root, in a folder whose name its own begins or in the
+/// operator's checkout is under no rule and refused by the guard.
+#[cfg(unix)]
+#[test]
+fn a_session_may_write_in_its_own_scratch_outside_the_project_and_in_no_other_folder() {
+    let (dir, scratch) = a_project_to_run();
+    let root = &std::fs::canonicalize(dir.path()).unwrap();
+    let scratch = &std::fs::canonicalize(scratch.path()).unwrap();
+    commit_definitions(root);
+    let (out, err, ok, fake) = run_recording(root, &["run"], scratch);
+    assert!(ok, "the run succeeds; stderr: {err}\nstdout: {out}");
+
+    let argv = recorded_argv(&fake.path().join("bin/argv"));
+    let cwd = std::fs::read_to_string(fake.path().join("bin/cwd")).unwrap();
+    let cwd = cwd.trim_end();
+    let own = spawn_scratch_tool(root, "a/implementer#0", |cmd| {
+        cmd.env("RIGGER_TMPDIR", scratch);
+    });
+    let rules: Vec<&str> = flag_value(&argv, "--allowed-tools")
+        .split(',')
+        .filter(|entry| entry.contains('('))
+        .collect();
+    assert_eq!(rules, [common::repo::scratch_rule(&own)]);
+
+    let settings = serde_json::from_str(flag_value(&argv, "--settings")).unwrap();
+    let (matcher, guard) = &common::repo::hook_words(&settings, "PreToolUse")[0];
+    assert_eq!(matcher, "Edit|MultiEdit|Write|NotebookEdit");
+    let guard: Vec<&str> = guard[1..].iter().map(String::as_str).collect();
+    let refused = serde_json::json!({
+        "hookSpecificOutput": {
+            "hookEventName": "PreToolUse",
+            "permissionDecision": "deny",
+            "permissionDecisionReason": format!("write target is outside the allowed root: {cwd}"),
+        }
+    });
+    let longer = PathBuf::from(format!("{}1", own.display()));
+    for (folder, decision) in [
+        (own.clone(), serde_json::json!({})),
+        (own.join("probe/src"), serde_json::json!({})),
+        (own.with_file_name("b_2fimplementer_230"), refused.clone()),
+        (longer, refused.clone()),
+        (scratch.clone(), refused.clone()),
+        (root.clone(), refused),
+    ] {
+        let payload = serde_json::json!({
+            "tool_name": "Write",
+            "cwd": cwd,
+            "tool_input": {"file_path": folder.join("notes.txt")},
+        });
+        assert_eq!(
+            run_hook_verb(root, &guard, &payload.to_string()),
+            decision,
+            "a write in {}",
+            folder.display()
+        );
+    }
 }
 
 /// A git project with a commit whose workflow is [`LIVENESS_WORKFLOW`], and a scratch root to run
@@ -12069,7 +12134,7 @@ fn every_launch_of_a_run_defines_the_helpers_from_the_items_copies() {
         OPERATOR_HELPER_TOOLS,
     };
     use common::repo::{
-        handed_helpers_agents_json, launch_helpers, BOUND_TOOLS, EMBEDDED_HELPER_TOOLS,
+        bound_grant, handed_helpers_agents_json, launch_helpers, EMBEDDED_HELPER_TOOLS,
     };
     let [lookup, verify] = OPERATOR_HELPER_COPIES;
     // Each row: the copies the item commits as the run starts, the copies the implementer's
@@ -12098,7 +12163,8 @@ fn every_launch_of_a_run_defines_the_helpers_from_the_items_copies() {
         let staged = tempfile::tempdir().unwrap();
         write_helper_copies(staged.path(), mid_run);
         let scratch = tempfile::tempdir().unwrap();
-        let tree = common::fixtures::item_tree(root, scratch.path(), NO_SPEC_ITEM);
+        let scratch = std::fs::canonicalize(scratch.path()).unwrap();
+        let tree = common::fixtures::item_tree(root, &scratch, NO_SPEC_ITEM);
         let arms = format!(
             r#"  *)
 {RECORD_EACH_LAUNCH}    if [ -e .claude/agents ]; then : > "$here/worktree-holds-copies"; fi
@@ -12116,7 +12182,7 @@ fn every_launch_of_a_run_defines_the_helpers_from_the_items_copies() {
             tree = tree.display(),
         );
         commit_definitions(root);
-        let (out, err, ok, fake) = run_on_arms(root, &["run"], scratch.path(), &arms);
+        let (out, err, ok, fake) = run_on_arms(root, &["run"], &scratch, &arms);
         assert!(ok, "{name}: the run succeeds; stderr: {err}\nstdout: {out}");
         assert_eq!(
             fake.path().join("bin/worktree-holds-copies").exists(),
@@ -12129,6 +12195,7 @@ fn every_launch_of_a_run_defines_the_helpers_from_the_items_copies() {
             "{name}: the item's tree holds the copies it started with and those written mid-run"
         );
 
+        let run = common::cli::current_run_id_of(root).unwrap();
         let launches = launch_helpers(&fake.path().join("bin/launches"));
         let expected: Vec<(String, serde_json::Value, String)> = [
             ("solo/adjudicator#0", "Read"),
@@ -12141,7 +12208,10 @@ fn every_launch_of_a_run_defines_the_helpers_from_the_items_copies() {
             (
                 spawn.to_string(),
                 handed_helpers_agents_json(copies),
-                format!("{own},{helper_tools},{BOUND_TOOLS}"),
+                format!(
+                    "{own},{helper_tools},{}",
+                    bound_grant(&scratch, &run, spawn)
+                ),
             )
         })
         .collect();
@@ -12163,7 +12233,7 @@ fn every_launch_of_a_run_defines_the_helpers_from_the_items_copies() {
 fn a_run_reads_its_helpers_from_the_run_branch_it_checks_out() {
     use common::cli::failure_line;
     use common::fixtures::{OPERATOR_HELPER_COPIES, OPERATOR_HELPER_TOOLS};
-    use common::repo::{handed_helpers_agents_json, launch_helpers, BOUND_TOOLS};
+    use common::repo::{bound_grant, handed_helpers_agents_json, launch_helpers};
     let lookup = OPERATOR_HELPER_COPIES[0];
     let arms = format!(
         r#"  *)
@@ -12181,21 +12251,26 @@ fn a_run_reads_its_helpers_from_the_run_branch_it_checks_out() {
         "the operator's branch holds no helper copy"
     );
     let scratch = tempfile::tempdir().unwrap();
-    let (out, err, ok, fake) = run_on_arms(root, &["run"], scratch.path(), &arms);
+    let scratch = std::fs::canonicalize(scratch.path()).unwrap();
+    let (out, err, ok, fake) = run_on_arms(root, &["run"], &scratch, &arms);
     assert!(
         ok,
         "rigger run drives the run; stderr: {err}\nstdout: {out}"
     );
+    let run = common::cli::current_run_id_of(root).unwrap();
     assert_eq!(
         launch_helpers(&fake.path().join("bin/launches")),
         [(
             "solo/implementer#0".to_string(),
             handed_helpers_agents_json(&[lookup]),
-            format!("Read,Edit,{OPERATOR_HELPER_TOOLS},{BOUND_TOOLS}"),
+            format!(
+                "Read,Edit,{OPERATOR_HELPER_TOOLS},{}",
+                bound_grant(&scratch, &run, "solo/implementer#0")
+            ),
         )],
         "each spawn the run drove, with its helpers and pre-approval"
     );
-    let (out, err, ok, fake) = run_on_arms(root, &["run"], scratch.path(), &arms);
+    let (out, err, ok, fake) = run_on_arms(root, &["run"], &scratch, &arms);
     assert_eq!(
         (
             failure_line(ok, &err),
