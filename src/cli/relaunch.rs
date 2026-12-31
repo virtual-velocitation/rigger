@@ -173,10 +173,15 @@ struct DriverRecord {
     revived_at: Option<u64>,
     /// The driver's control group as it read when the driver started
     /// ([`rigger_process::os_process::cgroup`]), so a later driver's cwd reaps end what this one
-    /// left in its unit ([`rigger_process::reap::record_driver_cgroup`]). `None` on an OS without
+    /// left in its unit ([`rigger_process::reap::record_driver_units`]). `None` on an OS without
     /// control groups, where it could not be read, and in a record an older driver wrote.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     cgroup: Option<String>,
+    /// The units of the drivers that died before this one, those it took over as it started
+    /// ([`units_to_take_over`]), so the driver after this one takes them over too. Empty where there
+    /// were none and in a record an older driver wrote.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    earlier_units: Vec<String>,
 }
 
 impl DriverRecord {
@@ -202,14 +207,25 @@ fn a_relaunch_is_starting(rigger_dir: &Path) -> bool {
         .is_some_and(|record| record.starting(now_secs()))
 }
 
-/// The control group the driver before this one recorded as it started, read from its record
-/// `prior` before this driver overwrites it, or why there is none.
-fn recorded_cgroup(prior: Option<&DriverRecord>) -> Result<String, String> {
+/// The units of the dead drivers `prior` names, the record the driver before this one left: its own
+/// first, then those it had taken over, each once, without one that `is_gone`; or why it names none.
+fn units_to_take_over(
+    prior: Option<&DriverRecord>,
+    is_gone: impl Fn(&str) -> bool,
+) -> Result<Vec<String>, String> {
     let prior = prior.ok_or("the step lock held no earlier driver's record")?;
-    prior
-        .cgroup
-        .clone()
-        .ok_or_else(|| "the earlier driver's record names no cgroup".to_string())
+    if prior.cgroup.is_none() && prior.earlier_units.is_empty() {
+        return Err("the earlier driver's record names no cgroup".to_string());
+    }
+    let own = (prior.cgroup.as_deref()).and_then(rigger_process::reap::unit_in);
+    let earlier = prior.earlier_units.iter().map(String::as_str);
+    let mut units: Vec<String> = Vec::new();
+    for unit in own.into_iter().chain(earlier) {
+        if !units.iter().any(|taken| taken == unit) && !is_gone(unit) {
+            units.push(unit.to_string());
+        }
+    }
+    Ok(units)
 }
 
 /// Seconds since the Unix epoch, now.
@@ -228,6 +244,9 @@ pub(super) struct KeptRecord {
     lock: HeldLock,
     /// The record a driver before this one left in the lock, when it parses.
     prior: Option<DriverRecord>,
+    /// The units of the dead drivers that record names, or why it names none
+    /// ([`units_to_take_over`]): what this driver's cwd reaps read and its own record carries on.
+    dead_units: Result<Vec<String>, String>,
     /// Whether the record is as this driver leaves it: emptied ([`KeptRecord::run_over`]), or left
     /// for `rigger release` ([`KeptRecord::leave_for_release`]).
     settled: std::cell::Cell<bool>,
@@ -242,17 +261,25 @@ struct AtLogin {
 }
 
 impl KeptRecord {
-    /// Hold `lock`, the step lock this driver took, as the keeper of its record.
+    /// Hold `lock`, the step lock this driver took, as the keeper of its record, and take over the
+    /// units of the dead drivers the record in it names.
     pub(super) fn hold(lock: HeldLock) -> KeptRecord {
+        KeptRecord::holding(lock, rigger_process::os_process::cgroup_is_gone)
+    }
+
+    /// [`KeptRecord::hold`], `is_gone` telling whether a unit no longer exists.
+    fn holding(lock: HeldLock, is_gone: impl Fn(&str) -> bool) -> KeptRecord {
         let prior = lock
             .contents()
             .ok()
             .and_then(|text| serde_json::from_str(&text).ok());
-        rigger_process::reap::record_driver_cgroup(recorded_cgroup(prior.as_ref()));
+        let dead_units = units_to_take_over(prior.as_ref(), is_gone);
+        rigger_process::reap::record_driver_units(dead_units.clone());
         KeptRecord {
             _interrupt: empty_on_interrupt(lock.file()),
             lock,
             prior,
+            dead_units,
             settled: std::cell::Cell::new(false),
             at_login: std::cell::OnceCell::new(),
         }
@@ -372,6 +399,7 @@ impl KeptRecord {
             relaunched_at: None,
             revived_at,
             cgroup: rigger_process::os_process::cgroup(std::process::id()),
+            earlier_units: self.dead_units.clone().unwrap_or_default(),
         };
         let written = serde_json::to_string(&record)
             .map_err(std::io::Error::other)

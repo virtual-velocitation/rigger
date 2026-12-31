@@ -45,6 +45,7 @@ std::cfg_select! {
             pub(super) use super::command_file_name as executable_name;
             pub(super) use super::read_then_checked as arguments_of;
             pub(super) use super::no_cgroup as cgroup;
+            pub(super) use super::no_cgroup_is_gone as cgroup_is_gone;
             pub(super) use super::reported_image as running_image;
             pub(super) use super::scan_holders as holders;
 
@@ -286,6 +287,27 @@ pub fn cgroup(pid: u32) -> Option<String> {
 #[cfg(not(any(target_os = "linux", target_os = "android")))]
 fn no_cgroup(_pid: u32) -> Option<String> {
     None
+}
+
+/// The path of the one group a cgroup file ([`cgroup`]) names on a host with the unified hierarchy
+/// alone: the file is the single line `0::<path>` (`cgroups(7)`). `None` for any other file.
+pub(crate) fn unified_path(cgroup: &str) -> Option<&str> {
+    let mut lines = cgroup.lines();
+    let path = lines.next()?.strip_prefix("0::")?;
+    lines.next().is_none().then_some(path)
+}
+
+/// Whether the control group at `path`, as a cgroup file names it ([`unified_path`]), was looked for
+/// and does not exist. `false` where it exists and where this process cannot tell: the lookup
+/// fails, the groups this process is shown do not hold its own, or the OS has no control groups.
+pub fn cgroup_is_gone(path: &str) -> bool {
+    native::cgroup_is_gone(path)
+}
+
+/// [`cgroup_is_gone`] on every OS without control groups: never.
+#[cfg(not(any(target_os = "linux", target_os = "android")))]
+fn no_cgroup_is_gone(_path: &str) -> bool {
+    false
 }
 
 /// Process `pid`'s run state as one letter: `R` running, `S` sleeping, `T` stopped, `Z` a zombie

@@ -105,7 +105,7 @@
 //! ([`no_process_descriptors`]).
 
 use crate::os_process;
-use crate::os_process::{Parentage, Ties};
+use crate::os_process::{unified_path, Parentage, Ties};
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
@@ -785,30 +785,26 @@ pub struct HeldApart {
 /// The unit a service manager holds a process in apart from the process ending it: the name of
 /// the process's unit when `reference`, the ending process's cgroup file
 /// ([`crate::os_process::cgroup`]), and `process`, the process's, each read the unified hierarchy
-/// alone and each name a unit ([`unit_of`]), and the two units differ, and so does the unit of
-/// `driver`, the cgroup file the driver recorded when it started ([`record_driver_cgroup`]), where
-/// it names one. Every other reading of `reference` or `process`, a file that is missing or
-/// unreadable, a host with a v1 or hybrid hierarchy, or a group under no unit, answers `None`: the
-/// process is ended, as every process was before an end read cgroups. A `driver` that names no
-/// unit adds nothing.
+/// alone and each name a unit ([`unit_in`]), and the two units differ, and the process's is none of
+/// `drivers`, the units dead drivers recorded ([`record_driver_units`]). Every other reading of
+/// `reference` or `process`, a file that is missing or unreadable, a host with a v1 or hybrid
+/// hierarchy, or a group under no unit, answers `None`: the process is ended, as every process was
+/// before an end read cgroups.
 fn held_apart(
     reference: Option<&str>,
-    driver: Option<&str>,
+    drivers: &[String],
     process: Option<&str>,
 ) -> Option<String> {
-    let reference = unit_of(unified_path(reference?)?)?;
-    let unit = unit_of(unified_path(process?)?)?;
-    let driver = driver.and_then(unified_path).and_then(unit_of);
-    (unit != reference && Some(unit) != driver)
+    let reference = unit_in(reference?)?;
+    let unit = unit_in(process?)?;
+    (unit != reference && !drivers.iter().any(|driver| driver == unit))
         .then(|| unit.rsplit('/').next().unwrap_or(unit).to_string())
 }
 
-/// The path of the one group a cgroup file names on a host with the unified hierarchy alone: the
-/// file is the single line `0::<path>` (`cgroups(7)`). `None` for any other file.
-fn unified_path(cgroup: &str) -> Option<&str> {
-    let mut lines = cgroup.lines();
-    let path = lines.next()?.strip_prefix("0::")?;
-    lines.next().is_none().then_some(path)
+/// The unit a cgroup file ([`crate::os_process::cgroup`]) names, by its path ([`unit_of`]): `None`
+/// for one that does not read the unified hierarchy alone ([`unified_path`]) or lies in no unit.
+pub fn unit_in(cgroup: &str) -> Option<&str> {
+    unit_of(unified_path(cgroup)?)
 }
 
 /// The unit a group's `path` lies in: the path through its deepest component a service manager
@@ -1052,26 +1048,26 @@ trait EndOs {
 
 /// The live OS, why it addresses a process by its pid rather than through a process descriptor
 /// ([`no_process_descriptors`]), and the cgroup file of this process, the one ending
-/// ([`crate::os_process::cgroup`]), each read once when it is made, with the cgroup file the
-/// driver recorded where the end reads that too ([`held_apart`]).
+/// ([`crate::os_process::cgroup`]), each read once when it is made, with the units dead drivers
+/// recorded where the end reads those too ([`held_apart`]).
 struct LiveOs {
     by_pid_because: Option<String>,
     cgroup: Option<String>,
-    driver: Option<String>,
+    drivers: Vec<String>,
 }
 
 impl LiveOs {
     /// The live OS as this host addresses a process now, seen from this process's cgroup.
     fn new() -> LiveOs {
-        LiveOs::beside(None)
+        LiveOs::beside(Vec::new())
     }
 
-    /// [`LiveOs::new`], with `driver`, the cgroup file the driver recorded, read as inside too.
-    fn beside(driver: Option<String>) -> LiveOs {
+    /// [`LiveOs::new`], with `drivers`, the units dead drivers recorded, read as inside too.
+    fn beside(drivers: Vec<String>) -> LiveOs {
         LiveOs {
             by_pid_because: no_process_descriptors(),
             cgroup: os_process::cgroup(std::process::id()),
-            driver,
+            drivers,
         }
     }
 
@@ -1116,7 +1112,7 @@ impl EndOs for LiveOs {
     fn held_apart(&mut self, pid: u32) -> Option<String> {
         held_apart(
             self.cgroup.as_deref(),
-            self.driver.as_deref(),
+            &self.drivers,
             os_process::cgroup(pid).as_deref(),
         )
     }
@@ -2026,16 +2022,16 @@ pub fn reap_then_remove_dir(dir: &Path, authorized_root: &Path) {
 /// Best-effort and platform-tolerant throughout - on an OS the process interface cannot read
 /// the scan finds nothing and this is a graceful no-op.
 ///
-/// A process a service manager holds in a unit other than this process's, and other than the
-/// driver's as it recorded it ([`record_driver_cgroup`]), is left running, never signalled, and
-/// named with its unit in one line ([`left_by_the_reap`]).
+/// A process a service manager holds in a unit other than this process's, and other than each a
+/// dead driver recorded ([`record_driver_units`]), is left running, never signalled, and named with
+/// its unit in one line ([`left_by_the_reap`]).
 pub fn reap_authorized(base: PathBuf) {
     let term_targets = scan_with_starttime(&base);
     if term_targets.is_empty() {
         return;
     }
-    let driver = recorded_driver_cgroup();
-    let os = &mut LiveOs::beside(driver.as_ref().ok().cloned());
+    let drivers = recorded_driver_units();
+    let os = &mut LiveOs::beside(drivers.clone().unwrap_or_default());
     if let Some(reason) = &os.by_pid_because {
         say_signalled_by_pid(reason);
     }
@@ -2043,28 +2039,26 @@ pub fn reap_authorized(base: PathBuf) {
     if !held.is_empty() {
         crate::whole_line::say(format_args!(
             "rigger: {}",
-            left_by_the_reap(&base, &held, driver.as_ref().err())
+            left_by_the_reap(&base, &held, drivers.as_ref().err())
         ));
     }
 }
 
-/// The cgroup file the driver recorded when it started, as this process read it, or why it read
-/// none ([`record_driver_cgroup`]).
-static DRIVER_CGROUP: std::sync::OnceLock<Result<String, String>> = std::sync::OnceLock::new();
+/// The units dead drivers recorded, as this process read them, or why it read none
+/// ([`record_driver_units`]).
+static DRIVER_UNITS: std::sync::OnceLock<Result<Vec<String>, String>> = std::sync::OnceLock::new();
 
-/// Keep `recorded`, the cgroup file the driver recorded when it started
-/// ([`crate::os_process::cgroup`]), or why this process read none, for every cwd reap this
-/// process runs from here on ([`reap_authorized`]): a process in that unit is one the driver
-/// left, and is ended, though this process runs in another unit. The first a process keeps is
-/// the one it reads.
-pub fn record_driver_cgroup(recorded: Result<String, String>) {
-    let _ = DRIVER_CGROUP.set(recorded);
+/// Keep `recorded`, the unit of each dead driver on record ([`unit_in`]), or why this process read
+/// none, for every cwd reap this process runs from here on ([`reap_authorized`]): a process in one
+/// of those units is one such a driver left, and is ended, though this process runs in another
+/// unit. The first a process keeps is the one it reads.
+pub fn record_driver_units(recorded: Result<Vec<String>, String>) {
+    let _ = DRIVER_UNITS.set(recorded);
 }
 
-/// The cgroup file this process kept for the driver ([`record_driver_cgroup`]), or why it has
-/// none.
-fn recorded_driver_cgroup() -> Result<String, String> {
-    DRIVER_CGROUP
+/// The units this process kept for the dead drivers ([`record_driver_units`]), or why it has none.
+fn recorded_driver_units() -> Result<Vec<String>, String> {
+    DRIVER_UNITS
         .get()
         .cloned()
         .unwrap_or_else(|| Err("this process read no driver's record".to_string()))

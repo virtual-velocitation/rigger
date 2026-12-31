@@ -1,8 +1,9 @@
 //! The process interface's Linux adapter, bound on Linux and on Android, which runs the same
 //! kernel: the one production file that reads `/proc`, the kernel's own view of every process
-//! (`proc(5)`). Each function answers the fact its namesake in
-//! [`super`] documents, through `std` alone (no `libc`), so it reads identically on both feature
-//! lanes; a read that fails - the process exited, or belongs to another user - answers absent.
+//! (`proc(5)`), and the control groups it shows (`cgroups(7)`). Each function answers the fact its
+//! namesake in [`super`] documents, through `std` alone (no `libc`), so it reads identically on
+//! both feature lanes; a read that fails - the process exited, or belongs to another user -
+//! answers absent.
 
 use std::path::{Path, PathBuf};
 
@@ -156,6 +157,25 @@ pub(super) fn arguments(pid: u32) -> Option<Vec<String>> {
 /// (`cgroups(7)`), the single line `0::<path>` on a host with the unified hierarchy alone.
 pub(super) fn cgroup(pid: u32) -> Option<String> {
     std::fs::read_to_string(proc_of(pid).join("cgroup")).ok()
+}
+
+/// Where the unified hierarchy is mounted (`cgroups(7)`): one directory per control group.
+const GROUPS: &str = "/sys/fs/cgroup";
+
+/// [`gone_from`] the groups mounted at [`GROUPS`], read beside this process's own.
+pub(super) fn cgroup_is_gone(path: &str) -> bool {
+    cgroup(std::process::id())
+        .as_deref()
+        .and_then(super::unified_path)
+        .is_some_and(|own| gone_from(Path::new(GROUPS), own, path))
+}
+
+/// Whether the group at `path` was looked for under `groups` and is not there. Where `own`, this
+/// process's group, is not there either, `groups` shows other paths than cgroup files name, as in a
+/// container, and says nothing of `path`.
+pub(super) fn gone_from(groups: &Path, own: &str, path: &str) -> bool {
+    let stands = |path: &str| groups.join(path.trim_start_matches('/')).try_exists().ok();
+    stands(own) == Some(true) && stands(path) == Some(false)
 }
 
 /// The first letter of `/proc/<pid>/stat`'s state field: `R` running, `S` sleeping, `D`
