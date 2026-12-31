@@ -77,6 +77,9 @@ pub struct DocsContext {
     /// The reject-recurrence diagnose threshold `rigger-diagnose-churn` pins its own
     /// procedure text against (`crate::blocker::REJECT_RECURRENCE_DIAGNOSE_THRESHOLD`).
     pub reject_recurrence_diagnose_threshold: u32,
+    /// How many turns a seat of a spec's meeting is asked for between two decisions of the author's
+    /// (`crate::review::ASKS_BETWEEN_DECISIONS`).
+    pub asks_between_decisions: usize,
     /// The graph-first lookup hook's stated bounce message (spec 92, criterion 4: IN
     /// EVERY SESSION'S HAND), read from the SAME constant `rigger grep-guard` denies
     /// with, so the skill's lookup section can never describe a different rule than the
@@ -774,9 +777,17 @@ When a review or plan-critique reject names a defect in the spec itself:
 4. Run Steps 1-3 on the amended spec before the next step spawns.
 "#;
 
+/// Where [`SPEC_MEETING_BODY`] holds [`DocsContext::asks_between_decisions`].
+const ASKS_SLOT: &str = "{asks_between_decisions}";
+
+/// Render the `spec-meeting` skill: [`SPEC_MEETING_BODY`] with the one fact it takes from `ctx`.
+fn render_spec_meeting_skill(ctx: &DocsContext) -> String {
+    SPEC_MEETING_BODY.replace(ASKS_SLOT, &ctx.asks_between_decisions.to_string())
+}
+
 /// The `spec-meeting` skill's body (specs 229 and 232): the meeting one call of `rigger critique`
-/// holds on a spec, what it prints, how its author answers and closes, and when a text is settled. It carries no
-/// code-derived facts, so it is a plain constant its registry entry holds as a [`DocBody::Static`].
+/// holds on a spec, what it prints, how its author answers and closes, and when a text is settled, with
+/// [`ASKS_SLOT`] where [`render_spec_meeting_skill`] says how often a seat is asked.
 const SPEC_MEETING_BODY: &str = r#"---
 name: spec-meeting
 description: Use when a spec draft exists and its landing order and corners are walked, and whenever `rigger run` refuses a spec's text or a plan-critique stop or a review raises a point about a spec's words - hold the spec's meeting with `rigger critique`, in which the agents who will build, test and review the work talk its text through until no seat has anything to add, instead of answering the points yourself. No pedantry.
@@ -850,7 +861,7 @@ three things, told apart by its words alone:
 A seat is asked when there is something it was not given. When the room is quiet, no seat speaking
 and none with anything left to be given, each seat whose last word is a remark is asked whether
 anything in it still waits for you, and answers `Nothing to add.` or `For the author:` with the
-question said again. A seat is asked at most eight times between two of your decisions; past that
+question said again. A seat is asked at most {asks_between_decisions} times between two of your decisions; past that
 its last word waits for you.
 
 ## What the call prints
@@ -1156,7 +1167,7 @@ this guide as a procedure.
 pub enum DocBody {
     /// Rendered from the docs context.
     Rendered(fn(&DocsContext) -> String),
-    /// Committed as-is (`spec-preflight`, `spec-meeting`, the planning field guide).
+    /// Committed as-is (`spec-preflight`, the planning field guide).
     Static(&'static str),
 }
 
@@ -1968,7 +1979,7 @@ pub fn skill_registry() -> Vec<SkillEntry> {
         },
         SkillEntry {
             name: "spec-meeting",
-            body: DocBody::Static(SPEC_MEETING_BODY),
+            body: DocBody::Rendered(render_spec_meeting_skill),
         },
     ]
 }
@@ -2021,6 +2032,7 @@ mod tests {
             },
             watch_poll_interval_secs: 424_242,
             reject_recurrence_diagnose_threshold: 909_090,
+            asks_between_decisions: 717_171,
             grep_guard_message: "sentinel grep-guard message".to_string(),
             push_start_command: "sentinel push-start command".to_string(),
             // Empty, as the shared render leaves it: `planning-a-spec` renders its step 6
@@ -2057,6 +2069,13 @@ mod tests {
         );
         handbook_render_is_parameterized_by_every_fact:
             assert_renders_every_fact(render_handbook_discipline, &[]);
+    }
+
+    #[test]
+    fn the_spec_meeting_skill_takes_how_often_a_seat_is_asked_from_the_context() {
+        let out = render_spec_meeting_skill(&sentinel_ctx());
+        assert_eq!(out.matches("717171").count(), 1);
+        assert!(!out.contains(ASKS_SLOT));
     }
 
     #[test]

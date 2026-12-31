@@ -71,7 +71,7 @@ three things, told apart by its words alone:
 A seat is asked when there is something it was not given. When the room is quiet, no seat speaking
 and none with anything left to be given, each seat whose last word is a remark is asked whether
 anything in it still waits for you, and answers `Nothing to add.` or `For the author:` with the
-question said again. A seat is asked at most eight times between two of your decisions; past that
+question said again. A seat is asked at most 8 times between two of your decisions; past that
 its last word waits for you.
 
 ## What the call prints
