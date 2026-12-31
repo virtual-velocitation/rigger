@@ -16623,6 +16623,53 @@ mod tests {
         made.as_file().metadata().unwrap().uid() == 0
     }
 
+    /// A COMMIT'S FILE AGAINST A TEXT (spec 313): [`holds_text`] answers yes where the file a commit
+    /// holds is the text, where the two differ only in whether their lines end in LF or CRLF, and
+    /// where git would store that file for the text through the path's clean filter; no for any
+    /// other text, a missing last line end included; none where the commit holds no file there;
+    /// and an error where git cannot read.
+    #[test]
+    fn holds_text_reads_two_texts_as_one_where_only_line_ends_or_a_clean_filter_part_them() {
+        let repo = init_repo();
+        let p = repo.path().to_str().unwrap();
+        for (file, text) in [
+            (".gitattributes", "stamped.md ident\n"),
+            ("lf.md", "one\ntwo\n"),
+            ("crlf.md", "one\r\ntwo\r\n"),
+            ("stamped.md", "$Id$\n"),
+        ] {
+            std::fs::write(repo.path().join(file), text).unwrap();
+        }
+        run_git(p, &["config", "core.autocrlf", "false"]).unwrap();
+        run_git(p, &["add", "."]).unwrap();
+        run_git(p, &["commit", "-q", "-m", "the texts"]).unwrap();
+        let rows = [
+            ("lf.md", "one\ntwo\n", Some(true)),
+            ("lf.md", "one\r\ntwo\r\n", Some(true)),
+            ("crlf.md", "one\ntwo\n", Some(true)),
+            ("crlf.md", "one\r\ntwo\r\n", Some(true)),
+            ("stamped.md", "$Id: 0123456789 $\n", Some(true)),
+            ("lf.md", "$Id: 0123456789 $\n", Some(false)),
+            ("lf.md", "one\nthree\n", Some(false)),
+            ("lf.md", "one\ntwo", Some(false)),
+            ("lf.md", "", Some(false)),
+            ("absent.md", "one\ntwo\n", None),
+        ];
+        for (path, text, expected) in rows {
+            assert_eq!(
+                holds_text(p, "HEAD", path, text).unwrap(),
+                expected,
+                "{path} against {text:?}"
+            );
+        }
+        let nowhere = tempfile::tempdir().unwrap();
+        let nowhere = nowhere.path().to_str().unwrap();
+        assert!(
+            holds_text(nowhere, "HEAD", "lf.md", "one\n").is_err(),
+            "no repository to read is no absent copy"
+        );
+    }
+
     /// What a row of [`uncommitted_files_lists_each_path_once_with_its_blob_or_fails`] expects.
     #[derive(Clone, Copy)]
     enum Uncommitted {
