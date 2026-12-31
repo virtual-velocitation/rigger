@@ -15,6 +15,7 @@ use crate::config::{ReviewPanel, ReviewStep};
 use crate::contextgraph::query::referenced_id;
 use crate::contextgraph::TYPE_REVIEW_FINDING;
 use crate::eventstore::{Error as StoreError, Event, EventStore, Position, TypeSelection};
+use crate::glob::glob_matches;
 use crate::ledger;
 use crate::playbooks::fnv1a_64;
 use crate::prompt_surface::{
@@ -30,42 +31,6 @@ use crate::spawn::{
 };
 pub use crate::spawn::{has_verdict_line, verdict_approves, VERDICT_APPROVE};
 use crate::spec_path::{is_one_spec, spec_name};
-
-/// Match a glob `pattern` against a repo-relative `path` (spec 12, unit 3). `**` matches any
-/// run of characters INCLUDING `/` (any number of path segments, and a trailing `/` is
-/// optional so `a/**/b` also matches `a/b`); `*` matches any run EXCLUDING `/` (one path
-/// segment); `?` matches a single non-`/` character; every other character is literal. Built
-/// by translating the glob to an anchored regex; a malformed translation matches nothing.
-pub fn glob_matches(pattern: &str, path: &str) -> bool {
-    let mut re = String::from("^");
-    let mut chars = pattern.chars().peekable();
-    while let Some(c) = chars.next() {
-        match c {
-            '*' => {
-                if chars.peek() == Some(&'*') {
-                    chars.next();
-                    re.push_str(".*");
-                    // Swallow the separator after `**` so `a/**/b` matches `a/b` (zero dirs).
-                    if chars.peek() == Some(&'/') {
-                        chars.next();
-                    }
-                } else {
-                    re.push_str("[^/]*");
-                }
-            }
-            '?' => re.push_str("[^/]"),
-            '.' | '+' | '(' | ')' | '|' | '[' | ']' | '{' | '}' | '^' | '$' | '\\' => {
-                re.push('\\');
-                re.push(c);
-            }
-            _ => re.push(c),
-        }
-    }
-    re.push('$');
-    regex::Regex::new(&re)
-        .map(|r| r.is_match(path))
-        .unwrap_or(false)
-}
 
 /// Whether a `high_risk_paths` entry matches a blast-radius file (spec 03 / spec 13
 /// unit 4). An entry matches by literal path PREFIX (so `src/` or `src/conductor`
@@ -357,7 +322,7 @@ pub(crate) fn string_entries(value: &Value) -> impl Iterator<Item = &str> {
 /// Whether the `DecisionMade` data `decision` governs the spec at `spec`: one of its `governs`, read
 /// as the id it names ([`referenced_id`], so a citation of lines of the spec names the spec), and
 /// `spec` name one spec of the project at `root` ([`is_one_spec`]).
-pub fn governs_spec(decision: &Value, spec: &str, root: &Path) -> bool {
+fn governs_spec(decision: &Value, spec: &str, root: &Path) -> bool {
     string_entries(&decision["governs"])
         .any(|governed| is_one_spec(referenced_id(governed), spec, root))
 }
@@ -505,8 +470,9 @@ pub enum Meeting {
 }
 
 /// The `DecisionMade` data `event` records at a terminal, when it governs the spec at `spec`: the
-/// words of the author's that a meeting hears.
-fn terminal_ruling(event: &Event, spec: &str, root: &Path) -> Option<Value> {
+/// words of the author's that a meeting hears, and a launch and an agent at work of a run of that spec
+/// ([`crate::telling`]).
+pub(crate) fn terminal_ruling(event: &Event, spec: &str, root: &Path) -> Option<Value> {
     made_at_a_terminal(event).filter(|ruling| governs_spec(ruling, spec, root))
 }
 

@@ -1219,8 +1219,8 @@ fn reconcile_open_launches(
 }
 
 /// The standalone CLI path: ground, host the agents as headless `claude` sessions
-/// ([`claude_code::Driver`]), each launch told the questions already asked about the run's spec
-/// ([`AskedDriver`]), behind the [`HeldDriver`] that launches nothing while the run is
+/// ([`claude_code::Driver`]), each launch told the questions already asked about the run's spec and
+/// each new session the operator's decisions on it ([`AskedDriver`]), behind the [`HeldDriver`] that launches nothing while the run is
 /// held, drive the DAG to integration with the supervisor [`beating`] and the hold controller
 /// ([`rigger::hold_controller::probe_an_owed_hold`] each [`HOLD_POLL_INTERVAL`]) [`ticking`] beside it, and reclaim a done
 /// run's scratch. The store is selected by flag and wrapped in the per-project namespace
@@ -1574,7 +1574,7 @@ fn run_cli(
         containment: session_containment(),
     };
     // Inside the held-run decorator, so each launch it lets through, a hold's relaunch included,
-    // is told the questions asked by then.
+    // is told the questions asked, and a new session the decisions made, by then.
     let asked = AskedDriver::new(&driver, &folding);
     // The decorator records the errors it hands the conductor on the folding store the host
     // records results on, so the graph folds them as it folds the host's.

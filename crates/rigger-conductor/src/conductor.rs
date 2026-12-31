@@ -43,10 +43,11 @@ use crate::spawn_store;
 use crate::verdict_mac::{VerdictFields, VerdictKey};
 use crate::worktree::{self, CommitLine, FileDiff, Worktree};
 use rigger_domain::code_view::AdvanceCodeStore;
+use rigger_domain::glob::any_glob_matches;
 pub use rigger_domain::review::verdict_approves;
 pub use rigger_domain::review::VERDICT_APPROVE;
 use rigger_domain::review::{
-    adjudicator_roster, emitted_verdict_approves, glob_matches, has_verdict_line, review_roster,
+    adjudicator_roster, emitted_verdict_approves, has_verdict_line, review_roster,
     route_review_tier, run_notes, step_adjudicator, step_ordinal, step_roster, verdict_compensates,
     RunNote, TierRouting,
 };
@@ -508,9 +509,7 @@ fn gate_intersects_radius(inputs: &[String], blast_radius: &[String]) -> bool {
     if inputs.is_empty() {
         return true;
     }
-    inputs
-        .iter()
-        .any(|pat| blast_radius.iter().any(|f| glob_matches(pat, f)))
+    blast_radius.iter().any(|f| any_glob_matches(inputs, f))
 }
 
 /// The producing UNIT of a gate-verdict replay key (`{unit}/gate:{gate}#{attempt}`), used
@@ -4807,14 +4806,16 @@ impl RunCtx<'_> {
     /// TELL OF EACH MEETING OF THIS RUN WITH ANOTHER LIVE ONE (spec 222), where a look for one is owed
     /// ([`RunCtx::owes_a_look`]): asked once a unit has started and each time its files are recorded after
     /// that, so of two pieces that name one file the later record is looked at with both on the log. The
-    /// look is for every piece of this run ([`message_store::tell_of_meetings`]). It decides nothing here:
+    /// look is for every piece of this run ([`message_store::tell_of_meetings`]), by the `list_files` of its
+    /// workflow. It decides nothing here:
     /// one that fails is said through [`Deps::log`] and stays owed to the next of those times, or to the
     /// next process, and the unit goes on.
     fn tell_of_meetings(&self) {
         if !self.owes_a_look.swap(false, Ordering::SeqCst) {
             return;
         }
-        if let Err(e) = message_store::tell_of_meetings(&self.deps.folding()) {
+        let list_files = &self.cfg.workflow.list_files;
+        if let Err(e) = message_store::tell_of_meetings(&self.deps.folding(), list_files) {
             self.owes_a_look.store(true, Ordering::SeqCst);
             (self.deps.log)(&format!(
                 "rigger: could not look for the live runs whose pieces name a file a piece of this one \
@@ -8324,7 +8325,7 @@ impl RunCtx<'_> {
             .workflow
             .regenerate
             .iter()
-            .find(|r| r.paths.iter().any(|p| glob_matches(p, path)))
+            .find(|r| any_glob_matches(&r.paths, path))
     }
 
     /// Run a registered regeneration command inside a unit's worktree, routed through the
@@ -11653,8 +11654,9 @@ fn run_plan_block(criteria: &[String], pieces: &[accounts::Planned]) -> String {
 
 /// The handover contract that closes the prompt and the resumed task the conductor writes every
 /// author spawn: the single-lane implementer that is not a producer, each speculation lane's
-/// implementer and the test author. At the launch the questions already asked about the run's spec
-/// follow it ([`AskedDriver`](crate::asked::AskedDriver)).
+/// implementer and the test author. At the launch the operator's decisions on the run's spec, in the
+/// prompt alone, and the questions already asked about it follow it
+/// ([`AskedDriver`](crate::asked::AskedDriver)).
 /// [`author_handed_over`] reads the line it names off the session's result.
 fn author_handover() -> String {
     fill(AUTHOR_HANDOVER, &[("line", AUTHOR_HANDOVER_LINE)])

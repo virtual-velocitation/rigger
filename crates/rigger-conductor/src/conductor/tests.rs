@@ -69,6 +69,7 @@ use crate::test_support::{
 };
 use crate::test_support::{host_model, host_models};
 use crate::test_support::{MergeBreakDriver, MERGE_BREAK_BASE, REJECT_FEATURE};
+use rigger_domain::glob::glob_matches;
 use std::path::Path;
 use std::sync::atomic::AtomicU32;
 use std::sync::mpsc;
@@ -56552,7 +56553,7 @@ fn a_plan_critique_spawn_the_api_refuses_holds_the_run_for_the_orchestrator() {
         fault.starts_with("the API refused spawn plan-critique/")
             && fault.contains(" of unit plan-critique\na prompt of ")
             && fault.ends_with(&format!(
-                " characters, less the questions its launch was told: {REFUSED_PROMPT}"
+                " characters, less the decisions and questions its launch was told: {REFUSED_PROMPT}"
             )),
         "the fault names the spawn, its unit and its prompt's size: {fault}"
     );
