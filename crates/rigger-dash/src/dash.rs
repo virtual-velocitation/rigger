@@ -6566,26 +6566,16 @@ mod tests {
         );
     }
 
-    /// Spec 62 round 3 mutation-efficacy follow-up (probe_dash_head extraction,
-    /// arch-u62c1-dash-serving-pid-on-duplicates-the-probe-read-loop): `probe_dash_head`'s
-    /// `stop_early(&head) || head.len() >= MAX_HEAD_BYTES || head_block_ended(&head)` must fire
-    /// `dash_serving_on`'s early exit the INSTANT `stop_early` (the `DASH_HEADER` match) is true,
-    /// regardless of the other two conditions - a `||` -> `&&` flip on the FIRST operator ties
-    /// the early exit to `head.len() >= MAX_HEAD_BYTES` too (virtually never true for a small
-    /// response), silently falling back to waiting for `head_block_ended` (or the deadline) on
-    /// every real dash. `dash_serving_on_is_bounded_against_a_byte_dribbling_holder` cannot catch
-    /// this: its holder never sends `DASH_HEADER` at all, so `stop_early` is false there under
-    /// EITHER version - the flip is invisible unless a holder sends the header FIRST and then
-    /// never completes the header block, isolating whether recognition happens on the header
-    /// line itself or only once the whole block (or the deadline) resolves.
+    /// A dash that serves is recognized the INSTANT its [`DASH_HEADER`] line is in
+    /// ([`probe_is_settled`]), not once its head has ended or the deadline has passed.
+    /// `dash_serving_on_is_bounded_against_a_byte_dribbling_holder` cannot tell the two apart: its
+    /// holder never sends the header at all.
     ///
-    /// This holder does exactly that: it sends a genuine `DASH_HEADER` line immediately, then
-    /// dribbles harmlessly forever WITHOUT ever sending the terminating blank line. Correct code
-    /// recognizes the header and returns `true` almost immediately (well under the probe's own
-    /// 750ms deadline); the mutated `&&` never short-circuits on a small response, so it falls
-    /// through to `head_block_ended` (never true here) and idles out to `false` only once the
-    /// full deadline elapses - both distinctly different from "fast `true`", so a generous
-    /// wall-clock bound well under the deadline separates them without racing a specific millisecond.
+    /// This holder sends a genuine `DASH_HEADER` line immediately, then dribbles harmlessly forever
+    /// WITHOUT ever sending the terminating blank line. Correct code returns `true` almost
+    /// immediately (well under the probe's own 750ms deadline); a probe that waited for the end of the
+    /// head would return only once the full deadline had elapsed, so a generous wall-clock bound well
+    /// under the deadline separates them without racing a specific millisecond.
     #[test]
     fn dash_serving_on_recognizes_the_header_fast_even_if_the_holder_never_finishes_the_block() {
         // The real dash header, sent whole, immediately - then an endless newline-less
