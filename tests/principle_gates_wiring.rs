@@ -1512,7 +1512,7 @@ fn the_test_script_selects_the_tests_of_what_the_change_touched() {
     let unit_tests = "package(rigger) & (kind(lib) + kind(bin))";
     // Any production file or rendered document also selects the sweep, which reads every
     // production file and checks every committed document.
-    let sweep ="binary_id(rigger::all) & test(/^prompt_surface_sweep::/)";
+    let sweep = "binary_id(rigger::all) & test(/^prompt_surface_sweep::/)";
     let cli = "binary_id(rigger::all) & test(/^cli::/)";
     let sweep_alone = || vec![run(&format!("-p rigger -E {sweep}"))];
     let unit_tests_alone = || {
