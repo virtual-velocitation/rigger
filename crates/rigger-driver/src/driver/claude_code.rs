@@ -4765,8 +4765,8 @@ mod tests {
     /// that answers a message as it ends has that turn, though it is seen gone before its answer is
     /// read; and one its room ends with a turn under way is stopped at once, that turn left with no
     /// result. An idle session is not a silent one: the bound counts from the message it was last
-    /// given, so one idle past its bound answers the next message, and one silent in a turn past
-    /// it is stopped with no result for that turn.
+    /// given, so one idle past its bound answers the next message, and is ended as any other where
+    /// its room ends it, and one silent in a turn past it is stopped with no result for that turn.
     #[test]
     fn a_session_its_room_keeps_open_answers_each_message_under_that_turns_own_spawn() {
         const SPAWN: &str = "critique-0123456789abcdef/seat:builder#0";
@@ -4872,6 +4872,18 @@ mod tests {
                 given: &["stay silent"],
                 ended: progress::ENDED_STOPPED,
                 input_closed: false,
+            },
+            Row {
+                name: "idle past its bound, then its room ends it",
+                bound: Some(1),
+                ends_after: None,
+                room: [idle_past_the_bound.clone(), vec![Next::End]].concat(),
+                ends_at_work: None,
+                answer: Ok("answer 0"),
+                results: vec![said(0)],
+                given: &[],
+                ended: progress::ENDED_COMPLETED,
+                input_closed: true,
             },
             Row {
                 name: "idle past its bound, then silent in a turn past it",

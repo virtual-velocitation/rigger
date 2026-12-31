@@ -2448,7 +2448,7 @@ mod tests {
         assert_eq!(
             record.asking("critic", &seated, text, for_a_turn, true),
             record.seat_prompt("critic", &seated, text, for_a_turn),
-            "a seat with no turn on the text is handed the record, whatever is open"
+            "the critic reads a text it has not spoken on cold, whatever is open"
         );
         let spoken = recorded(
             [
@@ -2477,6 +2477,152 @@ mod tests {
             given("", &[], &next),
             "a seat given everything already"
         );
+
+        // A CHANGED TEXT (spec 232): a seat whose session was last asked on another text is given, there,
+        // what it was not given then and the new text whole, whether or not it once spoke on it.
+        let changed = |among: &str, rows: &[&str]| {
+            let tail = [("spec_path", SPEC), ("hash", &here), ("spec_text", text)];
+            let asked = filled("SEAT_CHANGED", &[("hash", &here)]);
+            given(among, rows, &asked) + &filled("SEAT_SPEC", &tail)
+        };
+        let edits = || vec![ruling("d-5", SPEC, &[])];
+        let edit =
+            decision(&json!({"id": "d-5", "summary": "s", "governs": [SPEC], "resolves": []}));
+        let on_the_old = row(OTHER_TEXT, "critic", REMARK);
+        // (the case, the record in order, the seat, what its open session is given)
+        let rows: Vec<(&str, Vec<Vec<Event>>, &str, String)> = vec![
+            (
+                "a seat idle since its turn on the earlier text",
+                vec![
+                    on(OTHER_TEXT, ("builder", 0), REMARK),
+                    on(OTHER_TEXT, ("critic", 0), REMARK),
+                    edits(),
+                ],
+                "builder",
+                changed("", &[&*on_the_old, &edit]),
+            ),
+            (
+                "a seat at work on the earlier text as the author decided",
+                vec![
+                    on(OTHER_TEXT, ("critic", 0), REMARK),
+                    vec![starting(
+                        &turn_spawn_id(OTHER_TEXT, "builder", 0),
+                        SPEC,
+                        &seats,
+                    )],
+                    edits(),
+                    vec![saying(&turn_spawn_id(OTHER_TEXT, "builder", 0), REMARK)],
+                ],
+                "builder",
+                changed("", &[&*edit]),
+            ),
+            (
+                "a seat that spoke on this text before another was on the table",
+                vec![
+                    on(&here, ("builder", 0), NOTHING),
+                    on(OTHER_TEXT, ("builder", 0), NOTHING),
+                    edits(),
+                ],
+                "builder",
+                changed("", &[&*edit]),
+            ),
+            (
+                "the critic after its cold read of another text, this one read cold before",
+                vec![
+                    on(&here, ("critic", 0), NOTHING),
+                    on(&here, ("builder", 0), NOTHING),
+                    on(OTHER_TEXT, ("critic", 0), REMARK),
+                    edits(),
+                ],
+                "critic",
+                changed(
+                    "critic, builder",
+                    &[&*row(&here, "critic", NOTHING), &nothing, &edit],
+                ),
+            ),
+        ];
+        for (case, log, seat, expected) in rows {
+            let record = recorded(log.concat());
+            let asked = record.asking(seat, &seated, text, for_a_turn, true);
+            assert_eq!(asked, expected, "{case}");
+        }
+    }
+
+    /// WHO READS A TEXT COLD (spec 232): the critic alone, the first of the seats, until its first turn
+    /// on that text is recorded, whatever it has said on another.
+    #[test]
+    fn the_critic_alone_reads_a_text_cold_until_its_first_turn_on_it_is_recorded() {
+        let seats = ["critic", "builder"];
+        let on = |hash, seat, words| turn_on(hash, &seats, (seat, 0), words);
+        let started = starting(&turn_spawn_id(HASH, "critic", 0), SPEC, &seats);
+        // (what is recorded, whether the critic's next turn on the text is cold)
+        let rows = [
+            ("nothing", vec![], true),
+            ("another seat's turn", on(HASH, "builder", REMARK), true),
+            (
+                "its turn on another text",
+                on(OTHER_TEXT, "critic", NOTHING),
+                true,
+            ),
+            ("its first turn under way", vec![started], true),
+            ("its first turn", on(HASH, "critic", NOTHING), false),
+        ];
+        for (case, log, is_cold) in rows {
+            let record = recorded(log);
+            assert_eq!(
+                record.reads_cold("critic", &named(&seats), HASH),
+                is_cold,
+                "{case}"
+            );
+            assert!(
+                !record.reads_cold("builder", &named(&seats), HASH),
+                "{case}: the builder"
+            );
+        }
+    }
+
+    /// WHERE THE AUTHOR LAST DECIDED (spec 232): the place of the last decision a terminal recorded that
+    /// governs the spec, a request, a close and one that lands behind a turn under way included; a
+    /// spawn's, one on another spec and an answer to a question that governs nothing are none.
+    #[test]
+    fn the_authors_last_decision_is_the_last_a_terminal_recorded_that_governs_the_spec() {
+        let decided = |id: &str| ruling(id, SPEC, &[]);
+        let rows: Vec<(&str, Vec<Event>, Option<Position>)> = vec![
+            ("nothing", vec![], None),
+            ("one", vec![decided("d-1")], Some(1)),
+            ("two", vec![decided("d-1"), decided("d-2")], Some(2)),
+            (
+                "one, then a turn",
+                [
+                    vec![decided("d-1")],
+                    turn_on(HASH, &["critic"], ("critic", 0), REMARK),
+                ]
+                .concat(),
+                Some(1),
+            ),
+            (
+                "a close",
+                vec![
+                    decided("d-1"),
+                    ruling("close", SPEC, &[&critique_unit(HASH)]),
+                ],
+                Some(2),
+            ),
+            (
+                "one, then a spawn's, another spec's, and a question and its answer",
+                vec![
+                    decided("d-1"),
+                    by_a_spawn(decided("d-2")),
+                    ruling("d-3", "specs/y.md", &[]),
+                    ruled(asking_about("q-1", SPEC)),
+                    ruled(answering("a-1", "q-1", "go on")),
+                ],
+                Some(1),
+            ),
+        ];
+        for (case, log, last) in rows {
+            assert_eq!(recorded(log).last_ruling(), last, "{case}");
+        }
     }
 
     /// WHICH REQUESTS STAND (spec 232): each decision a terminal recorded that governs the spec and holds

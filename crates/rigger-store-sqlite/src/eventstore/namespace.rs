@@ -539,6 +539,39 @@ mod tests {
         assert_eq!(landed.unwrap().meta, clone.mark(named).meta);
     }
 
+    /// WHOSE A CRITIQUE'S RECORDS ARE (specs 215 and 232): one store of a project's critiques, given its
+    /// clone's stamp once, names on each record the critique its spawn is of, whichever texts one call
+    /// holds the meeting on, and none on a record that names no spawn; what a writer said of its run
+    /// stands.
+    #[test]
+    fn a_critiques_store_names_on_each_record_the_critique_its_spawn_is_of() {
+        use crate::test_support::ev;
+        let clone = Stamp::of_clone("/work/a", "host-a", None);
+        let backend = Store::open(":memory:").unwrap();
+        let critiques = Namespaced::new(&backend, "alpha").of_critiques(clone.clone());
+        let turn = |critique: &str| {
+            let data = format!(r#"{{"id":"{critique}/seat:builder#1"}}"#);
+            ev("SpawnResult", &data)
+        };
+        let said = || turn("critique-b").with_meta(META_RUN_ID, "critique-c");
+        // (a record, the critique it is of, none for none)
+        let rows = [
+            ("a turn", turn("critique-a"), "critique-a"),
+            ("a turn on another text", turn("critique-b"), "critique-b"),
+            ("a turn whose writer names its run", said(), "critique-c"),
+            ("a record of no spawn", ev("Any", r#"{"id":"bare"}"#), ""),
+            ("a record with no id", ev("Any", "{}"), ""),
+        ];
+        for (case, event, critique) in rows {
+            critiques
+                .append("run", ExpectedRevision::Any, std::slice::from_ref(&event))
+                .unwrap();
+            let landed = critiques.read_stream("run", 0, Direction::Forward).unwrap();
+            let marked = clone.of_run(critique, &[]).mark(event);
+            assert_eq!(landed.last().unwrap().meta, marked.meta, "{case}");
+        }
+    }
+
     /// What each read of the run hands back over one store: the log positions of the run with the
     /// knowledge it carries over, with the questions it carries over, of the run alone, and of its
     /// starts and notes; the run's id; and the revision its open hold stands at.

@@ -36,7 +36,7 @@ use common::fixtures::{
     temp_git_project_with_commit, ASKS_THE_AUTHOR, NOTHING, RECORD_EACH_LAUNCH, REMARK,
 };
 use common::git::commit_definitions;
-use common::repo::{stub_path, write_critique_stub};
+use common::repo::{critique_stub_seat, critique_stub_spawns, stub_path, write_critique_stub};
 use rigger::eventstore::Event;
 use rigger::ledger::TYPE_UNIT_STARTED;
 use rigger::review::{critique_hash, critique_unit};
@@ -957,7 +957,7 @@ fn a_record_chosen_by_an_option_is_told_with_the_commands_that_act_on_it() {
     for (extra, is_told) in [(&[][..], false), (flags, true)] {
         let args = [&["critique", SPEC_REL], extra].concat();
         let mut call = LiveCall::start(root, &args, &[("PATH", path.as_str())]);
-        let waiting = call.printed(|out| out.contains(": rigger emit ") && out.ends_with('\n'));
+        let waiting = call.waiting("");
         // The call waits for its author, and is ended from outside.
         drop(call);
         let (_out, refused, ok) = run(root, SPEC_REL, extra);
@@ -1002,6 +1002,61 @@ fn a_new_run_begins_once_one_call_has_held_the_conversation_that_settles_the_tex
     held.extend(nothing.map(|(seat, words)| format!("{seat}: {words}")));
     held.sort();
     assert_eq!(turns, held, "the conversation of the one call:\n{said}");
+    assert_run_proceeds(root, (SPEC_REL, &[]), SPEC_REL, (0, 1));
+}
+
+/// A QUESTION FOR THE AUTHOR (spec 232): given a meeting in which the planner's turn holds a question
+/// open for the author and the skeptic has nothing to add, when the room is quiet, then no seat is
+/// asked again, the call prints the question and waits, and a new run on the spec is refused while it
+/// does; and when the author records a decision at a terminal, then each seat is given it in the session
+/// it has, the text is settled in that call, and a new run begins on it.
+#[test]
+fn a_question_for_the_author_is_no_settled_text_until_the_author_has_decided() {
+    let dir = temp_git_project_with_commit();
+    let root = dir.path();
+    write_project(root, &PERSONAS, SKEPTIC_WORKFLOW);
+    let stub = tempfile::tempdir().unwrap();
+    let path = write_critique_stub(stub.path(), &[NOTHING]);
+    critique_stub_seat(stub.path(), "planner", &[ASKS_THE_AUTHOR, NOTHING]);
+    let args = ["critique", SPEC_REL];
+    let mut call = LiveCall::start(root, &args, &[("PATH", path.as_str())]);
+
+    let waiting = call.waiting("");
+    let (turns, stands) = Standing::read(&waiting, "rigger critique: ", &SEATS);
+    let mut turns: Vec<&str> = turns.lines().collect();
+    turns.sort_unstable();
+    let asks = format!("planner: {ASKS_THE_AUTHOR}");
+    let nothing = |seat: &str| format!("{seat}: {NOTHING}");
+    assert_eq!(turns, [asks.clone(), nothing("skeptic")], "one turn a seat");
+    let closable = Standing::waiting(SPEC_REL, SPEC, &["planner"]);
+    assert_eq!(stands, closable, "{waiting}");
+    assert!(
+        waiting.lines().any(|line| line == format!("  {asks}")),
+        "the question is among what waits for the author:\n{waiting}"
+    );
+    let owing = Standing::owing_closable(SPEC_REL, SPEC, &["planner"]);
+    assert_run_refused(root, (SPEC_REL, &[]), SPEC_REL, &owing, 0);
+
+    let ruling = json!({"id": "answer", "summary": "it is so", "governs": [SPEC_REL]});
+    emit_decision(root, &ruling);
+    let (out, err, ok) = call.ended();
+    assert!(ok, "the call exits 0; stderr:\n{err}");
+    let after = out.strip_prefix(&*waiting);
+    let after = after.expect("the call goes on from what it printed");
+    let (turns, stands) = Standing::read(after, "rigger critique: ", &SEATS);
+    assert_eq!(stands, Standing::settled(), "{after}");
+    let mut turns: Vec<&str> = turns.lines().collect();
+    turns.sort_unstable();
+    assert_eq!(
+        turns,
+        [nothing("planner"), nothing("skeptic")],
+        "each seat is given the decision, and has nothing to add"
+    );
+    assert_eq!(
+        critique_stub_spawns(stub.path()),
+        SEATS.len(),
+        "each in the session it had"
+    );
     assert_run_proceeds(root, (SPEC_REL, &[]), SPEC_REL, (0, 1));
 }
 

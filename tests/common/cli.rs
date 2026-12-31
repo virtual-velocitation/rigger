@@ -738,6 +738,16 @@ impl LiveCall {
         out
     }
 
+    /// What a call of `rigger critique` has printed so far once it waits for its author, which it says
+    /// past `since`, what it had printed when a test last read it: it then gives the command that closes
+    /// the text.
+    pub fn waiting(&mut self, since: &str) -> String {
+        self.printed(|out| {
+            let further = out.strip_prefix(since).unwrap_or_default();
+            further.contains(": rigger emit ") && further.ends_with('\n')
+        })
+    }
+
     /// The call's (stdout, stderr, success) once it has ended by itself. Panics with what it
     /// printed when a minute passes first.
     pub fn ended(mut self) -> (String, String, bool) {
