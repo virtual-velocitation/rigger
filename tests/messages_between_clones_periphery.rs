@@ -1540,6 +1540,15 @@ fn write_a_piece_that_waits(root: &Path, spec: &str) {
     commit_definitions(root);
 }
 
+/// The workflow of the clone at `root` lists `glob` under `list_files`, committed.
+fn lists_files(root: &Path, glob: &str) {
+    let workflow = rigger_file(root, "workflow.yml");
+    let mut text = std::fs::read_to_string(&workflow).unwrap();
+    text.push_str(&format!("list_files: [\"{glob}\"]\n"));
+    std::fs::write(&workflow, text).unwrap();
+    commit_definitions(root);
+}
+
 /// `rigger run <spec>` in `root` by the orchestrator `who`, under `scratch`, to where its piece waits.
 fn drives_to_its_wait(root: &Path, who: &str, spec: &str, scratch: &Path) {
     let (args, envs) = (["run", spec], [(ORCHESTRATOR, who)]);
@@ -1604,11 +1613,7 @@ fn tells_once_of_a_file_named_since(
     names(&[first]);
     write_a_piece_that_waits(engine, "specs/x.md");
     if let Some(glob) = list {
-        let workflow = rigger_file(engine, "workflow.yml");
-        let mut text = std::fs::read_to_string(&workflow).unwrap();
-        text.push_str(&format!("list_files: [\"{glob}\"]\n"));
-        std::fs::write(&workflow, text).unwrap();
-        commit_definitions(engine);
+        lists_files(engine, glob);
         std::fs::write(engine.join("src/apart.rs"), "pub fn work_on() {}\n").unwrap();
         git_ok_with_identity(engine, &["commit", "-q", "-am", "a second file of work_on"]);
     }
@@ -1651,6 +1656,46 @@ fn tells_once_of_a_file_named_since(
     names(&["src/named.rs"]);
     drives();
     assert_eq!(messages_on(shared), sent, "told once");
+    for root in [engine, docs] {
+        assert_eq!(call(root), given(&line), "{root:?}");
+    }
+}
+
+/// A DRIVER GOES BY THE WORKFLOW OF ITS OWN CLONE (spec 314): given two clones whose pieces name one file,
+/// which the engine's workflow lists under `list_files` and the docs' does not, when the engine's driver
+/// meets the docs' run, then nothing is sent; and when the docs' run is taken up again, then one message
+/// is sent that names the file, which each clone is given once and the engine's driver does not repeat.
+#[test]
+fn a_file_one_clone_lists_is_still_told_of_by_the_driver_of_a_clone_that_does_not() {
+    let two = Clones::on_one_record(2, 2);
+    let (engine, docs, shared) = (two.root(0), two.root(1), two.shared.path());
+    write_a_piece_that_waits(engine, "specs/x.md");
+    lists_files(engine, "src/named.rs");
+    write_a_piece_that_waits(docs, "specs/y.md");
+    let scratch = [(); 2].map(|()| tempfile::tempdir().unwrap());
+    let engine_drives = || drives_to_its_wait(engine, "engine", "specs/x.md", scratch[0].path());
+    let docs_drive = || drives_to_its_wait(docs, "docs", "specs/y.md", scratch[1].path());
+
+    docs_drive();
+    engine_drives();
+    assert_eq!(messages_on(shared), [json!(null); 0], "the engine lists it");
+
+    docs_drive();
+    let sent = messages_on(shared);
+    let [notice] = &sent[..] else {
+        panic!("the docs do not list it: {sent:?}");
+    };
+    let mut runs = [(engine, "engine"), (docs, "docs")].map(|(at, who)| (run_of(shared, at), who));
+    runs.sort();
+    let [(one, who), (other, whose)] = runs;
+    let words = format!(
+        "about file:src/named.rs, run:{one}, run:{other} | two live runs meet: the criteria of piece \
+         solo of run {one} ({who}) and of piece solo of run {other} ({whose}) both name src/named.rs"
+    );
+
+    engine_drives();
+    assert_eq!(messages_on(shared), sent, "told once");
+    let line = [two.line(1, "rigger itself", notice["id"].as_str().unwrap(), &words)];
     for root in [engine, docs] {
         assert_eq!(call(root), given(&line), "{root:?}");
     }
