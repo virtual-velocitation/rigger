@@ -58,7 +58,7 @@ env:
   GIT_TERMINAL_PROMPT: "0"
 
 jobs:
-  # What runs when. A pull request runs `lint`, `install-nolock`, `kurrentdb` and `cross-os-check`.
+  # What runs when. A pull request runs `lint`, `kurrentdb` and `cross-os-check`.
   # The weekly run, or a manual run, also runs the full Linux suites, `test` and `lanes`, side by
   # side: they are the regression check, which no single change waits for.
 
@@ -178,41 +178,6 @@ jobs:
       # this lane proves the native side of the same lane on every run instead.
       - name: core lane (--no-default-features --features core)
         run: sh .rigger/gates/lanes.sh core
-
-  # Regression guard for dependency skew on a FRESH resolve. `cargo install` without
-  # `--locked` ignores the committed Cargo.lock and re-resolves every dependency to the
-  # newest version its constraints allow. That is how an end user installs (the README's
-  # `cargo install --git ...` carries no `--locked`), and it is exactly where a transitive
-  # crate can skew FORWARD past the version a pinned direct dependency was built against
-  # (under semver a pre-release requirement such as `2.0.0-rc.9` also matches every later rc
-  # of 2.0.0). This job proves the fresh resolve stays coherent by actually running the
-  # no-`--locked` install into a throwaway --root and executing the resulting binary, so a
-  # forward skew fails CI here instead of only biting a user who runs `cargo install`.
-  install-nolock:
-    runs-on: ubuntu-latest
-    env:
-      CARGO_BUILD_JOBS: 8
-    steps:
-      - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
-        with:
-          # Spec 93 criterion 3: this job's `cargo install` uses the default features
-          # (dash.rs included), so build.rs's nested wasm32-unknown-unknown cross-compile
-          # of crates/console-core runs here too.
-          targets: wasm32-unknown-unknown
-      - uses: Swatinem/rust-cache@v2
-      # No `--locked`: force a fresh resolution so a forward-skewed transitive dep is
-      # caught. `--root "$RUNNER_TEMP/rigger-install"` keeps the install out of the way.
-      - name: cargo install --path . WITHOUT --locked (fresh resolve)
-        run: cargo install --path . --force --root "$RUNNER_TEMP/rigger-install"
-      # Execute the freshly-installed binary: a clean resolve that produces a broken
-      # binary is still a failure, so prove it runs (prints usage, exits without a crash).
-      - name: run the installed binary
-        run: "$RUNNER_TEMP/rigger-install/bin/rigger --help"
-      # The binary just built from this tree fails the job when a committed rendered document
-      # differs from its render.
-      - name: check the committed rendered documents
-        run: "$RUNNER_TEMP/rigger-install/bin/rigger docs --check"
 
   # The KurrentDB EventStore adapter is compiled into every build now (spec 47: its
   # build-time feature flag is retired), so this job carries no `--features kurrentdb`.

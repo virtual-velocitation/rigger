@@ -54,7 +54,7 @@ The loop's discipline, in one breath: take a spec, break it into a dependency gr
 ## Quick start
 
 ```
-cargo install --git https://github.com/virtual-velocitation/rigger
+cargo install --locked --git https://github.com/virtual-velocitation/rigger
 
 cd your-project
 rigger setup --template <dir>  # scaffold config, hooks and skills
@@ -80,8 +80,6 @@ Need a fleet to start from? [agency-agents](https://github.com/msitarzewski/agen
 `rigger init` does config-only setup; `rigger setup` is init plus the hooks, the skills and the `rigger mcp` server for your own session.
 
 By default this uses the local SQLite store, the `symbols` grounder, and the `claude` CLI agent driver, so there is nothing else to stand up: no model to download and no accelerator runtime to install.
-
-`cargo install` needs no `--locked`: the manifest constrains its dependencies tightly enough that a fresh resolution (which `cargo install` does by default, ignoring `Cargo.lock`) always picks compatible versions. A CI job (`install-nolock`) runs `cargo install --path .` without `--locked` and executes the result on every change, so a future dependency skew is caught in CI rather than surfacing as a broken user install.
 
 ## Where this is going
 
