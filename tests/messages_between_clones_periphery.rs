@@ -13,9 +13,10 @@
 //! session as the owner's word (criterion 1), which each other clone is given once, as his own words, and
 //! shown marked as his (criterion 2).
 //! And for spec 225: inside a run, `rigger say` and the `rigger_say` tool post the message of the agent at
-//! work, which says who it is and reaches the clone of its own run too (criterion 1).
+//! work, which says who it is and reaches the clone of its own run too (criterion 1); and a message about a file its
+//! piece names is given to an agent at work beside the orchestrators it is for, each for itself (criterion 2).
 //!
-//! NOT OWNED HERE: what an agent of a run is told by the same hook, command and tool
+//! NOT OWNED HERE: what else an agent of a run is told by the same hook, command and tool
 //! (`tests/telling_periphery.rs`), and how each backend finds a message, which the store crate's contract suite asks of it.
 
 use crate::common;
@@ -23,8 +24,8 @@ use common::cli::{
     clone_at, emit_decision, failure_line, hook_adding, hook_handed, hook_printed, init_event_log,
     message_line, moved_away, pin_identity, read_run_events, refusal_line, refused_to_give,
     rigger_command, rigger_file, run_rigger, run_rigger_envs, run_rigger_envs_ok, run_rigger_ok,
-    say_with, seed_on_the_run, setup_ok, temp_rigger_project, this_host, two_at_once,
-    write_store_conn, ORCHESTRATOR,
+    say_with, seed_on_the_run, session_starts, setup_ok, temp_rigger_project, this_host,
+    two_at_once, write_store_conn, ORCHESTRATOR, SAID_AT_WORK,
 };
 #[cfg(feature = "symbols")]
 use common::cli::{
@@ -783,6 +784,86 @@ fn an_agent_of_a_driven_run_posts_from_its_worktree_to_its_own_runs_clone_too() 
         assert_eq!(watched.lines().collect::<Vec<_>>(), told, "clone {at}");
         assert_eq!(call(two.root(at)), given(told), "clone {at}");
         assert_eq!(call(two.root(at)), json!({}), "clone {at}, again");
+    }
+}
+
+/// AN AGENT AT WORK AND ITS CLONE'S ORCHESTRATOR ARE EACH GIVEN A MESSAGE FOR THEMSELVES (spec 225): given two
+/// clones on one record, each with a run live and a builder of one name at work on a piece that names one file,
+/// when the engine or the engine's builder says something about that file, then all but who said it are given it
+/// once, whichever of them calls a tool first: each clone's orchestrator in its one line, and each builder, the
+/// one of the sender's own clone among them, whole.
+#[test]
+fn an_agent_and_its_clones_orchestrator_are_each_given_a_message_for_themselves() {
+    const BUILDER: &str = "u/implementer#0";
+    let two = Clones::on_one_record(2, 2);
+    let host = this_host();
+    let paths = [0, 1].map(|at| clone_at(two.root(at)).0);
+    let runs = [("r-0", "engine"), ("r-1", "console")];
+    for (at, (run, who)) in runs.into_iter().enumerate() {
+        let records = [
+            ("RunStarted", json!({"run": run, "spec": "specs/x.md"})),
+            (
+                "UnitStarted",
+                json!({"id": "u", "spec_criterion": "it works"}),
+            ),
+            (
+                "BlastRadiusComputed",
+                json!({"id": "u", "precise": ["src/a.rs"], "safe": []}),
+            ),
+        ];
+        two.run_records(at, run, who, &records);
+        let session = format!("s-{at}");
+        session_starts(
+            two.root(at),
+            two.shared.path(),
+            run,
+            BUILDER,
+            &session,
+            None,
+        );
+    }
+    let builders = [0, 1].map(|at| {
+        let (run, who) = runs[at];
+        [
+            ("RIGGER_RUN", run),
+            ("RIGGER_CLONE", &paths[at]),
+            ("RIGGER_HOST", &host),
+            (ORCHESTRATOR, who),
+            (SPAWN_ENV, BUILDER),
+        ]
+    });
+    let engine = [(ORCHESTRATOR, "engine")];
+    // Who is given a message: a clone, and whether its builder or its orchestrator.
+    let all = [(0, false), (0, true), (1, false), (1, true)];
+    let senders = [
+        ("engine", &engine[..], (0, false)),
+        ("implementer of run r-0 on piece u", &builders[0], (0, true)),
+    ];
+    for (from, envs, sender) in senders {
+        for agents_first in [false, true] {
+            let labels = ["file:src/a.rs"];
+            let id = say_with(two.root(0), envs, &[], &labels, "one\nof two lines");
+            let told =
+                |text: &str| two.line(0, from, &id, &format!("about file:src/a.rs | {text}"));
+            let mut order = all;
+            order.sort_by_key(|(_, is_agent)| *is_agent != agents_first);
+            for (at, is_agent) in order {
+                let case = format!(
+                    "{from}, agents first {agents_first}: clone {at}, its agent {is_agent}"
+                );
+                let handed = if is_agent { &builders[at][..] } else { &[] };
+                let expected = match is_agent {
+                    _ if (at, is_agent) == sender => json!({}),
+                    false => given(&[told("one of two lines")]),
+                    true => {
+                        hook_adding(&format!("{SAID_AT_WORK}\n- {}", told("one\nof two lines")))
+                    }
+                };
+                let call = || call_with(two.root(at), handed, json!({}));
+                assert_eq!(call(), expected, "{case}");
+                assert_eq!(call(), json!({}), "{case}, again");
+            }
+        }
     }
 }
 
