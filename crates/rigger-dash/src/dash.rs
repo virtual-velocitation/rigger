@@ -13,16 +13,18 @@
 //! Two hard lines the spec draws, enforced structurally:
 //!   - **No async runtime.** The HTTP layer is hand-rolled and synchronous over
 //!     [`std::net::TcpListener`], loopback only. The default build gains no tokio/axum and
-//!     no new dependency at all. Every request is answered one at a time on the accept
-//!     loop's own thread, with THREE exceptions: `GET /api/console/stream` (spec 94, criterion
-//!     2) is a long-lived `text/event-stream` connection a console tab holds open for as long
-//!     as it is open, `GET /api/console/run/file` (spec 305) and
-//!     `GET /api/console/understanding/file` (spec 306) each make one file of a whole run or of
-//!     the project's understanding, however large, and `GET /liveness` (spec 307) waits for a
-//!     record that may not answer. `handle_conn` hands each to its own plain
-//!     `std::thread` (never an async task - the hard line above is unaffected) and returns
-//!     immediately, so the accept loop keeps answering every other request - including a
-//!     second open stream - without waiting on it.
+//!     no new dependency at all. Each connection's request is read on a plain `std::thread` of
+//!     its own (never an async task - the hard line above is unaffected), so none waits for
+//!     another to send one, and every request is then answered one at a time on the serving
+//!     thread, with THREE exceptions. `GET /liveness` (spec 307) is answered where it was read,
+//!     since it says inside a bound what stands of a record another request may be waiting for.
+//!     `GET /api/console/stream` (spec 94, criterion 2) is a long-lived `text/event-stream`
+//!     connection a console tab holds open for as long as it is open, and
+//!     `GET /api/console/run/file` (spec 305) and `GET /api/console/understanding/file` (spec
+//!     306) each make one file of a whole run or of the project's understanding, however large:
+//!     `handle_conn` hands each of these to its own thread and returns immediately, so the
+//!     serving thread keeps answering every other request - including a second open stream -
+//!     without waiting on it.
 //!   - **No write/control surface.** [`route`] answers only `GET`; every other method,
 //!     on every path, is refused with `405`. The conductor stays the sole mutation
 //!     authority - control goes through the CLI, never the dash.
@@ -31,6 +33,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::io::{self, BufRead, BufReader, Read, Write};
 use std::net::{SocketAddr, TcpListener, TcpStream};
 use std::path::Path;
+use std::sync::mpsc::{channel, Sender};
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant, SystemTime};
 
@@ -4778,7 +4781,7 @@ pub fn announce_run_serving(out: &mut dyn Write, url: &str) -> io::Result<()> {
 }
 
 /// Answer on `stream` with what `make` makes, on a thread of its own, for an answer that takes a while to
-/// make: every other request waits on the accept loop. A failed write is reported.
+/// make: every other request waits on the serving thread. A failed write is reported.
 fn answer_apart(mut stream: TcpStream, make: impl FnOnce() -> Response + Send + 'static) {
     std::thread::spawn(move || {
         if let Err(e) = make().write_to(&mut stream) {
@@ -4870,7 +4873,7 @@ fn report_error(
 /// fresh projection inputs from `provider` on each request (the run advances while the dash
 /// watches) - the singleton-aware entrypoint (spec 50, criterion 1). `cmd_dash` binds the
 /// fixed address itself via [`bind_singleton`] (so the AddrInUse that decides the singleton
-/// short-circuit is seen BEFORE this accept loop), then hands the bound listener here.
+/// short-circuit is seen BEFORE any connection is accepted), then hands the bound listener here.
 ///
 /// The graph is read by need (spec 45, criterion 1): `provider` yields the cheap run-scoped
 /// inputs (events, progress, liveness) every `/api/*` request rides but those another provider
@@ -4883,9 +4886,12 @@ fn report_error(
 /// spec 303), and for the project's understanding as one file (below). So no poll but the state
 /// poll reads a graph, and none reads the whole one.
 ///
-/// One connection at a time, synchronously, but for the console's stream, a run made into one file,
-/// the project's understanding made into one and the dash's liveness, each on a thread of its own: loopback single-operator traffic needs no more
-/// concurrency, and a serial loop keeps the sqlite reads and the whole server free of any
+/// Connections are accepted, and the request of each read, off this thread, each connection on a
+/// thread of its own ([`accept_on`]); this thread then answers one request at a time, synchronously,
+/// but for the console's stream, a run made into one file and the project's understanding made into
+/// one, each on a thread of its own, and the dash's liveness, which waits for neither this thread nor
+/// another connection ([`take_conn`]): loopback single-operator traffic needs no more
+/// concurrency, and answering serially keeps the sqlite reads and the whole server free of any
 /// async runtime. Only the `/api/*` paths and `/liveness` consult a provider; the pages and the
 /// method/not-found guards need no store read, so a page still serves before a run has
 /// created the store. The header of the console's page (`/`, `/index.html` and `/console`) names
@@ -4984,35 +4990,31 @@ where
     let memory_provider = Arc::new(memory_provider);
     let places_provider = Arc::new(places_provider);
     let record = RecordRead::new(record_provider);
-    for stream in listener.incoming() {
-        match stream {
-            Ok(s) => {
-                if let Err(e) = handle_conn(
-                    s,
-                    &provider,
-                    &state_graph_provider,
-                    &merged_provider,
-                    &graph_provider,
-                    &calls_provider,
-                    &instances_provider,
-                    &runs_provider,
-                    &owed_provider,
-                    &run_provider,
-                    &workflow_provider,
-                    &words_provider,
-                    &part_provider,
-                    &memory_provider,
-                    &places_provider,
-                    &record,
-                    configured_max_retries,
-                    &run_branch,
-                    base,
-                    project,
-                ) {
-                    whole_line::on_stderr(|err| report_error(err, "connection", &e));
-                }
-            }
-            Err(e) => whole_line::on_stderr(|err| report_error(err, "accept", &e)),
+    let (requests, taken) = channel();
+    std::thread::spawn(move || accept_on(&listener, &record, &requests));
+    for request in taken {
+        if let Err(e) = handle_conn(
+            request,
+            &provider,
+            &state_graph_provider,
+            &merged_provider,
+            &graph_provider,
+            &calls_provider,
+            &instances_provider,
+            &runs_provider,
+            &owed_provider,
+            &run_provider,
+            &workflow_provider,
+            &words_provider,
+            &part_provider,
+            &memory_provider,
+            &places_provider,
+            configured_max_retries,
+            &run_branch,
+            base,
+            project,
+        ) {
+            whole_line::on_stderr(|err| report_error(err, "connection", &e));
         }
     }
     Ok(())
@@ -5034,89 +5036,26 @@ fn is_loopback_host(value: &str) -> bool {
         .any(|loopback| name.eq_ignore_ascii_case(loopback))
 }
 
-/// Read one request, route it, and write the response. Splits the store read from the
-/// pure [`route`] so a `provider` failure degrades only the `/api/*` paths (to `500`),
-/// never the static page - and of `/api/graph` only a unit seed, the one graph view that
-/// reads the run; every other graph view answers from the graph alone.
-///
-/// The graph is sourced by need (spec 45, criterion 1): every other `/api/*` path reads the
-/// run-scoped inputs from `provider`, and of those only `/api/state` draws the run-seeded graph
-/// through `state_graph_provider`, and asks `merged_provider` whether a done run's work is merged;
-/// a `/api/graph` request opens the whole-graph projection through `graph_provider`, so the state
-/// poll never rides a whole-graph read, and reads `provider` only for a unit seed it re-points. A
-/// request for the console's groups, or for its line about the whole system (`/api/console/system`), opens it too,
-/// and nothing else. A request for the project's understanding as one file opens it once, on a thread
-/// of its own ([`understanding_file`]).
-///
-/// Which STORE the run/graph providers read is chosen HERE from the request's `?instance=<id>`
-/// selector (spec 50, criterion 3): present, they open that registered instance's stores;
-/// absent, the dash's own local project. `/api/instances` is served from the separate
-/// `instances_provider` (the registry landing) and needs no store read at all. `/api/console/runs` is
-/// answered from `runs_provider` alone, `/api/console/owed` from `owed_provider` alone,
-/// `/api/console/run` and the paths under it from `run_provider` alone,
-/// `/api/console/workflow` from `workflow_provider` alone, `/api/console/words` from
-/// `words_provider` alone, `/api/console/part` from `part_provider` alone, `/api/console/memory` and
-/// `/api/console/part/records` from `memory_provider` alone, `/api/console/memory/record` from
-/// `memory_provider` and `places_provider` alone, and `/api/console/groups` from `graph_provider` alone,
-/// before `provider` is consulted: the lists of the dash's own project's runs and of what is owed across
-/// them, one of those runs, that project's workflow, the parts of its code that words name, one part of
-/// its code, its memory, the records of one part, the records of one id, and its code as groups,
-/// whatever instance the request names. So is `/api/console/understanding/file`, from the providers
-/// [`serve_on`] names, and `/liveness`, from `record`, the read of the dash's own project's record.
-///
-/// `run_branch` is called once, for `/api/state`, over the root and the run events the one
-/// `provider` call answered ([`serve_on`]). That route, and any later one acting on the branch,
-/// never resolves the attach again for it and is never handed `""`, which the other arms that
-/// hand a branch hand, to routes that read none.
-#[allow(clippy::too_many_arguments)]
-fn handle_conn<F, S, M, G, R, H, L, O, P, W, D, K, E, A, I, C, B>(
+/// A request whose head was read, to be answered on `stream`.
+struct Request {
     stream: TcpStream,
-    provider: &Arc<F>,
-    state_graph_provider: &S,
-    merged_provider: &M,
-    graph_provider: &Arc<G>,
-    calls_provider: &I,
-    instances_provider: &H,
-    runs_provider: &Arc<L>,
-    owed_provider: &Arc<O>,
-    run_provider: &Arc<P>,
-    workflow_provider: &W,
-    words_provider: &D,
-    part_provider: &K,
-    memory_provider: &Arc<E>,
-    places_provider: &Arc<A>,
-    record: &Arc<RecordRead>,
-    configured_max_retries: u32,
-    run_branch: B,
-    base: &str,
-    project: &str,
-) -> io::Result<()>
-where
-    F: Fn(Option<&str>) -> Result<DashInputs, String> + Send + Sync + 'static,
-    S: Fn(Option<&str>, &[Event]) -> GraphRead,
-    M: Fn(Option<&str>, &[Event], &str) -> bool,
-    G: Fn(Option<&str>, Tests, f64) -> R + Send + Sync + 'static,
-    R: Into<GraphRead>,
-    H: Fn() -> Vec<InstanceView>,
-    L: Fn() -> Result<RunsView, String> + Send + Sync + 'static,
-    O: Fn() -> Result<OwedView, String> + Send + Sync + 'static,
-    P: Fn(&str) -> Result<Option<OpenedRun>, String> + Send + Sync + 'static,
-    W: Fn() -> Result<WorkflowView, String>,
-    D: Fn(&[String]) -> Result<Parts, String>,
-    K: Fn(&str) -> Result<Found, String>,
-    E: Fn() -> Result<Sidecar, String> + Send + Sync + 'static,
-    A: Fn(&[String]) -> Result<Vec<Standing>, String> + Send + Sync + 'static,
-    I: Fn(Option<&str>, &[String], Direction, i64, &str, Tests) -> C,
-    C: Into<CallsRead>,
-    B: Fn(Option<&str>, &[Event]) -> String,
-{
-    // Bound how long a slow or broken client can hold the single serving slot.
+    /// Its method and target, `None` for a request line that names none ([`parse_request_line`]).
+    parsed: Option<(String, String)>,
+    /// The position its `Last-Event-ID` header gives.
+    last_event_id: Option<Position>,
+}
+
+/// Read the head of the request on `stream`, or answer it here and hand back `None` where the head is
+/// longer than [`MAX_REQUEST_HEAD`] or names a `Host` that is not this machine's loopback; `None` too
+/// where the client closed before sending anything.
+fn read_request(stream: TcpStream) -> io::Result<Option<Request>> {
+    // Bound how long a slow or broken client can hold the thread that reads it.
     stream.set_read_timeout(Some(Duration::from_secs(10)))?;
     let mut reader = BufReader::new((&stream).take(MAX_REQUEST_HEAD));
 
     let mut request_line = String::new();
     if reader.read_line(&mut request_line)? == 0 {
-        return Ok(()); // client closed before sending anything
+        return Ok(None); // client closed before sending anything
     }
     // Drain the remaining request headers (bounded) so the client's write completes before
     // we reply; we route on the request line alone (GET has no body) - except for
@@ -5152,19 +5091,148 @@ where
 
     let mut stream = stream;
     if head_overran {
-        return Response::text(431, "request head too large").write_to(&mut stream);
+        Response::text(431, "request head too large").write_to(&mut stream)?;
+        return Ok(None);
     }
     if !host_is_loopback {
-        return Response::text(403, "the dash answers only a loopback Host").write_to(&mut stream);
+        Response::text(403, "the dash answers only a loopback Host").write_to(&mut stream)?;
+        return Ok(None);
     }
-    let parsed = parse_request_line(request_line.trim_end());
+    Ok(Some(Request {
+        stream,
+        parsed: parse_request_line(request_line.trim_end()),
+        last_event_id,
+    }))
+}
+
+/// Take the connection `stream`: read its request, and answer it here where it asks for the dash's
+/// liveness (spec 307), from `record`, or else hand it to `requests`, whose reader answers one at a time.
+/// Each connection is taken on a thread of its own, so the liveness waits for no other connection: not
+/// for one that has sent nothing, nor for a request whose read of the record never ends.
+fn take_conn(
+    stream: TcpStream,
+    record: Arc<RecordRead>,
+    requests: &Sender<Request>,
+) -> io::Result<()> {
+    let Some(mut request) = read_request(stream)? else {
+        return Ok(());
+    };
+    let asked = (request.parsed.as_ref())
+        .map(|(method, target)| (method.as_str(), target.split('?').next().unwrap_or(target)));
+    if asked == Some(("GET", LIVENESS_ROUTE)) {
+        return Response::liveness(record.answer()).write_to(&mut request.stream);
+    }
+    // Refused only once the reader is gone, and the dash with it.
+    let _ = requests.send(request);
+    Ok(())
+}
+
+/// Accept every connection on `listener`, each taken on a thread of its own ([`take_conn`]). One no
+/// thread can be started for is closed and reported, and the next is accepted.
+fn accept_on(listener: &TcpListener, record: &Arc<RecordRead>, requests: &Sender<Request>) {
+    for stream in listener.incoming() {
+        let taken = stream.map_err(|e| ("accept", e)).and_then(|stream| {
+            let (record, requests) = (Arc::clone(record), requests.clone());
+            let take = move || {
+                if let Err(e) = take_conn(stream, record, &requests) {
+                    whole_line::on_stderr(|err| report_error(err, "connection", &e));
+                }
+            };
+            (std::thread::Builder::new().spawn(take)).map_err(|e| ("connection", e))
+        });
+        if let Err((failed, e)) = taken {
+            whole_line::on_stderr(|err| report_error(err, failed, &e));
+        }
+    }
+}
+
+/// Route `request`, whose head [`take_conn`] read, and write the response. Splits the store read from the
+/// pure [`route`] so a `provider` failure degrades only the `/api/*` paths (to `500`),
+/// never the static page - and of `/api/graph` only a unit seed, the one graph view that
+/// reads the run; every other graph view answers from the graph alone.
+///
+/// The graph is sourced by need (spec 45, criterion 1): every other `/api/*` path reads the
+/// run-scoped inputs from `provider`, and of those only `/api/state` draws the run-seeded graph
+/// through `state_graph_provider`, and asks `merged_provider` whether a done run's work is merged;
+/// a `/api/graph` request opens the whole-graph projection through `graph_provider`, so the state
+/// poll never rides a whole-graph read, and reads `provider` only for a unit seed it re-points. A
+/// request for the console's groups, or for its line about the whole system (`/api/console/system`), opens it too,
+/// and nothing else. A request for the project's understanding as one file opens it once, on a thread
+/// of its own ([`understanding_file`]).
+///
+/// Which STORE the run/graph providers read is chosen HERE from the request's `?instance=<id>`
+/// selector (spec 50, criterion 3): present, they open that registered instance's stores;
+/// absent, the dash's own local project. `/api/instances` is served from the separate
+/// `instances_provider` (the registry landing) and needs no store read at all. `/api/console/runs` is
+/// answered from `runs_provider` alone, `/api/console/owed` from `owed_provider` alone,
+/// `/api/console/run` and the paths under it from `run_provider` alone,
+/// `/api/console/workflow` from `workflow_provider` alone, `/api/console/words` from
+/// `words_provider` alone, `/api/console/part` from `part_provider` alone, `/api/console/memory` and
+/// `/api/console/part/records` from `memory_provider` alone, `/api/console/memory/record` from
+/// `memory_provider` and `places_provider` alone, and `/api/console/groups` from `graph_provider` alone,
+/// before `provider` is consulted: the lists of the dash's own project's runs and of what is owed across
+/// them, one of those runs, that project's workflow, the parts of its code that words name, one part of
+/// its code, its memory, the records of one part, the records of one id, and its code as groups,
+/// whatever instance the request names. So is `/api/console/understanding/file`, from the providers
+/// [`serve_on`] names. `/liveness` never comes here: [`take_conn`] answers it.
+///
+/// `run_branch` is called once, for `/api/state`, over the root and the run events the one
+/// `provider` call answered ([`serve_on`]). That route, and any later one acting on the branch,
+/// never resolves the attach again for it and is never handed `""`, which the other arms that
+/// hand a branch hand, to routes that read none.
+#[allow(clippy::too_many_arguments)]
+fn handle_conn<F, S, M, G, R, H, L, O, P, W, D, K, E, A, I, C, B>(
+    request: Request,
+    provider: &Arc<F>,
+    state_graph_provider: &S,
+    merged_provider: &M,
+    graph_provider: &Arc<G>,
+    calls_provider: &I,
+    instances_provider: &H,
+    runs_provider: &Arc<L>,
+    owed_provider: &Arc<O>,
+    run_provider: &Arc<P>,
+    workflow_provider: &W,
+    words_provider: &D,
+    part_provider: &K,
+    memory_provider: &Arc<E>,
+    places_provider: &Arc<A>,
+    configured_max_retries: u32,
+    run_branch: B,
+    base: &str,
+    project: &str,
+) -> io::Result<()>
+where
+    F: Fn(Option<&str>) -> Result<DashInputs, String> + Send + Sync + 'static,
+    S: Fn(Option<&str>, &[Event]) -> GraphRead,
+    M: Fn(Option<&str>, &[Event], &str) -> bool,
+    G: Fn(Option<&str>, Tests, f64) -> R + Send + Sync + 'static,
+    R: Into<GraphRead>,
+    H: Fn() -> Vec<InstanceView>,
+    L: Fn() -> Result<RunsView, String> + Send + Sync + 'static,
+    O: Fn() -> Result<OwedView, String> + Send + Sync + 'static,
+    P: Fn(&str) -> Result<Option<OpenedRun>, String> + Send + Sync + 'static,
+    W: Fn() -> Result<WorkflowView, String>,
+    D: Fn(&[String]) -> Result<Parts, String>,
+    K: Fn(&str) -> Result<Found, String>,
+    E: Fn() -> Result<Sidecar, String> + Send + Sync + 'static,
+    A: Fn(&[String]) -> Result<Vec<Standing>, String> + Send + Sync + 'static,
+    I: Fn(Option<&str>, &[String], Direction, i64, &str, Tests) -> C,
+    C: Into<CallsRead>,
+    B: Fn(Option<&str>, &[Event]) -> String,
+{
+    let Request {
+        mut stream,
+        parsed,
+        last_event_id,
+    } = request;
 
     // THE STREAM (spec 94, criterion 2; d-u94c2-stream-threading): a console tab's
     // `EventSource` holds this connection open for as long as the tab is - potentially the
     // whole life of a run - so it is special-cased HERE, before the request ever reaches
     // `route`, and handed to its OWN thread (no async runtime; see this module's own top
-    // doc comment). Every other path below stays on THIS accept-loop connection, answered
-    // and closed in one round trip exactly as documented there.
+    // doc comment). Every other path below but the two files' is answered on THIS thread, and closed,
+    // before the next request is.
     if let Some((method, target)) = &parsed {
         let path = target.split('?').next().unwrap_or(target);
         if method == "GET" && path == "/api/console/stream" {
@@ -5201,20 +5269,13 @@ where
             return Ok(());
         }
         // A RUN AS ONE FILE (spec 305): read, made and written on a thread of its own, since a long
-        // run takes a while and every other request waits on this loop.
+        // run takes a while and every other request waits on this thread.
         if method == "GET" && path == "/api/console/run/file" {
             let run_provider = Arc::clone(run_provider);
             let (target, project) = (target.clone(), project.to_string());
             answer_apart(stream, move || {
                 run_file(&target, run_provider.as_ref(), &project)
             });
-            return Ok(());
-        }
-        // WHETHER THE DASH IS HEALTHY (spec 307), on a thread of its own likewise, since the record may
-        // never answer.
-        if method == "GET" && path == LIVENESS_ROUTE {
-            let record = Arc::clone(record);
-            answer_apart(stream, move || Response::liveness(record.answer()));
             return Ok(());
         }
         // THE PROJECT'S UNDERSTANDING AS ONE FILE (spec 306), on a thread of its own likewise.
@@ -5254,7 +5315,7 @@ where
     let places_provider = places_provider.as_ref();
     // The graph a whole-graph read drew, freed once the answer is written and its connection
     // closed, so the answer never waits on the freeing. It is freed here, before the next
-    // connection is read, not on a thread of its own: a freeing beside the next read contends
+    // request is answered, not on a thread of its own: a freeing beside the next read contends
     // with that read's allocations and slows both, so requests made back to back would each pay
     // several times the freeing.
     let mut drawn = Graph::default();
@@ -5530,7 +5591,7 @@ fn write_retained_window_gone(stream: &mut TcpStream, since: Position, floor: Po
 
 /// Serve ONE `/api/console/stream` connection until the client disconnects (spec 94,
 /// criterion 2: THE STREAM) - runs on its own thread ([`d-u94c2-stream-threading`],
-/// [`handle_conn`]'s own doc), so it never blocks the accept loop.
+/// [`handle_conn`]'s own doc), so it never holds up another request.
 ///
 /// Carries `text/event-stream` frames, re-consulting the SAME per-request `provider` every
 /// other route already reads on a short poll (never a store subscription - a second, parallel
@@ -12507,7 +12568,7 @@ mod tests {
         let server = std::thread::spawn(move || {
             let (conn, _) = listener.accept().unwrap();
             handle_conn(
-                conn,
+                read_request(conn).unwrap().unwrap(),
                 &provider,
                 &no_state_graph,
                 &unmerged,
@@ -12522,7 +12583,6 @@ mod tests {
                 &part_unread,
                 &Arc::new(memory_unread),
                 &Arc::new(places_unread),
-                &RecordRead::new(record_unread),
                 3,
                 |_, _| "rigger-run".to_string(),
                 "origin/main",
@@ -12989,8 +13049,11 @@ mod tests {
         let addr = listener.local_addr().unwrap();
         let server = std::thread::spawn(move || {
             let (conn, _) = listener.accept().unwrap();
+            let Some(request) = read_request(conn).unwrap() else {
+                return; // refused
+            };
             handle_conn(
-                conn,
+                request,
                 &provider,
                 &no_state_graph,
                 &unmerged,
@@ -13005,7 +13068,6 @@ mod tests {
                 &part_unread,
                 &Arc::new(memory_unread),
                 &Arc::new(places_unread),
-                &RecordRead::new(record_unread),
                 3,
                 |_, _| "rigger-run".to_string(),
                 "origin/main",
@@ -13091,7 +13153,7 @@ mod tests {
             let server = std::thread::spawn(move || {
                 let (conn, _) = listener.accept().unwrap();
                 handle_conn(
-                    conn,
+                    read_request(conn).unwrap().unwrap(),
                     &provider,
                     &no_state_graph,
                     &unmerged,
@@ -13106,7 +13168,6 @@ mod tests {
                     &part_unread,
                     &Arc::new(memory_unread),
                     &Arc::new(places_unread),
-                    &RecordRead::new(record_unread),
                     3,
                     |_, _| "rigger-run".to_string(),
                     "origin/main",
@@ -13241,7 +13302,7 @@ mod tests {
             let server = std::thread::spawn(move || {
                 let (conn, _) = listener.accept().unwrap();
                 handle_conn(
-                    conn,
+                    read_request(conn).unwrap().unwrap(),
                     &provider,
                     &no_state_graph,
                     &unmerged,
@@ -13256,7 +13317,6 @@ mod tests {
                     &part_unread,
                     &Arc::new(memory_unread),
                     &Arc::new(places_unread),
-                    &RecordRead::new(record_unread),
                     3,
                     |_, _| "rigger-run".to_string(),
                     "origin/main",
@@ -13377,7 +13437,7 @@ mod tests {
             let server = std::thread::spawn(move || {
                 let (conn, _) = listener.accept().unwrap();
                 handle_conn(
-                    conn,
+                    read_request(conn).unwrap().unwrap(),
                     &provider,
                     &state_graph,
                     &unmerged,
@@ -13392,7 +13452,6 @@ mod tests {
                     &part_unread,
                     &Arc::new(memory_unread),
                     &Arc::new(places_unread),
-                    &RecordRead::new(record_unread),
                     3,
                     |_, _| "rigger-run".to_string(),
                     "origin/main",
@@ -13484,7 +13543,7 @@ mod tests {
             let server = std::thread::spawn(move || {
                 let (conn, _) = listener.accept().unwrap();
                 handle_conn(
-                    conn,
+                    read_request(conn).unwrap().unwrap(),
                     &provider,
                     &no_state_graph,
                     &unmerged,
@@ -13499,7 +13558,6 @@ mod tests {
                     &part_unread,
                     &Arc::new(memory_unread),
                     &Arc::new(places_unread),
-                    &RecordRead::new(record_unread),
                     3,
                     |_, _| "rigger-run".to_string(),
                     "origin/main",
@@ -13585,7 +13643,7 @@ mod tests {
         let server = std::thread::spawn(move || {
             let (conn, _) = listener.accept().unwrap();
             handle_conn(
-                conn,
+                read_request(conn).unwrap().unwrap(),
                 &provider,
                 &no_state_graph,
                 &unmerged,
@@ -13600,7 +13658,6 @@ mod tests {
                 &part_unread,
                 &Arc::new(memory_unread),
                 &Arc::new(places_unread),
-                &RecordRead::new(record_unread),
                 3,
                 |_, _| "rigger-run".to_string(),
                 "origin/main",
@@ -13684,7 +13741,7 @@ mod tests {
             for _ in 0..3 {
                 let (conn, _) = listener.accept().unwrap();
                 handle_conn(
-                    conn,
+                    read_request(conn).unwrap().unwrap(),
                     &provider,
                     &no_state_graph,
                     &unmerged,
@@ -13699,7 +13756,6 @@ mod tests {
                     &part_unread,
                     &Arc::new(memory_unread),
                     &Arc::new(places_unread),
-                    &RecordRead::new(record_unread),
                     3,
                     |_, _| "rigger-run".to_string(),
                     "origin/main",
@@ -13832,7 +13888,7 @@ mod tests {
                 scope.spawn(|| {
                     let (conn, _) = listener.accept().unwrap();
                     handle_conn(
-                        conn,
+                        read_request(conn).unwrap().unwrap(),
                         &provider,
                         &state_graph,
                         &unmerged,
@@ -13847,7 +13903,6 @@ mod tests {
                         &part_unread,
                         &Arc::new(memory_unread),
                         &Arc::new(places_unread),
-                        &RecordRead::new(record_unread),
                         3,
                         |_, _| "rigger-run".to_string(),
                         "origin/main",
@@ -13916,7 +13971,7 @@ mod tests {
             .unwrap();
         let (conn, _) = listener.accept().unwrap();
         handle_conn(
-            conn,
+            read_request(conn).unwrap().unwrap(),
             &provider,
             &state_graph,
             &unmerged,
@@ -13931,7 +13986,6 @@ mod tests {
             &part_unread,
             &Arc::new(memory_unread),
             &Arc::new(places_unread),
-            &RecordRead::new(record_unread),
             3,
             |_, _| "rigger-run".to_string(),
             "origin/main",

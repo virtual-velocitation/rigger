@@ -565,7 +565,7 @@ fn foreign_instance_scratch_root(root: &str) -> String {
 /// (spec 62 criterion 5 round 2 - [`foreign_instance_scratch_root`]); when
 /// [`dash::should_reap_singleton`] says the machine is quiet - no registered instance is live,
 /// at least one has been seen, and no agent liveness marker anywhere is fresh - it exits the
-/// process, terminating the blocked [`dash::serve_on`] accept loop. This RETARGETS spec 39's
+/// process, terminating the [`dash::serve_on`] that serves it. This RETARGETS spec 39's
 /// per-run liveness watch at the machine-level singleton: the dash serves every registered
 /// instance and outlives any single run, so it SURVIVES one project's run ending while
 /// another's is still live (that instance keeps `read_live` non-empty), SURVIVES a live agent on
@@ -747,7 +747,9 @@ fn dash_read_memory(
 /// Whether the project's log at `events_db` under `identity` can be read (spec 307): it is opened as
 /// every read of it opens it, and the head and the first event of the run stream are read and no more,
 /// so a long log answers as soon as a short one, and a server is connected to at once
-/// ([`connected_at_once`]). An absent log can be, and no file is created ([`with_project_store`]).
+/// ([`connected_at_once`]). So a log damaged past its first event, or in an index this does not read,
+/// can still be said to be readable. An absent log can be, and no file is created
+/// ([`with_project_store`]).
 fn dash_read_record(events_db: &str, identity: &str) -> Res {
     let sel = match store_selection(None, None)? {
         StoreSelection::Server(conn) => StoreSelection::Server(connected_at_once(&conn)),

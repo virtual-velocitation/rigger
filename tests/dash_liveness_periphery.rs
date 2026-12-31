@@ -108,6 +108,29 @@ fn liveness_says_whether_the_dash_can_read_its_own_record() {
     }
 }
 
+/// The liveness is refused to a request whose `Host` is not this machine's loopback, as every address is.
+#[test]
+fn liveness_is_refused_to_another_host() {
+    let project = temp_rigger_project();
+    let state = tempfile::tempdir().unwrap();
+    let (_dash, served) = dash_over(project.path(), state.path());
+    let mut asking = TcpStream::connect(&served).unwrap();
+    write!(
+        asking,
+        "GET /liveness HTTP/1.1\r\nHost: elsewhere.test\r\n\r\n"
+    )
+    .unwrap();
+    let mut answer = String::new();
+    asking.read_to_string(&mut answer).unwrap();
+    assert_eq!(
+        said(&answer),
+        (
+            "HTTP/1.1 403 Forbidden",
+            "the dash answers only a loopback Host"
+        )
+    );
+}
+
 /// GIVEN a record on a server that answers, WHEN the dash's liveness is asked twice running, THEN it is
 /// healthy both times: what the client of a server does before it first connects is not taken for a
 /// record that did not answer. It needs a container runtime, and is skipped with a notice where there
