@@ -1925,7 +1925,7 @@ pub fn strictly_under(path: &Path, root: &Path) -> Option<PathBuf> {
 /// is not there to canonicalize; `Path`'s own component parser already normalizes away
 /// interior `.` segments). Returns `None` only if NO ancestor at all can be canonicalized,
 /// which does not happen in practice - the filesystem root always resolves.
-fn resolve_lexically(path: &Path) -> Option<PathBuf> {
+pub fn resolve_lexically(path: &Path) -> Option<PathBuf> {
     let mut missing = Vec::new();
     let mut current = path;
     loop {

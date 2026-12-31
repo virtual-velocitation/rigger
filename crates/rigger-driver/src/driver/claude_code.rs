@@ -2262,23 +2262,25 @@ fn write_roots(dir: &str, container: Option<&Path>) -> Result<Vec<String>, Error
 
 /// The permission rules that let the session's file tools write under `root`, an absolute folder.
 /// A rule's absolute path starts `//`, and a path through a link is allowed only when where it
-/// leads is allowed too, a place that need not exist yet.
+/// leads is allowed too, a place that need not exist yet. The host reads the path as a pattern, so
+/// what a pattern gives a meaning is escaped, a backslash twice: the host unescapes a rule once
+/// before it reads the pattern.
 // shortcut: a Windows path matches no rule; spell it `//c/...` when a Windows host needs this.
+// shortcut: a `?` stays a pattern for any one character, since the host refuses it escaped; the
+// write guard still refuses the other folders. Escape it when the host takes it.
 fn write_rules(root: &str) -> Vec<String> {
     let path = Path::new(root);
-    let leads_to = path.ancestors().find_map(|existing| {
-        let resolved = existing.canonicalize().ok()?;
-        let rest = path.strip_prefix(existing).ok()?;
-        Some(
-            resolved
-                .components()
-                .chain(rest.components())
-                .collect::<PathBuf>(),
-        )
-    });
     std::iter::once(path.to_path_buf())
-        .chain(leads_to.filter(|to| to != path))
-        .map(|folder| format!("Edit(/{}/**)", folder.display()))
+        .chain(crate::reap::resolve_lexically(path).filter(|to| to != path))
+        .map(|folder| {
+            let literal = folder
+                .to_string_lossy()
+                .replace('\\', r"\\\\")
+                .replace('[', r"\[")
+                .replace(']', r"\]")
+                .replace('*', r"\*");
+            format!("Edit(/{literal}/**)")
+        })
         .collect()
 }
 
