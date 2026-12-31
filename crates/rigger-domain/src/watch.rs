@@ -263,7 +263,7 @@ impl Signal {
 /// unit id, a spawn id, a stream name, an obligation id, a question id, or a fixed label for a
 /// run-level condition),
 /// a numeric MAGNITUDE driving dedup, where a changed magnitude prints again (a streak or result
-/// count; `0` for a signal with no natural magnitude, and one signal's lines may carry different
+/// count, or a hash of the words a dash says; `0` for a signal with no natural magnitude, and one signal's lines may carry different
 /// magnitudes, as the dead driver's do, so a switch between two lines of different magnitudes
 /// prints), and human DETAIL folded into the line.
 #[derive(Clone, Debug, PartialEq, Eq)]

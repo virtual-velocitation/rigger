@@ -1062,7 +1062,11 @@ bound its own address, that view would scatter across an unpredictable set of ad
 force the observer to hunt for the right one. So `rigger dash` (`crates/rigger-dash/src/dash.rs`) binds a
 **machine-level singleton at a fixed, stable address**: `http://127.0.0.1:7420/`
 (`dash::DEFAULT_PORT`) - a second `rigger dash` recognizes the running singleton and exits
-without binding a second one, never searching upward.
+without binding a second one, never searching upward. Whether a dash is there and well is asked at
+an address of its own, `GET /liveness`: it answers `healthy` where the dash can read its project's
+record, and otherwise 503 with what is wrong in words. A second `rigger dash`, `rigger status` and
+`rigger watch` all ask it through one probe (`dash::dash_answer_on`), which knows a dash by the
+`X-Rigger-Dash` header on its answer, healthy or not, and the last two print those words.
 
 The run driver does NOT bind the fixed singleton: `rigger run` (`start_run_dashboard` ->
 `spawn_run_dashboard`) spawns its OWN per-run dashboard (`rigger dash --port-from 7420`) that
