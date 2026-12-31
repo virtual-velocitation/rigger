@@ -340,6 +340,19 @@ pub const INSIDE_A_SPAWN: &[(&str, &str)] = &[(rigger::driver::SPAWN_ENV, "s-1")
 pub const BESIDE_A_GATE_CHANNEL: &[(&str, &str)] =
     &[(rigger::gate_channel::GATE_SOCKET_ENV, "/nowhere/gate.sock")];
 
+/// What a dash says of a record that did not answer it in time.
+pub const DID_NOT_ANSWER: &str = "the record did not answer within 500 ms";
+
+/// A server's address that takes connections and never answers, and the connection string of a record
+/// there: the client waits for the answer longer than a test runs, on one connection.
+pub fn silent_server() -> (std::net::TcpListener, String) {
+    let silent = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    silent.set_nonblocking(true).unwrap();
+    let port = silent.local_addr().unwrap().port();
+    let conn = format!("kurrentdb://127.0.0.1:{port}/?tls=false&gossipTimeout=600000");
+    (silent, conn)
+}
+
 /// Overwrite `root`'s `.rigger/events.db` with bytes that are not a database.
 pub fn corrupt_the_store(root: &Path) {
     std::fs::write(

@@ -32150,31 +32150,43 @@ impl Askers {
     }
 }
 
-/// Spec 307: GIVEN a dash that serves and cannot read its own project's record, WHEN `rigger status`,
-/// `rigger watch` and a second `rigger dash` ask for it, THEN each finds it serving, and the first two
-/// print what it says is wrong, beside a run that is done included. The askers' own project is another
-/// one, whose record can be read: a command that cannot read its record prints no dashboard line.
+/// Spec 307: GIVEN a dash that serves and whose own project's record cannot be read, or never answers,
+/// WHEN `rigger status`, `rigger watch` and a second `rigger dash` ask for it, THEN each finds it
+/// serving, and the first two print what it says is wrong, beside a run that is done included. The
+/// askers' own project is another one, whose record can be read: a command that cannot read its record
+/// prints no dashboard line.
 #[test]
 fn a_dash_that_cannot_read_its_record_is_found_and_what_it_says_is_printed() {
-    let (broken, asking) = (temp_store_project(), temp_store_project());
-    common::cli::corrupt_the_store(broken.path());
-    seed_run_events(asking.path(), R1_DONE);
-    let port = free_loopback_port();
-    let dash = serving_dash(broken.path(), port);
-    let words = format!(
+    use common::cli::{corrupt_the_store, silent_server, write_store_conn, DID_NOT_ANSWER};
+
+    let (_silent, conn) = silent_server();
+    let unread = format!(
         "the record cannot be read: event store: {}",
         common::fixtures::NOT_A_DATABASE
     );
-    let wanted = Askers::of_serving(port, dash.id(), Some(&words));
-    let mut told = Askers::of(asking.path(), port, dash.id());
-    // A loaded machine may make the dash say once that its record did not answer.
-    for _ in 0..4 {
-        if told == wanted {
-            break;
+    // (what is done to the dash's record, what the dash says is wrong)
+    type Row<'a> = (&'a dyn Fn(&Path), &'a str);
+    let rows: [Row; 2] = [
+        (&corrupt_the_store, &unread),
+        (&|root| write_store_conn(root, &conn), DID_NOT_ANSWER),
+    ];
+    for (done, words) in rows {
+        let (broken, asking) = (temp_store_project(), temp_store_project());
+        done(broken.path());
+        seed_run_events(asking.path(), R1_DONE);
+        let port = free_loopback_port();
+        let dash = serving_dash(broken.path(), port);
+        let wanted = Askers::of_serving(port, dash.id(), Some(words));
+        let mut told = Askers::of(asking.path(), port, dash.id());
+        // A loaded machine may make the dash say once that its record did not answer.
+        for _ in 0..4 {
+            if told == wanted {
+                break;
+            }
+            told = Askers::of(asking.path(), port, dash.id());
         }
-        told = Askers::of(asking.path(), port, dash.id());
+        assert_eq!(told, wanted);
     }
-    assert_eq!(told, wanted);
 }
 
 /// Spec 307: what the askers make of an answer to `GET /liveness` follows its `X-Rigger-Dash` header

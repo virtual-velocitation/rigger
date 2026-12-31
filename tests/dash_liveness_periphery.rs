@@ -5,8 +5,8 @@ use crate::common;
 use crate::console_page::dash_over;
 
 use common::cli::{
-    append_run_events, corrupt_the_store, rigger_file, run_stream_identity, start_run,
-    temp_rigger_project, write_store_conn,
+    append_run_events, corrupt_the_store, rigger_file, run_stream_identity, silent_server,
+    start_run, temp_rigger_project, write_store_conn, DID_NOT_ANSWER,
 };
 use common::fixtures::NOT_A_DATABASE;
 use common::served::{body_of, header_value, http_attempt, http_probe, split_response};
@@ -18,7 +18,6 @@ use std::time::{Duration, Instant};
 
 const HEALTHY: &str = "HTTP/1.1 200 OK";
 const WRONG: &str = "HTTP/1.1 503 Service Unavailable";
-const DID_NOT_ANSWER: &str = "the record did not answer within 500 ms";
 
 /// How often a claim about time is tried before it is taken as broken: a loaded machine may be late
 /// once, a dash that is late by its own doing is late each time.
@@ -202,16 +201,6 @@ fn connections_to(silent: &TcpListener) -> Vec<TcpStream> {
         Err(e) => panic!("{e}"),
     })
     .collect()
-}
-
-/// A server's address that takes connections and never answers, and the connection string of a record
-/// there: the client waits for the answer longer than a test runs, on one connection.
-fn silent_server() -> (TcpListener, String) {
-    let silent = TcpListener::bind("127.0.0.1:0").unwrap();
-    silent.set_nonblocking(true).unwrap();
-    let port = silent.local_addr().unwrap().port();
-    let conn = format!("kurrentdb://127.0.0.1:{port}/?tls=false&gossipTimeout=600000");
-    (silent, conn)
 }
 
 /// Whether the dash has neither answered on `asking` nor closed it.
