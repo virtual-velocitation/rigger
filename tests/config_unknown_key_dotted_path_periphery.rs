@@ -90,7 +90,7 @@
 //! synthetic fixture structs (`src/config_store.rs`) - these two close the same gap every
 //! earlier round's pair did, through the real schema and the compiled binary.
 //!
-//! The FINAL test closes a SIXTH gap the round-5 fix itself opened: `render_path_segments`'s
+//! The next test closes a SIXTH gap the round-5 fix itself opened: `render_path_segments`'s
 //! `escape_keys` mode backslash-escapes TWO characters inside a `Segment::Map`/`Enum` key -
 //! a literal "." (closed above) AND a literal "\" (the escape character itself, needed so
 //! the escaping is unambiguous - without it a key already containing a "\" followed by what
@@ -103,7 +103,8 @@
 //! caught here before a fifth.
 //!
 //! The rows that call `both_list` prove spec 231's half of the refusal: after the path it names
-//! every key the parser accepts at that place, at each kind of place a key can stand.
+//! every key the parser accepts there, for a gate, the document's root, a stage, a list entry and
+//! a key whose own name holds the parser's words.
 
 use crate::common;
 use common::cli::run_rigger;
@@ -178,6 +179,11 @@ fn both_name(surface: Surface, workflow: &str, named: &str) {
     );
 }
 
+/// The backtick-quoted names in `text`, in order.
+fn quoted(text: &str) -> Vec<&str> {
+    text.split('`').skip(1).step_by(2).collect()
+}
+
 /// `rigger validate` and `config_store::load` both refuse the unknown key at `path` in
 /// `workflow`, and the backtick-quoted names after the path are exactly `accepted`.
 fn both_list(workflow: &str, path: &str, accepted: &[&str]) {
@@ -186,8 +192,7 @@ fn both_list(workflow: &str, path: &str, accepted: &[&str]) {
     let (_, listed) = lib_err
         .split_once(&named)
         .unwrap_or_else(|| panic!("the refusal must name {named:?}: {lib_err}"));
-    let listed: Vec<&str> = listed.split('`').skip(1).step_by(2).collect();
-    assert_eq!(listed, accepted, "{lib_err}");
+    assert_eq!(quoted(listed), accepted, "{lib_err}");
 }
 
 const GATE_KEYS: &[&str] = &["run", "kind", "inputs", "requires", "post_merge"];
@@ -397,10 +402,7 @@ rigger::test_cases! {
         both_list(
             "stage: {}\n",
             "stage",
-            &[
-                "name", "defaults", "store", "dash", "build", "gates", "stages", "regenerate",
-                "extractors",
-            ],
+            &quoted(common::fixtures::ROOT_KEYS_LISTED),
         );
 
     rigger_validate_names_every_stage_key:
