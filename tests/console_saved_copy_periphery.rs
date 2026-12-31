@@ -997,14 +997,18 @@ fn what_the_owner_is_handed_is_the_file_the_built_dash_made() {
 
 /// GIVEN a project in a folder whose name holds what a header and a file name cannot, served by the
 /// built dash, WHEN its owner asks to save the project's understanding and accepts, THEN they are
-/// told the size of what that dash made and handed every byte of it, named for that folder.
+/// told the size of what that dash made, compressed as it is and not as large as what it holds, and
+/// handed every byte of it, named for that folder.
 #[test]
 fn what_the_owner_is_handed_of_the_understanding_is_what_the_built_dash_made() {
     let holder = tempfile::tempdir().unwrap();
     let root = holder.path().join("café: 100%");
     std::fs::create_dir(&root).unwrap();
     init_repo(&root);
-    seed_run_events(&root, &[("DecisionMade", r#"{"id":"d","summary":"so"}"#)]);
+    // Words that take a megabyte as written and next to nothing compressed.
+    let words = "so ".repeat(400_000);
+    let decision = json!({"id": "d", "summary": words}).to_string();
+    seed_run_events(&root, &[("DecisionMade", &decision)]);
     run_rigger_ok(&root, &["graph", "build"]);
     let state = tempfile::tempdir().unwrap();
     let (_dash, served) = dash_over(&root, state.path());
@@ -1039,6 +1043,7 @@ fn what_the_owner_is_handed_of_the_understanding_is_what_the_built_dash_made() {
         (&copy["project"], &copy["run"]),
         (&json!("café: 100%"), &json!(null))
     );
+    assert_held_compressed(&file, &words);
 }
 
 /// GIVEN a project whose folder's name holds what a header cannot, WHEN its dash is started below that
