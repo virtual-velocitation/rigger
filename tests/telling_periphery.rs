@@ -794,7 +794,7 @@ stages:
     assert_eq!(told, [adding(&words(root, &["a-1", "d-1"])), json!({})]);
 }
 
-/// A planner, an agent of a review of the plan's piece, and the builder of a piece started for no criterion.
+/// A planner, and the builder of a piece started for no criterion.
 const PLANNER: &str = "plan/planner#0";
 const FREE: &str = "free/implementer#0";
 
@@ -1357,7 +1357,8 @@ fn an_agent_takes_what_it_was_not_handed_by_the_command_or_the_tool_once() {
                     },
                     {"id": "d-1", "ruling": ruling},
                     {
-                        "id": "p-1", "agent": {"run": OURS[0], "spawn": PLANNER},
+                        "id": "p-1",
+                        "agent": {"run": OURS[0], "role": "planner", "spawn": PLANNER},
                         "clone": OURS[1], "host": OURS[2],
                         "at": utc(recorded(&events, "p-1").recorded_at), "decision": decision,
                     },

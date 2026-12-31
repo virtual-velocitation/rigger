@@ -850,11 +850,24 @@ mod tests {
             piece: piece.map(String::from),
         };
         for (spawn, piece) in [(builder, Some("u1")), ("plan/planner#0", None)] {
+            let reads_of_a_run = |reads: Vec<CountedRead>| {
+                let first = reads[0].clone();
+                reads.into_iter().filter(|read| *read == first).count()
+            };
+            let overtaken = std::sync::atomic::AtomicBool::new(false);
             let counted = ReadCountingStore::new(&backend);
-            counted.after_call(3, |inner| records(inner, "b"));
+            counted.after_call(3, |inner| {
+                records(inner, "b");
+                overtaken.store(true, std::sync::atomic::Ordering::SeqCst);
+            });
             let Said::Sent(id) = says(&driver(&counted, "a"), spawn) else {
                 panic!("{spawn}: sent");
             };
+            assert!(
+                overtaken.load(std::sync::atomic::Ordering::SeqCst),
+                "{spawn}"
+            );
+            assert_eq!(reads_of_a_run(counted.reads()), 1, "{spawn}");
             let sent = newest();
             assert_eq!(
                 (sent.id, sent.agent),
