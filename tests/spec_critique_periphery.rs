@@ -2967,6 +2967,14 @@ fn a_reset_during_a_meeting_leaves_what_its_idle_seats_use_after_a_changed_text_
     let hash = edit_spec(root, &changed);
     emit_decision(root, &deciding("answer-1", "the text says so now"));
     call.waiting(&waiting);
+    // The first critic's session ended for the new one's cold read, and its host removes its scratch then.
+    let (unit, spawn) = (
+        critique_unit(SPEC_HASH),
+        turn_spawn_id(SPEC_HASH, "critic", 0),
+    );
+    let ended = spawn_scratch_path(scratch.to_str().unwrap(), &unit, &spawn).unwrap();
+    let reclaimed = wait_until_for(2400, || !ended.exists());
+    assert!(reclaimed, "the ended critic's scratch goes: {ended:?}");
     kept_through("the changed text");
     emit_decision(root, &deciding("answer-2", "it is so"));
     let (_, err, ok) = call.ended();
