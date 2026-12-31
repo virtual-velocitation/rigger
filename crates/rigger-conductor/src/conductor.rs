@@ -4485,7 +4485,7 @@ impl RunCtx<'_> {
         let mut running: HashSet<String> = HashSet::new();
         let mut admitted_any = false;
         let mut first_err = None;
-        let mut answers = AnswerWatch::default();
+        let mut answers = rigger_domain::eventstore::Watch::default();
         let (done_tx, done_rx) = std::sync::mpsc::channel();
         std::thread::scope(|s| loop {
             let mut i = 0;
@@ -4530,7 +4530,8 @@ impl RunCtx<'_> {
                     self.settle_stage(name, r, integrated, terminal, in_flight, &mut first_err);
                     landed
                 }
-                Err(RecvTimeoutError::Timeout) => match answers.moved(self.deps.store) {
+                Err(RecvTimeoutError::Timeout) => match answer_moved(&mut answers, self.deps.store)
+                {
                     Ok(true) => false,
                     Ok(false) => continue,
                     Err(e) => {
@@ -12302,7 +12303,7 @@ mod prompt_context;
 mod review;
 mod speculation;
 mod wait;
-use wait::{stopped_short, turn_over, AnswerWatch, Go, Step, ANSWER_LOOK};
+use wait::{answer_moved, stopped_short, turn_over, Go, Step, ANSWER_LOOK};
 
 #[cfg(test)]
 mod tests;

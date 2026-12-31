@@ -1,5 +1,6 @@
 //! THE LOCK FILE: the one guard every rigger advisory lock is held through - the step lock
-//! `rigger run` holds for its whole life, the graph rebuild lock and a scratch root's claim alike.
+//! `rigger run` holds for its whole life, the lock `rigger critique` holds a spec's meeting by, the graph
+//! rebuild lock and a scratch root's claim alike.
 //!
 //! A lock is the OS advisory lock on a lock file, taken without waiting ([`HeldLock::try_take`]) or,
 //! where every holder has it for a moment only, waited for ([`HeldLock::take`]), and released when its

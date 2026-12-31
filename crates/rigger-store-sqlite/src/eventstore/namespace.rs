@@ -4,8 +4,8 @@
 //! callers see clean stream names**. One backend (a shared SQLite file or a shared
 //! KurrentDB instance) can hold many projects without their streams ever mixing. The one
 //! composition every project store goes through, it is also where the appends of a run, and of a person
-//! at a terminal, are marked with whose they are ([`Namespaced::stamped`],
-//! [`Namespaced::at_a_terminal`]).
+//! at a terminal, and of a critique, are marked with whose they are ([`Namespaced::stamped`],
+//! [`Namespaced::at_a_terminal`], [`Namespaced::of_critiques`]).
 //!
 //! Because it depends only on the interface, it is written once and wraps every
 //! backend - dependency inversion buying the single implementation.
@@ -14,8 +14,10 @@ use super::{
     Appended, Direction, Error, Event, EventBatchSink, EventStore, ExpectedRevision, Filter,
     GroupHead, Position, Revision, Subscription, TypeSelection,
 };
+use rigger_domain::eventstore::record_id_of;
 use rigger_domain::run::stamp::Stamp;
 use rigger_domain::run::META_RUN_ID;
+use rigger_domain::spawn::unit_of;
 
 /// Namespaced wraps an EventStore so all of its data is scoped to one project.
 pub struct Namespaced<'a> {
@@ -23,13 +25,13 @@ pub struct Namespaced<'a> {
     project: String,
     /// Whose the events appended through this store are, `None` where nobody is named.
     stamp: Option<Stamp>,
-    /// How the run live in the clone `stamp` names is read, `None` but at a terminal
-    /// ([`Namespaced::at_a_terminal`]).
-    live_run: Option<ReadLiveRun>,
+    /// How the run of an append whose writer named none is found, `None` where `stamp` says it
+    /// already ([`Namespaced::at_a_terminal`], [`Namespaced::of_critiques`]).
+    find_run: Option<FindRun>,
 }
 
-/// The read of the run live in the clone a stamp names, `None` where none is.
-type ReadLiveRun = fn(&dyn EventStore, &Stamp) -> Result<Option<String>, Error>;
+/// The run some events appended to a store for whom a stamp names are of, `None` where there is none.
+type FindRun = fn(&dyn EventStore, &Stamp, &[Event]) -> Result<Option<String>, Error>;
 
 /// The store a [`Namespaced`] scopes: borrowed for the wrapper's life ([`Namespaced::new`]), or
 /// held by it ([`Namespaced::owning`]).
@@ -71,7 +73,7 @@ impl<'a> Namespaced<'a> {
             inner,
             project: project.to_string(),
             stamp: None,
-            live_run: None,
+            find_run: None,
         }
     }
 
@@ -93,22 +95,38 @@ impl<'a> Namespaced<'a> {
     pub fn at_a_terminal(self, clone: Stamp) -> Self {
         use rigger_domain::run::{read::read_live_run_of, STREAM};
         Namespaced {
-            live_run: Some(|store, clone| read_live_run_of(store, STREAM, clone)),
+            find_run: Some(|store, clone, _| read_live_run_of(store, STREAM, clone)),
             ..self.stamped(Some(clone))
         }
     }
 
-    /// The stamp `events` are marked with: this store's, and at a terminal of the run live now unless
-    /// each of them names its own.
+    /// This store of a project's critiques for the clone `clone` names (specs 215 and 232): every event
+    /// appended through it is marked with `clone` and, where its writer named no run, with the critique
+    /// the spawn id of its append's first event is of ([`unit_of`]), none where that holds no such id: an
+    /// append holds records of one critique. One call holds a spec's meeting on each text its author
+    /// changes it to, and a session started on one answers for the next, so the critique is read from
+    /// each append and never once for the store.
+    pub fn of_critiques(self, clone: Stamp) -> Self {
+        Namespaced {
+            find_run: Some(|_, _, events| {
+                let spawn = events.first().and_then(|event| record_id_of(&event.data));
+                Ok(spawn.and_then(|spawn| unit_of(&spawn).map(str::to_string)))
+            }),
+            ..self.stamped(Some(clone))
+        }
+    }
+
+    /// The stamp `events` are marked with: this store's, and of the run found for them
+    /// ([`Self::find_run`]) unless each of them names its own.
     fn stamp_of(&self, events: &[Event]) -> Result<Option<Stamp>, Error> {
         let named = |event: &Event| event.meta.contains_key(META_RUN_ID);
-        let live = match (&self.stamp, self.live_run) {
-            (Some(clone), Some(live_run)) if !events.iter().all(named) => {
-                live_run(self, clone)?.map(|run| clone.of_run(&run, &[]))
+        let found = match (&self.stamp, self.find_run) {
+            (Some(clone), Some(find_run)) if !events.iter().all(named) => {
+                find_run(self, clone, events)?.map(|run| clone.of_run(&run, &[]))
             }
             _ => None,
         };
-        Ok(live.or_else(|| self.stamp.clone()))
+        Ok(found.or_else(|| self.stamp.clone()))
     }
 
     /// The stream-name prefix that scopes `project`'s streams: the wire form of the namespace,
@@ -537,6 +555,39 @@ mod tests {
         assert_eq!(counting.reads().len(), read_so_far, "the writer said");
         let landed = run.read_stream("run", 0, Direction::Forward).unwrap().pop();
         assert_eq!(landed.unwrap().meta, clone.mark(named).meta);
+    }
+
+    /// WHOSE A CRITIQUE'S RECORDS ARE (specs 215 and 232): one store of a project's critiques, given its
+    /// clone's stamp once, names on each record the critique its spawn is of, whichever texts one call
+    /// holds the meeting on, and none on a record that names no spawn; what a writer said of its run
+    /// stands.
+    #[test]
+    fn a_critiques_store_names_on_each_record_the_critique_its_spawn_is_of() {
+        use crate::test_support::ev;
+        let clone = Stamp::of_clone("/work/a", "host-a", None);
+        let backend = Store::open(":memory:").unwrap();
+        let critiques = Namespaced::new(&backend, "alpha").of_critiques(clone.clone());
+        let turn = |critique: &str| {
+            let data = format!(r#"{{"id":"{critique}/seat:builder#1"}}"#);
+            ev("SpawnResult", &data)
+        };
+        let said = || turn("critique-b").with_meta(META_RUN_ID, "critique-c");
+        // (a record, the critique it is of, none for none)
+        let rows = [
+            ("a turn", turn("critique-a"), "critique-a"),
+            ("a turn on another text", turn("critique-b"), "critique-b"),
+            ("a turn whose writer names its run", said(), "critique-c"),
+            ("a record of no spawn", ev("Any", r#"{"id":"bare"}"#), ""),
+            ("a record with no id", ev("Any", "{}"), ""),
+        ];
+        for (case, event, critique) in rows {
+            critiques
+                .append("run", ExpectedRevision::Any, std::slice::from_ref(&event))
+                .unwrap();
+            let landed = critiques.read_stream("run", 0, Direction::Forward).unwrap();
+            let marked = clone.of_run(critique, &[]).mark(event);
+            assert_eq!(landed.last().unwrap().meta, marked.meta, "{case}");
+        }
     }
 
     /// What each read of the run hands back over one store: the log positions of the run with the
