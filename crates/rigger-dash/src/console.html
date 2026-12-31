@@ -1312,7 +1312,7 @@ __CONSOLE_VIEWS__    <aside class="dock" id="dock" aria-label="What needs you no
   }
 
   // The address changed in the open page. Until the run is loaded only the view is taken from it,
-  // as at the start; boot() then reads the moment.
+  // as at the start; start() then reads the moment.
   function followAddress() {
     var parsed = parseHash();
     if (parsed.view === STATE.view) select(parsed.selection);
