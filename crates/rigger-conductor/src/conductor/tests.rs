@@ -14248,7 +14248,12 @@ fn route_review_tier_with_no_policy_is_the_full_panel_unchanged() {
     // Without a `tiers` policy every unit routes to the full panel and `policy` is
     // false, so nothing is logged - the shipped default is byte-for-byte unchanged.
     let full = full_panel_with_tiers(None);
-    let routing = route_review_tier(&full, &strs(&["a.rs", "b.rs", "c.rs", "d.rs"]), true);
+    let routing = route_review_tier(
+        &full,
+        &strs(&["a.rs", "b.rs", "c.rs", "d.rs"]),
+        |_| true,
+        true,
+    );
     assert_eq!(routing.tier, TIER_FULL);
     assert!(!routing.policy, "no policy configured");
     assert_eq!(routing.panel.lenses, ["lensA", "lensB"]);
@@ -14264,7 +14269,7 @@ fn route_review_tier_routes_a_low_risk_unit_to_the_light_panel() {
         ..Default::default()
     };
     let full = full_panel_with_tiers(depth_tiers(light, 3, &["src/conductor.rs"]));
-    let routing = route_review_tier(&full, &strs(&["leaf.rs"]), false);
+    let routing = route_review_tier(&full, &strs(&["leaf.rs"]), |_| true, false);
     assert_eq!(routing.tier, TIER_LIGHT);
     assert!(routing.policy);
     assert_eq!(routing.panel.lenses, ["lensA"], "the light roster runs");
@@ -14286,7 +14291,7 @@ fn route_review_tier_forces_full_on_a_high_risk_path_hit() {
     };
     let full = full_panel_with_tiers(depth_tiers(light, 3, &["src/conductor.rs"]));
     // One small blast-radius file, but it matches a high-risk path => full panel.
-    let routing = route_review_tier(&full, &strs(&["src/conductor.rs"]), false);
+    let routing = route_review_tier(&full, &strs(&["src/conductor.rs"]), |_| true, false);
     assert_eq!(routing.tier, TIER_FULL);
     assert_eq!(
         routing.panel.adversary, "adversary",
@@ -14304,10 +14309,15 @@ fn route_review_tier_forces_full_over_the_size_threshold() {
     };
     let full = full_panel_with_tiers(depth_tiers(light, 3, &[]));
     // Exactly at the threshold stays LOW risk (threshold is the inclusive max)...
-    let at = route_review_tier(&full, &strs(&["a.rs", "b.rs", "c.rs"]), false);
+    let at = route_review_tier(&full, &strs(&["a.rs", "b.rs", "c.rs"]), |_| true, false);
     assert_eq!(at.tier, TIER_LIGHT, "count == threshold is still low-risk");
     // ...one over the threshold forces the full panel.
-    let over = route_review_tier(&full, &strs(&["a.rs", "b.rs", "c.rs", "d.rs"]), false);
+    let over = route_review_tier(
+        &full,
+        &strs(&["a.rs", "b.rs", "c.rs", "d.rs"]),
+        |_| true,
+        false,
+    );
     assert_eq!(over.tier, TIER_FULL, "count > threshold is high-risk");
 }
 
@@ -14321,7 +14331,7 @@ fn route_review_tier_forces_full_when_the_gates_flapped() {
         ..Default::default()
     };
     let full = full_panel_with_tiers(depth_tiers(light, 3, &["src/conductor.rs"]));
-    let routing = route_review_tier(&full, &strs(&["leaf.rs"]), true);
+    let routing = route_review_tier(&full, &strs(&["leaf.rs"]), |_| true, true);
     assert_eq!(routing.tier, TIER_FULL);
     assert!(routing.flapped);
     assert_eq!(routing.panel.adversary, "adversary");
@@ -14343,7 +14353,7 @@ fn route_review_tier_fails_safe_to_full_on_an_empty_blast_radius() {
     let full = full_panel_with_tiers(depth_tiers(light, 0, &["src/conductor.rs"]));
     // Empty radius, gates did NOT flap (attempt 0): the ONLY thing forcing full here is
     // the empty-radius fail-safe, so this pins that arm specifically.
-    let routing = route_review_tier(&full, &strs(&[]), false);
+    let routing = route_review_tier(&full, &strs(&[]), |_| true, false);
     assert_eq!(
         routing.tier, TIER_FULL,
         "an empty blast radius must fail SAFE to the full panel, never light"
@@ -15295,7 +15305,8 @@ fn speculation_low_risk_later_lane_winner_routes_light_not_falsely_flapped() {
     let repo = temp_git_project_with_commit();
     let repo_path = repo.path().to_str().unwrap().to_string();
     // A small, non-high-risk grounded radius so the unit is LOW risk by size AND path:
-    // one file, under threshold 3, not under the high_risk_paths prefix.
+    // one file the run branch holds, under threshold 3, not under the high_risk_paths prefix.
+    commit_on_the_run_branch(&repo_path, &[("leaf.rs", "fn widget() {}\n")]);
     let gdir = tempfile::tempdir().unwrap();
     std::fs::write(gdir.path().join("leaf.rs"), "fn widget() {}\n").unwrap();
     let grep = crate::grounder::Grep {

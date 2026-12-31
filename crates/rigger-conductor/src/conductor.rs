@@ -5594,8 +5594,8 @@ impl RunCtx<'_> {
             // membership and the size signal read true structural width, so a beyond-cap high-risk
             // file still forces the full panel - and the seed and radius are recorded as a
             // `BlastRadiusComputed` audit (structural grounder only, incl. the empty-radius
-            // fail-safe). With `grep` or `nop`, `.safe` equals the seed, so routing is
-            // unchanged and no audit is emitted.
+            // fail-safe). With `grep` or `nop`, `.safe` is the seed and the files the planner
+            // named for the unit, and no audit is emitted.
             let stamped =
                 self.grounded_blast_radius_stamped(st, (!dir.is_empty()).then(|| Path::new(dir)));
             self.record_blast_radius(st, attempts, &stamped)?;
@@ -6448,7 +6448,7 @@ impl RunCtx<'_> {
         // unit's two-view radius (spec 16 unit 3) supplies the UNCAPPED `.safe` view that routes
         // each lane's review tier. A speculation group is ONE unit reviewed per lane, so the audit
         // event is recorded once for the unit (keyed at attempt 0); with `grep` or `nop`
-        // `.safe` equals the seed and no audit is emitted.
+        // `.safe` is the seed and the files the planner named for the unit, and no audit is emitted.
         let stamped = self.grounded_blast_radius_stamped(st, None);
         self.record_blast_radius(st, 0, &stamped)?;
         self.tell_of_meetings();

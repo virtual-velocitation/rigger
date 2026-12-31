@@ -389,8 +389,9 @@ fn meaningful(piece: &str) -> bool {
 }
 
 /// A term reads as a file path when it has a `/`, starts with `.` (`.gitignore`) or ends in a
-/// known file extension. It grounds only when the tree holds that file.
-fn is_path(term: &str) -> bool {
+/// known file extension. A term of a criterion grounds only when the tree holds that file; the
+/// conductor reads the files a planner names for a unit by the same shape, held or not.
+pub fn is_path(term: &str) -> bool {
     term.contains('/')
         || term.starts_with('.')
         || term

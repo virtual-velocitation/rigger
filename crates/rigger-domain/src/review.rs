@@ -91,8 +91,9 @@ pub struct TierRouting<'a> {
     pub threshold: usize,
     /// The first blast-radius file that matched a `high_risk_paths` entry, if any.
     pub high_risk_hit: Option<String>,
-    /// Whether the grounded blast radius was EMPTY - no grounder configured, or a
-    /// coverage query that grounded to zero files. An absent risk signal is
+    /// Whether the run branch's tree holds NONE of the blast radius: it is EMPTY - no
+    /// grounder configured, or a coverage query that grounded to zero files - or every file
+    /// in it is new. An absent risk signal is
     /// UNASSESSABLE, so it fails SAFE to the FULL panel (never LIGHT): the size and
     /// high-risk-path signals can say nothing about a radius with no files, and a
     /// tiers-without-a-grounder workflow must not silently downgrade every unit to
@@ -111,8 +112,11 @@ pub struct TierRouting<'a> {
 /// unit's effective panel; when it carries no `tiers` depth policy every unit runs it
 /// unchanged (`policy: false`). Otherwise the unit runs the FULL panel if ANY high-risk
 /// signal holds - a blast-radius file matches a high-risk path, the blast-radius file
-/// count EXCEEDS the threshold, the gates flapped, or the blast radius is EMPTY - and the
-/// reduced LIGHT panel only when none of them do. The empty-radius arm is the FAIL-SAFE
+/// count EXCEEDS the threshold, the gates flapped, or the run branch's tree holds none of
+/// the blast radius, which `held` answers file by file - and the
+/// reduced LIGHT panel only when none of them do. Every file counts toward the size and is
+/// matched against the high-risk paths, held or not. A radius of new files alone is routed as
+/// an EMPTY one is. The empty-radius arm is the FAIL-SAFE
 /// default: an absent risk signal (no grounder configured, or a coverage query that
 /// grounds to zero files) is unassessable, so it routes to FULL rather than LIGHT - the
 /// size and high-risk-path signals can prove nothing about a radius with no files, and a
@@ -121,9 +125,9 @@ pub struct TierRouting<'a> {
 /// unit's `.safe` structural blast-radius view (spec 16 unit 3): on the STRUCTURAL
 /// grounder it is the UNCAPPED structural-width superset, so `threshold` is a LIVE gate
 /// over the change's true width and a `threshold >= 8` is NOT inert - any wider change
-/// routes to the full panel; with `grep` or `nop`, `.safe` equals the capped
-/// grounded seed, so the threshold behaves exactly as it did before unit 3 (tune it to
-/// the structural-width distribution - see
+/// routes to the full panel; with `grep` or `nop`, `.safe` is the
+/// grounded seed; under each it also holds the files the planner named for the unit (tune
+/// the threshold to the structural-width distribution - see
 /// [`ReviewDepth::threshold`](crate::config::ReviewDepth::threshold)).
 /// The adjudicator and the full gate suite stay mandatory on every tier
 /// (config validation forces both the light AND the full panel to name an adjudicator; the
@@ -133,8 +137,15 @@ pub struct TierRouting<'a> {
 pub fn route_review_tier<'a>(
     full: &'a crate::config::ReviewPanel,
     blast_radius: &[String],
+    held: impl Fn(&str) -> bool,
     flapped: bool,
 ) -> TierRouting<'a> {
+    // A blast radius the run branch holds nothing of fails SAFE to the full panel: no grounder
+    // (or a zero-grounding coverage query) leaves the size/high-risk-path signals with nothing
+    // to assess, so routing LIGHT here would let a tiers-without-a-grounder workflow
+    // silently downgrade EVERY unit's review - a fail-OPEN in a safety mechanism. Full is
+    // the only defensible default when risk cannot be measured.
+    let empty_radius = !blast_radius.iter().any(|file| held(file));
     let depth = match full.depth() {
         None => {
             return TierRouting {
@@ -143,7 +154,7 @@ pub fn route_review_tier<'a>(
                 blast_radius: blast_radius.len(),
                 threshold: 0,
                 high_risk_hit: None,
-                empty_radius: blast_radius.is_empty(),
+                empty_radius,
                 flapped,
                 policy: false,
             };
@@ -160,12 +171,6 @@ pub fn route_review_tier<'a>(
         })
         .cloned();
     let over_threshold = blast_radius.len() > depth.threshold;
-    // An EMPTY grounded blast radius fails SAFE to the full panel: no grounder (or a
-    // zero-grounding coverage query) leaves the size/high-risk-path signals with nothing
-    // to assess, so routing LIGHT here would let a tiers-without-a-grounder workflow
-    // silently downgrade EVERY unit's review - a fail-OPEN in a safety mechanism. Full is
-    // the only defensible default when risk cannot be measured.
-    let empty_radius = blast_radius.is_empty();
     let full_panel = empty_radius || high_risk_hit.is_some() || over_threshold || flapped;
     let tier = if full_panel { TIER_FULL } else { TIER_LIGHT };
     TierRouting {
