@@ -43,6 +43,11 @@ use crate::spawn::{
 /// ([`crate::run::RunStarted::to_event`]); its absence is what [`is_from_before`] reads.
 pub const META_ACCOUNTS: &str = "accounts";
 
+/// The key of a `reviewed` record's evidence that names the reviewers whose meeting on the piece
+/// settled with no adjudicator called (spec 234), their agent ids in seat order, joined by `, `. No
+/// other review records it.
+pub const EVIDENCE_SETTLED: &str = "settled";
+
 /// The key a `DecisionMade` that is an account carries it under.
 const ACCOUNT_KEY: &str = "account";
 
@@ -406,12 +411,12 @@ pub enum Closing {
     /// Its check-in's, and who checked it.
     Written(RunAccount, Checked),
     /// The reviewed account of its one piece, which serves where the workflow declares no check-in,
-    /// and the agent that approved it.
+    /// and who approved it ([`Checked::By`]).
     OnePiece(PieceAccount, String),
 }
 
 /// Who checked an account, by agent id: whose verdict ended the review of the hand-back it was made
-/// for.
+/// for, or, of a meeting that settled with no verdict (spec 234), its reviewers.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Checked {
     By(String),
@@ -452,9 +457,10 @@ pub fn closing(run: &[Event]) -> Closing {
 
 /// Who checked the account the session `by` told at the first of `since`, the records of its run from
 /// there: the adjudicator, whose verdict on that hand-back is the first record after it that ends the
-/// attempt's review, an approve's `reviewed` or the failure a reject is charged as. An attempt that
-/// failed for anything else was judged by nobody, and one the emit guard refused, which is charged as
-/// a reject is, had asked no adjudicator.
+/// attempt's review, an approve's `reviewed` or the failure a reject is charged as; or, where that
+/// `reviewed` is a meeting's that settled, which called no adjudicator, the reviewers it names
+/// ([`EVIDENCE_SETTLED`]). An attempt that failed for anything else was judged by nobody, and one the
+/// emit guard refused, which is charged as a reject is, had asked no adjudicator.
 fn checked(
     since: &[Event],
     by: &str,
@@ -469,7 +475,8 @@ fn checked(
         };
         match event.type_.as_str() {
             TYPE_UNIT_STATUS if said["status"] == Status::Reviewed.as_str() => {
-                return Checked::By(agent())
+                let settled = said["evidence"][EVIDENCE_SETTLED].as_str();
+                return Checked::By(settled.map_or_else(agent, str::to_string));
             }
             TYPE_UNIT_FAILED if said["cause"] == CAUSE_REJECT && was_judged(since, by) => {
                 return Checked::RefusedBy(agent())

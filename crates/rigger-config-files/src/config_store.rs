@@ -493,6 +493,12 @@ impl Config {
             st.review
                 .validate_steps()
                 .map_err(|m| err(format!("stage {name:?} {m}")))?;
+            if wf.meets_without_a_builder(st) {
+                return Err(err(format!(
+                    "stage {name:?} is reviewed in a meeting and has no builder: the agent that \
+                     built a piece answers its reviewers there"
+                )));
+            }
             for aid in st.agent_ids() {
                 if !self.agents.contains_key(&aid) {
                     return Err(err(format!(

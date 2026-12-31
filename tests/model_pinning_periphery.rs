@@ -108,6 +108,7 @@ fn model_pinning_takes_effect_through_run_canary_and_the_header_round_trips_and_
         steps: None,
         tiers: None,
         later_rounds: Default::default(),
+        meeting: false,
     };
 
     let mut pins = ModelPins::new();

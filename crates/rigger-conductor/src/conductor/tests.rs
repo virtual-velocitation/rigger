@@ -11455,6 +11455,7 @@ fn reviewed_merge_cfg(with_adversary: bool) -> Config {
                 steps: None,
                 tiers: None,
                 later_rounds: Default::default(),
+                meeting: false,
             },
             ..Default::default()
         },
@@ -13720,6 +13721,7 @@ fn remediation_attempts_accumulate_across_resume_and_escalate_at_the_bound() {
         steps: None,
         tiers: None,
         later_rounds: Default::default(),
+        meeting: false,
     };
     cfg.workflow.stages.insert(
         "implement".into(),
@@ -14179,6 +14181,7 @@ fn unit_reviews_itself_within_its_own_lifecycle() {
         steps: None,
         tiers: None,
         later_rounds: Default::default(),
+        meeting: false,
     };
     cfg.workflow.stages.insert(
         "implement".into(),
@@ -14244,6 +14247,7 @@ fn full_panel_with_tiers(tiers: Option<Box<config::ReviewDepth>>) -> config::Rev
         steps: None,
         tiers,
         later_rounds: Default::default(),
+        meeting: false,
     }
 }
 
@@ -14835,6 +14839,7 @@ fn every_spawn_runs_in_a_worktree_never_the_main_repo_checkout() {
         steps: None,
         tiers: None,
         later_rounds: Default::default(),
+        meeting: false,
     };
     cfg.workflow.stages.insert(
         "implement".into(),
@@ -17843,6 +17848,7 @@ fn the_conductor_threads_each_agents_persona_to_the_driver() {
         steps: None,
         tiers: None,
         later_rounds: Default::default(),
+        meeting: false,
     };
     cfg.workflow.stages.insert(
         "implement".into(),
@@ -17996,6 +18002,7 @@ fn operator_instructions_reach_every_spawned_agent_after_every_built_in() {
         steps: None,
         tiers: None,
         later_rounds: Default::default(),
+        meeting: false,
     };
     cfg.workflow.stages.insert(
         "implement".into(),
@@ -18062,6 +18069,7 @@ fn planner_proposed_unit_inherits_the_default_review_panel() {
         steps: None,
         tiers: None,
         later_rounds: Default::default(),
+        meeting: false,
     };
     cfg.workflow.stages.insert(
         "plan".into(),
@@ -18138,6 +18146,7 @@ fn a_producer_stage_skips_the_three_tier_review_and_unblocks_its_dependents() {
                 steps: None,
                 tiers: None,
                 later_rounds: Default::default(),
+                meeting: false,
             },
             ..Default::default()
         },
@@ -18971,6 +18980,7 @@ fn per_unit_panel_cfg(max_retries: Option<u32>) -> Config {
         steps: None,
         tiers: None,
         later_rounds: Default::default(),
+        meeting: false,
     };
     if let Some(bound) = max_retries {
         cfg.workflow.defaults.max_retries = bound;
@@ -28264,6 +28274,7 @@ fn an_always_rejecting_adjudicator_escalates_after_exactly_max_retries_cycles() 
         steps: None,
         tiers: None,
         later_rounds: Default::default(),
+        meeting: false,
     };
     cfg.workflow.stages.insert(
         "implement".into(),
@@ -28418,6 +28429,7 @@ fn an_absent_max_retries_preserves_the_default_bound_of_three() {
         steps: None,
         tiers: None,
         later_rounds: Default::default(),
+        meeting: false,
     };
     // NOTE: defaults.max_retries deliberately left unset (0 -> falls back to 3).
     assert_eq!(
@@ -28474,6 +28486,7 @@ fn a_resumed_unit_gets_exactly_its_granted_extra_attempts_before_re_escalating()
         steps: None,
         tiers: None,
         later_rounds: Default::default(),
+        meeting: false,
     };
     cfg.workflow.defaults.max_retries = 2;
     cfg.workflow.stages.insert(
@@ -28760,6 +28773,7 @@ fn a_model_ladder_implementer_escalates_one_rung_per_remediation_attempt() {
         steps: None,
         tiers: None,
         later_rounds: Default::default(),
+        meeting: false,
     };
     cfg.workflow.defaults.max_retries = CAP;
     cfg.workflow.stages.insert(
@@ -30766,6 +30780,7 @@ fn light_panel_run(light: crate::config::ReviewPanel) -> Stub {
                     high_risk_paths: Vec::new(),
                 })),
                 later_rounds: Default::default(),
+                meeting: false,
             },
             ..Default::default()
         },
@@ -32020,6 +32035,7 @@ fn a_check_in_packet_reads_the_whole_run_from_the_run_base() {
             steps: None,
             tiers: None,
             later_rounds: Default::default(),
+            meeting: false,
         };
         let st = Store::open(":memory:").unwrap();
         st.append(
@@ -33613,6 +33629,7 @@ fn a_resumed_reviewed_unit_whose_exhaustive_gate_fails_records_a_gate_cause() {
                 steps: None,
                 tiers: None,
                 later_rounds: Default::default(),
+                meeting: false,
             },
             ..Default::default()
         },
@@ -37735,6 +37752,7 @@ fn adjudicator_rejection_reasoning_threaded_into_retry_prompt() {
         steps: None,
         tiers: None,
         later_rounds: Default::default(),
+        meeting: false,
     };
     cfg.workflow.stages.insert(
         "implement".into(),

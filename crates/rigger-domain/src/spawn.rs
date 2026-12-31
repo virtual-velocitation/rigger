@@ -353,6 +353,34 @@ pub fn with_retry(base: String, retry: u32) -> String {
     }
 }
 
+/// What precedes the number of the turn in the id of a turn of a piece's meeting.
+const TURN_TAIL: &str = "~turn";
+
+/// The id of the `turn`-th turn, from 1, that `role` is asked for in the meeting on `unit` at
+/// `attempt` (spec 234): a spawn of its own beside whatever else the role ran there, so the builder's
+/// turns stand beside its build. The tail follows the attempt behind the `~` a respawn's does, so every
+/// other reader of the grammar reads the turn as its role's spawn at its attempt and at no retry. Read
+/// back by [`turn_of`].
+///
+/// ```
+/// # use rigger_domain::spawn::{spawn_turn_id, ROLE_IMPLEMENTER};
+/// assert_eq!(spawn_turn_id("u", ROLE_IMPLEMENTER, 1, 2), "u/implementer#1~turn2");
+/// ```
+pub fn spawn_turn_id(unit: &str, role: &str, attempt: u32, turn: u32) -> String {
+    format!("{}{TURN_TAIL}{turn}", spawn_id(unit, role, attempt))
+}
+
+/// The turn of a piece's meeting the spawn `id` is ([`spawn_turn_id`]), `None` for any other spawn.
+///
+/// ```
+/// # use rigger_domain::spawn::turn_of;
+/// assert_eq!(turn_of("u/implementer#1~turn2"), Some(2));
+/// assert_eq!(turn_of("u/implementer#1"), None);
+/// ```
+pub fn turn_of(id: &str) -> Option<u32> {
+    id.rsplit_once(TURN_TAIL)?.1.parse().ok()
+}
+
 /// The deterministic id of a unit's first-green-wins speculation GROUP (spec 13, unit 3):
 /// the single correlation handle that ties a unit's K parallel implementer candidates
 /// together. The winner's `UnitIntegrated` and every cancelled candidate's status carry
