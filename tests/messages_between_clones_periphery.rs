@@ -752,6 +752,61 @@ fn an_agent_posts_to_each_clone_that_listened_its_own_runs_among_them() {
     }
 }
 
+/// AN AGENT OF A DRIVEN RUN (spec 225): given two clones, when the builder `rigger run` launched for the
+/// engine posts from its own worktree, handed what the driver hands it alone, by `rigger say` about the
+/// file its piece names and by its bound server's `rigger_say` about nothing, then the watch and the hook of
+/// the engine's own clone tell both and those of the other clone the second, each from the builder, by its
+/// role, run and piece; and the run lands.
+#[cfg(feature = "symbols")]
+#[test]
+fn an_agent_of_a_driven_run_posts_from_its_worktree_to_its_own_runs_clone_too() {
+    let two = Clones::on_one_record(2, 2);
+    let (engine, shared) = (two.root(0), two.shared.path());
+    write_a_spec_that_names_code(engine, "specs/x.md");
+    let post = json!({
+        "jsonrpc": "2.0", "id": 1, "method": "tools/call",
+        "params": {"name": "rigger_say", "arguments": {"text": "by its server"}},
+    });
+    let bin = common::rigger_bin();
+    let arm = format!(
+        r#"  *"Do the unit."*)
+    pwd -P > "$here/cwd"
+    '{bin}' say --json --about file:src/named.rs 'by the command' > "$here/said" || exit 1
+    printf '%s\n' '{post}' | '{bin}' mcp --spawn "$RIGGER_SPAWN" > "$here/answered" || exit 1
+    echo "pub fn work() {{}}" > work.rs
+    ;;
+"#,
+        bin = bin.display(),
+    );
+    let scratch = tempfile::tempdir().unwrap();
+    let (args, envs) = (["run", "specs/x.md"], [(ORCHESTRATOR, "engine")]);
+    let (out, err, ok, fake) =
+        run_on_arms_beside_with(engine, &args, &envs, scratch.path(), &arm, |_| {});
+    assert!(ok, "the run lands; stderr:\n{err}\nstdout:\n{out}");
+
+    let left = |file: &str| std::fs::read_to_string(fake.path().join("bin").join(file)).unwrap();
+    let worktree = left("cwd");
+    assert_ne!(
+        Path::new(worktree.trim_end()),
+        engine.canonicalize().unwrap()
+    );
+    let said: Value = serde_json::from_str(&left("said")).unwrap();
+    let answered: Value = serde_json::from_str(&left("answered")).unwrap();
+    let ids = [&said["id"], &answered["result"]["structuredContent"]["id"]];
+    let from = format!(
+        "implementer of run {} on piece solo",
+        run_of(shared, engine)
+    );
+    let words = ["about file:src/named.rs | by the command", "by its server"];
+    let lines = [0, 1].map(|at| two.line(0, &from, ids[at].as_str().unwrap(), words[at]));
+    for (at, told) in [(0, &lines[..]), (1, &lines[1..])] {
+        let watched = run_rigger_ok(two.root(at), &["watch", "--once"]);
+        assert_eq!(watched.lines().collect::<Vec<_>>(), told, "clone {at}");
+        assert_eq!(call(two.root(at)), given(told), "clone {at}");
+        assert_eq!(call(two.root(at)), json!({}), "clone {at}, again");
+    }
+}
+
 /// WHAT IS NOT SENT: given two clones with no run on their record, when a gate, a session a run started for
 /// no agent, an agent of no run on the record or one handed none says something, when an agent asks or
 /// answers by a message or reads what was said, when anyone emits a decision carrying `message`, or when
