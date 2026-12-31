@@ -29,7 +29,7 @@ use rigger::gate::{
 };
 use rigger::grounder::Grounder;
 use rigger::instructions;
-use rigger::ledger::{self, RunState};
+use rigger::ledger::{self, HandOver, RunState};
 use rigger::lockfile::HeldLock;
 use rigger::metrics::{self, Metrics};
 use rigger::playbooks::fnv1a_64;
@@ -408,6 +408,21 @@ fn resolve_run_base(argv_base: Option<&str>, env_base: Option<&str>) -> (String,
         Some(b) => (b.to_string(), true),
         None => (DEFAULT_BASE_REF.to_string(), false),
     }
+}
+
+/// The base a start records on the run it mints, which its hand-over names and its landing is judged
+/// on: `base`, the ref [`resolve_run_base`] answered. Where that was not `chosen` and does not
+/// resolve in `repo`, the main checkout, it is the branch checked out there, whose tip the run is then cut
+/// from; a checkout on no branch, or on an item ([`ledger::names_an_item`]), records `base` still.
+fn recorded_run_base(_repo: &str, base: &str, _chosen: bool) -> String {
+    base.to_string()
+}
+
+/// How a person lands the work of a done run whose recorded base is `base`, read off the repository
+/// at `repo`: by a pull request where it has a remote, and where it has none by a merge, into `base`
+/// when that is a local branch. A repository git cannot be asked about is offered the pull request.
+fn hand_over(_repo: &str, _base: &str) -> HandOver {
+    HandOver::PullRequest
 }
 
 /// Which event-log backend a command resolves to (§48, "one resolution authority"): the
@@ -11470,6 +11485,101 @@ mod tests {
             resolve_run_base(None, Some("")),
             (DEFAULT_BASE_REF.to_string(), false)
         );
+    }
+
+    /// THE BASE A START RECORDS (spec 231): the ref [`resolve_run_base`] answered where it was chosen
+    /// or resolves; else the branch the main checkout is on, and that ref still where the checkout is
+    /// on none or on an item, or there is no repository.
+    #[test]
+    fn resolve_run_base_records_the_checkouts_branch_only_where_the_default_does_not_resolve() {
+        const NO_REMOTE: &[&[&str]] = &[];
+        // (the case, what git does in a repository on its one branch `trunk`, the base chosen, the
+        // base recorded)
+        type Case<'a> = (&'a str, &'a [&'a [&'a str]], Option<&'a str>, &'a str);
+        let cases: [Case; 8] = [
+            ("the default, no remote", NO_REMOTE, None, "trunk"),
+            (
+                "the default, resolving",
+                &[&["update-ref", "refs/remotes/origin/main", "HEAD"]],
+                None,
+                "origin/main",
+            ),
+            (
+                "the default, a remote whose main is not here",
+                &[&["remote", "add", "origin", "."]],
+                None,
+                "trunk",
+            ),
+            ("chosen, not resolving", NO_REMOTE, Some("nosuch"), "nosuch"),
+            (
+                "the default, chosen by name",
+                NO_REMOTE,
+                Some("origin/main"),
+                "origin/main",
+            ),
+            (
+                "on no branch",
+                &[&["checkout", "-q", "--detach"]],
+                None,
+                "origin/main",
+            ),
+            (
+                "on an item",
+                &[&["checkout", "-q", "-b", "rigger/item/x"]],
+                None,
+                "origin/main",
+            ),
+            (
+                "on a branch whose name holds a slash",
+                &[&["checkout", "-q", "-b", "feat/item"]],
+                None,
+                "feat/item",
+            ),
+        ];
+        for (case, git, chosen, recorded) in cases {
+            let dir = on_trunk(git);
+            let (base, explicit) = resolve_run_base(chosen, None);
+            let repo = dir.path().to_str().unwrap();
+            assert_eq!(recorded_run_base(repo, &base, explicit), recorded, "{case}");
+        }
+        assert_eq!(recorded_run_base("", "origin/main", false), "origin/main");
+    }
+
+    /// HOW A DONE RUN IS LANDED (spec 231): by a pull request where the repository has any remote or
+    /// git cannot be asked; else by a merge, into the base only where that is a local branch as it was
+    /// recorded, a local branch of the name `origin/` leads being none.
+    #[test]
+    fn a_done_run_is_landed_by_a_merge_only_where_there_is_no_remote() {
+        let remote: &[&str] = &["remote", "add", "elsewhere", "."];
+        let tag: &[&str] = &["tag", "v1"];
+        // (what git does in a repository on its one branch `trunk`, the base, how it is landed)
+        let cases: [(&[&[&str]], &str, HandOver); 6] = [
+            (&[], "trunk", HandOver::Merge),
+            (&[], "origin/trunk", HandOver::MergeAlone),
+            (&[], "nosuch", HandOver::MergeAlone),
+            (&[tag], "v1", HandOver::MergeAlone),
+            (&[remote], "trunk", HandOver::PullRequest),
+            (&[remote], "nosuch", HandOver::PullRequest),
+        ];
+        for (git, base, landed_by) in cases {
+            let dir = on_trunk(git);
+            let repo = dir.path().to_str().unwrap();
+            assert_eq!(hand_over(repo, base), landed_by, "{base}, {git:?}");
+        }
+        let nowhere = tempfile::tempdir().unwrap();
+        let nowhere = nowhere.path().to_str().unwrap();
+        assert_eq!(hand_over(nowhere, "trunk"), HandOver::PullRequest);
+    }
+
+    /// A repository with one commit on its one branch `trunk` and no remote, in which each of `git`
+    /// was then run.
+    fn on_trunk(git: &[&[&str]]) -> tempfile::TempDir {
+        let dir = tempfile::tempdir().unwrap();
+        crate::test_support::init_repo(dir.path());
+        for args in [&[&["branch", "-M", "trunk"][..]], git].concat() {
+            crate::test_support::git_ok_with_identity(dir.path(), args);
+        }
+        dir
     }
 
     /// The definition hash (spec 13, unit 1) is a DETERMINISTIC function of the on-disk

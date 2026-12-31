@@ -49214,7 +49214,12 @@ fn a_run_records_the_gate_it_defers_before_its_unit_starts() {
     assert_eq!(deferred_in_each_record(&events), [json!(["deferred"])]);
     let first = |type_: &str| events.iter().position(|e| e.type_ == type_).unwrap();
     assert!(first(ledger::TYPE_DAG_RECORDED) < first(ledger::TYPE_UNIT_STARTED));
-    let ready = rs.release_ready("rigger-run", "origin/main", || None);
+    let ready = rs.release_ready(
+        "rigger-run",
+        "origin/main",
+        || Some(ledger::HandOver::PullRequest),
+        || None,
+    );
     assert_eq!(ready.map(|ready| ready.integrated_units), Some(1));
 }
 

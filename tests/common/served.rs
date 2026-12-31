@@ -14,6 +14,7 @@ use rigger::dash::{
     self, route, DashInputs, GraphRead, InstanceView, OwedView, Response, RunsView, WorkflowView,
 };
 use rigger::eventstore::{sqlite::Store, Event, EventStore, ExpectedRevision};
+use rigger::ledger::HandOver;
 use rigger::lookup::Parts;
 use rigger::run::opened::OpenedRun;
 use rigger::sidecar::Sidecar;
@@ -43,9 +44,9 @@ pub fn no_state_graph(_: Option<&str>, _: &[Event]) -> GraphRead {
     GraphRead::default()
 }
 
-/// A merged provider for which no run is merged into its base.
-pub fn unmerged(_: Option<&str>, _: &[Event], _: &str) -> bool {
-    false
+/// A landing provider for which no run has landed and a pull request lands each.
+pub fn unmerged(_: Option<&str>, _: &[Event], _: &str) -> Option<HandOver> {
+    Some(HandOver::PullRequest)
 }
 
 /// A whole-graph provider no request but one for a view of the graph may consult.
@@ -378,9 +379,10 @@ fn serving(
     let state_graph_provider = |_instance: Option<&str>, _events: &[Event]| -> GraphRead {
         panic!("the served route draws no run-seeded graph")
     };
-    let landed_provider = |_instance: Option<&str>, _events: &[Event], _base: &str| -> bool {
-        panic!("the served route asks of no run whether it has landed")
-    };
+    let to_land_provider =
+        |_instance: Option<&str>, _events: &[Event], _base: &str| -> Option<HandOver> {
+            panic!("the served route asks of no run how it is landed")
+        };
     let calls_provider = |_instance: Option<&str>,
                           _seeds: &[String],
                           _dir: Direction,
@@ -400,7 +402,7 @@ fn serving(
             listener,
             provider,
             state_graph_provider,
-            landed_provider,
+            to_land_provider,
             graph,
             calls_provider,
             instances_provider,

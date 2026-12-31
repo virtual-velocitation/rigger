@@ -6320,13 +6320,16 @@ mod tests {
         dir
     }
 
-    /// Any remote at all answers yes, one not named `origin` included; a directory git cannot
-    /// be asked about is an error.
+    /// Any remote with a URL answers yes, one not named `origin` included; a name git's
+    /// configuration mentions with no URL is none; a directory git cannot be asked about is an
+    /// error.
     #[test]
     fn has_remote_answers_for_any_remote_and_errs_where_git_cannot_be_asked() {
         let dir = init_repo();
         let repo = dir.path().to_str().unwrap();
         assert!(!has_remote(repo).unwrap(), "no remote");
+        run_git(repo, &["config", "remote.origin.prune", "true"]).unwrap();
+        assert!(!has_remote(repo).unwrap(), "a name with no URL");
         run_git(repo, &["remote", "add", "elsewhere", "."]).unwrap();
         assert!(has_remote(repo).unwrap(), "a remote named elsewhere");
         let absent = dir.path().join("absent");

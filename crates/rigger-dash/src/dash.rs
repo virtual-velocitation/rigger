@@ -1021,26 +1021,26 @@ impl Questions {
 
 /// What the dash says of a run beyond the run's own events: the ready-to-release handoff of a done
 /// run (spec 38, criterion 3), from the run branch and the serving command's fallback
-/// release-target base, what the log of questions says of the run ([`Questions`]), and whether the
-/// run's work has landed, which takes the handoff back (specs 206 and 311).
+/// release-target base, what the log of questions says of the run ([`Questions`]), and how the
+/// run's work is landed, or that it has, which takes the handoff back (specs 206 and 311).
 pub struct Release<'a> {
     pub run_branch: &'a str,
     pub base: &'a str,
     pub questions: Questions,
-    /// Whether the work of the run of these events, on this base, has landed: its landing is on record
-    /// or git shows it merged. Asked only of a done run.
-    pub landed: &'a dyn Fn(&[Event], &str) -> bool,
+    /// How a person lands the work of the run of these events on this base, or `None` once it has
+    /// landed: its landing is on record or git shows it merged. Asked only of a done run.
+    pub to_land: &'a dyn Fn(&[Event], &str) -> Option<ledger::HandOver>,
 }
 
 impl<'a> Release<'a> {
     /// A release over a run read with no log of the questions beside it, which says nothing of
-    /// them, and with no record or repository to find it landed in.
+    /// them, and with no record or repository to find it landed in, so a pull request lands it.
     pub fn unasked(run_branch: &'a str, base: &'a str) -> Release<'a> {
         Release {
             run_branch,
             base,
             questions: Questions::none(),
-            landed: &|_, _| false,
+            to_land: &|_, _| Some(ledger::HandOver::PullRequest),
         }
     }
 }
@@ -1156,7 +1156,7 @@ pub struct StateView {
     /// the run's spec - so the dash and `rigger status` surface the SAME handoff from the SAME
     /// authority ([`ledger::RunState::release_ready`]). Absent (`None`) for a run that is not done, so an
     /// unfinished run surfaces no release-ready signal here either, and for one whose work has
-    /// landed ([`Release::landed`]).
+    /// landed ([`Release::to_land`]).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub release_ready: Option<ledger::ReleaseReady>,
 }
@@ -2139,9 +2139,12 @@ pub fn build_state(
     let effective_base =
         crate::run::current_run_base(events).unwrap_or_else(|| release.base.to_string());
     let Questions { open, waiting, .. } = release.questions;
-    let release_ready = run
-        .release_ready(release.run_branch, &effective_base, open)
-        .filter(|_| !(release.landed)(events, &effective_base));
+    let release_ready = run.release_ready(
+        release.run_branch,
+        &effective_base,
+        || (release.to_land)(events, &effective_base),
+        open,
+    );
     let m = metrics::project(events);
     let step = spawn::step_result(events)?;
     // The live per-agent view, folded from the frontier + this run's progress + the marker
@@ -4925,8 +4928,8 @@ fn report_error(
 /// inputs (events, progress, liveness) every `/api/*` request rides but those another provider
 /// answers alone - including a poll of the state and every console stream poll - what the log of questions says of the run, and the
 /// repository root they were read at, while `state_graph_provider` draws the run-seeded graph
-/// from those events for `/api/state` alone, `landed_provider` says for `/api/state` whether a done
-/// run's work has landed, and `graph_provider` opens the projection and reads
+/// from those events for `/api/state` alone, `to_land_provider` says for `/api/state` how a done
+/// run's work is landed, or that it has, and `graph_provider` opens the projection and reads
 /// the whole graph LAZILY, consulted ONLY on a `/api/graph` request and on one for the console's
 /// groups or its line about the whole system (`/api/console/groups` and `/api/console/system`,
 /// spec 303), and for the project's understanding as one file (below). So no poll but the state
@@ -4985,7 +4988,7 @@ pub fn serve_on<F, S, M, G, R, H, L, O, P, W, D, K, E, A, V, I, C, B>(
     listener: TcpListener,
     provider: F,
     state_graph_provider: S,
-    landed_provider: M,
+    to_land_provider: M,
     graph_provider: G,
     calls_provider: I,
     instances_provider: H,
@@ -5006,7 +5009,7 @@ pub fn serve_on<F, S, M, G, R, H, L, O, P, W, D, K, E, A, V, I, C, B>(
 where
     F: Fn(Option<&str>) -> Result<DashInputs, String> + Send + Sync + 'static,
     S: Fn(Option<&str>, &[Event]) -> GraphRead,
-    M: Fn(Option<&str>, &[Event], &str) -> bool,
+    M: Fn(Option<&str>, &[Event], &str) -> Option<ledger::HandOver>,
     G: Fn(Option<&str>, Tests, f64) -> R + Send + Sync + 'static,
     R: Into<GraphRead>,
     H: Fn() -> Vec<InstanceView>,
@@ -5043,7 +5046,7 @@ where
             request,
             &provider,
             &state_graph_provider,
-            &landed_provider,
+            &to_land_provider,
             &graph_provider,
             &calls_provider,
             &instances_provider,
@@ -5199,7 +5202,7 @@ fn accept_on(listener: &TcpListener, record: &Arc<RecordRead>, requests: &Sender
 ///
 /// The graph is sourced by need (spec 45, criterion 1): every other `/api/*` path reads the
 /// run-scoped inputs from `provider`, and of those only `/api/state` draws the run-seeded graph
-/// through `state_graph_provider`, and asks `landed_provider` whether a done run's work has landed;
+/// through `state_graph_provider`, and asks `to_land_provider` how a done run's work is landed, or whether it has;
 /// a `/api/graph` request opens the whole-graph projection through `graph_provider`, so the state
 /// poll never rides a whole-graph read, and reads `provider` only for a unit seed it re-points. A
 /// request for the console's groups, or for its line about the whole system (`/api/console/system`), opens it too,
@@ -5231,7 +5234,7 @@ fn handle_conn<F, S, M, G, R, H, L, O, P, W, D, K, E, A, I, C, B>(
     request: Request,
     provider: &Arc<F>,
     state_graph_provider: &S,
-    landed_provider: &M,
+    to_land_provider: &M,
     graph_provider: &Arc<G>,
     calls_provider: &I,
     instances_provider: &H,
@@ -5251,7 +5254,7 @@ fn handle_conn<F, S, M, G, R, H, L, O, P, W, D, K, E, A, I, C, B>(
 where
     F: Fn(Option<&str>) -> Result<DashInputs, String> + Send + Sync + 'static,
     S: Fn(Option<&str>, &[Event]) -> GraphRead,
-    M: Fn(Option<&str>, &[Event], &str) -> bool,
+    M: Fn(Option<&str>, &[Event], &str) -> Option<ledger::HandOver>,
     G: Fn(Option<&str>, Tests, f64) -> R + Send + Sync + 'static,
     R: Into<GraphRead>,
     H: Fn() -> Vec<InstanceView>,
@@ -5529,7 +5532,9 @@ where
                                     run_branch: &run_branch,
                                     base,
                                     questions,
-                                    landed: &|events, base| landed_provider(instance, events, base),
+                                    to_land: &|events, base| {
+                                        to_land_provider(instance, events, base)
+                                    },
                                 },
                                 &[],
                                 root.as_deref().unwrap_or_default(),
@@ -10372,7 +10377,7 @@ mod tests {
             let asked = std::cell::RefCell::new(Vec::new());
             let judge = |of: &[Event], base: &str| {
                 asked.borrow_mut().push((of.len(), base.to_string()));
-                landed
+                (!landed).then_some(ledger::HandOver::PullRequest)
             };
             let state = build_state(
                 &events,
@@ -10382,7 +10387,7 @@ mod tests {
                 &HashMap::new(),
                 3,
                 Release {
-                    landed: &judge,
+                    to_land: &judge,
                     ..Release::unasked("rigger-run", "origin/main")
                 },
             )
@@ -10525,9 +10530,9 @@ mod tests {
         GraphRead::default()
     }
 
-    /// A merged provider for which no run is merged into its base.
-    fn unmerged(_: Option<&str>, _: &[Event], _: &str) -> bool {
-        false
+    /// A landing provider for which no run has landed and a pull request lands each.
+    fn unmerged(_: Option<&str>, _: &[Event], _: &str) -> Option<ledger::HandOver> {
+        Some(ledger::HandOver::PullRequest)
     }
 
     /// A runs provider no request but the runs list's may consult.

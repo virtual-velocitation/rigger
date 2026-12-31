@@ -468,7 +468,10 @@ fn status_over(
         run_events,
         &run_branch_at(Some(&root), run_events),
         &release_base,
-        || landings.landed(&root, run_events, &release_base, on_record),
+        || {
+            let landed = landings.landed(&root, run_events, &release_base, on_record);
+            (!landed).then(|| hand_over(&root, &release_base))
+        },
         || rigger::questions::open_about_run(&read, Path::new(&root)),
     );
 
@@ -721,10 +724,10 @@ pub(crate) fn held_line(
 }
 
 /// The ready-to-release handoff lines `rigger status` prints (spec 38, criterion 3): empty
-/// for any run that is NOT done or has a deferred gate still to pass, and for any other whose work
-/// has `landed` (specs 206 and 311), asked only of a run otherwise ready; else the summary naming the
-/// run branch, the release-target
-/// base, the integrated-unit count, the exact PR command, and the open `questions` about the run's
+/// for any run that is NOT done or has a deferred gate still to pass, and for any other that
+/// `to_land` answers `None` for, its work landed (specs 206 and 311), asked only of a run otherwise
+/// ready; else the summary naming the run branch, the release-target
+/// base, the integrated-unit count, the exact commands that land it, and the open `questions` about the run's
 /// spec. Pure over the run's event slice plus the resolved run branch/base, so it is unit-testable
 /// without a store and renders identically wherever it is surfaced - the single authority is
 /// [`ledger::RunState::release_ready`] + [`ledger::ReleaseReady::lines`], never a second
@@ -733,13 +736,12 @@ fn release_ready_lines(
     run_events: &[Event],
     run_branch: &str,
     base: &str,
-    landed: impl FnOnce() -> bool,
+    to_land: impl FnOnce() -> Option<HandOver>,
     questions: impl FnOnce() -> Option<Vec<rigger::questions::Asked>>,
 ) -> Vec<String> {
     ledger::project(run_events)
         .ok()
-        .and_then(|rs| rs.release_ready(run_branch, base, questions))
-        .filter(|_| !landed())
+        .and_then(|rs| rs.release_ready(run_branch, base, to_land, questions))
         .map(|rr| rr.lines())
         .unwrap_or_default()
 }
@@ -1292,6 +1294,11 @@ mod tests {
         );
     }
 
+    /// A run not landed yet, in a repository with a remote.
+    fn unlanded() -> Option<HandOver> {
+        Some(HandOver::PullRequest)
+    }
+
     /// Spec 38, criterion 3 (the ready-to-release handoff): the exact lines the `rigger
     /// status` surface prints are non-empty and name the run branch, the release-target base,
     /// the integrated-unit count, and the PR command ONLY when the run is done; a run that is
@@ -1318,7 +1325,7 @@ mod tests {
                 br#"{"id":"u1","commit":"abc"}"#.to_vec(),
             ),
         ];
-        let lines = release_ready_lines(&done, RUN_BRANCH, DEFAULT_BASE_REF, || false, || None);
+        let lines = release_ready_lines(&done, RUN_BRANCH, DEFAULT_BASE_REF, unlanded, || None);
         assert!(
             !lines.is_empty(),
             "a done run surfaces the release-ready handoff"
@@ -1362,7 +1369,7 @@ mod tests {
             "an unfinished run surfaces no release-ready signal"
         );
         // Nor does a done one whose work has landed.
-        let landed = release_ready_lines(&done, RUN_BRANCH, DEFAULT_BASE_REF, || true, || None);
+        let landed = release_ready_lines(&done, RUN_BRANCH, DEFAULT_BASE_REF, || None, || None);
         assert_eq!(landed, Vec::<String>::new());
     }
 
@@ -1420,7 +1427,7 @@ mod tests {
         // per-run-unique `pr/<run-short-id>` branch (no spec was seeded, so the head degrades
         // to the run-short-id alone).
         let text =
-            release_ready_lines(&events, RUN_BRANCH, &status_base, || false, || None).join("\n");
+            release_ready_lines(&events, RUN_BRANCH, &status_base, unlanded, || None).join("\n");
         assert!(
             text.contains("gh pr create --base release/2.0 --head pr/r1"),
             "the PR command targets the run's persisted base: {text}"

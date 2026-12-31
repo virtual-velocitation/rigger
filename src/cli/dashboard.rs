@@ -289,26 +289,34 @@ pub(crate) fn cmd_dash(args: &[String]) -> Res {
         }
     };
 
-    // Whether a done run's work has landed (specs 206 and 311), judged in the selected instance's own
-    // repository and record, never the dash's; asked only of a run ready to merge.
-    let landed_provider = {
+    // How a done run's work is landed (spec 231), or none once it has (specs 206 and 311), judged in
+    // the selected instance's own repository and record, never the dash's; asked only of a run ready
+    // to merge.
+    let to_land_provider = {
         let (events_db, identity) = (events_db.clone(), identity.clone());
         let registry_dir = registry_dir.clone();
         let root = loc.repo_root();
         let landings = Landings::default();
-        move |instance: Option<&str>, events: &[Event], base: &str| -> bool {
+        move |instance: Option<&str>, events: &[Event], base: &str| -> Option<HandOver> {
             let decisions = decisions_since_the_start(events);
-            match dash_resolve_attach(instance, registry_dir.as_deref()) {
-                DashAttach::Local => landings.landed(&root, events, base, || {
-                    on_record(events, || {
-                        dash_read_decisions(&events_db, &identity, &decisions)
-                    })
-                }),
-                DashAttach::Instance(inst) => landings.landed(&inst.root, events, base, || {
-                    on_record(events, || dash_attach_read(&inst, &decisions))
-                }),
-                DashAttach::Empty => false,
-            }
+            let (root, landed) = match dash_resolve_attach(instance, registry_dir.as_deref()) {
+                DashAttach::Local => {
+                    let landed = landings.landed(&root, events, base, || {
+                        on_record(events, || {
+                            dash_read_decisions(&events_db, &identity, &decisions)
+                        })
+                    });
+                    (root.clone(), landed)
+                }
+                DashAttach::Instance(inst) => {
+                    let landed = landings.landed(&inst.root, events, base, || {
+                        on_record(events, || dash_attach_read(&inst, &decisions))
+                    });
+                    (inst.root, landed)
+                }
+                DashAttach::Empty => return Some(HandOver::PullRequest),
+            };
+            (!landed).then(|| hand_over(&root, base))
         }
     };
 
@@ -489,7 +497,7 @@ pub(crate) fn cmd_dash(args: &[String]) -> Res {
                 listener,
                 provider,
                 state_graph_provider,
-                landed_provider,
+                to_land_provider,
                 graph_provider,
                 calls_provider,
                 instances_provider,

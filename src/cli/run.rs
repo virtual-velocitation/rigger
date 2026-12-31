@@ -1294,11 +1294,13 @@ fn run_cli(
     // THE ITEM (spec 164): in a repository this start drives its spec's item, read here from
     // the spec path alone, so no store opens for it, in the item's own tree under the scratch
     // root, named for the main checkout. A project with no repository has no item. Its anchor is
-    // planned here too, over the base the refusals below judge and a mint records.
+    // planned here too, over the base the refusals below judge. A mint records `recorded_base`,
+    // which is that base but where the default one does not resolve ([`recorded_run_base`]).
     let (base, base_explicit) = resolve_run_base(
         parsed.base.as_deref(),
         std::env::var("RIGGER_BASE").ok().as_deref(),
     );
+    let recorded_base = recorded_run_base(&repo, &base, base_explicit);
     let item = match scratch.as_deref() {
         Some(scratch) => {
             let stem = ledger::spec_stem(parsed.spec.as_deref().unwrap_or(""));
@@ -1516,7 +1518,7 @@ fn run_cli(
         parsed,
         &folding,
         &criteria,
-        &base,
+        &recorded_base,
         &base_tip,
         &tree,
         &RunStartCritique {
@@ -1734,7 +1736,7 @@ fn run_cli(
         runscope::read::read_run(&store, conductor::STREAM),
         &mut stderr_line,
     );
-    let release_base = runscope::current_run_base(&read).unwrap_or(base);
+    let release_base = runscope::current_run_base(&read).unwrap_or(recorded_base);
     let project = loc.repo_root();
     let waiting = rigger::questions::waiting(&read);
     print_run_state(
@@ -1742,6 +1744,7 @@ fn run_cli(
         &waiting,
         deps.run_branch.as_deref(),
         &release_base,
+        || hand_over(&project, &release_base),
         || rigger::questions::open_about_run(&read, Path::new(&project)),
     );
     if let Some(line) = halted_line(&rs) {
@@ -2637,6 +2640,7 @@ fn print_run_state(
     waiting: &std::collections::BTreeMap<String, rigger::questions::Waiting>,
     run_branch: Option<&str>,
     base: &str,
+    to_land: impl FnOnce() -> HandOver,
     questions: impl FnOnce() -> Option<Vec<rigger::questions::Asked>>,
 ) {
     println!("run state:");
@@ -2654,12 +2658,15 @@ fn print_run_state(
         println!("incomplete: not every unit integrated");
     }
     // The ready-to-release handoff (spec 38, criterion 3): on a DONE run, surface the run
-    // branch, the release-target base, the integrated-unit count, the exact PR command
-    // the human runs to open the release PR, and the open `questions` about its spec - the same
+    // branch, the release-target base, the integrated-unit count, the exact commands
+    // the human runs to land it as `to_land` answers, and the open `questions` about its spec - the same
     // one-authority render `rigger status` shows. The loop STOPS here: it surfaces the handoff, it
     // never merges to the base. A run with no repository has no run branch (`None`), so it has
     // nothing to hand over.
-    if let Some(rr) = run_branch.and_then(|branch| rs.release_ready(branch, base, questions)) {
+    let to_land = || Some(to_land());
+    if let Some(rr) =
+        run_branch.and_then(|branch| rs.release_ready(branch, base, to_land, questions))
+    {
         for line in rr.lines() {
             println!("{line}");
         }
