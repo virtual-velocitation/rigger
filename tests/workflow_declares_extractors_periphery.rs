@@ -8,7 +8,9 @@
 
 use crate::common;
 use common::cli::{run_rigger, temp_project, write_scaffold};
-use common::fixtures::{workflow_declaring_extractors, ACCEPTED_EXTRACTORS, EXTRACTOR_REFUSALS};
+use common::fixtures::{
+    workflow_declaring_extractors, ACCEPTED_EXTRACTORS, EXTRACTOR_REFUSALS, ROOT_KEYS_LISTED,
+};
 
 /// A workflow declaring no extractor: its only key is another one.
 const NO_EXTRACTORS_KEY: &str = "gates: {}\n";
@@ -78,13 +80,14 @@ const DECLARATIONS: [&str; 2] = [
 fn with_no_declaration_or_a_failing_one_graph_build_advances_the_bundled_grammars_store() {
     let (_dir, root) = source_repository();
     let bundled = fingerprint(&FactsExtractor, &ProductionGroupings);
+    let unknown_key = format!("parse workflow: nonsense: unknown key{ROOT_KEYS_LISTED}");
     let undeclared = [
         (None, None),
         (Some(NO_EXTRACTORS_KEY.to_string()), None),
         (Some(workflow_declaring_extractors("{}")), None),
         (
             Some("nonsense: 1\n".to_string()),
-            Some("parse workflow: nonsense: unknown key"),
+            Some(unknown_key.as_str()),
         ),
     ];
     let refused = EXTRACTOR_REFUSALS

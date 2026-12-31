@@ -1021,26 +1021,26 @@ impl Questions {
 
 /// What the dash says of a run beyond the run's own events: the ready-to-release handoff of a done
 /// run (spec 38, criterion 3), from the run branch and the serving command's fallback
-/// release-target base, what the log of questions says of the run ([`Questions`]), and whether the
-/// run's work has landed, which takes the handoff back (specs 206 and 311).
+/// release-target base, what the log of questions says of the run ([`Questions`]), and how the
+/// run's work is landed, or that it has, which takes the handoff back (specs 206 and 311).
 pub struct Release<'a> {
     pub run_branch: &'a str,
     pub base: &'a str,
     pub questions: Questions,
-    /// Whether the work of the run of these events, on this base, has landed: its landing is on record
-    /// or git shows it merged. Asked only of a done run.
-    pub landed: &'a dyn Fn(&[Event], &str) -> bool,
+    /// How a person lands the work of the run of these events on this base, or `None` once it has
+    /// landed: its landing is on record or git shows it merged. Asked only of a done run.
+    pub to_land: &'a dyn Fn(&[Event], &str) -> Option<ledger::HandOver>,
 }
 
 impl<'a> Release<'a> {
     /// A release over a run read with no log of the questions beside it, which says nothing of
-    /// them, and with no record or repository to find it landed in.
+    /// them, and with no record or repository to find it landed in, so a pull request lands it.
     pub fn unasked(run_branch: &'a str, base: &'a str) -> Release<'a> {
         Release {
             run_branch,
             base,
             questions: Questions::none(),
-            landed: &|_, _| false,
+            to_land: &|_, _| Some(ledger::HandOver::PullRequest),
         }
     }
 }
@@ -1152,11 +1152,11 @@ pub struct StateView {
     pub tree: Vec<TreeNode>,
     /// The ready-to-release handoff (spec 38, criterion 3): present ONLY when the run is done
     /// (every unit integrated, every deferred gate passed), naming the run branch, the
-    /// release-target base, the integrated-unit count, the PR command, and the open questions about
+    /// release-target base, the integrated-unit count, the commands that land it, and the open questions about
     /// the run's spec - so the dash and `rigger status` surface the SAME handoff from the SAME
     /// authority ([`ledger::RunState::release_ready`]). Absent (`None`) for a run that is not done, so an
     /// unfinished run surfaces no release-ready signal here either, and for one whose work has
-    /// landed ([`Release::landed`]).
+    /// landed ([`Release::to_land`]).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub release_ready: Option<ledger::ReleaseReady>,
 }
@@ -2139,9 +2139,12 @@ pub fn build_state(
     let effective_base =
         crate::run::current_run_base(events).unwrap_or_else(|| release.base.to_string());
     let Questions { open, waiting, .. } = release.questions;
-    let release_ready = run
-        .release_ready(release.run_branch, &effective_base, open)
-        .filter(|_| !(release.landed)(events, &effective_base));
+    let release_ready = run.release_ready(
+        release.run_branch,
+        &effective_base,
+        || (release.to_land)(events, &effective_base),
+        open,
+    );
     let m = metrics::project(events);
     let step = spawn::step_result(events)?;
     // The live per-agent view, folded from the frontier + this run's progress + the marker
@@ -3578,22 +3581,30 @@ fn is_console_event(e: &Event) -> bool {
 /// additive fourth - the wall-clock second `console::scrub_track`'s hour ticks need, since a
 /// core-built `Event` has no clock of its own and reads its time off exactly this wire field),
 /// and, each on a record that says it, `spawn`, its [`spawn::META_SPAWN`] stamp, which tells the page's
-/// fold the piece a claim holds (spec 202), and `run`, `clone` and `host`, whose the record is, which
-/// tell it another run's claim from this run's (spec 215).
+/// fold the piece a claim holds (spec 202), `run`, `clone` and `host`, whose the record is, which
+/// tell it another run's claim from this run's (spec 215), and `actor`, the agent named on it, by
+/// which it says who asked a question (spec 231).
 /// `data` is the event's own JSON body embedded whole (parsed once here, never re-derived into
 /// a truncated summary like [`event_view`]'s `EventView`) so the served page hands this value
 /// straight to `fold_reset`/`fold_push` with zero reshaping, but for the spec of a run's start,
-/// which the page's header writes: it is told with no path on this machine ([`spec_by_name`]), by its
+/// which the page's header writes, and the one a question is about, which the page's fold holds
+/// against it (spec 231): each is told with no path on this machine ([`spec_by_name`]), by its
 /// place in the project's folder at `root`, "" where that is not known (spec 308). A malformed body (never produced
 /// by this codebase's own writers, but never trusted blindly either) degrades to `null`
 /// rather than failing the whole feed.
 fn console_event_wire(e: &Event, root: &str) -> serde_json::Value {
     let mut data: serde_json::Value =
         serde_json::from_slice(&e.data).unwrap_or(serde_json::Value::Null);
-    if e.type_ == run::TYPE_RUN_STARTED {
-        if let Some(serde_json::Value::String(spec)) = data.get_mut("spec") {
-            *spec = spec_by_name(spec, root, "");
-        }
+    let spec = match e.type_.as_str() {
+        run::TYPE_RUN_STARTED => data.get_mut("spec"),
+        crate::contextgraph::TYPE_DECISION_MADE => data.pointer_mut("/question/spec"),
+        _ => None,
+    };
+    // shortcut: a spec outside the project reads on the page as any other of its file name outside it
+    // and as one of that name at the project's top; send what tells them apart if runs of specs
+    // outside their project become usual.
+    if let Some(serde_json::Value::String(spec)) = spec {
+        *spec = spec_by_name(spec, root, "");
     }
     let mut wire = serde_json::json!({
         "type": e.type_,
@@ -3606,6 +3617,7 @@ fn console_event_wire(e: &Event, root: &str) -> serde_json::Value {
         ("run", run::META_RUN_ID),
         ("clone", run::stamp::META_CLONE),
         ("host", run::stamp::META_HOST),
+        ("actor", crate::contextgraph::META_ACTOR),
     ] {
         if let Some(said) = e.meta.get(stamp) {
             wire[key] = serde_json::json!(said);
@@ -3908,7 +3920,7 @@ fn by_name(said: &str, path: &str, project: &str) -> String {
 
 /// The spec a run was started from, recorded as `spec`, with no path on this machine: one named by its
 /// whole path is told by its place in the project's folder at `path`
-/// ([`normalize_spec_path`](rigger_domain::review::normalize_spec_path)), under that folder's name
+/// ([`normalize_spec_path`](rigger_domain::spec_path::normalize_spec_path)), under that folder's name
 /// `project` or, where that is "", alone, or, outside it or where `path` is "", not known, by its
 /// file's name alone.
 fn spec_by_name(spec: &str, path: &str, project: &str) -> String {
@@ -3917,7 +3929,7 @@ fn spec_by_name(spec: &str, path: &str, project: &str) -> String {
         return spec.to_string();
     }
     let within = (!path.is_empty())
-        .then(|| rigger_domain::review::normalize_spec_path(Path::new(path), spec))
+        .then(|| rigger_domain::spec_path::normalize_spec_path(Path::new(path), spec))
         .flatten();
     match within {
         Some(within) if project.is_empty() => within,
@@ -4919,8 +4931,8 @@ fn report_error(
 /// inputs (events, progress, liveness) every `/api/*` request rides but those another provider
 /// answers alone - including a poll of the state and every console stream poll - what the log of questions says of the run, and the
 /// repository root they were read at, while `state_graph_provider` draws the run-seeded graph
-/// from those events for `/api/state` alone, `landed_provider` says for `/api/state` whether a done
-/// run's work has landed, and `graph_provider` opens the projection and reads
+/// from those events for `/api/state` alone, `to_land_provider` says for `/api/state` how a done
+/// run's work is landed, or that it has, and `graph_provider` opens the projection and reads
 /// the whole graph LAZILY, consulted ONLY on a `/api/graph` request and on one for the console's
 /// groups or its line about the whole system (`/api/console/groups` and `/api/console/system`,
 /// spec 303), and for the project's understanding as one file (below). So no poll but the state
@@ -4979,7 +4991,7 @@ pub fn serve_on<F, S, M, G, R, H, L, O, P, W, D, K, E, A, V, I, C, B>(
     listener: TcpListener,
     provider: F,
     state_graph_provider: S,
-    landed_provider: M,
+    to_land_provider: M,
     graph_provider: G,
     calls_provider: I,
     instances_provider: H,
@@ -5000,7 +5012,7 @@ pub fn serve_on<F, S, M, G, R, H, L, O, P, W, D, K, E, A, V, I, C, B>(
 where
     F: Fn(Option<&str>) -> Result<DashInputs, String> + Send + Sync + 'static,
     S: Fn(Option<&str>, &[Event]) -> GraphRead,
-    M: Fn(Option<&str>, &[Event], &str) -> bool,
+    M: Fn(Option<&str>, &[Event], &str) -> Option<ledger::HandOver>,
     G: Fn(Option<&str>, Tests, f64) -> R + Send + Sync + 'static,
     R: Into<GraphRead>,
     H: Fn() -> Vec<InstanceView>,
@@ -5037,7 +5049,7 @@ where
             request,
             &provider,
             &state_graph_provider,
-            &landed_provider,
+            &to_land_provider,
             &graph_provider,
             &calls_provider,
             &instances_provider,
@@ -5193,7 +5205,7 @@ fn accept_on(listener: &TcpListener, record: &Arc<RecordRead>, requests: &Sender
 ///
 /// The graph is sourced by need (spec 45, criterion 1): every other `/api/*` path reads the
 /// run-scoped inputs from `provider`, and of those only `/api/state` draws the run-seeded graph
-/// through `state_graph_provider`, and asks `landed_provider` whether a done run's work has landed;
+/// through `state_graph_provider`, and asks `to_land_provider` how a done run's work is landed, or whether it has;
 /// a `/api/graph` request opens the whole-graph projection through `graph_provider`, so the state
 /// poll never rides a whole-graph read, and reads `provider` only for a unit seed it re-points. A
 /// request for the console's groups, or for its line about the whole system (`/api/console/system`), opens it too,
@@ -5225,7 +5237,7 @@ fn handle_conn<F, S, M, G, R, H, L, O, P, W, D, K, E, A, I, C, B>(
     request: Request,
     provider: &Arc<F>,
     state_graph_provider: &S,
-    landed_provider: &M,
+    to_land_provider: &M,
     graph_provider: &Arc<G>,
     calls_provider: &I,
     instances_provider: &H,
@@ -5245,7 +5257,7 @@ fn handle_conn<F, S, M, G, R, H, L, O, P, W, D, K, E, A, I, C, B>(
 where
     F: Fn(Option<&str>) -> Result<DashInputs, String> + Send + Sync + 'static,
     S: Fn(Option<&str>, &[Event]) -> GraphRead,
-    M: Fn(Option<&str>, &[Event], &str) -> bool,
+    M: Fn(Option<&str>, &[Event], &str) -> Option<ledger::HandOver>,
     G: Fn(Option<&str>, Tests, f64) -> R + Send + Sync + 'static,
     R: Into<GraphRead>,
     H: Fn() -> Vec<InstanceView>,
@@ -5523,7 +5535,9 @@ where
                                     run_branch: &run_branch,
                                     base,
                                     questions,
-                                    landed: &|events, base| landed_provider(instance, events, base),
+                                    to_land: &|events, base| {
+                                        to_land_provider(instance, events, base)
+                                    },
                                 },
                                 &[],
                                 root.as_deref().unwrap_or_default(),
@@ -6816,29 +6830,69 @@ mod tests {
 
     /// `console_event_wire` carries whose a record is (spec 215): its run, its clone and its host, each
     /// a record names, which console-core's `WireEvent` restores so the page's fold tells another run's
-    /// question, answer or claim from the run's own, and none a record does not.
+    /// question, answer or claim from the run's own, and the actor stamped on it, by which the page names
+    /// who asked as `rigger status` does (spec 231). None a record does not name is sent.
     #[test]
-    fn console_event_wire_carries_the_run_the_clone_and_the_host_a_record_names() {
+    fn console_event_wire_carries_the_run_the_clone_the_host_and_the_actor_a_record_names() {
         let decided = || ev(crate::contextgraph::TYPE_DECISION_MADE, r#"{"id":"c-1"}"#);
         let of_a_run = crate::test_support::stamped(decided(), ["r1", "/work/a", "host", "engine"]);
         let of_a_clone = decided().with_meta(run::stamp::META_CLONE, "/work/a");
+        let of_an_agent = decided().with_meta(crate::contextgraph::META_ACTOR, "rust-engineer");
         for (case, e, want) in [
             (
                 "of a run",
                 of_a_run,
-                [Some("r1"), Some("/work/a"), Some("host")],
+                [Some("r1"), Some("/work/a"), Some("host"), None],
             ),
             (
                 "of a clone alone",
                 of_a_clone,
-                [None, Some("/work/a"), None],
+                [None, Some("/work/a"), None, None],
             ),
-            ("from before the stamps", decided(), [None; 3]),
+            (
+                "of an agent",
+                of_an_agent,
+                [None, None, None, Some("rust-engineer")],
+            ),
+            ("from before the stamps", decided(), [None; 4]),
         ] {
             let v = console_event_wire(&e, "");
-            let said = ["run", "clone", "host"].map(|key| v.get(key).cloned());
+            let said = ["run", "clone", "host", "actor"].map(|key| v.get(key).cloned());
             let want = want.map(|value| value.map(|value| serde_json::json!(value)));
             assert_eq!(said, want, "{case}: {v}");
+        }
+    }
+
+    /// `console_event_wire` names the spec a question is about as it names a run's start's (specs 231
+    /// and 308), so the page, which knows no project's folder, reads the two as one spec however either
+    /// path was written, and is sent no path on this machine. The rest of a question is sent as given,
+    /// and a decision that asks nothing keeps every word.
+    #[test]
+    fn console_event_wire_names_the_spec_of_a_question_as_that_of_a_runs_start() {
+        use crate::contextgraph::TYPE_DECISION_MADE;
+        use crate::test_support::asking_about;
+        let start = |spec: &str| serde_json::json!({"run": "r1", "spec": spec});
+        let plain = |spec: &str| serde_json::json!({"id": "d-1", "summary": spec, "spec": spec});
+        // (the spec as recorded, the project's folder, as sent)
+        for (spec, root, sent) in [
+            ("/w/p/specs/x.md", "/w/p", "specs/x.md"),
+            ("specs/x.md", "/w/p", "specs/x.md"),
+            ("./specs/x.md", "/w/p", "./specs/x.md"),
+            ("/w/q/x.md", "/w/p", "x.md"),
+            ("/w/p/specs/x.md", "", "x.md"),
+        ] {
+            for (type_, recorded, want) in [
+                (run::TYPE_RUN_STARTED, start(spec), start(sent)),
+                (
+                    TYPE_DECISION_MADE,
+                    asking_about("q-1", spec),
+                    asking_about("q-1", sent),
+                ),
+                (TYPE_DECISION_MADE, plain(spec), plain(spec)),
+            ] {
+                let v = console_event_wire(&ev(type_, &recorded.to_string()), root);
+                assert_eq!(v["data"], want, "{type_} of {spec} in {root:?}");
+            }
         }
     }
 
@@ -10333,7 +10387,7 @@ mod tests {
             let asked = std::cell::RefCell::new(Vec::new());
             let judge = |of: &[Event], base: &str| {
                 asked.borrow_mut().push((of.len(), base.to_string()));
-                landed
+                (!landed).then_some(ledger::HandOver::PullRequest)
             };
             let state = build_state(
                 &events,
@@ -10343,7 +10397,7 @@ mod tests {
                 &HashMap::new(),
                 3,
                 Release {
-                    landed: &judge,
+                    to_land: &judge,
                     ..Release::unasked("rigger-run", "origin/main")
                 },
             )
@@ -10486,9 +10540,9 @@ mod tests {
         GraphRead::default()
     }
 
-    /// A merged provider for which no run is merged into its base.
-    fn unmerged(_: Option<&str>, _: &[Event], _: &str) -> bool {
-        false
+    /// A landing provider for which no run has landed and a pull request lands each.
+    fn unmerged(_: Option<&str>, _: &[Event], _: &str) -> Option<ledger::HandOver> {
+        Some(ledger::HandOver::PullRequest)
     }
 
     /// A runs provider no request but the runs list's may consult.

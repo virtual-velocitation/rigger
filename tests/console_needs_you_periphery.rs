@@ -3,22 +3,31 @@
 //! page's own script is run under node, over the stand-in browser of `console_page`: for the list,
 //! which follows what is recorded and not the time slider, with the console's own fold of what the
 //! built dash sends of a real project; and for what is said when the list cannot be told or the page
-//! has stopped updating. The served styles are read for a narrow window.
+//! has stopped updating. An open question about the run's spec (spec 231) is read on the page over
+//! the core the dash serves, with its status line, beside `rigger status` and its `--line` form. The
+//! served styles are read for a narrow window.
 
 use crate::common;
-use crate::console_page::{dash_over, drive_page, json_at};
+use crate::console_page::{dash_over, drive_page, json_at, over_the_served_core};
 
-use common::cli::{run_rigger_ok, seed_run_events, start_run, temp_store_project};
-use common::fixtures::{a_harm, a_question, claiming, on_piece, raising, waiting_on};
+use common::cli::{
+    append_whole_events, question_line, question_lines, run_rigger_ok, seed_run_events, start_run,
+    temp_store_project,
+};
+use common::fixtures::{
+    a_harm, a_question, answering, asking_about, at, claiming, on_piece, raising, waiting_on,
+};
 use common::served::{open_stream, page_blocks, read_frame, served_console_body};
 use rigger::blocker::REJECT_RECURRENCE_DIAGNOSE_THRESHOLD;
 use rigger::console::{self, VIEWS};
-use rigger::contextgraph::TYPE_DECISION_MADE;
+use rigger::contextgraph::{META_ACTOR, TYPE_DECISION_MADE};
 use rigger::eventstore::Event;
 use rigger::ledger::{
     AttentionEntry, TYPE_UNIT_ESCALATED, TYPE_UNIT_FAILED, TYPE_UNIT_RESUMED, TYPE_UNIT_STARTED,
 };
+use rigger::spawn::META_SPAWN;
 use serde_json::{json, Value};
+use std::io::BufRead;
 use std::path::Path;
 
 /// The driver's `needs`, which fails unless the dock lists just `listed`, each entry's piece and
@@ -73,6 +82,7 @@ fn folds_of(snapshot: &Value) -> Value {
         let data = wire["data"].to_string().into_bytes();
         let mut event = Event::new(wire["type"].as_str().unwrap(), data);
         event.position = wire["position"].as_u64().unwrap();
+        event.recorded_at = at(wire["recorded_at"].as_u64().unwrap());
         event
     };
     let asked_before = sent("asked_before");
@@ -82,10 +92,20 @@ fn folds_of(snapshot: &Value) -> Value {
             .map(event)
             .collect();
         let position = records.checked_sub(1).map(|last| &run[last]["position"]);
-        let dock = console::fold(&read, 0).unwrap().dock;
+        let dock = console::fold(&read, 0, Path::new("")).unwrap().dock;
         json!([position.unwrap_or(&json!(0)), dock.entries()])
     };
     (0..=run.len()).map(after).collect()
+}
+
+/// The next record the dash sends on `stream`.
+fn next_record(stream: &mut impl BufRead) -> Value {
+    loop {
+        let frame = read_frame(stream).expect("the dash streams the record");
+        if frame.event == "event" {
+            return serde_json::from_str(&frame.data).unwrap();
+        }
+    }
 }
 
 /// Run `drive` over [`NEEDS`] and [`CORE_OVER_FOLDS`] against the console page handed the snapshot
@@ -229,9 +249,9 @@ fn the_list_follows_what_is_recorded_while_the_slider_is_back() {
     drive_over_the_project(root, drive, "the list follows the record, not the slider");
 }
 
-/// GIVEN the console opened on a run that needs nobody, its slider stepped back, WHEN a piece is
-/// given up on, then held by a question asked before the run, the run is held and released by the
-/// operator, and a new run starts, THEN after each record the built dash's own stream sends, the
+/// GIVEN the console opened on a run whose spec a question asked before it is open about, its slider
+/// stepped back, WHEN a piece is given up on, then held by that question, the run is held and
+/// released by the operator, and a new run of another spec starts, THEN after each record the built dash's own stream sends, the
 /// list is what `rigger status` lists at that moment.
 #[test]
 fn the_list_is_what_rigger_status_lists_after_each_record_the_dash_streams() {
@@ -248,6 +268,7 @@ fn the_list_is_what_rigger_status_lists_after_each_record_the_dash_streams() {
     let since = snapshot["head"].as_u64().unwrap();
     let mut stream = open_stream(served.parse().unwrap(), since);
 
+    let open = format!("run: {}", question_lines(root, &["q-1"])[0]);
     let waits = format!("u-waits: {}", waiting_on("q-1"));
     let held = "run: held - operator - a deploy".to_string();
     // (what is recorded, how, what needs a person then)
@@ -256,7 +277,10 @@ fn the_list_is_what_rigger_status_lists_after_each_record_the_dash_streams() {
         (
             "a piece is given up on",
             |root| seed_run_events(root, &[(TYPE_UNIT_ESCALATED, r#"{"id":"u-waits"}"#)]),
-            vec!["u-waits: escalated after exhausting remediation".to_string()],
+            vec![
+                "u-waits: escalated after exhausting remediation".to_string(),
+                open,
+            ],
         ),
         (
             "a question from before the run holds it",
@@ -289,12 +313,7 @@ fn the_list_is_what_rigger_status_lists_after_each_record_the_dash_streams() {
         record(root);
         let (listed, said) = as_status_and_page_say(&needs);
         assert_eq!(needs_you_of_status(root), listed, "{step}: rigger status");
-        let event: Value = loop {
-            let frame = read_frame(&mut stream).expect("the dash streams the record");
-            if frame.event == "event" {
-                break serde_json::from_str(&frame.data).unwrap();
-            }
-        };
+        let event = next_record(&mut stream);
         drive += &format!(
             "record({event}); needs({}, {said}, null, {});\n",
             json!(needs),
@@ -308,6 +327,179 @@ fn the_list_is_what_rigger_status_lists_after_each_record_the_dash_streams() {
         &drive,
         "the list is rigger status's after each record the dash streams",
     );
+}
+
+/// AN OPEN QUESTION ABOUT THE RUN'S SPEC NEEDS A PERSON (spec 231): given a question that holds no
+/// piece, asked in the run or before it started, by any path of the spec, WHEN `rigger status`, its
+/// `--line` form and the console page are read, THEN each says that a person is needed and the first
+/// and the last name the question and who asked it, by the actor stamped on it before the role of its
+/// spawn; AND once it is answered none does, on the page from the record of
+/// the answer on, the slider moved back before it showing the status line of that moment. A question
+/// about another spec, and any while the run has no spec, is in none of them, and one a piece waits
+/// on is listed with that piece alone.
+#[test]
+fn an_open_question_about_the_runs_spec_needs_a_person_until_it_is_answered() {
+    struct Case {
+        name: &'static str,
+        /// The spec the run records, ROOT being the project's folder.
+        run_of: &'static str,
+        asked_before_the_run: bool,
+        /// Whether an agent asked it, its actor and its spawn stamped on the record.
+        by_an_agent: bool,
+        /// The spec as the question gives it, and as the page shows that.
+        about: [&'static str; 2],
+        /// Whether a claim on the question holds the run's piece, handed back for it.
+        holds: bool,
+        /// Whether the question is listed as needing a person by itself.
+        listed: bool,
+    }
+    let case = |name, run_of, about| Case {
+        name,
+        run_of,
+        asked_before_the_run: false,
+        by_an_agent: false,
+        about: [about; 2],
+        holds: false,
+        listed: true,
+    };
+    let cases = [
+        case("asked in the run", "specs/x.md", "specs/x.md"),
+        Case {
+            asked_before_the_run: true,
+            ..case("asked before the run started", "specs/x.md", "specs/x.md")
+        },
+        Case {
+            by_an_agent: true,
+            ..case("asked by an agent", "specs/x.md", "specs/x.md")
+        },
+        case("by another path of it", "specs/x.md", "./specs/x.md"),
+        Case {
+            about: ["ROOT/specs/x.md", "specs/x.md"],
+            ..case("by its whole path", "./specs/x.md", "")
+        },
+        Case {
+            about: ["ROOT-2/x.md", "x.md"],
+            ..case("about a spec outside the project", "ROOT-2/x.md", "")
+        },
+        Case {
+            listed: false,
+            ..case("about another spec", "specs/x.md", "specs/y.md")
+        },
+        Case {
+            listed: false,
+            about: ["ROOT-2/specs/x.md", ""],
+            ..case("about one of its name in another project", "specs/x.md", "")
+        },
+        Case {
+            listed: false,
+            ..case("in a run with no spec", "", "specs/x.md")
+        },
+        Case {
+            holds: true,
+            listed: false,
+            ..case("a piece waits on it", "specs/x.md", "specs/x.md")
+        },
+    ];
+    for case in cases {
+        let name = case.name;
+        let project = temp_store_project();
+        let root = project.path();
+        let recorded = |spec: &str| spec.replace("ROOT", root.to_str().unwrap());
+        let decide =
+            |data: Value| seed_run_events(root, &[(TYPE_DECISION_MADE, &data.to_string())]);
+        let ask = || {
+            let asked = asking_about("q-1", &recorded(case.about[0]));
+            if !case.by_an_agent {
+                return decide(asked);
+            }
+            let asked = Event::new(TYPE_DECISION_MADE, asked.to_string().into_bytes())
+                .with_meta(META_ACTOR, "rust-engineer")
+                .with_meta(META_SPAWN, "u1/implementer#0");
+            append_whole_events(root, &[asked]);
+        };
+        if case.asked_before_the_run {
+            ask();
+        }
+        start_run(root, "r1", &recorded(case.run_of));
+        seed_run_events(root, &[(TYPE_UNIT_STARTED, r#"{"id":"u"}"#)]);
+        if !case.asked_before_the_run {
+            ask();
+        }
+        if case.holds {
+            decide(claiming("c-1", "q-1", on_piece(a_harm(), "u")));
+            seed_run_events(root, &[(TYPE_UNIT_ESCALATED, r#"{"id":"u"}"#)]);
+        }
+        // What needs a person and the status line, while the question is open and once it is answered.
+        let working = (vec![], "u . 0/1 units . working");
+        let [open, answered] = match (case.listed, case.holds) {
+            (true, _) => {
+                let question = match case.by_an_agent {
+                    true => question_line(root, "q-1", "rust-engineer on u1", "holds no work"),
+                    false => question_lines(root, &["q-1"]).remove(0),
+                };
+                let listed = vec![format!("run: {question}")];
+                [(listed, "u . 0/1 units . needs-you"), working]
+            }
+            (_, true) => {
+                let answered = "u: handed back for question q-1 (left: none), answered by no name \
+                                given (q-1)";
+                [format!("u: {}", waiting_on("q-1")), answered.to_string()]
+                    .map(|line| (vec![line], "- . 0/1 units . needs-you"))
+            }
+            (false, false) => [working.clone(), working],
+        };
+        let terminal_says = |(needs, line): &(Vec<String>, &str), when: &str| {
+            let (listed, _) = as_status_and_page_say(needs);
+            assert_eq!(needs_you_of_status(root), listed, "{name}, {when}: status");
+            let printed = run_rigger_ok(root, &["status", "--line"]);
+            assert_eq!(
+                printed,
+                format!("{line}\n"),
+                "{name}, {when}: status --line"
+            );
+        };
+        terminal_says(&open, "open");
+
+        let state = tempfile::tempdir().unwrap();
+        let (_dash, served) = dash_over(root, state.path());
+        let snapshot = json_at(&served, "/api/console/snapshot");
+        let head = snapshot["head"].as_u64().unwrap();
+        let mut stream = open_stream(served.parse().unwrap(), head);
+        decide(answering("a-1", "q-1", "go on"));
+        terminal_says(&answered, "answered");
+
+        let page_says = |(needs, line): &(Vec<String>, &str), when: &str| {
+            let [given, shown] = case.about.map(recorded);
+            let needs: Vec<String> = (needs.iter())
+                .map(|need| need.replace(&given, &shown))
+                .collect();
+            let (_, said) = as_status_and_page_say(&needs);
+            let (needs, line) = (json!(needs), json!([line]));
+            format!(
+                r#"needs({needs}, {said}, null, "{when}"); same(saidBy(["statusline"]), {line}, "{when}: the status line");"#
+            )
+        };
+        let drive = format!(
+            r#"
+            await settle();
+            {}
+            record({});
+            await settle();
+            {}
+            slide({head});
+            same(saidBy(["statusline"]), {}, "back before the answer");
+            "#,
+            page_says(&open, "open"),
+            next_record(&mut stream),
+            page_says(&answered, "answered"),
+            json!([open.1]),
+        );
+        let drive = format!(
+            "{NEEDS} Object.assign(SNAPSHOT, {snapshot});\n{}",
+            over_the_served_core(state.path(), &drive)
+        );
+        drive_page("", "UTC", true, &drive, name);
+    }
 }
 
 /// WHAT CANNOT BE TOLD IS NEVER "NOTHING NEEDS YOU": while the page loads; when its core or its

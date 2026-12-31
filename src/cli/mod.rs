@@ -30,7 +30,7 @@ use rigger::gate::{
 };
 use rigger::grounder::Grounder;
 use rigger::instructions;
-use rigger::ledger::{self, RunState};
+use rigger::ledger::{self, HandOver, RunState};
 use rigger::lockfile::HeldLock;
 use rigger::metrics::{self, Metrics};
 use rigger::playbooks::fnv1a_64;
@@ -160,7 +160,8 @@ fn run_branch_at(repo: Option<&str>, events: &[Event]) -> String {
 /// when the item does not exist yet - once the item exists it is reused as the run's anchor and
 /// the base is not consulted (see [`Worktree::planned_run_branch_setup`]). If this default does
 /// not resolve (a repo with no remote, a `master`-default repo, or a pre-fetch clone) the item is
-/// cut from the current HEAD instead, so isolation is still established.
+/// cut from the current HEAD instead, so isolation is still established, and the run records the
+/// branch checked out there as its base ([`recorded_run_base`]).
 const DEFAULT_BASE_REF: &str = "origin/main";
 
 /// Where `rigger docs` writes the rendered handbook discipline chapter, relative to the
@@ -260,7 +261,7 @@ struct RunArgs {
     /// `--base <ref>` (spec 18, criterion 6): the run-branch base the run anchors on. `None`
     /// when the flag is absent, so the effective base resolves (via [`resolve_run_base`]) to
     /// the `RIGGER_BASE` env override or the load-bearing [`DEFAULT_BASE_REF`] (`origin/main`)
-    /// - the default stays unchanged.
+    /// - the default stays unchanged; what the run records as its base is [`recorded_run_base`]'s.
     base: Option<String>,
     /// `--adopt <run>`: the run this start must adopt, and no other. The background relaunch of a
     /// run whose driver died ([`relaunch`]) passes it, so a relaunch whose run is gone, or would be
@@ -399,8 +400,9 @@ fn parse_run_args(args: &[String]) -> Result<RunArgs, Box<dyn std::error::Error>
 /// (`argv_base`), then the `RIGGER_BASE` environment override (`env_base`), then the
 /// load-bearing [`DEFAULT_BASE_REF`]
 /// (`origin/main`). An empty override is treated as unset so a run never anchors on "".
-/// The bool is `true` when the base came from the flag or the env (used only to warn when
-/// an operator's chosen base is ignored because the run branch already exists).
+/// The bool is `true` when the base came from the flag or the env: an operator's chosen base is
+/// recorded as it is ([`recorded_run_base`]), carried to a relaunch, and warned of when it is
+/// ignored because the run branch already exists.
 fn resolve_run_base(argv_base: Option<&str>, env_base: Option<&str>) -> (String, bool) {
     let chosen = argv_base
         .filter(|s| !s.is_empty())
@@ -408,6 +410,31 @@ fn resolve_run_base(argv_base: Option<&str>, env_base: Option<&str>) -> (String,
     match chosen {
         Some(b) => (b.to_string(), true),
         None => (DEFAULT_BASE_REF.to_string(), false),
+    }
+}
+
+/// The base a start records on the run it mints, which its hand-over names and its landing is judged
+/// on: `base`, the ref [`resolve_run_base`] answered. Where that was not `chosen` and does not
+/// resolve in `repo`, the main checkout, it is the branch checked out there, whose tip the run is then cut
+/// from; a checkout on no branch, or on an item ([`ledger::names_an_item`]), records `base` still.
+fn recorded_run_base(repo: &str, base: &str, chosen: bool) -> String {
+    let stands = chosen || repo.is_empty() || rigger::worktree::ref_resolves(repo, base);
+    let on = || rigger::worktree::current_branch(repo).ok().flatten();
+    (!stands)
+        .then(on)
+        .flatten()
+        .filter(|branch| !ledger::names_an_item(branch))
+        .unwrap_or_else(|| base.to_string())
+}
+
+/// How a person lands the work of a done run whose recorded base is `base`, read off the repository
+/// at `repo`: by a pull request where it has a remote, and where it has none by a merge, into `base`
+/// when that is a local branch. A repository git cannot be asked about is offered the pull request.
+fn hand_over(repo: &str, base: &str) -> HandOver {
+    match rigger::worktree::has_remote(repo) {
+        Ok(true) | Err(_) => HandOver::PullRequest,
+        Ok(false) if rigger::worktree::branch_exists(repo, base) => HandOver::Merge,
+        Ok(false) => HandOver::MergeAlone,
     }
 }
 
@@ -3147,7 +3174,7 @@ fn spec_difference(
 ) -> Result<Option<String>, rigger::worktree::Error> {
     let file = canonical_or_spelled(Path::new(spec));
     let root = canonical_or_spelled(Path::new(repo));
-    let Some(path) = rigger::review::normalize_spec_path(&root, &file.to_string_lossy()) else {
+    let Some(path) = rigger::spec_path::normalize_spec_path(&root, &file.to_string_lossy()) else {
         return Ok(None);
     };
     let from = starts_from(item, base, planned);
@@ -4284,12 +4311,17 @@ fn watch_poll(
 /// What CI says about the tip of `run_branch` in `repo`: GitHub's check runs for that commit, read
 /// with `gh api` (which resolves `{owner}/{repo}` from the checkout's remote), so the reading
 /// holds wherever the tip was pushed. No `run_branch` reads as [`watch::CiProbe::NoRunTip`], and a
-/// tip the remote does not have as [`watch::CiProbe::Unpushed`]; `gh` missing, not logged in or
-/// failing otherwise reads as [`watch::CiProbe::Unknown`] with its reason.
+/// tip the remote does not have as [`watch::CiProbe::Unpushed`], as does any tip in a repository
+/// with no remote, where `gh` is not run; `gh` missing, not logged in or failing otherwise reads
+/// as [`watch::CiProbe::Unknown`] with its reason.
 fn run_tip_ci(repo: &str, run_branch: &str) -> watch::CiProbe {
     let Ok(sha) = rigger::worktree::branch_tip(repo, run_branch) else {
         return watch::CiProbe::NoRunTip;
     };
+    // A git that cannot answer goes on to `gh`, whose reason is then said.
+    if matches!(rigger::worktree::has_remote(repo), Ok(false)) {
+        return watch::CiProbe::Unpushed;
+    }
     let read = subprocess::command_in("gh", repo)
         .arg("api")
         .arg(format!(
@@ -6170,14 +6202,19 @@ enum InstallOutcome {
     /// 121, criterion 14). A state, not a write: `rigger setup` reads it as
     /// [`AlreadyCurrent`](Self::AlreadyCurrent) and reports nothing for it.
     ProjectCopy,
+    /// What an earlier setup wrote into the file was taken out of it: the docs pre-commit hook's
+    /// managed block, where the repository tracks no rendered document, or the lookup hook's entry
+    /// in `.claude/settings.json`, where the workflow does not declare `defaults.grep_guard`.
+    Removed,
 }
 
 impl InstallOutcome {
-    /// Whether `rigger setup` reports this outcome as a change: only a fresh install or a
-    /// refresh is one, so a rerun whose every step is [`AlreadyCurrent`](Self::AlreadyCurrent)
-    /// or [`ProjectCopy`](Self::ProjectCopy) stays a silent no-op.
+    /// Whether `rigger setup` reports this outcome as a change: only a fresh install, a refresh
+    /// or a removal is one, so a rerun whose every step is
+    /// [`AlreadyCurrent`](Self::AlreadyCurrent) or [`ProjectCopy`](Self::ProjectCopy) stays a
+    /// silent no-op.
     fn is_change(self) -> bool {
-        matches!(self, Self::Installed | Self::Refreshed)
+        matches!(self, Self::Installed | Self::Refreshed | Self::Removed)
     }
 }
 
@@ -6461,8 +6498,8 @@ fn install_skills(root: &Path) -> Result<SkillInstall, Box<dyn std::error::Error
 }
 
 /// The comment line that OPENS rigger's managed block inside a `pre-commit` hook. It is a
-/// shell comment (inert) AND the sentinel [`compose_precommit`] uses to find its own block
-/// so a rerun refreshes exactly that block and never duplicates it - and so a chained
+/// shell comment (inert) AND the sentinel [`precommit_block_range`] finds the block by, so a
+/// rerun refreshes or takes back exactly that block and never duplicates it - and so a chained
 /// hook's own lines, which live outside the sentinels, are never disturbed.
 const PRECOMMIT_BEGIN: &str = "# >>> BEGIN rigger docs pre-commit (managed - do not edit) >>>";
 /// The comment line that CLOSES rigger's managed block (see [`PRECOMMIT_BEGIN`]).
@@ -6500,11 +6537,10 @@ const PRECOMMIT_END: &str = "# <<< END rigger docs pre-commit (managed) <<<";
 ///   binary that runs it is an inconsistent install, fixed once.
 /// - INERT WHERE NOTHING IS TRACKED: only the reported paths git tracks (`git ls-files
 ///   --error-unmatch`) count. These are rigger's OWN committed docs and an operator project
-///   never carries them (see `docs_freshness`: their absence is not drift), so in an
-///   operator repo, with a binary that has `--check`, the block refuses nothing. The same
-///   hook is installed everywhere (it cannot know at install time what the repo tracks);
-///   this commit-time tracked check keeps it correct in both a self-hosting and an operator
-///   repo.
+///   never carries them (see `docs_freshness`: their absence is not drift), so `rigger setup`
+///   installs the hook only where one is tracked (spec 231). A repo can stop tracking them, or
+///   check out a branch that tracks none, with the hook still installed: there, with a binary
+///   that has `--check`, the block refuses nothing.
 /// - GRACEFUL DEGRADE ON UNAVAILABILITY: no binary at all, or a check that fails without
 ///   reporting any output as drifted, warns to stderr and lets the commit proceed - `rigger
 ///   validate` / the CI drift check is the hard backstop for that case. A check that ran and
@@ -6728,6 +6764,27 @@ fn find_bytes(haystack: &[u8], needle: &[u8]) -> Option<usize> {
     haystack.windows(needle.len()).position(|w| w == needle)
 }
 
+/// Where rigger's managed block lies in the pre-commit hook `hook`: from its opening sentinel
+/// through its closing one and the newline after it, or `None` when no well-formed
+/// (begin-before-end) block is there. The one reader of the block, for the composer that
+/// refreshes it and the removal that takes it back.
+fn precommit_block_range(hook: &[u8]) -> Option<std::ops::Range<usize>> {
+    let start = find_bytes(hook, PRECOMMIT_BEGIN.as_bytes())?;
+    let end_start = find_bytes(hook, PRECOMMIT_END.as_bytes())?;
+    if start >= end_start {
+        return None;
+    }
+    let end = end_start + PRECOMMIT_END.len();
+    Some(start..end + usize::from(hook[end..].starts_with(b"\n")))
+}
+
+/// What stays of the pre-commit hook `hook` without rigger's managed block, every byte outside
+/// it as it was, or `None` when it holds none ([`precommit_block_range`]).
+fn without_precommit_block(hook: &[u8]) -> Option<Vec<u8>> {
+    let block = precommit_block_range(hook)?;
+    Some([&hook[..block.start], &hook[block.end..]].concat())
+}
+
 /// Byte-level core of the pre-commit composer (`compose_precommit` is a thin, test-only UTF-8
 /// wrapper over it). Composing on BYTES (not `str`) is what keeps the
 /// non-clobbering guarantee for a pre-existing pre-commit hook that is NOT valid UTF-8 (a
@@ -6754,26 +6811,11 @@ fn compose_precommit_bytes(existing: Option<&[u8]>) -> Vec<u8> {
         out.extend_from_slice(block);
         return out;
     };
-    // Refresh the managed region in place when a well-formed (begin-before-end) block is
-    // already present, preserving every byte on both sides of the sentinels.
-    if let (Some(start), Some(end_start)) = (
-        find_bytes(existing, PRECOMMIT_BEGIN.as_bytes()),
-        find_bytes(existing, PRECOMMIT_END.as_bytes()),
-    ) {
-        if start < end_start {
-            let end = end_start + PRECOMMIT_END.len();
-            let before = &existing[..start];
-            // `block` already ends with a newline, so drop the newline that followed the old
-            // end sentinel to avoid a blank line creeping in on each refresh.
-            let after = existing[end..]
-                .strip_prefix(b"\n")
-                .unwrap_or(&existing[end..]);
-            let mut out = Vec::with_capacity(before.len() + block.len() + after.len());
-            out.extend_from_slice(before);
-            out.extend_from_slice(block);
-            out.extend_from_slice(after);
-            return out;
-        }
+    // Refresh the managed region in place when a block is already present, preserving every byte
+    // on both sides of it. The region takes in the newline after the closing sentinel and
+    // `block` ends with one, so no blank line creeps in on a refresh.
+    if let Some(old) = precommit_block_range(existing) {
+        return [&existing[..old.start], block, &existing[old.end..]].concat();
     }
     // No block yet: chain by inserting rigger's block right after the shebang line, so a
     // terminal existing hook cannot shadow it.
@@ -6836,14 +6878,10 @@ fn docs_context() -> rigger::docs::DocsContext {
         verdict_approve: conductor::VERDICT_APPROVE.to_string(),
         // Enumerate the lint rules explicitly so the render reads their real `name()` and
         // a removed variant breaks THIS build, not the rendered document at runtime.
-        spec_shape_rules: [
-            ShapeRule::MultiBehavior,
-            ShapeRule::SubBulletAsUnit,
-            ShapeRule::OverLong,
-        ]
-        .iter()
-        .map(|r| r.name().to_string())
-        .collect(),
+        spec_shape_rules: [ShapeRule::MultiBehavior, ShapeRule::SubBulletAsUnit]
+            .iter()
+            .map(|r| r.name().to_string())
+            .collect(),
         spec_shape_recommendation: spec::SHAPE_RECOMMENDATION.to_string(),
         subcommands: SUBCOMMANDS.iter().map(|c| c.to_string()).collect(),
         specs_location: DEFAULT_SPECS_LOCATION.to_string(),
@@ -8037,8 +8075,7 @@ mod tests {
             ctx.spec_shape_rules,
             vec![
                 spec::ShapeRule::MultiBehavior.name(),
-                spec::ShapeRule::SubBulletAsUnit.name(),
-                spec::ShapeRule::OverLong.name()
+                spec::ShapeRule::SubBulletAsUnit.name()
             ]
         );
         assert_eq!(
@@ -8441,7 +8478,9 @@ mod tests {
         // The `rigger status` production render: the exact lines cmd_status prints, via the
         // console fold (spec 93, criterion 4) - the SAME `blocker::from_state` classifier the
         // dashboard render below also calls.
-        let status_lines = console::fold(&events, max_retries).unwrap().blockers;
+        let status_lines = console::fold(&events, max_retries, Path::new(""))
+            .unwrap()
+            .blockers;
 
         // The dashboard production render: the `line` fields in the /api/state snapshot.
         let state = dash::build_state(
@@ -11496,6 +11535,101 @@ mod tests {
         );
     }
 
+    /// THE BASE A START RECORDS (spec 231): the ref [`resolve_run_base`] answered where it was chosen
+    /// or resolves; else the branch the main checkout is on, and that ref still where the checkout is
+    /// on none or on an item, or there is no repository.
+    #[test]
+    fn resolve_run_base_records_the_checkouts_branch_only_where_the_default_does_not_resolve() {
+        const NO_REMOTE: &[&[&str]] = &[];
+        // (the case, what git does in a repository on its one branch `trunk`, the base chosen, the
+        // base recorded)
+        type Case<'a> = (&'a str, &'a [&'a [&'a str]], Option<&'a str>, &'a str);
+        let cases: [Case; 8] = [
+            ("the default, no remote", NO_REMOTE, None, "trunk"),
+            (
+                "the default, resolving",
+                &[&["update-ref", "refs/remotes/origin/main", "HEAD"]],
+                None,
+                "origin/main",
+            ),
+            (
+                "the default, a remote whose main is not here",
+                &[&["remote", "add", "origin", "."]],
+                None,
+                "trunk",
+            ),
+            ("chosen, not resolving", NO_REMOTE, Some("nosuch"), "nosuch"),
+            (
+                "the default, chosen by name",
+                NO_REMOTE,
+                Some("origin/main"),
+                "origin/main",
+            ),
+            (
+                "on no branch",
+                &[&["checkout", "-q", "--detach"]],
+                None,
+                "origin/main",
+            ),
+            (
+                "on an item",
+                &[&["checkout", "-q", "-b", "rigger/item/x"]],
+                None,
+                "origin/main",
+            ),
+            (
+                "on a branch whose name holds a slash",
+                &[&["checkout", "-q", "-b", "feat/item"]],
+                None,
+                "feat/item",
+            ),
+        ];
+        for (case, git, chosen, recorded) in cases {
+            let dir = on_trunk(git);
+            let (base, explicit) = resolve_run_base(chosen, None);
+            let repo = dir.path().to_str().unwrap();
+            assert_eq!(recorded_run_base(repo, &base, explicit), recorded, "{case}");
+        }
+        assert_eq!(recorded_run_base("", "origin/main", false), "origin/main");
+    }
+
+    /// HOW A DONE RUN IS LANDED (spec 231): by a pull request where the repository has any remote or
+    /// git cannot be asked; else by a merge, into the base only where that is a local branch as it was
+    /// recorded, a local branch of the name `origin/` leads being none.
+    #[test]
+    fn a_done_run_is_landed_by_a_merge_only_where_there_is_no_remote() {
+        let remote: &[&str] = &["remote", "add", "elsewhere", "."];
+        let tag: &[&str] = &["tag", "v1"];
+        // (what git does in a repository on its one branch `trunk`, the base, how it is landed)
+        let cases: [(&[&[&str]], &str, HandOver); 6] = [
+            (&[], "trunk", HandOver::Merge),
+            (&[], "origin/trunk", HandOver::MergeAlone),
+            (&[], "nosuch", HandOver::MergeAlone),
+            (&[tag], "v1", HandOver::MergeAlone),
+            (&[remote], "trunk", HandOver::PullRequest),
+            (&[remote], "nosuch", HandOver::PullRequest),
+        ];
+        for (git, base, landed_by) in cases {
+            let dir = on_trunk(git);
+            let repo = dir.path().to_str().unwrap();
+            assert_eq!(hand_over(repo, base), landed_by, "{base}, {git:?}");
+        }
+        let nowhere = tempfile::tempdir().unwrap();
+        let nowhere = nowhere.path().to_str().unwrap();
+        assert_eq!(hand_over(nowhere, "trunk"), HandOver::PullRequest);
+    }
+
+    /// A repository with one commit on its one branch `trunk` and no remote, in which each of `git`
+    /// was then run.
+    fn on_trunk(git: &[&[&str]]) -> tempfile::TempDir {
+        let dir = tempfile::tempdir().unwrap();
+        crate::test_support::init_repo(dir.path());
+        for args in [&[&["branch", "-M", "trunk"][..]], git].concat() {
+            crate::test_support::git_ok_with_identity(dir.path(), args);
+        }
+        dir
+    }
+
     /// The definition hash (spec 13, unit 1) is a DETERMINISTIC function of the on-disk
     /// definition that CHANGES when any part of it - a prompt above all - changes, and is
     /// independent of agent-file iteration order and of trailing-whitespace / line-ending noise.
@@ -12923,15 +13057,17 @@ mod tests {
     }
 
     /// Spec 05, criterion 4 and spec 121, criterion 14: `rigger setup` reports an install step's
-    /// outcome as a change only when the step installed or refreshed its file; an already-current
-    /// file and a project copy installed in place of a skill are states it reports nothing for.
+    /// outcome as a change only when the step installed, refreshed or took back what it writes; an
+    /// already-current file and a project copy installed in place of a skill are states it reports
+    /// nothing for.
     #[test]
-    fn an_install_outcome_is_a_change_only_when_it_installs_or_refreshes() {
+    fn an_install_outcome_is_a_change_only_when_it_installs_refreshes_or_removes() {
         for (outcome, change) in [
             (InstallOutcome::Installed, true),
             (InstallOutcome::Refreshed, true),
             (InstallOutcome::AlreadyCurrent, false),
             (InstallOutcome::ProjectCopy, false),
+            (InstallOutcome::Removed, true),
         ] {
             assert_eq!(outcome.is_change(), change, "{outcome:?} is a change");
         }
@@ -15103,8 +15239,9 @@ mod tests {
     }
 
     /// The run tip's CI reading starts from the branch it is handed: a checkout without that
-    /// branch has no tip to read CI for, and a tip whose CI `gh` cannot read (here the checkout
-    /// has no GitHub remote at all) reads as unknown with a reason - never as pending or green.
+    /// branch has no tip to read CI for, a tip in a repository with no remote reads as unpushed,
+    /// and a tip whose CI `gh` cannot read (here the checkout's remote is no GitHub one) reads as
+    /// unknown with a reason - never as pending or green.
     /// `item-x` is read after `rigger-run` exists, so a reading of the run branch by name fails.
     /// In a repository holding the current run's item and no `rigger-run`, the branch
     /// [`run_branch_at`] answers is read, where [`RUN_BRANCH`] has no tip.
@@ -15119,6 +15256,16 @@ mod tests {
                 "{run_branch}: no such branch yet"
             );
             crate::test_support::git_ok(dir.path(), &["branch", run_branch]);
+        }
+        for run_branch in [RUN_BRANCH, "item-x"] {
+            assert_eq!(
+                run_tip_ci(repo, run_branch),
+                watch::CiProbe::Unpushed,
+                "{run_branch}: no remote"
+            );
+        }
+        crate::test_support::git_ok(dir.path(), &["remote", "add", "origin", "."]);
+        for run_branch in [RUN_BRANCH, "item-x"] {
             assert!(
                 matches!(run_tip_ci(repo, run_branch), watch::CiProbe::Unknown(reason) if !reason.is_empty()),
                 "{run_branch}: a CI gh cannot read is unknown, with its reason"
@@ -15128,6 +15275,7 @@ mod tests {
         let dir = crate::test_support::temp_git_project_with_commit();
         let repo = dir.path().to_str().unwrap();
         crate::test_support::git_ok(dir.path(), &["branch", "rigger/item/x"]);
+        crate::test_support::git_ok(dir.path(), &["remote", "add", "origin", "."]);
         let events = [crate::test_support::run_started_with_spec("specs/x.md")];
         let ci = run_tip_ci(repo, &run_branch_at(Some(repo), &events));
         assert!(

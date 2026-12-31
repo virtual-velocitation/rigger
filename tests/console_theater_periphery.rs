@@ -14,7 +14,7 @@ use common::cli::{
 };
 use common::fixtures::{
     a_harm, a_question, claiming, ev, ev_at, on_piece, raising, run_started, subdirectory_of,
-    temp_git_project_with_commit, waiting_on,
+    temp_git_project_with_commit, waiting_on, STAGE_KEYS_LISTED,
 };
 use common::git::{nested_worktree, relocated_worktree};
 use common::served::{body_of, get_raw_reading_workflow, header_value, http_probe, split_response};
@@ -73,6 +73,9 @@ fn the_built_dash_answers_the_workflow_the_project_declares_at_that_moment() {
   rework: {agent: i, strategy: fan-out, needs: [implement]}
   checkin: {agent: c, needs: [rework, implement]}
 ";
+    let unknown_key = format!(
+        "parse workflow: stages.build.agnet: unknown key{STAGE_KEYS_LISTED} at line 2 column 11"
+    );
     // (the workflow file, the stages answered or why there are none)
     type Case<'a> = (Option<&'a str>, Result<Value, &'a str>);
     let cases: [Case; 6] = [
@@ -95,10 +98,7 @@ fn the_built_dash_answers_the_workflow_the_project_declares_at_that_moment() {
             Ok(json!([{"name": "build", "needs": [], "fans_out": false}])),
         ),
         (Some("defaults: {}\n"), Ok(json!([]))),
-        (
-            Some("stages:\n  build: {agnet: b}\n"),
-            Err("parse workflow: stages.build.agnet: unknown key"),
-        ),
+        (Some("stages:\n  build: {agnet: b}\n"), Err(&unknown_key)),
         (
             None,
             Err("there is no .rigger/workflow.yml in this project"),

@@ -320,9 +320,9 @@ fn discipline_body(ctx: &DocsContext) -> String {
         "One observable behavior per criterion, or two where one cannot be built or proven alone \
          and the criterion says so; the atomic unit is one checkbox; put type \
          shapes and structural detail in a non-criteria Notes section. The loop's spec-shape \
-         lint flags these shapes because a planner paraphrases or truncates them when told to \
-         copy a criterion verbatim, which then fails the baseline match the conductor \
-         reconciles proposals against: {rules}. Recommendation: {rec}.\n",
+         lint flags these shapes because a unit is given its criterion's exact text as its whole \
+         contract, and one that holds several behaviors is easily built in part and hard to \
+         judge as one: {rules}. Recommendation: {rec}.\n",
         rules = ctx.spec_shape_rules.join(", "),
         rec = ctx.spec_shape_recommendation
     );
@@ -334,7 +334,10 @@ fn discipline_body(ctx: &DocsContext) -> String {
          branch once it exists. Anchor on the ref you actually want the work to land on, not \
          a stale default: the anchor is what every unit worktree branches from and every \
          approved unit merges back into, so an anchor on the wrong ref lands the run in the \
-         wrong place.\n",
+         wrong place. Started with no `--base` where {base} does not resolve, a run is cut from \
+         the commit checked out and its base is the branch checked out there. A finished run \
+         hands over the commands that land it: a push and a pull request or, in a repository \
+         with no remote, `git switch` to its base and `git merge` of its branch.\n",
         base = ctx.base_ref
     );
 
@@ -470,7 +473,8 @@ fn discipline_body(ctx: &DocsContext) -> String {
     let _ = writeln!(
         s,
         "An approved unit integrates itself onto the run branch. A human reviews the whole \
-         run by opening a pull request FROM the run branch, never by cherry-picking approved \
+         run by opening a pull request FROM the run branch, or by reading that branch before \
+         merging it where the repository has no remote, never by cherry-picking approved \
          units by hand - cherry-picking drops the run's accumulated context and its ordering. \
          A failing unit is retried under a bounded budget (its stage's or fan-out template's \
          own `max_retries`, else `defaults.max_retries`, {max} attempts when neither is set) \
@@ -588,7 +592,7 @@ easy-but-wrong implementation is rejected by the text, not by attempt 4's advers
 
 **5. Write criteria to the criterion contract.** Each checkbox is:
 - ONE observable behavior, self-contained in one-to-two sentences, copyable verbatim as a
-  unit's whole contract (the planner copies it; the conductor baseline-matches the copy);
+  unit's whole contract (each unit is given its criterion's exact text);
 - named verification ("a test proves X ... pinned at the Y seam"), not just a state. A criterion
   that changes only config or wording names no test: it is made and read by the reviewer;
 - ownership INSIDE the checkbox ("This criterion OWNS the selection surface") with exclusions
@@ -645,7 +649,7 @@ graph immediately. Still escalates? Restart fresh: durable branches carry the wo
 | Panel rejects every mechanism variant; `cause: spec-ambiguity` | F3 contradiction | Constraints walk (esp. revert) |
 | Implementer and reviewer disagree on a reading | F4 disposition | Decide it in Design |
 | Guard/dedup rejected as process-local | F5 state placement | Name where state lives + the banned stand-in |
-| Plan baseline-match fails, paraphrased units | F6 copyability | One-sentence criteria, detail to Notes |
+| A unit builds part of its criterion, or is judged by another part | F6 copyability | One-sentence criteria, detail to Notes |
 | First run after a while churns everywhere | F7 environment | validate preflight + canary on drift |
 | High attempt counts, findings about worktrees/caches/quota | F8 infra noise | Audit findings; fix infra separately |
 | A ratified unit rejected again each round for a new prose claim | F9 claim surface | Bound the claim surface in the criterion; delete an unowed claim rather than qualify it |
@@ -981,12 +985,13 @@ budgets must say WHERE the authoritative state lives (the log, a file, a lock) a
 reject in-memory stand-ins by name, or an implementer will reach for the easy one and a reviewer
 will (correctly) reject it late.
 
-### F6 - Criteria that cannot survive verbatim copying
+### F6 - Criteria that do not copy as one contract
 
-The planner copies criteria into units verbatim and the conductor reconciles proposals against a
-baseline match. Over-long criteria, sub-bullets-as-units, and multi-sentence checkboxes get
-paraphrased or truncated in that copy, and the mismatch fails the reconcile. The spec-shape lint
-flags these; heed it before launch rather than after the plan escalates.
+A unit is given its criterion's exact text as its whole contract, and the conductor pairs a
+proposed unit with its criterion by id, so a planner that rewords the text does no harm. The shape
+of the text does: a criterion spread over sub-bullets or many sentences holds several behaviors,
+so a unit easily builds only part of it and reviewers judge it by different parts. The spec-shape
+lint flags these; heed it before launch rather than after the plan escalates.
 
 **Countermeasure:** a criterion is ONE self-contained sentence-or-two, copyable as a unit's
 whole contract. Type shapes, tables, and long detail go in a non-criteria Notes section.
@@ -1816,7 +1821,7 @@ fn render_diagnose_churn_skill(ctx: &DocsContext) -> String {
              `planning-a-spec`'s own \"Quick reference: churn signature -> planning defect\" \
              table - it maps what a rejection loop looks like (twinned units, a bundled \
              checkbox, an unresolved either/or, findings blaming process-local state, a \
-             paraphrased criterion) to the specific catalog class and its fix at spec time, so \
+             criterion built in part) to the specific catalog class and its fix at spec time, so \
              the diagnosis names the actual defect class rather than just \"it keeps failing\".\n",
         ],
         "Never blame the model or the panel without having run the finding audit first - a \

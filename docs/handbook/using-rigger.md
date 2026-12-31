@@ -31,11 +31,11 @@ The EVENT LOG keeps knowledge, never the derived index: the graph re-derives the
 
 ## Spec shape
 
-One observable behavior per criterion, or two where one cannot be built or proven alone and the criterion says so; the atomic unit is one checkbox; put type shapes and structural detail in a non-criteria Notes section. The loop's spec-shape lint flags these shapes because a planner paraphrases or truncates them when told to copy a criterion verbatim, which then fails the baseline match the conductor reconciles proposals against: multi-behavior, sub-bullet-as-unit, over-long. Recommendation: one observable behavior per criterion; put type shapes and detail in a non-criteria Notes section.
+One observable behavior per criterion, or two where one cannot be built or proven alone and the criterion says so; the atomic unit is one checkbox; put type shapes and structural detail in a non-criteria Notes section. The loop's spec-shape lint flags these shapes because a unit is given its criterion's exact text as its whole contract, and one that holds several behaviors is easily built in part and hard to judge as one: multi-behavior, sub-bullet-as-unit. Recommendation: one observable behavior per criterion; put type shapes and detail in a non-criteria Notes section.
 
 ## Base anchoring
 
-A run anchors its branch on the working ref (default origin/main) and reuses that branch once it exists. Anchor on the ref you actually want the work to land on, not a stale default: the anchor is what every unit worktree branches from and every approved unit merges back into, so an anchor on the wrong ref lands the run in the wrong place.
+A run anchors its branch on the working ref (default origin/main) and reuses that branch once it exists. Anchor on the ref you actually want the work to land on, not a stale default: the anchor is what every unit worktree branches from and every approved unit merges back into, so an anchor on the wrong ref lands the run in the wrong place. Started with no `--base` where origin/main does not resolve, a run is cut from the commit checked out and its base is the branch checked out there. A finished run hands over the commands that land it: a push and a pull request or, in a repository with no remote, `git switch` to its base and `git merge` of its branch.
 
 ## When it wedges, fix the loop
 
@@ -51,7 +51,7 @@ Where several clones share a record, `rigger say "<text>"`, run in your clone, t
 
 ## Auto-integration on approve
 
-An approved unit integrates itself onto the run branch. A human reviews the whole run by opening a pull request FROM the run branch, never by cherry-picking approved units by hand - cherry-picking drops the run's accumulated context and its ordering. A failing unit is retried under a bounded budget (its stage's or fan-out template's own `max_retries`, else `defaults.max_retries`, 3 attempts when neither is set) and then escalated to a human rather than spinning forever.
+An approved unit integrates itself onto the run branch. A human reviews the whole run by opening a pull request FROM the run branch, or by reading that branch before merging it where the repository has no remote, never by cherry-picking approved units by hand - cherry-picking drops the run's accumulated context and its ordering. A failing unit is retried under a bounded budget (its stage's or fan-out template's own `max_retries`, else `defaults.max_retries`, 3 attempts when neither is set) and then escalated to a human rather than spinning forever.
 
 ## The verdict line
 

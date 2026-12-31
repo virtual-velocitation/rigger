@@ -84,7 +84,13 @@ feature-branch case is not to change the default but to make an explicit base
 **reachable** on every driver and to **refuse** a base that cannot contain the work
 (§3.4).
 
-_Code:_ `DEFAULT_BASE_REF` (`src/cli/mod.rs`), `parse_step_args`, `ensure_item`
+Where `origin/main` does not resolve and no base was named, there is no shared trunk to
+anchor on: the item is cut from `HEAD`, and the run records the branch the main checkout is
+on as its base, so its hand-over and its landing name a branch that exists. A checkout on no
+branch, or on an item, leaves `origin/main` recorded. In a repository with no remote the
+hand-over is a switch to that base and a merge of the item, not a push and a pull request.
+
+_Code:_ `DEFAULT_BASE_REF`, `recorded_run_base` and `hand_over` (`src/cli/mod.rs`), `parse_step_args`, `ensure_item`
 (`src/cli/run.rs`), `Worktree::planned_run_branch_setup` and `Worktree::create_branch_at`
 (`crates/rigger-worktree-git/src/worktree.rs`).
 
@@ -190,8 +196,7 @@ _Code:_ `config::load`, `ReviewPanel::validate_depth` (`crates/rigger-config-fil
 ### 3.2 Spec-shape lint
 
 **Problem.** A checkbox that packs multiple observable behaviors, or sub-bullets under a
-checkbox that read as separate units, or a criterion too long to copy verbatim reliably,
-each ferments into an opaque reject loop instead of a named problem at author time. The
+checkbox that read as separate units, each ferments into an opaque reject loop instead of a named problem at author time. The
 `rigger validate` command today accepts no spec argument and never inspects a spec.
 
 **Fix.** `rigger validate [spec]` accepts an optional spec path and lints criterion
@@ -200,9 +205,7 @@ rule and recommend the fix:
 
 - a checkbox containing multiple observable behaviors (multiple independent assertions /
   imperative clauses joined by "and");
-- indented sub-bullets under a checkbox that read as separate criteria;
-- a criterion long enough that a verbatim copy by the planner is unreliable (a length
-  threshold).
+- indented sub-bullets under a checkbox that read as separate criteria.
 
 Each warning recommends: *one observable behavior per criterion; put type shapes and
 implementation detail in a non-criteria Notes section.* The distinction from §3.1 is

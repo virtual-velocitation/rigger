@@ -5,8 +5,8 @@
 use crate::common::cli::rigger_command;
 use crate::common::fixtures::at;
 use crate::common::served::{
-    body_of, header_value, http_probe, node_harness_claims_on, page_blocks, served_console_body,
-    split_response, started_dash, EPHEMERAL_DASH,
+    body_of, get_raw, header_value, http_probe, node_harness_claims_on, page_blocks,
+    served_console_body, split_response, started_dash, EPHEMERAL_DASH,
 };
 use crate::vm_harness::vm_harness;
 use miniz_oxide::inflate::decompress_to_vec_zlib;
@@ -429,9 +429,11 @@ pub fn over_its_own_core(drive: &str) -> String {
     )
 }
 
-/// `drive` over the core at `wasm` in place of the stand-in, once the served page has loaded it,
-/// read its snapshot and opened its stream.
-pub fn over_the_core_at(wasm: &Path, drive: &str) -> String {
+/// `drive` over the core the dash serves, which node reads from the folder `state`, in place of the
+/// stand-in, once the served page has loaded it, read its snapshot and opened its stream.
+pub fn over_the_served_core(state: &Path, drive: &str) -> String {
+    let wasm = state.join("core.wasm");
+    std::fs::write(&wasm, split_response(&get_raw("/console/core.wasm")).1).unwrap();
     let path = json!(wasm);
     let instantiate = format!(
         r#"function(){{ return globalThis.WebAssembly.instantiate(

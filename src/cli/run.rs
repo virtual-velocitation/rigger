@@ -1294,11 +1294,13 @@ fn run_cli(
     // THE ITEM (spec 164): in a repository this start drives its spec's item, read here from
     // the spec path alone, so no store opens for it, in the item's own tree under the scratch
     // root, named for the main checkout. A project with no repository has no item. Its anchor is
-    // planned here too, over the base the refusals below judge and a mint records.
+    // planned here too, over the base the refusals below judge. A mint records `recorded_base`,
+    // which is that base but where the default one does not resolve ([`recorded_run_base`]).
     let (base, base_explicit) = resolve_run_base(
         parsed.base.as_deref(),
         std::env::var("RIGGER_BASE").ok().as_deref(),
     );
+    let recorded_base = recorded_run_base(&repo, &base, base_explicit);
     let item = match scratch.as_deref() {
         Some(scratch) => {
             let stem = ledger::spec_stem(parsed.spec.as_deref().unwrap_or(""));
@@ -1516,7 +1518,7 @@ fn run_cli(
         parsed,
         &folding,
         &criteria,
-        &base,
+        &recorded_base,
         &base_tip,
         &tree,
         &RunStartCritique {
@@ -1727,14 +1729,14 @@ fn run_cli(
     // the base PERSISTED on this run's RunStarted, so the end-of-run summary, `rigger status`,
     // and `rigger dash` all name the ONE base the run anchored on. A run started before base
     // persistence existed (or without a repo) carries none, so fall back to the base this
-    // start resolved. The same read answers the open questions about the run's spec, from any run
+    // start records. The same read answers the open questions about the run's spec, from any run
     // (spec 201), and what each unit waiting for its questions waits on (spec 202); one that
     // fails says so, since the handoff below then names none.
     let read = read_back(
         runscope::read::read_run(&store, conductor::STREAM),
         &mut stderr_line,
     );
-    let release_base = runscope::current_run_base(&read).unwrap_or(base);
+    let release_base = runscope::current_run_base(&read).unwrap_or(recorded_base);
     let project = loc.repo_root();
     let waiting = rigger::questions::waiting(&read);
     print_run_state(
@@ -1742,6 +1744,7 @@ fn run_cli(
         &waiting,
         deps.run_branch.as_deref(),
         &release_base,
+        || hand_over(&project, &release_base),
         || rigger::questions::open_about_run(&read, Path::new(&project)),
     );
     if let Some(line) = halted_line(&rs) {
@@ -1919,9 +1922,9 @@ fn ended_held(command: &str, run: &str, hold: Option<&ledger::Hold>, ended: &str
 /// supersession and continues, and a run whose recorded spec names another item is refused
 /// (spec 165). A fresh or unchanged run continues silently.
 ///
-/// `base` is the base the caller resolved (the `--base` flag, then the `RIGGER_BASE` env override,
-/// then the default) and its refusals judged, persisted on the `RunStarted` this mints (spec 38,
-/// criterion 3). Persisted only on a mint (a `--fresh` boundary or a new campaign); an adopted
+/// `base` is the base the caller's start records ([`recorded_run_base`]: the `--base` flag, then the
+/// `RIGGER_BASE` env override, then the default, or the checkout's branch where that does not
+/// resolve), persisted on the `RunStarted` this mints (spec 38, criterion 3). Persisted only on a mint (a `--fresh` boundary or a new campaign); an adopted
 /// resume keeps its original stamp.
 ///
 /// `base_tip` is the run branch's tip commit sha the caller anchored at (spec 91), resolved via
@@ -2139,8 +2142,8 @@ impl RunStartCritique<'_> {
         if runscope::adopted_run(&started, criteria, fresh, true).is_some() {
             return Ok(());
         }
-        let path = review::normalize_spec_path(self.root, spec);
-        let named = review::spec_name(self.root, spec);
+        let path = rigger::spec_path::normalize_spec_path(self.root, spec);
+        let named = rigger::spec_path::spec_name(self.root, spec);
         let seats = rigger::wave::meeting_seats(self.workflow);
         if seats.is_empty() {
             rigger::whole_line::say(format_args!(
@@ -2637,6 +2640,7 @@ fn print_run_state(
     waiting: &std::collections::BTreeMap<String, rigger::questions::Waiting>,
     run_branch: Option<&str>,
     base: &str,
+    to_land: impl FnOnce() -> HandOver,
     questions: impl FnOnce() -> Option<Vec<rigger::questions::Asked>>,
 ) {
     println!("run state:");
@@ -2654,12 +2658,15 @@ fn print_run_state(
         println!("incomplete: not every unit integrated");
     }
     // The ready-to-release handoff (spec 38, criterion 3): on a DONE run, surface the run
-    // branch, the release-target base, the integrated-unit count, the exact PR command
-    // the human runs to open the release PR, and the open `questions` about its spec - the same
+    // branch, the release-target base, the integrated-unit count, the exact commands
+    // the human runs to land it as `to_land` answers, and the open `questions` about its spec - the same
     // one-authority render `rigger status` shows. The loop STOPS here: it surfaces the handoff, it
     // never merges to the base. A run with no repository has no run branch (`None`), so it has
     // nothing to hand over.
-    if let Some(rr) = run_branch.and_then(|branch| rs.release_ready(branch, base, questions)) {
+    let to_land = || Some(to_land());
+    if let Some(rr) =
+        run_branch.and_then(|branch| rs.release_ready(branch, base, to_land, questions))
+    {
         for line in rr.lines() {
             println!("{line}");
         }

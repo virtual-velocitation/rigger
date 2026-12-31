@@ -95,7 +95,8 @@ fn rigger_status_first_line_and_needs_you_section_are_the_consoles_own_fold() {
     assert!(ok, "rigger status must succeed: {err}");
 
     let events = read_run_events(root);
-    let want = rigger::console::fold(&events, 3).expect("console::fold over the real read-back");
+    let want =
+        rigger::console::fold(&events, 3, root).expect("console::fold over the real read-back");
 
     let first_line = out.lines().next().unwrap_or("");
     assert_eq!(
@@ -166,7 +167,8 @@ fn rigger_status_needs_you_covers_the_reject_recurrence_arm() {
     assert!(ok, "rigger status must succeed: {err}");
 
     let events = read_run_events(root);
-    let want = rigger::console::fold(&events, 3).expect("console::fold over the real read-back");
+    let want =
+        rigger::console::fold(&events, 3, root).expect("console::fold over the real read-back");
     assert_eq!(
         want.dock.needs_you.len(),
         1,
@@ -279,7 +281,7 @@ fn console_dock_and_statusline_are_reachable_directly_over_a_real_store_round_tr
     let blockers = rigger::blocker::from_state(&run, 3, &waiting);
 
     // dock(): called directly, bypassing fold entirely.
-    let dock = rigger::console::dock(&run, &events, &waiting);
+    let dock = rigger::console::dock(&run, &events, &waiting, &[]);
     assert_eq!(dock.needs_you.len(), 1, "{:?}", dock.needs_you);
     assert_eq!(dock.needs_you[0].unit, "u-esc");
     assert_eq!(
@@ -294,7 +296,8 @@ fn console_dock_and_statusline_are_reachable_directly_over_a_real_store_round_tr
     // fold() over the SAME real read-back stream must equal the direct calls above,
     // byte-for-byte - the ONE FOLD guarantee, proven this time on the two fields
     // (`units`, `blockers`) this file's other tests check only through their printed text.
-    let state = rigger::console::fold(&events, 3).expect("fold the same real read-back stream");
+    let state =
+        rigger::console::fold(&events, 3, root).expect("fold the same real read-back stream");
     assert_eq!(state.units.get("u-esc"), Some(&"escalated"));
     assert_eq!(state.units.get("u-building"), Some(&"grounding"));
     assert_eq!(state.blockers, rigger::blocker::lines(&blockers));
@@ -478,7 +481,7 @@ fn rigger_status_shows_a_person_the_hold_in_its_held_line_statusline_and_needs_y
             backdate_store_file_by(root, "progress.db", ago);
         }
 
-        let want = rigger::console::fold(&read_run_events(root), 3).unwrap();
+        let want = rigger::console::fold(&read_run_events(root), 3, root).unwrap();
         assert_eq!(
             (want.statusline.as_str(), want.dock.lines()),
             (case.statusline, case.needs_you.clone()),

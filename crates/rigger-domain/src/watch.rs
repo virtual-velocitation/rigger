@@ -355,8 +355,9 @@ pub enum DashProbe {
 pub enum CiProbe {
     /// The checkout has no run branch, so there is no tip to read CI for - nothing has run.
     NoRunTip,
-    /// The remote does not have the run tip, so no CI has run on it: a run never pushes its branch
-    /// mid-run. Not an anomaly, and not an unread CI either, so nothing is printed for it.
+    /// No remote has the run tip, the repository having none or the tip not pushed, so no CI has
+    /// run on it: a run never pushes its branch mid-run. Not an anomaly, and not an unread CI
+    /// either, so nothing is printed for it.
     Unpushed,
     /// `gh` could not read the checks (not installed, not logged in, or the call failed); the
     /// reason is printed beside the anomalies, never raised as one.

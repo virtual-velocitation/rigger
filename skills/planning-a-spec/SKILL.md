@@ -41,7 +41,7 @@ easy-but-wrong implementation is rejected by the text, not by attempt 4's advers
 
 **5. Write criteria to the criterion contract.** Each checkbox is:
 - ONE observable behavior, self-contained in one-to-two sentences, copyable verbatim as a
-  unit's whole contract (the planner copies it; the conductor baseline-matches the copy);
+  unit's whole contract (each unit is given its criterion's exact text);
 - named verification ("a test proves X ... pinned at the Y seam"), not just a state. A criterion
   that changes only config or wording names no test: it is made and read by the reviewer;
 - ownership INSIDE the checkbox ("This criterion OWNS the selection surface") with exclusions
@@ -94,7 +94,7 @@ graph immediately. Still escalates? Restart fresh: durable branches carry the wo
 | Panel rejects every mechanism variant; `cause: spec-ambiguity` | F3 contradiction | Constraints walk (esp. revert) |
 | Implementer and reviewer disagree on a reading | F4 disposition | Decide it in Design |
 | Guard/dedup rejected as process-local | F5 state placement | Name where state lives + the banned stand-in |
-| Plan baseline-match fails, paraphrased units | F6 copyability | One-sentence criteria, detail to Notes |
+| A unit builds part of its criterion, or is judged by another part | F6 copyability | One-sentence criteria, detail to Notes |
 | First run after a while churns everywhere | F7 environment | validate preflight + canary on drift |
 | High attempt counts, findings about worktrees/caches/quota | F8 infra noise | Audit findings; fix infra separately |
 | A ratified unit rejected again each round for a new prose claim | F9 claim surface | Bound the claim surface in the criterion; delete an unowed claim rather than qualify it |
