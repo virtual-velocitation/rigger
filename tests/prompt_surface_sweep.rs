@@ -503,7 +503,7 @@ const ALLOW_LIST: &[Allowed] = &[
             "# Rigger: this clone has started no run yet (run `rigger run",
             "{:.1}% of grounded units stay co-schedulable (wave-paralleli",
             "partition not declared: no stage asks for by-blast-radius, s",
-            "; {} of {} grounded units name no code (an empty radius runs",
+            "; {} of {} grounded units name no code the project holds yet",
             "  first-pass yield   {:.1}% ({}/{} units clean on the first",
             "  escalation rate    {:.1}% ({}/{} units escalated to a huma",
             "  review             {} approved / {} rejected",

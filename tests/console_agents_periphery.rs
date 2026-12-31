@@ -6,6 +6,7 @@
 
 use crate::common;
 use crate::console_page::{dash_over, drive_page, json_at};
+use rigger::progress::STARTING;
 
 use common::cli::{
     another_project_records, append_run_events, configure_workdir, current_run_id_of,
@@ -314,7 +315,7 @@ fn the_view_reads_the_built_dashs_own_answer() {
         r#"
         const REAL = {answer};
         askedAgents[0](true, REAL); await settle();
-        same(place(), [[[["u-a"], ["implementer", "{id}"], ["starting"], ["-"], ["-"]]], null,
+        same(place(), [[[["u-a"], ["implementer", "{id}"], ["{STARTING}"], ["-"], ["-"]]], null,
           "As of " + when(REAL.as_of)], "the built dash's answer");
         "#
     ));
@@ -381,8 +382,11 @@ fn the_view_says_what_rigger_status_prints_of_the_current_run_of_the_open_projec
         let state = tempfile::tempdir().unwrap();
         let (_dash, served) = dash_over(&place(root), state.path());
         let answer = json_at(&served, AGENTS);
-        let drive = format!("const REAL = {answer}, SAID = {};", json!(said))
-            + r#"
+        let drive = format!(
+            "const REAL = {answer}, SAID = {}, NOTHING = {};",
+            json!(said),
+            json!(STARTING)
+        ) + r#"
             // The two were read moments apart, so an age is held to its words and not its number.
             const aged = function(words){ return words.replace(/\d+s ago/g, "Ns ago"); };
             askedAgents[0](true, REAL); await settle();
@@ -392,7 +396,7 @@ fn the_view_says_what_rigger_status_prints_of_the_current_run_of_the_open_projec
             same(drawn.map(function(row){
                 return [row[1][1], aged(row[2][0] + " (" + row[3].slice(-1)[0] + ") | heartbeat " + row[4][0])]; }),
               SAID.map(function(said){ return [said[0], aged(said[1])]; }), "as rigger status prints them");
-            same(SAID.map(function(said){ return aged(said[1]); }), ["starting (-) | heartbeat -",
+            same(SAID.map(function(said){ return aged(said[1]); }), [NOTHING + " (-) | heartbeat -",
               "read <b>the diff</b> (Ns ago) | heartbeat Ns ago outside holds"], "of this run alone");
             "#;
         let claim = format!("the Agents view says what rigger status prints, from {placement}");

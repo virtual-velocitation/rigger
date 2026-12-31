@@ -518,13 +518,17 @@ an agents/ folder) and install the Claude Code\n                              \
 SessionStart hook (it runs `rigger prime`). The\n                              \
 workflow's gates come from the gate template set in\n                              \
 <dir>/scaffold/ whose marker sits at the project root;\n                              \
-with no --template it declares no gates\n  \
+with no --template it declares no gates: write each\n                              \
+as <id>: { run: \"<command>\" } under gates:, and list\n                              \
+its id in the implement and checkin stages\n  \
 rigger setup [--template <dir>] [--agents <dir>]\n                              \
 full setup: everything `init` does, PLUS install the\n                              \
 registry skills, the MCP server entry and the session\n                              \
 settings. After it: `rigger run <spec> --base <ref>`\n  \
-rigger docs                 render the code-derived docs (every registry skill and\n                              \
-handbook page) into their committed paths\n  \
+rigger docs                 for work on rigger itself: render the documents its own\n                              \
+repository commits (skills/ and two pages of\n                              \
+docs/handbook/). Another project needs neither:\n                              \
+`rigger setup` installs the skills\n  \
 rigger docs --check         check every rendered output against a fresh render,\n                              \
 writing nothing: prints `fresh <path>` or `drifted <path>`\n                              \
 per output on disk; exits 1 when any drifted\n  \
@@ -547,6 +551,9 @@ rigger help [<command>]     print this text, or given a command, only its entry:
 one `rigger <command> --help` prints for each command\n                              \
 whose arguments are its own flags\n\n\
 run options:\n  \
+--base <ref>                     the branch or commit a new run starts from and hands its\n                                   \
+work back to (or set RIGGER_BASE). Default origin/main;\n                                   \
+where that does not exist, the current HEAD\n  \
 --eventstore <sqlite|kurrentdb>  sqlite (default): embedded file in .rigger/,\n                                   \
 or the one .rigger/store.conn names (`sqlite:<path>`);\n                                   \
 kurrentdb: shared server backend, always available\n  \

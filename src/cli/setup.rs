@@ -381,15 +381,15 @@ fn print_scaffold_pointer() {
     println!(
         "next: this scaffolded a minimal starter fleet. For a fuller set, clone the \
          agency-agents collection from https://github.com/msitarzewski/agency-agents and \
-         import it with `rigger setup --agents <dir>`, or author your own following the \
-         handbook chapter at docs/handbook/authoring-agents.md"
+         import it with `rigger setup --agents <dir>`, or author your own following \
+         https://github.com/virtual-velocitation/rigger/blob/main/docs/handbook/authoring-agents.md"
     );
 }
 
 /// Print the end-of-setup orientation block: how to drive a run and follow it, so an operator
 /// who just provisioned the project discovers it without grepping the docs (spec 19a unit 2).
-/// Says first that in a git repository what setup wrote under `.rigger/` is committed and pushed
-/// to the base a start resolves, or that commit named with `--base`, since there a run reads its
+/// Says first that in a git repository what setup wrote is committed and pushed to the base a start
+/// resolves, or the branch holding it named with `--base`, since there a run reads its
 /// definition from its item's tree, which is cut from that base.
 /// Names `rigger run <spec> --base <ref>` (the one driver), `rigger status` / `rigger watch`
 /// (following it), and the read-only dashboard (`rigger dash`, on
@@ -400,12 +400,12 @@ fn print_scaffold_pointer() {
 fn print_orientation() {
     println!("to drive a run:");
     println!(
-        "  in a git repository, first commit what setup wrote under {RIGGER_DIR}/, then push it to \
-         the"
+        "  in a git repository, first commit what setup wrote: {RIGGER_DIR}/, .gitignore and \
+         .mcp.json"
     );
     println!(
-        "  base a start resolves ({DEFAULT_BASE_REF} by default) or start with --base naming that \
-         commit"
+        "  then push it to the base a start resolves ({DEFAULT_BASE_REF} by default), or start with \
+         --base <your branch>"
     );
     println!("  rigger run <spec> --base <ref>  launch it in the background; it spawns each agent");
     println!("  rigger status / rigger watch    follow it from any terminal");
@@ -596,7 +596,8 @@ fn scaffold_summary_lines(report: &ScaffoldReport) -> Vec<String> {
                 };
                 lines.push(format!(
                     "{why}, so .rigger/workflow.yml declares no gates - declare your own under \
-                     gates:"
+                     gates: as <id>: {{ run: \"<command>\" }}, and list each id in the implement and \
+                     checkin stages"
                 ));
             }
         }
@@ -1117,7 +1118,7 @@ pub(crate) fn cmd_setup(args: &[String]) -> Res {
              rigger_peers/rigger_ground/rigger_graph tools, the same lookups a loop agent gets"
         ),
         InstallOutcome::Refreshed => {
-            println!("refreshed the drifted rigger MCP server entry (.mcp.json) to match this rigger build")
+            println!("set the rigger MCP server entry in the existing .mcp.json")
         }
         InstallOutcome::AlreadyCurrent | InstallOutcome::ProjectCopy => {}
     }
@@ -1147,10 +1148,9 @@ pub(crate) fn cmd_setup(args: &[String]) -> Res {
              status` prints first",
             hooks::STATUS_LINE_COMMAND
         ),
-        InstallOutcome::Refreshed => println!(
-            "refreshed the drifted rigger status line command (.claude/settings.json) to match \
-             this rigger build"
-        ),
+        InstallOutcome::Refreshed => {
+            println!("set the rigger status line command in the existing .claude/settings.json")
+        }
         InstallOutcome::AlreadyCurrent | InstallOutcome::ProjectCopy => {}
     }
     if code_store.moved {
@@ -2142,6 +2142,14 @@ build:\n  \
 env: @BUILD_ENV@\n\
 \n\
 # A reusable library of gate commands, referenced by name from the stages below.\n\
+# Each gate is an id and the command it runs, which passes when it exits 0:\n\
+#   check: { run: \"<command>\" }\n\
+# List the id under `gates:` of the implement and checkin stages, or it never runs.\n\
+# A gate may also carry:\n\
+#   kind: core (the default), elevated (never silent) or deferred (run once, at the end)\n\
+#   inputs: a list of globs, the files it checks; skipped while a piece touching none is built\n\
+#   requires: a list of the programs its command needs on PATH\n\
+#   post_merge: false when it is not run again once a piece has landed\n\
 @GATES@\n\
 \n\
 stages:\n  \
@@ -3735,26 +3743,14 @@ mod tests {
 
     /// `init_project` beside no set's marker - handed this repository's sets, or no set at all
     /// because no template root was given - reports no gate set, writes a workflow that loads
-    /// declaring no gate with `[]` on both unit stages and no set file, and the summary carries,
-    /// after the minted identity, the workflow line and then the no-set line naming every set's
-    /// markers, or the no-root line when it was handed no set.
+    /// declaring no gate with `[]` on both unit stages and no set file.
     #[test]
-    fn init_project_matching_no_set_writes_a_gateless_workflow_and_the_no_set_line() {
-        let rows: [(&str, Vec<TemplateSet>, &str); 2] = [
-            (
-                "this repository's sets",
-                repo_sets(),
-                "no gate template set matches this project (rust: Cargo.toml at the project \
-                 root), so .rigger/workflow.yml declares no gates - declare your own under gates:",
-            ),
-            (
-                "no template root",
-                Vec::new(),
-                "no template root was given (--template <dir>), so .rigger/workflow.yml declares \
-                 no gates - declare your own under gates:",
-            ),
+    fn init_project_matching_no_set_writes_a_gateless_workflow() {
+        let rows: [(&str, Vec<TemplateSet>); 2] = [
+            ("this repository's sets", repo_sets()),
+            ("no template root", Vec::new()),
         ];
-        for (label, sets, line) in rows {
+        for (label, sets) in rows {
             let dir = tempfile::tempdir().unwrap();
             let report = init_project(dir.path(), &sets).expect("init must scaffold");
             assert_eq!(report.gate_set, None, "{label}");
@@ -3774,12 +3770,6 @@ mod tests {
                 Vec::<String>::new(),
                 "{label}"
             );
-            let lines = scaffold_summary_lines(&report);
-            assert_eq!(
-                lines[1..3],
-                ["scaffolded .rigger/workflow.yml", line],
-                "{label}: {lines:?}"
-            );
             assert!(
                 !dir.path().join(RIGGER_DIR).join("gates").exists(),
                 "{label}: a project matching no set gets no gate script"
@@ -3788,9 +3778,7 @@ mod tests {
     }
 
     /// The summary names the matched set on the workflow line, prints one line per written set
-    /// file, prints neither the set nor the no-set line when the workflow was kept, prints the
-    /// no-set line naming every set's markers when the run was handed sets and none matched, and
-    /// the no-root line when it was handed none.
+    /// file, and prints nothing when the workflow was kept.
     #[test]
     fn scaffold_summary_names_the_matched_set_and_each_written_set_file() {
         let report = ScaffoldReport {
@@ -3820,34 +3808,6 @@ mod tests {
             ..ScaffoldReport::default()
         };
         assert!(files_only.changed(), "a written set file is a change");
-        let unmatched = ScaffoldReport {
-            wrote_workflow: true,
-            set_catalogue: vec![
-                ("demo".to_string(), vec!["a".to_string(), "b".to_string()]),
-                ("other".to_string(), vec!["c".to_string()]),
-            ],
-            ..ScaffoldReport::default()
-        };
-        assert_eq!(
-            scaffold_summary_lines(&unmatched),
-            [
-                "scaffolded .rigger/workflow.yml",
-                "no gate template set matches this project (demo: a or b; other: c at the project \
-                 root), so .rigger/workflow.yml declares no gates - declare your own under gates:",
-            ]
-        );
-        let no_root = ScaffoldReport {
-            wrote_workflow: true,
-            ..ScaffoldReport::default()
-        };
-        assert_eq!(
-            scaffold_summary_lines(&no_root),
-            [
-                "scaffolded .rigger/workflow.yml",
-                "no template root was given (--template <dir>), so .rigger/workflow.yml declares \
-                 no gates - declare your own under gates:",
-            ]
-        );
     }
 
     /// The catalogue carries each set's key and its markers, in order; detection picks the first

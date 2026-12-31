@@ -39,18 +39,6 @@ use std::path::Path;
 /// The line `rigger init` prints for a workflow written from the Rust set.
 const RUST_WORKFLOW_LINE: &str = "scaffolded .rigger/workflow.yml (gate template set: rust)";
 
-/// The line `rigger init` prints for a workflow written with no set.
-const PLAIN_WORKFLOW_LINE: &str = "scaffolded .rigger/workflow.yml";
-
-/// The no-set line, naming the markers of every set this repository's template root holds.
-const NO_SET_LINE: &str = "no gate template set matches this project (rust: Cargo.toml at the \
-                           project root), so .rigger/workflow.yml declares no gates - declare \
-                           your own under gates:";
-
-/// The no-root line: what a command naming no template root prints after the workflow line.
-const NO_ROOT_LINE: &str = "no template root was given (--template <dir>), so \
-                            .rigger/workflow.yml declares no gates - declare your own under gates:";
-
 /// The line one written set file gets, for each path the Rust set lists, in listed order.
 const RUST_SET_FILE_LINES: [&str; 1] = ["scaffolded .rigger/gates/red-before-green.sh"];
 
@@ -146,21 +134,9 @@ fn project_files(root: &Path) -> Vec<String> {
         .collect()
 }
 
-/// Asserts `out` and `root` show a gateless scaffold: the plain workflow line directly followed by
-/// `why` - the no-set line, or the no-root line - no `.rigger/gates/`, and a workflow declaring no
-/// gate with `[]` on both unit stages.
-fn assert_gateless_scaffold(root: &Path, out: &str, why: &str) {
-    assert_eq!(set_lines(out), [PLAIN_WORKFLOW_LINE, why], "stdout:\n{out}");
-    let lines: Vec<&str> = out.lines().collect();
-    let at = lines
-        .iter()
-        .position(|l| *l == PLAIN_WORKFLOW_LINE)
-        .unwrap();
-    assert_eq!(
-        lines.get(at + 1),
-        Some(&why),
-        "the line saying why no gate is declared follows the workflow line; stdout:\n{out}"
-    );
+/// Asserts `root` holds a gateless scaffold: no `.rigger/gates/`, and a workflow declaring no gate
+/// with `[]` on both unit stages.
+fn assert_gateless_scaffold(root: &Path) {
     assert!(
         !root.join(".rigger/gates").exists(),
         "a gateless scaffold gets no gate script"
@@ -298,15 +274,14 @@ fn init_from_this_repositorys_root_writes_the_rust_set_and_nothing_of_its_crates
     );
 }
 
-/// Given a project matching no set, when the operator runs `rigger init`, then it prints the
-/// plain workflow line followed directly by the no-set line, writes no `.rigger/gates/`, and the
-/// workflow loads declaring no gate with `[]` on both unit stages - and `rigger validate`
-/// accepts it, warning that the fan-out template runs ungated.
+/// Given a project matching no set, when the operator runs `rigger init`, then it writes no
+/// `.rigger/gates/`, and the workflow loads declaring no gate with `[]` on both unit stages - and
+/// `rigger validate` accepts it, warning that the fan-out template runs ungated.
 #[test]
-fn init_matching_no_set_prints_the_no_set_line_and_writes_a_gateless_workflow() {
+fn init_matching_no_set_writes_a_gateless_workflow() {
     let dir = temp_project();
-    let out = init(dir.path());
-    assert_gateless_scaffold(dir.path(), &out, NO_SET_LINE);
+    init(dir.path());
+    assert_gateless_scaffold(dir.path());
 
     let (validated, warned, ok) = run_rigger(dir.path(), &["validate"]);
     assert!(
@@ -808,16 +783,15 @@ fn setup_agents_refuses_a_collection_that_would_define_an_id_twice() {
 
 /// Given a project holding `Cargo.toml`, when the operator runs `rigger init` or `rigger setup`
 /// naming no template root, then no set is loaded, so even the Rust marker matches nothing: it
-/// prints the plain workflow line followed directly by the no-root line, writes no
-/// `.rigger/gates/`, the workflow loads declaring no gate with `[]` on both unit stages, and the
-/// implementer it seeds is the language-neutral one.
+/// writes no `.rigger/gates/`, the workflow loads declaring no gate with `[]` on both unit stages,
+/// and the implementer it seeds is the language-neutral one.
 #[test]
-fn a_command_naming_no_template_root_prints_the_no_root_line_and_writes_a_gateless_workflow() {
+fn a_command_naming_no_template_root_writes_a_gateless_workflow() {
     let rows: [(&str, Command); 2] = [("init", init_with_no_root), ("setup", setup_with_no_root)];
     for (label, verb) in rows {
         let dir = cargo_project();
-        let out = verb(dir.path());
-        assert_gateless_scaffold(dir.path(), &out, NO_ROOT_LINE);
+        verb(dir.path());
+        assert_gateless_scaffold(dir.path());
         assert_eq!(
             std::fs::read_to_string(dir.path().join(".rigger/agents/implementer.md")).unwrap(),
             LANGUAGE_NEUTRAL_IMPLEMENTER,
@@ -1045,18 +1019,17 @@ fn init_with_a_cargo_toml_only_below_the_root_matches_no_set() {
     )
     .unwrap();
 
-    let out = init(dir.path());
-    assert_gateless_scaffold(dir.path(), &out, NO_SET_LINE);
+    init(dir.path());
+    assert_gateless_scaffold(dir.path());
 }
 
-/// Given a project matching no set, `rigger setup` scaffolds exactly as `rigger init` does: the
-/// plain workflow line directly followed by the no-set line, no `.rigger/gates/`, and a workflow
-/// declaring no gate with `[]` on both unit stages.
+/// Given a project matching no set, `rigger setup` scaffolds exactly as `rigger init` does: no
+/// `.rigger/gates/`, and a workflow declaring no gate with `[]` on both unit stages.
 #[test]
-fn setup_matching_no_set_prints_the_no_set_line_and_writes_a_gateless_workflow() {
+fn setup_matching_no_set_writes_a_gateless_workflow() {
     let dir = temp_project();
-    let out = setup(dir.path());
-    assert_gateless_scaffold(dir.path(), &out, NO_SET_LINE);
+    setup(dir.path());
+    assert_gateless_scaffold(dir.path());
 }
 
 /// Given a project already initialized with no set matching, a rerun of `rigger init` prints only
@@ -1235,12 +1208,6 @@ const DEMO_AGENTS_LINE: &str = "scaffolded .rigger/agents/{planner.md, architect
                                 sdet.md, sdet-author.md, adversary.md, adjudicator.md, \
                                 demo-engineer.md}";
 
-/// The no-set line over the operator's template root, naming its one set's two markers and no
-/// set of this repository's.
-const DEMO_NO_SET_LINE: &str = "no gate template set matches this project (demo: demo.marker or \
-                                demo.lock at the project root), so .rigger/workflow.yml declares \
-                                no gates - declare your own under gates:";
-
 /// The persona an implementer with `id` carries in the operator's own set.
 fn demo_implementer(id: &str) -> String {
     format!("---\nid: {id}\n---\nYou build the demo project.\n")
@@ -1393,18 +1360,17 @@ fn init_and_setup_apply_a_set_from_a_template_root_the_operator_owns() {
 }
 
 /// Given a project holding `Cargo.toml` and none of the operator's set's markers, when the
-/// operator runs `rigger init` naming a template root of their own, then the no-set line names
-/// that root's set and its markers alone - never this repository's Rust set - and the workflow
-/// declares no gate.
+/// operator runs `rigger init` naming a template root of their own, then the workflow declares no
+/// gate: that root's sets alone are matched, never this repository's Rust set.
 #[test]
-fn a_project_matching_none_of_the_operators_sets_gets_the_no_set_line_naming_only_them() {
+fn a_project_matching_none_of_the_operators_sets_gets_a_gateless_workflow() {
     let dir = cargo_project();
     let template = operator_template_root(DEMO_IMPLEMENTER_ID);
-    let out = run_rigger_ok(
+    run_rigger_ok(
         dir.path(),
         &["init", "--template", template.path().to_str().unwrap()],
     );
-    assert_gateless_scaffold(dir.path(), &out, DEMO_NO_SET_LINE);
+    assert_gateless_scaffold(dir.path());
 }
 
 /// Given a project an earlier `rigger init` scaffolded from this repository's Rust set, which

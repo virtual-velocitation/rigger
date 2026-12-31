@@ -7097,7 +7097,7 @@ mod tests {
                  "latest_activity": "ran <b>the tests</b>", "activity_age_s": 45,
                  "liveness_age_s": 15, "last_milestone": "UnitStarted", "milestone_age_s": 300},
                 {"id": "v/lens:sdet#1~retry2", "unit": "v", "stage": "build", "role": "lens:sdet",
-                 "latest_activity": "starting"},
+                 "latest_activity": progress::STARTING},
             ]})
         );
 

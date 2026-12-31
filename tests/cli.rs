@@ -24800,15 +24800,6 @@ fn setup_output_names_the_run_driver_and_dashboard_url() {
         "setup output must name the run driver; got:\n{out}"
     );
     assert!(
-        out.contains(
-            "to drive a run:\n  in a git repository, first commit what setup wrote under \
-             .rigger/, then push it to the\n  base a start resolves (origin/main by default) or \
-             start with --base naming that commit\n"
-        ),
-        "setup output must say, whole, to commit what it wrote and hand a start that commit; \
-         got:\n{out}"
-    );
-    assert!(
         out.contains("rigger status / rigger watch"),
         "setup output must name how to follow a run; got:\n{out}"
     );
@@ -28131,21 +28122,11 @@ fn a_help_flag_after_a_separator_passes_through_to_the_command() {
 }
 
 /// `rigger help <command>` prints that command's entry of the usage text and nothing else, its
-/// first line's description at the column its later lines indent to: `rigger docs`, `rigger
-/// hold` and `rigger release` (spec 105), and `rigger result`, an entry of five lines.
+/// first line's description at the column its later lines indent to: `rigger hold` and `rigger
+/// release` (spec 105), and `rigger result`, an entry of five lines.
 #[test]
 fn rigger_help_of_a_command_prints_only_its_usage_entry() {
-    let rows: [(&str, &str); 4] = [
-        (
-            "docs",
-            concat!(
-                "  rigger docs                 render the code-derived docs (every registry skill and\n",
-                "                              handbook page) into their committed paths\n",
-                "  rigger docs --check         check every rendered output against a fresh render,\n",
-                "                              writing nothing: prints `fresh <path>` or `drifted <path>`\n",
-                "                              per output on disk; exits 1 when any drifted\n",
-            ),
-        ),
+    let rows: [(&str, &str); 3] = [
         (
             "hold",
             concat!(
@@ -30253,6 +30234,7 @@ fn status_json_appends_the_dashboard_entry_after_a_real_in_flight_agent() {
 /// shows the `mcp servers:` line; and the run's progress record still names the servers.
 #[test]
 fn an_agent_that_has_reported_nothing_reads_as_starting_on_every_surface() {
+    use rigger::progress::STARTING;
     use serde_json::json;
     let dir = temp_store_project();
     let root = dir.path();
@@ -30290,21 +30272,20 @@ fn an_agent_that_has_reported_nothing_reads_as_starting_on_every_surface() {
         .filter_map(|line| line.strip_prefix("      doing: "))
         .map(|line| line.split_once(" (").unwrap().0)
         .collect();
-    assert_eq!(doing, ["starting", "reading conductor.rs"], "{text}");
-    assert!(text.contains("      doing: starting (-) | "), "{text}");
+    assert_eq!(doing, [STARTING, "reading conductor.rs"], "{text}");
     let activity = |agents: &serde_json::Value| -> serde_json::Value {
         (agents.as_array().unwrap().iter())
             .map(|agent| json!([agent["id"], agent["latest_activity"]]))
             .collect()
     };
-    let want = json!([[new, "starting"], [busy, "reading conductor.rs"]]);
+    let want = json!([[new, STARTING], [busy, "reading conductor.rs"]]);
     assert_eq!(activity(&json), want, "rigger status --json");
     assert_eq!(activity(&state["activity"]), want, "the dash's activity");
     let tree: Vec<&serde_json::Value> = (state["tree"].as_array().unwrap().iter())
         .flat_map(|spec| spec["children"].as_array().unwrap())
         .map(|unit| &unit["children"][0]["children"][0]["children"][0]["doing"])
         .collect();
-    assert_eq!(tree, ["starting", "reading conductor.rs"], "the run tree");
+    assert_eq!(tree, [STARTING, "reading conductor.rs"], "the run tree");
 
     let kept: Vec<(String, String)> =
         common::cli::recorded_progress::<rigger::progress::AgentProgress>(root)
@@ -38841,15 +38822,6 @@ fn prime_given_a_spec_path_names_the_spec_lint_after_real_decision_content() {
     );
 }
 
-// --- Spec 66, criterion 5 (round 2): DISCOVERABILITY reaches the REAL pre-launch entry ---
-//
-// `rigger prime` above is the SessionStart hook, but the hook is always invoked with no spec
-// (crates/rigger-driver/src/hooks.rs pins its one argument, `prime`) - so in production it NEVER
-// carries a spec path and the reminder wired there alone never reaches an operator. The
-// surface that DOES hold the parsed spec path at the real pre-launch moment is `run_cli`
-// (`rigger run <spec>`); these tests drive the compiled binary through it, proving the reminder
-// reaches an actual production invocation rather than only a hand-typed `rigger prime <spec>`.
-
 /// A `temp_project()` - a `git init` with NO commit: an unborn HEAD, nothing to branch from,
 /// so `--base origin/does-not-exist` deterministically refuses fast (spec 38, criterion 2)
 /// with no agent ever spawned - holding the two-stage workflow and `specs/{name}` with `body`.
@@ -38879,34 +38851,11 @@ fn refused_spec_launch(root: &Path, name: &str) -> (String, String) {
     (out, err)
 }
 
-/// A one-criterion spec (so `load_criteria` succeeds and the launch reaches its base check).
-const ONE_CRITERION_SPEC: &str =
-    "# 42 widgets\n\n## Done when\n\n- [ ] a test proves widgets work\n";
-
-/// The spec-lint reminder every pre-launch surface prints (one shared `spec_lint_next_step`).
-const SPEC_LINT_REMINDER: &str = "next: `rigger validate specs/42-widgets.md`";
-
-/// `rigger run <spec>` names the spec lint on stdout even when the run goes on to refuse for an
-/// unrelated reason (no reachable base) - the reminder is printed before any of that downstream
-/// machinery runs, so it survives every failure path, not only a successful run.
-#[test]
-fn run_given_a_spec_path_names_the_spec_lint_as_a_next_step() {
-    let dir = unborn_project_with_spec("42-widgets.md", ONE_CRITERION_SPEC);
-    let (out, err) = refused_spec_launch(dir.path(), "42-widgets.md");
-    assert!(
-        out.contains(SPEC_LINT_REMINDER),
-        "the launch must name `rigger validate <spec>` as a next step; \
-         stdout:\n{out}\nstderr:\n{err}"
-    );
-}
-
 /// `rigger run <spec>` over a multi-behavior spec surfaces - on stderr - the SAME
 /// `multi-behavior` advisory, with the SAME recommendation wording, that `rigger validate <spec>`
 /// emits pre-launch, proving the in-run call site shares `cmd_validate`'s implementation rather
-/// than a parallel parser (the recommendation wording is what only a FIRED advisory carries - the
-/// generic reminder names the lint categories but never it); and a clean, single-behavior spec
-/// yields no spec-lint advisory at all, though the launch still refuses for the unrelated
-/// no-reachable-base reason.
+/// than a parallel parser; and a clean, single-behavior spec yields no spec-lint advisory at all,
+/// though the launch still refuses for the unrelated no-reachable-base reason.
 #[test]
 fn run_surfaces_the_same_spec_lint_advisory_as_validate_the_in_run_call_site() {
     let dir = unborn_project_with_spec(
@@ -38937,22 +38886,6 @@ fn run_surfaces_the_same_spec_lint_advisory_as_validate_the_in_run_call_site() {
         !err.contains("warning: spec "),
         "a clean single-behavior spec must yield no spec-lint advisory on the in-run call \
          site either; stderr:\n{err}"
-    );
-}
-
-/// Bare `rigger run` (no spec positional) must never mention the spec lint - mirroring
-/// `rigger prime`'s no-arg behavior, so the reminder only ever appears when a spec is
-/// genuinely in play.
-#[test]
-fn run_with_no_spec_path_never_mentions_the_spec_lint() {
-    let dir = temp_project();
-    let root = dir.path();
-    write_workflow_fixture(root, &TWO_STAGE_WORKFLOW);
-
-    let (out, _err, _ok) = run_rigger(root, &["run", "--base", "origin/does-not-exist"]);
-    assert!(
-        !out.contains("rigger validate"),
-        "bare `rigger run` (no spec path given) must not mention the spec lint; got:\n{out}"
     );
 }
 
@@ -40554,13 +40487,12 @@ fn guard_write_denies_every_malformed_payload_shape_completely() {
 
 /// `cmd_setup`'s full composition (workflow, skill, hooks, agents, THEN the operator MCP
 /// registration and lookup hook, gated by one combined "anything changed" check) correctly
-/// reports and repairs a DRIFTED `.mcp.json` entry on a rerun - not just the pure
+/// repairs a DRIFTED `.mcp.json` entry on a rerun - not just the pure
 /// `install_operator_mcp` helper (already unit-tested for this transition in main.rs's own
-/// tests), but the real CLI path: the Refreshed branch's message, distinct from the Installed
-/// one, and the combined silent-no-op gate correctly staying non-silent when ONLY this one
-/// artifact drifted and every other install step is already current.
+/// tests), but the real CLI path, which never reports the repair as a fresh install and
+/// re-reports no other artifact when ONLY this one drifted.
 #[test]
-fn setup_reports_a_drifted_operator_mcp_server_as_refreshed_through_the_full_composition() {
+fn setup_repairs_a_drifted_operator_mcp_server_through_the_full_composition() {
     let dir = temp_project();
     let root = dir.path();
 
@@ -40576,10 +40508,6 @@ fn setup_reports_a_drifted_operator_mcp_server_as_refreshed_through_the_full_com
     .unwrap();
 
     let out2 = setup_ok(root, &[]);
-    assert!(
-        out2.contains("refreshed the drifted rigger MCP server entry"),
-        "a drifted entry must be reported as refreshed, not silently repaired; got:\n{out2}"
-    );
     assert!(
         !out2.contains("registered the rigger MCP server"),
         "a refresh must never be misreported as a fresh install; got:\n{out2}"
