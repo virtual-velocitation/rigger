@@ -334,6 +334,7 @@ mod subject_lens_reprojection_periphery;
 mod subject_view_memory_rail_client;
 mod subject_view_memory_rail_contract;
 mod symbol_ref_caller_attribution;
+mod symbols_feature_retired;
 mod telling_periphery;
 mod test_cache_home_reclaimed_periphery;
 mod test_files_are_declared;
