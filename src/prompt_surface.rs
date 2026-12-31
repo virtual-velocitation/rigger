@@ -106,13 +106,14 @@ pub const TELL_HOOK_REFUSED: &str = "rigger refused this call to give you what {
 /// FRAMING: the `{said}` of [`TELL_HOOK_REFUSED`] in a run's session told what the operator recorded alone.
 pub const TELL_HOOK_OPERATOR: &str = "the operator has recorded since your session began";
 
-/// FRAMING: the `{said}` of [`TELL_HOOK_REFUSED`] in a run's session given messages alone (spec 225).
+/// FRAMING: the `{said}` of [`TELL_HOOK_REFUSED`] in a run's session given what others said and decided alone
+/// (spec 225).
 pub const TELL_HOOK_MESSAGES: &str =
-    "others have said since your session began about files your piece names";
+    "others have said or decided since your session began about files your piece names";
 
 /// FRAMING: the `{said}` of [`TELL_HOOK_REFUSED`] in a run's session told both.
 pub const TELL_HOOK_OPERATOR_AND_MESSAGES: &str =
-    "the operator has recorded, and others have said about files your piece names, since your session began";
+    "the operator has recorded, and others have said or decided about files your piece names, since your session began";
 
 /// FRAMING: the `{said}` of [`TELL_HOOK_REFUSED`] in an orchestrator's own session (spec 216), where none
 /// of the messages is the owner's word.

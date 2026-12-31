@@ -10,7 +10,7 @@ Prompts are guidance and logic is execution: the built-in instruction layer is b
 
 Those two sentences are the rule the binary is held to. The rest of this section says what the binary provides, what is yours to decide, and where it still falls short of the rule.
 
-**The tools.** The binary gives agents isolated git worktrees, a shared event log and the context graph projected from it, structural grounding (`rigger_ground`, `rigger_graph`), recording (`rigger_emit`, `rigger_progress`), the record of their peers (`rigger_peers`), a message to the orchestrators (`rigger_say`), what was said about its piece's files (`rigger_messages`) and a scratch directory (`rigger_scratch`). [tools-and-context.md](tools-and-context.md) covers grounding, the graph and progress in their CLI forms.
+**The tools.** The binary gives agents isolated git worktrees, a shared event log and the context graph projected from it, structural grounding (`rigger_ground`, `rigger_graph`), recording (`rigger_emit`, `rigger_progress`), the record of their peers (`rigger_peers`), a message to the orchestrators (`rigger_say`), what others said and decided about its piece's files (`rigger_messages`) and a scratch directory (`rigger_scratch`). [tools-and-context.md](tools-and-context.md) covers grounding, the graph and progress in their CLI forms.
 
 **What you add.** A consumer may add any number of stages, gates and review steps, and rigger runs them: a stage under `stages:`, a gate under `gates:`, a review step in a panel's `steps:` list.
 

@@ -146,7 +146,7 @@ fn decisions_block(shown: Option<&[PeerDecision]>) -> String {
 /// validate <spec>` instead of stumbling onto it by accident. `args.first()` is the spec
 /// path; the bare `rigger prime` the installed hook actually runs carries none, and stays
 /// exactly as it was - no lint mention. The decisions shown are the ten newest that are no
-/// obligation, no question, no answer to one and no claim on one ([`rigger::sidecar::is_listed`]),
+/// obligation, no question, no answer to one and no claim on one ([`rigger_domain::telling::is_listed`]),
 /// and no message between orchestrators ([`rigger::messages`]), which a session is given by its hook,
 /// newest first.
 ///
@@ -217,7 +217,9 @@ pub(crate) fn cmd_prime(args: &[String]) -> Res {
         decisions
             .iter()
             .rev()
-            .filter(|e| rigger::sidecar::is_listed(e) && rigger::messages::message(e).is_none())
+            .filter(|e| {
+                rigger_domain::telling::is_listed(e) && rigger::messages::message(e).is_none()
+            })
             .filter_map(|e| serde_json::from_slice::<PeerDecision>(&e.data).ok())
             .take(10)
             .collect::<Vec<_>>()

@@ -1,10 +1,12 @@
 //! TELLING AN AGENT AT WORK WHAT CONCERNS ITS PIECE: what the operator records, an answer to a question
 //! about the run's spec and a decision that governs it (spec 211), and each message about a file the
-//! criteria of its piece name (spec 225), recorded after the agent's session began, each given
+//! criteria of its piece name and each decision about one by an agent that does not work on that piece (spec
+//! 225), recorded after the agent's session began, each given
 //! to that session once. This module holds the one fold of what a session is still to be told
 //! ([`due`], for a [`Hearer`]), the words it is told ([`words`]) and the same for a program ([`view`]), the
 //! entry on the run's log that says it was told
-//! ([`entry`]) and the one test of whether a record is such an entry ([`is_a_telling`]). Where a
+//! ([`entry`]), the one test of whether a record is such an entry ([`is_a_telling`]) and the one rule of
+//! what is listed among what peers decided ([`is_listed`]). Where a
 //! session began is [`crate::progress::at_work`]'s to say, what its agent listens to
 //! [`crate::run::live::heard_by`]'s, and the writer that reads the log and
 //! appends the entry is the store crate's `run_store::tell`. It is pure and reads no clock.
@@ -17,14 +19,20 @@ use serde_json::{json, Value};
 
 use crate::contextgraph::TYPE_DECISION_MADE;
 use crate::eventstore::{utc, Event, Position, Revision};
-use crate::labels::Label;
+use crate::labels::{Kind, Label};
+use crate::listening::is_a_listening;
 use crate::messages::{self, message, Message};
+use crate::obligations::is_obligation;
 use crate::progress::AtWork;
-use crate::prompt_surface::{fill, MESSAGE_ROW, TELLING, TELLING_DECISION, TELLING_MESSAGES};
-use crate::questions::{asked, is_about, settles, stamp, told_row};
-use crate::review::governs_spec;
+use crate::prompt_surface::{
+    fill, MESSAGE_ROW, TELLING, TELLING_AGENTS_DECISION, TELLING_DECISION, TELLING_MESSAGES,
+};
+use crate::questions::{asked, concerns_a_question, is_about, settles, stamp, told_row};
+use crate::review::{governs_spec, string_entries};
 use crate::run::graph_node_id;
-use crate::spawn::META_SPAWN;
+use crate::run::live::said_run;
+use crate::run::stamp::clone_of;
+use crate::spawn::{unit_of, META_SPAWN};
 
 /// The key a [`TYPE_DECISION_MADE`] carries what a session was told under.
 const TOLD_KEY: &str = "told";
@@ -64,9 +72,51 @@ impl Hearer<'_> {
     fn hears(&self, message: &Message) -> bool {
         let is_its_own = (message.agent.as_ref())
             .is_some_and(|by| by.run == self.run && self.at.spawns.contains(&by.spawn));
-        let mut about = message.about.iter();
-        !is_its_own && about.any(|label| self.listens.iter().any(|heard| label.meets(heard)))
+        !is_its_own && self.listens_to(message.about.iter().cloned())
     }
+
+    /// Whether one of `about` is something it listens to.
+    fn listens_to(&self, mut about: impl Iterator<Item = Label>) -> bool {
+        about.any(|label| self.listens.iter().any(|heard| label.meets(heard)))
+    }
+
+    /// The decision `event` is, where it is one to tell it (spec 225): a record listed as a decision
+    /// ([`is_listed`]) which an agent of a run made that does not work on its piece, and which governs a file
+    /// it listens to, as no message does. A piece is one of its run, so another run's piece of the same name is
+    /// another.
+    fn heeds(&self, event: &Event) -> Option<Decision> {
+        if event.type_ != TYPE_DECISION_MADE {
+            return None;
+        }
+        let (run, spawn) = (said_run(event)??, stamp(event)?);
+        let is_its_pieces = run == self.run && unit_of(spawn) == unit_of(self.spawn);
+        let data: Value = event.decode()?;
+        let files = string_entries(&data["governs"]).map(|file| Label::new(Kind::File, file));
+        if is_its_pieces || !self.listens_to(files) || !is_listed(event) {
+            return None;
+        }
+        let (clone, host) = clone_of(event)?;
+        Some(Decision {
+            run: run.to_string(),
+            spawn: spawn.to_string(),
+            clone: clone.to_string(),
+            host: host.to_string(),
+            at: utc(event.recorded_at),
+            record: String::from_utf8_lossy(&event.data).into_owned(),
+        })
+    }
+}
+
+/// A decision an agent of a run made, as one of another piece is told it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct Decision {
+    run: String,
+    spawn: String,
+    clone: String,
+    host: String,
+    at: String,
+    /// Its data, as the log holds it.
+    record: String,
 }
 
 /// A record a session at work is still to be told: its id and position, and what it is.
@@ -82,12 +132,14 @@ enum What {
     /// A record of the operator's, by the row that tells it.
     Ruling(String),
     Message(Box<Message>),
+    /// A decision of an agent that does not work on its piece.
+    Decision(Box<Decision>),
 }
 
 impl Due {
-    /// Whether it is a message, and no ruling of the operator's.
-    pub fn is_a_message(&self) -> bool {
-        matches!(self.what, What::Message(_))
+    /// Whether it is what others said or decided about its piece's files, and no ruling of the operator's.
+    pub fn is_of_others(&self) -> bool {
+        !matches!(self.what, What::Ruling(_))
     }
 }
 
@@ -105,6 +157,22 @@ fn told(event: &Event) -> Option<Told> {
 /// and is no agent's decision.
 pub fn is_a_telling(event: &Event) -> bool {
     told(event).is_some()
+}
+
+/// Whether `event` is listed among what peers decided and found: every record but an obligation
+/// ([`is_obligation`], spec 138), which is the operator's ledger, unless it is an ask,
+/// which is listed as the message it is (spec 222), and a question about
+/// a spec, an answer to one or a claim on one ([`concerns_a_question`], spec 201): a
+/// question's recommendation would read as a ruling, and an answer or a claim reads with its
+/// question; and the entry saying what a session at work was told ([`is_a_telling`], spec
+/// 211) and a clone's choice of what it listens to ([`is_a_listening`], spec 223), which
+/// rule nothing. The one rule the peer reads, `rigger prime` and what an agent at work is told of other
+/// pieces' decisions ([`due`]) leave a record out by.
+pub fn is_listed(event: &Event) -> bool {
+    (!is_obligation(event) || message(event).is_some())
+        && !concerns_a_question(event)
+        && !is_a_telling(event)
+        && !is_a_listening(event)
 }
 
 /// The positions of the records `events` say a session of `at` was told: the one at work or one it
@@ -136,6 +204,19 @@ fn is_untold(event: &Event, since: Revision, told: &HashSet<Position>) -> bool {
     event.revision > since && !told.contains(&event.position)
 }
 
+/// The other runs whose agents made a decision that `events` hold and that is still to be told `hearer`:
+/// those [`due`] is to know of whether they are live.
+pub fn runs_that_decided(events: &[Event], hearer: &Hearer) -> BTreeSet<String> {
+    let anothers = |due: Due| match due.what {
+        What::Decision(by) => Some(by.run).filter(|run| run != hearer.run),
+        What::Ruling(_) | What::Message(_) => None,
+    };
+    let told = told_to(events, hearer.at);
+    of_others(events, hearer, &told)
+        .filter_map(anothers)
+        .collect()
+}
+
 /// WHAT `hearer` IS STILL TO BE TOLD, in the order recorded:
 ///
 /// - each decision the operator recorded that governs its run's spec ([`governs_spec`]), past the point
@@ -144,27 +225,49 @@ fn is_untold(event: &Event, since: Revision, told: &HashSet<Position>) -> bool {
 ///   ([`crate::questions::Asked::standing`]), recorded past the point its own launch was told the
 ///   questions, so an "I don't know" and an answer already replaced are never told;
 /// - each message it hears ([`Hearer::hears`]), whoever sent it and of whichever run, past the point the
-///   first session it continues began.
+///   first session it continues began;
+/// - each decision about its piece's files by an agent that does not work on that piece ([`Hearer::heeds`]),
+///   past that same point, made in its own run or in one of `live`, runs live on the record.
 ///
 /// None when it or a session it continues was told that record. A record is known by its
 /// position, so one the operator states again under its id is told again. `events` holds, in log
 /// order, every [`TYPE_DECISION_MADE`] since that first session began, and, where one of them is an
-/// answer still to be told ([`holds_an_untold_answer`]), every record that concerns a question.
-pub fn due(events: &[Event], hearer: &Hearer) -> Vec<Due> {
+/// answer still to be told ([`holds_an_untold_answer`]), every record that concerns a question. `live` need
+/// name none but those that decided something still to be told ([`runs_that_decided`]).
+pub fn due(events: &[Event], hearer: &Hearer, live: &BTreeSet<String>) -> Vec<Due> {
     let told = told_to(events, hearer.at);
     let mut due = rulings(events, hearer, &told);
-    let since = hearer.at.began_at;
-    let untold = events.iter().filter(|event| is_untold(event, since, &told));
-    due.extend(untold.filter_map(|event| {
-        let message = message(event).filter(|message| hearer.hears(message))?;
-        Some(Due {
-            id: message.id.clone(),
-            position: event.position,
-            what: What::Message(Box::new(message)),
-        })
-    }));
+    due.extend(
+        of_others(events, hearer, &told).filter(|due| match &due.what {
+            What::Decision(by) => by.run == hearer.run || live.contains(&by.run),
+            What::Ruling(_) | What::Message(_) => true,
+        }),
+    );
     due.sort_by_key(|due| due.position);
     due
+}
+
+/// What others said and decided, whichever run they are of, that concerns the piece of `hearer`, `told` the
+/// positions already told.
+fn of_others<'a>(
+    events: &'a [Event],
+    hearer: &'a Hearer,
+    told: &'a HashSet<Position>,
+) -> impl Iterator<Item = Due> + 'a {
+    let since = hearer.at.began_at;
+    let untold = (events.iter()).filter(move |event| is_untold(event, since, told));
+    untold.filter_map(|event| {
+        let heard = message(event).filter(|message| hearer.hears(message));
+        let what = match heard {
+            Some(message) => What::Message(Box::new(message)),
+            None => What::Decision(Box::new(hearer.heeds(event)?)),
+        };
+        Some(Due {
+            id: graph_node_id(event)?,
+            position: event.position,
+            what,
+        })
+    })
 }
 
 /// What the operator recorded for the spec of `hearer`'s run that [`due`] tells of, `told` the positions
@@ -212,9 +315,9 @@ fn rulings(events: &[Event], hearer: &Hearer, told: &HashSet<Position>) -> Vec<D
 
 /// What an agent at work is told of `due`: what the operator recorded, through [`TELLING`], each whole, on a
 /// row of its own, in order, an answer as an agent that starts later is given it and a decision as it was
-/// recorded; then, a blank line apart, the messages, through [`TELLING_MESSAGES`], each whole
-/// ([`messages::whole`]). The messages come last, so that nothing one spells stands ahead of the words that say
-/// whose they are. A part with nothing in it is left out.
+/// recorded; then, a blank line apart, what others said and decided, through [`TELLING_MESSAGES`], in order, a
+/// message whole ([`messages::whole`]) and a decision as the log holds it. These come last, so that nothing one
+/// spells stands ahead of the words that say whose they are. A part with nothing in it is left out.
 pub fn words(due: &[Due]) -> String {
     let (mut rulings, mut said) = (String::new(), String::new());
     for due in due {
@@ -222,6 +325,21 @@ pub fn words(due: &[Due]) -> String {
             What::Ruling(row) => rulings += row,
             What::Message(message) => {
                 said += &fill(MESSAGE_ROW, &[("message", &messages::whole(message))]);
+            }
+            What::Decision(by) => {
+                let slots = [
+                    ("id", &due.id),
+                    ("agent", &by.spawn),
+                    ("run", &by.run),
+                    ("clone", &by.clone),
+                    ("host", &by.host),
+                    ("at", &by.at),
+                    ("record", &by.record),
+                ];
+                said += &fill(
+                    TELLING_AGENTS_DECISION,
+                    &slots.map(|(slot, of)| (slot, &**of)),
+                );
             }
         }
     }
@@ -233,19 +351,28 @@ pub fn words(due: &[Due]) -> String {
     parts.join("\n\n")
 }
 
-/// `due` as a program reads it: a message as [`messages::view`] shows it, and what the operator recorded by its
-/// id with the words that tell it in `ruling`.
+/// `due` as a program reads it: a message as [`messages::view`] shows it, another agent's decision by its data
+/// in `decision` beside who made it and when, and what the operator recorded by its id with the words that tell
+/// it in `ruling`.
 pub fn view(due: &Due) -> Value {
     match &due.what {
         What::Ruling(row) => json!({"id": due.id, "ruling": row.trim_start_matches("\n- ")}),
         What::Message(message) => messages::view(message),
+        What::Decision(by) => json!({
+            "id": due.id,
+            "agent": {"run": by.run, "spawn": by.spawn},
+            "clone": by.clone,
+            "host": by.host,
+            "at": by.at,
+            "decision": serde_json::from_str::<Value>(&by.record).unwrap_or_default(),
+        }),
     }
 }
 
 /// THE ENTRY THAT SAYS A SESSION WAS TOLD: a [`TYPE_DECISION_MADE`] of `spawn`, whose session at work
 /// is `at`, under an id no other telling has, its summary naming the session and each of `due` by id
 /// and position, which [`TOLD_KEY`] holds for [`due`] to read. It holds none of the words
-/// told, so nothing reads it as the ruling or the message it tells of. `None` when nothing is due.
+/// told, so nothing reads it as the ruling, the message or the decision it tells of. `None` when nothing is due.
 pub fn entry(due: &[Due], spawn: &str, at: &AtWork) -> Option<Event> {
     let last = due.last()?;
     let named: Vec<String> = (due.iter())
@@ -322,9 +449,18 @@ mod tests {
         (id, standing(by.mark(event), at))
     }
 
+    /// The decision `data` at revision and position `at`, made by the agent `spawn` of the run `run`.
+    fn decided(at: u64, (run, spawn): (&str, &str), data: Value) -> Event {
+        let by = Stamp::of_clone("/work/a", "host", None).of_run(run, &[]);
+        by.mark(recorded(at, data).with_meta(META_SPAWN, spawn))
+    }
+
+    /// The agent of another piece of the run `r`.
+    const PEER: (&str, &str) = ("r", "v/implementer#0");
+
     /// What the session [`at_work`] in the run `r`, started from `spec`, whose piece names `a.rs` and `b.rs`, is
-    /// told of `events`.
-    fn told_of(events: &[Event], spec: &str) -> Vec<Due> {
+    /// told of `events` while the run `live` is live beside its own, and the other runs asked about.
+    fn told_beside(events: &[Event], spec: &str) -> (Vec<Due>, BTreeSet<String>) {
         let hearer = Hearer {
             spawn: "u/implementer#1",
             run: "r",
@@ -335,7 +471,14 @@ mod tests {
                 .map(|file| file.parse().unwrap())
                 .into(),
         };
-        due(events, &hearer)
+        let live = ["live".to_string()].into();
+        let asked = runs_that_decided(events, &hearer);
+        (due(events, &hearer, &live), asked)
+    }
+
+    /// What [`told_beside`] tells.
+    fn told_of(events: &[Event], spec: &str) -> Vec<Due> {
+        told_beside(events, spec).0
     }
 
     fn ids(events: &[Event]) -> Vec<String> {
@@ -343,8 +486,9 @@ mod tests {
         due.into_iter().map(|due| due.id).collect()
     }
 
-    /// A ruling and a message are due past the revision the first session began at and an answer past the one
-    /// the session's own launch was told the questions at: none at it, and one just past it.
+    /// A ruling, a message and another piece's decision are due past the revision the first session began at and
+    /// an answer past the one the session's own launch was told the questions at: none at it, and one just past
+    /// it.
     #[test]
     fn a_record_is_due_past_the_mark_of_its_kind_and_not_at_it() {
         let ruling = |at| {
@@ -353,6 +497,10 @@ mod tests {
         };
         let answer = |at| recorded(at, answering(&format!("a-{at}"), "q", "wait"));
         let question = recorded(1, asking_about("q", "specs/x.md"));
+        let decision = |at| {
+            let id = format!("p-{at}");
+            decided(at, PEER, json!({"id": id, "governs": ["a.rs"]}))
+        };
         let (_, at_its_start) = said(2, None, &["file:a.rs"], "hi");
         let (id, past_it) = said(3, None, &["file:a.rs"], "hi");
         // (what is recorded after the question, what is due)
@@ -363,6 +511,8 @@ mod tests {
             (answer(6), Some("a-6")),
             (at_its_start, None),
             (past_it, Some(&*id)),
+            (decision(2), None),
+            (decision(3), Some("p-3")),
         ];
         for (event, expected) in rows {
             let revision = event.revision;
@@ -402,6 +552,81 @@ mod tests {
         }
     }
 
+    /// WHICH DECISIONS AN AGENT IS TOLD (spec 225): each that an agent of another piece of its run, or of any
+    /// piece of a run live beside it, made and that governs a file it listens to, asked of no run but that of
+    /// such a decision whether it is live; and none of its own piece's, of a run no longer live, of no run or
+    /// clone, of the operator's, or that `rigger peers` lists as no decision.
+    #[test]
+    fn an_agent_is_told_the_decisions_of_other_pieces_about_a_file_it_listens_to() {
+        let governs = |files: &[&str]| json!({"id": "d", "governs": files});
+        let a = governs(&["a.rs"]);
+        let with = |key: &str, value: Value| {
+            let mut data = a.clone();
+            data[key] = value;
+            data
+        };
+        let owed = json!({"owner": "o", "reason": "r", "closes": "c"});
+        let question = asking_about("q", "specs/x.md")["question"].clone();
+        let claim = json!({"question": "q", "ground": "harm", "harm": "h"});
+        let telling = json!({"session": "z", "records": []});
+        // (who made it, its data, whether it is told, the other run asked whether it is live)
+        type Row<'a> = ((&'a str, &'a str), Value, bool, &'a [&'a str]);
+        let rows: [Row; 18] = [
+            (PEER, a.clone(), true, &[]),
+            (("r", "plan/planner#0"), a.clone(), true, &[]),
+            (("r", "v/adjudicator#0"), a.clone(), true, &[]),
+            (PEER, governs(&["c.rs", "./b.rs:7"]), true, &[]),
+            (PEER, governs(&["c.rs", "src/a.rs"]), false, &[]),
+            (PEER, json!({"id": "d"}), false, &[]),
+            (("r", "u/implementer#1"), a.clone(), false, &[]),
+            (("r", "u/reviewer#0"), a.clone(), false, &[]),
+            (("live", "v/implementer#0"), a.clone(), true, &["live"]),
+            (("live", "u/implementer#1"), a.clone(), true, &["live"]),
+            (("over", "v/implementer#0"), a.clone(), false, &["over"]),
+            (("live", "v/implementer#0"), governs(&["c.rs"]), false, &[]),
+            (("", "v/implementer#0"), a.clone(), false, &[]),
+            (PEER, json!({"governs": ["a.rs"]}), false, &[]),
+            (PEER, with("owed", owed), false, &[]),
+            (PEER, with("question", question), false, &[]),
+            (PEER, with("claim", claim), false, &[]),
+            (PEER, with("told", telling), false, &[]),
+        ];
+        let assert_told = |record: Event, tells: bool, asked: &[&str], case: &str| {
+            let (due, runs) = told_beside(&[record], "specs/x.md");
+            let due: Vec<_> = (due.iter())
+                .map(|due| (&*due.id, due.is_of_others()))
+                .collect();
+            let expected = if tells { vec![("d", true)] } else { vec![] };
+            assert_eq!(due, expected, "{case}");
+            assert_eq!(
+                runs,
+                asked.iter().map(|run| run.to_string()).collect(),
+                "{case}"
+            );
+        };
+        for (by, data, tells, asked) in rows {
+            let case = format!("{by:?} {data}");
+            assert_told(decided(6, by, data), tells, asked, &case);
+        }
+        let mut lesson = decided(6, PEER, a.clone());
+        lesson.type_ = "LessonLearned".to_string();
+        assert_told(lesson, false, &[], "a lesson");
+        let mut of_no_clone = decided(6, PEER, a.clone());
+        of_no_clone.meta.remove("clone");
+        assert_told(of_no_clone, false, &[], "of no clone");
+        assert_told(recorded(6, a.clone()), false, &[], "the operator's");
+
+        let another = decided(6, ("live", "v/implementer#0"), a);
+        let told = told_of(std::slice::from_ref(&another), "");
+        let entry = standing(entry(&told, "u/implementer#1", &at_work()).unwrap(), 7);
+        let again = told_beside(&[another, entry], "");
+        assert_eq!(
+            again,
+            (vec![], [].into()),
+            "told once, and asked about no more"
+        );
+    }
+
     /// RULINGS AND MESSAGES DUE AT ONCE (spec 225) are one list in the order recorded, told apart: the
     /// operator's under his words and the messages last, each whole, under theirs, though one spells the other's;
     /// a part with nothing in it is left out, and so are both. For a run of no spec only the messages are due.
@@ -417,7 +642,7 @@ mod tests {
         let both = told_of(&events, "specs/x.md");
         let kinds: Vec<_> = both
             .iter()
-            .map(|due| (&*due.id, due.is_a_message()))
+            .map(|due| (&*due.id, due.is_of_others()))
             .collect();
         assert_eq!(
             kinds,
@@ -425,7 +650,7 @@ mod tests {
         );
 
         let rows = |of_messages: bool| {
-            let its = both.iter().filter(|due| due.is_a_message() == of_messages);
+            let its = both.iter().filter(|due| due.is_of_others() == of_messages);
             its.map(view).collect::<Vec<_>>()
         };
         let ruled: Vec<String> = (rows(false).iter())

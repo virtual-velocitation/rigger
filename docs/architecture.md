@@ -919,7 +919,8 @@ why, or what decides it, and what the final verdict of its review said of it onc
 lesson's `about`), the spec files among them and the run that recorded it; a call that names none is scoped to every record. The messages that meet one lead, and the
 reply keeps the best-ranked of those records under one size budget (`mcpserver::peers_json`)
 and counts the ones it leaves out. A concurrent agent's decision about
-a shared file reaches the agent **at its next peers call**, without touching the agent's
+a shared file reaches the agent **at its next peers call**, or at its next tool call where the file is
+one its own piece names (below), without touching the agent's
 files: isolation guards the *files* (worktree), the event log is the *separate shared
 decision channel*. The two are orthogonal - the insight that makes live awareness safe.
 
@@ -933,10 +934,15 @@ session at work, its run and what it listens to, which `run::live::heard_by` rea
 the files the criteria of its own piece name, and nothing for an agent on no piece. `telling::due` adds each
 message sent since the session began with a label that meets one of those files (`labels::Label::meets`),
 whoever sent it and from whichever run, and leaves out what the session, or one it continues, sent itself.
-`telling::words` gives the messages last, whole, under a lead-in of their own (`TELLING_MESSAGES`) that says
-they bind the agent to nothing. `rigger say --read` and the `rigger_messages` tool in the agent's session take
+It adds too each decision recorded since then that governs one of those files, by an agent that does not work
+on the hearer's own piece (`Hearer::heeds`): a decision is what `rigger peers` lists as one
+(`telling::is_listed`, the one rule both read), a piece is one of its run, and a decision of another run is
+given only while that run is live, which `run::read::read_live_among` reads only when such a decision is due.
+What the operator or rigger itself records is no agent's, so none is given twice.
+`telling::words` gives messages and decisions last, whole and in the order recorded, under a lead-in of their
+own (`TELLING_MESSAGES`) that says they bind the agent to nothing. `rigger say --read` and the `rigger_messages` tool in the agent's session take
 what is due through the same `run_store::tell`, so whichever of the three gives a record, the others do not. An
-agent of a run started from no spec is told of no ruling and given its messages all the same: `AskedDriver`
+agent of a run started from no spec is told of no ruling and given the rest all the same: `AskedDriver`
 marks where its session began too.
 
 What the orchestrators of a project's clones say to each other goes the same way. `rigger say`

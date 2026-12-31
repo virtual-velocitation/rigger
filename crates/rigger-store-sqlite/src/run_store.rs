@@ -30,8 +30,8 @@ use crate::eventstore::{
 };
 use crate::retention::PERCEPTION_TYPES;
 use crate::run::read::{
-    fold_holds, merged_by_position, read_landed, read_run, read_run_at_head, read_run_building,
-    HOLD_TYPES,
+    fold_holds, merged_by_position, read_landed, read_live_among, read_run, read_run_at_head,
+    read_run_building, HOLD_TYPES,
 };
 use crate::run::{
     adopted_run, carrying_workflow, current_run, current_run_id, current_run_start,
@@ -697,16 +697,18 @@ pub(crate) fn append_at_head(
     }
 }
 
-/// TELL THE AGENT AT WORK `hearer` what the operator recorded since its session began (spec 211) and each
-/// message sent since about what it listens to (spec 225): answers what it is to
+/// TELL THE AGENT AT WORK `hearer` what the operator recorded since its session began (spec 211), and each
+/// message sent and each decision an agent of another piece made since about what it listens to (spec 225):
+/// answers what it is to
 /// be told now ([`telling::due`]), having recorded that it was ([`telling::entry`]). Both are
 /// decided in one compare-and-append ([`append_at_head`]), so of calls made at once one tells a
 /// record.
 ///
 /// It is asked before every tool call of every session, and nearly every time nothing is due, so it
 /// first decides over the decisions recorded since the session began alone, a message being one, with the
-/// records that concern a question only while one of them is an answer still to be told, and reads the run only
-/// once something is due.
+/// records that concern a question only while one of them is an answer still to be told and whether
+/// another run is live only while one is a decision of that run's still to be told ([`due`]), and reads the run
+/// only once something is due.
 pub fn tell(store: &dyn EventStore, hearer: &Hearer) -> Result<Vec<Due>, Error> {
     let at = hearer.at;
     let decisions = TypeSelection::Only(&[TYPE_DECISION_MADE]);
@@ -714,16 +716,24 @@ pub fn tell(store: &dyn EventStore, hearer: &Hearer) -> Result<Vec<Due>, Error> 
     if telling::holds_an_untold_answer(&since, hearer) {
         since = merged_by_position(store.read_question_records(STREAM)?, since);
     }
-    let mut due = telling::due(&since, hearer);
+    let mut due = self::due(store, &since, hearer)?;
     if due.is_empty() {
         return Ok(due);
     }
     let landed = TypeSelection::Except(&PERCEPTION_TYPES);
     append_at_head(store, landed, "what a session at work was told", |read| {
-        due = telling::due(read, hearer);
+        due = self::due(store, read, hearer)?;
         Ok(telling::entry(&due, hearer.spawn, at))
     })?;
     Ok(due)
+}
+
+/// [`telling::due`] of `events` for `hearer`, having read which of the other runs that decided something of it
+/// ([`telling::runs_that_decided`]) are live ([`read_live_among`]).
+fn due(store: &dyn EventStore, events: &[Event], hearer: &Hearer) -> Result<Vec<Due>, Error> {
+    let decided = telling::runs_that_decided(events, hearer);
+    let live = read_live_among(store, STREAM, &decided, clone_is_gone)?;
+    Ok(telling::due(events, hearer, &live))
 }
 
 /// The current run's hold as one read of [`append_on_hold`] folds it.
@@ -825,6 +835,7 @@ mod tests {
     use rigger_domain::progress::AtWork;
     use rigger_domain::retention::PERCEPTION_TYPES;
     use rigger_domain::run::stamp::Stamp;
+    use rigger_domain::spawn::META_SPAWN;
     use std::path::Path;
     use std::time::{Duration, UNIX_EPOCH};
 
@@ -1481,6 +1492,13 @@ mod tests {
         Event::new(TYPE_DECISION_MADE, payload.to_string().into_bytes())
     }
 
+    /// The decision `d-peer` about `a.rs` of the agent `spawn` of the run `run`.
+    fn decision_of(run: &str, spawn: &str) -> Event {
+        let by = Stamp::of_clone("/work/b", "host", None).of_run(run, &[]);
+        let decided = decision(serde_json::json!({"id": "d-peer", "governs": ["a.rs"]}));
+        by.mark(decided.with_meta(META_SPAWN, spawn))
+    }
+
     /// The ruling `id` on the run's spec.
     fn ruling(id: &str) -> Event {
         decision(serde_json::json!({"id": id, "governs": ["specs/run.md"]}))
@@ -1489,7 +1507,9 @@ mod tests {
     /// A CALL WITH NOTHING DUE READS LITTLE AND RECORDS NOTHING (spec 211): the decisions since the
     /// session began, none older, with the questions' records only beside an answer it was not told,
     /// here one about another spec, and in a run of no spec not then, and never the run; a message about another
-    /// file, never told, costs no more than any decision (spec 225).
+    /// file, or a decision of an agent of its own piece, never told, costs no more than any decision (spec
+    /// 225), and the runs' starts are read only beside a decision about its file that a run not its own made,
+    /// here one that is not live.
     #[test]
     fn a_session_with_nothing_due_reads_the_decisions_since_it_began_alone() {
         let decisions = |materialized| CountedRead::Typed {
@@ -1503,6 +1523,13 @@ mod tests {
             stream: STREAM.to_string(),
             materialized: 2,
         };
+        let starts = CountedRead::Typed {
+            stream: STREAM.to_string(),
+            from: 0,
+            only: true,
+            types: vec![TYPE_RUN_STARTED.to_string()],
+            materialized: 1,
+        };
         const RUNS: &str = "specs/run.md";
         let answer = || Some(decision(answering("a", "q", "wait")));
         // (the spec of the run, the decision recorded since the session began, the reads of one call)
@@ -1514,6 +1541,16 @@ mod tests {
                 vec![decisions(2)],
             ),
             (RUNS, Some(message_about("b.rs").1), vec![decisions(2)]),
+            (
+                RUNS,
+                Some(decision_of("r", "u/reviewer#0")),
+                vec![decisions(2)],
+            ),
+            (
+                RUNS,
+                Some(decision_of("over", "v/implementer#0")),
+                vec![decisions(2), starts],
+            ),
             (RUNS, answer(), vec![decisions(2), questions]),
             ("", answer(), vec![decisions(2)]),
         ];
@@ -1532,8 +1569,9 @@ mod tests {
         }
     }
 
-    /// WHAT LANDS BETWEEN A CALL'S READ AND ITS ENTRY IS DECIDED AGAIN: a second ruling, or a message about
-    /// its file, is told with the first, in one entry, one about another file is not, and the entry of a
+    /// WHAT LANDS BETWEEN A CALL'S READ AND ITS ENTRY IS DECIDED AGAIN: a second ruling, a message about its file
+    /// or another piece's decision about it is told with the first, in one entry, one about another file, or of
+    /// a run that is not live, is not, and the entry of a
     /// concurrent call of the session leaves nothing to tell and no second entry.
     #[test]
     fn a_record_landing_behind_a_calls_read_is_told_once() {
@@ -1547,6 +1585,12 @@ mod tests {
             (ruling("d-2"), vec!["d-1", "d-2"], 1),
             (message, vec!["d-1", &*id], 1),
             (message_about("b.rs").1, vec!["d-1"], 1),
+            (
+                decision_of("r", "v/implementer#0"),
+                vec!["d-1", "d-peer"],
+                1,
+            ),
+            (decision_of("over", "v/implementer#0"), vec!["d-1"], 1),
             (twin, vec![], 1),
             (ev("RunNote", "{}"), vec!["d-1"], 1),
         ];

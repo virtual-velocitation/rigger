@@ -18,7 +18,8 @@ use crate::run::{
     META_RUN_ID,
 };
 use crate::spawn::{review_step_of, spawn_role, unit_of, META_SPAWN};
-use rigger_domain::{labels, listening, messages, obligations, questions, telling};
+use rigger_domain::telling::is_listed;
+use rigger_domain::{labels, messages, questions};
 
 pub mod memory;
 
@@ -343,21 +344,6 @@ fn is_ceremony(e: &Event) -> bool {
             .is_some_and(|spawn| review_step_of(spawn_role(spawn)).is_some())
             && messages::message(e).is_none()
             || e.meta.contains_key(run::META_DEFINITION))
-}
-
-/// Whether `e` is listed among what peers decided and found: every record but an obligation
-/// ([`obligations::is_obligation`], spec 138), which is the operator's ledger, unless it is an ask,
-/// which is listed as the message it is (spec 222), and a question about
-/// a spec, an answer to one or a claim on one ([`questions::concerns_a_question`], spec 201): a
-/// question's recommendation would read as a ruling, and an answer or a claim reads with its
-/// question; and the entry saying what a session at work was told ([`telling::is_a_telling`], spec
-/// 211) and a clone's choice of what it listens to ([`listening::is_a_listening`], spec 223), which
-/// rule nothing. The one rule the peer reads and `rigger prime` leave a record out by.
-pub fn is_listed(e: &Event) -> bool {
-    (!obligations::is_obligation(e) || messages::message(e).is_some())
-        && !questions::concerns_a_question(e)
-        && !telling::is_a_telling(e)
-        && !listening::is_a_listening(e)
 }
 
 /// `site` with the question its id raised, answered or claimed on among the records `seen`

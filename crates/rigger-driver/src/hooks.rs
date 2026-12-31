@@ -54,7 +54,8 @@ pub const GREP_GUARD_COMMAND: (&str, &[&str]) = ("rigger", &["grep-guard"]);
 /// before every tool call what it is to be told: `rigger hook tell`. `rigger setup` installs it in the
 /// operator's own settings ([`install_tell_hook`]), where it gives a session what other orchestrators
 /// say, and every spawn carries it with the binary that launched it ([`install_spawn_hooks`]), where it
-/// gives an agent what the operator records and what is said about its piece's files.
+/// gives an agent what the operator records and what others say and decide about its
+/// piece's files.
 pub const TELL_COMMAND: (&str, &[&str]) = ("rigger", &["hook", "tell"]);
 
 /// The tools the write guard judges, every one of [`EDITING_TOOLS`], as the matcher it installs
@@ -348,7 +349,7 @@ pub const MIN_HOST_VERSION: HostVersion = HostVersion {
 /// Merge the hooks bound to one spawn into `existing` settings JSON, preserving every other
 /// setting: under `PreToolUse` the write guard, `guard-write` rooted at `roots` in order, and, for
 /// every tool, `hook tell`, which tells the agent at work what the operator recorded and what others
-/// said about its piece's files since its session began, with [`TELL_HOOK_TIMEOUT_SECS`]; under
+/// said and decided about its piece's files since its session began, with [`TELL_HOOK_TIMEOUT_SECS`]; under
 /// `StopFailure` one entry per [`AgentFailure::CATEGORIES`], `hook stop-failure` recording that
 /// category for `spawn`; and, for a spawn the conductor takes something from the tree at `dir`
 /// of once its session ends (its `duty`), under `Stop` the `hook stop` asking whether the tree is

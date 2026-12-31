@@ -707,8 +707,8 @@ fn cmd_hook_stop_failure(args: &[String]) -> Res {
 
 /// `rigger hook tell`: a session's `PreToolUse` hook for every tool, which gives the session, before the
 /// call runs and so by its result, what it is to be told ([`what_is_due`]): an agent of a run what the
-/// operator recorded since its session began (spec 211) and what others said since about its piece's files
-/// (spec 225), an orchestrator what those of the project's other clones said (spec 216), what agents of runs
+/// operator recorded since its session began (spec 211) and what others said and decided since about its
+/// piece's files (spec 225), an orchestrator what those of the project's other clones said (spec 216), what agents of runs
 /// did (spec 225) and what the owner typed in another clone (spec 227), in the output [`tell_output`]
 /// composes. It tells, and never judges the call: whatever it cannot read is said on stderr, and the call
 /// goes ahead with exit 0.
@@ -747,7 +747,7 @@ fn what_is_due() -> Result<Option<Telling>, Box<dyn std::error::Error>> {
     let spawn = std::env::var(rigger::driver::SPAWN_ENV).unwrap_or_default();
     if !spawn.is_empty() {
         let due = due_at_work(&spawn)?.unwrap_or_default();
-        let messages = due.iter().filter(|due| due.is_a_message()).count();
+        let of_others = due.iter().filter(|due| due.is_of_others()).count();
         let said = [
             TELL_HOOK_OPERATOR,
             TELL_HOOK_MESSAGES,
@@ -755,7 +755,7 @@ fn what_is_due() -> Result<Option<Telling>, Box<dyn std::error::Error>> {
         ];
         return Ok((!due.is_empty()).then(|| Telling {
             words: telling::words(&due),
-            said: whose(messages, due.len(), said),
+            said: whose(of_others, due.len(), said),
             ids: due.into_iter().map(|due| due.id).collect(),
         }));
     }
@@ -788,8 +788,8 @@ fn whose(some: usize, of: usize, [none, each, both]: [&'static str; 3]) -> &'sta
 
 /// What the session at work of `spawn` is to be told, recorded as told ([`rigger::run_store::tell`]), so a
 /// file whose record moved, which could not keep that, is refused ([`IfMoved::Refuse`]): what the operator
-/// recorded for its run's spec, and each message about a file its piece names
-/// ([`runscope::live::heard_by`]). `None` for a spawn with no session at work
+/// recorded for its run's spec, and each message, and each decision of an agent of another piece, about a file
+/// its piece names ([`runscope::live::heard_by`]). `None` for a spawn with no session at work
 /// ([`rigger::progress_store::at_work`]). `rigger hook tell` tells it and `rigger say --read` prints it, so
 /// what either gave the other does not.
 ///

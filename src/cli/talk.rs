@@ -1,6 +1,6 @@
 //! The acts by which the orchestrator of this clone takes part in what is said on the project's record,
 //! `rigger say` and `rigger listen` (spec 223), and an agent of a run says something there and reads what is
-//! said about its piece (spec 225), as a command prints them and as the tools of `rigger mcp` answer them
+//! said and decided about its piece's files (spec 225), as a command prints them and as the tools of `rigger mcp` answer them
 //! ([`ThisSession`]).
 
 use super::*;

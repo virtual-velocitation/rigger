@@ -697,7 +697,7 @@ pub fn spec_name(root: &Path, path: &str) -> String {
 }
 
 /// The string entries of a JSON array, none when `value` is no array.
-fn string_entries(value: &Value) -> impl Iterator<Item = &str> {
+pub(crate) fn string_entries(value: &Value) -> impl Iterator<Item = &str> {
     value
         .as_array()
         .into_iter()
