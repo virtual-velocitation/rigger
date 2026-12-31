@@ -6821,7 +6821,7 @@ mod tests {
     /// The implementer runs the hand-over checks, never the whole suite: no sentence of its
     /// persona sends it to run `cargo test` over the workspace before it reports.
     #[test]
-    fn rust_engineer_runs_the_hand_over_checks_and_leaves_the_whole_suite_to_the_gates() {
+    fn rust_engineer_runs_the_hand_over_checks_and_leaves_the_whole_suite_to_ci() {
         let text = committed_persona("rust-engineer.md");
         let flat = rigger::wave::normalize_ws(&text);
         assert!(

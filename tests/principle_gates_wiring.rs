@@ -607,7 +607,7 @@ const GATES_GRADE: &str = "Never re-run a gate the GATE EVIDENCE block in your p
                            on the tree under review";
 
 /// The build-seam test author keeps TDD whole on each test it writes, runs the hand-over checks
-/// on the tree it hands to the gates, and leaves the whole suite to the gates; the shared test
+/// on the tree it hands to the gates, and leaves the rest to the gates and CI; the shared test
 /// homes are not the implementer's, so a fixture both need moves to the shared home, while the
 /// implementer's unit tests stay the implementer's.
 #[test]
