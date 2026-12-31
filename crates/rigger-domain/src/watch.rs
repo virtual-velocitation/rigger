@@ -36,6 +36,7 @@ use std::time::{Duration, SystemTime};
 use serde::Deserialize;
 
 use crate::eventstore::{Event, Position, Revision, NO_STREAM};
+use crate::hash::fnv1a_64;
 use crate::spawn::SpawnEvent;
 use crate::{blocker, hold_probe, ledger, obligations, prompt_surface, questions, spawn};
 
@@ -309,8 +310,16 @@ pub enum DashProbe {
     /// Neither a marker nor a URL was ever recorded for this project - a headless run
     /// by choice (e.g. `dash: off` / `RIGGER_NO_DASH`), not an anomaly.
     NotRecorded,
-    /// Something answers the recorded port with the dash's own signature.
+    /// Something answers the recorded port with the dash's own signature, and not that something is
+    /// wrong.
     Serving,
+    /// The dash on the recorded port serves and says that something is wrong with it (`words`, on one
+    /// line). `pid` follows [`NotServing`](DashProbe::NotServing)'s rule.
+    Unhealthy {
+        pid: Option<u32>,
+        port: u16,
+        words: String,
+    },
     /// Nothing verifiably serves the recorded port - the "hung holder" or
     /// dead-process case `rigger-restore-the-dash` diagnoses. `pid` names the
     /// culprit ONLY when a marker actually recorded one FOR THIS PORT; `None` when
@@ -670,12 +679,20 @@ pub fn detect(inputs: &WatchInputs) -> Vec<Anomaly> {
         }
     }
 
-    // Signal 3: dash liveness. Never fires on a DONE run, mirroring Signal 2 above -
+    // Signal 3: dash liveness. A dash that says something is wrong answered, so it is told whatever
+    // run its breadcrumb came from: both tests below are of a breadcrumb whose dash is gone. Its
+    // magnitude is of its words, so other words print again, and so do these after a line of any
+    // other dash state, whose magnitude is 0.
+    let says_wrong = match &inputs.dash {
+        DashProbe::Unhealthy { words, .. } => Some(fnv1a_64(words.as_bytes()) as u32),
+        _ => None,
+    };
+    // Any other dash state never fires on a DONE run, mirroring Signal 2 above -
     // `.rigger/dash.url` and `.rigger/dash.marker` are project-level singleton files
     // that are never removed once their dash exits, so a finished run's stale
     // breadcrumb is success (the dash did its job and stopped), not a permanent
     // anomaly (round-4 reject: adv-u69c1r4-dash-anomaly-permanent-false-positive).
-    if !run.done() {
+    if says_wrong.is_some() || !run.done() {
         if let Some(detail) = dash_anomaly_detail(&inputs.dash) {
             // Round-6 fix (round-5 reject cause adv2-u69c1-r5-uphold-sdet-second-run-
             // stale-marker): `!run.done()` alone only closes the DONE-run half of the
@@ -707,11 +724,11 @@ pub fn detect(inputs: &WatchInputs) -> Vec<Anomaly> {
                     (inputs.dash_breadcrumb_written_at, inputs.run_started_at),
                     (Some(written), Some(started)) if written < started
                 );
-            if !breadcrumb_predates_this_run {
+            if says_wrong.is_some() || !breadcrumb_predates_this_run {
                 out.push(Anomaly {
                     signal: Signal::DashNotServing,
                     subject: "dash".to_string(),
-                    magnitude: 0,
+                    magnitude: says_wrong.unwrap_or(0),
                     detail,
                 });
             }
@@ -775,11 +792,16 @@ pub fn detect(inputs: &WatchInputs) -> Vec<Anomaly> {
 /// The Signal 3 detail a dash probe warrants, or `None` when it warrants none (never recorded,
 /// or serving). A dash that did not answer within the probe window is reported busy, and one
 /// whose probe failed is reported with the probe's error - never with the dead /
-/// does-not-answer wording a verifiably absent dash gets.
+/// does-not-answer wording a verifiably absent dash gets. One that says something is wrong is
+/// reported with its words.
 fn dash_anomaly_detail(probe: &DashProbe) -> Option<String> {
     let named = |pid: &Option<u32>| pid.map(|p| format!(" (pid {p})")).unwrap_or_default();
     Some(match probe {
         DashProbe::NotRecorded | DashProbe::Serving => return None,
+        DashProbe::Unhealthy { pid, port, words } => format!(
+            "dash on port {port}{} answers that something is wrong: {words}",
+            named(pid)
+        ),
         DashProbe::Unresponsive {
             pid,
             port,

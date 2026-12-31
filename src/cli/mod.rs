@@ -4313,6 +4313,7 @@ fn watch_poll_over(
     // `pid` is the display value (already filtered through `dash::displayable_pid`).
     let probe = |port: u16, pid: Option<u32>| match dash::dash_answer_on(port) {
         dash::DashAnswer::Serving => watch::DashProbe::Serving,
+        dash::DashAnswer::Unhealthy(words) => watch::DashProbe::Unhealthy { pid, port, words },
         dash::DashAnswer::Unresponsive => watch::DashProbe::Unresponsive {
             pid,
             port,

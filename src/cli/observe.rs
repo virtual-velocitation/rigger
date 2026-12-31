@@ -113,7 +113,8 @@ fn canary_stats_lines(
 /// line instead - naming the matching marker's pid when one is known, or naming none when only
 /// a mismatched marker (or none at all) was recorded (round 3: a mismatched marker's pid
 /// belongs to an unrelated dash and must never be printed as though it were this URL's) - plus
-/// both self-heal paths, so an operator is never sent chasing a URL nothing answers. A probe
+/// both self-heal paths, so an operator is never sent chasing a URL nothing answers. A dash that
+/// answers that something is wrong prints its URL with its words (spec 307). A probe
 /// that failed on this side prints its error, never a busy or a dead dash.
 fn dash_status_line(status: &dash::DashStatus) -> Option<String> {
     let named = |pid: &Option<u32>| pid.map(|p| format!(" (pid {p})")).unwrap_or_default();
@@ -129,6 +130,10 @@ fn dash_status_line(status: &dash::DashStatus) -> Option<String> {
              next 'rigger run' restarts it"
                 .to_string(),
         ),
+        dash::DashStatus::Unhealthy { url, pid, words } => Some(format!(
+            "dashboard: {url}{} answers that something is wrong: {words}",
+            named(pid)
+        )),
         dash::DashStatus::Unresponsive { url, pid } => Some(format!(
             "dashboard: {url}{} did not answer within {}ms - busy, not dead",
             named(pid),
@@ -154,6 +159,9 @@ fn dash_status_json(status: &dash::DashStatus) -> Option<serde_json::Value> {
         dash::DashStatus::Serving(url) => serde_json::json!({"status": "serving", "url": url}),
         dash::DashStatus::NotServing { pid } => {
             serde_json::json!({"status": "not_serving", "pid": pid})
+        }
+        dash::DashStatus::Unhealthy { url, pid, words } => {
+            serde_json::json!({"status": "unhealthy", "url": url, "pid": pid, "words": words})
         }
         dash::DashStatus::Unresponsive { url, pid } => {
             serde_json::json!({"status": "unresponsive", "url": url, "pid": pid})

@@ -299,39 +299,21 @@ pub fn bind_first_free_from(start: u16) -> io::Result<TcpListener> {
 /// `rigger dash` invocation probes an already-bound port for this header to recognize an
 /// already-serving SINGLETON and short-circuit - reporting the existing address instead of
 /// binding a second one. Its PRESENCE is the signal; the value (the crate version) is
-/// informational only. Adding the header keeps the dash read-only and introduces no new
-/// endpoint - the recognition rides the root page every dash already serves.
+/// informational only. It is on every answer, so a dash from before [`LIVENESS_ROUTE`] existed is
+/// recognized by its answer that there is no such address.
 pub const DASH_HEADER: &str = "X-Rigger-Dash";
 
-/// Connects to loopback `port`, issues a bare `GET /`, and reads the response HEAD (the status
-/// line and headers) into a buffer - the ONE probe-a-loopback-port-for-a-bounded-dash-response
+/// Connects to loopback `port`, asks it for [`LIVENESS_ROUTE`], and reads the answer
+/// ([`read_probe_answer`]) - the ONE probe-a-loopback-port-for-a-bounded-dash-response
 /// implementation.
 ///
-/// Bounded THREE independent ways so a dead, slow, or hostile holder can NEVER stall the caller:
-///   * an overall wall-clock DEADLINE across the whole head - the per-read timeout is reset to
-///     the REMAINING budget each iteration. This is the load-bearing bound: a holder that
-///     dribbles bytes just under a fixed per-read timeout while NEVER sending a newline would
-///     reset a per-read-only timeout forever and never complete a line, so only a bound on the
-///     TOTAL read defeats it;
-///   * a TOTAL byte cap - a real HTTP header block is small, so an endless within-a-line dribble
-///     is bounded in volume (memory) even inside the deadline;
-///   * the blank end-of-headers line ([`head_block_ended`]) - once the header block is fully read,
-///     stop rather than keep reading a body, so a genuine non-dash conflict fails fast.
-///
-/// `stop_early` is consulted after every chunk arrives; the instant it returns `true` the
-/// accumulated head is returned WITHOUT waiting for the rest of the header block - this is what
-/// lets [`dash_serving_on`] short-circuit the moment it recognizes [`DASH_HEADER`].
-///
 /// Returns `Err(ProbeMiss::Silent)` when the port accepted the connection (or the connect itself
-/// timed out) but no header block arrived before the deadline - a holder that is alive but busy,
-/// never proof it is gone - `Err(ProbeMiss::Refused)` when the peer refused or tore down the
-/// connection, and `Err(ProbeMiss::Failed)` when the probe itself failed; every step's error is
-/// read by [`classify_probe_error`] alone. Returns `Ok(head)`
-/// once EITHER `stop_early` fires, OR the header block ends, OR the byte cap is reached, OR the
-/// peer closes the connection - in every one of those cases the caller inspects `head` itself to
-/// decide what it found (mirroring each original function's own "decide on exactly what arrived"
-/// handling of a peer close).
-fn probe_dash_head(port: u16, stop_early: impl FnMut(&[u8]) -> bool) -> Result<Vec<u8>, ProbeMiss> {
+/// timed out) but nothing that says what holds it arrived before the deadline - a holder that is
+/// alive but busy, never proof it is gone - `Err(ProbeMiss::Refused)` when the peer refused or tore
+/// down the connection, and `Err(ProbeMiss::Failed)` when the probe itself failed; every step's
+/// error is read by [`classify_probe_error`] alone. What `Ok` holds is for the caller to tell a dash
+/// by.
+fn probe_dash(port: u16) -> Result<Vec<u8>, ProbeMiss> {
     use std::io::Read;
 
     let addr = SocketAddr::from(([127, 0, 0, 1], port));
@@ -340,51 +322,96 @@ fn probe_dash_head(port: u16, stop_early: impl FnMut(&[u8]) -> bool) -> Result<V
     stream
         .set_write_timeout(Some(Duration::from_millis(500)))
         .map_err(classify_probe_error)?;
+    let asked =
+        format!("GET {LIVENESS_ROUTE} HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n");
     stream
-        .write_all(b"GET / HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n")
+        .write_all(asked.as_bytes())
         .map_err(classify_probe_error)?;
-    read_probe_head(
-        |buf, remaining| {
-            stream.set_read_timeout(Some(remaining))?;
-            stream.read(buf)
-        },
-        stop_early,
-    )
+    read_probe_answer(|buf, remaining| {
+        stream.set_read_timeout(Some(remaining))?;
+        stream.read(buf)
+    })
 }
 
-/// Reads the response head [`probe_dash_head`] asked for, inside its [`DASH_PROBE_WINDOW_MS`]
-/// deadline and byte cap: `read_within` reads once, waiting at most the time it is handed. An
-/// `Interrupted` read is read again inside the same deadline - a signal delivered to this thread
-/// ends a read that has a receive timeout early whatever the signal, which says nothing about
-/// the port.
-fn read_probe_head(
+/// Reads as much of the answer [`probe_dash`] asked for as says what holds the port: `read_within`
+/// reads once, waiting at most the time it is handed.
+///
+/// Bounded THREE independent ways so a dead, slow, or hostile holder can NEVER stall the caller:
+///   * an overall wall-clock DEADLINE of [`DASH_PROBE_WINDOW_MS`] across the whole answer - each
+///     read is handed the REMAINING budget. This is the load-bearing bound: a holder that dribbles
+///     bytes just under a fixed per-read timeout while NEVER sending a newline would reset a
+///     per-read-only timeout forever and never complete a line, so only a bound on the TOTAL read
+///     defeats it;
+///   * a TOTAL byte cap - what a dash answers here is small, so an endless dribble is bounded in
+///     volume (memory) even inside the deadline;
+///   * the point where the answer has said what it is ([`probe_is_settled`]) - a dash that serves is
+///     known by its header line alone, and a non-dash by the end of its head.
+///
+/// An `Interrupted` read is read again inside the same deadline - a signal delivered to this thread
+/// ends a read that has a receive timeout early whatever the signal, which says nothing about the
+/// port. Any other end of the read is the [`ProbeMiss`] it reads as, except once a dash's header has
+/// arrived: a dash answered, so what arrived stands.
+fn read_probe_answer(
     mut read_within: impl FnMut(&mut [u8], Duration) -> io::Result<usize>,
-    mut stop_early: impl FnMut(&[u8]) -> bool,
 ) -> Result<Vec<u8>, ProbeMiss> {
     let deadline = std::time::Instant::now() + Duration::from_millis(DASH_PROBE_WINDOW_MS);
-    const MAX_HEAD_BYTES: usize = 8 * 1024;
-    let mut head: Vec<u8> = Vec::with_capacity(512);
+    const MAX_ANSWER_BYTES: usize = 8 * 1024;
+    let mut answer: Vec<u8> = Vec::with_capacity(512);
     let mut buf = [0u8; 512];
-    loop {
-        let remaining = deadline
-            .checked_duration_since(std::time::Instant::now())
-            .filter(|r| !r.is_zero())
-            .ok_or(ProbeMiss::Silent)?;
+    let miss = loop {
+        let remaining = deadline.saturating_duration_since(std::time::Instant::now());
+        if remaining.is_zero() {
+            break ProbeMiss::Silent;
+        }
         match read_within(&mut buf, remaining) {
-            Ok(0) => return Ok(head), // closed: caller decides on exactly what arrived
+            Ok(0) => return Ok(answer), // closed: caller decides on exactly what arrived
             Ok(n) => {
-                head.extend_from_slice(&buf[..n]);
-                if stop_early(&head) || head.len() >= MAX_HEAD_BYTES || head_block_ended(&head) {
-                    return Ok(head);
+                answer.extend_from_slice(&buf[..n]);
+                if probe_is_settled(&answer) || answer.len() >= MAX_ANSWER_BYTES {
+                    return Ok(answer);
                 }
             }
             Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
-            Err(e) => return Err(classify_probe_error(e)),
+            Err(e) => break classify_probe_error(e),
         }
+    };
+    if has_dash_header(&answer) {
+        Ok(answer)
+    } else {
+        Err(miss)
     }
 }
 
-/// How [`probe_dash_head`] reads an error from any of its steps. Only an error the peer caused
+/// Whether nothing more of `answer` could change what the probe reads it as: a dash's own header line
+/// settles it, unless the dash says that something is wrong, whose words follow up to the answer's
+/// close; and without that header the end of the head does.
+fn probe_is_settled(answer: &[u8]) -> bool {
+    if has_dash_header(answer) {
+        !says_unavailable(answer)
+    } else {
+        head_block_ended(answer)
+    }
+}
+
+/// Whether the status `answer` opens with is the one a dash gives when something is wrong with it
+/// ([`Response::liveness`]).
+fn says_unavailable(answer: &[u8]) -> bool {
+    answer.split(|&b| b == b' ').nth(1) == Some(b"503")
+}
+
+/// What a dash's 503 `answer` says is wrong, on one line and with nothing in it a terminal acts on,
+/// since any process can hold the port and it is printed.
+fn words_of(answer: &[u8]) -> String {
+    let answer = String::from_utf8_lossy(answer);
+    let (_, body) = answer.split_once("\r\n\r\n").unwrap_or_default();
+    let words = one_line(&body.replace(char::is_control, " "));
+    if words.is_empty() {
+        return "it does not say what".to_string();
+    }
+    words
+}
+
+/// How [`probe_dash`] reads an error from any of its steps. Only an error the peer caused
 /// is evidence about the port: a refusal, a reset, an abort or a broken pipe proves nothing
 /// serves it, and a timeout is a holder that is alive but silent. Every other error is the probe
 /// itself failing - no descriptor, file slot or source port left for it, no buffer space or
@@ -400,7 +427,7 @@ fn classify_probe_error(e: io::Error) -> ProbeMiss {
     }
 }
 
-/// Why [`probe_dash_head`] got no header block.
+/// Why [`probe_dash`] got no answer to read.
 #[derive(Debug, PartialEq, Eq)]
 enum ProbeMiss {
     /// Nothing listens on the port, or the peer reset the connection.
@@ -425,8 +452,11 @@ impl ProbeMiss {
 /// What a bounded probe of a loopback port found ([`dash_answer_on`]).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum DashAnswer {
-    /// A rigger dash answered with its [`DASH_HEADER`].
+    /// A rigger dash answered with its [`DASH_HEADER`], and not that something is wrong.
     Serving,
+    /// A rigger dash answered with its [`DASH_HEADER`] that something is wrong - it serves, and
+    /// cannot read its project's record - with what it says, on one line.
+    Unhealthy(String),
     /// Something holds the port but did not answer within [`DASH_PROBE_WINDOW_MS`] - alive but
     /// busy (or hung), never proof the dash is gone.
     Unresponsive,
@@ -438,35 +468,40 @@ pub enum DashAnswer {
     ProbeFailed(String),
 }
 
-/// The overall wall-clock window [`probe_dash_head`] waits for a header block.
+/// The overall wall-clock window [`probe_dash`] waits for an answer.
 pub const DASH_PROBE_WINDOW_MS: u64 = 750;
 
 /// Probe loopback `port` once and classify the answer ([`DashAnswer`]), so a caller can tell a
 /// dash that is gone from one that is merely slow to answer. [`dash_serving_on`] is this probe
 /// reduced to "is a dash serving".
 pub fn dash_answer_on(port: u16) -> DashAnswer {
-    let needle = format!("{DASH_HEADER}:").to_ascii_lowercase();
-    match probe_dash_head(port, |head| head_has_header_line(head, needle.as_bytes())) {
-        Ok(head) if head_has_header_line(&head, needle.as_bytes()) => DashAnswer::Serving,
-        Ok(_) => DashAnswer::NotServing,
+    match probe_dash(port) {
+        Ok(answer) if !has_dash_header(&answer) => DashAnswer::NotServing,
+        Ok(answer) if says_unavailable(&answer) => DashAnswer::Unhealthy(words_of(&answer)),
+        Ok(_) => DashAnswer::Serving,
         Err(miss) => miss.answer(),
     }
 }
 
-/// Whether a rigger dash is ALREADY serving on loopback `port` (spec 50, criterion 1). Drives
-/// one `GET /` (via [`probe_dash_head`]) and returns `true` only when the response carries the
-/// [`DASH_HEADER`] response header, so an unrelated process that merely holds the port is NEVER
-/// mistaken for a dash. Any connect / write / read failure, or a header-less response, returns
-/// `false`. Bounded by short timeouts so a dead, slow, or silent holder cannot stall the caller.
-/// `std`-only, so it is identical on the default and `--no-default-features` lanes.
-///
-/// Matching stays line-anchored and case-insensitive ([`head_has_header_line`]): only a line that
-/// STARTS with the header name counts, so the marker cannot be spoofed by the same text inside
-/// another header's value. The `stop_early` predicate passed to `probe_dash_head` IS this same
-/// match test, so the probe returns the instant the header line is seen - this function never
-/// waits out the rest of the header block once it already has its answer.
+/// Whether a rigger dash is ALREADY serving on loopback `port` (spec 50, criterion 1), healthy or
+/// not (spec 307): `true` only when what answers carries the [`DASH_HEADER`] response header, so an
+/// unrelated process that merely holds the port is NEVER mistaken for a dash. Any connect / write /
+/// read failure before that header, or a header-less response, returns `false`. Bounded as
+/// [`dash_answer_on`] is, so a dead, slow, or silent holder cannot stall the caller. `std`-only, so
+/// it is identical on the default and `--no-default-features` lanes.
 pub fn dash_serving_on(port: u16) -> bool {
-    dash_answer_on(port) == DashAnswer::Serving
+    matches!(
+        dash_answer_on(port),
+        DashAnswer::Serving | DashAnswer::Unhealthy(_)
+    )
+}
+
+/// Whether the response head in `answer` carries the [`DASH_HEADER`] line.
+fn has_dash_header(answer: &[u8]) -> bool {
+    head_has_header_line(
+        answer,
+        format!("{DASH_HEADER}:").to_ascii_lowercase().as_bytes(),
+    )
 }
 
 /// Whether any LINE of the HTTP response head in `head` BEGINS with `needle_lower` - the
@@ -776,6 +811,16 @@ pub enum DashStatus {
         /// other direction (round 3, adv-u69c4r2-mismatched-marker-still-trusts-a-dead-url).
         pid: Option<u32>,
     },
+    /// The dash at the recorded URL serves and says that something is wrong
+    /// ([`DashAnswer::Unhealthy`]): the URL is shown with its words.
+    Unhealthy {
+        /// The recorded URL.
+        url: String,
+        /// The pid a MATCHING marker names, as [`DashStatus::NotServing`] does.
+        pid: Option<u32>,
+        /// What the dash says is wrong.
+        words: String,
+    },
     /// Something holds the recorded URL's port but did not answer within the probe window: a
     /// busy dash, reported as such - never as dead, and never withheld as a stale breadcrumb.
     Unresponsive {
@@ -833,6 +878,11 @@ pub fn dash_status(
     let pid = marker.and_then(|m| pid_if_port_matches(&m, port));
     match port_serving(port) {
         DashAnswer::Serving => DashStatus::Serving(url),
+        DashAnswer::Unhealthy(words) => DashStatus::Unhealthy {
+            url,
+            pid: displayable_pid(pid),
+            words,
+        },
         DashAnswer::Unresponsive => DashStatus::Unresponsive {
             url,
             pid: displayable_pid(pid),
