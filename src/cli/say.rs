@@ -6,8 +6,8 @@
 //! of it: which record it reads and which progress store keeps what it was given. A session of a host that runs
 //! `rigger hook tell` is given the messages by it ([`untold_messages_in_time`]), one of any other host by
 //! `rigger say --read` or the `rigger_messages` tool ([`read`]), and all take them through
-//! [`untold_messages`], an agent's through [`guard::due_at_work`]; a running `rigger watch` prints the clone's
-//! through its [`Bell`].
+//! [`untold_messages`], an agent's through [`guard::due_at_work`]; a running `rigger watch` prints the clone's,
+//! or a notice of each, through its [`Bell`].
 
 use super::talk::{Did, Done};
 use super::*;
@@ -369,15 +369,15 @@ impl Bell {
         })
     }
 
-    /// Print each message as it arrives, until the process ends. A look that fails is said on stderr,
-    /// once for each reason in turn, and made again.
-    pub(super) fn ring(mut self) {
+    /// Print each message as it arrives, as `told` tells it, until the process ends. A look that fails is
+    /// said on stderr, once for each reason in turn, and made again.
+    pub(super) fn ring(mut self, told: fn(&Message) -> String) {
         let mut unread = String::new();
         loop {
             let why = match self.look() {
                 Ok(arrived) => {
                     for message in &arrived {
-                        println!("{}", messages::line(message));
+                        println!("{}", told(message));
                     }
                     String::new()
                 }

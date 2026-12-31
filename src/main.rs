@@ -283,7 +283,7 @@ runs, memory and code, on 127.0.0.1 (default port 7420).\n                      
 A run and the project's understanding each save as one\n                              \
 file from its palette\n  \
 rigger watch [--interval <s>] the driver-independent watchdog: polls the store,\n            \
-[--once]                  process table, and status for the five rigger-watch-a-run\n                              \
+[--once] [--notices]      process table, and status for the five rigger-watch-a-run\n                              \
 signals (escalated blockers, heartbeat staleness, dash\n                              \
 liveness, reject-recurrence trend, frontier progress) plus\n                              \
 store integrity and a red CI check on the run branch's tip\n                              \
@@ -296,6 +296,7 @@ anomalies and exits (cron/CI); default streams (poll every\n                    
 with the driver dead. It also prints each message another\n                              \
 orchestrator sends this clone with `rigger say`, within\n                              \
 seconds, and as it starts those no session here was given.\n                              \
+--notices prints a notice of each in place of its words.\n                              \
 Each poll also looks for the work of every done run on\n                              \
 its base and records the landing of each it finds there,\n                              \
 once, for `rigger status` to tell\n  \

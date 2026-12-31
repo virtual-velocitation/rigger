@@ -13,8 +13,8 @@
 //! included, and is no orchestrator's: it neither asks nor answers. This module holds who has recorded, by name ([`note`]), the event that sends a message ([`sent`]), its reading back
 //! ([`message`]), the one rule of which clones it is given to ([`Message::is_for`]), the words it is told
 //! in ([`line`], [`view`] and [`words`], which tells the owner's apart from what peers say, and [`whole`] for
-//! an agent at work, which [`crate::telling`] picks them for) and the emit
-//! guard's refusal of one, and of a choice to listen ([`refuse_emit`]). Nothing here reads whom its words
+//! an agent at work, which [`crate::telling`] picks them for), the [`notice`] that names one without them
+//! and the emit guard's refusal of one, and of a choice to listen ([`refuse_emit`]). Nothing here reads whom its words
 //! name. It is pure and reads no clock: the store crate's `message_store` appends a message and keeps
 //! what each clone was given.
 
@@ -34,7 +34,7 @@ use crate::prompt_surface::{
     debug_escaped, fill, ASK_CLOSES, ASK_OWNER, ASK_REASON, LISTENING_REFUSED_EMIT, MESSAGES,
     MESSAGE_ABOUT, MESSAGE_AGENTS, MESSAGE_AGENTS_PIECE, MESSAGE_ANSWERS, MESSAGE_ASKS,
     MESSAGE_ASKS_OTHERS, MESSAGE_FROM_AGENT, MESSAGE_FROM_RIGGER, MESSAGE_LINE, MESSAGE_MEETS,
-    MESSAGE_OWNERS, MESSAGE_REFUSED_EMIT, OWNERS_WORDS, OWNERS_WORD_ROW, TOLD_ROW,
+    MESSAGE_NOTICE, MESSAGE_OWNERS, MESSAGE_REFUSED_EMIT, OWNERS_WORDS, OWNERS_WORD_ROW, TOLD_ROW,
 };
 use crate::questions::{payload, stamp, stamped_by};
 use crate::reply::one_line;
@@ -524,9 +524,9 @@ fn summary_opening(
     from.unwrap_or_default() + &opening(act, about, (clone, host))
 }
 
-/// What stands ahead of the words of a message from `clone` that does `act` about `about`, wherever it is
+/// What stands ahead of the words of a message from `clone` that does `act` about `about`, wherever they are
 /// shown: the mark of the owner's word it passes on ([`MESSAGE_OWNERS`]), the ask it answers
-/// ([`MESSAGE_ANSWERS`]), then its labels ([`MESSAGE_ABOUT`]), nothing for none of them.
+/// ([`MESSAGE_ANSWERS`]), then its labels ([`about_labels`]), nothing for none of them.
 fn opening(act: &Act, about: &BTreeSet<Label>, (clone, host): (&str, &str)) -> String {
     let opens = match act {
         Act::Passes(Passed { at, .. }) => {
@@ -536,11 +536,35 @@ fn opening(act: &Act, about: &BTreeSet<Label>, (clone, host): (&str, &str)) -> S
         Act::Answers(ask) => fill(MESSAGE_ANSWERS, &[("ask", ask)]),
         Act::Tells | Act::Asks | Act::Meets(_) => String::new(),
     };
+    opens + &about_labels(about)
+}
+
+/// The labels `about` as a message is shown with them ([`MESSAGE_ABOUT`]), nothing for none.
+fn about_labels(about: &BTreeSet<Label>) -> String {
     if about.is_empty() {
-        return opens;
+        return String::new();
     }
     let labels: Vec<String> = about.iter().map(Label::to_string).collect();
-    opens + &fill(MESSAGE_ABOUT, &[("labels", &labels.join(LIST_SEP))])
+    fill(MESSAGE_ABOUT, &[("labels", &labels.join(LIST_SEP))])
+}
+
+/// Who `message` is from, on one line: the agent that sent it ([`Agent::said`]), else its orchestrator's name,
+/// which for one of rigger's own is [`MESSAGE_FROM_RIGGER`].
+fn sender(message: &Message) -> String {
+    match &message.agent {
+        Some(agent) => agent.said(),
+        None => one_line(&message.orchestrator),
+    }
+}
+
+/// `message` without its words (spec 226): its id, its labels and who sent it ([`MESSAGE_NOTICE`]).
+pub fn notice(message: &Message) -> String {
+    let slots = [
+        ("id", &*message.id),
+        ("about", &about_labels(&message.about)),
+        ("sender", &sender(message)),
+    ];
+    fill(MESSAGE_NOTICE, &slots)
 }
 
 /// `message` on one line: its id, who sent it from which clone and when, how it is answered where it asks
@@ -565,13 +589,9 @@ fn told(message: &Message, asks: &str, text: &str) -> String {
         Act::Tells | Act::Answers(_) | Act::Meets(_) | Act::Passes(_) => "",
     };
     let opens = opening(&message.act, &message.about, (clone, host));
-    let sender = match &message.agent {
-        Some(agent) => agent.said(),
-        None => one_line(&message.orchestrator),
-    };
     let slots = [
         ("id", &*message.id),
-        ("sender", &sender),
+        ("sender", &sender(message)),
         ("clone", clone),
         ("host", host),
         ("at", &utc(message.at)),
@@ -723,6 +743,65 @@ mod tests {
         let mut event = engine.mark(sent.1);
         event.recorded_at = SystemTime::UNIX_EPOCH;
         event
+    }
+
+    /// A NOTICE (spec 226) names a message's id, its labels and its sender on one line, and none of its words,
+    /// whatever the message does beside telling them.
+    #[test]
+    fn a_notice_names_a_messages_id_labels_and_sender_and_none_of_its_words() {
+        let agent = Agent {
+            run: "r-1".to_string(),
+            spawn: "u1/implementer#0".to_string(),
+            piece: Some("u1".to_string()),
+        };
+        let passed = Passed {
+            line: "row-1".to_string(),
+            at: SystemTime::UNIX_EPOCH,
+        };
+        let piece = |unit: &str| Piece {
+            run: "r-1".to_string(),
+            unit: unit.to_string(),
+            orchestrator: "engine".to_string(),
+        };
+        let pieces = [piece("u1"), piece("u7")];
+        let word = "WORDS\nof two lines";
+        let labels = ["tag:x", "topic:pit"];
+        let mut named_over_two_lines = message(&said(word)).unwrap();
+        named_over_two_lines.orchestrator = "two\nlines".to_string();
+        let sent = |event: Event| message(&event).unwrap();
+        for (message, told) in [
+            (sent(said(word)), "from engine"),
+            (
+                sent(said_about(&labels, word)),
+                "about topic:pit, tag:x | from engine",
+            ),
+            (sent(said_to(Act::Asks, None, &[], word)), "from engine"),
+            (
+                sent(said_to(
+                    Act::Answers("message-1".into()),
+                    Some("b"),
+                    &[],
+                    word,
+                )),
+                "from engine",
+            ),
+            (
+                sent(said_to(Act::Passes(passed), None, &[], word)),
+                "from engine",
+            ),
+            (
+                sent(said_to(Act::Meets(pieces), None, &["tag:b"], word)),
+                "about tag:b | from rigger itself",
+            ),
+            (
+                sent(said_by(Some(&agent), Act::Tells, None, &[], word)),
+                "from implementer of run r-1 on piece u1",
+            ),
+            (named_over_two_lines, "from two lines"),
+        ] {
+            let id = &message.id;
+            assert_eq!(notice(&message), format!("message {id} | {told}"));
+        }
     }
 
     /// THE RECIPIENTS: every clone that had recorded, by its path and its host, but the sender's; and

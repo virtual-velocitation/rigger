@@ -1028,7 +1028,7 @@ lands, as it asks for a pair of pieces that meet. `messages::words`, what a sess
 is handed its messages, gives the owner's words first, whole, under a lead-in of their own
 (`OWNERS_WORDS`) that says they are his and carry his authority, and the rest under `MESSAGES`, which
 says none of them is his word, so a peer that spells the mark in a message of its own is not taken for
-him. `messages::line`, which the watch prints, keeps the mark and cuts his words as it cuts any; it puts a
+him. `messages::line`, which a watch not asked for notices prints, keeps the mark and cuts his words as it cuts any; it puts a
 sender's name and its clone's path on the one line too, so neither can lay out a part that reads as his.
 
 rigger itself sends one kind of message, a record marked its own: that a started piece of one live run
@@ -1045,7 +1045,8 @@ still find the pair.
 
 The same hook in an orchestrator's own session, or, under a host that runs no hook,
 `rigger say --read` or the `rigger_messages` tool of `rigger mcp`, takes what the clone was not given
-yet (`message_store::take`), and `rigger watch` prints each as it arrives. `rigger_say` and
+yet (`message_store::take`), and `rigger watch` prints each as it arrives, or with `--notices` its
+`messages::notice`, which names its id, labels and sender and holds none of its words. `rigger_say` and
 `rigger_listen` are the tools of the other two acts; the server asks all three of `messages::Talk`,
 whose one implementation runs the commands' own code. The server bound to a spawn has `rigger_say` and
 `rigger_messages` of the three: it sends as that spawn, and gives what that agent is still to be told. Each look reads the group from the last message it read
