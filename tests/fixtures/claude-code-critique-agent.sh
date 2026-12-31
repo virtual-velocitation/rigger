@@ -15,6 +15,10 @@
 # of `says/<seat>/` for a seat with no directory of its own. Each turn it answers goes on record as
 # one line of `turns/<seat>`, and each message it is given as `given/<seat>/<n>`.
 #
+# While the first line of a `dies-<seat>` file is the number of the turn a session of that seat has read
+# the message of, that session takes the line out and dies there, in failure and with nothing printed:
+# the turn is not answered, so the seat's next session is given the same one.
+#
 # The first session of all to read a message - one claims it, whichever seat's - records its argv
 # (one NUL-terminated field per argument), the system prompt its `--system-prompt-file` names
 # (found through `launch-args.sh`, sourced from beside this fixture's own path, and read now, since
@@ -81,6 +85,12 @@ while IFS= read -r line; do
     [ -e "$transcript" ] || transcript="$says/last.jsonl"
     held_by "$here/critique-hold" "$here/critique-held"
     held_by "$here/hold-$seat" "$here/held-$seat"
+    dies="$here/dies-$seat"
+    if [ -s "$dies" ] && [ "$(head -n 1 "$dies")" = "$turn" ]; then
+        tail -n +2 "$dies" > "$dies.left"
+        mv "$dies.left" "$dies"
+        exit 1
+    fi
     echo "$turn" >> "$here/turns/$seat"
     if [ -s "$here/critique-ends-after-a-turn" ]; then
         (sleep 0.3; as_launched "$sid" <"$transcript") &

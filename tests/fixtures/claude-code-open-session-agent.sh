@@ -5,7 +5,8 @@
 # `RIGGER_TEST_OPEN_SESSION` names, then answers with a `system/init` and a `result` whose words
 # are `answer <n>`, n counted from 0, so a test reads which turn a result is. A line that holds
 # `stay silent` is never answered: the session then sleeps as one hung in mid turn does. On a line
-# that holds `end unheard` the session ends at once, with no line in answer to it. On a line that
+# that holds `end unheard` the session ends at once, with no line in answer to it, and on one that holds
+# `die unheard` it does so in failure. On a line that
 # holds `answer as you end` it ends at once too, and its answer reaches its output a moment later,
 # from a writer it left behind: the lines of a session seen gone before they are read. After
 # the turn `RIGGER_TEST_OPEN_SESSION_ENDS` counts, when it is set, the session ends by itself with
@@ -26,6 +27,7 @@ while IFS= read -r line; do
     case "$line" in
         *'stay silent'*) exec sleep 600 ;;
         *'end unheard'*) exit 0 ;;
+        *'die unheard'*) exit 1 ;;
         *'answer as you end'*)
             (sleep 0.3; answer "$turn") &
             exit 0 ;;

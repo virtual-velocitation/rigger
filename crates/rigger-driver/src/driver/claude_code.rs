@@ -4763,7 +4763,8 @@ mod tests {
     /// THE ROOM (spec 232): a session its room keeps open takes each message on the one input and
     /// answers it there, each result recorded as the spawn its turn names; it ends when the room
     /// ends it, its input closed, or when it ends by itself, and its launch closes once, then. One
-    /// that ends on a message without a line in answer to it had ended after the turn before; one
+    /// that ends on a message without a line in answer to it had ended after the turn before, unless it
+    /// ended in failure, which left that message's turn with no result; one
     /// that answers a message as it ends has that turn, though it is seen gone before its answer is
     /// read; and one its room ends with a turn under way is stopped at once, that turn left with no
     /// result. An idle session is not a silent one: the bound counts from the message it was last
@@ -4781,6 +4782,10 @@ mod tests {
         let stopped = format!("claude_code driver: {SPAWN:?}: {}", stop_message(SPAWN, 1));
         let ended_at_work = format!(
             "claude_code driver: {SPAWN:?}: its room ended the session with a turn under way"
+        );
+        let died = format!(
+            "\u{2}unknown\u{2}claude_code driver: {SPAWN:?}: the agent stream ended with no result \
+             (class unknown; stderr tail: )"
         );
         // The room polls every `ROOM_POLL`, so this many waits keep a session idle past a 1 s bound.
         let idle_past_the_bound = vec![Next::Wait; 30];
@@ -4849,6 +4854,18 @@ mod tests {
                 results: vec![said(0), said(1)],
                 given: &["second", "end unheard"],
                 ended: progress::ENDED_COMPLETED,
+                input_closed: false,
+            },
+            Row {
+                name: "the session dies on a message, with no line in answer to it",
+                bound: None,
+                ends_after: None,
+                room: vec![turn(1, "second"), turn(2, "die unheard")],
+                ends_at_work: None,
+                answer: Err(died),
+                results: vec![said(0), said(1)],
+                given: &["second", "die unheard"],
+                ended: progress::ENDED_FAULT,
                 input_closed: false,
             },
             Row {

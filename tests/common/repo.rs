@@ -241,6 +241,14 @@ pub fn end_critique_stub_after_each_turn(work: &Path, ends: StubEnds) {
     std::fs::write(work.join("bin").join(CRITIQUE_ENDS_AFTER_A_TURN), mark).unwrap();
 }
 
+/// Have a session of `seat` under the critique stub in `work` die in mid turn, in failure and with
+/// nothing said, at each of `turns` in order: the seat's turns counted from 0 over every session, a turn
+/// a session died in being asked again under the same number, so one named twice running is lost twice.
+pub fn critique_stub_dies(work: &Path, seat: &str, turns: &[usize]) {
+    let lines: String = turns.iter().map(|turn| format!("{turn}\n")).collect();
+    std::fs::write(work.join("bin").join(format!("dies-{seat}")), lines).unwrap();
+}
+
 /// How many sessions of the critique stub under `work` were started.
 pub fn critique_stub_spawns(work: &Path) -> usize {
     std::fs::read_to_string(work.join("bin").join(CRITIQUE_SPAWNS))
