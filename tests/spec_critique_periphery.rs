@@ -211,7 +211,8 @@ fn stub_then(critique: &str, later: &str) -> (tempfile::TempDir, String) {
 /// Given a meeting of two seats, when a turn or a word of the author's is recorded, then the
 /// reading places it among those of the other stream: the words recorded since a seat was started
 /// call it back, a spawn's decision and an "I don't know" do not, a close counts only once every
-/// seat has spoken, and an edited text opens its own meeting while the closed one stays closed.
+/// seat has spoken, one whose session failed and that is named no more included until a turn is
+/// started without it, and an edited text opens its own meeting while the closed one stays closed.
 #[test]
 fn a_meeting_is_read_across_the_critique_stream_and_what_the_author_emits() {
     let dir = temp_store_project();
@@ -219,21 +220,24 @@ fn a_meeting_is_read_across_the_critique_stream_and_what_the_author_emits() {
     let named = |seats: &[&str]| seats.iter().map(|s| s.to_string()).collect::<Vec<_>>();
     let seats = named(&["critic", "builder"]);
     let edited = critique_hash("an edited text");
-    let start_on = |hash: &str, seat: &str, attempt: u32| {
+    let start_among = |seats: &[String], hash: &str, seat: &str, attempt: u32| {
         let request = SpawnRequest {
             id: turn_spawn_id(hash, seat, attempt),
             unit: critique_unit(hash),
             title: SPEC_REL.to_string(),
-            reviews: seats.clone(),
+            reviews: seats.to_vec(),
             ..SpawnRequest::default()
         };
         let request = serde_json::to_value(request).unwrap();
         seed_critique(root, &[(TYPE_SPAWN_REQUESTED, request)]);
     };
-    let say_on = |hash: &str, seat: &str, attempt: u32, words: &str| {
-        let result = SpawnResult::ok(turn_spawn_id(hash, seat, attempt), words);
+    let start_on = |hash: &str, seat: &str, attempt| start_among(&seats, hash, seat, attempt);
+    let end = |result: SpawnResult| {
         let result = serde_json::to_value(result).unwrap();
         seed_critique(root, &[(TYPE_SPAWN_RESULT, result)]);
+    };
+    let say_on = |hash: &str, seat: &str, attempt: u32, words: &str| {
+        end(SpawnResult::ok(turn_spawn_id(hash, seat, attempt), words));
     };
     let turn_on = |hash: &str, seat: &str, attempt: u32, words: &str| {
         start_on(hash, seat, attempt);
@@ -241,7 +245,8 @@ fn a_meeting_is_read_across_the_critique_stream_and_what_the_author_emits() {
     };
     let nothing = "Nothing to add.";
     let governing = |id: &str| json!({"id": id, "summary": "s", "governs": [SPEC_REL]});
-    let close = |id: &str| resolve(root, id, SPEC_REL, &[critique_unit(SPEC_HASH)]);
+    let close_on = |hash: &str, id: &str| resolve(root, id, SPEC_REL, &[critique_unit(hash)]);
+    let close = |id: &str| close_on(SPEC_HASH, id);
     let stands = |hash: &str| {
         let turns = turns(&critique_events(root), SPEC_REL, root);
         let decisions = with_run_store(root, |store| {
@@ -350,6 +355,25 @@ fn a_meeting_is_read_across_the_critique_stream_and_what_the_author_emits() {
     }
     assert_eq!(stands(&edited), Meeting::Settled, "the edited text");
     assert_eq!(stands(SPEC_HASH), closed(), "the text it was edited from");
+
+    // A third seat named for one turn, whose session failed, and not since.
+    let again = critique_hash("a text edited again");
+    turn_on(&again, "critic", 0, "What is a turn?");
+    turn_on(&again, "builder", 0, nothing);
+    let three = named(&["critic", "builder", "tester"]);
+    start_among(&three, &again, "tester", 0);
+    end(SpawnResult::failed(
+        turn_spawn_id(&again, "tester", 0),
+        "it ended",
+    ));
+    close_on(&again, "close-3");
+    let waits = owing(&both, false, &["tester"]);
+    assert_eq!(stands(&again), waits, "a close the failed seat never heard");
+    turn_on(&again, "critic", 1, nothing);
+    let spoke = owing(&["builder"], true, &["tester"]);
+    assert_eq!(stands(&again), spoke, "a turn started without that seat");
+    close_on(&again, "close-4");
+    assert_eq!(stands(&again), closed(), "a close after that turn");
 }
 
 /// Given a critique, when its critic launches, then its spawn-bound server runs the running
