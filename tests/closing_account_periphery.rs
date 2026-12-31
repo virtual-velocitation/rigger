@@ -19,6 +19,7 @@ use common::mcp::McpSession;
 
 use rigger::contextgraph::{TYPE_DECISION_MADE, TYPE_UNIT_INTEGRATED};
 use rigger::driver::SPAWN_ENV;
+use rigger::ledger::TYPE_UNIT_FAILED;
 use rigger::run::{HOLD_BY_OPERATOR, TYPE_RUN_STARTED};
 use rigger::spawn::META_SPAWN;
 use rigger::wave::{recorded_workflow, unit_slug};
@@ -57,8 +58,9 @@ const AGENTS: [(&str, &str); 5] = [
 ];
 
 /// The arms of every agent of [`CHECKS_IN`] but the closer, the inspector sending back the first
-/// `sent_back` hand-backs of the check-in; the check-in's two reviewers leave what they were told in the
-/// directory of the stand-in, named for each and its attempt.
+/// `sent_back` hand-backs of the check-in and the judge the first review of a stage `reaudit` or of a piece asked for twice; the
+/// check-in's two reviewers leave what they were told in the directory of the stand-in, named for each
+/// and its attempt.
 fn reviewing(sent_back: u32) -> String {
     let reject = r#"{"verdict":"reject","required":[{"finding":"say what was dropped","path":"work.rs","correctness":true}]}"#;
     format!(
@@ -72,7 +74,10 @@ fn reviewing(sent_back: u32) -> String {
     echo "no blocker"
     ;;
   *"Judge it."*)
-    echo '{{"verdict":"approve"}}'
+    case "$RIGGER_SPAWN" in
+        reaudit/*'#0' | *-asked-for-twice/*'#0') echo '{reject}' ;;
+        *) echo '{{"verdict":"approve"}}' ;;
+    esac
     ;;
   *"Inspect it."*)
     attempt=${{RIGGER_SPAWN##*#}}
@@ -335,7 +340,8 @@ fn a_raced_check_in_is_told_in_the_words_of_the_lane_that_won_and_who_checked_it
 /// GIVEN runs that ended, WHEN a person asks `rigger status`, THEN it tells the closing account with who
 /// refused it or that nobody checked it, says that none was written where the run never reached its
 /// check-in or declares none, and names the reviewed account of the one piece that serves for one,
-/// a stage that only reviews and never merges beside it or not.
+/// merged or not, and whether or not a stage that only reviews and never merges stands beside it, each
+/// sent back once or not.
 #[test]
 fn rigger_status_tells_how_a_run_that_ended_was_accounted_for() {
     let written = |checked: &'static str| {
@@ -358,11 +364,15 @@ fn rigger_status_tells_how_a_run_that_ended_was_accounted_for() {
         "{no_check_in}  audit:\n    agents: [lens]\n    needs: [implement]\n    adjudicator: judge\n    \
          gates: [ok]\n    on_pass: none\n"
     );
+    let reaudited = audited.replace("  audit:", "  reaudit:");
+    let unmerged = no_check_in.replace("on_pass: merge", "on_pass: none");
+    let twice = &["work can be asked for twice"][..];
     let two = &["work can be asked for", "work is answered"][..];
     let none = "the run's closing account: no closing account was written";
     let piece = unit_slug(1, "work can be asked for");
     let serves =
         format!("the run's closing account: that of its one piece, {piece}, checked by judge");
+    let serves_unmerged = serves.replace(&piece, &unit_slug(1, twice[0]));
     let one = &["work can be asked for"][..];
     // (the case, the workflow, the spec's criteria, what `rigger status` tells)
     let cases = [
@@ -383,8 +393,20 @@ fn rigger_status_tells_how_a_run_that_ended_was_accounted_for() {
         ("one piece, not reviewed", &nobody_reads, one, vec![none]),
         ("two pieces and no check-in", no_check_in, two, vec![none]),
         (
+            "one piece that never merges, sent back once",
+            &unmerged,
+            twice,
+            vec![&*serves_unmerged],
+        ),
+        (
             "one piece beside a review that never merges",
             &audited,
+            one,
+            vec![&*serves],
+        ),
+        (
+            "one piece beside a review that never merges, sent back once",
+            &reaudited,
             one,
             vec![&*serves],
         ),
@@ -402,6 +424,11 @@ fn rigger_status_tells_how_a_run_that_ended_was_accounted_for() {
         let arms = reviewing(2) + CLOSES;
         let (out, err, ok, _fake) = run_on_arms(root, &["run", "spec.md"], scratch.path(), &arms);
         assert!(ok, "{case}: {out}\n{err}");
+        if case.ends_with("sent back once") {
+            let events = read_run_events(root);
+            let failed = events.iter().filter(|e| e.type_ == TYPE_UNIT_FAILED);
+            assert_eq!(failed.count(), 1, "{case}: premise");
+        }
         assert_eq!(told_of_the_run(root), told, "{case}");
     }
 }
