@@ -11,8 +11,9 @@
 //! It also pins the ONE consistency the unit tests never state as a single fact: the
 //! predicates, the error constructor, and the resolver agree. `is_retired_grounder(n)`
 //! is true for EXACTLY the names `grounder_for` rejects with `retired_grounder_error(n)`
-//! - so these public items can never drift apart under a later edit. `is_default_grounder(n)`
-//! is true for EXACTLY the unset name and `symbols`.
+//! - so these public items can never drift apart under a later edit.
+//!
+//! `is_default_grounder(n)` is true for EXACTLY the unset name and `symbols`.
 //!
 //! `grounder_for` refuses the `symbols` default: that grounder reads the project's code store,
 //! which `select_grounder` hands it before it would ask this function.

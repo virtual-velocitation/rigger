@@ -71,6 +71,13 @@ impl Grounder for Nop {
     }
 }
 
+/// Whether a configured grounder name means the structural `symbols` default: the UNSET / empty name
+/// or `symbols` itself, whitespace-trimmed and in any case.
+pub fn is_default_grounder(name: &str) -> bool {
+    let name = name.trim();
+    name.is_empty() || name.eq_ignore_ascii_case("symbols")
+}
+
 /// Whether a configured grounder name is a RETIRED engine (spec 57): the vector-embedding engine
 /// (`"turbovec"` and its `"vector"` alias) and the `"hybrid"` mode whose whole purpose was
 /// composing those vectors onto the structural symbols index. The retention question was settled by
@@ -122,7 +129,7 @@ pub fn grounder_for(name: &str, root: &str) -> Result<Box<dyn Grounder>, String>
         "grep" => Ok(Box::new(Grep { root: root.into() })),
         // The structural default needs the code store `select_grounder` hands it, so a direct ask is
         // refused, never answered by a silent grep.
-        "" | "symbols" => Err(
+        _ if is_default_grounder(name) => Err(
             "grounder \"symbols\" (the default) reads the project's code store, which a name and a \
              root do not open; here only `grep` and `nop` resolve"
                 .to_string(),

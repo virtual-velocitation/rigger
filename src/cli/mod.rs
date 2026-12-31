@@ -6727,8 +6727,7 @@ fn select_grounder(
     // read names it.
     let worktree = heads.site().tree()?;
     let worktree = worktree.to_string_lossy();
-    let n = name.trim();
-    if n.is_empty() || n.eq_ignore_ascii_case("symbols") {
+    if rigger::grounder::is_default_grounder(name) {
         return Ok(Box::new(
             rigger::grounder::symbols::grounder::Symbols::over(&worktree, Box::new(heads)),
         ));
@@ -13310,8 +13309,7 @@ mod tests {
         let out = format_stats(&unmeasured).join("\n");
         assert!(
             !out.contains("parallelism"),
-            "an unmeasured retention (default lane) must omit the row, keeping default stats \
-             output unchanged:\n{out}"
+            "an unmeasured retention (a `grep` or `nop` run) must omit the row:\n{out}"
         );
     }
 
