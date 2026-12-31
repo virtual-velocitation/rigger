@@ -165,7 +165,7 @@ pub(crate) fn cmd_dash(args: &[String]) -> Res {
 
     // The SEPARATE, lazy graph provider for `/api/graph` (spec 45, criteria 1+2). It opens the
     // projection and reads the graph ONLY when a graph request, or one for the project's understanding
-    // as one file (spec 306), arrives - never on the 1.5s state
+    // as one file (spec 306), arrives - never on the state
     // poll - so a whole-graph read never rides the poll. It reads the WHOLE projection DIRECTLY
     // (`dash_read_whole_graph`), NOT the records around `graph_seeds(events)` the state
     // graph provider draws, so the overview and the seeded neighborhood reach any node the

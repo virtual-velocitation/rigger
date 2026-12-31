@@ -1306,7 +1306,7 @@ mod tests {
                 "function",
             ),
             code_node("src/worktree.rs::WorktreeError", "WorktreeError", "type"),
-            code_node("src/dash.rs::live_page", "live_page", "function"),
+            code_node("src/dash.rs::console_page", "console_page", "function"),
             code_node(
                 "src/dash.rs::build_graph_view",
                 "build_graph_view",
@@ -1323,14 +1323,14 @@ mod tests {
                 REL_CALLS,
             ),
             live_edge(
-                "src/dash.rs::live_page",
+                "src/dash.rs::console_page",
                 "src/dash.rs::build_graph_view",
                 REL_CALLS,
             ),
             in_community("src/worktree.rs::spawn_worktree", "community/1/0"),
             in_community("src/worktree.rs::remove_worktree", "community/1/0"),
             in_community("src/worktree.rs::WorktreeError", "community/1/0"),
-            in_community("src/dash.rs::live_page", "community/1/1"),
+            in_community("src/dash.rs::console_page", "community/1/1"),
             in_community("src/dash.rs::build_graph_view", "community/1/1"),
         ];
         edges.retain(|_| true);
@@ -1459,7 +1459,7 @@ mod tests {
         /// insertion order below is deliberately worktree-first, so a bug that picked "whichever
         /// module was counted first" would still pass if this test inserted dash first.
         build_breaks_a_dominant_module_tie_by_the_lexicographically_smallest_module: assert_one_district_purpose(
-            &["src/worktree.rs::spawn_worktree", "src/dash.rs::live_page"],
+            &["src/worktree.rs::spawn_worktree", "src/dash.rs::console_page"],
             "dashboard rendering",
             "a 1-1 dominant-module tie must resolve to the lexicographically-smallest module \
              ('dash' < 'worktree'), not whichever module was counted first",

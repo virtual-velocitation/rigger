@@ -667,7 +667,7 @@ fn a_question_reads_by_its_id_with_every_answer_by_whom_when_and_how() {
 /// A SETTLED QUESTION LEAVES EVERY LIST OF OPEN ONES, and one answered "I don't know" stays in each
 /// saying so: given two questions about the spec of a run ready to merge, taken step by step, when
 /// a person runs `rigger owed`, `rigger prime`, `rigger watch --once` and `rigger status`, and
-/// exports the dashboard page, then each names the questions still open, each with who said "I don't
+/// reads the dashboard's `/api/state`, then each names the questions still open, each with who said "I don't
 /// know" to it and when, counts them, or says none; an "I don't know" said after an answer, and a
 /// later run of the same spec, open nothing again. The second question quotes words holding each
 /// kind of line break, and each prints it on one line.
