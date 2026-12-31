@@ -489,7 +489,7 @@ impl RunCtx<'_> {
         };
         let k = s - 1;
         let spec = crate::run::current_run_spec_path(&run);
-        let halt = spec_defect_halt(&spec, &stopping.upheld);
+        let halt = spec_defect_halt(&spec, self.deps.run_branch.as_deref(), &stopping.upheld);
         self.emit_lesson(
             None,
             gate,

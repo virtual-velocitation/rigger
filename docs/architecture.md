@@ -228,7 +228,11 @@ the spec's text a new run waits for, the code store's extractors, and the stages
 unit trees the start's sweeps keep beside those of the item's stages. A start refuses, making no item, while the
 main checkout holds an uncommitted edit, one git's status lists, of a definition file (the
 workflow, an agent, an instruction or a helper copy) that the commit its item starts from lacks,
-naming the file and that commit.
+naming the file and that commit. A start refuses too while its item's copy of the spec, the one
+in the commit the item is at or is about to be cut from, is another text than the main checkout's,
+naming the item, the spec and what makes the two the same, and leaves what a dead driver recorded;
+a start that adopts a run already going, as every relaunch does, says the difference in one line
+and goes on. Two texts that differ only in how their lines end are one.
 
 ### 3.2 The workflow YAML: `.rigger/workflow.yml`
 

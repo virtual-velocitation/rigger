@@ -2622,9 +2622,9 @@ fn uncovered_run_log(cfg: Config, criteria: &[&str], why: &str) -> Vec<Event> {
             .starts_with("coverage gap - no stage with an LLM verifier covers: ")
             && err.0.ends_with(
                 "; to continue, amend the spec or the workflow until a stage with an LLM \
-                 verifier covers every criterion, a workflow change in a git repository committed \
-                 onto the run's item in its tree, then start `rigger run` again, with \
-                 `--rebase-definition` after a workflow change"
+                 verifier covers every criterion, the change in a git repository committed onto \
+                 the run's item in its tree and a spec's made in the main checkout alike, then \
+                 start `rigger run` again, with `--rebase-definition` after a workflow change"
             ),
         "{why}: the refusal names the gap and what a person does about it: {}",
         err.0
@@ -56272,15 +56272,17 @@ fn the_stop_holds_at_any_attempt_its_two_rejects_precede() {
 }
 
 #[test]
-fn the_spec_defect_halt_names_the_spec_and_the_upheld_findings() {
+fn the_spec_defect_halt_names_the_spec_the_upheld_findings_and_the_runs_branch() {
+    let upheld = ["f1".to_string(), "f2".to_string()];
     assert_eq!(
         (
-            spec_defect_halt("specs/a.md", &["f1".to_string(), "f2".to_string()]),
-            spec_defect_halt("", &[]),
+            spec_defect_halt("specs/a.md", Some("rigger/item/a"), &upheld),
+            spec_defect_halt("", None, &[]),
         ),
         (
             "amend the spec and relaunch: plan-critique found a spec defect in specs/a.md \
-             (f1, f2); critique the amended spec, then start the run again"
+             (f1, f2); critique the amended spec, commit it onto rigger/item/a as it is in the \
+             main checkout, then start the run again"
                 .to_string(),
             "amend the spec and relaunch: plan-critique found a spec defect in the spec \
              (none upheld); critique the amended spec, then start the run again"

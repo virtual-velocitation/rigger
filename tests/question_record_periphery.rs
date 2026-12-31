@@ -1259,7 +1259,8 @@ fn whoever_answers_is_told_at_once_what_each_piece_still_waits_for() {
             true => String::new(),
             false if after == stopped => format!(
                 "; the answer starts nothing: the run stopped on a defect in its spec; nothing sets \
-                 this run's pieces going, and `rigger run {SPEC}` on the amended spec starts a new run"
+                 this run's pieces going, and `rigger run {SPEC}`, once the spec is amended on the \
+                 run's branch and in the main checkout alike, starts a new run"
             ),
             false => format!(
                 "; the answer starts nothing: the run had ended, or was stopped, before the claim \

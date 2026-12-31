@@ -1225,8 +1225,10 @@ fn reconcile_open_launches(
 /// ([`rigger::hold_controller::probe_an_owed_hold`] each [`HOLD_POLL_INTERVAL`]) [`ticking`] beside it, and reclaim a done
 /// run's scratch. The store is selected by flag and wrapped in the per-project namespace
 /// decorator before it is injected (§5.1.1, R9). It holds the step lock from right after its root
-/// check and spec read until it returns, and before its base gates closes and reaps every launch
-/// the progress store holds open ([`reconcile_open_launches`]). In a repository it drives the
+/// check and spec read until it returns. Under it, before it keeps any record of itself, a start
+/// that is no adoption refuses while the item's copy of the spec is another text than the one it
+/// read, and an adopting one says so in one line ([`spec_difference`]). Before its base gates it
+/// closes and reaps every launch the progress store holds open ([`reconcile_open_launches`]). In a repository it drives the
 /// configuration its item's tree holds, loaded once the anchor has made or reused that tree, and
 /// refuses a tree whose configuration does not load or whose `defaults.workdir` is not the main
 /// checkout's; before that anchor it refuses, making no item, while the main checkout holds an
@@ -1297,9 +1299,52 @@ fn run_cli(
     // this run returns, before any store is opened, any launch closed or any run branch anchored,
     // so a second `rigger run` beside this one refuses with the busy refusal
     // first, and a run that hangs keeps it, which keeps `rigger watch`'s dead-driver alert silent.
+    let lock = acquire_step_lock(&loc.dir)?;
+    // THE ITEM (spec 164): in a repository this start drives its spec's item, read here from
+    // the spec path alone, so no store opens for it, in the item's own tree under the scratch
+    // root, named for the main checkout. A project with no repository has no item. Its anchor is
+    // planned here too, over the base the refusals below judge and a mint records.
+    let (base, base_explicit) = resolve_run_base(
+        parsed.base.as_deref(),
+        std::env::var("RIGGER_BASE").ok().as_deref(),
+    );
+    let item = match scratch.as_deref() {
+        Some(scratch) => {
+            let stem = ledger::spec_stem(parsed.spec.as_deref().unwrap_or(""));
+            let item = ledger::item_branch(&stem);
+            let main = site.project_root()?;
+            let name = rigger::spawn::item_tree_name(&main.to_string_lossy(), &item);
+            let planned = Worktree::planned_run_branch_setup(&repo, &item, &base);
+            Some((scratch, item, format!("{scratch}/{name}"), planned))
+        }
+        None => None,
+    };
+    // THE TWO TEXTS OF THE SPEC (spec 313): the run's pieces are built from the item's copy, so a
+    // start given another text refuses, before this driver keeps a record, so what a dead one left
+    // stands, and before it registers a login entry. One that adopts a run already going, which
+    // every relaunch rigger makes does, says the difference and goes on.
+    if let (Some((_, item, own, planned)), Some(spec)) = (&item, parsed.spec.as_deref()) {
+        let differs = spec_difference(&repo, item, own, &base, *planned, spec, &text)
+            .unwrap_or_else(|e| {
+                Some(format!(
+                    "could not read whether the item {item} holds the main checkout's text of \
+                     {spec}: {e}"
+                ))
+            });
+        if let Some(differs) = differs {
+            if parsed.adopt.is_none() {
+                // An item name or a base no start can use is refused as below, not told to hold a
+                // text.
+                refuse_an_item_git_cannot_hold(&repo, Some(spec), item, command)?;
+                refuse_a_base_naming_an_item(&base, command)?;
+                return Err(format!("{command}: refusing to start: {differs}").into());
+            }
+            stderr_line(&format!("{command}: {differs}"));
+        }
+    }
     // The lock keeps this driver's record ([`KeptRecord`]), emptied however the driver ends
     // short of a death, so an invocation that finds a record nobody holds relaunches the run.
-    let step_record = KeptRecord::hold(acquire_step_lock(&loc.dir)?);
+    let step_record = KeptRecord::hold(lock);
     // Each session's keeper this run starts is handed the store's keeper output as an absolute
     // path, since a keeper runs in its main's directory, to append what its end left running to
     // where it cannot tell this driver.
@@ -1312,19 +1357,6 @@ fn run_cli(
     if parsed.relaunch_at_login {
         step_record.register_at_login(login_start(), &loc.dir)?;
     }
-    // THE ITEM (spec 164): in a repository this start drives its spec's item, read here from
-    // the spec path alone, so no store opens for it, in the item's own tree under the scratch
-    // root, named for the main checkout. A project with no repository has no item.
-    let item = match scratch.as_deref() {
-        Some(scratch) => {
-            let stem = ledger::spec_stem(parsed.spec.as_deref().unwrap_or(""));
-            let item = ledger::item_branch(&stem);
-            let main = site.project_root()?;
-            let name = rigger::spawn::item_tree_name(&main.to_string_lossy(), &item);
-            Some((scratch, item, format!("{scratch}/{name}")))
-        }
-        None => None,
-    };
     // `--adopt <run>` is checked first of all, before any start effect: an adoption this start
     // cannot make refuses here, and the record's keeper clears the record as it returns. Its
     // compare reads the item's tree only where that directory is there and git lists a tree at
@@ -1332,7 +1364,7 @@ fn run_cli(
     // list go to the anchor below, which adds the tree again. The desk's branch bounds no run.
     if let Some(wanted) = &parsed.adopt {
         let (run_branch, tree) = match &item {
-            Some((_, item, tree)) => (item.as_str(), tree.as_str()),
+            Some((_, item, tree, _)) => (item.as_str(), tree.as_str()),
             None => ("", ""),
         };
         let listed =
@@ -1382,14 +1414,9 @@ fn run_cli(
     // item refuses (spec 165). `tree` is the checkout the run drives and `base_tip` the
     // item's tip commit sha AT THIS ANCHOR (spec 91), threaded to `fresh_run_if_requested`
     // so a mint persists the tip the run genuinely started at, and with `tree` so it refuses to
-    // adopt a run of another item (spec 165); both are `""` with no repository. The base is
-    // resolved here once, so the base the refusals judge is the one a mint records.
-    let (base, base_explicit) = resolve_run_base(
-        parsed.base.as_deref(),
-        std::env::var("RIGGER_BASE").ok().as_deref(),
-    );
+    // adopt a run of another item (spec 165); both are `""` with no repository.
     let (tree, base_tip) = match &item {
-        Some((scratch, item, own)) => {
+        Some((scratch, item, own, planned)) => {
             // An item name git cannot hold apart refuses first (spec 165).
             refuse_an_item_git_cannot_hold(&repo, parsed.spec.as_deref(), item, command)?;
             // Then a base naming an item, on every plan (spec 165).
@@ -1397,7 +1424,7 @@ fn run_cli(
             // Refuse an obviously-wrong base BEFORE anchoring (spec 18, criterion 7), gating on
             // the side-effect-free planned anchor so no wrong-base item is ever made and the
             // corrected `--base` retry anchors fresh.
-            let planned = Worktree::planned_run_branch_setup(&repo, item, &base);
+            let planned = *planned;
             // Loop-readiness gate (spec 38, criterion 2): refuse a run with no reachable base (an
             // unresolvable base AND no HEAD to fall back to) loudly rather than minting an item
             // that branches from nowhere.
@@ -1418,7 +1445,7 @@ fn run_cli(
     // swept, and leaves the item and its tree for the commit that ends the refusal. With no
     // repository there is no tree, and `cfg` is the project's own load.
     let cfg = match &item {
-        Some((_, item, _)) => {
+        Some((_, item, ..)) => {
             // Both refusals below end on it: the commit that ends either changes the definition
             // a started run is pinned to.
             let relaunch = "relaunch, with --rebase-definition if the run was already started";
@@ -1486,7 +1513,7 @@ fn run_cli(
     // run that halts on drift still reclaims its integrated worktrees.
     // Both sweeps spare the dirty tree of a unit a stage of either workflow declares.
     let declaring = [&desk.workflow, &cfg.workflow];
-    if let Some((root, item, _)) = &item {
+    if let Some((root, item, ..)) = &item {
         sweep_terminal_at_start(&repo, item, root, &declaring, &store, &stamp);
     }
     // `--fresh`: begin a NEW run before driving, so the conductor's own `ensure_started`
@@ -1580,7 +1607,7 @@ fn run_cli(
     // every reader names its worktree; a unit's read compares with the unit's own worktree.
     let read_graph = ReadGraph::held(&graph, &site)?;
     // The anchor above left the item checked out in its tree, the checkout the run drives.
-    let run_branch = item.map(|(_, item, _)| item);
+    let run_branch = item.map(|(_, item, ..)| item);
     let deps = Deps {
         store: &store,
         driver: &held,
