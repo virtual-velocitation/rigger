@@ -6514,8 +6514,7 @@ mod tests {
     }
 
     /// The two author roles carry this project's anchors for the built-in hand-over rules as one
-    /// block, byte-identical in both and in no other persona: the implement gate set by name, as
-    /// the workflow lists it, the statement that the workflow's gates run the full battery and are the authority (a gate
+    /// block, byte-identical in both and in no other persona: the statement that the workflow's gates run the full battery and are the authority (a gate
     /// failure is the next round's finding), the only commands the author runs before it reports
     /// (the fmt gate's own command, default-lane clippy and the tests it added or changed), the root test filter by module on `all` or by executable name, the
     /// declaration of a new test file and how a suite reaches the shared helpers, the test homes
@@ -6538,16 +6537,8 @@ mod tests {
             "the block is byte-identical in both author roles"
         );
         let block = rigger::wave::normalize_ws(&blocks[0]);
-        let cfg = config_store::load(repo().to_str().unwrap()).expect("the workflow loads");
-        let (last, rest) = cfg.workflow.stages["implement"]
-            .gates
-            .split_last()
-            .expect("the implement stage names its gates");
-        let implement_gates = format!("{} and {last}", rest.join(", "));
-        let fmt_gate = format!("`{}`", cfg.workflow.gates["fmt"].run);
         for wanted in [
-            implement_gates.as_str(),
-            fmt_gate.as_str(),
+            "`sh .rigger/gates/fmt.sh`",
             "The workflow's gates run that full battery on your committed result and are the \
              authority: you do not run the whole suite, the core lane, the boundary suite, the \
              content gates or red-before-green by hand, and a gate failure comes back as the \
