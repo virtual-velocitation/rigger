@@ -6837,14 +6837,10 @@ fn docs_context() -> rigger::docs::DocsContext {
         verdict_approve: conductor::VERDICT_APPROVE.to_string(),
         // Enumerate the lint rules explicitly so the render reads their real `name()` and
         // a removed variant breaks THIS build, not the rendered document at runtime.
-        spec_shape_rules: [
-            ShapeRule::MultiBehavior,
-            ShapeRule::SubBulletAsUnit,
-            ShapeRule::OverLong,
-        ]
-        .iter()
-        .map(|r| r.name().to_string())
-        .collect(),
+        spec_shape_rules: [ShapeRule::MultiBehavior, ShapeRule::SubBulletAsUnit]
+            .iter()
+            .map(|r| r.name().to_string())
+            .collect(),
         spec_shape_recommendation: spec::SHAPE_RECOMMENDATION.to_string(),
         subcommands: SUBCOMMANDS.iter().map(|c| c.to_string()).collect(),
         specs_location: DEFAULT_SPECS_LOCATION.to_string(),
@@ -8038,8 +8034,7 @@ mod tests {
             ctx.spec_shape_rules,
             vec![
                 spec::ShapeRule::MultiBehavior.name(),
-                spec::ShapeRule::SubBulletAsUnit.name(),
-                spec::ShapeRule::OverLong.name()
+                spec::ShapeRule::SubBulletAsUnit.name()
             ]
         );
         assert_eq!(

@@ -196,8 +196,7 @@ _Code:_ `config::load`, `ReviewPanel::validate_depth` (`crates/rigger-config-fil
 ### 3.2 Spec-shape lint
 
 **Problem.** A checkbox that packs multiple observable behaviors, or sub-bullets under a
-checkbox that read as separate units, or a criterion too long to copy verbatim reliably,
-each ferments into an opaque reject loop instead of a named problem at author time. The
+checkbox that read as separate units, each ferments into an opaque reject loop instead of a named problem at author time. The
 `rigger validate` command today accepts no spec argument and never inspects a spec.
 
 **Fix.** `rigger validate [spec]` accepts an optional spec path and lints criterion
@@ -206,9 +205,7 @@ rule and recommend the fix:
 
 - a checkbox containing multiple observable behaviors (multiple independent assertions /
   imperative clauses joined by "and");
-- indented sub-bullets under a checkbox that read as separate criteria;
-- a criterion long enough that a verbatim copy by the planner is unreliable (a length
-  threshold).
+- indented sub-bullets under a checkbox that read as separate criteria.
 
 Each warning recommends: *one observable behavior per criterion; put type shapes and
 implementation detail in a non-criteria Notes section.* The distinction from §3.1 is

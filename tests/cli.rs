@@ -23322,7 +23322,7 @@ fn validate_warns_when_a_gating_roles_bound_resolves_to_zero() {
 }
 
 /// Spec 18 Unit 4: `rigger validate <spec>` emits a NAMED, non-failing advisory for a
-/// multi-behavior checkbox, an indented sub-bullet-as-unit, and an over-long criterion -
+/// multi-behavior checkbox and an indented sub-bullet-as-unit -
 /// each naming its rule and recommending "one observable behavior per criterion" - and
 /// emits NONE for a clean single-behavior spec. Driving the real binary proves the
 /// `cmd_validate` spec-arg wiring; the pure heuristics are unit-tested in `src/spec.rs`.
@@ -23335,24 +23335,17 @@ fn validate_spec_flags_shape_defects_as_named_advisories_and_is_silent_on_a_clea
     let (_out, err, ok) = run_rigger(root, &["init"]);
     assert!(ok, "rigger init must succeed; stderr:\n{err}");
 
-    // A spec whose criteria carry all three shape defects (in order):
+    // A spec whose criteria carry both shape defects (in order):
     //   1: clean single behavior (must stay silent)
     //   2: multi-behavior (two clause coordinators)
     //   3: a plain indented sub-bullet that reads as its own criterion
-    //   4: over-long (a verbatim planner copy would be unreliable)
-    let long = "the coverage gate confirms every acceptance criterion is exercised by a dedicated \
-         regression test "
-        .repeat(3);
-    let bad_spec = format!(
-        "# Widget\n\n## Design\n\nsome prose\n\n## Done when\n\n\
+    let bad_spec = "# Widget\n\n## Design\n\nsome prose\n\n## Done when\n\n\
          - [ ] the store passes the contract suite\n\
          - [ ] the daemon starts on boot, and it writes a pidfile, and it rotates the log nightly\n\
          - [ ] the projector records a decision\n\
-         \x20\x20- and it supersedes the prior decision\n\
-         - [ ] {long}\n"
-    );
+         \x20\x20- and it supersedes the prior decision\n";
     let bad_path = root.join("bad-spec.md");
-    std::fs::write(&bad_path, &bad_spec).unwrap();
+    std::fs::write(&bad_path, bad_spec).unwrap();
 
     let (out, err, ok) = run_rigger(root, &["validate", bad_path.to_str().unwrap()]);
     assert!(
@@ -23363,7 +23356,7 @@ fn validate_spec_flags_shape_defects_as_named_advisories_and_is_silent_on_a_clea
         out.contains("config valid"),
         "validate must still print its config summary; stdout:\n{out}"
     );
-    for rule in ["multi-behavior", "sub-bullet-as-unit", "over-long"] {
+    for rule in ["multi-behavior", "sub-bullet-as-unit"] {
         assert!(
             err.contains(rule),
             "validate <spec> must emit a named `{rule}` advisory on stderr; stderr:\n{err}"

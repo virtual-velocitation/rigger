@@ -158,7 +158,7 @@ pub(crate) fn cmd_validate(args: &[String]) -> Res {
     let project = project_in_tree(&site)?;
     let root = project.as_path();
     // Optional `<spec>` path (spec 18, Unit 4; spec 66, unit c3): emit heuristic spec-lint
-    // advisories - shape (multi-behavior / sub-bullet-as-unit / over-long), ownership
+    // advisories - shape (multi-behavior / sub-bullet-as-unit), ownership
     // (F1), open dispositions (F4), and hygiene (em dash) - each naming its criterion (when
     // tied to one) and field-guide class. These are ADVISORY - they never change the exit
     // status - so a badly-shaped or ownerless criterion is surfaced, not refused. Run
