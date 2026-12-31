@@ -245,9 +245,21 @@ fn local_record(conn: &str) -> Result<Option<LocalRecord>, Box<dyn std::error::E
         )
         .into());
     }
-    let archive = archive_of(&loc.record())
-        .map(|archive| open_sqlite_store(&archive.to_string_lossy()))
-        .transpose()?;
+    let archive = match archive_of(&loc.record()) {
+        Some(beside) => {
+            let path = beside.to_string_lossy();
+            // Judged before the open, which writes to the file.
+            let judged = is_the_logs_archive(&loc.record(), &path);
+            if let Ok(false) = judged {
+                return Err(archive_not_this_logs(&beside).into());
+            }
+            // One that cannot be opened says why here; one that opens and was not judged is not copied.
+            let store = open_sqlite_store(&path)?;
+            judged.map_err(|(_, e)| e)?;
+            Some(store)
+        }
+        None => None,
+    };
     Ok(Some(LocalRecord {
         loc,
         project,

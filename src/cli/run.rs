@@ -3560,7 +3560,7 @@ mod tests {
     /// that item's last run, read once over the log and the episodes moved beside it. There an
     /// item that exists must read landed, on the base its last run recorded or by a landing
     /// recorded by hand in any clone, and a gone item's last run must read done, base or none, for
-    /// the branch to be deleted, its line naming the restore; every other answer, an unreadable archive among them, keeps it, named. Two
+    /// the branch to be deleted, its line naming the restore; every other answer, an archive that is unreadable or another log's among them, keeps it, named. Two
     /// branches going to a last run are each judged, in name order whichever started first,
     /// on that one read of each kind. A deletion git refuses keeps the branch, a branch
     /// another tree holds is not judged, a repository with no unheld unit branch is read no
@@ -3570,9 +3570,10 @@ mod tests {
     #[test]
     fn the_orphan_sweep_reaps_a_dead_runs_unit_branch_with_its_stranded_tree() {
         use crate::test_support::{
-            git_ok, git_ok_long_ago, git_out, init_repo, kept_branch_line, landed_by_hand, run_git,
-            unreadable_archive, write_file, CountedRead, ReadCountingStore, GONE_AND_NOT_DONE,
-            NOT_A_DATABASE, NOT_A_DATABASE_BYTES, NO_UNIT_START_RECORDS_IT,
+            archive_not_the_logs, git_ok, git_ok_long_ago, git_out, init_repo, kept_branch_line,
+            landed_by_hand, run_git, seed_another_history, unreadable_archive, write_file,
+            CountedRead, ReadCountingStore, GONE_AND_NOT_DONE, NOT_A_DATABASE,
+            NOT_A_DATABASE_BYTES, NO_UNIT_START_RECORDS_IT,
         };
         use rigger::eventstore::{Direction, EventStore, ExpectedRevision};
         /// The base every run but one whose corner is a missing base records.
@@ -3671,6 +3672,8 @@ mod tests {
             Moved,
             /// A file that is no database.
             NotADatabase,
+            /// The archive of another log.
+            AnotherLogs,
         }
         /// What the sweep says after its summary line.
         #[derive(Clone, Copy)]
@@ -3710,7 +3713,7 @@ mod tests {
             /// line, its `{tip}` that commit.
             beside: Option<&'static str>,
             /// `{tip}` is the branch's tip, `{unreadable}` the error of an archive that is no
-            /// database, `{refused}` git's words and `{restore}` [`RESTORE`].
+            /// database, `{another_logs}` the words for another log's, `{refused}` git's words and `{restore}` [`RESTORE`].
             said: Said,
             /// The reads made beyond `read_own_run`'s, in order.
             reads: &'static [Read],
@@ -3905,6 +3908,16 @@ mod tests {
                 archive: Archive::NotADatabase,
                 said: Said::Kept(
                     "the last run of its item rigger/item/1-old could not be read: {unreadable}",
+                ),
+                reads: HISTORY,
+                ..ROW
+            },
+            Row {
+                name: "a branch reaching the last run's read beside another log's archive",
+                events: &[OLD_RUN, START, NEW_RUN],
+                archive: Archive::AnotherLogs,
+                said: Said::Kept(
+                    "the last run of its item rigger/item/1-old could not be read: {another_logs}",
                 ),
                 reads: HISTORY,
                 ..ROW
@@ -4121,6 +4134,10 @@ mod tests {
                     );
                 }
                 Archive::NotADatabase => std::fs::write(&archive, NOT_A_DATABASE_BYTES).unwrap(),
+                Archive::AnotherLogs => seed_another_history(
+                    &Store::open(archive.to_str().unwrap()).unwrap(),
+                    conductor::STREAM,
+                ),
             }
             let mut workflow = config::Workflow::default();
             if row.declared {
@@ -4179,6 +4196,7 @@ mod tests {
                         "{unreadable}",
                         &unreadable_archive(archive.display(), NOT_A_DATABASE),
                     )
+                    .replace("{another_logs}", &archive_not_the_logs(archive.display()))
                     .replace("{refused}", &refused)
             });
             let reclaimed = has_branch

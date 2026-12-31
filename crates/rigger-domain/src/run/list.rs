@@ -45,7 +45,8 @@ pub enum Archive {
     Read,
     /// No archive file stands beside the log.
     Absent,
-    /// The archive is there and could not be read.
+    /// The archive is there and nothing of it is in the read: it could not be read, or it is not that
+    /// log's (spec 315). `reason` says which.
     Unreadable { reason: String },
 }
 
@@ -71,7 +72,7 @@ pub enum Count {
     Counted { landed: usize, planned: usize },
     /// No plan of it is on record.
     PlanNotRecorded { landed: usize },
-    /// The read holds no plan of it, and an archive that may hold one could not be read.
+    /// The read holds no plan of it, and an archive that may hold one is [`Archive::Unreadable`].
     PlanUnreadable { landed: usize },
     /// One of its records does not decode.
     Unreadable,

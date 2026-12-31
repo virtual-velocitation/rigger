@@ -32,6 +32,7 @@ mod adoption_keys_on_criterion_periphery;
 mod agent_fallback_model_config_periphery;
 mod architecture_integrity;
 mod archive_episodes_periphery;
+mod archive_not_the_logs_periphery;
 mod batched_fold_cadence;
 mod build_watch_paths;
 mod call_lands_on_its_one_same_file_candidate_periphery;

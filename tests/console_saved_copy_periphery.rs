@@ -16,11 +16,12 @@ use crate::console_page::{
 };
 
 use common::cli::{run_rigger_ok, seed_run_events, temp_project};
+use common::episodes::EpisodeArchive;
 use common::fixtures::{at, ev, ev_at, init_repo, subdirectory_of};
 use common::git::relocated_worktree;
 use common::served::{
-    get_raw_reading_run, header_value, http_probe, http_send, memory_of, places_unread, raw_answer,
-    served_console_body, serving_run, serving_understanding, split_response, PROJECT,
+    body_of, get_raw_reading_run, header_value, http_probe, http_send, memory_of, places_unread,
+    raw_answer, served_console_body, serving_run, serving_understanding, split_response, PROJECT,
 };
 use rigger::code_view::Compared;
 use rigger::dash::{GraphRead, OwedView, RunsView};
@@ -753,6 +754,61 @@ fn a_run_that_cannot_be_read_whole_makes_no_file() {
     assert!(!all_text_of(&file).contains("episodes.db is no database"));
     let archive = &copy_in(&file)["answers"][ANSWERS[1]]["archive"];
     assert_eq!(archive, &json!({"state": "read"}));
+}
+
+/// GIVEN a project of two runs beside an archive that cannot be read or is another log's, WHEN its dash is
+/// asked to save each, THEN the earlier run is not saved and the answer says why, in the words of the
+/// page of that run; the latest is saved, and its file names no place of the archive; and a run only that
+/// archive holds is on no record.
+#[test]
+fn the_built_dash_saves_no_earlier_run_beside_an_archive_it_does_not_join() {
+    for kind in EpisodeArchive::EACH {
+        let project = temp_project();
+        let root = project.path();
+        let state = tempfile::tempdir().unwrap();
+        seed_run_events(
+            root,
+            &[
+                ("RunStarted", r#"{"run":"r1","spec":"specs/1-a.md"}"#),
+                ("RunStarted", r#"{"run":"r2","spec":"specs/2-b.md"}"#),
+            ],
+        );
+        let archive = kind.stands_beside(root).canonicalize().unwrap();
+        let why = kind.words(&archive);
+        let (_dash, served) = dash_over(root, state.path());
+        let page = json_at(&served, &format!("{}?id=r1", ANSWERS[0]));
+        let state_of = json!({"state": "unreadable", "reason": why});
+        assert_eq!(page["archive"], state_of, "{kind:?}: the run's page");
+
+        let asked = |id: &str| http_probe(&served, &format!("{FILE}?id={id}")).unwrap();
+        for (id, status, said) in [
+            (
+                "r1",
+                "HTTP/1.1 500 Internal Server Error",
+                format!("dash: reading the store failed: {why}"),
+            ),
+            (
+                "foreign",
+                "HTTP/1.1 404 Not Found",
+                "dash: no run of this project has that id".to_string(),
+            ),
+        ] {
+            let raw = asked(id);
+            assert_eq!(
+                (raw.lines().next(), body_of(&raw)),
+                (Some(status), said.as_str()),
+                "{kind:?}: {id}"
+            );
+        }
+        let latest = asked("r2");
+        let file = file_in(latest.as_bytes());
+        assert_eq!(copy_in(file)["run"], "r2", "{kind:?}");
+        let said = all_text_of(file);
+        assert!(
+            !said.contains(root.to_str().unwrap()),
+            "{kind:?}: where it is"
+        );
+    }
 }
 
 /// THE DASHBOARD GOES ON ANSWERING WHILE A FILE IS MADE: with the read behind one file held up, a

@@ -26,11 +26,11 @@
 use crate::common;
 use common::cli::{
     clone_at, decided_row, emit_decision, failure_line, handed, hook_adding, hook_handed,
-    hook_printed, init_event_log, message_line, moved_away, pin_identity, read_run_events,
-    refusal_line, refused_to_give, rigger_command, rigger_file, run_rigger, run_rigger_envs,
-    run_rigger_envs_ok, run_rigger_ok, say_with, seed_on_the_run, session_starts, setup_ok,
-    temp_rigger_project, this_host, two_at_once, with_store_file, write_store_conn, ORCHESTRATOR,
-    SAID_AT_WORK,
+    hook_printed, init_event_log, lines_of, message_line, moved_away, pin_identity,
+    read_run_events, refusal_line, refused_to_give, rigger_command, rigger_file, run_rigger,
+    run_rigger_envs, run_rigger_envs_ok, run_rigger_ok, say_with, seed_on_the_run, session_starts,
+    setup_ok, temp_rigger_project, this_host, two_at_once, with_store_file, write_store_conn,
+    ORCHESTRATOR, SAID_AT_WORK,
 };
 use common::cli::{
     release_the_unit, run_on_arms_beside_with, unit_started, write_a_spec_that_names_code,
@@ -44,11 +44,10 @@ use common::git::linked_worktree;
 use common::mcp::{as_text, messages_given, peer_listing, peer_surfaces, McpSession};
 use common::repo::hook_words;
 
-use std::io::{BufRead, Read};
 use std::net::TcpListener;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
-use std::sync::mpsc::{channel, Receiver};
+use std::sync::mpsc::Receiver;
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
@@ -1849,19 +1848,6 @@ fn a_clone_is_listed_what_it_does_not_listen_to_and_listing_gives_nothing() {
         assert_eq!(call(three.root(at)), given(&[line]), "clone {at}");
         assert_eq!(call(three.root(at)), json!({}), "clone {at}, again");
     }
-}
-
-/// The lines `printed` holds, each as it comes.
-fn lines_of(printed: impl Read + Send + 'static) -> Receiver<String> {
-    let (tx, lines) = channel();
-    std::thread::spawn(move || {
-        let printed = std::io::BufReader::new(printed).lines();
-        // Read to its end whether or not anyone listens, so the process is never blocked on it.
-        printed.map_while(Result::ok).for_each(|line| {
-            let _ = tx.send(line);
-        })
-    });
-    lines
 }
 
 /// A running `rigger watch`, ended as this is dropped, and its lines as they come.

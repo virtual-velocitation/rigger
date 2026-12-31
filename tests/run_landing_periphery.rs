@@ -7,10 +7,11 @@
 
 use crate::common;
 use common::cli::{
-    clone_at, pin_identity, read_run_events, rigger_command, rigger_file, run_rigger,
+    clone_at, lines_of, pin_identity, read_run_events, rigger_command, rigger_file, run_rigger,
     run_rigger_envs, run_rigger_ok, run_stream_identity, served_state, spawn_streaming_watch,
     stamps, this_host, with_run_store, write_store_conn,
 };
+use common::episodes::{move_the_archive_aside, EpisodeArchive};
 use common::fixtures::{
     add_origin_main, ev, ev_value, git_ok_with_identity, git_out, stamped,
     temp_git_project_with_commit, wait_until_for, write_file, OwnedChild,
@@ -317,29 +318,88 @@ fn a_landing_recorded_by_hand_is_told_with_who_recorded_it() {
     assert_eq!(told(root), [by_hand]);
 }
 
-/// GIVEN a done run whose work is on its base and an episode archive that cannot be read, WHEN `rigger
-/// watch --once` looks, THEN it still answers, says on stderr that it did not look and why, and records
-/// nothing, since whether each run is done is not known; once the archive is gone it records it.
+/// GIVEN a done run whose work is on its base and an episode archive that cannot be read or is another
+/// log's, WHEN `rigger watch --once` looks, THEN it still answers, says on stderr that it did not look
+/// and why, at each look, and records nothing, since whether each run is done is not known; once the
+/// archive is moved aside the next look records it and says nothing of it; and once it is recorded no
+/// look reads an archive, so none says anything of one put there again.
 #[test]
 fn a_watch_that_cannot_look_says_so_and_still_watches() {
-    let (dir, start) = project();
-    let root = dir.path();
-    let work = work_on(root, "rigger/item/r", "work");
-    append(root, &run_of("r", "main", &start, Some(&work)));
-    squash(root, "rigger/item/r");
-    let archive = rigger_file(root, "episodes.db");
-    write_file(&archive, b"no archive");
+    for kind in EpisodeArchive::EACH {
+        let (dir, start) = project();
+        let root = dir.path();
+        let work = work_on(root, "rigger/item/r", "work");
+        append(root, &run_of("r", "main", &start, Some(&work)));
+        let landed = squash(root, "rigger/item/r");
+        let look = || {
+            let (_, err, ok) = run_rigger(root, &["watch", "--once"]);
+            assert!(ok, "{kind:?}: {err}");
+            let said = err.lines().filter(|line| line.contains("archive"));
+            said.map(str::to_string).collect::<Vec<_>>()
+        };
+        let archive = kind.stands_beside(root);
+        let why = kind.words(&archive.canonicalize().unwrap());
+        for _ in 0..2 {
+            let not_looked = format!("rigger: watch: landings not looked for: {why}");
+            assert_eq!(look(), [not_looked], "{kind:?}");
+            assert_eq!(landings(root), [], "{kind:?}");
+        }
 
-    let (_, err, ok) = run_rigger(root, &["watch", "--once"]);
-    assert!(ok, "{err}");
-    let said = "rigger: watch: landings not looked for: the episode archive ";
-    let lines: Vec<&str> = err.lines().filter(|line| line.starts_with(said)).collect();
-    assert_eq!(lines.len(), 1, "{err}");
-    assert_eq!(landings(root), []);
+        let _aside = move_the_archive_aside(root);
+        assert_eq!(look(), [""; 0], "{kind:?}: moved aside");
+        let said: Vec<[String; 3]> = landings(root).into_iter().map(|(said, _)| said).collect();
+        let found = [["r", "main", &landed].map(str::to_string)];
+        assert_eq!(said, found, "{kind:?}: moved aside");
 
-    std::fs::remove_file(&archive).unwrap();
-    run_rigger_ok(root, &["watch", "--once"]);
-    assert_eq!(landings(root).len(), 1);
+        kind.stands_beside(root);
+        assert_eq!(look(), [""; 0], "{kind:?}: no run is awaited");
+    }
+}
+
+/// GIVEN a watch already running beside an episode archive that cannot be read or is another log's, and a
+/// done run whose work is on its base, WHEN it has said at two polls why it did not look, THEN nothing is
+/// recorded and the archive's file is as it was; WHEN the archive is moved aside, THEN that same watch
+/// records the landing, having said nothing else of the archive.
+#[test]
+fn a_running_watch_records_the_landing_once_the_archive_is_moved_aside() {
+    for kind in EpisodeArchive::EACH {
+        let (dir, start) = project();
+        let root = dir.path();
+        let work = work_on(root, "rigger/item/r", "work");
+        append(root, &run_of("r", "main", &start, Some(&work)));
+        let landed = squash(root, "rigger/item/r");
+        let archive = kind.stands_beside(root);
+        let as_it_was = std::fs::read(&archive).unwrap();
+        let why = kind.words(&archive.canonicalize().unwrap());
+        let not_looked = format!("rigger: watch: landings not looked for: {why}");
+
+        let mut watch = OwnedChild::new(spawn_streaming_watch(root));
+        let _printed = lines_of(watch.child().stdout.take().unwrap());
+        let said = lines_of(watch.child().stderr.take().unwrap());
+        for _ in 0..2 {
+            let of_the_archive = || loop {
+                let line = said.recv_timeout(Duration::from_secs(30));
+                let line = line.expect("the watch says at each poll why it did not look");
+                if line.contains("archive") {
+                    return line;
+                }
+            };
+            assert_eq!(of_the_archive(), not_looked, "{kind:?}");
+        }
+        assert_eq!(landings(root), [], "{kind:?}");
+
+        let aside = move_the_archive_aside(root);
+        let moved = std::fs::read(aside.path().join("episodes.db")).unwrap();
+        assert!(moved == as_it_was, "{kind:?}: a poll changed the archive");
+        let recorded = wait_until_for(1200, || !landings(root).is_empty());
+        assert_eq!(watch.child().try_wait().unwrap(), None, "it still watches");
+        assert!(recorded, "{kind:?}: the running watch records it");
+        let found: Vec<[String; 3]> = landings(root).into_iter().map(|(said, _)| said).collect();
+        assert_eq!(found, [["r", "main", &landed].map(str::to_string)]);
+        let others = |line: &String| line.contains("archive") && *line != not_looked;
+        let others: Vec<String> = said.try_iter().filter(others).collect();
+        assert_eq!(others, [""; 0], "{kind:?}: moved aside");
+    }
 }
 
 /// GIVEN a done run of two pieces on a remote's branch and a watch already running, WHEN the remote takes
