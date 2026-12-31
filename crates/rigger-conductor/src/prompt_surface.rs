@@ -28,8 +28,7 @@ pub const PLAN_ROLE: &str = "You are the planner. The conductor has ALREADY crea
 /// CONTRACT: how a split part and a refinement name the criterion they serve, the id the
 /// conductor pairs a unit with its baseline by.
 pub const PLAN_SPLIT_ID_ECHO: &str = "Each part of a split echoes the split criterion's id and \
-     ends its `criterion` text with an OWNS sentence naming its part (the conductor keeps that \
-     sentence after the criterion's exact text as that unit's contract).\nEach criterion below \
+     ends its `criterion` text with an OWNS sentence naming its part.\nEach criterion below \
      is shown with a STABLE id in [brackets]. When your unit serves a criterion, your unit \
      SUPERSEDES (replaces) that criterion's baseline - it does NOT run alongside it - so identify \
      the criterion you serve by ECHOING its id: copy the id shown in brackets next to that \
@@ -42,9 +41,15 @@ pub const PLAN_PAIRING: &str = "The conductor pairs your unit with its baseline 
      supersedes the one baseline (no duplicate). A wrong or missing `criterion_id` is what makes \
      your unit run as an EXTRA unit on top of the baseline (duplicated work). ";
 
-/// CONTRACT: the criterion text a proposal still carries in its `criterion` field.
-pub const PLAN_COPY_TEXT: &str =
-    "Still copy the criterion text into `criterion` (verbatim is safest). ";
+/// CONTRACT: the units a planner proposes, one for every criterion, and what each one's
+/// `criterion` field carries: the criterion word for word, then the OWNS sentence that lists
+/// the unit's files.
+pub const PLAN_COPY_TEXT: &str = "Propose a unit for every criterion, one you would leave as its \
+     baseline included. In `criterion`, copy the criterion's text word for word, then add one \
+     sentence that begins with the word OWNS and lists each file the unit changes as a \
+     backticked path (in a part of a split it is the one OWNS sentence that names the part). The \
+     conductor keeps that sentence only where `criterion` opens with the criterion's exact \
+     words, and a unit which names no file starts with none. ";
 
 /// FRAMING: what several units echoing one id do.
 pub const PLAN_REAL_SPLIT: &str =
@@ -53,7 +58,7 @@ pub const PLAN_REAL_SPLIT: &str =
 /// CONTRACT: how the planner proposes a unit, the `rigger_emit` call and the `UnitProposed` JSON
 /// shape the conductor harvests, `{implementer}` holding the implementer agent id, and what its
 /// `run_at` states and an entry left out of it keeps.
-pub const PLAN_UNIT_PROPOSED: &str = "Propose each refinement by calling the rigger_emit tool \
+pub const PLAN_UNIT_PROPOSED: &str = "Propose each unit by calling the rigger_emit tool \
      with type \"UnitProposed\" and data:\n{\"id\":\"<short-id>\",\"agent\":\"{implementer}\",\
      \"criterion\":\"<the spec criterion it serves>\",\"criterion_id\":\"<the id shown in \
      [brackets] next to that criterion>\",\"needs\":[\"<unit ids it depends on>\"],\
@@ -93,8 +98,8 @@ pub const PLAN_UNMATCHED: &str = "A unit whose `criterion_id` is none of the ids
 /// CONTRACT: the acceptance criteria a proposal echoes, `{criteria}` holding one `- [{id}]
 /// {text}` line per criterion, or [`PLAN_NO_CRITERIA`] when the spec enumerates none.
 pub const PLAN_CRITERIA_LEAD: &str = "The acceptance criteria to refine against (echo the [id] \
-     shown next to each criterion into that unit's `criterion_id`, and copy the text into \
-     `criterion`):\n{criteria}";
+     shown next to each criterion into that unit's `criterion_id`, and copy the text word for \
+     word into `criterion`):\n{criteria}";
 
 /// FRAMING: what fills [`PLAN_CRITERIA_LEAD`]'s `{criteria}` when the spec enumerates no
 /// criterion.
@@ -627,6 +632,11 @@ pub const DAG_REVISED_SINCE_REJECT: &str =
 pub const DAG_UNCHANGED_SINCE_REJECT: &str = "No re-plan has proposed a unit since that \
      rejection; re-review the DAG below against it.\n\n";
 
+/// FRAMING: what closes a [`REPLAN_LEAVINGS`] lesson cut to the plan critique's budget: how to read
+/// the rest by the lesson's `{id}`.
+pub const DAG_LEAVINGS_CUT: &str = "... (cut to keep this prompt under budget; read the rest \
+     with `rigger graph --show {id}`)";
+
 /// FRAMING: the plan-critique gate's task.
 pub const DAG_CRITIQUE_OPENER: &str = "You are the plan-critique gate. Review the PROPOSED unit \
      DAG below - the decomposition the planner produced - BEFORE any implementer runs, and judge \
@@ -666,9 +676,17 @@ pub const DAG_FILE_LIST: &str = "{count} file(s): {files}{more}";
 /// FRAMING: how many files, `{rest}`, a [`DAG_FILE_LIST`] counts and does not name.
 pub const DAG_FILES_MORE: &str = " (+{rest} more)";
 
-/// FRAMING: the overlap line printed only when no two units share a file.
+/// FRAMING: the overlap line printed only when every proposed unit has a file grounded and no
+/// two units share one.
 pub const DAG_OVERLAP_DISJOINT: &str = "\nBlast-radius overlap (informational): every proposed \
      unit has a DISJOINT blast radius.\n";
+
+/// FRAMING: the overlap line naming the proposed `{units}` that have no file grounded (a check-in
+/// is not one), printed after what is known of the others' overlap, or alone when no two units
+/// share a file.
+pub const DAG_OVERLAP_UNKNOWN: &str =
+    "\nBlast-radius overlap (informational): no file is grounded \
+     for unit(s) {units}, so nothing is known of what they share.\n";
 
 /// FRAMING: the overlap line printed when two units share a file and `needs` orders every two
 /// units that do.
@@ -734,6 +752,18 @@ pub const DAG_CRITIQUE_CONTRACT: &str = "\nRender your final verdict as a JSON l
 pub const REPLAN_LEAD: &str = "The plan-critique gate REJECTED your previous \
      decomposition:\n{feedback}\n\nRevise the unit DAG to resolve it, then re-emit your \
      UnitProposed refinements. ";
+
+/// CONTRACT: what becomes of the files a re-planner changes in the plan-critique gate's review
+/// tree, told to that re-planner, to the critics of the next round and in each
+/// [`REPLAN_LEAVINGS`] lesson.
+pub const REPLAN_FILES_DO_NOT_LAND: &str = "A re-planner's file changes do not land: the review \
+     tree it works in is thrown away after the re-plan, commits and all, and only the records it \
+     makes are kept.";
+
+/// FRAMING: the lesson on the files a re-planner's session `{spawn}` changed in the review tree of
+/// the plan-critique `{gate}`: the `{rule}`, [`REPLAN_FILES_DO_NOT_LAND`], then the `{files}`.
+pub const REPLAN_LEAVINGS: &str = "{rule} In the review tree of the plan-critique gate \
+     \"{gate}\", session {spawn} changed: {files}";
 
 /// CONTRACT: how a re-plan's ids refine or replace the units an earlier pass proposed, and what
 /// each does to a unit's `run_at`.
@@ -894,6 +924,7 @@ pub fn prompt_groups() -> &'static [rigger_domain::prompt_surface::Group] {
             DAG_PRIOR_REJECT,
             DAG_REVISED_SINCE_REJECT,
             DAG_UNCHANGED_SINCE_REJECT,
+            REPLAN_FILES_DO_NOT_LAND,
             DAG_CRITIQUE_OPENER,
             DAG_UNITS_HEADER,
             DAG_UNIT_ROW,
@@ -905,6 +936,7 @@ pub fn prompt_groups() -> &'static [rigger_domain::prompt_surface::Group] {
             DAG_CHOICE,
             DAG_NO_CHOICE,
             DAG_OVERLAP_DISJOINT,
+            DAG_OVERLAP_UNKNOWN,
             DAG_OVERLAP_ORDERED,
             DAG_OVERLAP_HEADER,
             DAG_OVERLAP_UNSERIALIZED_HEADER,
@@ -916,7 +948,13 @@ pub fn prompt_groups() -> &'static [rigger_domain::prompt_surface::Group] {
             LOOKUP_VERBS,
             DAG_CRITIQUE_CONTRACT,
         ],
-        "conductor::re_plan_lead" => [REPLAN_LEAD, REPLAN_ID_CONTRACT],
+        "conductor::re_plan_lead" => [
+            REPLAN_LEAD,
+            REPLAN_FILES_DO_NOT_LAND,
+            REPLAN_ID_CONTRACT,
+        ],
+        "conductor::name_leavings" => [REPLAN_LEAVINGS],
+        "conductor::re_plan_leavings" => [DAG_LEAVINGS_CUT],
         "conductor::write_code_neighborhood" => [
             CODE_NEIGHBORHOOD_HEADER,
             ELISION_NOTE_DEFINITIONS,

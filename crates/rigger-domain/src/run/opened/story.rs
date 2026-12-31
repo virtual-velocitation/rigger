@@ -12,7 +12,7 @@ use serde_json::Value;
 use crate::contextgraph::TYPE_GATE_VERDICT;
 use crate::eventstore::{Event, META_REPLAY_KEY};
 use crate::ledger::{
-    deferred_gate_of, scope_of_gate_record, RunState, Status, STATUS_ANSWERED,
+    is_verdict_at_the_end, scope_of_gate_record, RunState, Status, STATUS_ANSWERED,
     STATUS_DOOR_CHECKS_START, TYPE_DAG_RECORDED, TYPE_DEFERRED_GATE_FAILED, TYPE_MANUAL_REVIEW,
     TYPE_UNIT_ESCALATED, TYPE_UNIT_FAILED, TYPE_UNIT_INTEGRATED, TYPE_UNIT_RESUMED,
     TYPE_UNIT_STARTED, TYPE_UNIT_STATUS,
@@ -166,13 +166,22 @@ pub fn story_of(events: &[Event]) -> Story {
     story
 }
 
+/// The failure of `check` at the run's end.
+fn failed_at_end(check: String) -> Told {
+    Told::CheckFailed {
+        check,
+        piece: None,
+        at_end: true,
+    }
+}
+
 /// What telling a run's records in order keeps of those already told.
 struct Teller<'a> {
     events: &'a [Event],
     state: RunState,
     /// The pieces of the last plan told, `None` before the first.
     plan: Option<BTreeSet<String>>,
-    /// The checks told to have failed at the run's end.
+    /// The checks whose verdict told a failure at the run's end that no other record has told since.
     failed_at_end: BTreeSet<String>,
 }
 
@@ -205,8 +214,11 @@ impl Teller<'_> {
             }
             TYPE_MANUAL_REVIEW => Some(Told::AwaitsReview { piece }),
             TYPE_GATE_VERDICT => self.check_failed(e, Verdict::deserialize(&body)?),
-            // Its verdict is a record of its own, which told the failure where it is on record.
-            TYPE_DEFERRED_GATE_FAILED => self.failed_at_end(text("gate")),
+            // The verdict just before it told the failure, where it is on record.
+            TYPE_DEFERRED_GATE_FAILED => {
+                let check = text("gate");
+                (!self.failed_at_end.remove(&check)).then(|| failed_at_end(check))
+            }
             TYPE_SPAWN_RESULT => {
                 let result = SpawnResult::from_event(e)?;
                 rejected(&result).filter(|_| self.stood(&result.id, index))
@@ -272,22 +284,14 @@ impl Teller<'_> {
             return None;
         }
         let key = e.meta.get(META_REPLAY_KEY).map_or("", String::as_str);
-        if deferred_gate_of(key) == Some(&*verdict.gate) {
-            return self.failed_at_end(verdict.gate);
+        if is_verdict_at_the_end(key, &verdict.gate) {
+            self.failed_at_end.insert(verdict.gate.clone());
+            return Some(failed_at_end(verdict.gate));
         }
         Some(Told::CheckFailed {
             check: verdict.gate,
             piece: scope_of_gate_record(key).map(str::to_string),
             at_end: false,
-        })
-    }
-
-    /// The failure of `check` at the run's end, told once.
-    fn failed_at_end(&mut self, check: String) -> Option<Told> {
-        (self.failed_at_end.insert(check.clone())).then_some(Told::CheckFailed {
-            check,
-            piece: None,
-            at_end: true,
         })
     }
 
@@ -675,6 +679,32 @@ mod tests {
                 vec![
                     (1, check_failed("test", Some("a/b"), false)),
                     (2, check_failed("x/y:z", Some("a:b"), false)),
+                ],
+            ),
+            (
+                "a check that failed again at the run's end is told again, each failure once",
+                vec![
+                    verdict("deferred/gate:scan", "scan", false),
+                    record(TYPE_DEFERRED_GATE_FAILED, json!({"gate": "scan"})),
+                    verdict("deferred/gate:scan~reverify1", "scan", false),
+                    record(TYPE_DEFERRED_GATE_FAILED, json!({"gate": "scan"})),
+                    verdict("deferred/gate:scan~reverify2", "scan", true),
+                ],
+                vec![
+                    (1, check_failed("scan", None, true)),
+                    (3, check_failed("scan", None, true)),
+                ],
+            ),
+            (
+                "one whose driver died before its second record is told, and the next beside it",
+                vec![
+                    verdict("deferred/gate:scan", "scan", false),
+                    verdict("deferred/gate:scan~reverify1", "scan", false),
+                    record(TYPE_DEFERRED_GATE_FAILED, json!({"gate": "scan"})),
+                ],
+                vec![
+                    (1, check_failed("scan", None, true)),
+                    (2, check_failed("scan", None, true)),
                 ],
             ),
             (

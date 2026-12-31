@@ -4124,7 +4124,9 @@ fn format_stats_diff(run_id: &str, rev: &str, base: &Metrics, cand: &Metrics) ->
 /// replays every gate outcome the recorded trajectory carries (the conductor's gate-verdict
 /// replay answers them before any runner is consulted), so this is reached ONLY for a gate
 /// the CANDIDATE config introduced that the baseline never ran, or for the gates a check-in
-/// starts with, whose recorded verdicts no pass replays - which cannot be scored from recorded
+/// starts with, whose recorded verdicts no pass replays, or for a gate at the run's end once the
+/// re-drive landed a piece, which its recorded verdict is from before (and which no figure counts,
+/// [`candidate_reaches_gate`]) - which cannot be scored from recorded
 /// behaviour. It therefore FAILS SAFE (never a fabricated pass) and runs no shell,
 /// keeping the replay a pure offline re-fold of recorded facts. It probes no guard, so it
 /// never returns a [`ProbeFault`]: its result is always `Ok`.
@@ -4978,9 +4980,10 @@ fn reclaim_orphan_scratch(
             reap_then_remove_dir(&path, root_path);
             removed += 1;
         }
-        // Any other entry (agent-scratch, agent-live, a bare cargo-target/target, a review
-        // worktree) is either a live-shared area or not rigger's slug-keyed scratch: spared
-        // here and reclaimed, if ever, by the run-level fixpoint/teardown - never this backstop.
+        // Any other entry (agent-scratch, agent-live, a bare cargo-target/target) is either a
+        // live-shared area or not rigger's slug-keyed scratch: spared here and reclaimed, if
+        // ever, by the run-level fixpoint/teardown - never this backstop. A review tree is
+        // `rigger::worktree::remove_review_trees`' to remove.
     }
     removed
 }
@@ -5141,14 +5144,19 @@ fn item_last_run(item: &str, events: &[Event]) -> Result<(String, Vec<Event>), S
 }
 
 /// Whether `run`, whose events are `records`, is done ([`runscope::live::is_done`]); or why it does
-/// not read so.
+/// not read so, with the gates it still needs a pass of where those are all it waits for
+/// ([`RunState::waits_for_its_gates`]).
 fn run_done(run: &str, records: &[Event]) -> Result<(), String> {
     if runscope::live::is_done(records) {
         return Ok(());
     }
     Err(match ledger::project(records) {
         Err(e) => format!("run {run}'s unit lifecycle could not be read: {e}"),
-        Ok(_) => format!("run {run} is not done"),
+        Ok(state) => {
+            let gates = state.waits_for_its_gates();
+            let why = gates.map_or_else(String::new, |why| format!(": {why}"));
+            format!("run {run} is not done{why}")
+        }
     })
 }
 
@@ -5162,8 +5170,8 @@ fn item_run_done(item: &str, events: &[Event]) -> Result<(), String> {
 
 /// Whether `item`, a branch of the repository at `desk`, has landed, judged over the `events` it
 /// is handed: this clone's runs' part of the log's run stream, since an item is a branch of this
-/// clone alone, from `rigger reset --runs`' reap, which deletes the item on this answer, and with the
-/// episodes moved beside the log merged back from the run-start orphan sweep
+/// clone alone, with the episodes moved beside the log merged back, from `rigger reset --runs`' reap,
+/// which deletes the item on this answer, and from the run-start orphan sweep
 /// ([`reap_dead_run_branch`]). Both hand it every landing on record too ([`judges_items_of`]). The
 /// answer is the item's tip, or why it is kept. Its last run's records ([`item_last_run`]) must name a base
 /// ([`runscope::current_run_base`]) naming no item ([`ledger::names_an_item`]) that resolves in
@@ -13242,6 +13250,19 @@ mod tests {
             .map(|event| crate::test_support::of_run(event, "r1", "/work/r1"));
         let mut landed_among_anothers: Vec<Event> = landed.collect();
         landed_among_anothers.insert(2, theirs[0].clone());
+        // The item's run, which defers two gates to its end, its one unit landed after one of them
+        // passed.
+        let mut gates_to_pass = run("specs/landed.md", "main");
+        let passed = crate::test_support::ev(
+            contextgraph::TYPE_GATE_VERDICT,
+            r#"{"gate":"late","pass":true}"#,
+        );
+        let key = ledger::deferred_gate_verdict_key("late");
+        gates_to_pass.insert(2, passed.with_meta(conductor::META_REPLAY_KEY, key));
+        gates_to_pass.push(crate::test_support::ev(
+            ledger::TYPE_DAG_RECORDED,
+            r#"{"units":["u1"],"deferred":["scan","late"]}"#,
+        ));
         // The run of the item `spec` names, then its landing recorded this many seconds from now,
         // by hand or by rigger. Every commit and move of the fixture's is made about now.
         let hour = std::time::Duration::from_secs(3600);
@@ -13343,6 +13364,17 @@ mod tests {
                 "rigger/item/x",
                 redone,
                 Err("run r2 is not done".into()),
+            ),
+            (
+                "a run whose end-of-run gates have no pass since its last landing",
+                desk,
+                "rigger/item/landed",
+                gates_to_pass,
+                Err(
+                    "run r1 is not done: no pass of its end-of-run gate(s) late, scan is recorded \
+                     since its last landing"
+                        .into(),
+                ),
             ),
             (
                 "an open run among another clone's landing of a unit of the same name",

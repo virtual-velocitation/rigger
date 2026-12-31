@@ -27,9 +27,12 @@ impl RunCtx<'_> {
     /// `blast_radius` is the unit's `.safe` structural blast-radius view (spec 16 unit 3), passed down from
     /// [`review_unit`](RunCtx::review_unit) via a separate
     /// [`grounded_blast_radius`](RunCtx::grounded_blast_radius) call - the UNCAPPED
-    /// structural-width superset on the symbols grounder, equal to the grounded seed with
-    /// `grep` or `nop` - and `flapped` is whether the unit's gates flapped (it took
-    /// remediation to reach green). When the effective panel carries no `tiers` policy,
+    /// structural-width superset on the symbols grounder, the grounded seed with
+    /// `grep` or `nop`, and under each the files the planner named for the unit - and
+    /// `flapped` is whether the unit's gates flapped (it took remediation to reach green).
+    /// Which of those files the run branch's tree holds is read as the unit is routed
+    /// ([`run_branch_holds`](RunCtx::run_branch_holds)); in a run with no repository, which has
+    /// no such tree, each counts as held. When the effective panel carries no `tiers` policy,
     /// every unit routes to the full panel unchanged.
     pub(super) fn select_review_panel<'a>(
         &'a self,
@@ -40,6 +43,7 @@ impl RunCtx<'_> {
         route_review_tier(
             self.cfg.workflow.effective_review_panel(st),
             blast_radius,
+            |file| self.run_branch_holds(file).unwrap_or(true),
             flapped,
         )
     }
@@ -388,11 +392,11 @@ impl RunCtx<'_> {
     /// the FULL panel and fold a bogus `flapped=true` into the shared unit's evidence.
     ///
     /// `blast_radius` is the unit's `.safe` structural blast-radius view (spec 16 unit 3) - the
-    /// UNCAPPED structural-width superset on the symbols grounder, equal to the grounded seed with
-    /// `grep` or `nop` - threaded in so the risk-tier routing (spec 03 / spec 13 unit 4) selects
-    /// the LIGHT or FULL
-    /// panel from the observable risk (blast-radius size, a high-risk-path hit, an empty radius,
-    /// or flapped gates) BEFORE running any step. With no depth policy configured, routing
+    /// UNCAPPED structural-width superset on the symbols grounder, the grounded seed with
+    /// `grep` or `nop`, and under each the files the planner named for the unit - threaded in so
+    /// the risk-tier routing (spec 03 / spec 13 unit 4) selects the LIGHT or FULL
+    /// panel from the observable risk (blast-radius size, a high-risk-path hit, a radius the run
+    /// branch holds no file of, or flapped gates) BEFORE running any step. With no depth policy configured, routing
     /// returns the effective panel unchanged and logs nothing, so behavior is byte-for-byte
     /// unchanged (tiering is opt-in).
     ///

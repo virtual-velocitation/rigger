@@ -604,12 +604,13 @@ easy-but-wrong implementation is rejected by the text, not by attempt 4's advers
   one's");
 - the code it touches named in backticks (`run_wave`, `src/ingest`). The unit's
   blast radius grounds only on those spans and identifier-shaped words, never on prose, so
-  under `partition: by-blast-radius` a criterion naming no code runs alone, graph or no graph.
+  under `partition: by-blast-radius` a unit that names no code runs alone, graph or no graph.
   A span naming a defined symbol grounds on its definition and references, an undefined name
   on the files holding it as a whole word, and a file path on that file; a multi-word span
   (`rigger validate`) grounds nothing, so name the symbol a command runs through rather than
   the command line. A name ending in `_` (`TYPE_`) matches its whole family; when that family
-  is wide, name the constants the unit touches instead.
+  is wide, name the constants the unit touches instead. A file the planner names in backticks
+  after the criterion's words joins the unit's radius, whether or not the tree holds it yet.
 Type shapes, tables, long detail: a non-criteria Notes section. Two behaviors joined by "and"
 that can each be built and observed alone: two checkboxes. When the second cannot be built or
 proven alone (its code has its only caller in the first's, or neither can be observed without the
@@ -1251,9 +1252,10 @@ const EPISODE_MOVE_COST: &str = "The move needs about twice the moved rows' size
      `events.db` that `--derived` runs, at the cost in memory and disk the using-rigger skill \
      names under WHAT IT COSTS TO RUN.";
 
-/// What `rigger reset --runs` does with a spec's item (spec 163) and with an item-tree directory
-/// no item names (spec 169), and that of what it does another clone's driver holds back the episode
-/// move alone (spec 224): what both skills say after that move's cost.
+/// What `rigger reset --runs` does with a spec's item (spec 163), with an item-tree directory
+/// no item names (spec 169) and with a leftover review tree (spec 312), and that of what it does
+/// another clone's driver holds back the episode move alone (spec 224): what both skills say after
+/// that move's cost.
 const ITEM_REAP: &str = "With no driver of this clone alive, `rigger reset --runs` also deletes \
      an item whose last run is done and landed, with its clean, unheld tree and any file git \
      ignores in it, and names each item it keeps and why. The run has landed where git shows the \
@@ -1262,6 +1264,11 @@ const ITEM_REAP: &str = "With no driver of this clone alive, `rigger reset --run
      directory under the scratch root that no item names, removing one at which git lists no tree \
      of this repository and that holds no `.git`, no file and no process, and naming each other \
      with what this repository's git reports there, leaving it for the operator. \
+     It also removes every review tree a stopped review left under the scratch root, with its \
+     `rigger/review/` branch, whether or not that branch carries a commit, and deletes each such \
+     branch no tree has checked out, naming the files that differ in each; one git marks locked \
+     or a process holds stays, named with the reason. The start of `rigger run` removes the same \
+     trees and ends what still runs in one. \
      Another clone's driver on a shared local record holds back the episode move alone, and the \
      reset names that clone.";
 

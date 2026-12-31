@@ -1165,6 +1165,8 @@ pub struct StateView {
 #[derive(Debug, Serialize)]
 pub struct RunView {
     pub spec_defect: bool,
+    /// Whether an end-of-run gate failed on the tree as it stands
+    /// ([`ledger::RunState::deferred_gate_failed`]).
     pub deferred_gate_failed: bool,
     pub units: Vec<UnitView>,
     /// Unit ids currently awaiting a human (a `ManualReview` with the unit not yet
@@ -2223,7 +2225,7 @@ pub fn build_state(
         position: events.iter().map(|e| e.position).max().unwrap_or(0),
         run: RunView {
             spec_defect: run.spec_defect,
-            deferred_gate_failed: run.deferred_gate_failed,
+            deferred_gate_failed: run.deferred_gate_failed(),
             units,
             // Read straight from the ledger projection (folded by `ledger::project`); the
             // dash does not re-derive the inbox, keeping this a thin adapter.
@@ -3583,7 +3585,8 @@ fn is_console_event(e: &Event) -> bool {
 /// and, each on a record that says it, `spawn`, its [`spawn::META_SPAWN`] stamp, which tells the page's
 /// fold the piece a claim holds (spec 202), `run`, `clone` and `host`, whose the record is, which
 /// tell it another run's claim from this run's (spec 215), and `actor`, the agent named on it, by
-/// which it says who asked a question (spec 231).
+/// which it says who asked a question (spec 231). The verdict of a gate at the run's end
+/// carries its `replay_key` too, by which alone the page's fold knows it for one (spec 312).
 /// `data` is the event's own JSON body embedded whole (parsed once here, never re-derived into
 /// a truncated summary like [`event_view`]'s `EventView`) so the served page hands this value
 /// straight to `fold_reset`/`fold_push` with zero reshaping, but for the spec of a run's start,
@@ -3622,6 +3625,11 @@ fn console_event_wire(e: &Event, root: &str) -> serde_json::Value {
         if let Some(said) = e.meta.get(stamp) {
             wire[key] = serde_json::json!(said);
         }
+    }
+    let key = e.meta.get(crate::eventstore::META_REPLAY_KEY);
+    let is_verdict = e.type_ == crate::contextgraph::TYPE_GATE_VERDICT;
+    if let Some(key) = key.filter(|key| is_verdict && ledger::deferred_gate_of(key).is_some()) {
+        wire["replay_key"] = serde_json::json!(key);
     }
     wire
 }
@@ -6860,6 +6868,26 @@ mod tests {
             let said = ["run", "clone", "host", "actor"].map(|key| v.get(key).cloned());
             let want = want.map(|value| value.map(|value| serde_json::json!(value)));
             assert_eq!(said, want, "{case}: {v}");
+        }
+    }
+
+    /// `console_event_wire` carries the replay key of an end-of-run gate's verdict (spec 312), which
+    /// console-core's `WireEvent` restores so the page's fold knows the pass a run is done by, and of
+    /// no other record.
+    #[test]
+    fn console_event_wire_carries_the_replay_key_of_an_end_of_run_gates_verdict_alone() {
+        let verdict = || ev(crate::contextgraph::TYPE_GATE_VERDICT, r#"{"gate":"late"}"#);
+        let landed = || ev("UnitIntegrated", r#"{"id":"u"}"#);
+        let of_the_end = "deferred/gate:late~reverify1";
+        for (case, e, key, want) in [
+            ("at the run's end", verdict(), of_the_end, Some(of_the_end)),
+            ("of a piece", verdict(), "u/gate:late#0", None),
+            ("no verdict", landed(), of_the_end, None),
+        ] {
+            let e = e.with_meta(crate::eventstore::META_REPLAY_KEY, key);
+            let v = console_event_wire(&e, "");
+            let said = v.get("replay_key").cloned();
+            assert_eq!(said, want.map(|key| serde_json::json!(key)), "{case}: {v}");
         }
     }
 
@@ -10249,6 +10277,54 @@ mod tests {
         assert!(state.step.wave.is_empty());
         // An empty run is not done, so no release-ready handoff is surfaced on the dash.
         assert!(state.release_ready.is_none());
+    }
+
+    /// THE RUN VIEW SAYS AN END-OF-RUN GATE FAILED WHILE THAT IS SO (spec 312): from its failure until it
+    /// passes or a piece lands on the tree it judged, and for good on a run whose record names no gate.
+    #[test]
+    fn the_run_view_says_an_end_of_run_gate_failed_until_it_passes_or_a_piece_lands() {
+        let landed = || ev("UnitIntegrated", r#"{"id":"u1","commit":"abc"}"#);
+        let defers = || ev("DagRecorded", r#"{"units":["u1"],"deferred":["late"]}"#);
+        let failed = || ev("DeferredGateFailed", r#"{"gate":"late"}"#);
+        let passed = || {
+            let verdict = ev("GateVerdict", r#"{"gate":"late","pass":true}"#);
+            verdict.with_meta(
+                crate::eventstore::META_REPLAY_KEY,
+                ledger::deferred_gate_verdict_key("late"),
+            )
+        };
+        let rows = [
+            ("not run", vec![defers(), landed()], false),
+            ("failed", vec![defers(), landed(), failed()], true),
+            (
+                "failed, then passed",
+                vec![defers(), landed(), failed(), passed()],
+                false,
+            ),
+            (
+                "failed, then a landing",
+                vec![defers(), failed(), landed()],
+                false,
+            ),
+            (
+                "failed, then a landing, no gate named",
+                vec![failed(), landed()],
+                true,
+            ),
+        ];
+        for (case, events, want) in rows {
+            let state = build_state(
+                &positioned(events),
+                &Graph::default(),
+                None,
+                &[],
+                &HashMap::new(),
+                3,
+                Release::unasked("rigger-run", "origin/main"),
+            )
+            .unwrap();
+            assert_eq!(state.run.deferred_gate_failed, want, "{case}");
+        }
     }
 
     /// Spec 38, criterion 3: the dash surfaces the SAME ready-to-release handoff as `rigger

@@ -2,10 +2,10 @@
 //! with, what it states of the models the session host offers and the line that opens it, what a
 //! re-plan's directive says of a unit's choices, what an adjudicator is told of the choices a reject
 //! states and the words of it a prompt is searched for, the whole DAG
-//! critique prompt, the disjoint overlap text, the line a re-plan
+//! critique prompt, the disjoint and unknown overlap texts, the line a re-plan
 //! round opens with, what a unit with no choice states and the verdict paragraph it is spelled
-//! from, the adjudicator's reject line and the records a spec-defect stop appends (spec 112,
-//! criterion 5).
+//! from, what is said of a re-planner's file changes, the adjudicator's reject line and the
+//! records a spec-defect stop appends (spec 112, criterion 5).
 
 use rigger::conductor::{META_REPLAY_KEY, TYPE_SPEC_DEFECT};
 use rigger::contextgraph::TYPE_LESSON_LEARNED;
@@ -57,8 +57,7 @@ pub fn plan_protocol_text(implementer: &str, agents: &[&str], criteria: &str) ->
          unit per acceptance criterion below - the spec is decomposed by construction. Your \
          job is to REFINE that baseline, not to re-decompose it. Each part of a split \
          echoes the split criterion's id and ends its `criterion` text with an OWNS sentence \
-         naming its part (the conductor keeps that sentence after the criterion's exact text as \
-         that unit's contract).\n\
+         naming its part.\n\
          Each criterion below is shown with a STABLE id in [brackets]. When your unit serves \
          a criterion, your unit SUPERSEDES (replaces) that criterion's baseline - it does NOT \
          run alongside it - so identify the criterion you serve by ECHOING its id: copy the \
@@ -68,9 +67,14 @@ pub fn plan_protocol_text(implementer: &str, agents: &[&str], criteria: &str) ->
          reword or truncate the criterion text in `criterion`, the correct id still \
          supersedes the one baseline (no duplicate). A wrong or missing `criterion_id` is \
          what makes your unit run as an EXTRA unit on top of the baseline (duplicated work). \
-         Still copy the criterion text into `criterion` (verbatim is safest). Several units \
+         Propose a unit for every criterion, one you would leave as its baseline included. In \
+         `criterion`, copy the criterion's text word for word, then add one sentence that \
+         begins with the word OWNS and lists each file the unit changes as a backticked path \
+         (in a part of a split it is the one OWNS sentence that names the part). The conductor \
+         keeps that sentence only where `criterion` opens with the criterion's exact words, \
+         and a unit which names no file starts with none. Several units \
          echoing the SAME id (a real split) all run and replace the one baseline.\n\
-         Propose each refinement by calling the rigger_emit tool with type \"UnitProposed\" \
+         Propose each unit by calling the rigger_emit tool with type \"UnitProposed\" \
          and data:\n\
          {{\"id\":\"<short-id>\",\"agent\":\"{implementer}\",\"criterion\":\"<the spec criterion \
          it serves>\",\"criterion_id\":\"<the id shown in [brackets] next to that \
@@ -89,7 +93,8 @@ pub fn plan_protocol_text(implementer: &str, agents: &[&str], criteria: &str) ->
          - a refinement, a split, or a new sub-unit - automatically runs the fan-out \
          template's own gates; you never need to name them.\n\n\
          The acceptance criteria to refine against (echo the [id] shown next to each \
-         criterion into that unit's `criterion_id`, and copy the text into `criterion`):\n\
+         criterion into that unit's `criterion_id`, and copy the text word for word into \
+         `criterion`):\n\
          {criteria}\n"
     )
 }
@@ -146,7 +151,15 @@ pub fn dag_critique_verdict_paragraph() -> String {
         .to_string()
 }
 
-/// The overlap text of a DAG whose units share no file.
+/// The overlap text naming `units`, those with no file grounded, as the line lists them.
+pub fn dag_unknown_overlap(units: &str) -> String {
+    format!(
+        "\nBlast-radius overlap (informational): no file is grounded for unit(s) {units}, so \
+         nothing is known of what they share.\n"
+    )
+}
+
+/// The overlap text of a DAG whose every proposed unit has a file and no two units share one.
 pub const DAG_DISJOINT_OVERLAP: &str = "\nBlast-radius overlap (informational): every proposed \
     unit has a DISJOINT blast radius.\n";
 
@@ -198,6 +211,20 @@ pub fn spec_defect_halt_text(spec: &str, upheld: &str) -> String {
     format!(
         "amend the spec and relaunch: plan-critique found a spec defect in {spec} ({upheld}); \
          critique the amended spec, then start the run again"
+    )
+}
+
+/// What the re-planner, the lesson on its file changes and the next round's reviewers are all
+/// told of them.
+pub const REPLAN_FILES_RULE: &str = "A re-planner's file changes do not land: the review tree it \
+     works in is thrown away after the re-plan, commits and all, and only the records it makes \
+     are kept.";
+
+/// The lesson on the plan-critique gate that the re-planner's session `spawn` changed `files`.
+pub fn leavings_lesson(spawn: &str, files: &str) -> String {
+    format!(
+        "{REPLAN_FILES_RULE} In the review tree of the plan-critique gate \"plan-critique\", \
+         session {spawn} changed: {files}"
     )
 }
 

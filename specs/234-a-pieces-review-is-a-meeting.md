@@ -209,13 +209,15 @@ are given. No test reads the words of a prompt, a persona or a workflow.
   meeting took. A test folds a record holding meetings of each kind beside reviews of today's kind,
   and proves each number, that a settled piece counts as approved, and that a record with no meeting
   prints what it prints today.
-- [ ] This project's pieces and those of a new project are reviewed in meetings. The key is set in
-  `defaults.review` of `.rigger/workflow.yml`, which drops `later_rounds`, and of `SCAFFOLD_WORKFLOW`
-  (`src/cli/setup.rs`). The personas of the builder, the reviewers and the adjudicator, here and in
-  the scaffold, the built-in review rules (`working-discipline.md`), the handbook and
-  `docs/architecture.md` are brought true for both kinds of review. A test runs `rigger setup` in a
-  new project, then a run in it with stand-in sessions, and proves that a point raised on its piece
-  is answered in the room and the piece lands with no decider called. The rest is read in review.
+- [ ] A new project's pieces are reviewed in meetings. The key is set in `defaults.review` of
+  `SCAFFOLD_WORKFLOW` (`src/cli/setup.rs`). The personas of the builder, the reviewers and the
+  adjudicator, here and in the scaffold, the built-in review rules (`working-discipline.md`), the
+  handbook and `docs/architecture.md` are brought true for both kinds of review. A test runs
+  `rigger setup` in a new project, then a run in it with stand-in sessions, and proves that a point
+  raised on its piece is answered in the room and the piece lands with no decider called. The rest
+  is read in review. This project's own `.rigger/workflow.yml` is not changed by this run: a rigger
+  that does not know the key refuses a workflow that sets it, so the operator sets it there, and
+  drops `later_rounds`, once the rigger that knows it is installed.
 
 ## Out
 

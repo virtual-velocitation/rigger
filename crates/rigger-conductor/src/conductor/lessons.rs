@@ -6,9 +6,9 @@ impl RunCtx<'_> {
     /// criterion 5); without it the lesson is about the files `wt` touched, and about the run's
     /// spec file when neither names one ([`Self::record_lesson`]). `key`, when given,
     /// records it under that replay key, so a step re-reaching the same lesson appends nothing.
-    /// Every caller but the spec-defect stop records its lesson best-effort and discards the
-    /// outcome; the stop propagates it, since its later records must never stand over a lesson
-    /// that was not written.
+    /// Every caller but two records its lesson best-effort and discards the outcome. The
+    /// spec-defect stop propagates it, since its later records must never stand over a lesson that
+    /// was not written, and so does the lesson on a re-planner's files, whose tree goes next.
     pub(super) fn emit_lesson(
         &self,
         wt: Option<&Worktree>,
