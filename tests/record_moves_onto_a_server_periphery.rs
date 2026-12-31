@@ -725,7 +725,7 @@ fn a_clone_that_cannot_move_its_record_is_refused_with_the_cause_and_changes_not
     /// What the environment of the command sets.
     type Envs = &'static [(&'static str, &'static str)];
     let driver_alive_here = "a `rigger run` is running right now (it holds .rigger/step.lock)";
-    let cases: [(&str, Prepare, Envs, String); 8] = [
+    let cases: [(&str, Prepare, Envs, String); 10] = [
         (
             "a run at work here",
             |root| Some(hold_step_lock(root)),
@@ -794,6 +794,32 @@ fn a_clone_that_cannot_move_its_record_is_refused_with_the_cause_and_changes_not
                     let appended = store.append("run", ExpectedRevision::Any, &other);
                     appended.expect("the other event lands");
                 });
+                None
+            },
+            &[],
+            unmoved(&archive_not_the_logs("{archive}")),
+        ),
+        (
+            "a log put back, one row behind the archive that holds all of its own",
+            |root| {
+                let log = rigger_file(root, "events.db");
+                std::fs::copy(log, rigger_file(root, EPISODE_ARCHIVE)).unwrap();
+                with_store_file(root, EPISODE_ARCHIVE, |store| {
+                    let later = [ev("DecisionMade", "{}")];
+                    let appended = store.append("run", ExpectedRevision::Any, &later);
+                    appended.expect("the later event lands");
+                });
+                None
+            },
+            &[],
+            unmoved(&archive_not_the_logs("{archive}")),
+        ),
+        (
+            "a new log, with no row, beside the archive of an old one",
+            |root| {
+                let log = rigger_file(root, "events.db");
+                std::fs::rename(log, rigger_file(root, EPISODE_ARCHIVE)).unwrap();
+                with_store_file(root, "events.db", |_| ());
                 None
             },
             &[],
