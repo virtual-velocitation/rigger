@@ -12425,6 +12425,9 @@ rigger::test_cases! {
                     prompt_surface::SPAWN_BOUND_RIGGER_PROGRESS_ACTIVITY,
                 ),
                 ("RIGGER_SCRATCH", prompt_surface::SPAWN_BOUND_RIGGER_SCRATCH),
+                ("RIGGER_SAY", prompt_surface::SPAWN_BOUND_RIGGER_SAY),
+                ("RIGGER_SAY_ABOUT", prompt_surface::RIGGER_SAY_ABOUT),
+                ("RIGGER_SAY_TEXT", prompt_surface::SPAWN_BOUND_RIGGER_SAY_TEXT),
             ],
         );
     /// The same at the lookup server: given a project, when the operator's session lists the
@@ -12446,7 +12449,7 @@ rigger::test_cases! {
                 ("RIGGER_GRAPH_LOOKUP", prompt_surface::RIGGER_GRAPH_LOOKUP),
                 ("RIGGER_GRAPH_TESTS", prompt_surface::RIGGER_GRAPH_TESTS),
                 ("RIGGER_SAY", prompt_surface::LOOKUP_RIGGER_SAY),
-                ("RIGGER_SAY_ABOUT", prompt_surface::LOOKUP_RIGGER_SAY_ABOUT),
+                ("RIGGER_SAY_ABOUT", prompt_surface::RIGGER_SAY_ABOUT),
                 (
                     "RIGGER_SAY_ANSWERS",
                     prompt_surface::LOOKUP_RIGGER_SAY_ANSWERS,

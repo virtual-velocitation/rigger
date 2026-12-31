@@ -945,6 +945,15 @@ every clone, until a decision supersedes it, and an answer (`--answers`) is a me
 `supersedes` names the ask (`messages::Act`); it also goes to the clone that asked, whatever its
 labels, and one whose id is no ask's is refused before anything is recorded.
 
+An agent of a run sends one the same way, by `rigger say` or by the `rigger_say` tool of the server its
+spawn is bound to. `messages::Agent` is that sender: its run and spawn, which the record carries as any
+record of an agent's does, and the piece it works on, which `run::live::piece_of` reads off its run's
+records, none for a planner or a review of the plan. The summary opens with the role, the run and the piece
+ahead of the clone. `Message::is_for` gives it to its own run's clone as to any other it was sent to: every
+one that had recorded, or with labels each that listened. `say::sender` alone decides who sends from a
+session, and refuses one that is a gate's, or that was handed a clone and no run, as a spec critic's is. An
+agent's `--ask`, `--answers` and `--owner` are refused, since an agent raises a question.
+
 The owner's word is a message too (`--owner`), one that passes on a line he typed in a session of its
 sender's clone (`messages::Act::Passes`). Its words come from the host and never from the caller: the
 interface `messages::TypedLines` answers the lines a person typed in the session, each with its host's id
@@ -979,7 +988,8 @@ The same hook in an orchestrator's own session, or, under a host that runs no ho
 `rigger say --read` or the `rigger_messages` tool of `rigger mcp`, takes what the clone was not given
 yet (`message_store::take`), and `rigger watch` prints each as it arrives. `rigger_say` and
 `rigger_listen` are the tools of the other two acts; the server asks all three of `messages::Talk`,
-whose one implementation runs the commands' own code. Each look reads the group from the last message it read
+whose one implementation runs the commands' own code. The server bound to a spawn has `rigger_say` alone
+of the three, and sends as that spawn. Each look reads the group from the last message it read
 (`EventStore::read_group`), never the log; where that message no longer stands at its place, the
 record was put back to an earlier copy and the group is read from its start. What a clone was given
 is kept in its own `progress.db`, by the messages' ids, so no record says who heard a message, and a

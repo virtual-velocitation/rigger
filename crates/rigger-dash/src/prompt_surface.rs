@@ -98,13 +98,23 @@ pub const SPAWN_BOUND_RIGGER_PROGRESS_ACTIVITY: &str =
 pub const SPAWN_BOUND_RIGGER_SCRATCH: &str =
     "Your own rigger-assigned scratch container - the one directory every probe repo, verification worktree, test build, or build cache you create must live under, never /tmp or a session scratchpad. Reaped once your result records.";
 
-/// CONTRACT: the lookup surface's `rigger_say` description: whom a message reaches, that no hook is
-/// needed to send one, what an ask and an answer do, and that `owner` passes on the owner's own words.
-pub const LOOKUP_RIGGER_SAY: &str =
-    "Tell the orchestrators of this project's other clones something. With labels in `about`, the message goes to each other clone that listens to one of them as it is sent; with none, to every other clone that has recorded on the project. With `ask`, the message is an ask, which `rigger owed` lists in every clone until it is answered; with `answers`, it answers one and closes it. With `owner` in place of `text`, it passes on a line a person typed in this session, word for word, as the owner's own word. Answers the message's `id`, and with `owner` which line it is: its `text` and, as `typed`, when it was typed. An agent of a run sends none. Same as `rigger say --json [--ask | --answers <id>] [--about <label>]... \"<text>\"` and `rigger say --json --owner [<time>]`.";
+/// CONTRACT: the spawn-bound surface's `rigger_say` description: whom an agent's message reaches, what it
+/// says of the agent, and how an agent asks.
+pub const SPAWN_BOUND_RIGGER_SAY: &str =
+    "Say something to the orchestrators of this project's clones: what you learned, decided or are about to change that work elsewhere meets. With labels in `about`, the message goes to each clone that listens to one of them as it is sent, as a clone does to each file its run's pieces at work name; with none, to every clone that has recorded on the project. Your own run's clone is among them. It says who sent it: your run and its clone, your role and the piece you work on. It asks and answers nothing: raise a question about your run's spec with `rigger_emit`, as your task shows. Answers the message's `id`. Same as `rigger say --json [--about <label>]... \"<text>\"`.";
 
-/// CONTRACT: the lookup surface's description of `rigger_say`'s `about` argument.
-pub const LOOKUP_RIGGER_SAY_ABOUT: &str =
+/// CONTRACT: the spawn-bound surface's description of `rigger_say`'s `text` argument.
+pub const SPAWN_BOUND_RIGGER_SAY_TEXT: &str = "the message, whole";
+
+/// CONTRACT: the lookup surface's `rigger_say` description: whom a message reaches, that no hook is
+/// needed to send one, what an ask and an answer do, that `owner` passes on the owner's own words, and what
+/// it does in a session of a run.
+pub const LOOKUP_RIGGER_SAY: &str =
+    "Tell the orchestrators of this project's other clones something. With labels in `about`, the message goes to each other clone that listens to one of them as it is sent; with none, to every other clone that has recorded on the project. With `ask`, the message is an ask, which `rigger owed` lists in every clone until it is answered; with `answers`, it answers one and closes it. With `owner` in place of `text`, it passes on a line a person typed in this session, word for word, as the owner's own word. Answers the message's `id`, and with `owner` which line it is: its `text` and, as `typed`, when it was typed. In a session a run started for an agent, the message is that agent's, which goes to its own run's clone too and says the run, the agent's role and the piece it works on; `ask`, `answers` and `owner` are refused there. Same as `rigger say --json [--ask | --answers <id>] [--about <label>]... \"<text>\"` and `rigger say --json --owner [<time>]`.";
+
+/// CONTRACT: the description of `rigger_say`'s `about` argument, which the spawn-bound and lookup surfaces
+/// share.
+pub const RIGGER_SAY_ABOUT: &str =
     "What the message is about, each a label `<kind>:<value>`: `to:` an orchestrator's name, `run:` a run's id, `spec:` a spec's number, `file:` a path, `topic:` a path whose parts narrow it, or `tag:` a word.";
 
 /// CONTRACT: the lookup surface's description of `rigger_say`'s `ask` argument.
@@ -160,6 +170,9 @@ pub fn prompt_groups() -> &'static [rigger_domain::prompt_surface::Group] {
             SPAWN_BOUND_RIGGER_PROGRESS,
             SPAWN_BOUND_RIGGER_PROGRESS_ACTIVITY,
             SPAWN_BOUND_RIGGER_SCRATCH,
+            SPAWN_BOUND_RIGGER_SAY,
+            RIGGER_SAY_ABOUT,
+            SPAWN_BOUND_RIGGER_SAY_TEXT,
         ],
         "mcpserver::tool_list::Lookup" => [
             LOOKUP_RIGGER_PEERS,
@@ -172,7 +185,7 @@ pub fn prompt_groups() -> &'static [rigger_domain::prompt_surface::Group] {
             RIGGER_GRAPH_LOOKUP,
             RIGGER_GRAPH_TESTS,
             LOOKUP_RIGGER_SAY,
-            LOOKUP_RIGGER_SAY_ABOUT,
+            RIGGER_SAY_ABOUT,
             LOOKUP_RIGGER_SAY_ANSWERS,
             LOOKUP_RIGGER_SAY_ASK,
             LOOKUP_RIGGER_SAY_OWNER,

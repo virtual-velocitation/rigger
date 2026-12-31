@@ -344,7 +344,9 @@ alone\n  \
 rigger say [--json] [--ask | --answers <id>] [--about <label>]... \"<text>\"\n                              \
 tell the orchestrators of the project's other clones\n                              \
 something: <text> is recorded for each clone that has\n                              \
-recorded on the project, but this one. With --about,\n                              \
+recorded on the project, but this one. What an agent of\n                              \
+a run says goes to its own clone too, and says its run,\n                              \
+its role and its piece. With --about,\n                              \
 given once for each label, it is for those of them alone\n                              \
 that listen to one of the labels: to:<orchestrator>,\n                              \
 run:<id>, spec:<number>, file:<path from the project's\n                              \
@@ -355,7 +357,8 @@ chose (`rigger listen`). A\n                              \
 session of a clone it is for, set up by `rigger setup`,\n                              \
 is given it once, at its next tool call, and a running\n                              \
 `rigger watch` there prints it. Prints the message's id,\n                              \
-with --json as an object. An agent of a run sends none.\n                              \
+with --json as an object. An agent of a run is refused\n                              \
+--ask, --answers and --owner: it raises a question.\n                              \
 With --ask it asks: `rigger owed` lists it in every clone\n                              \
 until it is answered. --answers <id> answers the ask of\n                              \
 that id, whichever clone runs it, tells the clone that\n                              \

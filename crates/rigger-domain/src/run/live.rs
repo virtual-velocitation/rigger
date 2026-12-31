@@ -1,7 +1,7 @@
 //! ANY NUMBER OF RUNS ON ONE RECORD (spec 215): the run a record belongs to, the run that is a clone's
 //! own, the runs that are live, the files one is at work on (spec 216), what one makes its clone listen
-//! to (spec 223), where one meets another in a file (spec 222) and the runs that ended, each a
-//! pure fold of the run stream and each answered here alone.
+//! to (spec 223), where one meets another in a file (spec 222), the piece an agent works on (spec 225)
+//! and the runs that ended, each a pure fold of the run stream and each answered here alone.
 //! A start says which clone it was made from ([`super::stamp`]). One from before the stamps names
 //! none and is read as it always was: the newest run on the record is every clone's own, until a
 //! stamped start follows it.
@@ -16,6 +16,7 @@ use crate::eventstore::{Event, Position};
 use crate::labels::{Kind, Label};
 use crate::ledger::RunState;
 use crate::metrics::named_files;
+use crate::spawn::unit_of;
 
 /// The run each of `events` belongs to, in their order: the one it names; none for a record that
 /// names its clone and no run, which is the project's; and for a record that says neither, from
@@ -116,17 +117,34 @@ pub fn files_at_work(records: &[Event]) -> Vec<String> {
 }
 
 /// The run `records`, its own, fold to, and the files each piece it started names, landed or not, by the
-/// latest radius recorded of it ([`named_files`]). A unit the run plans in is no piece of its work.
+/// latest radius recorded of it ([`named_files`]).
 fn named_by_piece(records: &[Event]) -> (RunState, BTreeMap<String, Vec<String>>) {
+    let state = folded(records);
+    let mut named: BTreeMap<_, _> = records.iter().filter_map(named_files).collect();
+    named.retain(|unit, _| is_piece(&state, unit));
+    (state, named)
+}
+
+/// What `records`, one run's own, fold to.
+fn folded(records: &[Event]) -> RunState {
     let mut state = RunState::new();
-    let mut named = BTreeMap::new();
     for record in records {
         // A record no fold applies says nothing of the other pieces.
         let _ = state.apply(record);
-        named.extend(named_files(record));
     }
-    named.retain(|unit, _| state.units.contains_key(unit) && !state.planning.contains(unit));
-    (state, named)
+    state
+}
+
+/// Whether `unit` is a piece of the work of the run `state` is of: one it started and does not plan in.
+fn is_piece(state: &RunState, unit: &str) -> bool {
+    state.units.contains_key(unit) && !state.planning.contains(unit)
+}
+
+/// THE PIECE AN AGENT WORKS ON (spec 225): the unit the spawn `spawn` was started for, by `records`, its
+/// run's own ([`records_of`]), `None` where that is no piece of the run's work, as a planner's is not.
+pub fn piece_of<'s>(records: &[Event], spawn: &'s str) -> Option<&'s str> {
+    let state = folded(records);
+    unit_of(spawn).filter(|unit| is_piece(&state, unit))
 }
 
 /// A piece of a live run, beside the orchestrator its run's start names.
@@ -629,6 +647,36 @@ mod tests {
         for (case, records, files) in rows {
             assert_eq!(files_at_work(&records), files, "{case}");
         }
+    }
+
+    /// THE PIECE AN AGENT WORKS ON (spec 225): the unit its spawn was started for, once the run started it,
+    /// landed or not, whoever works there; none for a unit the run plans in, one it has not started and a
+    /// spawn of no unit; and a record no fold reads hides nothing.
+    #[test]
+    fn an_agent_works_on_the_unit_it_was_started_for_unless_the_run_plans_in_it() {
+        let did = |type_: &str, unit: &str| ev(type_, &format!(r#"{{"id":"{unit}"}}"#));
+        let records = [
+            ev("UnitStarted", "not a unit"),
+            ev(
+                "DagRecorded",
+                r#"{"units":["plan","u1","u2","u3"],"planning":["plan"]}"#,
+            ),
+            did("UnitStarted", "plan"),
+            did("UnitStarted", "u1"),
+            did("UnitStarted", "u2"),
+            did("UnitIntegrated", "u2"),
+        ];
+        for (spawn, piece) in [
+            ("u1/implementer#0", Some("u1")),
+            ("u1/lens:sdet#1~retry2", Some("u1")),
+            ("u2/implementer#0", Some("u2")),
+            ("plan/planner#0", None),
+            ("u3/implementer#0", None),
+            ("u1", None),
+        ] {
+            assert_eq!(piece_of(&records, spawn), piece, "{spawn}");
+        }
+        assert_eq!(piece_of(&[], "u1/implementer#0"), None, "nothing recorded");
     }
 
     /// WHERE TWO LIVE RUNS MEET (spec 222): given run `a-1` of the clone at [`A`] and `b-1` of that at [`B`],

@@ -1,7 +1,8 @@
 //! `rigger say` (spec 216): the orchestrator of this clone tells those of the project's other clones
 //! something, all of them or those whose clone listens to what it is about (spec 223), asks them or
 //! answers what one asked (spec 222), passes on a line the owner typed in its session as his word (spec
-//! 227, [`pass_on`]), and reads what they told it. What is here is a clone's side of it: which record
+//! 227, [`pass_on`]), and reads what they told it. Inside a run it posts what the agent at work there has to
+//! say (spec 225, [`sender`]). What is here is a clone's side of it: which record
 //! it reads and which progress store keeps what it was given. A session of a host that runs `rigger
 //! hook tell` is given the messages by it ([`untold_messages_in_time`]), one of any other host by
 //! `rigger say --read` or the `rigger_messages` tool ([`read`]), and all take them through
@@ -136,10 +137,11 @@ fn refuse_blank(text: &str) -> Result<(), String> {
 /// typed in the session it is run in, or the one typed at the time given, as the owner's word ([`pass_on`]);
 /// `rigger say --read` prints what they said to this clone that no session of it was given, as
 /// a session is told it or, with `--json`, as a list of whole messages, and it is given from then on
-/// ([`read`]).
+/// ([`read`]). In an agent's session the message is the agent's, which neither asks nor answers, and the
+/// last two are refused.
 pub(crate) fn cmd_say(args: &[String]) -> Res {
     let (did, json) = match asked(args)? {
-        Asked::Send { saying, json } => (send(&saying)?, json),
+        Asked::Send { saying, json } => (send(&saying, None)?, json),
         Asked::PassOn { at, json } => (pass_on(at.as_ref(), TypedInSession::of_a_command)?, json),
         Asked::Read { json } => (read(IfMoved::Say)?, json),
     };
@@ -147,12 +149,16 @@ pub(crate) fn cmd_say(args: &[String]) -> Res {
     Ok(())
 }
 
-/// Say `saying`: the message's id. Refused as [`refuse_in_a_run`] says, and where it answers what is no
-/// ask.
-pub(super) fn send(saying: &Saying) -> Did {
+/// Say `saying`, for the agent of a run whose session this is or else the orchestrator, `bound` the spawn the
+/// server that asks is bound to: the message's id. Refused where neither is there ([`sender`]), where an
+/// agent asks or answers, and where it answers what is no ask.
+pub(super) fn send(saying: &Saying, bound: Option<&str>) -> Did {
     refuse_blank(&saying.text).map_err(|why| format!("say: {why}"))?;
-    refuse_in_a_run()?;
-    let id = said(saying)?;
+    let agent = sender(bound)?;
+    if agent.is_some() && matches!(saying.act, Act::Asks | Act::Answers(_)) {
+        return Err(AN_AGENT_ASKS_NOTHING.into());
+    }
+    let id = said(saying, agent.as_deref())?;
     Ok(Done {
         words: format!("said {id}"),
         view: json!({ "id": id }),
@@ -160,18 +166,18 @@ pub(super) fn send(saying: &Saying) -> Did {
 }
 
 /// Pass on the newest line a person typed in the session `typed_here` reads, or the one typed at `at`, as the
-/// owner's word (spec 227): the message's id, with which line it is and when he typed it. Refused as
-/// [`refuse_in_a_run`] says, before the host's record is looked for, where [`messages::chosen`] chooses no
+/// owner's word (spec 227): the message's id, with which line it is and when he typed it. Refused inside a
+/// run ([`NO_OWNERS_WORD`]), before the host's record is looked for, where [`messages::chosen`] chooses no
 /// line, and where the line is passed on already.
 pub(super) fn pass_on<L: TypedLines>(
     at: Option<&ClockTime>,
     typed_here: impl FnOnce() -> L,
 ) -> Did {
-    refuse_in_a_run()?;
+    refuse_in_a_run(NO_OWNERS_WORD)?;
     let line = typed_here().typed();
     let line = line.and_then(|lines| messages::chosen(lines, at));
     let line = line.map_err(|why| format!("say: {why}"))?;
-    let id = said(&Saying::passing_on(line.clone()))?;
+    let id = said(&Saying::passing_on(line.clone()), None)?;
     let TypedLine {
         text, at, clock, ..
     } = line;
@@ -184,11 +190,13 @@ pub(super) fn pass_on<L: TypedLines>(
     })
 }
 
-/// `saying` said on the project's record: its message's id, or why it is not sent.
-fn said(saying: &Saying) -> Result<String, Box<dyn std::error::Error>> {
+/// `saying` said on the project's record, by the spawn `agent` where that is one: its message's id, or why it
+/// is not sent.
+fn said(saying: &Saying, agent: Option<&str>) -> Result<String, Box<dyn std::error::Error>> {
     on_the_run(|_, store| {
-        match message_store::say(store, saying)? {
+        match message_store::say(store, saying, agent)? {
         Said::Sent(id) => Ok(id),
+        Said::NoRun => Err(OF_NO_RUN.into()),
         Said::NoAsk => Err(no_ask(saying.act.answers().unwrap_or_default()).into()),
         Said::Already(first) => Err(format!(
             "say: the line is on the record already, as {first}, so nothing was sent; `rigger graph \
@@ -207,10 +215,9 @@ fn no_ask(id: &str) -> String {
     )
 }
 
-/// The messages this clone was not given yet, given from now on ([`untold_messages`]). Refused as
-/// [`refuse_in_a_run`] says.
+/// The messages this clone was not given yet, given from now on ([`untold_messages`]). Refused inside a run.
 pub(super) fn read(if_moved: IfMoved) -> Did {
-    refuse_in_a_run()?;
+    refuse_in_a_run(NONE_GIVEN)?;
     let untold = untold_messages(if_moved, || Ok(()))?;
     Ok(Done {
         words: match untold.is_empty() {
@@ -221,16 +228,53 @@ pub(super) fn read(if_moved: IfMoved) -> Did {
     })
 }
 
-/// Refuse to send or read a message inside a run ([`relaunch::inside_a_run`]).
-fn refuse_in_a_run() -> Res {
-    if relaunch::inside_a_run() {
-        return Err(
-            "say: a session of a run sends no message and is given none: `rigger say` is for an \
-             orchestrator at its terminal"
-                .into(),
-        );
+/// Why nothing is sent for a gate, or a session a run started for no agent.
+const SENT_FROM_NOWHERE: &str =
+    "say: nothing is sent from here: `rigger say` sends an orchestrator's message from its terminal, and \
+     an agent's from the session a run started for it";
+
+/// Why no message is sent for an agent whose run is not on the record, or that is of none, as a spec's
+/// critic is.
+const OF_NO_RUN: &str =
+    "say: an agent's message says which run it is from, and this session's is not on the project's \
+     record, so nothing was sent";
+
+/// Why an agent neither asks nor answers, and how it raises a question.
+const AN_AGENT_ASKS_NOTHING: &str =
+    "say: an agent of a run neither asks nor answers by a message, so nothing was sent: raise a question \
+     about the run's spec as your task shows, by a DecisionMade that carries `question`, with the \
+     rigger_emit tool or `rigger emit`";
+
+/// Why the owner's word is passed on by no session of a run.
+pub(super) const NO_OWNERS_WORD: &str =
+    "say: a session of a run passes on no word of the owner's: `rigger say --owner` is for an \
+     orchestrator at its terminal";
+
+/// Why a session of a run reads no message.
+const NONE_GIVEN: &str =
+    "say: a session of a run is given no message: `rigger say --read` is for an \
+     orchestrator at its terminal";
+
+/// Refuse, saying `why`, inside a run ([`relaunch::inside_a_run`]).
+fn refuse_in_a_run(why: &str) -> Res {
+    match relaunch::inside_a_run() {
+        true => Err(why.into()),
+        false => Ok(()),
     }
-    Ok(())
+}
+
+/// WHO SAYS SOMETHING FROM THIS SESSION: the agent of a run, by its spawn, the one `bound` names or the one
+/// this session was started for, or `None` for the orchestrator at its terminal. Refused for a gate, for a
+/// session a run started for no agent, and for an agent handed no run.
+fn sender(bound: Option<&str>) -> Result<Option<String>, &'static str> {
+    let started_for = || std::env::var(rigger::driver::SPAWN_ENV).ok();
+    let spawn = bound.map(String::from).or_else(started_for);
+    let is_a_gate = std::env::var_os(rigger::gate::STORE_FENCE_ENV).is_some();
+    match spawn.filter(|spawn| !spawn.is_empty() && !is_a_gate) {
+        Some(_) if handed_stamp().is_some_and(|handed| handed.run().is_none()) => Err(OF_NO_RUN),
+        None if relaunch::inside_a_run() => Err(SENT_FROM_NOWHERE),
+        spawn => Ok(spawn),
+    }
 }
 
 /// The messages this clone was not given yet, given from now on ([`message_store::take`]); none where no

@@ -337,7 +337,7 @@ pub const EDITING_TOOLS: [(&str, &str); 4] = [
 /// every allow source): every tool that builds, records or edits - the shell, the fan-out tools,
 /// the search tool the critic reads through the graph instead, every editing tool, and the
 /// recording tools of the spawn's own rigger server.
-pub const CRITIC_DENIED_TOOLS: [&str; 11] = [
+pub const CRITIC_DENIED_TOOLS: [&str; 12] = [
     "Bash",
     "Agent",
     "Task",
@@ -349,6 +349,7 @@ pub const CRITIC_DENIED_TOOLS: [&str; 11] = [
     SPAWN_BOUND_TOOLS[0],
     SPAWN_BOUND_TOOLS[1],
     SPAWN_BOUND_TOOLS[2],
+    SPAWN_BOUND_TOOLS[3],
 ];
 
 /// The `by` a critique finding's graph copy carries.
@@ -1361,8 +1362,8 @@ mod tests {
                  Every persona or discipline duty that conflicts with a spec critique is void for \
                  this task: reviewing lenses and a diff, the rule against rendering a verdict, \
                  running gates or any build or test command, editing a file, and recording \
-                 through `rigger_emit`, `rigger_progress` or `rigger_scratch`. Read the spec and \
-                 the repository; the finding lines and the verdict line of your final message are \
+                 through `rigger_emit`, `rigger_progress`, `rigger_scratch` or `rigger_say`. Read \
+                 the spec and the repository; the finding lines and the verdict line of your final message are \
                  the only output.\n\nThe output contract: one finding per line, then the verdict \
                  as the last line:\n\n\
                  <critic id> | BLOCKING | <criterion n or Design block title> | <exact reading \

@@ -2,17 +2,17 @@
 //! record, one with labels to the clones that listen to what it is about as it lands (spec 223), an
 //! answer to the clone that asked as well (spec 222), [`tell_of_meetings`] sends rigger's own where two
 //! live runs meet in a file, once for each pair of pieces, a line of the owner's is passed on once
-//! (spec 227), and [`take`] answers the messages a clone was not given yet and marks them given. What a
+//! (spec 227), an agent's says the run it is at work in and its piece there (spec 225), and [`take`] answers the messages a clone was not given yet and marks them given. What a
 //! clone was given is its own to know, so the mark is kept in the clone's progress store, on a stream
 //! of its own ([`GIVEN`]), and never on the project's record. Every look for a clone's messages costs
 //! the last one read and those sent since ([`EventStore::read_group`]), never the record.
 
 use std::collections::{BTreeMap, HashSet};
 
-use rigger_domain::messages::{message, note, sent, Act, Message, Named, Saying, GROUP};
-use rigger_domain::run::live::{meetings, Piece};
+use rigger_domain::messages::{message, note, sent, Act, Agent, Message, Named, Saying, GROUP};
+use rigger_domain::run::live::{meetings, piece_of, Piece};
 use rigger_domain::run::read::{
-    listening_by, read_chosen, read_on, read_records, read_standing_runs,
+    listening_by, read_chosen, read_current_run, read_on, read_records, read_standing_runs,
 };
 use rigger_domain::run::stamp::CloneId;
 use rigger_process::host::clone_is_gone;
@@ -35,17 +35,20 @@ pub enum Said {
     Sent(String),
     /// It answers no ask on the record, and is not sent.
     NoAsk,
+    /// It is an agent's whose run is not on the record, and is not sent.
+    NoRun,
     /// The message of this id says it already, of what is said once ([`Act::is_said_once`]), and it is not
     /// sent again.
     Already(String),
 }
 
-/// SEND `saying` for the orchestrator `store` is for ([`EventStore::whose`]), or for rigger itself, to each
-/// clone that listens to one of its labels, or with none to every clone that has recorded on the project. An
+/// SEND `saying` for the orchestrator `store` is for ([`EventStore::whose`]), for the agent of its run that is
+/// the spawn `spawn`, where one is named (spec 225), or for rigger itself, to each clone that listens to one of its labels, or with none to every clone that has recorded on the project. An
 /// answer goes to the clone that asked whatever its labels, and one that names no ask on the record ([`asker`])
 /// is not sent. An ask stays one whatever closed it, so that is read once. Nor is a message of two pieces that
 /// meet, or of a line of the owner's, sent where the record holds one already: that is asked as it lands, since
-/// two may send it at once. A store that names nobody is refused.
+/// two may send it at once. An agent's run is read once, for the piece it works on ([`piece_of`]), and none is
+/// sent for an agent whose run is not on the record. A store that names nobody is refused.
 ///
 /// The clones that have recorded are those of the newest message, its sender's with them, and those of each
 /// record since, so a send reads what was recorded after the last one and only the first, or one after a
@@ -54,9 +57,20 @@ pub enum Said {
 /// last record read, so a clone that records first while it is sent is among them, and what each listens to
 /// is what it listens to as the message lands. One overtaken by another record reads the choices again and,
 /// of the rest, only what landed since ([`read_on`]).
-pub fn say(store: &dyn EventStore, saying: &Saying) -> Result<Said, Error> {
+pub fn say(store: &dyn EventStore, saying: &Saying, spawn: Option<&str>) -> Result<Said, Error> {
     let Some(by) = store.whose() else {
         return Err(Error::Backend("a message has no sender".to_string()));
+    };
+    let agent = match spawn {
+        None => None,
+        Some(spawn) => match read_current_run(store, STREAM)? {
+            (_, run) if run.is_empty() => return Ok(Said::NoRun),
+            (records, run) => Some(Agent {
+                run,
+                piece: piece_of(&records, spawn).map(String::from),
+                spawn: spawn.to_string(),
+            }),
+        },
     };
     let asker = match saying.act.answers() {
         None => None,
@@ -95,7 +109,14 @@ pub fn say(store: &dyn EventStore, saying: &Saying) -> Result<Said, Error> {
                 listening_by(runs, &named, &chosen, clone_is_gone)
             }
         };
-        let (id, event) = sent(saying, by, asker.as_ref(), &named, &listening);
+        let (id, event) = sent(
+            saying,
+            by,
+            agent.as_ref(),
+            asker.as_ref(),
+            &named,
+            &listening,
+        );
         let landed = store.append(STREAM, ExpectedRevision::after(last), &[event]);
         match landed {
             Ok(appended) => return appended.one("the message").map(|_| Said::Sent(id)),
@@ -124,7 +145,7 @@ pub fn tell_of_meetings(store: &dyn EventStore) -> Result<(), Error> {
     let told = told_to_meet(store)?;
     meetings.retain(|meeting| !told.contains(&meeting.pieces));
     for meeting in meetings {
-        say(store, &Saying::of(meeting))?;
+        say(store, &Saying::of(meeting), None)?;
     }
     Ok(())
 }
@@ -384,7 +405,7 @@ mod tests {
         act: Act,
     ) -> Result<Said, Error> {
         let text = text.to_string();
-        super::say(store, &Saying { text, about, act })
+        super::say(store, &Saying { text, about, act }, None)
     }
 
     /// Have the clone `name` record something on `store`.
@@ -788,6 +809,70 @@ mod tests {
         let counted = ReadCountingStore::new(&backend);
         tell_of_meetings(&Namespaced::new(&counted, "p")).unwrap();
         assert_eq!(counted.reads(), []);
+    }
+
+    /// AN AGENT'S MESSAGE (spec 225) is of the run its session was handed, whichever run its clone started
+    /// since, or, handed none, of its clone's newest; it says the piece the agent works on, none for a unit
+    /// the run plans in, and is given to its own run's clone beside the others; its run is read once however
+    /// often the send is overtaken; and where the record holds no run of its own nothing is sent.
+    #[test]
+    fn an_agents_message_is_of_the_run_it_was_handed_and_says_its_piece() {
+        let backend = memory();
+        records(&backend, "b");
+        let says = |store: &dyn EventStore, spawn: &str| {
+            let about = ["run:r-a".parse().unwrap()].into();
+            let saying = Saying {
+                text: "hi".to_string(),
+                about,
+                act: Act::Tells,
+            };
+            super::say(store, &saying, Some(spawn)).unwrap()
+        };
+        let newest = || newest(&of(&backend, "b")).unwrap().unwrap();
+        let builder = "u1/implementer#0";
+        assert_eq!(says(&driver(&backend, "a"), builder), Said::NoRun);
+        assert_eq!(says(&of(&backend, "a"), builder), Said::NoRun);
+        runs_start(&backend, &["b"]);
+        assert_eq!(says(&driver(&backend, "a"), builder), Said::NoRun);
+        assert_eq!(messages(&of(&backend, "b")).unwrap(), []);
+
+        runs_start(&backend, &["a"]);
+        let planning = serde_json::json!({"units": ["plan", "u1"], "planning": ["plan"]});
+        let plans = Event::new("DagRecorded", planning.to_string().into_bytes());
+        let planned = driver(&backend, "a").append(STREAM, ExpectedRevision::Any, &[plans]);
+        planned.unwrap();
+        for unit in ["plan", "u1"] {
+            piece_starts(&backend, "a", unit, "src/x.rs");
+        }
+        let agent = |run: &str, spawn: &str, piece: Option<&str>| Agent {
+            run: run.to_string(),
+            spawn: spawn.to_string(),
+            piece: piece.map(String::from),
+        };
+        for (spawn, piece) in [(builder, Some("u1")), ("plan/planner#0", None)] {
+            let counted = ReadCountingStore::new(&backend);
+            counted.after_call(3, |inner| records(inner, "b"));
+            let Said::Sent(id) = says(&driver(&counted, "a"), spawn) else {
+                panic!("{spawn}: sent");
+            };
+            let sent = newest();
+            assert_eq!(
+                (sent.id, sent.agent),
+                (id, Some(agent("r-a", spawn, piece)))
+            );
+            assert_eq!(sent.to, [clone("a")].into(), "{spawn}");
+        }
+        let taken = take(&of(&backend, "a"), &memory(), "r", &clone("a"));
+        assert_eq!(texts(taken.unwrap()), ["hi", "hi"], "its own run's clone");
+
+        let later = Event::new("RunStarted", br#"{"run":"r-later"}"#.to_vec())
+            .with_meta("run_id", "r-later");
+        let started = of(&backend, "a").append(STREAM, ExpectedRevision::Any, &[later]);
+        started.unwrap();
+        says(&driver(&backend, "a"), builder);
+        assert_eq!(newest().agent, Some(agent("r-a", builder, Some("u1"))));
+        says(&of(&backend, "a"), builder);
+        assert_eq!(newest().agent, Some(agent("r-later", builder, None)));
     }
 
     /// ONCE, AND FOR WHAT IS NEW: a take answers what was sent to the clone since its last one, in

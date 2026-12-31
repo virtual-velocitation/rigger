@@ -1226,9 +1226,9 @@ fn parse_mcp_spawn_flag(args: &[String]) -> Result<Option<String>, Box<dyn std::
 /// `rigger mcp [--spawn <id>]`: serve MCP over stdio. With no `--spawn`, the operator's
 /// surface `rigger setup` registers into `.mcp.json`: the read-only lookups
 /// (`rigger_peers`/`rigger_ground`/`rigger_graph`) and what orchestrators talk by
-/// (`rigger_say`/`rigger_listen`/`rigger_messages`, [`talk::AtThisClone`]). With `--spawn <id>` (spec 104, THE SPAWN MCP SERVER,
+/// (`rigger_say`/`rigger_listen`/`rigger_messages`, [`talk::ThisSession`]). With `--spawn <id>` (spec 104, THE SPAWN MCP SERVER,
 /// criterion 3), the launched agent's own spawn-bound surface instead - every write it
-/// serves (`rigger_emit`, `rigger_progress`) attributed to `id` BY CONSTRUCTION, over the
+/// serves (`rigger_emit`, `rigger_progress`, `rigger_say`) attributed to `id` BY CONSTRUCTION, over the
 /// SAME progress-store + scratch-root resolution `cmd_progress` already uses, never a second
 /// parallel one.
 pub(crate) fn cmd_mcp(args: &[String]) -> Res {
@@ -1270,12 +1270,15 @@ pub(crate) fn cmd_mcp(args: &[String]) -> Res {
 
         let tree = site.tree()?;
         let lookup = rigger::lookup::TreeLookup::new(tree.clone(), tree_source(&site, &tree)?);
+        let talk = talk::ThisSession {
+            spawn: spawn.clone(),
+        };
         let mut server = mcpserver::Server::new(store, conductor::STREAM)
             .with_gone(clone_is_gone)
             .with_graph(&graph)
             .with_context(&context)
             .with_lookup(&lookup)
-            .with_talk(&talk::AtThisClone);
+            .with_talk(&talk);
         server = server.with_grounder(match &grounder {
             Ok(g) => Ok(g.as_ref()),
             Err(e) => Err(e.to_string()),

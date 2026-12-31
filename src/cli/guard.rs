@@ -708,8 +708,8 @@ fn cmd_hook_stop_failure(args: &[String]) -> Res {
 /// `rigger hook tell`: a session's `PreToolUse` hook for every tool, which gives the session, before the
 /// call runs and so by its result, what it is to be told ([`what_is_due`]): an agent of a run what the
 /// operator recorded since its session began (spec 211), an orchestrator what those of the project's
-/// other clones said (spec 216) and what the owner typed in one of them (spec 227), in the output
-/// [`tell_output`] composes. It tells, and never judges the call: whatever it cannot read is said on
+/// other clones said (spec 216), what agents of runs did (spec 225) and what the owner typed in another
+/// clone (spec 227), in the output [`tell_output`] composes. It tells, and never judges the call: whatever it cannot read is said on
 /// stderr, and the call goes ahead with exit 0.
 fn cmd_hook_tell() -> Res {
     let due = what_is_due().unwrap_or_else(|e| {

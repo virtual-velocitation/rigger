@@ -2,8 +2,8 @@
 //! operator's (`rigger mcp`: the read-only lookups peers, ground and graph, and say, listen
 //! and messages, by which orchestrators of a project's clones talk) and a
 //! launched agent's own spawn-bound surface (`rigger mcp --spawn <id>`: emit, peers,
-//! ground, graph, progress, scratch). A plain newline-delimited stdio loop - no async
-//! runtime needed.
+//! ground, graph, progress, scratch, and say, by which it posts what it has to say). A plain
+//! newline-delimited stdio loop - no async runtime needed.
 
 use std::collections::BTreeSet;
 use std::io::{BufRead, Write};
@@ -142,8 +142,9 @@ enum Surface {
     Lookup,
     /// A spawn bound (spec 104, criterion 3): the launched agent's own MCP server
     /// (`rigger_emit`/`rigger_peers`/`rigger_ground`/`rigger_graph`/`rigger_progress`/
-    /// `rigger_scratch`), reached by `rigger mcp --spawn <id>` - always these six, never the
-    /// operator's: an agent of a run sends no message and is given none.
+    /// `rigger_scratch`/`rigger_say`), reached by `rigger mcp --spawn <id>` - always these seven, never
+    /// the operator's: an agent of a run posts its own messages (spec 225), and neither listens nor is
+    /// given any.
     SpawnBound,
 }
 
@@ -226,7 +227,8 @@ impl<'a> Server<'a> {
         self
     }
 
-    /// Wire what the three tools orchestrators talk by do in the caller's own clone (spec 223).
+    /// Wire what the three tools orchestrators talk by do in the caller's own clone (spec 223), and on a
+    /// server bound to a spawn what that agent's `rigger_say` does (spec 225).
     pub fn with_talk(mut self, talk: &'a dyn Talk) -> Self {
         self.talk = Some(talk);
         self
@@ -234,7 +236,7 @@ impl<'a> Server<'a> {
 
     /// Bind this `Server` to one spawn (spec 104, `rigger mcp --spawn <id>`): the launched
     /// agent's own MCP server, so [`tool_list`](Server::tool_list)/
-    /// [`call_tool`](Server::call_tool) switch to the spawn-bound surface's six tools (see
+    /// [`call_tool`](Server::call_tool) switch to the spawn-bound surface's seven tools (see
     /// [`Surface::SpawnBound`]) and every write it serves is attributed to `id` by
     /// construction. Pair with [`with_progress`](Server::with_progress) so
     /// `rigger_progress`/`rigger_scratch` have a store/root to write to and read from.
@@ -346,7 +348,7 @@ impl<'a> Server<'a> {
             (_, "rigger_peers") => self.tool_peers(args),
             (_, "rigger_ground") => self.tool_ground(args),
             (_, "rigger_graph") => self.tool_graph(args),
-            (Surface::Lookup, "rigger_say") => self.tool_say(args),
+            (_, "rigger_say") => self.tool_say(args),
             (Surface::Lookup, "rigger_listen") => self.tool_listen(args),
             (Surface::Lookup, "rigger_messages") => self.tool_messages(),
             (Surface::SpawnBound, "rigger_emit") => self.tool_emit_bound(args),
@@ -559,7 +561,8 @@ impl<'a> Server<'a> {
     }
 
     /// `rigger_say` (spec 223): what `rigger say --json` does, of the arguments [`SayArgs`], and with
-    /// `owner` what `rigger say --json --owner` does (spec 227).
+    /// `owner` what `rigger say --json --owner` does (spec 227). On the spawn-bound surface it takes the same
+    /// arguments, so that one it does not list is refused as the command refuses it to an agent.
     fn tool_say(&self, args: &Value) -> Result<Value, ToolError> {
         let said: SayArgs = arguments("rigger_say", args)?;
         let refused = |why| ToolError::new(INVALID_PARAMS, format!("rigger_say: {why}"));
@@ -826,7 +829,7 @@ impl<'a> Server<'a> {
     }
 
     /// The tools THIS instance advertises: the spawn-bound surface (spec 104, `--spawn <id>`)
-    /// gets exactly the six named tools; the operator's surface (no spawn) gets
+    /// gets exactly the seven named tools; the operator's surface (no spawn) gets
     /// `rigger_peers`/`rigger_ground`/`rigger_graph` (spec 92) and
     /// `rigger_say`/`rigger_listen`/`rigger_messages` (spec 223). One method, driven by
     /// [`surface`](Server::surface), so the advertised list can never drift from what
@@ -841,12 +844,13 @@ impl<'a> Server<'a> {
                 graph_tool(),
                 {"name": "rigger_progress", "description": prompt_surface::SPAWN_BOUND_RIGGER_PROGRESS, "inputSchema": {"type": "object", "properties": {"activity": {"type": "string", "description": prompt_surface::SPAWN_BOUND_RIGGER_PROGRESS_ACTIVITY}}, "required": ["activity"]}},
                 {"name": "rigger_scratch", "description": prompt_surface::SPAWN_BOUND_RIGGER_SCRATCH, "inputSchema": {"type": "object", "properties": {}}},
+                {"name": "rigger_say", "description": prompt_surface::SPAWN_BOUND_RIGGER_SAY, "inputSchema": {"type": "object", "properties": {"text": {"type": "string", "description": prompt_surface::SPAWN_BOUND_RIGGER_SAY_TEXT}, "about": {"type": "array", "items": {"type": "string"}, "description": prompt_surface::RIGGER_SAY_ABOUT}}, "required": ["text"], "additionalProperties": false}},
             ]),
             Surface::Lookup => json!([
                 {"name": "rigger_peers", "description": prompt_surface::LOOKUP_RIGGER_PEERS, "inputSchema": {"type": "object", "properties": {"files": {"type": "array", "items": {"type": "string"}}}}},
                 ground_tool(),
                 graph_tool(),
-                {"name": "rigger_say", "description": prompt_surface::LOOKUP_RIGGER_SAY, "inputSchema": {"type": "object", "properties": {"text": {"type": "string", "description": prompt_surface::LOOKUP_RIGGER_SAY_TEXT}, "about": {"type": "array", "items": {"type": "string"}, "description": prompt_surface::LOOKUP_RIGGER_SAY_ABOUT}, "ask": {"type": "boolean", "description": prompt_surface::LOOKUP_RIGGER_SAY_ASK}, "answers": {"type": "string", "description": prompt_surface::LOOKUP_RIGGER_SAY_ANSWERS}, "owner": {"type": ["boolean", "string"], "description": prompt_surface::LOOKUP_RIGGER_SAY_OWNER}}, "additionalProperties": false}},
+                {"name": "rigger_say", "description": prompt_surface::LOOKUP_RIGGER_SAY, "inputSchema": {"type": "object", "properties": {"text": {"type": "string", "description": prompt_surface::LOOKUP_RIGGER_SAY_TEXT}, "about": {"type": "array", "items": {"type": "string"}, "description": prompt_surface::RIGGER_SAY_ABOUT}, "ask": {"type": "boolean", "description": prompt_surface::LOOKUP_RIGGER_SAY_ASK}, "answers": {"type": "string", "description": prompt_surface::LOOKUP_RIGGER_SAY_ANSWERS}, "owner": {"type": ["boolean", "string"], "description": prompt_surface::LOOKUP_RIGGER_SAY_OWNER}}, "additionalProperties": false}},
                 {"name": "rigger_listen", "description": prompt_surface::LOOKUP_RIGGER_LISTEN, "inputSchema": {"type": "object", "properties": {"label": {"type": "string", "description": prompt_surface::LOOKUP_RIGGER_LISTEN_LABEL}, "stop": {"type": "boolean", "description": prompt_surface::LOOKUP_RIGGER_LISTEN_STOP}}, "additionalProperties": false}},
                 {"name": "rigger_messages", "description": prompt_surface::LOOKUP_RIGGER_MESSAGES, "inputSchema": {"type": "object", "properties": {}}},
             ]),
@@ -3574,10 +3578,10 @@ mod tests {
     // =======================================================================================
 
     /// The spawn-bound surface advertises EXACTLY the six tools the design names, in the
-    /// order it names them - no result tool (the session's own final message is the result)
-    /// and never the operator's surface.
+    /// order it names them, then the one an agent posts by (spec 225) - no result tool (the session's own
+    /// final message is the result) and never the operator's surface.
     #[test]
-    fn spawn_bound_tool_list_is_exactly_the_six_named_tools() {
+    fn spawn_bound_tool_list_is_exactly_the_seven_named_tools() {
         use crate::grounder::Nop;
 
         let store = Store::open(":memory:").unwrap();
@@ -3598,6 +3602,7 @@ mod tests {
                 "rigger_graph",
                 "rigger_progress",
                 "rigger_scratch",
+                "rigger_say",
             ]
         );
         // Every tool a headless launch pre-approves as the bound server's is one this server

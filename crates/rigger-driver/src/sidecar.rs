@@ -331,7 +331,8 @@ fn supersedes<T: Peer>(id: &str, e: &Event) -> Option<String> {
 
 /// Whether `e` is ceremony: a decision recorded as review bookkeeping rather than as a ruling
 /// about the code - a judging seat's verdict (its [`META_SPAWN`] role is a review step, see
-/// [`review_step_of`]) or a definition re-pin (it carries [`run::META_DEFINITION`]). A review
+/// [`review_step_of`]), unless it is a message the seat sent ([`messages::message`]), or a definition
+/// re-pin (it carries [`run::META_DEFINITION`]). A review
 /// finding is ceremony only when its reviewer marked it as a sign-off ([`Peer::SIGN_OFF`]); any
 /// other finding is the content a verdict rests on, whatever its id or summary says.
 fn is_ceremony(e: &Event) -> bool {
@@ -340,6 +341,7 @@ fn is_ceremony(e: &Event) -> bool {
             .meta
             .get(META_SPAWN)
             .is_some_and(|spawn| review_step_of(spawn_role(spawn)).is_some())
+            && messages::message(e).is_none()
             || e.meta.contains_key(run::META_DEFINITION))
 }
 

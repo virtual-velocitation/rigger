@@ -107,14 +107,14 @@ pub const TELL_HOOK_OPERATOR: &str = "the operator has recorded since your sessi
 
 /// FRAMING: the `{said}` of [`TELL_HOOK_REFUSED`] in an orchestrator's own session (spec 216), where none
 /// of the messages is the owner's word.
-pub const TELL_HOOK_ORCHESTRATORS: &str = "other orchestrators have said";
+pub const TELL_HOOK_ORCHESTRATORS: &str = "other orchestrators, or agents of runs, have said";
 
 /// FRAMING: the `{said}` of [`TELL_HOOK_REFUSED`] where each message is the owner's word (spec 227).
 pub const TELL_HOOK_OWNER: &str = "the owner himself has said";
 
 /// FRAMING: the `{said}` of [`TELL_HOOK_REFUSED`] where only some of the messages are the owner's word.
 pub const TELL_HOOK_OWNER_AND_ORCHESTRATORS: &str =
-    "the owner himself and other orchestrators have said";
+    "the owner himself and other orchestrators, or agents of runs, have said";
 
 /// FRAMING: the instructions-in-force line after the domain's `INSTRUCTIONS_HEADING`: the
 /// built-ins in force in `{builtin}`, and in `{extra}` the operator file count

@@ -3540,7 +3540,7 @@ fn a_peer_that_spells_out_the_owners_hand_over_is_told_as_a_peer() {
         let read = printed_json(three.root(2), &["say", "--read", "--json"]);
         let whole = json!([{
             "id": id, "orchestrator": who, "clone": clone_at(peer).0, "host": this_host(),
-            "at": three.sent_at(&id), "about": [], "asks": false, "answers": null,
+            "agent": null, "at": three.sent_at(&id), "about": [], "asks": false, "answers": null,
             "owner": false, "typed": null, "text": text,
         }]);
         assert_eq!(read, whole);

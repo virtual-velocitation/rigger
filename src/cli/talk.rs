@@ -1,6 +1,6 @@
 //! The acts by which the orchestrator of this clone takes part in what is said on the project's record,
-//! `rigger say` and `rigger listen` (spec 223), as a command prints them and as the tools of `rigger mcp`
-//! answer them ([`AtThisClone`]).
+//! `rigger say` and `rigger listen` (spec 223), and an agent of a run says something there (spec 225), as a
+//! command prints them and as the tools of `rigger mcp` answer them ([`ThisSession`]).
 
 use super::*;
 use rigger::claude_typed::TypedInSession;
@@ -29,18 +29,24 @@ impl Done {
     }
 }
 
-/// The clone this process runs in, as the tools of `rigger mcp` act for it. Each act finds the clone's
-/// record anew, since a session outlives a move of it, and is refused where the record moved: what a
-/// command says of that on stderr reaches no session.
-pub(super) struct AtThisClone;
+/// The session this process serves the tools of `rigger mcp` to, in the clone it runs in. Each act finds the
+/// clone's record anew, since a session outlives a move of it, and is refused where the record moved: what
+/// a command says of that on stderr reaches no session.
+pub(super) struct ThisSession {
+    /// The spawn the server is bound to, whose session it then is: its process need not be told.
+    pub(super) spawn: Option<String>,
+}
 
-impl Talk for AtThisClone {
+impl Talk for ThisSession {
     fn say(&self, saying: &Saying) -> Result<Value, String> {
-        view(say::send(saying))
+        view(say::send(saying, self.spawn.as_deref()))
     }
 
     fn pass_on(&self, at: Option<&ClockTime>) -> Result<Value, String> {
-        view(say::pass_on(at, TypedInSession::of_a_server))
+        match self.spawn {
+            Some(_) => Err(say::NO_OWNERS_WORD.to_string()),
+            None => view(say::pass_on(at, TypedInSession::of_a_server)),
+        }
     }
 
     fn listen(&self, asked: Asked) -> Result<Value, String> {

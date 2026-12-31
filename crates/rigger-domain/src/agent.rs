@@ -20,11 +20,12 @@ pub const TYPE_UNIT_PROPOSED: &str = "UnitProposed";
 pub const SPAWN_PROGRESS_TOOL: &str = "mcp__rigger__rigger_progress";
 
 /// The recording tools of a spawn's own bound `rigger` server, as a headless session names them:
-/// the tools it records its decisions, its progress and its scratch through.
-pub const SPAWN_BOUND_TOOLS: [&str; 3] = [
+/// the tools it records its decisions and its progress, asks for its scratch and says its messages through.
+pub const SPAWN_BOUND_TOOLS: [&str; 4] = [
     "mcp__rigger__rigger_emit",
     SPAWN_PROGRESS_TOOL,
     "mcp__rigger__rigger_scratch",
+    "mcp__rigger__rigger_say",
 ];
 
 #[derive(Debug, thiserror::Error)]
