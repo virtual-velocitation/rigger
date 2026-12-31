@@ -323,6 +323,13 @@ asking.
   Each settled point opens the place in the spec that it changed. A meeting that belongs to a run is
   in that run's feed and can be stepped through like any other part of it; one held before any run
   is read on its goal.
+- The Conference room is the view where I do that. It lists every meeting held on a spec of the
+  project, the open ones first and then the last spoken in, and says of each whether it is open,
+  settled or closed by its author. Beside the list I read one meeting whole: every message in order,
+  with who said it and when, what was asked of me and what I decided, where the text changed, the
+  error an agent was lost to where it is on record, and where the meeting ended. Each meeting and each
+  message has an address I can keep. Where it is not on record who made a message, the room says so, and
+  it says that a meeting from before turns were recorded is not listed.
 - For each piece of work I can read its account, then what it changed in the code (the landed
   change, and each rejected attempt's), the checks it went through, the reviews and their arguments,
   the ruling, what the piece cost, and what each agent put on record: what it was asked, what it
@@ -559,7 +566,7 @@ system's account, serve that.
 ## What already exists
 
 A drawing of the console (`dashboard-mock/index.html`, its "Planned" side) with its views: the
-fleet, the theater that draws the workflow, the plan, the courtroom of reviews, the briefing, the
+fleet, the theater that draws the workflow, the plan, the reviews of each piece, the briefing, the
 agents and the knowledge map. That drawing is the visual language. This text decides what the
 console must let a person find out; where the drawing does not answer one of the questions above,
 it grows in its own idiom.
