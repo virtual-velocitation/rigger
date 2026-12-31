@@ -1,4 +1,5 @@
 use super::*;
+use rigger::eventstore::{connected_at_once, redact_conn};
 use rigger_domain::code_view::{Tests, ViewFilter};
 use rigger_domain::composed::{Label, WholeMemo};
 use rigger_domain::contextgraph::part::{part, standings, Found, Standing};
@@ -747,15 +748,26 @@ fn dash_read_memory(
 /// Whether the project's log at `events_db` under `identity` can be read (spec 307): it is opened as
 /// every read of it opens it, and the head and the first event of the run stream are read and no more,
 /// so a long log answers as soon as a short one, and a server is connected to at once
-/// ([`connected_at_once`]). So a log damaged past its first event, or in an index this does not read,
-/// can still be said to be readable. An absent log can be, and no file is created
-/// ([`with_project_store`]).
+/// ([`connected_at_once`]), though what is wrong names it by the string the project gave. So a log
+/// damaged past its first event, or in an index this does not read, can still be said to be readable.
+/// An absent log can be, and no file is created ([`with_project_store`]).
 fn dash_read_record(events_db: &str, identity: &str) -> Res {
-    let sel = match store_selection(None, None)? {
-        StoreSelection::Server(conn) => StoreSelection::Server(connected_at_once(&conn)),
-        StoreSelection::Sqlite => StoreSelection::Sqlite,
+    let given = store_selection(None, None)?;
+    let StoreSelection::Server(conn) = &given else {
+        return dash_read_first_event(events_db, identity, &given);
     };
-    with_project_store(events_db, identity, &sel, None, |store| {
+    let at_once = connected_at_once(conn);
+    let sel = StoreSelection::Server(at_once.clone());
+    dash_read_first_event(events_db, identity, &sel).map_err(|e| {
+        let told = e.to_string();
+        told.replace(&redact_conn(&at_once), &redact_conn(conn))
+            .into()
+    })
+}
+
+/// The read [`dash_read_record`] makes, of the log `sel` names.
+fn dash_read_first_event(events_db: &str, identity: &str, sel: &StoreSelection) -> Res {
+    with_project_store(events_db, identity, sel, None, |store| {
         let mut read_one = false;
         let read = store.read_stream_batched(conductor::STREAM, 0, 1, &mut |_, _| {
             read_one = true;
@@ -770,15 +782,6 @@ fn dash_read_record(events_db: &str, identity: &str) -> Res {
         }
     })?;
     Ok(())
-}
-
-/// `conn`, a server's connection string, for a client that connects without first waiting its discovery
-/// interval, half a second where the string says none, which it otherwise does before it first connects:
-/// longer than the dash's liveness waits for the whole read. A later parameter of a string wins over an
-/// earlier one of its name.
-fn connected_at_once(conn: &str) -> String {
-    let joined_by = if conn.contains('?') { '&' } else { '?' };
-    format!("{conn}{joined_by}discoveryInterval=0")
 }
 
 /// What is owed across this project's runs, for the console's list (spec 213): what `rigger owed`
@@ -1320,21 +1323,6 @@ pub(crate) fn cmd_mcp(args: &[String]) -> Res {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    /// The interval joins what a connection string says, whether that ends in parameters or in none.
-    #[test]
-    fn a_server_is_connected_to_at_once_whatever_its_string_says() {
-        let cases = [
-            ("kurrentdb://h:1", "kurrentdb://h:1?discoveryInterval=0"),
-            (
-                "kurrentdb://h:1?tls=false",
-                "kurrentdb://h:1?tls=false&discoveryInterval=0",
-            ),
-        ];
-        for (conn, at_once) in cases {
-            assert_eq!(connected_at_once(conn), at_once);
-        }
-    }
 
     /// Spec 45, criterion 2 (DIRECT-PROJECTION REACH): the `/api/graph` provider reads the WHOLE
     /// projection directly, not the records around `graph_seeds(events)`. So on an
