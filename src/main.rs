@@ -498,17 +498,19 @@ are not the start of this one. Stopped partway, run it\n                        
 again: it copies only what is missing. Then run\n                              \
 `rigger setup`, here and in each other clone whose\n                              \
 .rigger/store.conn names the server\n  \
-rigger critique <spec>      critique the spec before any run: the workflow's critic\n                              \
-(the plan-critique gate's adversary, else\n                              \
-an adversary step in defaults.review) reads the spec\n                              \
-text pass after pass, each recorded keyed on the\n                              \
-text's content hash, until a pass adds no finding or\n                              \
-its attempts reach the ceiling (the effective\n                              \
-max_retries of the stage it is read from); the union\n                              \
-of the passes is printed, and a text exhausted, or at\n                              \
-the ceiling with a pass recorded, is answered from\n                              \
-the record with no spawn; takes --eventstore/--conn\n                              \
-as run does\n  \
+rigger critique <spec>      hold one round of the spec's meeting before any run:\n                              \
+each seat the workflow names (its critic, the agent\n                              \
+that builds a piece, its test author and each lens of\n                              \
+its default review) that owes a turn on the spec's\n                              \
+text is asked once, in order, each in a session of its\n                              \
+own, and what it says is recorded and printed. The call\n                              \
+ends by saying that the text is settled, no seat having\n                              \
+anything to add, or which seats owe a turn, how its\n                              \
+author answers them and, once every seat has spoken,\n                              \
+the command that closes the meeting over them. A new\n                              \
+run begins only on a settled or closed text, and a call\n                              \
+on one asks no seat; takes --eventstore/--conn as run\n                              \
+does\n  \
 rigger validate             load and validate the workflow + agents\n  \
 rigger init [--template <dir>]\n                              \
 set up a project: scaffold .rigger/ (workflow.yml +\n                              \

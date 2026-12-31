@@ -223,9 +223,9 @@ its item branch under the scratch root, and pins what it read as it starts. An e
 run once committed onto the item there, and a live run takes it when relaunched with
 `--rebase-definition`; `rigger instructions` prints the main checkout's layer. The main
 checkout's workflow still gives every start the event store, the scratch root
-(`defaults.workdir`, and a start refuses an item whose own differs), the critic and ceiling a new
-run is held to, the code store's extractors, and the stages whose uncommitted unit trees the
-start's sweeps keep beside those of the item's stages. A start refuses, making no item, while the
+(`defaults.workdir`, and a start refuses an item whose own differs), the seats whose meeting on
+the spec's text a new run waits for, the code store's extractors, and the stages whose uncommitted
+unit trees the start's sweeps keep beside those of the item's stages. A start refuses, making no item, while the
 main checkout holds an uncommitted edit, one git's status lists, of a definition file (the
 workflow, an agent, an instruction or a helper copy) that the commit its item starts from lacks,
 naming the file and that commit.
@@ -1013,7 +1013,7 @@ records, none for a planner or a review of the plan. The summary opens with the 
 ahead of the clone. `Message::is_for` gives it to its own run's clone as to any other it was sent to: every
 one that had recorded, or with labels each that listened. `say::whose_session` alone decides who sends from a
 session and who is given what is said there, and refuses one that is a gate's, or that was handed a clone and
-no run, as a spec critic's is. An
+no run, as that of a seat in a spec's meeting is. An
 agent's `--ask`, `--answers` and `--owner` are refused, since an agent raises a question.
 
 The owner's word is a message too (`--owner`), one that passes on a line he typed in a session of its
@@ -1139,9 +1139,9 @@ carries it onto the parked spawn request (`SpawnRequest.blast_radius`).
   session a hold ended. Inside it `AskedDriver` (`crates/rigger-conductor/src/asked.rs`) reads the
   questions already asked about the run's spec at each launch it lets through and tells the agent
   of them, with the answer that stands for each to work and judge by, so what an agent is told is
-  as old as its launch and never as old as its prompt. `rigger critique` tells the critic before a
-  run the same way, at each pass, from the one text both share (`questions::told`,
-  `crates/rigger-domain/src/questions.rs`).
+  as old as its launch and never as old as its prompt. `rigger critique` hands each seat of a
+  spec's meeting the same questions and answers, in the same rows, among what else is on the
+  meeting's record (`review::MeetingRecord`, `crates/rigger-domain/src/review.rs`).
 
 **Runaway-proof by construction:** the implementer agent def declares `recurse: false` (no
 Agent/spawn capability), and a unit runs only while its blast radius is disjoint from every unit in flight, so parallel

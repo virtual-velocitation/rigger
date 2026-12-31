@@ -117,7 +117,8 @@ pub mod prompt_surface;
 /// The classes of event (spec 107): the perception and episodic type lists and the ledger entry.
 #[cfg(any(feature = "store", not(feature = "core")))]
 pub use rigger_domain::retention;
-/// The review verdict and the spec critique (spec 112): its prompt, finding lines and record.
+/// The review verdict and the meeting on a spec's text (spec 229): its record, where it stands and
+/// what a seat is handed.
 #[cfg(any(feature = "store", not(feature = "core")))]
 pub use rigger_domain::review;
 pub use rigger_domain::run;
@@ -189,7 +190,7 @@ pub mod spawn;
 pub use rigger_domain::spec;
 #[cfg(any(feature = "store", not(feature = "core")))]
 pub use rigger_domain::watch;
-/// The wave logic, the plan-critique gate's recognition and the spec critic it names (spec 112).
+/// The wave logic, the plan-critique gate's recognition and the seats of a spec's meeting (spec 229).
 #[cfg(any(feature = "store", not(feature = "core")))]
 pub use rigger_domain::wave;
 /// The driver-independent watchdog (spec 69, criterion 2): `rigger watch`'s pure

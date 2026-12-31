@@ -19,7 +19,7 @@
 //! nothing left but waiting is left to have answered ([`left_to_answer`]), which answer stands ([`Asked::standing`]), which
 //! questions are open ([`open`]), the one test of whether one is about a spec ([`is_about`]) and
 //! what is open about a run's ([`open_about_run`]), the one read of the log the fold needs
-//! ([`read_log`]), the one read of every question asked about a spec ([`read_about`]), the one renderer of a question with its answers ([`line`]), whose texts
+//! ([`read_log`]), the one renderer of a question with its answers ([`line`]), whose texts
 //! are the registry's `questions::line` group, with its forms for a list ([`one_line`]) and for the
 //! list of what is owed ([`owed_line`]), and what an agent started on a spec is told of the
 //! questions asked about it ([`told`]), and one started on a piece that waited of those it went on
@@ -69,7 +69,7 @@ use crate::prompt_surface::{
 };
 use crate::reply::unbroken;
 #[cfg(any(feature = "store", not(feature = "core")))]
-use crate::review::spec_name;
+use crate::review::is_one_spec;
 use crate::run::live::run_of_each;
 use crate::run::stamp::clone_of;
 use crate::run::{current_run_places, current_run_start, graph_node_id, records_at, META_RUN_ID};
@@ -108,8 +108,8 @@ pub struct Choice {
 }
 
 /// A question as [`asked`] folds it: its id, the summary and `question` its id was last stated with
-/// while no answer stood, how often it was `restated` until then, and who asked, on which piece and
-/// when, each read from the id's first record. A record a
+/// while no answer stood, each time it was `stated` until then, the asking first, and who asked, on
+/// which piece and when, each read from the id's first record. A record a
 /// run's spawn stamped was asked by that spawn's role on its unit, whatever name it gives; any
 /// other was asked by the `by` it gives, or by [`QUESTION_NO_NAME`], on no piece. Its `answers` are
 /// every [`Answer`] recorded to it and its `claims` every [`Claim`], each in log order.
@@ -121,9 +121,17 @@ pub struct Asked {
     pub by: String,
     pub piece: Option<String>,
     pub at: SystemTime,
-    pub restated: u32,
+    pub stated: Vec<Stated>,
     pub answers: Vec<Answer>,
     pub claims: Vec<Claim>,
+}
+
+/// One statement of a question, its asking or its words stated again: the log position of its record
+/// and the path of the spec those words were about, as given.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Stated {
+    pub position: Position,
+    pub spec: String,
 }
 
 /// One answer to a question: its id, what it `says`, one of the question's choices or the
@@ -257,12 +265,19 @@ impl Claim {
     }
 }
 
+impl Answer {
+    /// Whether the answer settles its question: it says something, as an "I don't know" does not.
+    pub fn settles(&self) -> bool {
+        self.says.is_some()
+    }
+}
+
 impl Asked {
     /// THE ANSWER THAT STANDS: the latest that says something, which settles the question. An "I
     /// don't know" settles nothing and replaces nothing, so with those alone, or none, it is
     /// `None` and the question is open.
     pub fn standing(&self) -> Option<&Answer> {
-        self.answers.iter().rfind(|answer| answer.says.is_some())
+        self.answers.iter().rfind(|answer| answer.settles())
     }
 
     /// Whether the question is open: no answer to it stands.
@@ -274,7 +289,8 @@ impl Asked {
 /// THE FOLD of what was asked, answered and claimed: every question `events` holds, settled ones
 /// included, once per id, in the order each id was first asked. `events` is any read holding, in log
 /// order, every record that concerns a question ([`concerns_a_question`]). A question restated under
-/// its id takes the newest summary and `question` and keeps its first record's asker, piece and time, and its answers. Once an answer
+/// its id takes the newest summary and `question` and keeps its first record's asker, piece and time, its answers and
+/// each earlier statement. Once an answer
 /// stands ([`Asked::standing`]) a restatement changes nothing, so the question reads with the words
 /// that answer was given to: the emit guard refuses one, and this passes over one that reached the
 /// log another way. A later record of that id without `question` drops nothing, and neither does
@@ -312,7 +328,7 @@ fn fold(events: &[Event], next: Option<&str>) -> Vec<Asked> {
                 Some(first) if first.is_open() => {
                     first.summary = next.summary;
                     first.question = next.question;
-                    first.restated += 1;
+                    first.stated.extend(next.stated);
                 }
                 Some(_) => {}
                 None => asked.push(next),
@@ -918,10 +934,10 @@ pub fn asked_before(run: &[Event]) -> Vec<Event> {
 }
 
 /// Whether `asked` is about the spec at `spec`: both paths name one file of the project at `root`,
-/// however each is written ([`spec_name`]). A path outside `root` is compared as it was recorded.
+/// however each is written ([`is_one_spec`]).
 #[cfg(any(feature = "store", not(feature = "core")))]
 pub fn is_about(asked: &Asked, spec: &str, root: &Path) -> bool {
-    spec_name(root, &asked.question.spec) == spec_name(root, spec)
+    is_one_spec(&asked.question.spec, spec, root)
 }
 
 /// The [`open`] questions about the spec of `read`'s current run ([`is_about`]), whichever run
@@ -947,18 +963,6 @@ pub fn read_log(store: &dyn EventStore, stream: &str) -> Result<Vec<Event>, Stor
         return crate::run::read::read_run(store, stream);
     }
     Ok(decisions)
-}
-
-/// Every question about the spec at `spec` ([`is_about`]), settled ones included, whichever run
-/// asked it, as `store`'s run stream holds them now: [`asked`] over what [`read_log`] reads.
-#[cfg(any(feature = "store", not(feature = "core")))]
-pub fn read_about(
-    store: &dyn EventStore,
-    spec: &str,
-    root: &Path,
-) -> Result<Vec<Asked>, StoreError> {
-    let read = read_log(store, crate::run::STREAM)?;
-    Ok(about(asked(&read), spec, root))
 }
 
 /// Those of `questions` about the spec at `spec` ([`is_about`]), in order.
@@ -1001,7 +1005,7 @@ pub fn question_records_by_type(
 pub(crate) fn settles(event: &Event) -> bool {
     payload(event)
         .and_then(|payload| read_answer(event, &payload))
-        .is_some_and(|(_, answer)| answer.says.is_some())
+        .is_some_and(|(_, answer)| answer.settles())
 }
 
 /// The id of the question the `DecisionMade` `event` of `payload` claims on, and its `claim`: the
@@ -1262,7 +1266,7 @@ pub fn met_by_answer(
     let met = on(&asked(&read[..until]))?;
     let now = asked(&read);
     // Whether the question was open until this answer.
-    let first = settles && met.answers.iter().filter(|a| a.says.is_some()).count() == 1;
+    let first = settles && met.answers.iter().filter(|a| a.settles()).count() == 1;
     let run = CurrentRun::of(&read, None);
     let going = run.state().hold.is_none() && driven();
     let mut rows: Vec<String> = Vec::new();
@@ -1388,8 +1392,9 @@ pub fn told(asked: &[Asked]) -> String {
     QUESTIONS_ASKED.to_string() + &asked.iter().map(told_row).collect::<String>()
 }
 
-/// The [`TOLD_ROW`] that tells of `question`.
-fn told_row(question: &Asked) -> String {
+/// The [`TOLD_ROW`] that tells of `question`, as [`told`] says it and as a seat of a spec's meeting is
+/// handed it (`review::MeetingRecord::seat_prompt`).
+pub(crate) fn told_row(question: &Asked) -> String {
     fill(TOLD_ROW, &[("told", &told_words(question))])
 }
 
@@ -1629,8 +1634,8 @@ fn refuse_ids(
 
 /// The first key of a ruling `payload` carries, of `governs`, `supersedes` and `owed`: one whose
 /// value is not null, an empty text, which names no decision ([`superseded`]), or an empty list.
-/// `resolves` is none of them: it closes a finding only beside a `governs` naming the spec
-/// ([`crate::review::open_findings`]), so alone it rules nothing.
+/// `resolves` is none of them: it closes the meeting on a spec's text only beside a `governs` naming
+/// the spec ([`crate::review::meeting`]), so alone it rules nothing.
 fn ruling_key(payload: &Value) -> Option<&'static str> {
     let rules = |key: &&str| match carried(payload, key) {
         None => false,
@@ -1651,14 +1656,18 @@ fn shown_id(event: &Event) -> String {
 /// `question`, has no id or lacks a part ([`parse`]).
 fn read_question(event: &Event, payload: &Value) -> Option<Asked> {
     let spawn = stamp(event);
+    let question = parse(carried(payload, QUESTION_KEY)?).ok()?;
     Some(Asked {
         id: said(payload, "id")?,
         summary: said(payload, "summary").unwrap_or_default(),
-        question: parse(carried(payload, QUESTION_KEY)?).ok()?,
+        stated: vec![Stated {
+            position: event.position,
+            spec: question.spec.clone(),
+        }],
+        question,
         by: by(event, payload),
         piece: spawn.and_then(unit_of).map(str::to_string),
         at: event.recorded_at,
-        restated: 0,
         answers: Vec::new(),
         claims: Vec::new(),
     })
@@ -2146,7 +2155,10 @@ mod tests {
                     by: who.to_string(),
                     piece: piece.map(str::to_string),
                     at: at(7),
-                    restated: 0,
+                    stated: vec![Stated {
+                        position: 7,
+                        spec: "specs/x.md".to_string(),
+                    }],
                     answers: vec![],
                     claims: vec![],
                 }],
@@ -2156,8 +2168,8 @@ mod tests {
     }
 
     /// THE FOLD over a log: each id once, in the order it was first asked, a restated one with its
-    /// newest words and its first asker and time, and one a later record restates without
-    /// `question`, or names in `supersedes`, still asked.
+    /// newest words, its first asker and time and the place and spec of each statement, and one a
+    /// later record restates without `question`, or names in `supersedes`, still asked.
     #[test]
     fn the_fold_keeps_every_question_and_restates_one_in_place() {
         let about = |spec: &str| {
@@ -2178,25 +2190,31 @@ mod tests {
             recorded(json!({"id": "d-1", "supersedes": "q-1"}), 6, None),
             recorded(json!({"id": "q-3", "question": {"spec": "d.md"}}), 7, None),
         ];
+        // `stated`: the place of each statement and the spec it was about, the first the asking.
         let read =
-            |id: &str, summary: &str, spec: &str, by: &str, piece: Option<&str>, secs, restated| {
+            |id: &str, summary: &str, by: &str, piece: Option<&str>, stated: &[(u64, &str)]| {
+                let statement = |(position, spec): &(u64, &str)| Stated {
+                    position: *position,
+                    spec: spec.to_string(),
+                };
                 Asked {
                     id: id.to_string(),
                     summary: summary.to_string(),
-                    question: read_question(spec),
+                    question: read_question(stated[stated.len() - 1].1),
                     by: by.to_string(),
                     piece: piece.map(str::to_string),
-                    at: at(secs),
-                    restated,
+                    at: at(stated[0].0),
+                    stated: stated.iter().map(statement).collect(),
                     answers: vec![],
                     claims: vec![],
                 }
             };
+        let moved = [(1, "a.md"), (4, "c.md")];
         assert_eq!(
             asked(&events),
             [
-                read("q-1", "newer", "c.md", "implementer", Some("u1"), 1, 1),
-                read("q-2", "other", "b.md", "no name given", None, 2, 0),
+                read("q-1", "newer", "implementer", Some("u1"), &moved),
+                read("q-2", "other", "no name given", None, &[(2, "b.md")]),
             ]
         );
     }
@@ -2342,6 +2360,8 @@ mod tests {
             let question = read.iter().find(|q| q.id == QUESTION_ID).expect("asked");
             assert_eq!(question.answers, answers, "{case}");
             assert_eq!(question.summary, "wait?", "{case}");
+            let stated: Vec<Position> = question.stated.iter().map(|s| s.position).collect();
+            assert_eq!(stated, [1], "{case}: no statement once an answer stands");
             assert_eq!(question.standing().map(|a| a.id.as_str()), stands, "{case}");
             let is_open = open(&log).iter().any(|q| q.id == QUESTION_ID);
             assert_eq!(is_open, stands.is_none(), "{case}: whether it is open");

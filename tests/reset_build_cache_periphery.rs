@@ -954,7 +954,7 @@ fn reset_build_cache_keeps_a_live_critiques_scratch_and_reclaims_an_ended_ones()
             (
                 rigger::spawn::TYPE_SPAWN_REQUESTED,
                 serde_json::json!({
-                    "id": rigger::review::critique_spawn_id(row.hash, attempt),
+                    "id": rigger::review::turn_spawn_id(row.hash, "critic", attempt),
                     "unit": run,
                     "stage": "critique",
                     "prompt": "p",
@@ -966,7 +966,7 @@ fn reset_build_cache_keeps_a_live_critiques_scratch_and_reclaims_an_ended_ones()
             (
                 rigger::spawn::TYPE_SPAWN_RESULT,
                 serde_json::json!({
-                    "id": rigger::review::critique_spawn_id(row.hash, attempt),
+                    "id": rigger::review::turn_spawn_id(row.hash, "critic", attempt),
                     "output": "{\"verdict\":\"approve\"}",
                 }),
             )
@@ -981,7 +981,7 @@ fn reset_build_cache_keeps_a_live_critiques_scratch_and_reclaims_an_ended_ones()
             events.push(result(latest));
         }
         common::cli::seed_critique(root, &events);
-        let spawn = rigger::review::critique_spawn_id(row.hash, latest);
+        let spawn = rigger::review::turn_spawn_id(row.hash, "critic", latest);
         let leaf = rigger::driver::replay::spawn_scratch_path(scratch_str, &run, &spawn)
             .expect("a spawn scratch path");
         write_file(&leaf.join("probe").join("f"), &[1u8; 300]);

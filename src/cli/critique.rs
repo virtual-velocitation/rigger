@@ -1,25 +1,20 @@
-//! `rigger critique <spec>` (spec 112, criterion 1): the workflow's plan-critique adversary
-//! critiques a spec before any run, as a headless agent-host session, and each pass is recorded
-//! keyed on the spec's content hash - on the critique's own stream, never the run stream `rigger
-//! run`'s conductor folds. The critique passes to exhaustion (spec 123): the critic is spawned
-//! again, the recorded findings in its prompt, until a pass carries no finding or the critic's
-//! ceiling is reached; so unchanged text whose critique is exhausted, or at its ceiling with a pass
-//! recorded, is answered from the store with no spawn, by the union of its passes and the verdict
-//! that union derives, and any edit is critiqued afresh. Each pass is told the questions already
-//! asked about the spec and the answers that stand (spec 201).
+//! `rigger critique <spec>`: one round of the meeting in which the agents who will build, test and
+//! review a spec's work talk its text through before any run (spec 229). Each seat the workflow names
+//! ([`rigger::wave::meeting_seats`]) that owes a turn on the text is started once, in order, as a
+//! headless agent-host session, handed what is on the meeting's record, and its words are recorded as
+//! its turn before the next seat is asked - on the critique's own stream, never the run stream `rigger
+//! run`'s conductor folds. Whether a seat owes a turn, and whether the text is settled or closed by its
+//! author, is read from the record alone ([`review::meeting`]), as a new run's refusal reads it.
 
 use super::*;
 
 use std::collections::HashSet;
 
-use rigger::blocker::RetriesSource;
 use rigger::conductor::{AgentDriver, SpawnHost, SpawnOpts};
 use rigger::driver::{claude_code, replay};
-use rigger::eventstore::TypeSelection;
 use rigger::liveness;
-use rigger::questions;
-use rigger::review::{self, Critique};
-use rigger::wave::Critic;
+use rigger::review::{self, Meeting, MeetingRecord};
+use rigger_domain::quoting::single_quoted;
 
 /// The command, as its refusals and notices name it.
 const COMMAND: &str = "rigger critique";
@@ -37,9 +32,9 @@ pub(crate) fn critique_store<'a>(backend: &'a dyn EventStore, identity: &str) ->
 
 /// Which critique runs (`critique-<hash>`, [`review::is_critique_run`]) hold live scratch: the
 /// one rule every reaper of the agent areas spares a critique's entries by. A critique run is live
-/// while [`liveness::live_spawns`] names one of its critic's spawns on the critique's own stream
+/// while [`liveness::live_spawns`] names one of its seats' spawns on the critique's own stream
 /// ([`critique_store`]): a spawn with no result whose marker is inside its own bound. Between two
-/// passes the critique has reaped its spawn's entries itself ([`reap_spawn`]), so an entry with no
+/// turns the critique has reaped its spawn's entries itself ([`reap_spawn`]), so an entry with no
 /// live spawn is an ended or crashed critique's, which nothing else reaps. A stream that could not
 /// be read ([`Self::Unread`]) names no critique dead, so every critique entry is spared.
 pub(super) enum LiveCritiques {
@@ -147,25 +142,16 @@ fn parse_critique_args(args: &[String]) -> Result<CritiqueArgs, Box<dyn std::err
 /// `rigger critique <spec> [--eventstore sqlite|kurrentdb] [--conn <url>]`.
 ///
 /// Its refusals run in one order and only the first one reached is printed: a linked worktree,
-/// a workflow with no critic (whether or not the text was critiqued before), a root mismatch,
+/// a workflow with no critic (whatever was said on the text before), a root mismatch,
 /// a spec outside the repository, a spec with no Done-when criteria, a scratch root another clone
 /// works under ([`claim_scratch_root`]); then it selects, migrates
 /// and opens the store and opens the graph (a graph that owes its rebuild refuses here, naming
-/// `rigger setup`). Then it reads the hash's recorded union and attempt count:
-///
-/// - exhausted (a pass carries no finding), it spawns nothing and answers from the record of every
-///   pass, saying over how many ([`answered_from`]);
-/// - at the critic's ceiling ([`Critic::reached`]) with a pass recorded, it answers the same way,
-///   then prints the CEILING NOTICE ([`Ceiling::notice`]);
-/// - at the ceiling with no pass recorded, it is not answered: the notice is its error;
-/// - otherwise it copies the recorded union's findings, then spawns the critic pass after pass,
-///   the union's findings and the questions asked about the spec in each prompt, each spawn
-///   judged (one that records no pass fails the call) and the union's findings copied at once,
-///   until the re-read union is exhausted or the re-read attempt count is at the ceiling, when it
-///   prints the notice.
-///
-/// An answered call appends any missing `ReviewFinding` copy of the union's findings, prints the
-/// union and the verdict it derives ([`answer`]), and exits 0 whatever the findings say.
+/// `rigger setup`). Then it holds one round: it asks each seat in order whether it owes a turn on the
+/// text as the record then stands ([`MeetingRecord::owes`]), and starts one that does
+/// ([`SeatHost::turn`]). Once the text is settled or closed, before the first seat or while one
+/// speaks, no seat owes one, so no further seat is started; a call that finds none owing clears what
+/// ended critiques left under the scratch root ([`remove_critique_scratch`]). It ends by saying where
+/// the meeting stands ([`standing`]) and exits 0 whichever that is; a seat that took no turn ends it there with an error.
 pub(crate) fn cmd_critique(args: &[String]) -> Res {
     let parsed = parse_critique_args(args)?;
     let site = Site::here();
@@ -174,23 +160,24 @@ pub(crate) fn cmd_critique(args: &[String]) -> Res {
     // The definition of the project governing the site ([`instruction_layer_root`]), so from below
     // the root the critique reads the root's and refuses on the root check below.
     let cfg = config_store::load(&instruction_layer_root(&site)?.to_string_lossy())?;
-    let critic = rigger::wave::critic_of(&cfg.workflow).ok_or_else(|| {
-        format!(
+    let seats = rigger::wave::meeting_seats(&cfg.workflow);
+    if seats.is_empty() {
+        return Err(format!(
             "{COMMAND}: refusing to critique {}: {}",
             parsed.spec,
             rigger::wave::NO_CRITIC_CLAUSE
         )
-    })?;
+        .into());
+    }
     let scratch = project_scratch_root(&repo, &cfg);
     refuse_unless_one_root(&cwd, &repo, scratch.as_deref(), COMMAND)?;
     let scratch_root = scratch.unwrap_or_default();
     let root = review::spec_root(&cwd, &repo);
     let spec = review::normalize_spec_path(&root, &parsed.spec).ok_or_else(|| {
         format!(
-            "{COMMAND}: refusing to critique {}: it is outside the repository {} - move the \
-             spec into it",
+            "{COMMAND}: refusing to critique {}: {}",
             parsed.spec,
-            root.display()
+            outside_the_repository(&root)
         )
     })?;
     let (_, text) = load_criteria(Some(&spec))?;
@@ -215,60 +202,40 @@ pub(crate) fn cmd_critique(args: &[String]) -> Res {
     let stamp = clone_stamp(&loc);
     let of_the_critique = stamp.of_run(&review::critique_unit(&hash), &[]);
     let store = Namespaced::new(backend.as_ref(), &identity).stamped(Some(stamp.clone()));
-    let graph = open_graph(&loc, &identity, &selection, "critique")?;
+    open_graph(&loc, &identity, &selection, "critique")?;
     let critiques =
         critique_store(backend.as_ref(), &identity).stamped(Some(of_the_critique.clone()));
-    let ceiling = Ceiling {
-        spec: &spec,
-        hash: &hash,
-        critic: &critic,
-        project: &store,
-        root: &root,
-    };
 
-    let union = recorded_union(&critiques, &hash)?;
-    let attempts = review::next_critique_attempt(&critiques, &hash)?;
-    let critique = if !critic.settles(&union, attempts) {
-        // Every recorded pass is copied before any spawn can fail; then pass after pass, each
-        // judged and copied at once, until the re-read union and its re-read attempt count settle
-        // the critique.
-        copy_findings(&store, &graph, &union, &spec)?;
-        let host = CriticHost {
-            cfg: &cfg,
-            critic: &critic,
-            critiques: &critiques,
-            project: &store,
-            store: &loc,
-            handed_env: [selection.handed_env(), stamp.handed_env()].concat(),
-            stamp: of_the_critique,
-            identity: &identity,
-            scratch_root: &scratch_root,
-            root: &root,
-            spawn_host: super::spawn_host(&cfg.workflow.defaults, &root, &root)?,
-        };
-        let mut union = union;
-        loop {
-            host.critique(&spec, &text, &hash, &union)?;
-            union = recorded_union(&critiques, &hash)?;
-            copy_findings(&store, &graph, &union, &spec)?;
-            let attempts = review::next_critique_attempt(&critiques, &hash)?;
-            if critic.settles(&union, attempts) {
-                ceiling.say_unless_exhausted(&union, attempts)?;
-                break union;
-            }
-        }
-    } else if union.passes.is_empty() {
-        // At the ceiling with no pass, which is never exhausted: not answered, and its notice is
-        // the error.
-        return Err(ceiling.notice(&union, attempts)?.into());
-    } else {
-        remove_critique_scratch(&critiques, &scratch_root);
-        answered_from(&spec, &hash, &union);
-        ceiling.say_unless_exhausted(&union, attempts)?;
-        copy_findings(&store, &graph, &union, &spec)?;
-        union
+    let host = SeatHost {
+        cfg: &cfg,
+        seats: &seats,
+        spec: &spec,
+        text: &text,
+        hash: &hash,
+        critiques: &critiques,
+        project: &store,
+        store: &loc,
+        handed_env: [selection.handed_env(), stamp.handed_env()].concat(),
+        stamp: of_the_critique,
+        identity: &identity,
+        scratch_root: &scratch_root,
+        root: &root,
+        spawn_host: super::spawn_host(&cfg.workflow.defaults, &root, &root)?,
     };
-    answer(&critique);
+    let mut record = host.record()?;
+    let mut none_owed = true;
+    for seat in &seats {
+        if record.owes(seat, &seats, &hash) {
+            none_owed = false;
+            record = host.turn(seat, record)?;
+        }
+    }
+    if none_owed {
+        remove_critique_scratch(&critiques, &scratch_root);
+    }
+    let by_option = parsed.store.is_some() || parsed.conn.is_some();
+    let stands = record.stands(&seats, &hash);
+    println!("{}", standing(&spec, &hash, &stands, by_option));
     Ok(())
 }
 
@@ -277,192 +244,179 @@ fn head(spec: &str, hash: &str) -> String {
     format!("{COMMAND}: {spec} (hash {hash}): ")
 }
 
-/// The union of every recorded pass of `hash`'s critique, with no pass when none is recorded.
-fn recorded_union(
-    critiques: &dyn EventStore,
-    hash: &str,
-) -> Result<Critique, Box<dyn std::error::Error>> {
-    Ok(review::read_critique(critiques, hash)?.unwrap_or(Critique { passes: Vec::new() }))
-}
-
-/// Say on stderr that `spec`'s critique is answered from the store, over how many passes of
-/// `hash` it was recorded: `1 pass` or `<n> passes`.
-fn answered_from(spec: &str, hash: &str, critique: &Critique) {
-    let passes = match critique.passes.len() {
-        1 => "1 pass".to_string(),
-        n => format!("{n} passes"),
-    };
-    eprintln!(
-        "{}answered from the critique recorded over {passes}",
-        head(spec, hash)
-    );
-}
-
-/// What one call's CEILING NOTICE (spec 123, THE CEILING) is composed from.
-struct Ceiling<'a> {
-    spec: &'a str,
-    hash: &'a str,
-    /// The critic, whose ceiling and its source bound the critique.
-    critic: &'a Critic,
-    /// The project store, whose run stream holds the `DecisionMade` events resolving a finding.
-    project: &'a dyn EventStore,
-    /// The root every `governs` entry is made relative to ([`review::spec_root`]).
-    root: &'a Path,
-}
-
-impl Ceiling<'_> {
-    /// Say the CEILING NOTICE ([`Ceiling::notice`]) on stderr for `union`, settled after
-    /// `attempts` attempts, unless it is exhausted: a settled critique that is not exhausted
-    /// settled at its ceiling.
-    fn say_unless_exhausted(
-        &self,
-        union: &Critique,
-        attempts: u32,
-    ) -> Result<(), Box<dyn std::error::Error>> {
-        if !union.exhausted() {
-            eprintln!("{}", self.notice(union, attempts)?);
+/// Where the meeting on `spec`'s text of `hash` stands, as a call ends by saying it: the turns owed
+/// ([`turns_owed`]), else that the text is settled, or closed by its author over the seats that still
+/// owed a turn.
+fn standing(spec: &str, hash: &str, stands: &Meeting, by_option: bool) -> String {
+    let said = turns_owed(spec, hash, stands, by_option).unwrap_or_else(|| match stands {
+        Meeting::Closed { owed } => format!(
+            "closed by its author, while these seats still owed a turn: {}",
+            owed.join(", ")
+        ),
+        Meeting::Settled | Meeting::Owing { .. } => {
+            "settled, no seat has anything to add".to_string()
         }
-        Ok(())
-    }
-
-    /// The CEILING NOTICE for `union` after `attempts` attempts: not exhausted, the bound the
-    /// critic's ceiling came from, then the union's open BLOCKING findings
-    /// ([`open_blocking_ids`]), or that none is open and the critique is clean at the ceiling, or
-    /// that no pass is recorded.
-    fn notice(
-        &self,
-        union: &Critique,
-        attempts: u32,
-    ) -> Result<String, Box<dyn std::error::Error>> {
-        let bound = match self.critic.source {
-            RetriesSource::Stage => format!(
-                "the ceiling of stages.{}.max_retries",
-                self.critic.gate.as_deref().unwrap_or_default()
-            ),
-            RetriesSource::Defaults => "the ceiling of defaults.max_retries".to_string(),
-            RetriesSource::BuiltIn => format!("the built-in bound of {}", self.critic.ceiling),
-        };
-        let close = if union.passes.is_empty() {
-            "no pass recorded: raise the ceiling or edit the text".to_string()
-        } else {
-            let open = open_blocking_ids(self.project, union, self.spec, self.root)?;
-            if open.is_empty() {
-                "no open BLOCKING finding, the critique is clean at the ceiling".to_string()
-            } else {
-                format!(
-                    "open BLOCKING findings: {}: amend the spec or record a DecisionMade \
-                     resolving them",
-                    open.join(", ")
-                )
-            }
-        };
-        Ok(format!(
-            "{}not exhausted after {attempts} attempts, {bound}: {close}",
-            head(self.spec, self.hash)
-        ))
-    }
+    });
+    head(spec, hash) + &said
 }
 
-/// The open BLOCKING findings of `critique`, the critique of `spec` (repo-relative to `root`):
-/// its union's BLOCKING ids minus those a `DecisionMade` on the `project` run stream resolves
-/// ([`review::open_findings`]).
-pub(crate) fn open_blocking_ids(
-    project: &dyn EventStore,
-    critique: &Critique,
+/// What the author of `spec` is told while seats owe a turn on its text of `hash`, by `rigger critique`
+/// and by the refusal of a new run alike; `None` once the text is settled or closed. It names the seats
+/// that owe one, then those that had not spoken when a close was recorded too early to count, then how
+/// the author answers and holds the next round, and, once every seat has spoken, the command that closes
+/// the text. Before that no close counts: a seat the workflow no longer names is waited for too, until
+/// the next round starts a turn without it. Where the calling command's options chose the record,
+/// `by_option`, it ends by saying that the commands it gives need that record too: `rigger emit` takes no
+/// such option.
+pub(crate) fn turns_owed(
     spec: &str,
-    root: &Path,
-) -> Result<Vec<String>, Box<dyn std::error::Error>> {
-    let decisions = rigger::run::read_decisions(project, conductor::STREAM)?;
-    Ok(review::open_findings(critique, &decisions, spec, root))
-}
-
-/// Print the union of `critique`'s findings, in pass order, one `<id> | <summary>` line each,
-/// then the verdict the union derives as one JSON line.
-fn answer(critique: &Critique) {
-    for finding in critique.findings() {
-        println!("{} | {}", finding.id, finding.summary());
+    hash: &str,
+    stands: &Meeting,
+    by_option: bool,
+) -> Option<String> {
+    let Meeting::Owing {
+        seats,
+        all_spoke,
+        unheard_at_close,
+    } = stands
+    else {
+        return None;
+    };
+    let mut lines = vec![format!(
+        "these seats owe a turn on its text: {}",
+        seats.join(", ")
+    )];
+    if !unheard_at_close.is_empty() {
+        lines.push(format!(
+            "its text was closed before these seats had spoken on it, so that close does not count: {}",
+            unheard_at_close.join(", ")
+        ));
     }
-    println!("{}", serde_json::json!({ "verdict": critique.verdict() }));
+    lines.push(format!(
+        "answer them by a decision that governs the spec or by changing its text, then hold the next \
+         round: {COMMAND} {spec}"
+    ));
+    lines.push(if *all_spoke {
+        let close = review::close_decision(spec, hash).to_string();
+        let close = single_quoted(&close, r"'\''");
+        format!("or close the meeting on this text: rigger emit DecisionMade {close}")
+    } else {
+        "a close counts only once the next round has given every seat a turn on this text"
+            .to_string()
+    });
+    if by_option {
+        lines.push(format!(
+            "--eventstore or --conn chose the record read here: give {COMMAND} the same, and record \
+             a decision, since rigger emit takes neither, where {CONN_ENV} or the project's \
+             configuration selects that record"
+        ));
+    }
+    Some(lines.join("\n  "))
 }
 
-/// What a critique spawn is composed from.
-struct CriticHost<'a> {
+/// Why no meeting is held on a spec that is not under `root`.
+pub(crate) fn outside_the_repository(root: &Path) -> String {
+    format!(
+        "it is outside the repository {} - move the spec into it",
+        root.display()
+    )
+}
+
+/// What the turns of one call are started with.
+struct SeatHost<'a> {
     cfg: &'a config::Config,
-    /// The critic the workflow names ([`rigger::wave::critic_of`]): its persona is spawned.
-    critic: &'a Critic,
+    /// The seats of the meeting, in order.
+    seats: &'a [String],
+    /// The spec's path relative to `root`, its text and the text's hash.
+    spec: &'a str,
+    text: &'a str,
+    hash: &'a str,
     /// The critique's own store ([`critique_store`]).
     critiques: &'a dyn EventStore,
-    /// The project store, whose run stream holds the questions asked about the spec.
+    /// The project store, whose run stream holds the author's decisions and the questions asked.
     project: &'a dyn EventStore,
-    /// The store the critique is recorded in, whose progress store the critic's host records its
+    /// The store the critique is recorded in, whose progress store each session's host records its
     /// launch to ([`open_progress_backend`]).
     store: &'a StoreLocation,
-    /// What the critic is handed, so its bound `rigger mcp --spawn` server resolves the store the
+    /// What each session is handed, so its bound `rigger mcp --spawn` server resolves the store the
     /// critique is recorded to ([`StoreSelection::handed_env`]) and stamps what it records there
     /// with this clone and its orchestrator, and no run ([`Stamp::handed_env`]).
     handed_env: Vec<(String, String)>,
-    /// Whose the critic's launches are: the critique's, of this clone and its orchestrator.
+    /// Whose the launches are: the critique's, of this clone and its orchestrator.
     stamp: Stamp,
     identity: &'a str,
     /// The project scratch root; empty in a project with no git repository.
     scratch_root: &'a str,
-    /// The root the spec path is relative to: the critic's working directory.
+    /// The root the spec path is relative to: each session's working directory.
     root: &'a Path,
-    /// The host values every pass's spawn carries, resolved once from the workflow's defaults,
+    /// The host values every turn's spawn carries, resolved once from the workflow's defaults,
     /// the helper copies and the declared specs location at `root` when the critique starts
     /// ([`super::spawn_host`]).
     spawn_host: SpawnHost,
 }
 
-impl CriticHost<'_> {
-    /// Park and spawn the critic at the hash's next attempt through the headless host, on the
-    /// spec text with `union`'s findings recorded in the prompt
-    /// ([`rigger_domain::prompt_surface::CRITIQUE_RECORDED_FINDINGS`]) and the questions asked about
-    /// the spec with the answers that stand, as the project store holds them now
-    /// ([`questions::read_about`]), then judge that spawn by its own result the store holds for the
-    /// hash ([`review::read_spawned_critique`]) - never the session's own output nor another
-    /// attempt's - and reap what the spawn left under the scratch root ([`reap_spawn`]), pass or
-    /// not. A recorded result that is not a pass is an error saying why.
-    fn critique(&self, spec: &str, text: &str, hash: &str, union: &Critique) -> Res {
-        let persona = self.cfg.agents.get(&self.critic.persona).ok_or_else(|| {
+impl SeatHost<'_> {
+    /// The meeting's record as it stands now.
+    fn record(&self) -> Result<MeetingRecord, Box<dyn std::error::Error>> {
+        let (critiques, project) = (self.critiques, self.project);
+        Ok(MeetingRecord::read(
+            critiques, project, self.spec, self.root,
+        )?)
+    }
+
+    /// Hold the turn `seat` owes on the text through the headless host: its own persona and model, in a
+    /// session of its own that can neither build nor record, handed what is on the meeting's record,
+    /// `record` as it was just read, when the turn is requested ([`MeetingRecord::start_turn`]). One that
+    /// owes none by then is not started. Then print the words the record holds for
+    /// that spawn, never the session's own output, and return the record read for them. A session that
+    /// ended in an error or with no words is an error saying why. Either way what the spawn left under
+    /// the scratch root is reaped ([`reap_spawn`]).
+    fn turn(
+        &self,
+        seat: &str,
+        record: MeetingRecord,
+    ) -> Result<MeetingRecord, Box<dyn std::error::Error>> {
+        let persona = self.cfg.agents.get(seat).ok_or_else(|| {
             format!(
-                "{COMMAND}: the critic {:?} the workflow names has no definition under \
-                 .rigger/agents",
-                self.critic.persona
+                "{COMMAND}: {seat:?}, a seat the workflow names, has no definition under \
+                 .rigger/agents"
             )
         })?;
-        // The critic reads and looks things up; it can neither build nor record: its tools are
+        // A seat reads and looks things up; it can neither build nor record: its tools are
         // replaced, and every tool that builds, records or edits is denied whatever the
         // checkout's own settings allow.
-        let critic = config::AgentDef {
+        let agent = config::AgentDef {
             tools: review::CRITIC_TOOLS.map(String::from).to_vec(),
             ..persona.clone()
         };
-        let asked = questions::read_about(self.project, spec, self.root)?;
-        let attempt = review::next_critique_attempt(self.critiques, hash)?;
-        let unit = review::critique_unit(hash);
-        let prompt = review::spec_critique_prompt(spec, text, union.findings(), &asked);
-        let opts = SpawnOpts {
-            id: review::critique_spawn_id(hash, attempt),
+        let unit = review::critique_unit(self.hash);
+        let opts_at = |attempt| SpawnOpts {
+            id: review::turn_spawn_id(self.hash, seat, attempt),
             unit: unit.clone(),
             stage: CRITIQUE_STAGE.to_string(),
             attempt,
-            system_prompt: rigger::instructions::compose(&critic.prompt, &self.cfg.instructions),
+            system_prompt: rigger::instructions::compose(&agent.prompt, &self.cfg.instructions),
             dir: self.root.to_string_lossy().into_owned(),
-            run_id: unit,
-            title: spec.to_string(),
+            run_id: unit.clone(),
+            title: self.spec.to_string(),
+            reviews: self.seats.to_vec(),
             settings_json: serde_json::json!({
                 "permissions": { "deny": review::CRITIC_DENIED_TOOLS }
             })
             .to_string(),
             ..SpawnOpts::new(self.spawn_host.clone())
         };
-        spawn_store::park_in_run(
-            self.critiques,
-            &conductor::spawn_request(&critic, &prompt, &opts),
-            &opts.run_id,
-            self.scratch_root,
-        )?;
+        let request = |attempt, prompt: &str| {
+            let request = conductor::spawn_request(&agent, prompt, &opts_at(attempt));
+            spawn_store::park_in_run(self.critiques, &request, &unit, self.scratch_root)?;
+            Ok(())
+        };
+        let read = || self.record();
+        let (record, started) = record.start_turn(seat, self.seats, self.text, read, request)?;
+        let Some((attempt, prompt)) = started else {
+            return Ok(record);
+        };
+        let opts = opts_at(attempt);
         let progress_backend = open_progress_backend(self.store)?;
         let progress =
             Namespaced::new(&progress_backend, self.identity).stamped(Some(self.stamp.clone()));
@@ -478,20 +432,20 @@ impl CriticHost<'_> {
             hold_sink: None,
             containment: session_containment(),
         };
-        eprintln!(
-            "{}critiquing with {} at attempt {attempt}",
-            head(spec, hash),
-            self.critic.persona
-        );
-        let spawned = host.spawn(&critic, &prompt, &opts, &|_, _| Ok(()));
-        let judged = review::read_spawned_critique(self.critiques, hash, attempt);
+        let head = head(self.spec, self.hash);
+        eprintln!("{head}asking {seat} at attempt {attempt}");
+        let spawned = host.spawn(&agent, &prompt, &opts, &|_, _| Ok(()));
+        let record = self.record();
         reap_spawn(self.scratch_root, &opts.run_id, &opts.id);
-        judged?.map(|_| ()).map_err(|why| {
+        let record = record?;
+        let words = record.spoken(&opts.id).map_err(|why| {
             let why = why
                 .or_else(|| spawned.err().map(|e| e.to_string()))
-                .unwrap_or_else(|| "the critic's session recorded no result".to_string());
-            format!("{}no critique was recorded - {why}", head(spec, hash)).into()
-        })
+                .unwrap_or_else(|| "its session recorded no result".to_string());
+            format!("{head}no turn of {seat} was recorded - {why}")
+        })?;
+        println!("{seat}: {}", words.trim());
+        Ok(record)
     }
 }
 
@@ -524,10 +478,10 @@ fn reap_spawn(scratch_root: &str, run_id: &str, spawn_id: &str) {
 }
 
 /// Remove the liveness, transcript and spawn-scratch directories of every critique run
-/// (`critique-<hash>`, any hash) under the scratch root that no live critic holds
-/// ([`LiveCritiques`], read on the critique stream `critiques`), on a call answered from the
-/// store, so whatever an ended or crashed critique left goes with it; the log holds the output. A
-/// spawning call never runs it: it reaps only the spawns it judged ([`reap_spawn`]). A loop run's
+/// (`critique-<hash>`, any hash) under the scratch root that no live seat holds
+/// ([`LiveCritiques`], read on the critique stream `critiques`), on a call that finds no
+/// seat owing a turn, so whatever an ended or crashed critique left goes with it; the log holds the words. A call that
+/// finds one never runs it: it reaps only the spawns it started ([`reap_spawn`]). A loop run's
 /// directories are never touched. Each goes through the same entry-by-entry removal as a done
 /// run's teardown ([`remove_agent_area_entries`]). Best-effort: a directory that cannot be read or
 /// removed stays for the next call.
@@ -539,41 +493,4 @@ fn remove_critique_scratch(critiques: &dyn EventStore, scratch_root: &str) {
     remove_agent_area_entries(Path::new(scratch_root), |name| {
         review::is_critique_run(name) && !live.spares(name)
     });
-}
-
-/// Append one `ReviewFinding` to the project run stream for each finding of `critique`'s union that
-/// the stream does not already hold by id, folding them into the graph as they land, so `rigger
-/// peers <spec>` shows them. Each copy passes the one emit guard first.
-fn copy_findings(
-    store: &dyn EventStore,
-    graph: &dyn contextgraph::RecordFold,
-    critique: &Critique,
-    spec: &str,
-) -> Res {
-    let held: HashSet<String> = store
-        .read_stream_typed(
-            conductor::STREAM,
-            0,
-            TypeSelection::Only(&[contextgraph::TYPE_REVIEW_FINDING]),
-        )?
-        .iter()
-        .filter_map(|event| event.decode::<serde_json::Value>())
-        .filter_map(|finding| finding["id"].as_str().map(str::to_string))
-        .collect();
-    let mut copies = Vec::new();
-    for finding in critique.findings().filter(|f| !held.contains(&f.id)) {
-        let data = serde_json::to_vec(&review::finding_copy(finding, spec))?;
-        let copy = Event::new(contextgraph::TYPE_REVIEW_FINDING, data);
-        contextgraph::check_emit(store, conductor::STREAM, &copy)?;
-        copies.push(copy);
-    }
-    if copies.is_empty() {
-        return Ok(());
-    }
-    rigger::ingest::folding_into(store, Some(graph), &stderr_line).append(
-        conductor::STREAM,
-        ExpectedRevision::Any,
-        &copies,
-    )?;
-    Ok(())
 }

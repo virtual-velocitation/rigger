@@ -125,10 +125,9 @@ fn locations<'a>(
 /// the store's, not the payload's. The error names the offending field and the shape expected;
 /// a type whose payload the fold does not read passes unchecked. Two callers read it: the emit
 /// guard, which every emit surface reaches it through - `rigger emit` and the `rigger_emit` tool,
-/// the conductor's in-process agent emit, and the critique before it appends its copies of the
-/// findings; and a fold pass, for the cause it passes a rejected payload over with
-/// ([`sqlite::rejection`]). It compiles in the store lane, as the emit guard and the fold
-/// ([`sqlite`]) do.
+/// and the conductor's in-process agent emit; and a fold pass, for the cause it passes a rejected
+/// payload over with ([`sqlite::rejection`]). It compiles in the store lane, as the emit guard and
+/// the fold ([`sqlite`]) do.
 #[cfg(any(feature = "store", not(feature = "core")))]
 pub fn check_fold_payload(type_: &str, data: &[u8]) -> Result<(), String> {
     // The fold parses with `serde_json::from_slice`, which also refuses bytes trailing the value,
@@ -168,9 +167,8 @@ pub fn check_fold_payload(type_: &str, data: &[u8]) -> Result<(), String> {
 }
 
 /// THE EMIT GUARD: what every emit surface runs on an event, built with its stamps, before
-/// appending it to `stream` - `rigger emit` and the `rigger_emit` tool, the conductor's
-/// in-process emit callback, and the findings
-/// `rigger critique` copies - so no surface lands what another refuses. It refuses a payload that is
+/// appending it to `stream` - `rigger emit` and the `rigger_emit` tool, and the conductor's
+/// in-process emit callback - so no surface lands what another refuses. It refuses a payload that is
 /// no JSON object, whose id no by-id read would find though the fold reads an array by position,
 /// then one the fold cannot apply ([`check_fold_payload`]), which would sit in the log passed over by every
 /// fold, then a lesson or finding naming no location ([`refuse_a_record_naming_no_location`]),

@@ -160,7 +160,8 @@ from the implement-stage prompt**.
   rigger's own word on the answer that stands or that none does, ahead of anything its asker wrote,
   and the agent is told to work and judge by an answer that stands. The list is read as the agent
   launches, so a question asked or answered while the run was held is in it, and none is left out
-  for length. The critic `rigger critique` starts before a run is told the same.
+  for length. Each seat `rigger critique` starts before a run is handed the
+  same questions and answers, in the order of the meeting's record.
 - **The guaranteed layer is unchanged.** `write_design_intent` already renders exactly the bound
   governing intent, deterministically ordered; it stays. This is the measured, immediate-ROI step.
 

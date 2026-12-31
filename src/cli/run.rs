@@ -1263,9 +1263,9 @@ fn run_cli(
     refuse_outside_a_project(&project, command)?;
     // Refuse before starting if a gating persona would stall the integration gate (spec 18,
     // unit 2); `load_run_config` reuses unit 1's lint at this run's config-load seam. This is
-    // the main checkout's configuration: it resolves the scratch root and gives the start's
-    // critic, and in a repository the run drives the one its item's tree holds, loaded after
-    // the anchor.
+    // the main checkout's configuration: it resolves the scratch root and gives the seats of the
+    // spec's meeting, and in a repository the run drives the one its item's tree holds, loaded
+    // after the anchor.
     let desk = load_run_config(&project.to_string_lossy())?;
     // THE SESSION HOST RUNS THE HOOKS: the exec-form hooks are written with the hook `args`
     // field, which the host added at the minimum version, so the run refuses a host below it
@@ -1412,8 +1412,8 @@ fn run_cli(
     };
     // THE CONFIGURATION (spec 167): in a repository the run drives the configuration its item's
     // tree holds, loaded here once the anchor has made or reused that tree, and every reader
-    // below takes it as `cfg`; `desk` keeps the scratch root above, the start's critic and,
-    // beside `cfg`, the stages the run-start sweeps spare. A tree whose configuration does not
+    // below takes it as `cfg`; `desk` keeps the scratch root above, the seats of the spec's
+    // meeting and, beside `cfg`, the stages the run-start sweeps spare. A tree whose configuration does not
     // load refuses here, before any instance is registered, the run store opened or anything
     // swept, and leaves the item and its tree for the commit that ends the refusal. With no
     // repository there is no tree, and `cfg` is the project's own load.
@@ -1511,6 +1511,7 @@ fn run_cli(
             drives: &cfg.workflow,
             helpers: &spawn_host.helpers,
             text: &text,
+            by_option: parsed.store.is_some() || parsed.conn.is_some(),
         },
     )?;
     // From here every append, the conductor's, the host's and its sessions', is of that run: of the
@@ -1889,9 +1890,9 @@ fn ended_held(command: &str, run: &str, hold: Option<&ledger::Hold>, ended: &str
 /// Begin (or adopt) and definition-PIN the run `rigger run` drives (spec 13, unit 1).
 /// First, a run that is not `--fresh` reads its hold and names a standing one on stderr
 /// ([`held_line`], this driver's own beat being the latest), failing on a hold it cannot read.
-/// Then, before anything is appended, a command that would begin a new run on a spec whose
-/// critique is not clean is refused (spec 112, [`RunStartCritique::refuse_unless_clean`]; the
-/// caller hands `critique`, naming its own command).
+/// Then, before anything is appended, a command that would begin a new run on a spec whose text is
+/// neither settled nor closed by its author is refused (spec 229,
+/// [`RunStartCritique::refuse_unless_settled`]; the caller hands `critique`, naming its own command).
 /// When `--fresh` is set it appends a new pinned `RunStarted` for `criteria` so the run starts
 /// a clean slice even if the latest run already matches (which `ensure_started` would adopt),
 /// printing the new run id, and refuses where another clone's live run builds the item
@@ -1938,7 +1939,7 @@ fn fresh_run_if_requested(
             ));
         }
     }
-    critique.refuse_unless_clean(store, parsed.spec.as_deref(), criteria, parsed.fresh)?;
+    critique.refuse_unless_settled(store, parsed.spec.as_deref(), criteria, parsed.fresh)?;
     let hash = definition_hash(&critique.project.to_string_lossy(), critique.helpers)?;
     let definition = runscope::Definition {
         hash: &hash,
@@ -2060,9 +2061,9 @@ fn refuse_unless_adopting(
     .into())
 }
 
-/// What the spec-critique refusal ([`RunStartCritique::refuse_unless_clean`]) reads beside the
-/// run a command is about to begin or adopt (spec 112, A NEW RUN IS REFUSED UNTIL ITS CRITIQUE IS
-/// CLEAN): every input but the spec, its criteria and `--fresh`, which the run entry holds. It
+/// What the spec-critique refusal ([`RunStartCritique::refuse_unless_settled`]) reads beside the
+/// run a command is about to begin or adopt (spec 229): every input but the spec, its criteria and
+/// `--fresh`, which the run entry holds. It
 /// carries too what the definition a run pins is hashed from, `project` and `helpers`, and the
 /// workflow in it, `drives`.
 struct RunStartCritique<'a> {
@@ -2073,9 +2074,8 @@ struct RunStartCritique<'a> {
     backend: &'a dyn EventStore,
     /// The project identity that store is namespaced by.
     identity: &'a str,
-    /// The main checkout's workflow, whose critic ([`rigger::wave::critic_of`]) decides whether
-    /// the refusal applies and holds the ceiling the critique's attempt count is held to, as
-    /// `rigger critique` reads them.
+    /// The main checkout's workflow, whose seats ([`rigger::wave::meeting_seats`]) the meeting is
+    /// read with, as `rigger critique` reads them; with none the refusal does not apply.
     workflow: &'a config::Workflow,
     /// The root the spec path and every `governs` entry are made relative to
     /// ([`review::spec_root`]).
@@ -2089,22 +2089,24 @@ struct RunStartCritique<'a> {
     /// The fan-out helpers the caller's spawn host resolved, so the definition a minted run pins
     /// folds the same helper copies its spawns carry ([`definition_hash`]).
     helpers: &'a [conductor::HelperCopy],
-    /// The exact spec text `load_criteria` read for this command: the critique is keyed on its
-    /// hash.
+    /// The exact spec text `load_criteria` read for this command: the meeting on it is keyed on
+    /// its hash.
     text: &'a str,
+    /// Whether the command's `--eventstore` or `--conn` chose the backend, which a refusal then says
+    /// ([`turns_owed`]).
+    by_option: bool,
 }
 
 impl RunStartCritique<'_> {
-    /// Refuse a command that would begin a new run on `spec` unless the critique of its text is
-    /// clean - the one decision every CLI run start makes before it appends anything. A command
+    /// Refuse a command that would begin a new run on `spec` unless its text is settled or closed by
+    /// its author - the one decision every CLI run start makes before it appends anything. A command
     /// with no spec, and one that adopts the latest run of `store`'s clone
     /// ([`runscope::adopted_run`] over that run's [`runscope::MINT_DECISION_TYPES`] events,
     /// `criteria` and `fresh`, as a command naming its spec), proceeds. Under a workflow naming no
     /// critic a new run proceeds after one line on stderr saying so. Otherwise a spec outside the
-    /// repository is refused as not critiqued, and one inside it proceeds only while its critique
-    /// is clean ([`Self::refusal`]); else the new run is refused in the shape that names, with the
-    /// text [`new_run_refusal`] renders. It writes nothing.
-    fn refuse_unless_clean(
+    /// repository is refused, since no meeting is held on one, and one inside it proceeds only once
+    /// no turn is owed on its text ([`Self::refusal`]). It writes nothing.
+    fn refuse_unless_settled(
         &self,
         store: &dyn EventStore,
         spec: Option<&str>,
@@ -2121,103 +2123,41 @@ impl RunStartCritique<'_> {
         }
         let path = review::normalize_spec_path(self.root, spec);
         let named = review::spec_name(self.root, spec);
-        let Some(critic) = rigger::wave::critic_of(self.workflow) else {
+        let seats = rigger::wave::meeting_seats(self.workflow);
+        if seats.is_empty() {
             rigger::whole_line::say(format_args!(
                 "{}: no spec critique for {named}: {}",
                 self.command,
                 rigger::wave::NO_CRITIC_CLAUSE
             ));
             return Ok(());
-        };
-        let refusal = match &path {
-            Some(path) => self.refusal(store, path, &critic)?,
-            None => Some(NewRunRefusal::Outside),
-        };
-        match refusal {
-            None => Ok(()),
-            Some(refusal) => Err(new_run_refusal(self.command, &named, refusal).into()),
         }
+        let refusal = match &path {
+            Some(path) => self.refusal(store, path, &seats)?,
+            None => Some(outside_the_repository(self.root)),
+        };
+        refusal.map_or(Ok(()), |why| {
+            let command = self.command;
+            Err(format!("{command}: refusing to begin a new run on {named}: {why}").into())
+        })
     }
 
-    /// Why the critique of this text refuses a new run, `spec` being its repo-relative path and
-    /// `critic` the workflow's, whose ceiling the attempt count is held to (spec 123, CLEAN MEANS
-    /// EXHAUSTED); `None` when it is CLEAN. The critique and its attempt count
-    /// ([`review::next_critique_attempt`]) are read through the critique's own store, the
-    /// resolutions from the project run stream's `DecisionMade` events ([`open_blocking_ids`]).
-    /// The critique is settled when it is exhausted or its attempt count has reached the ceiling
-    /// ([`rigger::wave::Critic::settles`]). An open BLOCKING
-    /// id refuses on the ids, settled or not; with none open a settled critique is CLEAN, and an
-    /// unsettled one, or a text with no pass, is not critiqued to exhaustion.
+    /// Why the meeting of `seats` on this text refuses a new run, `spec` being its repo-relative
+    /// path: what its author is told while a seat owes a turn on it ([`turns_owed`]); `None` once the
+    /// text is settled or closed. The turns are read through the critique's own store, what the author
+    /// said from the `project` run stream.
     fn refusal(
         &self,
         project: &dyn EventStore,
         spec: &str,
-        critic: &rigger::wave::Critic,
-    ) -> Result<Option<NewRunRefusal>, Box<dyn std::error::Error>> {
+        seats: &[String],
+    ) -> Result<Option<String>, Box<dyn std::error::Error>> {
         let critiques = critique_store(self.backend, self.identity);
+        let record = review::MeetingRecord::read(&critiques, project, spec, self.root)?;
         let hash = review::critique_hash(self.text);
-        let Some(critique) = review::read_critique(&critiques, &hash)? else {
-            return Ok(Some(NewRunRefusal::Unexhausted));
-        };
-        let ids = open_blocking_ids(project, &critique, spec, self.root)?;
-        let settled = critic.settles(&critique, review::next_critique_attempt(&critiques, &hash)?);
-        Ok(match (ids.is_empty(), settled) {
-            (false, settled) => Some(NewRunRefusal::Open { ids, settled }),
-            (true, true) => None,
-            (true, false) => Some(NewRunRefusal::Unexhausted),
-        })
+        let stands = record.stands(seats, &hash);
+        Ok(turns_owed(spec, &hash, &stands, self.by_option))
     }
-}
-
-/// Why a new run is refused (spec 123, CLEAN MEANS EXHAUSTED): each shape [`new_run_refusal`]
-/// renders.
-enum NewRunRefusal {
-    /// The spec is outside the repository, so its text cannot be critiqued.
-    Outside,
-    /// The critique holds these open BLOCKING finding ids; `settled` when it is exhausted or at
-    /// its ceiling, the only state in which their resolution is offered.
-    Open { ids: Vec<String>, settled: bool },
-    /// The critique holds no open BLOCKING id but has no pass, or is neither exhausted nor at its
-    /// ceiling.
-    Unexhausted,
-}
-
-/// The refusal of a new run on `spec` by `command` in the shape `refusal` (spec 112, Notes; spec
-/// 123, CLEAN MEANS EXHAUSTED): why, then the command that critiques the spec, then - for a spec
-/// outside the repository, or for open ids of a critique exhausted or at its ceiling - the
-/// command recording a resolution, the labels padded to one column.
-fn new_run_refusal(command: &str, spec: &str, refusal: NewRunRefusal) -> String {
-    let (why, resolution) = match refusal {
-        NewRunRefusal::Outside => (
-            "not critiqued".to_string(),
-            Some((
-                "or, once critiqued, record a resolution:",
-                "[<ids>]".to_string(),
-            )),
-        ),
-        NewRunRefusal::Open { ids, settled } => (
-            format!("open BLOCKING findings: {}", ids.join(", ")),
-            settled.then(|| {
-                (
-                    "or record a resolution:",
-                    serde_json::json!(ids).to_string(),
-                )
-            }),
-        ),
-        NewRunRefusal::Unexhausted => ("not critiqued to exhaustion".to_string(), None),
-    };
-    let mut refused = format!(
-        "{command}: refusing to begin a new run on {spec}: {why}\n  {:<33} rigger critique {spec}",
-        "amend the spec and critique it:"
-    );
-    if let Some((route, resolves)) = resolution {
-        let governs = serde_json::json!([spec]);
-        refused.push_str(&format!(
-            "\n  {route:<33} rigger emit DecisionMade '{{\"id\":\"...\",\"governs\":{governs},\
-             \"resolves\":{resolves},\"summary\":\"...\"}}'"
-        ));
-    }
-    refused
 }
 
 /// Extract the spec's acceptance criteria, enforcing the loop-ready gate (§8): a

@@ -247,8 +247,8 @@ const SENT_FROM_NOWHERE: &str =
     "say: nothing is sent from here: `rigger say` sends an orchestrator's message from its terminal, and \
      an agent's from the session a run started for it";
 
-/// Why no message is sent for an agent whose run is not on the record, or that is of none, as a spec's
-/// critic is.
+/// Why no message is sent for an agent whose run is not on the record, or that is of none, as a seat
+/// of a spec's meeting is.
 const OF_NO_RUN: &str =
     "say: an agent's message says which run it is from, and this session's is not on the project's \
      record, so nothing was sent";

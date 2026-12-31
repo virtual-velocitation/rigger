@@ -1,49 +1,42 @@
-//! Spec 112, criterion 2 (A NEW RUN NEEDS A CLEAN CRITIQUE), and spec 123, criterion 3 (A NEW RUN
-//! NEEDS AN EXHAUSTED CRITIQUE) - periphery: the run entries driven as the compiled binary. Given
-//! a project whose workflow names a critic, when a command would begin a new run on a spec, then
-//! it proceeds only when the critique of the spec's text - the union of every pass recorded for
-//! the text - is CLEAN: it has a pass, it is exhausted or its attempt count is at the critic's
-//! ceiling, and it holds no BLOCKING finding a `DecisionMade` recorded after that finding's pass
-//! leaves open. Otherwise it refuses on stderr and appends nothing: on the open BLOCKING ids,
-//! offering their resolution only once the critique is exhausted or at its ceiling; else as not
-//! critiqued to exhaustion, offering the critique alone; and a spec outside the repository as not
-//! critiqued. A critique with a pass whose attempt count cannot be read, a spawn request on its
-//! stream being unreadable, fails the command on the line `rigger critique` fails on, appending
-//! nothing. A run that adopts the spec's existing run proceeds whatever the critique; and under
-//! a workflow naming no critic a new run proceeds with one line saying so. Beside spec 105's
-//! hold, a run reads the hold ahead of the refusal: a held run names its hold first, a run adopting
-//! it waits on the hold, one that would begin a new run on the spec is then refused, and a hold no
-//! fold applies to fails the run ahead of any refusal. `--fresh` decides its refusal first, since
-//! its mint ends the hold, and then fails on an unreadable hold ahead of its mint.
+//! A NEW RUN BEGINS ONLY ON A TEXT ITS SEATS HAVE SETTLED OR ITS AUTHOR HAS CLOSED (spec 229) -
+//! periphery: the run entries driven as the compiled binary. Given a project whose workflow names a
+//! critic, when a command would begin a new run on a spec, then it proceeds only when the meeting on
+//! the spec's text is settled, or closed by its author once every seat had spoken on it. Otherwise it
+//! refuses on stderr and appends nothing, naming the seats that owe a turn and `rigger critique
+//! <spec>`; once every seat has spoken it gives the command that closes the text too, which run as
+//! printed lets the run begin; and where a close was recorded too early it says so, naming the seats
+//! that had not spoken. A spec outside the repository is refused, since no meeting is held on it. A
+//! run that adopts the spec's existing run proceeds whatever its meeting; and under a workflow naming
+//! no critic a new run proceeds with one line saying so. Beside spec 105's hold, a run reads the
+//! hold ahead of the refusal: a held run names its hold first, a run adopting it waits on the hold,
+//! one that would begin a new run on the spec is then refused, and a hold no fold applies to fails
+//! the run ahead of any refusal. `--fresh` decides its refusal first, since its mint ends the hold,
+//! and then fails on an unreadable hold ahead of its mint.
 //!
 //! Every workflow here stops at the grounder ([`stopping_at_the_grounder`]), so a run that gets
 //! past its run start stops there, before it drives an agent; the hold tests alone keep the `nop`
 //! grounder, which a run selects before it reads its hold, and drive a fake host instead.
 //!
-//! NOT OWNED HERE: the critique verb and its record (criterion 1), and the plan-critique stop on
-//! a spec defect (criterion 5).
+//! NOT OWNED HERE: the critique verb and its record, and the plan-critique stop on a spec defect.
 
 use crate::common;
 
 use std::path::Path;
 use std::time::{Duration, Instant};
 
-use common::cli::Refusal::{self, BelowCeiling, Outside, Settled, Unexhausted};
 use common::cli::{
-    assert_stopped_at_the_grounder, clone_at, critique_finding_id, emit, emit_unit_proposed,
-    failure_line, printed_decision, read_run_events, record_clean_critique, record_critique,
-    refusal_line, refused_new_run, resolve, run_on_arms_beside_with, run_payloads, run_rigger,
-    run_rigger_envs, seed_a_hold_no_fold_applies, seed_critique, seed_critique_request,
-    seed_critique_spawn, seed_on_the_run, seed_run_events, stopping_at_the_grounder,
-    temp_repoless_project, this_host, widget_unit, write_scaffold, write_spec_project,
-    CRITIQUE_ROUTE, RESOLUTION_ROUTE, UNREADABLE_CRITIQUE_REQUEST,
+    assert_stopped_at_the_grounder, clone_at, close_as_printed, emit_decision, emit_unit_proposed,
+    hold_round, read_run_events, refused_new_run, resolve, run_on_arms_beside_with, run_payloads,
+    run_rigger, run_rigger_envs, seed_a_hold_no_fold_applies, seed_critique, seed_on_the_run,
+    seed_run_events, seed_turn, settle_spec, stopping_at_the_grounder, temp_repoless_project,
+    this_host, widget_unit, write_scaffold, write_spec_project, SeatTurn, Standing,
 };
 use common::fixtures::{
     git_ok, git_out, hold_naming, run_held_event, stamped, stand_in_launches,
-    temp_git_project_with_commit, ADVISORY, CLEAN_CRITIQUE, NO_VERDICT, RECORD_EACH_LAUNCH,
+    temp_git_project_with_commit, NOTHING, RECORD_EACH_LAUNCH, REMARK,
 };
 use common::git::commit_definitions;
-use common::repo::{critique_stub_spawns, stub_path, write_critique_stub_then};
+use common::repo::{stub_path, write_critique_stub};
 use rigger::eventstore::Event;
 use rigger::ledger::TYPE_UNIT_STARTED;
 use rigger::review::{critique_hash, critique_unit};
@@ -53,11 +46,18 @@ use rigger::wave::NO_CRITIC_CLAUSE;
 use serde_json::json;
 
 /// A plan, its plan-critique gate naming `skeptic` as its adversary (the critic), and the
-/// fan-out implement template the gate releases.
+/// fan-out implement template the gate releases, whose agent is the planner's persona: a meeting of
+/// the two [`SEATS`].
 const SKEPTIC_WORKFLOW: &str = "defaults:\n  grounder: nop\nstages:\n  plan:\n    agent: \
      planner\n    produces: dag\n  plan-critique:\n    needs: [plan]\n    adversary: skeptic\n    \
      adjudicator: arbiter\n  implement:\n    needs: [plan-critique]\n    agent: planner\n    \
      strategy: fan-out\n    on_pass: none\n";
+
+/// The seats of [`SKEPTIC_WORKFLOW`]'s meeting, in order.
+const SEATS: [&str; 2] = ["skeptic", "planner"];
+
+/// Every persona a workflow here seats.
+const EVERY_SEAT: [&str; 3] = ["skeptic", "planner", "doubter"];
 
 /// [`SKEPTIC_WORKFLOW`] with the gate's adversary dropped and no adversary step in
 /// `defaults.review`: no critic.
@@ -81,25 +81,21 @@ const SPEC: &str = "# 7 - A gadget spec\n\n## Design\n\nThe gadget spins.\n\n## 
 const SPEC_DROPPED: &str = "# 7 - A gadget spec\n\n## Design\n\nThe gadget spins.\n\n## Done \
      when\n\n- [ ] a test proves the gadget spins\n- [ ] a test proves the gadget stops\n";
 
-/// The critic's answer: findings 1 and 3 BLOCKING, finding 2 NON-BLOCKING, a reject.
-const REJECT: &str = "Read it.\n\
-     S | BLOCKING | criterion 1 | spins is unbounded | bound it in Design\n\
-     S | NON-BLOCKING | Design | spins names no surface | name it\n\
-     S | BLOCKING | criterion 3 | rests is undecided when empty | decide it in Design\n\
-     {\"verdict\":\"reject\"}";
+/// How the meeting stands on `spec` before anyone has spoken on its text.
+fn nothing_said(spec: &str) -> Standing {
+    Standing::owing(spec, &SEATS)
+}
 
-/// The critic's answer: finding 1 NON-BLOCKING, finding 2 BLOCKING, an approve.
-const APPROVE_BESIDE_BLOCKING: &str = "Read it.\n\
-     S | NON-BLOCKING | Design | spins names no surface | name it\n\
-     S | BLOCKING | criterion 2 | stops names no bound | bound it in Design\n\
-     {\"verdict\":\"approve\"}";
-
-/// The ids of the two BLOCKING findings [`REJECT`] records as the first critique of [`SPEC`].
-fn reject_ids() -> [String; 2] {
-    [
-        critique_finding_id(SPEC, 0, 1),
-        critique_finding_id(SPEC, 0, 3),
-    ]
+/// The turn of `seat` at `attempt` on [`SPEC`] at [`SPEC_REL`], in a meeting of [`SEATS`], whose text
+/// has the hash `hash`.
+fn turn_of<'a>(hash: &'a str, seat: &'a str, attempt: u32) -> SeatTurn<'a> {
+    SeatTurn {
+        spec: SPEC_REL,
+        hash,
+        seats: &SEATS,
+        seat,
+        attempt,
+    }
 }
 
 /// The personas every workflow here names: a planner, the `skeptic` critic and the `arbiter`.
@@ -193,18 +189,20 @@ fn assert_unrefused((command, named): (&str, &str), err: &str, no_critic: usize)
     );
 }
 
-/// `command` refused a new run on `spec` in the shape `refusal`: stderr ends with the refusal,
-/// stdout carries no line of it, and the run stream still holds `runs_before` runs.
+/// `command` refused a new run on the spec it names `named`, its meeting standing as `stands`: stderr
+/// ends with the refusal, stdout carries no line of it, and the run stream still holds `runs_before`
+/// runs.
 fn assert_refused(
     root: &Path,
     (out, err, ok): (String, String, bool),
-    (command, spec, refusal): (&str, &str, Refusal),
+    (command, named, stands): (&str, &str, &Standing),
     runs_before: usize,
 ) {
     assert!(!ok, "{command} refuses the new run; stdout:\n{out}");
-    assert!(
-        err.ends_with(&refused_new_run(command, spec, refusal)),
-        "{command} ends stderr with the refusal; stderr:\n{err}"
+    assert_eq!(
+        &refused_new_run(&err, (command, named), &EVERY_SEAT),
+        stands,
+        "{command} says how the meeting stands; stderr:\n{err}"
     );
     assert!(
         !out.contains("refusing"),
@@ -218,26 +216,26 @@ fn assert_refused(
 }
 
 /// Each of the [`RUN_ENTRIES`] plus `extra`, in `root` with `path` as its `PATH`, refused a new
-/// run on [`SPEC_REL`] in the shape `refusal` ([`assert_refused`]), the run stream still holding
+/// run on [`SPEC_REL`], its meeting standing as `stands` ([`assert_refused`]), the run stream still holding
 /// `runs_before` runs.
 fn assert_each_run_entry_refuses(
     root: &Path,
     path: &str,
     extra: &[&str],
-    refusal: Refusal,
+    stands: &Standing,
     runs_before: usize,
 ) {
-    assert_each_run_entry_refuses_on(root, (path, SPEC_REL), extra, refusal, runs_before);
+    assert_each_run_entry_refuses_on(root, (path, SPEC_REL), extra, stands, runs_before);
 }
 
 /// Each of the [`RUN_ENTRIES`] given `spec` in place of [`SPEC_REL`], plus `extra`, in `root` with
-/// `path` as its `PATH`, refused a new run on `spec` in the shape `refusal` ([`assert_refused`]),
+/// `path` as its `PATH`, refused a new run on `spec`, its meeting standing as `stands` ([`assert_refused`]),
 /// the run stream still holding `runs_before` runs.
 fn assert_each_run_entry_refuses_on(
     root: &Path,
     (path, spec): (&str, &str),
     extra: &[&str],
-    refusal: Refusal,
+    stands: &Standing,
     runs_before: usize,
 ) {
     for (args, command) in RUN_ENTRIES {
@@ -248,7 +246,7 @@ fn assert_each_run_entry_refuses_on(
         assert_refused(
             root,
             run_entry(root, path, &args, extra),
-            (command, spec, refusal),
+            (command, spec, stands),
             runs_before,
         );
     }
@@ -263,53 +261,74 @@ fn seed_the_specs_run(root: &Path) {
     seed_run_events(root, &[("RunStarted", started.as_str())]);
 }
 
+/// THE LAUNCH CHECK (spec 229): given a spec under a workflow of two seats, when its meeting's
+/// record grows step by step, then a new run on its text is refused while a seat owes a turn, naming
+/// the seats that owe one and the command that asks them; the refusal gives the command that closes
+/// the text exactly once every seat has spoken; a pass a critic recorded before there were turns is
+/// no seat's; a close recorded before every seat had spoken does not count, then or later, and the
+/// refusal says which had not; and the close command, run as the refusal prints it, lets the run
+/// begin, on the spec, whatever the author decides after it.
 #[test]
-fn a_new_run_refuses_until_every_blocking_finding_of_its_text_is_resolved() {
+fn a_new_run_is_refused_until_its_text_is_settled_or_closed_by_its_author() {
     let dir = temp_git_project_with_commit();
     let root = dir.path();
     write_project(root, &PERSONAS, SKEPTIC_WORKFLOW);
-    let open = reject_ids();
-    let [one, three] = &open;
+    let hash = critique_hash(SPEC);
+    let said = |seat, attempt, words: &str| seed_turn(root, turn_of(&hash, seat, attempt), words);
+    let old_pass = || {
+        let id = format!("{}/adversary#0", critique_unit(&hash));
+        let unit = critique_unit(&hash);
+        let request = json!({"id": id, "unit": unit, "stage": "critique", "prompt": "p",
+                             "title": SPEC_REL});
+        let approve = json!({"id": id, "output": "{\"verdict\":\"approve\"}"});
+        seed_critique(
+            root,
+            &[
+                (TYPE_SPAWN_REQUESTED, request),
+                (TYPE_SPAWN_RESULT, approve),
+            ],
+        );
+    };
+    let owing = |owed: &[&str]| Standing::owing(SPEC_REL, owed);
+    let closable = |owed: &[&str]| Standing::owing_closable(SPEC_REL, SPEC, owed);
+    let early = ["planner"];
 
-    // Not critiqued: refused, nothing minted.
-    assert_refused(
-        root,
-        run(root, SPEC_REL, &[]),
-        ("rigger run", SPEC_REL, Unexhausted),
-        0,
-    );
+    // (what is recorded, recording it, how the refusal then says the meeting stands), in order.
+    type Step<'a> = (&'a str, Box<dyn Fn() + 'a>, Standing);
+    let steps: Vec<Step> = vec![
+        ("nothing", Box::new(|| ()), owing(&SEATS)),
+        ("a pass from before", Box::new(old_pass), owing(&SEATS)),
+        (
+            "the skeptic's first turn",
+            Box::new(|| said("skeptic", 0, NOTHING)),
+            owing(&["planner"]),
+        ),
+        (
+            "a close before the planner's first turn",
+            Box::new(|| resolve(root, "early", SPEC_REL, &[critique_unit(&hash)])),
+            owing(&SEATS).after_an_early_close(&early),
+        ),
+        (
+            "the planner's remark",
+            Box::new(|| said("planner", 0, REMARK)),
+            closable(&SEATS).after_an_early_close(&early),
+        ),
+        (
+            "the skeptic's second turn",
+            Box::new(|| said("skeptic", 1, NOTHING)),
+            closable(&["planner"]).after_an_early_close(&early),
+        ),
+    ];
+    for (recorded, record, stands) in steps {
+        println!("after {recorded}");
+        record();
+        assert_run_refused(root, (SPEC_REL, &[]), SPEC_REL, &stands, 0);
+    }
 
-    // A resolution recorded BEFORE the critique closes nothing; the critique's BLOCKING ids are
-    // open, in finding order, and the NON-BLOCKING one is never listed.
-    resolve(root, "early", SPEC_REL, std::slice::from_ref(one));
-    record_critique(root, SPEC_REL, REJECT);
-    assert_refused(
-        root,
-        run(root, SPEC_REL, &[]),
-        ("rigger run", SPEC_REL, Settled(&open)),
-        0,
-    );
-
-    // A later resolution governing the spec (any spelling that normalizes to it) closes the ids
-    // it names; one governing another spec closes nothing.
-    resolve(
-        root,
-        "r1",
-        &format!("./{SPEC_REL}"),
-        &[one.clone(), critique_finding_id(SPEC, 0, 2)],
-    );
-    resolve(root, "r2", "specs/other.md", std::slice::from_ref(three));
-    assert_refused(
-        root,
-        run(root, SPEC_REL, &[]),
-        ("rigger run", SPEC_REL, Settled(std::slice::from_ref(three))),
-        0,
-    );
-
-    // The last open finding resolved under the spec's absolute path: the run proceeds and mints
-    // the run.
-    let absolute = root.join(SPEC_REL).display().to_string();
-    resolve(root, "r3", &absolute, std::slice::from_ref(three));
+    let (_out, refused, _ok) = run(root, SPEC_REL, &[]);
+    close_as_printed(root, &refused);
+    let later = json!({"id": "later", "summary": "a word more", "governs": [SPEC_REL]});
+    emit_decision(root, &later);
     assert_run_proceeds(root, (SPEC_REL, &[]), SPEC_REL, (0, 1));
     assert_eq!(
         run_payloads(root, "RunStarted")[0]["spec"],
@@ -335,7 +354,7 @@ fn a_run_adopting_the_specs_run_proceeds_while_one_beginning_a_new_run_refuses()
         "the spec-less run is minted"
     );
 
-    // The spec's run already in the store (no critique recorded for its text): a run adopts it,
+    // The spec's run already in the store (no turn recorded on its text): a run adopts it,
     // with or without --rebase-definition, and is not refused.
     seed_the_specs_run(root);
     for extra in [&[][..], &["--rebase-definition"][..]] {
@@ -346,14 +365,14 @@ fn a_run_adopting_the_specs_run_proceeds_while_one_beginning_a_new_run_refuses()
     assert_refused(
         root,
         run(root, SPEC_REL, &["--fresh"]),
-        ("rigger run", SPEC_REL, Unexhausted),
+        ("rigger run", SPEC_REL, &nothing_said(SPEC_REL)),
         2,
     );
     std::fs::write(root.join(SPEC_REL), SPEC_DROPPED).unwrap();
     assert_refused(
         root,
         run(root, SPEC_REL, &[]),
-        ("rigger run", SPEC_REL, Unexhausted),
+        ("rigger run", SPEC_REL, &nothing_said(SPEC_REL)),
         2,
     );
 }
@@ -426,12 +445,12 @@ fn run_beside_a_hold(root: &Path, extra: &[&str], release_after: Option<Duration
 }
 
 /// How a run of a held run ends.
-enum HeldRun<'a> {
+enum HeldRun {
     /// It adopts the held run and waits on the hold, launching nothing until the operator
     /// releases it, then drives the run it adopted from its planner, minting no run.
     WaitsOnTheHold,
     /// It refuses the new run ahead of the hold, appending nothing ([`assert_refused`]).
-    Refused(Refusal<'a>),
+    Refused(Standing),
     /// It mints the new run, which ends the hold, and drives it from its planner.
     BeginsANewRun,
 }
@@ -445,71 +464,67 @@ const WAITED: Duration = Duration::from_secs(2);
 
 /// Spec 105, HELD MEANS NO LAUNCH AND NO CHARGE, beside the refusal: given an operator hold on the
 /// spec's run, a plain run names the hold on stderr before anything else it says of the run; when
-/// it names the unchanged spec it adopts the held run whatever the critique and waits on the hold,
+/// it names the unchanged spec it adopts the held run whatever its meeting and waits on the hold,
 /// launching nothing until the operator releases it; when a run would begin a new run on the
-/// spec (amended criteria, or `--fresh`) the refusal still stands, and a text critiqued clean
+/// spec (amended criteria, or `--fresh`) the refusal still stands, and a settled text
 /// lets it mint the new run, which ends the hold it replaced. `--fresh` decides its refusal before
 /// it reads the hold its mint ends, so it names no hold. The workflow keeps its `nop` grounder,
 /// which a run selects before it reads its hold.
 #[test]
 fn a_run_adopting_a_held_run_waits_on_the_hold_and_one_beginning_a_new_run_keeps_its_refusal() {
     use HeldRun::{BeginsANewRun, Refused, WaitsOnTheHold};
-    let open = [
-        critique_finding_id(SPEC_DROPPED, 0, 1),
-        critique_finding_id(SPEC_DROPPED, 0, 3),
-    ];
-    let uncritiqued: fn(&Path) = |_| {};
-    let critiqued_clean: fn(&Path) = |root| record_clean_critique(root, SPEC_REL);
-    let finding_open: fn(&Path) = |root| {
-        record_critique(root, SPEC_REL, REJECT);
+    let unsaid: fn(&Path) = |_| {};
+    let settled: fn(&Path) = |root| settle_spec(root, SPEC_REL);
+    let remarked: fn(&Path) = |root| {
+        hold_round(root, SPEC_REL, &[NOTHING, REMARK]);
     };
     let plain: &[&str] = &[];
     let fresh: &[&str] = &["--fresh"];
     let rows = [
         (
-            "the spec unchanged, not critiqued",
+            "the spec unchanged, nothing said",
             SPEC,
-            uncritiqued,
+            unsaid,
             plain,
             WaitsOnTheHold,
         ),
         (
-            "the spec amended, not critiqued",
+            "the spec amended, nothing said",
             SPEC_DROPPED,
-            uncritiqued,
+            unsaid,
             plain,
-            Refused(Unexhausted),
+            Refused(nothing_said(SPEC_REL)),
         ),
         (
-            "the spec amended, a BLOCKING finding open",
+            "the spec amended, a remark open",
             SPEC_DROPPED,
-            finding_open,
+            remarked,
             plain,
-            Refused(Settled(&open)),
+            Refused(Standing::owing_closable(SPEC_REL, SPEC_DROPPED, &SEATS)),
         ),
         (
-            "the spec amended, critiqued clean",
+            "the spec amended, settled",
             SPEC_DROPPED,
-            critiqued_clean,
+            settled,
             plain,
             BeginsANewRun,
         ),
         (
-            "--fresh on the amended spec, not critiqued",
+            "--fresh on the amended spec, nothing said",
             SPEC_DROPPED,
-            uncritiqued,
+            unsaid,
             fresh,
-            Refused(Unexhausted),
+            Refused(nothing_said(SPEC_REL)),
         ),
         (
-            "--fresh on the amended spec, critiqued clean",
+            "--fresh on the amended spec, settled",
             SPEC_DROPPED,
-            critiqued_clean,
+            settled,
             fresh,
             BeginsANewRun,
         ),
     ];
-    for (name, text, critique, extra, ends) in rows {
+    for (name, text, meeting, extra, ends) in rows {
         let dir = temp_git_project_with_commit();
         let root = dir.path();
         write_spec_project(root, &PERSONAS, SKEPTIC_WORKFLOW, SPEC_REL, SPEC);
@@ -523,7 +538,7 @@ fn a_run_adopting_a_held_run_waits_on_the_hold_and_one_beginning_a_new_run_keeps
             )),
         );
         std::fs::write(root.join(SPEC_REL), text).unwrap();
-        critique(root);
+        meeting(root);
         let events_before = read_run_events(root).len();
 
         println!("row: {name}");
@@ -564,7 +579,7 @@ fn a_run_adopting_a_held_run_waits_on_the_hold_and_one_beginning_a_new_run_keeps
                     ran.output.1
                 );
             }
-            Refused(refusal) => {
+            Refused(stands) => {
                 let ran = run_beside_a_hold(root, extra, None);
                 assert_eq!(ran.launched, Vec::<String>::new(), "{name}: no launch");
                 assert_eq!(
@@ -573,7 +588,7 @@ fn a_run_adopting_a_held_run_waits_on_the_hold_and_one_beginning_a_new_run_keeps
                     "{name}: (names the hold, first); stderr:\n{}",
                     ran.output.1
                 );
-                assert_refused(root, ran.output, ("rigger run", SPEC_REL, refusal), 1);
+                assert_refused(root, ran.output, ("rigger run", SPEC_REL, &stands), 1);
                 assert_eq!(
                     read_run_events(root).len(),
                     events_before,
@@ -606,48 +621,49 @@ fn a_run_adopting_a_held_run_waits_on_the_hold_and_one_beginning_a_new_run_keeps
 }
 
 /// Spec 105, a run not proved unheld launches nothing: given a `RunHeld` no fold applies, when a
-/// plain run adopts the spec's run or would begin a new run on an uncritiqued amended text, it
+/// plain run adopts the spec's run or would begin a new run on an amended text nobody has spoken on, it
 /// fails on the hold it cannot read ahead of any refusal; a `--fresh` run decides its refusal
-/// first, so it is refused on the uncritiqued amended text and fails on the hold ahead of its mint
-/// past a clean critique. Each launches nothing and appends nothing. The workflow keeps its `nop`
+/// first, so it is refused on that text and fails on the hold ahead of its mint once the text is
+/// settled. Each launches nothing and appends nothing. The workflow keeps its `nop`
 /// grounder, which a run selects before it reads its hold.
 #[test]
 fn a_run_not_proved_unheld_fails_on_its_hold_ahead_of_any_refusal_and_any_mint() {
     let unread = "rigger: event store: fold the run's hold: expected ident at line 1 column 2\n";
-    let refused = refused_new_run("rigger run", SPEC_REL, Unexhausted);
-    let rows: [(&str, &str, bool, &[&str], &str); 4] = [
-        ("the spec unchanged, adopted", SPEC, false, &[], unread),
+    // (the row, the spec's text, whether it is settled, the flags, whether the run is refused ahead
+    // of the hold it cannot read)
+    let rows: [(&str, &str, bool, &[&str], bool); 4] = [
+        ("the spec unchanged, adopted", SPEC, false, &[], false),
         (
-            "the spec amended, not critiqued",
+            "the spec amended, nothing said",
             SPEC_DROPPED,
             false,
             &[],
-            unread,
+            false,
         ),
         (
-            "--fresh on the amended spec, not critiqued",
+            "--fresh on the amended spec, nothing said",
             SPEC_DROPPED,
             false,
             &["--fresh"],
-            &refused,
+            true,
         ),
         (
-            "--fresh on the amended spec, critiqued clean",
+            "--fresh on the amended spec, settled",
             SPEC_DROPPED,
             true,
             &["--fresh"],
-            unread,
+            false,
         ),
     ];
-    for (name, text, critiqued_clean, extra, failed_on) in rows {
+    for (name, text, settled, extra, refused) in rows {
         let dir = temp_git_project_with_commit();
         let root = dir.path();
         write_spec_project(root, &PERSONAS, SKEPTIC_WORKFLOW, SPEC_REL, SPEC);
         seed_the_specs_run(root);
         seed_a_hold_no_fold_applies(root);
         std::fs::write(root.join(SPEC_REL), text).unwrap();
-        if critiqued_clean {
-            record_clean_critique(root, SPEC_REL);
+        if settled {
+            settle_spec(root, SPEC_REL);
         }
         let events_before = read_run_events(root).len();
 
@@ -661,22 +677,25 @@ fn a_run_not_proved_unheld_fails_on_its_hold_ahead_of_any_refusal_and_any_mint()
             (
                 ok,
                 out.contains("refusing"),
-                err.ends_with(failed_on),
+                err.ends_with(unread),
                 launched.len(),
                 read_run_events(root).len()
             ),
-            (false, false, true, 0, events_before),
-            "{name}: the run fails on {failed_on:?} on stderr alone and appends nothing; \
+            (false, false, !refused, 0, events_before),
+            "{name}: the run fails on stderr alone and appends nothing; \
              stdout:\n{out}\nstderr:\n{err}"
         );
+        if refused {
+            let stands = refused_new_run(&err, ("rigger run", SPEC_REL), &SEATS);
+            assert_eq!(stands, nothing_said(SPEC_REL), "{name}; stderr:\n{err}");
+        }
     }
 }
 
 /// A run its plan-critique gate stopped on a spec defect (an escalation carrying the stop's
 /// reason, spec 112 criterion 5) is terminal for adoption by spec: after an amendment that leaves
-/// the criteria equal, a run on the spec begins a new run - refused while the amended text is
-/// uncritiqued, appending nothing - and once the amended text is critiqued clean the run begins
-/// it.
+/// the criteria equal, a run on the spec begins a new run - refused while nobody has spoken on the
+/// amended text, appending nothing - and once that text is settled the run begins it.
 #[test]
 fn a_run_stopped_on_a_spec_defect_is_never_adopted_by_spec_and_its_new_run_is_gated() {
     let dir = temp_git_project_with_commit();
@@ -693,438 +712,72 @@ fn a_run_stopped_on_a_spec_defect_is_never_adopted_by_spec_and_its_new_run_is_ga
     let amended = SPEC.replace("The gadget spins.", "The gadget spins once per call.");
     std::fs::write(root.join(SPEC_REL), amended).unwrap();
 
-    assert_run_refused(root, (SPEC_REL, &[]), SPEC_REL, Unexhausted, 1);
+    assert_run_refused(root, (SPEC_REL, &[]), SPEC_REL, &nothing_said(SPEC_REL), 1);
 
-    record_clean_critique(root, SPEC_REL);
+    settle_spec(root, SPEC_REL);
     assert_run_proceeds(root, (SPEC_REL, &[]), SPEC_REL, (0, 2));
 }
 
 #[test]
-fn a_critique_answers_only_its_own_text_and_a_spec_outside_the_repository_is_never_critiqued() {
+fn a_meeting_settles_only_its_own_text_and_none_is_held_on_a_spec_outside_the_repository() {
     let dir = temp_git_project_with_commit();
     let root = dir.path();
     write_project(root, &PERSONAS, SKEPTIC_WORKFLOW);
-    record_clean_critique(root, SPEC_REL);
+    settle_spec(root, SPEC_REL);
 
-    // DROPPED: the edited text inherits nothing of the clean critique of the text before it.
+    // DROPPED: the edited text inherits nothing of the meeting on the text before it.
     std::fs::write(root.join(SPEC_REL), SPEC_DROPPED).unwrap();
     assert_refused(
         root,
         run(root, SPEC_REL, &[]),
-        ("rigger run", SPEC_REL, Unexhausted),
+        ("rigger run", SPEC_REL, &nothing_said(SPEC_REL)),
         0,
     );
 
-    // Reverted: the earlier text's clean critique applies again.
+    // Reverted: the earlier text is settled still.
     std::fs::write(root.join(SPEC_REL), SPEC).unwrap();
     assert_run_proceeds(root, (SPEC_REL, &[]), SPEC_REL, (0, 1));
 
-    // The same bytes outside the repository cannot be critiqued: a new run on them is refused as
-    // not critiqued, named by the spelling given.
+    // No meeting can be held on the same bytes outside the repository: a new run on them is refused,
+    // named by the spelling given, with nothing to call.
     let (_elsewhere, outside) = spec_outside_the_repository();
     assert_refused(
         root,
         run(root, &outside, &["--fresh"]),
-        ("rigger run", &outside, Outside),
+        ("rigger run", &outside, &Standing::settled()),
         1,
     );
 }
 
-/// Each run entry refuses a new run on the uncritiqued spec under its own command name: on an
+/// Each run entry refuses a new run on a spec nobody has spoken on under its own command name: on an
 /// empty store, and with `--fresh` beside the spec's existing run, which begins a new run though
 /// the run it would otherwise adopt is in the store. The workflow stops at the grounder, so an
 /// entry that misses its refusal fails here instead of driving.
 #[test]
-fn every_cli_run_start_refuses_a_new_run_on_an_uncritiqued_spec_under_its_own_name() {
+fn every_cli_run_start_refuses_a_new_run_on_a_spec_nobody_spoke_on_under_its_own_name() {
     let dir = temp_git_project_with_commit();
     let root = dir.path();
     write_project(root, &PERSONAS, SKEPTIC_WORKFLOW);
     let (_work, path) = stand_in_claude();
-    assert_each_run_entry_refuses(root, &path, &[], Unexhausted, 0);
+    assert_each_run_entry_refuses(root, &path, &[], &nothing_said(SPEC_REL), 0);
 
     seed_the_specs_run(root);
-    assert_each_run_entry_refuses(root, &path, &["--fresh"], Unexhausted, 1);
+    assert_each_run_entry_refuses(root, &path, &["--fresh"], &nothing_said(SPEC_REL), 1);
 }
 
-/// Given a clean critique of the spec's text inside the repository, when each run entry begins a
-/// new run on the same bytes outside it, then it refuses as not critiqued, under its own name and
-/// the spelling given, offering the critique and naming the resolution that follows one: the
-/// critique of a spec is read only for a path inside the repository.
+/// Given the spec's text settled inside the repository, when each run entry begins a new run on the
+/// same bytes outside it, then it refuses under its own name and the spelling given, naming no seat
+/// and no command: a meeting is held only on a spec inside the repository.
 #[test]
-fn every_run_entry_refuses_a_new_run_on_a_spec_outside_the_repository_as_not_critiqued() {
+fn every_run_entry_refuses_a_new_run_on_a_spec_outside_the_repository() {
     let dir = temp_git_project_with_commit();
     let root = dir.path();
     write_project(root, &PERSONAS, SKEPTIC_WORKFLOW);
-    record_clean_critique(root, SPEC_REL);
+    settle_spec(root, SPEC_REL);
     let (_work, path) = stand_in_claude();
     let (_elsewhere, outside) = spec_outside_the_repository();
 
-    assert_each_run_entry_refuses_on(root, (&path, &outside), &[], Outside, 0);
-}
-
-/// THE AUTHORITY, an approve beside a BLOCKING line: the line counts as blocking whatever the
-/// verdict, so the critique of a text whose only pass approves while holding one derives reject,
-/// and a new run on it is refused on that finding's id alone.
-#[test]
-fn an_approving_critique_holding_a_blocking_finding_refuses_a_new_run_on_that_finding() {
-    let dir = temp_git_project_with_commit();
-    let root = dir.path();
-    write_project(root, &PERSONAS, SKEPTIC_WORKFLOW);
-    let out = record_critique(root, SPEC_REL, APPROVE_BESIDE_BLOCKING);
-    assert!(
-        out.ends_with("\n{\"verdict\":\"reject\"}\n"),
-        "the critique's derived verdict rejects though its one pass approves; stdout:\n{out}"
-    );
-    assert_run_refused(
-        root,
-        (SPEC_REL, &[]),
-        SPEC_REL,
-        Settled(&[critique_finding_id(SPEC, 0, 2)]),
-        0,
-    );
-}
-
-/// Spec 123, THE CRITIQUE IS THE UNION OF ITS PASSES, at the refusal: given a text whose critique
-/// holds attempt 0's reject, then a resolution naming one BLOCKING id of attempt 0 and one of
-/// attempt 1, then attempt 1's reject and attempt 2's pass with no finding line, when a run
-/// begins a new run on it, then the run is refused on the open BLOCKING ids of every pass in pass
-/// order, though the latest pass approves: the resolution closes the id of the pass recorded
-/// before it and never the one of the pass recorded after it, though it names that id. Once the
-/// rest are resolved, the run begins.
-#[test]
-fn a_new_run_is_refused_on_the_unions_open_ids_each_closed_only_after_its_pass() {
-    let dir = temp_git_project_with_commit();
-    let root = dir.path();
-    write_project(root, &PERSONAS, SKEPTIC_WORKFLOW);
-    let hash = critique_hash(SPEC);
-    let id = |attempt, k| critique_finding_id(SPEC, attempt, k);
-    record_critique(root, SPEC_REL, REJECT);
-    resolve(root, "r-between", SPEC_REL, &[id(0, 1), id(1, 1)]);
-    seed_critique_spawn(root, &hash, 1, REJECT);
-    seed_critique_spawn(root, &hash, 2, CLEAN_CRITIQUE);
-
-    let open = [id(0, 3), id(1, 1), id(1, 3)];
-    assert_run_refused(root, (SPEC_REL, &[]), SPEC_REL, Settled(&open), 0);
-
-    resolve(root, "r-after", SPEC_REL, &open);
-    assert_run_proceeds(root, (SPEC_REL, &[]), SPEC_REL, (0, 1));
-}
-
-/// [`SKEPTIC_WORKFLOW`] with its plan-critique gate naming its own `max_retries` of 2: the critic's
-/// ceiling, below the built-in 3.
-fn gate_two_workflow() -> String {
-    let gate_two = SKEPTIC_WORKFLOW.replacen(
-        "    adjudicator: arbiter\n",
-        "    adjudicator: arbiter\n    max_retries: 2\n",
-        1,
-    );
-    assert_ne!(gate_two, SKEPTIC_WORKFLOW, "the gate names its own ceiling");
-    gate_two
-}
-
-/// The answer of a critic spawn whose request is parked with no result recorded: a spawn still in
-/// flight ([`seed_critique_request`]).
-const PARKED: &str = "(parked: no result recorded)";
-
-/// In place of an answer, a result on the critique's own stream that cannot be read: a JSON
-/// string where a spawn result's object belongs, carrying no spawn id, so it is no attempt
-/// ([`seed_critique`]).
-const UNREADABLE_RESULT: &str = "(unreadable: no spawn result)";
-
-/// A project carrying `workflow` and [`SPEC`] at [`SPEC_REL`], whose critic spawns on that text
-/// recorded `answers` in attempt order ([`seed_critique_spawn`]; a [`PARKED`] answer recording its
-/// request alone, an [`UNREADABLE_RESULT`] its unreadable result between the attempts beside it),
-/// followed - when `resolved` - by a resolution of attempt 0's BLOCKING ids ([`reject_ids`]): its
-/// directory, which keeps it alive.
-fn critiqued_project(workflow: &str, answers: &[&str], resolved: bool) -> tempfile::TempDir {
-    let dir = temp_git_project_with_commit();
-    let root = dir.path();
-    write_project(root, &PERSONAS, workflow);
-    let hash = critique_hash(SPEC);
-    let mut attempt = 0;
-    for answer in answers {
-        match *answer {
-            UNREADABLE_RESULT => {
-                seed_critique(root, &[(TYPE_SPAWN_RESULT, json!(UNREADABLE_RESULT))]);
-                continue;
-            }
-            PARKED => seed_critique_request(root, &hash, attempt),
-            answer => seed_critique_spawn(root, &hash, attempt, answer),
-        }
-        attempt += 1;
-    }
-    if resolved {
-        resolve(root, "r-all", SPEC_REL, &reject_ids());
-    }
-    dir
-}
-
-/// A row of the CLEAN MEANS EXHAUSTED table below: its name, the workflow, the critic's answers in
-/// attempt order, whether attempt 0's BLOCKING ids are resolved after them, and the refusal of the
-/// new run, `None` when it begins.
-type CeilingRow<'a> = (&'a str, &'a str, &'a [&'a str], bool, Option<Refusal<'a>>);
-
-/// Spec 123, CLEAN MEANS EXHAUSTED: given a text whose critic spawns recorded a row's answers in
-/// attempt order, under the critic's built-in ceiling of 3 or its plan-critique gate's own ceiling
-/// of 2, and perhaps a resolution of attempt 0's BLOCKING ids recorded after them, when a run
-/// begins a new run on it, then the run begins only when the critique has a pass, is exhausted or
-/// has an attempt count at or above the ceiling - a spawn that recorded no pass, or whose request
-/// is parked with no result, counting as an attempt, and a result the stream cannot read hiding
-/// no pass recorded before or after it - and leaves no BLOCKING id open. Else it is refused on the
-/// open BLOCKING ids, offering their resolution only once the critique is exhausted or at its
-/// ceiling, and otherwise as not critiqued to exhaustion, offering the critique alone.
-#[test]
-fn a_new_run_needs_its_critique_exhausted_or_at_the_ceiling_and_offers_a_resolution_only_then() {
-    let gate_two = gate_two_workflow();
-    let open = reject_ids();
-    let rows: [CeilingRow; 22] = [
-        (
-            "one advisory pass, below the built-in ceiling",
-            SKEPTIC_WORKFLOW,
-            &[ADVISORY],
-            false,
-            Some(Unexhausted),
-        ),
-        (
-            "two advisory passes, below the built-in ceiling",
-            SKEPTIC_WORKFLOW,
-            &[ADVISORY; 2],
-            false,
-            Some(Unexhausted),
-        ),
-        (
-            "three advisory passes, at the built-in ceiling",
-            SKEPTIC_WORKFLOW,
-            &[ADVISORY; 3],
-            false,
-            None,
-        ),
-        (
-            "four advisory passes, above the built-in ceiling",
-            SKEPTIC_WORKFLOW,
-            &[ADVISORY; 4],
-            false,
-            None,
-        ),
-        (
-            "an advisory pass then one with no finding line: exhausted below the ceiling",
-            SKEPTIC_WORKFLOW,
-            &[ADVISORY, CLEAN_CRITIQUE],
-            false,
-            None,
-        ),
-        (
-            "one advisory pass, below the gate's ceiling",
-            &gate_two,
-            &[ADVISORY],
-            false,
-            Some(Unexhausted),
-        ),
-        (
-            "two advisory passes, at the gate's ceiling",
-            &gate_two,
-            &[ADVISORY; 2],
-            false,
-            None,
-        ),
-        (
-            "three advisory passes, above the gate's ceiling",
-            &gate_two,
-            &[ADVISORY; 3],
-            false,
-            None,
-        ),
-        (
-            "two spawns with no verdict then an advisory pass, at the built-in ceiling",
-            SKEPTIC_WORKFLOW,
-            &[NO_VERDICT, NO_VERDICT, ADVISORY],
-            false,
-            None,
-        ),
-        (
-            "three spawns with no verdict: no pass, at the built-in ceiling",
-            SKEPTIC_WORKFLOW,
-            &[NO_VERDICT; 3],
-            false,
-            Some(Unexhausted),
-        ),
-        (
-            "an advisory pass then a parked request, below the built-in ceiling",
-            SKEPTIC_WORKFLOW,
-            &[ADVISORY, PARKED],
-            false,
-            Some(Unexhausted),
-        ),
-        (
-            "two advisory passes then a parked request, at the built-in ceiling",
-            SKEPTIC_WORKFLOW,
-            &[ADVISORY, ADVISORY, PARKED],
-            false,
-            None,
-        ),
-        (
-            "a reject, below the built-in ceiling",
-            SKEPTIC_WORKFLOW,
-            &[REJECT],
-            false,
-            Some(BelowCeiling(&open)),
-        ),
-        (
-            "a reject then an advisory pass, below the built-in ceiling",
-            SKEPTIC_WORKFLOW,
-            &[REJECT, ADVISORY],
-            false,
-            Some(BelowCeiling(&open)),
-        ),
-        (
-            "a reject then two advisory passes, at the built-in ceiling",
-            SKEPTIC_WORKFLOW,
-            &[REJECT, ADVISORY, ADVISORY],
-            false,
-            Some(Settled(&open)),
-        ),
-        (
-            "a reject then a pass with no finding line: exhausted below the ceiling",
-            SKEPTIC_WORKFLOW,
-            &[REJECT, CLEAN_CRITIQUE],
-            false,
-            Some(Settled(&open)),
-        ),
-        (
-            "a reject, below the gate's ceiling",
-            &gate_two,
-            &[REJECT],
-            false,
-            Some(BelowCeiling(&open)),
-        ),
-        (
-            "a reject then an advisory pass, at the gate's ceiling",
-            &gate_two,
-            &[REJECT, ADVISORY],
-            false,
-            Some(Settled(&open)),
-        ),
-        (
-            "a reject resolved, below the built-in ceiling",
-            SKEPTIC_WORKFLOW,
-            &[REJECT],
-            true,
-            Some(Unexhausted),
-        ),
-        (
-            "a reject then two advisory passes, resolved at the built-in ceiling",
-            SKEPTIC_WORKFLOW,
-            &[REJECT, ADVISORY, ADVISORY],
-            true,
-            None,
-        ),
-        (
-            "an advisory pass, an unreadable result, then a pass with no finding line: exhausted",
-            SKEPTIC_WORKFLOW,
-            &[ADVISORY, UNREADABLE_RESULT, CLEAN_CRITIQUE],
-            false,
-            None,
-        ),
-        (
-            "a reject, an unreadable result, then a pass with no finding line: exhausted",
-            SKEPTIC_WORKFLOW,
-            &[REJECT, UNREADABLE_RESULT, CLEAN_CRITIQUE],
-            false,
-            Some(Settled(&open)),
-        ),
-    ];
-    for (name, workflow, answers, resolved, refused) in rows {
-        let dir = critiqued_project(workflow, answers, resolved);
-        let root = dir.path();
-
-        println!("row: {name}");
-        match refused {
-            Some(refusal) => assert_run_refused(root, (SPEC_REL, &[]), SPEC_REL, refusal, 0),
-            None => assert_run_proceeds(root, (SPEC_REL, &[]), SPEC_REL, (0, 1)),
-        }
-    }
-}
-
-/// A row of the unreadable-request table below: its name, the critic's answers recorded before
-/// the unreadable request in attempt order ([`critiqued_project`]), and the refusal of the new
-/// run, `None` when it fails on that request with the line the critique fails on.
-type UnreadableRequestRow<'a> = (&'a str, &'a [&'a str], Option<Refusal<'a>>);
-
-/// Spec 123, CLEAN MEANS EXHAUSTED, the attempt count read alike: given a text whose critique
-/// stream holds, after the critic's answers, a spawn request that cannot be read - its attempt
-/// cannot be told apart - when the operator runs `rigger critique` on the text and then a run
-/// begins a new run on it, then both fail on that request with one line, spawning no critic and
-/// appending nothing to the run stream, whether the critique is exhausted, with or without a
-/// BLOCKING id open, short of its ceiling or at it: the refusal reads the attempt count on every
-/// check, as the critique does. A text with no pass is still refused as not critiqued to
-/// exhaustion, that refusal coming ahead of the count, while the critique fails on it.
-#[test]
-fn an_unreadable_request_on_the_critique_stream_fails_the_critique_and_a_new_run_alike() {
-    let unreadable = json!({"unit": critique_unit(&critique_hash(SPEC)), "stage": "critique",
-                            "prompt": "p"});
-    let decoded = rigger::spawn::requests(&[Event::new(
-        TYPE_SPAWN_REQUESTED,
-        serde_json::to_vec(&unreadable).unwrap(),
-    )])
-    .unwrap_err();
-    let failed = refusal_line(&format!("{UNREADABLE_CRITIQUE_REQUEST}{decoded}"));
-    let rows: [UnreadableRequestRow; 5] = [
-        (
-            "a pass with no finding line: exhausted below the built-in ceiling",
-            &[CLEAN_CRITIQUE],
-            None,
-        ),
-        (
-            "a reject then a pass with no finding line: exhausted, its BLOCKING ids open",
-            &[REJECT, CLEAN_CRITIQUE],
-            None,
-        ),
-        (
-            "an advisory pass, below the built-in ceiling",
-            &[ADVISORY],
-            None,
-        ),
-        (
-            "three advisory passes, at the built-in ceiling",
-            &[ADVISORY; 3],
-            None,
-        ),
-        ("no pass", &[], Some(Unexhausted)),
-    ];
-    for (name, answers, refused) in rows {
-        let dir = critiqued_project(SKEPTIC_WORKFLOW, answers, false);
-        let root = dir.path();
-        seed_critique(root, &[(TYPE_SPAWN_REQUESTED, unreadable.clone())]);
-        let events = read_run_events(root).len();
-
-        println!("row: {name}");
-        let work = tempfile::tempdir().unwrap();
-        let path = write_critique_stub_then(work.path(), CLEAN_CRITIQUE, CLEAN_CRITIQUE);
-        let (out, err, ok) = run_rigger_envs(root, &["critique", SPEC_REL], &[("PATH", &path)]);
-        assert_eq!(
-            (
-                out.as_str(),
-                failure_line(ok, &err),
-                critique_stub_spawns(work.path()),
-                read_run_events(root).len()
-            ),
-            ("", Some(failed.clone()), 0, events),
-            "the critique fails on the unreadable request, spawning and appending nothing; \
-             stderr:\n{err}"
-        );
-        match refused {
-            Some(refusal) => assert_run_refused(root, (SPEC_REL, &[]), SPEC_REL, refusal, 0),
-            None => {
-                let (_out, err, ok) = run(root, SPEC_REL, &[]);
-                assert_eq!(
-                    (failure_line(ok, &err), read_run_events(root).len()),
-                    (Some(failed.clone()), events),
-                    "the run fails on the line the critique fails on, appending nothing; \
-                     stderr:\n{err}"
-                );
-            }
-        }
-    }
+    assert_each_run_entry_refuses_on(root, (&path, &outside), &[], &Standing::settled(), 0);
 }
 
 #[test]
@@ -1137,11 +790,11 @@ fn a_repoless_project_resolves_its_spec_against_the_project_root() {
     assert_refused(
         root,
         run_repoless(),
-        ("rigger run", SPEC_REL, Unexhausted),
+        ("rigger run", SPEC_REL, &nothing_said(SPEC_REL)),
         0,
     );
-    record_clean_critique(root, SPEC_REL);
-    assert_stopped_at_the_grounder(&run_repoless(), "the run on a clean critique");
+    settle_spec(root, SPEC_REL);
+    assert_stopped_at_the_grounder(&run_repoless(), "the run on the settled text");
     assert_eq!(run_payloads(root, "RunStarted").len(), 1, "one run minted");
 }
 
@@ -1160,7 +813,7 @@ fn a_workflow_naming_no_critic_begins_each_new_run_with_one_line_saying_so() {
 
 /// Given a workflow naming no critic, when a run begins a new run on a spelling that normalizes to
 /// the spec, then its one line names the spec repo-relative, as a refusal would; and when it begins
-/// one on a spec outside the repository - which a critic would refuse as never critiqued - then the
+/// one on a spec outside the repository - which a workflow with a critic would refuse - then the
 /// run begins, its one line naming the spelling given.
 #[test]
 fn a_workflow_naming_no_critic_names_each_spec_as_a_refusal_would_and_begins_one_outside_the_repository(
@@ -1194,20 +847,20 @@ const DOUBTER: &str =
 /// [`SPEC`] at another path under the root.
 const RENAMED_REL: &str = "specs/7-gadget-renamed.md";
 
-/// `rigger run <spec>` plus `extra` refused a new run on the spec it names `named`, in the
-/// shape `refusal` ([`assert_refused`]), and appended no event of any type to the run stream.
+/// `rigger run <spec>` plus `extra` refused a new run on the spec it names `named`, its
+/// meeting standing as `stands` ([`assert_refused`]), and appended no event of any type to the run stream.
 fn assert_run_refused(
     root: &Path,
     (spec, extra): (&str, &[&str]),
     named: &str,
-    refusal: Refusal,
+    stands: &Standing,
     runs_before: usize,
 ) {
     let events_before = read_run_events(root).len();
     assert_refused(
         root,
         run(root, spec, extra),
-        ("rigger run", named, refusal),
+        ("rigger run", named, stands),
         runs_before,
     );
     assert_eq!(
@@ -1237,258 +890,79 @@ fn assert_run_proceeds(
     );
 }
 
-/// The command a refusal on `err` prints after the route label `label`, as the arguments a shell
-/// hands `rigger`: the words after `rigger`, then the trailing single-quoted argument unquoted.
-fn printed_command(err: &str, label: &str) -> Vec<String> {
-    let line = err
-        .lines()
-        .find_map(|line| line.trim_start().strip_prefix(label))
-        .unwrap_or_else(|| panic!("the refusal prints a `{label}` route; stderr:\n{err}"))
-        .trim();
-    let (words, quoted) = match line.split_once(" '") {
-        Some((words, quoted)) => (words, quoted.strip_suffix('\'')),
-        None => (line, None),
-    };
-    let mut args: Vec<String> = words.split_whitespace().map(str::to_string).collect();
-    assert_eq!(args.remove(0), "rigger", "the route runs rigger: {line}");
-    args.extend(quoted.map(str::to_string));
-    args
-}
-
-/// The command the refusal of `rigger run <given>` prints after the route label `label`
-/// ([`printed_command`]), asserted to be `printed`, then run as printed in `root` with extra
-/// environment `envs`: (stdout, stderr, success).
-fn run_printed_route(
-    root: &Path,
-    given: &str,
-    (label, printed): (&str, &[&str]),
-    envs: &[(&str, &str)],
-) -> (String, String, bool) {
-    let (_out, err, _ok) = run(root, given, &[]);
-    let command = printed_command(&err, label);
-    assert_eq!(command, printed, "the route printed after `{label}`");
-    let command: Vec<&str> = command.iter().map(String::as_str).collect();
-    run_rigger_envs(root, &command, envs)
-}
-
-/// The critique route of the refusal of a run on `given`, run as printed ([`run_printed_route`])
-/// with the critique stub first on `PATH`, its first spawn answering `first` and every later one
-/// `later`: the stub's work directory, which counts its spawns, and the verb's (stdout, stderr,
-/// success).
-fn run_printed_critique(
-    root: &Path,
-    given: &str,
-    (first, later): (&str, &str),
-) -> (tempfile::TempDir, (String, String, bool)) {
-    let work = tempfile::tempdir().unwrap();
-    let path = write_critique_stub_then(work.path(), first, later);
-    let output = run_printed_route(
-        root,
-        given,
-        (CRITIQUE_ROUTE, &["critique", SPEC_REL]),
-        &[("PATH", path.as_str())],
-    );
-    (work, output)
-}
-
-/// The resolution route of the refusal of a run on `given`, resolving the open BLOCKING `ids`,
-/// run as printed ([`run_printed_route`]) and recorded.
-fn run_printed_resolution(root: &Path, given: &str, ids: &[String]) {
-    let decision = printed_decision(SPEC_REL, &json!(ids).to_string());
-    let (_out, err, ok) = run_printed_route(
-        root,
-        given,
-        (
-            RESOLUTION_ROUTE,
-            &["emit", "DecisionMade", decision.as_str()],
-        ),
-        &[],
-    );
-    assert!(
-        ok,
-        "the printed resolution route records it; stderr:\n{err}"
-    );
-}
-
 /// Given a refusal, when the operator runs each command it prints exactly as printed, then the
-/// refusal moves from not critiqued to exhaustion to the open ids and the run begins. The refusal
-/// names the spec repo-relative under every spelling that normalizes to it, so its printed routes
-/// are the ones a later run start reads.
+/// refusal moves from nothing said to a text its author can close, and the run begins. The refusal
+/// names the spec repo-relative under every spelling that normalizes to it, so the commands it
+/// prints are the ones a later run start reads; a quote in the spec's name survives the shell.
 #[test]
 fn an_operator_clears_a_refusal_by_running_the_commands_it_prints_as_printed() {
+    let quoted = "specs/7-gadget's.md";
+    for spec in [SPEC_REL, quoted] {
+        let dir = temp_git_project_with_commit();
+        let root = dir.path();
+        write_project(root, &PERSONAS, SKEPTIC_WORKFLOW);
+        std::fs::write(root.join(spec), SPEC).unwrap();
+        let dotted = format!("./{spec}");
+        let absolute = root.join(spec).display().to_string();
+        for given in [&dotted, &absolute] {
+            let said = run(root, given, &[]).1;
+            let stands = refused_new_run(&said, ("rigger run", spec), &SEATS);
+            assert_eq!(stands, nothing_said(spec), "{given}; stderr:\n{said}");
+        }
+
+        hold_round(root, spec, &[NOTHING, REMARK]);
+        let (_out, said, _ok) = run(root, &dotted, &[]);
+        assert_eq!(
+            refused_new_run(&said, ("rigger run", spec), &SEATS),
+            Standing::owing_closable(spec, SPEC, &SEATS),
+            "stderr:\n{said}"
+        );
+        close_as_printed(root, &said);
+        assert_run_proceeds(root, (&dotted, &[]), spec, (0, 1));
+    }
+}
+
+/// Given a record chosen by the options typed with the command, when seats owe a turn, then the round
+/// and the refusal both say where the project's record is configured, since `rigger emit` takes no such
+/// option; given the project's own record they do not.
+#[test]
+fn a_record_chosen_by_an_option_is_told_with_the_commands_that_act_on_it() {
     let dir = temp_git_project_with_commit();
     let root = dir.path();
     write_project(root, &PERSONAS, SKEPTIC_WORKFLOW);
-    let dotted = format!("./{SPEC_REL}");
-    let absolute = root.join(SPEC_REL).display().to_string();
-    for given in [&dotted, &absolute] {
-        assert_run_refused(root, (given, &[]), SPEC_REL, Unexhausted, 0);
-    }
-
-    let (_work, (_out, err, ok)) = run_printed_critique(root, &dotted, (REJECT, CLEAN_CRITIQUE));
-    assert!(
-        ok,
-        "the printed critique route records a critique; stderr:\n{err}"
-    );
-
-    let open = reject_ids();
-    assert_run_refused(root, (&dotted, &[]), SPEC_REL, Settled(&open), 0);
-    run_printed_resolution(root, &absolute, &open);
-
-    assert_run_proceeds(root, (&dotted, &[]), SPEC_REL, (0, 1));
-}
-
-/// A row of the walk table below: its name, the workflow, the critic's answers recorded before the
-/// walk in attempt order and whether attempt 0's BLOCKING ids are resolved after them
-/// ([`critiqued_project`]), the refusal the walk begins at, the critique stub's first and later
-/// answers, the printed critique route's success and spawn count, and the refusal of the next new
-/// run, `None` when it begins.
-type WalkRow<'a> = (
-    &'a str,
-    &'a str,
-    &'a [&'a str],
-    bool,
-    Refusal<'a>,
-    (&'a str, &'a str),
-    (bool, usize),
-    Option<Refusal<'a>>,
-);
-
-/// Spec 123, CLEAN MEANS EXHAUSTED: given a new run refused on a critique that is neither
-/// exhausted nor at its ceiling, or that has no pass at it, when the operator runs the critique
-/// route the refusal prints, as printed, on the unchanged text, then the critic is spawned from the
-/// critique's next attempt until a pass adds no finding line or the attempt count reaches the
-/// ceiling - a spawn that recorded no pass counting toward it in the loop as in the refusal - and
-/// the next new run begins, or is refused on the open BLOCKING ids with their resolution route,
-/// which run as printed lets it begin. With no pass at the ceiling the route spawns nothing and
-/// the refusal stands.
-#[test]
-fn an_operator_continues_a_critique_short_of_its_end_by_running_the_route_the_refusal_prints() {
-    let gate_two = gate_two_workflow();
-    let open = reject_ids();
-    let rows: [WalkRow; 8] = [
-        (
-            "an advisory pass below the built-in ceiling, the next pass adding no finding line",
-            SKEPTIC_WORKFLOW,
-            &[ADVISORY],
-            false,
-            Unexhausted,
-            (CLEAN_CRITIQUE, CLEAN_CRITIQUE),
-            (true, 1),
-            None,
-        ),
-        (
-            "an advisory pass below the built-in ceiling, the critic restating to the ceiling",
-            SKEPTIC_WORKFLOW,
-            &[ADVISORY],
-            false,
-            Unexhausted,
-            (ADVISORY, ADVISORY),
-            (true, 2),
-            None,
-        ),
-        (
-            "an advisory pass then a spawn with no verdict, the critic restating to the ceiling",
-            SKEPTIC_WORKFLOW,
-            &[ADVISORY, NO_VERDICT],
-            false,
-            Unexhausted,
-            (ADVISORY, ADVISORY),
-            (true, 1),
-            None,
-        ),
-        (
-            "an advisory pass below the gate's ceiling, the critic restating to it",
-            &gate_two,
-            &[ADVISORY],
-            false,
-            Unexhausted,
-            (ADVISORY, ADVISORY),
-            (true, 1),
-            None,
-        ),
-        (
-            "a reject below the built-in ceiling, the next pass adding no finding line",
-            SKEPTIC_WORKFLOW,
-            &[REJECT],
-            false,
-            BelowCeiling(&open),
-            (CLEAN_CRITIQUE, CLEAN_CRITIQUE),
-            (true, 1),
-            Some(Settled(&open)),
-        ),
-        (
-            "a reject below the gate's ceiling, the critic restating to it",
-            &gate_two,
-            &[REJECT],
-            false,
-            BelowCeiling(&open),
-            (ADVISORY, ADVISORY),
-            (true, 1),
-            Some(Settled(&open)),
-        ),
-        (
-            "a reject resolved below the built-in ceiling, the next pass adding no finding line",
-            SKEPTIC_WORKFLOW,
-            &[REJECT],
-            true,
-            Unexhausted,
-            (CLEAN_CRITIQUE, CLEAN_CRITIQUE),
-            (true, 1),
-            None,
-        ),
-        (
-            "three spawns with no verdict: no pass at the built-in ceiling",
-            SKEPTIC_WORKFLOW,
-            &[NO_VERDICT; 3],
-            false,
-            Unexhausted,
-            (CLEAN_CRITIQUE, CLEAN_CRITIQUE),
-            (false, 0),
-            Some(Unexhausted),
-        ),
-    ];
-    for (name, workflow, answers, resolved, refused, stub, verb, then) in rows {
-        let dir = critiqued_project(workflow, answers, resolved);
-        let root = dir.path();
-
-        println!("row: {name}");
-        assert_run_refused(root, (SPEC_REL, &[]), SPEC_REL, refused, 0);
-        let (work, (_out, err, ok)) = run_printed_critique(root, SPEC_REL, stub);
-        assert_eq!(
-            (ok, critique_stub_spawns(work.path())),
-            verb,
-            "the printed critique route's success and spawns; stderr:\n{err}"
-        );
-        match then {
-            None => assert_run_proceeds(root, (SPEC_REL, &[]), SPEC_REL, (0, 1)),
-            Some(Settled(ids)) => {
-                assert_run_refused(root, (SPEC_REL, &[]), SPEC_REL, Settled(ids), 0);
-                run_printed_resolution(root, SPEC_REL, ids);
-                assert_run_proceeds(root, (SPEC_REL, &[]), SPEC_REL, (0, 1));
-            }
-            Some(refusal) => assert_run_refused(root, (SPEC_REL, &[]), SPEC_REL, refusal, 0),
+    let stub = tempfile::tempdir().unwrap();
+    let path = write_critique_stub(stub.path(), &[REMARK]);
+    let critique = |extra: &[&str]| {
+        let args = [&["critique", SPEC_REL], extra].concat();
+        run_rigger_envs(root, &args, &[("PATH", path.as_str())])
+    };
+    let flags: &[&str] = &["--eventstore", "sqlite"];
+    for (extra, is_told) in [(&[][..], false), (flags, true)] {
+        let (round, err, ok) = critique(extra);
+        assert!(ok, "a round is held; stderr:\n{err}");
+        let (_out, refused, ok) = run(root, SPEC_REL, extra);
+        assert!(!ok, "a new run is refused; stderr:\n{refused}");
+        for said in [&round, &refused] {
+            let told = said.matches("KURRENTDB_CONN").count();
+            assert_eq!(told, usize::from(is_told), "{extra:?}:\n{said}");
         }
     }
 }
 
-/// DROPPED, a renamed spec: the critique is keyed on the spec's bytes, so the same bytes at a new
-/// path are refused on the critique's open BLOCKING ids, never as not critiqued to exhaustion; the
-/// resolutions recorded under the old path close none of them until recorded again under the new
-/// one.
+/// DROPPED, a renamed spec (spec 229): a meeting is of the spec at its path, so the same bytes at a
+/// new path start a meeting with nothing said, whatever was settled or closed at the old one.
 #[test]
-fn a_renamed_spec_keeps_the_critique_of_its_bytes_but_not_its_old_paths_resolutions() {
+fn a_renamed_spec_starts_a_meeting_with_nothing_said() {
     let dir = temp_git_project_with_commit();
     let root = dir.path();
     write_project(root, &PERSONAS, SKEPTIC_WORKFLOW);
-    record_critique(root, SPEC_REL, REJECT);
-    let open = reject_ids();
-    resolve(root, "r-old", SPEC_REL, &open);
+    settle_spec(root, SPEC_REL);
 
     std::fs::rename(root.join(SPEC_REL), root.join(RENAMED_REL)).unwrap();
-    assert_run_refused(root, (RENAMED_REL, &[]), RENAMED_REL, Settled(&open), 0);
+    let stands = nothing_said(RENAMED_REL);
+    assert_run_refused(root, (RENAMED_REL, &[]), RENAMED_REL, &stands, 0);
 
-    resolve(root, "r-new", RENAMED_REL, &open);
+    settle_spec(root, RENAMED_REL);
     assert_run_proceeds(root, (RENAMED_REL, &[]), RENAMED_REL, (0, 1));
     assert_eq!(
         run_payloads(root, "RunStarted")[0]["spec"],
@@ -1497,62 +971,49 @@ fn a_renamed_spec_keeps_the_critique_of_its_bytes_but_not_its_old_paths_resoluti
     );
 }
 
-/// DROPPED, a superseded resolution: supersession is not read, so a resolution a later decision
-/// supersedes with no `resolves`, or with an empty one, still closes the ids it named.
+/// THE SEATS ARE THE WORKFLOW'S NOW (spec 229): under a workflow that drops its critic a new run
+/// proceeds with the one line whatever the meeting; naming another critic, through either form of
+/// `defaults.review`, seats a persona that has not spoken, so a text settled or closed without it is
+/// neither, a close recorded before it spoke not counting, and once it has spoken the same close
+/// command, run as printed again, counts; and naming the first critic again reads the text as
+/// settled still. The critic is the main checkout's workflow's: each rewrite is made and committed
+/// there alone, while the item's tree keeps the criticless workflow the first start cut it with, so
+/// a start that took its critic from the tree would refuse none of them.
 #[test]
-fn a_resolution_stands_when_a_later_decision_supersedes_it_without_resolves() {
-    let dir = temp_git_project_with_commit();
-    let root = dir.path();
-    write_project(root, &PERSONAS, SKEPTIC_WORKFLOW);
-    record_critique(root, SPEC_REL, REJECT);
-    resolve(root, "r1", SPEC_REL, &reject_ids());
-    for later in [
-        json!({"id": "r1-reworded", "summary": "reworded", "governs": [SPEC_REL],
-               "supersedes": "r1"}),
-        json!({"id": "r1-emptied", "summary": "emptied", "governs": [SPEC_REL],
-               "supersedes": "r1-reworded", "resolves": []}),
-    ] {
-        emit(root, "DecisionMade", &later.to_string());
-    }
-    assert_run_proceeds(root, (SPEC_REL, &[]), SPEC_REL, (0, 1));
-}
-
-/// Reverted and DROPPED, the critic: under a workflow that drops its critic a new run proceeds with
-/// the one line whatever the recorded critique holds; naming a critic again - the same persona, or
-/// another named only through an adversary step of `defaults.review`, in either form - judges
-/// each new run on the critique already recorded for the text, which a changed critic leaves
-/// standing. The critic is the main checkout's workflow's: each rewrite is made and committed
-/// there alone, while the item's tree keeps the criticless workflow the first start cut it with,
-/// so a start that took its critic from the tree would refuse none of the three.
-#[test]
-fn each_new_run_follows_the_workflows_critic_and_any_critic_reads_the_recorded_critique() {
+fn each_new_run_reads_the_meeting_with_the_seats_the_workflow_names_now() {
     let dir = temp_git_project_with_commit();
     let root = dir.path();
     let personas = [PERSONAS[0], PERSONAS[1], PERSONAS[2], ("doubter", DOUBTER)];
     write_project(root, &personas, SKEPTIC_WORKFLOW);
-    record_critique(root, SPEC_REL, REJECT);
-    let open = reject_ids();
 
     write_workflow_stopping(root, &personas, CRITICLESS_WORKFLOW);
     assert_run_proceeds(root, (SPEC_REL, &[]), SPEC_REL, (1, 1));
 
-    for workflow in [
-        SKEPTIC_WORKFLOW,
-        DEFAULTS_CRITIC_WORKFLOW,
-        LISTED_CRITIC_WORKFLOW,
-    ] {
+    let fresh: (&str, &[&str]) = (SPEC_REL, &["--fresh"]);
+    write_workflow_stopping(root, &personas, SKEPTIC_WORKFLOW);
+    let said = hold_round(root, SPEC_REL, &[NOTHING, REMARK]);
+    close_as_printed(root, &said);
+    assert_run_proceeds(root, fresh, SPEC_REL, (0, 2));
+
+    for workflow in [DEFAULTS_CRITIC_WORKFLOW, LISTED_CRITIC_WORKFLOW] {
         write_workflow_stopping(root, &personas, workflow);
-        assert_run_refused(root, (SPEC_REL, &["--fresh"]), SPEC_REL, Settled(&open), 1);
+        let stands = Standing::owing(SPEC_REL, &["doubter", "planner"]);
+        let stands = stands.after_an_early_close(&["doubter"]);
+        assert_run_refused(root, fresh, SPEC_REL, &stands, 2);
     }
-    resolve(root, "r-all", SPEC_REL, &open);
-    assert_run_proceeds(root, (SPEC_REL, &["--fresh"]), SPEC_REL, (0, 2));
+    let said = hold_round(root, SPEC_REL, &[REMARK]);
+    close_as_printed(root, &said);
+    assert_run_proceeds(root, fresh, SPEC_REL, (0, 3));
+
+    write_workflow_stopping(root, &personas, SKEPTIC_WORKFLOW);
+    assert_run_proceeds(root, fresh, SPEC_REL, (0, 4));
 }
 
 /// The mint decision: a spec returned to after a later run on other criteria begins a
-/// new run - the earlier run on its criteria is never adopted past the later one - so it needs a
-/// critique.
+/// new run - the earlier run on its criteria is never adopted past the later one - so it needs its
+/// text settled.
 #[test]
-fn a_spec_returned_to_after_a_later_run_on_other_criteria_needs_a_clean_critique() {
+fn a_spec_returned_to_after_a_later_run_on_other_criteria_needs_its_text_settled() {
     let dir = temp_git_project_with_commit();
     let root = dir.path();
     write_project(root, &PERSONAS, SKEPTIC_WORKFLOW);
@@ -1561,14 +1022,14 @@ fn a_spec_returned_to_after_a_later_run_on_other_criteria_needs_a_clean_critique
                        "spec": "specs/8-other.md"})
     .to_string();
     seed_run_events(root, &[("RunStarted", later.as_str())]);
-    assert_run_refused(root, (SPEC_REL, &[]), SPEC_REL, Unexhausted, 2);
-    record_clean_critique(root, SPEC_REL);
+    assert_run_refused(root, (SPEC_REL, &[]), SPEC_REL, &nothing_said(SPEC_REL), 2);
+    settle_spec(root, SPEC_REL);
     assert_run_proceeds(root, (SPEC_REL, &[]), SPEC_REL, (0, 3));
 }
 
 /// A clone's own run of the spec is adopted whatever another has started since (spec 215): given
 /// this clone's run of the spec and, after it on the record, another clone's on other criteria,
-/// when this clone runs the spec, then it adopts its own run, which needs no critique.
+/// when this clone runs the spec, then it adopts its own run, which needs no meeting.
 #[test]
 fn a_clone_adopts_its_own_run_of_the_spec_past_a_later_run_of_another_clone() {
     let dir = temp_git_project_with_commit();
@@ -1594,12 +1055,12 @@ fn a_clone_adopts_its_own_run_of_the_spec_past_a_later_run_of_another_clone() {
     assert_run_proceeds(root, (SPEC_REL, &[]), SPEC_REL, (0, 2));
 }
 
-/// Existing data, an item holding another copy of the spec: the critique is judged on the bytes
-/// the run reads at the desk, so a clean critique of the desk's text lets the run begin though
+/// Existing data, an item holding another copy of the spec: the meeting is read on the bytes
+/// the run reads at the desk, so settling the desk's text lets the run begin though
 /// the anchor puts the other copy in the item's tree; the desk keeps its copy, so the next start
-/// reads the critiqued bytes again, adopts that run and is refused nothing.
+/// reads the settled bytes again, adopts that run and is refused nothing.
 #[test]
-fn a_run_branch_holding_another_copy_of_the_spec_cannot_change_the_critiqued_bytes() {
+fn a_run_branch_holding_another_copy_of_the_spec_cannot_change_the_settled_bytes() {
     let dir = temp_git_project_with_commit();
     let root = dir.path();
     write_project(root, &PERSONAS, SKEPTIC_WORKFLOW);
@@ -1612,7 +1073,7 @@ fn a_run_branch_holding_another_copy_of_the_spec_cannot_change_the_critiqued_byt
     std::fs::write(root.join(SPEC_REL), SPEC_DROPPED).unwrap();
     git_ok(root, &["commit", "-q", "-am", "the item's copy"]);
     git_ok(root, &["checkout", "-q", &home]);
-    record_clean_critique(root, SPEC_REL);
+    settle_spec(root, SPEC_REL);
 
     assert_run_proceeds(root, (SPEC_REL, &[]), SPEC_REL, (0, 1));
     let tree = common::fixtures::item_tree(root, &common::default_scratch_root(root), item);
@@ -1635,7 +1096,7 @@ fn a_run_branch_holding_another_copy_of_the_spec_cannot_change_the_critiqued_byt
     assert_eq!(
         run_payloads(root, "RunStarted")[0]["criteria"],
         json!(rigger::spec::extract_criteria(SPEC)),
-        "the run is on the critiqued bytes' criteria"
+        "the run is on the settled bytes' criteria"
     );
 
     assert_run_proceeds(root, (SPEC_REL, &[]), SPEC_REL, (0, 1));
@@ -1679,11 +1140,11 @@ fn every_run_entry_under_a_criticless_workflow_names_each_new_run_it_begins_and_
 }
 
 /// Given a workflow naming a critic, when each run entry adopts the spec's existing run, then it
-/// proceeds though the spec's text has no critique; when it begins a new run with `--fresh`, then
-/// it reads the critique of the text it loaded: refused by the id of each open BLOCKING finding,
-/// and proceeding to mint once a resolution closes them.
+/// proceeds though nobody has spoken on the spec's text; when it begins a new run with `--fresh`,
+/// then it reads the meeting on the text it loaded: refused while seats owe a turn, and proceeding
+/// to mint once the text is settled.
 #[test]
-fn every_run_entry_adopts_the_specs_run_uncritiqued_and_begins_a_new_one_only_on_a_clean_critique()
+fn every_run_entry_adopts_the_specs_run_whatever_its_meeting_and_begins_one_only_on_a_settled_text()
 {
     let dir = temp_git_project_with_commit();
     let root = dir.path();
@@ -1694,60 +1155,12 @@ fn every_run_entry_adopts_the_specs_run_uncritiqued_and_begins_a_new_one_only_on
         assert_past_the_run_start(root, &path, entry, &[], (0, 1));
     }
 
-    record_critique(root, SPEC_REL, REJECT);
-    let open = reject_ids();
-    assert_each_run_entry_refuses(root, &path, &["--fresh"], Settled(&open), 1);
+    hold_round(root, SPEC_REL, &[NOTHING, REMARK]);
+    let owing = Standing::owing_closable(SPEC_REL, SPEC, &SEATS);
+    assert_each_run_entry_refuses(root, &path, &["--fresh"], &owing, 1);
 
-    resolve(root, "r-all", SPEC_REL, &open);
+    settle_spec(root, SPEC_REL);
     for (minted, entry) in (2..).zip(RUN_ENTRIES) {
         assert_past_the_run_start(root, &path, entry, &["--fresh"], (0, minted));
-    }
-}
-
-/// Spec 123, CLEAN MEANS EXHAUSTED: given a workflow whose critique gate names its own
-/// `max_retries` of 2 and a critique of the spec's text no pass of which is free of finding lines,
-/// when each run entry begins a new run, then it is refused below that ceiling - on the open
-/// BLOCKING ids with the critique route alone, or as not critiqued to exhaustion - and at it is
-/// refused on the open ids with their resolution route, or proceeds to mint when none is open.
-#[test]
-fn every_run_entry_holds_a_new_run_to_the_ceiling_of_the_critique_it_reads() {
-    let workflow = gate_two_workflow();
-    let (_work, path) = stand_in_claude();
-    let open = reject_ids();
-    let rows: [(&str, &[&str], Option<Refusal>); 4] = [
-        (
-            "a reject below the ceiling",
-            &[REJECT],
-            Some(BelowCeiling(&open)),
-        ),
-        (
-            "an advisory pass below the ceiling",
-            &[ADVISORY],
-            Some(Unexhausted),
-        ),
-        (
-            "a reject then an advisory pass at the ceiling",
-            &[REJECT, ADVISORY],
-            Some(Settled(&open)),
-        ),
-        (
-            "two advisory passes at the ceiling",
-            &[ADVISORY, ADVISORY],
-            None,
-        ),
-    ];
-    for (name, answers, refused) in rows {
-        let dir = critiqued_project(&workflow, answers, false);
-        let root = dir.path();
-
-        println!("row: {name}");
-        match refused {
-            Some(refusal) => assert_each_run_entry_refuses(root, &path, &[], refusal, 0),
-            None => {
-                for (minted, entry) in (1..).zip(RUN_ENTRIES) {
-                    assert_past_the_run_start(root, &path, entry, &["--fresh"], (0, minted));
-                }
-            }
-        }
     }
 }

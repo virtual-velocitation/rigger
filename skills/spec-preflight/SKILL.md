@@ -1,6 +1,6 @@
 ---
 name: spec-preflight
-description: Use before launching any rigger spec, after planning-a-spec - simulate landing order and walk every criterion's corners before the spec's meeting, then after it run rigger critique on the settled text and take every line it prints to that meeting.
+description: Use before launching any rigger spec, after planning-a-spec - simulate landing order and walk every criterion's corners, then hold the spec's meeting with rigger critique until its text is settled or closed by its author.
 ---
 
 # Spec preflight
@@ -17,15 +17,16 @@ planning-a-spec and each costs a whole loop round:
   sentence decides what a later generation that DROPS a fact does to it. The corner walk never
   reaches it, the implementer narrows the fixture, and the round is lost.
 
-This skill makes you EXECUTE two simulations and one adversarial pass before launch. It does not
+This skill makes you EXECUTE two simulations and hold the spec's meeting before launch. It does not
 repeat planning-a-spec (`../planning-a-spec/SKILL.md`); run that recipe first, then this.
 
 ## When
 
 - Steps 1 and 2 after the draft passes planning-a-spec and before its meeting (the `spec-meeting`
-  skill), and again over what the meeting changed before it ends. A "no" found once the meeting has
-  begun is tabled there, not fixed alone.
-- Steps 3 and 4 after the meeting, before `rigger validate`.
+  skill), and again over what an answer to the meeting changes, before the next round. A "no" found
+  once the meeting has begun is put to the seats by a decision that governs the spec, not fixed
+  alone.
+- Steps 3 and 4 after them, before launch.
 - Before any launch or relaunch.
 - Again after any mid-run Design amendment.
 - Never skipped for a small spec.
@@ -84,37 +85,18 @@ Worked example (an identity claim over a compacted log):
     Fix: Design "a generation supersedes the whole prior generation; the comparison surface is
       the live projection, not raw bytes"; the fixture drops a link and drops an entity.
 
-## Step 3: the adversary pass
+## Step 3: the meeting
 
-Run `rigger critique <spec>`. It runs the workflow's critic (the plan-critique gate's adversary,
-else an adversary step in `defaults.review`) over the spec text pass after pass, until a pass adds
-no finding or its attempts reach the ceiling (the effective `max_retries` of the stage it is read
-from), records each pass keyed on the text's content hash, and prints the union of their findings;
-a text exhausted, or at the ceiling with a pass recorded, is answered from the record, and any edit
-is critiqued afresh. Under a workflow naming neither, `rigger critique` refuses and runs are not
-gated, so skip Steps 3 and 4.2. Each finding is one line:
+Hold it with `rigger critique <spec>`, one round a call, as the `spec-meeting` skill says, until a
+round says the text is settled or you close it. Never edit a criterion once a run has built code;
+before any run the meeting may settle a criterion rewrite, and Steps 1 and 2 are then walked again
+over what changed. Under a workflow with no critic `rigger critique` refuses and `rigger run` asks
+for no meeting, so skip this step.
 
-    <id> | BLOCKING or NON-BLOCKING | <criterion or Design block> | <exact reading that breaks> | <smallest Design change that closes it>
+## Step 4: validate and launch
 
-## Step 4: table, settle, record
-
-1. Table every line the critique printed in the spec's meeting (the `spec-meeting` skill), as
-   printed. Do not answer one in the text yourself. Once a run has built code, never edit a
-   criterion. Before any run the meeting may settle a criterion rewrite, and Steps 1 and 2 are then
-   walked again over what changed.
-2. When the meeting has changed the text, run `rigger critique <spec>` on the settled text. Never
-   run it on a text the meeting has not settled.
-3. Close a finding with a recorded resolution instead of a text change in three cases only: the
-   seats of the meeting call it pedantic; the meeting settles that the text stands as it is; or a
-   decision recorded before it already answers it and the seats agree that it does (`<ids>` are the
-   quoted finding ids):
-
-       rigger emit DecisionMade '{"id":"preflight-<short>","governs":["<spec>"],"resolves":[<ids>],"summary":"closed <ids>: <one line each>"}'
-
-4. `rigger validate <spec>`.
-5. Launch.
-
-Refusal rule: do not launch, relaunch, or amend-and-continue with an open BLOCKING finding.
+1. `rigger validate <spec>`.
+2. Launch.
 
 ## Mid-run amendment
 
@@ -122,8 +104,8 @@ When a review or plan-critique reject names a defect in the spec itself:
 
 1. Take the defect to the spec's meeting (the `spec-meeting` skill) and amend Design and Global
    constraints only, to what it settles; a criterion edit orphans the live run, and a
-   plan-critique stop is closed by critiquing the amended spec (`rigger critique <spec>`), then
-   relaunching on it, which begins a new run.
+   plan-critique stop is closed by settling the amended spec's meeting (`rigger critique <spec>`),
+   then relaunching on it, which begins a new run.
 2. Land the amendment between steps, never while a step is mid-flight.
 3. `rigger emit DecisionMade` with the spec path in `governs`, so in-flight agents see it through
    the graph.
