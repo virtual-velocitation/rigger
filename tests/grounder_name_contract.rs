@@ -13,9 +13,8 @@
 //! is true for EXACTLY the names `grounder_for` rejects with `retired_grounder_error(n)`
 //! - so the three public items can never drift apart under a later edit.
 //!
-//! `grounder_for` is feature-INDEPENDENT (its `symbols` arm is not cfg-gated;
-//! `main::select_grounder` is the feature-gated interceptor, not this function), so every
-//! assertion below holds identically in both feature lanes and the file is ungated.
+//! `grounder_for` refuses the `symbols` default: that grounder reads the project's code store,
+//! which `select_grounder` hands it before it would ask this function.
 
 use rigger::grounder::{grounder_for, is_retired_grounder, retired_grounder_error};
 
@@ -122,13 +121,12 @@ fn public_name_contract_predicate_error_and_resolver_agree() {
                     !is_retired,
                     "the symbols default is not a retired name: {name:?}"
                 );
-                // Feature-independent here: `grounder_for`'s `symbols` arm is not cfg-gated, so
-                // the unset default and the explicit `symbols` name land on the SAME loud symbols
-                // branch in BOTH lanes (`select_grounder` is the feature-gated interceptor).
+                // The unset default and the explicit `symbols` name land on the SAME loud symbols
+                // branch: the resolver opens no code store, so it builds no `symbols` grounder.
                 let err = got.err().unwrap_or_else(|| {
                     panic!(
                         "{name:?} is the symbols default - a loud error in the \
-                         feature-independent resolver, never a silent grep"
+                         resolver, never a silent grep"
                     )
                 });
                 let low = err.to_lowercase();

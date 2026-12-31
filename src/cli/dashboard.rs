@@ -1301,7 +1301,6 @@ mod tests {
     /// decisions/findings, hence an EMPTY `graph_seeds` - a seed naming a real node still returns
     /// its neighborhood and the whole-graph overview still returns its clusters, instead of the
     /// `Graph::default()` dead-end the run-seeded read produced.
-    #[cfg(feature = "symbols")]
     #[test]
     fn dash_graph_provider_reaches_the_whole_projection_when_run_seeds_are_empty() {
         use std::collections::HashMap;
@@ -1470,7 +1469,6 @@ mod tests {
     /// hold and a file it never touches, WHEN the state is read over the worktree as committed and
     /// with a file edited, holding the code half it resolves and not, THEN the first two are
     /// answered and the others are not.
-    #[cfg(feature = "symbols")]
     #[test]
     fn the_state_read_answers_earlier_runs_records_through_the_code_it_leaves_out() {
         let dir = tempfile::tempdir().unwrap();

@@ -22,10 +22,6 @@
 //! branch (never the migration error). A future edit reverting either artifact to
 //! `turbovec` / `vector` / `hybrid` turns this RED - the guard the campaign lacked when
 //! the scaffold shipped a retired name.
-//!
-//! Feature-independent: `grounder_for`'s `symbols` arm is not cfg-gated
-//! (`main::select_grounder` is the gated interceptor, not this function), so every
-//! assertion holds identically in both feature lanes and the file is ungated.
 
 use rigger::grounder::{grounder_for, is_retired_grounder, retired_grounder_error};
 use std::path::PathBuf;
@@ -41,8 +37,8 @@ use common::rigger_bin;
 /// Assert that `grounder` (a value a shipped config ACTUALLY carries) is a LIVE name: not a
 /// retired engine, and, fed through the public resolver, it does NOT trip the retirement
 /// migration error - it resolves as either an explicit `grep` / `nop` opt-in (an `Ok`
-/// grounder) or the `symbols` default (whose loud, feature-independent error names
-/// `symbols`, never a retired engine). `whence` names the artifact for a failure message.
+/// grounder) or the `symbols` default (whose loud error names `symbols`, never a
+/// retired engine). `whence` names the artifact for a failure message.
 fn assert_shipped_grounder_is_live(grounder: &str, whence: &str) {
     // 1. It is not a retired engine name - the single fact the campaign's regression violated.
     assert!(
@@ -64,8 +60,8 @@ fn assert_shipped_grounder_is_live(grounder: &str, whence: &str) {
 
     // 3. Characterise the accepted resolution so a silent grep degrade can never masquerade
     //    as success. `grep` / `nop` construct a grounder (`Ok`); the `symbols` default is a
-    //    loud, feature-independent error that NAMES symbols and never a retired engine
-    //    (`select_grounder` wires the real grounder when the feature is built).
+    //    loud error that NAMES symbols and never a retired engine (`select_grounder` builds the
+    //    real grounder, over the project's code store).
     if let Err(e) = got {
         let low = e.to_lowercase();
         assert!(

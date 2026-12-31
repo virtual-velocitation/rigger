@@ -1297,11 +1297,8 @@ fn none_answer(
 ) -> Result<Value, ToolError> {
     let mut none = json!({"label": label, "status": "none", "tests_hidden": tests_hidden});
     if tests_hidden == 0 {
-        if let Some(near) =
-            rigger_grounder::lookup::nearest(term, graph).map_err(|e| e.to_string())?
-        {
-            none["nearest"] = json!(near);
-        }
+        let near = rigger_grounder::lookup::nearest(term, graph).map_err(|e| e.to_string())?;
+        none["nearest"] = json!(near);
     }
     Ok(none)
 }
@@ -3315,13 +3312,10 @@ mod tests {
         )
         .to_string();
         // A miss names what it is nearest to, as the CLI's not-found note does.
-        let mut none = json!({"status": "none", "label": label, "tests_hidden": 0});
-        if let Some(near) =
+        let near =
             rigger_grounder::lookup::nearest("nope", &crate::test_support::records_graph(&graph))
-                .unwrap()
-        {
-            none["nearest"] = json!(near);
-        }
+                .unwrap();
+        let none = json!({"status": "none", "label": label, "tests_hidden": 0, "nearest": near});
         assert_eq!(
             [show("d-old"), show("nope")],
             [

@@ -15,9 +15,7 @@
 //!      `ort-sys`), and the raw-flock shim (`libc`) whose sole activator was the
 //!      feature are absent from `[dependencies]` - so neither lane's dependency tree
 //!      carries them; and
-//!   3. `symbols` (the structural grounder) joins the DEFAULT feature set - the default
-//!      build gets LIGHTER, not different; and
-//!   4. no `#[cfg(feature = "turbovec")]` gate survives anywhere under `src/` - a gate
+//!   3. no `#[cfg(feature = "turbovec")]` gate survives anywhere under `src/` - a gate
 //!      on a now-undeclared feature always evaluates FALSE and would silently compile
 //!      the guarded code out of every build.
 //!
@@ -78,29 +76,6 @@ fn embedding_and_onnx_dependencies_are_absent_from_both_lanes() {
              Cargo.toml still declares it"
         );
     }
-}
-
-/// DEP DIET (spec 57, criterion 2, part three): retiring turbovec makes the default build
-/// LIGHTER, not different - the structural `symbols` grounder REMAINS in the default
-/// feature set (it was already there alongside turbovec; turbovec simply leaves). A plain
-/// `cargo build` therefore still ships structural grounding; `--no-default-features` stays
-/// the deliberate light opt-out.
-#[test]
-fn symbols_remains_in_the_default_feature_set() {
-    let m = repo_text("Cargo.toml");
-    let default_line = table_lines(&m, "features")
-        .into_iter()
-        .find(|l| l.trim_start().starts_with("default"))
-        .expect("[features] must declare a `default` set");
-    assert!(
-        default_line.contains("symbols"),
-        "the `symbols` structural grounder must stay in the default feature set so a plain \
-         `cargo build` still ships structural grounding (spec 57); got: {default_line}"
-    );
-    assert!(
-        !default_line.contains("turbovec"),
-        "the retired `turbovec` feature must NOT be in the default set (spec 57); got: {default_line}"
-    );
 }
 
 /// SOURCE HYGIENE (spec 57): retiring the cargo feature is only half the story - NO

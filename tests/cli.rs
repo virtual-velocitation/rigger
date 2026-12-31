@@ -2294,9 +2294,9 @@ fn reindex_is_not_a_verb() {
     }
 }
 
-/// `rigger graph build` advances the code store and records nothing in the log, in both lanes:
-/// over a tree holding real source it exits 0, its run stream stays empty, and its line names
-/// the code store it advanced - or, in a build with no extractor, that it keeps none.
+/// `rigger graph build` advances the code store and records nothing in the log: over a tree
+/// holding real source it exits 0, its run stream stays empty, and its line names the code store
+/// it advanced.
 #[test]
 fn graph_build_advances_the_code_store_and_records_nothing_in_the_log() {
     let dir = temp_project();
@@ -2309,15 +2309,10 @@ fn graph_build_advances_the_code_store_and_records_nothing_in_the_log() {
 
     let (out, err, ok) = run_rigger(root, &["graph", "build"]);
 
-    let line = if cfg!(feature = "symbols") {
-        "graph build: code store: "
-    } else {
-        "graph build: this build keeps no code store"
-    };
     assert_eq!(
         (
             ok,
-            out.starts_with(line),
+            out.starts_with("graph build: code store: "),
             common::fixtures::types_of(&read_run_events(root))
         ),
         (true, true, Vec::<&str>::new()),
@@ -2326,19 +2321,16 @@ fn graph_build_advances_the_code_store_and_records_nothing_in_the_log() {
     );
 }
 
-/// Cold-checkout build degrades cleanly in BOTH feature lanes (spec 45 global constraint): with
-/// the extraction pass off (`--no-default-features`) `graph build` has nothing to walk, so it
-/// produces an EMPTY graph - it still opens/creates the store and exits 0, never an error. Run
-/// without a `#[cfg]` so it exercises whichever lane the test binary is built for; in the symbols
-/// lane the empty tree likewise yields an empty graph, so the clean-exit contract holds in both.
+/// A cold-checkout build degrades cleanly (spec 45 global constraint): over a tree with nothing to
+/// extract, `graph build` still creates the store and exits 0, never an error.
 #[test]
-fn graph_build_exits_clean_and_creates_the_store_in_both_lanes() {
+fn graph_build_exits_clean_and_creates_the_store_with_nothing_to_ingest() {
     let dir = temp_project();
     let root = dir.path();
     let (out, err, ok) = run_rigger(root, &["graph", "build"]);
     assert!(
         ok,
-        "graph build must exit clean with nothing to ingest, in both lanes; stderr: {err}; stdout: {out}"
+        "graph build must exit clean with nothing to ingest; stderr: {err}; stdout: {out}"
     );
     assert!(
         root.join(".rigger").join("graph.db").exists(),
@@ -2406,7 +2398,7 @@ fn setup_outside_any_repository_creates_no_git_directory() {
 /// repo's OWN committed `.gitignore` excludes (`build/`); rigger's runtime dir `.rigger` (an
 /// always-excluded dotdir); and a symlink escaping the root (root confinement - the link is never
 /// followed). A node from any excluded path, in EITHER half, fails here.
-#[cfg(all(unix, feature = "symbols"))]
+#[cfg(unix)]
 #[test]
 fn graph_build_holds_only_the_projects_own_sources_across_both_halves() {
     use std::collections::BTreeSet;
@@ -2467,7 +2459,6 @@ fn graph_build_holds_only_the_projects_own_sources_across_both_halves() {
 /// the build ran from a nested dir, read back through the shipped `graph --around` inspector run in
 /// that same subdirectory (so the build and the read share the root's one store, isolating the
 /// tree-root property).
-#[cfg(feature = "symbols")]
 #[test]
 fn graph_build_from_a_subdirectory_ingests_the_whole_project() {
     let dir = temp_project();
@@ -2506,7 +2497,6 @@ fn graph_build_from_a_subdirectory_ingests_the_whole_project() {
 /// with `defaults.grounder: symbols` pinned (the pinning helper also creates the `agents/` dir
 /// `config::load` needs, so the pinned grounder takes effect rather than falling back to the
 /// default); asserts the ground succeeds and returns its stdout.
-#[cfg(feature = "symbols")]
 fn ground_via_symbols(files: &[(&str, &str)], query_args: &[&str]) -> String {
     let dir = temp_project();
     let root = dir.path();
@@ -2529,7 +2519,6 @@ fn ground_via_symbols(files: &[(&str, &str)], query_args: &[&str]) -> String {
 
 /// The honesty label (6.1) travels with every `rigger ground` answer, on stderr beside the rows.
 /// Each row: what the worktree holds beyond the committed tree and the label it travels with.
-#[cfg(feature = "symbols")]
 #[test]
 fn ground_states_what_the_worktree_puts_in_doubt() {
     for (name, uncommitted, label) in [
@@ -2573,7 +2562,6 @@ fn ground_states_what_the_worktree_puts_in_doubt() {
 /// store over the project - and ranks a DEFINITION above an incidental prose
 /// mention. This drives the whole feature-on path (config -> select_grounder -> Symbols::over ->
 /// code view -> ground) that a lib test rooted at `.` cannot exercise over a controlled tree.
-#[cfg(feature = "symbols")]
 #[test]
 fn ground_via_symbols_grounder_ranks_a_definition_first() {
     // combat.rs DEFINES apply_damage; notes.rs only mentions it in a comment (prose, not a symbol).
@@ -2603,7 +2591,6 @@ fn ground_via_symbols_grounder_ranks_a_definition_first() {
 /// definitions drowning a rare, specific match) is fixed; every call site of one function
 /// collapses to a single line carrying its degree; and a query whose only match is
 /// tree-wide-common prints the honest line instead of noise.
-#[cfg(feature = "symbols")]
 #[test]
 fn ground_ranks_by_intent_dedupes_by_entity_and_admits_a_weak_query() {
     let dir = temp_project();
@@ -2675,7 +2662,6 @@ fn ground_ranks_by_intent_dedupes_by_entity_and_admits_a_weak_query() {
 /// referenced twice - own commonness 3) sharing the substring "cfg"; `zorble_alone` (defined
 /// once, referenced nowhere - own commonness 1) is genuinely rarer and is placed LAST (highest
 /// line number) so a fall-through-to-line-order regression would rank it last, not first.
-#[cfg(feature = "symbols")]
 #[test]
 fn ground_via_symbols_grounder_ranks_a_genuinely_rare_contains_tier_entity_above_common_ones_sharing_its_substring(
 ) {
@@ -2710,7 +2696,6 @@ fn ground_via_symbols_grounder_ranks_a_genuinely_rare_contains_tier_entity_above
 /// test file's the second. Neither definition carries a test marking of its own, so the path
 /// alone demotes `a_test.go`, which sorts before `widget.go` and so leads the page whenever
 /// ranking reads the two as equals.
-#[cfg(feature = "symbols")]
 #[test]
 fn ground_ranks_a_go_test_files_definition_below_the_production_one_it_shadows() {
     let source = "package pkg\n\nfunc Widget() {}\n";
@@ -2731,7 +2716,6 @@ fn ground_ranks_a_go_test_files_definition_below_the_production_one_it_shadows()
 /// `cmd_ground`'s own `if` (main.rs), not in `has_strong_match` or `ground_ranked` - a unit
 /// test of either trait method in isolation cannot see this seam; only driving the real CLI
 /// with an explicit k=0 can.
-#[cfg(feature = "symbols")]
 #[test]
 fn ground_with_explicit_k_zero_stays_silent_even_for_a_weak_query() {
     let dir = temp_project();
@@ -2788,7 +2772,6 @@ fn ground_with_explicit_k_zero_stays_silent_even_for_a_weak_query() {
 /// definition's sole entry and absorbed into it, collapsing the whole Rust reference
 /// population into ONE foreign-language row - erasing it from the page at any k instead of
 /// merely down-weighting it.
-#[cfg(feature = "symbols")]
 #[test]
 fn ground_ranked_via_cli_keeps_a_cross_language_reference_as_its_own_entity_not_absorbed_into_a_foreign_definition(
 ) {
@@ -2844,7 +2827,6 @@ fn ground_ranked_via_cli_keeps_a_cross_language_reference_as_its_own_entity_not_
 /// ambiguity of 2 against the nine Rust filler names' baseline of 1 each - an outlier that
 /// wrongly printed the honest "no entity matches strongly" line for a name genuinely
 /// unambiguous within either language alone.
-#[cfg(feature = "symbols")]
 #[test]
 fn ground_ranked_via_cli_never_pools_cross_language_definition_counts_into_a_false_ambiguity() {
     let dir = temp_project();
@@ -2886,7 +2868,6 @@ fn ground_ranked_via_cli_never_pools_cross_language_definition_counts_into_a_fal
 /// so an agent grounding a genuinely ambiguous, heavily-referenced real-world name (the spec's
 /// own motivating example, `run`) saw N+1 rows all claiming the identical maximal degree - the
 /// opposite of ranking by intent.
-#[cfg(feature = "symbols")]
 #[test]
 fn ground_ranked_via_cli_gives_ambiguous_definitions_zero_degree_and_pools_the_real_count_on_the_standalone_row(
 ) {
@@ -21514,7 +21495,6 @@ fn each_agent_a_run_starts_is_shown_every_question_already_asked_about_its_spec(
 /// The workflow of [`a_tree_less_stage_grounds_on_what_its_run_landed_on_the_item`]: under the
 /// symbols grounder, stage `a`'s worker lands `work.rs` on the item, and stage `b`'s reader, after
 /// it and with no tree of its own, grounds on the code `work` names.
-#[cfg(feature = "symbols")]
 const LANDING_THEN_TREE_LESS_WORKFLOW: &str = r#"defaults:
   grounder: symbols
 gates:
@@ -21536,7 +21516,6 @@ stages:
 /// so it reads the code its run landed on the item, which no commit of the desk holds. Stage `a`'s
 /// grounding of `work`, before it lands `work.rs`, seeds nothing; stage `b`'s, after the landing,
 /// seeds `work.rs`, while the desk's `HEAD` still lacks it.
-#[cfg(feature = "symbols")]
 #[test]
 fn a_tree_less_stage_grounds_on_what_its_run_landed_on_the_item() {
     let dir = temp_git_project_with_commit();
@@ -28984,7 +28963,6 @@ fn serving_dash(root: &Path, port: u16) -> rigger::dash::ReapedChild {
 /// project's own directory, so it reads `graph.db` by its relative path `.rigger/graph.db`, THEN
 /// the graph route's overview holds the committed file's cluster: the checkout a relative path
 /// names is the directory the dash runs in, never an empty path no repository is read from.
-#[cfg(feature = "symbols")]
 #[test]
 fn a_dash_reading_graph_db_by_its_relative_path_serves_the_code_overview() {
     let dir = temp_project();
@@ -29021,7 +28999,6 @@ fn served_ok_json(view: &str, response: Option<String>) -> serde_json::Value {
 /// re-projections of a file and of a stored-grain cluster read that grain as `rigger graph
 /// <layer> --resolution 2` computes it: each folds into that grain's clusters, none into the
 /// stored grain's, each names the grain it shows, and none carries the underived empty state.
-#[cfg(feature = "symbols")]
 #[test]
 fn a_dash_reads_an_unstored_grain_as_the_report_computes_it() {
     use std::collections::BTreeSet;
@@ -29097,7 +29074,6 @@ fn a_dash_reads_an_unstored_grain_as_the_report_computes_it() {
 /// lens's not-derived-yet empty state, which names no command to run: no grain can be computed
 /// from such a graph, and the `rigger graph communities` and `rigger graph concepts` reports leave
 /// every served answer as it was.
-#[cfg(feature = "symbols")]
 #[test]
 fn a_dash_lens_with_nothing_to_derive_names_no_command_to_run() {
     let dir = temp_project();
@@ -29155,7 +29131,6 @@ fn a_dash_lens_with_nothing_to_derive_names_no_command_to_run() {
 /// what it describes in one graph header: the label of the read that answered (spec 6.1),
 /// naming the worktree by its top-level, the files the answer took from it or what the overview
 /// withheld, or why no graph could be read, never an empty graph with no reason.
-#[cfg(feature = "symbols")]
 #[test]
 fn a_dash_graph_reply_states_what_it_describes() {
     // (case, whether the graph is built, what is done to the project after, the header line with
@@ -29249,7 +29224,6 @@ fn a_dash_graph_reply_states_what_it_describes() {
 /// commit and exactly the code nodes its own answer withheld: a walk the withheld nodes it
 /// reaches, never stepping from one; a fold the withheld nodes it would have held; a grounding the
 /// entities its withheld hits name; never the tree's whole count.
-#[cfg(feature = "symbols")]
 #[test]
 fn every_surface_counts_the_hits_of_its_own_answer_as_withheld() {
     // (case, what is done to the built project, the label of each surface by its withheld count)
@@ -29324,7 +29298,6 @@ fn every_surface_counts_the_hits_of_its_own_answer_as_withheld() {
 /// The label of each surface's answer read from the built project at `root`: `rigger graph
 /// --around / --show / --lookup`, `rigger ground`, the MCP graph and ground tools, and each dash
 /// graph view.
-#[cfg(feature = "symbols")]
 fn surface_labels(root: &Path) -> Vec<(&'static str, String)> {
     let first_label = |text: &str| {
         (text.lines())
@@ -29441,7 +29414,6 @@ fn surface_labels(root: &Path) -> Vec<(&'static str, String)> {
 }
 
 /// `line` with each `%XX` escape the dash's graph headers carry read back as its byte.
-#[cfg(feature = "symbols")]
 fn percent_decoded(line: &str) -> String {
     let bytes = line.as_bytes();
     let mut out = Vec::with_capacity(bytes.len());
@@ -34878,7 +34850,6 @@ fn a_dashboard_shows_a_piece_answered_in_another_clone_and_nothing_of_that_clone
 /// fourth, and marks the decision the run replaced; and once an uncommitted edit makes the file
 /// call the other function instead, the same dash answers that one's records in their place. The
 /// run's own decision that names no file is answered throughout, an earlier run's never.
-#[cfg(feature = "symbols")]
 #[test]
 fn the_dash_state_answers_earlier_runs_records_about_the_code_its_run_touches() {
     use common::cli::{emit, emit_decision, exported_state, start_run};
@@ -41010,7 +40981,6 @@ fn mcp_survives_a_malformed_json_line_and_keeps_answering_afterward() {
 /// language, stale notes for source not in the tree, a document holding a newline) are not
 /// exercised; the newline transform is covered by the domain unit test of `site_fields` in
 /// `crates/rigger-domain/src/contextgraph.rs`.
-#[cfg(feature = "symbols")]
 #[test]
 fn graph_show_prints_each_node_through_the_one_site_renderer() {
     use common::fixtures::{
@@ -41105,7 +41075,6 @@ fn graph_show_prints_each_node_through_the_one_site_renderer() {
 /// filter, its code half resolved near the ids it is asked about and a node's doc read from the
 /// worktree `root` through the facts extractor, as the binary's `--show` and `rigger_graph`
 /// `show` open the graph they locate through.
-#[cfg(feature = "symbols")]
 fn with_shown_tree_graph(
     root: &std::path::Path,
     records: &dyn rigger::contextgraph::Neighbors,
@@ -41206,7 +41175,6 @@ fn graph_around_fails_on_an_unreadable_subgraph() {
 /// its body is bounded to its own line under the TSX grammar (the plain TypeScript grammar would
 /// bound it through the next line); and no `definition_extents` or `DefExtent`, the retired second
 /// extent reader, remains in any crate or the binary's source.
-#[cfg(feature = "symbols")]
 #[test]
 fn graph_show_bounds_a_tsx_definition_under_its_tsx_grammar() {
     let dir = temp_project();
@@ -41246,7 +41214,6 @@ fn graph_show_bounds_a_tsx_definition_under_its_tsx_grammar() {
 /// THEN the answer describes the worktree, so the deleted method is gone and the label counts the
 /// changed file it took from the worktree, never serving the deleted method as current; and
 /// `U::new`, in the unchanged file, still shows at its own path.
-#[cfg(feature = "symbols")]
 #[test]
 fn graph_show_answers_a_deleted_method_beside_a_same_named_one_in_an_unchanged_file_as_gone() {
     let dir = temp_project();
@@ -41294,7 +41261,6 @@ fn graph_show_answers_a_deleted_method_beside_a_same_named_one_in_an_unchanged_f
 /// `Struct` and `Other` each hold a `field`, WHEN the operator runs `rigger graph --show
 /// Struct.field`, THEN it shows `Struct`'s field alone, the leaf `field` filtered on the id
 /// suffix `::Struct.field`, never listing `Other`'s.
-#[cfg(feature = "symbols")]
 #[test]
 fn graph_show_answers_a_struct_field_by_its_path() {
     let dir = temp_project();
@@ -41401,8 +41367,7 @@ fn rigger_setup_rebuilds_a_rule_3_graph_db_folding_a_line_citation_about_its_fil
 
 /// Spec 152, A TERM WITH NO SITE ANSWERS SHOW'S NOT-FOUND: GIVEN a project whose graph holds no
 /// node, WHEN the operator runs `rigger graph --around new`, THEN past the label it answers the
-/// not-found line show answers, followed in the `symbols` lane by the line saying the graph holds
-/// no near name and in the light lane, whose graph is near nothing, by nothing.
+/// not-found line show answers, followed by the line saying the graph holds no near name.
 #[test]
 fn graph_around_a_term_nothing_answers_says_so_as_show_does() {
     let dir = temp_project();
@@ -41410,16 +41375,11 @@ fn graph_around_a_term_nothing_answers_says_so_as_show_does() {
     common::cli::seed_rigger_dir(root);
     let not_found =
         "around \"new\": no such entity in the graph (has it been built? try `rigger graph build`)";
-    let expected: &[&str] = if cfg!(feature = "symbols") {
-        &[not_found, "  the graph holds no near name"]
-    } else {
-        &[not_found]
-    };
     assert_eq!(
         common::cli::graph_ok(root, &["graph", "--around", "new"])
             .lines()
             .collect::<Vec<_>>(),
-        expected,
+        [not_found, "  the graph holds no near name"],
         "an around nothing answers says so as show does"
     );
 }
@@ -41431,7 +41391,6 @@ fn graph_around_a_term_nothing_answers_says_so_as_show_does() {
 /// the tree the code store describes and proves a SUCCESSFUL resolution
 /// serializes its site fields correctly over the wire, and an unresolved `show` still answers
 /// honestly `"none"` rather than erroring.
-#[cfg(feature = "symbols")]
 #[test]
 fn mcp_rigger_graph_show_resolves_a_seeded_entity_and_reports_none_for_an_unknown_one() {
     let dir = temp_store_project();
@@ -41497,7 +41456,6 @@ fn mcp_rigger_graph_show_resolves_a_seeded_entity_and_reports_none_for_an_unknow
 /// its `summary`, at its edge count there, so the finding, at the depth bound, shows one edge
 /// fewer than the 2 `show` gives it and no summary, which `show` keeps. The cases no extractor
 /// produces (see the fixture) are not exercised.
-#[cfg(feature = "symbols")]
 #[test]
 fn mcp_rigger_graph_show_and_around_render_every_node_through_site_fields() {
     use common::fixtures::{

@@ -23,12 +23,10 @@ use common::cli::{
     run_rigger, run_rigger_envs, run_rigger_envs_ok, run_rigger_ok, seed_on_the_run, setup_ok,
     temp_rigger_project, this_host, two_at_once, write_store_conn, ORCHESTRATOR,
 };
-#[cfg(feature = "symbols")]
 use common::cli::{
     release_the_unit, run_on_arms_beside_with, unit_started, write_a_spec_that_names_code,
     HOLDING_WORKER_ARM,
 };
-#[cfg(feature = "symbols")]
 use common::fixtures::commit_definitions;
 use common::fixtures::{
     ev_value, stamped, temp_git_project_with_commit, with_kurrentdb, OwnedChild,
@@ -1020,7 +1018,6 @@ fn messages_on(shared: &Path) -> Vec<Value> {
 }
 
 /// The run the clone at `root` started on the record `shared` holds.
-#[cfg(feature = "symbols")]
 fn run_of(shared: &Path, root: &Path) -> String {
     let clone = clone_at(root).0;
     let mut events = read_run_events(shared).into_iter();
@@ -1035,7 +1032,6 @@ fn run_of(shared: &Path, root: &Path) -> String {
 /// message from rigger itself that names both runs, both orchestrators, the piece of each that names the
 /// file, and the file alone; a clone that listens to none of it is given nothing; and the engine's
 /// run lands, no clone told again.
-#[cfg(feature = "symbols")]
 #[test]
 fn two_live_runs_whose_pieces_name_one_file_are_told_once_by_rigger_itself() {
     let four = Clones::on_one_record(4, 4);
@@ -1096,7 +1092,6 @@ fn two_live_runs_whose_pieces_name_one_file_are_told_once_by_rigger_itself() {
 /// TWO DRIVERS AT ONCE TELL IT ONCE (spec 222): given two clones, when each drives its own spec at the same
 /// moment, both criteria naming `work_on`, and neither builder goes on before the other's is at work,
 /// then one message is sent and each clone is given it, its orchestrator rigger itself; and both runs land.
-#[cfg(feature = "symbols")]
 #[test]
 fn two_drivers_whose_pieces_meet_as_they_start_together_send_one_notice() {
     let two = Clones::on_one_record(2, 2);
@@ -1142,7 +1137,6 @@ fn two_drivers_whose_pieces_meet_as_they_start_together_send_one_notice() {
 
 /// [`write_a_spec_that_names_code`] whose piece starts, its files recorded, and then waits for a person's
 /// review, so its run stays live with no agent at work and each `rigger run` of it takes it up again.
-#[cfg(feature = "symbols")]
 fn write_a_piece_that_waits(root: &Path, spec: &str) {
     write_a_spec_that_names_code(root, spec);
     let workflow = rigger_file(root, "workflow.yml");
@@ -1153,7 +1147,6 @@ fn write_a_piece_that_waits(root: &Path, spec: &str) {
 }
 
 /// `rigger run <spec>` in `root` by the orchestrator `who`, under `scratch`, to where its piece waits.
-#[cfg(feature = "symbols")]
 fn drives_to_its_wait(root: &Path, who: &str, spec: &str, scratch: &Path) {
     let (args, envs) = (["run", spec], [(ORCHESTRATOR, who)]);
     let (out, err, ok, _fake) = run_on_arms_beside_with(root, &args, &envs, scratch, "", |_| {});
@@ -1167,7 +1160,6 @@ fn drives_to_its_wait(root: &Path, who: &str, spec: &str, scratch: &Path) {
 /// piece names the engine's file too and the engine's run is taken up again, each watch prints one
 /// message, of the file both name and not the other, and neither clone owes anything for it; and it is
 /// the only one though the files are recorded again and the run taken up once more.
-#[cfg(feature = "symbols")]
 #[test]
 fn a_run_taken_up_again_tells_once_of_a_file_another_run_named_since() {
     let two = Clones::on_one_record(2, 2);
@@ -1239,7 +1231,6 @@ fn a_run_taken_up_again_tells_once_of_a_file_another_run_named_since() {
 /// their runs meet, when the record is moved onto a server and the engine's run is taken up there, then
 /// they are not told again; and when the docs start their next run there, whose piece names the same
 /// file, then both clones are told of that one, once.
-#[cfg(feature = "symbols")]
 #[test]
 fn a_pair_told_of_before_a_move_onto_a_server_is_not_told_again_and_a_new_one_is() {
     with_kurrentdb(|conn| {

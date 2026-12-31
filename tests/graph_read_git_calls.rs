@@ -29,7 +29,7 @@ fn one_open_runs_exactly_the_diff_and_the_untracked_listing() {
     run_rigger_ok(root, &["graph", "build"]);
     write_text(root, "src/other.rs", "pub fn gamma() {}\n");
     let traces = tempfile::tempdir().unwrap();
-    let expected = one_open(root);
+    let expected = one_open();
     let listed = {
         let mut listed = expected.clone();
         listed.extend(["ls-files --cached".to_string(), "ls-files --others".into()]);
@@ -343,20 +343,16 @@ fn assert_one_open_in(
     let envs: &[(&str, &str)] = if under_a_ceiling { &ceiling } else { &[] };
     let args = ["graph", "--around", "src/lib.rs", "--depth", "1"];
     let (out, traced) = traced_read(&checkout, &args, envs, &scratch.path().join("trace"));
-    // A build with no code store holds no fact to answer with, so its label alone names the
-    // checkout and the commit it read.
     let label = format!(
         "describes {} ({} + 1 file)",
         checkout.canonicalize().unwrap().display(),
         git_out(&checkout, &["rev-parse", "HEAD"])
     );
     assert!(
-        out.starts_with(&label)
-            && (!cfg!(feature = "symbols") || out.contains("src/lib.rs::alpha"))
-            && !out.contains("enclosing"),
+        out.starts_with(&label) && out.contains("src/lib.rs::alpha") && !out.contains("enclosing"),
         "{layout}: the read answers from the checkout's own content:\n{out}"
     );
-    let mut expected = one_open(&checkout);
+    let mut expected = one_open();
     expected.extend(asked.iter().map(ToString::to_string));
     expected.sort();
     assert_eq!(
@@ -448,20 +444,9 @@ fn cloned(origin: &Path, at: &Path) -> PathBuf {
     clone
 }
 
-/// The git commands one open of a read from `checkout` runs, sorted: the worktree diff and the
-/// untracked listing, and in a build with no code store, the head queries.
-fn one_open(checkout: &Path) -> Vec<String> {
-    let head = git_out(checkout, &["rev-parse", "HEAD"]);
-    let mut expected = vec!["diff --raw".to_string(), "ls-files --others".into()];
-    if !cfg!(feature = "symbols") {
-        expected.extend([
-            format!("rev-parse '{head}^{{commit}}'"),
-            "rev-parse --verify".into(),
-            "symbolic-ref --short".into(),
-        ]);
-    }
-    expected.sort();
-    expected
+/// The git commands one open of a read runs, sorted: the worktree diff and the untracked listing.
+fn one_open() -> Vec<String> {
+    vec!["diff --raw".to_string(), "ls-files --others".into()]
 }
 
 /// `rigger <args>` run from `cwd` under `envs`, traced by git into `trace`, which must answer:

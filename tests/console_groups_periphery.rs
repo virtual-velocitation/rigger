@@ -166,7 +166,6 @@ fn over_the_groups(drive: &str) -> String {
 
 /// The built binary's dash over a git project that holds `files`, its graph built by `rigger graph
 /// build`; the project, the dash, its state directory and the `host:port` it serves at.
-#[cfg(feature = "symbols")]
 fn built_dash(
     files: &[(&str, &str)],
 ) -> (
@@ -185,7 +184,6 @@ fn built_dash(
 
 /// Code whose tests stand in a file of their own and inside a source file, one of them calling
 /// nothing, and one design document that names one source file, a function of it and a line of it.
-#[cfg(feature = "symbols")]
 const PROVED: &[(&str, &str)] = &[
     (
         "docs/run-design.md",
@@ -460,7 +458,6 @@ fn with_no_graph_built_the_knowledge_view_says_so() {
 /// opens a file and a part of it, THEN the page draws the built dash's own answers: a call to a
 /// function of another file links the two groups as `/api/graph` counts it, a name no definition
 /// answers to is no part, and the tests left out are the ones then shown.
-#[cfg(feature = "symbols")]
 #[test]
 fn the_knowledge_view_draws_the_groups_of_a_real_project() {
     let (_project, _dash, _state, served) = built_dash(&[
@@ -566,7 +563,6 @@ fn the_knowledge_view_draws_the_groups_of_a_real_project() {
 /// as it says it holds; showing the tests changes no group's count of parts; the tests then shown,
 /// those in no group among them, are as many as were left out; and by code and by concept each group
 /// has the tests `/api/graph` counts for it. A citation the graph holds nothing for is no part.
-#[cfg(feature = "symbols")]
 #[test]
 fn every_group_of_a_real_project_opens_on_what_it_says_it_holds() {
     let (_project, _dash, _state, served) = built_dash(PROVED);

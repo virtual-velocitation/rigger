@@ -11,21 +11,11 @@ path = "src/lib.rs"
 
 [features]
 # Mirrors the root crate's lane features (see the root manifest): a module gated
-# `any(feature = "store", not(feature = "core"))` or `feature = "symbols"` there carries the same
-# gate here, and the root forwards all three features, so every lane compiles exactly the
-# surface it did before.
-default = ["symbols", "store"]
+# `any(feature = "store", not(feature = "core"))` there carries the same gate here, and the root
+# forwards both features.
+default = ["store"]
 store = ["rigger-domain/store", "rigger-config-files/store", "rigger-store/store", "rigger-process/store"]
 core = ["rigger-domain/core", "rigger-config-files/core", "rigger-store/core", "rigger-process/core"]
-symbols = [
-    "dep:tree-sitter",
-    "dep:tree-sitter-rust",
-    "dep:tree-sitter-c-sharp",
-    "dep:tree-sitter-javascript",
-    "dep:tree-sitter-typescript",
-    "dep:tree-sitter-go",
-    "dep:tree-sitter-python",
-]
 
 [dependencies]
 rigger-domain = { path = "../rigger-domain", default-features = false }
@@ -40,27 +30,6 @@ rigger-store = { path = "../rigger-store", default-features = false }
 rigger-process = { path = "../rigger-process", default-features = false }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
-# Structural grounding (spec 15, `symbols` feature). tree-sitter parses source into a
-# concrete syntax tree, and the extractor runs each grammar's `tags` query over that one tree
-# to yield uniform definition/reference tags. Grammar crates couple only through
-# `tree-sitter-language`, so a grammar's `LANGUAGE` (a `LanguageFn`) converts to
-# `tree_sitter::Language` via `.into()` regardless of which `tree-sitter` minor built it. Unit 1
-# ships the Rust grammar; unit 2 adds the remaining four on this same base. All optional, all
-# under the `symbols` feature.
-tree-sitter = { version = "0.25", optional = true }
-tree-sitter-rust = { version = "0.24", optional = true }
-# The remaining four shipped languages (unit 2). Each couples to the runtime only through
-# `tree-sitter-language` (its `LANGUAGE` is a `LanguageFn` that `.into()`s to
-# `tree_sitter::Language`), so the `tree-sitter` 0.25 ABI drives resolution and these grammar
-# minors are chosen to match it. All optional, all under the
-# `symbols` feature. The JavaScript/TypeScript family is two crates (one grammar each);
-# `tree-sitter-typescript` exposes `LANGUAGE_TYPESCRIPT` (and `LANGUAGE_TSX`), so `.ts`/`.tsx`
-# both resolve through it.
-tree-sitter-c-sharp = { version = "0.23", optional = true }
-tree-sitter-javascript = { version = "0.23", optional = true }
-tree-sitter-typescript = { version = "0.23", optional = true }
-tree-sitter-go = { version = "0.23", optional = true }
-tree-sitter-python = { version = "0.23", optional = true }
 
 # Target-gated exactly as in the root manifest: the `wasm32` core lane never builds it.
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
@@ -73,6 +42,21 @@ grep-matcher = "0.1"
 grep-regex = "0.1"
 grep-searcher = "0.1"
 tantivy = { version = "0.27", default-features = false }
+# Structural grounding (spec 15). tree-sitter parses source into a concrete syntax tree, and the
+# extractor runs each grammar's `tags` query over that one tree to yield uniform
+# definition/reference tags. Grammar crates couple only through `tree-sitter-language`, so a
+# grammar's `LANGUAGE` (a `LanguageFn`) converts to `tree_sitter::Language` via `.into()`
+# regardless of which `tree-sitter` minor built it: the `tree-sitter` 0.25 ABI drives resolution
+# and the grammar minors are chosen to match it. The JavaScript/TypeScript family is two crates
+# (one grammar each); `tree-sitter-typescript` exposes `LANGUAGE_TYPESCRIPT` (and
+# `LANGUAGE_TSX`), so `.ts`/`.tsx` both resolve through it.
+tree-sitter = "0.25"
+tree-sitter-rust = "0.24"
+tree-sitter-c-sharp = "0.23"
+tree-sitter-javascript = "0.23"
+tree-sitter-typescript = "0.23"
+tree-sitter-go = "0.23"
+tree-sitter-python = "0.23"
 
 [dev-dependencies]
 # The lookup's tests hand it a tree source: a directory's, and a memory source that holds no

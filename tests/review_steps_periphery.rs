@@ -48,7 +48,6 @@ use common::cli::{
 };
 #[cfg(unix)]
 use common::cli::{declare_grep_guard, run_rigger_envs};
-#[cfg(feature = "symbols")]
 use common::cli::{edge_lines, run_around};
 use common::fixtures::run_isolated as run;
 use common::fixtures::test_spawn_host;
@@ -1690,7 +1689,6 @@ fn rigger_validate_lints_the_adjudicator_step_of_a_list_and_no_other_step() {
 /// either form, the panel under the defaults or under the stage, when the graph is built, it
 /// holds one `REVIEWS` and one `REVIEWS_LIGHT` edge for that agent, never a union of the two
 /// tiers.
-#[cfg(feature = "symbols")]
 #[test]
 fn graph_around_gives_a_reviewer_of_either_form_one_edge_of_each_tier() {
     let panels = [

@@ -11,18 +11,16 @@
 //! looking up a registered language. Mounted once by `tests/all.rs` (a suite reaches it with
 //! `use crate::symbol_index;`) and included by the
 //! grounder crate for its unit tests; a suite uses the subset it needs (hence the module-wide
-//! `dead_code` allowance, the same convention `tests/common/mod.rs` keeps). Every lane compiles
-//! it; `registered` and `extracted`, with `assert_definitions_fixture`, `assert_callers` and
-//! `assert_tagged_refs` through it, alone reach a grammar and are held by the `symbols` lane only,
-//! as is `extracted_rust_index`, which calls `extracted`.
+//! `dead_code` allowance, the same convention `tests/common/mod.rs` keeps). `registered`
+//! and `extracted`, with every fixture that calls them, alone reach a grammar.
 //! The grounder crate's `tests/facts_*.rs` suites and its `tests/code_view_golden.rs` mount it
 //! too, with the crate named `rigger`.
 
 #![allow(dead_code)]
 
-#[cfg(feature = "symbols")]
-use rigger::grounder::symbols::model::SymbolIndex;
-use rigger::grounder::symbols::model::{Def, FileSymbols, Kind, Lang, Qualifier, SymRef};
+use rigger::grounder::symbols::model::{
+    Def, FileSymbols, Kind, Lang, Qualifier, SymRef, SymbolIndex,
+};
 use rigger_domain::code_facts::{FileFacts, Mention, MentionKind};
 use rigger_domain::code_view::{Entry, Extract};
 
@@ -131,18 +129,14 @@ pub fn g_called_in_f() -> SymRef {
 }
 
 /// The grammar and query entry registered for the extension `ext`: the one lookup of a registered
-/// language, for a test that reads a source under it. It names the grammar, so only the
-/// `symbols` lane holds it.
-#[cfg(feature = "symbols")]
+/// language, for a test that reads a source under it.
 pub fn registered(ext: &str) -> rigger::grounder::symbols::registry::LanguageEntry {
     rigger::grounder::symbols::registry::for_extension(ext).expect("the extension is registered")
 }
 
 /// The symbols the grammar and query registered for the extension `ext` extract from `src`: the
 /// one read of a source text through the registry, for a test that asserts what a registered
-/// query yields. It is the one fixture here that reaches the parser, so only the `symbols` lane
-/// holds it.
-#[cfg(feature = "symbols")]
+/// query yields. It is the one fixture here that runs the parser.
 pub fn extracted(ext: &str, src: &str) -> FileSymbols {
     let entry = registered(ext);
     let tags = entry.tags().expect("the registered query compiles");
@@ -152,7 +146,6 @@ pub fn extracted(ext: &str, src: &str) -> FileSymbols {
 
 /// An index holding each `(path, src)` of `files` as the Rust symbols [`extracted`] reads off
 /// `src`, under `path`.
-#[cfg(feature = "symbols")]
 pub fn extracted_rust_index(files: &[(&str, &str)]) -> SymbolIndex {
     let mut idx = SymbolIndex::default();
     for (path, src) in files {
@@ -255,7 +248,6 @@ pub fn assert_one_def_per_row(fs: &FileSymbols, rows: &[(&str, Kind, &str)]) {
 /// `ext`, parses whole and holds exactly the definitions `defs`, the call references `refs` and
 /// the tagged references `tagged` ([`tagged_refs`]), each with its caller, and each row of `rows`,
 /// the language's DEFINITION TYPES, names exactly one of those definitions.
-#[cfg(feature = "symbols")]
 pub fn assert_definitions_fixture(
     ext: &str,
     src: &str,
@@ -274,7 +266,6 @@ pub fn assert_definitions_fixture(
 
 /// The call references the registered query for `ext` extracts from `src`, each with its caller,
 /// are exactly `refs` ([`refs_with_callers`]): the one check of a source text's callers whole.
-#[cfg(feature = "symbols")]
 pub fn assert_callers(ext: &str, src: &str, refs: &[(u32, &str, Option<&str>)]) {
     assert_eq!(refs_with_callers(&extracted(ext, src)), refs);
 }
@@ -344,7 +335,6 @@ pub fn tagged_refs(fs: &FileSymbols) -> String {
 /// The tagged references the registered query for `ext` extracts from `src`, rendered by
 /// [`tagged_refs`], are exactly `expected`, `case` naming the rule they follow: the one check of
 /// a source text's tagged references whole.
-#[cfg(feature = "symbols")]
 pub fn assert_tagged_refs(ext: &str, src: &str, expected: &str, case: &str) {
     assert_eq!(tagged_refs(&extracted(ext, src)), expected, "{case}");
 }

@@ -6,9 +6,6 @@
 //! file the answer took from the worktree; the command EXITS SUCCESS (never an error) and prints
 //! no body. The sibling file the working tree still matches keeps answering.
 
-// The extractor that reads the committed source is linked by `symbols` alone.
-#![cfg(feature = "symbols")]
-
 // The compiled `rigger` binary under test is located at RUNTIME by the shared authority in
 // `tests/common`: a path baked in at compile time goes stale the moment the target dir moves,
 // and every suite that spawns the product then dies with a bare NotFound.

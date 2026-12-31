@@ -39095,9 +39095,7 @@ fn the_blast_radius_audit_records_the_seed_of_the_read_that_stamped_it() {
 /// A code store that advances on every open: each open's tree, `tree-<open>`, holds
 /// `src/damage.rs` defining the type `Damage` and a file of the open's number naming it, so an
 /// answer read from a later open names that open's file.
-#[cfg(feature = "symbols")]
 struct AdvancingStore(std::sync::Arc<std::sync::atomic::AtomicUsize>);
-#[cfg(feature = "symbols")]
 impl crate::code_view::OpenCodeView for AdvancingStore {
     fn head(&self, worktree: &Path) -> Result<rigger_domain::code_view::Head, String> {
         use crate::test_support::planted_file;
@@ -39141,12 +39139,10 @@ impl crate::code_view::OpenCodeView for AdvancingStore {
 }
 
 /// The context graph over an [`AdvancingStore`]: the records composed with the head it opens.
-#[cfg(feature = "symbols")]
 struct AdvancingContext<'a> {
     records: &'a dyn contextgraph::Neighbors,
     heads: AdvancingStore,
 }
-#[cfg(feature = "symbols")]
 impl OpenGraph for AdvancingContext<'_> {
     fn head(&self) -> Result<rigger_domain::code_view::Head, String> {
         self.head_in(Path::new("W"))
@@ -39172,7 +39168,6 @@ impl OpenGraph for AdvancingContext<'_> {
 /// seed and the stamp. The grounder and the graph share a store that advances on every open,
 /// so a second open shows as the later open's file in the safe part and as a count above
 /// one.
-#[cfg(feature = "symbols")]
 #[test]
 fn a_recorded_radius_reads_one_open_in_the_grounder_and_the_graph() {
     use std::sync::atomic::{AtomicUsize, Ordering};
@@ -39219,13 +39214,11 @@ fn a_recorded_radius_reads_one_open_in_the_grounder_and_the_graph() {
 
 /// The context graph over the code store of the project at `own`, each head compared with the
 /// worktree it is opened for as a production reader's is, recording every worktree opened for.
-#[cfg(feature = "symbols")]
 struct DirectoryContext<'a> {
     records: &'a dyn contextgraph::Neighbors,
     own: std::path::PathBuf,
     opened_in: Mutex<Vec<std::path::PathBuf>>,
 }
-#[cfg(feature = "symbols")]
 impl OpenGraph for DirectoryContext<'_> {
     fn head(&self) -> Result<rigger_domain::code_view::Head, String> {
         use crate::code_view::OpenCodeView;
@@ -39252,7 +39245,6 @@ impl OpenGraph for DirectoryContext<'_> {
 /// worktree the implementer works in, so a file an earlier attempt added there grounds the
 /// next attempt's radius though the checkout the run lands on has never held it. Attempt 0
 /// adds `src/added.rs`, its gate fails once, and attempt 1's recorded seed names the file.
-#[cfg(feature = "symbols")]
 #[test]
 fn a_units_blast_radius_describes_the_units_own_worktree() {
     let repo = temp_git_project_with_commit();
@@ -39780,7 +39772,6 @@ fn grounded_blast_radius_tier_filters_the_subgraph_and_keeps_the_grounder_radius
 /// criterion names: the graph arm is seeded from the grounder's code-term radius, never from
 /// the prompt seed's whole-text match, so a prose word (`tests`, `parse`) that names a symbol
 /// never widens it, and a criterion naming no code keeps the empty radius.
-#[cfg(feature = "symbols")]
 #[test]
 fn grounded_blast_radius_with_a_graph_grounds_only_on_the_code_a_criterion_names() {
     let dir = tempfile::tempdir().unwrap();
@@ -39829,9 +39820,7 @@ fn grounded_blast_radius_with_a_graph_grounds_only_on_the_code_a_criterion_names
 /// A grounder that answers through `inner` with its text-search fallback removed: its safe view
 /// is `inner`'s own uncapped structural view. The measurement below reads the structural share
 /// through the production radius with it, so nothing about the radius is re-modelled.
-#[cfg(feature = "symbols")]
 struct StructuralOnly<'a>(&'a dyn Grounder);
-#[cfg(feature = "symbols")]
 impl Grounder for StructuralOnly<'_> {
     fn ground(&self, query: &str, k: usize) -> Vec<crate::grounder::Ref> {
         self.0.ground(query, k)
@@ -39847,7 +39836,6 @@ impl Grounder for StructuralOnly<'_> {
 
 /// The share of `radii` that lands in a co-scheduling batch with a peer, partitioned by the
 /// conductor's own rule.
-#[cfg(feature = "symbols")]
 fn co_scheduled_share(radii: &[(String, Vec<String>)]) -> f64 {
     let batches = partition_by_blast_radius(radii);
     let paired: usize = batches.iter().filter(|b| b.len() >= 2).map(Vec::len).sum();
@@ -39869,7 +39857,6 @@ fn co_scheduled_share(radii: &[(String, Vec<String>)]) -> f64 {
 /// text fallback removed), the text-fallback files alone, and the combined radius, then the
 /// pairs named in `RIGGER_MEASURE_PAIRS` (`a+b,c+d`, unit-id prefixes) and every pair the text
 /// fallback alone keeps apart, with the span that hit each shared file.
-#[cfg(feature = "symbols")]
 #[test]
 #[ignore = "measurement over a real tree: set RIGGER_MEASURE_ROOT and RIGGER_MEASURE_CRITERIA"]
 fn measure_blast_radius_retention_through_grounded_blast_radius() {
@@ -40146,9 +40133,7 @@ fn measure_blast_radius_retention_through_grounded_blast_radius() {
 /// twelve production files reference `target`, more than any cut would keep. The audit must
 /// record the seed, all of it, not the structural rank.
 ///
-/// Runs under a REAL `Symbols` grounder, so it needs the `symbols` feature (tree-sitter); the
-/// `cfg` gate excludes it from `--no-default-features` (no `symbols`, no tree-sitter).
-#[cfg(feature = "symbols")]
+/// Runs under a REAL `Symbols` grounder.
 #[test]
 fn under_symbols_the_audit_emits_and_records_the_prompt_seed_as_precise() {
     use crate::grounder::symbols::grounder::Symbols;
@@ -40264,8 +40249,7 @@ fn under_symbols_the_audit_emits_and_records_the_prompt_seed_as_precise() {
 
 /// The radius audit records whether the unit's stage partitions by blast radius (its own
 /// `partition`, else `defaults.partition`), so a run's report can tell a declared partition
-/// from none. Under a real `Symbols` grounder, so it needs the `symbols` feature.
-#[cfg(feature = "symbols")]
+/// from none. Under a real `Symbols` grounder.
 #[test]
 fn the_audit_records_whether_the_stage_partitions_by_blast_radius() {
     use crate::grounder::symbols::grounder::Symbols;
@@ -40701,7 +40685,6 @@ fn run_wave_schedules_proposed_units_under_their_templates_partition() {
 /// Units whose criteria each name a HUB symbol - a name referenced across many files - still
 /// run side by side when their radii are disjoint: each radius carries its hub's whole
 /// neighborhood, and the two neighborhoods share no file. Over the real `symbols` grounder.
-#[cfg(feature = "symbols")]
 #[test]
 fn run_wave_co_schedules_units_naming_a_hub_when_their_radii_are_disjoint() {
     let dir = tempfile::tempdir().unwrap();

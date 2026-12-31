@@ -202,8 +202,7 @@ pub(crate) fn cmd_validate(args: &[String]) -> Res {
     // first, and how many files the caller's tree differs from it by. A store that cannot be
     // opened is said, never a refusal: the config is what validate judges.
     match open_project_code_store(rigger_store::code::Mode::Read) {
-        Ok(Some(opened)) => println!("{}", opened.line()),
-        Ok(None) => {}
+        Ok(opened) => println!("{}", opened.line()),
         Err(e) => eprintln!("warning: the code store cannot be opened: {e}"),
     }
     // NO UNGATED FAN-OUT TEMPLATE advisory (spec 103, criterion 2): warn when a fan-out

@@ -51,29 +51,20 @@ fn rigger_validate_accepts_each_well_formed_extractors_declaration_and_refuses_e
     }
 }
 
-#[cfg(feature = "symbols")]
 use common::cli::{
     head_of, repository_code_store, run_rigger_ok, show_lines, source_repository, SOURCE,
 };
-#[cfg(feature = "symbols")]
 use common::fixtures::git_ok;
-#[cfg(feature = "symbols")]
 use rigger_domain::code_view::CodeView;
-#[cfg(feature = "symbols")]
 use rigger_domain::groupings::ProductionGroupings;
-#[cfg(feature = "symbols")]
 use rigger_grounder::facts::{FactsExtractor, ProjectExtractor};
-#[cfg(feature = "symbols")]
 use rigger_store::code::{fingerprint, Store};
-#[cfg(feature = "symbols")]
 use std::collections::BTreeSet;
 
 /// The workflow's path in a repository, as git names it.
-#[cfg(feature = "symbols")]
 const WORKFLOW: &str = ".rigger/workflow.yml";
 
 /// Two well-formed declarations differing only in the command one extractor runs.
-#[cfg(feature = "symbols")]
 const DECLARATIONS: [&str; 2] = [
     ACCEPTED_EXTRACTORS[1],
     "{ zig: { extensions: [zig], run: zig-facts } }",
@@ -83,7 +74,6 @@ const DECLARATIONS: [&str; 2] = [
 /// one that fails the check, and builds the graph, the build advances the store under the bundled
 /// grammars' fingerprint to the new head - the store a build before any declaration made - and
 /// says on stderr, once, why a declaration that fails is not in force.
-#[cfg(feature = "symbols")]
 #[test]
 fn with_no_declaration_or_a_failing_one_graph_build_advances_the_bundled_grammars_store() {
     let (_dir, root) = source_repository();
@@ -145,7 +135,6 @@ fn with_no_declaration_or_a_failing_one_graph_build_advances_the_bundled_grammar
 /// force until a graph build makes one under its own fingerprint - the project extractor's,
 /// different from the bundled grammars' and from the other declaration's - and the first
 /// declaration, read again, finds its own store in force.
-#[cfg(feature = "symbols")]
 #[test]
 fn a_store_built_under_one_declaration_is_not_in_force_under_another() {
     let (_dir, root) = source_repository();
@@ -207,7 +196,6 @@ fn a_store_built_under_one_declaration_is_not_in_force_under_another() {
 /// declaring no extractor, or one declaring some, and reads the graph, the read builds the store it
 /// answers from under the fingerprint of the declaration in force - with a declaration, its own
 /// and never the bundled grammars'.
-#[cfg(feature = "symbols")]
 #[test]
 fn a_graph_read_builds_its_store_under_the_declaration_in_force() {
     let bundled = fingerprint(&FactsExtractor, &ProductionGroupings);

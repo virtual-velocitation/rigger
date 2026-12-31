@@ -374,7 +374,6 @@ const ALLOW_LIST: &[Allowed] = &[
         "src/cli/graph.rs",
         OperatorMessage,
         &[
-            "graph build: this build keeps no code store",
             "graph {verb}: {} over {members} node(s) at resolution {}",
             "graph {verb}: unknown argument {other:?}",
         ],

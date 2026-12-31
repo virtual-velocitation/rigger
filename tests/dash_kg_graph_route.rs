@@ -1929,7 +1929,6 @@ rigger::test_cases! {
 /// test file importing the entity, one naming it by path, and a Python test calling at file level
 /// and inside a function; a test file calling its own helper while product code defines one of the
 /// same name; and a product caller in another file.
-#[cfg(feature = "symbols")]
 const PROVED_TREE: &[(&str, &str)] = &[
     (
         "src/w.rs",
@@ -1954,7 +1953,6 @@ const PROVED_TREE: &[(&str, &str)] = &[
 ];
 
 /// The edges of `edges` touching `id` on the side `into` names, as `(other end, rel, tier)`.
-#[cfg(feature = "symbols")]
 fn touching<'e>(
     edges: impl Iterator<Item = (&'e str, &'e str, &'e str, &'e str)>,
     id: &str,
@@ -1970,7 +1968,6 @@ fn touching<'e>(
 }
 
 /// An edge seen from one of its ends: the other end, the relation and the tier.
-#[cfg(feature = "symbols")]
 type Touch = (&'static str, &'static str, &'static str);
 
 /// WITH TESTS SHOWN, A TEST'S CALLS ARE ITS EDGES: under `include` and `only`, a product entity's
@@ -1979,7 +1976,6 @@ type Touch = (&'static str, &'static str, &'static str);
 /// edge; under `exclude` none.
 /// A test calling its own helper keeps that edge, and a product caller's edge is the same under
 /// every filter. Read through the store's walk and through the explorer's seeded route.
-#[cfg(feature = "symbols")]
 #[test]
 fn a_product_entity_s_neighbourhood_holds_the_shown_tests_that_call_it() {
     use rigger::code_view::{Tests, ViewFilter};
@@ -2124,7 +2120,6 @@ fn a_product_entity_s_neighbourhood_holds_the_shown_tests_that_call_it() {
 /// served route's own reply under the filter the request carries (`__SERVED__`). By default the
 /// panel draws no test entity; toggled to `include`, then `only`, it draws each test calling the
 /// entity, from its own file and from others, as a node with its CALLS edge.
-#[cfg(feature = "symbols")]
 const PROOF_DRAWN_DRIVER: &str = r#"
 ;(async function(){
   const SERVED = __SERVED__;
@@ -2160,7 +2155,6 @@ const PROOF_DRAWN_DRIVER: &str = r#"
 /// The explorer draws what the served route answers for a product entity's seeded neighbourhood:
 /// no test entity by default, and under `include` and `only` every test that calls the entity,
 /// with its CALLS edge. Each reply is the route's own JSON for the extracted [`PROVED_TREE`].
-#[cfg(feature = "symbols")]
 #[test]
 fn the_explorer_draws_the_tests_that_call_a_product_entity() {
     use rigger::code_view::{Tests, ViewFilter};

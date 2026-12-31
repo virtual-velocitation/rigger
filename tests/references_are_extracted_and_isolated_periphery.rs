@@ -67,26 +67,19 @@
 //!    `impl Draw for &std::path::Path` lands nothing on a project's own `Path` while
 //!    `impl Draw for &crate::Path` lands on it.
 
-#[cfg(feature = "symbols")]
 use crate::common;
-#[cfg(feature = "symbols")]
 use crate::symbol_index;
 
-#[cfg(feature = "symbols")]
 use common::fixtures::{REFERENCE_KINDS_DEFINER as DEFINER, REFERENCE_KINDS_USER as USER};
-#[cfg(feature = "symbols")]
 use symbol_index::USE_ONLY_SOURCE;
 
 /// The file the use-only rebuild adds, holding [`USE_ONLY_SOURCE`].
-#[cfg(feature = "symbols")]
 const LEDGER: &str = "src/ledger.rs";
 
 /// The placeholder the user file's call to `draw` lands on, `draw` being defined in another file.
-#[cfg(feature = "symbols")]
 const DRAW_PLACEHOLDER: &str = "src/user.rs::%draw";
 
 /// The code-entity ids of the definitions of the reference-kinds tree's definer file.
-#[cfg(feature = "symbols")]
 const DEFINER_ENTITIES: [&str; 3] = [
     "src/shapes.rs::Kestrel",
     "src/shapes.rs::QUOTA_CAP",
@@ -95,13 +88,11 @@ const DEFINER_ENTITIES: [&str; 3] = [
 
 /// The code-entity id of the user file's `fn paint`, the fn its type reference and const read
 /// are staged from.
-#[cfg(feature = "symbols")]
 const PAINT: &str = "src/user.rs::paint";
 
 /// The `REFERENCES` and `CALLS` edges a built reference-kinds tree serves, sorted as
 /// [`common::fixtures::landed`] answers them: the user file's call to `draw` on its placeholder,
 /// and one `REFERENCES` edge per `(from, to, tier)` of `references`.
-#[cfg(feature = "symbols")]
 fn the_call_and(references: &[(&str, &str, &str)]) -> Vec<(String, String, String, String)> {
     let mut landed = common::fixtures::a_call_from(
         USER,
@@ -125,7 +116,6 @@ fn the_call_and(references: &[(&str, &str, &str)]) -> Vec<(String, String, Strin
 /// row onto its one definition - the file's `use` of `Kestrel`, and `fn paint`'s type reference
 /// to `Kestrel` and const read of `QUOTA_CAP` - and its code entities are the definitions and that
 /// one placeholder: the `use`, the type reference and the const read fold no node.
-#[cfg(feature = "symbols")]
 #[test]
 fn graph_build_folds_a_files_call_and_one_edge_per_staged_reference_and_no_placeholder() {
     use rigger::contextgraph::TIER_INFERRED;
@@ -156,7 +146,6 @@ fn graph_build_folds_a_files_call_and_one_edge_per_staged_reference_and_no_place
 /// same `use` alone and runs `rigger graph build` again,
 /// THEN no `REFERENCES` or `CALLS` edge stands, `src/user.rs` keeps its file node though its
 /// `fn paint` and the call's placeholder are gone, and `src/ledger.rs` gains its file node.
-#[cfg(feature = "symbols")]
 #[test]
 fn graph_build_over_use_only_files_folds_their_file_nodes_and_no_edge() {
     let (project, _) = common::cli::built_graph(&common::fixtures::REFERENCE_KINDS_TREE);
@@ -182,7 +171,6 @@ fn graph_build_over_use_only_files_folds_their_file_nodes_and_no_edge() {
 /// WHEN a reader walks UP from each definition,
 /// THEN each lists `src/user.rs` referenced but not called, the file of the fn its row is staged
 /// from, never `fn paint` itself.
-#[cfg(feature = "symbols")]
 #[test]
 fn graph_build_lists_a_staged_reference_s_file_never_its_fn_as_referenced_not_called() {
     let (_project, graph) = common::cli::built_graph(&common::fixtures::REFERENCE_KINDS_TREE);
@@ -200,7 +188,6 @@ fn graph_build_lists_a_staged_reference_s_file_never_its_fn_as_referenced_not_ca
 }
 
 /// `src/shapes.rs` of the reference-kinds tree with its `QUOTA_CAP` definition removed.
-#[cfg(feature = "symbols")]
 const DEFINER_WITHOUT_QUOTA_CAP: &str = "pub struct Kestrel;\npub fn draw() {}\n";
 
 /// GIVEN the built reference-kinds tree,
@@ -208,7 +195,6 @@ const DEFINER_WITHOUT_QUOTA_CAP: &str = "pub struct Kestrel;\npub fn draw() {}\n
 /// rebuilds again,
 /// THEN the first rebuild retires `fn paint`'s edge onto `QUOTA_CAP` alone, leaving no reader of
 /// it, and the second lands that edge again, every `Kestrel` edge standing throughout.
-#[cfg(feature = "symbols")]
 #[test]
 fn graph_rebuild_retires_a_staged_reference_with_its_definition_and_lands_it_on_its_return() {
     use rigger::contextgraph::TIER_INFERRED;
@@ -252,7 +238,6 @@ fn graph_rebuild_retires_a_staged_reference_with_its_definition_and_lands_it_on_
 /// The live `REFERENCES` edges of `graph` onto the reference-kinds tree's `Kestrel` and
 /// `QUOTA_CAP`, each as [`common::fixtures::live_edges`] answers it, its `valid_from` and `source`
 /// included.
-#[cfg(feature = "symbols")]
 fn staged_edges(
     graph: &(impl rigger::contextgraph::Neighbors + ?Sized),
 ) -> Vec<(String, String, String, i64, u64)> {
@@ -270,7 +255,6 @@ fn staged_edges(
 /// rebuilds,
 /// THEN the rebuild re-extracts the file - `sketch` stands - and each staged reference's edge onto
 /// `Kestrel` and `QUOTA_CAP` stands unchanged, its `valid_from` and `source` included.
-#[cfg(feature = "symbols")]
 #[test]
 fn graph_rebuild_of_a_definer_keeping_its_definitions_leaves_each_staged_edge_and_its_dates() {
     let (project, built) = common::cli::built_graph(&common::fixtures::REFERENCE_KINDS_TREE);
@@ -302,7 +286,6 @@ fn graph_rebuild_of_a_definer_keeping_its_definitions_leaves_each_staged_edge_an
 }
 
 /// A second file of the reference-kinds tree, defining a leaf `Kestrel` too.
-#[cfg(feature = "symbols")]
 const TWIN: &str = "src/twin.rs";
 
 /// GIVEN the built reference-kinds tree,
@@ -312,7 +295,6 @@ const TWIN: &str = "src/twin.rs";
 /// candidate of a `use` but never of a type reference - lands `fn paint`'s type reference on the
 /// struct again while the file's `use` stays unresolved between the struct and the fn; the const
 /// read's edge stands throughout.
-#[cfg(feature = "symbols")]
 #[test]
 fn graph_rebuild_lands_a_staged_reference_only_while_one_candidate_of_its_kind_answers_it() {
     use rigger::contextgraph::TIER_INFERRED;
@@ -340,7 +322,6 @@ fn graph_rebuild_lands_a_staged_reference_only_while_one_candidate_of_its_kind_a
 /// WHEN the operator runs `rigger graph build`,
 /// THEN the file's `use` and `fn paint`'s type reference land on the same-file `Kestrel` at the
 /// `extracted` tier, never on `src/shapes.rs`'s, and the const read on its one definition.
-#[cfg(feature = "symbols")]
 #[test]
 fn graph_build_lands_a_staged_reference_on_its_same_file_definition_extracted() {
     use rigger::contextgraph::{TIER_EXTRACTED, TIER_INFERRED};
@@ -362,7 +343,6 @@ fn graph_build_lands_a_staged_reference_on_its_same_file_definition_extracted() 
 }
 
 /// The TypeScript row's source of [`TYPE_USERS`], the TSX row's too.
-#[cfg(feature = "symbols")]
 const TS_TYPE_USER: &str =
     "class Kestrel {}\nfunction draw() {}\nfunction paint(k: Kestrel, w: Wren) { draw(); }\n";
 
@@ -377,7 +357,6 @@ const TS_TYPE_USER: &str =
 /// typing.Set[Kestrel]]]]`, and `annotated.py` calls a function `Draw` inside it,
 /// `typing.Annotated[Kestrel, Draw()]`, a call the earlier call pattern still tags. Each row is
 /// `(file, source, the id paths of its definitions, sorted, paint's id path, draw's id path)`.
-#[cfg(feature = "symbols")]
 const TYPE_USERS: [(&str, &str, &[&str], &str, &str); 7] = [
     (
         "f.go",
@@ -441,7 +420,6 @@ const TYPE_USERS: [(&str, &str, &[&str], &str, &str); 7] = [
 /// capture tags lands as a staged reference on its one same-file definition, never as a call, a
 /// call inside a type stays a call, and its code entities are the definitions alone, no
 /// placeholder standing for `Kestrel` or `Wren`.
-#[cfg(feature = "symbols")]
 #[test]
 fn graph_build_lands_another_language_s_type_reference_as_a_staged_edge_never_a_call() {
     use rigger::contextgraph::query::entity_id;
@@ -474,7 +452,6 @@ fn graph_build_lands_another_language_s_type_reference_as_a_staged_edge_never_a_
 /// What `rigger graph build` folds for a project of the one `file` holding `source`: its
 /// `REFERENCES` and `CALLS` edges ([`common::fixtures::landed`]) and its live file and code-entity
 /// ids.
-#[cfg(feature = "symbols")]
 fn one_file_graph(
     file: &str,
     source: &str,
@@ -488,7 +465,6 @@ fn one_file_graph(
 
 /// The live file and code-entity ids [`one_file_graph`] gives for `file` when its code entities
 /// are its `definitions` (their id paths, sorted) alone, no placeholder among them.
-#[cfg(feature = "symbols")]
 fn file_and_definitions(file: &str, definitions: &[&str]) -> [Vec<String>; 2] {
     use rigger::contextgraph::query::entity_id;
 
@@ -497,7 +473,6 @@ fn file_and_definitions(file: &str, definitions: &[&str]) -> [Vec<String>; 2] {
 }
 
 /// The TypeScript row's source of [`CONSTRUCTING_FILES`], the TSX and JavaScript rows' too.
-#[cfg(feature = "symbols")]
 const JS_CONSTRUCTING_SOURCE: &str = "class Square {}\nfunction make() { return new Square(); }\n";
 
 /// One file per language whose registry entry names a node kind that constructs an object (spec
@@ -506,7 +481,6 @@ const JS_CONSTRUCTING_SOURCE: &str = "class Square {}\nfunction make() { return 
 /// `Make`, into a local declared `object`, so `Square` is named in no type position). Each row is
 /// `(file, source, the id paths of its definitions, sorted, the constructing definition's id
 /// path)`.
-#[cfg(feature = "symbols")]
 const CONSTRUCTING_FILES: [(&str, &str, &[&str], &str); 4] = [
     ("f.ts", JS_CONSTRUCTING_SOURCE, &["Square", "make"], "make"),
     ("f.tsx", JS_CONSTRUCTING_SOURCE, &["Square", "make"], "make"),
@@ -528,7 +502,6 @@ const CONSTRUCTING_FILES: [(&str, &str, &[&str], &str); 4] = [
 /// `@reference.class` capture on the language's constructor node kind landing as a call of the
 /// class, never as a type reference; and its code entities are the definitions alone, no
 /// placeholder standing for `Square`.
-#[cfg(feature = "symbols")]
 #[test]
 fn graph_build_lands_a_constructor_as_a_call_onto_its_class() {
     use rigger::contextgraph::query::entity_id;
@@ -561,18 +534,15 @@ fn graph_build_lands_a_constructor_as_a_call_onto_its_class() {
 
 /// The source of [`QUALIFIED_FILES`]' TypeScript, TSX and JavaScript rows whose qualifier names
 /// nothing: one class `Box`, constructed in `make` as `new Ns.Box()`.
-#[cfg(feature = "symbols")]
 const JS_QUALIFIED_SOURCE: &str = "class Box {}\nfunction make() { return new Ns.Box(); }\n";
 
 /// [`JS_QUALIFIED_SOURCE`] with a comment between the qualifier `Ns` and its separator:
 /// `new Ns /* c */ . Box()`.
-#[cfg(feature = "symbols")]
 const JS_COMMENTED_QUALIFIED_SOURCE: &str =
     "class Box {}\nfunction make() { return new Ns /* c */ . Box(); }\n";
 
 /// One stored mention of a [`QUALIFIED_FILES`] row: its name, its leaf and the id path of the one
 /// definition it lands on.
-#[cfg(feature = "symbols")]
 type Written = (&'static str, &'static str, &'static str);
 
 /// One file per corner of a qualified reference's name (spec 117, CAPTURES), each `(file, source,
@@ -587,7 +557,6 @@ type Written = (&'static str, &'static str, &'static str);
 /// `area` of `Shape` and of `Other`; and with a comment between the qualifier and its separator,
 /// which the name leaves out, the C# base `Ns /* c */ . IShape` and, in TypeScript, TSX and
 /// JavaScript, `new Ns /* c */ . Box()`.
-#[cfg(feature = "symbols")]
 const QUALIFIED_FILES: [(&str, &str, &str, &[Written], bool); 11] = [
     ("f.ts", JS_QUALIFIED_SOURCE, "make", &[("Ns.Box", "Box", "Box")], true),
     ("f.tsx", JS_QUALIFIED_SOURCE, "make", &[("Ns.Box", "Box", "Box")], true),
@@ -647,7 +616,6 @@ const QUALIFIED_FILES: [(&str, &str, &str, &[Written], bool); 11] = [
 /// namesakes, which leave a reference by its leaf alone no one target; and `List<IShape>` is
 /// named and lands on `List`, its leaf before the type arguments, while its type argument
 /// `IShape` is a mention of its own, landing on `IShape`.
-#[cfg(feature = "symbols")]
 #[test]
 fn graph_build_lands_a_qualified_reference_where_its_name_as_written_reaches() {
     use rigger::contextgraph::query::entity_id;
@@ -698,7 +666,6 @@ fn graph_build_lands_a_qualified_reference_where_its_name_as_written_reaches() {
 
 /// The mentions the store holds for `file` in `graph`, each as `(name as written, leaf)`, sorted;
 /// none when it holds no facts for `file`.
-#[cfg(feature = "symbols")]
 fn stored_mentions(graph: &common::cli::BuiltGraph, file: &str) -> Option<Vec<(String, String)>> {
     graph.mentions(file).map(|mentions| {
         let mut mentions: Vec<_> = (mentions.into_iter())
@@ -719,7 +686,6 @@ fn stored_mentions(graph: &common::cli::BuiltGraph, file: &str) -> Option<Vec<(S
 /// callee), and the `impl` mentions it lands as (impl, self type) `REFERENCES` edges, each by id
 /// path and `extracted`)`. An impl header stages an `impl` mention of its self type (spec 117,
 /// RUST TAGS IMPL HEADERS), so `impl Store` referencing `Store` is a row's landing too.
-#[cfg(feature = "symbols")]
 type RustQualifiedCall = (
     &'static str,
     &'static str,
@@ -729,7 +695,6 @@ type RustQualifiedCall = (
 );
 
 /// The rows of [`graph_build_names_a_rust_call_by_the_qualifier_rust_writes`].
-#[cfg(feature = "symbols")]
 const RUST_QUALIFIED_CALLS: [RustQualifiedCall; 12] = [
     (
         "`Store::open()`, its uppercase segment naming no type of the tree, makes no link",
@@ -851,7 +816,6 @@ const RUST_QUALIFIED_CALLS: [RustQualifiedCall; 12] = [
 /// nothing in its `if`'s else, an else if's condition included, so the `x` of
 /// `else { k(x); }` and of `else if let Some(y) = h(x)` is stored and lands on the fn `x`, while
 /// the consequence's `x` and the else if's own `y` are not stored.
-#[cfg(feature = "symbols")]
 #[test]
 fn graph_build_names_a_rust_call_by_the_qualifier_rust_writes() {
     use rigger::contextgraph::query::entity_id;
@@ -899,7 +863,6 @@ fn graph_build_names_a_rust_call_by_the_qualifier_rust_writes() {
 /// (line 4), a `fn a` assigning `opts.system_prompt` and calling `opts.run()` (line 5), and a
 /// `fn b` writing the struct literal `SpawnOpts { system_prompt }` (line 6). Each field use sits
 /// in its own fn, and no method shares a field's name.
-#[cfg(feature = "symbols")]
 const FIELD_USES_SOURCE: &str = "struct SpawnOpts { system_prompt: u8 }\nimpl SpawnOpts { fn run(&self) {} }\nstruct Store { root: u8 }\nimpl Store { fn at(&self) -> u8 { self.root } }\nfn a(mut opts: SpawnOpts, x: u8) { opts.system_prompt = x; opts.run(); }\nfn b(system_prompt: u8) { SpawnOpts { system_prompt }; }\n";
 
 /// A Rust file holding the variant uses RUST STAGES VARIANT USES names (spec 117) beside the
@@ -911,7 +874,6 @@ const FIELD_USES_SOURCE: &str = "struct SpawnOpts { system_prompt: u8 }\nimpl Sp
 /// matching `Kind::RejectRecurrence { n } =>` (line 8) and `e` calling `Hop::Frontier(cs)` (line
 /// 9). None of `a`, `b`, `c` and `e` takes or returns a type of the file, so each of their type
 /// mentions is its path's.
-#[cfg(feature = "symbols")]
 const VARIANT_USES_SOURCE: &str = "enum InstallOutcome { AlreadyCurrent }\nenum Located { Many(u8) }\nenum Kind { RejectRecurrence { n: u8 } }\nenum Hop { Frontier(u8) }\ntrait Tr { type Target; fn get(&self) -> Self::Target; }\nfn a() { let o = InstallOutcome::AlreadyCurrent; }\nfn b(x: u8) -> u8 { match x { Located::Many(c) => c, _ => 0 } }\nfn c(k: u8) -> u8 { match k { Kind::RejectRecurrence { n } => n, _ => 0 } }\nfn e(cs: u8) { Hop::Frontier(cs); }\n";
 
 /// A Rust file holding a generic enum's struct variant built with a turbofish beside that enum:
@@ -919,7 +881,6 @@ const VARIANT_USES_SOURCE: &str = "enum InstallOutcome { AlreadyCurrent }\nenum 
 /// `Kind::<u8>::Many { n: 1 }`, the turbofish on the enum (line 2), a `fn v` writing
 /// `Kind::Many::<u8> { n: 1 }`, the turbofish on the variant (line 3), and a `fn t` taking the
 /// generic type `Kind<u8>` as its parameter's type (line 4).
-#[cfg(feature = "symbols")]
 const GENERIC_VARIANT_USES_SOURCE: &str = "enum Kind<T> { Many { n: T } }\nfn w() { Kind::<u8>::Many { n: 1 }; }\nfn v() { Kind::Many::<u8> { n: 1 }; }\nfn t(_: Kind<u8>) {}\n";
 
 /// A Rust file holding the impl headers RUST TAGS IMPL HEADERS names (spec 117) beside what they
@@ -929,7 +890,6 @@ const GENERIC_VARIANT_USES_SOURCE: &str = "enum Kind<T> { Many { n: T } }\nfn w(
 /// `FactsView::new()` and `FactsView::file()` (line 7), and a `fn host` holding a struct `Local`
 /// and its trait impl `impl CodeView for Local` (line 8). Each call's leaf names two same-file
 /// functions, so only its qualifier can narrow it to one.
-#[cfg(feature = "symbols")]
 const IMPL_HEADERS_SOURCE: &str = "trait CodeView { fn file(&self) {} }\nstruct FactsView;\nimpl<T> CodeView for FactsView<T> {}\nimpl FactsView { fn new() {} }\nfn new() {}\nfn file() {}\nfn a() { FactsView::new(); FactsView::file(); }\nfn host() { struct Local; impl CodeView for Local {} }\n";
 
 /// A Rust file holding impl headers whose self type sits behind a reference or a pointer
@@ -939,7 +899,6 @@ const IMPL_HEADERS_SOURCE: &str = "trait CodeView { fn file(&self) {} }\nstruct 
 /// `impl Draw for *const std::path::Path` (line 6), `impl Draw for &fmt::Formatter` (line 7) and
 /// `impl Draw for &crate::Path` (line 8). The first three self types are rooted at the standard
 /// library or a standard-library import, the last at the project.
-#[cfg(feature = "symbols")]
 const IMPL_HEADERS_BEHIND_A_POINTER_SOURCE: &str = "use std::fmt;\ntrait Draw {}\nstruct Path;\nstruct Formatter;\nimpl Draw for &std::path::Path {}\nimpl Draw for *const std::path::Path {}\nimpl Draw for &fmt::Formatter {}\nimpl Draw for &crate::Path {}\n";
 
 /// GIVEN a project whose one Rust file holds a row's uses - the field uses of
@@ -996,7 +955,6 @@ const IMPL_HEADERS_BEHIND_A_POINTER_SOURCE: &str = "use std::fmt;\ntrait Draw {}
 /// excluded by that name's path root, so `&std::path::Path`, `*const std::path::Path` and
 /// `&fmt::Formatter` are no mention and land nothing on the project's `Path` or `Formatter`, while
 /// `&crate::Path` is the `impl` mention `Path`, landing `extracted` on the project's `Path`.
-#[cfg(feature = "symbols")]
 #[test]
 fn graph_build_lands_each_rust_field_variant_and_impl_header_mention_on_its_definition_and_a_call_as_a_call(
 ) {
@@ -1272,13 +1230,11 @@ fn graph_build_lands_each_rust_field_variant_and_impl_header_mention_on_its_defi
 
 /// A production file whose `#[cfg(test)]` module imports `Kestrel` and, in `fn check`, takes it
 /// as a parameter type, calls `draw` and reads `QUOTA_CAP`; its one production fn calls nothing.
-#[cfg(feature = "symbols")]
 const TEST_REGION_SOURCE: &str = "fn product() {}\n#[cfg(test)]\nmod tests {\n    use crate::shapes::Kestrel;\n    fn check(k: Kestrel) -> u32 { draw(); QUOTA_CAP }\n}\n";
 
 /// A production file whose test code sits under its own `#[cfg(test)]` attributes: a top-level
 /// `use` of `Kestrel`, and in the production `fn product` a `let` taking `Kestrel` as its type and
 /// reading `QUOTA_CAP` and an expression statement calling `draw`.
-#[cfg(feature = "symbols")]
 const TEST_ATTRIBUTED_SOURCE: &str = "#[cfg(test)]\nuse crate::shapes::Kestrel;\npub fn product() -> u32 {\n    #[cfg(test)]\n    let k: Kestrel = QUOTA_CAP;\n    #[cfg(test)]\n    draw();\n    0\n}\n";
 
 /// GIVEN the reference-kinds tree's definer beside test code that imports `Kestrel`, takes it as
@@ -1289,7 +1245,6 @@ const TEST_ATTRIBUTED_SOURCE: &str = "#[cfg(test)]\nuse crate::shapes::Kestrel;\
 /// THEN no `REFERENCES` or `CALLS` edge stands and `draw` alone carries the test code's evidence
 /// (`proven_by`): its `use`, type reference and const read prove neither `Kestrel` nor
 /// `QUOTA_CAP`.
-#[cfg(feature = "symbols")]
 #[test]
 fn graph_build_proves_a_definition_by_test_code_s_call_alone() {
     let [definer, (_, user_source)] = common::fixtures::REFERENCE_KINDS_TREE;

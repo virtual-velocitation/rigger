@@ -7,7 +7,7 @@
 //! directly above the TypeScript function `area`, the TSX class `View` and the JavaScript class
 //! `Square`.
 
-#![cfg(all(feature = "symbols", any(feature = "store", not(feature = "core"))))]
+#![cfg(any(feature = "store", not(feature = "core")))]
 
 extern crate rigger_grounder as rigger;
 
