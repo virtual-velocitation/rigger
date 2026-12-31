@@ -2164,6 +2164,84 @@ fn a_push_is_of_no_message_given_already_and_comes_beside_whole_replies() {
     session.finish_within(PUSHED_WITHIN);
 }
 
+/// A session of Claude Code attached to `rigger mcp` in `root` that takes pushes and has said it is ready.
+fn wakes(root: &Path, who: &str) -> McpSession {
+    let mut session = tools_of(root, who, &[]);
+    declared_to(&mut session, "claude-code");
+    session.initialized();
+    session
+}
+
+/// THE OWNER'S WORD WAKES A SESSION WHEREVER IT WORKS, AND ONE STARTED AFTER (spec 226): given idle sessions in
+/// a linked worktree of one clone and in a folder of another, when the seat passes a line of the owner's on,
+/// then each is pushed a notice of it with none of his words. Once the one reads them by the tool, a session
+/// then started in its clone is pushed nothing; one started in the other clone, which read nothing, is pushed
+/// the same notice, and its `rigger say --read` prints his words, once.
+#[test]
+fn the_owners_word_wakes_a_session_wherever_it_works_and_one_started_until_it_is_read() {
+    let three = Clones::on_one_record(3, 3);
+    let (seat, host) = (three.root(0), HostsRecord::new());
+    let apart = tempfile::tempdir().unwrap();
+    let worktree = linked_worktree(three.root(1), apart.path().join("tree"));
+    let folder = three.root(2).join("src/deep");
+    std::fs::create_dir_all(&folder).unwrap();
+    let mut docs = wakes(&worktree, "docs");
+    let mut console = wakes(&folder, "console");
+
+    let at = "2026-12-30T10:50:07Z";
+    let id = passed_on(seat, &host, at, "hold\n it");
+    let notice = push_of(&format!("message {id} | from engine"));
+    assert_eq!(docs.pushed_within(PUSHED_WITHIN), notice, "in a worktree");
+    assert_eq!(console.pushed_within(PUSHED_WITHIN), notice, "in a folder");
+
+    let mark = owners(seat, at);
+    let his = format!("{HEARD_OF_THE_OWNER}\n- message {id} | {mark}hold\n it");
+    assert_eq!(messages_given(&mut docs), as_text(&his));
+    let mut later = [
+        wakes(three.root(1), "docs"),
+        wakes(three.root(2), "console"),
+    ];
+    assert_eq!(later[1].pushed_within(PUSHED_WITHIN), notice, "it waits");
+    assert_eq!(later[0].pushed_within(PUSHED_WITHIN), None, "it was read");
+    let read = |root: &Path| run_rigger_ok(root, &["say", "--read"]);
+    assert_eq!(read(three.root(2)), format!("{his}\n"));
+    assert_eq!(read(three.root(2)), "");
+    for session in [docs, console].into_iter().chain(later) {
+        session.finish_within(PUSHED_WITHIN);
+    }
+}
+
+/// AN IDLE SESSION IS WOKEN FROM A SERVER TOO (spec 226): given a session pushed a notice of a message its clone
+/// has not read, when the clones' record is moved onto a server and another message is sent there, then the
+/// same session is pushed a notice of that one and not again of the first, and its next read is given both,
+/// once.
+#[test]
+fn a_session_woken_before_its_record_moves_onto_a_server_is_woken_there_too() {
+    with_kurrentdb(|conn| {
+        let two = Clones::on_one_record(2, 2);
+        let (engine, console) = (two.root(0), two.root(1));
+        let mut session = wakes(console, "console");
+        let notice = |id: &str| push_of(&format!("message {id} | from engine"));
+        let first = say(engine, "engine", "first");
+        assert_eq!(session.pushed_within(PUSHED_WITHIN), notice(&first));
+        for root in [engine, console] {
+            let (out, err, ok) = run_rigger(root, &["reset", "--onto", conn]);
+            assert!(ok, "{out}{err}");
+        }
+        let second = say(engine, "engine", "second");
+        assert_eq!(session.pushed_within(PUSHED_WITHIN), notice(&second));
+        assert_eq!(session.pushed_within(PUSHED_WITHIN), None, "each once");
+
+        let read = printed_json(console, &["say", "--read", "--json"]);
+        let told = |m: &Value| (m["id"].clone(), m["text"].clone());
+        let told: Vec<_> = read.as_array().unwrap().iter().map(told).collect();
+        let sent = [(first, "first"), (second, "second")];
+        assert_eq!(told, sent.map(|(id, text)| (json!(id), json!(text))));
+        assert_eq!(messages_given(&mut session), as_text(NOTHING_NEW));
+        session.finish_within(PUSHED_WITHIN);
+    });
+}
+
 /// WHOM IT IS FOR IS SETTLED AS IT IS SENT (spec 223): given a watch running in each of two clones, one
 /// with a run live, when a third says something about that run's spec, then that clone's watch alone
 /// prints it. Once that run is done and its orchestrator goes by another name, nothing about the run,
