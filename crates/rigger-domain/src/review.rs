@@ -1716,7 +1716,10 @@ mod tests {
         let question = |at: usize, stands: &str| {
             let question = questions::one_line(&record.asked[at]);
             let slots = [("stands", stands), ("question", &question)];
-            filled("QUESTIONS_ASKED_ROW", &slots)
+            filled(
+                "TOLD_ROW",
+                &[("told", &filled("QUESTIONS_ASKED_ROW", &slots))],
+            )
         };
         let answered = filled("QUESTIONS_ASKED_STANDS", &[("says", "go on")]);
         let open = filled("QUESTIONS_ASKED_OPEN", &[]);
