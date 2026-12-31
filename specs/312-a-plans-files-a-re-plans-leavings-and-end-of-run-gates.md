@@ -57,22 +57,29 @@ it once its branch carries a commit, and its branch is never removed.
 
 ## Constraints
 
-- An end-of-run gate judges the tree every piece has landed on, and no other. A run with a
-  piece that never lands runs none: such a run is never done and releases nothing. The test
-  that holds the older choice, `an_escalated_dep_still_runs_the_whole_tree_deferred_gate`
+- Every unit of a plan names its files. A criterion the planner would leave as its baseline
+  unit is proposed all the same, so that it carries the sentence.
+- An end-of-run gate judges the tree every piece has settled on, and no other. A piece is
+  settled when it has landed, or has ended unmerged because its stage never merges
+  (`is_done_unmerged`, `crates/rigger-domain/src/run/accounts.rs`). A piece escalated for good
+  is not settled, so a run with one runs no end-of-run gate: such a run is never done and
+  releases nothing. The test that holds the older choice,
+  `an_escalated_dep_still_runs_the_whole_tree_deferred_gate`
   (`crates/rigger-conductor/src/conductor/tests.rs:50150`), is rewritten to this rule.
-- Whether a recorded verdict of an end-of-run gate still answers is read from the log: where
-  the verdict stands against the run's last landing. A mark held in the driver's memory is not
-  this.
-- A re-planner's output is judged by the first plan's rule and by no second one. A re-plan
-  that parked launched no session and has nothing to judge. A re-plan whose output is refused
-  is refused as one the emit guard refuses is today (`rerun_once_on_refusal`,
-  `planning.rs:92`): it runs once more, told what and why, and a second refusal is the gate's
-  error.
-- A unit carries one sentence of ownership: a split part's names its part and its files
-  together.
+- Whether a verdict of an end-of-run gate still answers is decided once, in the fold of the
+  run's record (`RunState`), from where the verdict stands against the run's last landing. The
+  driver asks the fold. A mark held in the driver's memory is not this.
+- A run whose plan recorded no end-of-run gate reads as done as it does today.
+- A re-planner's output is judged by the first plan's rule and by no second one, after every
+  session of a re-plan that ran, however it ended.
+- A re-plan that is refused runs once more in the same tree, told what was refused and why.
+  A second refusal, or a refusal of a session that cannot be run again, holds the gate as it
+  is held when its attempts run out, and names the refused work. The work is named, not kept.
 - No review is in flight at the start of `rigger run`, nor while no driver is alive, and every
   step that needs a review tree creates it again. A review tree found then is a leftover.
+- Toward a process still running in a leftover review tree each command keeps its own rule:
+  the start of a run ends it, as it does in a unit's tree, and `rigger reset --runs` keeps the
+  tree and names the process, as it does for an item's tree.
 - A project's own planner persona is not rewritten. This project's keeps its sentence.
 - No new kind of record is added.
 - Hyphens, not em dashes. Every gate green.
@@ -80,49 +87,65 @@ it once its branch carries a commit, and its branch is never removed.
 ## Done when
 
 - [ ] The plan protocol every project's planner is handed (`render_plan_protocol`,
-  `PLAN_COPY_TEXT`) tells it to copy the criterion word for word into the unit's criterion field
-  and then add one sentence that begins with the word OWNS and lists each file the unit changes
-  as a backticked path, and says that a unit which names no file starts with none. This is
-  wording, made and read by the reviewer.
+  `PLAN_COPY_TEXT`) tells it to propose a unit for every criterion, to copy the criterion word
+  for word into the unit's criterion field and then to add one sentence that begins with the
+  word OWNS and lists each file the unit changes as a backticked path, and says that a unit
+  which names no file starts with none. This is wording, made and read by the reviewer.
+- [ ] A path a unit's text names is among the unit's files whether or not the tree holds it
+  yet (`radius`, `crates/rigger-grounder/src/grounder/symbols/grounder.rs`), so two units that
+  name the same new file are listed as sharing it. This criterion owns what a named path
+  grounds, and what the plan review is told is the next one's. A test proves it with two units
+  that own the same new file.
 - [ ] Where one or more proposed units have no file grounded, the plan review is told which
   units those are and that nothing is known of what they share, and is not told that every
   unit's blast radius is disjoint (`DagOverlap`, `DAG_OVERLAP_DISJOINT`). Pairs that share a
   file are listed as today, and where every unit has files and no two share one the line reads
-  as today. This criterion owns what the plan review is told of overlap, and the planner's
-  protocol is the first one's. A test proves each of the three.
-- [ ] An end-of-run gate runs only once every piece the run owes or has started has landed
-  (`run_deferred_gates`, `unit_tally`). While a piece is escalated, handed back for a question,
-  parked or paused, none runs and no verdict of one is recorded. This criterion owns when the
-  gate runs, and what an earlier verdict answers is the next one's. A test proves it with a
-  piece handed back for a question: no verdict before the piece lands, one run of the gate
-  after.
-- [ ] A verdict of an end-of-run gate recorded before the run's last piece landed answers for
-  nothing: the gate runs again once every piece has landed, a pass recorded before then does not
-  count toward release-ready (`release_ready`), and a failure recorded before then keeps the run
-  neither from done (`done`) nor from release-ready once the gate has passed on the whole tree.
-  This criterion owns what a verdict recorded earlier answers, and lands after the criterion
-  before it, whose rule decides when the gate runs again. A test proves it on a log that holds
-  such a pass and on one that holds such a failure.
-- [ ] When an isolated re-planner's session ends, what it committed in the gate's review tree
-  and what it left there is judged as a first plan's is (`integrate_plan_commits`), before the
-  tree is created again: commits inside the planner's output are on the run branch when the next
-  round reads the plan, work of the output left uncommitted is refused, and a commit that
-  touches a path outside the output is refused by name. A re-plan that wrote nothing goes on as
-  today. This criterion owns the judging of a re-planner's output, and the removal of a kept
-  tree is the next one's. A test proves each of the three.
+  as today. This criterion owns what the plan review is told of overlap. A test proves each of
+  the three.
+- [ ] An end-of-run gate runs only once every piece the run owes or has started is settled
+  (`run_deferred_gates`). While a piece is escalated, handed back for a question, parked or
+  paused, none runs and no verdict of one is recorded. This criterion owns when the gate runs,
+  and what a run needs to be done is the next one's. A test proves it with a piece handed back
+  for a question: no verdict before the piece lands, one run of the gate after. A test proves
+  that a run whose stage never merges still runs its gate.
+- [ ] A run is done only when every end-of-run gate its plan defers has a pass recorded after
+  the run's last landing (`done`, `release_ready`, `DONE_TYPES`). A verdict recorded before
+  that landing answers for nothing, and a failure on the whole tree is recorded and told also
+  where an earlier failure of the same gate is on the log. This criterion owns what a run
+  needs to be done, and lands after the criterion before it. A test proves each: an early pass
+  and then the last landing is not done until the gate passes again, an early failure and then
+  a pass is done, an early failure and then a failure on the whole tree is not done and both
+  are told, and `rigger reset --runs` keeps the item of a run whose last piece was landed by
+  hand and whose gate has not passed, and says why.
+- [ ] After every session of an isolated re-planner that ran, however it ended, what it
+  committed in the gate's review tree and what it left there is judged as a first plan's is
+  (`integrate_plan_commits`), before the tree is created again and before an error or a park
+  leaves `re_plan`. Commits inside the planner's output are on the run branch when the next
+  round reads the plan. Work of the output left uncommitted, a commit that touches a path
+  outside the output, and a commit that does not apply to the run branch are each refused by
+  name. Work outside the output left uncommitted lands nowhere and is named in one line before
+  the tree goes. A re-plan that wrote nothing goes on as today. This criterion owns the judging
+  of a re-planner's output, and the removal of a kept tree is the next one's. A test proves
+  each outcome, a second refusal that holds the gate, and a session that failed after it
+  committed.
 - [ ] At the start of `rigger run`, and in `rigger reset --runs` while no driver is alive, every
   review tree git lists for this repository under the scratch root is removed together with its
   `rigger/review/` branch, whether or not the branch carries a commit, and a `rigger/review/`
-  branch with no tree is deleted (`sweep_terminal_logged`, `reap_items`). Each removal is said
-  in one line, and one that fails is said and does not stop the command. With a driver alive
+  branch with no tree is deleted (`sweep_terminal_logged`, `reap_items`). A tree git marks
+  locked stays with its branch. Each removal is said in one line, and a tree that stays or a
+  removal that fails is said with its reason and does not stop the command. With a driver alive
   `rigger reset --runs` removes none. This criterion owns the removal of kept review trees and
-  their branches. A test proves a tree whose branch carries a commit goes.
+  their branches. A test proves a tree whose branch carries a commit goes, and a locked one
+  stays.
 
 ## Out
 
 - The persona a new project is given, and this project's own, which keeps its sentence beside
   the protocol's.
+- A file at the root of a project whose name the grounder does not read as a path: one with no
+  slash, no leading dot and no extension it knows.
 - A planner with `isolation: none`, which re-plans in the run's checkout.
+- Keeping refused work of a re-planner where a person can get it back.
 - Counting review trees in the footprint `rigger validate` prints.
 - An end-of-run gate keyed by the commit it judged.
 - A crash between a re-planner's hand-back and the judging of its tree: what it wrote there is
