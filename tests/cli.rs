@@ -21168,6 +21168,14 @@ const FOO_SPEC_BEFORE: &str = "# S\n\nAs first written.\n\n## Done when\n\n- [ ]
 /// What a dead driver left in the step lock, as far as a start that reads none of it goes.
 const A_DEAD_DRIVERS_RECORD: &str = "a dead driver's record";
 
+/// `text` at `spec` in the checkout `dir`, committed there.
+fn commit_the_spec(dir: impl AsRef<Path>, spec: &str, text: &str) {
+    let dir = dir.as_ref();
+    write_file(&dir.join(spec), text.as_bytes());
+    git_ok(dir, &["add", spec]);
+    git_ok(dir, &["commit", "-q", "-m", "the spec"]);
+}
+
 /// How a start says that its item's copy of [`FOO_SPEC`] is not the main checkout's text (spec
 /// 313), the item starting `from`: the copy, the commit that holds it, and what makes the two the
 /// same.
@@ -21250,13 +21258,6 @@ fn a_start_refuses_a_spec_its_item_holds_another_text_of() {
     use StartsFrom::{Base, Head, TheItem};
     fn args(args: &[&str]) -> Vec<String> {
         args.iter().map(|arg| arg.to_string()).collect()
-    }
-    /// `text` at `spec` in the checkout `dir`, committed there.
-    fn commit_the_spec(dir: impl AsRef<Path>, spec: &str, text: &str) {
-        let dir = dir.as_ref();
-        write_file(&dir.join(spec), text.as_bytes());
-        git_ok(dir, &["add", spec]);
-        git_ok(dir, &["commit", "-q", "-m", "the spec"]);
     }
     /// `text` at `spec` in the commit `origin/main` names, the desk's own.
     fn land_the_spec(desk: &ItemDesk, spec: &str, text: &str) {
@@ -21477,6 +21478,117 @@ fn a_start_refuses_a_spec_its_item_holds_another_text_of() {
         Vec::<String>::new(),
         "a start refused for its spec registers no login entry"
     );
+}
+
+/// A RUN ALREADY GOING IS BROUGHT BACK OVER TWO TEXTS OF ITS SPEC (spec 313): given a run whose
+/// driver is gone and whose item now holds another text of the spec than the main checkout, when
+/// the operator releases its hold, answers the question its piece waits for, or logs in again, then
+/// rigger's own relaunch drives the same run to its end, and its output says how the two texts
+/// differ in one line.
+#[cfg(unix)]
+#[test]
+fn a_relaunch_rigger_makes_drives_on_over_two_texts_of_the_spec_and_says_so_in_one_line() {
+    use common::cli::{run_payloads, HOLDING_WORKER_ARM};
+    use common::fixtures::{a_harm, a_question, answering, claiming, raising};
+    use common::fixtures::{ANSWER_ID, QUESTION_ID};
+    use rigger::ledger::{TYPE_UNIT_FAILED, TYPE_UNIT_INTEGRATED};
+    let claim = [claiming("c-up", QUESTION_ID, a_harm())];
+    let waits = format!(": > \"$here/started\"; {}", writes_work());
+    let waiting = claiming_arm("solo/implementer#0", &claim, &waits)
+        + &builder_arm("solo/implementer#1", ":");
+    let waiting = solo_arms(&waiting);
+    let answer = answering(ANSWER_ID, QUESTION_ID, "keep the rows").to_string();
+    let ends_by_itself = |driver: &mut std::process::Child| {
+        driver.wait().unwrap();
+    };
+    // (what brings the run back, how the run is started, its sessions, how its driver ends once
+    // one is at work, what follows that end, the act)
+    type Ends = fn(&mut std::process::Child);
+    type Row<'a> = (
+        &'a str,
+        &'a [&'a str],
+        &'a str,
+        Ends,
+        fn(&Path),
+        &'a [&'a str],
+    );
+    let rows: [Row; 3] = [
+        (
+            "a release",
+            &["run", FOO_SPEC],
+            HOLDING_WORKER_ARM,
+            common::fixtures::cleanup,
+            hold_the_run,
+            &["release"],
+        ),
+        (
+            "an answer",
+            &["run", FOO_SPEC],
+            &waiting,
+            ends_by_itself,
+            |_| {},
+            &["emit", "DecisionMade", &answer],
+        ),
+        (
+            "a login",
+            &["run", "--relaunch-at-login", FOO_SPEC],
+            HOLDING_WORKER_ARM,
+            common::fixtures::cleanup,
+            |_| {},
+            &["run", "--at-login"],
+        ),
+    ];
+    for (case, start, arms, ends, then, act) in rows {
+        let desk = ItemDesk::new(true);
+        let root = desk.root();
+        common::cli::init_event_log(root);
+        common::cli::emit_decision(root, &raising(QUESTION_ID, "wait?", &a_question()));
+        let ended = common::cli::a_run_ended_mid_units(
+            root,
+            start,
+            desk.scratch.path(),
+            &[],
+            arms,
+            &["started"],
+            ends,
+        );
+        common::cli::release_the_unit(ended.fake.path());
+        then(root);
+        commit_the_spec(desk.tree(FOO_ITEM), FOO_SPEC, FOO_SPEC_BEFORE);
+        let line = format!(
+            "rigger run: {}",
+            spec_difference(&desk, StartsFrom::TheItem)
+        );
+
+        // A login entry names the project it is for.
+        let path = desk.path();
+        let mut act = act.to_vec();
+        if act.last() == Some(&"--at-login") {
+            act.push(&path);
+        }
+        let (out, err, ok) = run_rigger_envs(root, &act, &real_relaunch_envs(&ended));
+        assert_eq!(
+            (ok, err.matches(RELAUNCHED).count()),
+            (true, 1),
+            "{case} relaunches the run; stdout: {out}\nstderr: {err}"
+        );
+        let over = common::fixtures::wait_until_for(POLLS_BESIDE_A_RUN, || {
+            common::cli::driver_record(root).is_empty() && common::cli::step_lock_free(root)
+        });
+        let output = std::fs::read_to_string(common::cli::rigger_file(root, "driver.out"));
+        let output = output.unwrap_or_default();
+        assert!(over, "{case}: the relaunched driver ends; {output}");
+        assert_eq!(
+            (
+                common::cli::lines_where(&output, |line| line.contains("must be made the same")),
+                desk.started().len(),
+                run_payloads(root, TYPE_UNIT_INTEGRATED).len(),
+                run_payloads(root, TYPE_UNIT_FAILED),
+            ),
+            (vec![line.as_str()], 1, 1, vec![]),
+            "{case}: the same run lands its piece, the difference said in one line; {output}"
+        );
+    }
 }
 
 /// NO REPOSITORY, NO ITEM (spec 165): a project with no git repository drives no item, so a
