@@ -2809,7 +2809,7 @@ mod tests {
             let read = || Ok::<_, StoreError>(recorded(log.borrow().clone()));
             let mut landing = Some(landing);
             let mut attempts = Vec::new();
-            let request = |attempt, _: &str| {
+            let request = |_: &str, attempt, _: &str| {
                 let mut log = log.borrow_mut();
                 log.extend(landing.take().into_iter().flatten());
                 log.push(starting(
@@ -2823,16 +2823,89 @@ mod tests {
             let first = read().unwrap();
             let seated = named(&seats);
             let asked_with = |record: &MeetingRecord| {
-                let asks = record.asks(&seated, &hash, &[]);
-                let ask = asks.iter().find(|(seat, _)| seat == "builder")?.1;
-                Some(record.asking("builder", &seated, text, ask, false))
+                let asks = record.asks(&seated, &hash, &[]).into_iter();
+                let asks = asks.filter(|(seat, _)| seat == "builder");
+                let asked = asks.map(|(seat, ask)| {
+                    let message = record.asking(&seat, &seated, text, ask, false);
+                    (seat, message)
+                });
+                asked.collect()
             };
-            let (now, turn) = first
-                .start_turn("builder", &hash, asked_with, read, request)
-                .unwrap();
+            let (now, turns) = first.start_turns(&hash, asked_with, read, request).unwrap();
             let prompt = now.seat_prompt("builder", &seated, text, Ask::Turn);
-            assert_eq!(turn, started.map(|n| (n, prompt)), "{case}");
+            let started = started.map(|n| ("builder".to_string(), n, prompt));
+            assert_eq!(turns, Vec::from_iter(started), "{case}");
             assert_eq!(attempts, requested, "{case}");
+        }
+    }
+
+    /// SEATS ASKED TOGETHER ARE ASKED OVER ONE READING (spec 232): the request of each is recorded, then the
+    /// record is read once for all of them. Where that reading asks some of them with other words, each of
+    /// those is asked anew over one more, and a seat asked with the same words is not.
+    #[test]
+    fn seats_asked_together_are_each_requested_before_the_record_is_read_again() {
+        let words = |seat: &str, said: &str| (seat.to_string(), said.to_string());
+        let start = |seat: &str, n, said: &str| (seat.to_string(), n, said.to_string());
+        // (the case, what each reading in turn asks, the requests recorded with `None` for each reading
+        // of the record, the turns started)
+        let rows = [
+            (
+                "nothing lands between",
+                vec![vec![words("critic", "a"), words("builder", "b")]],
+                vec![Some(("critic", 0)), Some(("builder", 0)), None],
+                vec![start("critic", 0, "a"), start("builder", 0, "b")],
+            ),
+            (
+                "one is asked with other words",
+                vec![
+                    vec![words("critic", "a"), words("builder", "b")],
+                    vec![words("critic", "a"), words("builder", "c")],
+                ],
+                vec![
+                    Some(("critic", 0)),
+                    Some(("builder", 0)),
+                    None,
+                    Some(("builder", 1)),
+                    None,
+                ],
+                vec![start("critic", 0, "a"), start("builder", 1, "c")],
+            ),
+            (
+                "one is asked no longer",
+                vec![
+                    vec![words("critic", "a"), words("builder", "b")],
+                    vec![words("builder", "b")],
+                ],
+                vec![Some(("critic", 0)), Some(("builder", 0)), None],
+                vec![start("builder", 0, "b")],
+            ),
+            ("none is asked", vec![vec![]], vec![], vec![]),
+        ];
+        for (case, asks, steps, started) in rows {
+            let log = std::cell::RefCell::new(Vec::new());
+            let taken = std::cell::RefCell::new(Vec::new());
+            let readings = std::cell::Cell::new(0);
+            let read = || {
+                taken.borrow_mut().push(None);
+                readings.set(readings.get() + 1);
+                Ok::<_, StoreError>(recorded(log.borrow().clone()))
+            };
+            let request = |seat: &str, attempt, _: &str| {
+                let id = turn_spawn_id(HASH, seat, attempt);
+                log.borrow_mut()
+                    .push(starting(&id, SPEC, &["critic", "builder"]));
+                taken.borrow_mut().push(Some((seat.to_string(), attempt)));
+                Ok(())
+            };
+            let asked_with = |_: &MeetingRecord| asks[readings.get().min(asks.len() - 1)].clone();
+            let (_, turns) = recorded(Vec::new())
+                .start_turns(HASH, asked_with, read, request)
+                .unwrap();
+            let steps: Vec<_> = steps
+                .into_iter()
+                .map(|step| step.map(|(seat, n): (&str, u32)| (seat.to_string(), n)))
+                .collect();
+            assert_eq!((turns, taken.take()), (started, steps), "{case}");
         }
     }
 

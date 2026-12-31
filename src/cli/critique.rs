@@ -1115,3 +1115,131 @@ fn remove_critique_scratch(critiques: &dyn EventStore, scratch_root: &str) {
         review::is_critique_run(name) && !live.spares(name)
     });
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    use crate::test_support::{cfg_for, test_spawn_host, CountedRead, ReadCountingStore};
+    use rigger::eventstore::sqlite::Store;
+    use rigger::spawn::SpawnResult;
+    use rigger_domain::agent::{AgentResult, Error as AgentError};
+
+    /// How long the critic's bound lets the call wait for an author who says nothing, in seconds.
+    const BOUND: u64 = 4;
+
+    /// A host whose sessions stay open until their room ends them, the critic's first turn saying it has
+    /// nothing to add and the builder's holding a question for the author, or, where `breaks`, panicking.
+    struct Sessions<'a> {
+        critiques: &'a dyn EventStore,
+        breaks: bool,
+    }
+
+    impl AgentDriver for Sessions<'_> {
+        fn spawn(
+            &self,
+            _: &config::AgentDef,
+            _: &str,
+            _: &SpawnOpts,
+            _: &dyn Fn(&str, serde_json::Value) -> Result<(), AgentError>,
+        ) -> Result<AgentResult, AgentError> {
+            unreachable!("a meeting converses")
+        }
+
+        fn converse(
+            &self,
+            agent: &config::AgentDef,
+            _: &str,
+            opts: &SpawnOpts,
+            room: &dyn Room,
+        ) -> Result<AgentResult, AgentError> {
+            let is_builder = agent.id == "builder";
+            assert!(!(is_builder && self.breaks), "the host broke");
+            let words = if is_builder {
+                "For the author: which widget?"
+            } else {
+                "Nothing to add."
+            };
+            let said = SpawnResult {
+                id: opts.id.clone(),
+                output: words.to_string(),
+                ..SpawnResult::default()
+            };
+            spawn_store::record_result(self.critiques, &said).unwrap();
+            while room.next(false) != Next::End {
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            Ok(AgentResult::default())
+        }
+    }
+
+    /// What a call holding the meeting of a critic and a builder over [`Sessions`] came to: whether its
+    /// wait for the author ran out, and how often it read the critique's stream. Its error is the panic
+    /// it ended in; a call that has not ended in a minute fails the test.
+    fn met(breaks: bool) -> std::thread::Result<(bool, usize)> {
+        let (tell, told) = channel();
+        let call = std::thread::spawn(move || {
+            let met = std::panic::catch_unwind(|| {
+                let dir = tempfile::tempdir().unwrap();
+                let scratch = dir.path().to_string_lossy().into_owned();
+                let mut cfg = cfg_for(&["critic", "builder"]);
+                cfg.agents.get_mut("critic").unwrap().max_wall_clock = Some(BOUND);
+                let project = Store::open(":memory:").unwrap();
+                let critiques = ReadCountingStore::owning(Store::open(":memory:").unwrap());
+                let host = SeatHost {
+                    cfg: &cfg,
+                    seats: &["critic".to_string(), "builder".to_string()],
+                    spec: "specs/9-demo.md",
+                    critiques: &critiques,
+                    project: &project,
+                    handed_env: Vec::new(),
+                    scratch_root: &scratch,
+                    root: dir.path(),
+                    spawn_host: test_spawn_host(),
+                };
+                let sessions = Sessions {
+                    critiques: &critiques,
+                    breaks,
+                };
+                let text = "# 9 - A demo spec\n".to_string();
+                let table = OnTable {
+                    hash: review::critique_hash(&text),
+                    text,
+                    looked: None,
+                };
+                let record = MeetingRecord::read(&critiques, &project, host.spec, host.root);
+                let met = host.meet(&sessions, record.unwrap(), table, false).unwrap();
+                let reads = critiques.reads().into_iter();
+                let reads = reads.filter(|read| matches!(read, CountedRead::Typed { .. }));
+                (met.waited_out, reads.count())
+            });
+            let _ = tell.send(met);
+        });
+        let met = told.recv_timeout(Duration::from_secs(60));
+        let met = met.expect("the call ends");
+        call.join().expect("the call's own thread caught its panic");
+        met
+    }
+
+    /// A WAITING CALL READS THE RECORD AGAIN ONLY ONCE IT HAS GROWN (spec 232): given two seats whose turns
+    /// leave a question for the author, who says nothing for as long as the critic's bound, then the call
+    /// reads the critique's stream once to start, once for the two seats it asks together, and at most
+    /// twice for each turn it hears, and not once a second while it waits.
+    #[test]
+    fn a_call_that_waits_for_its_author_reads_no_record_that_has_not_grown() {
+        let (waited_out, reads) = met(false).expect("the meeting is held");
+
+        assert!(waited_out, "nobody answers, so the wait runs out");
+        assert!((3..=6).contains(&reads), "{reads} readings");
+    }
+
+    /// A SESSION'S THREAD THAT PANICS ENDS THE CALL (spec 232): given a host that breaks as it holds one
+    /// seat's session while another's is open, then the call panics with the same words, the open session
+    /// ended, and never waits on a turn nothing will report.
+    #[test]
+    fn a_host_that_panics_on_one_session_ends_the_call_with_that_panic() {
+        let panic = met(true).expect_err("the panic is the call's");
+
+        assert_eq!(panic.downcast_ref::<&str>(), Some(&"the host broke"));
+    }
+}
