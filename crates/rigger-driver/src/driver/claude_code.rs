@@ -672,10 +672,11 @@ impl Driver<'_> {
     /// `result` is recorded as the spawn the message names; from then on the stream reads as a
     /// launch's first turn does, its silence counted from that message, so an idle session is never
     /// stopped and one silent in a turn is. The room's end closes the input as the first `result`
-    /// closes a spawn's, and the bound counts from it as it does from that `result`. A session that ends while idle has ended after its turn was recorded: its
-    /// launch closes `completed` then, as it does after the room's end, and no sooner. So has one
-    /// whose stream ends before it printed a line in answer to a message: the launch's result is the
-    /// turn before, and the message's turn has none. One that ends with a turn under way, a line of
+    /// closes a spawn's, and the bound counts from it as it does from that `result`. A session that
+    /// ends while idle has ended after its turn was recorded: its launch closes `completed` then, as
+    /// it does after the room's end, and no sooner. So has one whose stream ends before it printed a
+    /// line in answer to a message: the launch's result is the turn before, and the message's turn
+    /// has none. One that ends with a turn under way, a line of
     /// it printed, ends as a launch with no result does, and one that prints that turn's `result`
     /// as it ends has that turn, read after it is seen gone as above and given no further message.
     /// An `is_error` `result` closes the input whatever the room. While a turn is under way the
