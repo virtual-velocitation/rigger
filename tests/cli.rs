@@ -22917,7 +22917,7 @@ fn validate_spec_flags_shape_defects_as_named_advisories_and_is_silent_on_a_clea
 /// branches with no live unit and every ref rigger holds aside (`rigger/kept/*`,
 /// `rigger/orphaned/*`, each with its tip) - each with a size, as warnings that NEVER fail
 /// validation and NEVER delete anything. Driving the real binary is the only way to prove the store +
-/// git + filesystem read wiring; the pure scan is unit-tested in `src/main.rs`.
+/// git + filesystem read wiring; the scan is unit-tested in `src/cli/mod.rs`.
 #[test]
 fn validate_reports_scratch_residue_with_sizes_as_a_non_failing_warning() {
     let dir = temp_git_project_with_commit();

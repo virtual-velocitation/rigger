@@ -2743,7 +2743,25 @@ fn reap_then_remove_worktree(
 
 /// The one line the orphan sweep says of an entry it kept: `path`, and `why` it stays.
 fn say_orphan_kept(say: &mut dyn FnMut(&str), path: &std::path::Path, why: &str) {
-    say(&format!("rigger run: orphan sweep: kept {path:?} - {why}"));
+    say(&format!(
+        "rigger run: orphan sweep: {}",
+        kept_line(path, why)
+    ));
+}
+
+/// How the orphan sweep and `rigger validate` name an entry that stays: `path`, and `why`.
+fn kept_line(path: &std::path::Path, why: &str) -> String {
+    format!("kept {path:?} - {why}")
+}
+
+/// Why the `rigger-wt-` tree at `tree` stays though no live unit owns it: git has an item branch
+/// ([`ledger::ITEM_BRANCHES`]) checked out there. `None` where git has another branch or none
+/// there, or cannot say. The orphan sweep and the leftover scan ([`scan_residue`]) both ask here.
+fn item_checked_out(repo: &str, tree: &std::path::Path) -> Option<String> {
+    let branch = rigger::worktree::registered_branch_at(repo, &tree.to_string_lossy()).ok()??;
+    branch
+        .starts_with(ledger::ITEM_BRANCHES)
+        .then(|| format!("git has the item {branch} checked out there"))
 }
 
 /// Run `run_id`'s progress reports out of `project`'s namespace of the progress store
@@ -4479,12 +4497,16 @@ fn spec_lint_warning_lines(spec_path: &str, text: &str) -> Vec<String> {
 
 /// The leftover artifacts a `rigger validate` residue scan found under the scratch root
 /// (plus dead `rigger/u/*` branches and the refs rigger holds aside), each with a size where
-/// one is meaningful. Held as data so the scan is unit-testable apart from its stderr rendering
+/// one is meaningful, and apart from them the item trees that stay. Held as data so the scan is unit-testable apart from its stderr rendering
 /// ([`format_residue`]).
 #[derive(Debug, Default, PartialEq, Eq)]
 struct ResidueReport {
-    /// Scratch-root worktrees (`rigger-wt-*`) whose unit is not live: (dir name, bytes).
+    /// Scratch-root worktrees (`rigger-wt-*`) whose unit is not live, but for those in
+    /// `item_trees`: (dir name, bytes).
     worktrees: Vec<(String, u64)>,
+    /// Scratch-root worktrees (`rigger-wt-*`) whose unit is not live that stay, git having an item
+    /// branch checked out there: (path, why). They are not residue.
+    item_trees: Vec<(PathBuf, String)>,
     /// Orphaned build caches directly under the scratch root: (dir name, bytes).
     caches: Vec<(String, u64)>,
     /// Shadow `events.db` stores anywhere under the scratch root: (relative path, bytes).
@@ -4497,6 +4519,7 @@ struct ResidueReport {
 }
 
 impl ResidueReport {
+    /// Whether there is no residue; a kept item tree is none.
     fn is_empty(&self) -> bool {
         self.worktrees.is_empty()
             && self.caches.is_empty()
@@ -4640,12 +4663,12 @@ fn live_slugs(
 /// caches, store fence and gate scratch root), are kept and named on stderr by the one rule
 /// [`rigger::worktree::sweep_terminal`] keeps them by ([`rigger::worktree::kept_by_git`]): nothing
 /// in or beside the tree is reaped or removed. A `rigger-wt-` tree no live unit owns that git has
-/// on an item branch ([`ledger::ITEM_BRANCHES`]) is kept too, by a check of its own read before
-/// that rule: it is named as `git has the item <branch> checked out there` and nothing in it is
-/// reaped or removed, while the scratch beside it is reclaimed as a dead unit's is; a read of the
-/// branch that failed goes on as for any unit tree. That keep is this sweep's alone: `rigger
-/// validate`'s residue report ([`scan_residue`]) does not read it, so it still lists such a tree
-/// as a worktree with no live unit.
+/// on an item branch is kept too, by a check read before that rule ([`item_checked_out`]): it is
+/// named as `git has the item <branch> checked out there` and nothing in it is reaped or removed,
+/// while the scratch beside it is reclaimed as a dead unit's is; a read of the branch that failed
+/// goes on as for any unit tree. `rigger validate`'s residue report ([`scan_residue`]) asks the
+/// same, so it names such a tree as this sweep does and does not list it as a worktree with no
+/// live unit.
 ///
 /// `declared_units` (spec 89, criterion 1, round 2 fix) is the union of the `rigger/u/<slug>`
 /// stages the main checkout's workflow and the item's declare - config, never the event log, the
@@ -4727,17 +4750,9 @@ fn reclaim_orphan_scratch(
             if !worktree_belongs_to_live(&name, &live, &run_units.dead_slugs) && !dirty {
                 // A tree git has on an item branch is no unit's: nothing in it is reaped or
                 // removed.
-                if let Ok(Some(item)) =
-                    rigger::worktree::registered_branch_at(repo, &path.to_string_lossy())
-                {
-                    if item.starts_with(ledger::ITEM_BRANCHES) {
-                        say_orphan_kept(
-                            say,
-                            &path,
-                            &format!("git has the item {item} checked out there"),
-                        );
-                        continue;
-                    }
+                if let Some(why) = item_checked_out(repo, &path) {
+                    say_orphan_kept(say, &path, &why);
+                    continue;
                 }
                 let kept = match rigger::worktree::kept_by_git(repo, &path.to_string_lossy()) {
                     None => reap_then_remove_worktree(repo, &path, root_path).err(),
@@ -4997,9 +5012,11 @@ fn item_landed(desk: &str, item: &str, events: &[Event]) -> Result<String, Strin
 /// branches for residue no live unit owns. `live_slugs` are the `<slug>` of live units and
 /// `live_branches` their full branch names; `dead_slugs` are the `<slug>` of terminal units
 /// (used only to disambiguate a `<live-slug>-<8hex>`-shaped worktree, see
-/// `worktree_belongs_to_live`). Pure over its inputs, so it is testable against a temp
-/// scratch dir with synthetic worktrees, caches, and shadow stores.
+/// `worktree_belongs_to_live`). `repo` is asked only which of those worktrees git has on an item
+/// branch ([`item_checked_out`]); a tree it cannot answer for is residue, so the scan is testable
+/// against a temp scratch dir with synthetic worktrees, caches, and shadow stores.
 fn scan_residue(
+    repo: &str,
     scratch_root: &Path,
     live_slugs: &std::collections::HashSet<String>,
     dead_slugs: &std::collections::HashSet<String>,
@@ -5016,7 +5033,11 @@ fn scan_residue(
             let name = entry.file_name().to_string_lossy().into_owned();
             if name.starts_with("rigger-wt-") {
                 if !worktree_belongs_to_live(&name, live_slugs, dead_slugs) {
-                    report.worktrees.push((name, dir_size_bytes(&entry.path())));
+                    let path = entry.path();
+                    match item_checked_out(repo, &path) {
+                        Some(why) => report.item_trees.push((path, why)),
+                        None => report.worktrees.push((name, dir_size_bytes(&path))),
+                    }
                 }
             } else if name == "target" || name == "cargo-target" {
                 // A build cache directly under the scratch root - a shared/leftover target
@@ -5058,6 +5079,7 @@ fn scan_residue(
         }
     }
     report.worktrees.sort();
+    report.item_trees.sort();
     report.caches.sort();
     report.shadow_stores.sort();
     report.branches.sort();
@@ -5300,12 +5322,18 @@ fn human_size(bytes: u64) -> String {
     }
 }
 
-/// Render a [`ResidueReport`] as `rigger validate` stderr advisory lines - empty when
-/// there is no residue (validate stays silent), otherwise a single `warning:`-prefixed
-/// block with one indented, sized line per leftover so an operator sees what to reclaim.
+/// Render a [`ResidueReport`] as `rigger validate` stderr advisory lines: one line per item tree
+/// that stays ([`kept_line`]), then, when there is residue, a single `warning:`-prefixed block
+/// with one indented, sized line per leftover so an operator sees what to reclaim. Empty when
+/// there is neither (validate stays silent).
 fn format_residue(report: &ResidueReport) -> Vec<String> {
+    let mut lines: Vec<String> = report
+        .item_trees
+        .iter()
+        .map(|(path, why)| kept_line(path, why))
+        .collect();
     if report.is_empty() {
-        return Vec::new();
+        return lines;
     }
     let mut msg = String::from(
         "warning: residue found under the scratch root (surfaced only - validate never \
@@ -5336,7 +5364,8 @@ fn format_residue(report: &ResidueReport) -> Vec<String> {
         let short = &tip[..tip.len().min(12)];
         msg.push_str(&format!("\n  ref held aside: {name} at {short}"));
     }
-    vec![msg]
+    lines.push(msg);
+    lines
 }
 
 // ---- spec 77 criterion 6: FOOTPRINT ACCOUNTING ------------------------------------
@@ -5383,9 +5412,8 @@ const FOOTPRINT_DEAD_SHARE_THRESHOLD_PCT: u64 = 50;
 /// starts ([`rigger::worktree::sweep_terminal`] and [`reclaim_orphan_scratch`]), which deregister
 /// each from git as they remove it - so a dead entry an operator sees here is transient, not a
 /// leak requiring manual action - naming both the automatic path and the manual fallback for an
-/// operator with no run to start. The one entry it is not true of is a `rigger-wt-` tree git has
-/// on an item branch: the orphan sweep keeps it, so its entry stays while git has the item checked
-/// out there.
+/// operator with no run to start. A `rigger-wt-` tree git has on an item branch, which the orphan
+/// sweep keeps, is never counted dead ([`scan_residue`]), so this hint does not speak of it.
 const FOOTPRINT_RECLAIM_HINT_UNIT_SCOPED: &str =
     "reclaimed automatically by the next `rigger run`, or remove the listed dirs directly";
 
@@ -5462,20 +5490,24 @@ fn scratch_totals(scratch_root: &Path) -> (u64, u64, u64) {
 /// scanner"): the DEAD half of worktrees/per-unit-caches comes DIRECTLY from calling
 /// [`scan_residue`] - the same authority [`residue_advisories`] reads - and summing its
 /// already-classified entries, never a second, independently-derived liveness decision.
-/// [`scan_residue`]'s own report only ever holds DEAD entries (by construction: a live
-/// one is never pushed), so every byte it returns for a category counts fully toward that
+/// [`scan_residue`]'s worktrees and caches only ever hold DEAD entries (by construction: a
+/// live one is never pushed), so every byte it returns for a category counts fully toward that
 /// category's dead share. The TOTAL half ([`scratch_totals`]) makes no liveness decision at
-/// all. The bare shared cache has no owning unit to be live or dead FOR, so its whole size
-/// counts as dead: a pure cache is always fully reclaimable (spec 77 Design, criterion 5).
+/// all, so a tree `repo` has on an item branch counts in the worktrees total and, being no
+/// residue, never in its dead share. The bare shared cache has no owning unit to be live or
+/// dead FOR, so its whole size counts as dead: a pure cache is always fully reclaimable (spec
+/// 77 Design, criterion 5).
 ///
 /// Returns `(worktrees, per_unit_caches, shared_build_cache)` in that order.
 fn scratch_footprint(
+    repo: &str,
     scratch_root: &Path,
     live_slugs: &std::collections::HashSet<String>,
     dead_slugs: &std::collections::HashSet<String>,
 ) -> (FootprintCategory, FootprintCategory, FootprintCategory) {
     let (wt_total, cache_total, build_cache_total) = scratch_totals(scratch_root);
     let residue = scan_residue(
+        repo,
         scratch_root,
         live_slugs,
         dead_slugs,
@@ -5708,8 +5740,8 @@ fn classify_agent_scratch(
 /// moves ended runs' episodes to, with its `-wal` and `-shm` (spec 143); the operator deletes
 /// it, so it has no dead bytes and no reclaim hint.
 ///
-/// Pure over its filesystem reads (every call is a plain `read_dir`/`metadata` walk with
-/// no side effect), so a fixture tree with seeded files/dirs drives this directly in a
+/// Read-only (`read_dir`/`metadata` walks, and git asked which dead trees are on item branches),
+/// so a fixture tree with seeded files/dirs drives this directly in a
 /// unit test - matching spec 77 criterion 6's own Done-when text ("on a fixture tree with
 /// seeded category sizes").
 fn footprint_report(
@@ -5726,7 +5758,7 @@ fn footprint_report(
     let (store_bytes, backup_bytes, episode_bytes) =
         store_and_backup_bytes(&rigger_dir, Path::new(&record));
     let (worktrees, unit_caches, build_cache) =
-        scratch_footprint(scratch_root, live_slugs, dead_slugs);
+        scratch_footprint(&loc.repo_root(), scratch_root, live_slugs, dead_slugs);
     // Registered scratch roots (spec 34 `agent-scratch`): a spawn-keyed category, so its
     // dead share is decided by SPAWN liveness (`live_spawn_leaf_names`, `current_run_units`), not
     // the
@@ -9175,6 +9207,7 @@ mod tests {
         ];
 
         let report = scan_residue(
+            scratch.to_str().unwrap(),
             scratch,
             &live_slugs,
             &slugs([]),
@@ -9216,6 +9249,7 @@ mod tests {
             &[0u8; 10],
         );
         let report = scan_residue(
+            scratch.to_str().unwrap(),
             scratch,
             &slugs(["unit-6"]),
             &slugs([]),
@@ -9232,6 +9266,7 @@ mod tests {
     #[test]
     fn format_residue_renders_a_sized_warning_block() {
         let report = ResidueReport {
+            item_trees: Vec::new(),
             worktrees: vec![("rigger-wt-unit-99-ghost-12345678".to_string(), 4096)],
             caches: vec![("cargo-target".to_string(), 5_905_580_032)],
             shadow_stores: vec![("probe/.rigger/events.db".to_string(), 6)],
@@ -9365,7 +9400,8 @@ mod tests {
 
         let live = slugs(["unit-live"]);
         let dead = slugs(["unit-dead"]);
-        let (worktrees, unit_caches, build_cache) = scratch_footprint(scratch, &live, &dead);
+        let (worktrees, unit_caches, build_cache) =
+            scratch_footprint(scratch.to_str().unwrap(), scratch, &live, &dead);
 
         assert_eq!(worktrees.total_bytes, 10 + 40, "live + dead worktree bytes");
         assert_eq!(worktrees.dead_bytes, 40, "only the dead unit's worktree");
@@ -10212,6 +10248,7 @@ mod tests {
             };
 
             let report = scan_residue(
+                repo,
                 root,
                 &live_slugs(&run_units.live_branches),
                 &run_units.dead_slugs,

@@ -706,10 +706,10 @@ fn dirty_tracked_paths(porcelain: &str) -> Vec<String> {
         .collect()
 }
 
-/// The stderr advisory (spec 06:60) naming the run's residue, or empty when nothing is
-/// leftover. Reuses the two impure seams a courier uses - the run store (for the LIVE
-/// unit set) and git (for local `rigger/u/*` branches) - then folds the pure
-/// [`scan_residue`]. Anchored at `root`'s owning store so the scanned scratch root is the
+/// The stderr advisory (spec 06:60) naming the run's residue and each item tree that stays
+/// ([`format_residue`]), or empty when there is neither. Reuses the two impure seams a courier
+/// uses - the run store (for the LIVE unit set) and git (for local `rigger/u/*` branches) - then
+/// folds [`scan_residue`]. Anchored at `root`'s owning store so the scanned scratch root is the
 /// SAME `<repo>/.rigger/tmp` the run uses; the path is resolved WITHOUT creating it, so
 /// validate stays read-only.
 fn residue_advisories(
@@ -736,6 +736,7 @@ fn residue_advisories(
     let slugs = live_slugs(&run_units.live_branches);
     let local_branches = rigger::worktree::unit_branches(Path::new(&repo));
     let mut report = scan_residue(
+        &repo,
         &scratch,
         &slugs,
         &run_units.dead_slugs,
@@ -808,8 +809,8 @@ fn leaked_process_advisories(scratch_root: &Path) -> Vec<String> {
 
 /// The CURRENT run's unit liveness, read from the run store the SAME way the couriers do
 /// (walk UP to the owning store, scope by its identity). No store (a project that never
-/// ran) means no live units, so every scratch worktree and `rigger/u/*` branch reads as
-/// residue.
+/// ran) means no live units, so every scratch worktree but one on an item branch
+/// ([`item_checked_out`]), and every `rigger/u/*` branch, reads as residue.
 ///
 /// This reads the DURABLE real run stream, so it resolves WHICH backend through the one
 /// authority ([`store_selection`]) exactly as every other real-run-stream read does
