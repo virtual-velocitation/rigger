@@ -4,14 +4,15 @@
 //! to the archive included, and only once every piece's work is there; one recorded by hand, which a
 //! run's agent may not do; the runs with no landing to find; that `rigger status` and the dashboard
 //! offer a done run for release no longer once its landing is on record (spec 311); and that a run
-//! in a repository with no remote is landed by the commands it hands over (spec 231).
+//! in a repository with no remote is landed by the commands it hands over, and each run is handed over
+//! for the base its start names (spec 231).
 
 use crate::common;
 use common::cli::{
-    clone_at, fake_claude_env, install_fake_claude, path_without, pin_identity, read_run_events,
-    rigger_command, rigger_file, run_rigger, run_rigger_envs, run_rigger_ok, run_stream_identity,
-    served_state, spawn_streaming_watch, stamps, this_host, with_run_store, write_spec_project,
-    write_store_conn, REVIEWLESS_GIT_UNIT_WORKFLOW,
+    clone_at, current_run_id_of, fake_claude_env, install_fake_claude, path_without, pin_identity,
+    read_run_events, rigger_command, rigger_file, run_rigger, run_rigger_envs, run_rigger_ok,
+    run_stream_identity, served_state, spawn_streaming_watch, stamps, this_host, with_run_store,
+    write_spec_project, write_store_conn, REVIEWLESS_GIT_UNIT_WORKFLOW,
 };
 use common::fixtures::{
     add_origin_main, commit_definitions, ev, ev_value, git_ok_with_identity, git_out, stamped,
@@ -658,6 +659,62 @@ fn a_landing_recorded_in_another_clone_takes_the_offer_back() {
     assert_eq!(still, own);
 }
 
+/// A project with no remote on its one branch `trunk`, whose spec `specs/x.md` has the one criterion
+/// `criterion`, all of it committed, in which each of `git` was then run.
+fn on_trunk(criterion: &str, git: &[&[&str]]) -> tempfile::TempDir {
+    let dir = temp_git_project_with_commit();
+    let root = dir.path();
+    git_ok_with_identity(root, &["branch", "-M", "trunk"]);
+    let workflow = &REVIEWLESS_GIT_UNIT_WORKFLOW;
+    write_spec_project(
+        root,
+        &[("worker", workflow.worker)],
+        &format!("{}    coverage: {criterion}\n", workflow.body),
+        "specs/x.md",
+        &format!("# X\n\n## Done when\n\n- [ ] {criterion}\n"),
+    );
+    commit_definitions(root);
+    for args in git {
+        git_ok_with_identity(root, args);
+    }
+    dir
+}
+
+/// What `rigger run specs/x.md` of `root` prints, given `args` and `envs` too and no `cargo` on `PATH`,
+/// once its one piece has written `work.txt` and it has finished.
+fn finished(root: &Path, args: &[&str], envs: &[(&str, &str)]) -> String {
+    const ARM: &str = "  *\"Do the unit.\"*)\n    echo 'work' > work.txt\n    ;;\n";
+    let scratch = tempfile::tempdir().unwrap();
+    let (fake, _) = install_fake_claude(ARM);
+    let path = format!(
+        "{}:{}",
+        fake.path().join("bin").display(),
+        path_without("cargo")
+    );
+    let envs = [&fake_claude_env(&path, scratch.path())[..], envs].concat();
+    let args = [&["run", "specs/x.md"], args].concat();
+    let (ended, err, ok) = run_rigger_envs(root, &args, &envs);
+    assert!(ok, "the run succeeds; stderr: {err}\nstdout: {ended}");
+    ended
+}
+
+/// The commands the hand-over in `printed` gives, each as a person would type it.
+fn commands(printed: &str) -> Vec<String> {
+    let lines = printed.lines();
+    let handed = lines.skip_while(|line| !line.starts_with("release-ready:"));
+    let commands = handed.filter_map(|line| line.strip_prefix("  "));
+    let commands = commands.filter(|line| line.starts_with("git ") || line.starts_with("gh "));
+    commands.map(str::to_string).collect()
+}
+
+/// Run each of the git `commands` in `root` as it stands.
+fn run_as_they_stand(root: &Path, commands: &[String]) {
+    for command in commands {
+        let args: Vec<&str> = command.split(' ').skip(1).collect();
+        git_ok_with_identity(root, &args);
+    }
+}
+
 /// GIVEN a repository with no remote whose one branch is `trunk`, WHEN `rigger run` is started there
 /// with no `--base` and no `cargo` on `PATH` and finishes, THEN its end, `rigger status` and the
 /// dashboard's state give the same commands; WHEN those are run as they stand, on `trunk` or on a
@@ -665,38 +722,12 @@ fn a_landing_recorded_in_another_clone_takes_the_offer_back() {
 /// and neither it nor the dashboard hands the run over any more (spec 231).
 #[test]
 fn a_run_with_no_remote_is_landed_by_the_commands_it_hands_over() {
-    const ARM: &str = "  *\"Do the unit.\"*)\n    echo 'work' > work.txt\n    ;;\n";
     const COMMANDS: [&str; 2] = ["git switch trunk", "git merge rigger/item/x"];
     for moved_on in [false, true] {
-        let dir = temp_git_project_with_commit();
+        let dir = on_trunk("the work", &[]);
         let root = dir.path();
-        git_ok_with_identity(root, &["branch", "-M", "trunk"]);
-        let workflow = &REVIEWLESS_GIT_UNIT_WORKFLOW;
-        write_spec_project(
-            root,
-            &[("worker", workflow.worker)],
-            &format!("{}    coverage: the work\n", workflow.body),
-            "specs/x.md",
-            "# X\n\n## Done when\n\n- [ ] the work\n",
-        );
-        commit_definitions(root);
-        let scratch = tempfile::tempdir().unwrap();
-        let (fake, _) = install_fake_claude(ARM);
-        let path = format!(
-            "{}:{}",
-            fake.path().join("bin").display(),
-            path_without("cargo")
-        );
-        let envs = fake_claude_env(&path, scratch.path());
-        let (ended, err, ok) = run_rigger_envs(root, &["run", "specs/x.md"], &envs);
-        assert!(ok, "the run succeeds; stderr: {err}\nstdout: {ended}");
+        let ended = finished(root, &[], &[]);
 
-        let commands = |printed: &str| -> Vec<String> {
-            let lines = printed.lines();
-            let handed = lines.skip_while(|line| !line.starts_with("release-ready:"));
-            let handed = handed.filter_map(|line| line.strip_prefix("  git "));
-            handed.map(|rest| format!("git {rest}")).collect()
-        };
         assert_eq!(commands(&ended), COMMANDS, "the end of the run: {ended}");
         assert_eq!(commands(&run_rigger_ok(root, &["status"])), COMMANDS);
         assert_eq!(
@@ -709,14 +740,103 @@ fn a_run_with_no_remote_is_landed_by_the_commands_it_hands_over() {
         if moved_on {
             git_ok_with_identity(root, &["checkout", "-q", "-b", "elsewhere"]);
         }
-        for command in commands(&ended) {
-            let args: Vec<&str> = command.split(' ').skip(1).collect();
-            git_ok_with_identity(root, &args);
-        }
+        run_as_they_stand(root, &commands(&ended));
         assert_eq!(git_out(root, &["show", "trunk:work.txt"]), "work");
         let there = "on trunk now, and not on record yet: `rigger watch` records it";
         assert_eq!(told(root), [there]);
         assert_eq!(status_offers(root), [""; 0]);
         assert_eq!(served_state(root).get("release_ready"), None);
+    }
+}
+
+/// GIVEN a repository on its one branch `trunk` where `origin/main` does not resolve, WHEN a run there
+/// is started from no branch, on a base that is no branch, on one its environment names, on a spec
+/// that names only a file not there yet, or beside a remote, THEN it finishes, and its end, `rigger
+/// status` and the dashboard's state hand over the same commands, for the base that start names: the
+/// merge alone where that is no local branch, and the push and the pull request where there is a
+/// remote; and the ones for no remote, run as they stand on the branch a person is on, land the work
+/// on `trunk` (spec 231).
+#[test]
+fn a_finished_run_is_handed_over_for_the_base_its_start_names() {
+    const MERGE: &str = "git merge rigger/item/x";
+    const SWITCH_AND_MERGE: &[&str] = &["git switch trunk", MERGE];
+    const ELSEWHERE: &[&str] = &["checkout", "-q", "-b", "elsewhere"];
+    struct Row {
+        case: &'static str,
+        criterion: &'static str,
+        git: &'static [&'static [&'static str]],
+        args: &'static [&'static str],
+        envs: &'static [(&'static str, &'static str)],
+        /// `<head>` stands for the run's own pull request branch.
+        commands: &'static [&'static str],
+        /// The branch a person runs them on, or `None` where they need the remote.
+        run_on: Option<&'static str>,
+    }
+    const DEFAULT: Row = Row {
+        case: "",
+        criterion: "the work",
+        git: &[],
+        args: &[],
+        envs: &[],
+        commands: SWITCH_AND_MERGE,
+        run_on: Some("trunk"),
+    };
+    let rows = [
+        Row {
+            case: "started on no branch",
+            git: &[&["checkout", "-q", "--detach"]],
+            commands: &[MERGE],
+            ..DEFAULT
+        },
+        Row {
+            case: "--base names a tag",
+            git: &[&["tag", "v1"]],
+            args: &["--base", "v1"],
+            commands: &[MERGE],
+            ..DEFAULT
+        },
+        Row {
+            case: "RIGGER_BASE names a branch not checked out",
+            git: &[ELSEWHERE],
+            envs: &[("RIGGER_BASE", "trunk")],
+            run_on: Some("elsewhere"),
+            ..DEFAULT
+        },
+        Row {
+            case: "the spec names only a file not there yet",
+            criterion: "the work is told in notes/work.md",
+            ..DEFAULT
+        },
+        Row {
+            case: "a remote with no main",
+            git: &[&["remote", "add", "origin", "."]],
+            commands: &[
+                "git push origin rigger/item/x:<head>",
+                "gh pr create --base trunk --head <head>",
+            ],
+            run_on: None,
+            ..DEFAULT
+        },
+    ];
+    for row in rows {
+        let case = row.case;
+        let dir = on_trunk(row.criterion, row.git);
+        let root = dir.path();
+        let ended = finished(root, row.args, row.envs);
+
+        let run = current_run_id_of(root).expect("the finished run");
+        let head = format!("pr/x-{}", &run[..12]);
+        let expected = row.commands.join("\n").replace("<head>", &head);
+        let status = run_rigger_ok(root, &["status"]);
+        let served = &served_state(root)["release_ready"]["pr_command"];
+        assert_eq!(commands(&ended).join("\n"), expected, "{case}: {ended}");
+        assert_eq!(commands(&status).join("\n"), expected, "{case}: {status}");
+        assert_eq!(served, &expected, "{case}: the dashboard");
+
+        if let Some(branch) = row.run_on {
+            git_ok_with_identity(root, &["checkout", "-q", branch]);
+            run_as_they_stand(root, &commands(&ended));
+            assert_eq!(git_out(root, &["show", "trunk:work.txt"]), "work", "{case}");
+        }
     }
 }
