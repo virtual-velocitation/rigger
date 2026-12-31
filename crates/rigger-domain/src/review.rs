@@ -2,7 +2,8 @@
 //! [`crate::spawn`], where every lane reads it), the risk-tiered review-depth routing, the review
 //! rosters, and a spec's meeting (specs 229 and 232): the record of a seat's turn on the critique
 //! stream ([`turns`]), where the meeting stands on one text ([`meeting`]), and who is asked next and
-//! what a seat is handed or given, the meetings there are and what the console's room shows of one
+//! what a seat is handed or given, the meetings there are and what the console's room shows of one, its
+//! decisions with the words each was made over and the orchestrators' messages among it
 //! ([`MeetingRecord`]).
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -21,7 +22,9 @@ use crate::eventstore::{
     record_id_of, Error as StoreError, Event, EventStore, Position, TypeSelection,
 };
 use crate::glob::glob_matches;
+use crate::labels::{Kind, Label};
 use crate::ledger;
+use crate::messages::{self, Message};
 use crate::playbooks::fnv1a_64;
 use crate::prompt_surface::{
     fill, SEAT_CHANGED, SEAT_CONTRACT, SEAT_DECISION, SEAT_FORMS, SEAT_FRAMING, SEAT_GIVEN,
@@ -730,7 +733,7 @@ pub type StartedTurn = (String, u32, String);
 
 /// The record of one spec's meeting (spec 229) as it stood when it was read: what [`meeting`] reads,
 /// and what a seat is handed. One that [`MeetingRecord::read_each`] makes holds of each stream what is of
-/// its own spec.
+/// its own spec, the orchestrators' messages about it among its decisions.
 pub struct MeetingRecord {
     /// Every request and result on the critique's own stream, in log order.
     critiques: Vec<Event>,
@@ -1135,22 +1138,32 @@ pub enum EntryOf {
         after_the_end: bool,
     },
     /// The session of a seat's turn ended with none, and `why`.
-    Lost {
-        why: String,
-    },
+    Lost { why: String },
     /// A seat was asked for a turn, and no answer is recorded yet.
     Asked,
-    /// A decision of the author's; `request` holds the words of one that is a request, and `answers`
-    /// what it answers where it is an answer too.
+    /// A decision of the author's; `request` holds the words of one that is a request, `answers`
+    /// what it answers where it is an answer too, `closes` whether the meeting ended by it, and `open`
+    /// the last words that held the text open when it was made, in seat order.
     Decision {
         id: String,
         summary: String,
         request: Option<String>,
         answers: Option<Answered>,
+        closes: bool,
+        open: Vec<OpenWord>,
     },
+    /// An answer, `open` as a decision's, and empty for one that is not known, which decides nothing.
     Answer {
         id: String,
         answers: Answered,
+        open: Vec<OpenWord>,
+    },
+    /// What an orchestrator said to the others about the spec, `answers` the message it answers. No seat
+    /// was given it.
+    Message {
+        id: String,
+        text: String,
+        answers: Option<String>,
     },
     /// A question about the spec, as this record states it.
     Question {
@@ -1162,15 +1175,18 @@ pub enum EntryOf {
         recommends: String,
     },
     /// From here turns were asked for on another text, both named by their hashes.
-    TextChanged {
-        from: String,
-        to: String,
-    },
+    TextChanged { from: String, to: String },
     /// The meeting ended here: its text was settled, or closed by its author while the seats `owed`
     /// owed a turn.
-    Ended {
-        owed: Option<Vec<String>>,
-    },
+    Ended { owed: Option<Vec<String>> },
+}
+
+/// The last word of `seat` when a decision was made, where it held the text open then: `at` is the place
+/// of its turn. The record does not say that the decision answers it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct OpenWord {
+    pub at: Position,
+    pub seat: String,
 }
 
 /// Serializes `choices`, each with what it leads to.
@@ -1204,12 +1220,41 @@ fn recorder_of(event: &Event) -> Option<String> {
         .or_else(|| Some(orchestrator_of(event)).filter(|name| !name.is_empty()))
 }
 
+/// Whether `message` is one the room shows of the meeting on `spec` when it was sent in mid meeting: an
+/// orchestrator's own words, whose labels name the spec by its number or its file, or which answer one of
+/// `shown`, the ids of those shown before it.
+fn is_of_the_room(message: &Message, spec: &str, shown: &BTreeSet<String>) -> bool {
+    let by_file = Label::new(Kind::File, spec);
+    let mut names = Label::of_spec(spec).into_iter().chain([by_file]);
+    let answers = message.act.answers();
+    let own_words = message.is_an_orchestrators() && !message.is_the_owners();
+    own_words
+        && (names.any(|name| message.about.contains(&name))
+            || answers.is_some_and(|ask| shown.contains(ask)))
+}
+
+/// A stretch of a meeting held on one text with the same seats: the first request `start` of it, and where
+/// and how its text ended ([`MeetingRecord::end_of`]), `None` while it is open.
+struct Span<'a> {
+    start: &'a Start,
+    end: Option<(Position, Meeting)>,
+}
+
+/// The one of `spans` a record made at `at` was made in, `None` where the meeting was not in progress then:
+/// before its first request, or after the end of the text a turn had last been asked on. The record an end
+/// was made by is still in it.
+fn in_progress<'a, 'b>(spans: &'b [Span<'a>], at: Position) -> Option<&'b Span<'a>> {
+    let last = spans.iter().rfind(|span| span.start.at < at);
+    last.filter(|span| span.end.as_ref().is_none_or(|(end, _)| at <= *end))
+}
+
 /// THE ROOM'S READING (spec 236) of what a seat is handed: the meetings there are, and one of them whole.
 impl MeetingRecord {
     /// Every meeting on record, by its spec's place in the project at `root`, whichever clone's call held
     /// it and however a request spells the path: one for each spec a turn was asked on. The stores are
     /// read as [`Self::read`] reads them, once for all; a record holds of them the requests and results on
-    /// its spec's texts, and the decisions and questions its meeting hears.
+    /// its spec's texts, the decisions and questions its meeting hears, and the messages the room may show
+    /// of it ([`is_of_the_room`]), whenever each was sent.
     pub fn read_each(
         critiques: &dyn EventStore,
         project: &dyn EventStore,
@@ -1264,7 +1309,19 @@ impl MeetingRecord {
                 }
             }
         }
+        let mut messages: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
         for event in log {
+            // A message governs nothing and asks nothing.
+            if let Some(message) = messages::message(&event) {
+                for (spec, meeting) in &mut meetings {
+                    let shown = messages.entry(spec.clone()).or_default();
+                    if is_of_the_room(&message, spec, shown) {
+                        shown.insert(message.id.clone());
+                        meeting.decisions.push(event.clone());
+                    }
+                }
+                continue;
+            }
             let ruling = made_at_a_terminal(&event);
             let governed = ruling
                 .iter()
@@ -1346,28 +1403,44 @@ impl MeetingRecord {
         moments.get(ended).map(|at| (*at, stood(*at)))
     }
 
-    /// Every end of the meeting, in order: each text's that was reached before a turn was next asked for
-    /// on another text or with other seats, which opened the meeting again.
-    fn ends(&self) -> Vec<(Position, Meeting)> {
+    /// The meeting's spans, in order. A turn asked for on another text or with other seats begins one, and
+    /// so opens again a meeting that had ended.
+    fn spans(&self) -> Vec<Span<'_>> {
         let held_as_one =
             |one: &Start, next: &Start| one.hash == next.hash && one.seats == next.seats;
-        let mut spans = self.turns.started.chunk_by(held_as_one).peekable();
-        let mut ends = Vec::new();
-        while let Some(span) = spans.next() {
-            let next = spans.peek().map(|next| next[0].at);
-            let end = self.end_of(&span[0]);
-            ends.extend(end.filter(|(at, _)| next.is_none_or(|next| *at < next)));
-        }
-        ends
+        let held = self.turns.started.chunk_by(held_as_one);
+        held.map(|held| Span {
+            start: &held[0],
+            end: self.end_of(&held[0]),
+        })
+        .collect()
+    }
+
+    /// The last words that held the text open when the record at `at` was made, in seat order: those of the
+    /// text the meeting was held on then ([`in_progress`]).
+    fn open_at(&self, spans: &[Span], at: Position) -> Vec<OpenWord> {
+        let Some(Span { start, .. }) = in_progress(spans, at) else {
+            return Vec::new();
+        };
+        let seats = self.seats_at(start);
+        let on = self.on_text(&seats, &start.hash);
+        let last = seats.iter().filter_map(|seat| on.last_turn(seat, at));
+        let open = last.filter(|turn| turn.kind() != TurnKind::Nothing);
+        open.map(|turn| OpenWord {
+            at: turn.recorded,
+            seat: turn.seat.clone(),
+        })
+        .collect()
     }
 
     /// WHAT THE ROOM SHOWS OF THE MEETING, in the order it was recorded: every turn on any text of the
     /// spec, each session lost in mid turn, and every request, other decision, question and answer a seat
     /// is handed ([`Self::rows`]), each where it was recorded; between them where the text changed and
-    /// where the meeting ended. While it is open, a seat whose last request has no result stands where it
-    /// was asked; a request a later one of its seat's replaced is not shown. A record made after the end
-    /// that is no turn is not of the meeting, unless a turn was asked for later. Nothing where no turn was
-    /// ever asked for.
+    /// where the meeting ended; and each orchestrator's message about the spec sent while the meeting was
+    /// in progress ([`Self::messages`]), which no seat was given. While it is open, a seat whose last
+    /// request has no result stands where it was asked; a request a later one of its seat's replaced is not
+    /// shown. A record made after the end that is no turn is not of the meeting, unless a turn was asked for
+    /// later. Nothing where no turn was ever asked for.
     pub fn transcript(&self) -> Vec<Entry> {
         let Some(last) = self.turns.started.last() else {
             return Vec::new();
@@ -1380,7 +1453,15 @@ impl MeetingRecord {
             by,
             of,
         };
-        let ends = self.ends();
+        let spans = self.spans();
+        // An end reached once a turn was asked for in the next span ended nothing.
+        let next = spans.iter().skip(1).map(|span| span.start.at);
+        let next = next.map(Some).chain([None]);
+        let ends = spans.iter().zip(next).filter_map(|(span, next)| {
+            let end = span.end.clone();
+            end.filter(|(at, _)| next.is_none_or(|next| *at < next))
+        });
+        let ends: Vec<(Position, Meeting)> = ends.collect();
         let end = self.end_of(last).map(|(at, _)| at);
         let is_heard = |at: Position| end.is_none_or(|end| at <= end) || at < last.at;
 
@@ -1405,10 +1486,11 @@ impl MeetingRecord {
             entry(turn.recorded, Some(turn.seat.clone()), of)
         }));
         shown.extend(self.without_words(end.is_none(), &events, is_heard, entry));
-        let heard = self.heard_of_the_author_and_questions();
+        let heard = self.heard_of_the_author_and_questions(&spans, &ends);
         let heard = heard
             .into_iter()
-            .filter(|(event, _)| is_heard(event.position));
+            .filter(|(event, _)| is_heard(event.position))
+            .chain(self.messages(&spans));
         shown.extend(heard.map(|(event, of)| entry(event.position, recorder_of(event), of)));
         shown.extend(ends.into_iter().map(|(at, stands)| {
             let owed = match stands {
@@ -1482,8 +1564,13 @@ impl MeetingRecord {
     /// Each record of the author's and of the questions about the spec that a seat is told of
     /// ([`Self::rows`]), as the room shows it: a decision a terminal recorded that governs the spec
     /// ([`terminal_ruling`]), each statement of a question about it ([`is_about`]) as that record states
-    /// it, and each answer to one. A record that is two of them is shown once.
-    fn heard_of_the_author_and_questions(&self) -> Vec<(&Event, EntryOf)> {
+    /// it, and each answer to one. A record that is two of them is shown once. `spans` say which last words
+    /// were open when each was made ([`Self::open_at`]), and `ends` which of them closed the meeting.
+    fn heard_of_the_author_and_questions(
+        &self,
+        spans: &[Span],
+        ends: &[(Position, Meeting)],
+    ) -> Vec<(&Event, EntryOf)> {
         let (spec, root) = (&self.spec, &self.root);
         let mut stated: BTreeSet<Position> = BTreeSet::new();
         let mut answers: BTreeMap<Position, (&str, Answered)> = BTreeMap::new();
@@ -1521,18 +1608,51 @@ impl MeetingRecord {
             let answer = answers.remove(&event.position);
             let Some(ruling) = terminal_ruling(event, spec, root) else {
                 let (id, answers) = answer?;
-                let id = id.to_string();
-                return Some((event, EntryOf::Answer { id, answers }));
+                let of = EntryOf::Answer {
+                    id: id.to_string(),
+                    open: match answers.says {
+                        Some(_) => self.open_at(spans, event.position),
+                        None => Vec::new(),
+                    },
+                    answers,
+                };
+                return Some((event, of));
             };
             let of = EntryOf::Decision {
                 id: said(&ruling, "id").unwrap_or_default(),
                 summary: said(&ruling, "summary").unwrap_or_default(),
                 request: said(&ruling, "request"),
                 answers: answer.map(|(_, answers)| answers),
+                closes: ends.iter().any(|(at, _)| *at == event.position),
+                open: self.open_at(spans, event.position),
             };
             Some((event, of))
         });
         shown.collect()
+    }
+
+    /// Each message the room shows of the meeting ([`is_of_the_room`]), sent while it was in progress by its
+    /// `spans` ([`in_progress`]).
+    fn messages(&self, spans: &[Span]) -> Vec<(&Event, EntryOf)> {
+        let mut shown = BTreeSet::new();
+        let in_mid_meeting = self
+            .decisions
+            .iter()
+            .filter(|event| in_progress(spans, event.position).is_some());
+        let said = in_mid_meeting.filter_map(|event| {
+            let message = messages::message(event)?;
+            if !is_of_the_room(&message, &self.spec, &shown) {
+                return None;
+            }
+            shown.insert(message.id.clone());
+            let of = EntryOf::Message {
+                answers: message.act.answers().map(str::to_string),
+                id: message.id,
+                text: message.text,
+            };
+            Some((event, of))
+        });
+        said.collect()
     }
 }
 
@@ -1599,7 +1719,7 @@ mod tests {
     use crate::contextgraph::TYPE_DECISION_MADE;
     use crate::critique_fixtures::{ASKS_THE_AUTHOR, NOTHING, REMARK};
     use crate::event_fixtures::{at, ev_at, ev_value, HandBuiltLog};
-    use crate::messages::{self, tests::said_by, Act, Agent, Passed};
+    use crate::messages::{tests::said_by, Act, Agent, Passed};
     use crate::run::live::Piece;
     use crate::test_support::{answering, asking_about, not_knowing, positioned};
     use serde_json::json;

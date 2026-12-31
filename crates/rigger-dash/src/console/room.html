@@ -1,12 +1,18 @@
     <style>
-    /* The Conference room (spec 236): the list of meetings beside the transcript of one. */
-    #roomWhole{display:grid;grid-template-columns:minmax(12em,17em) minmax(0,1fr);gap:18px 28px;align-items:start}
+    /* The Conference room (spec 236): the list of meetings, the transcript of one, and its decisions, which
+       stay in sight beside it. */
+    #roomWhole{display:grid;grid-template-columns:minmax(11em,15em) minmax(0,1fr) minmax(11em,15em);gap:18px 28px;align-items:start}
+    #roomDecided{grid-column:3;grid-row:1;position:sticky;top:0;max-height:70vh;overflow:auto}
+    #roomMeeting{grid-column:2;grid-row:1}
     #roomWhole a{color:var(--accent)}
     #roomWhole h2{font-family:var(--ui);font-size:15px;font-weight:600;margin:0 0 4px;overflow-wrap:anywhere}
     #roomWhole p{margin:0 0 8px;overflow-wrap:anywhere}
-    #roomList,#roomTranscript{list-style:none;margin:0;padding:0;font-size:13.5px}
-    #roomList li{padding:8px 0;border-top:1px solid var(--line)}
-    #roomList a{overflow-wrap:anywhere}
+    #roomList,#roomDecisions,#roomTranscript{list-style:none;margin:0;padding:0;font-size:13.5px}
+    #roomList li,#roomDecisions li{padding:8px 0;border-top:1px solid var(--line)}
+    #roomList a,#roomDecisions a{overflow-wrap:anywhere}
+    #roomDecisions a{display:block}
+    #roomDecisions .kind{display:block;font-weight:600}
+    #roomDecisions .summary{display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:4;overflow:hidden}
     #roomList a[aria-current]{color:var(--ink);font-weight:600}
     #roomTranscript li{padding:10px 12px;border-top:1px solid var(--line)}
     #roomTranscript li[aria-current]{background:var(--accent-soft)}
@@ -15,7 +21,17 @@
     #roomTranscript b,#roomTranscript .kind{overflow-wrap:anywhere}
     #roomTranscript .kind{color:var(--ink2)}
     #roomTranscript .said{white-space:pre-wrap}
-    @media (max-width:800px){#roomWhole{grid-template-columns:minmax(0,1fr)}}
+    #roomTranscript .open a{margin-left:.6em}
+    @media (max-width:1400px){
+      #roomWhole{grid-template-columns:minmax(12em,17em) minmax(0,1fr);grid-template-rows:auto minmax(0,1fr)}
+      #roomDecided{grid-column:1;grid-row:2}
+      #roomMeeting{grid-row:1/span 2}
+    }
+    @media (max-width:800px){
+      #roomWhole{grid-template-columns:minmax(0,1fr);grid-template-rows:none}
+      #roomDecided,#roomMeeting{grid-column:1;grid-row:auto}
+      #roomDecided{position:static;max-height:none}
+    }
     </style>
     <section class="view" data-view="room" id="room" hidden>
       <p class="hint" id="roomToday" hidden>As of today: the time slider does not move the room.</p>
@@ -25,7 +41,12 @@
           <p class="hint">A meeting held before turns were recorded is not listed.</p>
           <ul id="roomList"></ul>
         </nav>
-        <div>
+        <aside id="roomDecided" aria-label="Decisions">
+          <h2>Decisions</h2>
+          <p class="hint" id="roomUndecided">Nothing was decided yet.</p>
+          <ol id="roomDecisions"></ol>
+        </aside>
+        <div id="roomMeeting">
           <h2 id="roomSpec" hidden></h2>
           <p class="hint" id="roomStands" hidden></p>
           <p class="hint" id="roomSaid" role="status" hidden></p>
@@ -37,7 +58,8 @@
 view("room", function (page) {
   "use strict";
 
-  // THE CONFERENCE ROOM (spec 236): every spec's meeting, as the server reads each from the record. An
+  // THE CONFERENCE ROOM (spec 236): every spec's meeting, as the server reads each from the record, and
+  // beside its transcript the decisions made in it, each leading to the message that made it. An
   // address names a meeting, `meeting/<spec>`, or a message of one, `message/<its place>/<spec>`, the
   // spec's path last, since it holds slashes. Where it names neither, the meeting last spoken in is
   // drawn and named in the address, so the room does not leave it when another speaks.
@@ -59,6 +81,11 @@ view("room", function (page) {
 
   function meetingAt(spec) {
     return ["meeting"].concat(spec.split("/"));
+  }
+
+  // Make the element `a` the link to the message at the place `at` of the meeting on `spec`.
+  function leadToMessage(a, at, spec) {
+    return links.lead(a, ["message", String(at)].concat(spec.split("/")));
   }
 
   var room = page.asker(
@@ -103,10 +130,20 @@ view("room", function (page) {
     );
     page.sayAt("roomSpec", meeting ? meeting.spec : "");
     page.sayAt("roomStands", meeting ? STANDS[meeting.stands] : "");
+    var entries = meeting ? meeting.entries : [];
+    var decisions = entries.filter(decides);
+    document.getElementById("roomDecided").hidden = !meeting;
+    document.getElementById("roomUndecided").hidden = decisions.length > 0;
+    put(
+      "roomDecisions",
+      decisions.map(function (entry) {
+        return decided(entry, meeting.spec);
+      })
+    );
     var found = null;
     put(
       "roomTranscript",
-      (meeting ? meeting.entries : []).map(function (entry) {
+      entries.map(function (entry) {
         var li = drawn(entry, meeting.spec);
         if (isMessage(entry) && String(entry.at) === asked.at) found = li;
         return li;
@@ -144,6 +181,22 @@ view("room", function (page) {
     return li;
   }
 
+  // Whether `entry` is in the list of decisions: one, a request and a close among them, or an answer that
+  // says something.
+  function decides(entry) {
+    return entry.kind === "decision" || (entry.kind === "answer" && entry.answers.says !== null);
+  }
+
+  // One entry of the list of decisions, which leads to its message in the meeting on `spec`.
+  function decided(entry, spec) {
+    var li = document.createElement("li");
+    var link = li.appendChild(leadToMessage(textEl("a", "", ""), entry.at, spec));
+    link.appendChild(textEl("span", "kind", kindText(entry)));
+    link.appendChild(textEl("span", "summary", words(entry)[0] || ""));
+    li.appendChild(textEl("div", "hint", whoText(entry) + ", " + page.whenText(entry.when)));
+    return li;
+  }
+
   // Whether `entry` is a message, which has an address, and no mark between two.
   function isMessage(entry) {
     return entry.kind !== "text_changed" && entry.kind !== "ended";
@@ -160,17 +213,32 @@ view("room", function (page) {
       head.appendChild(textEl("span", "hint", when));
       return li;
     }
-    head.appendChild(textEl("b", "", entry.by || "not recorded who"));
+    head.appendChild(textEl("b", "", whoText(entry)));
     head.appendChild(textEl("span", "kind", kindText(entry)));
-    var address = ["message", String(entry.at)].concat(spec.split("/"));
-    head.appendChild(links.lead(textEl("a", "hint", when), address));
+    head.appendChild(leadToMessage(textEl("a", "hint", when), entry.at, spec));
     notes(entry).forEach(function (note) {
       li.appendChild(textEl("p", "hint", note));
     });
     words(entry).forEach(function (said) {
       li.appendChild(textEl("p", "said", said));
     });
+    if (entry.open && entry.open.length) li.appendChild(openThen(entry.open, spec));
     return li;
+  }
+
+  // The seats whose last word was `open` when a decision was made, each leading to those words in the
+  // meeting on `spec`. The record does not say that the decision answers them.
+  function openThen(open, spec) {
+    var said = textEl("p", "hint open", "");
+    said.appendChild(textEl("span", "", "Their last words were open then:"));
+    open.forEach(function (word) {
+      said.appendChild(leadToMessage(textEl("a", "", word.seat), word.at, spec));
+    });
+    return said;
+  }
+
+  function whoText(entry) {
+    return entry.by || "not recorded who";
   }
 
   function markText(entry) {
@@ -183,7 +251,7 @@ view("room", function (page) {
   }
 
   function kindText(entry) {
-    var to = entry.answers && "answer to " + entry.answers.question;
+    var to = entry.answers && entry.answers.question && "answer to " + entry.answers.question;
     switch (entry.kind) {
       case "turn":
         return SAYS[entry.says];
@@ -195,8 +263,11 @@ view("room", function (page) {
         return to;
       case "question":
         return "question " + entry.id;
+      case "message":
+        return "orchestrator's " + entry.id + (entry.answers ? ", answering " + entry.answers : "");
       default:
-        return (entry.request ? "request " : "decision ") + entry.id + (to ? ", and " + to : "");
+        var is = entry.closes ? "close " : entry.request ? "request " : "decision ";
+        return is + entry.id + (to ? ", and " + to : "");
     }
   }
 
@@ -204,6 +275,7 @@ view("room", function (page) {
     return [
       entry.earlier_text && "Made on an earlier text, " + entry.earlier_text + ".",
       entry.after_the_end && "Asked for before the meeting ended and recorded after.",
+      entry.kind === "message" && "The seats were not given this.",
     ].filter(Boolean);
   }
 
@@ -217,6 +289,8 @@ view("room", function (page) {
         return [entry.why];
       case "asked":
         return [];
+      case "message":
+        return [entry.text];
       case "question":
         return [entry.summary, "About the words: " + entry.quote].concat(
           entry.choices.map(function (one) {

@@ -373,8 +373,13 @@ impl Message {
     /// sender's. One rigger itself sends is for the clone whose driver sent it too, and an agent's for the
     /// clone of its own run, whose orchestrator did not send it.
     pub fn is_for(&self, clone: &CloneId) -> bool {
-        let is_orchestrators = !self.act.is_riggers() && self.agent.is_none();
-        self.to.contains(clone) && !(is_orchestrators && self.clone == *clone)
+        self.to.contains(clone) && !(self.is_an_orchestrators() && self.clone == *clone)
+    }
+
+    /// Whether an orchestrator sent it: no agent did, nor rigger itself. An owner's word is one, which an
+    /// orchestrator passes on ([`Self::is_the_owners`]).
+    pub fn is_an_orchestrators(&self) -> bool {
+        !self.act.is_riggers() && self.agent.is_none()
     }
 
     /// Whether its words are the owner's own, and no peer's (spec 227).
