@@ -12,8 +12,8 @@
 //!
 //! Two hard lines the spec draws, enforced structurally:
 //!   - **No async runtime.** The HTTP layer is hand-rolled and synchronous over
-//!     [`std::net::TcpListener`], loopback only. The default build gains no tokio/axum and
-//!     no new dependency at all. Each connection's request is read on a plain `std::thread` of
+//!     [`std::net::TcpListener`], loopback only. Serving brings the default build no tokio/axum
+//!     and no dependency at all. Each connection's request is read on a plain `std::thread` of
 //!     its own (never an async task - the hard line above is unaffected), so none waits for
 //!     another to send one, and every request is then answered one at a time on the serving
 //!     thread, with THREE exceptions. `GET /liveness` (spec 307) is answered where it was read,
@@ -37,6 +37,7 @@ use std::sync::mpsc::{channel, Sender};
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant, SystemTime};
 
+use miniz_oxide::deflate::compress_to_vec_zlib;
 use rigger_process::whole_line;
 use rigger_process::xml_text::xml_text;
 use serde::Serialize;
@@ -130,8 +131,8 @@ const RUN_ACCOUNT_ROUTE: &str = "/api/console/run/account";
 const RUN_STORY_ROUTE: &str = "/api/console/run/story";
 const RUN_FEED_ROUTE: &str = "/api/console/run/feed";
 
-/// The routes that answer about the project, a saved copy of whose understanding holds each answer under
-/// what the page asks for it.
+/// The routes that answer about the project, a saved copy of whose understanding holds what they answer
+/// as [`understanding_file`] says.
 const RUNS_ROUTE: &str = "/api/console/runs";
 const OWED_ROUTE: &str = "/api/console/owed";
 const SYSTEM_ROUTE: &str = "/api/console/system";
@@ -1924,13 +1925,20 @@ pub struct RecordView {
     pub records: Vec<RecordedView>,
 }
 
-/// One record as its own page shows it: what a list says of it, who recorded it, the steps to its
-/// latest replacement and the other decisions that replaced it ([`sidecar::Replacements`]), what it
-/// replaced, `null` where it says it replaced nothing, and the places it names.
+/// One record as its own page shows it: what a list says of it, and what that page adds.
 #[derive(Debug, Serialize)]
 pub struct RecordedView {
     #[serde(flatten)]
     pub row: MemoryRowView,
+    #[serde(flatten)]
+    pub adds: RecordAddsView,
+}
+
+/// What a record's own page adds to its row in a list: who recorded it, the steps to its latest
+/// replacement and the other decisions that replaced it ([`sidecar::Replacements`]), what it replaced,
+/// `null` where it says it replaced nothing, and the places it names.
+#[derive(Debug, Serialize)]
+pub struct RecordAddsView {
     #[serde(flatten)]
     pub recorder: Recorder,
     pub steps: Vec<RecordRefView>,
@@ -1968,11 +1976,17 @@ impl RecordView {
         let held: HashSet<String> = all.iter().map(|r| r.peer.id.clone()).collect();
         let records: Vec<Remembered> = all.into_iter().filter(|r| r.peer.id == id).collect();
         let (stand, _) = standings_of(&records, &held, places);
-        Self::told(memory, &held, &stand, id.to_string(), records)
+        let recorded = |record| RecordedView::of(memory, &held, &stand, record);
+        RecordView {
+            id: id.to_string(),
+            records: records.into_iter().map(recorded).collect(),
+        }
     }
+}
 
-    /// The records of every id `memory` holds, each as [`Self::of`] answers them. `places` is asked once
-    /// for all of them; where it cannot tell, why is the answer.
+impl RecordedView {
+    /// Every record of `memory`, the newest first, each as [`RecordView::of`] answers it. `places` is
+    /// asked once for all of them; where it cannot tell, why is the answer.
     fn of_each(
         memory: &Sidecar,
         places: impl FnOnce(&[String]) -> Result<Vec<Standing>, String>,
@@ -1983,50 +1997,40 @@ impl RecordView {
         if let Some(why) = untold {
             return Err(why);
         }
-        let mut of_id: BTreeMap<String, Vec<Remembered>> = BTreeMap::new();
-        for record in all {
-            let of_its_id = of_id.entry(record.peer.id.clone()).or_default();
-            of_its_id.push(record);
-        }
-        let told = |(id, records)| Self::told(memory, &held, &stand, id, records);
-        Ok(of_id.into_iter().map(told).collect())
+        let recorded = |record| Self::of(memory, &held, &stand, record);
+        Ok(all.into_iter().map(recorded).collect())
     }
 
-    /// `records`, those of `memory` whose id is `id`: `held` are the ids it holds, and `stand` says where
-    /// each place they name that is none of those stands in the code.
-    fn told(
+    /// `record`, one of `memory`: `held` are the ids it holds, and `stand` says where each place the
+    /// record names that is none of those stands in the code.
+    fn of(
         memory: &Sidecar,
         held: &HashSet<String>,
         stand: &HashMap<String, Standing>,
-        id: String,
-        records: Vec<Remembered>,
+        record: Remembered<'_>,
     ) -> Self {
         let refer = |id: String| RecordRefView {
             listed: held.contains(&id),
             id,
         };
-        let recorded = |record: Remembered<'_>| {
-            let replaced = memory.replacements(&record);
-            let place = |named: &str| {
-                let id = referenced_id(named);
-                PlaceView {
-                    named: named.to_string(),
-                    id: id.to_string(),
-                    code: stand.get(id).cloned(),
-                }
-            };
-            RecordedView {
+        let replaced = memory.replacements(&record);
+        let place = |named: &str| {
+            let id = referenced_id(named);
+            PlaceView {
+                named: named.to_string(),
+                id: id.to_string(),
+                code: stand.get(id).cloned(),
+            }
+        };
+        RecordedView {
+            adds: RecordAddsView {
                 recorder: record.recorder(),
                 steps: replaced.steps.into_iter().map(refer).collect(),
                 others: replaced.others.into_iter().map(refer).collect(),
                 replaces: record.replaces.clone().map(refer),
                 places: places_of(&record).into_iter().map(place).collect(),
-                row: MemoryRowView::of(record),
-            }
-        };
-        RecordView {
-            id,
-            records: records.into_iter().map(recorded).collect(),
+            },
+            row: MemoryRowView::of(record),
         }
     }
 }
@@ -3825,9 +3829,12 @@ fn saved_run(
 /// The understanding of `project` as one file (spec 306), as the dash's providers of the whole graph, the
 /// runs, what is owed, the memory and where places stand in the code read it, each of them once: what the
 /// page asks of each part, saved ([`saved_copy`]) under the address it asks for it, its escapes undone.
-/// Each list of the memory is whole, not cut as the page asks for it. Where the project is on disk stands
-/// in the words of its records alone: elsewhere its folder's path is `project`, that folder's name, a
-/// spec outside that folder is its file's name, and the reason an archive could not be read is left out.
+/// The memory alone is held otherwise, each record once: all of them stand under [`RECORD_ROUTE`], the
+/// newest first, each its row in a list and what its own page adds, and each list's answer stands under
+/// its address with no record in it. From these the page makes both lists whole and every record's page.
+/// Where the project is on disk stands in the words of its records alone: elsewhere its folder's path is
+/// `project`, that folder's name, a spec outside that folder is its file's name, and the reason an
+/// archive could not be read is left out.
 /// A part that cannot be read is why there is no file, in the answer its own route gives.
 fn understanding_file(
     graph: impl FnOnce(Option<&str>, Tests, f64) -> GraphRead,
@@ -3871,11 +3878,9 @@ fn understanding_file(
         OWED_ROUTE: owed,
     });
     for list in ["", "?historical=yes"].map(|asked| format!("{MEMORY_ROUTE}{asked}")) {
-        let whole = MemoryAsked {
-            shown: usize::MAX,
-            ..MemoryAsked::of(&list)
-        };
-        answers[list] = serde_json::json!(MemoryView::of(&memory, &whole));
+        let mut answer = MemoryView::of(&memory, &MemoryAsked::of(&list));
+        answer.records.clear();
+        answers[list] = serde_json::json!(answer);
     }
     let places = |ids: &[String]| {
         let mut stand = places(ids)?;
@@ -3886,10 +3891,9 @@ fn understanding_file(
         }
         Ok(stand)
     };
-    for record in RecordView::of_each(&memory, places).map_err(why)? {
-        let asked = format!("{RECORD_ROUTE}?id={}", record.id);
-        answers[asked] = serde_json::json!(record);
-    }
+    let records = RecordedView::of_each(&memory, places).map_err(why)?;
+    let once = |record: RecordedView| serde_json::json!({"row": record.row, "adds": record.adds});
+    answers[RECORD_ROUTE] = records.into_iter().map(once).collect();
     Ok(saved_copy(None, project, SystemTime::now(), answers))
 }
 
@@ -3923,20 +3927,23 @@ fn spec_by_name(spec: &str, path: &str, project: &str) -> String {
 }
 
 /// [`console_page`] as one file that opens with no server: its core, its fonts and `answers`, what the
-/// page finds in the place of asking for it, inside it. It says it is of `project`, of its run `run` or
-/// with none of its understanding, and was saved at `saved`.
+/// page finds in the place of asking for it, inside it. The answers are compressed, as a zlib stream,
+/// which a browser decompresses by itself. It says it is of `project`, of its run `run` or with none of
+/// its understanding, and was saved at `saved`.
 fn saved_copy(
     run: Option<&str>,
     project: &str,
     saved: SystemTime,
     answers: serde_json::Value,
 ) -> String {
+    // The level zlib takes where none is named.
+    let answers = compress_to_vec_zlib(answers.to_string().as_bytes(), 6);
     let copy = serde_json::json!({
         "project": project,
         "run": run,
         "saved": unix_seconds(saved),
         "core": base64(CONSOLE_CORE_WASM),
-        "answers": answers,
+        "answers": base64(&answers),
     });
     let mut page = console_page_unfilled();
     for (name, content_type, bytes) in CONSOLE_FONTS {
@@ -3983,14 +3990,14 @@ fn console_page_unfilled() -> String {
 
 /// Neutralize a serialized-JSON payload for safe inlining inside an HTML `<script>` element.
 ///
-/// `serde_json` escapes none of `<`, `>`, `&`, so a string field carrying `</script>` - an
-/// agent-authored `DecisionMade`/`ReviewFinding` summary, a unit `spec_criterion`, or any other
-/// words of the record that a saved copy ([`saved_copy`]) holds - would close the script element
-/// and inject executing markup into the shared file. Rewriting each to its `\uXXXX` JSON escape - plus the U+2028/U+2029 line separators, which are valid inside a
-/// JSON string but terminate a JavaScript statement - keeps the value byte-identical once the
-/// browser parses the object literal while making a `</script>` breakout impossible. These five
-/// characters only ever occur inside JSON string content (structural JSON uses none of them), so
-/// a blanket rewrite of the serialized form stays valid JSON.
+/// `serde_json` escapes none of `<`, `>`, `&`, so a string field carrying `</script>` - the name of
+/// the project's folder or the id of the run that a saved copy ([`saved_copy`]) says it is of - would
+/// close the script element and inject executing markup into the shared file. Rewriting each to its
+/// `\uXXXX` JSON escape - plus the U+2028/U+2029 line separators, which are valid inside a JSON
+/// string but terminate a JavaScript statement - keeps the value byte-identical once the browser
+/// parses the object literal while making a `</script>` breakout impossible. These five characters
+/// only ever occur inside JSON string content (structural JSON uses none of them), so a blanket
+/// rewrite of the serialized form stays valid JSON.
 fn escape_for_script(json: &str) -> String {
     let mut out = String::with_capacity(json.len());
     for c in json.chars() {
@@ -7618,16 +7625,17 @@ mod tests {
         }
     }
 
-    /// Regression (adjudicator-blocked stored XSS): words a person or an agent wrote, which flow
-    /// verbatim into a saved copy, must never break out of the `<script>` container that holds it.
+    /// Regression (adjudicator-blocked stored XSS): words a person or an agent chose, a folder's name and
+    /// a run's id, which flow verbatim into a saved copy, must never break out of the `<script>`
+    /// container that holds it.
     /// `serde_json` escapes none of `< > &` nor the line separators U+2028 and U+2029, so a payload
     /// carrying `</script>` would close the script element and inject executing markup into the
     /// shared file.
     #[test]
-    fn a_saved_copy_neutralizes_a_script_breakout_in_the_answers_it_holds() {
+    fn a_saved_copy_neutralizes_a_script_breakout_in_what_it_says_it_is_of() {
         let words = "</script><img src=x onerror=alert(1)>&\u{2028}\u{2029}";
-        let answers = serde_json::json!({"/api/x": words});
-        let page = saved_copy(None, "it", SystemTime::UNIX_EPOCH, answers);
+        let answers = serde_json::json!({});
+        let page = saved_copy(Some(words), words, SystemTime::UNIX_EPOCH, answers);
 
         // No script closes in the copy but those that close in the served page.
         let closed = |page: &str| page.matches("</script>").count();
@@ -7638,9 +7646,9 @@ mod tests {
         let held = &held[..held.find(";\n").unwrap()];
         let escaped =
             r"\u003c/script\u003e\u003cimg src=x onerror=alert(1)\u003e\u0026\u2028\u2029";
-        assert!(held.contains(&format!("\"{escaped}\"")));
+        assert_eq!(held.matches(&format!("\"{escaped}\"")).count(), 2);
         let copy: serde_json::Value = serde_json::from_str(held).unwrap();
-        assert_eq!(copy["answers"]["/api/x"], words);
+        assert_eq!([&copy["project"], &copy["run"]], [words, words]);
     }
 
     /// Base64 as RFC 4648 gives it (its own vectors), over each length a last group can have, and its
