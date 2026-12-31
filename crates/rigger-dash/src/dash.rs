@@ -11947,20 +11947,17 @@ mod tests {
         drop(listener);
     }
 
+    /// A port nothing listens on: the reserved `tcpmux`, which the OS never hands to a caller that
+    /// names no port, so no other test process can be given it as one released a moment ago can.
+    const NOTHING_LISTENS: u16 = 1;
+
     #[test]
     fn pid_holding_port_is_none_for_a_port_nothing_is_listening_on() {
         if !Path::new("/proc").is_dir() {
             return;
         }
-        // Learn a free port and release it - nothing rebinds it, so no /proc/net/tcp row
-        // should name it.
-        let port = TcpListener::bind(("127.0.0.1", 0))
-            .unwrap()
-            .local_addr()
-            .unwrap()
-            .port();
         assert_eq!(
-            pid_holding_port(port),
+            pid_holding_port(NOTHING_LISTENS),
             None,
             "an unheld port must have no holder"
         );
@@ -12018,14 +12015,8 @@ mod tests {
         if !Path::new("/proc").is_dir() {
             return;
         }
-        let addr: SocketAddr = {
-            let probe = TcpListener::bind(("127.0.0.1", 0)).unwrap();
-            probe.local_addr().unwrap()
-        };
-        // The listener above is already dropped by the time this line runs - nothing rebinds
-        // its port, so no /proc/net/tcp row should name a holder.
         assert_eq!(
-            describe_held_port_if_confirmed(addr),
+            describe_held_port_if_confirmed(SocketAddr::from(([127, 0, 0, 1], NOTHING_LISTENS))),
             None,
             "a port nothing holds must never be described as held - the exact false-positive \
              this round's fix exists to close"
@@ -12039,8 +12030,7 @@ mod tests {
         let held = TcpListener::bind(("127.0.0.1", 0)).unwrap();
         let held_port = held.local_addr().unwrap().port();
         assert_eq!(dash_answer_on(held_port), DashAnswer::Unresponsive);
-        drop(held);
-        assert_eq!(dash_answer_on(held_port), DashAnswer::NotServing);
+        assert_eq!(dash_answer_on(NOTHING_LISTENS), DashAnswer::NotServing);
     }
 
     /// A signal delivered to the probing thread mid-read ends a read that has a receive timeout

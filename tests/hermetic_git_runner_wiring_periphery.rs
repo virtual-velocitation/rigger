@@ -145,3 +145,42 @@ fn a_tests_rigger_takes_no_scratch_root_but_the_tests_own() {
     let taken = courier.get_envs().any(|set| set == (var.as_ref(), None));
     assert!(taken, "a courier drops the inherited {var}");
 }
+
+/// Tests started at once over a cache home left stale by hours of idling each keep what they put
+/// in it: the runner removes it once, before the first of them uses it, and never from under one.
+#[cfg(target_os = "linux")]
+#[test]
+fn tests_started_at_once_over_a_stale_cache_home_never_lose_it() {
+    let tmp = tempfile::tempdir().unwrap();
+    let cache = tmp.path().join("xdg-cache");
+    std::fs::create_dir_all(cache.join("leftover")).unwrap();
+    // The starts overlap: each has looked for stale entries before the first has removed any.
+    let stand_in = tempfile::tempdir().unwrap();
+    let slow_rm = common::repo::stub_path(stand_in.path(), "rm", Some("slow-rm.sh"));
+    let idle = std::time::SystemTime::now() - std::time::Duration::from_secs(4 * 60 * 60);
+    std::fs::File::open(&cache)
+        .and_then(|dir| dir.set_modified(idle))
+        .unwrap();
+    let uses_it = r#"at="$XDG_CACHE_HOME/live-$0"; mkdir -p "$at" && sleep 1 && test -d "$at""#;
+    let started: Vec<_> = (0..16)
+        .map(|n| {
+            std::process::Command::new("sh")
+                .arg(common::repo::repo_root().join(".cargo/pidns-runner.sh"))
+                .args(["sh", "-c", uses_it, &n.to_string()])
+                .env("PATH", &slow_rm)
+                .env("RIGGER_TEST_TMPDIR", tmp.path())
+                // This test's own process is already inside the namespace.
+                .env("RIGGER_PIDNS", "off")
+                .spawn()
+                .unwrap()
+        })
+        .collect();
+    let kept: Vec<bool> = (started.into_iter())
+        .map(|mut start| start.wait().unwrap().success())
+        .collect();
+    assert_eq!(kept, [true; 16]);
+    assert!(
+        !cache.join("leftover").exists(),
+        "the stale cache home is removed"
+    );
+}

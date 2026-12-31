@@ -56,11 +56,17 @@ unset RIGGER_TMPDIR
 # below) and is removed here; and the cache home for every test binary lives under TMPDIR,
 # refreshed at each start so it is only ever swept when the whole suite has been idle that
 # long. Inside it, rigger's own orphan-root reclaim keeps the directory small as tests run.
-find "$TMPDIR" -mindepth 1 -maxdepth 1 -mmin +180 -exec rm -rf {} + 2>/dev/null || true
+# One start at a time sweeps and refreshes: nextest starts a runner for every test, dozens at
+# once, and a sweep that found the cache home stale would otherwise remove it from under a test
+# whose own start had just made it anew.
 XDG_CACHE_HOME="$TMPDIR/xdg-cache"
 export XDG_CACHE_HOME
-mkdir -p "$XDG_CACHE_HOME" 2>/dev/null || true
-touch "$XDG_CACHE_HOME" 2>/dev/null || true
+(
+  flock 9
+  find "$TMPDIR" -mindepth 1 -maxdepth 1 ! -name .sweep.lock -mmin +180 -exec rm -rf {} +
+  mkdir -p "$XDG_CACHE_HOME"
+  touch "$XDG_CACHE_HOME"
+) 9>"$TMPDIR/.sweep.lock" 2>/dev/null || true
 # Test git never signs (2026-09-11): the operator's global git has commit.gpgsign=true and the
 # ~43 `git commit` sites in the unit tests never turn it off, so every test commit runs gpg
 # against the operator's keyring - keyring-lock contention and a one-in-ten `git worktree add`

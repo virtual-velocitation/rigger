@@ -173,10 +173,9 @@ fn a_record_on_a_server_that_answers_is_healthy() {
 fn a_record_on_a_server_that_is_down_is_told_without_its_credential() {
     let project = temp_rigger_project();
     let root = project.path();
-    let port = TcpListener::bind("127.0.0.1:0")
-        .and_then(|l| l.local_addr())
-        .unwrap()
-        .port();
+    // The reserved `tcpmux`: nothing listens there, and the OS never hands it to a caller that names
+    // no port, so no other test process can be given it.
+    let port = 1;
     let conn = format!("kurrentdb://admin:hunter2@127.0.0.1:{port}/?tls=false");
     write_store_conn(root, &conn);
     let state = tempfile::tempdir().unwrap();

@@ -115,8 +115,7 @@ impl GateSocket {
             }
             std::fs::remove_file(path)?;
         }
-        let staging = staging_path(path);
-        let _ = std::fs::remove_file(&staging);
+        let staging = staging_path(path)?;
         let listener = UnixListener::bind(&staging).map_err(|e| naming_overflow(path, e))?;
         let placed = std::fs::set_permissions(&staging, std::fs::Permissions::from_mode(0o600))
             .and_then(|()| std::fs::rename(&staging, path));
@@ -133,13 +132,17 @@ impl GateSocket {
     }
 }
 
-/// The temporary name a socket is bound under before it is moved to `path`: this process's and
-/// this bind's numbers, shorter than any socket name [`socket_path_under`] gives, so a path that
-/// fits the OS limit never fails at its staging name.
-fn staging_path(path: &Path) -> PathBuf {
-    static BINDS: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
-    let bind = BINDS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-    path.with_file_name(format!(".{:x}.{bind:x}", std::process::id()))
+/// The temporary name a socket is bound under before it is moved to `path`: 16 random hex digits,
+/// never this process's id, since two processes in pid namespaces of their own can have one id and
+/// share the runtime directory. It is shorter than any socket name [`socket_path_under`] gives, so
+/// a path that fits the OS limit never fails at its staging name.
+fn staging_path(path: &Path) -> io::Result<PathBuf> {
+    use ring::rand::SecureRandom;
+    let mut random = [0; 16];
+    ring::rand::SystemRandom::new()
+        .fill(&mut random)
+        .map_err(|_| io::Error::other("the OS gave no random bytes to name the gate socket by"))?;
+    Ok(path.with_file_name(format!(".{}", root_digest(&random))))
 }
 
 impl GateChannel for GateSocket {
@@ -492,6 +495,27 @@ mod tests {
                 said.contains(&path.display().to_string()) && said.contains("runtime directory"),
                 "{end}: the error names the path and the cause: {said}"
             );
+        }
+    }
+
+    /// THE STAGING NAME IS NO OTHER PROCESS'S: every bind of one socket path stages under a new
+    /// name of 16 hex digits beside it, which is shorter than the socket's own name and holds
+    /// nothing two processes can share.
+    #[test]
+    fn a_staging_name_is_new_at_every_bind_and_shorter_than_the_sockets() {
+        let (runtime, repo) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+        let path = socket_path_under(runtime.path(), repo.path()).unwrap();
+        let staged: std::collections::BTreeSet<PathBuf> =
+            (0..32).map(|_| staging_path(&path).unwrap()).collect();
+        assert_eq!(staged.len(), 32, "{staged:?}");
+        for staging in staged {
+            let name = staging.file_name().unwrap().to_str().unwrap();
+            assert_eq!(staging.parent(), path.parent());
+            assert!(
+                name.len() == 17 && name[1..].bytes().all(|b| b.is_ascii_hexdigit()),
+                "{name}"
+            );
+            assert!(name.len() < path.file_name().unwrap().len(), "{name}");
         }
     }
 
