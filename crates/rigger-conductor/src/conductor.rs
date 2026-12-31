@@ -3612,35 +3612,18 @@ fn drive(
                 }
             }
 
-            // Phase boundary (§4.3): the wave loop has converged - every ready unit reached a
-            // terminal state and integrated on its INLINE gates. Now run the workflow's
-            // deferred gates ONCE, here, at the run's end, rather than per unit inline. Each
-            // deferred gate runs a single time; a failing one is surfaced truthfully (a
-            // DeferredGateFailed event + the run reported not-fully-done).
-            //
-            // The tree is FINAL - a deferred verdict measures the fully-assembled tree, not a
-            // partial one - exactly when NO unit is in a TRANSIENT pending state: none PARKED
-            // (a driver's unrecorded frontier a later step drains and integrates), none
-            // MANUAL-REVIEW-PAUSED (awaiting a human who will approve+integrate it on a later
-            // step). Recording a run-scoped deferred verdict against either partial tree would
-            // lock that result in forever - every later step replays it and the assembled tree is
-            // never validated (findings adv-deferred-replay-locks-partial-tree,
-            // adv-confirm-converged-nonpark-partial-tree). When the tree is not yet final the
-            // deferred gate is DEFERRED to the step that drains the last pending unit.
-            //
-            // We do NOT additionally require every unit to be integrated/terminal. A unit that
-            // ESCALATES is terminal-forever-yet-never-integrated, and `ready_stages` gates its
-            // dependents on INTEGRATED deps, so those dependents never schedule and never enter
-            // `terminal` - `stages.keys().all(terminal.contains)` would then stay false FOREVER
-            // and permanently SUPPRESS the whole-tree deferred gate (e.g. a security scan) for
-            // any workflow that escalates one unit but still assembles+delivers the rest
-            // (finding adv-converged-escalated-dep-suppresses-deferred). Once nothing is
-            // transiently pending, every remaining unit is settled - integrated, escalated,
-            // verified-but-does-not-integrate, or blocked-forever behind such a unit - so the
-            // as-assembled tree IS final and the deferred gate runs against it, once.
-            let converged =
-                !ctx.parked.load(Ordering::SeqCst) && !ctx.manual_review.load(Ordering::SeqCst);
-            ctx.run_deferred_gates(&stages, converged)?;
+            // Phase boundary (§4.3): the wave loop has nothing left to start. The workflow's
+            // deferred gates run ONCE, here, at the run's end, rather than per unit inline, and
+            // only over the tree every piece has settled on (spec 312): the log says each has
+            // ([`accounts::is_settled`]), and this drive left none parked or paused for manual
+            // review. A verdict recorded over any other tree would answer for one it never saw (findings adv-deferred-replay-locks-partial-tree,
+            // adv-confirm-converged-nonpark-partial-tree), so until then the gates wait for the
+            // drive that settles the last piece. A run with a piece escalated for good runs none:
+            // it is never done and releases nothing.
+            let settled = !ctx.parked.load(Ordering::SeqCst)
+                && !ctx.manual_review.load(Ordering::SeqCst)
+                && accounts::is_settled(&ctx.read_current_run()?);
+            ctx.run_deferred_gates(&stages, settled)?;
             if !(ctx.set_going(&stages, &integrated, &mut terminal)?).is_empty() {
                 continue;
             }
@@ -3789,8 +3772,8 @@ struct RunCtx<'a> {
     gate_tracker: Mutex<HashMap<String, Gate>>,
     integrate_mu: Mutex<()>,
     /// Set the moment any in-flight spawn PARKS (its driver hit an unrecorded frontier,
-    /// [`is_parked`]). A parked wave loop empties with units still un-integrated, so the run
-    /// has NOT genuinely converged: a later step over the same log will drain the park and
+    /// [`is_parked`]). A parked wave loop empties with units still un-integrated, so not every
+    /// piece is settled: a later step over the same log will drain the park and
     /// integrate more units. The phase boundary consults this so the DEFERRED gate is held until
     /// the step that fully assembles the tree - never recording a verdict against the
     /// partial/base tree a parked frontier leaves behind (adv-deferred-replay-locks-partial-tree).
@@ -3798,7 +3781,7 @@ struct RunCtx<'a> {
     /// Set the moment a stage PAUSES for human review (§4.3, its effective autonomy is
     /// Manual): the unit emitted ManualReview and returned pending WITHOUT parking, so
     /// it is terminal-inserted but not integrated - and its autonomy does not change
-    /// across steps, so the run can never legitimately converge while it waits. The
+    /// across steps, so not every piece is settled while it waits. The
     /// tree is therefore NOT final: a human has yet to approve, and the unit's work is
     /// missing from the assembled tree. The phase boundary consults this so a DEFERRED
     /// gate is HELD rather than recorded against the partial/base tree the paused unit

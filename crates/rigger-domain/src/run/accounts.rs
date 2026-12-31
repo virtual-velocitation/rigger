@@ -7,8 +7,10 @@
 //! of each fact for a run: the account a hand-back carries ([`account_of`], [`closing_of`]), a piece's
 //! newest ([`of_piece`]), every piece's ([`pieces`]), the run's plan with them ([`plan`]), its closing
 //! account with who checked it ([`closing`]), and whether the run is from before this work
-//! ([`is_from_before`]), which reads "not recorded" for good. It is pure and compiles in the `core`
-//! lane, so the terminal and the console tell the same facts.
+//! ([`is_from_before`]), which reads "not recorded" for good. Beside whether a run has ended, which
+//! its closing account waits for, stands whether every piece of it is settled ([`is_settled`]), which
+//! its end-of-run gates wait for (spec 312). It is pure and compiles in the `core` lane, so the
+//! terminal and the console tell the same facts.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -521,13 +523,28 @@ fn is_done_unmerged(run: &[Event], unit: &Unit) -> bool {
 /// Whether the run whose records are `run`, which fold to `state`, has ended: it has units, each has
 /// landed or can go no further, handed back, done with its work unmerged ([`is_done_unmerged`]) or
 /// never started for want of one of these, and no hold, which an answer or a release ends, stands.
+/// Not whether its tree is whole, which is [`is_settled`]'s.
 fn has_ended(run: &[Event], state: &RunState) -> bool {
+    let over = |unit: &Unit| unit.status == Status::Escalated || is_done_unmerged(run, unit);
+    state.hold.is_none() && !state.unit_ids().is_empty() && each_landed_or_over(state, over)
+}
+
+/// WHETHER EVERY PIECE OF THE RUN `run` IS SETTLED, so that its tree is the one an end-of-run gate
+/// judges (spec 312): each unit it owes or started has landed, is done with its work unmerged
+/// ([`is_done_unmerged`]), or never started and waits behind one that is. A unit handed back is not
+/// settled, though it once ended unmerged, and as every unit is asked for, nor is a run in which one
+/// waits behind it.
+pub fn is_settled(run: &[Event]) -> bool {
+    let over = |unit: &Unit| unit.status != Status::Escalated && is_done_unmerged(run, unit);
+    each_landed_or_over(&state_of(run), over)
+}
+
+/// Whether each unit of the run that folds to `state` has landed, is `over`, or never started and
+/// needs one that is over or waits so itself.
+fn each_landed_or_over(state: &RunState, over: impl Fn(&Unit) -> bool) -> bool {
     let units = state.unit_ids();
-    let over = |unit: &&&str| {
-        (state.units.get(**unit))
-            .is_some_and(|unit| unit.status == Status::Escalated || is_done_unmerged(run, unit))
-    };
-    let mut stuck: BTreeSet<&str> = units.iter().filter(over).copied().collect();
+    let is_over = |unit: &&&str| state.units.get(**unit).is_some_and(&over);
+    let mut stuck: BTreeSet<&str> = units.iter().filter(is_over).copied().collect();
     loop {
         let waits = |unit: &&&str| {
             let mut needs = state.needs.get(**unit).into_iter().flatten();
@@ -541,8 +558,8 @@ fn has_ended(run: &[Event], state: &RunState) -> bool {
         }
         stuck.extend(more);
     }
-    let over = |unit: &&str| state.landed(unit) || stuck.contains(*unit);
-    state.hold.is_none() && !units.is_empty() && units.iter().all(over)
+    let passes = |unit: &&str| state.landed(unit) || stuck.contains(*unit);
+    units.iter().all(passes)
 }
 
 #[cfg(test)]
