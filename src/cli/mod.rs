@@ -2909,13 +2909,18 @@ fn archive_kept_out(db: &str) -> Option<String> {
     let archive = archive_of(db)?;
     match is_the_logs_archive(db, &archive.to_string_lossy()) {
         Ok(true) => None,
-        Ok(false) => Some(format!(
-            "the episode archive {} is not this log's: it holds a row this log never recorded; \
-             {ARCHIVE_ASIDE}",
-            archive.display()
-        )),
+        Ok(false) => Some(archive_not_this_logs(&archive)),
         Err(e) => Some(unreadable_archive(&archive, &e)),
     }
+}
+
+/// What rigger says of an episode archive the log beside it did not write.
+fn archive_not_this_logs(archive: &Path) -> String {
+    format!(
+        "the episode archive {} is not this log's: it holds a row this log never recorded; \
+         {ARCHIVE_ASIDE}",
+        archive.display()
+    )
 }
 
 /// `read` over `project`'s namespaced view of the store `sel` resolves at `path` - `None` when
