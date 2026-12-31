@@ -1274,10 +1274,24 @@ mod tests {
         let audited = building(&[an_audit()]);
         let planned = |units: &[&str]| dag(units, &["plan"], &[]);
         let held = || ev_value(TYPE_RUN_HELD, json!({"by": "conductor", "reason": "asks"}));
-        let resumed = ev_value(
-            TYPE_UNIT_RESUMED,
-            json!({"unit": "u", "attempts_granted": 1}),
-        );
+        let resumed = |unit: &str| {
+            let grant = json!({"unit": unit, "attempts_granted": 1});
+            ev_value(TYPE_UNIT_RESUMED, grant)
+        };
+        // A stage that only reviews records neither `verified` nor `reviewed` where it does not merge.
+        let audit_started = || ev_value(TYPE_UNIT_STARTED, json!({"id": "audit"}));
+        let audit_left = |attempt: u32| {
+            let mark = json!({"id": "audit", "status": "ended-unmerged", "attempt": attempt});
+            ev_value(TYPE_UNIT_STATUS, mark)
+        };
+        let audit_ends = || {
+            let asked = requested("audit/lens:lens#0");
+            vec![audit_started(), asked, audit_left(0)]
+        };
+        let audit_fails = |attempt: u32| {
+            let body = json!({"id": "audit", "attempts": attempt + 1, "attempt": attempt, "cause": "reject"});
+            vec![audit_started(), ev_value(TYPE_UNIT_FAILED, body)]
+        };
         let chain = || {
             let needs = [("checkin", "u"), ("last", "checkin")];
             dag(&["u", "checkin", "last"], &[], &needs)
@@ -1324,7 +1338,7 @@ mod tests {
             (
                 "a piece handed back and resumed",
                 &closes_in,
-                vec![chain(), escalated("u"), resumed],
+                vec![chain(), escalated("u"), resumed("u")],
                 Closing::NotYet,
             ),
             ("one reviewed piece", &alone, reviewed("u"), one_piece()),
@@ -1355,8 +1369,72 @@ mod tests {
                 vec![
                     piece("u"),
                     status("u", "ended-unmerged"),
+                    requested("u/implementer#1"),
                     status("u", "green"),
                 ],
+                Closing::NotYet,
+            ),
+            (
+                "two landed pieces beside a review of them that never merges",
+                &audited,
+                [reviewed("u"), reviewed("v"), audit_ends()].concat(),
+                Closing::NotWritten,
+            ),
+            (
+                "one reviewed piece beside a review of it that never merges",
+                &audited,
+                [reviewed("u"), audit_ends()].concat(),
+                one_piece(),
+            ),
+            (
+                "one reviewed piece beside a review of it that approved at its second try",
+                &audited,
+                [reviewed("u"), audit_fails(0), vec![audit_left(1)]].concat(),
+                one_piece(),
+            ),
+            (
+                "one reviewed piece beside a review of it whose next try waits for the next start",
+                &audited,
+                [reviewed("u"), audit_fails(1), vec![audit_left(1)]].concat(),
+                Closing::NotYet,
+            ),
+            (
+                "one reviewed piece beside a review of it set going again",
+                &audited,
+                [
+                    reviewed("u"),
+                    audit_ends(),
+                    vec![requested("audit/lens:lens#1")],
+                ]
+                .concat(),
+                Closing::NotYet,
+            ),
+            (
+                "one reviewed piece beside a review of it given another try for its answers",
+                &audited,
+                [
+                    reviewed("u"),
+                    audit_ends(),
+                    vec![status("audit", "answered")],
+                ]
+                .concat(),
+                Closing::NotYet,
+            ),
+            (
+                "one reviewed piece beside a review of it handed back since and resumed",
+                &audited,
+                [
+                    reviewed("u"),
+                    audit_ends(),
+                    vec![escalated("audit"), resumed("audit")],
+                ]
+                .concat(),
+                Closing::NotYet,
+            ),
+            (
+                "one reviewed piece beside a review of it that never merges, the run held",
+                &audited,
+                [reviewed("u"), audit_ends(), vec![held()]].concat(),
                 Closing::NotYet,
             ),
             (

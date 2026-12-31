@@ -334,7 +334,8 @@ fn a_raced_check_in_is_told_in_the_words_of_the_lane_that_won_and_who_checked_it
 
 /// GIVEN runs that ended, WHEN a person asks `rigger status`, THEN it tells the closing account with who
 /// refused it or that nobody checked it, says that none was written where the run never reached its
-/// check-in or declares none, and names the reviewed account of the one piece that serves for one.
+/// check-in or declares none, and names the reviewed account of the one piece that serves for one,
+/// a stage that only reviews and never merges beside it or not.
 #[test]
 fn rigger_status_tells_how_a_run_that_ended_was_accounted_for() {
     let written = |checked: &'static str| {
@@ -353,6 +354,11 @@ fn rigger_status_tells_how_a_run_that_ended_was_accounted_for() {
     let (no_check_in, _) = CHECKS_IN.split_once("  checkin:").unwrap();
     let nobody_reads =
         no_check_in.replace("    review: { lenses: [lens], adjudicator: judge }\n", "");
+    let audited = format!(
+        "{no_check_in}  audit:\n    agents: [lens]\n    needs: [implement]\n    adjudicator: judge\n    \
+         gates: [ok]\n    on_pass: none\n"
+    );
+    let two = &["work can be asked for", "work is answered"][..];
     let none = "the run's closing account: no closing account was written";
     let piece = unit_slug(1, "work can be asked for");
     let serves =
@@ -375,10 +381,17 @@ fn rigger_status_tells_how_a_run_that_ended_was_accounted_for() {
         ("its piece never landed", &breaking, one, vec![none]),
         ("one piece, reviewed", no_check_in, one, vec![&*serves]),
         ("one piece, not reviewed", &nobody_reads, one, vec![none]),
+        ("two pieces and no check-in", no_check_in, two, vec![none]),
         (
-            "two pieces and no check-in",
-            no_check_in,
-            &["work can be asked for", "work is answered"],
+            "one piece beside a review that never merges",
+            &audited,
+            one,
+            vec![&*serves],
+        ),
+        (
+            "two pieces beside a review that never merges",
+            &audited,
+            two,
             vec![none],
         ),
     ];
