@@ -9241,7 +9241,9 @@ fn choices_text(choices: &RunAtMap) -> String {
 /// criterion 5) from one a re-plan can fix. On a re-review it
 /// leads with the prior rejection so the reviewer judges the DAG against what was wrong before,
 /// saying the planner revised it only when `revised` (a re-plan proposed at the round's
-/// attempt). The same prompt feeds the adversary (which appends the
+/// attempt). Where an isolated re-planner worked before the round, `leavings` is what it is told of
+/// the file changes made there: each lesson on them, or, with none, that they do not land
+/// ([`REPLAN_FILES_DO_NOT_LAND`]). The same prompt feeds the adversary (which appends the
 /// review_protocol and emits findings) and the adjudicator (whose stdout verdict gates the
 /// fan-out).
 fn build_dag_critique_prompt(
@@ -9251,6 +9253,7 @@ fn build_dag_critique_prompt(
     serialized: bool,
     prior_reason: &str,
     revised: bool,
+    leavings: Option<&[String]>,
 ) -> String {
     let mut b = String::new();
     if !prior_reason.trim().is_empty() {
@@ -9263,6 +9266,14 @@ fn build_dag_critique_prompt(
         } else {
             DAG_UNCHANGED_SINCE_REJECT
         });
+    }
+    if let Some(lessons) = leavings {
+        let told = if lessons.is_empty() {
+            REPLAN_FILES_DO_NOT_LAND.to_string()
+        } else {
+            lessons.join("\n\n")
+        };
+        b.push_str(&format!("{told}\n\n"));
     }
     b.push_str(DAG_CRITIQUE_OPENER);
     b.push_str(DAG_UNITS_HEADER);
@@ -9322,6 +9333,9 @@ const DAG_FILES_NAMED: usize = 3;
 
 /// The plan critique's byte budget for its overlap block.
 const DAG_OVERLAP_BUDGET_BYTES: usize = 64 * 1024;
+
+/// How many characters of one lesson on a re-planner's file changes the plan critique is handed.
+const DAG_LEAVINGS_CHARS: usize = 16 * 1024;
 
 /// Rule 6's overlap over the critiqued units' blast radii, as the plan critique shows it: how many
 /// units hold each file, the files so many units hold that they stand once in one common row, and
@@ -9493,13 +9507,15 @@ fn needs_closure<'a>(stages: &'a BTreeMap<String, Stage>, name: &str) -> BTreeSe
 }
 
 /// The lead of a re-plan's prompt, ahead of the planner's own prompt: the plan
-/// critique's rejection `feedback` ([`REPLAN_LEAD`]), then how the re-plan's ids refine or replace
-/// the units an earlier pass proposed ([`REPLAN_ID_CONTRACT`]).
-fn re_plan_lead(feedback: &str) -> String {
-    format!(
-        "{}{REPLAN_ID_CONTRACT}",
-        fill(REPLAN_LEAD, &[("feedback", feedback.trim())])
-    )
+/// critique's rejection `feedback` ([`REPLAN_LEAD`]), then, for a re-planner working
+/// `in_review_tree`, that its file changes do not land ([`REPLAN_FILES_DO_NOT_LAND`]), then how the
+/// re-plan's ids refine or replace the units an earlier pass proposed ([`REPLAN_ID_CONTRACT`]).
+fn re_plan_lead(feedback: &str, in_review_tree: bool) -> String {
+    let mut lead = fill(REPLAN_LEAD, &[("feedback", feedback.trim())]);
+    if in_review_tree {
+        lead.push_str(&format!("{REPLAN_FILES_DO_NOT_LAND} "));
+    }
+    lead + REPLAN_ID_CONTRACT
 }
 
 /// The protocol a REVIEW agent (a lens or the adversary) follows so its findings
