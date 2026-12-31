@@ -283,7 +283,7 @@ runs, memory and code, on 127.0.0.1 (default port 7420).\n                      
 A run and the project's understanding each save as one\n                              \
 file from its palette\n  \
 rigger watch [--interval <s>] the driver-independent watchdog: polls the store,\n            \
-[--once]                  process table, and status for the five rigger-watch-a-run\n                              \
+[--once] [--notices]      process table, and status for the five rigger-watch-a-run\n                              \
 signals (escalated blockers, heartbeat staleness, dash\n                              \
 liveness, reject-recurrence trend, frontier progress) plus\n                              \
 store integrity and a red CI check on the run branch's tip\n                              \
@@ -296,6 +296,7 @@ anomalies and exits (cron/CI); default streams (poll every\n                    
 with the driver dead. It also prints each message another\n                              \
 orchestrator sends this clone with `rigger say`, within\n                              \
 seconds, and as it starts those no session here was given.\n                              \
+--notices prints a notice of each in place of its words.\n                              \
 Each poll also looks for the work of every done run on\n                              \
 its base and records the landing of each it finds there,\n                              \
 once, for `rigger status` to tell\n  \
@@ -346,7 +347,9 @@ alone\n  \
 rigger say [--json] [--ask | --answers <id>] [--about <label>]... \"<text>\"\n                              \
 tell the orchestrators of the project's other clones\n                              \
 something: <text> is recorded for each clone that has\n                              \
-recorded on the project, but this one. With --about,\n                              \
+recorded on the project, but this one. What an agent of\n                              \
+a run says goes to its own clone too, and says its run,\n                              \
+its role and its piece. With --about,\n                              \
 given once for each label, it is for those of them alone\n                              \
 that listen to one of the labels: to:<orchestrator>,\n                              \
 run:<id>, spec:<number>, file:<path from the project's\n                              \
@@ -356,8 +359,11 @@ the files its pieces at work name and each label it\n                           
 chose (`rigger listen`). A\n                              \
 session of a clone it is for, set up by `rigger setup`,\n                              \
 is given it once, at its next tool call, and a running\n                              \
-`rigger watch` there prints it. Prints the message's id,\n                              \
-with --json as an object. An agent of a run sends none.\n                              \
+`rigger watch` there prints it. An agent at work whose\n                              \
+piece's criteria name a file it is about is given it so\n                              \
+too, in any run. Prints the message's id,\n                              \
+with --json as an object. An agent of a run is refused\n                              \
+--ask, --answers and --owner: it raises a question.\n                              \
 With --ask it asks: `rigger owed` lists it in every clone\n                              \
 until it is answered. --answers <id> answers the ask of\n                              \
 that id, whichever clone runs it, tells the clone that\n                              \
@@ -377,7 +383,12 @@ of this clone was given yet, the owner's word first,\n                          
 whole and as his own, and mark it given: how a\n                              \
 session whose host runs no `rigger hook tell` gets it,\n                              \
 as by the `rigger_messages` tool of `rigger mcp`.\n                              \
---json prints each message whole\n  \
+--json prints each message whole. In the session of an\n                              \
+agent at work, print instead what that agent was not\n                              \
+given yet: each message about its piece's files, whole,\n                              \
+each decision about them by an agent of another piece,\n                              \
+and what the operator recorded for its run's spec, all\n                              \
+since its session began\n  \
 rigger listen [--json] [<label>]\n                              \
 have this clone listen to <label>, as `rigger say` takes\n                              \
 one, from now on, in every session: it is given each\n                              \
@@ -419,15 +430,17 @@ with its -wal and -shm, once you no longer want those\n                         
 runs' mechanics. Another clone's driver on a shared\n                              \
 local record holds back this move alone, and the reset\n                              \
 names that clone. With no driver of this clone alive, it\n                              \
-also deletes an item whose last run is done on the base\n                              \
-that run recorded, with its clean, unheld tree and any\n                              \
-file git ignores in it, and names each item it keeps and\n                              \
-why; it also judges each `rigger-item-` directory under the\n                              \
-scratch root that no item names, removing one at which\n                              \
-git lists no tree of this repository and that holds no\n                              \
-`.git`, no file and no process, and naming each other\n                              \
-with what this repository's git reports there, leaving\n                              \
-it for the operator.\n                              \
+also deletes an item whose last run is done and landed,\n                              \
+as git shows on the base that run recorded or as you\n                              \
+recorded by hand, the item gaining no commit since, with\n                              \
+its clean, unheld tree and any file git ignores in it,\n                              \
+and names each item it keeps and why; it also judges each\n                              \
+`rigger-item-` directory under the scratch root that no\n                              \
+item names, removing one at which git lists no tree of\n                              \
+this repository and that holds no `.git`, no file and\n                              \
+no process, and naming each other with what this\n                              \
+repository's git reports there, leaving it for the\n                              \
+operator.\n                              \
 It removes a stale graph.db.pruned,\n                              \
 the pruned copy a rebuild's stopped swap\n                              \
 left, unless another `rigger setup` or `rigger reset` holds graph.db.lock\n  \

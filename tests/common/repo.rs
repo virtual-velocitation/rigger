@@ -83,6 +83,23 @@ pub fn repo_text(rel: &str) -> String {
     super::fixtures::read_text(&repo_root().join(rel))
 }
 
+/// The gate that keeps a declaration out of the pure `core` build and in every other one.
+pub const STORE_GATE: &str = "#[cfg(any(feature = \"store\", not(feature = \"core\")))]";
+
+/// The trimmed line directly above the one line of `rel` that is exactly `declaration`.
+pub fn line_above(rel: &str, declaration: &str) -> String {
+    let text = repo_text(rel);
+    let lines: Vec<&str> = text.lines().collect();
+    let at: Vec<usize> = lines
+        .iter()
+        .enumerate()
+        .filter(|(_, line)| line.trim() == declaration)
+        .map(|(i, _)| i)
+        .collect();
+    assert_eq!(at.len(), 1, "{rel} declares `{declaration}` exactly once");
+    lines[at[0] - 1].trim().to_string()
+}
+
 /// A PATH that finds `tool` in a directory under `work`, as the checked-in `tests/fixtures`
 /// script `stub` when one is given, ahead of the ambient PATH; with no stub the directory is
 /// empty and the whole PATH.
@@ -405,10 +422,11 @@ pub fn assert_carries_spawn_hooks(
 pub const EMBEDDED_HELPER_TOOLS: &str =
     "mcp__rigger__rigger_graph,mcp__rigger__rigger_ground,mcp__rigger__rigger_peers";
 
-/// The record, progress and scratch tools a `rigger run` launch's bound server serves,
+/// The record, progress, scratch and message tools a `rigger run` launch's bound server serves,
 /// comma-joined as the launch's pre-approval closes on them.
 pub const BOUND_TOOLS: &str =
-    "mcp__rigger__rigger_emit,mcp__rigger__rigger_progress,mcp__rigger__rigger_scratch";
+    "mcp__rigger__rigger_emit,mcp__rigger__rigger_progress,mcp__rigger__rigger_scratch,\
+     mcp__rigger__rigger_say,mcp__rigger__rigger_messages";
 
 /// The `--agents` value a launch carries over a checkout whose `.claude/agents/` holds exactly
 /// `copies`, each one of the [`super::fixtures::OPERATOR_HELPER_COPIES`]: a copied helper is

@@ -123,9 +123,8 @@ fn rewrite_the_workflow(root: &Path, from: &str, to: &str) {
     std::fs::write(path, rewritten).unwrap();
 }
 
-/// Pin `root`'s scaffolded workflow to the `nop` grounder: the scaffold selects `symbols`, which a
-/// binary built without that feature refuses to run over, and `nop` lists the same empty blast
-/// radius on both lanes.
+/// Pin `root`'s scaffolded workflow to the `nop` grounder: the scaffold selects `symbols`, and
+/// `nop` grounds nothing, so every blast radius a task lists is empty.
 fn pin_the_nop_grounder(root: &Path) {
     rewrite_the_workflow(root, "  grounder: symbols", "  grounder: nop");
 }

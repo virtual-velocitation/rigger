@@ -956,7 +956,9 @@ fn a_seat_runs_read_only_on_its_own_persona_and_a_settled_text_starts_none_until
             "NotebookEdit",
             "mcp__rigger__rigger_emit",
             "mcp__rigger__rigger_progress",
-            "mcp__rigger__rigger_scratch"
+            "mcp__rigger__rigger_scratch",
+            "mcp__rigger__rigger_say",
+            "mcp__rigger__rigger_messages"
         ]),
         "a seat is denied every tool that builds, records or edits, whatever the checkout's own \
          settings allow: {settings}"

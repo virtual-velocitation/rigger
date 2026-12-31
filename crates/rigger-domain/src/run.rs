@@ -21,7 +21,7 @@ use std::collections::BTreeMap;
 use serde::{Deserialize, Serialize};
 
 use crate::contextgraph::{TYPE_DECISION_MADE, TYPE_LESSON_LEARNED, TYPE_REVIEW_FINDING};
-use crate::eventstore::{Error, Event, EventStore, TypeSelection};
+use crate::eventstore::{Error, Event, EventStore, Revision, TypeSelection};
 
 /// The run reads a one-shot command folds (spec 101): the run from its boundary, with the
 /// carried-over knowledge by type for a fold that takes it (spec 190), through the store
@@ -59,7 +59,16 @@ pub const STREAM: &str = "run";
 /// EVERY DECISION OF THE LOG: each `DecisionMade` on `stream`, whichever run recorded it, in log
 /// order, and nothing else - the read of a fold over decisions alone.
 pub fn read_decisions(store: &dyn EventStore, stream: &str) -> Result<Vec<Event>, Error> {
-    store.read_stream_typed(stream, 0, TypeSelection::Only(&[TYPE_DECISION_MADE]))
+    read_decisions_from(store, stream, 0)
+}
+
+/// [`read_decisions`] of those recorded at revision `from` of the stream or after it.
+pub fn read_decisions_from(
+    store: &dyn EventStore,
+    stream: &str,
+    from: Revision,
+) -> Result<Vec<Event>, Error> {
+    store.read_stream_typed(stream, from, TypeSelection::Only(&[TYPE_DECISION_MADE]))
 }
 
 /// The event a run opens with: a fresh run id plus the acceptance criteria the run

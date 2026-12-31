@@ -135,7 +135,7 @@ use crate::spawn::{
 /// wave-level parallelism-retention metric (`metrics::project`) is reconstructable from the log.
 /// It adds no graph node/edge: the context-graph projector matches no fold arm for it and so
 /// ignores it idempotently. It rides ONLY when a STRUCTURAL grounder is active (a non-empty
-/// `index_stamp`); the shipped non-symbols default emits nothing new and stays byte-for-byte
+/// `index_stamp`); a `grep` or `nop` grounder emits nothing new and stays byte-for-byte
 /// unchanged. This is the ONE new event type the spec authorizes.
 pub const TYPE_BLAST_RADIUS_COMPUTED: &str = "BlastRadiusComputed";
 
@@ -329,10 +329,10 @@ pub struct Metrics {
     /// runs. It is a RUN-WIDE estimate
     /// over all units' latest radii, not a per-wave reconstruction (the audit carries no wave
     /// id), so it reads how PACKABLE the fleet's radii are rather than any one wave's exact
-    /// batching. `None` when no `BlastRadiusComputed` event was recorded (the non-symbols default
-    /// emits none, so the metric is absent rather than a spurious `1.0`). An all-empty (fully
-    /// unassessable) fleet reads `0.0`, never the fail-open `1.0` an empty-collapses partition
-    /// would report.
+    /// batching. `None` when no `BlastRadiusComputed` event was recorded (a `grep` or
+    /// `nop` grounder emits none, so the metric is absent rather than a spurious `1.0`). An
+    /// all-empty (fully unassessable) fleet reads `0.0`, never the fail-open `1.0` an
+    /// empty-collapses partition would report.
     pub parallelism_retention: Option<f64>,
     /// The grounded units [`parallelism_retention`](Metrics::parallelism_retention) measured over
     /// (each unit's latest recorded radius), so a reading states its own denominator.
@@ -971,8 +971,9 @@ pub fn project(events: &[Event]) -> Metrics {
     // Runtime parallelism-retention (spec 16 unit 3): partition every unit's latest safe radius by
     // the same `radii_conflict` rule `run_wave` admits by and measure the share that stays
     // co-schedulable, with the count of empty radii that explains a low reading. Absent when
-    // no `BlastRadiusComputed` was recorded (the non-symbols default), so a run with no structural
-    // grounding reports no retention rather than a spurious full-parallelism reading.
+    // no `BlastRadiusComputed` was recorded (a `grep` or `nop` grounder), so a run
+    // with no structural grounding reports no retention rather than a spurious full-parallelism
+    // reading.
     let radii: Vec<Vec<String>> = blast_radii.into_values().collect();
     metrics.parallelism_retention = parallelism_retention_of(&radii);
     metrics.grounded_units = radii.len() as u64;
@@ -1631,7 +1632,7 @@ mod tests {
         );
         assert_eq!((healthy.grounded_units, healthy.empty_radii), (2, 0));
 
-        // No `BlastRadiusComputed` events (the non-symbols default): absent metric.
+        // No `BlastRadiusComputed` events (a `grep` or `nop` grounder): absent metric.
         let none = project(&[verdict("g", true)]);
         assert_eq!(none.parallelism_retention, None);
 

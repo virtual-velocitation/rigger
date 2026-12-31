@@ -121,7 +121,7 @@ pub struct TierRouting<'a> {
 /// unit's `.safe` structural blast-radius view (spec 16 unit 3): on the STRUCTURAL
 /// grounder it is the UNCAPPED structural-width superset, so `threshold` is a LIVE gate
 /// over the change's true width and a `threshold >= 8` is NOT inert - any wider change
-/// routes to the full panel; on the default / grep lane `.safe` equals the capped
+/// routes to the full panel; with `grep` or `nop`, `.safe` equals the capped
 /// grounded seed, so the threshold behaves exactly as it did before unit 3 (tune it to
 /// the structural-width distribution - see
 /// [`ReviewDepth::threshold`](crate::config::ReviewDepth::threshold)).
@@ -293,7 +293,7 @@ pub const EDITING_TOOLS: [(&str, &str); 4] = [
 /// every allow source): every tool that builds, records or edits - the shell, the fan-out tools,
 /// the search tool a seat reads through the graph instead, every editing tool, and the
 /// recording tools of the spawn's own rigger server.
-pub const CRITIC_DENIED_TOOLS: [&str; 11] = [
+pub const CRITIC_DENIED_TOOLS: [&str; 13] = [
     "Bash",
     "Agent",
     "Task",
@@ -305,6 +305,8 @@ pub const CRITIC_DENIED_TOOLS: [&str; 11] = [
     SPAWN_BOUND_TOOLS[0],
     SPAWN_BOUND_TOOLS[1],
     SPAWN_BOUND_TOOLS[2],
+    SPAWN_BOUND_TOOLS[3],
+    SPAWN_BOUND_TOOLS[4],
 ];
 
 /// The prefix of a critique run's id; the hash follows it.
@@ -389,7 +391,7 @@ pub(crate) fn is_one_spec(one: &str, other: &str, root: &Path) -> bool {
 }
 
 /// The string entries of a JSON array, none when `value` is no array.
-fn string_entries(value: &Value) -> impl Iterator<Item = &str> {
+pub(crate) fn string_entries(value: &Value) -> impl Iterator<Item = &str> {
     value
         .as_array()
         .into_iter()

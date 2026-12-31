@@ -476,7 +476,6 @@ fn the_dash_answers_others_while_it_makes_the_file() {
 /// opens on it with nothing to ask; WHEN a file of the project then differs from what its graph describes,
 /// THEN the file made anew says so of that folder by its name and has its path nowhere; and the page the
 /// dash serves holds no copy, before and after.
-#[cfg(feature = "symbols")]
 #[test]
 fn the_built_dash_makes_the_projects_understanding_into_one_file() {
     use crate::console_page::{dash_over, json_at};
@@ -575,7 +574,6 @@ fn the_built_dash_makes_the_projects_understanding_into_one_file() {
 /// file says why the graph is behind with the project's folder by its name, as it does where the worktree
 /// cannot be compared and the code is withheld, and names no place on this machine but the one a record's
 /// words hold.
-#[cfg(feature = "symbols")]
 #[test]
 fn the_built_dash_names_no_place_on_this_machine_where_its_code_store_cannot_be_written() {
     use crate::console_page::{dash_over, json_at};

@@ -1,11 +1,14 @@
 //! `rigger say` (spec 216): the orchestrator of this clone tells those of the project's other clones
 //! something, all of them or those whose clone listens to what it is about (spec 223), asks them or
 //! answers what one asked (spec 222), passes on a line the owner typed in its session as his word (spec
-//! 227, [`pass_on`]), and reads what they told it. What is here is a clone's side of it: which record
-//! it reads and which progress store keeps what it was given. A session of a host that runs `rigger
-//! hook tell` is given the messages by it ([`untold_messages_in_time`]), one of any other host by
+//! 227, [`pass_on`]), and reads what they told it. Inside a run it posts what the agent at work there has to
+//! say, and reads what that agent is to be told (spec 225, [`whose_session`]). What is here is a clone's side
+//! of it: which record it reads and which progress store keeps what it was given. A session of a host that runs
+//! `rigger hook tell` is given the messages by it ([`untold_messages_in_time`]), one of any other host by
 //! `rigger say --read` or the `rigger_messages` tool ([`read`]), and all take them through
-//! [`untold_messages`]; a running `rigger watch` prints them through its [`Bell`].
+//! [`untold_messages`], an agent's through [`guard::due_at_work`]; a running `rigger watch` prints the clone's,
+//! or a notice of each, and `rigger mcp` pushes a notice of each to a session whose host takes one, both
+//! through a [`Bell`].
 
 use super::talk::{Did, Done};
 use super::*;
@@ -14,8 +17,9 @@ use rigger::eventstore::utc;
 use rigger::message_store::{self, Heard, Said};
 use rigger::messages::{self, Act, ClockTime, Message, Saying, TypedLine, TypedLines};
 use rigger_domain::reply::one_line;
+use rigger_domain::telling;
 use serde_json::json;
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashSet};
 use std::sync::mpsc::{sync_channel, RecvTimeoutError};
 use std::time::Duration;
 
@@ -136,23 +140,28 @@ fn refuse_blank(text: &str) -> Result<(), String> {
 /// typed in the session it is run in, or the one typed at the time given, as the owner's word ([`pass_on`]);
 /// `rigger say --read` prints what they said to this clone that no session of it was given, as
 /// a session is told it or, with `--json`, as a list of whole messages, and it is given from then on
-/// ([`read`]).
+/// ([`read`]). In an agent's session the message is the agent's, which neither asks nor answers, `--owner` is
+/// refused, and `--read` prints what that agent is to be told and was not.
 pub(crate) fn cmd_say(args: &[String]) -> Res {
     let (did, json) = match asked(args)? {
-        Asked::Send { saying, json } => (send(&saying)?, json),
+        Asked::Send { saying, json } => (send(&saying, None)?, json),
         Asked::PassOn { at, json } => (pass_on(at.as_ref(), TypedInSession::of_a_command)?, json),
-        Asked::Read { json } => (read(IfMoved::Say)?, json),
+        Asked::Read { json } => (read(IfMoved::Say, None)?, json),
     };
     did.print(json);
     Ok(())
 }
 
-/// Say `saying`: the message's id. Refused as [`refuse_in_a_run`] says, and where it answers what is no
-/// ask.
-pub(super) fn send(saying: &Saying) -> Did {
+/// Say `saying`, for the agent of a run whose session this is or else the orchestrator, `bound` the spawn the
+/// server that asks is bound to: the message's id. Refused where neither is there ([`whose_session`]), where an
+/// agent asks or answers, and where it answers what is no ask.
+pub(super) fn send(saying: &Saying, bound: Option<&str>) -> Did {
     refuse_blank(&saying.text).map_err(|why| format!("say: {why}"))?;
-    refuse_in_a_run()?;
-    let id = said(saying)?;
+    let agent = whose_session(bound)?;
+    if agent.is_some() && matches!(saying.act, Act::Asks | Act::Answers(_)) {
+        return Err(AN_AGENT_ASKS_NOTHING.into());
+    }
+    let id = said(saying, agent.as_deref())?;
     Ok(Done {
         words: format!("said {id}"),
         view: json!({ "id": id }),
@@ -160,18 +169,20 @@ pub(super) fn send(saying: &Saying) -> Did {
 }
 
 /// Pass on the newest line a person typed in the session `typed_here` reads, or the one typed at `at`, as the
-/// owner's word (spec 227): the message's id, with which line it is and when he typed it. Refused as
-/// [`refuse_in_a_run`] says, before the host's record is looked for, where [`messages::chosen`] chooses no
+/// owner's word (spec 227): the message's id, with which line it is and when he typed it. Refused inside a
+/// run ([`NO_OWNERS_WORD`]), before the host's record is looked for, where [`messages::chosen`] chooses no
 /// line, and where the line is passed on already.
 pub(super) fn pass_on<L: TypedLines>(
     at: Option<&ClockTime>,
     typed_here: impl FnOnce() -> L,
 ) -> Did {
-    refuse_in_a_run()?;
+    if relaunch::inside_a_run() {
+        return Err(NO_OWNERS_WORD.into());
+    }
     let line = typed_here().typed();
     let line = line.and_then(|lines| messages::chosen(lines, at));
     let line = line.map_err(|why| format!("say: {why}"))?;
-    let id = said(&Saying::passing_on(line.clone()))?;
+    let id = said(&Saying::passing_on(line.clone()), None)?;
     let TypedLine {
         text, at, clock, ..
     } = line;
@@ -184,11 +195,13 @@ pub(super) fn pass_on<L: TypedLines>(
     })
 }
 
-/// `saying` said on the project's record: its message's id, or why it is not sent.
-fn said(saying: &Saying) -> Result<String, Box<dyn std::error::Error>> {
+/// `saying` said on the project's record, by the spawn `agent` where that is one: its message's id, or why it
+/// is not sent.
+fn said(saying: &Saying, agent: Option<&str>) -> Result<String, Box<dyn std::error::Error>> {
     on_the_run(|_, store| {
-        match message_store::say(store, saying)? {
+        match message_store::say(store, saying, agent)? {
         Said::Sent(id) => Ok(id),
+        Said::NoRun => Err(OF_NO_RUN.into()),
         Said::NoAsk => Err(no_ask(saying.act.answers().unwrap_or_default()).into()),
         Said::Already(first) => Err(format!(
             "say: the line is on the record already, as {first}, so nothing was sent; `rigger graph \
@@ -207,10 +220,18 @@ fn no_ask(id: &str) -> String {
     )
 }
 
-/// The messages this clone was not given yet, given from now on ([`untold_messages`]). Refused as
-/// [`refuse_in_a_run`] says.
-pub(super) fn read(if_moved: IfMoved) -> Did {
-    refuse_in_a_run()?;
+/// What the agent of a run whose session this is, or that of the spawn `bound` names, is to be told and was
+/// not ([`guard::due_at_work`]), or else the messages this clone was not given yet ([`untold_messages`],
+/// `if_moved` its caller's): given from now on. Refused where neither is there ([`whose_session`]), and for an
+/// agent with no session at work.
+pub(super) fn read(if_moved: IfMoved, bound: Option<&str>) -> Did {
+    if let Some(agent) = whose_session(bound).map_err(|_| NONE_GIVEN)? {
+        let due = guard::due_at_work(&agent)?.ok_or(NOT_AT_WORK)?;
+        return Ok(Done {
+            words: telling::words(&due),
+            view: due.iter().map(telling::view).collect(),
+        });
+    }
     let untold = untold_messages(if_moved, || Ok(()))?;
     Ok(Done {
         words: match untold.is_empty() {
@@ -221,16 +242,49 @@ pub(super) fn read(if_moved: IfMoved) -> Did {
     })
 }
 
-/// Refuse to send or read a message inside a run ([`relaunch::inside_a_run`]).
-fn refuse_in_a_run() -> Res {
-    if relaunch::inside_a_run() {
-        return Err(
-            "say: a session of a run sends no message and is given none: `rigger say` is for an \
-             orchestrator at its terminal"
-                .into(),
-        );
+/// Why nothing is sent for a gate, or a session a run started for no agent.
+const SENT_FROM_NOWHERE: &str =
+    "say: nothing is sent from here: `rigger say` sends an orchestrator's message from its terminal, and \
+     an agent's from the session a run started for it";
+
+/// Why no message is sent for an agent whose run is not on the record, or that is of none, as a seat
+/// of a spec's meeting is.
+const OF_NO_RUN: &str =
+    "say: an agent's message says which run it is from, and this session's is not on the project's \
+     record, so nothing was sent";
+
+/// Why an agent neither asks nor answers, and how it raises a question.
+const AN_AGENT_ASKS_NOTHING: &str =
+    "say: an agent of a run neither asks nor answers by a message, so nothing was sent: raise a question \
+     about the run's spec as your task shows, by a DecisionMade that carries `question`, with the \
+     rigger_emit tool or `rigger emit`";
+
+/// Why the owner's word is passed on by no session of a run.
+pub(super) const NO_OWNERS_WORD: &str =
+    "say: a session of a run passes on no word of the owner's: `rigger say --owner` is for an \
+     orchestrator at its terminal";
+
+/// Why no message is given to a gate, to a session a run started for no agent, or to an agent of no run.
+const NONE_GIVEN: &str =
+    "say: no message is given here: `rigger say --read` gives an orchestrator's at its terminal, and an \
+     agent's in the session a run started for it";
+
+/// Why an agent whose session is not at work, by the record, is given nothing.
+const NOT_AT_WORK: &str =
+    "say: the project's record shows no session of this agent at work, so nothing is given: an agent is \
+     given what is said while its session works";
+
+/// WHOSE SESSION THIS IS, who says something from it and is given what others say: the agent of a run, by its
+/// spawn, the one `bound` names or the one this session was started for, or `None` for the orchestrator at its
+/// terminal. Refused, as to one who would send, for a gate, for a session a run started for no agent, and for
+/// an agent handed no run.
+fn whose_session(bound: Option<&str>) -> Result<Option<String>, &'static str> {
+    let is_a_gate = std::env::var_os(rigger::gate::STORE_FENCE_ENV).is_some();
+    match session_spawn(bound).filter(|_| !is_a_gate) {
+        Some(_) if handed_stamp().is_some_and(|handed| handed.run().is_none()) => Err(OF_NO_RUN),
+        None if relaunch::inside_a_run() => Err(SENT_FROM_NOWHERE),
+        spawn => Ok(spawn),
     }
-    Ok(())
 }
 
 /// The messages this clone was not given yet, given from now on ([`message_store::take`]); none where no
@@ -283,48 +337,89 @@ fn record_name(loc: &StoreLocation, selection: &StoreSelection) -> String {
     set_to.unwrap_or_else(|| EVENT_LOG.to_string())
 }
 
-/// How long a running watch waits between two looks for messages, so one is printed well within the
+/// How long a [`Bell`] waits between two looks for messages, so one is printed well within the
 /// five seconds of its being recorded that spec 216 allows.
 const LOOK_EVERY: Duration = Duration::from_secs(2);
 
-/// THE BELL of one `rigger watch`: which messages it printed. It begins at what no session of the clone
-/// was given and marks nothing, so a session is given each all the same.
+/// THE BELL of one `rigger watch`, or of one `rigger mcp` that pushes: which messages it told of. It begins at
+/// what no session of the clone was given and marks nothing, so a session is given each all the same.
 #[derive(Default)]
 pub(super) struct Bell {
     /// The record it reads, by [`record_name`]; `None` before the first look.
     record: Option<String>,
     /// How far it is through that record.
     heard: Heard,
+    /// What it reads that record through.
+    pub(super) store: KeptStore,
 }
 
+/// The messages one look of a [`Bell`] finds, or why it failed.
+type Looked = Result<Vec<Message>, Box<dyn std::error::Error>>;
+
 impl Bell {
-    /// The messages for this clone it has not printed. The clone's record is found anew each time, and
-    /// on another record it goes on from what the clone was given and what it printed itself.
-    pub(super) fn look(&mut self) -> Result<Vec<Message>, Box<dyn std::error::Error>> {
+    /// The messages for this clone it has not told of. The clone's record is found anew each time, and
+    /// on another record it goes on from what the clone was given and what it told of itself.
+    pub(super) fn look(&mut self) -> Looked {
         let Some((loc, selection)) = store_to_report(IfMoved::Leave)? else {
             return Ok(Vec::new());
         };
-        let record = record_name(&loc, &selection);
+        self.look_at(&loc, &selection)
+    }
+
+    /// [`Self::look`], at the clone's record `loc` and `selection` say.
+    pub(super) fn look_at(
+        &mut self,
+        loc: &StoreLocation,
+        selection: &StoreSelection,
+    ) -> Result<Vec<Message>, Box<dyn std::error::Error>> {
+        let record = record_name(loc, selection);
         if self.record.as_ref() != Some(&record) {
-            let mut heard = given_here(&loc, &record)?;
+            let mut heard = given_here(loc, &record)?;
             heard.given.extend(self.heard.given.drain());
             (self.record, self.heard) = (Some(record), heard);
         }
-        let clone = this_clone(&loc);
-        over_the_run_store_at(&loc, &selection, |store| {
+        let clone = this_clone(loc);
+        self.store.over(loc, selection, |store| {
             Ok(self.heard.hear(store, &clone)?)
         })
     }
 
-    /// Print each message as it arrives, until the process ends. A look that fails is said on stderr,
-    /// once for each reason in turn, and made again.
-    pub(super) fn ring(mut self) {
+    /// [`look`](Self::look), without what a session of the clone was given since it landed. What was given is
+    /// read only where a message arrived.
+    pub(super) fn look_ungiven(&mut self) -> Looked {
+        let mut arrived = self.look()?;
+        if !arrived.is_empty() {
+            // Where it cannot be read each counts as not given: this look is not made again, and a notice too
+            // many loses nothing.
+            let given = self.given().unwrap_or_default();
+            arrived.retain(|message| !given.contains(&message.id));
+        }
+        Ok(arrived)
+    }
+
+    /// The ids of the messages the clone was given by now.
+    fn given(&self) -> Result<HashSet<String>, Box<dyn std::error::Error>> {
+        let record = self.record.as_deref().unwrap_or_default();
+        Ok(match store_to_report(IfMoved::Leave)? {
+            Some((loc, _)) => given_here(&loc, record)?.given,
+            None => HashSet::new(),
+        })
+    }
+
+    /// Print each message `look` finds as it arrives, as `told` tells it, until the process ends. A look that
+    /// fails is said on stderr as `rigger <by>`'s, once for each reason in turn, and made again.
+    pub(super) fn ring(
+        mut self,
+        by: &str,
+        look: fn(&mut Self) -> Looked,
+        told: fn(&Message) -> String,
+    ) {
         let mut unread = String::new();
         loop {
-            let why = match self.look() {
+            let why = match look(&mut self) {
                 Ok(arrived) => {
                     for message in &arrived {
-                        println!("{}", messages::line(message));
+                        println!("{}", told(message));
                     }
                     String::new()
                 }
@@ -332,7 +427,7 @@ impl Bell {
             };
             if !why.is_empty() && why != unread {
                 rigger::whole_line::say(format_args!(
-                    "rigger: watch: messages not read, will retry: {why}"
+                    "rigger: {by}: messages not read, will retry: {why}"
                 ));
             }
             unread = why;

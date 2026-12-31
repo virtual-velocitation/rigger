@@ -13,12 +13,13 @@ use crate::contextgraph;
 use crate::contextgraph::query::referenced_id;
 use crate::eventstore::{self, Event, EventStore, Position};
 use crate::run::{
-    self, accounts, landing,
+    self,
     stamp::{clone_of, is_from, riggers_own},
     META_RUN_ID,
 };
 use crate::spawn::{review_step_of, spawn_role, unit_of, META_SPAWN};
-use rigger_domain::{labels, listening, messages, obligations, questions, telling};
+use rigger_domain::telling::is_listed;
+use rigger_domain::{labels, messages, questions};
 
 pub mod memory;
 
@@ -331,7 +332,8 @@ fn supersedes<T: Peer>(id: &str, e: &Event) -> Option<String> {
 
 /// Whether `e` is ceremony: a decision recorded as review bookkeeping rather than as a ruling
 /// about the code - a judging seat's verdict (its [`META_SPAWN`] role is a review step, see
-/// [`review_step_of`]) or a definition re-pin (it carries [`run::META_DEFINITION`]). A review
+/// [`review_step_of`]), unless it is a message the seat sent ([`messages::message`]), or a definition
+/// re-pin (it carries [`run::META_DEFINITION`]). A review
 /// finding is ceremony only when its reviewer marked it as a sign-off ([`Peer::SIGN_OFF`]); any
 /// other finding is the content a verdict rests on, whatever its id or summary says.
 fn is_ceremony(e: &Event) -> bool {
@@ -340,26 +342,8 @@ fn is_ceremony(e: &Event) -> bool {
             .meta
             .get(META_SPAWN)
             .is_some_and(|spawn| review_step_of(spawn_role(spawn)).is_some())
+            && messages::message(e).is_none()
             || e.meta.contains_key(run::META_DEFINITION))
-}
-
-/// Whether `e` is listed among what peers decided and found: every record but an obligation
-/// ([`obligations::is_obligation`], spec 138), which is the operator's ledger, unless it is an ask,
-/// which is listed as the message it is (spec 222), and a question about
-/// a spec, an answer to one or a claim on one ([`questions::concerns_a_question`], spec 201): a
-/// question's recommendation would read as a ruling, and an answer or a claim reads with its
-/// question; and the entry saying what a session at work was told ([`telling::is_a_telling`], spec
-/// 211), a clone's choice of what it listens to ([`listening::is_a_listening`], spec 223), a
-/// piece's or a run's account ([`accounts::is_an_account`]) and a run's landing
-/// ([`landing::is_a_landing`], both spec 218), which rule nothing. The one rule the
-/// peer reads and `rigger prime` leave a record out by.
-pub fn is_listed(e: &Event) -> bool {
-    (!obligations::is_obligation(e) || messages::message(e).is_some())
-        && !questions::concerns_a_question(e)
-        && !telling::is_a_telling(e)
-        && !listening::is_a_listening(e)
-        && !accounts::is_an_account(e)
-        && !landing::is_a_landing(e)
 }
 
 /// `site` with the question its id raised, answered or claimed on among the records `seen`
@@ -419,11 +403,10 @@ fn about_labels(e: &Event, refs: &[String]) -> Vec<labels::Label> {
     if let Some(message) = messages::message(e) {
         return message.about.into_iter().collect();
     }
-    let new = |kind, value: &String| labels::Label::new(kind, value);
     let run = e.meta.get(META_RUN_ID);
-    let files = refs.iter().map(|f| new(labels::Kind::File, f));
+    let files = labels::Label::of_files(refs.iter().map(String::as_str));
     let specs = refs.iter().filter_map(|f| labels::Label::of_named_spec(f));
-    let run = run.map(|run| new(labels::Kind::Run, run));
+    let run = run.map(|run| labels::Label::new(labels::Kind::Run, run));
     files.chain(specs).chain(run).collect()
 }
 

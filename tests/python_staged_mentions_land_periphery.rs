@@ -15,8 +15,6 @@
 //! The `type` mention of an annotation and the call named `Shape.area` land in the Python rows of
 //! `references_are_extracted_and_isolated_periphery`'s `TYPE_USERS` and `QUALIFIED_FILES`, and the
 //! docstring spans reach the code store in `doc_spans_reach_the_code_store_periphery`.
-//!
-//! Every test extracts real source, so the file runs on the `symbols` lane alone.
 
 use crate::common;
 

@@ -5,7 +5,6 @@
 //! `rigger graph build` folds: a dropped definition is no node there and no caller of the calls
 //! in its body, and a `_` the filter keeps is a node.
 
-#[cfg(feature = "symbols")]
 use crate::common;
 
 /// GIVEN a project holding the three name filter sources: a Go file with a function, a method
@@ -19,7 +18,6 @@ use crate::common;
 /// have the file as caller, so the file calls what they reach. The receiver type `T` and the
 /// underlying type `int` are type references, no call, and make neither a placeholder nor a
 /// `CALLS` edge (spec 117, CAPTURES).
-#[cfg(feature = "symbols")]
 #[test]
 fn graph_build_makes_no_node_of_a_go_blank_definition_and_keeps_a_js_and_python_underscore() {
     use rigger::contextgraph::KIND_CODE_ENTITY;

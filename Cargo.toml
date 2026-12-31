@@ -13,9 +13,10 @@ repository = "https://github.com/virtual-velocitation/rigger"
 # on ONLY this package by default (cargo's documented default-members rule: a non-virtual
 # workspace's default members are the root package alone, unless overridden; empirically
 # verified via `cargo metadata --no-deps` and by grepping a real build/clippy run's output
-# for `console-core`, 0 hits). `crates/console-core` is reached only via `-p console-core`,
-# `--workspace`, or `cd`ing into it, so today's two lanes stay byte-for-byte unchanged,
-# matching THE FEATURE SPLIT's own promise. The one exception is `cargo fmt --check`, which
+# for `console-core`, 0 hits). `crates/console-core` is built as a workspace member only via
+# `-p console-core`, `--workspace`, or `cd`ing into it; a build of the root package reaches it
+# only through rigger-dash's build script, which compiles it for the browser and embeds it. The
+# one command that takes the member in unasked is `cargo fmt --check`, which
 # formats every workspace member regardless of default-members (also verified) - harmless,
 # since `crates/console-core` is kept fmt-clean in its own right. `resolver = "2"` is
 # edition 2021's default for a non-virtual root anyway; named explicitly so the workspace's
@@ -129,12 +130,7 @@ name = "spawn_target_dir_periphery"
 path = "tests/spawn_target_dir_periphery.rs"
 
 [features]
-# `symbols` (deterministic structural grounding, spec 15) is ON BY DEFAULT: the
-# knowledge graph is the lookup surface, so a plain `cargo build` / `cargo install`
-# ships structural grounding. It compiles tree-sitter grammars INTO the binary (no
-# runtime-loaded artifacts and no model download), so `--no-default-features` is the
-# deliberate light opt-out (the literal `grep` grounder only).
-default = ["symbols", "store"]
+default = ["store"]
 # THE FEATURE SPLIT (spec 93, criterion 1): `store` gates every module that touches a
 # file, a socket, a process or the clock (the event-store backends, the async runtime,
 # `reap`, `worktree`, `liveness`, the process half of `spawn`, `gate` execution, `dash`
@@ -142,11 +138,9 @@ default = ["symbols", "store"]
 # `default`, but a gated module's real predicate is `any(feature = "store", not(feature
 # = "core"))`, never a bare `feature = "store"` check: `store` alone cannot be forced on
 # under a bare `--no-default-features` invocation (that flag disables every default
-# feature, `store` included), and today's light lane must keep building the full I/O
-# surface unchanged - the `not(core)` half of the predicate is what actually carries
-# that lane. `store` stays the name-carrying half of the check and the literal feature
-# a caller can pass explicitly (e.g. alongside `--no-default-features`) to get the same
-# surface without `symbols`.
+# feature, `store` included), and that build must keep the full I/O surface - the
+# `not(core)` half of the predicate is what actually carries it. `store` stays the
+# name-carrying half of the check.
 store = ["rigger-domain/store", "rigger-store-sqlite/store", "rigger-graph-sqlite/store", "rigger-process/store", "rigger-worktree-git/store", "rigger-gates-shell/store", "rigger-driver/store", "rigger-grounder/store", "rigger-config-files/store", "rigger-conductor/store", "rigger-console/store", "rigger-dash/store", "rigger-store/store"]
 # THE PURE SUBSET (spec 93, criterion 1): a `core` module imports none of `std::fs`,
 # `std::process`, `std::net`, `std::time::SystemTime::now`, `rusqlite`, `tokio`,
@@ -157,15 +151,6 @@ store = ["rigger-domain/store", "rigger-store-sqlite/store", "rigger-graph-sqlit
 # dependency of its own: the pure subset needs nothing beyond `serde`/`serde_json`,
 # already unconditional.
 core = ["rigger-domain/core", "rigger-store-sqlite/core", "rigger-graph-sqlite/core", "rigger-process/core", "rigger-worktree-git/core", "rigger-gates-shell/core", "rigger-driver/core", "rigger-grounder/core", "rigger-config-files/core", "rigger-conductor/core", "rigger-console/core", "rigger-dash/core", "rigger-store/core"]
-# Deterministic, dependency-light STRUCTURAL grounding (spec 15): tree-sitter parsers +
-# each grammar's tags query, compiled into the binary (no runtime-loaded artifacts). Carried in
-# `default`, so a plain `cargo build` ships it; a minimal build drops it via
-# `--no-default-features`. Unit 1 gates ONLY the tree-sitter-touching code
-# (extraction); the parser-free data model compiles in BOTH lanes. The grammar crates
-# depend on `tree-sitter` only as a dev-dep and couple at runtime through
-# `tree-sitter-language`, so the `tree-sitter` runtime version alone sets the ABI; unit 2
-# extends this feature with the other four grammars.
-symbols = ["rigger-grounder/symbols", "rigger-conductor/symbols"]
 
 [dependencies]
 # The domain ring (workspace split): its lanes follow this crate's `store`/`core` features.
@@ -191,15 +176,15 @@ rigger-gates-shell = { path = "crates/rigger-gates-shell", default-features = fa
 # own `store`/`core` features (forwarded above) gate it exactly as the root gated it.
 rigger-driver = { path = "crates/rigger-driver", default-features = false }
 # The grounding adapters (workspace split, ring 3). Not optional, like the adapters above; its
-# own `store`/`core`/`symbols` features (forwarded above) gate it exactly as the root gated it.
+# own `store`/`core` features (forwarded above) gate it exactly as the root gated it.
 rigger-grounder = { path = "crates/rigger-grounder", default-features = false }
 # The operator-tree adapter (workspace split, ring 3): the loaded config and the `.rigger/` readers.
 # Not optional: its `config` module compiles in every lane, exactly as it did in the root; its own
 # `store`/`core` features (forwarded above) gate the rest.
 rigger-config-files = { path = "crates/rigger-config-files", default-features = false }
 # The application ring (workspace split, ring 2): the conductor use case. Not optional, like the
-# adapters above; its own `store`/`core`/`symbols` features (forwarded above) gate it exactly as
-# the root gated it.
+# adapters above; its own `store`/`core` features (forwarded above) gate it exactly as the root
+# gated it.
 rigger-conductor = { path = "crates/rigger-conductor", default-features = false }
 # The console delivery (workspace split, ring 4): the console fold and the code map. Not optional:
 # it is `core` and compiles in every lane, exactly as it did in the root; its own `store`/`core`
@@ -215,8 +200,7 @@ serde = { version = "1", features = ["derive"] }
 # The declarative failure taxonomy (spec 10, unit 2) matches a failure's captured
 # output against a rule's `output_regex`. Pure-Rust and non-optional: `output_regex`
 # matching must resolve in every lane (including the `core` lane's wasm target), so
-# `regex` is declared as a direct dependency rather than leaning on any transitive pull
-# that only the default (`symbols`) lane might supply.
+# `regex` is declared as a direct dependency rather than leaning on any transitive pull.
 regex = "1"
 serde_json = "1"
 # Structural (not text-searched) dotted-path recovery for a `deny_unknown_fields`

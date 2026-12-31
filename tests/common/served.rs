@@ -378,8 +378,8 @@ fn serving(
     let state_graph_provider = |_instance: Option<&str>, _events: &[Event]| -> GraphRead {
         panic!("the served route draws no run-seeded graph")
     };
-    let merged_provider = |_instance: Option<&str>, _events: &[Event], _base: &str| -> bool {
-        panic!("the served route asks of no run whether it is merged")
+    let landed_provider = |_instance: Option<&str>, _events: &[Event], _base: &str| -> bool {
+        panic!("the served route asks of no run whether it has landed")
     };
     let calls_provider = |_instance: Option<&str>,
                           _seeds: &[String],
@@ -400,7 +400,7 @@ fn serving(
             listener,
             provider,
             state_graph_provider,
-            merged_provider,
+            landed_provider,
             graph,
             calls_provider,
             instances_provider,

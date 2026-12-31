@@ -61,9 +61,8 @@ mod host_fixtures;
 #[allow(dead_code, unused_imports)]
 #[path = "../../../tests/common/fixtures/spawn.rs"]
 mod spawn_fixtures;
-// `store.rs` gates one fixture on the root's `symbols` feature, which this crate does not carry.
 #[cfg(all(test, any(feature = "store", not(feature = "core"))))]
-#[allow(dead_code, unused_imports, unexpected_cfgs)]
+#[allow(dead_code, unused_imports)]
 #[path = "../../../tests/common/fixtures/store.rs"]
 mod store_fixtures;
 // The config and spawn fixtures the conductor fixtures name, and the git fixtures the store

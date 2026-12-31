@@ -333,8 +333,8 @@ fn cmd_graph_lookup(terms: &[String], tests: Tests) -> Res {
 ///   the extent the code store's own extraction derives ([`locate_definition_extent`]: a declared
 ///   extractor's `end_line`, else the grammar's own node boundary), clamped to a max window. A
 ///   missing file, a line past end-of-file, no definition of the node's name and kind at its line,
-///   a nameless node, or a build without the extraction grammar degrades to the site plus an
-///   explicit note, never an error (the recorded graph facts are still shown; only the body is
+///   a nameless node, or a source the grammar cannot tag degrades to the site plus an explicit
+///   note, never an error (the recorded graph facts are still shown; only the body is
 ///   unavailable, and the surface says so).
 /// - MANY matches (an ambiguous bare name, path, flat `<file>::<name>` or qualified term): LISTS
 ///   the sorted candidates, each with its file, and prints NO body - the graph's honesty rule is
@@ -387,8 +387,8 @@ fn print_show(site: &Site, graph: &dyn ContextGraph, entity: &str) -> Res {
 }
 
 /// The answer `rigger graph --<verb>` prints for a `term` no entity in `graph` answers: the
-/// not-found line, then what the term is nearest to when [`rigger::lookup::nearest`] answers;
-/// nothing when `tests_hidden` test hits the filter hid answer it, whose count is the answer.
+/// not-found line, then what the term is nearest to ([`rigger::lookup::nearest`]); nothing
+/// when `tests_hidden` test hits the filter hid answer it, whose count is the answer.
 fn print_not_found(verb: &str, term: &str, graph: &dyn ContextGraph, tests_hidden: usize) -> Res {
     if tests_hidden > 0 {
         return Ok(());
@@ -396,9 +396,8 @@ fn print_not_found(verb: &str, term: &str, graph: &dyn ContextGraph, tests_hidde
     println!(
         "{verb} {term:?}: no such entity in the graph (has it been built? try `rigger graph build`)"
     );
-    if let Some(near) = rigger::lookup::nearest(term, graph)? {
-        println!("  {}", rigger::lookup::nearest_line(&near));
-    }
+    let near = rigger::lookup::nearest(term, graph)?;
+    println!("  {}", rigger::lookup::nearest_line(&near));
     Ok(())
 }
 
@@ -419,8 +418,8 @@ fn print_candidates(verb: &str, term: &str, cands: &[contextgraph::Candidate]) {
 /// header, one `  <entry> <value>` line per remaining [`contextgraph::site_fields`] entry, then the
 /// line-numbered body read from `tree` and bounded through [`locate_definition_extent`] over the
 /// project at `root` ([`definition_body`]) - or an explicit note (no definition of the node's name
-/// and kind at its line, a nameless node, an unavailable root, or a build without the extraction
-/// grammar) in place of the body, so the surface is never silently wrong
+/// and kind at its line, a nameless node, an unavailable root, or a source the grammar cannot
+/// tag) in place of the body, so the surface is never silently wrong
 /// (a graceful degrade, never an error). A node naming no file has no line: its header reads
 /// `  kind K degree D` with no `site:` part, and it prints no body and no note, [`definition_body`]
 /// never called.
@@ -430,8 +429,8 @@ fn print_candidates(verb: &str, term: &str, cands: &[contextgraph::Candidate]) {
 /// rest half of the id's one cut ([`contextgraph::query::split_id`]; spec 119, IDS FOLLOW THE
 /// LANGUAGE'S PATH), so `T::new` bounds its own body, never `U::new`'s; an id with no `::` gives
 /// none, bounded by name, kind and line alone. A node with no `name` at a non-zero line gets the
-/// "no production definition named" note with its id in place of the name, here, ahead of the
-/// feature-gated [`locate_definition_extent`], so both lanes print the same note; one at line 0
+/// "no production definition named" note with its id in place of the name, here, ahead of
+/// [`locate_definition_extent`]; one at line 0
 /// keeps [`definition_body`]'s `source unavailable`. `stored_end` is the end the graph's facts
 /// bound the definition to, when they hold one ([`ContextGraph::definition_end`]).
 fn print_entity_site(
@@ -500,8 +499,7 @@ enum Unbounded {
     /// path when it has one, sits at its line, or the node is nameless and no definition can be
     /// sought for it.
     Missing,
-    /// Any other reason, already worded: a source the grammar cannot tag, or a build without the
-    /// extraction grammar.
+    /// Any other reason, already worded: a source the grammar cannot tag.
     Note(String),
 }
 
@@ -566,7 +564,7 @@ enum ShowBody {
         extent_end: u32,
     },
     /// No body could be shown; the string is the human reason (no definition of the node's name
-    /// and kind at its line, a nameless node, or a build compiled without the extraction grammar).
+    /// and kind at its line, a nameless node, or a source the grammar cannot tag).
     /// Printed in place of the body so the show surface degrades honestly, never guessing or
     /// silently truncating.
     Note(String),
@@ -594,9 +592,8 @@ enum ShowBody {
 /// Returns [`ShowBody::Note`] - the caller prints it in place of the body, never an error - when the
 /// body cannot be shown honestly: the `start` line is `0` or past end-of-file, `tree` or `root`
 /// is unavailable, the file cannot be read, the tree holds no production definition (one outside test code) of the `recorded` name and kind
-/// at its id path, when it has one, at `start`, or this build has no extraction grammar (the
-/// light, `--no-default-features` lane). It never GUESSES a body from a structural
-/// next-definition bound.
+/// at its id path, when it has one, at `start`, or the grammar cannot tag the source. It never
+/// GUESSES a body from a structural next-definition bound.
 fn definition_body(
     tree: &Result<PathBuf, String>,
     root: &Result<PathBuf, String>,
@@ -633,7 +630,7 @@ fn definition_body(
     }
     // The extent's end: the one the graph's facts stored, the project's extractor's bound read
     // when the file was extracted, else through the ONE extent authority the code store extracts
-    // by. A miss (no such definition at the line, or a light-lane build with no grammar) is an
+    // by. A miss (no such definition at the line, or a source the grammar cannot tag) is an
     // explicit note, never a guessed body.
     let located = match stored_end {
         Some(end) => Ok(end),
@@ -686,7 +683,6 @@ fn definition_body(
 /// answer holds no definition, as the code store holds none for that file, and a file neither a
 /// declaration nor a grammar covers holds none: the code view extracts through the same routing,
 /// so it holds no entity there, and the miss is no production definition.
-#[cfg(feature = "symbols")]
 fn locate_definition_extent(
     root: &Path,
     file: &str,
@@ -701,43 +697,19 @@ fn locate_definition_extent(
     extract::extent_in(&defs, recorded).ok_or(Unbounded::Missing)
 }
 
-/// Light-lane [`locate_definition_extent`]: a build WITHOUT the `symbols` feature links no grammar
-/// and runs no declared extractor, as it keeps no code store, so no extent can be derived for any
-/// file under `_root`. It returns an explicit reason the caller prints as a note - the show
-/// surface stays honest ("the body needs the extraction grammar this build omits") rather than
-/// falling back to a hand-rolled lexer that would mis-read the very grammars the graph ingests.
-#[cfg(not(feature = "symbols"))]
-fn locate_definition_extent(
-    _root: &Path,
-    _file: &str,
-    _source: &str,
-    _recorded: Recorded,
-) -> Result<u32, Unbounded> {
-    Err(Unbounded::Note(
-        "the body extent needs the code-extraction grammar; this build was compiled without the `symbols` feature"
-            .to_string(),
-    ))
-}
-
 /// `rigger graph build` - advance the project's code store to the head, from a cold checkout or
 /// a live one. It writes the store a writer resolves ([`store_to_write_in`]): at the project root
 /// the root's `.rigger/`, created when absent as a run does; from a subdirectory or a linked
 /// worktree the `.rigger/` at the project root, refusing where the root holds none. It records
-/// nothing in the log: the code half is the snapshot the advance writes, never an event. The light
-/// lane compiles no extractor and keeps no code store, so there `graph build` creates the store,
-/// says so and exits 0.
+/// nothing in the log: the code half is the snapshot the advance writes, never an event.
 fn cmd_graph_build(_args: &[String]) -> Res {
     let site = Site::here();
     let (loc, selection) = store_to_write_in(&site)?;
     resolve_store(&selection, &loc.record())?;
     open_graph(&loc, &loc.identity_in(&site)?, &selection, "graph build")?;
-    match open_project_code_store(rigger_store::code::Mode::Write)? {
-        Some(opened) => {
-            println!("graph build: {}", opened.line());
-            opened.warn_if_behind();
-        }
-        None => println!("graph build: this build keeps no code store"),
-    }
+    let opened = open_project_code_store(rigger_store::code::Mode::Write)?;
+    println!("graph build: {}", opened.line());
+    opened.warn_if_behind();
     Ok(())
 }
 
@@ -934,7 +906,7 @@ pub(crate) fn cmd_emit(args: &[String]) -> Res {
     // stamp their emits, so the recording the conductor later reads already names its emitting
     // spawn and is correlated by identity, never a shared-stream position.
     // Without the flag, or with an empty one, the spawn id the host exported to its worker
-    // ([`SPAWN_ENV`](rigger::driver::SPAWN_ENV)) stamps the emit, so an agent session's emit is
+    // ([`session_spawn`]) stamps the emit, so an agent session's emit is
     // attributed whatever it passes; the operator's own shell exports none, and an empty one
     // attributes nothing.
     let mut spawn: Option<String> = None;
@@ -951,9 +923,7 @@ pub(crate) fn cmd_emit(args: &[String]) -> Res {
             positional.push(a);
         }
     }
-    let spawn = spawn
-        .filter(|spawn| !spawn.is_empty())
-        .or_else(|| std::env::var(rigger::driver::SPAWN_ENV).ok());
+    let spawn = session_spawn(spawn.as_deref());
     let typ = positional
         .first()
         .ok_or("emit: expected a type: rigger emit [--spawn <id>] <type> '<json-object>'")?;
@@ -991,7 +961,7 @@ pub(crate) fn cmd_emit(args: &[String]) -> Res {
         // exported one) rides in `meta.spawn`, the same key the spawn-bound MCP server
         // writes.
         let mut tool_args = serde_json::json!({ "type": typ, "data": data });
-        if let Some(spawn) = spawn.filter(|s| !s.is_empty()) {
+        if let Some(spawn) = spawn {
             let mut meta = serde_json::Map::new();
             meta.insert(
                 conductor::META_SPAWN.to_string(),
@@ -1050,19 +1020,16 @@ mod tests {
     /// A body the graph's facts bound is read without bounding it again: GIVEN a file defining
     /// `alpha` over its first three lines, WHEN its body is read with the end the facts stored and
     /// with none, THEN the stored end bounds the body with no extent located, and with none the
-    /// grammar locates it once (a light-lane build notes its missing grammar instead of a body).
+    /// grammar locates it once.
     #[test]
     fn a_stored_end_bounds_the_body_without_locating_it() {
         let dir = tempfile::tempdir().unwrap();
         let source = "fn alpha() {\n    1\n}\nfn beta() {}\n";
         std::fs::write(dir.path().join("a.rs"), source).unwrap();
         let tree = Ok(dir.path().to_path_buf());
-        // (case, the stored end, the extents located, whether the body prints)
-        let cases = [
-            ("a stored end", Some(3), 0, true),
-            ("no stored end", None, 1, cfg!(feature = "symbols")),
-        ];
-        for (case, stored_end, locates, body) in cases {
+        // (case, the stored end, the extents located)
+        let cases = [("a stored end", Some(3), 0), ("no stored end", None, 1)];
+        for (case, stored_end, locates) in cases {
             EXTENT_LOCATES.with(|n| n.set(0));
             let alpha = Recorded {
                 name: "alpha",
@@ -1081,14 +1048,14 @@ mod tests {
             };
             assert_eq!(
                 (EXTENT_LOCATES.with(Cell::get), printed),
-                (locates, body.then(|| vec![1, 2, 3])),
+                (locates, Some(vec![1, 2, 3])),
                 "{case}"
             );
         }
     }
 
     /// The show surface over a project whose workflow declares extractors (spec 125).
-    #[cfg(all(unix, feature = "symbols"))]
+    #[cfg(unix)]
     mod declared {
         use super::*;
         use crate::test_support::{

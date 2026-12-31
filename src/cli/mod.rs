@@ -75,7 +75,7 @@ pub(crate) use guard::*;
 pub(crate) use hold::*;
 pub(crate) use hygiene::*;
 pub(crate) use listen::cmd_listen;
-pub(crate) use merged::Landings;
+pub(crate) use merged::{on_record, Landings};
 pub(crate) use observe::*;
 use onto::{moved_from, IfMoved};
 pub(crate) use prime::*;
@@ -2272,6 +2272,15 @@ fn handed_stamp() -> Option<Stamp> {
     Stamp::handed(|var| std::env::var(var).ok())
 }
 
+/// The spawn whose session this is: the one `named`, else the one the host exported to its session
+/// ([`SPAWN_ENV`](rigger::driver::SPAWN_ENV)), an empty one naming nobody; `None` at a terminal.
+fn session_spawn(named: Option<&str>) -> Option<String> {
+    let names_one = |spawn: &String| !spawn.is_empty();
+    let exported = || std::env::var(rigger::driver::SPAWN_ENV).ok();
+    let named = named.map(String::from).filter(names_one);
+    named.or_else(|| exported().filter(names_one))
+}
+
 /// The id of the run a session's own record is of: the run `handed` names, else, for a session
 /// handed none, its clone's current run's, empty when that clone has started none. It reads the
 /// run's `RunStarted` alone ([`runscope::read::read_session_run_id`]), never the run's events or the
@@ -2309,12 +2318,62 @@ fn over_the_run_store_at<T>(
     selection: &StoreSelection,
     act: impl FnOnce(&dyn EventStore) -> Result<T, Box<dyn std::error::Error>>,
 ) -> Result<T, Box<dyn std::error::Error>> {
-    let backend = resolve_store(selection, &loc.record())?;
-    let store = Namespaced::new(backend.as_ref(), &loc.identity()?);
+    over_the_backend(resolve_store(selection, &loc.record())?.as_ref(), loc, act)
+}
+
+/// `act` over `backend`, open already, as the run store at `loc` ([`over_the_run_store_at`]).
+fn over_the_backend<T>(
+    backend: &dyn EventStore,
+    loc: &StoreLocation,
+    act: impl FnOnce(&dyn EventStore) -> Result<T, Box<dyn std::error::Error>>,
+) -> Result<T, Box<dyn std::error::Error>> {
+    let store = Namespaced::new(backend, &loc.identity()?);
     act(&match handed_stamp() {
         Some(handed) => store.stamped(Some(handed)),
         None => store.at_a_terminal(clone_stamp(loc)),
     })
+}
+
+/// How a [`KeptStore`] opens a store: [`resolve_store`], but in a test.
+type OpenStore =
+    dyn Fn(&StoreSelection, &str) -> Result<Box<dyn EventStore>, Box<dyn std::error::Error>> + Send;
+
+/// The run store as one loop of a `rigger watch` reads it, look after look: a server's is opened at the
+/// first look, where the look before failed, and where the clone's record is another by now, and is kept
+/// open otherwise. A local file is opened for each look, since a reset may put another in its place.
+struct KeptStore {
+    open: Box<OpenStore>,
+    /// The server's store the last look read, with the selection it was opened by.
+    kept: Option<(StoreSelection, Box<dyn EventStore>)>,
+}
+
+impl Default for KeptStore {
+    fn default() -> Self {
+        Self {
+            open: Box::new(resolve_store),
+            kept: None,
+        }
+    }
+}
+
+impl KeptStore {
+    /// [`over_the_run_store_at`], for one look of the loop.
+    fn over<T>(
+        &mut self,
+        loc: &StoreLocation,
+        selection: &StoreSelection,
+        act: impl FnOnce(&dyn EventStore) -> Result<T, Box<dyn std::error::Error>>,
+    ) -> Result<T, Box<dyn std::error::Error>> {
+        let backend = match self.kept.take().filter(|(of, _)| of == selection) {
+            Some((_, backend)) => backend,
+            None => (self.open)(selection, &loc.record())?,
+        };
+        let read = over_the_backend(backend.as_ref(), loc, act)?;
+        if !selection.is_sqlite() {
+            self.kept = Some((selection.clone(), backend));
+        }
+        Ok(read)
+    }
 }
 
 /// `act`, which records, over this project's run stream in the store [`require_store_dir`] resolves,
@@ -2527,7 +2586,6 @@ impl OpenGraph for ReadGraph<'_> {
 
 /// The code store's view of the head of the project `site` lies in, how `worktree`, the tree of
 /// `site`, differs from it, and why it is behind the head when it is.
-#[cfg(feature = "symbols")]
 fn open_head(site: &Site, worktree: &Path) -> Result<rigger_domain::code_view::Head, String> {
     use rigger_domain::code_view::OpenCodeView;
     project_code_store(site)?.head(worktree)
@@ -2545,29 +2603,6 @@ fn tree_source(
             checkout.clone(),
         )),
         None => Box::new(rigger_store::code::DirTreeSource::new(worktree)),
-    })
-}
-
-/// Light-lane [`open_head`]: no extractor is compiled in, so the head's tree is read, through
-/// [`tree_source`], with no code facts and gives no doc.
-#[cfg(not(feature = "symbols"))]
-fn open_head(site: &Site, worktree: &Path) -> Result<rigger_domain::code_view::Head, String> {
-    // The light lane shares the symbols lane's `Head` shape without a store: a view that holds no
-    // fact, so none is overlaid, compared with the worktree as the symbols lane's is.
-    let source = tree_source(site, worktree)?;
-    let tip = source.head()?;
-    let diff = source.changed_against_worktree(&tip.tree, worktree);
-    let stamp = rigger_domain::code_facts::Stamp {
-        tip,
-        fingerprint: 0,
-        seq: 0,
-    };
-    Ok(rigger_domain::code_view::Head {
-        view: Box::new(rigger_domain::code_view::FactsView::new(stamp, Vec::new())),
-        compared: rigger_domain::code_view::Compared::of(diff.as_ref().map_err(String::as_str)),
-        behind: None,
-        worktree: worktree.to_path_buf(),
-        extract: None,
     })
 }
 
@@ -2743,7 +2778,24 @@ fn reap_then_remove_worktree(
 
 /// The one line the orphan sweep says of an entry it kept: `path`, and `why` it stays.
 fn say_orphan_kept(say: &mut dyn FnMut(&str), path: &std::path::Path, why: &str) {
-    say(&format!("rigger run: orphan sweep: kept {path:?} - {why}"));
+    say(&format!(
+        "rigger run: orphan sweep: {}",
+        kept_line(path, why)
+    ));
+}
+
+/// How the orphan sweep and `rigger validate` name an entry that stays: `path`, and `why`.
+fn kept_line(path: &std::path::Path, why: &str) -> String {
+    format!("kept {path:?} - {why}")
+}
+
+/// Why the `rigger-wt-` tree at `tree` stays though no live unit owns it: git has an item branch
+/// ([`ledger::ITEM_BRANCHES`]) checked out there. `None` where git has another branch or none
+/// there, or cannot say. The orphan sweep and the leftover scan ([`scan_residue`]) both ask here.
+fn item_checked_out(repo: &str, tree: &std::path::Path) -> Option<String> {
+    let item = rigger::worktree::registered_branch_at(repo, &tree.to_string_lossy()).ok()??;
+    item.starts_with(ledger::ITEM_BRANCHES)
+        .then(|| format!("git has the item {item} checked out there"))
 }
 
 /// Run `run_id`'s progress reports out of `project`'s namespace of the progress store
@@ -3182,8 +3234,9 @@ const NO_OWN_RUN_MESSAGE: &str =
 
 /// The operator-facing parallelism-retention line for a run (spec 17 criterion 4c), or `None`
 /// when the metric was NOT measured: [`parallelism_retention`](Metrics::parallelism_retention) is
-/// `None` because no `BlastRadiusComputed` audit was recorded, which is the shipped non-symbols
-/// default. Both operator surfaces then omit the line, so default output is byte-for-byte unchanged.
+/// `None` because no `BlastRadiusComputed` audit was recorded, which is so with
+/// `grep` or `nop`. Both operator surfaces then omit the line, so default output is byte-for-byte
+/// unchanged.
 ///
 /// When the recorded radii say no stage asked for a `by-blast-radius` partition, it says the
 /// partition was not declared instead of a share, since no radius held a unit apart.
@@ -3245,7 +3298,7 @@ fn format_stats(m: &Metrics) -> Vec<String> {
         m.review_approve, m.review_reject,
     ));
     // The runtime parallelism-retention row (spec 17 criterion 4c): shown only when structural
-    // grounding measured it (`Some`); omitted on the shipped non-symbols default so that output
+    // grounding measured it (`Some`); omitted with `grep` or `nop` so that output
     // is unchanged. The line is `parallelism_retention_line`'s, shared with the end-of-run
     // stderr notice.
     if let Some(body) = parallelism_retention_line(m) {
@@ -4043,20 +4096,27 @@ struct WatchArgs {
     once: bool,
     /// `--interval <s>`: the streaming poll period, in seconds.
     interval_secs: u64,
+    /// `--notices`: print a notice of each message in place of its words.
+    notices: bool,
 }
 
-/// Parse `rigger watch`'s two flags, extracted from [`cmd_watch`] so the loop and every
+/// Parse `rigger watch`'s flags, extracted from [`cmd_watch`] so the loop and every
 /// arm is directly testable with plain string-slice inputs - no store, no cwd, no clock.
-/// `--once` is a bare flag; `--interval <s>` takes the next argument, parsed as an
+/// `--once` and `--notices` are bare flags; `--interval <s>` takes the next argument, parsed as an
 /// integer number of seconds; an unrecognized argument refuses naming the usage.
 fn parse_watch_args(args: &[String]) -> Result<WatchArgs, Box<dyn std::error::Error>> {
     let mut once = false;
+    let mut notices = false;
     let mut interval_secs = watch::DEFAULT_INTERVAL_SECS;
     let mut i = 0;
     while i < args.len() {
         match args[i].as_str() {
             "--once" => {
                 once = true;
+                i += 1;
+            }
+            "--notices" => {
+                notices = true;
                 i += 1;
             }
             "--interval" => {
@@ -4069,7 +4129,7 @@ fn parse_watch_args(args: &[String]) -> Result<WatchArgs, Box<dyn std::error::Er
             other => {
                 return Err(format!(
                     "watch: unknown argument {other:?} (usage: rigger watch [--interval <s>] \
-                     [--once])"
+                     [--once] [--notices])"
                 )
                 .into())
             }
@@ -4078,6 +4138,7 @@ fn parse_watch_args(args: &[String]) -> Result<WatchArgs, Box<dyn std::error::Er
     Ok(WatchArgs {
         once,
         interval_secs,
+        notices,
     })
 }
 
@@ -4101,12 +4162,14 @@ fn parse_watch_args(args: &[String]) -> Result<WatchArgs, Box<dyn std::error::Er
 /// test that seeds a [`StoreLocation`] pointing at a tempdir - never depends on the
 /// process's actual cwd. `ci` reads the run tip's CI ([`run_tip_ci`]) and is injected the same
 /// way, so a test never reaches the network; [`watch_poll_over`] says what it is handed and when.
+/// `store` is what the watch reads through, poll after poll.
 fn watch_poll(
+    store: &mut KeptStore,
     loc: &StoreLocation,
     selection: &StoreSelection,
     ci: impl FnOnce(&[Event]) -> watch::CiProbe,
 ) -> Result<Vec<watch::Anomaly>, Box<dyn std::error::Error>> {
-    over_the_run_store_at(loc, selection, |run_store| {
+    store.over(loc, selection, |run_store| {
         watch_poll_over(loc, run_store, ci)
     })
 }
@@ -4479,12 +4542,16 @@ fn spec_lint_warning_lines(spec_path: &str, text: &str) -> Vec<String> {
 
 /// The leftover artifacts a `rigger validate` residue scan found under the scratch root
 /// (plus dead `rigger/u/*` branches and the refs rigger holds aside), each with a size where
-/// one is meaningful. Held as data so the scan is unit-testable apart from its stderr rendering
+/// one is meaningful, and apart from them the item trees that stay. Held as data so the scan is unit-testable apart from its stderr rendering
 /// ([`format_residue`]).
 #[derive(Debug, Default, PartialEq, Eq)]
 struct ResidueReport {
-    /// Scratch-root worktrees (`rigger-wt-*`) whose unit is not live: (dir name, bytes).
+    /// Scratch-root worktrees (`rigger-wt-*`) whose unit is not live, but for those in
+    /// `item_trees`: (dir name, bytes).
     worktrees: Vec<(String, u64)>,
+    /// Scratch-root worktrees (`rigger-wt-*`) whose unit is not live that stay, git having an item
+    /// branch checked out there: (path, why). They are not residue.
+    item_trees: Vec<(PathBuf, String)>,
     /// Orphaned build caches directly under the scratch root: (dir name, bytes).
     caches: Vec<(String, u64)>,
     /// Shadow `events.db` stores anywhere under the scratch root: (relative path, bytes).
@@ -4497,6 +4564,7 @@ struct ResidueReport {
 }
 
 impl ResidueReport {
+    /// Whether there is no residue; a kept item tree is none.
     fn is_empty(&self) -> bool {
         self.worktrees.is_empty()
             && self.caches.is_empty()
@@ -4640,12 +4708,12 @@ fn live_slugs(
 /// caches, store fence and gate scratch root), are kept and named on stderr by the one rule
 /// [`rigger::worktree::sweep_terminal`] keeps them by ([`rigger::worktree::kept_by_git`]): nothing
 /// in or beside the tree is reaped or removed. A `rigger-wt-` tree no live unit owns that git has
-/// on an item branch ([`ledger::ITEM_BRANCHES`]) is kept too, by a check of its own read before
-/// that rule: it is named as `git has the item <branch> checked out there` and nothing in it is
-/// reaped or removed, while the scratch beside it is reclaimed as a dead unit's is; a read of the
-/// branch that failed goes on as for any unit tree. That keep is this sweep's alone: `rigger
-/// validate`'s residue report ([`scan_residue`]) does not read it, so it still lists such a tree
-/// as a worktree with no live unit.
+/// on an item branch is kept too, by a check read before that rule ([`item_checked_out`]): it is
+/// named as `git has the item <branch> checked out there` and nothing in it is reaped or removed,
+/// while the scratch beside it is reclaimed as a dead unit's is; a read of the branch that failed
+/// goes on as for any unit tree. `rigger validate`'s residue report ([`scan_residue`]) asks the
+/// same, so it names such a tree as this sweep does and does not list it as a worktree with no
+/// live unit.
 ///
 /// `declared_units` (spec 89, criterion 1, round 2 fix) is the union of the `rigger/u/<slug>`
 /// stages the main checkout's workflow and the item's declare - config, never the event log, the
@@ -4727,17 +4795,9 @@ fn reclaim_orphan_scratch(
             if !worktree_belongs_to_live(&name, &live, &run_units.dead_slugs) && !dirty {
                 // A tree git has on an item branch is no unit's: nothing in it is reaped or
                 // removed.
-                if let Ok(Some(item)) =
-                    rigger::worktree::registered_branch_at(repo, &path.to_string_lossy())
-                {
-                    if item.starts_with(ledger::ITEM_BRANCHES) {
-                        say_orphan_kept(
-                            say,
-                            &path,
-                            &format!("git has the item {item} checked out there"),
-                        );
-                        continue;
-                    }
+                if let Some(why) = item_checked_out(repo, &path) {
+                    say_orphan_kept(say, &path, &why);
+                    continue;
                 }
                 let kept = match rigger::worktree::kept_by_git(repo, &path.to_string_lossy()) {
                     None => reap_then_remove_worktree(repo, &path, root_path).err(),
@@ -4789,7 +4849,8 @@ fn reclaim_orphan_scratch(
 /// THE ARMS (spec 166): what the run-start orphan sweep does with the unit branch `branch`, at
 /// the `tip` the sweep read, which no tree git lists has checked out: the line to say of it, or
 /// `None` when it says nothing. `own` are the records of the run this clone drives, the current run
-/// below, and `lifecycle` and `history` those of every run of this clone alone: a unit branch stands
+/// below, and `lifecycle` and `history` those of every run of this clone alone, `history` with every
+/// landing on record beside them ([`judges_items_of`]): a unit branch stands
 /// in one clone, so another clone's unit of the same name, or its run of the same spec, says nothing
 /// of it (spec 215). `lifecycle` is those runs' lifecycle events
 /// ([`runscope::read::ADOPTION_TYPES`]) or the error reading them gave. A branch a stage of the
@@ -4808,9 +4869,10 @@ fn reclaim_orphan_scratch(
 /// 4. Any other item is judged over `history`, those runs' events but perception with the
 ///    episodes `rigger reset --runs` moved beside the log merged back, which the sweep reads only
 ///    when a branch first reaches this arm; an error reading it keeps the branch. An item that
-///    exists must read landed ([`item_landed`]: its last run done, on the base that run recorded)
-///    and a gone item's last run done ([`item_run_done`], which reads no base) for the branch to
-///    be deleted as holding an attempt that run did not take; that line names its tip, from which
+///    exists must read landed ([`item_landed`]: its last run done, and its work on the base that
+///    run recorded or that run's landing recorded by hand) and a gone item's last run done
+///    ([`item_run_done`], which reads no base) for the branch to be deleted as holding an attempt
+///    that run did not take; that line names its tip, from which
 ///    `git branch` restores it until git prunes the commit. Every other answer keeps it, the line
 ///    naming the answer and the `git branch -D` that deletes it.
 ///
@@ -4905,10 +4967,7 @@ fn reap_dead_run_branch(
         if exists {
             (
                 "abandoned",
-                format!(
-                    ": its item {item} lacks its tip and its last run reads done on its \
-                     base{restore}"
-                ),
+                format!(": its item {item} lacks its tip and its last run reads landed{restore}"),
             )
         } else {
             (
@@ -4966,11 +5025,15 @@ fn item_run_done(item: &str, events: &[Event]) -> Result<(), String> {
 /// is handed: this clone's runs' part of the log's run stream, since an item is a branch of this
 /// clone alone, from `rigger reset --runs`' reap, which deletes the item on this answer, and with the
 /// episodes moved beside the log merged back from the run-start orphan sweep
-/// ([`reap_dead_run_branch`]). The answer is the item's
-/// tip, or why it is kept. Its last run's records ([`item_last_run`]) must name a base
+/// ([`reap_dead_run_branch`]). Both hand it every landing on record too ([`judges_items_of`]). The
+/// answer is the item's tip, or why it is kept. Its last run's records ([`item_last_run`]) must name a base
 /// ([`runscope::current_run_base`]) naming no item ([`ledger::names_an_item`]) that resolves in
-/// `desk`, and fold to a done run ([`run_done`]); and the item's tip must be on that base
-/// ([`rigger::worktree::on_the_base`]). Every answer git gives in place of one is kept in git's
+/// `desk`, and fold to a done run ([`run_done`]). Then a landing of that run a person recorded by
+/// hand ([`runscope::landing::recorded`]) speaks for the whole item as it stood when it was recorded
+/// (spec 311), so the item is landed where it gained no commit since
+/// ([`rigger::worktree::gained_since`]). Of any other item git is asked: its tip must be on that base
+/// ([`rigger::worktree::on_the_base`]). A landing rigger found speaks for what the run's pieces
+/// landed alone, so it leaves git to answer. Every answer git gives in place of one is kept in git's
 /// words.
 fn item_landed(desk: &str, item: &str, events: &[Event]) -> Result<String, String> {
     let (run, records) = item_last_run(item, events)?;
@@ -4985,21 +5048,41 @@ fn item_landed(desk: &str, item: &str, events: &[Event]) -> Result<String, Strin
         .map_err(|e| e.to_string())?
         .ok_or_else(|| format!("the base {base} run {run} recorded does not resolve"))?;
     run_done(&run, &records)?;
-    let tip = rigger::worktree::branch_tip(desk, item).map_err(|e| e.to_string())?;
-    match rigger::worktree::on_the_base(desk, &tip, &base_commit) {
-        Ok(true) => Ok(tip),
-        Ok(false) => Err(format!("not on {base}")),
-        Err(e) => Err(e.to_string()),
+    let words = |e: rigger::worktree::Error| e.to_string();
+    let tip = rigger::worktree::branch_tip(desk, item).map_err(words)?;
+    let by_hand = runscope::landing::recorded(events, &run).filter(|found| found.by.is_some());
+    if let Some(found) = &by_hand {
+        if !rigger::worktree::gained_since(desk, item, &tip, found.at).map_err(words)? {
+            return Ok(tip);
+        }
     }
+    if rigger::worktree::on_the_base(desk, &tip, &base_commit).map_err(words)? {
+        return Ok(tip);
+    }
+    Err(match by_hand {
+        Some(_) => {
+            format!("it holds commits made after the landing of run {run} was recorded")
+        }
+        None => format!("not on {base}"),
+    })
+}
+
+/// Whether `event` is among the records the items of the clone `clone` names are judged over
+/// ([`item_landed`]): that clone's own ([`runscope::stamp::is_from`]), since an item is a branch of
+/// one clone (spec 215), and every landing, since a person may record one from any clone.
+fn judges_items_of(clone: &Stamp, event: &Event) -> bool {
+    runscope::stamp::is_from(event, clone.clone_id()) || runscope::landing::is_a_landing(event)
 }
 
 /// Scan `scratch_root` (a filesystem read, no mutation) plus the given local `rigger/u/*`
 /// branches for residue no live unit owns. `live_slugs` are the `<slug>` of live units and
 /// `live_branches` their full branch names; `dead_slugs` are the `<slug>` of terminal units
 /// (used only to disambiguate a `<live-slug>-<8hex>`-shaped worktree, see
-/// `worktree_belongs_to_live`). Pure over its inputs, so it is testable against a temp
-/// scratch dir with synthetic worktrees, caches, and shadow stores.
+/// `worktree_belongs_to_live`). `repo` is asked only which of those worktrees git has on an item
+/// branch ([`item_checked_out`]); a tree it cannot answer for is residue, so the scan is testable
+/// against a temp scratch dir with synthetic worktrees, caches, and shadow stores.
 fn scan_residue(
+    repo: &str,
     scratch_root: &Path,
     live_slugs: &std::collections::HashSet<String>,
     dead_slugs: &std::collections::HashSet<String>,
@@ -5016,7 +5099,11 @@ fn scan_residue(
             let name = entry.file_name().to_string_lossy().into_owned();
             if name.starts_with("rigger-wt-") {
                 if !worktree_belongs_to_live(&name, live_slugs, dead_slugs) {
-                    report.worktrees.push((name, dir_size_bytes(&entry.path())));
+                    let path = entry.path();
+                    match item_checked_out(repo, &path) {
+                        Some(why) => report.item_trees.push((path, why)),
+                        None => report.worktrees.push((name, dir_size_bytes(&path))),
+                    }
                 }
             } else if name == "target" || name == "cargo-target" {
                 // A build cache directly under the scratch root - a shared/leftover target
@@ -5058,6 +5145,7 @@ fn scan_residue(
         }
     }
     report.worktrees.sort();
+    report.item_trees.sort();
     report.caches.sort();
     report.shadow_stores.sort();
     report.branches.sort();
@@ -5300,12 +5388,18 @@ fn human_size(bytes: u64) -> String {
     }
 }
 
-/// Render a [`ResidueReport`] as `rigger validate` stderr advisory lines - empty when
-/// there is no residue (validate stays silent), otherwise a single `warning:`-prefixed
-/// block with one indented, sized line per leftover so an operator sees what to reclaim.
+/// Render a [`ResidueReport`] as `rigger validate` stderr advisory lines: one line per item tree
+/// that stays ([`kept_line`]), then, when there is residue, a single `warning:`-prefixed block
+/// with one indented, sized line per leftover so an operator sees what to reclaim. Empty when
+/// there is neither (validate stays silent).
 fn format_residue(report: &ResidueReport) -> Vec<String> {
+    let mut lines: Vec<String> = report
+        .item_trees
+        .iter()
+        .map(|(path, why)| kept_line(path, why))
+        .collect();
     if report.is_empty() {
-        return Vec::new();
+        return lines;
     }
     let mut msg = String::from(
         "warning: residue found under the scratch root (surfaced only - validate never \
@@ -5336,7 +5430,8 @@ fn format_residue(report: &ResidueReport) -> Vec<String> {
         let short = &tip[..tip.len().min(12)];
         msg.push_str(&format!("\n  ref held aside: {name} at {short}"));
     }
-    vec![msg]
+    lines.push(msg);
+    lines
 }
 
 // ---- spec 77 criterion 6: FOOTPRINT ACCOUNTING ------------------------------------
@@ -5383,9 +5478,8 @@ const FOOTPRINT_DEAD_SHARE_THRESHOLD_PCT: u64 = 50;
 /// starts ([`rigger::worktree::sweep_terminal`] and [`reclaim_orphan_scratch`]), which deregister
 /// each from git as they remove it - so a dead entry an operator sees here is transient, not a
 /// leak requiring manual action - naming both the automatic path and the manual fallback for an
-/// operator with no run to start. The one entry it is not true of is a `rigger-wt-` tree git has
-/// on an item branch: the orphan sweep keeps it, so its entry stays while git has the item checked
-/// out there.
+/// operator with no run to start. A `rigger-wt-` tree git has on an item branch, which the orphan
+/// sweep keeps, is never counted dead ([`scan_residue`]), so this hint does not speak of it.
 const FOOTPRINT_RECLAIM_HINT_UNIT_SCOPED: &str =
     "reclaimed automatically by the next `rigger run`, or remove the listed dirs directly";
 
@@ -5462,20 +5556,24 @@ fn scratch_totals(scratch_root: &Path) -> (u64, u64, u64) {
 /// scanner"): the DEAD half of worktrees/per-unit-caches comes DIRECTLY from calling
 /// [`scan_residue`] - the same authority [`residue_advisories`] reads - and summing its
 /// already-classified entries, never a second, independently-derived liveness decision.
-/// [`scan_residue`]'s own report only ever holds DEAD entries (by construction: a live
-/// one is never pushed), so every byte it returns for a category counts fully toward that
+/// [`scan_residue`]'s worktrees and caches only ever hold DEAD entries (by construction: a
+/// live one is never pushed), so every byte it returns for a category counts fully toward that
 /// category's dead share. The TOTAL half ([`scratch_totals`]) makes no liveness decision at
-/// all. The bare shared cache has no owning unit to be live or dead FOR, so its whole size
-/// counts as dead: a pure cache is always fully reclaimable (spec 77 Design, criterion 5).
+/// all, so a tree `repo` has on an item branch counts in the worktrees total and, being no
+/// residue, never in its dead share. The bare shared cache has no owning unit to be live or
+/// dead FOR, so its whole size counts as dead: a pure cache is always fully reclaimable (spec
+/// 77 Design, criterion 5).
 ///
 /// Returns `(worktrees, per_unit_caches, shared_build_cache)` in that order.
 fn scratch_footprint(
+    repo: &str,
     scratch_root: &Path,
     live_slugs: &std::collections::HashSet<String>,
     dead_slugs: &std::collections::HashSet<String>,
 ) -> (FootprintCategory, FootprintCategory, FootprintCategory) {
     let (wt_total, cache_total, build_cache_total) = scratch_totals(scratch_root);
     let residue = scan_residue(
+        repo,
         scratch_root,
         live_slugs,
         dead_slugs,
@@ -5708,8 +5806,8 @@ fn classify_agent_scratch(
 /// moves ended runs' episodes to, with its `-wal` and `-shm` (spec 143); the operator deletes
 /// it, so it has no dead bytes and no reclaim hint.
 ///
-/// Pure over its filesystem reads (every call is a plain `read_dir`/`metadata` walk with
-/// no side effect), so a fixture tree with seeded files/dirs drives this directly in a
+/// Read-only (`read_dir`/`metadata` walks, and git asked which dead trees are on item branches),
+/// so a fixture tree with seeded files/dirs drives this directly in a
 /// unit test - matching spec 77 criterion 6's own Done-when text ("on a fixture tree with
 /// seeded category sizes").
 fn footprint_report(
@@ -5726,7 +5824,7 @@ fn footprint_report(
     let (store_bytes, backup_bytes, episode_bytes) =
         store_and_backup_bytes(&rigger_dir, Path::new(&record));
     let (worktrees, unit_caches, build_cache) =
-        scratch_footprint(scratch_root, live_slugs, dead_slugs);
+        scratch_footprint(&loc.repo_root(), scratch_root, live_slugs, dead_slugs);
     // Registered scratch roots (spec 34 `agent-scratch`): a spawn-keyed category, so its
     // dead share is decided by SPAWN liveness (`live_spawn_leaf_names`, `current_run_units`), not
     // the
@@ -6664,6 +6762,7 @@ fn docs_context() -> rigger::docs::DocsContext {
         // command) denies with - never a hand-copy that could drift from what the hook
         // actually enforces.
         grep_guard_message: GREP_GUARD_MESSAGE.to_string(),
+        push_start_command: rigger::claude_push::start_command(),
         // Spec 121, criterion 13: no shared project constraints, so the committed
         // `planning-a-spec` names none; a project's own list arrives through its
         // [`DocsOverlay`] at install.
@@ -6736,9 +6835,7 @@ fn spec_lint_next_step(spec_path: &str) -> String {
 /// name `symbols` resolve to it. `grep` and `nop` resolve via `grounder::grounder_for` and
 /// are reachable ONLY when named explicitly.
 ///
-/// When the binary is built WITHOUT the `symbols` feature, resolving to symbols is a LOUD
-/// error (a clear message + non-zero exit) via `grounder_for`, never a silent degrade to
-/// grep. Grep runs ONLY when the user writes `grounder: grep`.
+/// Grep runs ONLY when the user writes `grounder: grep`.
 ///
 /// This is c2's mechanical default-resolution after turbovec's retirement; c1 is the
 /// authority that PROVES the accepted-name contract (the exact `symbols`/`grep`/`nop` set
@@ -6747,22 +6844,16 @@ fn select_grounder(
     heads: SiteOpens<Site>,
     name: &str,
 ) -> Result<Box<dyn Grounder>, Box<dyn std::error::Error>> {
-    // `symbols` (and the UNSET / empty default) resolve to the real structural grounder when the
-    // feature is built (it reads the code store's view of the head, opened on every read through
-    // `heads`); a build WITHOUT the feature falls through to `grounder_for`, whose `symbols` arm is
-    // the loud no-silent-degrade error.
+    // `symbols` (and the UNSET / empty default) resolve to the real structural grounder, which
+    // reads the code store's view of the head, opened on every read through `heads`.
     // Every grounder reads the worktree of the site `heads` opens through, named as every other
     // read names it.
     let worktree = heads.site().tree()?;
     let worktree = worktree.to_string_lossy();
-    #[cfg(feature = "symbols")]
-    {
-        let n = name.trim();
-        if n.is_empty() || n.eq_ignore_ascii_case("symbols") {
-            return Ok(Box::new(
-                rigger::grounder::symbols::grounder::Symbols::over(&worktree, Box::new(heads)),
-            ));
-        }
+    if rigger::grounder::is_default_grounder(name) {
+        return Ok(Box::new(
+            rigger::grounder::symbols::grounder::Symbols::over(&worktree, Box::new(heads)),
+        ));
     }
     Ok(rigger::grounder::grounder_for(name, &worktree)?)
 }
@@ -6805,6 +6896,70 @@ mod tests {
     use crate::test_support::CwdGuard;
     use crate::test_support::RecordsRead;
     use rigger::spawn::SpawnEvent;
+
+    /// A store kept by a watch's loop over stand-ins that each answer `calls` calls and fail every later
+    /// one, with what it opened so far.
+    fn kept_over_stand_ins(calls: usize) -> (KeptStore, std::sync::Arc<std::sync::Mutex<usize>>) {
+        let opened = std::sync::Arc::new(std::sync::Mutex::new(0));
+        let count = opened.clone();
+        let kept = KeptStore {
+            open: Box::new(move |_, _| {
+                *count.lock().unwrap() += 1;
+                let store = Store::open(":memory:")?;
+                let store = crate::test_support::ReadCountingStore::owning(store);
+                Ok(Box::new(store.capped(calls)))
+            }),
+            kept: None,
+        };
+        (kept, opened)
+    }
+
+    /// THE BELL KEEPS ONE CONNECTION: its looks at a server's record open it once, the look after one that
+    /// failed opens it once more, and one at another record opens that; a local file is opened for each.
+    #[test]
+    fn the_bell_opens_a_servers_record_once_and_again_only_after_a_failed_look() {
+        let dir = tempfile::tempdir().unwrap();
+        let loc = StoreLocation::at(dir.path().join(RIGGER_DIR));
+        let server = |host: &str| StoreSelection::Server(format!("kurrentdb://{host}:2113"));
+        let (kept, opened) = kept_over_stand_ins(3);
+        let mut bell = Bell::default();
+        bell.store = kept;
+        // (the record looked at, whether the look succeeds, what is opened by then)
+        for (look, (record, succeeds, opens)) in [
+            (server("a"), true, 1),
+            (server("a"), true, 1),
+            (server("a"), true, 1),
+            (server("a"), false, 1),
+            (server("a"), true, 2),
+            (server("a"), true, 2),
+            (server("b"), true, 3),
+            (server("b"), true, 3),
+            (StoreSelection::Sqlite, true, 4),
+            (StoreSelection::Sqlite, true, 5),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let looked = bell.look_at(&loc, &record).map_err(|e| e.to_string());
+            assert_eq!(looked.is_ok(), succeeds, "look {look}: {looked:?}");
+            assert_eq!(*opened.lock().unwrap(), opens, "look {look}");
+        }
+    }
+
+    /// A watch's polls of a server's record, each with its look for landings, open it once.
+    #[test]
+    fn a_watchs_polls_open_a_servers_record_once() {
+        let dir = tempfile::tempdir().unwrap();
+        let loc = StoreLocation::at(dir.path().join(RIGGER_DIR));
+        let server = StoreSelection::Server("kurrentdb://a:2113".to_string());
+        let (mut kept, opened) = kept_over_stand_ins(usize::MAX);
+        for _ in 0..3 {
+            watch_poll(&mut kept, &loc, &server, |_| watch::CiProbe::NoRunTip).unwrap();
+            let landings = Landings::default();
+            landings.record_found(&mut kept, &loc, &server).unwrap();
+        }
+        assert_eq!(*opened.lock().unwrap(), 1);
+    }
 
     /// A reader's graph composed over a head it is handed reads that head and opens no other: the
     /// worktree it compares with holds no code, so a graph from a second open holds none.
@@ -6858,7 +7013,6 @@ mod tests {
                 Box::new(move || read.head().unwrap().view.stamp().tip.commit.clone()),
             ));
         }
-        #[cfg(feature = "symbols")]
         for (moment, held, dir) in &moments {
             readers.push(("a grounder's heads", moment, dir.path(), {
                 use rigger_domain::code_view::OpenCodeView;
@@ -7843,6 +7997,7 @@ mod tests {
         // Spec 92, criterion 4: the discipline docs' lookup-hook message is read from the
         // SAME const `rigger grep-guard` decides against, not a hand copy.
         assert_eq!(ctx.grep_guard_message, GREP_GUARD_MESSAGE);
+        assert_eq!(ctx.push_start_command, rigger::claude_push::start_command());
         // The message names the graph call that answers the search before the guard's rule and
         // its escape hatch, word for word.
         assert_eq!(
@@ -9178,6 +9333,7 @@ mod tests {
         ];
 
         let report = scan_residue(
+            scratch.to_str().unwrap(),
             scratch,
             &live_slugs,
             &slugs([]),
@@ -9219,6 +9375,7 @@ mod tests {
             &[0u8; 10],
         );
         let report = scan_residue(
+            scratch.to_str().unwrap(),
             scratch,
             &slugs(["unit-6"]),
             &slugs([]),
@@ -9235,6 +9392,7 @@ mod tests {
     #[test]
     fn format_residue_renders_a_sized_warning_block() {
         let report = ResidueReport {
+            item_trees: Vec::new(),
             worktrees: vec![("rigger-wt-unit-99-ghost-12345678".to_string(), 4096)],
             caches: vec![("cargo-target".to_string(), 5_905_580_032)],
             shadow_stores: vec![("probe/.rigger/events.db".to_string(), 6)],
@@ -9368,7 +9526,8 @@ mod tests {
 
         let live = slugs(["unit-live"]);
         let dead = slugs(["unit-dead"]);
-        let (worktrees, unit_caches, build_cache) = scratch_footprint(scratch, &live, &dead);
+        let (worktrees, unit_caches, build_cache) =
+            scratch_footprint(scratch.to_str().unwrap(), scratch, &live, &dead);
 
         assert_eq!(worktrees.total_bytes, 10 + 40, "live + dead worktree bytes");
         assert_eq!(worktrees.dead_bytes, 40, "only the dead unit's worktree");
@@ -10215,6 +10374,7 @@ mod tests {
             };
 
             let report = scan_residue(
+                repo,
                 root,
                 &live_slugs(&run_units.live_branches),
                 &run_units.dead_slugs,
@@ -13218,8 +13378,8 @@ mod tests {
     /// spec 17 criterion 4c: the runtime parallelism-retention metric must REACH an operator on
     /// the production `rigger stats` render (previously it was computed by `metrics::project` but
     /// no path surfaced it). A MEASURED retention shows a row with the co-schedulable share and
-    /// no threshold or WARN at any value; and an UNMEASURED retention (`None` - the
-    /// shipped non-symbols default records no `BlastRadiusComputed` audit) OMITS the row entirely,
+    /// no threshold or WARN at any value; and an UNMEASURED retention (`None` - a
+    /// `grep` or `nop` run records no `BlastRadiusComputed` audit) OMITS the row entirely,
     /// so the default `rigger stats` output is byte-for-byte unchanged.
     #[test]
     fn format_stats_surfaces_parallelism_retention_with_no_threshold() {
@@ -13247,7 +13407,7 @@ mod tests {
         );
         assert!(!out.contains("WARN"), "no retention warns:\n{out}");
 
-        // Unmeasured (the shipped non-symbols default): no retention row at all.
+        // Unmeasured (a `grep` or `nop` run): no retention row at all.
         let unmeasured = Metrics {
             parallelism_retention: None,
             ..Default::default()
@@ -13255,8 +13415,7 @@ mod tests {
         let out = format_stats(&unmeasured).join("\n");
         assert!(
             !out.contains("parallelism"),
-            "an unmeasured retention (default lane) must omit the row, keeping default stats \
-             output unchanged:\n{out}"
+            "an unmeasured retention (a `grep` or `nop` run) must omit the row:\n{out}"
         );
     }
 
@@ -13657,7 +13816,8 @@ mod tests {
     }
 
     /// THE JUDGE (spec 163): an item's judged tip is answered only for a done run whose recorded
-    /// base resolves, names no item and holds the item's work; every other arm answers why the
+    /// base resolves and names no item, where that base holds the item's work or the run's landing
+    /// was recorded by hand and the item gained no commit since; every other arm answers why the
     /// item is kept, in git's words where git refused.
     #[test]
     fn item_landed_answers_the_tip_only_for_a_done_run_on_its_base() {
@@ -13737,6 +13897,32 @@ mod tests {
             .map(|event| crate::test_support::of_run(event, "r1", "/work/r1"));
         let mut landed_among_anothers: Vec<Event> = landed.collect();
         landed_among_anothers.insert(2, theirs[0].clone());
+        // The run of the item `spec` names, then its landing recorded this many seconds from now,
+        // by hand or by rigger. Every commit and move of the fixture's is made about now.
+        let hour = std::time::Duration::from_secs(3600);
+        let now = std::time::SystemTime::now();
+        let (before, after) = (now - hour, now + hour);
+        let by_hand = |at| Event {
+            recorded_at: at,
+            ..crate::test_support::landed_by_hand("r1", "main")
+        };
+        let by_rigger = |at| {
+            let landed = runscope::landing::Landed {
+                run: "r1".to_string(),
+                base: "main".to_string(),
+                commit: main.clone(),
+            };
+            Event {
+                recorded_at: at,
+                ..runscope::landing::entry(&run("specs/off.md", "main")[0], &landed)
+            }
+        };
+        let with = |mut events: Vec<Event>, landings: Vec<Event>| {
+            events.extend(landings);
+            events
+        };
+        let off = || run("specs/off.md", "main");
+        let later_commits = || Err(crate::test_support::HOLDS_LATER_COMMITS.to_string());
         // (row, desk, item, events, the answer)
         type Row<'a> = (
             &'a str,
@@ -13885,6 +14071,96 @@ mod tests {
                 "rigger/item/-no-spec",
                 run("", "main"),
                 Ok(main.clone()),
+            ),
+            (
+                "an item off its base, its landing recorded by hand since",
+                desk,
+                "rigger/item/off",
+                with(off(), vec![by_hand(after)]),
+                Ok(tip("rigger/item/off")),
+            ),
+            (
+                "an item git cannot judge, its landing recorded by hand since",
+                desk,
+                "rigger/item/orphan",
+                with(run("specs/orphan.md", "main"), vec![by_hand(after)]),
+                Ok(tip("rigger/item/orphan")),
+            ),
+            (
+                "an item off its base that gained commits once its landing was recorded by hand",
+                desk,
+                "rigger/item/off",
+                with(off(), vec![by_hand(before)]),
+                later_commits(),
+            ),
+            (
+                "an item on its base that gained commits once its landing was recorded by hand",
+                desk,
+                "rigger/item/landed",
+                with(run("specs/landed.md", "main"), vec![by_hand(before)]),
+                Ok(main.clone()),
+            ),
+            (
+                "an item off its base whose landing rigger found",
+                desk,
+                "rigger/item/off",
+                with(off(), vec![by_rigger(after)]),
+                Err("not on main".into()),
+            ),
+            (
+                "a landing recorded by hand after rigger found it, the first being the run's",
+                desk,
+                "rigger/item/off",
+                with(off(), vec![by_rigger(after), by_hand(after)]),
+                Err("not on main".into()),
+            ),
+            (
+                "an item off its base, the landing of an earlier run of it recorded by hand",
+                desk,
+                "rigger/item/off",
+                with(
+                    with(off(), vec![by_hand(after)]),
+                    crate::test_support::item_run("r2", "specs/off.md", "main", true),
+                ),
+                Err("not on main".into()),
+            ),
+            (
+                "a landing recorded by hand of a run that is not done",
+                desk,
+                "rigger/item/off",
+                with(
+                    crate::test_support::item_run("r1", "specs/off.md", "main", false),
+                    vec![by_hand(after)],
+                ),
+                Err("run r1 is not done".into()),
+            ),
+            (
+                "a landing recorded by hand of a run recording no base",
+                desk,
+                "rigger/item/off",
+                with(run("specs/off.md", ""), vec![by_hand(after)]),
+                Err("run r1 recorded no base".into()),
+            ),
+            (
+                "a landing recorded by hand of a run whose base names an item",
+                desk,
+                "rigger/item/off",
+                with(
+                    run("specs/off.md", "rigger/item/landed"),
+                    vec![by_hand(after)],
+                ),
+                Err(
+                    "run r1 recorded the item rigger/item/landed as its base, and a base naming \
+                     an item lands nothing"
+                        .into(),
+                ),
+            ),
+            (
+                "a landing recorded by hand of a run whose base does not resolve",
+                desk,
+                "rigger/item/off",
+                with(run("specs/off.md", "gone"), vec![by_hand(after)]),
+                Err("the base gone run r1 recorded does not resolve".into()),
             ),
         ];
         for (row, at, item, events, expected) in rows {
@@ -14503,8 +14779,13 @@ mod tests {
                 .unwrap()
                 .set_modified(std::time::SystemTime::now() - marker_age)
                 .unwrap();
-            let anomalies =
-                watch_poll(&loc, &StoreSelection::Sqlite, |_| watch::CiProbe::NoRunTip).unwrap();
+            let anomalies = watch_poll(
+                &mut KeptStore::default(),
+                &loc,
+                &StoreSelection::Sqlite,
+                |_| watch::CiProbe::NoRunTip,
+            )
+            .unwrap();
             let signals: Vec<watch::Signal> = anomalies.iter().map(|a| a.signal).collect();
             assert_eq!(signals, expected, "at {marker_age:?}: {anomalies:?}");
         }
@@ -14985,8 +15266,13 @@ mod tests {
                 )
                 .unwrap();
         }
-        let anomalies =
-            watch_poll(&loc, &StoreSelection::Sqlite, |_| watch::CiProbe::NoRunTip).unwrap();
+        let anomalies = watch_poll(
+            &mut KeptStore::default(),
+            &loc,
+            &StoreSelection::Sqlite,
+            |_| watch::CiProbe::NoRunTip,
+        )
+        .unwrap();
         assert!(
             anomalies.is_empty(),
             "a clean store must report no anomalies: {anomalies:?}"
@@ -14997,6 +15283,7 @@ mod tests {
     fn parse_watch_args_defaults_to_streaming_with_the_default_interval() {
         let a = parse_watch_args(&[]).unwrap();
         assert!(!a.once);
+        assert!(!a.notices);
         assert_eq!(a.interval_secs, watch::DEFAULT_INTERVAL_SECS);
     }
 
@@ -15026,6 +15313,12 @@ mod tests {
         ])
         .unwrap();
         assert!(a.once, "--once then --interval must still set once");
+        assert_eq!(a.interval_secs, 7);
+        assert!(!a.notices);
+
+        let args = ["--notices", "--once", "--interval", "7"].map(String::from);
+        let a = parse_watch_args(&args).unwrap();
+        assert!(a.notices && a.once, "--notices takes no value");
         assert_eq!(a.interval_secs, 7);
     }
 
@@ -15144,8 +15437,13 @@ mod tests {
             .unwrap();
         }
 
-        let anomalies =
-            watch_poll(&loc, &StoreSelection::Sqlite, |_| watch::CiProbe::NoRunTip).unwrap();
+        let anomalies = watch_poll(
+            &mut KeptStore::default(),
+            &loc,
+            &StoreSelection::Sqlite,
+            |_| watch::CiProbe::NoRunTip,
+        )
+        .unwrap();
         let signals: Vec<watch::Signal> = anomalies.iter().map(|a| a.signal).collect();
         assert_eq!(
             signals,
@@ -15225,8 +15523,13 @@ mod tests {
         .write(&marker_path)
         .unwrap();
 
-        let anomalies =
-            watch_poll(&loc, &StoreSelection::Sqlite, |_| watch::CiProbe::NoRunTip).unwrap();
+        let anomalies = watch_poll(
+            &mut KeptStore::default(),
+            &loc,
+            &StoreSelection::Sqlite,
+            |_| watch::CiProbe::NoRunTip,
+        )
+        .unwrap();
         assert_eq!(anomalies.len(), 1, "got: {anomalies:?}");
         let a = &anomalies[0];
         assert_eq!(a.signal, watch::Signal::DashNotServing);
@@ -15269,8 +15572,13 @@ mod tests {
         .write(&marker_path)
         .unwrap();
 
-        let anomalies =
-            watch_poll(&loc, &StoreSelection::Sqlite, |_| watch::CiProbe::NoRunTip).unwrap();
+        let anomalies = watch_poll(
+            &mut KeptStore::default(),
+            &loc,
+            &StoreSelection::Sqlite,
+            |_| watch::CiProbe::NoRunTip,
+        )
+        .unwrap();
         assert!(
             anomalies.is_empty(),
             "a marker naming a real serving dash must report no anomaly: {anomalies:?}"

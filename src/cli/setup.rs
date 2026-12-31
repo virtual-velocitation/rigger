@@ -1,4 +1,5 @@
 use super::*;
+use rigger::claude_push;
 use rigger::contextgraph::sqlite::CatchUp;
 use rigger::login_start::{sweep, Swept, Unlisted};
 use rigger_domain::code_view::AdvanceCodeStore;
@@ -393,7 +394,8 @@ fn print_scaffold_pointer() {
 /// Names `rigger run <spec> --base <ref>` (the one driver), `rigger status` / `rigger watch`
 /// (following it), and the read-only dashboard (`rigger dash`, on
 /// `127.0.0.1:<dash::DEFAULT_PORT>` - the port is single-sourced from the constant so this line
-/// and the fixture that asserts it cannot drift). Output text only; the dashboard's runtime
+/// and the fixture that asserts it cannot drift), and last how a session is started so that it takes
+/// the pushes of `rigger mcp` ([`claude_push::start_command`]). Output text only; the dashboard's runtime
 /// behavior is spec 19b's.
 fn print_orientation() {
     println!("to drive a run:");
@@ -410,6 +412,14 @@ fn print_orientation() {
     println!(
         "  rigger dash                     a read-only live dashboard at http://127.0.0.1:{}",
         dash::DEFAULT_PORT
+    );
+    println!(
+        "to have a Claude Code session here woken, while it is idle, by what another clone says:"
+    );
+    println!("  {}", claude_push::start_command());
+    println!(
+        "  start it so each time; any other session, a headless one too, is given a message at its \
+         next tool call"
     );
 }
 
@@ -826,7 +836,6 @@ const LOOKUP_HOOK_BOUNCES: &str = "a Grep tool call, or a `grep` command or `sed
 /// root every worktree of its repository shares, read from the main checkout's HEAD whichever
 /// worktree `site` is in; at the site's directory itself only where discovery finds no enclosing
 /// repository. Git refusing inside a repository is an error, never a directory store.
-#[cfg(feature = "symbols")]
 pub(crate) fn project_code_store(site: &Site) -> Result<rigger::code_store::CodeStore, String> {
     Ok(match site.repository()? {
         Some(checkout) => rigger::code_store::CodeStore::in_repository(checkout.clone()),
@@ -836,7 +845,6 @@ pub(crate) fn project_code_store(site: &Site) -> Result<rigger::code_store::Code
 
 /// A grounder's heads: the code store of the project its site lies in, found for each open
 /// through the site that open reads ([`SiteOpens`]).
-#[cfg(feature = "symbols")]
 impl rigger_domain::code_view::OpenCodeView for SiteOpens<Site> {
     fn head(&self, worktree: &Path) -> Result<rigger_domain::code_view::Head, String> {
         self.open(|site| project_code_store(site)?.head(worktree))
@@ -845,21 +853,14 @@ impl rigger_domain::code_view::OpenCodeView for SiteOpens<Site> {
 
 /// The code store the conductor asks to advance after each merge a run lands; `site` is the
 /// desk's, the operator checkout the run started in, whose `HEAD` the store follows. None for a
-/// project with no repository, where no merge lands, and in a build with no extractor; an error
-/// when git refuses inside a repository.
-#[cfg(feature = "symbols")]
+/// project with no repository, where no merge lands; an error when git refuses inside a
+/// repository.
 pub(crate) fn run_code_store(site: &Site) -> Result<Option<Box<dyn AdvanceCodeStore>>, String> {
     Ok(site.repository()?.map(|checkout| {
         Box::new(rigger::code_store::CodeStore::in_repository(
             checkout.clone(),
         )) as Box<dyn AdvanceCodeStore>
     }))
-}
-
-/// Light-lane [`run_code_store`]: no extractor is compiled in, so there is no store to advance.
-#[cfg(not(feature = "symbols"))]
-pub(crate) fn run_code_store(_site: &Site) -> Result<Option<Box<dyn AdvanceCodeStore>>, String> {
-    Ok(None)
 }
 
 /// What opening the project's code store from the caller's tree left.
@@ -888,28 +889,19 @@ impl CodeStoreOpened {
 }
 
 /// Opens the code store of the project the cwd lies in as `mode` says, advancing it to the
-/// operator checkout's head; none in a build with no extractor, which keeps no code store.
-#[cfg(feature = "symbols")]
+/// operator checkout's head.
 pub(crate) fn open_project_code_store(
     mode: rigger_store::code::Mode,
-) -> Result<Option<CodeStoreOpened>, String> {
+) -> Result<CodeStoreOpened, String> {
     let site = Site::here();
     let store = project_code_store(&site)?;
     let tree = site.tree()?;
     let opened = store.open(mode)?;
-    Ok(Some(CodeStoreOpened {
+    Ok(CodeStoreOpened {
         moved: opened.moved,
         behind: opened.behind.as_ref().map(ToString::to_string),
         stamp_line: Box::new(move || format!("code store: {}", store.label(&opened, &tree))),
-    }))
-}
-
-/// Light-lane [`open_project_code_store`]: no extractor is compiled in, so there is no store.
-#[cfg(not(feature = "symbols"))]
-pub(crate) fn open_project_code_store(
-    _mode: rigger_store::code::Mode,
-) -> Result<Option<CodeStoreOpened>, String> {
-    Ok(None)
+    })
 }
 
 /// `rigger setup` is the FULL project setup: it does everything `rigger init` does
@@ -956,9 +948,7 @@ pub(crate) fn cmd_setup(args: &[String]) -> Res {
     // Advance the code store to the head before the rebuild, so a `graph.db` migrated to the
     // records-only fold never stands without the snapshot that answers its code.
     let code_store = open_project_code_store(rigger_store::code::Mode::Write)?;
-    if let Some(opened) = &code_store {
-        opened.warn_if_behind();
-    }
+    code_store.warn_if_behind();
     // Pay the one cold rebuild a `graph.db` owes (spec 101) - folded under an older fold rule, or
     // missing an event the log holds, in the cases `rebuild_owed_graph` names: the only command
     // that rebuilds it, because it is the verb every install already runs.
@@ -1063,7 +1053,6 @@ pub(crate) fn cmd_setup(args: &[String]) -> Res {
     let mcp_changed = mcp_registered.is_change();
     let lookup_hook_changed = lookup_hook.is_change();
     let status_line_changed = status_line.is_change();
-    let code_store_moved = code_store.as_ref().is_some_and(|opened| opened.moved);
     let login_entry_removed = swept.iter().any(Swept::is_change);
     if !scaffold.changed()
         && !graph_rebuilt
@@ -1076,7 +1065,7 @@ pub(crate) fn cmd_setup(args: &[String]) -> Res {
         && !lookup_hook_changed
         && !tell_hook.is_change()
         && !status_line_changed
-        && !code_store_moved
+        && !code_store.moved
     {
         // A silent no-op: nothing drifted, so there is nothing to report.
         return Ok(());
@@ -1164,8 +1153,8 @@ pub(crate) fn cmd_setup(args: &[String]) -> Res {
         ),
         InstallOutcome::AlreadyCurrent | InstallOutcome::ProjectCopy => {}
     }
-    if let Some(opened) = code_store.filter(|opened| opened.moved) {
-        println!("{}", opened.line());
+    if code_store.moved {
+        println!("{}", code_store.line());
     }
     // The starter-fleet pointer fires exactly when default agents were NEWLY
     // scaffolded (spec 05 line 57 clause 2): the per-artifact report's `new_agents`

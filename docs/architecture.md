@@ -157,7 +157,7 @@ flowchart TB
     COND --- LEDGER & GATES & SAFE
   end
 
-  subgraph SEAMS["PLUGGABLE SEAMS (traits, chosen by config / feature)"]
+  subgraph SEAMS["PLUGGABLE SEAMS (traits, chosen by config)"]
     direction LR
     ES["EventStore<br/>sqlite (default) | kurrentdb (server)<br/>selected by store resolution"]
     DR["AgentDriver<br/>claude_code (headless claude sessions, default) | workflow (MCP)"]
@@ -182,13 +182,13 @@ flowchart TB
 ```
 
 **Three hard seams, one philosophy:** *the core depends on traits; the impls are
-chosen by config or cargo feature:*
+chosen by config:*
 
 | Seam | Trait | Default impl | Optional impl | Chosen by |
 |---|---|---|---|---|
 | **EventStore** | `append` / `read_stream` / `read_all` / `subscribe_all` | `sqlite` (embedded, 1 file) | `kurrentdb` (server backend) | **store resolution** (section 5.1.1): a flag, an env var, a secret file, or the committed `store:` selection - never a recompile |
 | **AgentDriver** | `spawn(agent, prompt, opts, emit) -> result` | `claude_code` (headless `claude` sessions) | `cli` (the blocking subprocess host `rigger canary` probes with) | the composition root |
-| **Grounder** | `ground(query, k) -> Vec<Ref>` | `symbols` (structural; the unset default, shipped in the default build) | `grep` (self-contained substring search) and `nop` (the explicit, named-only opt-outs) | cargo feature + config |
+| **Grounder** | `ground(query, k) -> Vec<Ref>` | `symbols` (structural; the unset default, compiled into the binary) | `grep` (self-contained substring search) and `nop` (the explicit, named-only opt-outs) | config |
 
 ---
 
@@ -407,7 +407,10 @@ what its pieces landed, never its item branch's tip, and it is there only where 
 merge shows all of it (`landed_since`). Of two clones that find it at once one records it
 (`run_store::record_landing`), and work once found stays found. Where git cannot show it, as after a fix
 made on the pull request alone, an orchestrator records the same `landed` by hand; a run's agents may not
-(`run::landing::refuse_emit`). `run::landing::of` is the one read of it, for the terminal and the console
+(`run::landing::refuse_emit`). One recorded by hand speaks for the run's whole item as its branch stood
+then: `rigger reset --runs`, and a run's start before it deletes an earlier run's branch, count that item
+landed (`item_landed`), unless a commit came onto it since (`gained_since`), when git is asked as it is of
+an item with no such record. `run::landing::of` is the one read of it, for the terminal and the console
 alike, and `rigger status`, which only reads, tells it: found, with when and by whom where by hand; "not
 found on the main line" or "cannot tell yet", each with when this clone's base was last brought up to date;
 or that there was nothing to land. A base that names an item is never looked on, and a run from before
@@ -960,7 +963,8 @@ why, or what decides it, and what the final verdict of its review said of it onc
 lesson's `about`), the spec files among them and the run that recorded it; a call that names none is scoped to every record. The messages that meet one lead, and the
 reply keeps the best-ranked of those records under one size budget (`mcpserver::peers_json`)
 and counts the ones it leaves out. A concurrent agent's decision about
-a shared file reaches the agent **at its next peers call**, without touching the agent's
+a shared file reaches the agent **at its next peers call**, or at its next tool call where the file is
+one its own piece names (below), without touching the agent's
 files: isolation guards the *files* (worktree), the event log is the *separate shared
 decision channel*. The two are orthogonal - the insight that makes live awareness safe.
 
@@ -968,6 +972,22 @@ What the operator records about the run's spec needs no asking. Before each tool
 the headless Claude Code host runs, `rigger hook tell` gives it each answer and governing decision
 recorded since it began, once (`telling::due`), and records on the log which session was told which
 (`telling::entry`). `rigger peers` and `rigger prime` leave that entry out: it rules nothing.
+
+What others say about its piece's files comes the same way. The agent told is a `telling::Hearer`: its
+session at work, its run and what it listens to, which `run::live::heard_by` reads off its run's records as
+the files the criteria of its own piece name, and nothing for an agent on no piece. `telling::due` adds each
+message sent since the session began with a label that meets one of those files (`labels::Label::meets`),
+whoever sent it and from whichever run, and leaves out what the session, or one it continues, sent itself.
+It adds too each decision recorded since then that governs one of those files, by an agent that does not work
+on the hearer's own piece (`Hearer::heeds`): a decision is what `rigger peers` lists as one
+(`telling::is_listed`, the one rule both read), a piece is one of its run, and a decision of another run is
+given whatever has become of that run since: no run's liveness is read before a tool call.
+What the operator or rigger itself records is no agent's, so none is given twice.
+`telling::words` gives messages and decisions last, whole and in the order recorded, under a lead-in of their
+own (`TELLING_MESSAGES`) that says they bind the agent to nothing. `rigger say --read` and the `rigger_messages` tool in the agent's session take
+what is due through the same `run_store::tell`, so whichever of the three gives a record, the others do not. An
+agent of a run started from no spec is told of no ruling and given the rest all the same: `AskedDriver`
+marks where its session began too.
 
 What the orchestrators of a project's clones say to each other goes the same way. `rigger say`
 appends a `DecisionMade` in the group `messages`, naming every clone that had recorded by then
@@ -986,6 +1006,16 @@ every clone, until a decision supersedes it, and an answer (`--answers`) is a me
 `supersedes` names the ask (`messages::Act`); it also goes to the clone that asked, whatever its
 labels, and one whose id is no ask's is refused before anything is recorded.
 
+An agent of a run sends one the same way, by `rigger say` or by the `rigger_say` tool of the server its
+spawn is bound to. `messages::Agent` is that sender: its run and spawn, which the record carries as any
+record of an agent's does, and the piece it works on, which `run::live::piece_of` reads off its run's
+records, none for a planner or a review of the plan. The summary opens with the role, the run and the piece
+ahead of the clone. `Message::is_for` gives it to its own run's clone as to any other it was sent to: every
+one that had recorded, or with labels each that listened. `say::whose_session` alone decides who sends from a
+session and who is given what is said there, and refuses one that is a gate's, or that was handed a clone and
+no run, as that of a seat in a spec's meeting is. An
+agent's `--ask`, `--answers` and `--owner` are refused, since an agent raises a question.
+
 The owner's word is a message too (`--owner`), one that passes on a line he typed in a session of its
 sender's clone (`messages::Act::Passes`). Its words come from the host and never from the caller: the
 interface `messages::TypedLines` answers the lines a person typed in the session, each with its host's id
@@ -1001,7 +1031,7 @@ lands, as it asks for a pair of pieces that meet. `messages::words`, what a sess
 is handed its messages, gives the owner's words first, whole, under a lead-in of their own
 (`OWNERS_WORDS`) that says they are his and carry his authority, and the rest under `MESSAGES`, which
 says none of them is his word, so a peer that spells the mark in a message of its own is not taken for
-him. `messages::line`, which the watch prints, keeps the mark and cuts his words as it cuts any; it puts a
+him. `messages::line`, which a watch not asked for notices prints, keeps the mark and cuts his words as it cuts any; it puts a
 sender's name and its clone's path on the one line too, so neither can lay out a part that reads as his.
 
 rigger itself sends one kind of message, a record marked its own: that a started piece of one live run
@@ -1018,12 +1048,21 @@ still find the pair.
 
 The same hook in an orchestrator's own session, or, under a host that runs no hook,
 `rigger say --read` or the `rigger_messages` tool of `rigger mcp`, takes what the clone was not given
-yet (`message_store::take`), and `rigger watch` prints each as it arrives. `rigger_say` and
+yet (`message_store::take`), and `rigger watch` prints each as it arrives, or with `--notices` its
+`messages::notice`, which names its id, labels and sender and holds none of its words. Where the host of an
+orchestrator's session takes a push, `rigger mcp` sends the same notice into the session, which wakes it
+while it is idle. What that needs of a host is the interface `messages::HostPush`: what the server declares to
+a client by the name it gives itself, and the notification. Its one implementation is
+`rigger_driver::claude_push`. The server declares the push as it is initialized and has it begun once the
+client says it is ready; the look is the watch's own (`say::Bell`), less each message the clone was given by
+then, and it marks nothing given, since no host says whether it took one. A client of any other name is
+answered as it always was, and a server bound to a spawn or inside a run pushes nothing. `rigger_say` and
 `rigger_listen` are the tools of the other two acts; the server asks all three of `messages::Talk`,
-whose one implementation runs the commands' own code. Each look reads the group from the last message it read
+whose one implementation runs the commands' own code. The server bound to a spawn has `rigger_say` and
+`rigger_messages` of the three: it sends as that spawn, and gives what that agent is still to be told. Each look reads the group from the last message it read
 (`EventStore::read_group`), never the log; where that message no longer stands at its place, the
 record was put back to an earlier copy and the group is read from its start. What a clone was given
-is kept in its own `progress.db`, by the messages' ids, so no record says who heard a message, and a
+is kept in its own `progress.db`, by the messages' ids, so no record says which clone heard a message, and a
 clone that changes its record or whose record is put back is given none twice.
 
 ### 5.7 Grounding: structural, and pulled rather than pushed
@@ -1031,17 +1070,15 @@ clone that changes its record or whose record is put back is given none twice.
 Grounding seeds each agent with exactly the code and memory it needs, on two axes:
 
 - **Structural (the default).** The pluggable `Grounder` trait (`ground(query, k) -> Vec<Ref>`)
-  is served by the `symbols` grounder (behind the `symbols` feature): a deterministic,
+  is served by the `symbols` grounder: a deterministic,
   tree-sitter-derived code view (the code store, section 5.5) answering "where is this defined, what references it, what
   does changing this file reach". It is the UNSET default - an unset `defaults.grounder`
-  resolves to it and it ships in the default build (the `symbols` cargo feature is on by
-  default) - and it serves both a precise/ranked contract for grounding and a safe contract
+  resolves to it and it is compiled into the binary - and it serves both a precise/ranked contract for grounding and a safe contract
   (stated in `docs/architecture-addendum-context-management.md` section 2.4) for the conductor's
   co-scheduling and review-tier routing, where under-inclusion is a correctness bug. `grep` (a self-contained literal search, no
   index, no dependency) and `nop` are the explicit, named-only opt-outs, reachable ONLY when a
-  workflow writes the name. Selecting a grounder NEVER silently degrades to grep: a binary
-  built without the `symbols` feature raises a LOUD error naming the `grounder: grep` escape
-  hatch, never a quiet fallback.
+  workflow writes the name. Selecting a grounder NEVER silently degrades to grep: an unknown
+  or retired name raises a LOUD error, never a quiet fallback.
 - **Relational.** The knowledge graph itself, for the multi-hop questions ("what decisions
   govern these files, who else touches these nodes") that a flat text search structurally
   cannot answer - the lookup surface every agent reads through the same projection and
@@ -1270,14 +1307,13 @@ depends only on crates in its own ring or an inner one, pinned by `tests/boundar
   `src/cli/` handlers) that wires every adapter, plus a library facade the integration tests
   import.
 
-One cargo feature (`symbols`) is ON BY DEFAULT, so a plain `cargo build` ships the structural
-grounder; `--no-default-features` is the deliberate LIGHT opt-out that drops it (leaving the
-self-contained `grep` grounder). The server event-store backend has **no** feature flag and is
-always in the binary.
+The structural grounder with its parser and the server event-store backend have **no** feature
+flag: both are always in the binary. The two cargo features, `store` (the default) and `core`,
+split off the pure subset the console page runs in the browser, the one build without them.
 
 ```
 github.com/virtual-velocitation/rigger
-|-- Cargo.toml                   crate "rigger"; features: symbols
+|-- Cargo.toml                   crate "rigger"; features: store (default), core
 |-- src/
 |   |-- lib.rs                   the library: re-exports every module
 |   |-- main.rs                  the CLI binary + the store-resolution authority
@@ -1301,9 +1337,6 @@ github.com/virtual-velocitation/rigger
 
 ```bash
 cargo install --git https://github.com/virtual-velocitation/rigger
-# the plain install above already ships the symbols structural grounder (default features);
-# for a lighter, grep-only build, drop it:
-cargo install --git https://github.com/virtual-velocitation/rigger --no-default-features
 
 cd my-project
 rigger init                         # scaffold .rigger/workflow.yml + .rigger/agents/
@@ -1320,7 +1353,7 @@ rigger validate                     # load + validate the workflow + agents
 The server event-store backend is compiled into every build and chosen by **store
 resolution** (section 5.1.1: a flag, the `KURRENTDB_CONN` environment variable, the
 `.rigger/store.conn` file, or the committed `store:` selection), never a recompile.
-The structural grounder is a cargo feature. Library use (embed the harness)
+Library use (embed the harness)
 imports the same modules from the `rigger` crate directly. Storage and the graph live under
 `./.rigger/` (per project, like `.git/`) unless the clone names a record elsewhere, scoped to the project identity so one backend can
 hold many projects without their data mixing.
@@ -1370,7 +1403,7 @@ Where each responsibility lives, and the design move that keeps it project-agnos
     not a chunk dump.
   - R4 PLUGGABLE SEAMS: EventStore (sqlite default | kurrentdb server), AgentDriver
     (claude_code default | workflow), Grounder (symbols default | grep | nop) are traits chosen by
-    configuration / cargo feature; the core depends only on the traits.
+    configuration; the core depends only on the traits.
   - R5 ORTHOGONAL ISOLATION: worktree isolation guards FILES; the event stream is the shared
     DECISION channel; live cross-agent awareness never crosses the file boundary.
   - R6 MACHINE-VERIFIABLE DONE: every spec criterion covered + every unit integrated + every
@@ -1379,7 +1412,7 @@ Where each responsibility lives, and the design move that keeps it project-agnos
     database server in the default configuration. The server event-store backend is compiled
     into every build and selected purely by store resolution (a flag, an environment variable,
     a per-machine secret file, or the committed `store:` choice); the structural grounder is
-    a cargo feature.
+    compiled in too.
   - R8 CLEAN ARCHITECTURE + DI: interfaces (EventStore/Projection/AgentDriver/Grounder/gate::Runner)
     are traits; the adapters depend inward; use cases depend only on interfaces; a single
     composition root (`src/main.rs` and its `src/cli/` command modules) constructs the concrete adapters and injects them. No

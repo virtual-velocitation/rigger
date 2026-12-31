@@ -52,6 +52,9 @@ pub use rigger_driver::claude_auth;
 /// The one reader of the models the session host offers, which `rigger run` reads as it starts.
 #[cfg(any(feature = "store", not(feature = "core")))]
 pub use rigger_driver::claude_models;
+/// How the session host takes a push, by which `rigger mcp` wakes an idle session.
+#[cfg(any(feature = "store", not(feature = "core")))]
+pub use rigger_driver::claude_push;
 /// The one reader of the lines a person typed in a session, which `rigger say --owner` passes on.
 #[cfg(any(feature = "store", not(feature = "core")))]
 pub use rigger_driver::claude_typed;
@@ -70,7 +73,7 @@ pub use rigger_process::budget;
 #[cfg(any(feature = "store", not(feature = "core")))]
 pub use rigger_process::child_tree;
 /// The code store as the composition root wires it: one opener for every writer and reader.
-#[cfg(all(feature = "symbols", any(feature = "store", not(feature = "core"))))]
+#[cfg(any(feature = "store", not(feature = "core")))]
 pub mod code_store;
 pub mod contextgraph;
 #[cfg(any(feature = "store", not(feature = "core")))]

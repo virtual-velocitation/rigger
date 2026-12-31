@@ -2,9 +2,12 @@
 //! operator's (`rigger mcp`: the read-only lookups peers, ground and graph, and say, listen
 //! and messages, by which orchestrators of a project's clones talk) and a
 //! launched agent's own spawn-bound surface (`rigger mcp --spawn <id>`: emit, peers,
-//! ground, graph, progress, scratch). A plain newline-delimited stdio loop - no async
-//! runtime needed.
+//! ground, graph, progress, scratch, and say and messages, by which it posts what it has to say and is
+//! given what it was not told yet). A plain newline-delimited stdio loop - no async runtime needed. It sends
+//! nothing unasked itself: where the operator's session is of a host that takes a push, it declares that one
+//! comes and has what it was wired with begin ([`Server::with_push`]).
 
+use std::cell::Cell;
 use std::collections::BTreeSet;
 use std::io::{BufRead, Write};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -25,7 +28,7 @@ use rigger_domain::code_view::{Tests, ViewFilter};
 use rigger_domain::labels::Label as About;
 use rigger_domain::listening::Asked;
 use rigger_domain::lookup::Lookup;
-use rigger_domain::messages::{Act, ClockTime, Saying, Talk};
+use rigger_domain::messages::{Act, ClockTime, HostPush, Saying, Talk};
 use rigger_domain::questions;
 use rigger_domain::reply::one_line;
 use rigger_domain::run::{read::read_session_run_id, stamp::STAMPS};
@@ -91,7 +94,7 @@ pub struct Server<'a> {
     /// `rigger_ground` then reports that as its own tool-call error.
     grounder: Option<&'a dyn Grounder>,
     /// Set instead of [`grounder`](Server::grounder) when the caller's own grounder resolution
-    /// FAILED (e.g. `--no-default-features` with no `defaults.grounder` pinned, spec 57's
+    /// FAILED (e.g. a retired `defaults.grounder`, spec 57's
     /// never-silently-degrade grounder-selection contract) - via
     /// [`with_grounder`]'s `Err` arm. Peers and graph keep answering (a grounder
     /// misconfiguration is not a reason to refuse the whole server), but
@@ -108,6 +111,11 @@ pub struct Server<'a> {
     /// [`with_talk`](Server::with_talk). `None` when none is wired: each then reports that as its own
     /// tool-call error.
     talk: Option<&'a dyn Talk>,
+    /// How a host takes a push, and what begins the pushing, wired via [`with_push`](Server::with_push).
+    /// `None` where this server pushes nothing.
+    push: Option<(&'a dyn HostPush, &'a dyn Fn())>,
+    /// Whether a push was declared to a client that has not said yet that it is ready.
+    offered: Cell<bool>,
     /// The SEPARATE progress store (spec 14) `rigger_progress` records the bound spawn's
     /// activity lines to. `None` on a server started without one - `rigger_progress` then
     /// reports that as its own tool-call error.
@@ -142,8 +150,9 @@ enum Surface {
     Lookup,
     /// A spawn bound (spec 104, criterion 3): the launched agent's own MCP server
     /// (`rigger_emit`/`rigger_peers`/`rigger_ground`/`rigger_graph`/`rigger_progress`/
-    /// `rigger_scratch`), reached by `rigger mcp --spawn <id>` - always these six, never the
-    /// operator's: an agent of a run sends no message and is given none.
+    /// `rigger_scratch`/`rigger_say`/`rigger_messages`), reached by `rigger mcp --spawn <id>` - always these
+    /// eight, never the operator's: an agent of a run posts its own messages and is given those about its
+    /// piece (spec 225), and chooses nothing to listen to.
     SpawnBound,
 }
 
@@ -158,6 +167,8 @@ impl<'a> Server<'a> {
             grounder_unavailable: None,
             lookup: None,
             talk: None,
+            push: None,
+            offered: Cell::new(false),
             progress: None,
             scratch_root: String::new(),
             spawn: None,
@@ -226,15 +237,25 @@ impl<'a> Server<'a> {
         self
     }
 
-    /// Wire what the three tools orchestrators talk by do in the caller's own clone (spec 223).
+    /// Wire what the three tools orchestrators talk by do in the caller's own clone (spec 223), and on a
+    /// server bound to a spawn what that agent's `rigger_say` and `rigger_messages` do (spec 225).
     pub fn with_talk(mut self, talk: &'a dyn Talk) -> Self {
         self.talk = Some(talk);
         self
     }
 
+    /// Wire the push by which an idle session is woken (spec 226): `host` says whether the client takes one
+    /// and what is declared to it then, and `begin` is called once such a client says it is ready, after
+    /// which pushes may be sent on the output beside the responses. Any other client is answered as by a
+    /// server with none wired.
+    pub fn with_push(mut self, host: &'a dyn HostPush, begin: &'a dyn Fn()) -> Self {
+        self.push = Some((host, begin));
+        self
+    }
+
     /// Bind this `Server` to one spawn (spec 104, `rigger mcp --spawn <id>`): the launched
     /// agent's own MCP server, so [`tool_list`](Server::tool_list)/
-    /// [`call_tool`](Server::call_tool) switch to the spawn-bound surface's six tools (see
+    /// [`call_tool`](Server::call_tool) switch to the spawn-bound surface's eight tools (see
     /// [`Surface::SpawnBound`]) and every write it serves is attributed to `id` by
     /// construction. Pair with [`with_progress`](Server::with_progress) so
     /// `rigger_progress`/`rigger_scratch` have a store/root to write to and read from.
@@ -243,7 +264,9 @@ impl<'a> Server<'a> {
         self
     }
 
-    /// Serve MCP over the given streams until the input closes (the client's stdin).
+    /// Serve MCP over the given streams until the input closes (the client's stdin). Each response is one
+    /// formatted write to `output`, so on a [`Stdout`](std::io::Stdout) that nobody holds locked it and a push
+    /// ([`with_push`](Server::with_push)) each go out whole.
     pub fn run(&self, input: impl BufRead, mut output: impl Write) -> std::io::Result<()> {
         for line in input.lines() {
             let line = line?;
@@ -284,15 +307,25 @@ impl<'a> Server<'a> {
         };
         match method {
             "initialize" => id.map(|id| {
+                let mut capabilities = json!({"tools": {}});
+                if let Some(push) = self.offer_a_push(&msg["params"]["clientInfo"]["name"]) {
+                    capabilities["experimental"] = push;
+                }
                 ok(
                     id,
                     json!({
                         "protocolVersion": "2024-11-05",
-                        "capabilities": {"tools": {}},
+                        "capabilities": capabilities,
                         "serverInfo": {"name": "rigger", "version": "0.1.0"},
                     }),
                 )
             }),
+            "notifications/initialized" if id.is_none() => {
+                if let Some((_, begin)) = self.push.filter(|_| self.offered.take()) {
+                    begin();
+                }
+                None
+            }
             "tools/list" => id.map(|id| ok(id, json!({"tools": self.tool_list()}))),
             "tools/call" => {
                 // tools/call is a request, so it must carry an id; without one it
@@ -323,9 +356,18 @@ impl<'a> Server<'a> {
                 Some(self.call_tool(id, name, &args))
             }
             // Other methods with an id are unknown requests (-32601); methods
-            // without an id are notifications (initialized, etc.) and stay silent.
+            // without an id are notifications and stay silent.
             _ => id.map(|id| err(id, -32601, &format!("method not found: {method}"))),
         }
+    }
+
+    /// What is declared to the client that names itself `client` so as to push to it, `None` where nothing
+    /// is.
+    fn offer_a_push(&self, client: &Value) -> Option<Value> {
+        let (host, _) = self.push?;
+        let offered = host.offered(client.as_str()?);
+        self.offered.set(offered.is_some());
+        offered
     }
 
     /// The ONE authority for which [`Surface`] this instance answers as - see
@@ -346,9 +388,9 @@ impl<'a> Server<'a> {
             (_, "rigger_peers") => self.tool_peers(args),
             (_, "rigger_ground") => self.tool_ground(args),
             (_, "rigger_graph") => self.tool_graph(args),
-            (Surface::Lookup, "rigger_say") => self.tool_say(args),
+            (_, "rigger_say") => self.tool_say(args),
+            (_, "rigger_messages") => self.tool_messages(),
             (Surface::Lookup, "rigger_listen") => self.tool_listen(args),
-            (Surface::Lookup, "rigger_messages") => self.tool_messages(),
             (Surface::SpawnBound, "rigger_emit") => self.tool_emit_bound(args),
             (Surface::SpawnBound, "rigger_progress") => self.tool_progress(args),
             (Surface::SpawnBound, "rigger_scratch") => self.tool_scratch(),
@@ -559,7 +601,8 @@ impl<'a> Server<'a> {
     }
 
     /// `rigger_say` (spec 223): what `rigger say --json` does, of the arguments [`SayArgs`], and with
-    /// `owner` what `rigger say --json --owner` does (spec 227).
+    /// `owner` what `rigger say --json --owner` does (spec 227). On the spawn-bound surface it takes the same
+    /// arguments, so that one it does not list is refused as the command refuses it to an agent.
     fn tool_say(&self, args: &Value) -> Result<Value, ToolError> {
         let said: SayArgs = arguments("rigger_say", args)?;
         let refused = |why| ToolError::new(INVALID_PARAMS, format!("rigger_say: {why}"));
@@ -601,13 +644,14 @@ impl<'a> Server<'a> {
         Ok(self.talk("rigger_listen")?.listen(asked)?)
     }
 
-    /// `rigger_messages` (spec 223): what `rigger say --read` does, answered as text alone, the very
-    /// words the hook of a host that runs one gives, so what it opens with is read ahead of the messages.
-    /// With none new it says so ([`NO_NEW_MESSAGE`]): a host may refuse an empty text.
+    /// `rigger_messages` (spec 223, and spec 225 for an agent of a run): what `rigger say --read` does,
+    /// answered as text alone, the very words the hook of a host that runs one gives, so what it opens with is
+    /// read ahead of the messages. With nothing new it says so ([`NOTHING_NEW`]): a host may refuse an empty
+    /// text.
     fn tool_messages(&self) -> Result<Value, ToolError> {
         let words = self.talk("rigger_messages")?.untold()?;
         Ok(Value::String(match words.is_empty() {
-            true => NO_NEW_MESSAGE.to_string(),
+            true => NOTHING_NEW.to_string(),
             false => words,
         }))
     }
@@ -826,7 +870,7 @@ impl<'a> Server<'a> {
     }
 
     /// The tools THIS instance advertises: the spawn-bound surface (spec 104, `--spawn <id>`)
-    /// gets exactly the six named tools; the operator's surface (no spawn) gets
+    /// gets exactly the eight named tools; the operator's surface (no spawn) gets
     /// `rigger_peers`/`rigger_ground`/`rigger_graph` (spec 92) and
     /// `rigger_say`/`rigger_listen`/`rigger_messages` (spec 223). One method, driven by
     /// [`surface`](Server::surface), so the advertised list can never drift from what
@@ -841,12 +885,14 @@ impl<'a> Server<'a> {
                 graph_tool(),
                 {"name": "rigger_progress", "description": prompt_surface::SPAWN_BOUND_RIGGER_PROGRESS, "inputSchema": {"type": "object", "properties": {"activity": {"type": "string", "description": prompt_surface::SPAWN_BOUND_RIGGER_PROGRESS_ACTIVITY}}, "required": ["activity"]}},
                 {"name": "rigger_scratch", "description": prompt_surface::SPAWN_BOUND_RIGGER_SCRATCH, "inputSchema": {"type": "object", "properties": {}}},
+                {"name": "rigger_say", "description": prompt_surface::SPAWN_BOUND_RIGGER_SAY, "inputSchema": {"type": "object", "properties": {"text": {"type": "string", "description": prompt_surface::SPAWN_BOUND_RIGGER_SAY_TEXT}, "about": {"type": "array", "items": {"type": "string"}, "description": prompt_surface::RIGGER_SAY_ABOUT}}, "required": ["text"], "additionalProperties": false}},
+                {"name": "rigger_messages", "description": prompt_surface::SPAWN_BOUND_RIGGER_MESSAGES, "inputSchema": {"type": "object", "properties": {}}},
             ]),
             Surface::Lookup => json!([
                 {"name": "rigger_peers", "description": prompt_surface::LOOKUP_RIGGER_PEERS, "inputSchema": {"type": "object", "properties": {"files": {"type": "array", "items": {"type": "string"}}}}},
                 ground_tool(),
                 graph_tool(),
-                {"name": "rigger_say", "description": prompt_surface::LOOKUP_RIGGER_SAY, "inputSchema": {"type": "object", "properties": {"text": {"type": "string", "description": prompt_surface::LOOKUP_RIGGER_SAY_TEXT}, "about": {"type": "array", "items": {"type": "string"}, "description": prompt_surface::LOOKUP_RIGGER_SAY_ABOUT}, "ask": {"type": "boolean", "description": prompt_surface::LOOKUP_RIGGER_SAY_ASK}, "answers": {"type": "string", "description": prompt_surface::LOOKUP_RIGGER_SAY_ANSWERS}, "owner": {"type": ["boolean", "string"], "description": prompt_surface::LOOKUP_RIGGER_SAY_OWNER}}, "additionalProperties": false}},
+                {"name": "rigger_say", "description": prompt_surface::LOOKUP_RIGGER_SAY, "inputSchema": {"type": "object", "properties": {"text": {"type": "string", "description": prompt_surface::LOOKUP_RIGGER_SAY_TEXT}, "about": {"type": "array", "items": {"type": "string"}, "description": prompt_surface::RIGGER_SAY_ABOUT}, "ask": {"type": "boolean", "description": prompt_surface::LOOKUP_RIGGER_SAY_ASK}, "answers": {"type": "string", "description": prompt_surface::LOOKUP_RIGGER_SAY_ANSWERS}, "owner": {"type": ["boolean", "string"], "description": prompt_surface::LOOKUP_RIGGER_SAY_OWNER}}, "additionalProperties": false}},
                 {"name": "rigger_listen", "description": prompt_surface::LOOKUP_RIGGER_LISTEN, "inputSchema": {"type": "object", "properties": {"label": {"type": "string", "description": prompt_surface::LOOKUP_RIGGER_LISTEN_LABEL}, "stop": {"type": "boolean", "description": prompt_surface::LOOKUP_RIGGER_LISTEN_STOP}}, "additionalProperties": false}},
                 {"name": "rigger_messages", "description": prompt_surface::LOOKUP_RIGGER_MESSAGES, "inputSchema": {"type": "object", "properties": {}}},
             ]),
@@ -894,8 +940,8 @@ fn arguments<T: serde::de::DeserializeOwned>(tool: &str, args: &Value) -> Result
     T::deserialize(args).map_err(|e| ToolError::new(INVALID_PARAMS, format!("{tool}: {e}")))
 }
 
-/// What `rigger_messages` answers where the clone was given every message sent to it.
-const NO_NEW_MESSAGE: &str = "No message this clone was not given already.";
+/// What `rigger_messages` answers where the clone, or the agent, was given all it is to be.
+const NOTHING_NEW: &str = "Nothing that was not given already.";
 
 /// What `rigger_graph` answers when it is passed none of its three forms.
 const GRAPH_ARGUMENTS_MISSING: &str =
@@ -1297,11 +1343,8 @@ fn none_answer(
 ) -> Result<Value, ToolError> {
     let mut none = json!({"label": label, "status": "none", "tests_hidden": tests_hidden});
     if tests_hidden == 0 {
-        if let Some(near) =
-            rigger_grounder::lookup::nearest(term, graph).map_err(|e| e.to_string())?
-        {
-            none["nearest"] = json!(near);
-        }
+        let near = rigger_grounder::lookup::nearest(term, graph).map_err(|e| e.to_string())?;
+        none["nearest"] = json!(near);
     }
     Ok(none)
 }
@@ -2446,6 +2489,54 @@ mod tests {
         assert!(text.contains("rigger_peers") && text.contains("rigger_ground"));
     }
 
+    /// A PUSH IS DECLARED AND BEGUN FOR A HOST THAT TAKES ONE ALONE (spec 226): what is wired begins once, as
+    /// a client the push was declared to says it is ready, and any other client is answered as by a server
+    /// with none wired.
+    #[test]
+    fn a_push_begins_once_as_a_client_it_was_declared_to_is_ready() {
+        struct Waking;
+        impl HostPush for Waking {
+            fn offered(&self, client: &str) -> Option<Value> {
+                (client == "waking").then(|| json!({"wakes": {}}))
+            }
+            fn pushed(&self, _: &str) -> Value {
+                unreachable!("the server pushes nothing itself")
+            }
+        }
+        let named = |client: Value| json!({"id": 1, "method": "initialize", "params": {"clientInfo": client}});
+        let waking = || named(json!({"name": "waking"}));
+        let ready = || json!({"method": "notifications/initialized"});
+        let tools = json!({"tools": {}});
+        let wakes = json!({"tools": {}, "experimental": {"wakes": {}}});
+        for (sent, declared, begun) in [
+            (vec![waking()], &wakes, 0),
+            (vec![waking(), ready()], &wakes, 1),
+            (vec![waking(), ready(), ready()], &wakes, 1),
+            (vec![named(json!({"name": "other"})), ready()], &tools, 0),
+            (vec![named(json!({})), ready()], &tools, 0),
+            (
+                vec![json!({"id": 1, "method": "initialize"}), ready()],
+                &tools,
+                0,
+            ),
+            (vec![ready(), waking()], &wakes, 0),
+        ] {
+            let store = Store::open(":memory:").unwrap();
+            let begins = Cell::new(0);
+            let begin = || begins.set(begins.get() + 1);
+            let input: String = sent.iter().map(|sent| format!("{sent}\n")).collect();
+            let answer = |server: Server| {
+                let mut output = Vec::new();
+                server.run(Cursor::new(&input), &mut output).unwrap();
+                serde_json::from_slice::<Value>(&output).unwrap()["result"]["capabilities"].take()
+            };
+            let server = || Server::new(&store, "run");
+            let answered = answer(server().with_push(&Waking, &begin));
+            assert_eq!((&answered, begins.get()), (declared, begun), "{sent:?}");
+            assert_eq!(answer(server()), tools, "none wired: {sent:?}");
+        }
+    }
+
     crate::test_cases! {
         // Unparseable input must not be silently dropped (which hangs the client):
         // it gets a -32700 parse error with a null id.
@@ -3300,13 +3391,10 @@ mod tests {
         )
         .to_string();
         // A miss names what it is nearest to, as the CLI's not-found note does.
-        let mut none = json!({"status": "none", "label": label, "tests_hidden": 0});
-        if let Some(near) =
+        let near =
             rigger_grounder::lookup::nearest("nope", &crate::test_support::records_graph(&graph))
-                .unwrap()
-        {
-            none["nearest"] = json!(near);
-        }
+                .unwrap();
+        let none = json!({"status": "none", "label": label, "tests_hidden": 0, "nearest": near});
         assert_eq!(
             [show("d-old"), show("nope")],
             [
@@ -3559,10 +3647,11 @@ mod tests {
     // =======================================================================================
 
     /// The spawn-bound surface advertises EXACTLY the six tools the design names, in the
-    /// order it names them - no result tool (the session's own final message is the result)
-    /// and never the operator's surface.
+    /// order it names them, then the one an agent posts by and the one it is given what others say by (spec
+    /// 225) - no result tool (the session's own
+    /// final message is the result) and never the operator's surface.
     #[test]
-    fn spawn_bound_tool_list_is_exactly_the_six_named_tools() {
+    fn spawn_bound_tool_list_is_exactly_the_eight_named_tools() {
         use crate::grounder::Nop;
 
         let store = Store::open(":memory:").unwrap();
@@ -3583,6 +3672,8 @@ mod tests {
                 "rigger_graph",
                 "rigger_progress",
                 "rigger_scratch",
+                "rigger_say",
+                "rigger_messages",
             ]
         );
         // Every tool a headless launch pre-approves as the bound server's is one this server

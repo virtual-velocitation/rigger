@@ -5,7 +5,7 @@
 //! `Shape.area()`, and a docstring's doc span, a definition's and the module's, found as Python
 //! finds a docstring.
 
-#![cfg(all(feature = "symbols", any(feature = "store", not(feature = "core"))))]
+#![cfg(any(feature = "store", not(feature = "core")))]
 
 extern crate rigger_grounder as rigger;
 

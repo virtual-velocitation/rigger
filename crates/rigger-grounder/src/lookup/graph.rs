@@ -11,15 +11,10 @@ use crate::contextgraph::ContextGraph;
 use rigger_domain::code_view::Tests;
 use rigger_domain::composed::Label;
 
-#[cfg(feature = "symbols")]
 use super::budget::GRAPH_ENTITIES;
-#[cfg(feature = "symbols")]
 use super::names::{Held, Names, Resolved, Tier, NEAREST};
-#[cfg(feature = "symbols")]
 use super::normalise;
-#[cfg(feature = "symbols")]
 use crate::contextgraph::query::{is_test, node_file, node_name, split_id};
-#[cfg(feature = "symbols")]
 use crate::contextgraph::{
     entity_site, CallGraph, Direction, Located, Node, Referrer, KIND_CODE_ENTITY, REFERRER_LABELS,
     TIER_INFERRED,
@@ -59,16 +54,8 @@ pub(crate) struct ReferrerSite {
     pub ambiguous: bool,
 }
 
-/// How a term resolved against the graph. A build without code extraction refuses the graph half
-/// before any term resolves, so outside its tests it constructs neither variant.
+/// How a term resolved against the graph.
 #[derive(Debug, PartialEq, Eq)]
-#[cfg_attr(
-    all(not(feature = "symbols"), not(test)),
-    expect(
-        dead_code,
-        reason = "only the symbols build resolves a term against the graph"
-    )
-)]
 pub(crate) enum TermGraph {
     /// The term reached entities: the first [`GRAPH_ENTITIES`] it reached, how many it reached
     /// in all, and how many of those were never read once that many were kept.
@@ -94,25 +81,10 @@ pub(crate) struct Answered {
     pub test_hits: Vec<usize>,
 }
 
-/// This build extracts no code, so its graph holds no code entity to answer from.
-#[cfg(not(feature = "symbols"))]
-pub(crate) fn answer(
-    _terms: &[&str],
-    _graph: &dyn ContextGraph,
-    _tests: Tests,
-) -> Result<Answered, String> {
-    Err(
-        "this rigger build carries no code extraction (the `symbols` feature), so its graph \
-         holds no code entity"
-            .to_string(),
-    )
-}
-
 /// Each term of `terms` answered from `graph`, in order, each entity's referrers as `tests` shows
 /// them. The names are indexed whole; the entities a name carries are read only when a term's
 /// search reaches the name, so the graph is read near the terms and its label counts only the hits
 /// a term reached and the graph withheld.
-#[cfg(feature = "symbols")]
 pub(crate) fn answer(
     asked: &[&str],
     graph: &dyn ContextGraph,
@@ -180,32 +152,21 @@ pub(crate) fn answer(
 /// resolves it: the first [`NEAREST`] ids the name index's variant, prefix or fuzzy tier reaches,
 /// else the nearest names, none when the graph holds no near name. The names are indexed whole and
 /// an entity is read only when the search reaches its name.
-#[cfg(feature = "symbols")]
 pub(crate) fn nearest(
     term: &str,
     graph: &dyn ContextGraph,
-) -> Result<Option<Vec<String>>, crate::contextgraph::Error> {
+) -> Result<Vec<String>, crate::contextgraph::Error> {
     let names = Names::build(graph.entity_names()?);
     let shown = |name: &str| {
         (graph.entities_named(name)).map(|nodes| nodes.into_iter().map(|n| n.id).collect())
     };
-    Ok(Some(match names.resolve(term, &mut Held::new(&shown))? {
+    Ok(match names.resolve(term, &mut Held::new(&shown))? {
         Resolved::Found { ids, .. } => ids.into_iter().take(NEAREST).collect(),
         Resolved::Missing { nearest } => nearest,
-    }))
-}
-
-/// This build extracts no code, so its graph holds no code entity to be near.
-#[cfg(not(feature = "symbols"))]
-pub(crate) fn nearest(
-    _term: &str,
-    _graph: &dyn ContextGraph,
-) -> Result<Option<Vec<String>>, crate::contextgraph::Error> {
-    Ok(None)
+    })
 }
 
 /// The ids [`ContextGraph::locate`] resolves `term` to, `None` when it resolves none.
-#[cfg(feature = "symbols")]
 fn located(
     graph: &dyn ContextGraph,
     term: &str,
@@ -220,7 +181,6 @@ fn located(
 /// The site of the node `id`, `seeded` its node as a walk read it: that node's, when it is a code
 /// entity a name indexes; else the bare `id` under the kind the walk read it as (a file, a
 /// community), a code entity when the walk holds no seed.
-#[cfg(feature = "symbols")]
 fn site_of(seeded: Option<&Node>, id: &str) -> Site {
     match seeded {
         Some(node)
@@ -243,7 +203,6 @@ fn site_of(seeded: Option<&Node>, id: &str) -> Site {
 
 /// The site of `referrer`: its enclosing definition, or its file, at the mention's own line, and
 /// whether it is ambiguous.
-#[cfg(feature = "symbols")]
 fn referrer_site(referrer: &Referrer) -> ReferrerSite {
     ReferrerSite {
         site: Site {
@@ -257,7 +216,6 @@ fn referrer_site(referrer: &Referrer) -> ReferrerSite {
 }
 
 /// The site [`entity_site`] reads off `node`.
-#[cfg(feature = "symbols")]
 fn site(node: &Node) -> Site {
     let site = entity_site(node, 0);
     Site {
@@ -270,7 +228,6 @@ fn site(node: &Node) -> Site {
 
 /// The sites of `walk`'s first layer: the seed's direct neighbours in the walk's direction (the
 /// seed itself is layer 0, a recursive call to it included).
-#[cfg(feature = "symbols")]
 fn neighbours(walk: &CallGraph) -> Vec<Site> {
     walk.nodes
         .iter()

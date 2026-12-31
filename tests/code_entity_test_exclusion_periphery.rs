@@ -15,8 +15,7 @@
 //!    `facts.rs` and `resolve.rs` unit tests already prove this same contract in-crate, but that proof rests on
 //!    the implementer's own understanding of the boundary - the periphery layer exists precisely
 //!    so that guarantee does not rest on one role's judgment alone, so this test drives the same
-//!    Done-when independently, over a fixture of its own, through the public surface only. Lives
-//!    in the `symbols` lane only (it drives the real tree-sitter extraction pass).
+//!    Done-when independently, over a fixture of its own, through the public surface only.
 //!  - the round-2 cfg-predicate fix (review REJECT `adj-u86c1-verdict-reject` /
 //!    `adv-u86c1-cfg-predicate-negation-and-cfg-attr-inverted`), independently, through the SAME
 //!    public API: `#[cfg(not(test))]` (the production-only half of a dual-cfg mock construct) and
@@ -95,22 +94,18 @@
 //!    `#[cfg(unix)]` fn stay production
 //!    (`a_test_region_is_every_test_attributed_range_through_the_public_api`).
 
-#[cfg(feature = "symbols")]
 use crate::common;
 
-#[cfg(feature = "symbols")]
 use Expect::{CodeEntity, Graphed, NoCodeEntity, NoneGraphed, NotGraphed};
 
-#[cfg(feature = "symbols")]
 use crate::symbol_index;
 
-// ---- the exclusion rule's Done-when, end to end via the public API (symbols lane only) ----
+// ---- the exclusion rule's Done-when, end to end via the public API ----
 
 /// A fixture independent of the implementer's own in-crate one: a product file defining
 /// `widget` (called from a `#[cfg(test)]` module's plain, UNATTRIBUTED helper - test code by
 /// CONTAINMENT, not its own attribute) and a `#[test]` function, alongside a wholly separate
 /// `tests/` directory file.
-#[cfg(feature = "symbols")]
 const WIDGET_SRC: &str = "\
 fn widget() {}
 
@@ -132,7 +127,6 @@ mod tests {
 /// The subgraph `depth` hops around `seeds` the code store's view of a tree holding each
 /// `(path, source)` pair serves, composed beside an empty record half - the production
 /// extractor and composition every end-to-end test below drives.
-#[cfg(feature = "symbols")]
 fn ingested_subgraph(
     files: &[(&str, &str)],
     seeds: &[&str],
@@ -149,7 +143,6 @@ fn ingested_subgraph(
 }
 
 /// One expectation on the ingested subgraph's nodes, each naming an id and the rule it pins.
-#[cfg(feature = "symbols")]
 enum Expect {
     /// A node with this id exists, of any kind.
     Graphed(&'static str, &'static str),
@@ -165,7 +158,6 @@ enum Expect {
 
 /// Ingests `files` through the public API ([`ingested_subgraph`]) and holds every one of
 /// `expected` over the subgraph `depth` hops around `seeds`.
-#[cfg(feature = "symbols")]
 fn assert_ingested_graph(files: &[(&str, &str)], seeds: &[&str], depth: i64, expected: &[Expect]) {
     use rigger::contextgraph::KIND_CODE_ENTITY;
     use std::collections::BTreeSet;
@@ -203,11 +195,9 @@ fn assert_ingested_graph(files: &[(&str, &str)], seeds: &[&str], depth: i64, exp
     }
 }
 
-#[cfg(feature = "symbols")]
 const OUTSIDE_IN_TEST_SRC: &str =
     "#[test]\nfn an_outside_in_test() {\n    calls_widget_from_outside();\n}\n";
 
-#[cfg(feature = "symbols")]
 #[test]
 fn ingesting_product_and_test_code_through_the_public_api_graphs_only_the_product() {
     use rigger::contextgraph::{KIND_CODE_ENTITY, REL_CONTAINS, REL_REFERENCES};
@@ -291,7 +281,6 @@ fn ingesting_product_and_test_code_through_the_public_api_graphs_only_the_produc
 /// definitionally the item that ships), and `RealConfig` is compiled unconditionally (`cfg_attr`
 /// only conditionally attaches its trailing `derive`, it never gates the tagged item's own
 /// compilation).
-#[cfg(feature = "symbols")]
 const CFG_PREDICATE_SRC: &str = "\
 #[cfg(not(test))]
 fn real_client() {}
@@ -301,7 +290,6 @@ struct RealConfig;
 ";
 
 rigger::test_cases! {
-    #[cfg(feature = "symbols")]
     cfg_not_test_and_cfg_attr_predicates_graph_as_product_through_the_public_api: assert_ingested_graph(
         &[("cfgpred.rs", CFG_PREDICATE_SRC)],
         &["cfgpred.rs"],
@@ -332,7 +320,6 @@ rigger::test_cases! {
     /// (independent of `test` altogether) is unsound and wrongly marked this ordinary product
     /// function as test code, independently proved here through the SAME public API as the
     /// sibling `not(test)` fixture above.
-    #[cfg(feature = "symbols")]
     a_not_wrapping_a_non_test_atom_graphs_as_product_through_the_public_api: assert_ingested_graph(
         &[(
             "notfeature.rs",
@@ -356,7 +343,6 @@ rigger::test_cases! {
     /// here closes that gap: unlike the mixed-predicate case, a doubly-negated `test` is PURE test
     /// algebra throughout, so the item must be EXCLUDED, the opposite assertion direction from the
     /// test above.
-    #[cfg(feature = "symbols")]
     a_double_negation_of_test_excludes_the_item_through_the_public_api: assert_ingested_graph(
         &[(
             "doublenot.rs",
@@ -382,7 +368,6 @@ rigger::test_cases! {
 /// `debug_only_helper` compiles whenever `debug_assertions` is set regardless of `test` (a `test`
 /// disjunct inside `any(..)` alongside a non-test one - a debug-only helper that ships in every
 /// non-release build).
-#[cfg(feature = "symbols")]
 const COMPOUND_CFG_PREDICATE_SRC: &str = "\
 #[cfg(all(not(test), feature = \"x\"))]
 fn dual_cfg_mock_production_half() {}
@@ -392,7 +377,6 @@ fn debug_only_helper() {}
 ";
 
 rigger::test_cases! {
-    #[cfg(feature = "symbols")]
     compound_cfg_predicates_graph_as_product_through_the_public_api: assert_ingested_graph(
         &[("compoundcfg.rs", COMPOUND_CFG_PREDICATE_SRC)],
         &["compoundcfg.rs"],
@@ -419,7 +403,6 @@ rigger::test_cases! {
 /// (`test_annotated_definitions_and_everything_nested_inside_them_are_marked_is_test` in
 /// `extract.rs`, and `ingesting_product_and_test_code_through_the_public_api_graphs_only_the_
 /// product` above).
-#[cfg(feature = "symbols")]
 const TRAILING_COMMENT_CFG_TEST_SRC: &str = "\
 fn product() {}
 
@@ -433,7 +416,6 @@ mod tests {
 ";
 
 rigger::test_cases! {
-    #[cfg(feature = "symbols")]
     a_trailing_comment_on_cfg_test_still_excludes_the_module_through_the_public_api: assert_ingested_graph(
         &[("trailingcomment.rs", TRAILING_COMMENT_CFG_TEST_SRC)],
         &["trailingcomment.rs"],
@@ -470,7 +452,6 @@ rigger::test_cases! {
 /// reaches `#[test]` above. `it_works` leaks into the graph as an ordinary product code-entity
 /// node: the same "test code IN" failure direction as the round-2 finding, one attribute-value
 /// shape further than round 3's fix reaches.
-#[cfg(feature = "symbols")]
 const URL_BEARING_ATTRIBUTE_SRC: &str = "\
 fn product() {}
 
@@ -480,7 +461,6 @@ fn it_works() {}
 ";
 
 rigger::test_cases! {
-    #[cfg(feature = "symbols")]
     a_url_bearing_attribute_between_test_and_the_item_does_not_leak_the_item_into_the_graph: assert_ingested_graph(
         &[("urlattr.rs", URL_BEARING_ATTRIBUTE_SRC)],
         &["urlattr.rs"],
@@ -506,7 +486,6 @@ rigger::test_cases! {
 /// one physical line at a time, so an attribute wrapped across several lines was never one
 /// contiguous unit to it). Reading the grammar's own `attribute_item` node - whatever its own
 /// text spans - makes this fall out for free rather than needing its own fix.
-#[cfg(feature = "symbols")]
 const MULTILINE_CFG_TEST_SRC: &str = "\
 fn product() {}
 
@@ -522,7 +501,6 @@ mod tests {
 ";
 
 rigger::test_cases! {
-    #[cfg(feature = "symbols")]
     a_multiline_cfg_test_attribute_still_excludes_the_module_through_the_public_api: assert_ingested_graph(
         &[("multiline.rs", MULTILINE_CFG_TEST_SRC)],
         &["multiline.rs"],
@@ -555,14 +533,12 @@ rigger::test_cases! {
 /// OWN kind (to skip over it) and its text is never parsed as an attribute - only a real
 /// `attribute_item` node, produced by the grammar for actual `#[...]` syntax, is ever handed to
 /// the attribute-name/predicate reader.
-#[cfg(feature = "symbols")]
 const COMMENT_MENTIONING_TEST_ATTRIBUTE_SRC: &str = "\
 // #[test] this comment just talks about the #[test] attribute, it does not apply one
 fn not_actually_a_test() {}
 ";
 
 rigger::test_cases! {
-    #[cfg(feature = "symbols")]
     a_comment_mentioning_test_attribute_text_does_not_exclude_the_item_through_the_public_api: assert_ingested_graph(
         &[("commentmention.rs", COMMENT_MENTIONING_TEST_ATTRIBUTE_SRC)],
         &["commentmention.rs"],
@@ -594,7 +570,6 @@ rigger::test_cases! {
 /// against the real parsed tree before authoring this test) but rested on no test anywhere in the
 /// tree - not the implementer's own unit test, not either of round 4's own two mandated periphery
 /// cases, both of which use single-line, no-trailing-comma predicates.
-#[cfg(feature = "symbols")]
 const TRAILING_COMMA_CFG_TEST_SRC: &str = "\
 fn product() {}
 
@@ -610,7 +585,6 @@ mod tests {
 ";
 
 rigger::test_cases! {
-    #[cfg(feature = "symbols")]
     a_trailing_comma_in_a_wrapped_cfg_predicate_still_excludes_the_module_through_the_public_api: assert_ingested_graph(
         &[("trailingcomma.rs", TRAILING_COMMA_CFG_TEST_SRC)],
         &["trailingcomma.rs"],
@@ -643,7 +617,6 @@ rigger::test_cases! {
 /// FIRST node inside the mod's own body rather than a sibling preceding the `mod` keyword - must
 /// exclude the mod itself, an unattributed helper sitting alongside the attribute, AND a
 /// `#[test]` function nested inside, exactly as the already-covered OUTER-attribute form does.
-#[cfg(feature = "symbols")]
 const INNER_CFG_TEST_ATTRIBUTE_SRC: &str = "\
 fn product() {}
 
@@ -662,7 +635,6 @@ mod tests {
 ";
 
 rigger::test_cases! {
-    #[cfg(feature = "symbols")]
     an_inner_cfg_test_attribute_excludes_its_module_through_the_public_api: assert_ingested_graph(
         &[("innerattr.rs", INNER_CFG_TEST_ATTRIBUTE_SRC)],
         &["innerattr.rs"],
@@ -716,7 +688,6 @@ rigger::test_cases! {
 /// round resolves each test-shaped out-of-line module declaration to its file(s) where every
 /// file's path is known (today the code store's resolver, `resolve.rs`) and excludes them there, since a per-file extractor
 /// structurally cannot see an attribute that lives in a different file.
-#[cfg(feature = "symbols")]
 const PARENT_SRC: &str = "\
 fn product() {}
 
@@ -724,11 +695,9 @@ fn product() {}
 pub mod contract;
 ";
 
-#[cfg(feature = "symbols")]
 const OUT_OF_LINE_CHILD_SRC: &str = "pub fn assert_contract() {}\n";
 
 rigger::test_cases! {
-    #[cfg(feature = "symbols")]
     an_out_of_line_cfg_test_module_declaration_excludes_its_declared_file_through_the_public_api: assert_ingested_graph(
         &[
             // `lib.rs` (round 7: a directory-owning basename, matching the live `src/lib.rs` shape
@@ -776,7 +745,6 @@ rigger::test_cases! {
     /// `an_out_of_line_test_mod_declared_inside_a_non_directory_style_file_resolves_correctly`) so
     /// the guarantee criterion 1 makes about this very tree is proven by a fixture, not merely
     /// inferred from the flat-root case generalizing.
-    #[cfg(feature = "symbols")]
     an_out_of_line_cfg_test_module_declaration_in_a_subdirectory_excludes_its_sibling_through_the_public_api: assert_ingested_graph(
         &[
             // `mod.rs` (round 7: a directory-owning basename, matching the live
@@ -816,7 +784,6 @@ rigger::test_cases! {
     /// `dec-u86c1-r6-path-and-nested-mod-not-yet-covered`) must not panic the whole ingest and must
     /// not exclude some unrelated file by accident; the declaring file's own product code must
     /// still graph normally.
-    #[cfg(feature = "symbols")]
     an_out_of_line_test_mod_declaration_naming_no_real_file_neither_panics_nor_excludes_anything_else: assert_ingested_graph(
         &[
             (
@@ -877,7 +844,6 @@ rigger::test_cases! {
     /// `lib.rs` declares both hosts, so each is a child placing its modules under its own stem
     /// (spec 117, MODULE ROOTS AT READ): a host no declaration reached would place them as a crate
     /// root does, beside itself, where no file sits, and both mutants would go unnoticed.
-    #[cfg(feature = "symbols")]
     a_non_test_out_of_line_mod_and_an_inline_test_mod_never_exclude_a_coincidentally_named_sibling_file: assert_ingested_graph(
         &[
             ("lib.rs", "mod host_a;\nmod host_b;\n"),
@@ -930,7 +896,6 @@ rigger::test_cases! {
 /// `it_works` would self-exclude through its own `#[test]` even if the impl-level attribute were
 /// ignored. A regression that stopped treating the attributed impl block as a test region would
 /// leak `helper` - a test-only method on a product type - into the graph as ordinary product code.
-#[cfg(feature = "symbols")]
 const CFG_TEST_IMPL_SRC: &str = "\
 struct Widget;
 
@@ -956,7 +921,6 @@ impl Ordinary {
 ";
 
 rigger::test_cases! {
-    #[cfg(feature = "symbols")]
     a_cfg_test_impl_block_excludes_its_methods_through_the_public_api: assert_ingested_graph(
         &[("widgetimpl.rs", CFG_TEST_IMPL_SRC)],
         &["widgetimpl.rs"],
@@ -1005,7 +969,6 @@ rigger::test_cases! {
 /// neither `extract.rs`'s own unit tests nor the rest of this file - poses that exact
 /// node-kind/attribute-direction COMBINATION. This proves it independently rather than inferring
 /// it from the two mechanisms each working in isolation.
-#[cfg(feature = "symbols")]
 const INNER_ATTR_IMPL_SRC: &str = "\
 struct Widget;
 
@@ -1026,7 +989,6 @@ fn product() {}
 ";
 
 rigger::test_cases! {
-    #[cfg(feature = "symbols")]
     a_cfg_test_impl_block_using_the_inner_attribute_form_excludes_its_methods_through_the_public_api: assert_ingested_graph(
         &[("innerimpl.rs", INNER_ATTR_IMPL_SRC)],
         &["innerimpl.rs"],
@@ -1059,7 +1021,6 @@ rigger::test_cases! {
 /// immediately before the plain product `fn` this test pins, proving such an attribute stays
 /// scoped to the leaf item it sits on and never leaks onto - or wrongly excludes - an unrelated
 /// sibling that carries no attribute of its own.
-#[cfg(feature = "symbols")]
 const OTHER_ITEM_KINDS_SRC: &str = "\
 #[cfg(test)]
 struct TestStruct;
@@ -1093,7 +1054,6 @@ fn product() {}
 ";
 
 rigger::test_cases! {
-    #[cfg(feature = "symbols")]
     cfg_test_on_every_other_item_kind_excludes_or_stays_scoped_through_the_public_api: assert_ingested_graph(
         &[("kinds.rs", OTHER_ITEM_KINDS_SRC)],
         &["kinds.rs"],
@@ -1146,7 +1106,6 @@ rigger::test_cases! {
     /// exact shape and pins the fix: `module_dir` now computes the declaring file's own MODULE
     /// directory (its own directory only for mod.rs/lib.rs/main.rs, else `<its own directory>/<its
     /// own stem>`) instead of the raw directory-of-file.
-    #[cfg(feature = "symbols")]
     an_out_of_line_test_mod_declared_inside_a_non_directory_style_file_resolves_correctly: assert_ingested_graph(
         &[
             // `parent.rs` is an ordinary (non-`mod.rs`) file, itself a leaf submodule of the
@@ -1196,7 +1155,6 @@ rigger::test_cases! {
     /// declared by `lib.rs`'s `mod parent;`, with NO flat `parent/helper.rs` on disk at all - only
     /// the nested directory-module form `parent/helper/mod.rs` - so resolution can only succeed by
     /// trying the second candidate.
-    #[cfg(feature = "symbols")]
     an_out_of_line_test_mod_declaration_falls_back_to_a_nested_mod_rs_when_no_flat_sibling_exists: assert_ingested_graph(
         &[
             ("lib.rs", "mod parent;\n"),
@@ -1239,7 +1197,6 @@ rigger::test_cases! {
     /// happens to sit at the conventional (un-taken) location is proven to stay ordinary product
     /// code, showing the override strictly REDIRECTS rather than additionally excluding the
     /// convention's own guess.
-    #[cfg(feature = "symbols")]
     a_path_attribute_override_redirects_out_of_line_resolution_through_the_public_api: assert_ingested_graph(
         &[
             (
@@ -1289,7 +1246,6 @@ rigger::test_cases! {
     /// (leaf, declared by `lib.rs`'s `mod a;`) declares `#[cfg(test)] mod b;`, resolving to
     /// `a/b.rs`; `a/b.rs` (itself a leaf, not mod.rs) declares a PLAIN `mod c;` with no attribute
     /// of its own, resolving to `a/b/c.rs` - which must be excluded too, transitively.
-    #[cfg(feature = "symbols")]
     an_out_of_line_test_module_files_own_out_of_line_declarations_are_excluded_recursively_through_the_public_api: assert_ingested_graph(
         &[
             ("lib.rs", "mod a;\n"),
@@ -1327,7 +1283,6 @@ rigger::test_cases! {
 /// The graph three hops around `docs/architecture.md` once that doc, holding `md`, is the one
 /// file of a tree the code store's view reads through the REAL extractor ([`ingested_subgraph`]).
 /// Seeded from the doc alone: an excluded target must not exist to seed from.
-#[cfg(feature = "symbols")]
 fn design_doc_graph(md: &str) -> rigger::contextgraph::Graph {
     ingested_subgraph(
         &[("docs/architecture.md", md)],
@@ -1338,7 +1293,6 @@ fn design_doc_graph(md: &str) -> rigger::contextgraph::Graph {
 
 /// Every edge of `g` that `keep` holds, as `(from, rel, to)`, sorted: the one edge projection
 /// the end-to-end tests below compare whole.
-#[cfg(feature = "symbols")]
 fn edges_where(
     g: &rigger::contextgraph::Graph,
     keep: impl Fn(&rigger::contextgraph::Edge) -> bool,
@@ -1355,7 +1309,6 @@ fn edges_where(
 
 /// [`design_doc_graph`] of `md` holds exactly `links` (`(from, rel, to)`, sorted) and exactly
 /// the nodes `node_ids` (sorted).
-#[cfg(feature = "symbols")]
 fn assert_design_doc_graph(md: &str, links: &[(&str, &str, &str)], node_ids: &[&str]) {
     let g = design_doc_graph(md);
     let got_links = edges_where(&g, |_| true);
@@ -1375,7 +1328,6 @@ fn assert_design_doc_graph(md: &str, links: &[(&str, &str, &str)], node_ids: &[&
 /// `KIND_ARTIFACT` placeholder ever lands for a `tests/`-rooted mention does not rest on the
 /// extraction unit test (`grounder::design::extract::tests::
 /// a_tests_rooted_path_mention_never_links_inline_or_by_citation`) alone.
-#[cfg(feature = "symbols")]
 #[test]
 fn a_tests_rooted_design_doc_mention_never_becomes_a_live_node_through_the_public_api() {
     use std::collections::BTreeSet;
@@ -1405,7 +1357,6 @@ fn a_tests_rooted_design_doc_mention_never_becomes_a_live_node_through_the_publi
 /// and cited with an `#anchor`, a `benches/` file inline, an `examples/` file cited - mints no
 /// node, while the production file beside the Go test, mentioned both ways, is the doc's one
 /// neighbor ([`assert_design_doc_graph`]).
-#[cfg(feature = "symbols")]
 #[test]
 fn a_dev_only_design_doc_mention_never_becomes_a_live_node_through_the_public_api() {
     assert_design_doc_graph(
@@ -1428,7 +1379,6 @@ fn a_dev_only_design_doc_mention_never_becomes_a_live_node_through_the_public_ap
 /// part of the path, which then registers no language and is no pattern's. And the gate reads
 /// the path's own extension: the dotfile `Acme.Tests/.cs` has none, so it is cited as a node
 /// where `Acme.Tests/A.cs` beside it is dropped.
-#[cfg(feature = "symbols")]
 #[test]
 fn a_dev_only_design_doc_mention_is_read_by_the_path_it_names_through_the_public_api() {
     assert_design_doc_graph(
@@ -1453,7 +1403,6 @@ fn a_dev_only_design_doc_mention_is_read_by_the_path_it_names_through_the_public
 /// The production file of [`a_file_at_each_dev_only_path_graphs_no_node_and_proves_the_production_code_it_calls`]:
 /// one definition per DEV-ONLY PATHS pattern, each called from that pattern's file alone, the
 /// definition the out-of-line test module calls, and the one only production controls call.
-#[cfg(feature = "symbols")]
 const DEV_ONLY_PRODUCT_SRC: &str = "\
 pub fn by_tests_dir() {}
 pub fn by_benches_dir() {}
@@ -1475,7 +1424,6 @@ mod tests;
 
 /// One file per DEV-ONLY PATHS pattern, each `(path, source, the production definition it
 /// calls, the line of the call)`.
-#[cfg(feature = "symbols")]
 const DEV_ONLY_FILES: &[(&str, &str, &str, u32)] = &[
     (
         "App.Tests/A.cs",
@@ -1548,7 +1496,6 @@ const DEV_ONLY_FILES: &[(&str, &str, &str, u32)] = &[
 /// The spec's production controls, each `(path, source, the id paths of the definitions it
 /// holds)`: a path that reads close to a pattern and is production. Each calls
 /// `by_production_only`.
-#[cfg(feature = "symbols")]
 const PRODUCTION_CONTROLS: &[(&str, &str, &[&str])] = &[
     (
         "Contest/a.cs",
@@ -1589,7 +1536,6 @@ const PRODUCTION_CONTROLS: &[(&str, &str, &[&str])] = &[
 /// node holding its definitions, each contained by its parent, and proves nothing; and
 /// `src/tests/mod.rs`, which a pattern names and `#[cfg(test)] mod tests;` declares, is no node
 /// and, as a file in the test-module closure, proves the product definition it calls.
-#[cfg(feature = "symbols")]
 #[test]
 fn a_file_at_each_dev_only_path_graphs_no_node_and_proves_the_production_code_it_calls() {
     use rigger::contextgraph::query::card;
@@ -1705,7 +1651,6 @@ fn a_file_at_each_dev_only_path_graphs_no_node_and_proves_the_production_code_it
 /// bodiless `mod tests;` declaring `src/declared/tests.rs`; and a second crate root, declaring
 /// those two, so each is a child placing its module under its own stem (spec 117, MODULE ROOTS
 /// AT READ).
-#[cfg(feature = "symbols")]
 const TEST_REGION_FILES: &[(&str, &str)] = &[
     (
         "src/lib.rs",
@@ -1759,7 +1704,6 @@ extern \"C\" {
 /// declares is test code whole; a file opening an outer `#[cfg(test)] use` or
 /// `#[cfg(test)] mod tests;` keeps its fns production, as do the unattributed twins and a
 /// `#[cfg(unix)]` fn.
-#[cfg(feature = "symbols")]
 #[test]
 fn a_test_region_is_every_test_attributed_range_through_the_public_api() {
     use rigger::contextgraph::{REL_CALLS, REL_CONTAINS, REL_REFERENCES};
@@ -1865,7 +1809,6 @@ rigger::test_cases! {
     /// nested one. `lib.rs` here declares `mod helper;` with NO flat `helper.rs` on disk anywhere -
     /// only the nested `helper/mod.rs` - so resolution can only succeed via that specific
     /// empty-`dir` nested branch.
-    #[cfg(feature = "symbols")]
     an_out_of_line_test_mod_declaration_falls_back_to_a_root_level_nested_mod_rs_when_module_dir_is_empty: assert_ingested_graph(
         &[
             // `lib.rs` at the tempdir ROOT: a directory-owning basename, so `module_dir("lib.rs")`
@@ -1913,7 +1856,6 @@ rigger::test_cases! {
     /// (`format!("{declaring_dir}/{p}")`) - has never been exercised. `pkg/parent.rs` here declares
     /// the override; a correct resolution must join it under `pkg/`, not treat it as project-root-
     /// relative.
-    #[cfg(feature = "symbols")]
     a_path_attribute_override_resolves_relative_to_a_declaring_files_own_subdirectory: assert_ingested_graph(
         &[
             (
@@ -1984,7 +1926,6 @@ rigger::test_cases! {
     /// test: `idx.files()` holds the clean key `fixtures/actual.rs`, the resolver computes the
     /// unnormalized `src/../fixtures/actual.rs` and finds no match, and `overridden_test_helper`
     /// graphs as a live `KIND_CODE_ENTITY` node.
-    #[cfg(feature = "symbols")]
     a_path_attribute_override_that_walks_upward_with_dotdot_still_excludes_its_target: assert_ingested_graph(
         &[
             (
@@ -2028,7 +1969,6 @@ rigger::test_cases! {
     /// would leave this `./` shape open - the fix under test is real logical path-segment
     /// normalization (both `.` and `..`, any position), so this fixture pins the SECOND
     /// known-broken shape rather than only the one that happened to get a committed RED test first.
-    #[cfg(feature = "symbols")]
     a_path_attribute_override_with_an_explicit_dot_slash_prefix_still_resolves_to_the_same_directory_target: assert_ingested_graph(
         &[
             (
@@ -2072,7 +2012,6 @@ rigger::test_cases! {
     /// past BOTH `sub/` and `pkg/` to resolve at the project root - stopping after popping only one
     /// level would compute the wrong, nonexistent `pkg/fixtures/actual.rs` and fall through to
     /// `None`, leaving the real target graphed as product code.
-    #[cfg(feature = "symbols")]
     a_path_attribute_override_with_chained_dotdot_walks_up_every_popped_level: assert_ingested_graph(
         &[
             (
@@ -2124,7 +2063,6 @@ rigger::test_cases! {
     /// malformed override (falling through to `None`, excluding nothing) - so `actual.rs`'s own
     /// product item must stay graphed, exactly as it would if the declaring file's stray override
     /// did not exist.
-    #[cfg(feature = "symbols")]
     a_path_attribute_override_whose_dotdot_count_overflows_the_declaring_directorys_depth_does_not_silently_collide_with_an_unrelated_real_file: assert_ingested_graph(
         &[
             // Both files sit at the PROJECT ROOT (no `src/`): `parent.rs`'s own directory is the
@@ -2180,7 +2118,6 @@ rigger::test_cases! {
     /// shape, ignorant of inline nesting) would have computed instead
     /// (`src/actual.rs::wrong_location_decoy_product`) is left untouched - proving the fix reaches
     /// the CORRECT directory rather than merely widening what it accepts.
-    #[cfg(feature = "symbols")]
     a_path_attribute_override_nested_inside_an_inline_module_resolves_under_the_declaring_files_own_module_directory_plus_the_inline_chain: assert_ingested_graph(
         &[
             ("src/lib.rs", "mod parent;\n"),
@@ -2254,7 +2191,6 @@ rigger::test_cases! {
     /// outermost-first path (`src/parent/outer/middle/actual.rs`) and must resolve and exclude,
     /// while a decoy at the REVERSED (innermost-first) path (`src/parent/middle/outer/actual.rs`)
     /// a backwards `reverse()` would compute instead must stay graphed as ordinary product code.
-    #[cfg(feature = "symbols")]
     a_path_attribute_override_nested_inside_chained_inline_modules_resolves_under_every_enclosing_modules_directory_in_outermost_first_order: assert_ingested_graph(
 &[
 ("src/lib.rs", "mod parent;\n"),
@@ -2295,7 +2231,6 @@ rigger::test_cases! {
     /// declaring file's module directory plus the inline chain, so that file and its definition
     /// never reach the graph, while `src/x.rs` - the file a resolver ignoring the inline chain
     /// would name - stays graphed as product code.
-    #[cfg(feature = "symbols")]
     a_cfg_test_mod_inside_an_inline_module_excludes_its_conventional_file_under_the_inline_chain_through_the_public_api: assert_ingested_graph(
         &[
             symbol_index::INLINE_TEST_MOD_TREE[0],
@@ -2339,7 +2274,6 @@ rigger::test_cases! {
     /// coincidentally name a real, unrelated root-level file, exactly the class of defect
     /// `adv-u86c1-r8-overcount-dotdot-silently-excludes-an-unrelated-real-file` found via a `..`
     /// overflow. This fixture pins the identical failure reached through an absolute path instead.
-    #[cfg(feature = "symbols")]
     a_path_attribute_override_that_is_an_absolute_path_does_not_silently_collide_with_an_unrelated_real_file: assert_ingested_graph(
         &[
             // Both files sit at the PROJECT ROOT, exactly like the over-count `..` fixture above,
@@ -2392,7 +2326,6 @@ rigger::test_cases! {
     /// REAL file at exactly that computed key (a directory literally named `https:` containing
     /// `actual.rs`) to prove the guard - not a lucky absence of any real file at that path - is
     /// what keeps it unexcluded.
-    #[cfg(feature = "symbols")]
     a_path_attribute_override_naming_a_uri_scheme_does_not_silently_collide_with_an_unrelated_real_file: assert_ingested_graph(
         &[
             (
@@ -2443,7 +2376,6 @@ rigger::test_cases! {
     /// `"C:/actual.rs"`. This fixture plants a real file at exactly that path (a directory
     /// literally named `C:` holding `actual.rs`) to prove the guard, not a lucky absence of any
     /// file there, is what keeps it unexcluded.
-    #[cfg(feature = "symbols")]
     a_path_attribute_override_naming_a_windows_drive_letter_does_not_silently_collide_with_an_unrelated_real_file: assert_ingested_graph(
         &[
             (
@@ -2503,7 +2435,6 @@ rigger::test_cases! {
     /// `#[cfg(test)]` a body opens with marks the item after it and never the body's container,
     /// and `outer_fn` stays product code with or without the placeholder; the fixture keeps it
     /// so it stays a single-variable proof of the `&&`/`||` distinction alone.
-    #[cfg(feature = "symbols")]
     a_path_attribute_override_on_a_mod_declared_inside_a_function_body_is_not_treated_as_nested_in_a_module: assert_ingested_graph(
 &[
 ("src/parent.rs", "pub fn parent_product() {}\n\

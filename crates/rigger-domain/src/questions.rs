@@ -63,8 +63,9 @@ use crate::prompt_surface::{
     QUESTIONS_ASKED, QUESTIONS_ASKED_OPEN, QUESTIONS_ASKED_ROW, QUESTIONS_ASKED_STANDS,
     QUESTION_CHOICE, QUESTION_LINE, QUESTION_NO_NAME, QUESTION_OWED_LINE, QUESTION_PIECE,
     QUESTION_REFUSED_ANSWERED, QUESTION_REFUSED_HELD, QUESTION_REFUSED_LACKS,
-    QUESTION_REFUSED_REPLACES, QUESTION_REFUSED_RULES, UNDER_WAY_CHECKS, UNDER_WAY_LAST_CHECKS,
-    UNDER_WAY_REVIEW, UNDER_WAY_STEP, WAITING_HOLD, WAITING_OTHERS, WAITING_QUESTION,
+    QUESTION_REFUSED_REPLACES, QUESTION_REFUSED_RULES, TOLD_ROW, UNDER_WAY_CHECKS,
+    UNDER_WAY_LAST_CHECKS, UNDER_WAY_REVIEW, UNDER_WAY_STEP, WAITING_HOLD, WAITING_OTHERS,
+    WAITING_QUESTION,
 };
 use crate::reply::unbroken;
 #[cfg(any(feature = "store", not(feature = "core")))]
@@ -1391,10 +1392,15 @@ pub fn told(asked: &[Asked]) -> String {
     QUESTIONS_ASKED.to_string() + &asked.iter().map(told_row).collect::<String>()
 }
 
-/// The [`QUESTIONS_ASKED_ROW`] of `question`, as [`told`] says it, as an agent already at work is
-/// told of an answer to it ([`crate::telling`]) and as a seat of a spec's meeting is handed it
-/// (`review::MeetingRecord::seat_prompt`).
+/// The [`TOLD_ROW`] that tells of `question`, as [`told`] says it and as a seat of a spec's meeting is
+/// handed it (`review::MeetingRecord::seat_prompt`).
 pub(crate) fn told_row(question: &Asked) -> String {
+    fill(TOLD_ROW, &[("told", &told_words(question))])
+}
+
+/// The [`QUESTIONS_ASKED_ROW`] of `question`, as [`told`] says it, and as an agent already at work is
+/// told of an answer to it ([`crate::telling`]).
+pub(crate) fn told_words(question: &Asked) -> String {
     let says = question.standing().and_then(|answer| answer.says.as_ref());
     let stands = says.map_or_else(
         || QUESTIONS_ASKED_OPEN.to_string(),

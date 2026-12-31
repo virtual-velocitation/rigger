@@ -15,9 +15,6 @@
 //!   - AN AMBIGUOUS AROUND (spec 152, A TERM WITH MANY SITES ANSWERS SHOW'S CANDIDATES): `--around`
 //!     on a held flat id whose show lists several definitions lists those candidates as show does,
 //!     under `around`, and walks nothing.
-//!
-//! Every face needs the `symbols` extractor: the light (`--no-default-features`) lane links none and
-//! keeps no code store, so it holds no code entity to show.
 
 // The compiled `rigger` binary under test is located at RUNTIME by the shared authority in
 // `tests/common`: a path baked in at compile time goes stale the moment the target dir moves,

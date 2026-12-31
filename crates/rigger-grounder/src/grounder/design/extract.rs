@@ -1,9 +1,7 @@
 //! The design-intent extraction pass (spec 29b): classify a doc into design-intent concepts and
 //! scan source files for `# WHY:` / `# NOTE:` rationale. It lowers raw doc bytes into the
 //! parser-free [`DesignConcept`] model that [`super::events`] serializes into
-//! `DocConceptExtracted` events. Feature-gated behind `symbols` (mirroring the code extractor): the
-//! always-compiled fold folds the events, but PRODUCING them is extraction and stays out of the
-//! light lane.
+//! `DocConceptExtracted` events.
 //!
 //! Criterion 1 owns the four design-intent node KINDS and the baseline kind-classification that
 //! maps a design-intent doc to one of them ([`extract_concepts`]). Criterion 2 extends the same

@@ -12,7 +12,7 @@ use runscope::{superseded_edge_boundary, superseded_graph_nodes};
 ///
 ///   - `--runs` (spec 21, unit 2) prunes the CONTEXT GRAPH. First, with no driver of this clone
 ///     alive, it closes the units of the clone's own run landed by hand and
-///     deletes every item whose last run is done on the base that run recorded, with its clean,
+///     deletes every item whose last run is done and landed ([`item_landed`]), with its clean,
 ///     unheld tree, naming each item it keeps and why (spec 163), and with no driver of any clone on
 ///     the record alive it moves the ended runs' episodes from the EVENT LOG to the archive beside
 ///     it (spec 143), naming each other clone it waits on (spec 224); the reap also judges each
@@ -1042,8 +1042,8 @@ fn driving_clones(
 /// goes on either way.
 ///
 /// THE REAP (spec 163), after the close and before the move, under the same lock: with no driver
-/// of this clone alive, it deletes an item whose last run is done on the base that run recorded, with its clean,
-/// unheld tree and any file git ignores in it, and names each item it keeps and why; it also
+/// of this clone alive, it deletes an item whose last run is done and landed ([`item_landed`]), with
+/// its clean, unheld tree and any file git ignores in it, and names each item it keeps and why; it also
 /// judges each `rigger-item-` directory under the scratch root that no item names, removing one
 /// at which git lists no tree of this repository and that holds no `.git`, no file and no
 /// process, and naming each other with what this repository's git reports there, leaving it for
@@ -1246,7 +1246,7 @@ pub(crate) fn pruned_line(stats: &PruneStats) -> String {
 /// emit` refuses it. Appends only - no event is deleted or rewritten - and a live run is never
 /// touched. The reap [`reset_runs`] runs next re-reads the stream, so a unit this closes counts
 /// toward its run reading done there, and with no driver of this clone alive deletes an item whose last run is
-/// done on the base that run recorded, with its clean, unheld tree and any file git ignores in it,
+/// done and landed ([`item_landed`]), with its clean, unheld tree and any file git ignores in it,
 /// naming each item it keeps and why; it also judges each `rigger-item-` directory under the
 /// scratch root that no item names, removing one at which git lists no tree of this repository
 /// and that holds no `.git`, no file and no process, and naming each other with what this
@@ -1338,8 +1338,8 @@ fn landed_units(
 /// and the scratch root this process resolves ([`marker_root`] of the top-level); only there, with
 /// or without an item, is a `rigger-item-` directory no item names judged (spec 169), while an
 /// item's tree is found under whatever root its run kept it (spec 224). The items are this clone's
-/// repository's, so the records of another clone's runs are left out of what judges them
-/// ([`runscope::stamp::is_from`], spec 215).
+/// repository's, so the records of another clone's runs, but for the landings on record, are left out
+/// of what judges them ([`judges_items_of`]).
 fn reap_project_items(
     loc: &StoreLocation,
     store: &dyn EventStore,
@@ -1384,14 +1384,14 @@ fn reap_project_items(
     }
     let clone = clone_stamp(loc);
     let mut events = the_run_log(store)?;
-    events.retain(|e| runscope::stamp::is_from(e, clone.clone_id()));
+    events.retain(|e| judges_items_of(&clone, e));
     reap_items(&desk, &marker_root(&toplevel, &env.workdir), &events, say);
     Ok(())
 }
 
 /// THE REAP (spec 163): every item branch of `desk`, the main checkout, in name order, is deleted
-/// when its last run is done on the base that run recorded ([`item_landed`], over `events`, this
-/// clone's runs' part of the run stream), with its tree, under `scratch` or any other root its run
+/// when its last run is done and landed ([`item_landed`], over `events`, this clone's runs' part of
+/// the run stream and every landing on it), with its tree, under `scratch` or any other root its run
 /// kept it (spec 224), when that is clean and held by no process
 /// ([`rigger::worktree::remove_clean_worktree_at`]). Its last step judges each `rigger-item-`
 /// directory under `scratch` that no item it kept names ([`name_unnamed_item_dirs`], spec 169), so
@@ -1413,8 +1413,7 @@ fn reap_items(desk: &str, scratch: &str, events: &[Event], mut say: impl FnMut(S
             Ok(tip) => format!(
                 "deleted the item {item} at {tip}; its tree, if it had one, went with any file \
                  git ignores in it; git branch {item} {tip} restores it until git prunes the \
-                 commit, and the next reset deletes a restored item again while its run reads \
-                 done on that base"
+                 commit, and the next reset deletes a restored item again while its run reads landed"
             ),
             Err(why) => format!("kept the item {item}: {why}"),
         });
@@ -2868,7 +2867,7 @@ mod tests {
     }
 
     /// THE REAP (spec 163): an item is deleted, with its clean, unheld tree, only when its run
-    /// reads done on its base; each other arm keeps it, saying why in one line - git's words
+    /// reads done and landed; each other arm keeps it, saying why in one line - git's words
     /// re-asked where git refused - and leaves its tree, its branch and any process holding the
     /// tree as they were. The item's tree is found under whatever root its run kept it (spec 224), so
     /// each arm that has one answers the same under another scratch root as under the one the reap

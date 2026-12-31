@@ -210,8 +210,9 @@ pub struct SpawnLaunched {
     /// failed. [`failed_closes_since`] orders a close against a `RunReleased` by it, an unstamped
     /// close by the last stamp before it. On an open record, the revision the launch was told the
     /// run's questions up to ([`SpawnOpts::told_up_to`](crate::agent::SpawnOpts::told_up_to), spec
-    /// 211), `None` when written before that spec and for a spawn of no run started from a spec:
-    /// [`at_work`] orders what the operator records against the session by it.
+    /// 211), or in a run of none that of the newest decision then (spec 225), `None` when written
+    /// before those specs and for a spawn of no run: [`at_work`] orders what is recorded against the
+    /// session by it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub revision: Option<Revision>,
     /// The directory the host launched the session in, empty on a close, on an open record
@@ -422,13 +423,15 @@ pub fn chain_of<'a>(
     std::iter::successors(Some(launched), continued).take(records.len() + 1)
 }
 
-/// The session at work for a spawn (spec 211), and where it began on the run's log.
+/// The session at work for a spawn (spec 211), with those it continues, and where it began on the run's log.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct AtWork {
     /// The session, as its launch's open record names it.
     pub session: String,
     /// That session and each it continues, whose words it holds.
     pub sessions: Vec<String>,
+    /// The spawn each of [`sessions`](Self::sessions) was launched for, whose records are its own (spec 225).
+    pub spawns: Vec<String>,
     /// The run stream's revision its launch was told the questions up to.
     pub launched_at: Revision,
     /// The revision the first of [`sessions`](Self::sessions) began at: no later than
@@ -454,6 +457,7 @@ pub fn at_work(progress_events: &[Event], spawn: &str) -> Option<AtWork> {
     Some(AtWork {
         session: launched.session_id.clone(),
         sessions: chain.iter().map(|r| r.session_id.clone()).collect(),
+        spawns: chain.iter().map(|r| r.spawn.clone()).collect(),
         launched_at,
         began_at: (chain.iter().filter_map(|r| r.revision)).fold(launched_at, Revision::min),
     })
@@ -1011,7 +1015,7 @@ mod tests {
 
     /// THE SESSION AT WORK (spec 211): that of the spawn's latest launch while it is open, told the
     /// questions up to the revision its open record holds, with each session it continues, another
-    /// spawn's included, begun at the oldest revision among them. None for a spawn that launched
+    /// spawn's included, and the spawn each was, begun at the oldest revision among them. None for a spawn that launched
     /// nothing, whose latest launch closed, or whose open record holds no revision.
     #[test]
     fn the_session_at_work_is_the_open_latest_launchs_with_each_it_continues() {
@@ -1032,10 +1036,11 @@ mod tests {
                 ..close
             }
         };
-        let at = |sessions: &[&str], launched_at, began_at| {
+        let at = |ran: &[(&str, &str)], launched_at, began_at| {
             Some(AtWork {
-                session: sessions[0].to_string(),
-                sessions: sessions.iter().map(|s| s.to_string()).collect(),
+                session: ran[0].0.to_string(),
+                sessions: ran.iter().map(|(session, _)| session.to_string()).collect(),
+                spawns: ran.iter().map(|(_, spawn)| spawn.to_string()).collect(),
                 launched_at,
                 began_at,
             })
@@ -1052,7 +1057,7 @@ mod tests {
             (
                 "one open launch",
                 vec![open(SPAWN, 0, "a", None, Some(3))],
-                at(&["a"], 3, 3),
+                at(&[("a", SPAWN)], 3, 3),
             ),
             (
                 "its close, whose own revision is no mark",
@@ -1071,7 +1076,7 @@ mod tests {
                     closed(SPAWN, 0, "a"),
                     open(SPAWN, 1, "b", None, Some(7)),
                 ],
-                at(&["b"], 7, 7),
+                at(&[("b", SPAWN)], 7, 7),
             ),
             (
                 "a fork of a fork of another spawn's session",
@@ -1082,7 +1087,7 @@ mod tests {
                     closed(SPAWN, 0, "b"),
                     open(SPAWN, 1, "c", Some("b"), Some(7)),
                 ],
-                at(&["c", "b", "a"], 7, 3),
+                at(&[("c", SPAWN), ("b", SPAWN), ("a", prior)], 7, 3),
             ),
             (
                 "a session it continues that holds no revision",
@@ -1091,7 +1096,7 @@ mod tests {
                     closed(prior, 0, "a"),
                     open(SPAWN, 0, "b", Some("a"), Some(5)),
                 ],
-                at(&["b", "a"], 5, 5),
+                at(&[("b", SPAWN), ("a", prior)], 5, 5),
             ),
             (
                 "a session continued under its own id",
@@ -1100,7 +1105,7 @@ mod tests {
                     closed(prior, 0, "a"),
                     open(SPAWN, 0, "a", Some("a"), Some(5)),
                 ],
-                at(&["a", "a"], 5, 3),
+                at(&[("a", SPAWN), ("a", prior)], 5, 3),
             ),
             (
                 "two that name each other, walked once a record",
@@ -1108,7 +1113,7 @@ mod tests {
                     open(prior, 0, "a", Some("b"), Some(3)),
                     open(SPAWN, 0, "b", Some("a"), Some(5)),
                 ],
-                at(&["b", "a", "b"], 5, 3),
+                at(&[("b", SPAWN), ("a", prior), ("b", SPAWN)], 5, 3),
             ),
         ];
         for (case, records, expected) in rows {

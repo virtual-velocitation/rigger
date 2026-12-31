@@ -89,7 +89,8 @@ pub struct Store {
 }
 
 impl Store {
-    /// Connect to KurrentDB, e.g. "kurrentdb://localhost:2113?tls=false".
+    /// Connect to KurrentDB, e.g. "kurrentdb://localhost:2113?tls=false". A connect that fails as a
+    /// connection is made once more, with a fresh client; any other failure is the caller's at once.
     ///
     /// The connection string is a SECRET wherever it appears (§48, secrets discipline): every error
     /// this function can surface names WHICH server it concerns for a useful diagnostic, but the
@@ -105,21 +106,32 @@ impl Store {
         // The connection string is the adapter's ENTIRE topology input; it reaches the client
         // verbatim through `client_settings`, which injects no topology of its own (§48).
         let settings = Self::client_settings(conn_string)?;
-        let rt = store_runtime().map_err(|e| Error::Backend(format!("kurrentdb: runtime: {e}")))?;
-        // The client spawns background tasks on creation, so it must be built
-        // inside the runtime context.
-        let client = {
-            let _guard = rt.enter();
-            Client::new(settings)
-                .map_err(|e| backend(format!("kurrentdb: client {conn_string}: {e}")))?
+        let connect = || {
+            let rt =
+                store_runtime().map_err(|e| Error::Backend(format!("kurrentdb: runtime: {e}")))?;
+            // The client spawns background tasks on creation, so it must be built
+            // inside the runtime context.
+            let client = {
+                let _guard = rt.enter();
+                Client::new(settings.clone())
+                    .map_err(|e| backend(format!("kurrentdb: client {conn_string}: {e}")))?
+            };
+            let store = Store { client, rt };
+            // Fail fast on an unreachable server (§8): a read of the log's last record forces the
+            // lazy gRPC channel to connect now, not on the first append, whatever the log holds.
+            Ok(store.head().map(|_| store))
         };
-        let store = Store { client, rt };
-        // Fail fast on an unreachable server (§8): a read of the log's last record forces the
-        // lazy gRPC channel to connect now, not on the first append, whatever the log holds.
-        store
-            .log_head()
-            .map_err(|e| backend(format!("kurrentdb: connect to {conn_string}: {e}")))?;
-        Ok(store)
+        let connected = match connect()? {
+            // A server now and then drops a connect, and a client whose connect failed is spent.
+            Err(kurrentdb::Error::GrpcConnectionError(_) | kurrentdb::Error::ConnectionClosed) => {
+                connect()?
+            }
+            connected => connected,
+        };
+        connected.map_err(|e| {
+            let e = failed("log head", e);
+            backend(format!("kurrentdb: connect to {conn_string}: {e}"))
+        })
     }
 
     /// Parse `conn_string` into the client's [`ClientSettings`] VERBATIM (§48, no topology
@@ -439,14 +451,27 @@ fn append_linked(
 fn first_match<X, T>(
     records: impl IntoIterator<Item = Result<X, kurrentdb::Error>>,
     step: &str,
-    mut pick: impl FnMut(X) -> Option<T>,
+    pick: impl FnMut(X) -> Option<T>,
 ) -> Result<Option<T>, Error> {
+    first_picked(records, pick).map_err(|e| failed(step, e))
+}
+
+/// The error naming `step` that the server's `e` is to a caller.
+fn failed(step: &str, e: kurrentdb::Error) -> Error {
+    Error::Backend(format!("kurrentdb: {step}: {e}"))
+}
+
+/// [`first_match`], its failure the client's own.
+fn first_picked<X, T>(
+    records: impl IntoIterator<Item = Result<X, kurrentdb::Error>>,
+    mut pick: impl FnMut(X) -> Option<T>,
+) -> Result<Option<T>, kurrentdb::Error> {
     for record in records {
         match record.map(&mut pick) {
             Ok(Some(found)) => return Ok(Some(found)),
             Ok(None) => {}
             Err(kurrentdb::Error::ResourceNotFound) => return Ok(None),
-            Err(e) => return Err(Error::Backend(format!("kurrentdb: {step}: {e}"))),
+            Err(e) => return Err(e),
         }
     }
     Ok(None)
@@ -569,6 +594,18 @@ impl Store {
         opts: &ReadAllOptions,
     ) -> impl Iterator<Item = Result<ResolvedEvent, kurrentdb::Error>> + '_ {
         self.pulled(self.rt.block_on(self.client.read_all(opts)))
+    }
+
+    /// One backward `$all` read of one record from the log's end: the commit of the last record
+    /// the server holds, whatever stream or event it is, a system record included.
+    fn head(&self) -> Result<Option<Position>, kurrentdb::Error> {
+        let opts = ReadAllOptions::default()
+            .position(StreamPosition::End)
+            .backwards()
+            .max_count(1);
+        first_picked(self.pull_all(&opts), |ev| {
+            original(&ev).map(|rec| rec.position.commit)
+        })
     }
 
     /// THE NEWEST-FIRST READ: `stream` read backward from its end with links resolved (a stream
@@ -990,16 +1027,8 @@ impl EventStore for Store {
         page_of(records, from, max)
     }
 
-    /// One backward `$all` read of one record from the log's end: the commit of the last record
-    /// the server holds, whatever stream or event it is, a system record included.
     fn log_head(&self) -> Result<Option<Position>, Error> {
-        let opts = ReadAllOptions::default()
-            .position(StreamPosition::End)
-            .backwards()
-            .max_count(1);
-        first_match(self.pull_all(&opts), "log head", |ev| {
-            original(&ev).map(|rec| rec.position.commit)
-        })
+        self.head().map_err(|e| failed("log head", e))
     }
 
     fn subscribe_all(&self, from: Position, filter: &Filter) -> Result<Subscription, Error> {
@@ -1767,6 +1796,90 @@ mod tests {
             unreachable_store().last_position("run", "RunStarted"),
             "kurrentdb: last position: ",
         );
+    }
+
+    /// What a stand-in server does with one connection made to it.
+    #[derive(Clone, Copy, Debug)]
+    enum Meets {
+        /// It closes the connection unanswered.
+        Drops,
+        /// It serves, ending each read with this gRPC status and no record.
+        EndsReads(u8),
+    }
+
+    /// Serve `connection` as HTTP/2: the first call, which asks what the server supports, is answered that
+    /// the server does not say (gRPC status 12), and each later one with the status `read`.
+    fn end_reads(mut connection: std::net::TcpStream, read: u8) -> std::io::Result<()> {
+        use std::io::{Read, Write};
+        const HEADERS: u8 = 1;
+        const SETTINGS: u8 = 4;
+        // END_STREAM and END_HEADERS: the headers are the whole answer.
+        const WHOLE: u8 = 5;
+        let frame = |kind: u8, flags: u8, stream: [u8; 4], body: &[u8]| {
+            let mut frame = vec![0, 0, body.len() as u8, kind, flags];
+            frame.extend(stream);
+            frame.extend(body);
+            frame
+        };
+        connection.write_all(&frame(SETTINGS, 0, [0; 4], &[]))?;
+        connection.read_exact(&mut [0; b"PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n".len()])?;
+        let mut status = 12;
+        loop {
+            let mut head = [0; 9];
+            connection.read_exact(&mut head)?;
+            let [a, b, c, kind, _, stream @ ..] = head;
+            let length = u32::from_be_bytes([0, a, b, c]);
+            connection.read_exact(&mut vec![0; length as usize])?;
+            if kind == HEADERS {
+                // `:status: 200` by its index, then each header as a name and a value with their lengths.
+                let mut headers = vec![0x88];
+                let status = std::mem::replace(&mut status, read).to_string();
+                for (name, value) in [
+                    ("content-type", "application/grpc"),
+                    ("grpc-status", status.as_str()),
+                ] {
+                    headers.push(0);
+                    for text in [name, value] {
+                        headers.push(text.len() as u8);
+                        headers.extend(text.as_bytes());
+                    }
+                }
+                connection.write_all(&frame(HEADERS, WHOLE, stream, &headers))?;
+            }
+        }
+    }
+
+    /// AN OPEN WHOSE CONNECT IS DROPPED CONNECTS ONCE MORE, and one the server answered with an error does
+    /// not: given what the server does with each connection, whether the store opens and how many
+    /// connections it made.
+    #[test]
+    fn an_open_connects_once_more_after_a_dropped_connect_and_after_no_other_error() {
+        use Meets::{Drops, EndsReads};
+        let (ok, denied) = (0, 7);
+        for (meets, opens, made) in [
+            (vec![EndsReads(ok)], true, 1),
+            (vec![Drops, EndsReads(ok)], true, 2),
+            (vec![Drops, Drops, EndsReads(ok)], false, 2),
+            (vec![EndsReads(denied), EndsReads(ok)], false, 1),
+        ] {
+            let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+            let port = listener.local_addr().unwrap().port();
+            let connections = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+            let (count, told) = (connections.clone(), format!("{meets:?}"));
+            std::thread::spawn(move || {
+                for meets in meets {
+                    let (connection, _) = listener.accept().unwrap();
+                    count.fetch_add(1, Ordering::SeqCst);
+                    if let EndsReads(status) = meets {
+                        std::thread::spawn(move || end_reads(connection, status));
+                    }
+                }
+            });
+            let conn = format!("kurrentdb://127.0.0.1:{port}?tls=false&discoveryInterval=1");
+            let opened = Store::open(&conn).map(drop);
+            assert_eq!(opened.is_ok(), opens, "{told}: {opened:?}");
+            assert_eq!(connections.load(Ordering::SeqCst), made, "{told}");
+        }
     }
 
     /// Spec 124: the page read and the head read reach the server and report its failure, each

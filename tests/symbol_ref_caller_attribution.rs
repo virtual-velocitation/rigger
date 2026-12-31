@@ -3,9 +3,8 @@
 //! innermost enclosing definition), recorded on the `SymRef.enclosing` field.
 //!
 //! It runs OUTSIDE the crate, over the library's public `build_index` entry point and the real
-//! tree-sitter extraction pass, so it lives in the `symbols` lane only.
+//! tree-sitter extraction pass.
 
-#[cfg(feature = "symbols")]
 #[test]
 fn extractor_attributes_each_reference_to_its_innermost_enclosing_definition() {
     // Through the PUBLIC `build_index` entry point (which the inside-out `extract` unit test

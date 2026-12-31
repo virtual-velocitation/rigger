@@ -2,7 +2,7 @@
 //! and the graph the retired code fold made of it, kept as `golden/code_view.golden`. The code
 //! view answers it, save the departures the code store states.
 
-#![cfg(all(feature = "symbols", any(feature = "store", not(feature = "core"))))]
+#![cfg(any(feature = "store", not(feature = "core")))]
 
 extern crate rigger_grounder as rigger;
 
