@@ -16,7 +16,8 @@ use common::cli::{
     write_spec_project, ISOLATED_WORKER,
 };
 use common::fixtures::{
-    commit_definitions, served_task, temp_git_project_with_commit, RECORD_EACH_LAUNCH,
+    commit_definitions, served_task, temp_git_project_with_commit, DAG_DISJOINT_OVERLAP,
+    RECORD_EACH_LAUNCH,
 };
 use serde_json::{json, Value};
 
@@ -61,8 +62,8 @@ const UNITS: [(&str, &str); 2] = [
 /// starts only once the first has landed, and the first is reviewed in full, since the run branch
 /// holds none of its files, and the second by the light panel, since the first landed the file by
 /// then, which the checkout the run was started from does not hold. Where they name
-/// different files the plan review is told of no pair, both are at work at once, and both are
-/// reviewed in full.
+/// different files the plan review is told of no pair and that every unit's blast radius is
+/// disjoint, both are at work at once, and both are reviewed in full.
 #[test]
 fn units_naming_a_file_not_yet_written_share_it_run_apart_and_are_reviewed_by_what_has_landed() {
     let shared = "- units `u-alpha` and `u-beta` both touch 1 file(s): src/new.rs";
@@ -148,6 +149,11 @@ fn units_naming_a_file_not_yet_written_share_it_run_apart_and_are_reviewed_by_wh
             .filter(|line| line.starts_with("- units `"))
             .collect();
         assert_eq!(told, pairs, "{files:?}: the plan review's pairs");
+        assert_eq!(
+            critique.matches(DAG_DISJOINT_OVERLAP).count(),
+            usize::from(pairs.is_empty()),
+            "{files:?}: the plan review is told the units are disjoint only where no two share"
+        );
 
         let of_unit = |unit: &str, type_: &str| -> Vec<Value> {
             let mut payloads = run_payloads(root, type_);

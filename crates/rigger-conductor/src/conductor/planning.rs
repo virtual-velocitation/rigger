@@ -12,6 +12,13 @@ pub(super) fn spec_defect_key(gate: &str, attempt: u32) -> String {
     format!("{gate}/spec-defect#{attempt}")
 }
 
+/// The replay key of the lesson a plan-critique `gate` records on the files the re-planner's
+/// session `spawn` changed in its review tree ([`RunCtx::name_leavings`]), which the next round
+/// reads it back by ([`RunCtx::re_plan_leavings`]).
+fn leavings_key(gate: &str, spawn: &str) -> String {
+    format!("{gate}/leavings-of:{spawn}")
+}
+
 /// Who a choice is by ([`RunAt::by`]) when the proposal stating it carries no spawn stamp.
 pub(super) const PROPOSAL_CHOOSER: &str = "proposal";
 
@@ -64,17 +71,20 @@ impl RunCtx<'_> {
     /// own `plan/implementer#0`, so a driver parks it or answers it from the log exactly
     /// like any other spawn. A re-plan whose
     /// record the emit guard refused re-runs once as `plan/replan#<critique-attempt>~retry1`,
-    /// told why ([`rerun_once_on_refusal`]); a second refusal is the gate's error, unmarked. An
-    /// isolated planner re-plans in the gate's review tree (`review_dir`), one with
-    /// `isolation: none` in the run's checkout. Its revised `UnitProposed` emits land in the
-    /// log; the caller re-harvests them into the DAG.
+    /// told why ([`rerun_once_on_refusal`]); a second refusal is the gate's error, unmarked. It
+    /// runs in `dir`, the review tree of the gate `gate_name`, or in the run's checkout when that is
+    /// empty ([`Self::re_plan_dir`]). Its revised `UnitProposed` emits land in the
+    /// log; the caller re-harvests them into the DAG. None of the files it changes in the review
+    /// tree lands: after each of its sessions, however that ended, those are named
+    /// ([`Self::name_leavings`]).
     pub(super) fn re_plan(
         &self,
         plan_name: &str,
         plan_st: &Stage,
+        gate_name: &str,
         critique_attempt: u32,
         feedback: &str,
-        review_dir: &str,
+        dir: &str,
     ) -> Result<(), Error> {
         let agent_def = self.cfg.agents.get(&plan_st.agent).ok_or_else(|| {
             Error(format!(
@@ -82,13 +92,10 @@ impl RunCtx<'_> {
                 plan_st.agent
             ))
         })?;
-        let dir = if self.agent_isolated(&plan_st.agent) {
-            review_dir
-        } else {
-            ""
-        };
-        let prompt = self.build_prompt(plan_st, dir, &re_plan_lead(feedback))?;
+        let prompt = self.build_prompt(plan_st, dir, &re_plan_lead(feedback, !dir.is_empty()))?;
         let build_env = self.build_env()?;
+        let start = worktree::head_sha_of(dir);
+        let mut named = Vec::new();
         rerun_once_on_refusal(review_retry_window(0), |retry, refused| {
             let id = spawn_retry_id(plan_name, ROLE_REPLAN, critique_attempt, retry);
             // spec 72 round-2 REJECT fix (adv-u72c1-metaspawn-remedy-viable-but-undercosted):
@@ -104,7 +111,8 @@ impl RunCtx<'_> {
             // spawn: a review tree or an empty dir has no unit sibling, so a `{build_cache}`
             // variable is left out.
             let site = self.spawn_env(&build_env, crate::worktree::unit_cache_sibling(dir));
-            self.deps
+            let outcome = self
+                .deps
                 .driver
                 .spawn(
                     agent_def,
@@ -141,7 +149,11 @@ impl RunCtx<'_> {
                     },
                     &emit,
                 )
-                .map(|_| ())
+                .map(|_| ());
+            // Named before the outcome is acted on; the session's own error or park outranks a
+            // failure to name them.
+            let told = self.name_leavings(gate_name, &id, dir, &start, &mut named);
+            outcome.and(told)
         })
         .map_err(|e| {
             // adj-u104c5 REQUIRED FIX 2: strip a FAILURE_MARKER-bracketed class (or an emit
@@ -154,6 +166,90 @@ impl RunCtx<'_> {
                 strip_failure_marker(&e)
             ))
         })
+    }
+
+    /// The tree a re-plan by the planner of `plan_st` works in: the gate's review tree
+    /// `review_dir` when that planner is isolated, empty, for the run's checkout, when it is not.
+    fn re_plan_dir<'d>(&self, plan_st: &Stage, review_dir: &'d str) -> &'d str {
+        if self.agent_isolated(&plan_st.agent) {
+            review_dir
+        } else {
+            ""
+        }
+    }
+
+    /// NAME WHAT A RE-PLANNER'S SESSION LEAVES: record one lesson on the plan-critique `gate`, and
+    /// say it through [`Deps::log`], naming each file the session `spawn` changed in the review
+    /// tree `dir` since `start`, committed or not ([`worktree::files_changed_since`]), and that a
+    /// re-planner's file changes do not land ([`REPLAN_LEAVINGS`]). `named` holds the files an
+    /// earlier session of the same re-plan was named for, which stand in the tree still and are not
+    /// named again. Nothing is recorded where the session changed no other file, nor where it had no
+    /// review tree. A list git cannot give is said in its place and stops nothing; only a lesson that
+    /// could not be recorded is an error.
+    fn name_leavings(
+        &self,
+        gate: &str,
+        spawn: &str,
+        dir: &str,
+        start: &str,
+        named: &mut Vec<String>,
+    ) -> Result<(), Error> {
+        if dir.is_empty() {
+            return Ok(());
+        }
+        let (changed, files) = match worktree::files_changed_since(dir, start) {
+            Ok(mut changed) => {
+                changed.retain(|file| !named.contains(file));
+                if changed.is_empty() {
+                    return Ok(());
+                }
+                let files = escaped_list(&changed);
+                (changed, files)
+            }
+            Err(e) => {
+                let files = format!("files git could not list ({})", debug_escaped(&e.0));
+                (Vec::new(), files)
+            }
+        };
+        let lesson = fill(
+            REPLAN_LEAVINGS,
+            &[
+                ("rule", REPLAN_FILES_DO_NOT_LAND),
+                ("gate", gate),
+                ("spawn", spawn),
+                ("files", &files),
+            ],
+        );
+        (self.deps.log)(&lesson);
+        self.emit_lesson(None, gate, &lesson, Some(&leavings_key(gate, spawn)), None)?;
+        named.extend(changed);
+        Ok(())
+    }
+
+    /// The lessons the plan-critique `gate` recorded on the files the re-plan of `plan_name` at
+    /// critique attempt `attempt` changed ([`Self::name_leavings`]), in its sessions' order, as the
+    /// round at that attempt is handed them: each whole up to [`DAG_LEAVINGS_CHARS`], else cut
+    /// there and closed with how to read the rest ([`DAG_LEAVINGS_CUT`]).
+    fn re_plan_leavings(
+        &self,
+        gate: &str,
+        plan_name: &str,
+        attempt: u32,
+    ) -> Result<Vec<String>, Error> {
+        let run = self.read_current_run()?;
+        let handed = |retry: u32| {
+            let spawn = spawn_retry_id(plan_name, ROLE_REPLAN, attempt, retry);
+            let lesson: Value = logged_under(&run, &leavings_key(gate, &spawn))?.decode()?;
+            let summary = lesson["summary"].as_str()?;
+            Some(match summary.char_indices().nth(DAG_LEAVINGS_CHARS) {
+                None => summary.to_string(),
+                Some((cut, _)) => {
+                    let id = lesson["id"].as_str().unwrap_or_default();
+                    summary[..cut].to_string() + &fill(DAG_LEAVINGS_CUT, &[("id", id)])
+                }
+            })
+        };
+        Ok(review_retry_window(0).filter_map(handed).collect())
     }
 
     /// Whether a re-plan of `plan_name` at critique attempt `attempt` recorded a `UnitProposed`
@@ -248,6 +344,7 @@ impl RunCtx<'_> {
     ) -> Result<GateEnd, Error> {
         let gate_name = gate_st.name.clone();
         let plan_st = stages[plan_name].clone();
+        let re_plan_dir = self.re_plan_dir(&plan_st, dir);
         // The gate is a real DAG unit: record its start once (replay-keyed) so the ledger
         // projects it between plan and implement. It reviews the DAG, not a criterion, so
         // its spec_criterion is empty; the adjudicator is its representative agent.
@@ -318,7 +415,14 @@ impl RunCtx<'_> {
                 // the re-plan, so the re-planner reads nothing the reject's reviewers left, and
                 // again after it, so the next round reads nothing the re-planner left.
                 self.review_only_worktree(gate_st, seeded)?;
-                self.re_plan(plan_name, &plan_st, attempts, &prior_reason, dir)?;
+                self.re_plan(
+                    plan_name,
+                    &plan_st,
+                    &gate_name,
+                    attempts,
+                    &prior_reason,
+                    re_plan_dir,
+                )?;
                 self.harvest_proposed(stages, proposed, integrated, terminal)?;
                 self.review_only_worktree(gate_st, seeded)?;
             }
@@ -334,18 +438,24 @@ impl RunCtx<'_> {
             // overlap is not a defect; the gate judges cross-unit OWNERSHIP (rule 7) and open
             // DISPOSITIONS (rule 8), which per-unit review cannot see.
             let radii = self.dag_unit_blast_radii(stages, &gate_name, integrated, terminal);
-            let overlap = DagOverlap::new(stages, &radii);
+            let overlap = DagOverlap::new(stages, &self.cfg.workflow.stages, &radii);
             let serialized = overlap
                 .pairs
                 .iter()
                 .all(|(a, other, _)| self.partition_holds_apart(stages, a, other));
+            // What an isolated re-planner did to files, by the log alone, so a round a later step
+            // enters is told what the round of the re-plan's own step is.
+            let revised = self.re_plan_proposed(plan_name, attempts)?;
+            let lessons = self.re_plan_leavings(&gate_name, plan_name, attempts)?;
+            let worked = !re_plan_dir.is_empty() && (revised || !lessons.is_empty());
             let critique = build_dag_critique_prompt(
                 stages,
                 &radii,
                 &overlap,
                 serialized,
                 &prior_reason,
-                self.re_plan_proposed(plan_name, attempts)?,
+                revised,
+                worked.then_some(&lessons[..]),
             );
             let prompt = format!("{}{critique}", self.spec_line(dir));
             let ask = self.question_ask();

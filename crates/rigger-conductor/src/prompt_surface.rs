@@ -633,6 +633,11 @@ pub const DAG_REVISED_SINCE_REJECT: &str =
 pub const DAG_UNCHANGED_SINCE_REJECT: &str = "No re-plan has proposed a unit since that \
      rejection; re-review the DAG below against it.\n\n";
 
+/// FRAMING: what closes a [`REPLAN_LEAVINGS`] lesson cut to the plan critique's budget: how to read
+/// the rest by the lesson's `{id}`.
+pub const DAG_LEAVINGS_CUT: &str = "... (cut to keep this prompt under budget; read the rest \
+     with `rigger graph --show {id}`)";
+
 /// FRAMING: the plan-critique gate's task.
 pub const DAG_CRITIQUE_OPENER: &str = "You are the plan-critique gate. Review the PROPOSED unit \
      DAG below - the decomposition the planner produced - BEFORE any implementer runs, and judge \
@@ -672,9 +677,17 @@ pub const DAG_FILE_LIST: &str = "{count} file(s): {files}{more}";
 /// FRAMING: how many files, `{rest}`, a [`DAG_FILE_LIST`] counts and does not name.
 pub const DAG_FILES_MORE: &str = " (+{rest} more)";
 
-/// FRAMING: the overlap line printed only when no two units share a file.
+/// FRAMING: the overlap line printed only when every proposed unit has a file grounded and no
+/// two units share one.
 pub const DAG_OVERLAP_DISJOINT: &str = "\nBlast-radius overlap (informational): every proposed \
      unit has a DISJOINT blast radius.\n";
+
+/// FRAMING: the overlap line naming the proposed `{units}` that have no file grounded (a check-in
+/// is not one), printed after what is known of the others' overlap, or alone when no two units
+/// share a file.
+pub const DAG_OVERLAP_UNKNOWN: &str =
+    "\nBlast-radius overlap (informational): no file is grounded \
+     for unit(s) {units}, so nothing is known of what they share.\n";
 
 /// FRAMING: the overlap line printed when two units share a file and `needs` orders every two
 /// units that do.
@@ -740,6 +753,18 @@ pub const DAG_CRITIQUE_CONTRACT: &str = "\nRender your final verdict as a JSON l
 pub const REPLAN_LEAD: &str = "The plan-critique gate REJECTED your previous \
      decomposition:\n{feedback}\n\nRevise the unit DAG to resolve it, then re-emit your \
      UnitProposed refinements. ";
+
+/// CONTRACT: what becomes of the files a re-planner changes in the plan-critique gate's review
+/// tree, told to that re-planner, to the critics of the next round and in each
+/// [`REPLAN_LEAVINGS`] lesson.
+pub const REPLAN_FILES_DO_NOT_LAND: &str = "A re-planner's file changes do not land: the review \
+     tree it works in is thrown away after the re-plan, commits and all, and only the records it \
+     makes are kept.";
+
+/// FRAMING: the lesson on the files a re-planner's session `{spawn}` changed in the review tree of
+/// the plan-critique `{gate}`: the `{rule}`, [`REPLAN_FILES_DO_NOT_LAND`], then the `{files}`.
+pub const REPLAN_LEAVINGS: &str = "{rule} In the review tree of the plan-critique gate \
+     \"{gate}\", session {spawn} changed: {files}";
 
 /// CONTRACT: how a re-plan's ids refine or replace the units an earlier pass proposed, and what
 /// each does to a unit's `run_at`.
@@ -900,6 +925,7 @@ pub fn prompt_groups() -> &'static [rigger_domain::prompt_surface::Group] {
             DAG_PRIOR_REJECT,
             DAG_REVISED_SINCE_REJECT,
             DAG_UNCHANGED_SINCE_REJECT,
+            REPLAN_FILES_DO_NOT_LAND,
             DAG_CRITIQUE_OPENER,
             DAG_UNITS_HEADER,
             DAG_UNIT_ROW,
@@ -911,6 +937,7 @@ pub fn prompt_groups() -> &'static [rigger_domain::prompt_surface::Group] {
             DAG_CHOICE,
             DAG_NO_CHOICE,
             DAG_OVERLAP_DISJOINT,
+            DAG_OVERLAP_UNKNOWN,
             DAG_OVERLAP_ORDERED,
             DAG_OVERLAP_HEADER,
             DAG_OVERLAP_UNSERIALIZED_HEADER,
@@ -922,7 +949,13 @@ pub fn prompt_groups() -> &'static [rigger_domain::prompt_surface::Group] {
             LOOKUP_VERBS,
             DAG_CRITIQUE_CONTRACT,
         ],
-        "conductor::re_plan_lead" => [REPLAN_LEAD, REPLAN_ID_CONTRACT],
+        "conductor::re_plan_lead" => [
+            REPLAN_LEAD,
+            REPLAN_FILES_DO_NOT_LAND,
+            REPLAN_ID_CONTRACT,
+        ],
+        "conductor::name_leavings" => [REPLAN_LEAVINGS],
+        "conductor::re_plan_leavings" => [DAG_LEAVINGS_CUT],
         "conductor::write_code_neighborhood" => [
             CODE_NEIGHBORHOOD_HEADER,
             ELISION_NOTE_DEFINITIONS,

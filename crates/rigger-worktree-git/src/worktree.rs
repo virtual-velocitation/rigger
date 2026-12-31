@@ -4894,8 +4894,8 @@ fn top_pathspec(path: &str) -> String {
 /// [`STATUS_Z`] in `dir` with the `options` after it, which git reads over its own
 /// (`--untracked-files=all` lists each untracked file), limited to the `pathspecs` (git's pathspec
 /// magic, relative to `dir`; none reads the whole tree): the one status read [`path_is_dirty`],
-/// [`tracked_changes`], [`uncommitted_paths`], [`uncommitted_files`], [`commit_refusal`],
-/// [`own_commits_refusals`] and [`paths_in_the_way`] share. The records are git's standard output
+/// [`tracked_changes`], [`uncommitted_paths`], [`uncommitted_files`], [`changed_since`],
+/// [`commit_refusal`], [`own_commits_refusals`] and [`paths_in_the_way`] share. The records are git's standard output
 /// alone, kept as lossy text and as the bytes git gave, and its standard error is kept beside them
 /// as the warning, never read as a record: git warns there when it cannot open a directory in the
 /// tree, or when a pathspec names a directory the tree does not hold.
@@ -4920,11 +4920,31 @@ fn status_read(dir: &str, options: &[&str], pathspecs: &[&str]) -> Result<Status
     })
 }
 
-/// Every path `dir`'s tree changed since `commit`: the paths commits made after it touch, then
-/// the [`uncommitted_paths`], sorted, each once.
+/// Every path `dir`'s tree changed since `commit`: the paths its `HEAD` differs from that commit
+/// at, then the [`uncommitted_paths`], sorted, each once.
 pub fn paths_changed_since(dir: &str, commit: &str) -> Result<Vec<String>, Error> {
-    let mut paths = nul_paths(&git(dir, &["diff", "--name-only", "-z", commit, "HEAD"])?);
-    paths.extend(uncommitted_paths(dir)?);
+    changed_since(dir, commit, &[], &[])
+}
+
+/// [`paths_changed_since`], each file by itself: every file of an untracked directory rather than
+/// the directory, and a rename under both its names. A file git ignores is not named.
+pub fn files_changed_since(dir: &str, commit: &str) -> Result<Vec<String>, Error> {
+    let uncommitted = ["--no-renames", "--untracked-files=all"];
+    changed_since(dir, commit, &["--no-renames"], &uncommitted)
+}
+
+/// The paths `dir`'s tree changed since `commit`, committed or not, sorted, each once: those
+/// `git diff` with the options `committed` names between `commit` and `HEAD`, and those a
+/// [`status_read`] with the options `uncommitted` names.
+fn changed_since(
+    dir: &str,
+    commit: &str,
+    committed: &[&str],
+    uncommitted: &[&str],
+) -> Result<Vec<String>, Error> {
+    let diff = [&["diff", "--name-only", "-z"], committed, &[commit, "HEAD"]].concat();
+    let mut paths = nul_paths(&git(dir, &diff)?);
+    paths.extend(parse_status_z(&status_read(dir, uncommitted, &[])?.records));
     paths.sort();
     paths.dedup();
     Ok(paths)
@@ -8840,6 +8860,109 @@ mod tests {
             "paths_changed_since"
         );
         wt.remove().unwrap();
+    }
+
+    /// [`files_changed_since`] names each file a tree changed since a commit, committed or not:
+    /// every file of a new directory by itself, and a rename under both its names, where
+    /// [`paths_changed_since`] names the directory and the new name alone. A file git ignores is
+    /// named by neither.
+    #[test]
+    fn files_changed_since_names_each_file_committed_or_not() {
+        type Work = fn(&std::path::Path);
+        fn commit(dir: &std::path::Path) {
+            git_commit_all(dir.to_str().unwrap(), "work");
+        }
+        // (what the tree did since the commit, the work, each file, the paths)
+        type Row = (
+            &'static str,
+            Work,
+            &'static [&'static str],
+            &'static [&'static str],
+        );
+        let rows: [Row; 8] = [
+            ("nothing", |_| {}, &[], &[]),
+            (
+                "a commit adding a directory",
+                |dir| {
+                    std::fs::create_dir(dir.join("new")).unwrap();
+                    write_at(dir, "new/one.rs", b"1\n");
+                    write_at(dir, "new/two.rs", b"2\n");
+                    commit(dir);
+                },
+                &["new/one.rs", "new/two.rs"],
+                &["new/one.rs", "new/two.rs"],
+            ),
+            (
+                "a new directory left uncommitted",
+                |dir| {
+                    std::fs::create_dir(dir.join("new")).unwrap();
+                    write_at(dir, "new/one.rs", b"1\n");
+                    write_at(dir, "new/two.rs", b"2\n");
+                },
+                &["new/one.rs", "new/two.rs"],
+                &["new/"],
+            ),
+            (
+                "one file committed, then edited again beside another edit",
+                |dir| {
+                    write_at(dir, "kept.rs", b"kept, edited\n");
+                    commit(dir);
+                    write_at(dir, "kept.rs", b"kept, edited twice\n");
+                    write_at(dir, "gone.rs", b"gone, edited\n");
+                },
+                &["gone.rs", "kept.rs"],
+                &["gone.rs", "kept.rs"],
+            ),
+            (
+                "a rename committed",
+                |dir| {
+                    std::fs::rename(dir.join("gone.rs"), dir.join("moved.rs")).unwrap();
+                    commit(dir);
+                },
+                &["gone.rs", "moved.rs"],
+                &["moved.rs"],
+            ),
+            (
+                "a rename staged",
+                |dir| {
+                    run_git(dir.to_str().unwrap(), &["mv", "gone.rs", "moved.rs"]).unwrap();
+                },
+                &["gone.rs", "moved.rs"],
+                &["moved.rs"],
+            ),
+            (
+                "a file deleted",
+                |dir| std::fs::remove_file(dir.join("gone.rs")).unwrap(),
+                &["gone.rs"],
+                &["gone.rs"],
+            ),
+            (
+                "a file git ignores",
+                |dir| write_at(dir, "built.log", b"built\n"),
+                &[],
+                &[],
+            ),
+        ];
+        for (case, work, files, paths) in rows {
+            let repo = init_repo();
+            let dir = repo.path().to_str().unwrap();
+            write_at(repo.path(), ".gitignore", b"*.log\n");
+            write_at(repo.path(), "kept.rs", b"kept\n");
+            write_at(repo.path(), "gone.rs", b"gone\n");
+            commit(repo.path());
+            let start = head_sha_of(dir);
+            work(repo.path());
+            assert_eq!(
+                files_changed_since(dir, &start).unwrap(),
+                files,
+                "{case}: each file"
+            );
+            assert_eq!(
+                paths_changed_since(dir, &start).unwrap(),
+                paths,
+                "{case}: the paths"
+            );
+        }
     }
 
     /// The commits between two revs are one row per commit whatever the user's log config

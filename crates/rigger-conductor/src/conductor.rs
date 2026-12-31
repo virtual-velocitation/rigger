@@ -9226,7 +9226,9 @@ fn choices_text(choices: &RunAtMap) -> String {
 /// criterion 5) from one a re-plan can fix. On a re-review it
 /// leads with the prior rejection so the reviewer judges the DAG against what was wrong before,
 /// saying the planner revised it only when `revised` (a re-plan proposed at the round's
-/// attempt). The same prompt feeds the adversary (which appends the
+/// attempt). Where an isolated re-planner worked before the round, `leavings` is what it is told of
+/// the file changes made there: each lesson on them, or, with none, that they do not land
+/// ([`REPLAN_FILES_DO_NOT_LAND`]). The same prompt feeds the adversary (which appends the
 /// review_protocol and emits findings) and the adjudicator (whose stdout verdict gates the
 /// fan-out).
 fn build_dag_critique_prompt(
@@ -9236,6 +9238,7 @@ fn build_dag_critique_prompt(
     serialized: bool,
     prior_reason: &str,
     revised: bool,
+    leavings: Option<&[String]>,
 ) -> String {
     let mut b = String::new();
     if !prior_reason.trim().is_empty() {
@@ -9248,6 +9251,14 @@ fn build_dag_critique_prompt(
         } else {
             DAG_UNCHANGED_SINCE_REJECT
         });
+    }
+    if let Some(lessons) = leavings {
+        let told = if lessons.is_empty() {
+            REPLAN_FILES_DO_NOT_LAND.to_string()
+        } else {
+            lessons.join("\n\n")
+        };
+        b.push_str(&format!("{told}\n\n"));
     }
     b.push_str(DAG_CRITIQUE_OPENER);
     b.push_str(DAG_UNITS_HEADER);
@@ -9308,9 +9319,13 @@ const DAG_FILES_NAMED: usize = 3;
 /// The plan critique's byte budget for its overlap block.
 const DAG_OVERLAP_BUDGET_BYTES: usize = 64 * 1024;
 
+/// How many characters of one lesson on a re-planner's file changes the plan critique is handed.
+const DAG_LEAVINGS_CHARS: usize = 16 * 1024;
+
 /// Rule 6's overlap over the critiqued units' blast radii, as the plan critique shows it: how many
-/// units hold each file, the files so many units hold that they stand once in one common row, and
-/// the pairs that share a file and run side by side.
+/// units hold each file, the files so many units hold that they stand once in one common row, the
+/// pairs that share a file and run side by side, and the proposed units with no file, whose
+/// overlap is unknown.
 struct DagOverlap {
     /// How many units hold each file.
     holders: HashMap<String, usize>,
@@ -9323,6 +9338,8 @@ struct DagOverlap {
     common: Vec<String>,
     /// Whether any two units share a file.
     shares: bool,
+    /// The proposed units with no file grounded, in the radii's order; a check-in is not one.
+    ungrounded: Vec<String>,
     /// The pairs `(a, other, shared)` that share a file and that no `needs` orders, directly or
     /// through other units, each `shared` holding the files it shares outside `common`; the pairs
     /// sharing the most such files come first, so a budget elides those sharing the fewest.
@@ -9330,8 +9347,14 @@ struct DagOverlap {
 }
 
 impl DagOverlap {
-    /// The overlap of the units of `stages` whose blast radii are `radii`.
-    fn new(stages: &BTreeMap<String, Stage>, radii: &[(String, Vec<String>)]) -> Self {
+    /// The overlap of the units of `stages` whose blast radii are `radii`. `authored`, the
+    /// workflow as authored, says which of them is a check-in ([`is_check_in`]): no planner
+    /// proposes one, so it is never named as a unit with no file.
+    fn new(
+        stages: &BTreeMap<String, Stage>,
+        authored: &BTreeMap<String, Stage>,
+        radii: &[(String, Vec<String>)],
+    ) -> Self {
         let mut holders: HashMap<String, usize> = HashMap::new();
         for (_, files) in radii {
             for file in files.iter().collect::<BTreeSet<_>>() {
@@ -9347,6 +9370,11 @@ impl DagOverlap {
             .collect();
         let conflicts = blast_radius_conflicts(radii);
         let shares = !conflicts.is_empty();
+        let ungrounded = radii
+            .iter()
+            .filter(|(name, files)| files.is_empty() && !is_check_in(&stages[name], authored))
+            .map(|(name, _)| format!("`{name}`"))
+            .collect();
         let after: HashMap<&str, BTreeSet<&str>> = radii
             .iter()
             .map(|(name, _)| (name.as_str(), needs_closure(stages, name)))
@@ -9369,6 +9397,7 @@ impl DagOverlap {
             least,
             common,
             shares,
+            ungrounded,
             pairs,
         }
     }
@@ -9401,17 +9430,32 @@ impl DagOverlap {
         (list, rest > 0)
     }
 
-    /// The overlap block: [`DAG_OVERLAP_DISJOINT`] when no two units share a file,
+    /// The overlap block. When no two units share a file it is [`DAG_OVERLAP_DISJOINT`], or
+    /// [`DAG_OVERLAP_UNKNOWN`] alone when any proposed unit has no file. Otherwise it is
     /// [`DAG_OVERLAP_ORDERED`] when `needs` orders every pair that does, else its header, which
     /// says the listed pairs are serialized only when `serialized`, the common row when any file
-    /// is common, and one row per side-by-side pair while the block stays under `budget_bytes`,
-    /// the pairs over it counted in one row. Also whether it left any file or pair out.
+    /// is common, and one row per side-by-side pair, the pairs that do not fit `budget_bytes`
+    /// counted in one row; either of these is followed by [`DAG_OVERLAP_UNKNOWN`] when any
+    /// proposed unit has no file. Also whether it left any file or pair out.
     fn block(&self, serialized: bool, budget_bytes: usize) -> (String, bool) {
+        let unknown = if self.ungrounded.is_empty() {
+            String::new()
+        } else {
+            fill(
+                DAG_OVERLAP_UNKNOWN,
+                &[("units", &self.ungrounded.join(", "))],
+            )
+        };
         if !self.shares {
-            return (DAG_OVERLAP_DISJOINT.to_string(), false);
+            let block = if unknown.is_empty() {
+                DAG_OVERLAP_DISJOINT.to_string()
+            } else {
+                unknown
+            };
+            return (block, false);
         }
         if self.pairs.is_empty() {
-            return (DAG_OVERLAP_ORDERED.to_string(), false);
+            return (format!("{DAG_OVERLAP_ORDERED}{unknown}"), false);
         }
         let mut b = String::from(if serialized {
             DAG_OVERLAP_HEADER
@@ -9445,7 +9489,8 @@ impl DagOverlap {
             );
             (row, capped)
         });
-        let room = budget_bytes.saturating_sub(b.len() + elided_row(self.pairs.len()).len());
+        let room = budget_bytes
+            .saturating_sub(b.len() + elided_row(self.pairs.len()).len() + unknown.len());
         let kept = within_budget(rows, usize::MAX, room, |(row, _)| row.len());
         let elided = self.pairs.len() - kept.len();
         for (row, capped) in &kept {
@@ -9455,6 +9500,7 @@ impl DagOverlap {
         if elided > 0 {
             b.push_str(&elided_row(elided));
         }
+        b.push_str(&unknown);
         (b, left_out || elided > 0)
     }
 }
@@ -9478,13 +9524,15 @@ fn needs_closure<'a>(stages: &'a BTreeMap<String, Stage>, name: &str) -> BTreeSe
 }
 
 /// The lead of a re-plan's prompt, ahead of the planner's own prompt: the plan
-/// critique's rejection `feedback` ([`REPLAN_LEAD`]), then how the re-plan's ids refine or replace
-/// the units an earlier pass proposed ([`REPLAN_ID_CONTRACT`]).
-fn re_plan_lead(feedback: &str) -> String {
-    format!(
-        "{}{REPLAN_ID_CONTRACT}",
-        fill(REPLAN_LEAD, &[("feedback", feedback.trim())])
-    )
+/// critique's rejection `feedback` ([`REPLAN_LEAD`]), then, for a re-planner working
+/// `in_review_tree`, that its file changes do not land ([`REPLAN_FILES_DO_NOT_LAND`]), then how the
+/// re-plan's ids refine or replace the units an earlier pass proposed ([`REPLAN_ID_CONTRACT`]).
+fn re_plan_lead(feedback: &str, in_review_tree: bool) -> String {
+    let mut lead = fill(REPLAN_LEAD, &[("feedback", feedback.trim())]);
+    if in_review_tree {
+        lead.push_str(&format!("{REPLAN_FILES_DO_NOT_LAND} "));
+    }
+    lead + REPLAN_ID_CONTRACT
 }
 
 /// The protocol a REVIEW agent (a lens or the adversary) follows so its findings
