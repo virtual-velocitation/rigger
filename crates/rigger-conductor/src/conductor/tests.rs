@@ -70,7 +70,9 @@ use crate::test_support::{
 };
 use crate::test_support::{host_model, host_models};
 use crate::test_support::{MergeBreakDriver, MERGE_BREAK_BASE, REJECT_FEATURE};
+use rigger_domain::agent::{Next, Room};
 use rigger_domain::glob::glob_matches;
+use rigger_domain::review::PieceRoom;
 use std::path::Path;
 use std::sync::atomic::AtomicU32;
 use std::sync::mpsc;
@@ -19022,15 +19024,12 @@ fn run_review_rounds_emitting(
     (rs, events, driver)
 }
 
-/// [`run_review_rounds_emitting`] under `cfg`, a [`per_unit_panel_cfg`]: the repository it ran in
-/// with the rest.
-fn run_review_rounds_under(
-    cfg: &Config,
+/// The driver of [`run_review_rounds_emitting`].
+fn review_rounds_stub(
     verdicts: &[(String, &str)],
     emits: HashMap<String, Vec<(String, Value)>>,
-) -> (tempfile::TempDir, RunState, Vec<Event>, Stub) {
-    let repo = temp_git_project_with_commit();
-    let driver = Stub {
+) -> Stub {
+    Stub {
         output: "reviewed the diff".into(),
         emits_by_spawn_id: emits,
         output_by_spawn_id: verdicts
@@ -19047,7 +19046,18 @@ fn run_review_rounds_under(
             })
             .collect(),
         ..Stub::new()
-    };
+    }
+}
+
+/// [`run_review_rounds_emitting`] under `cfg`, a [`per_unit_panel_cfg`]: the repository it ran in
+/// with the rest.
+fn run_review_rounds_under(
+    cfg: &Config,
+    verdicts: &[(String, &str)],
+    emits: HashMap<String, Vec<(String, Value)>>,
+) -> (tempfile::TempDir, RunState, Vec<Event>, Stub) {
+    let repo = temp_git_project_with_commit();
+    let driver = review_rounds_stub(verdicts, emits);
     let st = Store::open(":memory:").unwrap();
     let deps = Deps {
         run_branch: branch_of(repo.path().to_str().unwrap()),
@@ -20012,12 +20022,17 @@ const REUSE_PRIOR: &str = r#"{"verdict":"approve"}"#;
 /// The verdict a [`ReuseRow`]'s round 0, or a later review, rejected with.
 const REUSE_REJECT: &str = r#"{"verdict":"reject","upheld":[],"required":[{"finding":"close it","path":"feature.rs","correctness":true}]}"#;
 
+/// Who settled round 0's meeting, where it held one.
+const REUSE_SETTLED: &str = "arch, sdet";
+
 /// Round 0's verdict in a [`ReuseRow`]'s log, and what sent the unit back to attempt 1.
 #[derive(Clone, Copy)]
 enum RoundZero {
     /// An approve recorded at the unit branch's tip, then a merge the post-merge gates
     /// blocked.
     ApprovedAtTip,
+    /// The approve of a meeting that settled, recorded at the tip, then a blocked merge.
+    SettledAtTip,
     /// An approve recorded at another sha, then a blocked merge.
     ApprovedElsewhere,
     /// An approve recorded at the tip, then a later review's reject of the unit.
@@ -20187,8 +20202,17 @@ fn reuse_row_log(row: &ReuseRow, tip: &str) -> Vec<Event> {
             &[(META_SPEC_WINNER, &lane(0))],
         ));
     }
+    let settled = || {
+        let evidence = json!({"review": REUSE_PRIOR, "settled": REUSE_SETTLED});
+        status(
+            "s/reviewed#0",
+            json!({"id": "s", "status": "reviewed", "evidence": evidence}),
+            &[(META_WORKTREE_SHA, tip)],
+        )
+    };
     log.extend(match row.verdict {
         RoundZero::ApprovedAtTip => vec![approved(tip), failed(CAUSE_INTEGRATE_CONFLICT, "")],
+        RoundZero::SettledAtTip => vec![settled(), failed(CAUSE_INTEGRATE_CONFLICT, "")],
         RoundZero::ApprovedElsewhere => vec![
             approved("0123456789abcdef0123456789abcdef01234567"),
             failed(CAUSE_INTEGRATE_CONFLICT, ""),
@@ -20205,7 +20229,8 @@ fn reuse_row_log(row: &ReuseRow, tip: &str) -> Vec<Event> {
 /// AN UNCHANGED TREE KEEPS ITS APPROVE, AND ONLY IT: a prior window's unit `s` re-enters at
 /// attempt 1 after round 0, and attempt 1's review reuses round 0's approve - no reviewer
 /// spawned, its `reviewed` evidence naming the round it reuses above that round's verdict,
-/// that round's adjudicator model and the sha it judged - only when round 0 approved the very
+/// that round's adjudicator model, or who settled it where it was a meeting that called none, and the
+/// sha it judged - only when round 0 approved the very
 /// tree attempt 1 judges under the same review tier, attempt 1's account, and the closing account of
 /// its run where it owes one, says what round 0's did (spec 218) and nothing condemned that approve since.
 /// Every other log runs the whole panel. The unit integrates either way.
@@ -20224,6 +20249,14 @@ fn a_later_round_reuses_the_approve_of_an_unchanged_tree_and_fails_closed() {
             "an unchanged tree reuses the approve",
             true,
             RoundZero::ApprovedAtTip,
+            None,
+            AttemptOne::Unchanged,
+            true,
+        ),
+        row(
+            "an unchanged tree reuses a settled meeting's approve, with who settled it",
+            true,
+            RoundZero::SettledAtTip,
             None,
             AttemptOne::Unchanged,
             true,
@@ -20388,9 +20421,19 @@ fn a_later_round_reuses_the_approve_of_an_unchanged_tree_and_fails_closed() {
                     .is_some_and(|k| k == "s/reviewed#1")
             })
             .unwrap_or_else(|| panic!("{}: attempt 1 records its approve", row.name));
-        let evidence = reviewed
-            .decode::<Value>()
-            .and_then(|v| v["evidence"]["review"].as_str().map(str::to_string));
+        let evidence_of = |key: &str| {
+            let said = reviewed.decode::<Value>()?;
+            said["evidence"][key].as_str().map(str::to_string)
+        };
+        let evidence = evidence_of("review");
+        let was_settled = matches!(row.verdict, RoundZero::SettledAtTip);
+        let settled = was_settled.then(|| REUSE_SETTLED.to_string());
+        assert_eq!(
+            evidence_of("settled"),
+            settled,
+            "{}: who settled it",
+            row.name
+        );
         let expected = if row.reused {
             format!("approve reused from s/reviewed#0: tree unchanged since {tip}\n{REUSE_PRIOR}")
         } else {
@@ -20405,9 +20448,13 @@ fn a_later_round_reuses_the_approve_of_an_unchanged_tree_and_fails_closed() {
         if row.reused {
             let metas = [META_MODEL_ALIAS, META_MODEL_RESOLVED, META_WORKTREE_SHA]
                 .map(|key| reviewed.meta.get(key).cloned().unwrap_or_default());
+            let model = |name: &str| match was_settled {
+                true => String::new(),
+                false => name.to_string(),
+            };
             assert_eq!(
                 metas,
-                ["alias-0".to_string(), "resolved-0".to_string(), tip.clone()],
+                [model("alias-0"), model("resolved-0"), tip.clone()],
                 "{}: the reused approve carries round 0's model and the sha it judged",
                 row.name
             );
@@ -59844,4 +59891,744 @@ fn a_check_ins_reviewers_are_told_what_holds_it_back_and_a_lone_one_that_none_we
         let whole = ["slice.rs", "sweep.rs"].map(|file| judged[1].contains(file));
         assert_eq!(whole, [true, true], "{case}: {}", judged[1]);
     }
+}
+
+/// What the seats of a piece's meeting say: each seat by its role, the attempt, and its words turn by
+/// turn, the last of them again in every later turn.
+type Says = [(&'static str, u32, &'static [&'static str])];
+
+/// The words of a reviewer with nothing to raise.
+const NOTHING: &[&str] = &["Nothing to add."];
+
+/// One session as a [`Conference`] started it.
+struct SessionStart {
+    /// The id of its first turn.
+    id: String,
+    /// The session it continued, empty for a fresh one.
+    from: String,
+    /// The whole prompt it was handed, which a session continued reads only where that one is gone.
+    prompt: String,
+}
+
+/// What a [`Conference`] saw.
+#[derive(Default)]
+struct Attended {
+    sessions: Vec<SessionStart>,
+    /// Each turn as it began: its id and what its session was given for it.
+    turns: Vec<(String, String)>,
+    /// The seats at work.
+    at_work: Vec<String>,
+}
+
+/// A host over `spawns` that holds each session of a piece's meeting open until its room ends it, as the
+/// headless host does: each turn's result recorded as its own, and between two of them the session waits.
+/// Every session names itself, or the one it continues. A reviewer's first turn at an attempt ends only
+/// once all [`IN_THE_ROOM`] are at work, and no reviewer may be at work while the builder is.
+struct Conference<'a> {
+    spawns: RecordsTurns<'a>,
+    says: &'a Says,
+    /// The turns, by id, whose session dies in them.
+    dies: &'a [String],
+    /// What a session records as it starts, by the id of its first turn.
+    records: HashMap<String, Vec<(String, Value)>>,
+    attended: Mutex<Attended>,
+}
+
+/// How many reviewers sit in the meetings of [`meeting_cfg`].
+const IN_THE_ROOM: usize = 3;
+
+impl Conference<'_> {
+    /// The turn `id` begins on what its session was `given`.
+    fn begins(&self, id: &str, given: &str) {
+        let seat = spawn::spawn_role(id).to_string();
+        let mut attended = self.attended.lock().unwrap();
+        let with = attended.at_work.clone();
+        let is_builder = |seat: &String| seat == ROLE_IMPLEMENTER;
+        attended.turns.push((id.to_string(), given.to_string()));
+        attended.at_work.push(seat.clone());
+        drop(attended);
+        assert!(
+            !with.iter().chain([&seat]).any(is_builder) || with.is_empty(),
+            "{id} began beside {with:?}"
+        );
+    }
+
+    /// Wait until every reviewer has begun its first turn at `attempt`.
+    fn all_at_work(&self, attempt: u32) {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
+        let began = || {
+            let attended = self.attended.lock().unwrap();
+            let of_it = attended.turns.iter().filter(|(id, _)| {
+                spawn::turn_of(id) == Some(1)
+                    && spawn::attempt_of(id) == attempt
+                    && spawn::spawn_role(id) != ROLE_IMPLEMENTER
+            });
+            of_it.count()
+        };
+        while began() < IN_THE_ROOM {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "the reviewers of attempt {attempt} were never at work together"
+            );
+            std::thread::sleep(std::time::Duration::from_millis(2));
+        }
+    }
+
+    /// What the turn `id` says.
+    fn words(&self, id: &str) -> String {
+        let (seat, attempt) = (spawn::spawn_role(id), spawn::attempt_of(id));
+        let mut of_the_seat = self.says.iter();
+        let of_the_seat = of_the_seat.find(|(of, at, _)| (*of, *at) == (seat, attempt));
+        let (_, _, words) = of_the_seat.unwrap_or_else(|| panic!("{id} was asked"));
+        let turn = spawn::turn_of(id).expect("a turn of a meeting") as usize;
+        words[(turn - 1).min(words.len() - 1)].to_string()
+    }
+}
+
+impl AgentDriver for Conference<'_> {
+    fn spawn(
+        &self,
+        a: &AgentDef,
+        prompt: &str,
+        opts: &SpawnOpts,
+        emit: &dyn Fn(&str, Value) -> Result<(), Error>,
+    ) -> Result<AgentResult, Error> {
+        self.spawns.spawn(a, prompt, opts, emit)
+    }
+
+    fn converse(
+        &self,
+        _: &AgentDef,
+        prompt: &str,
+        opts: &SpawnOpts,
+        room: &dyn Room,
+    ) -> Result<AgentResult, Error> {
+        let store = self.spawns.store;
+        let is_fresh = opts.resumed_from.is_empty();
+        let given = if is_fresh { prompt } else { &opts.resume_task };
+        self.attended.lock().unwrap().sessions.push(SessionStart {
+            id: opts.id.clone(),
+            from: opts.resumed_from.clone(),
+            prompt: prompt.to_string(),
+        });
+        for (type_, said) in self.records.get(&opts.id).into_iter().flatten() {
+            let said = Event::new(type_, serde_json::to_vec(said).unwrap());
+            let said = said.with_meta(META_SPAWN, &opts.id);
+            (store.append(STREAM, ExpectedRevision::Any, &[said])).unwrap();
+        }
+        let (mut id, mut given) = (opts.id.clone(), given.to_string());
+        loop {
+            self.begins(&id, &given);
+            if spawn::turn_of(&id) == Some(1) && spawn::spawn_role(&id) != ROLE_IMPLEMENTER {
+                self.all_at_work(opts.attempt);
+            }
+            let dies = self.dies.contains(&id);
+            let output = if dies { String::new() } else { self.words(&id) };
+            let seat = spawn::spawn_role(&id);
+            let mut attended = self.attended.lock().unwrap();
+            attended.at_work.retain(|at_work| at_work != seat);
+            drop(attended);
+            if dies {
+                return Err(Error(format!("{id} died")));
+            }
+            let said = spawn::SpawnResult::ok(&id, &output);
+            crate::spawn_store::record_result(store, &said).unwrap();
+            let next = loop {
+                match room.next(false) {
+                    Next::Wait => std::thread::sleep(std::time::Duration::from_millis(2)),
+                    next => break next,
+                }
+            };
+            let Next::Turn { id: turn, message } = next else {
+                return Ok(AgentResult {
+                    output,
+                    session_id: match is_fresh {
+                        true => format!("sess-{}", opts.id),
+                        false => opts.resumed_from.clone(),
+                    },
+                    resumed_from: opts.resumed_from.clone(),
+                    ..Default::default()
+                });
+            };
+            (id, given) = (turn, message);
+        }
+    }
+}
+
+/// A [`per_unit_panel_cfg`] whose panel is a meeting: the lenses `arch` and `sdet` and the adversary its
+/// reviewers, `adj`, which runs on `judge-model`, its decider, and one lens at a time where a panel that is
+/// no meeting runs them.
+fn meeting_cfg(max_retries: Option<u32>) -> Config {
+    let mut cfg = per_unit_panel_cfg(max_retries);
+    for id in ["arch", "sdet"] {
+        cfg.agents.insert(id.into(), agent(id));
+    }
+    cfg.agents.get_mut("adj").unwrap().model = "judge-model".into();
+    cfg.workflow.defaults.max_parallel_units = 1;
+    cfg.workflow.defaults.review.lenses = vec!["arch".into(), "sdet".into()];
+    cfg.workflow.defaults.review.meeting = true;
+    let stage = cfg.workflow.stages.get_mut("implement").unwrap();
+    stage.coverage = "the loop ends where it says".into();
+    cfg
+}
+
+/// The role tokens of the reviewers of [`meeting_cfg`], in seat order.
+fn reviewers_in_the_room() -> [String; IN_THE_ROOM] {
+    [lens_role("arch"), lens_role("sdet"), "adversary".into()]
+}
+
+/// What a run whose piece `implement` is reviewed in meetings came to.
+struct Conferred {
+    state: RunState,
+    events: Vec<Event>,
+    attended: Attended,
+    stub: Stub,
+}
+
+impl Conferred {
+    /// The ids of the turns at `attempt`, in the order they began, those of each exchange sorted: the
+    /// builder's stand alone, the reviewers' between two of its go together.
+    fn exchanges(&self, attempt: u32) -> Vec<Vec<String>> {
+        let ids = self.attended.turns.iter().map(|(id, _)| id.clone());
+        let ids: Vec<String> = ids.filter(|id| spawn::attempt_of(id) == attempt).collect();
+        let is_builder = |id: &String| spawn::spawn_role(id) == ROLE_IMPLEMENTER;
+        let spoken = ids.chunk_by(|a, b| is_builder(a) == is_builder(b));
+        let sorted = |exchange: &[String]| {
+            let mut exchange = exchange.to_vec();
+            exchange.sort();
+            exchange
+        };
+        spoken.map(sorted).collect()
+    }
+
+    /// Each session started, by the id of its first turn, with the one it continued, sorted.
+    fn sessions(&self) -> Vec<(String, String)> {
+        let started = self.attended.sessions.iter();
+        let mut started: Vec<(String, String)> =
+            started.map(|s| (s.id.clone(), s.from.clone())).collect();
+        started.sort();
+        started
+    }
+
+    /// What the record holds of the decider at `attempt`: how often it was asked for.
+    fn times_decided(&self, attempt: u32) -> usize {
+        let requests = spawn::requests(&self.events).unwrap();
+        let decider = spawn_id("implement", ROLE_ADJUDICATOR, attempt);
+        requests.iter().filter(|r| r.id == decider).count()
+    }
+
+    /// The `reviewed` record at `attempt`: its evidence, and the model alias it names.
+    fn reviewed(&self, attempt: u32) -> Option<(Value, Option<String>)> {
+        let key = reviewed_key("implement", attempt);
+        let is_it = |e: &&Event| e.meta.get(META_REPLAY_KEY) == Some(&key);
+        let reviewed = self.events.iter().find(is_it)?;
+        let said = reviewed.decode::<Value>().unwrap();
+        let alias = reviewed.meta.get(META_MODEL_ALIAS).cloned();
+        Some((said["evidence"].clone(), alias))
+    }
+
+    /// The causes the piece was charged for, in order.
+    fn charged(&self) -> Vec<String> {
+        let failed = payloads_of_type(&self.events, ledger::TYPE_UNIT_FAILED);
+        let causes = failed.iter().map(|failed| failed["cause"].as_str());
+        causes.map(|cause| cause.unwrap().to_string()).collect()
+    }
+
+    /// The meeting at `attempt` as the record held it before the request of the turn or spawn `until`.
+    fn meeting_before(&self, attempt: u32, until: &str) -> (PieceRoom, Vec<Event>) {
+        let room = PieceRoom {
+            unit: "implement".into(),
+            attempt,
+            reviewers: reviewers_in_the_room().to_vec(),
+            requests: Vec::new(),
+        };
+        let asks = |e: &Event| {
+            e.type_ == spawn::TYPE_SPAWN_REQUESTED
+                && e.decode::<Value>().unwrap()["id"].as_str() == Some(until)
+        };
+        let at = self.events.iter().position(asks).expect("it was requested");
+        (room, self.events[..at].to_vec())
+    }
+}
+
+/// The meetings [`confer`] holds: what is said in them, the decider's verdict by its spawn's id, the
+/// turns whose session dies, and what each session records as it starts.
+#[derive(Default)]
+struct Meetings<'a> {
+    says: &'a Says,
+    verdicts: Vec<(String, &'a str)>,
+    dies: Vec<String>,
+    records: HashMap<String, Vec<(String, Value)>>,
+}
+
+/// Run the piece of `cfg`, a [`meeting_cfg`], in a real repository through a [`Conference`] that holds
+/// `meetings`.
+fn confer(cfg: &Config, meetings: Meetings) -> Conferred {
+    let repo = temp_git_project_with_commit();
+    let store = Store::open(":memory:").unwrap();
+    confer_in(cfg, meetings, &store, repo.path(), test_spawn_host())
+}
+
+/// [`confer`] over `store` in the repository at `repo`, its spawns carrying `spawn_host`.
+fn confer_in(
+    cfg: &Config,
+    meetings: Meetings,
+    store: &dyn EventStore,
+    repo: &Path,
+    spawn_host: SpawnHost,
+) -> Conferred {
+    let stub = Stub {
+        sessions: true,
+        ..review_rounds_stub(&meetings.verdicts, HashMap::new())
+    };
+    let began = Turns::default();
+    let host = Conference {
+        spawns: RecordsTurns {
+            inner: &stub,
+            store,
+            began: &began,
+        },
+        says: meetings.says,
+        dies: &meetings.dies,
+        records: meetings.records,
+        attended: Mutex::default(),
+    };
+    let repo = repo.to_str().unwrap();
+    let deps = Deps {
+        run_branch: branch_of(repo),
+        repo: repo.to_string(),
+        spawn_host,
+        ..stub_deps(store, &host, Vec::new())
+    };
+    let state = run_isolated(cfg, &deps).unwrap();
+    let attended = host.attended.into_inner().unwrap();
+    Conferred {
+        state,
+        events: run_log(store),
+        attended,
+        stub,
+    }
+}
+
+/// The verdict line of a decider that approves, and turns down the claim a reviewer made
+/// ([`claims_its_piece`]).
+const APPROVES: &str = r#"{"verdict":"approve","claims_turned_down":["c-x"]}"#;
+
+/// A PIECE'S REVIEWERS AND ITS BUILDER SETTLE ITS REVIEW BY TALKING (spec 234), each session started
+/// once: every reviewer at once, whatever the width of a lens step, and the builder's, where it is asked
+/// at all, continuing the one that built the piece. No reviewer is asked again until the builder has
+/// answered, no reviewer is at work while it does ([`Conference::begins`]), and each is then given the
+/// others' words and that answer in one message. The piece lands with no decider called where every
+/// reviewer's last word is that it has nothing to add; else the decider is called once, given the
+/// whole conversation, for a point held for it, for a reviewer still raising its point in its eighth
+/// turn, which the builder has answered, or for a claim that waits for a verdict.
+#[test]
+fn a_pieces_review_is_settled_in_its_meeting_or_given_once_to_its_decider() {
+    struct Row {
+        name: &'static str,
+        says: &'static Says,
+        /// How often every reviewer is asked, and how often the builder answers after them.
+        asked: u32,
+        answered: u32,
+        /// Whether `arch` claims that a question of its holds the piece.
+        claims: bool,
+        decided: bool,
+    }
+    const HELD: &str = "For the decider: the fault is in the piece that landed before this one.";
+    let rows = [
+        Row {
+            name: "a point the builder answers",
+            says: &[
+                (
+                    "lens:arch",
+                    0,
+                    &["The bound is off by one.", "Nothing to add."],
+                ),
+                ("lens:sdet", 0, NOTHING),
+                ("adversary", 0, NOTHING),
+                ("implementer", 0, &["It stands: the loop ends at seven."]),
+            ],
+            asked: 2,
+            answered: 1,
+            claims: false,
+            decided: false,
+        },
+        Row {
+            name: "nothing to add at once",
+            says: &[
+                ("lens:arch", 0, NOTHING),
+                ("lens:sdet", 0, NOTHING),
+                ("adversary", 0, NOTHING),
+            ],
+            asked: 1,
+            answered: 0,
+            claims: false,
+            decided: false,
+        },
+        Row {
+            name: "two points of their own",
+            says: &[
+                (
+                    "lens:arch",
+                    0,
+                    &["The bound is off by one.", "Nothing to add."],
+                ),
+                (
+                    "lens:sdet",
+                    0,
+                    &["No test covers eight.", "Nothing to add."],
+                ),
+                ("adversary", 0, NOTHING),
+                (
+                    "implementer",
+                    0,
+                    &["Both stand: the test for seven is the bound's."],
+                ),
+            ],
+            asked: 2,
+            answered: 1,
+            claims: false,
+            decided: false,
+        },
+        Row {
+            name: "a point held for the decider at once",
+            says: &[
+                ("lens:arch", 0, NOTHING),
+                ("lens:sdet", 0, NOTHING),
+                ("adversary", 0, &[HELD]),
+            ],
+            asked: 1,
+            answered: 0,
+            claims: false,
+            decided: true,
+        },
+        Row {
+            name: "a point held once the builder has answered it",
+            says: &[
+                ("lens:arch", 0, &["The bound is off by one.", HELD]),
+                ("lens:sdet", 0, NOTHING),
+                ("adversary", 0, NOTHING),
+                ("implementer", 0, &["It stands: the loop ends at seven."]),
+            ],
+            asked: 2,
+            answered: 1,
+            claims: false,
+            decided: true,
+        },
+        Row {
+            name: "a point raised through every answer",
+            says: &[
+                ("lens:arch", 0, &["The bound is off by one."]),
+                ("lens:sdet", 0, NOTHING),
+                ("adversary", 0, NOTHING),
+                (
+                    "implementer",
+                    0,
+                    &[
+                        "answer one",
+                        "answer two",
+                        "answer three",
+                        "answer four",
+                        "answer five",
+                        "answer six",
+                        "answer seven",
+                        "answer eight",
+                    ],
+                ),
+            ],
+            asked: 8,
+            answered: 8,
+            claims: false,
+            decided: true,
+        },
+        Row {
+            name: "a claim, with nothing to add",
+            says: &[
+                ("lens:arch", 0, NOTHING),
+                ("lens:sdet", 0, NOTHING),
+                ("adversary", 0, NOTHING),
+            ],
+            asked: 1,
+            answered: 0,
+            claims: true,
+            decided: true,
+        },
+    ];
+    let decider = spawn_id("implement", ROLE_ADJUDICATOR, 0);
+    for row in rows {
+        let name = row.name;
+        let turn = |seat: &str, n| spawn::spawn_turn_id("implement", seat, 0, n);
+        let claimant = turn("lens:arch", 1);
+        let claims = row.claims.then(|| claims_its_piece(&claimant, false));
+        let met = confer(
+            &meeting_cfg(None),
+            Meetings {
+                says: row.says,
+                verdicts: vec![(decider.clone(), APPROVES)],
+                records: claims.into_iter().collect(),
+                ..Meetings::default()
+            },
+        );
+
+        assert_eq!(
+            (met.state.units["implement"].status, met.charged()),
+            (ledger::Status::Integrated, Vec::new()),
+            "{name}: the piece lands"
+        );
+        let mut exchanges = Vec::new();
+        for n in 1..=row.asked {
+            let mut reviewers = reviewers_in_the_room().map(|seat| turn(&seat, n)).to_vec();
+            reviewers.sort();
+            exchanges.push(reviewers);
+            exchanges.extend((n <= row.answered).then(|| vec![turn(ROLE_IMPLEMENTER, n)]));
+        }
+        assert_eq!(met.exchanges(0), exchanges, "{name}: who spoke when");
+        let built = format!("sess-{}", spawn_id("implement", ROLE_IMPLEMENTER, 0));
+        let builder = (row.answered > 0).then(|| (turn(ROLE_IMPLEMENTER, 1), built));
+        let fresh = reviewers_in_the_room().map(|seat| (turn(&seat, 1), String::new()));
+        let mut sessions: Vec<(String, String)> = fresh.into_iter().chain(builder).collect();
+        sessions.sort();
+        assert_eq!(met.sessions(), sessions, "{name}: the sessions started");
+        for (id, given) in &met.attended.turns {
+            let (room, before) = met.meeting_before(0, id);
+            let (meeting, seat) = (room.meeting(before), spawn::spawn_role(id));
+            if spawn::turn_of(id) == Some(1) {
+                let opening = meeting.opening(seat);
+                assert!(given.ends_with(&opening), "{name}: {id} was given {given}");
+            } else {
+                assert_eq!(*given, meeting.asking(seat), "{name}: what {id} was given");
+            }
+        }
+        for request in spawn::requests(&met.events).unwrap() {
+            let is_reviewers = spawn::turn_of(&request.id).is_some()
+                && spawn::spawn_role(&request.id) != ROLE_IMPLEMENTER;
+            assert_eq!(
+                request.verdict_follows, is_reviewers,
+                "{name}: whether a verdict follows {}",
+                request.id
+            );
+        }
+        assert_eq!(
+            met.times_decided(0),
+            usize::from(row.decided),
+            "{name}: how often the decider was called"
+        );
+        let settled = json!({"review": "approved", "settled": "arch, sdet, adversary"});
+        let reviewed = match row.decided {
+            true => (json!({"review": APPROVES}), Some("judge-model".to_string())),
+            false => (settled, None),
+        };
+        assert_eq!(met.reviewed(0), Some(reviewed), "{name}: who approved it");
+        for prompt in met.stub.prompts_for("adj") {
+            let (room, before) = met.meeting_before(0, &decider);
+            let conversation = room.meeting(before).conversation();
+            assert!(prompt.contains(&conversation), "{name}: {prompt}");
+            for seat in reviewers_in_the_room() {
+                let silent = fill(ROUND_NO_FINDING, &[("role", &seat)]);
+                assert!(!prompt.contains(&silent), "{name}: {seat} spoke: {prompt}");
+            }
+        }
+    }
+}
+
+/// THE DECIDER'S REJECT IS CHARGED AS ANY REJECT IS (spec 234): the next attempt's builder is given what
+/// it requires, and that attempt's review is a second meeting, whose reviewers continue the sessions they
+/// had in the first and are given that list too. At the bound the piece escalates.
+#[test]
+fn a_deciders_reject_is_charged_and_a_second_meeting_is_held_until_the_bound() {
+    const HELD: &[&str] = &["For the decider: the read is not scoped."];
+    // (what `arch` says in the second meeting, the bound on attempts, how the piece ends, its charges)
+    let rows = [
+        (NOTHING, None, ledger::Status::Integrated, 1),
+        (HELD, Some(2), ledger::Status::Escalated, 2),
+    ];
+    for (second, max_retries, ends, charges) in rows {
+        let says = [
+            ("lens:arch", 0, HELD),
+            ("lens:sdet", 0, NOTHING),
+            ("adversary", 0, NOTHING),
+            ("lens:arch", 1, second),
+            ("lens:sdet", 1, NOTHING),
+            ("adversary", 1, NOTHING),
+        ];
+        let met = confer(
+            &meeting_cfg(max_retries),
+            Meetings {
+                says: &says,
+                verdicts: vec![
+                    (adjudicator_at(0, 0), REJECT_FEATURE),
+                    (adjudicator_at(1, 0), REJECT_FEATURE),
+                ],
+                ..Meetings::default()
+            },
+        );
+
+        assert_eq!(met.state.units["implement"].status, ends);
+        assert_eq!(met.charged(), vec![CAUSE_REJECT; charges], "{ends:?}");
+        assert_eq!(
+            [met.times_decided(0), met.times_decided(1)],
+            [1, charges - 1],
+            "{ends:?}: the decider is called once an attempt, where one held a point"
+        );
+        const REQUIRED: &str = "- feature.rs: close the unscoped read\n";
+        let builder = spawn_id("implement", ROLE_IMPLEMENTER, 1);
+        let (from, task) = met.stub.resume_of(&builder).unwrap();
+        let built = format!("sess-{}", spawn_id("implement", ROLE_IMPLEMENTER, 0));
+        assert_eq!((from, task.contains(REQUIRED)), (built, true), "{task}");
+        let turn = |seat: &str, attempt| spawn::spawn_turn_id("implement", seat, attempt, 1);
+        let mut sessions: Vec<(String, String)> = reviewers_in_the_room()
+            .iter()
+            .flat_map(|seat| {
+                let first = turn(seat, 0);
+                let continued = (turn(seat, 1), format!("sess-{first}"));
+                [(first, String::new()), continued]
+            })
+            .collect();
+        sessions.sort();
+        assert_eq!(met.sessions(), sessions, "{ends:?}: the sessions started");
+        let of_the_second = |(id, _): &&(String, String)| spawn::attempt_of(id) == 1;
+        let given: Vec<_> = met.attended.turns.iter().filter(of_the_second).collect();
+        assert_eq!(given.len(), IN_THE_ROOM, "{ends:?}");
+        for (id, given) in given {
+            let (room, before) = met.meeting_before(1, id);
+            let opening = room.meeting(before).opening(spawn::spawn_role(id));
+            assert!(given.ends_with(&opening), "{id} was given {given}");
+            assert!(given.contains(REQUIRED), "{id} was given {given}");
+            assert!(
+                !given.contains(ROUND_OUTSIDE_DELTA),
+                "{id} was given {given}"
+            );
+        }
+    }
+}
+
+/// EVERY SEAT IS FIRST GIVEN WHAT THE PIECE IS (spec 234): its criterion, the request on record that its
+/// run's spec answers, the change, the gates' verdicts on it and the builder's account, the builder's own
+/// seat too, whose session is told all but the criterion again and is handed it where that session is gone.
+#[test]
+fn every_seat_of_a_meeting_is_first_given_what_the_piece_is() {
+    let repo = temp_git_project_with_commit();
+    let spec = "specs/9-demo.md";
+    let store = Store::open(":memory:").unwrap();
+    let request = json!({"id": "asked", "governs": [spec], "request": "end the loop at seven"});
+    crate::test_support::append_decisions(&store, STREAM, [request.clone()]);
+    let host = SpawnHost {
+        spec: Some(rigger_domain::agent::RunSpec {
+            recorded: spec.to_string(),
+            root: repo.path().to_path_buf(),
+            file: repo.path().join(spec),
+        }),
+        ..test_spawn_host()
+    };
+    let says: &Says = &[
+        (
+            "lens:arch",
+            0,
+            &["The bound is off by one.", "Nothing to add."],
+        ),
+        ("lens:sdet", 0, NOTHING),
+        ("adversary", 0, NOTHING),
+        ("implementer", 0, &["It stands."]),
+    ];
+    let meetings = Meetings {
+        says,
+        ..Meetings::default()
+    };
+    let met = confer_in(&meeting_cfg(None), meetings, &store, repo.path(), host);
+
+    assert_eq!(
+        met.state.units["implement"].status,
+        ledger::Status::Integrated
+    );
+    let judged = recorded_review_round_start_sha(&met.events, "implement", 0).unwrap();
+    assert_eq!(met.attended.sessions.len(), IN_THE_ROOM + 1);
+    for session in &met.attended.sessions {
+        let mut given = met
+            .attended
+            .turns
+            .iter()
+            .filter(|(id, _)| *id == session.id);
+        let (id, given) = given.next().unwrap();
+        for told in [
+            &request.to_string(),
+            "+++ b/feature.rs",
+            "+work",
+            &judged,
+            SAME_AS_BEFORE,
+        ] {
+            assert!(given.contains(told), "{id}: {told} is not in {given}");
+        }
+        let criterion = "the loop ends where it says";
+        assert!(
+            session.prompt.contains(criterion),
+            "{id}: {}",
+            session.prompt
+        );
+    }
+}
+
+/// A SEAT LOST IN MID TURN IS STARTED AGAIN, handed what was said, and asked anew (spec 234); one lost
+/// twice with no turn between is an outage of the attempt, whose rerun goes on from the record. Neither is
+/// charged, and no turn on record is asked again.
+#[test]
+fn a_seat_lost_in_a_meeting_is_asked_anew_and_never_charged() {
+    let turn = |seat: &str, n| spawn::spawn_turn_id("implement", seat, 0, n);
+    for lost in [1, 2] {
+        let met = confer(
+            &meeting_cfg(None),
+            Meetings {
+                says: &[
+                    ("lens:arch", 0, NOTHING),
+                    ("lens:sdet", 0, NOTHING),
+                    ("adversary", 0, NOTHING),
+                ],
+                dies: (1..=lost).map(|n| turn("lens:arch", n)).collect(),
+                ..Meetings::default()
+            },
+        );
+
+        assert_eq!(
+            (met.state.units["implement"].status, met.charged()),
+            (ledger::Status::Integrated, Vec::new()),
+            "lost {lost} times"
+        );
+        let reruns = status_mark_keys(&met.events, STATUS_INFRA_RETRY).len();
+        assert_eq!(reruns, lost as usize - 1, "lost {lost} times: the reruns");
+        let mut asked: Vec<String> = (1..=lost + 1).map(|n| turn("lens:arch", n)).collect();
+        asked.extend([turn("lens:sdet", 1), turn("adversary", 1)]);
+        asked.sort();
+        let started: Vec<String> = met.sessions().into_iter().map(|(id, _)| id).collect();
+        assert_eq!(started, asked, "lost {lost} times: the sessions started");
+        let mut turns: Vec<&String> = met.attended.turns.iter().map(|(id, _)| id).collect();
+        turns.sort();
+        assert_eq!(turns, asked.iter().collect::<Vec<_>>(), "lost {lost} times");
+    }
+}
+
+/// A RACING LANE'S MEETING THAT SETTLED IS RECORDED AS ONE (spec 234): the piece of the lane that wins is
+/// recorded reviewed by who settled it, with no model of a decider that was never called.
+#[test]
+fn the_winning_lanes_settled_meeting_is_recorded_with_who_settled_it() {
+    let mut cfg = meeting_cfg(None);
+    let stage = cfg.workflow.stages.get_mut("implement").unwrap();
+    stage.speculation_width = 2;
+    let met = confer(
+        &cfg,
+        Meetings {
+            says: &[
+                ("lens:arch", 0, NOTHING),
+                ("lens:sdet", 0, NOTHING),
+                ("adversary", 0, NOTHING),
+            ],
+            ..Meetings::default()
+        },
+    );
+
+    assert_eq!(
+        met.state.units["implement"].status,
+        ledger::Status::Integrated
+    );
+    let settled = json!({"review": "approved", "settled": "arch, sdet, adversary"});
+    assert_eq!(met.reviewed(0), Some((settled, None)));
+    assert_eq!(met.times_decided(0), 0);
 }

@@ -468,7 +468,7 @@ impl AgentDriver for FifoAtLandingDriver {
 /// `inner` under a persona that records the account it is asked for (spec 218): once `inner` hands
 /// back the work of a spawn whose task asks its writer for one, the account of its piece, or the
 /// closing account of its run, is recorded as that spawn, in the same words each time, unless the
-/// spawn is `withheld` from.
+/// spawn is `withheld` from. A conversation is `inner`'s own: no turn of one is asked for an account.
 /// [`isolated`] runs every driver so, withholding none.
 pub struct Accounting<'a> {
     pub inner: &'a dyn AgentDriver,
@@ -506,6 +506,16 @@ impl AgentDriver for Accounting<'_> {
             emit(rigger::contextgraph::TYPE_DECISION_MADE, account)?;
         }
         Ok(result)
+    }
+
+    fn converse(
+        &self,
+        agent: &AgentDef,
+        prompt: &str,
+        opts: &SpawnOpts,
+        room: &dyn Room,
+    ) -> Result<AgentResult, Error> {
+        self.inner.converse(agent, prompt, opts, room)
     }
 }
 
