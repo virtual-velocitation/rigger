@@ -96,7 +96,7 @@ what needs me" on every view.
 | Fleet      | What is every project on this machine doing?              | the registry, one small fold per instance      |
 | Theater    | Where is each unit in Plan / Build / Review / Integrate?  | units, spawns, transcripts, verdicts, merges   |
 | Agents     | What is this agent doing, and what has it done?           | one spawn's prompt, transcript, gates, result  |
-| Conference room | Who said what, and when, in a spec's meeting, and how does it stand? | every spec's meeting on record, turns, decisions, questions |
+| Conference room | Who said what, and when, in a spec's meeting, and how does it stand? | every spec's meeting on record, turns, decisions, questions, orchestrators' messages about the spec |
 | Knowledge  | What does the code look like, and what is changing?       | the graph, plus the run's blast radius         |
 | Plan       | How far along is the run, and how fast is it going?       | the unit DAG, gates, durations, rounds, tokens |
 | Briefing   | Tell me where things stand, in prose, and what ran before. | the whole fold, rendered as sentences; every run's own records |
@@ -553,9 +553,12 @@ turn, and the tokens spent. A `Follow live` toggle keeps the newest turn in view
      specs/231-...  Settled    critic    remark           13:40   What is drawn of a lost seat? ...
      last word 11:17           builder   for the author   13:41   For the author: two readings ...
      specs/229-...  Closed     mia       decision d-236   13:55   The error is drawn, then the turn.
-     by its author             --- The text changed here, from ff02... to 91ab... ------- 13:55 ---
-                               critic    nothing to add   14:01   Nothing to add.
-                               builder   asked for a turn, no answer yet   14:02
+     by its author                       Their last words were open then: critic builder
+                               --- The text changed here, from ff02... to 91ab... ------- 13:55 ---
+   Decisions                   critic    nothing to add   14:01   Nothing to add.
+     decision d-236            docs      orchestrator's message-41c...   14:02   Does it touch the dash?
+     The error is drawn, ...             The seats were not given this.
+     mia, 13:55                builder   asked for a turn, no answer yet   14:02
 ```
 
 Every meeting `rigger critique` held on a spec, one for each spec whichever clone and call held it, as
@@ -571,6 +574,18 @@ earlier text, or asked for before an end and recorded after it, says so. A sessi
 record stands as that error, before the turn its seat was asked for again; a session that ended with nothing on
 record leaves nothing to draw, and only the terminal of its call says why. While a meeting is open, a seat
 whose last request has no result reads as asked for, with no answer yet.
+
+The decisions stand in a list of their own, to the right of the transcript, under the meetings where the
+window is narrower: each decision, request, close and answer that says something, named for what it is, and
+each leads to the message that made it. That message names each seat whose last word held the text open when
+it was recorded, and leads to those words; it says that they were open then, never that the decision answers
+them.
+
+A message one orchestrator sent the others stands in the transcript where its labels name the spec, by its
+number or its file, or it answers one that stands there, and it was sent while the meeting was in progress:
+from the first turn asked for to the end of the last text a turn had been asked on by then. It says that the
+seats were not given it. An agent's message, rigger's own and one that passes on the owner's word are not
+drawn.
 
 With no meeting named the room opens the one last spoken in and names it in the address, so it does not leave
 it when another speaks. `#/room/meeting/<spec>` is a meeting's address and `#/room/message/<place>/<spec>` a

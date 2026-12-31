@@ -327,7 +327,10 @@ asking.
   project, the open ones first and then the last spoken in, and says of each whether it is open,
   settled or closed by its author. Beside the list I read one meeting whole: every message in order,
   with who said it and when, what was asked of me and what I decided, where the text changed, the
-  error an agent was lost to where it is on record, and where the meeting ended. Each meeting and each
+  error an agent was lost to where it is on record, and where the meeting ended. The decisions made in it
+  stand beside it, and each leads to the message that made it, which names the agents whose last word was
+  still open then and leads to what they said. What the orchestrators told each other about that spec while
+  the meeting was in progress stands in it too, marked as not given to the agents. Each meeting and each
   message has an address I can keep. Where it is not on record who made a message, the room says so, and
   it says that a meeting from before turns were recorded is not listed.
 - For each piece of work I can read its account, then what it changed in the code (the landed
