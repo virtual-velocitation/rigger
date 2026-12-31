@@ -1578,11 +1578,10 @@ mod tests {
         seats.iter().map(|seat| seat.to_string()).collect()
     }
 
-    /// The turn `seat` took on the text of `hash` in a meeting held with `seats`, its places the
-    /// one it was started at and the one its `words` were recorded at.
+    /// The turn `seat` took on the text of `hash`, its places the one it was started at and the one
+    /// its `words` were recorded at.
     fn a_turn(
         hash: &str,
-        seats: &[&str],
         seat: &str,
         (started, recorded): (Position, Position),
         words: &str,
@@ -1590,7 +1589,6 @@ mod tests {
         Turn {
             seat: seat.to_string(),
             hash: hash.to_string(),
-            seats: named(seats),
             started,
             recorded,
             words: words.to_string(),
@@ -1658,14 +1656,15 @@ mod tests {
             ("Nothing to add. But what is a turn?", true),
             ("Builder: Nothing to add.", true),
         ] {
-            let turn = a_turn(HASH, &["critic"], "critic", (1, 2), words);
+            let turn = a_turn(HASH, "critic", (1, 2), words);
             assert_eq!(turn.is_remark(), is_remark, "{words:?}");
         }
     }
 
     /// THE TURNS OF A SPEC'S MEETING, on whichever text, in the order their words were recorded:
     /// each result with words and no error of a turn requested for the spec's path, started where
-    /// its id was first requested. Nothing else on the critique stream is one.
+    /// its id was first requested. Nothing else on the critique stream is one. Beside them stands
+    /// each request of a turn for that path, whatever became of it, with the seats it names.
     #[test]
     fn the_turns_of_a_meeting_are_the_words_its_seats_recorded_for_the_specs_path() {
         let id = |seat: &str, n| turn_spawn_id(HASH, seat, n);
@@ -1701,12 +1700,28 @@ mod tests {
             saying(&turn_spawn_id(OTHER_TEXT, "critic", 0), REMARK),
             saying(&turn_spawn_id(OTHER_TEXT, "critic", 0), NOTHING),
         ]);
-        let expected = [
-            a_turn(HASH, &seats, "builder", (4, 7), REMARK),
-            a_turn(HASH, &seats, "critic", (3, 8), " Nothing to add.\n"),
-            a_turn(OTHER_TEXT, &["critic"], "critic", (17, 19), REMARK),
-            a_turn(OTHER_TEXT, &["critic"], "critic", (17, 20), NOTHING),
-        ];
+        let start = |hash: &str, seats: &[&str], at| Start {
+            hash: hash.to_string(),
+            seats: named(seats),
+            at,
+        };
+        let expected = Turns {
+            said: vec![
+                a_turn(HASH, "builder", (4, 7), REMARK),
+                a_turn(HASH, "critic", (3, 8), " Nothing to add.\n"),
+                a_turn(OTHER_TEXT, "critic", (17, 19), REMARK),
+                a_turn(OTHER_TEXT, "critic", (17, 20), NOTHING),
+            ],
+            started: vec![
+                start(HASH, &seats, 3),
+                start(HASH, &seats, 4),
+                start(HASH, &seats, 9),
+                start(HASH, &seats, 11),
+                start(HASH, &seats, 13),
+                start(OTHER_TEXT, &["critic"], 17),
+                start(OTHER_TEXT, &seats, 18),
+            ],
+        };
         let root = Path::new("/work/repo");
         for spec in [SPEC, "/work/repo/specs/x.md"] {
             assert_eq!(turns(&log, spec, root), expected, "read for {spec}");
@@ -2209,6 +2224,17 @@ mod tests {
                     start("critic", 1),
                     close(),
                     said("critic", 1, NOTHING),
+                ],
+                closed(ONE),
+            ),
+            (
+                "closed after a turn on an earlier text, held with a seat since removed",
+                TWO,
+                vec![
+                    critic(REMARK),
+                    builder(NOTHING),
+                    turn_on(OTHER_TEXT, THREE, ("critic", 0), NOTHING),
+                    close(),
                 ],
                 closed(ONE),
             ),
