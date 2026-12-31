@@ -186,7 +186,7 @@ fn a_record_on_a_server_that_is_down_is_told_without_its_credential() {
     // What follows is the server's client's own words for a connection refused.
     let why = format!(
         "the record cannot be read: event store: kurrentdb: connect to \
-         kurrentdb://<redacted>@127.0.0.1:{port}/?tls=false&discoveryInterval=0: event store: \
+         kurrentdb://<redacted>@127.0.0.1:{port}/?tls=false: event store: \
          kurrentdb: log head: gRPC connection error: "
     );
     assert_eq!((status, words.get(..why.len())), (WRONG, Some(&why[..])));
