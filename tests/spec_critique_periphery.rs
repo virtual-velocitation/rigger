@@ -1392,6 +1392,95 @@ fn an_edited_text_is_taken_with_the_authors_decision_and_settled_in_the_same_cal
     }
 }
 
+/// THE TEXT CHANGES UNDER THE CRITIC'S COLD READ, AND IS THEN PUT BACK (spec 232): given a critic still at
+/// its cold read of a text the other seats have spoken on, when the author edits the file and records a
+/// decision that governs the spec, then that read ends on the text it was asked on and the critic reads
+/// the new one cold in a new session, handed not even its own earlier words; and when the author, asked a
+/// question on the new text, puts the first one back with a decision, then each seat has a turn on that
+/// one in the session it has, the critic given there what its cold read was not, and it is settled in
+/// that call.
+#[test]
+fn a_cold_read_under_way_ends_on_its_text_and_a_text_put_back_is_settled_by_the_sessions_open() {
+    let dir = temp_project();
+    let root = dir.path();
+    scaffold(root, SEATS_WORKFLOW);
+    let (first, second) = ("it renders twice", "it renders once after all");
+    let at_work = "builder, what renders?";
+    let (work, path) = seats_stub(&[
+        ("critic", &[at_work, NOTHING]),
+        ("builder", &[NOTHING, ASKS_THE_AUTHOR, NOTHING]),
+    ]);
+    let hold = hold_critique_turns(work.path(), Some("critic"));
+    let mut call = live_critique(root, &path, &root.join("scratch"));
+    hold.await_held();
+    let others = ["builder", "lens", "tester"].map(|seat| (seat, NOTHING));
+    let spoke = wait_until_for(2400, || said_on(root, SPEC_HASH) == as_said(&others));
+    assert!(spoke, "the others do not wait for the cold read");
+
+    let edited = SPEC.replace("The widget renders.", "The widget renders twice.");
+    let hash = edit_spec(root, &edited);
+    emit_decision(root, &deciding("d-1", first));
+    let on_the_new = [
+        ("builder", ASKS_THE_AUTHOR),
+        ("lens", NOTHING),
+        ("tester", NOTHING),
+    ];
+    let spoke = wait_until_for(2400, || said_on(root, &hash) == as_said(&on_the_new));
+    assert!(
+        spoke,
+        "the idle seats have a turn on the new text while the critic reads the old"
+    );
+    assert_eq!(
+        session_seats(work.path()),
+        ["builder", "critic", "lens", "tester"],
+        "the critic is not started on the new text while it reads the old"
+    );
+    hold.release();
+    let waiting = call.waiting("");
+    let cold = [("critic", at_work), ("critic", NOTHING)];
+    assert_eq!(
+        after_turns(&waiting, &hash, &[&others[..], &on_the_new, &cold].concat()),
+        Standing::waiting(SPEC_REL, &edited, &["builder"]),
+        "{waiting}"
+    );
+    let mut old = [&others[..], &cold[..1]].concat();
+    old.sort_unstable();
+    assert_eq!(said_on(root, SPEC_HASH), as_said(&old), "the old text");
+
+    assert_eq!(edit_spec(root, SPEC), SPEC_HASH);
+    emit_decision(root, &deciding("d-2", second));
+    let (out, err, ok) = call.ended();
+    assert!(ok, "the call exits 0; stderr:\n{err}");
+    let after = out.strip_prefix(&*waiting);
+    let after = after.expect("the call goes on from what it printed");
+    assert_eq!(
+        after_turns(after, SPEC_HASH, &SEATS.map(|seat| (seat, NOTHING))),
+        Standing::settled(),
+        "each seat has one turn more, on the text put back:\n{after}"
+    );
+    assert_eq!(
+        session_seats(work.path()),
+        ["builder", "critic", "critic", "lens", "tester"],
+        "the critic alone has a new session, for the text it had not read"
+    );
+
+    // What each later turn was asked with ahead of the text, which ends its message whole.
+    let known = [ASKS_THE_AUTHOR, at_work, first, second];
+    let rows = [
+        ("critic", 0, &*edited, vec![first]),
+        ("critic", 1, SPEC, vec![ASKS_THE_AUTHOR, at_work, second]),
+        ("builder", 0, &*edited, vec![first]),
+        ("builder", 1, SPEC, vec![at_work, second]),
+    ];
+    let asked = requests(root);
+    for (seat, attempt, text, expected) in rows {
+        let turn = turn_spawn_id(&critique_hash(text), seat, attempt);
+        let request = asked.iter().rfind(|r| r["id"] == json!(turn));
+        let prompt = request.unwrap()["prompt"].as_str().unwrap();
+        assert_eq!(handed(prompt, text, &known), expected, "{turn}");
+    }
+}
+
 /// Have the decision `payload` land under `root` as another process's, recorded as the last decision
 /// before it was, right behind the next request the log takes.
 fn lands_behind_the_next_request(root: &Path, payload: &Value) {
