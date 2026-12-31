@@ -1,5 +1,5 @@
 # nextest runs each test as its own process, every test binary at once, and stops the run
-# at the first failure unless told otherwise. Two gates (.rigger/workflow.yml) run the suite
+# at the first failure unless told otherwise. Two gates (.rigger/workflow.yml) run tests
 # through it, because cargo test walks the binaries serially and only stops between them: the
 # test gate, which passes --no-fail-fast so one pass lists every failure, and the check-in
 # mutation gate, where a caught mutant costs one failing test, not every binary scheduled

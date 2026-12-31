@@ -1,7 +1,6 @@
 #!/bin/sh
-# The feature lane beyond the default one, run by CI (.github/workflows/rust.yml) and by the
-# `lane-core` gate (.rigger/workflow.yml) through this one script, so the loop and CI
-# never run different commands. tests/ci_lanes.rs pins the derivation.
+# The feature lane beyond the default one, run weekly by CI (.github/workflows/rust.yml).
+# tests/ci_lanes.rs pins the derivation.
 #
 # Usage: sh .rigger/gates/lanes.sh core
 #   LANES_DRY=1 prints each command (as `+ <command>`) and runs none.

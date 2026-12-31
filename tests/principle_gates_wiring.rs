@@ -607,7 +607,7 @@ const GATES_GRADE: &str = "Never re-run a gate the GATE EVIDENCE block in your p
                            on the tree under review";
 
 /// The build-seam test author keeps TDD whole on each test it writes, runs the hand-over checks
-/// on the tree it hands to the gates, and leaves the whole suite to the gates; the shared test
+/// on the tree it hands to the gates, and leaves the rest to the gates and CI; the shared test
 /// homes are not the implementer's, so a fixture both need moves to the shared home, while the
 /// implementer's unit tests stay the implementer's.
 #[test]
@@ -1346,9 +1346,13 @@ fn no_gate_script_starts_a_test_when_the_container_runtime_does_not_answer() {
         let work = work.path();
         let tree = tree_with_snippet(work, &snippet_under(work));
         let gate = tree.join(".rigger/gates").join(script);
-        std::fs::copy(repo_root().join(".rigger/gates").join(script), &gate).unwrap();
+        for copied in [script, "base.sh"] {
+            let shipped = repo_root().join(".rigger/gates").join(copied);
+            std::fs::copy(shipped, gate.with_file_name(copied)).unwrap();
+        }
         init_repo(&tree);
         let base = commit_files(&tree, &[("work.rs", "")], "base");
+        commit_files(&tree, &[("Cargo.lock", "")], "a change that selects tests");
         let dump = work.join("cargo.dump");
         let host = SnippetHost {
             fault: "ps hang",
@@ -1356,11 +1360,12 @@ fn no_gate_script_starts_a_test_when_the_container_runtime_does_not_answer() {
             ..PODMAN_HOST
         };
         let mut gate = host.sh(work, &[gate.as_ref()]);
-        ambient_tools_bin(&work.join("bin"), &["dirname", "git"]);
+        ambient_tools_bin(&work.join("bin"), &["awk", "dirname", "git", "sort"]);
         stub_test_tools(work);
         gate.current_dir(tree)
             .env("RIGGER_GATE_SCRATCH", work.join("scratch"))
-            .env("RIGGER_RUN_BASE", base)
+            .env("RIGGER_RUN_BASE", &base)
+            .env(RUN_BRANCH_ENV, &base)
             .env("RECORDING_CARGO_DUMP_FILE", &dump);
         assert_eq!(
             shell_exit(&gate.output().unwrap()),
@@ -1404,7 +1409,7 @@ fn a_run_reruns_then_holds_uncharged_when_its_gates_container_runtime_does_not_a
     write_workflow_fixture(root, &TEST_GATE_WORKFLOW);
     let gates = root.join(".rigger/gates");
     std::fs::create_dir_all(&gates).unwrap();
-    for script in ["test.sh", "container-env.sh"] {
+    for script in ["test.sh", "base.sh", "container-env.sh"] {
         std::fs::copy(
             repo_root().join(".rigger/gates").join(script),
             gates.join(script),
@@ -1421,7 +1426,9 @@ fn a_run_reruns_then_holds_uncharged_when_its_gates_container_runtime_does_not_a
     };
     let stand_in = machine.stand_in(host);
     stub_test_tools(host);
-    let (_fake, fake_path) = install_fake_claude(RECORDING_WORKER_ARM);
+    // The worker's change is one the gate selects tests for.
+    let (_fake, fake_path) =
+        install_fake_claude(&RECORDING_WORKER_ARM.replace("> work.rs", "> Cargo.lock"));
     let path = format!("{}:{fake_path}", host.join("bin").display());
     let scratch = tempfile::tempdir().unwrap();
     let (host_dir, calls, dump) = (
@@ -1488,11 +1495,17 @@ fn stub_test_tools(work: &Path) -> String {
     stub_path(work, "cargo", Some("recording-cargo.sh"))
 }
 
-/// The `cargo` calls the test gate makes, in order, as the stand-in records them.
+/// The `cargo` calls the test gate makes for a change to `Cargo.lock` ([`change_the_lock`]), in
+/// order, as the stand-in records them.
 const TEST_GATE_CALLS: [&str; 2] = [
     "ARGS:nextest run --workspace --no-fail-fast --status-level fail",
     "ARGS:test --workspace --doc --no-fail-fast",
 ];
+
+/// Makes `tree` a unit's worktree whose one change is to `Cargo.lock`, which selects every test.
+fn change_the_lock(tree: &Path) {
+    build_unit_branch(tree, LIB, &[("Cargo.lock", "", "a dependency")]);
+}
 
 /// `.rigger/gates/test.sh` run in the worktree `tree` - the gate's working directory - with
 /// stand-in tools ([`stub_test_tools`]) that record each call's argv and the environment it
@@ -1545,12 +1558,119 @@ fn the_test_script_runs_the_tests_then_the_doc_tests_and_fails_when_either_fails
         let work = tempfile::tempdir().unwrap();
         let tree = work.path().join("tree");
         std::fs::create_dir_all(&tree).unwrap();
+        change_the_lock(&tree);
         let (passed, out, recorded) = run_test_gate(work.path(), &tree, fails);
         assert_eq!(
             (passed, calls_in(&recorded)),
             (passes, TEST_GATE_CALLS.to_vec()),
             "failing calls {fails:?}: {out}"
         );
+    }
+}
+
+/// Each changed path makes the test gate run the tests of what it belongs to and no others: these
+/// are the `cargo` command lines for one change to a workspace of the root package, whose
+/// `Cargo.toml` declares the executables `all` and `own`, and the crate `pkg` in `crates/dir`.
+#[test]
+fn the_test_script_selects_the_tests_of_what_the_change_touched() {
+    const GONE: &str = "tests/gone.rs";
+    const FILES: [(&str, &str); 6] = [
+        (
+            "Cargo.toml",
+            "[[test]]\nname = \"all\"\npath = \"tests/all.rs\"\n\n\
+             [[test]]\nname = \"own\"\npath = \"tests/own.rs\"\n",
+        ),
+        (
+            "crates/dir/Cargo.toml",
+            "[package]\nname = \"pkg\"\n\n[lib]\nname = \"other\"\n",
+        ),
+        ("src/lib.rs", LIB),
+        ("tests/cli.rs", ""),
+        ("tests/own.rs", ""),
+        (GONE, ""),
+    ];
+    let run = |of: &str| format!("ARGS:nextest run {of} --no-fail-fast --status-level fail");
+    let docs = |of: &str| format!("ARGS:test {of} --doc --no-fail-fast");
+    let whole = || vec![run("--workspace"), docs("--workspace")];
+    let every_root_test = || vec![run("-p rigger -E package(rigger)")];
+    let unit_tests = "package(rigger) & (kind(lib) + kind(bin))";
+    let unit_tests_alone = || {
+        vec![
+            run(&format!("-p rigger -E {unit_tests}")),
+            docs("-p rigger"),
+        ]
+    };
+    let unit_tests_and_cli = || {
+        let cli = "binary_id(rigger::all) & test(/^cli::/)";
+        vec![
+            run(&format!("-p rigger -E {cli} + {unit_tests}")),
+            docs("-p rigger"),
+        ]
+    };
+    let module = |module: &str| {
+        vec![run(&format!(
+            "-p rigger -E binary_id(rigger::all) & test(/^{module}::/)"
+        ))]
+    };
+    for (changed, calls) in [
+        (
+            &["crates/dir/src/lib.rs", "crates/dir/src/more.rs"][..],
+            vec![run("-p pkg -E package(pkg)"), docs("-p pkg")],
+        ),
+        (&["src/lib.rs"], unit_tests_alone()),
+        (&["src/own.rs"], unit_tests_alone()),
+        (&["src/cli/setup.rs"], unit_tests_and_cli()),
+        (&["src/cli.rs"], unit_tests_and_cli()),
+        (
+            &["tests/own.rs"],
+            vec![run("-p rigger -E binary_id(rigger::own)")],
+        ),
+        (&["tests/cli.rs"], module("cli")),
+        (&["tests/cli/part.rs"], module("cli::part")),
+        (&["tests/cli/deep/mod.rs"], module("cli::deep")),
+        (&["tests/cli/rows.txt"], module("cli")),
+        (&["tests/common/mod.rs"], every_root_test()),
+        (&["tests/fixtures/stub.sh"], every_root_test()),
+        (&[".rigger/gates/fmt.sh"], every_root_test()),
+        (&["scaffold/rust/set.yml"], every_root_test()),
+        (&["tests/all.rs"], vec![]),
+        (&["tests/all.rs", "tests/new.rs"], module("new")),
+        (&["Cargo.lock"], whole()),
+        (&["crates/dir/Cargo.toml"], whole()),
+        (&["crates/dir/build.rs", "tests/cli.rs"], whole()),
+        (
+            &["crates/dir/src/lib.rs", "docs/note.md", "tests/cli.rs"],
+            vec![
+                run("-p pkg -p rigger -E package(pkg) + binary_id(rigger::all) & test(/^cli::/)"),
+                docs("-p pkg"),
+            ],
+        ),
+        (&["docs/note.md", "specs/1-x.md"], vec![]),
+        (&[GONE], vec![]),
+    ] {
+        let work = tempfile::tempdir().unwrap();
+        let tree = work.path().join("tree");
+        std::fs::create_dir_all(&tree).unwrap();
+        init_repo(&tree);
+        commit_files(&tree, &FILES, "base");
+        git_out(&tree, &["branch", "rigger-run"]);
+        let edits: Vec<(&str, &str)> = (changed.iter())
+            .filter(|path| **path != GONE)
+            .map(|path| (*path, "name = \"pkg\"\n"))
+            .collect();
+        if edits.is_empty() {
+            std::fs::remove_file(tree.join(GONE)).unwrap();
+        }
+        commit_files(&tree, &edits, "the change");
+        let (passed, out, recorded) = run_test_gate(work.path(), &tree, "");
+        assert_eq!(
+            (passed, calls_in(&recorded)),
+            (true, calls.iter().map(String::as_str).collect()),
+            "{changed:?}: {out}"
+        );
+        if calls.is_empty() {
+            assert_eq!(out, "No code changed, so no test was run.\n", "{changed:?}");
+        }
     }
 }
 
@@ -1604,6 +1724,7 @@ fn the_test_script_names_every_failed_test_before_anything_else() {
         for dir in [&tree, &scratch] {
             std::fs::create_dir_all(dir).unwrap();
         }
+        change_the_lock(&tree);
         let output = nextest_output(failures);
         let said = work.join("nextest.out");
         std::fs::write(&said, &output).unwrap();
@@ -1697,6 +1818,7 @@ fn the_test_script_stops_before_running_anything_when_nextest_is_not_installed()
 fn the_test_script_fails_before_cargo_runs_when_its_snippet_fails_to_source() {
     let work = tempfile::tempdir().unwrap();
     let tree = tree_with_snippet(work.path(), "false\n");
+    change_the_lock(&tree);
     let (passed, out, recorded) = run_test_gate(work.path(), &tree, "");
     assert!(
         !passed,
@@ -1714,6 +1836,7 @@ fn the_test_script_sources_the_snippet_so_its_exports_reach_cargo() {
         work.path(),
         "SNIPPET_EXPORT=sourced\nexport SNIPPET_EXPORT\n",
     );
+    change_the_lock(&tree);
     let (passed, out, recorded) = run_test_gate(work.path(), &tree, "");
     assert!(passed, "{out}");
     let seen: Vec<&str> = (recorded.iter().map(String::as_str))

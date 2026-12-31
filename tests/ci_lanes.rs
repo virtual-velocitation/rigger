@@ -15,7 +15,7 @@ use common::repo::{repo_root, repo_text, stub_path, table_declares_key, table_li
 use common::shell_outcome;
 use std::process::Command;
 
-/// The script CI and the loop run the core lane through, relative to the repository root.
+/// The script CI runs the core lane through, relative to the repository root.
 const LANES_SCRIPT: &str = ".rigger/gates/lanes.sh";
 
 /// Does `line` contain every fragment of `needles` in order? (An ordered-subsequence
