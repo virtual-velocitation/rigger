@@ -1503,7 +1503,8 @@ fn reset_runs_keeps_the_item_of_a_run_whose_end_of_run_gate_has_not_passed_since
 
 /// AN ITEM IS JUDGED BY NO HALF OF A RUN'S RECORD (spec 312): given a landed item beside an episode
 /// archive that is no database, when `rigger reset --runs` runs, then it judges no item, says the
-/// archive is why, and the item stays with its tree.
+/// archive is why, and the item stays with its tree. The reset ends as a failure, as it does beside
+/// every archive it must not touch (spec 315).
 #[test]
 fn reset_runs_judges_no_item_beside_an_episode_archive_it_cannot_read() {
     let dir = temp_git_project_with_commit();
@@ -1519,15 +1520,20 @@ fn reset_runs_judges_no_item_beside_an_episode_archive_it_cannot_read() {
     let archive = rigger_file(root, "episodes.db");
     std::fs::write(&archive, NOT_A_DATABASE_BYTES).unwrap();
 
-    let around = Around {
-        scratch: Some(scratch.path()),
-        ..QUIET
-    };
-    let (_, _, out) = reset_runs_over(root, &[], around);
+    let state = tempfile::tempdir().unwrap();
+    let envs = [
+        ("RIGGER_TMPDIR", scratch.path().to_str().unwrap()),
+        ("XDG_STATE_HOME", state.path().to_str().unwrap()),
+    ];
+    let (out, err, ok) = run_rigger_envs(root, &["reset", "--runs"], &envs);
+    assert!(!ok, "the reset ends as a failure; stderr:\n{err}\n{out}");
     let why = unreadable_archive(archive.display(), NOT_A_DATABASE);
     assert_eq!(
         reap_lines(&out),
-        [format!("judged no item, since {why}")],
+        [
+            format!("moves no episode row: {why}"),
+            format!("judged no item, since {why}")
+        ],
         "stdout:\n{out}"
     );
     assert_eq!(item_and_tree(root), (true, true));

@@ -1434,8 +1434,8 @@ fn held_by(what: &str, holders: &[u32]) -> Option<String> {
 /// then says one line why when an item exists. Otherwise it re-reads the whole run stream from
 /// `store`, so a unit [`close_landed_units`] just closed counts, beside what an earlier reset moved to
 /// the archive of the records that say whether a run is done ([`runscope::landing::DONE_TYPES`]), so an
-/// ended run is judged by its plan and its end-of-run gates too (an archive that cannot be read is
-/// one line, and no item is judged). It reaps over the main checkout
+/// ended run is judged by its plan and its end-of-run gates too (beside an archive that cannot be
+/// read no item is judged, and one line says why when an item exists). It reaps over the main checkout
 /// and the scratch root of `desk`; only there, with
 /// or without an item, is a `rigger-item-` directory no item names judged (spec 169), while an
 /// item's tree is found under whatever root its run kept it (spec 224). The items are this clone's
@@ -1471,12 +1471,13 @@ fn reap_project_items(
     } else {
         None
     };
+    let refuse = |refusal: String| match rigger::worktree::item_branches(&desk) {
+        Ok(items) if items.is_empty() => {}
+        Ok(_) => say(refusal),
+        Err(e) => say(e.to_string()),
+    };
     if let Some(refusal) = refusal {
-        match rigger::worktree::item_branches(&desk) {
-            Ok(items) if items.is_empty() => {}
-            Ok(_) => say(refusal),
-            Err(e) => say(e.to_string()),
-        }
+        refuse(refusal);
         return Ok(());
     }
     let clone = clone_stamp(loc);
@@ -1486,7 +1487,7 @@ fn reap_project_items(
         store.read_stream_typed(conductor::STREAM, 0, done)
     });
     if let Archive::Unreadable { reason } = archive {
-        say(format!("judged no item, since {reason}"));
+        refuse(format!("judged no item, since {reason}"));
         return Ok(());
     }
     events.retain(|e| judges_items_of(&clone, e));
