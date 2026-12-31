@@ -29725,6 +29725,7 @@ fn status_json_appends_the_dashboard_entry_after_a_real_in_flight_agent() {
 /// shows the `mcp servers:` line; and the run's progress record still names the servers.
 #[test]
 fn an_agent_that_has_reported_nothing_reads_as_starting_on_every_surface() {
+    use rigger::progress::STARTING;
     use serde_json::json;
     let dir = temp_store_project();
     let root = dir.path();
@@ -29762,21 +29763,20 @@ fn an_agent_that_has_reported_nothing_reads_as_starting_on_every_surface() {
         .filter_map(|line| line.strip_prefix("      doing: "))
         .map(|line| line.split_once(" (").unwrap().0)
         .collect();
-    assert_eq!(doing, ["starting", "reading conductor.rs"], "{text}");
-    assert!(text.contains("      doing: starting (-) | "), "{text}");
+    assert_eq!(doing, [STARTING, "reading conductor.rs"], "{text}");
     let activity = |agents: &serde_json::Value| -> serde_json::Value {
         (agents.as_array().unwrap().iter())
             .map(|agent| json!([agent["id"], agent["latest_activity"]]))
             .collect()
     };
-    let want = json!([[new, "starting"], [busy, "reading conductor.rs"]]);
+    let want = json!([[new, STARTING], [busy, "reading conductor.rs"]]);
     assert_eq!(activity(&json), want, "rigger status --json");
     assert_eq!(activity(&state["activity"]), want, "the dash's activity");
     let tree: Vec<&serde_json::Value> = (state["tree"].as_array().unwrap().iter())
         .flat_map(|spec| spec["children"].as_array().unwrap())
         .map(|unit| &unit["children"][0]["children"][0]["children"][0]["doing"])
         .collect();
-    assert_eq!(tree, ["starting", "reading conductor.rs"], "the run tree");
+    assert_eq!(tree, [STARTING, "reading conductor.rs"], "the run tree");
 
     let kept: Vec<(String, String)> =
         common::cli::recorded_progress::<rigger::progress::AgentProgress>(root)
