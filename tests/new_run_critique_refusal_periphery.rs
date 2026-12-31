@@ -26,17 +26,17 @@ use std::time::{Duration, Instant};
 
 use common::cli::{
     assert_stopped_at_the_grounder, clone_at, close_as_printed, emit_decision, emit_unit_proposed,
-    hold_round, read_run_events, refused_new_run, resolve, run_on_arms_beside_with, run_payloads,
+    hold_meeting, read_run_events, refused_new_run, resolve, run_on_arms_beside_with, run_payloads,
     run_rigger, run_rigger_envs, seed_a_hold_no_fold_applies, seed_critique, seed_on_the_run,
     seed_run_events, seed_turn, settle_spec, stopping_at_the_grounder, temp_repoless_project,
-    this_host, widget_unit, write_scaffold, write_spec_project, SeatTurn, Standing,
+    this_host, widget_unit, write_scaffold, write_spec_project, LiveCall, SeatTurn, Standing,
 };
 use common::fixtures::{
     git_ok, git_out, hold_naming, run_held_event, stamped, stand_in_launches,
-    temp_git_project_with_commit, NOTHING, RECORD_EACH_LAUNCH, REMARK,
+    temp_git_project_with_commit, ASKS_THE_AUTHOR, NOTHING, RECORD_EACH_LAUNCH, REMARK,
 };
 use common::git::commit_definitions;
-use common::repo::{stub_path, write_critique_stub};
+use common::repo::{critique_stub_seat, critique_stub_spawns, stub_path, write_critique_stub};
 use rigger::eventstore::Event;
 use rigger::ledger::TYPE_UNIT_STARTED;
 use rigger::review::{critique_hash, critique_unit};
@@ -96,6 +96,29 @@ fn turn_of<'a>(hash: &'a str, seat: &'a str, attempt: u32) -> SeatTurn<'a> {
         seat,
         attempt,
     }
+}
+
+/// Seed the turns an ended call left on the current text of `spec` under `root`, in a meeting of
+/// `seats`: each a `(seat, attempt, words)`, in order ([`seed_turn`]).
+fn seed_turns(root: &Path, spec: &str, seats: &[&str], turns: &[(&str, u32, &str)]) {
+    let hash = critique_hash(&std::fs::read_to_string(root.join(spec)).unwrap());
+    for (seat, attempt, words) in turns {
+        let turn = SeatTurn {
+            spec,
+            hash: &hash,
+            seats,
+            seat,
+            attempt: *attempt,
+        };
+        seed_turn(root, turn, words);
+    }
+}
+
+/// [`seed_turns`] of a meeting of [`SEATS`] an ended call left with a remark open: the skeptic had
+/// nothing to add, and the planner then remarked.
+fn seed_an_open_remark(root: &Path, spec: &str) {
+    let turns = [("skeptic", 0, NOTHING), ("planner", 0, REMARK)];
+    seed_turns(root, spec, &SEATS, &turns);
 }
 
 /// The personas every workflow here names: a planner, the `skeptic` critic and the `arbiter`.
@@ -475,9 +498,7 @@ fn a_run_adopting_a_held_run_waits_on_the_hold_and_one_beginning_a_new_run_keeps
     use HeldRun::{BeginsANewRun, Refused, WaitsOnTheHold};
     let unsaid: fn(&Path) = |_| {};
     let settled: fn(&Path) = |root| settle_spec(root, SPEC_REL);
-    let remarked: fn(&Path) = |root| {
-        hold_round(root, SPEC_REL, &[NOTHING, REMARK]);
-    };
+    let remarked: fn(&Path) = |root| seed_an_open_remark(root, SPEC_REL);
     let plain: &[&str] = &[];
     let fresh: &[&str] = &["--fresh"];
     let rows = [
@@ -910,7 +931,7 @@ fn an_operator_clears_a_refusal_by_running_the_commands_it_prints_as_printed() {
             assert_eq!(stands, nothing_said(spec), "{given}; stderr:\n{said}");
         }
 
-        hold_round(root, spec, &[NOTHING, REMARK]);
+        seed_an_open_remark(root, spec);
         let (_out, said, _ok) = run(root, &dotted, &[]);
         assert_eq!(
             refused_new_run(&said, ("rigger run", spec), &SEATS),
@@ -922,31 +943,121 @@ fn an_operator_clears_a_refusal_by_running_the_commands_it_prints_as_printed() {
     }
 }
 
-/// Given a record chosen by the options typed with the command, when seats owe a turn, then the round
-/// and the refusal both say where the project's record is configured, since `rigger emit` takes no such
-/// option; given the project's own record they do not.
+/// Given a record chosen by the options typed with the command, when a seat's words wait for the
+/// author, then the call that waits and the refusal both say where the project's record is
+/// configured, since `rigger emit` takes no such option; given the project's own record they do not.
 #[test]
 fn a_record_chosen_by_an_option_is_told_with_the_commands_that_act_on_it() {
     let dir = temp_git_project_with_commit();
     let root = dir.path();
     write_project(root, &PERSONAS, SKEPTIC_WORKFLOW);
     let stub = tempfile::tempdir().unwrap();
-    let path = write_critique_stub(stub.path(), &[REMARK]);
-    let critique = |extra: &[&str]| {
-        let args = [&["critique", SPEC_REL], extra].concat();
-        run_rigger_envs(root, &args, &[("PATH", path.as_str())])
-    };
+    let path = write_critique_stub(stub.path(), &[ASKS_THE_AUTHOR]);
     let flags: &[&str] = &["--eventstore", "sqlite"];
     for (extra, is_told) in [(&[][..], false), (flags, true)] {
-        let (round, err, ok) = critique(extra);
-        assert!(ok, "a round is held; stderr:\n{err}");
+        let args = [&["critique", SPEC_REL], extra].concat();
+        let mut call = LiveCall::start(root, &args, &[("PATH", path.as_str())]);
+        let waiting = call.waiting("");
+        // The call waits for its author, and is ended from outside.
+        drop(call);
         let (_out, refused, ok) = run(root, SPEC_REL, extra);
         assert!(!ok, "a new run is refused; stderr:\n{refused}");
-        for said in [&round, &refused] {
+        for said in [&waiting, &refused] {
             let told = said.matches("KURRENTDB_CONN").count();
             assert_eq!(told, usize::from(is_told), "{extra:?}:\n{said}");
         }
     }
+}
+
+/// ONE CALL SETTLES THE TEXT (spec 232): given a spec no seat has spoken on, a new run on it refused,
+/// when one call of `rigger critique` holds the conversation in which the planner asks the skeptic by
+/// name, the skeptic answers and both then have nothing to add, then a new run begins on the spec.
+#[test]
+fn a_new_run_begins_once_one_call_has_held_the_conversation_that_settles_the_text() {
+    let dir = temp_git_project_with_commit();
+    let root = dir.path();
+    write_project(root, &PERSONAS, SKEPTIC_WORKFLOW);
+    assert_run_refused(root, (SPEC_REL, &[]), SPEC_REL, &nothing_said(SPEC_REL), 0);
+
+    let (asked, answer) = ("skeptic, what spins?", "planner, the gadget.");
+    let said = hold_meeting(
+        root,
+        SPEC_REL,
+        &[NOTHING],
+        &[
+            ("planner", &[asked, NOTHING]),
+            ("skeptic", &[NOTHING, answer, NOTHING]),
+        ],
+    );
+    let (turns, stands) = Standing::read(&said, "rigger critique: ", &SEATS);
+    assert_eq!(stands, Standing::settled(), "{said}");
+    let mut turns: Vec<&str> = turns.lines().collect();
+    turns.sort_unstable();
+    let nothing = [
+        ("planner", NOTHING),
+        ("skeptic", NOTHING),
+        ("skeptic", NOTHING),
+    ];
+    let mut held = vec![format!("planner: {asked}"), format!("skeptic: {answer}")];
+    held.extend(nothing.map(|(seat, words)| format!("{seat}: {words}")));
+    held.sort();
+    assert_eq!(turns, held, "the conversation of the one call:\n{said}");
+    assert_run_proceeds(root, (SPEC_REL, &[]), SPEC_REL, (0, 1));
+}
+
+/// A QUESTION FOR THE AUTHOR (spec 232): given a meeting in which the planner's turn holds a question
+/// open for the author and the skeptic has nothing to add, when the room is quiet, then no seat is
+/// asked again, the call prints the question and waits, and a new run on the spec is refused while it
+/// does; and when the author records a decision at a terminal, then each seat is given it in the session
+/// it has, the text is settled in that call, and a new run begins on it.
+#[test]
+fn a_question_for_the_author_is_no_settled_text_until_the_author_has_decided() {
+    let dir = temp_git_project_with_commit();
+    let root = dir.path();
+    write_project(root, &PERSONAS, SKEPTIC_WORKFLOW);
+    let stub = tempfile::tempdir().unwrap();
+    let path = write_critique_stub(stub.path(), &[NOTHING]);
+    critique_stub_seat(stub.path(), "planner", &[ASKS_THE_AUTHOR, NOTHING]);
+    let args = ["critique", SPEC_REL];
+    let mut call = LiveCall::start(root, &args, &[("PATH", path.as_str())]);
+
+    let waiting = call.waiting("");
+    let (turns, stands) = Standing::read(&waiting, "rigger critique: ", &SEATS);
+    let mut turns: Vec<&str> = turns.lines().collect();
+    turns.sort_unstable();
+    let asks = format!("planner: {ASKS_THE_AUTHOR}");
+    let nothing = |seat: &str| format!("{seat}: {NOTHING}");
+    assert_eq!(turns, [asks.clone(), nothing("skeptic")], "one turn a seat");
+    let closable = Standing::waiting(SPEC_REL, SPEC, &["planner"]);
+    assert_eq!(stands, closable, "{waiting}");
+    assert!(
+        waiting.lines().any(|line| line == format!("  {asks}")),
+        "the question is among what waits for the author:\n{waiting}"
+    );
+    let owing = Standing::owing_closable(SPEC_REL, SPEC, &["planner"]);
+    assert_run_refused(root, (SPEC_REL, &[]), SPEC_REL, &owing, 0);
+
+    let ruling = json!({"id": "answer", "summary": "it is so", "governs": [SPEC_REL]});
+    emit_decision(root, &ruling);
+    let (out, err, ok) = call.ended();
+    assert!(ok, "the call exits 0; stderr:\n{err}");
+    let after = out.strip_prefix(&*waiting);
+    let after = after.expect("the call goes on from what it printed");
+    let (turns, stands) = Standing::read(after, "rigger critique: ", &SEATS);
+    assert_eq!(stands, Standing::settled(), "{after}");
+    let mut turns: Vec<&str> = turns.lines().collect();
+    turns.sort_unstable();
+    assert_eq!(
+        turns,
+        [nothing("planner"), nothing("skeptic")],
+        "each seat is given the decision, and has nothing to add"
+    );
+    assert_eq!(
+        critique_stub_spawns(stub.path()),
+        SEATS.len(),
+        "each in the session it had"
+    );
+    assert_run_proceeds(root, (SPEC_REL, &[]), SPEC_REL, (0, 1));
 }
 
 /// DROPPED, a renamed spec (spec 229): a meeting is of the spec at its path, so the same bytes at a
@@ -991,8 +1102,8 @@ fn each_new_run_reads_the_meeting_with_the_seats_the_workflow_names_now() {
 
     let fresh: (&str, &[&str]) = (SPEC_REL, &["--fresh"]);
     write_workflow_stopping(root, &personas, SKEPTIC_WORKFLOW);
-    let said = hold_round(root, SPEC_REL, &[NOTHING, REMARK]);
-    close_as_printed(root, &said);
+    seed_an_open_remark(root, SPEC_REL);
+    close_as_printed(root, &run(root, SPEC_REL, fresh.1).1);
     assert_run_proceeds(root, fresh, SPEC_REL, (0, 2));
 
     for workflow in [DEFAULTS_CRITIC_WORKFLOW, LISTED_CRITIC_WORKFLOW] {
@@ -1001,8 +1112,9 @@ fn each_new_run_reads_the_meeting_with_the_seats_the_workflow_names_now() {
         let stands = stands.after_an_early_close(&["doubter"]);
         assert_run_refused(root, fresh, SPEC_REL, &stands, 2);
     }
-    let said = hold_round(root, SPEC_REL, &[REMARK]);
-    close_as_printed(root, &said);
+    let remarks = [("doubter", 0, REMARK), ("planner", 1, REMARK)];
+    seed_turns(root, SPEC_REL, &["doubter", "planner"], &remarks);
+    close_as_printed(root, &run(root, SPEC_REL, fresh.1).1);
     assert_run_proceeds(root, fresh, SPEC_REL, (0, 3));
 
     write_workflow_stopping(root, &personas, SKEPTIC_WORKFLOW);
@@ -1182,7 +1294,7 @@ fn every_run_entry_adopts_the_specs_run_whatever_its_meeting_and_begins_one_only
         assert_past_the_run_start(root, &path, entry, &[], (0, 1));
     }
 
-    hold_round(root, SPEC_REL, &[NOTHING, REMARK]);
+    seed_an_open_remark(root, SPEC_REL);
     let owing = Standing::owing_closable(SPEC_REL, SPEC, &SEATS);
     assert_each_run_entry_refuses(root, &path, &["--fresh"], &owing, 1);
 

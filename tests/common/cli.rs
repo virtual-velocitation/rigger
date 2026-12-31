@@ -679,6 +679,86 @@ pub fn run_rigger_within(
     Some(rigger_outcome(child.into_child()))
 }
 
+/// A call of `rigger <args...>` under way, its stdout and stderr written to files, so a test reads
+/// what it has printed while it runs. The process is owned ([`OwnedChild`]): a call dropped before it
+/// ends is ended and reaped through its handle, as a call ended from outside is.
+pub struct LiveCall {
+    child: OwnedChild,
+    /// Holds the call's state home and what it prints.
+    dir: tempfile::TempDir,
+}
+
+impl LiveCall {
+    /// How many polls, 25 ms apart ([`super::fixtures::wait_until_for`]), a call is given to print
+    /// what a test waits for, or to end: a minute.
+    const TRIES: u32 = 2400;
+
+    /// Start `rigger <args...>` in `cwd` with extra environment `envs` ([`rigger_command`]), its
+    /// stdin closed.
+    pub fn start(cwd: &Path, args: &[&str], envs: &[(&str, &str)]) -> Self {
+        let dir = tempfile::tempdir().expect("a directory for the call's state and output");
+        let state = dir.path().join("state");
+        std::fs::create_dir(&state).expect("the call's state home");
+        let printed = |name: &str| {
+            std::fs::File::create(dir.path().join(name)).expect("a file the call prints to")
+        };
+        let child = rigger_command(cwd, args, envs, &state)
+            .stdin(Stdio::null())
+            .stdout(printed("out"))
+            .stderr(printed("err"))
+            .spawn()
+            .expect("the rigger binary starts");
+        let child = OwnedChild::new(child);
+        LiveCall { child, dir }
+    }
+
+    /// What the call has printed so far on `stream`, `out` or `err`.
+    fn said(&self, stream: &str) -> String {
+        std::fs::read_to_string(self.dir.path().join(stream)).expect("what the call printed")
+    }
+
+    /// Whether the call still runs.
+    fn runs(&mut self) -> bool {
+        matches!(self.child.child().try_wait(), Ok(None))
+    }
+
+    /// What the call has printed on stdout once `seen` holds of it, the call still under way. Panics
+    /// with what it printed when the call ends first, or a minute passes.
+    pub fn printed(&mut self, seen: impl Fn(&str) -> bool) -> String {
+        let mut out = String::new();
+        let waited = super::fixtures::wait_until_for(Self::TRIES, || {
+            out = self.said("out");
+            seen(&out) || !self.runs()
+        });
+        assert!(
+            waited && seen(&out) && self.runs(),
+            "the call prints what is waited for and goes on; stdout:\n{out}\nstderr:\n{}",
+            self.said("err")
+        );
+        out
+    }
+
+    /// What a call of `rigger critique` has printed so far once it waits for its author, which it says
+    /// past `since`, what it had printed when a test last read it: it then gives the command that closes
+    /// the text.
+    pub fn waiting(&mut self, since: &str) -> String {
+        self.printed(|out| {
+            let further = out.strip_prefix(since).unwrap_or_default();
+            further.contains(": rigger emit ") && further.ends_with('\n')
+        })
+    }
+
+    /// The call's (stdout, stderr, success) once it has ended by itself. Panics with what it
+    /// printed when a minute passes first.
+    pub fn ended(mut self) -> (String, String, bool) {
+        let ended = super::fixtures::wait_until_for(Self::TRIES, || !self.runs());
+        let (out, err) = (self.said("out"), self.said("err"));
+        assert!(ended, "the call ends; stdout:\n{out}\nstderr:\n{err}");
+        let status = self.child.child().wait().expect("the ended call is reaped");
+        (out, err, status.success())
+    }
+}
+
 /// `rigger <args...>` in `cwd` with extra environment `envs` ([`rigger_command`]) and each variable
 /// named in `unset` removed, spawned under a fresh `XDG_STATE_HOME`, its stdin closed and its
 /// stdout and stderr piped as `Command::output` runs a command; the state dir is returned beside
@@ -998,26 +1078,30 @@ pub fn no_result_failure(id: &str, class: &str, tail: &str) -> String {
     )
 }
 
-/// Hold one round of the meeting of `spec`'s current text in the project at `root` (spec 229):
-/// `rigger critique <spec>` with the checked-in critique stub, its n-th session saying `says[n]` and
-/// each past the last that one again, first on `PATH` for that one call only, so a fixture's own fake
-/// agent keeps its `PATH` slot for the run it drives. Asserts the verb succeeded and returns its
-/// stdout.
-pub fn hold_round(root: &Path, spec: &str, says: &[&str]) -> String {
+/// Hold the meeting of `spec`'s current text in the project at `root` (specs 229 and 232): one call
+/// of `rigger critique <spec>` with the checked-in critique stub, in which each seat's n-th turn says
+/// `says[n]`, and each past the last that one again, but for a seat `seats` gives words of its own.
+/// The stub is first on `PATH` for that one call only, so a fixture's own fake agent keeps its `PATH`
+/// slot for the run it drives. Asserts the verb succeeded and returns its stdout. The call ends once
+/// the text is settled: one whose seats leave words open waits for its author.
+pub fn hold_meeting(root: &Path, spec: &str, says: &[&str], seats: &[(&str, &[&str])]) -> String {
     let work = tempfile::tempdir().expect("a work directory for the critique stub");
     let path = super::repo::write_critique_stub(work.path(), says);
+    for (seat, says) in seats {
+        super::repo::critique_stub_seat(work.path(), seat, says);
+    }
     let (out, err, ok) = run_rigger_envs(root, &["critique", spec], &[("PATH", path.as_str())]);
     assert!(
         ok,
-        "rigger critique {spec} must hold a round; stderr:\n{err}"
+        "rigger critique {spec} must hold the meeting; stderr:\n{err}"
     );
     out
 }
 
-/// Settle `spec`'s current text in the project at `root`: one round ([`hold_round`]) in which every
-/// seat says [`NOTHING`], so a new run on it under a workflow naming a critic is not refused.
+/// Settle `spec`'s current text in the project at `root`: its meeting ([`hold_meeting`]) with every
+/// seat saying [`NOTHING`], so a new run on it under a workflow naming a critic is not refused.
 pub fn settle_spec(root: &Path, spec: &str) {
-    let out = hold_round(root, spec, &[NOTHING]);
+    let out = hold_meeting(root, spec, &[NOTHING], &[]);
     let (_turns, stands) = Standing::read(&out, "rigger critique: ", &[]);
     assert_eq!(stands, Standing::settled(), "{spec} is settled:\n{out}");
 }
@@ -1065,6 +1149,15 @@ impl Standing {
         let closing = format!("rigger emit DecisionMade {closes}");
         owing.commands.push(closing);
         owing
+    }
+
+    /// The words of the seats `owed`, each of which has spoken on `spec`'s `text`, wait for the
+    /// author in a call that holds the meeting: it gives the command that closes the text, and no
+    /// other.
+    pub fn waiting(spec: &str, text: &str, owed: &[&str]) -> Self {
+        let mut waiting = Self::owing_closable(spec, text, owed);
+        waiting.commands.remove(0);
+        waiting
     }
 
     /// This, with a close that does not count, recorded before the seats `unheard` had spoken.

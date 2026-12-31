@@ -6901,6 +6901,7 @@ fn docs_context() -> rigger::docs::DocsContext {
         question_signal: fact(watch::Signal::QuestionOpen),
         watch_poll_interval_secs: watch::DEFAULT_INTERVAL_SECS,
         reject_recurrence_diagnose_threshold: blocker::REJECT_RECURRENCE_DIAGNOSE_THRESHOLD,
+        asks_between_decisions: rigger::review::ASKS_BETWEEN_DECISIONS,
         // Spec 92, criterion 4 (IN EVERY SESSION'S HAND): the discipline docs' "Looking
         // things up" section states the graph-first rule for a human reader by
         // interpolating the SAME message `rigger grep-guard` (the installed hook's
