@@ -1801,7 +1801,8 @@ fn sweep_terminal_at_start(
 /// perception, with the episodes `rigger reset --runs` moved beside the log merged back by
 /// `archived`, [`with_archived_episodes`] over that log) when a branch first reaches the arm that
 /// reads it, so a start with no unheld unit branch reads its own run alone. Of each, the records
-/// of another clone are left out ([`runscope::stamp::is_from`]). Best-effort: a
+/// of another clone are left out ([`runscope::stamp::is_from`]), but for the landings the last-run
+/// read keeps whoever recorded them ([`judges_items_of`]). Best-effort: a
 /// failure warns and never blocks the run. `say` takes every line this sweep gives, in the order
 /// it gives them: the trees it keeps, its summary and its branch decisions.
 fn reclaim_orphans_at_start(
@@ -1851,7 +1852,9 @@ fn reclaim_orphans_at_start(
                         TypeSelection::Except(&rigger::retention::PERCEPTION_TYPES),
                     )
                     .map_err(|e| e.to_string())?;
-                archived(live).map(of_this_clone).map_err(|e| e.to_string())
+                let mut history = archived(live).map_err(|e| e.to_string())?;
+                history.retain(|e| judges_items_of(clone, e));
+                Ok(history)
             });
             match unheld {
                 Ok(unheld) => {

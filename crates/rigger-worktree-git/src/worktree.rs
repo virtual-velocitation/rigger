@@ -1892,13 +1892,11 @@ pub fn last_brought_up_to_date(
     ) else {
         return Ok(None);
     };
-    // The time of the last entry of `reference`'s reflog that `only` picks: `<name>@{<seconds>}`.
+    // The time of the last entry of `reference`'s reflog that `only` picks.
     let logged = |reference: &str, only: &[&str]| -> Result<_, Error> {
-        let last = ["log", "-g", "-1", "--date=unix", "--format=%gd"];
-        let entry = git(dir, &[&last, only, &[reference, "--"]].concat())?;
-        let seconds = entry.trim().trim_end_matches('}').rsplit_once("@{");
-        let seconds = seconds.and_then(|(_, seconds)| seconds.parse().ok());
-        Ok(seconds.map(|s| std::time::UNIX_EPOCH + std::time::Duration::from_secs(s)))
+        let moves = logged_moves(dir, reference, &[&["-1"], only].concat())?;
+        let last = moves.first().map(|(second, _)| *second);
+        Ok(last.map(|s| std::time::UNIX_EPOCH + std::time::Duration::from_secs(s)))
     };
     let moved = logged(&named, &[])?;
     // The remote's branch it is the copy of, or the one it follows.
@@ -4949,14 +4947,51 @@ pub fn on_the_base(dir: &str, tip: &str, base: &str) -> Result<bool, Error> {
     Ok(in_history(dir, tip, base)? || merged_over(dir, None, tip, base)?.is_none())
 }
 
-/// Whether local branch `branch` of the repository at `dir` gained a commit since `at`.
+/// Whether a commit came onto local branch `branch` of the repository at `dir`, whose tip is `tip`,
+/// in the second of `at` or later. Git keeps whole seconds, so a move in that very second counts:
+/// the caller deletes the branch on a no. The branch's own log of its moves tells, whenever the
+/// commits were written: those `tip` holds and the last move before that second did not. Where the
+/// log starts later, or is gone, each commit the branch held when it starts is judged by its own
+/// date.
 pub fn gained_since(
-    _dir: &str,
-    _branch: &str,
-    _tip: &str,
-    _at: std::time::SystemTime,
+    dir: &str,
+    branch: &str,
+    tip: &str,
+    at: std::time::SystemTime,
 ) -> Result<bool, Error> {
-    Ok(false)
+    let since = at.duration_since(std::time::UNIX_EPOCH);
+    let since = since.unwrap_or_default().as_secs();
+    let moves = logged_moves(dir, &format!("refs/heads/{branch}"), &[])?;
+    let before = moves.iter().rev().take_while(|(second, _)| *second < since);
+    let before = before.last();
+    if let Some((_, held)) = before.or(moves.last()) {
+        if !in_history(dir, tip, held)? {
+            return Ok(true);
+        }
+    }
+    if before.is_some() {
+        return Ok(false);
+    }
+    let commits = git(dir, &["rev-list", "--timestamp", tip])?;
+    let mut dates = commits.lines().map(|commit| commit.split(' ').next());
+    // A date that is no number of seconds since 1970 is not known to be older.
+    let is_older = |date: &str| date.parse().is_ok_and(|made: u64| made < since);
+    Ok(!dates.all(|date| date.is_some_and(is_older)))
+}
+
+/// The moves git logged of `reference` in the repository at `dir` that `only`, options of `git log
+/// -g`, picks, newest first: the second each was made in and the commit it moved to. None where git
+/// kept no log.
+fn logged_moves(dir: &str, reference: &str, only: &[&str]) -> Result<Vec<(u64, String)>, Error> {
+    let log = ["log", "-g", "--date=unix", "--format=%gd %H"];
+    let entries = git(dir, &[&log, only, &[reference, "--"]].concat())?;
+    // `<name>@{<seconds>} <commit>`
+    let entry = |line: &str| {
+        let (name, commit) = line.rsplit_once(' ')?;
+        let (_, second) = name.trim_end_matches('}').rsplit_once("@{")?;
+        Some((second.parse().ok()?, commit.to_string()))
+    };
+    Ok(entries.lines().filter_map(entry).collect())
 }
 
 /// What git's merge of some work into a base would change there ([`merged_over`]).

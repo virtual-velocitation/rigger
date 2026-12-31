@@ -1218,8 +1218,10 @@ const EPISODE_MOVE_COST: &str = "The move needs about twice the moved rows' size
 /// no item names (spec 169), and that of what it does another clone's driver holds back the episode
 /// move alone (spec 224): what both skills say after that move's cost.
 const ITEM_REAP: &str = "With no driver of this clone alive, `rigger reset --runs` also deletes \
-     an item whose last run is done on the base that run recorded, with its clean, unheld tree and any file git \
-     ignores in it, and names each item it keeps and why; it also judges each `rigger-item-` \
+     an item whose last run is done and landed, with its clean, unheld tree and any file git \
+     ignores in it, and names each item it keeps and why. The run has landed where git shows the \
+     item's work on the base it recorded, or where you recorded its landing by hand and the item \
+     gained no commit since. It also judges each `rigger-item-` \
      directory under the scratch root that no item names, removing one at which git lists no tree \
      of this repository and that holds no `.git`, no file and no process, and naming each other \
      with what this repository's git reports there, leaving it for the operator. \

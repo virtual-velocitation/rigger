@@ -407,7 +407,10 @@ what its pieces landed, never its item branch's tip, and it is there only where 
 merge shows all of it (`landed_since`). Of two clones that find it at once one records it
 (`run_store::record_landing`), and work once found stays found. Where git cannot show it, as after a fix
 made on the pull request alone, an orchestrator records the same `landed` by hand; a run's agents may not
-(`run::landing::refuse_emit`). `run::landing::of` is the one read of it, for the terminal and the console
+(`run::landing::refuse_emit`). One recorded by hand speaks for the run's whole item as its branch stood
+then: `rigger reset --runs`, and a run's start before it deletes an earlier run's branch, count that item
+landed (`item_landed`), unless a commit came onto it since (`gained_since`), when git is asked as it is of
+an item with no such record. `run::landing::of` is the one read of it, for the terminal and the console
 alike, and `rigger status`, which only reads, tells it: found, with when and by whom where by hand; "not
 found on the main line" or "cannot tell yet", each with when this clone's base was last brought up to date;
 or that there was nothing to land. A base that names an item is never looked on, and a run from before
