@@ -268,7 +268,7 @@ impl BuildEnv {
 
 /// Whether `name` is a variable name: a letter or underscore followed by letters, digits and
 /// underscores, ASCII only.
-fn is_variable_name(name: &str) -> bool {
+pub fn is_variable_name(name: &str) -> bool {
     let mut chars = name.chars();
     chars
         .next()
