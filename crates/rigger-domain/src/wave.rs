@@ -7,7 +7,7 @@ use crate::blocker::{stage_max_retries, RetriesSource};
 pub use crate::config::{
     first_stage_named, is_built, is_check_in, is_fan_out, is_fan_out_template, is_producer,
 };
-use crate::config::{ReviewStep, Stage, Workflow};
+use crate::config::{first_seen, ReviewStep, Stage, Workflow};
 use crate::cycle::in_order_of_needs;
 use crate::playbooks::fnv1a_64;
 pub use crate::reply::normalize_ws;
@@ -290,6 +290,33 @@ pub fn critic_of(workflow: &Workflow) -> Option<Critic> {
         ceiling,
         source,
     })
+}
+
+/// The seats of a spec's meeting (spec 229), in order: the critic ([`critic_of`]), the agent of
+/// the fan-out stage ([`is_fan_out_template`]), the declared test author, then each lens of
+/// `defaults.review`, each persona once. A workflow with no critic has no seat.
+pub fn meeting_seats(workflow: &Workflow) -> Vec<String> {
+    let Some(critic) = critic_of(workflow) else {
+        return Vec::new();
+    };
+    let implementer = first_stage_named(&workflow.stages, is_fan_out_template)
+        .map(|name| workflow.stages[&name].agent.clone());
+    let author = workflow.defaults.declared_test_author().map(str::to_string);
+    let lenses = workflow
+        .defaults
+        .review
+        .steps()
+        .into_iter()
+        .flat_map(|step| match step {
+            ReviewStep::Lenses(ids) => ids,
+            ReviewStep::Adversary(_) | ReviewStep::Adjudicator(_) => Vec::new(),
+        });
+    first_seen(
+        std::iter::once(critic.persona)
+            .chain(implementer)
+            .chain(author)
+            .chain(lenses),
+    )
 }
 
 /// A stable, unique, human-legible unit id derived from a criterion's text plus its
