@@ -6130,14 +6130,18 @@ enum InstallOutcome {
     /// 121, criterion 14). A state, not a write: `rigger setup` reads it as
     /// [`AlreadyCurrent`](Self::AlreadyCurrent) and reports nothing for it.
     ProjectCopy,
+    /// What an earlier setup wrote into the file was taken out of it: the docs pre-commit hook's
+    /// managed block, where the repository tracks no rendered document.
+    Removed,
 }
 
 impl InstallOutcome {
-    /// Whether `rigger setup` reports this outcome as a change: only a fresh install or a
-    /// refresh is one, so a rerun whose every step is [`AlreadyCurrent`](Self::AlreadyCurrent)
-    /// or [`ProjectCopy`](Self::ProjectCopy) stays a silent no-op.
+    /// Whether `rigger setup` reports this outcome as a change: only a fresh install, a refresh
+    /// or a removal is one, so a rerun whose every step is
+    /// [`AlreadyCurrent`](Self::AlreadyCurrent) or [`ProjectCopy`](Self::ProjectCopy) stays a
+    /// silent no-op.
     fn is_change(self) -> bool {
-        matches!(self, Self::Installed | Self::Refreshed)
+        matches!(self, Self::Installed | Self::Refreshed | Self::Removed)
     }
 }
 
@@ -6421,8 +6425,8 @@ fn install_skills(root: &Path) -> Result<SkillInstall, Box<dyn std::error::Error
 }
 
 /// The comment line that OPENS rigger's managed block inside a `pre-commit` hook. It is a
-/// shell comment (inert) AND the sentinel [`compose_precommit`] uses to find its own block
-/// so a rerun refreshes exactly that block and never duplicates it - and so a chained
+/// shell comment (inert) AND the sentinel [`precommit_block_range`] finds the block by, so a
+/// rerun refreshes or takes back exactly that block and never duplicates it - and so a chained
 /// hook's own lines, which live outside the sentinels, are never disturbed.
 const PRECOMMIT_BEGIN: &str = "# >>> BEGIN rigger docs pre-commit (managed - do not edit) >>>";
 /// The comment line that CLOSES rigger's managed block (see [`PRECOMMIT_BEGIN`]).
@@ -6460,11 +6464,10 @@ const PRECOMMIT_END: &str = "# <<< END rigger docs pre-commit (managed) <<<";
 ///   binary that runs it is an inconsistent install, fixed once.
 /// - INERT WHERE NOTHING IS TRACKED: only the reported paths git tracks (`git ls-files
 ///   --error-unmatch`) count. These are rigger's OWN committed docs and an operator project
-///   never carries them (see `docs_freshness`: their absence is not drift), so in an
-///   operator repo, with a binary that has `--check`, the block refuses nothing. The same
-///   hook is installed everywhere (it cannot know at install time what the repo tracks);
-///   this commit-time tracked check keeps it correct in both a self-hosting and an operator
-///   repo.
+///   never carries them (see `docs_freshness`: their absence is not drift), so `rigger setup`
+///   installs the hook only where one is tracked (spec 231). A repo can stop tracking them, or
+///   check out a branch that tracks none, with the hook still installed: there, with a binary
+///   that has `--check`, the block refuses nothing.
 /// - GRACEFUL DEGRADE ON UNAVAILABILITY: no binary at all, or a check that fails without
 ///   reporting any output as drifted, warns to stderr and lets the commit proceed - `rigger
 ///   validate` / the CI drift check is the hard backstop for that case. A check that ran and
@@ -6688,6 +6691,27 @@ fn find_bytes(haystack: &[u8], needle: &[u8]) -> Option<usize> {
     haystack.windows(needle.len()).position(|w| w == needle)
 }
 
+/// Where rigger's managed block lies in the pre-commit hook `hook`: from its opening sentinel
+/// through its closing one and the newline after it, or `None` when no well-formed
+/// (begin-before-end) block is there. The one reader of the block, for the composer that
+/// refreshes it and the removal that takes it back.
+fn precommit_block_range(hook: &[u8]) -> Option<std::ops::Range<usize>> {
+    let start = find_bytes(hook, PRECOMMIT_BEGIN.as_bytes())?;
+    let end_start = find_bytes(hook, PRECOMMIT_END.as_bytes())?;
+    if start >= end_start {
+        return None;
+    }
+    let end = end_start + PRECOMMIT_END.len();
+    Some(start..end + usize::from(hook[end..].starts_with(b"\n")))
+}
+
+/// What stays of the pre-commit hook `hook` without rigger's managed block, every byte outside
+/// it as it was, or `None` when it holds none ([`precommit_block_range`]).
+fn without_precommit_block(hook: &[u8]) -> Option<Vec<u8>> {
+    let block = precommit_block_range(hook)?;
+    Some([&hook[..block.start], &hook[block.end..]].concat())
+}
+
 /// Byte-level core of the pre-commit composer (`compose_precommit` is a thin, test-only UTF-8
 /// wrapper over it). Composing on BYTES (not `str`) is what keeps the
 /// non-clobbering guarantee for a pre-existing pre-commit hook that is NOT valid UTF-8 (a
@@ -6714,26 +6738,11 @@ fn compose_precommit_bytes(existing: Option<&[u8]>) -> Vec<u8> {
         out.extend_from_slice(block);
         return out;
     };
-    // Refresh the managed region in place when a well-formed (begin-before-end) block is
-    // already present, preserving every byte on both sides of the sentinels.
-    if let (Some(start), Some(end_start)) = (
-        find_bytes(existing, PRECOMMIT_BEGIN.as_bytes()),
-        find_bytes(existing, PRECOMMIT_END.as_bytes()),
-    ) {
-        if start < end_start {
-            let end = end_start + PRECOMMIT_END.len();
-            let before = &existing[..start];
-            // `block` already ends with a newline, so drop the newline that followed the old
-            // end sentinel to avoid a blank line creeping in on each refresh.
-            let after = existing[end..]
-                .strip_prefix(b"\n")
-                .unwrap_or(&existing[end..]);
-            let mut out = Vec::with_capacity(before.len() + block.len() + after.len());
-            out.extend_from_slice(before);
-            out.extend_from_slice(block);
-            out.extend_from_slice(after);
-            return out;
-        }
+    // Refresh the managed region in place when a block is already present, preserving every byte
+    // on both sides of it. The region takes in the newline after the closing sentinel and
+    // `block` ends with one, so no blank line creeps in on a refresh.
+    if let Some(old) = precommit_block_range(existing) {
+        return [&existing[..old.start], block, &existing[old.end..]].concat();
     }
     // No block yet: chain by inserting rigger's block right after the shebang line, so a
     // terminal existing hook cannot shadow it.
@@ -12883,15 +12892,17 @@ mod tests {
     }
 
     /// Spec 05, criterion 4 and spec 121, criterion 14: `rigger setup` reports an install step's
-    /// outcome as a change only when the step installed or refreshed its file; an already-current
-    /// file and a project copy installed in place of a skill are states it reports nothing for.
+    /// outcome as a change only when the step installed, refreshed or took back what it writes; an
+    /// already-current file and a project copy installed in place of a skill are states it reports
+    /// nothing for.
     #[test]
-    fn an_install_outcome_is_a_change_only_when_it_installs_or_refreshes() {
+    fn an_install_outcome_is_a_change_only_when_it_installs_refreshes_or_removes() {
         for (outcome, change) in [
             (InstallOutcome::Installed, true),
             (InstallOutcome::Refreshed, true),
             (InstallOutcome::AlreadyCurrent, false),
             (InstallOutcome::ProjectCopy, false),
+            (InstallOutcome::Removed, true),
         ] {
             assert_eq!(outcome.is_change(), change, "{outcome:?} is a change");
         }

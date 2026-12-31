@@ -33641,7 +33641,7 @@ const BEGIN: &str = "# >>> BEGIN rigger docs pre-commit (managed - do not edit) 
 /// The line that closes it.
 const END: &str = "# <<< END rigger docs pre-commit (managed) <<<";
 
-/// Spec 24, crit 2 (idempotency, end to end): the hook is SAFE to live in everyone's
+/// Spec 24, crit 2 (idempotency, end to end): the hook is SAFE to live in a
 /// `.git/hooks` - re-running `rigger setup` does NOT duplicate it. The installed hook is
 /// byte-identical after a second setup, still carries exactly one managed block, and the rerun
 /// does not re-report installing the hook (it is a true no-op).
