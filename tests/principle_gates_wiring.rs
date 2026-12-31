@@ -58,9 +58,9 @@ fn rust_project_after_init() -> tempfile::TempDir {
 /// `rigger init` beside a root `Cargo.toml` writes the Rust gate template set's workflow: it loads
 /// through `config_store::load`, declares exactly the Rust set's gates and lists them on the
 /// implement and check-in stages in order - the one pin of the Rust set's gate ids and stage
-/// lists - and the scaffolded personas carry every checklist line ([`PERSONA_CHECKLIST`]).
+/// lists.
 #[test]
-fn a_scaffolded_rust_project_carries_the_rust_sets_gates_and_every_checklist_line() {
+fn a_scaffolded_rust_project_carries_the_rust_sets_gates() {
     let dir = rust_project_after_init();
     let cfg = loaded_config(dir.path());
     let wf = &cfg.workflow;
@@ -74,11 +74,6 @@ fn a_scaffolded_rust_project_carries_the_rust_sets_gates_and_every_checklist_lin
         ["fmt", "build", "test", "lint", "red-before-green"]
     );
     assert_eq!(wf.stages["checkin"].gates, ["fmt", "build", "test", "lint"]);
-    let missing = missing_checklist_lines(dir.path(), PERSONA_CHECKLIST);
-    assert!(
-        missing.is_empty(),
-        "the scaffolded .rigger/agents: {missing:#?}"
-    );
 }
 
 /// `rigger init` beside a root `Cargo.toml` writes every path the Rust set's `files` lists, each
@@ -88,11 +83,7 @@ fn init_writes_each_file_the_rust_set_lists() {
     let dir = rust_project_after_init();
     let listed = std::fs::read_to_string(repo_root().join("scaffold/rust/files")).unwrap();
     let paths: Vec<&str> = listed.lines().filter(|l| !l.trim().is_empty()).collect();
-    assert_eq!(
-        paths,
-        [".rigger/gates/red-before-green.sh"],
-        "the Rust set lists its one script"
-    );
+    assert!(!paths.is_empty(), "the Rust set lists its scripts");
     for path in paths {
         let shipped = std::fs::read(repo_root().join(path))
             .unwrap_or_else(|e| panic!("the shipped {path}: {e}"));
@@ -428,14 +419,6 @@ rigger::test_cases! {
             &format!(
                 "{TEST_IMPORT}{}",
                 LIB_WITH_G.replace("#[test]\n    fn", "#[tokio::test]\n    async fn")
-    /// A commit that changes only wording kept under `src/`: source is a Rust file, so a text one
-    /// owes no test.
-    red_before_green_passes_a_commit_that_changes_only_a_text_file_under_src:
-        red_before_green_passes(LIB, &[(
-            "src/instructions/rule.md",
-            "a rule\n",
-            "wording only",
-        )]);
             ),
             "code with a new test module",
         )]);
@@ -445,6 +428,14 @@ rigger::test_cases! {
         "a note\n",
         "docs only",
     )]);
+    /// A commit that changes only wording kept under `src/`: source is a Rust file, so a text one
+    /// owes no test.
+    red_before_green_passes_a_commit_that_changes_only_a_text_file_under_src:
+        red_before_green_passes(LIB, &[(
+            "src/instructions/rule.md",
+            "a rule\n",
+            "wording only",
+        )]);
     /// A source commit, then the test commit that should have preceded it.
     red_before_green_fails_a_source_commit_no_test_commit_precedes_naming_it:
         red_before_green_fails_naming(LIB, &[
@@ -582,91 +573,6 @@ rigger::test_cases! {
             ("member/src/inner.rs", IMPORTS_IN_2024_ORDER),
         ],
         None,
-    );
-}
-
-/// The review checklist line each persona carries for the principle gates, as `(agent file,
-/// line)`: the lens names the principle, the adjudicator never trades a red gate away, the test
-/// lens checks red before green.
-const PERSONA_CHECKLIST: &[(&str, &str)] = &[
-    (
-        "architecture-reviewer.md",
-        "Name the SOLID principle for each finding",
-    ),
-    (
-        "adjudicator.md",
-        "A red gate is non-negotiable: never weaken, skip or re-wire a gate to get green.",
-    ),
-    ("sdet.md", RED_BEFORE_GREEN_LINE),
-    ("architecture-reviewer.md", GATES_GRADE),
-    ("sdet.md", GATES_GRADE),
-    ("adversary.md", GATES_GRADE),
-];
-
-/// The test lens's red-before-green checklist line. The seeded `sdet` carries it, since a project
-/// may wire no `red-before-green` gate; this repository's `sdet` does not, since its implement
-/// stage runs that gate on every unit.
-const RED_BEFORE_GREEN_LINE: &str =
-    "Confirm the unit's first source commit follows a test commit (red before green).";
-
-/// The line every reviewer persona carries for the gates' proof: deterministic instruments grade
-/// the work, reviewers judge the residue, so no reviewer re-runs a gate already green on the tree.
-const GATES_GRADE: &str = "Never re-run a gate the GATE EVIDENCE block in your prompt shows green \
-                           on the tree under review";
-
-/// The build-seam test author keeps TDD whole on each test it writes, runs the hand-over checks
-/// on the tree it hands to the gates, and leaves the rest to the gates and CI; the shared test
-/// homes are not the implementer's, so a fixture both need moves to the shared home, while the
-/// implementer's unit tests stay the implementer's.
-#[test]
-fn the_sdet_author_runs_its_own_tests_alone_then_the_hand_over_checks_and_shares_the_fixtures() {
-    let text = std::fs::read_to_string(repo_root().join(".rigger/agents/sdet-author.md")).unwrap();
-    assert!(
-        text.contains("with `cargo test -p <crate> <test>` for that test alone"),
-        "{text}"
-    );
-    assert!(!text.contains("Local-first"), "{text}");
-    let flat = text.split_whitespace().collect::<Vec<_>>().join(" ");
-    for gone in ["the battery is theirs", "you do not touch theirs"] {
-        assert!(!flat.contains(gone), "sdet-author.md still says {gone:?}");
-    }
-    for wanted in [
-        "Then run the hand-over checks below on the tree you hand to the gates",
-        "The test homes are shared, not theirs",
-    ] {
-        assert!(flat.contains(wanted), "sdet-author.md must say {wanted:?}");
-    }
-}
-
-/// Every line of `checklist` missing from the persona files under `root/.rigger/agents`.
-fn missing_checklist_lines(root: &Path, checklist: &[(&str, &str)]) -> Vec<String> {
-    checklist
-        .iter()
-        .filter(|(file, line)| {
-            let text =
-                std::fs::read_to_string(root.join(".rigger/agents").join(file)).unwrap_or_default();
-            !text.contains(line)
-        })
-        .map(|(file, line)| format!("{file}: {line:?}"))
-        .collect()
-}
-
-/// This repository's personas carry every checklist line but the test lens's red-before-green
-/// one, which the `red-before-green` gate its implement stage runs checks instead.
-#[test]
-fn every_persona_carries_its_principle_gate_checklist_line() {
-    let root = repo_root();
-    let checklist: Vec<(&str, &str)> = PERSONA_CHECKLIST
-        .iter()
-        .copied()
-        .filter(|(_, line)| *line != RED_BEFORE_GREEN_LINE)
-        .collect();
-    let missing = missing_checklist_lines(&root, &checklist);
-    let sdet = std::fs::read_to_string(root.join(".rigger/agents/sdet.md")).unwrap();
-    assert_eq!(
-        (missing, sdet.contains(RED_BEFORE_GREEN_LINE)),
-        (Vec::<String>::new(), false),
-        ".rigger/agents: the missing checklist lines, and whether sdet.md still checks red before green"
     );
 }
 

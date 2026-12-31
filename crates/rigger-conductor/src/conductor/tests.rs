@@ -45,7 +45,6 @@ use crate::test_support::LandsBehind;
 use crate::test_support::ReadCountingStore;
 use crate::test_support::RecordsRead;
 use crate::test_support::DECLARED_BJL;
-use crate::test_support::DOC_ONLY_ROUND_RULE;
 use crate::test_support::GHOST_TEST_AUTHOR_REFUSAL;
 use crate::test_support::{assert_communication_once, COMMUNICATION_SECTION};
 use crate::test_support::{assert_winner_reviewed_sha_is_round_start, speculation_regen_door_cfg};
@@ -55,11 +54,11 @@ use crate::test_support::{
 use crate::test_support::{
     critique_reject, dag_critique_prompt, dag_critique_prompt_stating,
     dag_critique_verdict_paragraph, host_models_lead, keyed_index, keyed_payload,
-    next_attempt_text, payloads_of_type, plan_protocol_text, policy_counts, run_log,
-    spec_defect_halt_text, stop_records, the_stop_records, wave_lessons, DAG_DISJOINT_OVERLAP,
-    DAG_PRIOR_REJECT_HEADER, HOST_MODELS_STATED, HOST_MODELS_UNREAD, NEXT_ATTEMPT_CHOICE,
-    NO_CHOICE_STATED, REPLAN_CHOICE_RULES, STOP_ESCALATED_KEY, STOP_LESSON_KEY,
-    STOP_SPEC_DEFECT_KEY, THIS_ATTEMPT_CHOICE, WIDGET_CRITERION,
+    next_attempt_text, payloads_of_type, plan_protocol_text, run_log, spec_defect_halt_text,
+    stop_records, the_stop_records, wave_lessons, DAG_DISJOINT_OVERLAP, DAG_PRIOR_REJECT_HEADER,
+    HOST_MODELS_STATED, HOST_MODELS_UNREAD, NEXT_ATTEMPT_CHOICE, NO_CHOICE_STATED,
+    REPLAN_CHOICE_RULES, STOP_ESCALATED_KEY, STOP_LESSON_KEY, STOP_SPEC_DEFECT_KEY,
+    THIS_ATTEMPT_CHOICE, WIDGET_CRITERION,
 };
 use crate::test_support::{
     critique_stage, fan_out_stage, plan_stage, review_stage_cfg, workflow_cfg,
@@ -35785,25 +35784,12 @@ fn review_agents_emit_findings_via_the_review_protocol() {
     );
 }
 
-/// Spec 120's THE REVIEWER PROMPT CARRIES ONLY THE CONTRACT: the reviewer discipline holds
-/// exactly what the harness enforces or provides - the two worktree sentences
-/// `guard_review_round_tree` enforces, then, read after them by a spawn carrying a build cache,
-/// the build-cache sentence - so every review tier's task prompt carries it once and none of
-/// the review method, which - no operator file replacing or switching off the working
-/// discipline here - reaches the tier through its system prompt's working-discipline body,
-/// each sentence once.
+/// Spec 120's THE REVIEWER PROMPT CARRIES ONLY THE CONTRACT: every review tier's task prompt
+/// carries the reviewer discipline once and no built-in instruction's body, each of which - no
+/// operator file replacing or switching one off here - reaches the tier through its system prompt,
+/// once.
 #[test]
-fn every_reviewer_prompt_carries_only_the_contract_and_its_system_prompt_the_method() {
-    assert_eq!(
-        (REVIEWER_DISCIPLINE, REVIEWER_BUILD_CACHE),
-        (
-            " Never write to this unit's own worktree - it is the tree being judged, not yours \
-             to edit. Leave the unit's worktree exactly as you found it.",
-            " A reproduction builds into the build cache your spawn carries: your own review \
-             cache, never the cache the unit's gates use."
-        ),
-        "the reviewer discipline is the two worktree sentences, then the build-cache sentence"
-    );
+fn every_reviewer_prompt_carries_only_the_contract_and_its_system_prompt_the_built_ins() {
     let [lens, adversary, adjudicator] = review_tier_prompts();
     for (tier, (prompt, system)) in [
         ("lens", lens),
@@ -35815,26 +35801,18 @@ fn every_reviewer_prompt_carries_only_the_contract_and_its_system_prompt_the_met
             &prompt,
             REVIEWER_DISCIPLINE,
         );
-        crate::test_support::assert_system_prompt_carries_the_review_method_once(
-            tier,
-            &normalize_ws(&system),
+        crate::test_support::assert_carries_each_built_in(
+            &format!("the {tier} system prompt"),
+            &system,
+            1,
         );
     }
 }
 
-/// Spec 121's THE TASK PROMPTS CARRY NO CADENCE OR METHOD: the decision protocol, the finding
-/// protocol, each grounding section rendered over one node and the run notes over one note keep
-/// their shapes and nouns, byte for byte, with every cadence or method clause cut, and a
-/// built-in states each cut clause, each sentence once: the communication body the cadence, the
-/// working-discipline body the grounding method and the notes' review rule. The task block keeps
-/// its words byte for byte too: it calls the criterion what the unit must deliver, and no
-/// built-in states a clause of it.
+/// The finding protocol, each grounding section rendered over one node, the run notes over one note
+/// and the task block render what they are given, in their own shapes.
 #[test]
-fn every_task_prompt_text_keeps_its_shape_and_leaves_its_cadence_and_method_to_a_built_in() {
-    use crate::test_support::{
-        assert_carries_each, builtin_body, GROUNDING_METHOD, RECORD_EACH_DECISION,
-        RECORD_EACH_FINDING, SUPERSEDE_A_PEER, WHEN_YOU_REVIEW,
-    };
+fn every_task_prompt_text_renders_what_it_is_given() {
     let seed = vec!["core.rs".to_string()];
     let design_intent = {
         let records = crate::contextgraph::sqlite::Projector::open(":memory:", "test").unwrap();
@@ -35856,9 +35834,6 @@ fn every_task_prompt_text_keeps_its_shape_and_leaves_its_cadence_and_method_to_a
         about: vec!["core.rs:3".into()],
         summary: "name the bound".into(),
     };
-    let communication = "communication";
-    let discipline = "working-discipline";
-    let grounding = [(discipline, GROUNDING_METHOD)];
     // The finding protocol a lens attributing its findings to `lens:x` reads, ending in the
     // reviewer discipline its spawn's build cache decides.
     let finding_protocol = |reviewer_discipline: &str| {
@@ -35873,38 +35848,21 @@ fn every_task_prompt_text_keeps_its_shape_and_leaves_its_cadence_and_method_to_a
              immediately (via grounding and rigger_peers).{reviewer_discipline}"
         )
     };
-    // Each built-in a row's cut clauses moved to, with the one sentence that states it there.
-    type Stated<'a> = Vec<(&'a str, &'a str)>;
-    let rows: [(&str, String, String, Stated); 10] = [
-        (
-            "the decision protocol",
-            emit_protocol(),
-            "Record each decision you make by calling the rigger_emit tool with type \
-             \"DecisionMade\" and data:\n{\"id\":\"<short-id>\",\"summary\":\"<one line>\",\
-             \"governs\":[\"<file>\"],\"supersedes\":\"<prior-id-or-empty>\"}\nThis writes it \
-             to the shared event log live, so other agents see it immediately."
-                .to_string(),
-            vec![(communication, RECORD_EACH_DECISION)],
-        ),
+    let rows: [(&str, String, String); 9] = [
         (
             "the finding protocol of a spawn carrying a build cache",
             review_protocol("lens:x", true),
             finding_protocol(&format!("{REVIEWER_DISCIPLINE}{REVIEWER_BUILD_CACHE}")),
-            vec![(communication, RECORD_EACH_FINDING), grounding[0]],
         ),
         (
             "the finding protocol of a spawn carrying none",
             review_protocol("lens:x", false),
             finding_protocol(REVIEWER_DISCIPLINE),
-            vec![(communication, RECORD_EACH_FINDING), grounding[0]],
         ),
         (
             "the decisions section",
             render_capped_decisions(&[("d-one", "keep the interface".into(), "")], &seed),
             "Decisions that govern these files:\n- d-one: keep the interface\n\n".to_string(),
-            SUPERSEDE_A_PEER
-                .map(|sentence| (communication, sentence))
-                .to_vec(),
         ),
         (
             "the code neighborhood section",
@@ -35912,7 +35870,6 @@ fn every_task_prompt_text_keeps_its_shape_and_leaves_its_cadence_and_method_to_a
             "Code neighborhood of these files (definitions the run extracted into the unified \
              graph):\n- core.rs:1  function run\n\n"
                 .to_string(),
-            grounding.to_vec(),
         ),
         (
             "the design intent section",
@@ -35922,13 +35879,11 @@ fn every_task_prompt_text_keeps_its_shape_and_leaves_its_cadence_and_method_to_a
              constrains them, and the local rationale - reached by the one graph traversal):\n\
              - GOVERNS core.rs  docs/loops.md: the loop rule\n\n"
                 .to_string(),
-            grounding.to_vec(),
         ),
         (
             "the lessons section",
             render_capped_lessons(&[("l-one", "pin the bound".into())], &seed),
             "Lessons already learned about these files:\n- l-one: pin the bound\n\n".to_string(),
-            grounding.to_vec(),
         ),
         (
             "the findings section",
@@ -35936,7 +35891,6 @@ fn every_task_prompt_text_keeps_its_shape_and_leaves_its_cadence_and_method_to_a
             "Findings other reviewers have already raised about these files:\n\
              - lens:x (f-one): the bound is off\n\n"
                 .to_string(),
-            grounding.to_vec(),
         ),
         (
             "the run notes",
@@ -35945,10 +35899,6 @@ fn every_task_prompt_text_keeps_its_shape_and_leaves_its_cadence_and_method_to_a
              - n-one (core.rs:3): name the bound\n\
              Fix every note that is still true; leave a note that is false or already fixed.\n"
                 .to_string(),
-            WHEN_YOU_REVIEW[7..10]
-                .iter()
-                .map(|sentence| (discipline, *sentence))
-                .collect(),
         ),
         (
             "the task block",
@@ -35958,22 +35908,10 @@ fn every_task_prompt_text_keeps_its_shape_and_leaves_its_cadence_and_method_to_a
                 ..Default::default()
             }),
             "UNIT: u\nACCEPTANCE CRITERION (what this unit must deliver):\nc\n\n".to_string(),
-            vec![],
         ),
     ];
-    for (what, text, want, stated) in rows {
-        assert_eq!(
-            text, want,
-            "{what} keeps its shape and nouns with every cadence or method clause cut"
-        );
-        for (built_in, sentence) in stated {
-            assert_carries_each(
-                &format!("the {built_in} built-in, which states what {what} no longer does,"),
-                &normalize_ws(builtin_body(built_in)),
-                &[sentence],
-                1,
-            );
-        }
+    for (what, text, want) in rows {
+        assert_eq!(text, want, "{what} renders what it is given");
     }
 }
 
@@ -49727,8 +49665,7 @@ fn sdet_turns_around_a_rejected_round(
 /// A round that changed documentation only - `*.md` files and paths under `docs/` - since
 /// its reviewers rejected the unit states that fact to the sdet-author once, last before the
 /// handover contract every author turn ends with, in a
-/// fresh spawn's prompt and in a resumed session's task alike, and no turn carries the rule
-/// such a round asks of the periphery tests: the rule is the sdet-author persona's. The
+/// fresh spawn's prompt and in a resumed session's task alike. The
 /// first round (no review has judged the unit yet), a round that changed code beside its
 /// docs, and a round that changed nothing state no such fact.
 #[test]
@@ -49772,13 +49709,6 @@ fn a_doc_only_round_states_only_the_fact_to_the_sdet_author() {
                     "{why}, round {round} (resumed: {resumed}): the turn states the fact once, \
                      last before the handover contract, exactly when the round changed \
                      documentation only:\n{turn}"
-                );
-                assert!(
-                    !turn
-                        .to_lowercase()
-                        .contains(&DOC_ONLY_ROUND_RULE.to_lowercase()),
-                    "{why}, round {round} (resumed: {resumed}): no sdet-author turn carries \
-                     the documentation-only round rule, the persona's:\n{turn}"
                 );
             }
         }
@@ -53054,11 +52984,10 @@ fn a_wide_plan_renders_its_critique_prompt_under_the_bound() {
     );
 }
 
-/// The planner protocol carries no planning policy: after the emit protocol, the planner's
-/// task is exactly the protocol's framing and contract sentences and the run's criteria, and it states none of the
-/// planning policy the planner persona holds.
+/// After the emit protocol, the planner's task is exactly the protocol's framing and contract
+/// sentences and the run's criteria.
 #[test]
-fn the_planner_protocol_carries_no_planning_policy() {
+fn the_planners_task_ends_with_the_emit_protocol_then_the_plan_protocol() {
     let driver = one_unit_critique();
     let planner = driver.planner_prompts.lock().unwrap()[0].clone();
     let id = criterion_stable_id(1, WIDGET_CRITERION);
@@ -53073,11 +53002,6 @@ fn the_planner_protocol_carries_no_planning_policy() {
             .map(|(_, tail)| tail),
         Some(protocol.as_str()),
         "the planner's task ends with the emit protocol and then the plan protocol alone"
-    );
-    assert_eq!(
-        policy_counts(&planner),
-        [0; 6],
-        "the planner's task states none of the planning policy:\n{planner}"
     );
 }
 

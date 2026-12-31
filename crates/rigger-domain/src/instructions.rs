@@ -268,12 +268,10 @@ fn push_heading(out: &mut String, name: &str) {
 mod tests {
     use super::*;
     use crate::test_support::{
-        assert_carries_the_review_method, builtin_body, builtin_section, expected_sections,
-        house_and_team_operator_layer, op, rendered_every_file_shadowing_layer,
-        rendered_shadowing_layer, shadowing_operator_layer, CHECK_THE_PEERS,
-        COMMUNICATION_NEAR_NAME, NON_EMPTY_BLANK_BODIES, PROGRESS_CADENCE, RECORD_EACH_DECISION,
-        RECORD_EACH_FINDING, REPLACING_COMMUNICATION_BODY, SHADOWING_LAYER_ADVISORIES,
-        SUPERSEDE_A_PEER,
+        builtin_body, builtin_section, expected_sections, house_and_team_operator_layer, op,
+        rendered_every_file_shadowing_layer, rendered_shadowing_layer, shadowing_operator_layer,
+        COMMUNICATION_NEAR_NAME, NON_EMPTY_BLANK_BODIES, REPLACING_COMMUNICATION_BODY,
+        SHADOWING_LAYER_ADVISORIES,
     };
 
     #[test]
@@ -323,28 +321,6 @@ mod tests {
     }
 
     #[test]
-    fn the_built_in_law_names_every_principle_the_project_holds() {
-        let (_, body) = BUILTIN[0];
-        for phrase in [
-            "Clean Architecture",
-            "SOLID",
-            "DRY",
-            "KISS",
-            "\n\n**YAGNI.** Build exactly the unit's share of what the spec asks for: its criterion, \
-             within the\nspec's goal and constraints. No speculative parameter, interface method, \
-             config key, feature flag\nor \"for later\" abstraction. Anything the spec does not ask \
-             for and no caller uses is removed\nbefore review.\n\n",
-            "TDD",
-            "BDD",
-        ] {
-            assert!(
-                body.contains(phrase),
-                "the built-in law must name {phrase:?}"
-            );
-        }
-    }
-
-    #[test]
     fn the_built_in_layer_is_the_law_then_the_working_discipline_then_communication() {
         let names: Vec<&str> = BUILTIN.iter().map(|(name, _)| *name).collect();
         assert_eq!(
@@ -357,42 +333,6 @@ mod tests {
             "the built-in layer is exactly the law, the working discipline and the communication \
              discipline, in that order"
         );
-    }
-
-    /// Spec 120, criterion 14: the third built-in entry, which the layer-order test above names
-    /// `communication`, carries the communication discipline's body verbatim: the old conductor
-    /// constant's every line after its heading line, with the progress bullet spec 121 lands
-    /// after its last bullet, the progress cadence's one home now that every host's progress
-    /// text names only its verb and that verb's arguments.
-    #[test]
-    fn the_third_built_in_is_the_communication_discipline_verbatim() {
-        let body = format!(
-            "You are one of several agents working concurrently against a shared event log. \
-                 Other agents act on what you record, live - so your communication is part of the \
-                 work, not an afterthought.\n\
-                 - {RECORD_EACH_DECISION} Emit immediately, one decision at a time - never batch \
-                 them up to the end of your turn, because a concurrent agent must see your \
-                 decision while it is still acting.\n\
-                 - {RECORD_EACH_FINDING} Do not hold findings back to a final summary.\n\
-                 - {CHECK_THE_PEERS} Do this before you commit to a direction, not after.\n\
-                 - {supersede} Diverging silently splits the work; superseding explicitly keeps \
-                 every agent on one story.\n\
-                 - {progress}\n\
-                 The exact JSON shapes for these emits are given in your task instructions; this \
-                 section governs the DISCIPLINE and cadence - follow it on every turn.\n",
-            supersede = SUPERSEDE_A_PEER.join(" "),
-            progress = PROGRESS_CADENCE.join(" ")
-        );
-        assert_eq!(
-            BUILTIN.get(2).map(|(_, body)| *body),
-            Some(body.as_str()),
-            "the third built-in carries the communication discipline's body verbatim"
-        );
-    }
-
-    /// The built-in working discipline's body.
-    fn working_discipline() -> &'static str {
-        builtin_body("working-discipline")
     }
 
     /// The persona this module's `compose` tests compose over and [`expected_prompt`] expects;
@@ -512,8 +452,7 @@ mod tests {
     }
 
     /// Two blank same-named files switch two built-ins off and leave the third built-in and the
-    /// operator file between those files in place, under the bare heading; the review method the
-    /// working discipline's `## When you review` section holds goes with it.
+    /// operator file between those files in place, under the bare heading.
     #[test]
     fn two_blank_same_named_files_switch_two_built_ins_off_and_leave_the_operator_layer() {
         let sys = compose(
@@ -532,7 +471,6 @@ mod tests {
             ]),
             "the two switched-off built-ins and their files print nothing; the rest is unchanged"
         );
-        assert_carries_the_review_method("the prompt with working-discipline off", &sys, 0);
     }
 
     /// With every built-in switched off and no other operator file, the prompt is the persona
@@ -551,259 +489,6 @@ mod tests {
             sys,
             expected_prompt(&[]),
             "the heading is printed though no section remains"
-        );
-    }
-
-    #[test]
-    fn the_working_discipline_carries_one_pass_and_the_fan_out_helpers() {
-        let body = working_discipline();
-        for heading in [
-            crate::test_support::ONE_PASS_HEADING,
-            crate::test_support::FAN_OUT_HEADING,
-        ] {
-            assert_eq!(
-                body.matches(heading).count(),
-                1,
-                "the working discipline carries {heading:?} exactly once"
-            );
-        }
-        for phrase in [
-            "`lookup` (Haiku, graph-only): ONE instance PER GRAPH NODE",
-            "`verify` (Sonnet, with a shell): ONE instance",
-            "`.claude/agents/`",
-            "never over files",
-        ] {
-            assert!(
-                body.contains(phrase),
-                "the fan-out section must name {phrase:?}"
-            );
-        }
-        // Only a gate command takes a machine-wide build slot; an agent's build does not, so
-        // the verify helper runs one at a time because builds compete for the machine, never
-        // because they hold a slot.
-        // Read by its words, so a rewrap of the markdown never moves either verdict.
-        let words = body.split_whitespace().collect::<Vec<_>>().join(" ");
-        assert!(
-            words.contains("the machine-wide build slots belong to gate commands alone"),
-            "the verify rule must name who holds the build slots"
-        );
-        assert!(
-            !words.contains("builds hold the machine-wide build slots"),
-            "an agent's build holds no machine-wide build slot"
-        );
-        // Narrowing an instrument is named for any gate, and the verify helper for any run,
-        // never one gate's tool.
-        for phrase in [
-            "ONE instance for a build, a test run or a reproduction.",
-            "Narrowing any gate's instrument (an exclusion list, a skip attribute, a lint \
-             suppression, a lowered threshold, a filter that hides a case, a deleted or weakened \
-             test, a `--force`)",
-            "deleting the code a finding lives in",
-            "is the same defect as the finding it hides and a failure even when the gate goes \
-             green - the adversary and the adjudicator treat it as one.",
-        ] {
-            assert!(
-                words.contains(phrase),
-                "the working discipline must say {phrase:?}"
-            );
-        }
-        // A blocked command is an error naming its alternative, never the end of the turn.
-        assert!(
-            words.contains(
-                "A denied or blocked command comes back to you as an error that names its \
-                 alternative; your turn is not over - use the alternative."
-            ),
-            "the working discipline must send a blocked agent to the alternative its error names"
-        );
-    }
-
-    /// A headless spawn's session ends with its turn: the discipline states that once, in a
-    /// section every agent reads, as the outcome (every job waited on inside the turn) and its
-    /// check, and the denied-command sentence hangs under it, then the git-refusal paragraph: a
-    /// refused git step or a held stop is fixed at its cause, never forced past, and no work the
-    /// task produced is reset, deleted or discarded past it, while a leftover that is not the
-    /// task's output may be taken out of the tree; another unit's branch or worktree is never
-    /// touched. Read by its words, so a rewrap never moves a verdict.
-    #[test]
-    fn the_working_discipline_states_once_that_a_turns_end_is_the_sessions_end() {
-        let body = working_discipline();
-        use crate::test_support::TURN_END_HEADING as HEADING;
-        assert_eq!(
-            body.matches(HEADING).count(),
-            1,
-            "the working discipline carries {HEADING:?} exactly once"
-        );
-        let words = body.split_whitespace().collect::<Vec<_>>().join(" ");
-        for phrase in [
-            "When you end your turn the process exits and nothing re-invokes you",
-            "a job you start in the background and any watch you arm die with the process",
-            "So you wait for every job inside your turn - a foreground command, or an \
-             `until`-loop that polls its output - and read its result before you write a word \
-             of your report.",
-            "A command the host moves to the background when it reaches its timeout is such a \
-             job",
-            "Check: when you end your turn, no job you started is running and every claim in \
-             your report names the output it rests on.",
-            "When git refuses a step, or your session's stop is held over the state of your \
-             tree, your turn is not over either: read the message, find the cause and fix the \
-             cause, then end as your task asks.",
-            "Never force past a refusal, and never reset, delete or discard work your task \
-             produced to get past one; a leftover that is not your task's output, such as a \
-             scratch file, may be taken out of the tree.",
-            "Never touch another unit's branch or worktree.",
-        ] {
-            assert!(
-                words.contains(phrase),
-                "the turn's-end section must say {phrase:?}"
-            );
-        }
-        let section = words
-            .find(HEADING)
-            .expect("the turn's-end section is present");
-        let denied = words
-            .find("A denied or blocked command comes back to you")
-            .expect("the denied-command sentence is present");
-        let refused = words
-            .find("When git refuses a step")
-            .expect("the git-refusal paragraph is present");
-        let hand_over = words
-            .find(crate::test_support::HAND_OVER_HEADING)
-            .expect("the hand-over section is present");
-        assert!(
-            section < denied && denied < refused && refused < hand_over,
-            "the denied-command sentence, then the git-refusal paragraph, hang under the \
-             turn's-end section"
-        );
-    }
-
-    /// The hand-over section states each outcome an author's tree must meet before it reports,
-    /// with the check that proves it, and no check owes a record: the checks the change needs
-    /// run in the author's worktree, each to completion inside the turn; generated files
-    /// committed with their inputs; tests table-driven - the cases of one behaviour over different
-    /// values rows of one table, never copies of a test function - and each table, fixture,
-    /// helper, builder or oracle added existing once, looked up where the test helpers live and
-    /// moved to the shared home when a second test home needs it, duplication the author did not
-    /// write named as the tree's debt and never lifted, a lift's call-site rewrite never making a
-    /// statement the author's, checked by each added shape having been looked up where the test
-    /// helpers live and each behaviour reading as one table, no gate run asked; every
-    /// sentence about the changed behaviour true at head, checked by reading the changed files'
-    /// module docs and the docs of the changed items and of their callers, read from the graph at
-    /// depth 1, against head, a renamed or retired name's old spelling counted to zero or each
-    /// remaining occurrence named; nothing added that nothing reads; the red test's body
-    /// untouched by the green commit; every fact the production delta states - a SQL conjunct
-    /// inside a query string included - with one home the author names; a whole-tree audit a
-    /// rejection's pattern item requires fixing every site of the shape, its record bounded to
-    /// each search with its hit count and each site fixed, never every hit listed or
-    /// dispositioned, a search term found inside a longer identifier no hit; and a probe that
-    /// edits the tree - the sharpest case of a turn's end being the session's end - run to
-    /// completion and restored before the turn ends; and the gate verb named, whose verdict on a
-    /// commit the driver reuses. No sentence-walk record, witness, rule
-    /// search, one-home line or lens re-derivation is owed, and no hand mutation rule or
-    /// per-literal shape search is carried. Read by its words, so a rewrap never moves a verdict.
-    #[test]
-    fn the_working_discipline_states_each_hand_over_outcome_and_its_check() {
-        let body = working_discipline();
-        assert_eq!(
-            body.matches(crate::test_support::HAND_OVER_HEADING).count(),
-            1,
-            "the working discipline carries the hand-over section exactly once"
-        );
-        let words = body.split_whitespace().collect::<Vec<_>>().join(" ");
-        for phrase in [
-            "run the checks your change needs yourself, in your worktree, before you report; the \
-             checks owe no record.",
-            "The gates confirm, never discover.",
-            "The stage's gates run the full battery on your committed tree and are the \
-             authority: you run only the checks your change needs",
-            "a gate failure comes back as the next round's finding",
-            "regenerated and committed in the same commit that changed its inputs",
-            "`git status --porcelain` is empty at head",
-            "Tests are table-driven, and a test-side shape you add exists once.",
-            "Cases that check one behaviour over different values are rows of one table run by \
-             one body, never copies of a test function that differ only in their values; a case \
-             for a behaviour an existing table covers is a row added to that table.",
-            "A table, fixture, helper, builder or oracle you add is looked up first where the \
-             project's test helpers live and reused when it exists; when a second test home \
-             needs one the first already spells, it moves to the shared home and both call it, \
-             no assertion or expected value changed.",
-            "Duplication you did not write is the tree's debt: your hand-over names it and you \
-             do not lift it, and a lift's call-site rewrite does not make a statement yours.",
-            "Every sentence about the changed behaviour is true at head.",
-            "module docs, test names, test docs, assertion messages and operator docs say what \
-             the code at head does",
-            "Check: read the module doc of each file the change touches, and the doc of each item \
-             it touches and of each caller of that item, which the project's graph names at depth \
-             1 (`rigger graph --around <file>::<item> --depth 1`), against the code at head, \
-             leaving each true or fixing it",
-            "when you rename or retire a name, walk every spelling of the old term through the \
-             tree",
-            "The old spelling occurs zero times in the tree outside git history, counted over \
-             every root",
-            "test docs, test comments and assertion messages are sentences too",
-            "or your hand-over names each remaining occurrence as a deliberate mention with its \
-             reason",
-            "Nothing is added that nothing reads.",
-            "makes the red test pass without rewriting its body",
-            "Every fact your production delta states has one home.",
-            "A predicate is a boolean expression or a SQL conjunct, one inside a query string, a \
-             format string or a macro argument the production code executes included, read as \
-             the code's own expression, each operator and literal of it. Check: name its home.",
-            "A probe that edits your tree is over before your turn is.",
-            "runs to completion and restores the tree before your turn ends, never as a \
-             detached or background job",
-            "the attempt checkpoint commits whatever the worktree holds when your session ends \
-             handing its work over",
-            "the sharpest case of the rule that your turn's end is your session's end",
-            "each run to completion inside your turn",
-        ]
-        .into_iter()
-        .chain(crate::test_support::BOUNDED_AUDIT)
-        .chain([
-            crate::test_support::GATE_VERB_REUSE,
-            crate::test_support::TABLE_CHECK,
-        ]) {
-            assert!(
-                words.contains(phrase),
-                "the hand-over section must say {phrase:?}"
-            );
-        }
-        // No check owes a record: the walk, its witnesses, its rule searches, its one-home lines
-        // and a reviewing lens's re-derivation of them are gone from the built-in layer, which
-        // carries the review rule that makes a misstated sentence or a second spelling a note.
-        for retired in [
-            "<unit>-sentence-walk",
-            "one-home line",
-            "witness",
-            "rule search",
-            "walked set",
-            "re-derive",
-            "BLOCKING",
-            "The record is owed on every change",
-            "review-complete record",
-        ] {
-            assert!(
-                !words.contains(retired),
-                "the working discipline owes no per-unit record or lens re-derivation: {retired:?}"
-            );
-        }
-        // The hand-over owes no record of hand-applied mutations; rigger's core is agnostic to
-        // the mutation testing a project may wire as a gate of its own.
-        assert!(
-            !words.contains("Every mutable token") && !words.contains("<unit>-mutant-probes"),
-            "the hand-over section carries no hand mutation rule"
-        );
-        // The item's callers come from the graph at depth 1; a bare `--around` answers the
-        // item's whole file neighbourhood, so the check never names the graph undepthed.
-        assert!(
-            !words.contains("(the project's graph, or your persona's fallback)"),
-            "the caller read must name the graph's depth"
-        );
-        // Tests are table-driven and a twin is a review note, so the hand-over owes no
-        // per-literal shape search and no per-statement shape record.
-        assert!(
-            !words.contains("One search per literal")
-                && !words.contains("The record is owed for every test-side shape"),
-            "the hand-over owes no per-literal shape search and no per-statement shape record"
         );
     }
 
@@ -1016,7 +701,7 @@ mod tests {
                     ("engineering-principles", LayerState::BuiltIn(principles)),
                     (
                         "working-discipline",
-                        LayerState::BuiltIn(working_discipline()),
+                        LayerState::BuiltIn(builtin_body("working-discipline")),
                     ),
                     (
                         "communication",

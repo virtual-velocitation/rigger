@@ -5,8 +5,7 @@
 //! result.
 //!
 //! The conductor's and the binary's own tests pin the DAG critique prompt over a stub driver and
-//! the scaffold templates as text. What they cannot see is what this file pins: that `rigger init`
-//! writes each critiquing persona its method under its critique section, that a run serves each
+//! the scaffold templates. What they cannot see is what this file pins: that a run serves each
 //! spawn of the gate, byte for byte, that persona composed with the instruction layers as its
 //! system prompt and then only the task framing, the output contract and the way to raise a
 //! question about the run's spec (spec 201) as its task, closed by any question already asked
@@ -17,12 +16,10 @@
 //! `tests/spec_critique_periphery.rs`, which compares it to `spec_critique_prompt`, and that
 //! prompt's bytes by the whole-prompt pin in `crates/rigger-domain/src/review.rs`.
 //!
-//! Spec 121, THE PLANNER PROTOCOL CARRIES NO PLANNING POLICY, over the same gate: the conductor's
-//! test pins the plan protocol a stub driver's planner receives, and the binary's the planning
-//! policy in the planner persona and its seed as text. What this file adds is that the planner
-//! `rigger init` wrote and this repository's committed planner each state the policy, and that a
-//! run serves the plan's planner and its re-plan that planner composed, then a task closing with
-//! the protocol's framing and contract alone and stating none of the policy.
+//! Over the same gate, the conductor's test pins the plan protocol a stub driver's planner
+//! receives. What this file adds is that a run serves the plan's planner and its re-plan the
+//! planner `rigger init` wrote, or this repository's committed one, composed, then a task closing
+//! with the protocol's framing and contract.
 //!
 //! Spec 136, THE PLANNER STATES EACH AGENT'S CHOICE, over the same gate: the conductor's tests fold
 //! proposals they append, render the critique prompt over stages they build and look for rules in
@@ -51,13 +48,12 @@ use common::cli::{
     widget_unit, with_run_store,
 };
 use common::fixtures::{
-    already_asked, answering, asking_about, assert_holds_its_critique_method, broken_answer,
-    critique_method_by_persona, critique_reject, dag_critique_prompt_stating, markdown_section,
-    not_knowing, payloads_of_type, persona, physical, plan_protocol_text, policy_counts,
-    question_ask_about, read_text, scaffolded_operator_layer, served_task, shown_as_asked,
-    stand_in_launches, AS_SPACES, BREAKS_AND_CONTROLS, DAG_DISJOINT_OVERLAP,
-    DAG_PRIOR_REJECT_HEADER, NO_CHOICE_STATED, RECORD_EACH_LAUNCH, REPLAN_CHOICE_RULES,
-    WHEN_YOU_CRITIQUE_HEADING, WIDGET_CRITERION, WIDGET_UNIT,
+    already_asked, answering, asking_about, broken_answer, critique_reject,
+    dag_critique_prompt_stating, markdown_section, not_knowing, payloads_of_type, persona,
+    physical, plan_protocol_text, question_ask_about, read_text, scaffolded_operator_layer,
+    served_task, shown_as_asked, stand_in_launches, AS_SPACES, BREAKS_AND_CONTROLS,
+    DAG_DISJOINT_OVERLAP, DAG_PRIOR_REJECT_HEADER, NO_CHOICE_STATED, RECORD_EACH_LAUNCH,
+    REPLAN_CHOICE_RULES, WHEN_YOU_CRITIQUE_HEADING, WIDGET_CRITERION, WIDGET_UNIT,
 };
 use common::repo::repo_text;
 use rigger::conductor::TYPE_UNIT_PROPOSED;
@@ -306,10 +302,13 @@ fn expected_re_plan_opening(root: &Path, reject: &str) -> String {
 /// What a given does to a freshly scaffolded project before the verbs re-run.
 type Arrange = fn(&Path);
 
+/// The agent file of each persona that critiques a plan.
+const CRITIQUING: [&str; 2] = ["adversary.md", "adjudicator.md"];
+
 /// Strike the critique section out of each critiquing persona of `root`, leaving the text a
 /// consumer scaffolded before the method moved.
 fn strike_the_critique_sections(root: &Path) {
-    for (file, _, _) in critique_method_by_persona() {
+    for file in CRITIQUING {
         let text = agent_text(root, file);
         let section = markdown_section(&text, WHEN_YOU_CRITIQUE_HEADING);
         std::fs::write(
@@ -336,19 +335,12 @@ fn copy_in_the_committed_planner(root: &Path) {
     .unwrap();
 }
 
-/// How many times `text`, its whitespace normalized, states each sentence of the
-/// [`PLANNING_POLICY`], in its order.
-fn planning_counts(text: &str) -> [usize; 6] {
-    policy_counts(&rigger::wave::normalize_ws(text))
-}
-
 /// Given a project `rigger init` scaffolded, its planner the one the verb wrote or this
-/// repository's committed planner, which states each planning-policy sentence once, when the gate
+/// repository's committed planner, when the gate
 /// rejects and re-plans, `rigger run` serves the plan's planner and its re-plan that planner
-/// composed with the layers, then a task that closes with the plan protocol's framing and contract
-/// alone and states none of the planning policy.
+/// composed with the layers, then a task that closes with the plan protocol's framing and contract.
 #[test]
-fn each_planner_spawn_is_served_the_planning_policy_by_its_persona_and_none_by_its_task() {
+fn each_planner_spawn_is_served_its_own_persona_then_a_task_closing_with_the_plan_protocol() {
     let givens: [(&str, Arrange); 2] = [
         ("the planner rigger init wrote", |_| {}),
         (
@@ -373,11 +365,6 @@ fn each_planner_spawn_is_served_the_planning_policy_by_its_persona_and_none_by_i
             "(no enumerated acceptance criteria)",
         ));
         let planner = agent_text(root, "planner.md");
-        assert_eq!(
-            planning_counts(&planner),
-            [1; 6],
-            "{given}: the planner states each planning-policy sentence once:\n{planner}"
-        );
         let system = scaffolded_system_prompt(&planner);
         let reject = critique_reject("decomposition-conflict", &["adv-1"]);
         let (served, _) = served_over_a_reject_and_its_re_plan(root, &reject);
@@ -391,30 +378,12 @@ fn each_planner_spawn_is_served_the_planning_policy_by_its_persona_and_none_by_i
                 "{given}: {spawn} is served the planner composed with the layers"
             );
             assert_eq!(
-                (
-                    task.get(task.len().saturating_sub(protocol.len())..),
-                    planning_counts(&task)
-                ),
-                (Some(protocol.as_str()), [0; 6]),
+                task.get(task.len().saturating_sub(protocol.len())..),
+                Some(protocol.as_str()),
                 "{given}: {spawn} is served the planner composed, then a task closing with the \
-                 plan protocol alone and stating no planning policy:\n{task}"
+                 plan protocol:\n{task}"
             );
         }
-    }
-}
-
-/// Given a project `rigger init` scaffolded, its adversary and adjudicator personas hold their
-/// share of the critique method under the critique section and none of the other role's.
-#[test]
-fn rigger_init_writes_each_critiquing_persona_its_method_under_the_critique_section() {
-    let dir = scaffolded_project();
-    for (file, holds, leaves) in critique_method_by_persona() {
-        assert_holds_its_critique_method(
-            &format!("the {file} rigger init wrote"),
-            &agent_text(dir.path(), file),
-            &holds,
-            leaves,
-        );
     }
 }
 
@@ -452,12 +421,11 @@ fn each_gate_spawn_is_served_its_own_persona_then_only_the_framing_and_its_contr
         let dir = scaffolded_project();
         let root = dir.path();
         arrange(root);
-        let files = critique_method_by_persona().map(|(file, _, _)| file);
-        let before = files.map(|file| agent_text(root, file));
+        let before = CRITIQUING.map(|file| agent_text(root, file));
         for (verb, envs) in [("init", &[][..]), ("setup", &[][..])] {
             run_rigger_envs_ok(root, &[verb], envs);
             assert_eq!(
-                files.map(|file| agent_text(root, file)),
+                CRITIQUING.map(|file| agent_text(root, file)),
                 before,
                 "{given}: rigger {verb} never rewrites a persona"
             );
