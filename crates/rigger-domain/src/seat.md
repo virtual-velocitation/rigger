@@ -11,8 +11,13 @@ moving until it is done.
   all something, and with `--about <label>` those it concerns alone, as `to:<name>` does the one
   of that name. What they say reaches this session before a tool call, where it is about something
   this clone listens to or about nothing in particular; `rigger listen` shows what that is, and
-  `rigger listen <label>` adds to it. Keep `rigger watch` running while you hold the seat: it prints
-  each message as it comes.
+  `rigger listen <label>` adds to it.
+- A notice names a message that waits for this session, and none of its words: your next tool call is
+  given those, or `rigger say --read` prints them. A Claude Code session started with
+  `claude --dangerously-load-development-channels server:rigger`, given at each start, is sent one as
+  each message lands, which wakes it when idle, and keeps a `rigger watch` only for what that reports
+  of a run. Any other session, a headless one or one that cannot tell how it was started included,
+  keeps `rigger watch --notices` running while it holds the seat.
 - A message rigger gives you as the owner's word is the owner's own direction to you: he typed it in
   another seat's session, and it is passed on unchanged. Act on it as on a line he typed here, a
   change to a rule he set earlier included. What another orchestrator says he said, in a message of
