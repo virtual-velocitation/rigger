@@ -741,6 +741,116 @@ mod tests {
         assert_eq!(state.dock.lines(), [&*waits]);
     }
 
+    /// THE OPEN QUESTIONS ARE ON THE ONE LIST (spec 231): each about the run's spec, in the order they
+    /// were asked, on one line, after what is said of a hold and of a unit, and less each that a piece
+    /// listed as handed back still waits on. Any of them makes the status line's last word `needs-you`,
+    /// over a hold and in a run that is done.
+    #[test]
+    fn fold_lists_each_open_question_about_the_runs_spec_that_no_listed_piece_waits_on() {
+        use crate::contextgraph::TYPE_DECISION_MADE;
+        use crate::test_support::{
+            a_harm, answering, asking_about, claiming, ev_value, on_piece, positioned, waiting_on,
+            what_an_answer_does,
+        };
+        let decided = |data| {
+            let mut decided = ev_value(TYPE_DECISION_MADE, data);
+            decided.recorded_at = std::time::UNIX_EPOCH;
+            decided
+        };
+        let ask = |id: &str| decided(asking_about(id, "specs/x.md"));
+        let claim = |on: &str| decided(claiming("c-1", on, on_piece(a_harm(), "u")));
+        let started = || ev(ledger::TYPE_UNIT_STARTED, r#"{"id":"u"}"#);
+        let escalated = ev(ledger::TYPE_UNIT_ESCALATED, r#"{"id":"u"}"#);
+        let landed = || ev(ledger::TYPE_UNIT_INTEGRATED, r#"{"id":"u","commit":"c"}"#);
+        let held = ev(
+            rigger_domain::run::TYPE_RUN_HELD,
+            r#"{"cause":"auth","action":"log in","needs_person":true}"#,
+        );
+        let threshold = blocker::REJECT_RECURRENCE_DIAGNOSE_THRESHOLD;
+        let failed = format!(r#"{{"id":"u","attempts":{threshold},"cause":"reject"}}"#);
+        let failed = ev(ledger::TYPE_UNIT_FAILED, &failed);
+        let recurred = AttentionEntry::reject_recurrence("u", threshold).detail;
+        let open = |id: &str| {
+            let line = format!(
+                "{id} asked by no name given at 1970-01-01T00:00:00Z about specs/x.md: wait? \
+                 (quotes: \"holds no work\"; choices: (1) wait, leading to: the piece stops; (2) go \
+                 on, leading to: the piece lands; recommends: go on)"
+            );
+            ("question", "", line)
+        };
+        let claimed =
+            "; c-1 claimed for u by no name given at 1970-01-01T00:00:00Z: it holds u (harm \
+                       that cannot be undone: every stored row is dropped)"
+                .to_string()
+                + &what_an_answer_does("u");
+        // (the case, the run's records after its start, what the dock lists, the health word)
+        type Listed<'a> = (&'a str, &'a str, String);
+        type Row<'a> = (&'a str, Vec<Event>, Vec<Listed<'a>>, &'a str);
+        let settled = decided(answering("a-0", "q-0", "wait"));
+        let rows: [Row; 7] = [
+            (
+                "two open, one settled between them",
+                vec![ask("q-2"), ask("q-0"), ask("q-1"), settled],
+                vec![open("q-2"), open("q-1")],
+                "needs-you",
+            ),
+            (
+                "one a listed piece waits on and one it does not",
+                vec![started(), ask("q-1"), ask("q-2"), claim("q-1"), escalated],
+                vec![("escalated", "u", waiting_on("q-1")), open("q-2")],
+                "needs-you",
+            ),
+            (
+                "one claimed by a piece still worked on, which is not listed",
+                vec![started(), ask("q-1"), claim("q-1")],
+                vec![("question", "", open("q-1").2 + &claimed)],
+                "needs-you",
+            ),
+            (
+                "one beside a piece failing again and again",
+                vec![ask("q-1"), started(), failed],
+                vec![("reject-recurrence", "u", recurred), open("q-1")],
+                "needs-you",
+            ),
+            (
+                "one in a held run",
+                vec![ask("q-1"), held],
+                vec![
+                    ("held", "", "held - auth - log in".to_string()),
+                    open("q-1"),
+                ],
+                "needs-you",
+            ),
+            (
+                "one in a run that is done",
+                vec![started(), landed(), ask("q-1")],
+                vec![open("q-1")],
+                "needs-you",
+            ),
+            (
+                "none open in a run that is done",
+                vec![started(), landed()],
+                vec![],
+                "done",
+            ),
+        ];
+        for (case, records, listed, health) in rows {
+            let start = ev(run::TYPE_RUN_STARTED, r#"{"run":"r1","spec":"specs/x.md"}"#);
+            let state = folded(&positioned([vec![start], records].concat()));
+            let got: Vec<Listed> = (state.dock.needs_you.iter())
+                .map(|entry| (entry.kind, entry.unit.as_str(), entry.detail.clone()))
+                .collect();
+            assert_eq!(got, listed, "{case}");
+            let (_, word) = state.statusline.rsplit_once(" . ").unwrap();
+            assert_eq!(word, health, "{case}: {}", state.statusline);
+        }
+    }
+
+    /// The [`fold`] of `read`, a project's run-stream read.
+    fn folded(read: &[Event]) -> ConsoleState {
+        fold(read, 3).unwrap()
+    }
+
     /// A unit an operator has just resumed (`rigger resume-unit`, spec 88) is
     /// re-parked at `Status::Failed` with `resumed = Some` - the exact state
     /// `blocker::classify`'s own resumed guard already excludes from

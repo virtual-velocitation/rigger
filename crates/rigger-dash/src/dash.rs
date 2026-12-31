@@ -6842,6 +6842,39 @@ mod tests {
         }
     }
 
+    /// `console_event_wire` names the spec a question is about as it names a run's start's (specs 231
+    /// and 308), so the page, which knows no project's folder, reads the two as one spec however either
+    /// path was written, and is sent no path on this machine. The rest of a question is sent as given,
+    /// and a decision that asks nothing keeps every word.
+    #[test]
+    fn console_event_wire_names_the_spec_of_a_question_as_that_of_a_runs_start() {
+        use crate::contextgraph::TYPE_DECISION_MADE;
+        use crate::test_support::asking_about;
+        let start = |spec: &str| serde_json::json!({"run": "r1", "spec": spec});
+        let plain = |spec: &str| serde_json::json!({"id": "d-1", "summary": spec, "spec": spec});
+        // (the spec as recorded, the project's folder, as sent)
+        for (spec, root, sent) in [
+            ("/w/p/specs/x.md", "/w/p", "specs/x.md"),
+            ("specs/x.md", "/w/p", "specs/x.md"),
+            ("./specs/x.md", "/w/p", "./specs/x.md"),
+            ("/w/q/x.md", "/w/p", "x.md"),
+            ("/w/p/specs/x.md", "", "x.md"),
+        ] {
+            for (type_, recorded, want) in [
+                (run::TYPE_RUN_STARTED, start(spec), start(sent)),
+                (
+                    TYPE_DECISION_MADE,
+                    asking_about("q-1", spec),
+                    asking_about("q-1", sent),
+                ),
+                (TYPE_DECISION_MADE, plain(spec), plain(spec)),
+            ] {
+                let v = console_event_wire(&ev(type_, &recorded.to_string()), root);
+                assert_eq!(v["data"], want, "{type_} of {spec} in {root:?}");
+            }
+        }
+    }
+
     /// `console_event_wire`'s documented degrade-not-fail sentinel: a body that is not valid
     /// JSON (never produced by this codebase's own writers, but never trusted blindly either)
     /// yields `data: null` rather than panicking or dropping the frame.
