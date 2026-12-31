@@ -44,7 +44,8 @@ pub const PRIME_COMMAND: (&str, &[&str]) = ("rigger", &["prime"]);
 /// The matcher and command the graph-first lookup hook installs under `PreToolUse` (spec 92,
 /// criterion 4). Fires on the built-in `Grep` tool and on `Bash` (a `grep` may be buried inside
 /// an arbitrary shell command); the real narrowing happens in `rigger grep-guard` itself, so a
-/// Bash call that is not a grep at all is a silent allow, never a false bounce.
+/// Bash call that neither searches for a name nor holds a `cat` with nothing to read (spec 228)
+/// is a silent allow, never a false bounce.
 pub const GREP_GUARD_MATCHER: &str = "Grep|Bash";
 /// The program and arguments the [`GREP_GUARD_MATCHER`] hook runs, in exec form as
 /// [`PRIME_COMMAND`] is: `rigger grep-guard`.
