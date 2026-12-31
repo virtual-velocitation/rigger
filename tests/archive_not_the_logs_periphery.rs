@@ -200,14 +200,36 @@ fn reset_runs_beside_an_archive_it_must_not_touch_says_so_prunes_and_fails() {
     }
 }
 
-/// Every other mode given runs beside an archive that is not the log's, in its own order, before the
-/// command ends as a failure naming the archive; and where one of them refuses, the command ends
-/// with that refusal, the archive's words said before it.
+/// Every other mode given runs beside an archive the reset must not touch, in its own order, before the
+/// command ends as a failure naming the archive, a run live or not; and where one of them refuses, the
+/// command ends with that refusal, the archive's words said before it.
 #[test]
 fn every_other_mode_given_runs_before_the_reset_fails_on_its_archive() {
-    for live in [false, true] {
-        let seeded = seed_a_new_log_beside_an_old_archive();
+    /// One row: (the pair, what the reset says of the archive, whether a run is live, the flags of
+    /// `--derived` given beside the other modes).
+    type Modes = (fn() -> Episodes, Words, bool, &'static [&'static str]);
+    let new_log: fn() -> Episodes = seed_a_new_log_beside_an_old_archive;
+    let no_database: fn() -> Episodes = || with_no_database_for_an_archive(seed_episodes());
+    let cases: [Modes; 6] = [
+        (new_log, NOT_THE_LOGS, false, &["--derived"]),
+        (new_log, NOT_THE_LOGS, true, &["--derived"]),
+        (new_log, NOT_THE_LOGS, true, &["--derived", "--force-live"]),
+        (new_log, NOT_THE_LOGS, true, &[]),
+        (no_database, CANNOT_BE_OPENED, false, &["--derived"]),
+        (
+            no_database,
+            CANNOT_BE_OPENED,
+            true,
+            &["--derived", "--force-live"],
+        ),
+    ];
+    for (pair, words, live, derived) in cases {
+        let seeded = pair();
         let root = seeded.root();
+        let archive = rigger_file(root, EPISODE_ARCHIVE);
+        let said = moves_nothing(&words(&archive));
+        let case = format!("{said}, a run live: {live}, {derived:?}");
+        let before = (log_rows(root), std::fs::read(&archive).unwrap());
         let _lock = live.then(|| hold_step_lock(root));
         let cache = tempfile::tempdir().unwrap();
         let orphan = cache.path().join("rigger").join(
@@ -220,16 +242,15 @@ fn every_other_mode_given_runs_before_the_reset_fails_on_its_archive() {
             ("XDG_CACHE_HOME", cache.path().to_str().unwrap()),
         ];
         let modes = [
-            "reset",
-            "--runs",
-            "--derived",
-            "--build-cache",
-            "--scratch-orphans",
-        ];
+            &["reset", "--runs"],
+            derived,
+            &["--build-cache", "--scratch-orphans"],
+        ]
+        .concat();
+        let refused = live && derived == ["--derived"];
 
         let (out, err, ok) = run_rigger_envs(root, &modes, &envs);
 
-        let said = moves_nothing(&NOT_THE_LOGS(&rigger_file(root, EPISODE_ARCHIVE)));
         let mut lines = vec![masked(&said)];
         lines.extend(live.then(|| LIVE.to_string()));
         lines.extend(
@@ -243,7 +264,7 @@ fn every_other_mode_given_runs_before_the_reset_fails_on_its_archive() {
             "--scratch-orphans: reclaimed 1 scratch root(s) whose repo no longer exists under {}",
             cache.path().join("rigger").display()
         )));
-        if !live {
+        if !derived.is_empty() && !refused {
             lines.extend(
                 [NOTHING_TO_DELETE_LINE, LOG_LEFT_AS_IT_STANDS_LINE]
                     .map(|line| line.trim_end().to_string()),
@@ -252,19 +273,24 @@ fn every_other_mode_given_runs_before_the_reset_fails_on_its_archive() {
         assert_eq!(
             out.lines().map(masked).collect::<Vec<_>>(),
             lines,
-            "a run live: {live}; stderr: {err}"
+            "{case}; stderr: {err}"
         );
-        assert!(!orphan.exists(), "a run live: {live}: the orphan is swept");
+        assert!(!orphan.exists(), "{case}: the orphan is swept");
+        assert_eq!(
+            (log_rows(root), std::fs::read(&archive).unwrap()),
+            before,
+            "{case}: the log's rows and the archive's bytes"
+        );
         let ended = failure_line(ok, &err).expect("the reset fails");
-        if live {
-            let refused = "rigger: reset --derived: refusing to delete the event log's derived \
+        if refused {
+            let refusal = "rigger: reset --derived: refusing to delete the event log's derived \
                            events while the run is live - ";
             assert!(
-                ended.starts_with(refused),
-                "--derived refuses beside a live run; stderr: {err}"
+                ended.starts_with(refusal),
+                "{case}: --derived refuses beside a live run; stderr: {err}"
             );
         } else {
-            assert_eq!(ended, refusal_line(&said), "stderr: {err}");
+            assert_eq!(ended, refusal_line(&said), "{case}; stderr: {err}");
         }
     }
 }
