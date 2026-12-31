@@ -115,8 +115,8 @@ pub fn live_runs(events: &[Event], gone: impl Fn(&str, &str) -> bool) -> Vec<&Ev
 }
 
 /// The files the pieces at work name, by `records`, one run's own ([`records_of`]), each once and in path
-/// order: those the criteria of each unit started and not landed name, by the latest radius recorded of
-/// it ([`named_files`]), never one it only might touch. A unit the run plans in is no piece of its work.
+/// order: those each unit started and not landed names, in its criteria or by its planner, in the latest
+/// radius recorded of it ([`named_files`]), never one it only might touch. A unit the run plans in is no piece of its work.
 /// Empty while no such unit has one recorded.
 pub fn files_at_work(records: &[Event]) -> Vec<String> {
     let (state, mut named) = named_by_piece(records);
@@ -152,7 +152,7 @@ pub const PIECE_TYPES: [&str; 4] = [
 ];
 
 /// WHAT AN AGENT AT WORK LISTENS TO (spec 225), by `records`, its run's own ([`records_of`]): each file the
-/// criteria of the piece the spawn `spawn` works on name ([`named_by_criteria`]), landed or not, and nothing
+/// piece the spawn `spawn` works on names ([`named_by_criteria`]), landed or not, and nothing
 /// for one that works on no piece.
 pub fn heard_by(records: &[Event], spawn: &str) -> BTreeSet<Label> {
     let named = unit_of(spawn).and_then(|unit| named_by_criteria(records).remove(unit));

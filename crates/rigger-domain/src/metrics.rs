@@ -210,10 +210,18 @@ pub fn recorded_radius(e: &Event) -> Option<(String, Vec<String>)> {
     radius_view(e, "safe")
 }
 
-/// The other view the same event records: its `(unit, precise files)`, those the unit's own criteria
-/// name, without the ones it only might touch.
+/// The files the same event records the unit as naming: its `(unit, files)`, the `precise` ones its
+/// own criteria name, then those its planner `named` for it, each once, without the ones it only
+/// might touch. A record from before planners' files were recorded holds none of the latter.
 pub fn named_files(e: &Event) -> Option<(String, Vec<String>)> {
-    radius_view(e, "precise")
+    let (unit, mut files) = radius_view(e, "precise")?;
+    let (_, named) = radius_view(e, "named")?;
+    for file in named {
+        if !files.contains(&file) {
+            files.push(file);
+        }
+    }
+    Some((unit, files))
 }
 
 /// The ONE decoder of a recorded radius: the unit and the files `view` holds.

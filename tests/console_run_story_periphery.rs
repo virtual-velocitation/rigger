@@ -149,10 +149,10 @@ stages:
 "#;
 
 /// THE STORY READS WHAT A RUN ITSELF RECORDS: GIVEN a run the built binary drove over a git
-/// project, its piece failing a check and then two reviews, and its own last check failing, WHEN an
-/// operator resumes the piece, holds the run with a reason and with none, releases it, and drives
-/// it on until the piece lands, THEN the built dash tells each of those steps once, in order, and
-/// none of the progress between them. The second review and the last each reject for nothing they
+/// project, its piece failing a check and then two reviews, WHEN an operator resumes the piece, holds
+/// the run with a reason and with none, releases it, and drives it on until the piece lands and the
+/// run's own last check, which waited for that, fails, THEN the built dash tells each of those steps
+/// once, in order, and none of the progress between them. The second review and the last each reject for nothing they
 /// require and are asked again: the second then rejects, which is told once, and the last then
 /// rejects for a finding that is only the operator's to read, which lets the piece land and is not
 /// told.
@@ -216,12 +216,12 @@ fn the_story_of_a_run_rigger_drove_tells_each_step_it_recorded() {
             rejected,
             failed(3, true),
             {"kind": "handed-over", "piece": "solo", "reason": null},
-            {"kind": "check-failed", "check": "late", "piece": null, "at_end": true},
             {"kind": "resumed", "piece": "solo", "by": "operator", "attempts": 1},
             held(json!("lunch")),
             held(Value::Null),
             {"kind": "released", "by": "operator"},
             {"kind": "landed", "piece": "solo"},
+            {"kind": "check-failed", "check": "late", "piece": null, "at_end": true},
         ],
     });
     assert_eq!(story_at(&served, &run, since), story, "{said}");

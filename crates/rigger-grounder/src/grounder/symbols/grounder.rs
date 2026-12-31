@@ -20,6 +20,7 @@ use rigger_domain::code_view::{
 use rigger_domain::composed::Label;
 use rigger_domain::contextgraph::query::{path_leaf, placeholder_id};
 use rigger_domain::resolve::{is_impl, Hop, Pool, Resolver};
+use rigger_domain::spec::is_path;
 use std::cell::OnceCell;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::path::Path;
@@ -307,13 +308,6 @@ const TEXT_SEARCH_SKIPS: &[&str] = &["specs/"];
 /// project, so they are never terms.
 const KEYWORDS: &[&str] = &["fn", "pub", "mut", "self", "let", "use", "mod", "impl"];
 
-/// The file extensions that make a dotted term a PATH (`ingest.rs`) rather than a member access
-/// (`store.open`).
-const FILE_EXTENSIONS: &[&str] = &[
-    "rs", "md", "toml", "yml", "yaml", "json", "sh", "py", "ts", "js", "txt", "lock", "html",
-    "css", "db",
-];
-
 /// The code a criterion names ([`CodeTerms`]). Each code span (backticked text) and each bare
 /// token that is identifier-shaped ([`identifier_shaped`]) or path-shaped ([`is_path`])
 /// contributes; a plain prose word never does. Generic and call arguments (`<T>`, `(x)`), surrounding punctuation and trailing `:`, `!`
@@ -386,16 +380,6 @@ fn push_new(terms: &mut Vec<String>, term: &str) {
 /// Two characters, one of them alphanumeric.
 fn meaningful(piece: &str) -> bool {
     piece.chars().count() >= 2 && piece.chars().any(char::is_alphanumeric)
-}
-
-/// A term reads as a file path when it has a `/`, starts with `.` (`.gitignore`) or ends in a
-/// known file extension. It grounds only when the tree holds that file.
-fn is_path(term: &str) -> bool {
-    term.contains('/')
-        || term.starts_with('.')
-        || term
-            .rsplit_once('.')
-            .is_some_and(|(stem, ext)| !stem.is_empty() && FILE_EXTENSIONS.contains(&ext))
 }
 
 /// `text` with every bracketed `<...>` and `(...)` group removed (nesting included), so

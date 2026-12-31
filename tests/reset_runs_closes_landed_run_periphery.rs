@@ -23,7 +23,8 @@
 //! root that run kept it (spec 224), but only when nothing drives a run and the store's owning
 //! root is its repository's main checkout. It keeps every other item and names each one. Where it judges, it then names each `rigger-item-` directory
 //! under the scratch root that no item names (spec 169), removing an empty one git lists no tree
-//! at and leaving every other.
+//! at and leaving every other. Before the items it removes each leftover review tree with its
+//! branch, wherever the store lies in the repository, and names each that stays (spec 312).
 //!
 //! These drive the COMPILED binary against a real git repo and `.rigger/events.db`, because the
 //! observable contract is the log the operator's next `rigger status` folds, and the branches and
@@ -39,8 +40,9 @@ use common::cli::{
 use common::fixtures::{
     closed_unit_line, git_answer, git_ok, git_ok_long_ago, git_ok_with_identity, git_out,
     item_deleted_line, item_kept_line, item_run, landed_by_hand, linked_worktree, physical,
-    registry_entries, seed_registry, stamped, temp_git_project_with_commit, unnamed_dir_kept_line,
-    unnamed_dir_removed_line, GIT_LISTS_A_TREE, HOLDS_LATER_COMMITS, STEP_LOCK_REASON,
+    registry_entries, review_tree_named, seed_registry, stamped, temp_git_project_with_commit,
+    unnamed_dir_kept_line, unnamed_dir_removed_line, unreadable_archive, waiting_shell, OwnedChild,
+    GIT_LISTS_A_TREE, HOLDS_LATER_COMMITS, NOT_A_DATABASE, NOT_A_DATABASE_BYTES, STEP_LOCK_REASON,
 };
 use rigger::eventstore::{Event, ExpectedRevision};
 use rigger::registry::{self, Writer};
@@ -118,6 +120,8 @@ struct Around<'a> {
     marker_secs_ago: Option<u64>,
     /// A `rigger run` holds the step lock for the whole reset.
     step_lock: bool,
+    /// The reset runs in a gate, whose store fence is this directory (`None`: no gate).
+    fence: Option<&'a Path>,
     /// A DRIVER's registration for this store last heartbeat this many ms ago (`None`: no entry).
     heartbeat_ms_ago: Option<u64>,
     /// The operator's own courier (`rigger emit`) re-stamps this store's registry entry seconds
@@ -156,6 +160,7 @@ const QUIET: Around<'static> = Around {
     scratch: None,
     marker_secs_ago: None,
     step_lock: false,
+    fence: None,
     heartbeat_ms_ago: None,
     courier: false,
     item: None,
@@ -193,10 +198,11 @@ fn reset_runs_over(
     if around.courier {
         courier_emits(root, state_home, driver_heartbeat_ms);
     }
-    let envs = [
+    let mut envs = vec![
         ("RIGGER_TMPDIR", scratch_root),
         ("XDG_STATE_HOME", state_home),
     ];
+    envs.extend((around.fence).map(|dir| (rigger::gate::STORE_FENCE_ENV, dir.to_str().unwrap())));
     let before = run_log(root);
     let lock = around.step_lock.then(|| hold_step_lock(root));
     let (out, err, ok) = run_rigger_envs(root, &["reset", "--runs"], &envs);
@@ -1047,6 +1053,121 @@ fn reset_runs_deletes_an_item_its_done_run_landed_and_keeps_every_other() {
     }
 }
 
+/// A RESET SHEDS LEFTOVER REVIEW TREES (spec 312): given a review tree under the scratch root whose
+/// branch carries a commit, when `rigger reset --runs` runs, then the tree goes with its branch,
+/// named in one line with the files that differ in it, also where the store lies below the
+/// repository's top and no item is judged; it stays with its branch, said with the reason, where git
+/// marks it locked, a process works in it, a run is live or the reset runs in a gate, whose own store
+/// says nothing of the project's driver, and the process works on. A process' command of several lines
+/// is told on the one line.
+#[cfg(unix)]
+#[test]
+fn reset_runs_removes_a_leftover_review_tree_with_its_branch_or_says_why_it_stays() {
+    #[derive(Clone, Copy, PartialEq)]
+    enum Tree {
+        Free,
+        Locked,
+        Held,
+    }
+    #[derive(Clone, Copy, PartialEq)]
+    enum Beside {
+        Nothing,
+        StepLock,
+        Fence,
+    }
+    let rows = [
+        ("no driver", StoreAt::Top, Tree::Free, Beside::Nothing),
+        (
+            "a store in a subdirectory",
+            StoreAt::Subdirectory,
+            Tree::Free,
+            Beside::Nothing,
+        ),
+        ("a locked tree", StoreAt::Top, Tree::Locked, Beside::Nothing),
+        (
+            "a tree a process works in",
+            StoreAt::Top,
+            Tree::Held,
+            Beside::Nothing,
+        ),
+        (
+            "the step lock held",
+            StoreAt::Top,
+            Tree::Free,
+            Beside::StepLock,
+        ),
+        (
+            "a gate's store fence",
+            StoreAt::Top,
+            Tree::Free,
+            Beside::Fence,
+        ),
+    ];
+    let branch = "rigger/review/plan-0";
+    for (row, at, tree, beside) in rows {
+        let dir = temp_git_project_with_commit();
+        let repo = dir.path();
+        let store = match at {
+            StoreAt::Subdirectory => repo.join("sub"),
+            _ => repo.to_path_buf(),
+        };
+        init_event_log(&store);
+        let scratch = tempfile::tempdir().unwrap();
+        // Inside the repository, where git answers for the fence's directory as for the project's.
+        let fence = repo.join("fence").join(".rigger");
+        let review = format!("{}/rigger-review-plan-0", physical(scratch.path()));
+        git_ok(repo, &["worktree", "add", "-q", "-b", branch, &review]);
+        std::fs::write(format!("{review}/plan.md"), "a plan\n").unwrap();
+        git_ok(Path::new(&review), &["add", "plan.md"]);
+        git_ok_with_identity(Path::new(&review), &["commit", "-q", "-m", "a plan"]);
+        let tip = git_out(repo, &["rev-parse", branch]);
+        if tree == Tree::Locked {
+            git_ok(repo, &["worktree", "lock", &review]);
+        }
+        let mut child = (tree == Tree::Held)
+            .then(|| OwnedChild::new(waiting_shell("true\ntrue", Path::new(&review))));
+
+        let (_, _, out) = reset_runs_over(
+            &store,
+            &[],
+            Around {
+                scratch: Some(scratch.path()),
+                step_lock: beside == Beside::StepLock,
+                fence: (beside == Beside::Fence).then_some(fence.as_path()),
+                ..QUIET
+            },
+        );
+
+        let named = review_tree_named(&review, branch, &tip);
+        let line = match (tree, beside) {
+            (_, Beside::StepLock) => {
+                format!("removed no review tree, since a run is live: {STEP_LOCK_REASON}")
+            }
+            (_, Beside::Fence) => "removed no review tree, since this store is a gate's own and \
+                                   does not tell whether the project's run is live"
+                .to_string(),
+            (Tree::Free, _) => format!("removed {named}; files that differ in it: plan.md"),
+            (Tree::Locked, _) => format!("kept {named}: git marks it `locked`"),
+            (Tree::Held, _) => {
+                let pid = child.as_ref().unwrap().id();
+                let command = rigger::os_process::command(pid).replace('\n', " ");
+                format!("kept {named}: it is held by process {pid} ({command})")
+            }
+        };
+        let stays = beside != Beside::Nothing || tree != Tree::Free;
+        let there = git_answer(repo, &["rev-parse", "--verify", "-q", branch]);
+        assert_eq!(
+            (reap_lines(&out), Path::new(&review).exists(), there),
+            (vec![line], stays, stays.then_some(tip)),
+            "{row}: (the lines, the tree there, its branch's tip); stdout:\n{out}"
+        );
+        if let Some(child) = &mut child {
+            let running = child.child().try_wait().unwrap().is_none();
+            assert!(running, "{row}: the process works on");
+        }
+    }
+}
+
 /// A RESET FINDS AN ITEM'S TREE WHERE ITS RUN KEPT IT (spec 224): given a landed item whose tree is
 /// under the scratch root its run was started with, when `rigger reset --runs` runs from a shell
 /// that names no scratch root, then the item goes with that tree.
@@ -1311,6 +1432,111 @@ fn reset_runs_deletes_the_item_of_a_run_its_own_close_just_finished_and_keeps_an
         ),
         "stdout:\n{out}"
     );
+}
+
+/// THE ITEM OF A RUN WHOSE END-OF-RUN GATE HAS NOT PASSED STAYS (spec 312): given the dead run of
+/// [`ITEM_SPEC`] whose gate passed before the operator landed its last unit by hand, when `rigger reset
+/// --runs` closes that unit, then the run's item, on its base, stays with its tree and the line names
+/// the gate. It stays so at every later reset, once another run ended it and its record of the gate
+/// moved to the archive too.
+#[test]
+fn reset_runs_keeps_the_item_of_a_run_whose_end_of_run_gate_has_not_passed_since_its_last_landing()
+{
+    let dir = project(true, true);
+    let root = dir.path();
+    git_ok(root, &["branch", "landed"]);
+    let scratch = tempfile::tempdir().unwrap();
+    let around = |item| Around {
+        scratch: Some(scratch.path()),
+        item,
+        ..QUIET
+    };
+    let item = ItemRun {
+        base: "landed",
+        done: true,
+    };
+    stand_up_item(root, scratch.path().to_str().unwrap(), item);
+    seed_run_events(
+        root,
+        &[(
+            "DagRecorded",
+            r#"{"units":["a","checkin","u1"],"deferred":["late"]}"#,
+        )],
+    );
+    let passed = Event::new("GateVerdict", br#"{"gate":"late","pass":true}"#.to_vec()).with_meta(
+        rigger::conductor::META_REPLAY_KEY,
+        rigger::ledger::deferred_gate_verdict_key("late"),
+    );
+    seed_on_the_run(root, passed);
+
+    let (before, after, out) = reset_runs_over(root, &DEAD_RUN[1..], around(None));
+    assert_checkin_closed(root, &before, &after, &out, ITEM);
+    let resets = [
+        ("its last unit just closed", out),
+        (
+            "another run started",
+            reset_runs_over(root, LATER_RUN, around(None)).2,
+        ),
+        (
+            "its episodes moved",
+            reset_runs_over(root, &[], around(None)).2,
+        ),
+    ];
+    let defers = |e: &Event| e.type_ == "DagRecorded";
+    assert!(!read_run_events(root).iter().any(defers), "moved");
+    for (case, out) in resets {
+        assert_eq!(
+            reap_lines(&out),
+            [
+                item_kept_line(PROJECT_ITEM, "no run in the log names it"),
+                item_kept_line(
+                    ITEM,
+                    "run r1 is not done: no pass of its end-of-run gate(s) late is recorded since \
+                     its last landing"
+                ),
+            ],
+            "{case}; stdout:\n{out}"
+        );
+    }
+    assert_eq!(item_and_tree(root), (true, true));
+}
+
+/// AN ITEM IS JUDGED BY NO HALF OF A RUN'S RECORD (spec 312): given a landed item beside an episode
+/// archive that is no database, when `rigger reset --runs` runs, then it judges no item, says the
+/// archive is why, and the item stays with its tree. The reset ends as a failure, as it does beside
+/// every archive it must not touch (spec 315).
+#[test]
+fn reset_runs_judges_no_item_beside_an_episode_archive_it_cannot_read() {
+    let dir = temp_git_project_with_commit();
+    let root = dir.path();
+    git_ok(root, &["checkout", "-q", "-b", "rigger-run"]);
+    init_event_log(root);
+    let scratch = tempfile::tempdir().unwrap();
+    let landed = ItemRun {
+        base: "rigger-run",
+        done: true,
+    };
+    stand_up_item(root, scratch.path().to_str().unwrap(), landed);
+    let archive = rigger_file(root, "episodes.db");
+    std::fs::write(&archive, NOT_A_DATABASE_BYTES).unwrap();
+
+    let state = tempfile::tempdir().unwrap();
+    let envs = [
+        ("RIGGER_TMPDIR", scratch.path().to_str().unwrap()),
+        ("XDG_STATE_HOME", state.path().to_str().unwrap()),
+    ];
+    let (out, err, ok) = run_rigger_envs(root, &["reset", "--runs"], &envs);
+    assert!(!ok, "the reset ends as a failure; stderr:\n{err}\n{out}");
+    let why = unreadable_archive(archive.display(), NOT_A_DATABASE);
+    assert_eq!(
+        reap_lines(&out),
+        [
+            format!("moves no episode row: {why}"),
+            format!("judged no item, since {why}")
+        ],
+        "stdout:\n{out}"
+    );
+    assert_eq!(item_and_tree(root), (true, true));
 }
 
 // ---------------------------------------------------------------------------------------

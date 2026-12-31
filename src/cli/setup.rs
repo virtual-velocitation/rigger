@@ -682,16 +682,6 @@ fn git_hooks_dir(top: &Path) -> Result<PathBuf, rigger::worktree::Error> {
     Ok(top.join(hooks.trim()))
 }
 
-/// Whether git's index holds at least one path of [`rendered_docs`] at `top`, the top of a
-/// worktree, where git runs the pre-commit hook; an error in git's words when it cannot answer.
-fn tracks_a_rendered_doc(top: &Path) -> Result<bool, rigger::worktree::Error> {
-    let tracked = git(&top.to_string_lossy(), &["ls-files", "-z"])?;
-    let docs = rendered_docs();
-    Ok(tracked
-        .split('\0')
-        .any(|path| docs.iter().any(|(rel, _)| rel == path)))
-}
-
 /// Take the block an earlier setup wrote back out of `hook_path`, the `pre-commit` hook in
 /// `hooks_dir`, every byte outside it as it was, and delete a file left with at most a shebang line,
 /// and with it the link to it where the hook is one. A hook with no block is left alone, and so is one that lies outside `repo`, itself or by its directory, as a
@@ -728,62 +718,6 @@ fn take_back_precommit_hook(
         std::fs::write(hook_path, &left)?;
     }
     Ok(InstallOutcome::Removed)
-}
-
-/// Make rigger's docs-checking `pre-commit` hook follow the documents in the repository `site`
-/// lies in, returning [what it did](InstallOutcome): installed or refreshed where its worktree
-/// tracks a rendered document ([`tracks_a_rendered_doc`]), and taken back
-/// ([`take_back_precommit_hook`]) where it tracks none. The index is asked before the hooks
-/// directory is made or the hook read, so where git cannot answer the hook is as it was.
-///
-/// The install is the FS-facing wrapper around the pure [`compose_precommit_bytes`]: it reads the current `pre-commit` (if any) AS BYTES, composes
-/// the merged hook, and writes it ONLY when the merge changes something - so a `rigger setup`
-/// rerun on an already-installed hook is a true no-op that does not even move the file's mtime
-/// (the no-op-when-unchanged discipline of [`install_file_if_changed`], applied to a composer
-/// that CHAINS rather than overwrites). The written hook is marked executable so git will
-/// run it. Non-destructive by construction: an existing pre-commit hook is preserved - rigger's
-/// block is chained in (inserted after the shebang, before the existing body), never clobbered -
-/// and reading BYTES rather than a UTF-8 string keeps that guarantee even for a non-UTF-8 hook.
-/// `None` when `site` lies in no repository, which has no hook to install.
-fn install_precommit_hook(
-    site: &Site,
-) -> Result<Option<InstallOutcome>, Box<dyn std::error::Error>> {
-    let Some(repo) = site.repository()? else {
-        return Ok(None);
-    };
-    let tracked = tracks_a_rendered_doc(&repo.toplevel)?;
-    let hooks_dir = git_hooks_dir(&repo.toplevel)?;
-    let hook_path = hooks_dir.join("pre-commit");
-    if !tracked {
-        return Ok(Some(take_back_precommit_hook(
-            repo, &hooks_dir, &hook_path,
-        )?));
-    }
-    std::fs::create_dir_all(&hooks_dir)?;
-    let existed = hook_path.exists();
-    // Read the current hook as BYTES so a non-UTF-8 or otherwise unreadable existing hook is
-    // preserved and chained rather than clobbered by a fresh script (the compose is byte-level;
-    // d24-2-nonutf8-byte-compose-no-clobber).
-    let existing = std::fs::read(&hook_path).ok();
-    let merged = compose_precommit_bytes(existing.as_deref());
-    if existing.as_deref() == Some(merged.as_slice()) {
-        return Ok(Some(InstallOutcome::AlreadyCurrent));
-    }
-    std::fs::write(&hook_path, &merged)?;
-    // Mark the hook executable so git runs it. A hook without the execute bit is silently
-    // ignored, which would defeat the whole feature.
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        let mut perms = std::fs::metadata(&hook_path)?.permissions();
-        perms.set_mode(0o755);
-        std::fs::set_permissions(&hook_path, perms)?;
-    }
-    Ok(Some(if existed {
-        InstallOutcome::Refreshed
-    } else {
-        InstallOutcome::Installed
-    }))
 }
 
 /// What an earlier build wrote for the symbols index and its `rigger-reindex` skill, relative to
@@ -954,11 +888,11 @@ pub(crate) fn open_project_code_store(
 }
 
 /// `rigger setup` is the FULL project setup: it does everything `rigger init` does
-/// (scaffold `.rigger/` + install the session hook), installs every registry skill, the docs
-/// pre-commit hook where the repository tracks a rendered document ([`install_precommit_hook`],
-/// which takes an earlier setup's back where it tracks none), the operator MCP entry and the
-/// session settings, and deletes what an earlier setup installed for an in-session workflow
-/// driver rigger does not ship, and removes each login entry whose program is gone ([`sweep`]).
+/// (scaffold `.rigger/` + install the session hook), installs every registry skill, the operator
+/// MCP entry and the session settings, takes out the docs pre-commit hook an earlier setup wrote
+/// ([`take_back_precommit_hook`]; setup writes no commit hook), deletes what an earlier setup
+/// installed for an in-session workflow driver rigger does not ship, and removes each login entry
+/// whose program is gone ([`sweep`]).
 /// After it runs the user drives the loop with `rigger run <spec> --base <ref>` with zero manual setup. Like
 /// `rigger init`, it scaffolds from the gate template sets of the root `--template <dir>` names,
 /// loaded and parsed before anything is written.
@@ -1015,15 +949,16 @@ pub(crate) fn cmd_setup(args: &[String]) -> Res {
     // 14); every other entry there is a stray, listed below. Drift-aware, so a rerun on an
     // up-to-date repo changes nothing.
     let skills = install_skills(root)?;
-    // Install the docs-checking git pre-commit hook (spec 24) where the repository tracks a
-    // rendered document, and take back an earlier setup's where it tracks none (spec 231): on
-    // `git commit` it runs `rigger docs --check` and refuses the commit when a rendered output
-    // the repo tracks differs from a fresh render or has unstaged changes, so a commit that changes a
-    // documented code fact must carry its freshly rendered docs; it never writes or stages
-    // anything itself. Drift-aware and non-destructive like the installs above - a rerun on
-    // an already-installed hook changes nothing, an older build's managed block is replaced
-    // in place, and any pre-existing pre-commit hook is chained, never clobbered.
-    let hook = install_precommit_hook(&site)?;
+    // Setup writes no commit hook: it takes out the one an earlier setup wrote, whatever the
+    // repository tracks.
+    let hook_removed = match site.repository()? {
+        Some(repo) => {
+            let hooks_dir = git_hooks_dir(&repo.toplevel)?;
+            let hook_path = hooks_dir.join("pre-commit");
+            take_back_precommit_hook(repo, &hooks_dir, &hook_path)? == InstallOutcome::Removed
+        }
+        None => false,
+    };
     // Register the operator's own MCP surface (spec 92, criterion 4: IN EVERY
     // SESSION'S HAND) - `.mcp.json` gains a `rigger` entry (`rigger mcp`) exposing
     // rigger_peers/rigger_ground/rigger_graph, and the three tools orchestrators talk by, to
@@ -1100,7 +1035,6 @@ pub(crate) fn cmd_setup(args: &[String]) -> Res {
         .outcomes
         .iter()
         .any(|(_, outcome)| outcome.is_change());
-    let hook_changed = hook.is_some_and(InstallOutcome::is_change);
     let mcp_changed = mcp_registered.is_change();
     let lookup_hook_changed = lookup_hook.is_change();
     let status_line_changed = status_line.is_change();
@@ -1110,7 +1044,7 @@ pub(crate) fn cmd_setup(args: &[String]) -> Res {
         && retired.is_empty()
         && !login_entry_removed
         && !skill_changed
-        && !hook_changed
+        && !hook_removed
         && !imported
         && !mcp_changed
         && !lookup_hook_changed
@@ -1153,20 +1087,11 @@ pub(crate) fn cmd_setup(args: &[String]) -> Res {
             | InstallOutcome::Removed => {}
         }
     }
-    match hook {
-        Some(InstallOutcome::Installed) => println!(
-            "installed the docs pre-commit hook - each commit now checks every rendered docs \
-             output this repo tracks against a fresh render, and refuses a drifted or \
-             unstaged one"
-        ),
-        Some(InstallOutcome::Refreshed) => {
-            println!("refreshed the docs pre-commit hook to match this rigger build")
-        }
-        Some(InstallOutcome::Removed) => println!(
-            "removed the docs pre-commit hook an earlier setup installed - this repository \
-             tracks none of the documents it checks"
-        ),
-        Some(InstallOutcome::AlreadyCurrent | InstallOutcome::ProjectCopy) | None => {}
+    if hook_removed {
+        println!(
+            "removed the docs pre-commit hook an earlier setup installed - rigger puts no hook in \
+             a repository's commits"
+        );
     }
     match mcp_registered {
         InstallOutcome::Installed => println!(
@@ -2201,7 +2126,7 @@ env: @BUILD_ENV@\n\
 #   check: { run: \"<command>\" }\n\
 # List the id under `gates:` of the implement and checkin stages, or it never runs.\n\
 # A gate may also carry:\n\
-#   kind: core (the default), elevated (never silent) or deferred (run once, at the end)\n\
+#   kind: core (the default), elevated (never silent) or deferred (run at the end, on the whole tree)\n\
 #   inputs: a list of globs, the files it checks; skipped while a piece touching none is built\n\
 #   requires: a list of the programs its command needs on PATH\n\
 #   post_merge: false when it is not run again once a piece has landed\n\
@@ -2758,13 +2683,11 @@ and bundled units count as Rule 7 defects. The fix is the cause rule's: a re-pla
 mod tests {
     use super::*;
     use crate::test_support::git_init_quiet;
-    use crate::test_support::git_ok;
     use crate::test_support::language_marker_hits;
     use crate::test_support::read_text;
     use crate::test_support::run_git;
     use crate::test_support::sdet_author_seed;
     use crate::test_support::sorted_dir_names;
-    use crate::test_support::write_file;
     use crate::test_support::AUTHORING_AGENTS_HANDBOOK;
     use crate::test_support::REFUSED_DECLARATIONS;
     use crate::test_support::{agents_beside, stage_agents, ROLE_SEED_FILES};
@@ -3166,70 +3089,6 @@ mod tests {
                 "row {row}: the calls end at the first answer that is not Advanced, saying so"
             );
         }
-    }
-
-    /// spec 24, crit 2 (idempotency + non-clobbering, byte level): a pre-existing pre-commit
-    /// hook that is NOT valid UTF-8 (e.g. a compiled/binary hook, or one carrying non-UTF-8
-    /// bytes) must NEVER be clobbered by a fresh script (sdet-u24-1r-nonutf8-clobber-persists /
-    /// d24-2-nonutf8-byte-compose-no-clobber). `install_precommit_hook` reads the hook as BYTES
-    /// and composes at the byte level, so the original bytes are preserved and rigger's block
-    /// is chained, and a rerun is a fixed point (no duplicate block).
-    #[test]
-    fn install_precommit_hook_preserves_a_non_utf8_existing_hook() {
-        let dir = tempfile::tempdir().unwrap();
-        let root = dir.path();
-        // A repository whose hooks directory git resolves to <root>/.git/hooks.
-        git_init_quiet(root);
-        // It tracks one rendered document, so the hook is installed.
-        write_file(&root.join(HANDBOOK_DISCIPLINE_REL), b"staged\n");
-        git_ok(root, &["add", HANDBOOK_DISCIPLINE_REL]);
-        let hooks = root.join(".git").join("hooks");
-        std::fs::create_dir_all(&hooks).unwrap();
-        let hook_path = hooks.join("pre-commit");
-        // A valid ASCII shebang line then deliberately non-UTF-8 bytes in the body.
-        let mut original: Vec<u8> = b"#!/bin/sh\n".to_vec();
-        original.extend_from_slice(&[0xff, 0xfe, b'\n']);
-        std::fs::write(&hook_path, &original).unwrap();
-
-        let outcome = install_precommit_hook(&Site::of(root)).unwrap();
-        assert_eq!(
-            outcome,
-            Some(InstallOutcome::Refreshed),
-            "an existing hook is refreshed, not freshly installed"
-        );
-        let written = std::fs::read(&hook_path).unwrap();
-        assert!(
-            written
-                .windows(original.len())
-                .any(|w| w == original.as_slice())
-                || written.windows(3).any(|w| w == [0xff, 0xfe, b'\n']),
-            "the original non-UTF-8 hook bytes must be preserved, never clobbered"
-        );
-        assert!(
-            written
-                .windows(PRECOMMIT_BEGIN.len())
-                .any(|w| w == PRECOMMIT_BEGIN.as_bytes()),
-            "rigger's managed block is chained onto the non-UTF-8 hook"
-        );
-
-        // Idempotent: re-installing over the chained non-UTF-8 hook changes nothing and never
-        // duplicates the block.
-        let again = install_precommit_hook(&Site::of(root)).unwrap();
-        assert_eq!(
-            again,
-            Some(InstallOutcome::AlreadyCurrent),
-            "a rerun over the chained non-UTF-8 hook is a true no-op"
-        );
-        let rewritten = std::fs::read(&hook_path).unwrap();
-        assert_eq!(
-            written, rewritten,
-            "the non-UTF-8 chained hook is a fixed point"
-        );
-        let begins = rewritten
-            .windows(PRECOMMIT_BEGIN.len())
-            .filter(|w| *w == PRECOMMIT_BEGIN.as_bytes())
-            .count();
-        assert_eq!(begins, 1, "the managed block is never duplicated");
     }
 
     /// Write `workflow` and the agent seeds `rigger init` writes beside it for `set` into a fresh

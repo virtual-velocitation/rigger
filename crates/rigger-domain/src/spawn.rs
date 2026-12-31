@@ -26,6 +26,10 @@ pub const UNIT_WORKTREE_PREFIX: &str = "rigger-wt-";
 /// branch it is on; it is no unit's ([`UNIT_WORKTREE_PREFIX`]).
 pub const ITEM_TREE_PREFIX: &str = "rigger-item-";
 
+/// Filesystem prefix of the directory name of a review tree under the scratch root
+/// (`rigger-review-<stage>-<attempt>`), whose branch is under [`crate::ledger::REVIEW_BRANCHES`].
+pub const REVIEW_TREE_PREFIX: &str = "rigger-review-";
+
 /// The directory name of `item`'s tree under the scratch root of the repository whose main
 /// checkout is `repo`: [`ITEM_TREE_PREFIX`] and, as 16 hex digits, FNV-1a over `repo`'s bytes, a
 /// NUL byte and the item's, so two repositories sharing one scratch root never share an item's

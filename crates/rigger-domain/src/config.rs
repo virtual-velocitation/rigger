@@ -882,10 +882,9 @@ pub struct ReviewDepth {
     /// it to the structural-width distribution of your repo: set it too low and every unit
     /// exceeds it, collapsing tier routing to all-full and defeating the parallelism the
     /// light tier exists to retain; use `high_risk_paths` for breadth the size signal
-    /// cannot express. With `grep` or `nop`, `.safe` equals the capped
-    /// grounded seed (safe == precise == the pre-unit-3 seed), so there the count is still
-    /// the grep-hit spread within the first `k` line-matches and this threshold behaves
-    /// exactly as it did before unit 3.
+    /// cannot express. With `grep` or `nop`, `.safe` is the grounded seed, so there the
+    /// count is the grep-hit spread. Under every grounder it also counts each file the
+    /// planner named for the unit, one the tree does not hold yet included.
     #[serde(default)]
     pub threshold: usize,
     /// Path prefixes / globs that force the FULL panel even for a small change: a unit

@@ -120,8 +120,14 @@ When the knowledge graph is present the radius is widened over it: the traversal
 the structural view - every file the named code resolves to (never the prompt seed, which reads
 the whole criterion) - it expands
 `BLAST_RADIUS_GRAPH_DEPTH` (2) hops, and it crosses STRUCTURAL edges only - `EXTRACTED ∪ INFERRED`; an `AMBIGUOUS` edge is a text-only
-mention and is never crossed, for the same reason. A criterion naming no code keeps the empty
-radius with or without the graph.
+mention and is never crossed, for the same reason. A criterion naming no code grounds nothing with
+or without the graph.
+
+A unit's safe view also holds each file its planner names: a backticked path in what the planner
+added after the criterion's own words, under any grounder, whether or not the tree holds the file
+yet. A directory, an absolute path and a path that holds `..` name none. A new file so counts
+toward overlap, the review tier's size and its high-risk paths as a held one does. A path the
+criterion itself names is read by the rules above.
 
 ### 2.5 The knowledge graph is the retrieval surface; build its data model natively
 Criterion queries ground on spec prose that often names no symbol. Measurement settled how they
@@ -480,7 +486,7 @@ dependency order:
    unified KG (§6); read-only, self-contained, project/run-scoped.
 
 Each spec ends with both feature lanes green. The docs self-document via the mechanism spec 20
-lands (the drift check + commit-time regen), so this addendum's own facts stay in sync.
+lands (the drift check), so this addendum's own facts stay in sync.
 
 ## 9. Acceptance (measured targets)
 

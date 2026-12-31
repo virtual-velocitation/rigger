@@ -1,6 +1,8 @@
 //! The count-and-byte budget rule a bounded reply is cut by: [`within_budget`], and the
 //! [`Budget`] admission rule it walks by; and the one line a record's words are told on
-//! ([`one_line`], [`normalize_ws`], [`unbroken`]).
+//! ([`one_line`], [`normalize_ws`], [`unbroken`]) or a list is ([`escaped_list`]).
+
+use crate::prompt_surface::debug_escaped;
 
 /// The longest a record's words run on one line, in bytes, before they are clipped with `...`: the line
 /// names the record, and `rigger graph --show <id>` reads the whole of it.
@@ -36,6 +38,16 @@ pub fn one_line(text: &str) -> String {
 pub fn unbroken(text: &str) -> String {
     let breaks = |c: char| c.is_control() || matches!(c, '\u{2028}' | '\u{2029}');
     text.replace(breaks, " ")
+}
+
+/// `items` joined by `, `, each escaped ([`debug_escaped`]), so a newline in one cannot end
+/// the line that lists them.
+pub fn escaped_list(items: &[String]) -> String {
+    items
+        .iter()
+        .map(|item| debug_escaped(item))
+        .collect::<Vec<_>>()
+        .join(", ")
 }
 
 /// The ONE budget rule its callers share - the conductor's `DagOverlap::block`, `packet_rows`

@@ -11,8 +11,10 @@
 #   a file of a crate under crates/: that package's tests and doc tests;
 #   a file under the root src/: the root package's unit tests and doc tests, and the module of the
 #     `all` executable named after its first component, when there is one (src/cli/: `cli`);
-#   either of those two: the sweep of every production file's literals (`prompt_surface_sweep`),
-#     which reads the file whichever suite is named after it;
+#   either of those two: the sweep suite (`prompt_surface_sweep`), which reads every production
+#     file's literals and checks every committed rendered document against its render;
+#   a file under skills/ or docs/handbook/, where rendered documents are, a deleted one too: the
+#     sweep suite alone;
 #   what the root suites share or run (tests/common/, tests/fixtures/, .rigger/gates/, scaffold/):
 #     every test of the root package;
 #   tests/all.rs: nothing, since a suite it mounts is selected by its own path;
@@ -77,6 +79,8 @@ selection() {
             if test -e "tests/$suite.rs" && ! own_executable "$suite"; then
                 echo "rigger - binary_id(rigger::all) & test(/^$suite::/)"
             fi ;;
+        skills/* | docs/handbook/*)
+            echo "$sweep" ;;
         tests/all.rs) ;;
         tests/common/* | tests/fixtures/* | .rigger/gates/* | scaffold/*)
             echo "rigger - package(rigger)" ;;

@@ -186,8 +186,8 @@ pub fn block_span(lines: &[&str], start: usize) -> (usize, usize) {
 
 /// The `[start, end]` ranges (0-based, inclusive) of every `#[cfg(test)]`-attributed item in
 /// `lines`: a whole `mod { ... }` block (the common shape - `tests`, `pure_metric_tests`,
-/// `corpus_gates`, ...), a single standalone item (`main.rs`'s `#[cfg(test)] fn
-/// compose_precommit`), or a semicolon-terminated module declaration (`lib.rs`'s `#[cfg(test)]
+/// `corpus_gates`, ...), a single standalone item (`conductor.rs`'s `#[cfg(test)] fn
+/// is_gate_verdict_row`), or a semicolon-terminated module declaration (`lib.rs`'s `#[cfg(test)]
 /// mod blast_radius_eval;`). Attributes may stack (a `#[cfg(test)]` directly above a further
 /// `#[cfg(unix)]` or `#[allow(dead_code)]` before the actual `mod`), so this skips every
 /// contiguous attribute/blank line before locating the attributed item itself.
