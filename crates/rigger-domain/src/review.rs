@@ -1740,6 +1740,84 @@ mod tests {
         );
     }
 
+    /// A TURN STARTS HANDED ALL THAT WAS RECORDED BEFORE IT (spec 229): where something the seat is to
+    /// be told lands after the record was read and before the turn's request, that request is left and
+    /// the seat asked again with it, and not at all once it owes no turn. What changes nothing the seat
+    /// is handed starts no second request.
+    #[test]
+    fn a_turn_starts_on_a_prompt_that_holds_all_that_was_recorded_before_its_request() {
+        let text = "# X";
+        let hash = critique_hash(text);
+        let seats = ["critic", "builder"];
+        let on = |seat, words| turn_on(&hash, &seats, seat, words);
+        let close = || ruling("close", SPEC, &[&critique_unit(&hash)]);
+        // (what lands before the first request, that, the attempts requested, the one started)
+        type Row<'a> = (&'a str, Vec<Event>, &'a [u32], Option<u32>);
+        let rows: Vec<Row> = vec![
+            ("nothing", vec![], &[0], Some(0)),
+            (
+                "a decision that governs the spec",
+                vec![ruling("d-1", SPEC, &[])],
+                &[0, 1],
+                Some(1),
+            ),
+            (
+                "a decision that governs another",
+                vec![ruling("d-1", "specs/y.md", &[])],
+                &[0],
+                Some(0),
+            ),
+            (
+                "a question about the spec",
+                vec![ruled(asking_about("q-1", SPEC))],
+                &[0, 1],
+                Some(1),
+            ),
+            (
+                "another seat's turn",
+                on(("critic", 1), NOTHING),
+                &[0, 1],
+                Some(1),
+            ),
+            (
+                "its own turn, which another call started",
+                on(("builder", 0), NOTHING),
+                &[0],
+                None,
+            ),
+            (
+                "its own remark, and a close",
+                [on(("builder", 0), REMARK), vec![close()]].concat(),
+                &[0],
+                None,
+            ),
+        ];
+        for (case, landing, requested, started) in rows {
+            let log = std::cell::RefCell::new(on(("critic", 0), REMARK));
+            let read = || Ok::<_, StoreError>(recorded(log.borrow().clone()));
+            let mut landing = Some(landing);
+            let mut attempts = Vec::new();
+            let request = |attempt, _: &str| {
+                let mut log = log.borrow_mut();
+                log.extend(landing.take().into_iter().flatten());
+                log.push(starting(
+                    &turn_spawn_id(&hash, "builder", attempt),
+                    SPEC,
+                    &seats,
+                ));
+                attempts.push(attempt);
+                Ok(())
+            };
+            let first = read().unwrap();
+            let (now, turn) = first
+                .start_turn("builder", &named(&seats), text, read, request)
+                .unwrap();
+            let handed = started.map(|n| (n, now.seat_prompt("builder", &named(&seats), text)));
+            assert_eq!(turn, handed, "{case}");
+            assert_eq!(attempts, requested, "{case}");
+        }
+    }
+
     /// A seat's next turn on a text runs at the number of requests of its turns on it, whatever
     /// became of them and whichever path of the spec they were for, one id parked twice counting
     /// twice; no other seat's, text's or role's request counts, nor an attempt no id spells. A

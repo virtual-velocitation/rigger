@@ -36,7 +36,7 @@ use common::fixtures::{
     temp_git_project_with_commit, NOTHING, RECORD_EACH_LAUNCH, REMARK,
 };
 use common::git::commit_definitions;
-use common::repo::stub_path;
+use common::repo::{stub_path, write_critique_stub};
 use rigger::eventstore::Event;
 use rigger::ledger::TYPE_UNIT_STARTED;
 use rigger::review::{critique_hash, critique_unit};
@@ -919,6 +919,33 @@ fn an_operator_clears_a_refusal_by_running_the_commands_it_prints_as_printed() {
         );
         close_as_printed(root, &said);
         assert_run_proceeds(root, (&dotted, &[]), spec, (0, 1));
+    }
+}
+
+/// Given a record chosen by the options typed with the command, when seats owe a turn, then the round
+/// and the refusal both say where the project's record is configured, since `rigger emit` takes no such
+/// option; given the project's own record they do not.
+#[test]
+fn a_record_chosen_by_an_option_is_told_with_the_commands_that_act_on_it() {
+    let dir = temp_git_project_with_commit();
+    let root = dir.path();
+    write_project(root, &PERSONAS, SKEPTIC_WORKFLOW);
+    let stub = tempfile::tempdir().unwrap();
+    let path = write_critique_stub(stub.path(), &[REMARK]);
+    let critique = |extra: &[&str]| {
+        let args = [&["critique", SPEC_REL], extra].concat();
+        run_rigger_envs(root, &args, &[("PATH", path.as_str())])
+    };
+    let flags: &[&str] = &["--eventstore", "sqlite"];
+    for (extra, is_told) in [(&[][..], false), (flags, true)] {
+        let (round, err, ok) = critique(extra);
+        assert!(ok, "a round is held; stderr:\n{err}");
+        let (_out, refused, ok) = run(root, SPEC_REL, extra);
+        assert!(!ok, "a new run is refused; stderr:\n{refused}");
+        for said in [&round, &refused] {
+            let told = said.matches("KURRENTDB_CONN").count();
+            assert_eq!(told, usize::from(is_told), "{extra:?}:\n{said}");
+        }
     }
 }
 
