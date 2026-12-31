@@ -1757,6 +1757,81 @@ mod tests {
         );
     }
 
+    /// A dash that answers that something is wrong is there to be told of: its words are the line
+    /// beside a run that is done and beside a breadcrumb written before the run began, both of which
+    /// silence a dash that is gone.
+    #[test]
+    fn a_dash_that_says_something_is_wrong_is_told_whatever_run_recorded_it() {
+        let now = SystemTime::now();
+        let no_heartbeats = BTreeMap::new();
+        let done = positioned(vec![
+            ev("RunStarted", r#"{"run":"r1"}"#),
+            ev("UnitStarted", r#"{"id":"u"}"#),
+            ev("UnitIntegrated", r#"{"id":"u"}"#),
+        ]);
+        assert!(ledger::project(&done).unwrap().done());
+        let unhealthy = DashProbe::Unhealthy {
+            pid: Some(4242),
+            port: 7420,
+            words: "the record cannot be read".to_string(),
+        };
+        let gone = DashProbe::NotServing {
+            pid: Some(4242),
+            port: 7420,
+        };
+        let line = "dash liveness: dash - dash on port 7420 (pid 4242) answers that something is \
+                    wrong: the record cannot be read (respond: rigger-restore-the-dash)";
+        // (the case, the run's events, how long before now the run began, the breadcrumb a minute old)
+        let cases = [("done", &done[..], 90), ("begun since", &[], 30)];
+        for (case, run_events, began) in cases {
+            for (dash, wanted) in [(&unhealthy, vec![line.to_string()]), (&gone, vec![])] {
+                let told = detect(&WatchInputs {
+                    dash: dash.clone(),
+                    now,
+                    run_started_at: Some(now - Duration::from_secs(began)),
+                    dash_breadcrumb_written_at: Some(now - Duration::from_secs(60)),
+                    ..empty_inputs(run_events, &no_heartbeats)
+                });
+                let told: Vec<String> = told.iter().map(Anomaly::line).collect();
+                assert_eq!(told, wanted, "{case}, {dash:?}");
+            }
+        }
+    }
+
+    /// A watch that goes on tells what a dash says is wrong once, again when it says something else,
+    /// and also where the line before was that the dash is busy.
+    #[test]
+    fn a_watch_tells_a_dashs_new_words_and_not_the_same_ones_again() {
+        let no_heartbeats = BTreeMap::new();
+        let says = |words: &str| DashProbe::Unhealthy {
+            pid: None,
+            port: 7420,
+            words: words.to_string(),
+        };
+        let busy = DashProbe::Unresponsive {
+            pid: None,
+            port: 7420,
+            window_ms: 750,
+        };
+        // (what the poll finds, whether it prints)
+        let polls = [
+            (busy, true),
+            (says("no answer"), true),
+            (says("no answer"), false),
+            (says("cannot be read"), true),
+            (DashProbe::Serving, false),
+            (says("cannot be read"), true),
+        ];
+        let mut dedup = Dedup::new();
+        for (poll, (dash, prints)) in polls.into_iter().enumerate() {
+            let told = detect(&WatchInputs {
+                dash,
+                ..empty_inputs(&[], &no_heartbeats)
+            });
+            assert_eq!(dedup.step(told).len(), usize::from(prints), "poll {poll}");
+        }
+    }
+
     /// A dash on port 7420 probed `NotServing` (naming `pid`, when a marker recorded one) for a
     /// run that began `run_started_ago` seconds ago with its breadcrumb written
     /// `breadcrumb_ago` seconds ago, `attempted` this run, must be reported as exactly one

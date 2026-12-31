@@ -1054,6 +1054,19 @@ mod tests {
             ),
             "a probe that failed locally prints its error, never a busy or a dead dash"
         );
+        assert_eq!(
+            dash_status_line(&dash::DashStatus::Unhealthy {
+                url: "http://127.0.0.1:7420/".into(),
+                pid: None,
+                words: "the record did not answer within 500 ms".into(),
+            }),
+            Some(
+                "dashboard: http://127.0.0.1:7420/ answers that something is wrong: the record did \
+                 not answer within 500 ms"
+                    .to_string()
+            ),
+            "a dash that says something is wrong is there, and its words are printed"
+        );
     }
 
     /// Spec 69, criterion 4's third clause ("`--json` carries the same truth"): the JSON
@@ -1115,6 +1128,22 @@ mod tests {
                 }
             })),
             "a probe that failed locally carries its url and its error, never not_serving"
+        );
+        assert_eq!(
+            dash_status_json(&dash::DashStatus::Unhealthy {
+                url: "http://127.0.0.1:7420/".into(),
+                pid: None,
+                words: "the record did not answer within 500 ms".into(),
+            }),
+            Some(serde_json::json!({
+                "dashboard": {
+                    "status": "unhealthy",
+                    "url": "http://127.0.0.1:7420/",
+                    "pid": null,
+                    "words": "the record did not answer within 500 ms"
+                }
+            })),
+            "a dash that says something is wrong carries its url and its words"
         );
     }
 

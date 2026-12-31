@@ -6456,16 +6456,20 @@ mod tests {
         port
     }
 
-    /// `dash_serving_on(port)` on a worker thread guarded by a 2s `recv_timeout`, so a
-    /// regression to an unbounded probe fails LOUD with `hang` instead of hanging the suite:
-    /// the verdict and the wall-clock time it took.
-    fn timed_dash_probe(port: u16, hang: &str) -> (bool, Duration) {
+    /// `probe(port)` on a worker thread guarded by a 2s `recv_timeout`, so a regression to an
+    /// unbounded probe fails LOUD with `hang` instead of hanging the suite: the verdict and the
+    /// wall-clock time it took.
+    fn timed_dash_probe<T: Send + 'static>(
+        probe: fn(u16) -> T,
+        port: u16,
+        hang: &str,
+    ) -> (T, Duration) {
         use std::sync::mpsc;
         let (tx, rx) = mpsc::channel();
         std::thread::spawn(move || {
             let start = Instant::now();
-            let served = dash_serving_on(port);
-            let _ = tx.send((served, start.elapsed()));
+            let verdict = probe(port);
+            let _ = tx.send((verdict, start.elapsed()));
         });
         rx.recv_timeout(Duration::from_secs(2))
             .unwrap_or_else(|_| panic!("{hang}"))
@@ -6497,6 +6501,7 @@ mod tests {
         // every 100ms, faster than any single per-read timeout expires but never a `\n`.
         let port = serve_dribble(b"HTTP/1.1 200 OK\r\nX-Filler: ".to_vec());
         let (served, elapsed) = timed_dash_probe(
+            dash_serving_on,
             port,
             "dash_serving_on HUNG against a byte-dribbling holder - it never returned within 2s \
              (the per-read-only timeout never bounds a newline-less dribble)",
@@ -6538,6 +6543,7 @@ mod tests {
         let port =
             serve_dribble(format!("HTTP/1.1 200 OK\r\n{DASH_HEADER}: probe\r\n").into_bytes());
         let (served, elapsed) = timed_dash_probe(
+            dash_serving_on,
             port,
             "dash_serving_on HUNG against a header-then-dribble holder - it never returned \
              within 2s",
@@ -12009,17 +12015,14 @@ mod tests {
             Err(io::Error::from(io::ErrorKind::Interrupted)),
             Ok(answer.clone()),
         ]);
-        let head = read_probe_head(
-            |buf: &mut [u8], _remaining| match reads.pop_front() {
-                Some(Ok(bytes)) => {
-                    buf[..bytes.len()].copy_from_slice(&bytes);
-                    Ok(bytes.len())
-                }
-                Some(Err(e)) => Err(e),
-                None => Ok(0),
-            },
-            |_| false,
-        );
+        let head = read_probe_answer(|buf, _remaining| match reads.pop_front() {
+            Some(Ok(bytes)) => {
+                buf[..bytes.len()].copy_from_slice(&bytes);
+                Ok(bytes.len())
+            }
+            Some(Err(e)) => Err(e),
+            None => Ok(0),
+        });
         assert_eq!(
             head.ok(),
             Some(answer),
@@ -12081,6 +12084,103 @@ mod tests {
         assert_eq!(ProbeMiss::Silent.answer(), DashAnswer::Unresponsive);
     }
 
+    /// The head of a dash's answer that something is wrong, as far as its end where `ended`.
+    fn wrong_head(ended: bool) -> String {
+        let end = if ended { "\r\n" } else { "" };
+        format!("HTTP/1.1 503 Service Unavailable\r\n{DASH_HEADER}: 1\r\n{end}")
+    }
+
+    /// A dash that answers that something is wrong and then dribbles, inside its words or before them,
+    /// is told as wrong with the words that came, inside the probe's window, and counts as serving.
+    #[test]
+    fn a_dash_whose_words_are_cut_short_is_still_told_as_wrong() {
+        // (what the holder sends before it dribbles `a`s, how the words told begin)
+        let rows = [
+            (wrong_head(true) + "the record ", "the record a"),
+            (wrong_head(false), "it does not say what"),
+        ];
+        for (sent, begins) in rows {
+            let hang = "the probe never returned from a dash that dribbles its words";
+            let port = serve_dribble(sent.into_bytes());
+            let (answer, took) = timed_dash_probe(dash_answer_on, port, hang);
+            let DashAnswer::Unhealthy(words) = answer else {
+                panic!("{answer:?}");
+            };
+            assert_eq!(&words[..begins.len()], begins);
+            assert!(took < Duration::from_secs(1), "{took:?}");
+            assert!(timed_dash_probe(dash_serving_on, port, hang).0);
+        }
+    }
+
+    /// What the probe's read of an answer comes to where it ends other than by the answer's close: once
+    /// the dash's header is in, what arrived stands, whatever ends the read; before it, the read's own
+    /// failure does. The words of a 503 are read past the end of its head; nothing of any other answer is.
+    #[test]
+    fn what_a_dash_said_stands_whatever_ends_the_read() {
+        use io::ErrorKind::{ConnectionReset, TimedOut};
+        let bare = "HTTP/1.1 503 Service Unavailable\r\n\r\n".to_string();
+        let serving = format!("HTTP/1.1 200 OK\r\n{DASH_HEADER}: 1\r\n");
+        let words = |end| Ok(wrong_head(true) + end);
+        // (what arrives, read by read, how the read after it ends, what the probe has)
+        let rows = [
+            (
+                vec![wrong_head(true), "broken".into()],
+                ConnectionReset,
+                words("broken"),
+            ),
+            (
+                vec![wrong_head(true), "broken".into()],
+                TimedOut,
+                words("broken"),
+            ),
+            (vec![wrong_head(true)], TimedOut, words("")),
+            (
+                vec!["HTTP/1.1 503 ".to_string()],
+                ConnectionReset,
+                Err(ProbeMiss::Refused),
+            ),
+            (
+                vec!["HTTP/1.1 503 ".to_string()],
+                TimedOut,
+                Err(ProbeMiss::Silent),
+            ),
+            (vec![bare.clone(), "more".into()], TimedOut, Ok(bare)),
+            (
+                vec![serving.clone(), "\r\nhealthy".into()],
+                TimedOut,
+                Ok(serving),
+            ),
+        ];
+        for (arrives, ends, wanted) in rows {
+            let case = format!("{arrives:?}, then {ends:?}");
+            let mut arrives = arrives.into_iter();
+            let read = read_probe_answer(|buf, _remaining| match arrives.next() {
+                Some(bytes) => {
+                    buf[..bytes.len()].copy_from_slice(bytes.as_bytes());
+                    Ok(bytes.len())
+                }
+                None => Err(ends.into()),
+            });
+            let read = read.map(|answer| String::from_utf8(answer).unwrap());
+            assert_eq!(read, wanted, "{case}");
+        }
+    }
+
+    /// However much a dash that answers that something is wrong goes on to send, the probe reads 8 KiB
+    /// of it and no more.
+    #[test]
+    fn the_words_of_a_dash_are_read_to_the_byte_cap_and_no_further() {
+        let mut sent = wrong_head(true)
+            .into_bytes()
+            .into_iter()
+            .chain(std::iter::repeat(b'w'));
+        let read = read_probe_answer(|buf, _remaining| {
+            buf.fill_with(|| sent.next().unwrap());
+            Ok(buf.len())
+        });
+        assert_eq!(read.map(|answer| answer.len()), Ok(8 * 1024));
+    }
+
     #[test]
     fn dash_status_probes_a_url_with_no_marker_and_catches_a_marker_that_lies() {
         let m = DashMarker {
@@ -12118,6 +12218,14 @@ mod tests {
                     url: url.clone(),
                     pid: None,
                     error,
+                },
+            ),
+            (
+                DashAnswer::Unhealthy("broken".to_string()),
+                DashStatus::Unhealthy {
+                    url: url.clone(),
+                    pid: None,
+                    words: "broken".to_string(),
                 },
             ),
         ] {
@@ -12188,6 +12296,20 @@ mod tests {
                 error,
             },
             "a probe that failed locally -> its failure is reported, never busy and never dead"
+        );
+
+        // A MATCHING marker whose dash answers that something is wrong -> its words, with the URL it
+        // serves at and the pid.
+        assert_eq!(
+            dash_status(Some(url.clone()), Some(m), |_| DashAnswer::Unhealthy(
+                "broken".to_string()
+            )),
+            DashStatus::Unhealthy {
+                url: url.clone(),
+                pid: Some(4242),
+                words: "broken".to_string(),
+            },
+            "a dash that says something is wrong -> what it says"
         );
     }
 
