@@ -796,6 +796,7 @@ pub(crate) fn cmd_watch(args: &[String]) -> Res {
     } else {
         std::thread::spawn(move || bell.ring());
     }
+    let mut store = KeptStore::default();
     let mut dedup = watch::Dedup::new();
     let mut ci_unread: Option<String> = None;
     let mut moved: Option<String> = None;
@@ -816,7 +817,7 @@ pub(crate) fn cmd_watch(args: &[String]) -> Res {
                 rigger::whole_line::say(format_args!("note: {note}"));
             }
             moved = now;
-            let polled = watch_poll(&loc, &selection, |run_events| {
+            let polled = watch_poll(&mut store, &loc, &selection, |run_events| {
                 let repo = loc.repo_root();
                 let ci = run_tip_ci(&repo, &run_branch_at(Some(&repo), run_events));
                 if let Some(note) = unread_ci_note(&ci, &mut ci_unread) {
@@ -827,7 +828,7 @@ pub(crate) fn cmd_watch(args: &[String]) -> Res {
             // A record that moved takes nothing more, one the poll could not read is not read again,
             // and a look that fails costs no anomaly.
             if polled.is_ok() && moved.is_none() {
-                if let Err(e) = landings.record_found(&loc, &selection) {
+                if let Err(e) = landings.record_found(&mut store, &loc, &selection) {
                     eprintln!("rigger: watch: landings not looked for: {e}");
                 }
             }
