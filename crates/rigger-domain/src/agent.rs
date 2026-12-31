@@ -1229,4 +1229,52 @@ mod tests {
             }
         );
     }
+
+    /// A HOST THAT KEEPS NO SESSION OPEN (spec 232): the default conversation is the one turn its
+    /// spawn holds, started on the same agent, prompt and options, and its room is never asked.
+    #[test]
+    fn a_host_that_keeps_no_session_open_holds_one_turn_and_never_asks_its_room() {
+        struct OneTurn(std::sync::Mutex<Vec<(String, String, String)>>);
+        impl AgentDriver for OneTurn {
+            fn spawn(
+                &self,
+                agent: &AgentDef,
+                prompt: &str,
+                opts: &SpawnOpts,
+                _emit: &dyn Fn(&str, Value) -> Result<(), Error>,
+            ) -> Result<AgentResult, Error> {
+                let spawned = (agent.id.clone(), prompt.to_string(), opts.id.clone());
+                self.0.lock().unwrap().push(spawned);
+                Ok(AgentResult {
+                    output: "its one turn".to_string(),
+                    ..AgentResult::default()
+                })
+            }
+        }
+        struct NeverAsked;
+        impl Room for NeverAsked {
+            fn next(&self, _working: bool) -> Next {
+                panic!("a host that keeps no session open asks its room nothing")
+            }
+        }
+        let host = OneTurn(std::sync::Mutex::new(Vec::new()));
+        let agent = AgentDef {
+            id: "builder".to_string(),
+            ..AgentDef::default()
+        };
+        let opts = SpawnOpts {
+            id: "u/seat:builder#3".to_string(),
+            ..SpawnOpts::new(test_spawn_host())
+        };
+
+        let said = host.converse(&agent, "the record", &opts, &NeverAsked);
+
+        assert_eq!(
+            said.map(|result| result.output).map_err(|e| e.0),
+            Ok("its one turn".to_string())
+        );
+        let spawned = host.0.into_inner().unwrap();
+        let expected = ("builder".to_string(), "the record".to_string(), opts.id);
+        assert_eq!(spawned, [expected]);
+    }
 }

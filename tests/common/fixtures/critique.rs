@@ -6,3 +6,6 @@ pub const NOTHING: &str = "Nothing to add.";
 
 /// The words of a remark.
 pub const REMARK: &str = "What is a turn?";
+
+/// The words of a turn that holds a question open for the author (spec 232).
+pub const ASKS_THE_AUTHOR: &str = "For the author: what is a turn?";

@@ -3282,10 +3282,11 @@ mod tests {
     /// Write `launch`'s first message as [`Driver::read_stream`] does, its input closing with the
     /// write, then reap the fixture and read what it printed.
     fn read_fixture_lines(launch: &mut Launch) -> Vec<String> {
-        let (input_open, close) = std::sync::mpsc::channel();
+        let (input_open, messages) = std::sync::mpsc::channel();
+        input_open.send(launch.message.clone()).unwrap();
         drop(input_open);
         let stdin = launch.child.take_stdin().expect("piped stdin");
-        write_first_message(stdin, &launch.message, close).expect("the fixture reads its input");
+        write_messages(stdin, messages).expect("the fixture reads its input");
         let child = &mut launch.child;
         child.wait().expect("fixture agent exits");
         let mut out = String::new();
@@ -4566,6 +4567,231 @@ mod tests {
                 spawn_result_rows(&events),
                 row.results,
                 "{name}: the results"
+            );
+        }
+    }
+
+    /// A room that answers each asking of an idle session with the next of its answers, and waits
+    /// once they are spent; a session at work it ends at the asking its count names, when it names
+    /// one, and leaves at work until then.
+    struct ScriptedRoom {
+        idle: std::sync::Mutex<std::collections::VecDeque<Next>>,
+        ends_at_work: Option<usize>,
+        asked_at_work: std::sync::atomic::AtomicUsize,
+    }
+
+    impl Room for ScriptedRoom {
+        fn next(&self, working: bool) -> Next {
+            if !working {
+                let mut answers = self.idle.lock().unwrap();
+                return answers.pop_front().unwrap_or(Next::Wait);
+            }
+            let ordering = std::sync::atomic::Ordering::SeqCst;
+            let asked = self.asked_at_work.fetch_add(1, ordering) + 1;
+            if self.ends_at_work == Some(asked) {
+                Next::End
+            } else {
+                Next::Wait
+            }
+        }
+    }
+
+    /// THE ROOM (spec 232): a session its room keeps open takes each message on the one input and
+    /// answers it there, each result recorded as the spawn its turn names; it ends when the room
+    /// ends it, its input closed, or when it ends by itself, and its launch closes once, then. One
+    /// that ends on a message without a line in answer to it had ended after the turn before, and
+    /// one its room ends with a turn under way is stopped at once, that turn left with no result. An
+    /// idle session is not a silent one: the bound counts from the message it was last given, so
+    /// one idle past its bound answers the next message, and one silent in a turn past it is
+    /// stopped with no result for that turn.
+    #[test]
+    fn a_session_its_room_keeps_open_answers_each_message_under_that_turns_own_spawn() {
+        const SPAWN: &str = "critique-0123456789abcdef/seat:builder#0";
+        let later = |n: u32| format!("critique-0123456789abcdef/seat:builder#{n}");
+        let turn = |n: u32, message: &str| Next::Turn {
+            id: later(n),
+            message: message.to_string(),
+        };
+        let said = |n: u32| (later(n), format!("answer {n}"), String::new(), false);
+        let stopped = format!("claude_code driver: {SPAWN:?}: {}", stop_message(SPAWN, 1));
+        let ended_at_work = format!(
+            "claude_code driver: {SPAWN:?}: its room ended the session with a turn under way"
+        );
+        // The room polls every `ROOM_POLL`, so this many waits keep a session idle past a 1 s bound.
+        let idle_past_the_bound = vec![Next::Wait; 30];
+
+        struct Row<'a> {
+            name: &'a str,
+            /// The agent's bound on silence, in seconds, and the turn the session ends itself after.
+            bound: Option<u64>,
+            ends_after: Option<&'a str>,
+            /// What the room answers an idle session, in order, then that it waits, and the asking
+            /// at which it ends a session at work.
+            room: Vec<Next>,
+            ends_at_work: Option<usize>,
+            answer: Result<&'a str, String>,
+            /// The results recorded, the messages the session was given past its first, how its
+            /// launch ended and whether it saw its input close.
+            results: Vec<(String, String, String, bool)>,
+            given: &'a [&'a str],
+            ended: &'a str,
+            input_closed: bool,
+        }
+        let rows = [
+            Row {
+                name: "the room gives two messages and ends the session",
+                bound: None,
+                ends_after: None,
+                room: vec![turn(1, "second"), turn(2, "third"), Next::End],
+                ends_at_work: None,
+                answer: Ok("answer 2"),
+                results: vec![said(0), said(1), said(2)],
+                given: &["second", "third"],
+                ended: progress::ENDED_COMPLETED,
+                input_closed: true,
+            },
+            Row {
+                name: "the room ends the session after its first turn",
+                bound: None,
+                ends_after: None,
+                room: vec![Next::End],
+                ends_at_work: None,
+                answer: Ok("answer 0"),
+                results: vec![said(0)],
+                given: &[],
+                ended: progress::ENDED_COMPLETED,
+                input_closed: true,
+            },
+            Row {
+                name: "the session ends by itself after its first turn",
+                bound: None,
+                ends_after: Some("1"),
+                room: vec![],
+                ends_at_work: None,
+                answer: Ok("answer 0"),
+                results: vec![said(0)],
+                given: &[],
+                ended: progress::ENDED_COMPLETED,
+                input_closed: false,
+            },
+            Row {
+                name: "the session ends by itself on a message, with no line in answer to it",
+                bound: None,
+                ends_after: None,
+                room: vec![turn(1, "second"), turn(2, "end unheard")],
+                ends_at_work: None,
+                answer: Ok("answer 1"),
+                results: vec![said(0), said(1)],
+                given: &["second", "end unheard"],
+                ended: progress::ENDED_COMPLETED,
+                input_closed: false,
+            },
+            Row {
+                name: "the room ends the session with a turn under way",
+                bound: None,
+                ends_after: None,
+                room: vec![turn(1, "stay silent")],
+                ends_at_work: Some(3),
+                answer: Err(ended_at_work),
+                results: vec![said(0)],
+                given: &["stay silent"],
+                ended: progress::ENDED_STOPPED,
+                input_closed: false,
+            },
+            Row {
+                name: "idle past its bound, then silent in a turn past it",
+                bound: Some(1),
+                ends_after: None,
+                room: [
+                    idle_past_the_bound,
+                    vec![turn(1, "second"), turn(2, "stay silent")],
+                ]
+                .concat(),
+                ends_at_work: None,
+                answer: Err(stopped),
+                results: vec![said(0), said(1)],
+                given: &["second", "stay silent"],
+                ended: progress::ENDED_STOPPED,
+                input_closed: false,
+            },
+        ];
+        for row in rows {
+            let name = row.name;
+            let dir = tempfile::tempdir().unwrap();
+            let progress_store = Store::open(":memory:").unwrap();
+            let run_store = Store::open(":memory:").unwrap();
+            let driver = Driver {
+                host: fixture_script("claude-code-open-session-agent.sh").into(),
+                progress_store: &progress_store,
+                run_store: &run_store,
+                stop_grace: Duration::from_millis(50),
+                ..Driver::default()
+            };
+            let mut o = opts(SPAWN);
+            o.run_id = "run-1".to_string();
+            let session = dir.path().to_string_lossy().into_owned();
+            o.env = vec![("RIGGER_TEST_OPEN_SESSION".to_string(), session)];
+            o.env.extend(row.ends_after.map(|turn| {
+                (
+                    "RIGGER_TEST_OPEN_SESSION_ENDS".to_string(),
+                    turn.to_string(),
+                )
+            }));
+            let agent = AgentDef {
+                max_wall_clock: row.bound,
+                ..AgentDef::default()
+            };
+            let room = ScriptedRoom {
+                idle: std::sync::Mutex::new(row.room.into()),
+                ends_at_work: row.ends_at_work,
+                asked_at_work: std::sync::atomic::AtomicUsize::new(0),
+            };
+
+            let answer = driver.converse(&agent, "do the thing", &o, &room);
+
+            let answer = answer.map(|result| result.output).map_err(|e| e.0);
+            let expected = row.answer.map(str::to_string);
+            assert_eq!(answer, expected, "{name}: the answer");
+            let events = run_store
+                .read_stream(STREAM, 0, Direction::Forward)
+                .unwrap();
+            assert_eq!(
+                spawn_result_rows(&events),
+                row.results,
+                "{name}: the results"
+            );
+            let given = std::fs::read_to_string(dir.path().join("given")).unwrap();
+            let given: Vec<String> = given
+                .lines()
+                .map(|line| {
+                    let message: Value = serde_json::from_str(line).unwrap();
+                    message["message"]["content"].as_str().unwrap().to_string()
+                })
+                .collect();
+            let first = framed("do the thing");
+            let expected: Vec<&str> = std::iter::once(&*first)
+                .chain(row.given.iter().copied())
+                .collect();
+            assert_eq!(given, expected, "{name}: what the session was given");
+            let closes: Vec<Option<String>> = progress::read_run(&progress_store, "run-1")
+                .unwrap()
+                .iter()
+                .filter(|e| e.type_ == progress::TYPE_SPAWN_LAUNCHED)
+                .map(|e| {
+                    serde_json::from_slice::<SpawnLaunched>(&e.data)
+                        .unwrap()
+                        .ended
+                })
+                .collect();
+            assert_eq!(
+                closes,
+                [None, Some(row.ended.to_string())],
+                "{name}: the launch is recorded, then closed once"
+            );
+            assert_eq!(
+                dir.path().join("input-closed").exists(),
+                row.input_closed,
+                "{name}: whether the session saw its input close"
             );
         }
     }

@@ -940,7 +940,7 @@ pub fn run_notes(events: &[Event]) -> Result<Vec<RunNote>, serde_json::Error> {
 mod tests {
     use super::*;
     use crate::contextgraph::TYPE_DECISION_MADE;
-    use crate::critique_fixtures::{NOTHING, REMARK};
+    use crate::critique_fixtures::{ASKS_THE_AUTHOR, NOTHING, REMARK};
     use crate::event_fixtures::{ev_at, ev_value, HandBuiltLog};
     use crate::test_support::{answering, asking_about, not_knowing, positioned};
     use serde_json::json;
@@ -1055,20 +1055,30 @@ mod tests {
         );
     }
 
-    /// A turn is a remark unless its words, the blank space around them aside, are exactly that
-    /// there is nothing to add.
+    /// WHAT A TURN SAYS (spec 232), by its words with the blank space around them aside: exactly that
+    /// there is nothing to add, words that begin by addressing the author, or anything else, a
+    /// remark.
     #[test]
-    fn a_turn_is_a_remark_unless_it_says_exactly_that_there_is_nothing_to_add() {
-        for (words, is_remark) in [
-            (NOTHING, false),
-            ("\n  Nothing to add. \n", false),
-            ("Nothing to add", true),
-            ("nothing to add.", true),
-            ("Nothing to add. But what is a turn?", true),
-            ("Builder: Nothing to add.", true),
+    fn a_turn_says_nothing_or_addresses_the_author_or_is_a_remark_by_its_words_alone() {
+        use TurnKind::{ForTheAuthor, Nothing, Remark};
+        for (words, kind) in [
+            (NOTHING, Nothing),
+            ("\n  Nothing to add. \n", Nothing),
+            ("Nothing to add", Remark),
+            ("nothing to add.", Remark),
+            ("Nothing to add. But what is a turn?", Remark),
+            ("Builder: Nothing to add.", Remark),
+            (ASKS_THE_AUTHOR, ForTheAuthor),
+            ("\n For the author:\nwhat is a turn?", ForTheAuthor),
+            ("For the author:", ForTheAuthor),
+            ("For the author", Remark),
+            ("for the author: what is a turn?", Remark),
+            ("builder, see this. For the author: what is a turn?", Remark),
+            ("", Remark),
         ] {
             let turn = a_turn(HASH, "critic", (1, 2), words);
-            assert_eq!(turn.is_remark(), is_remark, "{words:?}");
+            assert_eq!(turn.kind(), kind, "{words:?}");
+            assert_eq!(turn.is_remark(), kind == Remark, "{words:?}");
         }
     }
 
@@ -1360,6 +1370,43 @@ mod tests {
                 ],
                 Meeting::Settled,
             ),
+            // WORDS FOR THE AUTHOR (spec 232) hold the text open for their seat and call no other.
+            (
+                "a last turn that addresses the author",
+                TWO,
+                vec![critic(ASKS_THE_AUTHOR), builder(NOTHING)],
+                owing(ONE, true, &[]),
+            ),
+            (
+                "another seat's words for the author since",
+                TWO,
+                vec![
+                    builder(NOTHING),
+                    critic(ASKS_THE_AUTHOR),
+                    turn(("critic", 1), NOTHING),
+                ],
+                Meeting::Settled,
+            ),
+            (
+                "words for the author its cold read was not handed",
+                TWO,
+                vec![
+                    builder(ASKS_THE_AUTHOR),
+                    critic(NOTHING),
+                    turn(("builder", 1), NOTHING),
+                ],
+                Meeting::Settled,
+            ),
+            (
+                "words for the author let go of by a later turn of that seat",
+                TWO,
+                vec![
+                    critic(ASKS_THE_AUTHOR),
+                    builder(NOTHING),
+                    turn(("critic", 1), NOTHING),
+                ],
+                Meeting::Settled,
+            ),
             // WHAT CHANGES NOTHING.
             (
                 "an answer that says the answer is not known",
@@ -1564,7 +1611,7 @@ mod tests {
                 owing(TWO, false, &["tester"]),
             ),
             (
-                "closed again once a round was held without the seat removed",
+                "closed again once a turn was started without the seat removed",
                 TWO,
                 vec![
                     among_three(("critic", 0), REMARK),
@@ -1612,7 +1659,7 @@ mod tests {
                 owing(TWO, true, &["tester"]),
             ),
             (
-                "closed while a turn is under way in the round after a seat failed and was removed",
+                "closed while a turn is under way that was started after a seat failed and was removed",
                 TWO,
                 vec![
                     among_three(("critic", 0), REMARK),
@@ -1625,7 +1672,7 @@ mod tests {
                 closed(ONE),
             ),
             (
-                "closed while a turn was under way in the round after a seat failed and was removed",
+                "closed while a turn was under way that was started after a seat failed and was removed",
                 TWO,
                 vec![
                     among_three(("critic", 0), REMARK),
@@ -1690,6 +1737,282 @@ mod tests {
     fn recorded(events: Vec<Event>) -> MeetingRecord {
         let log = HandBuiltLog::new(crate::run::STREAM, events);
         MeetingRecord::read(&log, &log, SPEC, Path::new("/work/repo")).unwrap()
+    }
+
+    /// WHO IS ASKED NEXT (spec 232), read from the record and from which seats are speaking: a seat
+    /// with no turn on the text or with something it was not given is asked for a turn; once no seat
+    /// speaks and none is left to be given anything, each seat whose last word is a remark is asked
+    /// whether anything in it waits for the author; a seat that has had eight turns on the text
+    /// started since the author's last decision governing the spec is not asked, and neither is one
+    /// that speaks, nor any on a text that is settled or closed.
+    #[test]
+    fn who_is_asked_next_is_read_from_the_record_and_from_who_is_speaking() {
+        const TWO: &[&str] = &["critic", "builder"];
+        const THREE: &[&str] = &["critic", "builder", "tester"];
+        let turn = |seat, words| turn_on(HASH, TWO, seat, words);
+        let start = |seat, n| vec![starting(&turn_spawn_id(HASH, seat, n), SPEC, TWO)];
+        let said = |seat, n, words| vec![saying(&turn_spawn_id(HASH, seat, n), words)];
+        let decided = || vec![ruling("d-1", SPEC, &[])];
+        let close = || vec![ruling("close", SPEC, &[&critique_unit(HASH)])];
+        // The critic and the builder answering each other's remark, the turns `turns` of each.
+        let exchange = |turns: std::ops::Range<u32>| -> Vec<Event> {
+            let each = turns.map(|n| [turn(("critic", n), REMARK), turn(("builder", n), REMARK)]);
+            each.flatten().flatten().collect()
+        };
+        // The builder remarking `times` times, the critic adding nothing to each.
+        let unanswered = |times: u32| -> Vec<Event> {
+            let each = (0..times).map(|n| {
+                [
+                    turn(("builder", n), REMARK),
+                    turn(("critic", n + 1), NOTHING),
+                ]
+            });
+            let each: Vec<Event> = each.flatten().flatten().collect();
+            [turn(("critic", 0), NOTHING), each].concat()
+        };
+        let for_a_turn = Ask::Turn;
+
+        // (the case, the seats, the record in order, the seats speaking, who is asked and for what)
+        type Row<'a> = (
+            &'a str,
+            &'a [&'a str],
+            Vec<Vec<Event>>,
+            &'a [&'a str],
+            Vec<(&'a str, Ask)>,
+        );
+        let rows: Vec<Row> =
+            vec![
+            // SOMETHING IT WAS NOT GIVEN.
+            (
+                "no turn yet",
+                THREE,
+                vec![],
+                &[],
+                vec![("critic", for_a_turn), ("builder", for_a_turn), ("tester", for_a_turn)],
+            ),
+            (
+                "no turn yet, and one seat speaking",
+                THREE,
+                vec![start("builder", 0)],
+                &["builder"],
+                vec![("critic", for_a_turn), ("tester", for_a_turn)],
+            ),
+            (
+                "a request an ended call left, its seat not speaking",
+                TWO,
+                vec![start("builder", 0), turn(("critic", 0), NOTHING)],
+                &[],
+                vec![("builder", for_a_turn)],
+            ),
+            (
+                "a remark one seat was not given",
+                TWO,
+                vec![turn(("critic", 0), NOTHING), turn(("builder", 0), REMARK)],
+                &[],
+                vec![("critic", for_a_turn)],
+            ),
+            (
+                "a remark the seat to be given it is still speaking under",
+                TWO,
+                vec![turn(("critic", 0), NOTHING), turn(("builder", 0), REMARK)],
+                &["critic"],
+                vec![],
+            ),
+            (
+                "a decision recorded while a seat spoke",
+                TWO,
+                vec![
+                    turn(("critic", 0), NOTHING),
+                    start("builder", 0),
+                    decided(),
+                    said("builder", 0, NOTHING),
+                ],
+                &[],
+                vec![("critic", for_a_turn), ("builder", for_a_turn)],
+            ),
+            (
+                "words for the author, which no seat is given",
+                TWO,
+                vec![
+                    turn(("critic", 0), NOTHING),
+                    turn(("builder", 0), ASKS_THE_AUTHOR),
+                ],
+                &[],
+                vec![],
+            ),
+            (
+                "words for the author, then a decision of the author's",
+                TWO,
+                vec![
+                    turn(("critic", 0), NOTHING),
+                    turn(("builder", 0), ASKS_THE_AUTHOR),
+                    decided(),
+                ],
+                &[],
+                vec![("critic", for_a_turn), ("builder", for_a_turn)],
+            ),
+            // THE QUIET ROOM.
+            (
+                "a last word that is a remark, every other seat given it",
+                TWO,
+                vec![
+                    turn(("critic", 0), NOTHING),
+                    turn(("builder", 0), REMARK),
+                    turn(("critic", 1), NOTHING),
+                ],
+                &[],
+                vec![("builder", Ask::Quiet)],
+            ),
+            (
+                "a last word that is a remark, another seat still speaking",
+                TWO,
+                vec![
+                    turn(("critic", 0), NOTHING),
+                    turn(("builder", 0), REMARK),
+                    turn(("critic", 1), NOTHING),
+                    start("critic", 2),
+                ],
+                &["critic"],
+                vec![],
+            ),
+            (
+                "a last word that is a remark, another seat not yet given something",
+                THREE,
+                vec![
+                    turn(("critic", 0), NOTHING),
+                    turn(("builder", 0), REMARK),
+                    turn(("critic", 1), NOTHING),
+                ],
+                &[],
+                vec![("tester", for_a_turn)],
+            ),
+            (
+                "a remark answered by words for the author",
+                TWO,
+                vec![
+                    turn(("critic", 0), REMARK),
+                    turn(("builder", 0), ASKS_THE_AUTHOR),
+                ],
+                &[],
+                vec![("critic", Ask::Quiet)],
+            ),
+            (
+                "the quiet room's question answered with nothing to add",
+                TWO,
+                vec![
+                    turn(("critic", 0), NOTHING),
+                    turn(("builder", 0), REMARK),
+                    turn(("critic", 1), NOTHING),
+                    turn(("builder", 1), NOTHING),
+                ],
+                &[],
+                vec![],
+            ),
+            // EIGHT TURNS BETWEEN TWO DECISIONS OF THE AUTHOR'S.
+            (
+                "seven turns and eight, the eighth remark not given to the other",
+                TWO,
+                vec![exchange(0..7), turn(("critic", 7), REMARK)],
+                &[],
+                vec![("builder", for_a_turn)],
+            ),
+            ("eight turns each", TWO, vec![exchange(0..8)], &[], vec![]),
+            (
+                "eight turns each, then a decision of the author's",
+                TWO,
+                vec![exchange(0..8), decided()],
+                &[],
+                vec![("critic", for_a_turn), ("builder", for_a_turn)],
+            ),
+            (
+                "eight turns each, the first of one seat asked for before the author's decision",
+                TWO,
+                vec![
+                    start("critic", 0),
+                    decided(),
+                    said("critic", 0, REMARK),
+                    turn(("builder", 0), REMARK),
+                    exchange(1..8),
+                ],
+                &[],
+                vec![("critic", for_a_turn)],
+            ),
+            (
+                "eight turns each, then a decision a spawn recorded",
+                TWO,
+                vec![exchange(0..8), vec![by_a_spawn(ruling("d-1", SPEC, &[]))]],
+                &[],
+                vec![],
+            ),
+            (
+                "eight turns each, then a decision that governs another spec",
+                TWO,
+                vec![exchange(0..8), vec![ruling("d-1", "specs/y.md", &[])]],
+                &[],
+                vec![],
+            ),
+            (
+                "eight turns each on an earlier text",
+                TWO,
+                vec![(0..8)
+                    .flat_map(|n| {
+                        [
+                            turn_on(OTHER_TEXT, TWO, ("critic", n), REMARK),
+                            turn_on(OTHER_TEXT, TWO, ("builder", n), REMARK),
+                        ]
+                    })
+                    .flatten()
+                    .collect()],
+                &[],
+                vec![("critic", for_a_turn), ("builder", for_a_turn)],
+            ),
+            (
+                "a seventh remark nobody answered, the room quiet",
+                TWO,
+                vec![unanswered(7)],
+                &[],
+                vec![("builder", Ask::Quiet)],
+            ),
+            (
+                "an eighth remark nobody answered, the room quiet",
+                TWO,
+                vec![unanswered(8)],
+                &[],
+                vec![],
+            ),
+            // A TEXT THAT IS SETTLED OR CLOSED.
+            (
+                "settled, then a decision",
+                TWO,
+                vec![
+                    turn(("critic", 0), NOTHING),
+                    turn(("builder", 0), NOTHING),
+                    decided(),
+                ],
+                &[],
+                vec![],
+            ),
+            (
+                "closed with a remark open",
+                TWO,
+                vec![
+                    turn(("critic", 0), REMARK),
+                    turn(("builder", 0), NOTHING),
+                    close(),
+                ],
+                &[],
+                vec![],
+            ),
+        ];
+        for (case, seats, log, speaking, expected) in rows {
+            let record = recorded(log.concat());
+            let asked = record.asks(&named(seats), HASH, &named(speaking));
+            let expected: Vec<(String, Ask)> = expected
+                .into_iter()
+                .map(|(seat, ask)| (seat.to_string(), ask))
+                .collect();
+            assert_eq!(asked, expected, "{case}");
+        }
     }
 
     /// WHAT A SEAT IS HANDED (spec 229): its framing, the seats, how it takes its turn, then what is
@@ -1770,7 +2093,9 @@ mod tests {
             + &filled("SEAT_REQUEST", &[("ruling", &requested.to_string())])
             + "\n\n";
         let no_request = filled("SEAT_NO_REQUEST", &[]);
-        let handed = |seat: &str, among: &str, request: &str, rows: &[&str]| {
+        let forms = [("nothing", NOTHING), ("author", "For the author:")];
+        let quiet = filled("SEAT_QUIET", &forms);
+        let handed = |seat: &str, among: &str, request: &str, rows: &[&str], asked: &str| {
             let list = if rows.is_empty() {
                 String::new()
             } else {
@@ -1784,9 +2109,11 @@ mod tests {
             [
                 filled("SEAT_FRAMING", &[("seat", seat)]),
                 roster,
-                filled("SEAT_CONTRACT", &[("nothing", NOTHING)]),
+                filled("SEAT_CONTRACT", &[]),
+                filled("SEAT_FORMS", &forms),
                 request.to_string(),
                 list,
+                asked.to_string(),
                 filled("SEAT_SPEC", &tail),
             ]
             .concat()
@@ -1800,27 +2127,106 @@ mod tests {
         ];
         let cold = [&*decision(&decided), &asked, &decision(&last)];
         let seated = named(&seats);
+        let for_a_turn = Ask::Turn;
         assert_eq!(
-            record.seat_prompt("builder", &seated, text),
-            handed("builder", "critic, builder", &request, &whole),
+            record.seat_prompt("builder", &seated, text, for_a_turn),
+            handed("builder", "critic, builder", &request, &whole, ""),
             "the builder"
         );
         assert_eq!(
-            record.seat_prompt("critic", &seated, text),
-            handed("critic", "", &request, &cold),
+            record.seat_prompt("builder", &seated, text, Ask::Quiet),
+            handed("builder", "critic, builder", &request, &whole, &quiet),
+            "the builder, asked the quiet room's question in a new session"
+        );
+        assert_eq!(
+            record.seat_prompt("critic", &seated, text, for_a_turn),
+            handed("critic", "", &request, &cold, ""),
             "the critic, which has spoken on the earlier text alone"
         );
         let swapped = named(&["builder", "critic"]);
         assert_eq!(
-            record.seat_prompt("builder", &swapped, text),
-            handed("builder", "builder, critic", &request, &whole),
+            record.seat_prompt("builder", &swapped, text, for_a_turn),
+            handed("builder", "builder, critic", &request, &whole, ""),
             "a critic that has spoken on this text"
         );
         let nothing_said = recorded(vec![]);
         assert_eq!(
-            nothing_said.seat_prompt("critic", &seated, text),
-            handed("critic", "", &no_request, &[]),
+            nothing_said.seat_prompt("critic", &seated, text, for_a_turn),
+            handed("critic", "", &no_request, &[], ""),
             "the first turn of a meeting"
+        );
+
+        // WHAT AN OPEN SESSION IS GIVEN (spec 232): what it was not given when its last turn on the
+        // text was asked for, a request among it told as one, and then what it is asked.
+        let next = filled("SEAT_NEXT", &[("hash", &here)]);
+        let given = |among: &str, rows: &[&str], asked: &str| {
+            let roster = match among {
+                "" => String::new(),
+                among => filled("SEAT_ROSTER", &[("seats", among)]),
+            };
+            let list = if rows.is_empty() {
+                String::new()
+            } else {
+                format!("{}{}\n\n", filled("SEAT_GIVEN", &[]), rows.concat())
+            };
+            [
+                roster,
+                list,
+                asked.to_string(),
+                filled("SEAT_FORMS", &forms),
+            ]
+            .concat()
+        };
+        let requested_since = filled("SEAT_REQUEST", &[("ruling", &requested.to_string())]);
+        let since = [
+            &*question(0, &answered),
+            &requested_since,
+            &question(2, &open),
+            &decision(&last),
+        ];
+        for (ask, asked) in [(for_a_turn, &next), (Ask::Quiet, &quiet)] {
+            assert_eq!(
+                record.asking("builder", &seated, text, ask, true),
+                given("", &since, asked),
+                "the builder's open session, asked {ask:?}"
+            );
+            assert_eq!(
+                record.asking("builder", &seated, text, ask, false),
+                record.seat_prompt("builder", &seated, text, ask),
+                "the builder with no open session, asked {ask:?}"
+            );
+        }
+        assert_eq!(
+            record.asking("critic", &seated, text, for_a_turn, true),
+            record.seat_prompt("critic", &seated, text, for_a_turn),
+            "a seat with no turn on the text is handed the record, whatever is open"
+        );
+        let spoken = recorded(
+            [
+                on(OTHER_TEXT, ("critic", 0), REMARK),
+                on(&here, ("builder", 0), NOTHING),
+                on(&here, ("critic", 0), "What is it?"),
+                on(&here, ("builder", 1), NOTHING),
+            ]
+            .concat(),
+        );
+        assert_eq!(
+            spoken.asking("critic", &seated, text, for_a_turn, true),
+            given(
+                "critic, builder",
+                &[
+                    &*row(OTHER_TEXT, "critic", REMARK),
+                    &nothing,
+                    &row(&here, "builder", NOTHING)
+                ],
+                &next
+            ),
+            "the critic after its cold read: who is seated and every turn but the one it just took"
+        );
+        assert_eq!(
+            spoken.asking("builder", &seated, text, for_a_turn, true),
+            given("", &[], &next),
+            "a seat given everything already"
         );
     }
 
@@ -1906,7 +2312,8 @@ mod tests {
         for (case, then, expected) in rows {
             let record = recorded([vec![decided("plain", json!({}))], then].concat());
             for seat in ["critic", "builder"] {
-                let prompt = record.seat_prompt(seat, &named(&["critic", "builder"]), "# X");
+                let seated = named(&["critic", "builder"]);
+                let prompt = record.seat_prompt(seat, &seated, "# X", Ask::Turn);
                 let ids = prompt.split("\"id\":\"").skip(1);
                 let ids: Vec<&str> = ids.map(|rest| rest.split('"').next().unwrap()).collect();
                 assert_eq!(ids, expected, "{case}: {seat}");
@@ -1916,8 +2323,8 @@ mod tests {
 
     /// A TURN STARTS HANDED ALL THAT WAS RECORDED BEFORE IT (spec 229): where something the seat is to
     /// be told lands after the record was read and before the turn's request, that request is left and
-    /// the seat asked again with it, and not at all once it owes no turn. What changes nothing the seat
-    /// is handed starts no second request.
+    /// the seat asked again with it, and not at all once it is no longer asked. What changes nothing the
+    /// seat is handed starts no second request.
     #[test]
     fn a_turn_starts_on_a_prompt_that_holds_all_that_was_recorded_before_its_request() {
         let text = "# X";
@@ -1991,11 +2398,17 @@ mod tests {
                 Ok(())
             };
             let first = read().unwrap();
+            let seated = named(&seats);
+            let asked_with = |record: &MeetingRecord| {
+                let asks = record.asks(&seated, &hash, &[]);
+                let ask = asks.iter().find(|(seat, _)| seat == "builder")?.1;
+                Some(record.asking("builder", &seated, text, ask, false))
+            };
             let (now, turn) = first
-                .start_turn("builder", &named(&seats), text, read, request)
+                .start_turn("builder", &hash, asked_with, read, request)
                 .unwrap();
-            let handed = started.map(|n| (n, now.seat_prompt("builder", &named(&seats), text)));
-            assert_eq!(turn, handed, "{case}");
+            let prompt = now.seat_prompt("builder", &seated, text, Ask::Turn);
+            assert_eq!(turn, started.map(|n| (n, prompt)), "{case}");
             assert_eq!(attempts, requested, "{case}");
         }
     }
