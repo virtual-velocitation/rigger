@@ -42,9 +42,11 @@ pub fn err(msg: impl Into<String>) -> Error {
 
 /// Parse `body` as YAML into `T`, naming the dotted path of a `deny_unknown_fields`
 /// violation as `<path>.<field>: unknown key` (spec 102 criterion 3) so every such
-/// violation, on any config struct, at any nesting depth, reads the same way. Every OTHER
-/// parse error (a type mismatch, a missing field, malformed YAML, ...) is not this shape
-/// and passes through with `serde_yaml`'s own message unchanged.
+/// violation, on any config struct, at any nesting depth, reads the same way. What the
+/// parser wrote after the field's name follows: the keys it accepts there, and the position
+/// where it gives one (spec 231). Every OTHER parse error (a type mismatch, a missing field,
+/// malformed YAML, ...) is not this shape and passes through with `serde_yaml`'s own message
+/// unchanged.
 ///
 /// THE DOTTED PATH IS TRACKED STRUCTURALLY (spec 102 Design, amended at
 /// rigger-run@3df56f8): it comes from [`serde_path_to_error`] wrapping the `serde_yaml`
@@ -112,11 +114,11 @@ where
         } else {
             format!("{raw_parent}: unknown field `{field}`")
         };
-        if inner_msg.starts_with(&expected_prefix) {
+        if let Some(accepted) = inner_msg.strip_prefix(&expected_prefix) {
             // The path REPORTED to the operator is a separate, escaped rendering of the
             // FULL path (including `field`, the final segment) - see the doc comment above.
             let escaped_path = render_path_segments(&segments, true);
-            format!("{escaped_path}: unknown key")
+            format!("{escaped_path}: unknown key{accepted}")
         } else {
             inner_msg
         }
@@ -2305,10 +2307,11 @@ mod tests {
     }
 
     /// THE EXTRACTORS KEY parses into the workflow's declared map: absent is the empty map, a
-    /// declaration is its name, extensions and run as written, and a field an extractor does not
-    /// take is refused at its dotted path.
+    /// declaration is its name, extensions and run as written, and a key the workflow or an
+    /// extractor does not take is refused at its dotted path.
     #[test]
     fn the_extractors_key_parses_into_the_declared_map_refusing_an_unknown_field() {
+        use crate::extractors_fixtures::ROOT_KEYS_LISTED;
         let lua = ExtractorDecl {
             extensions: vec!["lua".to_string(), "luau".to_string()],
             run: "lua facts.lua".to_string(),
@@ -2320,8 +2323,16 @@ mod tests {
                 Ok(BTreeMap::from([("lua_5-4".to_string(), lua)])),
             ),
             (
+                "nonsense: 1",
+                Err(format!("nonsense: unknown key{ROOT_KEYS_LISTED}")),
+            ),
+            (
                 "extractors: { zig: { extensions: [zig], run: zig-tags, args: [] } }",
-                Err("extractors.zig.args: unknown key".to_string()),
+                Err(
+                    "extractors.zig.args: unknown key, expected `extensions` or `run` at \
+                     line 1 column 56"
+                        .to_string(),
+                ),
             ),
         ] {
             let parsed = parse_yaml_naming_unknown_keys::<Workflow>(workflow);
@@ -2522,7 +2533,13 @@ mod tests {
             ("{ agent: worker }", Ok(RunAtMap::default())),
             (
                 "{ agent: worker, run_at: { worker: { effort: high } } }",
-                Err("stages.s.run_at: unknown key".to_string()),
+                Err(
+                    "stages.s.run_at: unknown key, expected one of `agent`, `agents`, `needs`, \
+                     `strategy`, `partition`, `gates`, `adversary`, `adjudicator`, `review`, \
+                     `autonomy`, `produces`, `coverage`, `on_pass`, `speculation_width`, \
+                     `max_retries` at line 2 column 23"
+                        .to_string(),
+                ),
             ),
         ] {
             let parsed =
