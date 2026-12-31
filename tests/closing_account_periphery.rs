@@ -2,7 +2,8 @@
 //! hands back with no closing account, then with one its review sends back, then with one it approves,
 //! over the stand-in session host, and is read for what the check-in and its reviewers are given and
 //! what a person then reads in `rigger status`; runs whose closing account was refused, was checked by
-//! nobody or never came, or whose one piece's account serves for one; one whose check-in never records any
+//! nobody or never came, or whose one piece's account serves for one; one whose check-in has one
+//! reviewer, or the default panel, that refuses its account; one whose check-in never records any
 //! until it is released and driven again; and one lanes race to close. `rigger emit` and a session's own
 //! `rigger_emit` tool are asked to record closing accounts no session may, and `rigger status` for a
 //! run from before accounts were recorded and for runs still at work.
@@ -247,6 +248,70 @@ fn a_check_in_lands_only_with_a_closing_account_its_reviewers_read_and_a_person_
     for listing in [&["peers"][..], &["prime"]] {
         let listed = run_rigger_ok(root, listing);
         assert!(!listed.contains("Work can be"), "{listing:?}");
+    }
+}
+
+/// GIVEN a check-in that changes nothing and whose closing account is refused by an item marked no
+/// correctness defect and about no file, WHEN the run is driven, THEN that refusal holds the check-in
+/// back in its first round and in a later one over the unchanged tree, and `rigger status` names who
+/// refused the account or, once it is approved, who checked it. A check-in that declares one reviewer
+/// is reviewed by that one alone, given in its first round every piece's change; one that declares
+/// none is reviewed by the default panel.
+#[test]
+fn a_refused_closing_account_holds_back_a_check_in_of_one_reviewer_or_of_the_default_panel() {
+    let own = "    review: { lenses: [lens], adjudicator: inspector }\n";
+    let marked = r#""path":"work.rs","correctness":true"#;
+    assert!(CHECKS_IN.contains(own), "premise: the check-in's panel");
+    assert!(reviewing(0).contains(marked), "premise: the reject's item");
+    let alone = CHECKS_IN.replace(own, "    review: { adjudicator: inspector }\n");
+    let default_panel = CHECKS_IN.replace(own, "").replacen(
+        "defaults:\n",
+        "defaults:\n  review: { lenses: [lens], adjudicator: inspector }\n",
+        1,
+    );
+    let criteria = ["work can be asked for", "work is answered"];
+    // (the panel, the workflow, whether a lens reviews, how many hand-backs are refused, whether the
+    // check-in lands, how `rigger status` heads the closing account)
+    let refused = "the run's closing account, refused by inspector:";
+    let checked = "the run's closing account, checked by inspector:";
+    let cases = [
+        ("one reviewer", &alone, false, 1, true, checked),
+        ("one reviewer", &alone, false, 2, false, refused),
+        ("the default panel", &default_panel, true, 2, false, refused),
+    ];
+    for (panel, workflow, lens, sent_back, lands, heading) in cases {
+        let case = format!("{panel}, {sent_back} refused");
+        let project = project(workflow, &criteria);
+        let root = project.path();
+        let scratch = tempfile::tempdir().unwrap();
+        let arms =
+            reviewing(sent_back).replace(marked, r#""path":"","correctness":false"#) + CLOSES;
+        let (out, err, ok, fake) = run_on_arms(root, &["run", "spec.md"], scratch.path(), &arms);
+        assert!(ok, "{case}: {out}\n{err}");
+        let bin = fake.path().join("bin");
+        let ran = [
+            "lens-0",
+            "inspector-0",
+            "lens-1",
+            "inspector-1",
+            "inspector-2",
+        ]
+        .map(|reviewer| bin.join(reviewer).exists());
+        assert_eq!(ran, [lens, true, lens, true, false], "{case}");
+        let events = read_run_events(root);
+        let landed = (events.iter())
+            .filter(|e| e.type_ == TYPE_UNIT_INTEGRATED)
+            .any(|e| e.decode::<Value>().unwrap()["id"] == "checkin");
+        assert_eq!(landed, lands, "{case}");
+        assert_eq!(told_of_the_run(root)[0], heading, "{case}");
+
+        let first = recorded_task(&bin.join("inspector-0"));
+        for (n, serves) in (1..).zip(criteria) {
+            let spawn = format!("{}/implementer#0", unit_slug(n, serves));
+            let written = spawn.replace(|c: char| !matches!(c, 'a'..='z' | '0'..='9'), "_");
+            let change = format!("{written}.rs");
+            assert!(first.contains(&change), "{case}: {change} in {first}");
+        }
     }
 }
 
