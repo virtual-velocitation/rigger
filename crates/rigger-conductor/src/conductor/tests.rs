@@ -24177,24 +24177,17 @@ fn a_piece_whose_resumed_approve_failed_goes_on_with_an_answer() {
     assert_eq!(first, Some(spawn_id("s", ROLE_IMPLEMENTER, 2)));
 }
 
-/// AN ANSWER THAT COMES WHILE THE RUN MAKES ITS LAST CHECKS SETS ITS PIECE GOING (spec 202): with
-/// nothing left but a waiting piece the run runs the checks kept for its end, and is still going
-/// as it does, so an answer recorded meanwhile gives the piece its attempt, with no second act.
+/// AN ANSWER THAT COMES WHILE THE RUN MAKES ITS LAST CHECKS SETS ITS PIECE GOING (spec 202): with its
+/// piece ended unmerged the run runs the checks kept for its end, and is still going as it does, so
+/// a piece claimed and answered meanwhile is given its attempt, with no second act.
 #[test]
 fn an_answer_recorded_as_a_runs_last_checks_run_sets_its_piece_going() {
     use crate::test_support::{answering, QUESTION_ID};
-    let mut cfg = per_unit_panel_cfg(None);
-    let whole = config::Gate {
-        kind: "deferred".into(),
-        ..gate_def("true")
-    };
-    cfg.workflow.gates.insert("whole".into(), whole);
+    let mut cfg = deferring_cfg();
     let stage = cfg.workflow.stages.get_mut("implement").unwrap();
-    stage.gates.push("whole".into());
-    let builder = spawn_id("implement", ROLE_IMPLEMENTER, 0);
+    stage.on_pass = "none".into();
     let driver = Stub {
         output: "reviewed the diff".into(),
-        emits_by_spawn_id: HashMap::from([claims_its_piece(&builder, false)]),
         output_by_agent: HashMap::from([("adj".into(), r#"{"verdict":"approve"}"#.into())]),
         ..Stub::new()
     };
@@ -24204,7 +24197,8 @@ fn an_answer_recorded_as_a_runs_last_checks_run_sets_its_piece_going() {
         contextgraph::TYPE_DECISION_MADE,
         serde_json::to_vec(&answer).unwrap(),
     );
-    let runner = RecordsWhileRunning::new(&store, "whole", vec![answer], GateEnds::Pass);
+    let meanwhile = [orchestrators_claim_on("implement"), vec![answer]].concat();
+    let runner = RecordsWhileRunning::new(&store, "deferred", meanwhile, GateEnds::Pass);
     let deps = Deps {
         gates: &runner,
         ..stub_deps(&store, &driver, Vec::new())
@@ -24212,12 +24206,12 @@ fn an_answer_recorded_as_a_runs_last_checks_run_sets_its_piece_going() {
     let rs = run_isolated(&cfg, &deps).unwrap();
     assert_eq!(
         driver.spawn_ids(),
-        [vec![builder], whole_attempt(1)].concat()
+        [whole_attempt(0), whole_attempt(1)].concat()
     );
     let piece = &rs.units["implement"];
     assert_eq!(
         (piece.status, piece.attempts),
-        (ledger::Status::Integrated, 0)
+        (ledger::Status::Reviewed, 0)
     );
 }
 
@@ -50413,147 +50407,236 @@ fn a_manual_review_paused_unit_defers_the_whole_tree_gate() {
     );
 }
 
+/// [`per_unit_panel_cfg`] with one attempt a piece, its stage `implement` deferring the gate
+/// `deferred` to the run's end.
+fn deferring_cfg() -> Config {
+    let mut cfg = per_unit_panel_cfg(Some(1));
+    let whole = config::Gate {
+        kind: "deferred".into(),
+        ..gate_def("true")
+    };
+    cfg.workflow.gates.insert("deferred".into(), whole);
+    let stage = cfg.workflow.stages.get_mut("implement").unwrap();
+    stage.gates.push("deferred".into());
+    cfg
+}
+
+/// How many times the gate `deferred` ran under `runner`, and how many verdicts of it `store` holds.
+fn deferred_runs(runner: &RecordingRunner, store: &Store) -> (usize, usize) {
+    let verdicts = count_carrying(
+        &run_log(store),
+        contextgraph::TYPE_GATE_VERDICT,
+        "\"gate\":\"deferred\"",
+    );
+    (runs_of(runner, "deferred"), verdicts)
+}
+
+/// AN END-OF-RUN GATE RUNS ONLY ONCE EVERY PIECE IS SETTLED (spec 312): landed, ended unmerged since
+/// its stage never merges, or never started behind such a piece. A piece out of attempts is not
+/// settled, nor is one that waits behind it, so the gate runs beside neither and no verdict of it is
+/// recorded. Started again, the run goes by the same rule and runs a gate it has run no second time.
 #[test]
-fn an_escalated_dep_still_runs_the_whole_tree_deferred_gate() {
-    // SECONDARY BLOCKER (finding adv-converged-escalated-dep-suppresses-deferred,
-    // F59): an escalated unit is terminal-forever-yet-never-integrated, and
-    // `ready_stages` gates its dependents on INTEGRATED deps - so a dependent behind
-    // an escalated dep NEVER becomes ready, never runs, and never enters `terminal`.
-    // The old `stages.all(terminal.contains)` clause then stayed false FOREVER and
-    // permanently SUPPRESSED the whole-tree deferred gate (e.g. a security scan) on
-    // every run and resume - a regression from the pre-diff behavior where the
-    // deferred gate ran unconditionally at run end. When a unit escalates-forever the
-    // tree is as-assembled as it will ever be, so the deferred gate MUST still run
-    // against it, once, rather than be suppressed.
-    let mut cfg = Config::default();
-    cfg.agents.insert("worker".into(), agent("worker"));
-    cfg.agents.insert("lens".into(), agent("lens"));
-    cfg.agents.insert("adversary".into(), agent("adversary"));
-    cfg.agents.insert("adj".into(), agent("adj"));
-    cfg.workflow.gates.insert("inline".into(), gate_def("true"));
-    cfg.workflow.gates.insert(
-        "deferred".into(),
-        config::Gate {
-            run: "true".into(),
-            kind: "deferred".into(),
-            inputs: Vec::new(),
-            requires: Vec::new(),
-            post_merge: true,
-        },
-    );
-    cfg.workflow.defaults.review = config::ReviewPanel {
-        lenses: vec!["lens".into()],
-        adversary: "adversary".into(),
-        adjudicator: "adj".into(),
-        steps: None,
-        tiers: None,
-        later_rounds: Default::default(),
-    };
-    // `s` passes its inline gate but the adjudicator ALWAYS rejects, so it remediates
-    // to the bound and ESCALATES. It also references the deferred whole-tree gate.
-    cfg.workflow.stages.insert(
-        "s".into(),
-        Stage {
-            name: "s".into(),
-            agent: "worker".into(),
-            gates: vec!["inline".into(), "deferred".into()],
-            on_pass: "merge".into(),
-            ..Default::default()
-        },
-    );
-    // `d` depends on `s`. Because `s` escalates (never integrates), `d` is
-    // UNREACHABLE - it never becomes ready and never enters `terminal`.
-    cfg.workflow.stages.insert(
-        "d".into(),
-        Stage {
-            name: "d".into(),
-            agent: "worker".into(),
-            needs: vec!["s".into()],
-            gates: vec!["inline".into()],
-            ..Default::default()
-        },
-    );
+fn an_end_of_run_gate_runs_only_once_every_piece_is_settled() {
+    use ledger::Status::{Escalated, Integrated, Reviewed};
+    // (the case, each piece with its `on_pass` and what it needs, the pieces rejected, the pieces
+    // started and how each ended, how many times the gate ran)
+    type Names = &'static [&'static str];
+    type Piece = (&'static str, &'static str, Names);
+    type Ended = &'static [(&'static str, ledger::Status)];
+    type Row = (&'static str, &'static [Piece], Names, Ended, usize);
+    let rows: [Row; 7] = [
+        (
+            "every piece landed",
+            &[("a", "merge", &[]), ("b", "merge", &["a"])],
+            &[],
+            &[("a", Integrated), ("b", Integrated)],
+            1,
+        ),
+        (
+            "a stage never merges",
+            &[("a", "none", &[]), ("b", "merge", &[])],
+            &[],
+            &[("a", Reviewed), ("b", Integrated)],
+            1,
+        ),
+        (
+            "a piece waits behind one that ended unmerged",
+            &[("a", "none", &[]), ("b", "merge", &["a"])],
+            &[],
+            &[("a", Reviewed)],
+            1,
+        ),
+        (
+            "a piece waits behind one that landed and one that ended unmerged",
+            &[
+                ("a", "none", &[]),
+                ("b", "merge", &[]),
+                ("c", "merge", &["a", "b"]),
+            ],
+            &[],
+            &[("a", Reviewed), ("b", Integrated)],
+            1,
+        ),
+        (
+            "a piece is out of attempts",
+            &[("a", "merge", &[]), ("b", "merge", &[])],
+            &["a"],
+            &[("a", Escalated), ("b", Integrated)],
+            0,
+        ),
+        (
+            "a piece waits behind one out of attempts",
+            &[("a", "merge", &[]), ("b", "merge", &["a"])],
+            &["a"],
+            &[("a", Escalated)],
+            0,
+        ),
+        (
+            "a piece waits behind one out of attempts and one that ended unmerged",
+            &[
+                ("a", "merge", &[]),
+                ("b", "none", &[]),
+                ("c", "merge", &["a", "b"]),
+            ],
+            &["a"],
+            &[("a", Escalated), ("b", Reviewed)],
+            0,
+        ),
+    ];
+    for (case, pieces, rejects, left, ran) in rows {
+        let mut cfg = deferring_cfg();
+        let of = cfg.workflow.stages.remove("implement").unwrap();
+        cfg.workflow.stages = stage_map(pieces.iter().map(|(name, on_pass, needs)| Stage {
+            name: name.to_string(),
+            on_pass: on_pass.to_string(),
+            needs: needs.iter().map(|need| need.to_string()).collect(),
+            ..of.clone()
+        }));
+        let driver = Stub {
+            output: "reviewed the diff".into(),
+            output_by_agent: HashMap::from([("adj".into(), r#"{"verdict":"approve"}"#.into())]),
+            output_by_spawn_id: (rejects.iter())
+                .map(|unit| (spawn_id(unit, ROLE_ADJUDICATOR, 0), REJECT_FEATURE.into()))
+                .collect(),
+            ..Stub::new()
+        };
+        let store = Store::open(":memory:").unwrap();
+        let runner = RecordingRunner::new(&[]);
+        let deps = Deps {
+            gates: &runner,
+            ..stub_deps(&store, &driver, Vec::new())
+        };
+        for start in ["the first start", "the next start"] {
+            let rs = run_isolated(&cfg, &deps).unwrap();
+            let ended: Vec<(&str, ledger::Status)> = (rs.units.values())
+                .map(|unit| (unit.id.as_str(), unit.status))
+                .collect();
+            assert_eq!(ended, left, "{case}, {start}");
+            assert_eq!(
+                deferred_runs(&runner, &store),
+                (ran, ran),
+                "{case}, {start}: the gate's runs and its verdicts"
+            );
+        }
+    }
+}
 
-    let st = Store::open(":memory:").unwrap();
+/// NO END-OF-RUN GATE RUNS WHILE A PIECE WAITS FOR AN ANSWER (spec 312): handed back for a question,
+/// at the start that handed it back and at one that finds it so, the gate does not run and no
+/// verdict of it is recorded. Answered, the piece lands, and the gate then runs once, over the tree
+/// that holds it.
+#[test]
+fn an_end_of_run_gate_waits_for_a_piece_handed_back_for_a_question() {
+    use crate::test_support::{answering, append_decisions, QUESTION_ID};
+    let cfg = deferring_cfg();
+    let builder = spawn_id("implement", ROLE_IMPLEMENTER, 0);
+    let driver = Stub {
+        output: "reviewed the diff".into(),
+        emits_by_spawn_id: HashMap::from([claims_its_piece(&builder, false)]),
+        output_by_agent: HashMap::from([("adj".into(), r#"{"verdict":"approve"}"#.into())]),
+        ..Stub::new()
+    };
+    let store = Store::open(":memory:").unwrap();
     let runner = RecordingRunner::new(&[]);
-    // Every review agent returns a reject verdict; only the adjudicator's gates the
-    // unit, so `s` retries to the bound and escalates.
-    let driver = Stub::answering(r#"{"verdict":"reject","issues":[]}"#);
     let deps = Deps {
-        store: &st,
-        driver: &driver,
         gates: &runner,
-        run_branch: None,
-        repo: String::new(),
-        grounder: None,
-        graph: None,
-        criteria: Vec::new(),
-        log: &|_| {},
-        check_emit: &crate::contextgraph::check_emit,
-        spawn_host: test_spawn_host(),
-        code_store: None,
-        context: None,
+        ..stub_deps(&store, &driver, Vec::new())
     };
-    let rs = run_isolated(&cfg, &deps).unwrap();
-
-    assert_eq!(
-        rs.units["s"].status,
-        ledger::Status::Escalated,
-        "the always-rejected unit must escalate, not integrate"
-    );
-    assert!(
-        !rs.units.contains_key("d"),
-        "the dependent behind the escalated unit is unreachable: it never starts"
-    );
-    assert_eq!(
-        runner
-            .calls()
-            .iter()
-            .filter(|c| c.as_str() == "deferred")
-            .count(),
-        1,
-        "the whole-tree deferred gate must STILL run once against the as-assembled \
-         tree when a unit escalates-forever - not be suppressed permanently"
-    );
-    let deferred_verdicts = |events: &[Event]| {
-        events
-            .iter()
-            .filter(|e| {
-                e.type_ == contextgraph::TYPE_GATE_VERDICT
-                    && String::from_utf8_lossy(&e.data).contains("\"gate\":\"deferred\"")
-            })
-            .count()
+    let drive = || run_isolated(&cfg, &deps).unwrap().units["implement"].status;
+    for start in ["handed back", "found handed back"] {
+        assert_eq!(drive(), ledger::Status::Escalated, "{start}");
+        assert_eq!(deferred_runs(&runner, &store), (0, 0), "{start}");
+    }
+    append_decisions(&store, STREAM, [answering("a-1", QUESTION_ID, "wait")]);
+    for start in ["answered", "landed"] {
+        assert_eq!(drive(), ledger::Status::Integrated, "{start}");
+        assert_eq!(deferred_runs(&runner, &store), (1, 1), "{start}");
+    }
+    let of_the_end = |event: &Event| {
+        event.type_ == ledger::TYPE_UNIT_INTEGRATED
+            || event.meta.get(META_REPLAY_KEY) == Some(&deferred_gate_verdict_key("deferred"))
     };
+    let order: Vec<String> = (run_log(&store).into_iter())
+        .filter(of_the_end)
+        .map(|event| event.type_)
+        .collect();
     assert_eq!(
-        deferred_verdicts(&st.read_stream(STREAM, 0, Direction::Forward).unwrap()),
-        1,
-        "the deferred verdict is recorded once, against the as-assembled escalated tree"
+        order,
+        [
+            ledger::TYPE_UNIT_INTEGRATED,
+            contextgraph::TYPE_GATE_VERDICT
+        ]
     );
+}
 
-    // RESUME: `s` is folded terminal (Escalated) and skipped, `d` stays unreachable,
-    // and nothing is transiently pending - so the tree is still final. The recorded
-    // deferred verdict REPLAYS: the command never re-runs and no duplicate verdict is
-    // appended (spec 04, criterion 4 - replay is idempotent).
-    let rs2 = run_isolated(&cfg, &deps).unwrap();
-    assert_eq!(
-        rs2.units["s"].status,
-        ledger::Status::Escalated,
-        "the escalated unit stays terminal across resume"
-    );
-    assert_eq!(
-        runner
-            .calls()
-            .iter()
-            .filter(|c| c.as_str() == "deferred")
-            .count(),
-        1,
-        "a re-step replays the recorded deferred verdict, never re-running its command"
-    );
-    assert_eq!(
-        deferred_verdicts(&st.read_stream(STREAM, 0, Direction::Forward).unwrap()),
-        1,
-        "no duplicate deferred GateVerdict across the escalated run and its replay"
-    );
+/// A PIECE PARKED OR PAUSED IN THIS START STOPS THE GATE, WHATEVER THE LOG SAYS OF IT (spec 312): its
+/// piece ended unmerged and its end-of-run gate cut off before any verdict, the run is started
+/// again. The gate runs then, unless that start leaves the piece parked or paused for a person.
+#[test]
+fn an_end_of_run_gate_does_not_run_at_a_start_that_leaves_a_piece_parked_or_paused() {
+    let builder = || spawn_id("implement", ROLE_IMPLEMENTER, 0);
+    // (the case, the turns the next start parks, the autonomy it goes by, the gate's verdicts)
+    let rows = [
+        ("neither", vec![], "", 1),
+        ("parked", vec![builder()], "", 0),
+        ("paused", vec![], "manual", 0),
+    ];
+    for (case, parks, autonomy, verdicts) in rows {
+        let mut cfg = deferring_cfg();
+        let stage = cfg.workflow.stages.get_mut("implement").unwrap();
+        stage.on_pass = "none".into();
+        let store = Store::open(":memory:").unwrap();
+        let start = |cfg: &Config, parks: Vec<String>, runner: &RecordingRunner| {
+            let driver = Stub {
+                output: "reviewed the diff".into(),
+                output_by_agent: HashMap::from([("adj".into(), r#"{"verdict":"approve"}"#.into())]),
+                park_spawn_ids: parks.into_iter().collect(),
+                ..Stub::new()
+            };
+            let deps = Deps {
+                gates: runner,
+                ..stub_deps(&store, &driver, Vec::new())
+            };
+            run_isolated(cfg, &deps).map(|_| ()).map_err(|e| e.0)
+        };
+        // Its own check is the first gate the piece runs, and the gate cut off is the next.
+        let cut_off = RecordingRunner::faulting_at(&[], 1);
+        let halted = start(&cfg, vec![], &cut_off);
+        assert_eq!(halted, Err(probe_fault().to_string()), "{case}");
+        assert_eq!(cut_off.calls(), ["ok", "deferred"], "{case}");
+        assert!(
+            crate::run::accounts::is_settled(&run_log(&store)),
+            "{case}: the log says its piece is settled"
+        );
+        cfg.workflow.defaults.autonomy = autonomy.into();
+        let runner = RecordingRunner::new(&[]);
+        assert_eq!(start(&cfg, parks, &runner), Ok(()), "{case}");
+        assert_eq!(
+            deferred_runs(&runner, &store),
+            (verdicts, verdicts),
+            "{case}"
+        );
+    }
 }
 
 #[test]

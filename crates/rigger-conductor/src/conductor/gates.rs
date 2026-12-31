@@ -760,11 +760,10 @@ impl RunCtx<'_> {
     ///
     /// Phase-boundary semantics: a deferred gate is held out of every unit's inline
     /// lifecycle (`run_gates` skips it via `Kind::runs_inline`) and run exactly once
-    /// here, after the wave loop has converged - i.e. after every unit has integrated
-    /// on its inline Core/Elevated gates. This trades per-unit cost for a single
-    /// end-of-run check: an expensive, whole-run gate (a full integration test, a
-    /// cross-cutting lint) pays once, not once per unit, and it sees the FULLY
-    /// integrated tree rather than one unit's partial state.
+    /// here, once every piece of the run is settled (`settled`). This trades per-unit cost for
+    /// a single end-of-run check: an expensive, whole-run gate (a full integration test, a
+    /// cross-cutting lint) pays once, not once per unit, and it sees the tree every piece
+    /// has settled on rather than one unit's partial state.
     ///
     /// We run each deferred gate of the (possibly planner-extended) workflow
     /// ([`deferred_gates`](Self::deferred_gates)) once via the gate runner in the run's checkout (`deps.repo`). Each run emits a
@@ -774,15 +773,14 @@ impl RunCtx<'_> {
     /// naming the gate and its evidence, which the ledger folds so the run is reported
     /// not-fully-done - a deferred failure never silently passes as success.
     ///
-    /// `converged` gates the FIRST (recording) run of each deferred gate on the run
-    /// having genuinely converged - every unit settled to a non-parked terminal state.
-    /// Under a parking driver an early step empties the wave loop with units still parked
-    /// (the tree only partially assembled), and recording the verdict there would lock
-    /// in a base/partial-tree result every later step replays (finding
-    /// adv-deferred-replay-locks-partial-tree). A non-converged step therefore records
-    /// nothing; the step that drains the last park runs the gate once against the fully
-    /// integrated tree. A verdict ALREADY recorded is replayed regardless of
-    /// `converged`, so re-stepping a completed run stays idempotent.
+    /// `settled` says whether every piece is settled
+    /// ([`is_settled`](crate::run::accounts::is_settled)) and none parked or paused in this
+    /// drive (spec 312). While one is not - escalated, handed back for a question, parked, paused
+    /// or still to go on - no deferred gate runs and no verdict of one is recorded: one recorded
+    /// over that partial tree is a result every later step replays (finding
+    /// adv-deferred-replay-locks-partial-tree). The step that settles the last piece runs each
+    /// gate once. A verdict ALREADY recorded is replayed regardless of `settled`, so
+    /// re-stepping a completed run stays idempotent.
     ///
     /// A deferred gate whose guard probe fails returns the [`probe_fault_halt`] `Err` with
     /// its marker stripped (spec 121 criterion 19), recording no verdict for that gate and
@@ -790,18 +788,18 @@ impl RunCtx<'_> {
     pub(super) fn run_deferred_gates(
         &self,
         stages: &BTreeMap<String, Stage>,
-        converged: bool,
+        settled: bool,
     ) -> Result<(), Error> {
-        // The passes this battery acts on or records, settled once it completes on a converged
-        // tree (signed verdicts).
+        // The passes this battery acts on or records, made history once it completes on the tree
+        // every piece settled on (signed verdicts).
         let mut acted: Vec<(String, u64)> = Vec::new();
         for gid in &self.deferred_gates(stages) {
             // The gate's verdict: REPLAYED from the log when already recorded (spec 04,
             // criterion 4 - a deferred gate runs once per run, then every later re-step
             // replays its outcome with no re-run of the typically expensive whole-tree
             // command and no duplicate GateVerdict), otherwise run fresh - but ONLY once
-            // the run has genuinely converged, so the command measures the fully
-            // integrated tree rather than a parked frontier's partial/base tree. A recorded
+            // every piece is settled, so the command measures the whole tree rather than one
+            // a piece is still to change. A recorded
             // pass this driver cannot vouch for (signed verdicts) runs again like an unrecorded
             // gate, under the next re-verify key, its evidence saying why.
             let (key, why_rerun) = match self.recorded_verdict(&deferred_gate_verdict_key(gid), "")
@@ -817,11 +815,9 @@ impl RunCtx<'_> {
                 Some(Recorded::Rerun { key, why }) => (key, why),
                 None => (deferred_gate_verdict_key(gid), String::new()),
             };
-            // Not yet recorded. On a non-converged step (a parked driver
-            // frontier, or a unit's dependents left unscheduled behind a
-            // parked/escalated dep) the tree is not fully assembled, so DEFER:
-            // record nothing and let the step that drains the last park run it.
-            if !converged {
+            // Not yet recorded, and a piece is not settled: record nothing and let the
+            // step that settles the last piece run it.
+            if !settled {
                 continue;
             }
             let gc = self
@@ -962,8 +958,9 @@ impl RunCtx<'_> {
                 self.surface_deferred_failure(gid, &res.evidence)?;
             }
         }
-        // A converged battery completed, so the run's end is next: its passes are history.
-        if converged {
+        // A battery over the settled tree completed, so the run's end is next: its passes are
+        // history.
+        if settled {
             self.settle_battery("deferred", &acted)?;
         }
         Ok(())
