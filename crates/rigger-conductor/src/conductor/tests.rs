@@ -14248,7 +14248,12 @@ fn route_review_tier_with_no_policy_is_the_full_panel_unchanged() {
     // Without a `tiers` policy every unit routes to the full panel and `policy` is
     // false, so nothing is logged - the shipped default is byte-for-byte unchanged.
     let full = full_panel_with_tiers(None);
-    let routing = route_review_tier(&full, &strs(&["a.rs", "b.rs", "c.rs", "d.rs"]), true);
+    let routing = route_review_tier(
+        &full,
+        &strs(&["a.rs", "b.rs", "c.rs", "d.rs"]),
+        |_| true,
+        true,
+    );
     assert_eq!(routing.tier, TIER_FULL);
     assert!(!routing.policy, "no policy configured");
     assert_eq!(routing.panel.lenses, ["lensA", "lensB"]);
@@ -14264,7 +14269,7 @@ fn route_review_tier_routes_a_low_risk_unit_to_the_light_panel() {
         ..Default::default()
     };
     let full = full_panel_with_tiers(depth_tiers(light, 3, &["src/conductor.rs"]));
-    let routing = route_review_tier(&full, &strs(&["leaf.rs"]), false);
+    let routing = route_review_tier(&full, &strs(&["leaf.rs"]), |_| true, false);
     assert_eq!(routing.tier, TIER_LIGHT);
     assert!(routing.policy);
     assert_eq!(routing.panel.lenses, ["lensA"], "the light roster runs");
@@ -14286,7 +14291,7 @@ fn route_review_tier_forces_full_on_a_high_risk_path_hit() {
     };
     let full = full_panel_with_tiers(depth_tiers(light, 3, &["src/conductor.rs"]));
     // One small blast-radius file, but it matches a high-risk path => full panel.
-    let routing = route_review_tier(&full, &strs(&["src/conductor.rs"]), false);
+    let routing = route_review_tier(&full, &strs(&["src/conductor.rs"]), |_| true, false);
     assert_eq!(routing.tier, TIER_FULL);
     assert_eq!(
         routing.panel.adversary, "adversary",
@@ -14304,10 +14309,15 @@ fn route_review_tier_forces_full_over_the_size_threshold() {
     };
     let full = full_panel_with_tiers(depth_tiers(light, 3, &[]));
     // Exactly at the threshold stays LOW risk (threshold is the inclusive max)...
-    let at = route_review_tier(&full, &strs(&["a.rs", "b.rs", "c.rs"]), false);
+    let at = route_review_tier(&full, &strs(&["a.rs", "b.rs", "c.rs"]), |_| true, false);
     assert_eq!(at.tier, TIER_LIGHT, "count == threshold is still low-risk");
     // ...one over the threshold forces the full panel.
-    let over = route_review_tier(&full, &strs(&["a.rs", "b.rs", "c.rs", "d.rs"]), false);
+    let over = route_review_tier(
+        &full,
+        &strs(&["a.rs", "b.rs", "c.rs", "d.rs"]),
+        |_| true,
+        false,
+    );
     assert_eq!(over.tier, TIER_FULL, "count > threshold is high-risk");
 }
 
@@ -14321,7 +14331,7 @@ fn route_review_tier_forces_full_when_the_gates_flapped() {
         ..Default::default()
     };
     let full = full_panel_with_tiers(depth_tiers(light, 3, &["src/conductor.rs"]));
-    let routing = route_review_tier(&full, &strs(&["leaf.rs"]), true);
+    let routing = route_review_tier(&full, &strs(&["leaf.rs"]), |_| true, true);
     assert_eq!(routing.tier, TIER_FULL);
     assert!(routing.flapped);
     assert_eq!(routing.panel.adversary, "adversary");
@@ -14343,7 +14353,7 @@ fn route_review_tier_fails_safe_to_full_on_an_empty_blast_radius() {
     let full = full_panel_with_tiers(depth_tiers(light, 0, &["src/conductor.rs"]));
     // Empty radius, gates did NOT flap (attempt 0): the ONLY thing forcing full here is
     // the empty-radius fail-safe, so this pins that arm specifically.
-    let routing = route_review_tier(&full, &strs(&[]), false);
+    let routing = route_review_tier(&full, &strs(&[]), |_| true, false);
     assert_eq!(
         routing.tier, TIER_FULL,
         "an empty blast radius must fail SAFE to the full panel, never light"
@@ -15295,7 +15305,8 @@ fn speculation_low_risk_later_lane_winner_routes_light_not_falsely_flapped() {
     let repo = temp_git_project_with_commit();
     let repo_path = repo.path().to_str().unwrap().to_string();
     // A small, non-high-risk grounded radius so the unit is LOW risk by size AND path:
-    // one file, under threshold 3, not under the high_risk_paths prefix.
+    // one file the run branch holds, under threshold 3, not under the high_risk_paths prefix.
+    commit_on_the_run_branch(&repo_path, &[("leaf.rs", "fn widget() {}\n")]);
     let gdir = tempfile::tempdir().unwrap();
     std::fs::write(gdir.path().join("leaf.rs"), "fn widget() {}\n").unwrap();
     let grep = crate::grounder::Grep {
@@ -24749,9 +24760,7 @@ fn claim_s(store: &dyn EventStore) -> String {
 /// `files`, each a path and its content, committed on the run branch `repo` has checked out, as
 /// another piece's landing commits them.
 fn commit_on_the_run_branch(repo: &str, files: &[(&str, &str)]) {
-    for (path, content) in files {
-        std::fs::write(Path::new(repo).join(path), content).unwrap();
-    }
+    crate::host_fixtures::write_files(Path::new(repo), files);
     run_git(repo, &["add", "-A"]);
     run_git(repo, &["commit", "-q", "-m", "another piece lands"]);
 }
@@ -40961,6 +40970,196 @@ fn grounded_blast_radius_with_a_graph_grounds_only_on_the_code_a_criterion_names
     );
 }
 
+/// A run's first criterion, which names two files of its own.
+const NAMING_CRITERION: &str = "the widget reads `src/held.rs` and `src/unwritten.rs`";
+
+/// A unit serving [`NAMING_CRITERION`] whose planner added `added` after its words, as a
+/// harvested proposal carries it.
+fn serving_with(added: &str) -> Stage {
+    Stage {
+        name: "u".into(),
+        coverage: planning::part_coverage(NAMING_CRITERION, &format!("{NAMING_CRITERION} {added}")),
+        ..Default::default()
+    }
+}
+
+/// A repository whose run branch holds `src/held.rs` and the folder `docs/guide`, and whose
+/// checkout holds `src/untracked.rs` in no commit; and its path.
+fn repo_holding_a_file_and_a_folder() -> (tempfile::TempDir, String) {
+    let repo = temp_git_project_with_commit();
+    let path = repo.path().to_str().unwrap().to_string();
+    commit_on_the_run_branch(&path, &[("src/held.rs", "\n"), ("docs/guide/a.md", "\n")]);
+    crate::host_fixtures::write_files(repo.path(), &[("src/untracked.rs", "\n")]);
+    (repo, path)
+}
+
+/// Each file the planner names in backticks after the criterion's own words is in the unit's safe
+/// radius, held by the tree or not, and nothing else it writes there is: not a folder, an absolute
+/// path, a path holding `..`, a glob, a command, a symbol or a path out of backticks. The rows
+/// hold with no grounder, with one that grounds nothing, over the context graph and behind a
+/// grounder's own radius, whose seed and precise view stay as they were.
+#[test]
+fn a_file_the_planner_names_after_the_criterion_is_among_the_units_files_held_or_not() {
+    let (_repo, repo) = repo_holding_a_file_and_a_folder();
+    // (what the planner added, the files it names)
+    let rows: &[(&str, &[&str])] = &[
+        ("", &[]),
+        ("OWNS `src/new.rs`.", &["src/new.rs"]),
+        (
+            "OWNS `src/new.rs`, `src/held.rs` and `src/new.rs`.",
+            &["src/new.rs", "src/held.rs"],
+        ),
+        ("Its files are `scripts/run`.", &["scripts/run"]),
+        (
+            "OWNS `.gitignore` and `Cargo.toml`.",
+            &[".gitignore", "Cargo.toml"],
+        ),
+        (
+            "OWNS `./src/a.rs`, `src/b.rs:12` and `src/c.rs::Widget::draw`.",
+            &["src/a.rs", "src/b.rs", "src/c.rs"],
+        ),
+        ("OWNS `src/`, `docs/guide` and `new/folder/`.", &[]),
+        ("OWNS `/src/new.rs` and `/etc/new.rs`.", &[]),
+        ("OWNS `../new.rs`, `src/../new.rs` and `..`.", &[]),
+        (
+            "OWNS `src/*.rs`, `crates/<name>/a.rs` and `src/{a,b}.rs`.",
+            &[],
+        ),
+        (
+            "Run `cargo test src/new.rs` for `Widget::draw` and `store.open`.",
+            &[],
+        ),
+        ("OWNS src/new.rs.", &[]),
+    ];
+    let cfg = Config::default();
+    let store = Store::open(":memory:").unwrap();
+    let driver = Stub::new();
+    let nop = crate::grounder::Nop;
+    let graph = SpyGraph::default();
+    for (added, files) in rows {
+        let st = serving_with(added);
+        let grounded = stub_radii(&[(st.coverage.as_str(), &["src/held.rs"])]);
+        type Grounding<'a> = (Option<&'a dyn Grounder>, Option<&'a dyn OpenGraph>);
+        // (the grounder and the context graph, the files the grounder finds by itself)
+        let groundings: [(&str, Grounding, &[&str]); 4] = [
+            ("no grounder", (None, None), &[]),
+            ("nop", (Some(&nop), None), &[]),
+            ("nop with a graph", (Some(&nop), Some(&graph)), &[]),
+            ("a grounded file", (Some(&grounded), None), &["src/held.rs"]),
+        ];
+        for (which, (grounder, context), base) in groundings {
+            let deps = Deps {
+                repo: repo.clone(),
+                grounder,
+                context,
+                ..stub_deps(&store, &driver, vec![NAMING_CRITERION.to_string()])
+            };
+            let got = RunCtx::for_test(&cfg, &deps).grounded_blast_radius_stamped(&st, None);
+            let mut expected = grounder
+                .map(|g| g.blast_radius_stamped(&st.coverage))
+                .unwrap_or_default();
+            assert_eq!(expected.radius.safe, strs(base), "precondition: {which}");
+            let named = files.iter().filter(|f| !base.contains(f));
+            expected.radius.safe.extend(named.map(|f| f.to_string()));
+            assert_eq!(got, expected, "{which}: {added:?}");
+        }
+    }
+}
+
+/// Only what follows the criterion's own words names a file: a unit whose text opens with no
+/// criterion of the run, or a run with none, adds none.
+#[test]
+fn a_unit_whose_text_opens_with_no_criterion_names_no_file() {
+    let cfg = Config::default();
+    let store = Store::open(":memory:").unwrap();
+    let driver = Stub::new();
+    let serving = serving_with("OWNS `src/new.rs`.");
+    let reworded = Stage {
+        coverage: "the widget is read. OWNS `src/new.rs`.".into(),
+        ..serving.clone()
+    };
+    let criteria = vec![NAMING_CRITERION.to_string()];
+    for (st, criteria, files) in [
+        (&serving, criteria.clone(), vec!["src/new.rs".to_string()]),
+        (&reworded, criteria, Vec::new()),
+        (&serving, Vec::new(), Vec::new()),
+    ] {
+        let deps = stub_deps(&store, &driver, criteria);
+        let safe = RunCtx::for_test(&cfg, &deps).grounded_blast_radius(st).safe;
+        assert_eq!(safe, files, "{:?}", st.coverage);
+    }
+}
+
+/// The tier of a unit by the files it names: each counts toward the size threshold (2 here) and is
+/// matched against the high-risk paths (`src/core/`) whether or not the run branch holds it, and
+/// a unit none of whose files that branch's tree holds is reviewed in full, as one with no file is.
+#[test]
+fn the_review_tier_counts_each_named_file_and_is_full_when_the_run_branch_holds_none() {
+    let (_repo, repo) = repo_holding_a_file_and_a_folder();
+    let light = config::ReviewPanel {
+        lenses: vec!["lensA".into()],
+        adjudicator: "adj".into(),
+        ..Default::default()
+    };
+    let mut cfg = Config::default();
+    cfg.workflow.defaults.review = full_panel_with_tiers(depth_tiers(light, 2, &["src/core/"]));
+    let store = Store::open(":memory:").unwrap();
+    let driver = Stub::new();
+    let nop = crate::grounder::Nop;
+    let deps = Deps {
+        repo,
+        grounder: Some(&nop),
+        ..stub_deps(&store, &driver, vec![NAMING_CRITERION.to_string()])
+    };
+    let ctx = RunCtx::for_test(&cfg, &deps);
+    let core = Some("src/core/new.rs");
+    // (what the planner added, tier, files counted, high-risk file, whether the branch holds none)
+    let rows: &[(&str, &str, usize, Option<&str>, bool)] = &[
+        ("", TIER_FULL, 0, None, true),
+        ("OWNS `src/held.rs`.", TIER_LIGHT, 1, None, false),
+        ("OWNS `src/new.rs`.", TIER_FULL, 1, None, true),
+        ("OWNS `src/new.rs`, `src/b.rs`.", TIER_FULL, 2, None, true),
+        ("OWNS `src/untracked.rs`.", TIER_FULL, 1, None, true),
+        (
+            "OWNS `src/new.rs`, `src/held.rs`.",
+            TIER_LIGHT,
+            2,
+            None,
+            false,
+        ),
+        (
+            "OWNS `src/held.rs`, `src/new.rs`, `src/b.rs`.",
+            TIER_FULL,
+            3,
+            None,
+            false,
+        ),
+        (
+            "OWNS `src/held.rs`, `src/core/new.rs`.",
+            TIER_FULL,
+            2,
+            core,
+            false,
+        ),
+        ("OWNS `src/core/new.rs`.", TIER_FULL, 1, core, true),
+    ];
+    for &(added, tier, counted, high_risk, none_held) in rows {
+        let st = serving_with(added);
+        let radius = ctx.grounded_blast_radius(&st).safe;
+        let routing = ctx.select_review_panel(&st, &radius, false);
+        assert_eq!(
+            (
+                routing.tier,
+                routing.blast_radius,
+                routing.high_risk_hit.as_deref(),
+                routing.empty_radius
+            ),
+            (tier, counted, high_risk, none_held),
+            "{added:?}"
+        );
+    }
+}
+
 /// A grounder that answers through `inner` with its text-search fallback removed: its safe view
 /// is `inner`'s own uncapped structural view. The measurement below reads the structural share
 /// through the production radius with it, so nothing about the radius is re-modelled.
@@ -41905,6 +42104,74 @@ fn run_wave_runs_units_side_by_side_only_when_their_radii_are_disjoint() {
         1,
         "an empty radius never co-schedules",
     );
+}
+
+/// Two proposed units that name one file the tree does not hold are listed to the plan review as
+/// sharing it, and never run side by side under `partition: by-blast-radius`; two that name
+/// different new files share none and do.
+#[test]
+fn units_naming_one_new_file_are_listed_as_sharing_it_and_run_apart() {
+    let (crit_a, crit_b) = ("the alpha view is drawn", "the beta view is drawn");
+    // (the file u-b names, the pairs the plan review is given, units running at once)
+    let rows: &[(&str, &[&str], usize)] = &[
+        (
+            "src/new.rs",
+            &["- units `u-a` and `u-b` both touch 1 file(s): src/new.rs"],
+            1,
+        ),
+        ("src/other.rs", &[], 2),
+    ];
+    for &(other, pairs, peak) in rows {
+        let mut cfg = supersede_cfg();
+        let scratch = tempfile::tempdir().unwrap();
+        cfg.workflow.defaults.workdir = scratch.path().to_str().unwrap().to_string();
+        cfg.workflow.defaults.max_parallel_units = 2;
+        cfg.workflow.defaults.partition = "by-blast-radius".into();
+        let criteria = vec![crit_a.to_string(), crit_b.to_string()];
+        let mut stages = cfg.workflow.stages.clone();
+        let template = stages.remove("implement").unwrap();
+        stages.extend(baseline_units(&template, &criteria, Some("plan")));
+        let store = Store::open(":memory:").unwrap();
+        for (at, id, criterion, file) in
+            [(1, "u-a", crit_a, "src/new.rs"), (2, "u-b", crit_b, other)]
+        {
+            let text = format!("{criterion} OWNS `{file}`.");
+            append_proposal(&store, id, &text, &criterion_stable_id(at, criterion), None);
+        }
+        // Side-by-side units meet inside the probe, so their overlap never rests on timing.
+        let probe = if peak == 2 {
+            OverlapProbe::meeting(2)
+        } else {
+            OverlapProbe::new(&[])
+        };
+        let nop = crate::grounder::Nop;
+        let accounting = Accounting::of(&probe);
+        let deps = Deps {
+            grounder: Some(&nop),
+            ..stub_deps(&store, &accounting, criteria)
+        };
+        let ctx = RunCtx::for_test(&cfg, &deps);
+        ctx.harvest_proposed(
+            &mut stages,
+            &mut HashSet::new(),
+            &mut HashSet::new(),
+            &mut HashSet::new(),
+        )
+        .unwrap();
+        let none = HashSet::new();
+        let radii = ctx.dag_unit_blast_radii(&stages, "gate", &none, &none);
+        let (block, _) =
+            DagOverlap::new(&stages, &cfg.workflow.stages, &radii).block(true, usize::MAX);
+        let listed: Vec<&str> = block
+            .lines()
+            .filter(|line| line.starts_with("- units"))
+            .collect();
+        assert_eq!(listed, pairs, "u-b names {other}");
+        let ready = ["u-a".to_string(), "u-b".to_string()];
+        let integrated = drive_one_wave(&ctx, &stages, &ready, &[]);
+        assert_eq!(integrated.len(), 2, "both units integrate: {integrated:?}");
+        assert_eq!(probe.peak(), peak, "u-b names {other}");
+    }
 }
 
 /// The schedule reads the RECORDED radius: when the log already holds a unit's

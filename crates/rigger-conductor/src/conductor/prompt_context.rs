@@ -1,4 +1,30 @@
+use std::path::Component;
+
+use rigger_domain::spec::code_spans;
+
 use super::*;
+use crate::grounder::symbols::grounder::is_path;
+
+/// The file a code `span` names as a path from the project's root, held by a tree or not, or
+/// `None` when it names none: a span that does not read as a path ([`is_path`]), one of several
+/// words, a glob or a placeholder, a path ending in `/`, an absolute one and one holding `..`. A
+/// citation's anchor, whatever follows the first `:`, is dropped, and so is a leading `./`.
+fn named_file(span: &str) -> Option<String> {
+    let path = span.split(':').next().unwrap_or_default();
+    let is_pattern = |c: char| c.is_whitespace() || "*?<>{}".contains(c);
+    if !is_path(path) || path.ends_with('/') || path.contains(is_pattern) {
+        return None;
+    }
+    let parts: Option<Vec<&str>> = Path::new(path)
+        .components()
+        .filter(|part| *part != Component::CurDir)
+        .map(|part| match part {
+            Component::Normal(name) => name.to_str(),
+            _ => None,
+        })
+        .collect();
+    parts.map(|p| p.join("/")).filter(|p| !p.is_empty())
+}
 
 impl RunCtx<'_> {
     /// Build the SYSTEM prompt the conductor threads into every spawn: the agent's
@@ -67,23 +93,25 @@ impl RunCtx<'_> {
     /// `route_review_tier` (spec 16 unit 3), plus rule-6 conflict detection
     /// (`dag_unit_blast_radii`) (spec 17 unit 3, 3b) - over-inclusion is the safe error (a
     /// missed reference could co-schedule two conflicting units or route a wide/high-risk
-    /// change to the light panel). The `.safe` view is the `BlastRadiusComputed` audit's
+    /// change to the light panel). It holds what the grounder finds and each file the planner
+    /// named for the unit ([`named_files`](Self::named_files)). The `.safe` view is the
+    /// `BlastRadiusComputed` audit's
     /// payload; the audit's `precise` is instead the actual prompt SEED
     /// ([`grounded_seed`](Self::grounded_seed)), because this radius's `.precise` - the
     /// structural rank, definers then referencers - DIVERGES from the seed (the grounder's
     /// `seed`, whose tail is the text match) (spec 17, 4b), so `record_blast_radius` records the seed the agent actually saw and
     /// `.precise` here has no production reader. `grounded_seed` stays the cheap `seed` path so the
     /// many per-unit / per-reviewer seed calls never pay for the uncapped safe walk. With no grounder
-    /// configured this is the empty fail-safe (`BlastRadius::default()`). On the symbols-INACTIVE
+    /// configured the grounder's part is empty (`BlastRadius::default()`). On the symbols-INACTIVE
     /// path the default [`Grounder::blast_radius`] returns every `ground` hit's file as BOTH views,
-    /// so `.safe == .precise ==` the seed.
+    /// so `.safe` is the seed and the named files.
     ///
     /// Spec 29c criterion 2: when a unified graph is injected, the two views are re-derived as TWO
     /// confidence-tier filters ([`confidence_tier_radius`]) over the subgraph seeded from the
     /// grounder's structural view - `.precise` becomes the EXTRACTED sub-graph and `.safe` is
     /// UNIONED with the grounder's own safe view so it only ever WIDENS (addendum 2.4). A criterion
-    /// naming no code keeps the empty radius. With no graph the grounder radius is returned
-    /// verbatim (the fallback above).
+    /// naming no code grounds nothing there. With no graph the grounder's radius stands as it is
+    /// (the fallback above).
     pub(super) fn grounded_blast_radius(&self, st: &Stage) -> BlastRadius {
         self.grounded_blast_radius_stamped(st, None).radius
     }
@@ -102,14 +130,56 @@ impl RunCtx<'_> {
 
     /// [`grounded_blast_radius`](Self::grounded_blast_radius) with the graph arm expanding the seed
     /// `depth` hops; production passes [`BLAST_RADIUS_GRAPH_DEPTH`] alone. Depth 0 expands nothing:
-    /// the radius is the seed, the named code's files.
+    /// the grounder's part is the seed, the named code's files. What the grounder finds
+    /// ([`grounder_radius_at`](Self::grounder_radius_at)) is joined, under any grounder and with
+    /// none, by the unit's [`named_files`](Self::named_files), in the safe view alone.
+    pub(super) fn grounded_blast_radius_at(
+        &self,
+        st: &Stage,
+        unit_tree: Option<&Path>,
+        depth: i64,
+    ) -> StampedRadius {
+        let mut stamped = self.grounder_radius_at(st, unit_tree, depth);
+        for file in self.named_files(st) {
+            if !stamped.radius.safe.contains(&file) {
+                stamped.radius.safe.push(file);
+            }
+        }
+        stamped
+    }
+
+    /// The files the planner named for `st`, in order: each backticked path ([`named_file`]) in what
+    /// its text adds after the words of the criterion it serves ([`criterion_remainder`]), whether
+    /// or not a tree holds it yet, less any the run branch's tree holds as a directory. A path
+    /// anywhere else in the text names none here, and nor does a unit that serves no criterion.
+    fn named_files(&self, st: &Stage) -> Vec<String> {
+        let criteria = &self.deps.criteria;
+        let added = served_criterion(criteria, &st.coverage, &st.criterion_id)
+            .and_then(|at| criterion_remainder(&criteria[at], &st.coverage))
+            .unwrap_or_default();
+        code_spans(&added)
+            .iter()
+            .filter_map(|span| named_file(span))
+            .filter(|file| self.run_branch_holds(&format!("{file}/")) != Some(true))
+            .collect()
+    }
+
+    /// Whether the tree of the commit the run's checkout is at, the run branch's, holds `path`, one
+    /// ending in `/` only as a directory. `None` in a run with no repository, which has no such
+    /// tree.
+    pub(super) fn run_branch_holds(&self, path: &str) -> Option<bool> {
+        let repo = &self.deps.repo;
+        (!repo.is_empty()).then(|| worktree::path_in_ref(repo, "HEAD", path))
+    }
+
+    /// The grounder's part of [`grounded_blast_radius_at`](Self::grounded_blast_radius_at).
     ///
     /// The grounder and the graph read ONE open of the head ([`OpenGraph::head`]): a store
     /// advanced between two opens would otherwise record a radius whose graph part describes
     /// another tree than its seed and its stamp. A unit's open compares the head with the unit's
     /// own worktree ([`OpenGraph::head_in`]), so the radius describes what the unit has built so
     /// far; with no context the grounder reads its own worktree.
-    pub(super) fn grounded_blast_radius_at(
+    fn grounder_radius_at(
         &self,
         st: &Stage,
         unit_tree: Option<&Path>,

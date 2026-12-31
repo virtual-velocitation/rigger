@@ -68,9 +68,14 @@ pub fn plan_protocol_text(implementer: &str, agents: &[&str], criteria: &str) ->
          reword or truncate the criterion text in `criterion`, the correct id still \
          supersedes the one baseline (no duplicate). A wrong or missing `criterion_id` is \
          what makes your unit run as an EXTRA unit on top of the baseline (duplicated work). \
-         Still copy the criterion text into `criterion` (verbatim is safest). Several units \
+         Propose a unit for every criterion, one you would leave as its baseline included. In \
+         `criterion`, copy the criterion's text word for word, then add one sentence that \
+         begins with the word OWNS and lists each file the unit changes as a backticked path \
+         (in a part of a split it is the one OWNS sentence that names the part). The conductor \
+         keeps that sentence only where `criterion` opens with the criterion's exact words, \
+         and a unit which names no file starts with none. Several units \
          echoing the SAME id (a real split) all run and replace the one baseline.\n\
-         Propose each refinement by calling the rigger_emit tool with type \"UnitProposed\" \
+         Propose each unit by calling the rigger_emit tool with type \"UnitProposed\" \
          and data:\n\
          {{\"id\":\"<short-id>\",\"agent\":\"{implementer}\",\"criterion\":\"<the spec criterion \
          it serves>\",\"criterion_id\":\"<the id shown in [brackets] next to that \
@@ -89,7 +94,8 @@ pub fn plan_protocol_text(implementer: &str, agents: &[&str], criteria: &str) ->
          - a refinement, a split, or a new sub-unit - automatically runs the fan-out \
          template's own gates; you never need to name them.\n\n\
          The acceptance criteria to refine against (echo the [id] shown next to each \
-         criterion into that unit's `criterion_id`, and copy the text into `criterion`):\n\
+         criterion into that unit's `criterion_id`, and copy the text word for word into \
+         `criterion`):\n\
          {criteria}\n"
     )
 }
