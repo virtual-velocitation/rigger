@@ -54629,6 +54629,17 @@ fn critique_step_under(
     driver: &dyn AgentDriver,
     repo: &str,
 ) -> Result<RunState, Error> {
+    critique_step_saying(cfg, store, driver, repo, &|_| {})
+}
+
+/// [`critique_step_under`], each line the driver says handed to `log`.
+fn critique_step_saying(
+    cfg: &Config,
+    store: &dyn EventStore,
+    driver: &dyn AgentDriver,
+    repo: &str,
+    log: &(dyn Fn(&str) + Sync),
+) -> Result<RunState, Error> {
     let mut cfg = cfg.clone();
     if !repo.is_empty() {
         cfg.workflow.defaults.workdir = crate::test_support::scratch_cfg(repo)
@@ -54649,6 +54660,7 @@ fn critique_step_under(
         grounder: Some(&grep),
         repo: repo.into(),
         run_branch: branch_of(repo),
+        log,
         ..stub_deps(store, driver, vec![WIDGET_CRITERION.to_string()])
     };
     run_isolated(&cfg, &deps)
@@ -55080,6 +55092,328 @@ fn a_critique_round_says_the_dag_was_revised_only_after_a_re_plan_proposed() {
                 && !prompt.contains(unsaid),
             "{case}: the round opens with the logged reject and says {said:?}, never \
              {unsaid:?}; got:\n{prompt}"
+        );
+    }
+}
+
+/// What the re-planner, the lesson on its file changes and the next round's reviewers are all
+/// told of them.
+const REPLAN_FILES_RULE: &str = "A re-planner's file changes do not land: the review tree it \
+     works in is thrown away after the re-plan, commits and all, and only the records it makes \
+     are kept.";
+
+/// The lesson on the plan-critique gate that the re-planner's session `spawn` changed `files`.
+fn leavings_lesson(spawn: &str, files: &str) -> String {
+    format!(
+        "{REPLAN_FILES_RULE} In the review tree of the plan-critique gate \"plan-critique\", \
+         session {spawn} changed: {files}"
+    )
+}
+
+/// What the critics of the round after a re-plan are told of the re-planner's file changes.
+enum ToldOfFiles {
+    Nothing,
+    TheRule,
+    TheLessons,
+}
+
+/// Each file a session of an isolated re-planner changed in the gate's review tree, committed or
+/// not, is named once in a lesson on the gate and in the driver's output, whether the session
+/// ended well, failed or parked; both critics of the next round, run in the same step or by a
+/// later one from the log alone, are handed those lessons, or the rule alone where the re-planner
+/// proposed and left no lesson. Neither is told anything where no re-plan proposed or changed a
+/// file, nor where the re-planner worked in no review tree, whose own task then says nothing of
+/// it either.
+#[test]
+fn a_re_planners_file_changes_are_named_and_told_to_the_next_round() {
+    use ToldOfFiles::*;
+    let first = spawn_id("plan", ROLE_REPLAN, 1);
+    let again = spawn_retry_id("plan", ROLE_REPLAN, 1, 1);
+    let writes = |id: &str, files: &[&str]| {
+        let files = files.iter().map(|file| file.to_string()).collect();
+        HashMap::from([(id.to_string(), files)])
+    };
+    let commits = |add: &str| {
+        let commit = [
+            ["add", add].to_vec(),
+            ["commit", "-q", "-m", "work"].to_vec(),
+        ];
+        let commit = commit.map(|args| args.into_iter().map(String::from).collect());
+        HashMap::from([(first.clone(), commit.to_vec())])
+    };
+    let proposing = || reject_then_approve_critique(false);
+    // The planner proposes on its first plan alone, so a re-plan records nothing.
+    let silent = || Stub {
+        emits_by_agent: HashMap::new(),
+        emits_by_spawn_id: HashMap::from([(spawn_id("plan", ROLE_IMPLEMENTER, 0), widget_split())]),
+        ..proposing()
+    };
+    let parking = |driver: Stub| Stub {
+        park_after_emits_ids: [first.clone()].into_iter().collect(),
+        ..driver
+    };
+    struct Row {
+        case: &'static str,
+        driver: Stub,
+        /// The planner's `isolation`, and whether the run has a repository.
+        tree: (&'static str, bool),
+        /// Whether the step ends on the re-plan, so a later one runs the next round.
+        cut_off: bool,
+        lessons: Vec<String>,
+        told: ToldOfFiles,
+        revised: bool,
+    }
+    let isolated = ("", true);
+    let rows = [
+        Row {
+            case: "a commit",
+            driver: Stub {
+                write_files_by_spawn_id: writes(&first, &["src/a.rs"]),
+                git_by_spawn_id: commits("-A"),
+                ..proposing()
+            },
+            tree: isolated,
+            cut_off: false,
+            lessons: vec![leavings_lesson(&first, "src/a.rs")],
+            told: TheLessons,
+            revised: true,
+        },
+        Row {
+            case: "uncommitted work in a new directory",
+            driver: Stub {
+                write_files_by_spawn_id: writes(&first, &["new/two.rs", "new/one.rs"]),
+                ..proposing()
+            },
+            tree: isolated,
+            cut_off: false,
+            lessons: vec![leavings_lesson(&first, "new/one.rs, new/two.rs")],
+            told: TheLessons,
+            revised: true,
+        },
+        Row {
+            case: "a commit beside uncommitted work, with nothing proposed",
+            driver: Stub {
+                write_files_by_spawn_id: writes(&first, &["a.rs", "b.rs"]),
+                git_by_spawn_id: commits("b.rs"),
+                ..silent()
+            },
+            tree: isolated,
+            cut_off: false,
+            lessons: vec![leavings_lesson(&first, "a.rs, b.rs")],
+            told: TheLessons,
+            revised: false,
+        },
+        Row {
+            case: "a session that failed after it wrote, and so did its re-run",
+            driver: Stub {
+                write_files_by_spawn_id: writes(&first, &["a.rs"])
+                    .into_iter()
+                    .chain(writes(&again, &["a.rs", "b.rs"]))
+                    .collect(),
+                ..refusing_at(
+                    proposing(),
+                    &[first.clone(), again.clone()],
+                    &refused_decision(),
+                )
+            },
+            tree: isolated,
+            cut_off: true,
+            lessons: vec![
+                leavings_lesson(&first, "a.rs"),
+                leavings_lesson(&again, "b.rs"),
+            ],
+            told: TheLessons,
+            revised: true,
+        },
+        Row {
+            case: "a session that failed after it wrote, its re-run writing nothing",
+            driver: Stub {
+                write_files_by_spawn_id: writes(&first, &["a.rs"]),
+                ..refusing_at(proposing(), &[first.clone()], &refused_decision())
+            },
+            tree: isolated,
+            cut_off: false,
+            lessons: vec![leavings_lesson(&first, "a.rs")],
+            told: TheLessons,
+            revised: true,
+        },
+        Row {
+            case: "a session that parked after it wrote",
+            driver: Stub {
+                write_files_by_spawn_id: writes(&first, &["a.rs"]),
+                ..parking(proposing())
+            },
+            tree: isolated,
+            cut_off: true,
+            lessons: vec![leavings_lesson(&first, "a.rs")],
+            told: TheLessons,
+            revised: true,
+        },
+        Row {
+            case: "a session that wrote nothing",
+            driver: proposing(),
+            tree: isolated,
+            cut_off: false,
+            lessons: Vec::new(),
+            told: TheRule,
+            revised: true,
+        },
+        Row {
+            case: "a driver that died after the proposals were recorded",
+            driver: parking(proposing()),
+            tree: isolated,
+            cut_off: true,
+            lessons: Vec::new(),
+            told: TheRule,
+            revised: true,
+        },
+        Row {
+            case: "a session that neither wrote nor proposed",
+            driver: silent(),
+            tree: isolated,
+            cut_off: false,
+            lessons: Vec::new(),
+            told: Nothing,
+            revised: false,
+        },
+        Row {
+            case: "a driver that died before the re-planner proposed",
+            driver: reject_then_approve_critique(true),
+            tree: isolated,
+            cut_off: true,
+            lessons: Vec::new(),
+            told: Nothing,
+            revised: false,
+        },
+        Row {
+            case: "a planner with isolation none",
+            driver: proposing(),
+            tree: ("none", true),
+            cut_off: false,
+            lessons: Vec::new(),
+            told: Nothing,
+            revised: true,
+        },
+        Row {
+            case: "a run with no repository",
+            driver: proposing(),
+            tree: ("", false),
+            cut_off: false,
+            lessons: Vec::new(),
+            told: Nothing,
+            revised: true,
+        },
+    ];
+    for row in rows {
+        let (case, (isolation, with_repo)) = (row.case, row.tree);
+        let repo = with_repo.then(temp_git_project_with_commit);
+        let repo = repo.as_ref().map_or("", |r| r.path().to_str().unwrap());
+        let mut cfg = critique_cfg();
+        cfg.agents.get_mut("planner").unwrap().isolation = isolation.into();
+        let st = Store::open(":memory:").unwrap();
+        let said = Mutex::new(Vec::<String>::new());
+        let log = |line: &str| said.lock().unwrap().push(line.to_string());
+
+        // A step that ends on the re-plan answers its error, or its park.
+        let _ = critique_step_saying(&cfg, &st, &row.driver, repo, &log);
+        let of_files = |lines: Vec<String>| -> Vec<String> {
+            let named = |line: &String| line.contains(REPLAN_FILES_RULE);
+            lines.into_iter().filter(named).collect()
+        };
+        assert_eq!(
+            of_files(lessons_of(&run_log(&st))),
+            row.lessons,
+            "{case}: the lessons"
+        );
+        assert_eq!(of_files(snapshot(&said)), row.lessons, "{case}: the output");
+        assert_eq!(
+            row.driver.prompts_for("planner")[1].contains(&format!(
+                "re-emit your UnitProposed refinements. {REPLAN_FILES_RULE} To REFINE"
+            )),
+            with_repo && isolation.is_empty(),
+            "{case}: whether the re-planner's task says the rule"
+        );
+
+        let later = proposing();
+        if row.cut_off {
+            critique_step_under(&cfg, &st, &later, repo).unwrap();
+        }
+        assert_eq!(
+            of_files(lessons_of(&run_log(&st))),
+            row.lessons,
+            "{case}: the lessons once the next round ran"
+        );
+        let told = match row.told {
+            Nothing => String::new(),
+            TheRule => format!("{REPLAN_FILES_RULE}\n\n"),
+            TheLessons => format!("{}\n\n", row.lessons.join("\n\n")),
+        };
+        let since = if row.revised {
+            DAG_REVISED
+        } else {
+            DAG_UNCHANGED
+        };
+        let opens = format!(
+            "{DAG_PRIOR_REJECT_HEADER}{OWNERSHIP_REJECT}\n\n{since}\n\n{told}You are the \
+             plan-critique gate."
+        );
+        for critic in ["adversary", "judge"] {
+            let (rounds, at) = if row.cut_off {
+                (later.prompts_for(critic), 0)
+            } else {
+                (row.driver.prompts_for(critic), 1)
+            };
+            assert!(
+                rounds[at].starts_with(&opens),
+                "{case}: the next round's {critic} opens with:\n{opens}\n\ngot:\n{}",
+                rounds[at]
+            );
+        }
+    }
+}
+
+/// The lesson naming each file a re-planner changed is recorded whole however long, and handed to
+/// the next round whole at 16384 characters; one character more and the round is handed the first
+/// 16384 of them and how to read the rest by the lesson's id, so a tree full of files never
+/// outgrows the prompt.
+#[test]
+fn a_long_lesson_on_a_re_planners_files_is_handed_cut_to_its_budget() {
+    let replan = spawn_id("plan", ROLE_REPLAN, 1);
+    for (over, cut) in [(0, false), (1, true)] {
+        let mut files: Vec<String> = (0..79)
+            .map(|k| format!("f{k:02}-\u{e9}{}", "x".repeat(195)))
+            .collect();
+        let so_far = leavings_lesson(&replan, &files.join(", ")).chars().count();
+        files.push("z".repeat(16384 + over - so_far - ", ".len()));
+        let whole = leavings_lesson(&replan, &files.join(", "));
+        assert_eq!(whole.chars().count(), 16384 + over, "premise: its length");
+
+        let driver = Stub {
+            write_files_by_spawn_id: HashMap::from([(replan.clone(), files)]),
+            ..reject_then_approve_critique(false)
+        };
+        let repo = temp_git_project_with_commit();
+        let st = Store::open(":memory:").unwrap();
+        let repo = repo.path().to_str().unwrap();
+        critique_step_under(&critique_cfg(), &st, &driver, repo).unwrap();
+
+        let lessons = payloads_of_type(&run_log(&st), contextgraph::TYPE_LESSON_LEARNED);
+        let lesson = lessons.iter().find(|lesson| lesson["summary"] == whole);
+        let id = lesson.expect("the whole lesson is recorded")["id"].as_str();
+        let handed = if cut {
+            let first: String = whole.chars().take(16384).collect();
+            format!(
+                "{first}... (cut to keep this prompt under budget; read the rest with `rigger \
+                 graph --show {}`)",
+                id.unwrap()
+            )
+        } else {
+            whole
+        };
+        let judged = &driver.prompts_for("judge")[1];
+        assert!(
+            judged.contains(&format!("{DAG_REVISED}\n\n{handed}\n\nYou are")),
+            "{over} over the budget: the round is handed\n{handed}\n\ngot:\n{judged}"
         );
     }
 }
