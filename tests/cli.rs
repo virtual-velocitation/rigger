@@ -32094,6 +32094,140 @@ fn watch_once_reports_a_dash_that_holds_its_port_but_does_not_answer_as_unrespon
     );
 }
 
+/// What each asker makes of the dash recorded in one project: the dashboard lines `rigger status`
+/// prints, what `rigger status --json` and `rigger watch --once` print, and what a second `rigger
+/// dash` on its port prints, or `None` where that one is refused.
+#[derive(Debug, PartialEq)]
+struct Askers {
+    status: Vec<String>,
+    json: serde_json::Value,
+    watch: String,
+    second: Option<String>,
+}
+
+impl Askers {
+    /// Asks from the project at `root`, whose breadcrumbs name `port` and `pid`.
+    fn of(root: &Path, port: u16, pid: u32) -> Self {
+        write_dash_breadcrumbs(root, &format!("http://127.0.0.1:{port}/"), port, pid);
+        let (status, json) = StatusReads::of(root).checked();
+        let (second, _, found) = run_rigger(root, &["dash", "--port", &port.to_string()]);
+        Askers {
+            status: (status.lines())
+                .filter(|line| line.starts_with("dashboard:"))
+                .map(str::to_string)
+                .collect(),
+            json,
+            watch: run_rigger_ok(root, &["watch", "--once"]),
+            second: found.then_some(second),
+        }
+    }
+
+    /// What they make of a dash on `port` that serves: it is there, and `wrong` is what it says is
+    /// wrong with it, where it says so.
+    fn of_serving(port: u16, pid: u32, wrong: Option<&str>) -> Self {
+        let url = format!("http://127.0.0.1:{port}/");
+        let (status, json, watch) = match wrong {
+            None => (
+                format!("dashboard: {url}"),
+                serde_json::json!({"status": "serving", "url": url}),
+                String::new(),
+            ),
+            Some(words) => (
+                format!("dashboard: {url} (pid {pid}) answers that something is wrong: {words}"),
+                serde_json::json!({"status": "unhealthy", "url": url, "pid": pid, "words": words}),
+                format!(
+                    "dash liveness: dash - dash on port {port} (pid {pid}) answers that something \
+                     is wrong: {words} (respond: rigger-restore-the-dash)\n"
+                ),
+            ),
+        };
+        Askers {
+            status: vec![status],
+            json: serde_json::json!([{ "dashboard": json }]),
+            watch,
+            second: Some(format!("rigger dash: already serving on {url}\n")),
+        }
+    }
+}
+
+/// Spec 307: GIVEN a dash that serves and cannot read its own project's record, WHEN `rigger status`,
+/// `rigger watch` and a second `rigger dash` ask for it, THEN each finds it serving, and the first two
+/// print what it says is wrong, beside a run that is done included. The askers' own project is another
+/// one, whose record can be read: a command that cannot read its record prints no dashboard line.
+#[test]
+fn a_dash_that_cannot_read_its_record_is_found_and_what_it_says_is_printed() {
+    let (broken, asking) = (temp_store_project(), temp_store_project());
+    common::cli::corrupt_the_store(broken.path());
+    seed_run_events(asking.path(), R1_DONE);
+    let port = free_loopback_port();
+    let dash = serving_dash(broken.path(), port);
+    let words = format!(
+        "the record cannot be read: event store: {}",
+        common::fixtures::NOT_A_DATABASE
+    );
+    let wanted = Askers::of_serving(port, dash.id(), Some(&words));
+    let mut told = Askers::of(asking.path(), port, dash.id());
+    // A loaded machine may make the dash say once that its record did not answer.
+    for _ in 0..4 {
+        if told == wanted {
+            break;
+        }
+        told = Askers::of(asking.path(), port, dash.id());
+    }
+    assert_eq!(told, wanted);
+}
+
+/// Spec 307: what the askers make of an answer to `GET /liveness` follows its `X-Rigger-Dash` header
+/// first and its status next. A dash from before the address existed answers 404 under the header and
+/// serves, as today; the words of a 503 are printed on one line with nothing in them a terminal acts
+/// on; and an answer without the header is no dash's, whatever its status.
+#[test]
+fn an_answer_to_the_liveness_probe_is_read_by_its_header_and_its_status() {
+    let answer = |status: &str, header: &str, body: &str| {
+        format!("HTTP/1.1 {status}\r\n{header}Connection: close\r\n\r\n{body}")
+    };
+    let dash = format!("{}: 0.0.1\r\n", rigger::dash::DASH_HEADER);
+    let ok = answer("200 OK", &dash, "healthy");
+    let before_this_spec = answer("404 Not Found", &dash, "not found");
+    let wrong = answer(
+        "503 Service Unavailable",
+        &dash,
+        "the record\r\n\u{1b}[2Jcannot be read\n",
+    );
+    let no_words = answer("503 Service Unavailable", &dash, "");
+    let another = answer("503 Service Unavailable", "", "try again later");
+    let pid = 4242;
+    let not_a_dash = |port: u16| Askers {
+        status: vec![format!(
+            "dashboard: not serving (marker names dead pid {pid}) - run 'rigger dash' or the next \
+             'rigger run' restarts it"
+        )],
+        json: serde_json::json!([{"dashboard": {"status": "not_serving", "pid": pid}}]),
+        watch: format!(
+            "dash liveness: dash - marker names dead pid {pid} on port {port} (respond: \
+             rigger-restore-the-dash)\n"
+        ),
+        second: None,
+    };
+    // (the answer, what a dash that serves says is wrong, or nothing where it is no dash)
+    let rows = [
+        (ok, Some(None)),
+        (before_this_spec, Some(None)),
+        (wrong, Some(Some("the record [2Jcannot be read"))),
+        (no_words, Some(Some("it does not say what"))),
+        (another, None),
+    ];
+    for (reply, serves) in rows {
+        let dir = temp_store_project();
+        let port = common::fixtures::serve_reply(reply.clone());
+        let wanted = match serves {
+            Some(wrong) => Askers::of_serving(port, pid, wrong),
+            None => not_a_dash(port),
+        };
+        assert_eq!(Askers::of(dir.path(), port, pid), wanted, "{reply:?}");
+    }
+}
+
 /// A seeded store under a fresh project whose `.rigger/dash.url` holds `url` when given, and
 /// whose `.rigger/dash.marker` names `marker` (port, pid) when given; each absent breadcrumb
 /// is proven absent - the exact shape under test.
