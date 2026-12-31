@@ -1511,6 +1511,7 @@ fn run_cli(
             drives: &cfg.workflow,
             helpers: &spawn_host.helpers,
             text: &text,
+            by_option: parsed.store.is_some() || parsed.conn.is_some(),
         },
     )?;
     // From here every append, the conductor's, the host's and its sessions', is of that run: of the
@@ -2088,6 +2089,9 @@ struct RunStartCritique<'a> {
     /// The exact spec text `load_criteria` read for this command: the meeting on it is keyed on
     /// its hash.
     text: &'a str,
+    /// Whether the command's `--eventstore` or `--conn` chose the backend, which a refusal then says
+    /// ([`turns_owed`]).
+    by_option: bool,
 }
 
 impl RunStartCritique<'_> {
@@ -2148,7 +2152,8 @@ impl RunStartCritique<'_> {
         let critiques = critique_store(self.backend, self.identity);
         let record = review::MeetingRecord::read(&critiques, project, spec, self.root)?;
         let hash = review::critique_hash(self.text);
-        Ok(turns_owed(spec, &hash, &record.stands(seats, &hash)))
+        let stands = record.stands(seats, &hash);
+        Ok(turns_owed(spec, &hash, &stands, self.by_option))
     }
 }
 

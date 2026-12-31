@@ -147,11 +147,11 @@ fn parse_critique_args(args: &[String]) -> Result<CritiqueArgs, Box<dyn std::err
 /// works under ([`claim_scratch_root`]); then it selects, migrates
 /// and opens the store and opens the graph (a graph that owes its rebuild refuses here, naming
 /// `rigger setup`). Then it holds one round: it asks each seat in order whether it owes a turn on the
-/// text as the record then stands ([`MeetingRecord::stands`]), and starts one that does
+/// text as the record then stands ([`MeetingRecord::owes`]), and starts one that does
 /// ([`SeatHost::turn`]). Once the text is settled or closed, before the first seat or while one
-/// speaks, no further seat is started; a call that starts none clears what ended critiques left under
-/// the scratch root ([`remove_critique_scratch`]). It ends by saying where the meeting stands
-/// ([`standing`]) and exits 0 whichever that is; a seat that took no turn ends it there with an error.
+/// speaks, no seat owes one, so no further seat is started; a call that finds none owing clears what
+/// ended critiques left under the scratch root ([`remove_critique_scratch`]). It ends by saying where
+/// the meeting stands ([`standing`]) and exits 0 whichever that is; a seat that took no turn ends it there with an error.
 pub(crate) fn cmd_critique(args: &[String]) -> Res {
     let parsed = parse_critique_args(args)?;
     let site = Site::here();
@@ -223,20 +223,19 @@ pub(crate) fn cmd_critique(args: &[String]) -> Res {
         spawn_host: super::spawn_host(&cfg.workflow.defaults, &root, &root)?,
     };
     let mut record = host.record()?;
-    let mut started_none = true;
+    let mut none_owed = true;
     for seat in &seats {
-        let Meeting::Owing { seats: owed, .. } = record.stands(&seats, &hash) else {
-            break;
-        };
-        if owed.contains(seat) {
-            started_none = false;
-            record = host.turn(seat, &record)?;
+        if record.owes(seat, &seats, &hash) {
+            none_owed = false;
+            record = host.turn(seat, record)?;
         }
     }
-    if started_none {
+    if none_owed {
         remove_critique_scratch(&critiques, &scratch_root);
     }
-    println!("{}", standing(&spec, &hash, &record.stands(&seats, &hash)));
+    let by_option = parsed.store.is_some() || parsed.conn.is_some();
+    let stands = record.stands(&seats, &hash);
+    println!("{}", standing(&spec, &hash, &stands, by_option));
     Ok(())
 }
 
@@ -248,8 +247,8 @@ fn head(spec: &str, hash: &str) -> String {
 /// Where the meeting on `spec`'s text of `hash` stands, as a call ends by saying it: the turns owed
 /// ([`turns_owed`]), else that the text is settled, or closed by its author over the seats that still
 /// owed a turn.
-fn standing(spec: &str, hash: &str, stands: &Meeting) -> String {
-    let said = turns_owed(spec, hash, stands).unwrap_or_else(|| match stands {
+fn standing(spec: &str, hash: &str, stands: &Meeting, by_option: bool) -> String {
+    let said = turns_owed(spec, hash, stands, by_option).unwrap_or_else(|| match stands {
         Meeting::Closed { owed } => format!(
             "closed by its author, while these seats still owed a turn: {}",
             owed.join(", ")
@@ -266,8 +265,15 @@ fn standing(spec: &str, hash: &str, stands: &Meeting) -> String {
 /// that owe one, then those that had not spoken when a close was recorded too early to count, then how
 /// the author answers and holds the next round, and, once every seat has spoken, the command that closes
 /// the text. Before that no close counts: a seat the workflow no longer names is waited for too, until
-/// the next round starts a turn without it.
-pub(crate) fn turns_owed(spec: &str, hash: &str, stands: &Meeting) -> Option<String> {
+/// the next round starts a turn without it. Where the calling command's options chose the record,
+/// `by_option`, it ends by saying that the commands it gives need that record too: `rigger emit` takes no
+/// such option.
+pub(crate) fn turns_owed(
+    spec: &str,
+    hash: &str,
+    stands: &Meeting,
+    by_option: bool,
+) -> Option<String> {
     let Meeting::Owing {
         seats,
         all_spoke,
@@ -298,6 +304,13 @@ pub(crate) fn turns_owed(spec: &str, hash: &str, stands: &Meeting) -> Option<Str
         "a close counts only once the next round has given every seat a turn on this text"
             .to_string()
     });
+    if by_option {
+        lines.push(format!(
+            "--eventstore or --conn chose the record read here: give {COMMAND} the same, and record \
+             a decision, since rigger emit takes neither, where {CONN_ENV} or the project's \
+             configuration selects that record"
+        ));
+    }
     Some(lines.join("\n  "))
 }
 
@@ -351,16 +364,17 @@ impl SeatHost<'_> {
         )?)
     }
 
-    /// Start `seat`'s turn on the text through the headless host: its own persona and model, in a
-    /// session of its own that can neither build nor record, handed what `record`, the meeting's as it
-    /// was just read, holds ([`MeetingRecord::seat_prompt`]). Then print the words the record holds for
+    /// Hold the turn `seat` owes on the text through the headless host: its own persona and model, in a
+    /// session of its own that can neither build nor record, handed what is on the meeting's record,
+    /// `record` as it was just read, when the turn is requested ([`MeetingRecord::start_turn`]). One that
+    /// owes none by then is not started. Then print the words the record holds for
     /// that spawn, never the session's own output, and return the record read for them. A session that
     /// ended in an error or with no words is an error saying why. Either way what the spawn left under
     /// the scratch root is reaped ([`reap_spawn`]).
     fn turn(
         &self,
         seat: &str,
-        record: &MeetingRecord,
+        record: MeetingRecord,
     ) -> Result<MeetingRecord, Box<dyn std::error::Error>> {
         let persona = self.cfg.agents.get(seat).ok_or_else(|| {
             format!(
@@ -375,17 +389,15 @@ impl SeatHost<'_> {
             tools: review::CRITIC_TOOLS.map(String::from).to_vec(),
             ..persona.clone()
         };
-        let attempt = record.next_attempt(self.hash, seat)?;
         let unit = review::critique_unit(self.hash);
-        let prompt = record.seat_prompt(seat, self.seats, self.text);
-        let opts = SpawnOpts {
+        let opts_at = |attempt| SpawnOpts {
             id: review::turn_spawn_id(self.hash, seat, attempt),
             unit: unit.clone(),
             stage: CRITIQUE_STAGE.to_string(),
             attempt,
             system_prompt: rigger::instructions::compose(&agent.prompt, &self.cfg.instructions),
             dir: self.root.to_string_lossy().into_owned(),
-            run_id: unit,
+            run_id: unit.clone(),
             title: self.spec.to_string(),
             reviews: self.seats.to_vec(),
             settings_json: serde_json::json!({
@@ -394,12 +406,17 @@ impl SeatHost<'_> {
             .to_string(),
             ..SpawnOpts::new(self.spawn_host.clone())
         };
-        spawn_store::park_in_run(
-            self.critiques,
-            &conductor::spawn_request(&agent, &prompt, &opts),
-            &opts.run_id,
-            self.scratch_root,
-        )?;
+        let request = |attempt, prompt: &str| {
+            let request = conductor::spawn_request(&agent, prompt, &opts_at(attempt));
+            spawn_store::park_in_run(self.critiques, &request, &unit, self.scratch_root)?;
+            Ok(())
+        };
+        let read = || self.record();
+        let (record, started) = record.start_turn(seat, self.seats, self.text, read, request)?;
+        let Some((attempt, prompt)) = started else {
+            return Ok(record);
+        };
+        let opts = opts_at(attempt);
         let progress_backend = open_progress_backend(self.store)?;
         let progress =
             Namespaced::new(&progress_backend, self.identity).stamped(Some(self.stamp.clone()));
@@ -462,9 +479,9 @@ fn reap_spawn(scratch_root: &str, run_id: &str, spawn_id: &str) {
 
 /// Remove the liveness, transcript and spawn-scratch directories of every critique run
 /// (`critique-<hash>`, any hash) under the scratch root that no live seat holds
-/// ([`LiveCritiques`], read on the critique stream `critiques`), on a call that starts no seat, so
-/// whatever an ended or crashed critique left goes with it; the log holds the words. A call that
-/// starts one never runs it: it reaps only the spawns it started ([`reap_spawn`]). A loop run's
+/// ([`LiveCritiques`], read on the critique stream `critiques`), on a call that finds no
+/// seat owing a turn, so whatever an ended or crashed critique left goes with it; the log holds the words. A call that
+/// finds one never runs it: it reaps only the spawns it started ([`reap_spawn`]). A loop run's
 /// directories are never touched. Each goes through the same entry-by-entry removal as a done
 /// run's teardown ([`remove_agent_area_entries`]). Best-effort: a directory that cannot be read or
 /// removed stays for the next call.

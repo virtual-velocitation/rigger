@@ -19,7 +19,7 @@
 //! nothing left but waiting is left to have answered ([`left_to_answer`]), which answer stands ([`Asked::standing`]), which
 //! questions are open ([`open`]), the one test of whether one is about a spec ([`is_about`]) and
 //! what is open about a run's ([`open_about_run`]), the one read of the log the fold needs
-//! ([`read_log`]), the one read of every question asked about a spec ([`read_about`]), the one renderer of a question with its answers ([`line`]), whose texts
+//! ([`read_log`]), the one renderer of a question with its answers ([`line`]), whose texts
 //! are the registry's `questions::line` group, with its forms for a list ([`one_line`]) and for the
 //! list of what is owed ([`owed_line`]), and what an agent started on a spec is told of the
 //! questions asked about it ([`told`]), and one started on a piece that waited of those it went on
@@ -68,7 +68,7 @@ use crate::prompt_surface::{
 };
 use crate::reply::unbroken;
 #[cfg(any(feature = "store", not(feature = "core")))]
-use crate::review::spec_name;
+use crate::review::is_one_spec;
 use crate::run::live::run_of_each;
 use crate::run::stamp::clone_of;
 use crate::run::{current_run_places, current_run_start, graph_node_id, records_at, META_RUN_ID};
@@ -264,12 +264,19 @@ impl Claim {
     }
 }
 
+impl Answer {
+    /// Whether the answer settles its question: it says something, as an "I don't know" does not.
+    pub fn settles(&self) -> bool {
+        self.says.is_some()
+    }
+}
+
 impl Asked {
     /// THE ANSWER THAT STANDS: the latest that says something, which settles the question. An "I
     /// don't know" settles nothing and replaces nothing, so with those alone, or none, it is
     /// `None` and the question is open.
     pub fn standing(&self) -> Option<&Answer> {
-        self.answers.iter().rfind(|answer| answer.says.is_some())
+        self.answers.iter().rfind(|answer| answer.settles())
     }
 
     /// Whether the question is open: no answer to it stands.
@@ -926,10 +933,10 @@ pub fn asked_before(run: &[Event]) -> Vec<Event> {
 }
 
 /// Whether `asked` is about the spec at `spec`: both paths name one file of the project at `root`,
-/// however each is written ([`spec_name`]). A path outside `root` is compared as it was recorded.
+/// however each is written ([`is_one_spec`]).
 #[cfg(any(feature = "store", not(feature = "core")))]
 pub fn is_about(asked: &Asked, spec: &str, root: &Path) -> bool {
-    spec_name(root, &asked.question.spec) == spec_name(root, spec)
+    is_one_spec(&asked.question.spec, spec, root)
 }
 
 /// The [`open`] questions about the spec of `read`'s current run ([`is_about`]), whichever run
@@ -955,18 +962,6 @@ pub fn read_log(store: &dyn EventStore, stream: &str) -> Result<Vec<Event>, Stor
         return crate::run::read::read_run(store, stream);
     }
     Ok(decisions)
-}
-
-/// Every question about the spec at `spec` ([`is_about`]), settled ones included, whichever run
-/// asked it, as `store`'s run stream holds them now: [`asked`] over what [`read_log`] reads.
-#[cfg(any(feature = "store", not(feature = "core")))]
-pub fn read_about(
-    store: &dyn EventStore,
-    spec: &str,
-    root: &Path,
-) -> Result<Vec<Asked>, StoreError> {
-    let read = read_log(store, crate::run::STREAM)?;
-    Ok(about(asked(&read), spec, root))
 }
 
 /// Those of `questions` about the spec at `spec` ([`is_about`]), in order.
@@ -1009,7 +1004,7 @@ pub fn question_records_by_type(
 pub(crate) fn settles(event: &Event) -> bool {
     payload(event)
         .and_then(|payload| read_answer(event, &payload))
-        .is_some_and(|(_, answer)| answer.says.is_some())
+        .is_some_and(|(_, answer)| answer.settles())
 }
 
 /// The id of the question the `DecisionMade` `event` of `payload` claims on, and its `claim`: the
@@ -1270,7 +1265,7 @@ pub fn met_by_answer(
     let met = on(&asked(&read[..until]))?;
     let now = asked(&read);
     // Whether the question was open until this answer.
-    let first = settles && met.answers.iter().filter(|a| a.says.is_some()).count() == 1;
+    let first = settles && met.answers.iter().filter(|a| a.settles()).count() == 1;
     let run = CurrentRun::of(&read, None);
     let going = run.state().hold.is_none() && driven();
     let mut rows: Vec<String> = Vec::new();

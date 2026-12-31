@@ -382,6 +382,12 @@ pub fn spec_name(root: &Path, path: &str) -> String {
     normalize_spec_path(root, path).unwrap_or_else(|| path.to_string())
 }
 
+/// Whether the paths `one` and `other` name one spec of the project at `root` ([`spec_name`]),
+/// however each is written.
+pub(crate) fn is_one_spec(one: &str, other: &str, root: &Path) -> bool {
+    spec_name(root, one) == spec_name(root, other)
+}
+
 /// The string entries of a JSON array, none when `value` is no array.
 fn string_entries(value: &Value) -> impl Iterator<Item = &str> {
     value
@@ -393,11 +399,10 @@ fn string_entries(value: &Value) -> impl Iterator<Item = &str> {
 
 /// Whether the `DecisionMade` data `decision` governs the spec at `spec`: one of its `governs`, read
 /// as the id it names ([`referenced_id`], so a citation of lines of the spec names the spec), and
-/// `spec` name one spec of the project at `root` ([`spec_name`]).
+/// `spec` name one spec of the project at `root` ([`is_one_spec`]).
 pub fn governs_spec(decision: &Value, spec: &str, root: &Path) -> bool {
-    let spec = spec_name(root, spec);
     string_entries(&decision["governs"])
-        .any(|governed| spec_name(root, referenced_id(governed)) == spec)
+        .any(|governed| is_one_spec(referenced_id(governed), spec, root))
 }
 
 /// The words of a turn of a seat that has nothing to say on the text.
@@ -602,16 +607,12 @@ pub fn meeting(
             closes.push(event.position);
         }
     }
-    let name = spec_name(root, spec);
     for question in asked {
         let stated = question.stated.iter();
-        let of_the_spec = stated.filter(|stated| spec_name(root, &stated.spec) == name);
+        let of_the_spec = stated.filter(|stated| is_one_spec(&stated.spec, spec, root));
         calls.extend(of_the_spec.map(|stated| stated.position));
         if is_about(question, spec, root) {
-            let settling = question
-                .answers
-                .iter()
-                .filter(|answer| answer.says.is_some());
+            let settling = question.answers.iter().filter(|answer| answer.settles());
             calls.extend(settling.map(|answer| answer.position));
         }
     }
@@ -744,6 +745,44 @@ impl MeetingRecord {
         let of_the_seat = |id: &str| turn_spawn_id(hash, seat, attempt_of(id)) == id;
         let count = requested.iter().filter(|request| of_the_seat(&request.id));
         Ok(count.count() as u32)
+    }
+
+    /// Whether `seat`, one of `seats`, owes a turn on the text of `hash` ([`Self::stands`]).
+    pub fn owes(&self, seat: &str, seats: &[String], hash: &str) -> bool {
+        match self.stands(seats, hash) {
+            Meeting::Owing { seats: owed, .. } => owed.iter().any(|owing| owing == seat),
+            Meeting::Settled | Meeting::Closed { .. } => false,
+        }
+    }
+
+    /// Start the turn `seat`, one of `seats`, owes on the spec's `text`: `request` records its request,
+    /// given its attempt ([`Self::next_attempt`]) and prompt ([`Self::seat_prompt`]), and `read` reads
+    /// the meeting's record again. What was recorded before a request counts as handed to the seat
+    /// ([`meeting`]), so where the record read after it would hand the seat other words than its prompt,
+    /// that request is left as an ended call leaves one, and the seat is asked anew while it still owes
+    /// a turn. Returns the record as last read, and the attempt and prompt of the turn to hold; `None`
+    /// where it no longer owes one.
+    pub fn start_turn<E: From<StoreError>>(
+        mut self,
+        seat: &str,
+        seats: &[String],
+        text: &str,
+        read: impl Fn() -> Result<Self, E>,
+        mut request: impl FnMut(u32, &str) -> Result<(), E>,
+    ) -> Result<(Self, Option<(u32, String)>), E> {
+        let hash = critique_hash(text);
+        loop {
+            let attempt = self.next_attempt(&hash, seat)?;
+            let prompt = self.seat_prompt(seat, seats, text);
+            request(attempt, &prompt)?;
+            self = read()?;
+            if self.seat_prompt(seat, seats, text) == prompt {
+                return Ok((self, Some((attempt, prompt))));
+            }
+            if !self.owes(seat, seats, &hash) {
+                return Ok((self, None));
+            }
+        }
     }
 
     /// The words the turn `id` recorded, or why it recorded none ([`words_of`]), `None` when its

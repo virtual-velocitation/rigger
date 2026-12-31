@@ -47,7 +47,8 @@ Each turn as it is recorded, `<seat>: <its words>`, then where the meeting stand
 - `settled, no seat has anything to add`: the text may run.
 - `closed by its author, while these seats still owed a turn: <seats>`: the text may run.
 - `these seats owe a turn on its text: <seats>`, then how to answer and, once every seat has had a
-  turn on the text, the `rigger emit DecisionMade` line that closes the meeting on it.
+  turn on the text, the `rigger emit DecisionMade` line that closes the meeting on it. Where a
+  close was recorded too early to count, it also names the seats that had not spoken by then.
 
 It exits 0 whichever it says. On a settled or closed text it starts no seat. A seat whose session
 ends in an error or with no words has no turn recorded: the call stops with that error, and the next
@@ -95,7 +96,8 @@ close included: changing the text is the only way back.
 
 `rigger run` begins a new run only on a text that is settled or closed. Its refusal names the seats
 that owe a turn and `rigger critique <spec>`, and once every seat has had a turn it prints the close
-line too. A run already begun is resumed with no such check.
+line too; it names the seats a close was recorded too early for, as a round does. A run already
+begun is resumed with no such check.
 
 ## Anti-move
 
