@@ -1803,18 +1803,9 @@ pub fn delete_branch_at(repo: &str, branch: &str, tip: &str) -> Result<(), Error
 /// event on this answer, and an unprovable landing must leave the unit open.
 pub fn landed_branch_tip(repo: &str, branch: &str, onto: &str) -> Option<String> {
     let tip = branch_tip(repo, branch).ok()?;
-    let reflog = run_git(
-        repo,
-        &[
-            "reflog",
-            "show",
-            "--format=%H",
-            &format!("refs/heads/{branch}"),
-        ],
-    )
-    .ok()?;
-    let created = reflog.lines().map(str::trim).rfind(|l| !l.is_empty())?;
-    let landed = created != tip && is_ancestor(repo, &tip, onto);
+    let moves = logged_moves(repo, &format!("refs/heads/{branch}"), &[]).ok()?;
+    let (_, created) = moves.last()?;
+    let landed = *created != tip && is_ancestor(repo, &tip, onto);
     landed.then_some(tip)
 }
 
@@ -4952,7 +4943,9 @@ pub fn on_the_base(dir: &str, tip: &str, base: &str) -> Result<bool, Error> {
 /// the caller deletes the branch on a no. The branch's own log of its moves tells, whenever the
 /// commits were written: those `tip` holds and the last move before that second did not. Where the
 /// log starts later, or is gone, each commit the branch held when it starts is judged by its own
-/// date.
+/// date. `at` and the seconds git keeps are compared as one clock's: where `at` is another machine's
+/// time and that clock runs ahead of this one's, a commit made here within the difference after `at`
+/// reads as made before it.
 pub fn gained_since(
     dir: &str,
     branch: &str,
@@ -4973,10 +4966,9 @@ pub fn gained_since(
         return Ok(false);
     }
     let commits = git(dir, &["rev-list", "--timestamp", tip])?;
-    let mut dates = commits.lines().map(|commit| commit.split(' ').next());
     // A date that is no number of seconds since 1970 is not known to be older.
-    let is_older = |date: &str| date.parse().is_ok_and(|made: u64| made < since);
-    Ok(!dates.all(|date| date.is_some_and(is_older)))
+    let is_older = |commit| dated(commit).0.is_some_and(|made| made < since);
+    Ok(!commits.lines().all(is_older))
 }
 
 /// The moves git logged of `reference` in the repository at `dir` that `only`, options of `git log
@@ -5293,7 +5285,7 @@ pub fn landed_since(dir: &str, start: &str, tip: &str, base: &str) -> Result<Lan
     args.extend([&since, "--"]);
     args.extend(paths.iter().map(String::as_str));
     let touching = git(dir, &args)?;
-    let commits: Vec<(u64, &str)> = touching.lines().map(dated).collect();
+    let commits: Vec<(Option<u64>, &str)> = touching.lines().map(dated).collect();
     let lacks = |commit: &str, works: &[Work]| {
         for work in works {
             if let Some(merge) = merged_over(dir, work.over, work.to, commit)? {
@@ -5303,7 +5295,7 @@ pub fn landed_since(dir: &str, start: &str, tip: &str, base: &str) -> Result<Lan
         Ok::<_, Error>(None)
     };
     // Which of `commits` first held all of `works`, and which were asked before it.
-    let first = |commits: &[(u64, &str)], works: &[Work]| {
+    let first = |commits: &[(Option<u64>, &str)], works: &[Work]| {
         let (mut seen, mut lacking) = (works[0].from.to_string(), works[0].paths.clone());
         let mut asked = Vec::new();
         for (at, (_, commit)) in commits.iter().enumerate() {
@@ -5357,10 +5349,11 @@ pub fn landed_since(dir: &str, start: &str, tip: &str, base: &str) -> Result<Lan
     Ok(Landing::NotThere)
 }
 
-/// A line of `git rev-list --timestamp`: a commit's committer time, in seconds, and its id.
-fn dated(line: &str) -> (u64, &str) {
+/// A line of `git rev-list --timestamp`: a commit's committer time, `None` where that is no number of
+/// seconds since 1970, and its id.
+fn dated(line: &str) -> (Option<u64>, &str) {
     let (seconds, commit) = line.split_once(' ').unwrap_or_default();
-    (seconds.parse().unwrap_or_default(), commit)
+    (seconds.parse().ok(), commit)
 }
 
 /// Git's id for the empty tree in SHA-1, its default object format: what [`empty_tree`] answers
