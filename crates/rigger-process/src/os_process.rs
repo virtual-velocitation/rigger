@@ -111,6 +111,7 @@ std::cfg_select! {
                                 table(),
                                 listening_pid(port),
                                 holders(std::path::Path::new("/")),
+                                cgroup_is_gone("/a.scope"),
                             ),
                             (
                                 parent(me),
@@ -127,7 +128,7 @@ std::cfg_select! {
                             ),
                         ),
                         (
-                            (Vec::new(), Vec::new(), None, Vec::new()),
+                            (Vec::new(), Vec::new(), None, Vec::new(), false),
                             (
                                 None,
                                 None,
@@ -1162,6 +1163,56 @@ mod tests {
                 Vec::new(),
                 false
             )
+        );
+    }
+
+    /// A control group is gone only where it was looked for and is not there: one whose lookup fails
+    /// (here a link to itself) is not read as gone, nor is any where the groups shown do not hold
+    /// this process's own.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_control_group_is_gone_only_where_it_was_looked_for_and_is_not_there() {
+        let groups = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(groups.path().join("app.slice/own.scope")).unwrap();
+        std::fs::create_dir(groups.path().join("app.slice/left.scope")).unwrap();
+        let unreadable = groups.path().join("app.slice/unreadable.scope");
+        std::os::unix::fs::symlink(&unreadable, &unreadable).unwrap();
+        let own = "/app.slice/own.scope";
+        let rows = [
+            ("a group that stands", own, "/app.slice/left.scope", false),
+            ("a group that does not", own, "/app.slice/dead.scope", true),
+            (
+                "a group whose lookup fails",
+                own,
+                "/app.slice/unreadable.scope",
+                false,
+            ),
+            (
+                "a group beside groups that do not hold our own",
+                "/elsewhere/own.scope",
+                "/app.slice/dead.scope",
+                false,
+            ),
+        ];
+        let read =
+            rows.map(|(what, own, path, _)| (what, linux::gone_from(groups.path(), own, path)));
+        assert_eq!(read, rows.map(|(what, _, _, gone)| (what, gone)));
+    }
+
+    /// This process's own control group is not gone, and one no service manager made is, where this
+    /// host shows this process's own at the unified hierarchy's mount.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn this_processs_own_control_group_is_not_gone() {
+        let file = cgroup(std::process::id());
+        let own = file.as_deref().and_then(unified_path);
+        let shown = own.is_some_and(|own| Path::new(&format!("/sys/fs/cgroup{own}")).is_dir());
+        assert_eq!(
+            (
+                cgroup_is_gone(own.unwrap_or("/")),
+                cgroup_is_gone("/rigger-made-no-such-unit.scope"),
+            ),
+            (false, shown)
         );
     }
 
