@@ -89,8 +89,9 @@ Worked example (an identity claim over a compacted log):
 
 ## Step 3: the meeting
 
-Hold it with `rigger critique <spec>`, one round a call, as the `spec-meeting` skill says, until a
-round says the text is settled or you close it. Never edit a criterion once a run has built code;
+Record the request the spec answers first, so the seats can say whether the text delivers it. Then
+hold the meeting with `rigger critique <spec>`, one round a call, as the `spec-meeting` skill says,
+until a round says the text is settled or you close it. Never edit a criterion once a run has built code;
 before any run the meeting may settle a criterion rewrite, and Steps 1 and 2 are then walked again
 over what changed. Under a workflow with no critic `rigger critique` refuses and `rigger run` asks
 for no meeting, so skip this step.

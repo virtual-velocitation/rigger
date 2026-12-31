@@ -359,6 +359,7 @@ const ALLOW_LIST: &[Allowed] = &[
         OperatorMessage,
         &[
             "critique: expected a spec path: rigger critique <spec> [--ev",
+            "{}no request is on record, so its Goal is untested; one is a",
             "closed by its author, while these seats still owed a turn: {",
             "its text was closed before these seats had spoken on it, so ",
             "answer them by a decision that governs the spec or by changi",

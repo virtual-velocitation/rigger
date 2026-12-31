@@ -617,7 +617,8 @@ demand evidence on.
 
 /// The `planning-a-spec` skill from step 7 to its end, the text [`render_planning_a_spec_skill`]
 /// sets after the project's constraint list.
-const PLANNING_A_SPEC_FROM_STEP_7: &str = r#"**7. Preflight, the meeting, then launch.** Walk `spec-preflight` Steps 1 and 2, hold the spec's
+const PLANNING_A_SPEC_FROM_STEP_7: &str = r#"**7. Preflight, the meeting, then launch.** Walk `spec-preflight` Steps 1 and 2, record the request
+the spec answers in the requester's own words (the `spec-meeting` skill says how), hold the spec's
 meeting with `rigger critique <spec>` (the `spec-meeting` skill) until its text is settled or you
 close it, then finish `spec-preflight`: under a workflow with a critic `rigger run` begins a new run
 on no other text.
@@ -746,8 +747,9 @@ Worked example (an identity claim over a compacted log):
 
 ## Step 3: the meeting
 
-Hold it with `rigger critique <spec>`, one round a call, as the `spec-meeting` skill says, until a
-round says the text is settled or you close it. Never edit a criterion once a run has built code;
+Record the request the spec answers first, so the seats can say whether the text delivers it. Then
+hold the meeting with `rigger critique <spec>`, one round a call, as the `spec-meeting` skill says,
+until a round says the text is settled or you close it. Never edit a criterion once a run has built code;
 before any run the meeting may settle a criterion rewrite, and Steps 1 and 2 are then walked again
 over what changed. Under a workflow with no critic `rigger critique` refuses and `rigger run` asks
 for no meeting, so skip this step.
@@ -796,6 +798,19 @@ others need and says where two of them would do different things.
 - When a run stops on a defect in the spec.
 - Never for reviewing code.
 
+## Record the request
+
+The meeting asks first whether the text delivers what was asked for, so put the request on record
+before the first round, at a terminal, as a decision that governs the spec and holds it in `request`:
+
+    rigger emit DecisionMade '{"id":"<short-id>","summary":"The request","governs":["<spec>"],"request":"<the words of who asked>"}'
+
+Give the requester's own words where they are on the record, with the id of that record, else the
+request as it was given to you; never your retelling, which is the Goal. Every request stands beside
+the others until a later request names it in `supersedes`; an answer never replaces one. With none on
+record the call says so in one line, tells the seats that the Goal is your reading and untested, and
+holds the meeting.
+
 ## Hold a round
 
     rigger critique <spec>
@@ -808,11 +823,16 @@ step in `defaults.review`), the agent of the fan-out stage, `defaults.test_autho
 One call is one round. It walks the seats once in order and starts each one that owes a turn when
 its place comes, so a remark by one seat makes a later seat in the same call speak, and no seat
 speaks twice. Each turn is a new session with the seat's own persona and model and the critic's
-read-only tools: it can build, edit and record nothing. A seat is handed the text, the seats' names,
-every turn of this spec's meeting so far with who made it and on which text, every decision recorded
-at a terminal that governs the spec, and the questions asked about it with the answers that stand.
-The critic's first turn on each text is a cold read: it is handed the text, those decisions and the
-questions and answers, and nothing a seat said.
+read-only tools: it can build, edit and record nothing. A seat is handed the text, the requests that
+stand, set apart from the rest, the seats' names, every turn of this spec's meeting so far with who
+made it and on which text, every other decision recorded at a terminal that governs the spec, and the
+questions asked about it with the answers that stand. The critic's first turn on each text is a cold
+read: it is handed the text, the requests, those decisions and the questions and answers, and nothing
+a seat said.
+
+A seat says first whether the text, as written, delivers the request, and names anything asked for
+that it leaves out or lists under Out; then what it needs to build, test or review the work.
+`Nothing to add.` says both are so.
 
 A turn is a seat's words, not a verdict: no severity, no finding line, no approval. Words that are
 exactly `Nothing to add.`, blank space around them aside, are that. Anything else is a remark.
@@ -839,9 +859,9 @@ that governs the spec, recorded at a terminal:
     rigger emit DecisionMade '{"id":"<short-id>","summary":"<the answer>","governs":["<spec>"]}'
 
 Then run `rigger critique <spec>` again. Each decision is handed to the seats as it was recorded;
-the meeting does not read whether one supersedes another. A changed text is a new one to settle, and
-the turns made on the earlier text are still handed to the seats. A spec moved to a new path starts
-a meeting with nothing said.
+but for a request, the meeting does not read whether one supersedes another. A changed text is a new
+one to settle, and the turns made on the earlier text are still handed to the seats. A spec moved to
+a new path starts a meeting with nothing said.
 
 Write into the text only what answers something a seat said, and change nothing for a pedantic
 remark. After a change, walk `spec-preflight` Steps 1 and 2 again over what changed before the next

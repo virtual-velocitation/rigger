@@ -13,15 +13,15 @@ use crate::agent::SPAWN_BOUND_TOOLS;
 pub use crate::config::{step_adjudicator, TIER_FULL, TIER_LIGHT};
 use crate::config::{ReviewPanel, ReviewStep};
 use crate::contextgraph::query::referenced_id;
-use crate::contextgraph::TYPE_REVIEW_FINDING;
+use crate::contextgraph::{superseded, TYPE_REVIEW_FINDING};
 use crate::eventstore::{Error as StoreError, Event, EventStore, Position, TypeSelection};
 use crate::ledger;
 use crate::playbooks::fnv1a_64;
 use crate::prompt_surface::{
-    fill, SEAT_CONTRACT, SEAT_DECISION, SEAT_FRAMING, SEAT_RECORD, SEAT_ROSTER, SEAT_SPEC,
-    SEAT_TURN,
+    fill, SEAT_CONTRACT, SEAT_DECISION, SEAT_FRAMING, SEAT_NO_REQUEST, SEAT_RECORD, SEAT_REQUEST,
+    SEAT_REQUESTS, SEAT_ROSTER, SEAT_SPEC, SEAT_TURN,
 };
-use crate::questions::{self, is_about, made_at_a_terminal, Asked};
+use crate::questions::{self, is_about, made_at_a_terminal, said, Asked};
 use crate::reply::unbroken;
 use crate::spawn::{
     attempt_of, latest_results_lenient, requests, review_step_role, spawn_id, spawn_role, unit_of,
@@ -795,12 +795,31 @@ impl MeetingRecord {
         words_of(result.ok_or(None)?).map_err(Some)
     }
 
+    /// The requests the spec answers that stand (spec 232), each the place and data of the decision that
+    /// records it, in log order: every decision a terminal recorded that governs the spec and holds words
+    /// in its `request`, but for one that a later such request supersedes.
+    pub fn standing_requests(&self) -> Vec<(Position, Value)> {
+        let mut standing: Vec<(Position, Value)> = Vec::new();
+        for event in &self.decisions {
+            let ruling = terminal_ruling(event, &self.spec, &self.root);
+            let Some(request) = ruling.filter(|ruling| said(ruling, "request").is_some()) else {
+                continue;
+            };
+            if let Some(old) = request["supersedes"].as_str().and_then(superseded) {
+                standing.retain(|(_, earlier)| earlier["id"] != old);
+            }
+            standing.push((event.position, request));
+        }
+        standing
+    }
+
     /// The prompt `seat`, one of `seats`, is started with on the spec's `text` (spec 229), each part a
     /// registered text ([`crate::prompt_surface`]): whose seat it is, who else is seated, how it takes
-    /// its turn, then what is recorded of the meeting, in the order it was recorded, and last the text
-    /// verbatim. What is recorded is every turn on any text of the spec, every decision a terminal
-    /// recorded that governs it, whatever has superseded it, and every question asked about it, where
-    /// it was first asked, with the answer that stands. A cold read ([`is_cold_read`]) is handed no
+    /// its turn, the requests that stand ([`Self::standing_requests`]) or that none is on record, then
+    /// what else is recorded of the meeting, in the order it was recorded, and last the text
+    /// verbatim. What else is recorded is every turn on any text of the spec, every other decision a
+    /// terminal recorded that governs it, whatever has superseded it, and every question asked about it,
+    /// where it was first asked, with the answer that stands. A cold read ([`is_cold_read`]) is handed no
     /// turn and not who is seated.
     pub fn seat_prompt(&self, seat: &str, seats: &[String], text: &str) -> String {
         let (spec, root) = (&self.spec, &self.root);
@@ -823,7 +842,10 @@ impl MeetingRecord {
                 (turn.recorded, fill(SEAT_TURN, &slots))
             }));
         }
-        rows.extend(self.decisions.iter().filter_map(|event| {
+        let requests = self.standing_requests();
+        let is_request = |event: &&Event| requests.iter().any(|(at, _)| *at == event.position);
+        let others = self.decisions.iter().filter(|event| !is_request(event));
+        rows.extend(others.filter_map(|event| {
             let ruling = terminal_ruling(event, spec, root)?.to_string();
             Some((event.position, fill(SEAT_DECISION, &[("ruling", &ruling)])))
         }));
@@ -839,6 +861,15 @@ impl MeetingRecord {
             prompt += &fill(SEAT_ROSTER, &[("seats", &seats.join(", "))]);
         }
         prompt += &fill(SEAT_CONTRACT, &[("nothing", NOTHING_TO_ADD)]);
+        if requests.is_empty() {
+            prompt += SEAT_NO_REQUEST;
+        } else {
+            prompt += SEAT_REQUESTS;
+            for (_, request) in &requests {
+                prompt += &fill(SEAT_REQUEST, &[("ruling", &request.to_string())]);
+            }
+            prompt += "\n\n";
+        }
         if !rows.is_empty() {
             prompt += SEAT_RECORD;
             prompt.extend(rows.into_iter().map(|(_, row)| row));

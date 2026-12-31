@@ -146,8 +146,10 @@ fn parse_critique_args(args: &[String]) -> Result<CritiqueArgs, Box<dyn std::err
 /// a spec outside the repository, a spec with no Done-when criteria, a scratch root another clone
 /// works under ([`claim_scratch_root`]); then it selects, migrates
 /// and opens the store and opens the graph (a graph that owes its rebuild refuses here, naming
-/// `rigger setup`). Then it holds one round: it asks each seat in order whether it owes a turn on the
-/// text as the record then stands ([`MeetingRecord::owes`]), and starts one that does
+/// `rigger setup`). It says in one line on stderr where no request is on record
+/// ([`MeetingRecord::standing_requests`]), which stops nothing. Then it holds one round: it asks each
+/// seat in order whether it owes a turn on the text as the record then stands
+/// ([`MeetingRecord::owes`]), and starts one that does
 /// ([`SeatHost::turn`]). Once the text is settled or closed, before the first seat or while one
 /// speaks, no seat owes one, so no further seat is started; a call that finds none owing clears what
 /// ended critiques left under the scratch root ([`remove_critique_scratch`]). It ends by saying where
@@ -223,6 +225,13 @@ pub(crate) fn cmd_critique(args: &[String]) -> Res {
         spawn_host: super::spawn_host(&cfg.workflow.defaults, &root, &root)?,
     };
     let mut record = host.record()?;
+    if record.standing_requests().is_empty() {
+        eprintln!(
+            "{}no request is on record, so its Goal is untested; one is a decision that governs the \
+             spec and holds the words of who asked in `request`",
+            head(&spec, &hash)
+        );
+    }
     let mut none_owed = true;
     for seat in &seats {
         if record.owes(seat, &seats, &hash) {

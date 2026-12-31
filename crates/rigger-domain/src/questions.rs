@@ -1823,7 +1823,7 @@ fn parse(question: &Value) -> Result<Question, String> {
 }
 
 /// The text `object` holds under `key`, as given; `None` when it holds none, or only blanks.
-fn said(object: &Value, key: &str) -> Option<String> {
+pub(crate) fn said(object: &Value, key: &str) -> Option<String> {
     words(object.get(key)?.as_str()?)
 }
 

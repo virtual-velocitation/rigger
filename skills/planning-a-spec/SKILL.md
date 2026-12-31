@@ -66,7 +66,8 @@ inherits them: no new event type unless the spec's whole point is one; fallback 
 criterion that might be impossible; anything the gates cannot see flagged for the adjudicator to
 demand evidence on.
 
-**7. Preflight, the meeting, then launch.** Walk `spec-preflight` Steps 1 and 2, hold the spec's
+**7. Preflight, the meeting, then launch.** Walk `spec-preflight` Steps 1 and 2, record the request
+the spec answers in the requester's own words (the `spec-meeting` skill says how), hold the spec's
 meeting with `rigger critique <spec>` (the `spec-meeting` skill) until its text is settled or you
 close it, then finish `spec-preflight`: under a workflow with a critic `rigger run` begins a new run
 on no other text.

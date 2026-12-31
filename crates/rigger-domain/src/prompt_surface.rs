@@ -89,10 +89,13 @@ pub const SEAT_FRAMING: &str = "You hold the seat of `{seat}` in a meeting about
 /// FRAMING: the seats of the meeting, in order, in `{seats}`; a cold read is not told them.
 pub const SEAT_ROSTER: &str = "The seats, in the order they speak: {seats}. ";
 
-/// CONTRACT: how a seat takes its turn and which of its persona's duties do not apply. The binary
+/// CONTRACT: how a seat takes its turn, whether the text delivers what was asked for ahead of what the
+/// seat needs from it (spec 232), and which of its persona's duties do not apply. The binary
 /// records its final message as its turn, and reads one that is exactly `{nothing}` as nothing to add
 /// and any other as a remark.
-pub const SEAT_CONTRACT: &str = "Speak from your seat only. Say what you need that the text does \
+pub const SEAT_CONTRACT: &str = "Speak from your seat only. Your first duty is to say whether the \
+     text, as it is written, delivers what was asked for, and to name anything asked for that it \
+     leaves out or lists under Out. Only then say what you need that the text does \
      not give you, or what you would get wrong from it. Answer the other seats by name, and ask \
      them by name. When a fact about today's code matters, read the code and say that you did. No \
      pedantry: before you raise a point, ask yourself whether it is a real flaw that prevents the \
@@ -101,20 +104,37 @@ pub const SEAT_CONTRACT: &str = "Speak from your seat only. Say what you need th
      the sentences.\n\nIn this meeting your persona's other duties do not apply, whatever your \
      persona says: build nothing, write no tests, run no gates, edit nothing, record nothing, and \
      write no finding lines and no verdict line.\n\nYour final message is your turn: it is kept \
-     as you write it, and every seat and the author read it. When you have nothing to add, it is \
-     exactly this and nothing more: {nothing}\n\n";
+     as you write it, and every seat and the author read it. When the text delivers what was \
+     asked for and you have nothing to add, it is exactly this and nothing more, which says both: \
+     {nothing}\n\n";
+
+/// FRAMING: what opens the requests a spec answers that stand (spec 232), a [`SEAT_REQUEST`] for each
+/// after it.
+pub const SEAT_REQUESTS: &str = "What was asked for, which the text must deliver: each request that \
+     stands, in the order it was recorded, the words of who asked in its `request`. The Goal is only \
+     the author's reading of it. A request that a later one replaced stands among the author's \
+     decisions and asks for nothing now.";
+
+/// FRAMING: one request after [`SEAT_REQUESTS`], the data of the decision that records it on one line in
+/// `{ruling}`.
+pub const SEAT_REQUEST: &str = "\n- The request, as it was recorded: {ruling}";
+
+/// FRAMING: what stands in the place of [`SEAT_REQUESTS`] where no request is on record (spec 232).
+pub const SEAT_NO_REQUEST: &str = "What was asked for is not on record. The Goal is the author's own \
+     reading of it, and nobody has tested that reading: judge what the text delivers by its Goal, and \
+     say where the Goal itself leaves you in doubt of what was asked for.\n\n";
 
 /// FRAMING: what opens the list of what is recorded about the spec, a [`SEAT_TURN`], a
 /// [`SEAT_DECISION`] or a [`QUESTIONS_ASKED_ROW`] in a [`TOLD_ROW`] each after it.
-pub const SEAT_RECORD: &str = "What is recorded about this spec so far, in the order it was \
+pub const SEAT_RECORD: &str = "What else is recorded about this spec so far, in the order it was \
      recorded:";
 
 /// FRAMING: one turn of the meeting: the seat in `{seat}`, the hash of the text it was made on in
 /// `{hash}` and its words in `{words}`, each line of them after the first indented.
 pub const SEAT_TURN: &str = "\n- {seat}, on the text {hash}: {words}";
 
-/// FRAMING: one decision of the author's that governs the spec, its data as it was recorded, on one
-/// line, in `{ruling}`.
+/// FRAMING: one decision of the author's that governs the spec and is no request that stands, its data
+/// as it was recorded, on one line, in `{ruling}`.
 pub const SEAT_DECISION: &str = "\n- The author's decision, as it was recorded: {ruling}";
 
 /// FRAMING: what ends a seat's prompt: the spec's path in `{spec_path}`, the hash of its text in
@@ -801,6 +821,9 @@ pub fn prompt_groups() -> &'static [Group] {
             SEAT_FRAMING,
             SEAT_ROSTER,
             SEAT_CONTRACT,
+            SEAT_REQUESTS,
+            SEAT_REQUEST,
+            SEAT_NO_REQUEST,
             SEAT_RECORD,
             SEAT_TURN,
             SEAT_DECISION,
