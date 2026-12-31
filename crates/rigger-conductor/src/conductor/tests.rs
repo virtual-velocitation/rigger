@@ -50322,6 +50322,56 @@ fn an_end_of_run_gate_waits_for_a_piece_handed_back_for_a_question() {
     );
 }
 
+/// A PIECE PARKED OR PAUSED IN THIS START STOPS THE GATE, WHATEVER THE LOG SAYS OF IT (spec 312): its
+/// piece ended unmerged and its end-of-run gate cut off before any verdict, the run is started
+/// again. The gate runs then, unless that start leaves the piece parked or paused for a person.
+#[test]
+fn an_end_of_run_gate_does_not_run_at_a_start_that_leaves_a_piece_parked_or_paused() {
+    let builder = || spawn_id("implement", ROLE_IMPLEMENTER, 0);
+    // (the case, the turns the next start parks, the autonomy it goes by, the gate's verdicts)
+    let rows = [
+        ("neither", vec![], "", 1),
+        ("parked", vec![builder()], "", 0),
+        ("paused", vec![], "manual", 0),
+    ];
+    for (case, parks, autonomy, verdicts) in rows {
+        let mut cfg = deferring_cfg();
+        let stage = cfg.workflow.stages.get_mut("implement").unwrap();
+        stage.on_pass = "none".into();
+        let store = Store::open(":memory:").unwrap();
+        let start = |cfg: &Config, parks: Vec<String>, runner: &RecordingRunner| {
+            let driver = Stub {
+                output: "reviewed the diff".into(),
+                output_by_agent: HashMap::from([("adj".into(), r#"{"verdict":"approve"}"#.into())]),
+                park_spawn_ids: parks.into_iter().collect(),
+                ..Stub::new()
+            };
+            let deps = Deps {
+                gates: runner,
+                ..stub_deps(&store, &driver, Vec::new())
+            };
+            run_isolated(cfg, &deps).map(|_| ()).map_err(|e| e.0)
+        };
+        // Its own check is the first gate the piece runs, and the gate cut off is the next.
+        let cut_off = RecordingRunner::faulting_at(&[], 1);
+        let halted = start(&cfg, vec![], &cut_off);
+        assert_eq!(halted, Err(probe_fault().to_string()), "{case}");
+        assert_eq!(cut_off.calls(), ["ok", "deferred"], "{case}");
+        assert!(
+            crate::run::accounts::is_settled(&run_log(&store)),
+            "{case}: the log says its piece is settled"
+        );
+        cfg.workflow.defaults.autonomy = autonomy.into();
+        let runner = RecordingRunner::new(&[]);
+        assert_eq!(start(&cfg, parks, &runner), Ok(()), "{case}");
+        assert_eq!(
+            deferred_runs(&runner, &store),
+            (verdicts, verdicts),
+            "{case}"
+        );
+    }
+}
+
 #[test]
 fn a_recorded_failing_deferred_verdict_re_surfaces_its_failure_on_replay() {
     // BLOCKER-adjacent (finding adv-deferred-failed-lost-on-crash / F50): the
