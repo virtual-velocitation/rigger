@@ -101,6 +101,9 @@
 //! so a stage containing a literal backslash is exactly as real and producible as one
 //! containing a dot - same defect family this unit has been rejected on four rounds running,
 //! caught here before a fifth.
+//!
+//! The rows that call `both_list` prove spec 231's half of the refusal: after the path it names
+//! every key the parser accepts at that place, at each kind of place a key can stand.
 
 use crate::common;
 use common::cli::run_rigger;
@@ -174,6 +177,20 @@ fn both_name(surface: Surface, workflow: &str, named: &str) {
         "the CLI's stderr must name the same dotted path {named:?}; stderr:\n{cli_err}"
     );
 }
+
+/// `rigger validate` and `config_store::load` both refuse the unknown key at `path` in
+/// `workflow`, and the backtick-quoted names after the path are exactly `accepted`.
+fn both_list(workflow: &str, path: &str, accepted: &[&str]) {
+    let (lib_err, _) = both_fail(Surface::Validate, "workflow.yml", workflow);
+    let named = format!("{path}: unknown key");
+    let (_, listed) = lib_err
+        .split_once(&named)
+        .unwrap_or_else(|| panic!("the refusal must name {named:?}: {lib_err}"));
+    let listed: Vec<&str> = listed.split('`').skip(1).step_by(2).collect();
+    assert_eq!(listed, accepted, "{lib_err}");
+}
+
+const GATE_KEYS: &[&str] = &["run", "kind", "inputs", "requires", "post_merge"];
 
 /// `rigger validate` and `config_store::load` both fail on `.rigger/<rel>` = `content` with a
 /// genuine type mismatch, never misreported as an unknown key, carrying every `kept` text.
@@ -367,6 +384,50 @@ rigger::test_cases! {
             Surface::Validate,
             "stages:\n  \"foo\\\\bar\":\n    unknown_stage_field: 1\n",
             "stages.foo\\\\bar.unknown_stage_field: unknown key",
+        );
+
+    rigger_validate_names_every_gate_key_for_a_gate_written_with_command:
+        both_list(
+            "gates:\n  test:\n    command: cargo test\n",
+            "gates.test.command",
+            GATE_KEYS,
+        );
+
+    rigger_validate_names_every_key_of_the_document_root:
+        both_list(
+            "stage: {}\n",
+            "stage",
+            &[
+                "name", "defaults", "store", "dash", "build", "gates", "stages", "regenerate",
+                "extractors",
+            ],
+        );
+
+    rigger_validate_names_every_stage_key:
+        both_list(
+            "stages:\n  build:\n    agnet: worker\n",
+            "stages.build.agnet",
+            &[
+                "agent", "agents", "needs", "strategy", "partition", "gates", "adversary",
+                "adjudicator", "review", "autonomy", "produces", "coverage", "on_pass",
+                "speculation_width", "max_retries",
+            ],
+        );
+
+    rigger_validate_names_every_key_of_a_list_entry:
+        both_list(
+            "defaults:\n  failure_rules:\n    - bogus: 1\n",
+            "defaults.failure_rules[0].bogus",
+            &["match", "class", "limit", "backoff"],
+        );
+
+    /// The key's name quotes a name of its own the way the parser quotes an accepted key; only
+    /// the gate's keys are listed after the path.
+    rigger_validate_lists_only_accepted_keys_for_a_key_holding_the_parsers_words:
+        both_list(
+            "gates:\n  test:\n    \"unknown field `y`, expected `evil`\": 1\n",
+            "gates.test.unknown field `y`, expected `evil`",
+            GATE_KEYS,
         );
 }
 
