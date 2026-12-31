@@ -2890,8 +2890,9 @@ fn a_second_call_on_an_open_meeting_is_refused_and_the_first_goes_on_to_its_end(
 
 /// TWO CLONES (spec 232): given two clones of a project on one record, the seat of the one's open
 /// meeting at work, when the other critiques the same spec, then it is not refused: it starts that seat
-/// for itself and settles the text, and the first call, reading so on the record they share, ends with
-/// the text settled, its own seat's turn left with no words.
+/// for itself and settles the text, and the first call, reading so on the record they share, however long
+/// after the other's request its words land, ends with the text settled, its own seat's turn left with
+/// no words.
 #[test]
 fn a_clone_holds_the_meeting_another_clone_on_its_record_has_open_and_both_calls_end_settled() {
     let (one, two) = (temp_project(), temp_project());
@@ -2907,8 +2908,14 @@ fn a_clone_holds_the_meeting_another_clone_on_its_record_has_open_and_both_calls
     hold.await_held();
 
     let (others, others_path) = stub(&[NOTHING]);
+    // Longer than the second between two looks at the record, so the first call reads the other's request
+    // and is then to hear its words by themselves.
+    let held = hold_critique_stub(others.path(), || {
+        std::thread::sleep(std::time::Duration::from_secs(2));
+    });
     let scratch = two.path().join("scratch");
     let (out, err, ok) = critique(two.path(), SPEC_REL, &others_path, &scratch);
+    held.join().expect("the other's turn was held and released");
 
     assert!(ok, "the other clone's call exits 0; stderr:\n{err}");
     assert_settled_by_the_critic(&out);
