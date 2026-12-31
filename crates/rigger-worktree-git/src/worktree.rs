@@ -8842,6 +8842,109 @@ mod tests {
         wt.remove().unwrap();
     }
 
+    /// [`files_changed_since`] names each file a tree changed since a commit, committed or not:
+    /// every file of a new directory by itself, and a rename under both its names, where
+    /// [`paths_changed_since`] names the directory and the new name alone. A file git ignores is
+    /// named by neither.
+    #[test]
+    fn files_changed_since_names_each_file_committed_or_not() {
+        type Work = fn(&std::path::Path);
+        fn commit(dir: &std::path::Path) {
+            git_commit_all(dir.to_str().unwrap(), "work");
+        }
+        // (what the tree did since the commit, the work, each file, the paths)
+        type Row = (
+            &'static str,
+            Work,
+            &'static [&'static str],
+            &'static [&'static str],
+        );
+        let rows: [Row; 8] = [
+            ("nothing", |_| {}, &[], &[]),
+            (
+                "a commit adding a directory",
+                |dir| {
+                    std::fs::create_dir(dir.join("new")).unwrap();
+                    write_at(dir, "new/one.rs", b"1\n");
+                    write_at(dir, "new/two.rs", b"2\n");
+                    commit(dir);
+                },
+                &["new/one.rs", "new/two.rs"],
+                &["new/one.rs", "new/two.rs"],
+            ),
+            (
+                "a new directory left uncommitted",
+                |dir| {
+                    std::fs::create_dir(dir.join("new")).unwrap();
+                    write_at(dir, "new/one.rs", b"1\n");
+                    write_at(dir, "new/two.rs", b"2\n");
+                },
+                &["new/one.rs", "new/two.rs"],
+                &["new/"],
+            ),
+            (
+                "one file committed, then edited again beside another edit",
+                |dir| {
+                    write_at(dir, "kept.rs", b"kept, edited\n");
+                    commit(dir);
+                    write_at(dir, "kept.rs", b"kept, edited twice\n");
+                    write_at(dir, "gone.rs", b"gone, edited\n");
+                },
+                &["gone.rs", "kept.rs"],
+                &["gone.rs", "kept.rs"],
+            ),
+            (
+                "a rename committed",
+                |dir| {
+                    std::fs::rename(dir.join("gone.rs"), dir.join("moved.rs")).unwrap();
+                    commit(dir);
+                },
+                &["gone.rs", "moved.rs"],
+                &["moved.rs"],
+            ),
+            (
+                "a rename staged",
+                |dir| {
+                    run_git(dir.to_str().unwrap(), &["mv", "gone.rs", "moved.rs"]).unwrap();
+                },
+                &["gone.rs", "moved.rs"],
+                &["moved.rs"],
+            ),
+            (
+                "a file deleted",
+                |dir| std::fs::remove_file(dir.join("gone.rs")).unwrap(),
+                &["gone.rs"],
+                &["gone.rs"],
+            ),
+            (
+                "a file git ignores",
+                |dir| write_at(dir, "built.log", b"built\n"),
+                &[],
+                &[],
+            ),
+        ];
+        for (case, work, files, paths) in rows {
+            let repo = init_repo();
+            let dir = repo.path().to_str().unwrap();
+            write_at(repo.path(), ".gitignore", b"*.log\n");
+            write_at(repo.path(), "kept.rs", b"kept\n");
+            write_at(repo.path(), "gone.rs", b"gone\n");
+            commit(repo.path());
+            let start = head_sha_of(dir);
+            work(repo.path());
+            assert_eq!(
+                files_changed_since(dir, &start).unwrap(),
+                files,
+                "{case}: each file"
+            );
+            assert_eq!(
+                paths_changed_since(dir, &start).unwrap(),
+                paths,
+                "{case}: the paths"
+            );
+        }
+    }
+
     /// The commits between two revs are one row per commit whatever the user's log config
     /// sets: a signature git would check and print under `log.showSignature`, or colour,
     /// adds no row.
