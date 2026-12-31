@@ -785,7 +785,7 @@ a mount flapping at the re-check cadence raises attention once, not once per tic
    libc), with a `libc`/`rustix` adapter for hosts on cgroup v1 and a last-resort `kill(1)`
    adapter reserved for hosts lacking cgroup v2 - where the pid-recycle risk is documented as
    a known reduced-lane limitation, every signal there gated on a fresh identity re-verify -
-   so the `--no-default-features` lane keeps a working, honestly-scoped signal rather than a
+   so every build keeps a working, honestly-scoped signal rather than a
    falsely-claimed parity; `(pid, start-time, boot-id)` identity; cgroup-per-spawn with its
    reap arm; subreaper as backstop; the ledger with crash reconciliation keyed on the cgroup
    subtree and identity that DECLARES termini (`SpawnResult` for completed, `SpawnAbandoned`

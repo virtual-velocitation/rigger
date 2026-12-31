@@ -9086,7 +9086,7 @@ mod tests {
 
     #[test]
     fn the_graph_route_degrades_gracefully_for_an_unknown_seed_and_an_empty_graph() {
-        // Spec 30 global constraint: with the KG feature off / an empty graph (or a seed that is not
+        // Spec 30 global constraint: with an empty graph (or a seed that is not
         // a node), a reader degrades to an empty neighborhood - never an error.
         for (label, graph) in [
             ("empty graph", Graph::default()),
@@ -9262,7 +9262,7 @@ mod tests {
     /// GRACEFUL DEGRADATION (spec 42 c6): the overview route over an EMPTY graph returns a
     /// well-formed empty overview - zero clusters, zero cross-cluster edges, zero total - as a
     /// `200` JSON response, NOT an error, so a reader can say the graph is empty
-    /// instead of throwing. This is the KG-feature-off / absent-graph.db case AT THE ROUTE
+    /// instead of throwing. This is the absent-graph.db case AT THE ROUTE
     /// boundary: the serving command builds the context graph best-effort, so an absent or
     /// unreadable graph arrives here as [`Graph::default`] (an empty graph). Both entry points
     /// to the overview - the no-argument default view and an explicit empty `seed=` - must

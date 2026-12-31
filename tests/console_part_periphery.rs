@@ -117,7 +117,6 @@ fn part_at(served: &str, id: &str) -> Value {
 /// GIVEN a project whose code was built into a graph, WHEN the built dash is
 /// asked for a part by its id, THEN it answers all the graph gives of it, and tells an id the graph
 /// holds nothing for from a part whose code it withholds.
-#[cfg(feature = "symbols")]
 #[test]
 fn the_built_dash_answers_a_part_by_its_id() {
     let project = a_crate();
@@ -251,7 +250,6 @@ fn looked_up(root: &Path, term: &str, id: &str) -> Vec<(String, bool)> {
 /// one definition fits a use by its file, by its name alone or several do; its count is of the sure
 /// ones, and it is marked a hub above five. At the other end of each sure use the part is listed as
 /// sure to be used, and of no unsure one.
-#[cfg(feature = "symbols")]
 #[test]
 fn a_parts_users_and_its_hub_mark_are_those_the_lookup_prints() {
     let project = a_crate();
@@ -306,7 +304,6 @@ fn a_parts_users_and_its_hub_mark_are_those_the_lookup_prints() {
 /// does, and so does a test file that imports it. They stand in the order of the files and their
 /// lines. One the lookup marks `?`, since several parts fit it, is in no part's list, and what no
 /// test refers to lists none.
-#[cfg(feature = "symbols")]
 #[test]
 fn the_tests_that_refer_to_a_part_are_those_the_lookup_prints() {
     let project = temp_project();
@@ -421,7 +418,6 @@ fn the_tests_that_refer_to_a_part_are_those_the_lookup_prints() {
 /// cites and the graph holds nothing for is no part: the concept does not list it, and its address
 /// names none. A part says its file opens where the file's own address names a part, and that it does
 /// not for a remark in a file the graph holds nothing else of.
-#[cfg(feature = "symbols")]
 #[test]
 fn a_part_s_group_and_concepts_are_those_the_built_graph_gives_it() {
     let project = temp_project();

@@ -88,7 +88,7 @@ pub trait Grounder: Send + Sync {
 
     /// The two-view blast radius of `query` (architecture 5.5.1, spec 16). The DEFAULT impl - the
     /// one a grep / nop grounder inherits - returns this grounder's OWN radius (the distinct files
-    /// of every hit it grounds, in ground order) as BOTH views. So a non-symbols grounder's blast
+    /// of every hit it grounds, in ground order) as BOTH views. So a grep / nop grounder's blast
     /// radius is EXACTLY its grep radius, the same file set as its [`Self::seed`]: `precise ==
     /// safe`, no extra work. Only the `symbols` grounder overrides this to union the structural
     /// cross-reference graph with an uncapped grep.

@@ -32,10 +32,9 @@
 //! re-tune to fix (adv-tier-threshold-coupling). The tier arm instead models a
 //! width-distribution-tuned threshold to prove such a split is FEASIBLE.
 
-// Only the ONE partitioner authority is needed by the always-compiled metric core. The
-// symbols-specific imports (`Grep`, `Grounder`, `BlastRadius`, `HashSet` and
-// `safe_superset_violations`) live in the feature-gated `corpus_gates` module below, so the
-// symbols-OFF lane carries no dead code.
+// Only the ONE partitioner authority is needed by the metric core. The imports the `Symbols`
+// grounder's tests need (`Grep`, `Grounder`, `BlastRadius`, `HashSet` and
+// `safe_superset_violations`) live in the `corpus_gates` module below.
 use crate::conductor::partition_by_blast_radius;
 
 /// One unit's blast radius for the eval: its id and the file set co-scheduling keys on.
@@ -119,8 +118,7 @@ fn full_fraction(widths: &[usize], threshold: usize) -> f64 {
 
 #[cfg(test)]
 mod pure_metric_tests {
-    //! Direct unit tests of the eval's pure metric logic - grounder-agnostic, so they run in
-    //! BOTH feature lanes (no `symbols` feature, no tree-sitter). They pin the metrics on
+    //! Direct unit tests of the eval's pure metric logic, grounder-agnostic. They pin the metrics on
     //! synthetic radii so the corpus arms below rest on measured-correct primitives.
     use super::*;
 
@@ -217,8 +215,8 @@ mod pure_metric_tests {
         );
         // Even count: the LOWER median (n-1)/2 picks the lower of the two middles. For widths
         // [1,2,3,4] that is index 1 => 2, where the UPPER median n/2 would be index 2 => 3. This
-        // pins the lower-vs-upper choice in BOTH feature lanes: a `(n-1)/2 -> n/2` mutation trips
-        // HERE (a grounder-agnostic pure-metric test), not only in the symbols-gated arm_b.
+        // pins the lower-vs-upper choice: a `(n-1)/2 -> n/2` mutation trips HERE (a grounder-agnostic
+        // pure-metric test), not only in arm_b.
         assert_eq!(
             median_width(&[
                 u("a", &["1"]),
@@ -233,14 +231,10 @@ mod pure_metric_tests {
 }
 
 // ===========================================================================================
-// Arm (a) + arm (b): the corpus gates. These construct the real `Symbols` grounder (tree-sitter
-// parsing), so they are confined to the `symbols` feature exactly like every other structural
-// test (d16-both-lanes-gate). With the feature OFF the pure-metric tests above still run, so the
-// no-default lane stays green and still exercises the metric logic.
+// Arm (a) + arm (b): the corpus gates. These construct the real `Symbols` grounder.
 // ===========================================================================================
 
 #[cfg(test)]
-#[cfg(feature = "symbols")]
 mod corpus_gates {
     use super::*;
     use crate::grounder::symbols::grounder::Symbols;

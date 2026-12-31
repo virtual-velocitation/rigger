@@ -5055,7 +5055,7 @@ mod tests {
 
     crate::test_cases! {
         /// `#[cfg(all(test, feature = "x"))]` is the exact shape this repository's own source
-        /// uses (e.g. a `#[cfg(all(test, feature = "symbols"))] mod tests` gate) - a compound
+        /// uses (e.g. a `#[cfg(all(test, any(..)))] mod tests` gate) - a compound
         /// predicate naming `test` as one of several conjuncts must still be recognized.
         /// Conversely a similarly-spelled but DISTINCT token (`testing`) must never
         /// false-positive: `test` is matched as a whole word, never a substring.

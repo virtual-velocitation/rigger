@@ -5549,7 +5549,7 @@ impl RunCtx<'_> {
             // membership and the size signal read true structural width, so a beyond-cap high-risk
             // file still forces the full panel - and the seed and radius are recorded as a
             // `BlastRadiusComputed` audit (structural grounder only, incl. the empty-radius
-            // fail-safe). On the non-symbols default `.safe` equals the seed, so routing is
+            // fail-safe). With `grep` or `nop`, `.safe` equals the seed, so routing is
             // unchanged and no audit is emitted.
             let stamped =
                 self.grounded_blast_radius_stamped(st, (!dir.is_empty()).then(|| Path::new(dir)));
@@ -6090,8 +6090,9 @@ impl RunCtx<'_> {
                         // Route the review tier over the UNCAPPED safe-superset view (spec 16 unit 3),
                         // not the capped precise seed: high-risk membership tested over the full
                         // structural width forces the full panel for a beyond-cap high-risk file, and a
-                        // wide structural change earns the full panel by size. On the non-symbols
-                        // default `radius.safe == radius.precise`, so routing is byte-for-byte unchanged.
+                        // wide structural change earns the full panel by size. With `grep` or
+                        // `nop`, `radius.safe == radius.precise`, so routing is byte-for-byte
+                        // unchanged.
                         //
                         // Nor is the review of a piece a question holds started (spec 202): one
                         // under way finishes to its final verdict, an outage's rerun included, and
@@ -6386,7 +6387,7 @@ impl RunCtx<'_> {
         // The PRECISE seed seeds every lane's spawn + the blast-radius-narrowed gate loop. The
         // unit's two-view radius (spec 16 unit 3) supplies the UNCAPPED `.safe` view that routes
         // each lane's review tier. A speculation group is ONE unit reviewed per lane, so the audit
-        // event is recorded once for the unit (keyed at attempt 0); on the non-symbols default
+        // event is recorded once for the unit (keyed at attempt 0); with `grep` or `nop`
         // `.safe` equals the seed and no audit is emitted.
         let stamped = self.grounded_blast_radius_stamped(st, None);
         self.record_blast_radius(st, 0, &stamped)?;
@@ -6696,7 +6697,7 @@ impl RunCtx<'_> {
             // remediation, so the review tier routes by RISK per lane rather than force-routing
             // every lane>0 to the FULL panel (sdet-u13rt-flapped-conflates-lane-in-speculation).
             // Route the tier over the UNCAPPED safe-superset view (spec 16 unit 3), as the
-            // single-lane path does; `radius.safe == radius.precise` on the non-symbols default.
+            // single-lane path does; `radius.safe == radius.precise` with `grep` or `nop`.
             //
             // A throwaway `AtomicBool` for the any-parked out-param (spec 64 c1 round 4,
             // see `review_unit`'s doc comment): this phase-B loop already never tears a

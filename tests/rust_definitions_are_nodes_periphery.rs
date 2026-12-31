@@ -7,7 +7,6 @@
 //!    a node carrying its kind string and line, a test-attributed member is no node while its
 //!    owner and its siblings are, and each call hangs off the caller the fixture gives it.
 
-#[cfg(feature = "symbols")]
 use crate::common;
 
 rigger::test_cases! {
@@ -38,7 +37,6 @@ rigger::test_cases! {
     /// the one in the const inside the proc-macro fn from the macro and the one in the fn-local
     /// const from its fn; an impl header's self type is an `impl` mention, no call (spec 117, RUST
     /// TAGS IMPL HEADERS).
-    #[cfg(feature = "symbols")]
     graph_build_makes_each_rust_definition_a_node_of_its_kind_and_none_of_a_test_member:
         common::cli::assert_built_graph_holds(
             ("f.rs", "rust", common::fixtures::RUST_DEFINITIONS_SOURCE),

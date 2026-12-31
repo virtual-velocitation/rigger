@@ -7,18 +7,15 @@ use std::path::Path;
 
 use super::budget::{self, PROSE_TOP, REPLY_LIMIT, TEXT_TOTAL};
 use super::graph::{Answered, Entity, ReferrerSite, Site, TermGraph};
-#[cfg(feature = "symbols")]
 use super::normalise;
 use super::prose::{ProseHit, ProseIndex, Ranked};
 use super::text::{self, Scanned, TermText, TextHit};
-#[cfg(feature = "symbols")]
 use super::{parts, Part, Parts, WordParts};
 use super::{words, Lookup, TreeLookup};
 use crate::contextgraph::{
     CallGraph, CallNode, Candidate, ContextGraph, Direction, Error, Graph, Located, Node, Referrer,
     KIND_DECISION, REBUILD_OWED,
 };
-#[cfg(feature = "symbols")]
 use crate::contextgraph::{
     KIND_ARCH_DECISION, KIND_CODE_ENTITY, KIND_COMMUNITY, KIND_CONCEPT, KIND_DESIGN_DOC, KIND_FILE,
     REFERRER_LABELS,
@@ -150,7 +147,6 @@ impl ContextGraph for Held {
 }
 
 /// The code entity `<file>::<name>`, a function at `line`.
-#[cfg(feature = "symbols")]
 fn entity(file: &str, name: &str, line: u32) -> Node {
     let attrs = [
         ("name", name),
@@ -218,7 +214,6 @@ fn one_entity_section(term: &str, site: &str, tail: &str) -> String {
 
 fn words_are(term: &str, expected: &[&str]) {
     assert_eq!(words(term), expected, "the words of {term:?}");
-    #[cfg(feature = "symbols")]
     assert_eq!(normalise(term), expected.concat(), "{term:?} normalised");
 }
 
@@ -235,7 +230,6 @@ crate::test_cases! {
 
 // --- name resolution -----------------------------------------------------------------------
 
-#[cfg(feature = "symbols")]
 fn resolves(term: &str, expected: super::names::Resolved) {
     use super::names::{Held, Names};
     let entities = [
@@ -262,7 +256,6 @@ fn resolves(term: &str, expected: super::names::Resolved) {
     assert_eq!(resolved, expected, "the term {term:?}");
 }
 
-#[cfg(feature = "symbols")]
 fn found(tier: super::names::Tier, ids: &[&str]) -> super::names::Resolved {
     super::names::Resolved::Found {
         tier,
@@ -270,7 +263,6 @@ fn found(tier: super::names::Tier, ids: &[&str]) -> super::names::Resolved {
     }
 }
 
-#[cfg(feature = "symbols")]
 crate::test_cases! {
     a_bare_name_resolves_exactly: resolves("apply_damage", found(super::names::Tier::Exact, &["a.rs::apply_damage"]));
     a_full_id_resolves_exactly: resolves("a.rs::apply_damage", found(super::names::Tier::Exact, &["a.rs::apply_damage"]));
@@ -646,7 +638,6 @@ fn a_held_index_ranks_ties_as_a_fresh_index_over_the_same_sources() {
 /// function, and `kept.rs`'s `widget_kept` is called by `edited.rs`'s `widget_edited`, renamed
 /// `widget_renamed` in the tree. Beside it the record half, and the code half the graph is read
 /// through: the graph's tree overlaid with the files the tree differs in.
-#[cfg(feature = "symbols")]
 fn diverged() -> (
     tempfile::TempDir,
     rigger_domain::composed::Indexed,
@@ -718,7 +709,6 @@ fn diverged() -> (
 
 /// The record half `records` composed over the code half `view`, which describes the worktree
 /// as `compared` says.
-#[cfg(feature = "symbols")]
 fn composed<'g>(
     records: &'g rigger_domain::composed::Indexed,
     view: &'g dyn rigger_domain::code_view::CodeView,
@@ -734,14 +724,12 @@ fn composed<'g>(
 
 /// One overlaid case: the term, the entity lines the graph half shows, what else the graph half
 /// says, and what the text half says.
-#[cfg(feature = "symbols")]
 type OverlaidCase<'a> = (&'a str, &'a [&'a str], &'a [&'a str], &'a [&'a str]);
 
 /// A file changed, deleted or added in the caller's tree is answered from the tree by both
 /// halves: the graph half, under a label naming the tree and the files taken from it, shows
 /// what the tree defines and nothing it no longer holds, as the text half does; an unchanged
 /// file's hit is kept.
-#[cfg(feature = "symbols")]
 #[test]
 fn a_file_changed_deleted_or_added_is_answered_from_the_tree_by_both_halves() {
     let (dir, records, view) = diverged();
@@ -812,7 +800,6 @@ fn a_file_changed_deleted_or_added_is_answered_from_the_tree_by_both_halves() {
 }
 
 /// A multi-term lookup groups every section's answers by term, in the order given.
-#[cfg(feature = "symbols")]
 #[test]
 fn a_multi_term_lookup_groups_each_section_per_term() {
     let (dir, records, view) = diverged();
@@ -845,7 +832,6 @@ fn a_multi_term_lookup_groups_each_section_per_term() {
 /// reaches only withheld entities and falls to the next tier; the three hundred and fifty `item_`
 /// names exceed what a prefix gathers. `tests/` holds test entities, one named as a product entity
 /// is. The record half holds one code entity of its own, which is never withheld.
-#[cfg(feature = "symbols")]
 fn named_tree() -> (
     rigger_domain::composed::Indexed,
     rigger_domain::code_view::FactsView,
@@ -945,10 +931,8 @@ fn named_tree() -> (
 
 /// A graph answering every read as `0` does, its name reads left to their defaults, which read
 /// the whole graph: the answer the lookup gave before it read names near its terms.
-#[cfg(feature = "symbols")]
 struct Defaults<'g>(&'g dyn ContextGraph);
 
-#[cfg(feature = "symbols")]
 impl ContextGraph for Defaults<'_> {
     fn subgraph(&self, seed: &[String], depth: i64) -> Result<Graph, Error> {
         self.0.subgraph(seed, depth)
@@ -989,7 +973,6 @@ impl ContextGraph for Defaults<'_> {
 }
 
 /// The terms of [`named_tree`] every tier, withheld hit and test hit is reached by.
-#[cfg(feature = "symbols")]
 const NAMED_TERMS: [&str; 22] = [
     "alpha",
     "alpha_one",
@@ -1020,7 +1003,6 @@ const NAMED_TERMS: [&str; 22] = [
 /// and counts its test hits, as it did reading the whole graph. The terms reach each tier, a best
 /// tier whose every hit is withheld (which falls to the next), the nearest names of a missing
 /// term (never a withheld one), an id, a placeholder, a record-half entity, and test hits.
-#[cfg(feature = "symbols")]
 #[test]
 fn the_graph_half_read_near_its_terms_answers_as_the_whole_graph_does() {
     use rigger_domain::code_view::{Compared, Tests, ViewFilter};
@@ -1051,13 +1033,11 @@ fn the_graph_half_read_near_its_terms_answers_as_the_whole_graph_does() {
 }
 
 /// A view that records every file it is asked for.
-#[cfg(feature = "symbols")]
 struct Counting {
     view: rigger_domain::code_view::FactsView,
     read: std::sync::Mutex<Vec<String>>,
 }
 
-#[cfg(feature = "symbols")]
 impl rigger_domain::code_view::CodeView for Counting {
     fn stamp(&self) -> &rigger_domain::code_facts::Stamp {
         self.view.stamp()
@@ -1095,7 +1075,6 @@ impl rigger_domain::code_view::CodeView for Counting {
 /// THE LOOKUP NEVER READS THE WHOLE GRAPH: each row looks terms up over a neighbourhood, counted
 /// from before the graph is opened, and says whether `src/gen.rs`, which no term names, is read.
 /// The lookup reads it only when its name reads fall to their whole-graph defaults.
-#[cfg(feature = "symbols")]
 #[test]
 fn the_graph_half_reads_no_file_its_terms_do_not_reach() {
     use rigger_domain::code_view::{Compared, ViewFilter};
@@ -1135,7 +1114,6 @@ fn the_graph_half_reads_no_file_its_terms_do_not_reach() {
 
 /// The rows [`the_graph_half_read_near_its_terms_answers_as_the_whole_graph_does`] reaches, read
 /// off its answer under the default filter.
-#[cfg(feature = "symbols")]
 fn pinned(got: &Answered, compared: Compared) {
     let of = |term: &str| &got.terms[NAMED_TERMS.iter().position(|t| *t == term).unwrap()];
     let tier_and_reached = |term: &str| match of(term) {
@@ -1233,31 +1211,6 @@ fn a_half_that_cannot_answer_states_why() {
             "{reply}"
         );
     }
-}
-
-/// A build without code extraction states that its graph holds no code entity, and still ranks
-/// the graph's records as prose.
-#[cfg(not(feature = "symbols"))]
-#[test]
-fn a_build_without_code_extraction_states_its_graph_holds_no_code() {
-    let dir = tree(&[("a.rs", "fn gizmo() {}\n")]);
-    let graph = Held {
-        nodes: vec![decision("d1", "keep the gizmo")],
-        ..Held::default()
-    };
-    let reply = TreeLookup::new(dir.path(), on_disk(dir.path()))
-        .lookup(&terms(&["gizmo"]), Ok(&graph), Tests::Exclude)
-        .unwrap();
-    assert!(
-        section(&reply, "graph").starts_with(
-            "not answered: this rigger build carries no code extraction (the `symbols` feature)"
-        ),
-        "{reply}"
-    );
-    assert!(
-        section(&reply, "prose").contains("- prose:decision d1: keep the gizmo\n"),
-        "{reply}"
-    );
 }
 
 /// The whole lookup ranks the graph's records among the tree's prose.
@@ -1694,7 +1647,6 @@ crate::test_cases! {
 }
 
 /// The referrer at `site`, of `kind`, listed under `label` for a mention at `line`.
-#[cfg(feature = "symbols")]
 fn referrer(
     site: &str,
     kind: &str,
@@ -1718,7 +1670,6 @@ fn referrer(
 /// in, each at its mention's line, marked `[test]` when it is test code and then `?` when it is
 /// ambiguous, a file referrer by its file, and its direct callees with none of the walk's seed
 /// among them.
-#[cfg(feature = "symbols")]
 #[test]
 fn a_located_term_is_answered_with_its_doc_referrers_and_callees() {
     let (dir, graph) = (
@@ -1757,7 +1708,6 @@ fn a_located_term_is_answered_with_its_doc_referrers_and_callees() {
 /// Every tag has its label (spec 117, READERS): an entity whose referrers the graph lists under one
 /// label of the label table lists them on one line under that label, and one with more referrers
 /// under a label than the cap lists the first ten and then `(+N more)`.
-#[cfg(feature = "symbols")]
 #[test]
 fn every_tag_has_its_label() {
     let one = "b.rs:7 b.rs::r0 (function)";
@@ -1825,7 +1775,6 @@ crate::test_cases! {
 /// A term the graph locates to a node that is not a code entity - a file, a community, a design
 /// section - is answered under that node's own kind, never as a code entity, its file named when
 /// it is not the node itself.
-#[cfg(feature = "symbols")]
 #[test]
 fn a_located_node_is_answered_under_its_own_kind() {
     let bare = |id: &str, kind: &str| Node {
@@ -1867,13 +1816,11 @@ fn a_located_node_is_answered_under_its_own_kind() {
 
 /// One test-hit case: the term, the product entities and the hidden test entities the graph
 /// holds, and the lines the graph half must hold.
-#[cfg(feature = "symbols")]
 type TestHitCase<'a> = (&'a str, &'a [&'a str], &'a [&'a str], &'a [&'a str]);
 
 /// A lookup answers the product hits it shows and the test hits its filter hides as a separate
 /// count, naming the filter that shows them. Each row: the term, the product entities and the
 /// hidden test entities the graph holds, and the lines the graph half must hold.
-#[cfg(feature = "symbols")]
 #[test]
 fn lookup_reports_test_hits_as_a_separate_count() {
     let cases: [TestHitCase; 4] = [
@@ -1936,7 +1883,6 @@ fn lookup_reports_test_hits_as_a_separate_count() {
 }
 
 /// A term reaching more entities than the graph half reads says how many it left unread.
-#[cfg(feature = "symbols")]
 #[test]
 fn a_term_reaching_more_entities_than_are_read_says_how_many_were_not() {
     let reached = super::budget::GRAPH_ENTITIES + 2;
@@ -1976,7 +1922,6 @@ fn a_term_reaching_more_entities_than_are_read_says_how_many_were_not() {
 /// Each part [`parts`] names carries its id, its name within its file, its kind and where it is
 /// defined: the file and line the graph records, the file alone where it records no line, a file and
 /// a whole document at themselves, and none for a kind that names no file.
-#[cfg(feature = "symbols")]
 #[test]
 fn a_part_says_its_name_its_kind_and_where_it_is_defined() {
     let bare = |id: &str, kind: &str| Node {
@@ -2059,7 +2004,6 @@ fn a_part_says_its_name_its_kind_and_where_it_is_defined() {
 
 /// As many words as the bound are all answered, and of more the first ones are, in their order, with
 /// how many words there are in all, a word given twice counted once.
-#[cfg(feature = "symbols")]
 #[test]
 fn the_words_answered_are_bounded_and_the_rest_are_counted() {
     let named = |n: usize| -> Vec<String> { (0..n).map(|i| format!("w{i}")).collect() };

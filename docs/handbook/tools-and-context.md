@@ -37,7 +37,7 @@ rigger graph --around <path>       # the context-graph slice governing a file:
                                    # decisions, lessons, peers' touches
 ```
 
-`ground` is the entry point for "where does X live / what couples to Y" questions - use it *before* grep-spelunking. It scopes discovery; exhaustiveness claims ("all call sites") still require an exact grep, and dependency claims require the compiler. The grounder is selected in the workflow (`symbols` structural by default; `grep` substring opt-out; `nop`), and selecting a grounder that is not built in degrades loudly, never silently.
+`ground` is the entry point for "where does X live / what couples to Y" questions - use it *before* grep-spelunking. It scopes discovery; exhaustiveness claims ("all call sites") still require an exact grep, and dependency claims require the compiler. The grounder is selected in the workflow (`symbols` structural by default; `grep` substring opt-out; `nop`), and any other name, a retired one included, is refused loudly, never quietly answered by grep.
 
 ### Memory (write and read the shared log)
 

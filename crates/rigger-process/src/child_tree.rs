@@ -1299,7 +1299,7 @@ mod supervised_lifecycle {
     /// A real long-lived child that would outlive the test unless it is reaped. Its
     /// stdout is piped and never written to, so a reader on it blocks until the child
     /// EXITS (the child's write end closes -> EOF). That is a std-only, race-free "is
-    /// it still alive?" probe that needs no `libc` (unavailable in the light lane).
+    /// it still alive?" probe that needs no `libc`.
     fn spawn_blocking_child() -> (std::process::Child, std::process::ChildStdout) {
         use std::process::{Command, Stdio};
         let mut child = Command::new("sleep")

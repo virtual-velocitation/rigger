@@ -15,16 +15,12 @@
 //!  - `rigger graph communities` couples no `mod` node to its module's file, so a module file whose
 //!    one structural edge is its declaration's joins no community.
 
-#[cfg(feature = "symbols")]
 use crate::common;
-#[cfg(feature = "symbols")]
 use crate::symbol_index;
 
-#[cfg(feature = "symbols")]
 use common::fixtures::{
     declared, declared_edges, module_edges, DECLARING_FILE, DIR_MODULE_FILE, MODULE_FILE, MOD_NODE,
 };
-#[cfg(feature = "symbols")]
 use symbol_index::{FN_Y, INLINE_PATH_MOD_B, MOD_X, MOD_Z, PATH_MOD_X};
 
 /// GIVEN a project whose `src/lib.rs` declares `mod x;` and which holds `src/x.rs`, `src/x/mod.rs`
@@ -32,7 +28,6 @@ use symbol_index::{FN_Y, INLINE_PATH_MOD_B, MOD_X, MOD_Z, PATH_MOD_X};
 /// WHEN the operator runs `rigger graph build`,
 /// THEN the graph's one module edge is an `extracted` `CONTAINS` from `src/lib.rs::x` onto
 /// `src/x.rs` when the tree holds it, else onto `src/x/mod.rs`.
-#[cfg(feature = "symbols")]
 #[test]
 fn graph_build_lands_a_mod_declaration_on_the_first_candidate_the_tree_holds() {
     let cases: [(&[&str], &str); 3] = [
@@ -60,7 +55,6 @@ fn graph_build_lands_a_mod_declaration_on_the_first_candidate_the_tree_holds() {
 /// file under its declaring file's own directory (`src/bin/x.rs`, `src/gen/z.rs`, `src/a/b.rs`),
 /// and one in a file a plain declaration reaches lands on the file under its declaring file's stem
 /// (`src/gen/real/z.rs`, `src/m/a/b.rs`).
-#[cfg(feature = "symbols")]
 #[test]
 fn graph_build_places_a_declared_file_by_how_its_declaring_file_is_reached() {
     /// A tree's `(path, source)` files, or the module edges a build lands as `(mod node, file)`.
@@ -142,7 +136,6 @@ fn graph_build_places_a_declared_file_by_how_its_declaring_file_is_reached() {
 /// THEN the first build lands no module edge and writes no node for either candidate, the second
 /// lands the edge onto `src/x/mod.rs`, the third moves it onto `src/x.rs`, the fourth retires it
 /// and the fifth lands it onto `src/x.rs` again.
-#[cfg(feature = "symbols")]
 #[test]
 fn graph_rebuild_settles_a_mod_declaration_as_its_candidates_and_its_declaration_come_and_go() {
     let (project, graph) = common::cli::built_graph(&[(DECLARING_FILE, MOD_X)]);
@@ -172,7 +165,6 @@ fn graph_rebuild_settles_a_mod_declaration_as_its_candidates_and_its_declaration
 /// THEN the subgraph is the declaring file, the `mod` node and its module file, joined by the
 /// declaring file's `CONTAINS` onto the `mod` node and the `mod` node's onto its file, beside the
 /// community the tree's grouping joins them to at read.
-#[cfg(feature = "symbols")]
 #[test]
 fn graph_around_a_mod_node_prints_its_contains_onto_its_module_file() {
     let (project, _) = common::cli::built_graph(&[(DECLARING_FILE, MOD_X), (MODULE_FILE, FN_Y)]);
@@ -195,7 +187,6 @@ fn graph_around_a_mod_node_prints_its_contains_onto_its_module_file() {
 /// WHEN the operator runs `rigger graph communities`,
 /// THEN the report shows detection coupling the two nodes of `src/lib.rs` alone: one community
 /// over two nodes, `src/x.rs` none of them.
-#[cfg(feature = "symbols")]
 #[test]
 fn graph_communities_couples_no_mod_node_to_its_module_file() {
     let (project, _) = common::cli::built_graph(&[

@@ -42,8 +42,8 @@
 //!    the `<=` boundary that marks a non-deepening caller edge back rather than ascending it twice.
 //!
 //! Each scenario plants the facts an extractor reads off its files and walks the code store's view
-//! of them, so the walk is proven in every lane, whichever extractors it links. No reference to any external tool or
-//! project; hyphens, never em dashes.
+//! of them, so the walk needs no extractor. No reference to any external tool or project;
+//! hyphens, never em dashes.
 
 use crate::common;
 

@@ -188,9 +188,9 @@ pub fn block_span(lines: &[&str], start: usize) -> (usize, usize) {
 /// `lines`: a whole `mod { ... }` block (the common shape - `tests`, `pure_metric_tests`,
 /// `corpus_gates`, ...), a single standalone item (`main.rs`'s `#[cfg(test)] fn
 /// compose_precommit`), or a semicolon-terminated module declaration (`lib.rs`'s `#[cfg(test)]
-/// mod blast_radius_eval;`). Attributes may stack (`blast_radius_eval.rs`'s `#[cfg(test)]`
-/// directly above a further `#[cfg(feature = "symbols")]` before the actual `mod`), so this
-/// skips every contiguous attribute/blank line before locating the attributed item itself.
+/// mod blast_radius_eval;`). Attributes may stack (a `#[cfg(test)]` directly above a further
+/// `#[cfg(unix)]` or `#[allow(dead_code)]` before the actual `mod`), so this skips every
+/// contiguous attribute/blank line before locating the attributed item itself.
 /// Requires the marker line's TRIMMED text to BE the attribute - exactly `#[cfg(test)]`, or
 /// starting `#[cfg(all(test,` (`namespace.rs`'s test module also needs the `store` lane) -
 /// never a substring match, so a doc comment merely mentioning the phrase in prose (as

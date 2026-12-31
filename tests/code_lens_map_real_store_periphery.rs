@@ -10,19 +10,12 @@
 //! dependent on a specific operator's own store. This reproduces spec 84's own Goal exactly:
 //! communities that form by REAL file co-location, at real repository scale - the thing a
 //! two-node hand fixture cannot exhibit.
-//!
-//! Gated on `symbols` (the extractors the code store reads the tree with) - the light
-//! (`--no-default-features`) lane compiles this file to nothing.
 
-#[cfg(feature = "symbols")]
 use crate::common;
-#[cfg(feature = "symbols")]
 use rigger::console::map;
-#[cfg(feature = "symbols")]
 use rigger::contextgraph::{ContextGraph, Graph};
 
 /// Copy every file under `from` into `to`, keeping relative paths.
-#[cfg(feature = "symbols")]
 fn copy_tree(from: &std::path::Path, to: &std::path::Path) {
     for entry in std::fs::read_dir(from).unwrap() {
         let entry = entry.unwrap();
@@ -39,7 +32,6 @@ fn copy_tree(from: &std::path::Path, to: &std::path::Path) {
 /// This repository's own `src/` tree advanced into a code store, composed with an empty record
 /// half: its code facts with the communities the store grouped them into - the "real store"
 /// this criterion's rendering claim is proven against.
-#[cfg(feature = "symbols")]
 fn real_graph() -> Graph {
     use rigger::code_store::CodeStore;
     use rigger_store::code::Mode;
@@ -71,7 +63,6 @@ fn real_graph() -> Graph {
 /// visible node is a code entity with a placed label and kind dot, every district carries its
 /// purpose label, and no node or district is labelled with a file name - and zooming in strictly
 /// increases the labelled-entity count without ever drawing an unlabelled node."
-#[cfg(feature = "symbols")]
 #[test]
 fn the_map_lands_labelled_against_this_repositorys_real_store() {
     let graph = real_graph();
@@ -169,7 +160,6 @@ fn the_map_lands_labelled_against_this_repositorys_real_store() {
 /// `map::frame` itself is timed - `real_graph()`'s ingest and `map::build`'s district/layout
 /// pass are a one-time-per-session cost, not part of the per-frame budget the Design text
 /// scopes this bound to.
-#[cfg(feature = "symbols")]
 #[test]
 #[cfg(not(debug_assertions))]
 fn frame_at_full_extent_completes_under_8ms_of_core_time_against_the_real_store() {
@@ -206,7 +196,6 @@ fn frame_at_full_extent_completes_under_8ms_of_core_time_against_the_real_store(
 /// exhaustively so across every row including the null-colour ones, by
 /// `legend_json_colour_values_match_their_independent_public_authorities` in that same file -
 /// `legend` itself takes no graph, so a real-store variant of that check would add nothing.)
-#[cfg(feature = "symbols")]
 #[test]
 fn kind_colour_covers_every_kind_this_repositorys_real_store_actually_draws() {
     let graph = real_graph();

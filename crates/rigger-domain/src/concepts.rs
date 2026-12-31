@@ -12,7 +12,7 @@
 //! relation a reader shows (`REALIZES`, not `IN_COMMUNITY`). The code store derives concepts at
 //! every advance and keeps them in the snapshot ([`crate::groupings`]), never as events.
 //!
-//! ALWAYS compiled. Detection needs no grammar, so this carries no `symbols` gate: the pass, its
+//! ALWAYS compiled. Detection needs no grammar: the pass, its
 //! determinism, and its connectedness are proven identically in BOTH feature lanes.
 //!
 //! # Determinism (a hard requirement, not a wish)

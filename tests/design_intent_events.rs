@@ -1,9 +1,6 @@
 //! Periphery (contract / API) test for spec 29b's design-intent link pass, run OUTSIDE the
 //! crate over the library's public surface: the link extraction reads a doc's inline-code paths
-//! through the domain's one backtick code-span reader (spec 112). It extracts real Markdown, so it
-//! runs on the `symbols` lane alone.
-
-#![cfg(feature = "symbols")]
+//! through the domain's one backtick code-span reader (spec 112).
 
 #[test]
 fn the_design_link_pass_reads_inline_code_paths_through_the_one_backtick_run_reader() {

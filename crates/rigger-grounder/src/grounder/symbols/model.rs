@@ -1,7 +1,6 @@
 //! The parser-free symbol data model (architecture 5.5.2). No `tree_sitter::` type appears
-//! here: spans are plain integers, `kind` is a rigger-owned enum, and the whole module
-//! compiles in a build that never links tree-sitter. That is the dependency-direction proof
-//! the extractors, the code store's facts, and (spec 16) blast-radius all rely on.
+//! here: spans are plain integers, `kind` is a rigger-owned enum. That is the dependency
+//! direction the extractors, the code store's facts, and (spec 16) blast-radius all rely on.
 
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -335,7 +334,7 @@ pub const PYTHON_TAGS_GENERATION: &str = python_tags_generation!();
 /// beside the digest of its fixtures' extraction, so a change to what one language's extraction
 /// records fails that language's row until its generation is bumped and the row re-pinned
 /// together, and holds this value equal to its table's generations joined in order. Parser-free,
-/// so it lives in the model both feature lanes compile.
+/// so it lives in the model.
 pub const GRAMMAR_TAGS_VERSION: &str = concat!(
     rust_tags_generation!(),
     ",",
@@ -370,8 +369,7 @@ impl SymbolIndex {
     /// Drop a file's symbols from the index (a no-op when no entry is held for `rel_path`). The
     /// per-file indexing path calls this when a file can no longer be read or extracted (it was
     /// deleted or became unreadable), so the index matches a fresh whole-tree `build_index`, which
-    /// never visits the gone file. Parser-free by construction, so it stays in the light lane
-    /// exactly like the rest of the model.
+    /// never visits the gone file.
     pub fn remove_file(&mut self, rel_path: &str) {
         self.files.remove(rel_path);
     }
@@ -406,8 +404,7 @@ mod tests {
     fn data_model_api_is_tree_sitter_free_and_serdes_by_plain_types() {
         // The whole model API is composed of serde-able rigger types (integer spans, the
         // `Kind`/`Lang` enums) - no `tree_sitter::Range` (which is not `Serialize`) could
-        // appear here or this round-trip would not compile. Together with this module
-        // compiling in the tree-sitter-free `--no-default-features` lane, that is the
+        // appear here or this round-trip would not compile. That is the
         // criterion-1 assertion that no tree-sitter type crosses into the data-model API.
         let file = FileSymbols {
             lang: Lang::Rust,

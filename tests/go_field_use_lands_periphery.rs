@@ -7,8 +7,6 @@
 //!    though that field is in the same file, while a called `x.g()` stays the call's two edges
 //!    onto its method, and an uncalled selector whose field nothing defines lands no edge and no
 //!    placeholder.
-//!
-//! Every test extracts real source, so the file runs on the `symbols` lane alone.
 
 use crate::common;
 
