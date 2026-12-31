@@ -658,6 +658,7 @@ mod prompt_surface_registry {
     /// THE CLASS TABLE's binary rows: each const and the class its doc comment opens with.
     const CLASS_TABLE: &[(&str, &str)] = &[
         ("GREP_GUARD_MESSAGE", "CONTRACT"),
+        ("GREP_GUARD_CAT_WAITS", "FRAMING"),
         ("GUARD_WRITE_DENY", "FRAMING"),
         ("GUARD_WRITE_STDERR_PREFIX", "FRAMING"),
         ("GUARD_WRITE_ROOT_MISSING", "FRAMING"),
