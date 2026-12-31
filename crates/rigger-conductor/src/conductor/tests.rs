@@ -55030,6 +55030,300 @@ fn a_plan_critique_round_re_entered_in_a_later_process_opens_with_the_logged_rej
     );
 }
 
+/// A driver over `inner` that keeps the id of each spawn it is asked for, one the log answers and
+/// one that parks included.
+struct KeepsAsks<'a> {
+    inner: &'a dyn AgentDriver,
+    asked: Mutex<Vec<String>>,
+}
+impl AgentDriver for KeepsAsks<'_> {
+    fn spawn(
+        &self,
+        a: &AgentDef,
+        prompt: &str,
+        opts: &SpawnOpts,
+        emit: &dyn Fn(&str, Value) -> Result<(), Error>,
+    ) -> Result<AgentResult, Error> {
+        self.asked.lock().unwrap().push(opts.id.clone());
+        self.inner.spawn(a, prompt, opts, emit)
+    }
+}
+
+/// One step of the plan-critique workflow over `store`, its gate bounded at `bound` attempts, under
+/// `inner` through a driver that records each spawn as a host does and parks on a person's hold, as
+/// the one `rigger release` starts does: how the gate stands after it, and each spawn of the
+/// planner and the gate the conductor asked for, in order.
+fn recorded_critique_step(
+    store: &dyn EventStore,
+    inner: &Stub,
+    bound: u32,
+) -> (ledger::Status, Vec<String>) {
+    let mut cfg = critique_cfg();
+    cfg.workflow.defaults.max_retries = bound;
+    let began = Turns::default();
+    let turns = RecordsTurns {
+        inner,
+        store,
+        began: &began,
+    };
+    let held = crate::held::HeldDriver::new(&turns, store, &|| {}).parking_on_an_operator_hold();
+    let asks = KeepsAsks {
+        inner: &held,
+        asked: Mutex::default(),
+    };
+    let rs = critique_step_under(&cfg, store, &asks, "").unwrap();
+    let mut asked = asks.asked.into_inner().unwrap();
+    asked.retain(|id| id.starts_with("plan"));
+    (rs.units["plan-critique"].status, asked)
+}
+
+/// A store holding `events`, in order.
+fn store_of(events: &[Event]) -> Store {
+    let st = Store::open(":memory:").unwrap();
+    for e in events {
+        st.append(STREAM, ExpectedRevision::Any, std::slice::from_ref(e))
+            .unwrap();
+    }
+    st
+}
+
+/// A run a person held as its gate's first reject was recorded, and then released: the re-plan
+/// that reject asked for parked on the hold, so no request for it is on the log.
+fn held_before_its_re_plan() -> Store {
+    let st = Store::open(":memory:").unwrap();
+    let holding = LandsBehind::behind(
+        &st,
+        |e| Behind::Key("plan-critique/failed#0").picks(e),
+        |store| {
+            crate::run_store::hold_by_operator(store, "a person holds the run")
+                .unwrap()
+                .expect("the run is live");
+        },
+    );
+    let driver = reject_then_approve_critique(false);
+    recorded_critique_step(&holding, &driver, 3);
+    drop(holding);
+    assert_eq!(
+        (
+            driver.spawn_ids(),
+            crate::spawn::is_recorded(&run_log(&st), &re_plan_id(1))
+        ),
+        (critique_round_spawns(1), false),
+        "premise: the re-plan parked on the hold, no request for it on the log"
+    );
+    let now = std::time::SystemTime::now();
+    let released = crate::run_store::release_hold(&st, crate::run::HOLD_BY_OPERATOR, now);
+    assert!(released.unwrap(), "premise: the hold was open");
+    st
+}
+
+/// A run whose gate, bounded at `bound` attempts, stopped on a defect of the spec at its second
+/// reject, and which a person then resumed with `granted` attempts.
+fn stopped_then_resumed(bound: u32, granted: u32) -> Store {
+    let st = Store::open(":memory:").unwrap();
+    recorded_critique_step(&st, &rejecting_twice_for_spec_ambiguity(), bound);
+    assert_eq!(
+        stop_records(&run_log(&st)),
+        the_stop_records(),
+        "premise: the second reject stopped the gate"
+    );
+    grant_resume(&st, "plan-critique", granted);
+    st
+}
+
+/// A ROUND ENTERED FROM THE LOG RE-PLANS FOR A REJECT WHOSE RE-PLAN NEVER ENDED (spec 316): under a
+/// driver that records its spawns, the round makes that re-plan before it reviews, told the reject
+/// as the in-process round's is, unless the re-plan ended, a reviewer of the round was requested,
+/// or the reject stopped the gate on a defect of the spec; and a reject that spent the gate's
+/// attempts escalates instead.
+#[test]
+fn a_round_entered_from_the_log_makes_the_re_plan_its_reject_is_still_owed() {
+    use ledger::Status::{Escalated, Integrated};
+    // The log of a gate whose first reject is recorded and whose re-plan is not requested yet.
+    let parked = Store::open(":memory:").unwrap();
+    recorded_critique_step(&parked, &reject_then_approve_critique(true), 3);
+    let log = run_log(&parked);
+    let requested = |e: &Event| Behind::Requested("plan/replan#1").picks(e);
+    let at = log.iter().position(requested).expect("the re-plan parked");
+    let rejected_and = |then: &[Event]| store_of(&[&log[..at], then].concat());
+
+    let result = |r: spawn::SpawnResult| r.to_event().unwrap();
+    let ended = |id: &str| result(spawn::SpawnResult::ok(id, "done"));
+    let re_plan_failed = result(spawn::SpawnResult::failed(re_plan_id(1), "exit status: 1"));
+    let re_plan_silent = result(spawn::SpawnResult::liveness_fault(
+        re_plan_id(1),
+        "silent past its bound",
+        "hung",
+    ));
+    let reviewer_requested = |role: &str| {
+        crate::spawn::test_request("plan-critique", "plan-critique", role, 1, "review")
+            .to_event()
+            .unwrap()
+    };
+    let adversary = spawn_id("plan-critique", ROLE_ADVERSARY, 1);
+
+    let escalated_then_resumed = Store::open(":memory:").unwrap();
+    let spent = recorded_critique_step(
+        &escalated_then_resumed,
+        &reject_then_approve_critique(false),
+        1,
+    );
+    assert_eq!(
+        spent.0, Escalated,
+        "premise: the first reject spent the gate's one attempt"
+    );
+    grant_resume(&escalated_then_resumed, "plan-critique", 1);
+
+    let rejected_after_a_stop = stopped_then_resumed(3, 2);
+    let third = OWNERSHIP_REJECT.to_string();
+    let rejecting = Stub {
+        park_spawn_ids: [re_plan_id(3)].into(),
+        ..critique_rounds(&[APPROVE.into(), APPROVE.into(), third])
+    };
+    recorded_critique_step(&rejected_after_a_stop, &rejecting, 3);
+
+    // The spawns of round `k` that opens with its re-plan, and of its reviewers alone.
+    let re_planned =
+        |k: u32| critique_round_spawns(k + 1).split_off(critique_round_spawns(k).len());
+    let reviewed = |k: u32| re_planned(k).split_off(1);
+    // (the row, the log the round is entered from, the gate's bound, the spawns of the planner and
+    // the gate the step asks for in order, how it leaves the gate)
+    let rows: Vec<(&str, Store, u32, Vec<String>, ledger::Status)> = vec![
+        (
+            "the re-plan parked on a person's hold before its request",
+            held_before_its_re_plan(),
+            3,
+            re_planned(1),
+            Integrated,
+        ),
+        (
+            "the driver ended between the reject and the request",
+            rejected_and(&[]),
+            3,
+            re_planned(1),
+            Integrated,
+        ),
+        (
+            "the re-plan was requested and never ended",
+            rejected_and(&[re_plan_requested(1)]),
+            3,
+            re_planned(1),
+            Integrated,
+        ),
+        (
+            "the re-plan has a liveness fault alone",
+            rejected_and(&[re_plan_requested(1), re_plan_silent]),
+            3,
+            re_planned(1),
+            Integrated,
+        ),
+        (
+            "the re-plan ended",
+            rejected_and(&[re_plan_requested(1), ended(&re_plan_id(1))]),
+            3,
+            reviewed(1),
+            Integrated,
+        ),
+        (
+            "only the re-plan's second session ended",
+            rejected_and(&[
+                re_plan_requested(1),
+                ended(&spawn_retry_id("plan", ROLE_REPLAN, 1, 1)),
+            ]),
+            3,
+            reviewed(1),
+            Integrated,
+        ),
+        (
+            "the re-plan ended in an error",
+            rejected_and(&[re_plan_requested(1), re_plan_failed]),
+            3,
+            reviewed(1),
+            Integrated,
+        ),
+        (
+            "the round's adversary ended",
+            rejected_and(&[reviewer_requested(ROLE_ADVERSARY), ended(&adversary)]),
+            3,
+            reviewed(1),
+            Integrated,
+        ),
+        (
+            "the round's adversary was requested",
+            rejected_and(&[reviewer_requested(ROLE_ADVERSARY)]),
+            3,
+            reviewed(1),
+            Integrated,
+        ),
+        (
+            "the round's adjudicator was requested",
+            rejected_and(&[reviewer_requested(ROLE_ADJUDICATOR)]),
+            3,
+            reviewed(1),
+            Integrated,
+        ),
+        (
+            "a person resumed the gate its reject stopped with attempts left",
+            stopped_then_resumed(3, 1),
+            3,
+            reviewed(2),
+            Integrated,
+        ),
+        (
+            "a person resumed the gate its reject stopped with no attempt left",
+            stopped_then_resumed(2, 1),
+            2,
+            reviewed(2),
+            Integrated,
+        ),
+        (
+            "a reject after the one that stopped the gate",
+            rejected_after_a_stop,
+            3,
+            re_planned(3),
+            Integrated,
+        ),
+        (
+            "the reject spent the gate's attempts",
+            rejected_and(&[]),
+            1,
+            Vec::new(),
+            Escalated,
+        ),
+        (
+            "one reject under a bound of two",
+            rejected_and(&[]),
+            2,
+            re_planned(1),
+            Integrated,
+        ),
+        (
+            "a person resumed the gate past its bound with one attempt",
+            escalated_then_resumed,
+            1,
+            re_planned(1),
+            Integrated,
+        ),
+    ];
+    for (row, st, bound, asked, left) in rows {
+        let logged = ledger::project(&run_log(&st)).unwrap();
+        let reject = &logged.units["plan-critique"].review_reason;
+        let driver = critique_rounds(&[]);
+        let re_plans = asked.iter().filter(|id| id.starts_with("plan/")).count();
+        assert_eq!(
+            recorded_critique_step(&st, &driver, bound),
+            (left, asked),
+            "{row}"
+        );
+        let told = driver.prompts_for("planner");
+        assert_eq!(
+            told.iter().filter(|p| p.contains(reject.as_str())).count(),
+            re_plans,
+            "{row}: each re-plan runs, told the reject; got:\n{told:?}"
+        );
+    }
+}
+
 /// The sentence a critique round's prior-reject block closes with when a re-plan proposed
 /// at the round's attempt.
 const DAG_REVISED: &str = "The planner has since revised the DAG; re-review it below.";
