@@ -481,9 +481,10 @@ fn opening(act: &Act, about: &BTreeSet<Label>, (clone, host): (&str, &str)) -> S
 }
 
 /// `message` on one line: its id, who sent it from which clone and when, how it is answered where it asks
-/// ([`MESSAGE_ASKS`]), what it opens with ([`opening`]), and its words as [`one_line`] clips them.
+/// ([`MESSAGE_ASKS`]), what it opens with ([`opening`]), and its words. Its sender's name, the clone's path and
+/// the words are each as [`one_line`] clips them, so none lays out a line that reads as another's.
 pub fn line(message: &Message) -> String {
-    let (clone, host) = &message.clone;
+    let (clone, host) = (&*one_line(&message.clone.0), &*message.clone.1);
     let asks = match message.act {
         Act::Asks => fill(MESSAGE_ASKS, &[("closes", &closes(&message.id))]),
         Act::Tells | Act::Answers(_) | Act::Meets(_) | Act::Passes(_) => String::new(),
@@ -491,7 +492,7 @@ pub fn line(message: &Message) -> String {
     let opens = opening(&message.act, &message.about, (clone, host));
     let slots = [
         ("id", &*message.id),
-        ("orchestrator", &message.orchestrator),
+        ("orchestrator", &one_line(&message.orchestrator)),
         ("clone", clone),
         ("host", host),
         ("at", &utc(message.at)),
