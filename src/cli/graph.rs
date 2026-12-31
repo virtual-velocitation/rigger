@@ -333,8 +333,8 @@ fn cmd_graph_lookup(terms: &[String], tests: Tests) -> Res {
 ///   the extent the code store's own extraction derives ([`locate_definition_extent`]: a declared
 ///   extractor's `end_line`, else the grammar's own node boundary), clamped to a max window. A
 ///   missing file, a line past end-of-file, no definition of the node's name and kind at its line,
-///   a nameless node, or a build without the extraction grammar degrades to the site plus an
-///   explicit note, never an error (the recorded graph facts are still shown; only the body is
+///   a nameless node, or a source the grammar cannot tag degrades to the site plus an explicit
+///   note, never an error (the recorded graph facts are still shown; only the body is
 ///   unavailable, and the surface says so).
 /// - MANY matches (an ambiguous bare name, path, flat `<file>::<name>` or qualified term): LISTS
 ///   the sorted candidates, each with its file, and prints NO body - the graph's honesty rule is
@@ -418,8 +418,8 @@ fn print_candidates(verb: &str, term: &str, cands: &[contextgraph::Candidate]) {
 /// header, one `  <entry> <value>` line per remaining [`contextgraph::site_fields`] entry, then the
 /// line-numbered body read from `tree` and bounded through [`locate_definition_extent`] over the
 /// project at `root` ([`definition_body`]) - or an explicit note (no definition of the node's name
-/// and kind at its line, a nameless node, an unavailable root, or a build without the extraction
-/// grammar) in place of the body, so the surface is never silently wrong
+/// and kind at its line, a nameless node, an unavailable root, or a source the grammar cannot
+/// tag) in place of the body, so the surface is never silently wrong
 /// (a graceful degrade, never an error). A node naming no file has no line: its header reads
 /// `  kind K degree D` with no `site:` part, and it prints no body and no note, [`definition_body`]
 /// never called.
@@ -564,7 +564,7 @@ enum ShowBody {
         extent_end: u32,
     },
     /// No body could be shown; the string is the human reason (no definition of the node's name
-    /// and kind at its line, a nameless node, or a build compiled without the extraction grammar).
+    /// and kind at its line, a nameless node, or a source the grammar cannot tag).
     /// Printed in place of the body so the show surface degrades honestly, never guessing or
     /// silently truncating.
     Note(String),

@@ -156,7 +156,7 @@ flowchart TB
     COND --- LEDGER & GATES & SAFE
   end
 
-  subgraph SEAMS["PLUGGABLE SEAMS (traits, chosen by config / feature)"]
+  subgraph SEAMS["PLUGGABLE SEAMS (traits, chosen by config)"]
     direction LR
     ES["EventStore<br/>sqlite (default) | kurrentdb (server)<br/>selected by store resolution"]
     DR["AgentDriver<br/>claude_code (headless claude sessions, default) | workflow (MCP)"]

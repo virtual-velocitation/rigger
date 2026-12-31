@@ -1862,8 +1862,7 @@ fn footprint_roots(root: &Path) -> (std::path::PathBuf, std::path::PathBuf) {
 }
 
 /// The fingerprint the code store holding the facts memo `memo` was last advanced to, as its one
-/// `CURRENT-<fingerprint>` pointer names it; empty in a build with no extractor, which keeps no
-/// code store and so reaps no memo.
+/// `CURRENT-<fingerprint>` pointer names it; empty where it holds no pointer.
 fn advanced_code_store_fingerprint(memo: &Path) -> String {
     let store = memo
         .parent()
@@ -27548,8 +27547,8 @@ fn tree_snapshot(dir: &Path, skipped: &[&str]) -> Vec<TreeEntry> {
 /// A project as [`temp_project`] makes it, for a row whose answer needs nothing more.
 fn as_made(_root: &Path) {}
 
-/// A project grounding through the literal grep grounder, which every lane's build carries, over
-/// a file holding `--help`, so `rigger ground --help` answers with the line its query found.
+/// A project grounding through the literal grep grounder, over a file holding
+/// `--help`, so `rigger ground --help` answers with the line its query found.
 fn grounding_by_grep_over_a_help_line(root: &Path) {
     write_grounder_workflow(root, "grep");
     std::fs::write(root.join("notes.txt"), "--help\n").expect("write notes.txt");

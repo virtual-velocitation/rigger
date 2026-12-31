@@ -16,9 +16,7 @@ use std::path::{Path, PathBuf};
 /// answers `around`, `show` and `lookup` of them, each read traced by git itself (`GIT_TRACE`),
 /// THEN each read's one open runs exactly two git commands: the worktree diff against the head's
 /// tree and the untracked listing. A lookup also runs the two its text scan lists the tree's files
-/// with: `ls-files --cached` and a second `ls-files --others`. A build with no code store has no
-/// snapshot to take the head from, so it also asks git for the head's branch, the object it
-/// names, and that object's commit and tree in one query.
+/// with: `ls-files --cached` and a second `ls-files --others`.
 #[test]
 fn one_open_runs_exactly_the_diff_and_the_untracked_listing() {
     let dir = temp_project();
@@ -319,9 +317,8 @@ const REV_PARSE: &[&str] = &["rev-parse --show-toplevel"];
 /// Lay a committed project out as `lay_out` does, build it, edit a file, and read around the
 /// other file from the checkout, under a git ceiling at the scratch directory when
 /// `under_a_ceiling`: the store lies at `root` below the scratch directory, the read names the
-/// checkout and its commit, answers from the checkout's own content where the build keeps a code
-/// store, and its one open runs the diff and the untracked listing and the `asked` discovery
-/// commands alone.
+/// checkout and its commit, answers from the checkout's own content, and its one open runs the
+/// diff and the untracked listing and the `asked` discovery commands alone.
 fn assert_one_open_in(
     layout: &str,
     lay_out: Layout,
