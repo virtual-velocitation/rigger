@@ -708,6 +708,73 @@ fn a_seat_at_work_is_given_a_remark_when_its_turn_ends_and_an_idle_one_is_woken_
     }
 }
 
+/// THE COLD READ MISSES NOTHING (spec 232): given a builder's remark recorded before the critic's first
+/// turn on the text has ended, whether a call that ended left it or the builder made it while the critic
+/// read, when the meeting is held, then the critic's first turn is given no word of it, the critic is
+/// given it right after, in the same session, and answers it, though its cold read had nothing to add,
+/// and the text is settled in that call.
+#[test]
+fn a_remark_recorded_before_the_critics_cold_read_ends_is_given_to_it_right_after() {
+    let (remark, answer) = ("What is hidden?", "builder, the frame is.");
+    let known = [remark, answer];
+    // (the builder's remark, whether an ended call left it, the builder's turns in this call)
+    let rows: [(&str, bool, &[&str]); 2] = [
+        ("left by an ended call", true, &[NOTHING]),
+        ("made while the critic reads", false, &[remark, NOTHING]),
+    ];
+    for (name, left_by_an_ended_call, builder) in rows {
+        let dir = temp_project();
+        let root = dir.path().to_path_buf();
+        scaffold(&root, PAIR_WORKFLOW);
+        if left_by_an_ended_call {
+            let turn = SeatTurn {
+                spec: SPEC_REL,
+                hash: SPEC_HASH,
+                seats: &["critic", "builder"],
+                seat: "builder",
+                attempt: 0,
+            };
+            seed_turn(&root, turn, remark);
+        }
+        let (work, path) = seats_stub(&[
+            ("critic", &[NOTHING, answer, NOTHING]),
+            ("builder", builder),
+        ]);
+        let at = root.clone();
+        let held = hold_critique_seat(work.path(), "critic", move || {
+            let remarked = wait_until_for(2400, || said_turns(&at).len() == 1);
+            assert!(remarked, "the remark is on record while the critic reads");
+        });
+        let (out, err, ok) = critique(&root, SPEC_REL, &path, &root.join("scratch"));
+        held.join()
+            .expect("the critic's turn was held and released");
+
+        assert!(ok, "{name}: the call exits 0; stderr:\n{err}");
+        let said = [
+            ("builder", remark),
+            ("critic", NOTHING),
+            ("critic", answer),
+            ("builder", NOTHING),
+            ("critic", NOTHING),
+        ];
+        assert_eq!(said_turns(&root), as_said(&said), "{name}: in order");
+        let in_this_call = &said[usize::from(left_by_an_ended_call)..];
+        assert_eq!(
+            after_turns(&out, SPEC_HASH, in_this_call),
+            Standing::settled(),
+            "{name}:\n{out}"
+        );
+        assert_eq!(session_seats(work.path()), ["builder", "critic"], "{name}");
+        let given = [0, 1, 2]
+            .map(|turn| words_in(&critique_stub_given(work.path(), "critic", turn), &known));
+        assert_eq!(
+            given,
+            [vec![], vec![remark], vec![]],
+            "{name}: what each turn of the critic's was given"
+        );
+    }
+}
+
 /// EIGHT ASKS (spec 232): given two seats that answer each other with a remark every turn, when the
 /// meeting is held, then each is asked eight times and no more, and the call prints the last words of
 /// both and the command that closes the text, and waits; and when the author then records a decision
