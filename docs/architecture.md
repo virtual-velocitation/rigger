@@ -45,7 +45,8 @@
 >   open while rigger runs: seven views folded from the event log at any position in time, the
 >   fold and the graph engine running in the page as WebAssembly built from the library's own
 >   projection code, a fleet board for every project on the machine, and two guarded actions;
->   it replaces the dashboard and absorbs the graph inspector as its Knowledge tab.
+>   it is the page the dashboard serves (section 7), and its Knowledge tab takes the graph
+>   inspector's place.
 > - [The World Authority](architecture-addendum-world-authority.md) - one resident
 >   conductor per project parents every subprocess (ending work by handle, never
 >   inference) and runs a world reconciler that converges the filesystem toward a
@@ -778,9 +779,11 @@ concept-graph addendum linked above covers the concept derivation in depth.
 
 ### 5.4 The inspector: three lenses, subject re-projection, call queries, the "why"
 
-The knowledge graph is read by a human through an **inspector**: one parameterized view
-(the `/api/graph` route) with two orthogonal controls plus an overlay. Every capability is
-a point in that space, not a separate mode.
+The **inspector** is one parameterized read of the knowledge graph (the `/api/graph` route)
+with two orthogonal controls plus an overlay. Every capability is a point in that space, not a
+separate mode. No page draws it today: the dashboard page that did is gone (section 7), and the
+console's Knowledge tab reads the code as groups, its parts and their memory through routes of
+its own (the Mission Control addendum, section 6.4).
 
 **Three lenses: an abstraction ladder.** A lens re-clusters the same nodes at a chosen
 altitude, ordered abstract to concrete (`dash::Lens`):
@@ -794,14 +797,14 @@ altitude, ordered abstract to concrete (`dash::Lens`):
 ```
 
 Only the **bucket key** changes across the three (directory path -> coupling community ->
-concept membership), so one overview-and-drill machinery renders all three. `lens=files` is
+concept membership), so one overview-and-drill machinery answers all three. `lens=files` is
 byte-identical to a `lens`-absent request; `lens=code` and `lens=concepts` read the offline
 derivations and degrade to a documented "not built yet" state when a derivation has not run.
 
 **Subject x lens re-projection.** The lens re-grains **whatever is selected** (nothing, a
 concept, a function, or a file), in place, and the two controls compose freely - every
 (subject, lens) cell is defined. A wide re-grain **truncates, it does not lie** (it reuses
-the render budget and a "showing N of M" caption); a cross-grain projection **resolves, it
+the render budget and says how many there are in all); a cross-grain projection **resolves, it
 does not trust the id** (a bare placeholder node is resolved to its *defining*
 file, not the referencing one its id encodes).
 
@@ -816,13 +819,12 @@ traversal (`Projection::calls`):
 
 A hop auto-continues only through **unambiguous** edges: a same-file call landed on its one
 candidate, or a call landed on a placeholder whose name has exactly one definition. A name that resolves to **multiple** definitions
-is not followed automatically - it renders as a "**fans out to N candidates - pick one**"
-frontier the human expands deliberately (the difference between a real execution path and a
+is not followed automatically - it is answered as a **frontier** naming its N candidates, for
+the reader to pick one deliberately (the difference between a real execution path and a
 DAG dominated by the wrong same-named definitions). Cycles yield a depth-bounded DAG with
-marked back-edges, never an infinite expansion. The view defaults to the resolvable tiers
-and offers a per-subject opt-in toggle for the unresolved (external-crate, macro-generated)
-tier. Call queries render as a **layered left-to-right DAG**, because the direction of
-execution is the point.
+marked back-edges, never an infinite expansion. The view defaults to the resolvable tiers, and
+`tier=` opts a subject into the unresolved (external-crate, macro-generated) tier. Each node of
+a call query's answer carries its **layer**, because the direction of execution is the point.
 
 **The rationale overlay ("why").** Decisions, findings, and lessons are not a lens - they
 are metadata bound to nodes (a decision `ABOUT` a function, a rule that `GOVERNS` a file),
@@ -831,10 +833,10 @@ revealed on demand at *any* lens. It is the highest-value view for AI-authored c
 never an error, on a project with no decisions yet.
 
 The whole inspector is read-only over the store and projection. Its route gets its **own
-lazy provider**, opened only when a graph request arrives (a panel load, a drill, a lens
-flip, a call query), never on the dashboard's 1.5-second state poll - reading the whole
-projection or running a traversal on that cadence would be a quarter-million-edge read per
-poll on a large repo. The full design is the graph-inspector addendum linked at the top of
+lazy provider**, opened only when a graph request arrives (an overview, a drill, a lens
+flip, a call query), never by a read of the run's state (`/api/state`) - a reader may poll that
+one, and reading the whole projection or running a traversal on that cadence would be a
+quarter-million-edge read per poll on a large repo. The full design is the graph-inspector addendum linked at the top of
 this document.
 
 ### 5.5 Code facts and records: the code store and a log of records only  **[AS-BUILT]**
@@ -1087,7 +1089,8 @@ private view, not the machine singleton.
   shared server through the same store-resolution authority every command uses (the registry
   carries only the credential-free endpoint, never the secret). Its reads are **run-agnostic**:
   it reads whatever runs a store holds, past and present, so a single dash presents every
-  project's history without being tied to one run.
+  project's history without being tied to one run. The page at the address reads no such
+  selector: it shows the dash's own project and names it in its header.
 - **Always-on, with an opt-out.** `rigger run` **starts its per-run dash** on every run, so
   an observer never has to remember to start one. A headless or CI run opts out with the
   documented `dash: off` workflow key (or its `false`/`no` synonyms), resolved through the
@@ -1108,9 +1111,15 @@ private view, not the machine singleton.
   behind the idle window would otherwise watch its dashboard vanish out from under it
   mid-work.
 
-The dashboard reads the SAME projection the agent tools read (section 5.7) - the inspector's
-three lenses, call queries, and rationale overlay (section 5.4) are the human face of the
-same knowledge graph.
+The page the dashboard serves, at `/`, `/index.html` and `/console` alike, is the console (the
+Mission Control addendum). It took the place of an older page, and shows none of these that the
+older page showed: the release-ready line with its pull request command, the pending and ready
+frontier, a halt, uncovered criteria, review outcomes, the gate heatmap, the tree of units and
+the drawn map of the graph. `rigger status` prints the release-ready line with its commands, the
+current blockers and what needs a person. The routes the older page read (`/api/state`,
+`/api/events`, `/api/graph` and `/api/instances`) still answer.
+
+The dashboard reads the SAME projection the agent tools read (section 5.7).
 
 ---
 
