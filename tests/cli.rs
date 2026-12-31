@@ -18,7 +18,7 @@ use std::time::{Duration, Instant};
 // and every suite that spawns the product then dies with a bare NotFound.
 use crate::common;
 use common::git::run_git;
-use common::served::{http_probe, served_ok_json};
+use common::served::{http_probe, served_ok_json, started_dash, EPHEMERAL_DASH};
 
 use common::cli::build_report_lines;
 use common::cli::edit_worker_prompt;
@@ -3764,7 +3764,7 @@ fn assert_a_real_worktree_sha(
 
 /// Spec 105's THE COMPOSITION ROOT, end to end: given a project, when the operator runs `rigger
 /// run`, then the agent is hosted on a stream-json session, its `--allowed-tools` pre-approves
-/// the bound server's record, progress and scratch tools after the agent's own and the helpers',
+/// the bound server's record, progress, scratch and message tools after the agent's own and the helpers',
 /// and that bound server runs the running executable for the spawn.
 #[cfg(unix)]
 #[test]
@@ -3781,7 +3781,7 @@ fn run_hosts_its_agents_granting_each_launch_its_bound_tools() {
         flag_value(&argv, "--allowed-tools"),
         "Read,Edit,mcp__rigger__rigger_graph,mcp__rigger__rigger_ground,\
          mcp__rigger__rigger_peers,mcp__rigger__rigger_emit,mcp__rigger__rigger_progress,\
-         mcp__rigger__rigger_scratch"
+         mcp__rigger__rigger_scratch,mcp__rigger__rigger_say,mcp__rigger__rigger_messages"
     );
     let mcp: serde_json::Value =
         serde_json::from_str(flag_value(&argv, "--mcp-config")).expect("the server config is JSON");
@@ -12395,6 +12395,10 @@ rigger::test_cases! {
                     prompt_surface::SPAWN_BOUND_RIGGER_PROGRESS_ACTIVITY,
                 ),
                 ("RIGGER_SCRATCH", prompt_surface::SPAWN_BOUND_RIGGER_SCRATCH),
+                ("RIGGER_SAY", prompt_surface::SPAWN_BOUND_RIGGER_SAY),
+                ("RIGGER_SAY_ABOUT", prompt_surface::RIGGER_SAY_ABOUT),
+                ("RIGGER_SAY_TEXT", prompt_surface::SPAWN_BOUND_RIGGER_SAY_TEXT),
+                ("RIGGER_MESSAGES", prompt_surface::SPAWN_BOUND_RIGGER_MESSAGES),
             ],
         );
     /// The same at the lookup server: given a project, when the operator's session lists the
@@ -12416,7 +12420,7 @@ rigger::test_cases! {
                 ("RIGGER_GRAPH_LOOKUP", prompt_surface::RIGGER_GRAPH_LOOKUP),
                 ("RIGGER_GRAPH_TESTS", prompt_surface::RIGGER_GRAPH_TESTS),
                 ("RIGGER_SAY", prompt_surface::LOOKUP_RIGGER_SAY),
-                ("RIGGER_SAY_ABOUT", prompt_surface::LOOKUP_RIGGER_SAY_ABOUT),
+                ("RIGGER_SAY_ABOUT", prompt_surface::RIGGER_SAY_ABOUT),
                 (
                     "RIGGER_SAY_ANSWERS",
                     prompt_surface::LOOKUP_RIGGER_SAY_ANSWERS,
@@ -17962,7 +17966,7 @@ fn a_live_runs_launch_is_left_alone_beside_it_and_reconciled_by_the_next_start_o
                 started: open.started,
                 ended: None,
                 class: None,
-                revision: None,
+                revision: Some(rigger::eventstore::NO_STREAM),
                 dir: open.dir.clone(),
                 model: "sonnet".to_string(),
                 fallback_model: String::new(),
@@ -18037,7 +18041,7 @@ fn a_live_runs_launch_is_left_alone_beside_it_and_reconciled_by_the_next_start_o
                 started,
                 ended: None,
                 class: None,
-                revision: None,
+                revision: Some(rigger::eventstore::NO_STREAM),
                 dir: open.dir.clone(),
                 model: "sonnet".to_string(),
                 fallback_model: String::new(),
@@ -34210,7 +34214,8 @@ fn served_own_and_attached<const N: usize>(
 
 /// What `reads` makes of one `rigger dash` started in `own`, which serves for as long as it runs.
 /// `reads` is handed the read of a view: the JSON served of the dash's own project, then of the
-/// project at `attached` as an instance of the registry.
+/// project at `attached` as an instance of the registry. The dash binds a port of its own choosing and says
+/// which, so no other test's dash is ever read in its place.
 fn while_serving_own_and_attached<T>(
     own: &Path,
     attached: &Path,
@@ -34224,21 +34229,15 @@ fn while_serving_own_and_attached<T>(
         attached.to_str().unwrap(),
     );
     let (_, instance) = common::fixtures::registry_entries(state.path()).remove(0);
-    let port = free_loopback_port();
-    let _dash = rigger::dash::ReapedChild::new(
-        common::rigger_courier()
-            .args(["dash", "--port", &port.to_string()])
-            .current_dir(own)
-            .env("XDG_STATE_HOME", state.path())
-            .env_remove("RIGGER_NO_DASH")
-            .stdout(std::process::Stdio::null())
-            .stderr(std::process::Stdio::null())
-            .spawn()
-            .expect("failed to spawn `rigger dash`"),
-    );
+    let mut dash = common::rigger_courier();
+    dash.args(EPHEMERAL_DASH)
+        .current_dir(own)
+        .env("XDG_STATE_HOME", state.path())
+        .env_remove("RIGGER_NO_DASH");
+    let (_dash, served) = started_dash(dash);
     reads(&|view| {
         let attached = format!("{view}?instance={}", instance.id());
-        [view.to_string(), attached].map(|view| served_ok_json(&view, http_get_path(port, &view)))
+        [view.to_string(), attached].map(|view| served_ok_json(&view, http_probe(&served, &view)))
     })
 }
 
@@ -39191,7 +39190,7 @@ rigger::test_cases! {
 }
 
 /// `rigger mcp --spawn <id>` (spec 104, criterion 3, THE SPAWN MCP SERVER): the launched
-/// agent's own MCP server over real stdio. Serves exactly the six named tools, stamps `rigger_emit` and
+/// agent's own MCP server over real stdio. Serves exactly the eight named tools, stamps `rigger_emit` and
 /// `rigger_progress` with the bound spawn BY CONSTRUCTION with no argument naming it, and
 /// refuses a `rigger_emit` whose `meta.spawn` names a DIFFERENT spawn.
 #[test]
@@ -39220,8 +39219,10 @@ fn mcp_spawn_binds_its_writes_to_the_spawn_over_stdio() {
             "rigger_graph",
             "rigger_progress",
             "rigger_scratch",
+            "rigger_say",
+            "rigger_messages",
         ],
-        "the spawn-bound surface must serve exactly these six tools, in this order"
+        "the spawn-bound surface must serve exactly these eight tools, in this order"
     );
 
     // rigger_emit with no meta at all still lands stamped with the BOUND spawn.

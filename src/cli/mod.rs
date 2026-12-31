@@ -2272,6 +2272,15 @@ fn handed_stamp() -> Option<Stamp> {
     Stamp::handed(|var| std::env::var(var).ok())
 }
 
+/// The spawn whose session this is: the one `named`, else the one the host exported to its session
+/// ([`SPAWN_ENV`](rigger::driver::SPAWN_ENV)), an empty one naming nobody; `None` at a terminal.
+fn session_spawn(named: Option<&str>) -> Option<String> {
+    let names_one = |spawn: &String| !spawn.is_empty();
+    let exported = || std::env::var(rigger::driver::SPAWN_ENV).ok();
+    let named = named.map(String::from).filter(names_one);
+    named.or_else(|| exported().filter(names_one))
+}
+
 /// The id of the run a session's own record is of: the run `handed` names, else, for a session
 /// handed none, its clone's current run's, empty when that clone has started none. It reads the
 /// run's `RunStarted` alone ([`runscope::read::read_session_run_id`]), never the run's events or the

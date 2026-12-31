@@ -9,7 +9,8 @@
 //! wrote the task, which a hold may precede by hours and a rerun of the spawn reuses. The task is
 //! told of them last, and the options carry them for a host to tell a session it continues
 //! ([`SpawnOpts::questions`]). They carry too the point on the run's log the questions were read past
-//! ([`SpawnOpts::told_up_to`]), from which a session at work is told of a later answer (spec 211).
+//! ([`SpawnOpts::told_up_to`]), from which a session at work is told of a later answer (spec 211) and
+//! given a later message (spec 225), so a launch in a run of no spec carries that point too.
 
 use rigger_domain::agent::{store_fault, task_of, AgentDriver, AgentResult, Error, SpawnOpts};
 use rigger_domain::questions;
@@ -38,7 +39,8 @@ impl<'a> AskedDriver<'a> {
 impl AgentDriver for AskedDriver<'_> {
     /// Launch `inner` with the questions about the run's spec read now, and the revision of the
     /// newest decision of that one read, so an answer is told by it or recorded past it, never both
-    /// and never neither. A read that fails is a store fault, since no launch ran.
+    /// and never neither. In a run of no spec there is no question to read, and the launch carries the
+    /// revision of the newest decision alone. A read that fails is a store fault, since no launch ran.
     fn spawn(
         &self,
         agent: &AgentDef,
@@ -47,7 +49,13 @@ impl AgentDriver for AskedDriver<'_> {
         emit: &dyn Fn(&str, Value) -> Result<(), Error>,
     ) -> Result<AgentResult, Error> {
         let Some(spec) = &opts.host.spec else {
-            return self.inner.spawn(agent, prompt, opts, emit);
+            let newest = self.store.last_position(STREAM, TYPE_DECISION_MADE);
+            let newest = newest.map_err(|e| store_fault(Error::from(e)))?;
+            let marked = SpawnOpts {
+                told_up_to: Some(newest.unwrap_or(NO_STREAM)),
+                ..opts.clone()
+            };
+            return self.inner.spawn(agent, prompt, &marked, emit);
         };
         let read = questions::read_log(self.store, STREAM);
         let read = read.map_err(|e| store_fault(Error::from(e)))?;
@@ -210,7 +218,7 @@ mod tests {
     /// the prompt as it was handed and in the options, whose other fields pass as they were. The
     /// log is read at the launch, so a second launch of the same spawn, handed the same prompt and
     /// options, is told a question asked since the first. A question about another spec reaches
-    /// none, and with none to tell, or no spec, the host is handed what the conductor sent.
+    /// none, and with none to tell, or no spec, the host is handed the prompt the conductor sent.
     #[test]
     fn each_launch_is_told_the_questions_the_log_then_holds_about_its_spec() {
         const LATE: &str = "q-late";
@@ -369,28 +377,28 @@ mod tests {
     }
 
     /// EACH LAUNCH CARRIES THE REVISION OF THE NEWEST DECISION ITS QUESTIONS WERE READ WITH (spec
-    /// 211), past which a session at work is told of an answer: of any decision, whatever else
-    /// follows it on the log, the one before the first of a log with none, and nothing for a run
-    /// with no spec.
+    /// 211), past which a session at work is told of an answer and given a message (spec 225): of any
+    /// decision, whatever else follows it on the log, and the one before the first of a log with none, in a
+    /// run with no spec, which reads no question, as in any other.
     #[test]
     fn each_launch_carries_the_newest_decision_its_questions_were_read_with() {
         let store = Store::open(":memory:").unwrap();
         let host = Host::default();
         let driver = AskedDriver::new(&host, &store);
-        let mark = |spec| {
-            let launched = driver.spawn(&agent("worker"), "", &continuing(spec), &no_emit);
-            assert_eq!(launched.unwrap().output, "launched");
-            host.1.lock().unwrap().pop().unwrap()
+        let marks = || {
+            [Some("specs/run.md"), None].map(|spec| {
+                let launched = driver.spawn(&agent("worker"), "", &continuing(spec), &no_emit);
+                assert_eq!(launched.unwrap().output, "launched");
+                host.1.lock().unwrap().pop().unwrap()
+            })
         };
-        let spec = Some("specs/run.md");
-        assert_eq!(mark(spec), Some(NO_STREAM), "an empty log");
+        assert_eq!(marks(), [Some(NO_STREAM); 2], "an empty log");
         append(&store, "RunNote", json!({}), None);
-        assert_eq!(mark(spec), Some(NO_STREAM), "a log with no decision");
+        assert_eq!(marks(), [Some(NO_STREAM); 2], "a log with no decision");
         ask(&store, "q-0", "specs/run.md");
         append_decisions(&store, STREAM, [json!({"id": "d-0"})]);
         append(&store, "RunNote", json!({}), None);
-        assert_eq!(mark(spec), Some(2), "a decision that is no question");
-        assert_eq!(mark(None), None, "no spec");
+        assert_eq!(marks(), [Some(2); 2], "a decision that is no question");
     }
 
     /// AN ANSWER RECORDED AS A LAUNCH READS IS TOLD BY IT OR RECORDED PAST ITS MARK, never both and
@@ -434,9 +442,8 @@ mod tests {
         }
     }
 
-    /// A read of the questions that fails launches nothing and is a store fault, which the held-run
-    /// decorator and the conductor take as no launch's outcome. A run with no spec reads nothing,
-    /// so it launches over the same store.
+    /// A read that fails, of the questions or in a run with no spec of the newest decision, launches nothing
+    /// and is a store fault, which the held-run decorator and the conductor take as no launch's outcome.
     #[test]
     fn questions_that_cannot_be_read_launch_nothing() {
         let store = Store::open(":memory:").unwrap();
@@ -446,10 +453,7 @@ mod tests {
             armed: &armed,
         };
         let failed = store_fault(Error("event store: the run read failed".to_string())).0;
-        for (case, spec, answer, launched) in [
-            ("a spec", Some("specs/run.md"), Err(failed), 0),
-            ("no spec", None, Ok("launched".to_string()), 1),
-        ] {
+        for spec in [Some("specs/run.md"), None] {
             let host = Host::default();
             let result = AskedDriver::new(&host, &reads).spawn(
                 &agent("worker"),
@@ -459,7 +463,7 @@ mod tests {
             );
             let result = result.map(|result| result.output).map_err(|e| e.0);
             let launches = host.0.lock().unwrap().len();
-            assert_eq!((result, launches), (answer, launched), "{case}");
+            assert_eq!((result, launches), (Err(failed.clone()), 0), "{spec:?}");
         }
     }
 }

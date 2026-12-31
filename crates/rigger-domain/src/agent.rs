@@ -20,11 +20,14 @@ pub const TYPE_UNIT_PROPOSED: &str = "UnitProposed";
 pub const SPAWN_PROGRESS_TOOL: &str = "mcp__rigger__rigger_progress";
 
 /// The recording tools of a spawn's own bound `rigger` server, as a headless session names them:
-/// the tools it records its decisions, its progress and its scratch through.
-pub const SPAWN_BOUND_TOOLS: [&str; 3] = [
+/// the tools it records its decisions and its progress, asks for its scratch, says its messages and is given
+/// what others say through, which records that it was.
+pub const SPAWN_BOUND_TOOLS: [&str; 5] = [
     "mcp__rigger__rigger_emit",
     SPAWN_PROGRESS_TOOL,
     "mcp__rigger__rigger_scratch",
+    "mcp__rigger__rigger_say",
+    "mcp__rigger__rigger_messages",
 ];
 
 #[derive(Debug, thiserror::Error)]
@@ -267,9 +270,9 @@ pub struct SpawnOpts {
     pub questions: String,
     /// The run stream's revision [`questions`](Self::questions) were read past (spec 211): that of
     /// the newest decision then, and [`NO_STREAM`](crate::eventstore::NO_STREAM) with none, so an
-    /// answer recorded later has a greater one and the agent was not told it. A host that can tell
-    /// a session at work records it on the launch. `None` for a spawn of no run started from a
-    /// spec.
+    /// answer recorded later has a greater one and the agent was not told it. In a run of no spec, which
+    /// has no questions, it is the newest decision's all the same, a message being one (spec 225). A host that
+    /// can tell a session at work records it on the launch. `None` for a spawn of no run.
     pub told_up_to: Option<crate::eventstore::Revision>,
     /// What the conductor takes from this spawn's worktree ([`dir`](Self::dir)) once its session
     /// ends. Set at the conductor's writing spawn sites alone; [`TreeDuty::None`] everywhere

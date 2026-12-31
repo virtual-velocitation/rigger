@@ -236,7 +236,6 @@ const ALLOW_LIST: &[Allowed] = &[
             "`owner` stands beside no other argument: its words are the l",
             "rigger_listen: `stop` ends the `label` named beside it, and ",
             "{tool}: no clone's messages are wired on this server",
-            "No message this clone was not given already.",
             "no context graph is wired on this server",
             "rigger_emit: refusing to emit {typ:?}: only agent context ev",
             "rigger_emit: meta may not name {k:?}: rigger stamps whose ea",
