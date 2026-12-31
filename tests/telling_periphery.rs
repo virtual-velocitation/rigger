@@ -731,11 +731,16 @@ fn a_log_that_cannot_be_read_holds_no_call_up() {
 
 /// IN A RUN `rigger run` DRIVES: given an answer and a ruling recorded before the run, when the
 /// operator answers again and rules while the builder's session is at work, then the hook of its
-/// next tool call gives it those two alone, and the hook of the one after nothing.
+/// next tool call gives it those two alone, and the hook of the one after nothing. What was recorded before a
+/// session closes its prompt: the rulings (spec 314), then the question with the answer that stands, those of
+/// before the run for the builder, and the two since with them for the judge.
 #[cfg(unix)]
 #[test]
 fn a_session_of_a_driven_run_is_told_what_is_recorded_while_it_works() {
-    use common::cli::{handed_over, run_on_arms, write_spec_project, ISOLATED_WORKER};
+    use common::cli::{handed_over, run_on_arms, told_lines, write_spec_project, ISOLATED_WORKER};
+    use common::fixtures::{
+        already_asked, already_decided, headless_progress_frame, RECORD_EACH_LAUNCH,
+    };
     const WORKFLOW: &str = r#"defaults:
   grounder: nop
 gates:
@@ -759,11 +764,18 @@ stages:
     operator(root, asking_about("q", SPEC));
     operator(root, answering("a-0", "q", "wait"));
     operator(root, governing("d-0", SPEC));
+    let closes = |rulings: &[&str], stands| {
+        let decided = already_decided(&handed_over_rows(root, rulings));
+        let asked = already_asked(&told_lines(root, &[("q", Some(stands))]));
+        let frame = headless_progress_frame();
+        format!("\n\n{decided}\n\n{asked}{frame}")
+    };
+    let before = closes(&["d-0"], "wait");
     let bin = common::rigger_bin();
     let bin = bin.display();
     let arms = format!(
         r#"  *"Do the unit."*)
-    record() {{ env -u RIGGER_SPAWN '{bin}' emit DecisionMade "$1" > /dev/null; }}
+{RECORD_EACH_LAUNCH}    record() {{ env -u RIGGER_SPAWN '{bin}' emit DecisionMade "$1" > /dev/null; }}
     tell() {{ printf '%s' '{{"tool_name":"Read","tool_input":{{}}}}' | '{bin}' hook tell; }}
     record '{answer}'
     record '{ruling}'
@@ -772,7 +784,9 @@ stages:
     echo "pub fn work() {{}}" > work.rs
     echo '{done}'
     ;;
-  *"Judge it."*) echo '{{"verdict":"approve"}}' ;;
+  *"Judge it."*)
+{RECORD_EACH_LAUNCH}    echo '{{"verdict":"approve"}}'
+    ;;
 "#,
         answer = answering("a-1", "q", "go on"),
         ruling = governing("d-1", SPEC),
@@ -787,6 +801,17 @@ stages:
             .unwrap_or_else(|e| panic!("{file}: {e}: {printed:?}; stderr:\n{err}"))
     });
     assert_eq!(told, [adding(&words(root, &["a-1", "d-1"])), json!({})]);
+
+    let unit = rigger::wave::unit_slug(1, "It works");
+    let since = closes(&["d-0", "d-1"], "go on");
+    let expected = [("adjudicator#0", since), ("implementer#0", before)];
+    let launches = common::fixtures::stand_in_launches(&fake.path().join("bin/launches"));
+    assert_eq!(launches.len(), expected.len());
+    for (launch, (spawn, closing)) in launches.into_iter().zip(expected) {
+        assert_eq!(launch.spawn, format!("{unit}/{spawn}"));
+        let task = common::fixtures::first_message_task(&launch.first_message.unwrap());
+        assert!(task.ends_with(&closing), "{spawn}: {closing}\nin: {task}");
+    }
 }
 
 /// The agents of the runs below: what each is, and its definition.
@@ -976,7 +1001,7 @@ fn a_session_that_goes_on_is_sent_no_decision_and_one_started_in_its_place_is_se
         &'a [Launch],
         &'a [&'a str],
     );
-    let rows: [Row; 3] = [
+    let rows: [Row; 4] = [
         (
             "a second attempt",
             "",
@@ -1006,6 +1031,18 @@ fn a_session_that_goes_on_is_sent_no_decision_and_one_started_in_its_place_is_se
             true,
             &[("implementer#0", true, None)],
             &["d-1", "d-2"],
+        ),
+        (
+            "a relaunch after an interruption whose session is gone",
+            GONE,
+            dies,
+            APPROVES,
+            true,
+            &[
+                ("implementer#0", false, Some(&["d-0", "d-1"])),
+                ("implementer#0", true, None),
+            ],
+            &["d-2"],
         ),
     ];
     for (case, on_resume, first_ends, judged_first, held, later, tells) in rows {
