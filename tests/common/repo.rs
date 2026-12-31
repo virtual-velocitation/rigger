@@ -424,7 +424,7 @@ pub const EMBEDDED_HELPER_TOOLS: &str =
 /// comma-joined as the launch's pre-approval closes on them.
 pub const BOUND_TOOLS: &str =
     "mcp__rigger__rigger_emit,mcp__rigger__rigger_progress,mcp__rigger__rigger_scratch,\
-     mcp__rigger__rigger_say";
+     mcp__rigger__rigger_say,mcp__rigger__rigger_messages";
 
 /// The `--agents` value a launch carries over a checkout whose `.claude/agents/` holds exactly
 /// `copies`, each one of the [`super::fixtures::OPERATOR_HELPER_COPIES`]: a copied helper is

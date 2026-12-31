@@ -15,15 +15,16 @@
 //! And for spec 225: inside a run, `rigger say` and the `rigger_say` tool post the message of the agent at
 //! work, which says who it is and reaches the clone of its own run too (criterion 1).
 //!
-//! NOT OWNED HERE: what an agent of a run is told by the same hook (`tests/telling_periphery.rs`), and
-//! how each backend finds a message, which the store crate's contract suite asks of it.
+//! NOT OWNED HERE: what an agent of a run is told by the same hook, command and tool
+//! (`tests/telling_periphery.rs`), and how each backend finds a message, which the store crate's contract suite asks of it.
 
 use crate::common;
 use common::cli::{
     clone_at, emit_decision, failure_line, hook_adding, hook_handed, hook_printed, init_event_log,
-    moved_away, pin_identity, read_run_events, refusal_line, rigger_command, rigger_file,
-    run_rigger, run_rigger_envs, run_rigger_envs_ok, run_rigger_ok, seed_on_the_run, setup_ok,
-    temp_rigger_project, this_host, two_at_once, write_store_conn, ORCHESTRATOR,
+    message_line, moved_away, pin_identity, read_run_events, refusal_line, refused_to_give,
+    rigger_command, rigger_file, run_rigger, run_rigger_envs, run_rigger_envs_ok, run_rigger_ok,
+    say_with, seed_on_the_run, setup_ok, temp_rigger_project, this_host, two_at_once,
+    write_store_conn, ORCHESTRATOR,
 };
 #[cfg(feature = "symbols")]
 use common::cli::{
@@ -36,7 +37,7 @@ use common::fixtures::{
     ev_value, stamped, temp_git_project_with_commit, with_kurrentdb, OwnedChild,
 };
 use common::git::linked_worktree;
-use common::mcp::{peer_listing, peer_surfaces, McpSession};
+use common::mcp::{as_text, messages_given, peer_listing, peer_surfaces, McpSession};
 use common::repo::hook_words;
 
 use std::io::{BufRead, Read};
@@ -94,9 +95,15 @@ const NO_OWNERS_WORD_IN_A_RUN: &str =
     "say: a session of a run passes on no word of the owner's: `rigger say --owner` is for an orchestrator \
      at its terminal";
 
-/// Why a session of a run reads no message.
-const NONE_GIVEN_IN_A_RUN: &str =
-    "say: a session of a run is given no message: `rigger say --read` is for an orchestrator at its terminal";
+/// Why a gate, or a session a run started for no agent, is given no message.
+const NONE_GIVEN_HERE: &str =
+    "say: no message is given here: `rigger say --read` gives an orchestrator's at its terminal, and an \
+     agent's in the session a run started for it";
+
+/// Why an agent with no session at work is given no message.
+const NOT_AT_WORK: &str =
+    "say: the project's record shows no session of this agent at work, so nothing is given: an agent is \
+     given what is said while its session works";
 
 /// Clones of one project that name one local record, each set up by `rigger setup`.
 struct Clones {
@@ -153,7 +160,7 @@ impl Clones {
     fn line(&self, at: usize, who: &str, id: &str, text: &str) -> String {
         let (clone, host) = (clone_at(self.root(at)).0, this_host());
         let sent = self.sent_at(id);
-        format!("message {id} | from {who} ({clone} on {host}), {sent} | {text}")
+        message_line(id, who, (&clone, &host), &sent, text)
     }
 
     /// How `rigger owed` lists, less its age, the ask `id` that `who` sent from the clone `at`, `summary`
@@ -196,15 +203,7 @@ fn say_about(root: &Path, who: &str, labels: &[&str], text: &str) -> String {
 
 /// [`say_about`], given `flags` too.
 fn say_as(root: &Path, who: &str, flags: &[&str], labels: &[&str], text: &str) -> String {
-    let about = labels.iter().flat_map(|label| ["--about", label]);
-    let flags = ["say"].iter().chain(flags).copied();
-    let args: Vec<&str> = flags.chain(about).chain([text]).collect();
-    let said = run_rigger_envs_ok(root, &args, &[(ORCHESTRATOR, who)]);
-    let id = said
-        .strip_prefix("said ")
-        .and_then(|id| id.strip_suffix('\n'));
-    id.unwrap_or_else(|| panic!("the message's id: {said:?}"))
-        .to_string()
+    say_with(root, &[(ORCHESTRATOR, who)], flags, labels, text)
 }
 
 /// How the ask `id` says it is answered.
@@ -255,26 +254,6 @@ fn given(lines: &[String]) -> Value {
         [] => json!({}),
         lines => hook_adding(&heard(lines)),
     }
-}
-
-/// What the hook prints where the words of the records `ids`, those `said` names, are too long to come beside
-/// a call's result.
-fn refused_to_give(said: &str, ids: &[String], words: &str) -> Value {
-    let refused = format!(
-        "This call was not run, only because the words below are too long to come beside its \
-         result. Read them, then make the call again.\n\n{words}"
-    );
-    let beside = format!(
-        "rigger refused this call to give you what {said}: {}. If the refusal you see does not hold \
-         it, read each id with the rigger_graph tool's `show`. Then make the call again.",
-        ids.join(", ")
-    );
-    json!({"hookSpecificOutput": {
-        "hookEventName": "PreToolUse",
-        "permissionDecision": "deny",
-        "permissionDecisionReason": refused,
-        "additionalContext": beside,
-    }})
 }
 
 /// EVERY OTHER CLONE, ONCE: given four clones on one record, three of which have recorded there, when
@@ -429,7 +408,7 @@ fn a_long_message_is_given_as_one_line_and_read_whole_by_its_id() {
         .unzip();
     let expected = refused_to_give(
         "other orchestrators, or agents of runs, have said",
-        &ids,
+        &ids.join(", "),
         &heard(&lines),
     );
     assert_eq!(call(two.root(1)), expected);
@@ -808,8 +787,8 @@ fn an_agent_of_a_driven_run_posts_from_its_worktree_to_its_own_runs_clone_too() 
 }
 
 /// WHAT IS NOT SENT: given two clones with no run on their record, when a gate, a session a run started for
-/// no agent, an agent of no run on the record or one handed none says something, when an agent asks or
-/// answers by a message or reads what was said, when anyone emits a decision carrying `message`, or when
+/// no agent, an agent of no run on the record or one handed none says something or reads what was said, when
+/// an agent asks or answers by a message, when anyone emits a decision carrying `message`, or when
 /// `rigger say` is
 /// given no text, a blank one, several arguments, a flag it does not know, no label after `--about` or
 /// one that is none, or both to ask and to answer, two ids to answer or none, then it is refused,
@@ -829,6 +808,7 @@ fn what_is_no_message_or_comes_from_no_sender_is_refused() {
     let forged = r#"{"id":"m","summary":"hi","message":{"recorded":[]}}"#;
     let nowhere = || SENT_FROM_NOWHERE.to_string();
     let of_no_run = || OF_NO_RUN.to_string();
+    let none_given = || NONE_GIVEN_HERE.to_string();
     let asks = || AN_AGENT_ASKS_BY_ITS_QUESTION.to_string();
     let not_emitted =
         "rigger_emit: refusing to emit DecisionMade \"m\": it carries `message`, and \
@@ -846,7 +826,7 @@ fn what_is_no_message_or_comes_from_no_sender_is_refused() {
             "{label:?} is no label: one is `<kind>:<value>`, its kind one of topic, tag, file, spec, run, to"
         ))
     };
-    let rows: [Row; 30] = [
+    let rows: [Row; 34] = [
         (&["say", "hi"], agent, of_no_run()),
         (&["say", "hi"], critic, of_no_run()),
         (&["say", "hi"], handed, nowhere()),
@@ -860,7 +840,11 @@ fn what_is_no_message_or_comes_from_no_sender_is_refused() {
             asks(),
         ),
         (&["say", " \n"], agent, usage("expected a text")),
-        (&["say", "--read"], agent, NONE_GIVEN_IN_A_RUN.to_string()),
+        (&["say", "--read"], agent, NOT_AT_WORK.to_string()),
+        (&["say", "--read"], critic, none_given()),
+        (&["say", "--read", "--json"], handed, none_given()),
+        (&["say", "--read"], gates, none_given()),
+        (&["say", "--read"], agents_gates, none_given()),
         (&["emit", "DecisionMade", forged], &[], not_emitted.clone()),
         (&["emit", "DecisionMade", forged], agent, not_emitted),
         (&["say"], &[], no_text.clone()),
@@ -2289,18 +2273,8 @@ fn answered(session: &mut McpSession, name: &str, arguments: Value) -> Value {
     answer
 }
 
-/// The whole result of `rigger_messages`, which is text alone.
-fn messages_given(session: &mut McpSession) -> Value {
-    session.tool_call("rigger_messages", json!({}))["result"].clone()
-}
-
-/// The result of a tool whose answer is `text` alone.
-fn as_text(text: &str) -> Value {
-    json!({"content": [{"type": "text", "text": text}]})
-}
-
 /// What `rigger_messages` says where the clone was given every message sent to it.
-const NOTHING_NEW: &str = "No message this clone was not given already.";
+const NOTHING_NEW: &str = "Nothing that was not given already.";
 
 /// What `rigger <args>` prints in `root`, run by the orchestrator `docs`, read as JSON.
 fn printed_json(root: &Path, args: &[&str]) -> Value {
@@ -2568,10 +2542,11 @@ fn a_tool_asked_wrongly_says_why_and_records_nothing() {
 }
 
 /// WHAT A SESSION OF A RUN DOES BY NO TOOL (spec 223): given a message for a clone, when an agent's session
-/// there passes on the owner's word, asks, answers, listens or reads by the tools, or a session a run
-/// started for no agent uses any of them, then each is refused as its command is, nothing is recorded and
-/// the message is still given to the orchestrator's own session; and the server bound to a spawn refuses
-/// the same of its `rigger_say`, and has no tool that listens or reads.
+/// there passes on the owner's word, asks, answers, listens, or reads with no session of it at work on the
+/// record, by the tools, or a session a run started for no agent uses any of them, then each is refused as its
+/// command is, nothing is recorded and the message is still given to the orchestrator's own session; and the
+/// server bound to a spawn refuses the same of its `rigger_say` and its `rigger_messages`, and has no tool that
+/// listens.
 #[test]
 fn what_a_session_of_a_run_does_not_do_is_refused_by_each_tool() {
     let two = Clones::on_one_record(2, 2);
@@ -2599,11 +2574,7 @@ fn what_a_session_of_a_run_does_not_do_is_refused_by_each_tool() {
             NO_OWNERS_WORD_IN_A_RUN,
         ),
     ];
-    let others = [
-        ("rigger_messages", json!({}), NONE_GIVEN_IN_A_RUN),
-        ("rigger_listen", json!({}), a_listen),
-        ("rigger_listen", json!({"label": "tag:a"}), a_listen),
-    ];
+    let listens = [json!({}), json!({"label": "tag:a"})];
     let refuses = |session: &mut McpSession, tool: &str, arguments: &Value, why: &str| {
         let reply = session.tool_call(tool, arguments.clone());
         let refused = json!({"code": -32603, "message": why});
@@ -2617,18 +2588,25 @@ fn what_a_session_of_a_run_does_not_do_is_refused_by_each_tool() {
             let why = if is_an_agents { agents } else { nobodys };
             refuses(&mut session, "rigger_say", arguments, why);
         }
-        for (tool, arguments, why) in &others {
-            refuses(&mut session, tool, arguments, why);
+        for arguments in &listens {
+            refuses(&mut session, "rigger_listen", arguments, a_listen);
         }
+        let why = if is_an_agents {
+            NOT_AT_WORK
+        } else {
+            NONE_GIVEN_HERE
+        };
+        refuses(&mut session, "rigger_messages", &json!({}), why);
         session.finish_cleanly();
     }
     let mut bound = McpSession::start_with(to, &["mcp", "--spawn", "u/worker#0"]);
     for (arguments, agents, _) in &says {
         refuses(&mut bound, "rigger_say", arguments, agents);
     }
-    for (tool, arguments, _) in others {
-        let reply = bound.tool_call(tool, arguments);
-        let unknown = json!({"code": -32602, "message": format!("unknown tool {tool}")});
+    refuses(&mut bound, "rigger_messages", &json!({}), NOT_AT_WORK);
+    for arguments in listens {
+        let reply = bound.tool_call("rigger_listen", arguments);
+        let unknown = json!({"code": -32602, "message": "unknown tool rigger_listen"});
         assert_eq!(reply["error"], unknown, "bound to a spawn: {reply}");
     }
     bound.finish_cleanly();
@@ -3516,7 +3494,10 @@ fn a_call_refused_to_give_the_owners_word_says_that_it_is_his() {
             words += &format!("\n\n{}", heard(&[line]));
         }
         let ids: Vec<String> = peers.into_iter().chain([id]).collect();
-        assert_eq!(call(two.root(1)), refused_to_give(said, &ids, &words));
+        assert_eq!(
+            call(two.root(1)),
+            refused_to_give(said, &ids.join(", "), &words)
+        );
         assert_eq!(call(two.root(1)), json!({}), "given once");
     }
 }

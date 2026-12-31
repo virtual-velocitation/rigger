@@ -3802,7 +3802,7 @@ fn run_hosts_its_agents_granting_each_launch_its_bound_tools() {
         flag_value(&argv, "--allowed-tools"),
         "Read,Edit,mcp__rigger__rigger_graph,mcp__rigger__rigger_ground,\
          mcp__rigger__rigger_peers,mcp__rigger__rigger_emit,mcp__rigger__rigger_progress,\
-         mcp__rigger__rigger_scratch,mcp__rigger__rigger_say"
+         mcp__rigger__rigger_scratch,mcp__rigger__rigger_say,mcp__rigger__rigger_messages"
     );
     let mcp: serde_json::Value =
         serde_json::from_str(flag_value(&argv, "--mcp-config")).expect("the server config is JSON");
@@ -39620,7 +39620,7 @@ rigger::test_cases! {
 }
 
 /// `rigger mcp --spawn <id>` (spec 104, criterion 3, THE SPAWN MCP SERVER): the launched
-/// agent's own MCP server over real stdio. Serves exactly the seven named tools, stamps `rigger_emit` and
+/// agent's own MCP server over real stdio. Serves exactly the eight named tools, stamps `rigger_emit` and
 /// `rigger_progress` with the bound spawn BY CONSTRUCTION with no argument naming it, and
 /// refuses a `rigger_emit` whose `meta.spawn` names a DIFFERENT spawn.
 #[test]
@@ -39650,8 +39650,9 @@ fn mcp_spawn_binds_its_writes_to_the_spawn_over_stdio() {
             "rigger_progress",
             "rigger_scratch",
             "rigger_say",
+            "rigger_messages",
         ],
-        "the spawn-bound surface must serve exactly these seven tools, in this order"
+        "the spawn-bound surface must serve exactly these eight tools, in this order"
     );
 
     // rigger_emit with no meta at all still lands stamped with the BOUND spawn.

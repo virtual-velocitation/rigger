@@ -1676,6 +1676,38 @@ pub fn scratch_of_another_clone(command: &str, here: &Path, there: &str, scratch
     ))
 }
 
+/// `rigger say <flags> <text>` in `root`, `envs` in its environment, `--about` each of `labels`: the id of the
+/// message.
+pub fn say_with(
+    root: &Path,
+    envs: &[(&str, &str)],
+    flags: &[&str],
+    labels: &[&str],
+    text: &str,
+) -> String {
+    let about = labels.iter().flat_map(|label| ["--about", label]);
+    let flags = ["say"].iter().chain(flags).copied();
+    let args: Vec<&str> = flags.chain(about).chain([text]).collect();
+    let said = run_rigger_envs_ok(root, &args, envs);
+    let id = said
+        .strip_prefix("said ")
+        .and_then(|id| id.strip_suffix('\n'));
+    id.unwrap_or_else(|| panic!("the message's id: {said:?}"))
+        .to_string()
+}
+
+/// How the message `id`, sent `at` by `who` from `clone` on `host`, is told, `text` being what is told of its
+/// words.
+pub fn message_line(
+    id: &str,
+    who: &str,
+    (clone, host): (&str, &str),
+    at: &str,
+    text: &str,
+) -> String {
+    format!("message {id} | from {who} ({clone} on {host}), {at} | {text}")
+}
+
 /// `rigger hook tell`, started in `root` in a session whose environment is `handed`, with a
 /// `PreToolUse` payload of any tool holding `extra` on its stdin.
 pub fn hook_handed(root: &Path, handed: &[(&str, &str)], extra: serde_json::Value) -> Child {
@@ -1711,6 +1743,25 @@ pub fn hook_printed(case: &str, out: &Output) -> serde_json::Value {
 /// The answer of a hook that adds `words` to the call and leaves whether it runs to the host.
 pub fn hook_adding(words: &str) -> serde_json::Value {
     serde_json::json!({"hookSpecificOutput": {"hookEventName": "PreToolUse", "additionalContext": words}})
+}
+
+/// What the hook prints where the words of the records `ids`, those `said` names, are too long to come beside
+/// a call's result.
+pub fn refused_to_give(said: &str, ids: &str, words: &str) -> serde_json::Value {
+    let refused = format!(
+        "This call was not run, only because the words below are too long to come beside its \
+         result. Read them, then make the call again.\n\n{words}"
+    );
+    let beside = format!(
+        "rigger refused this call to give you what {said}: {ids}. If the refusal you see does not \
+         hold it, read each id with the rigger_graph tool's `show`. Then make the call again."
+    );
+    serde_json::json!({"hookSpecificOutput": {
+        "hookEventName": "PreToolUse",
+        "permissionDecision": "deny",
+        "permissionDecisionReason": refused,
+        "additionalContext": beside,
+    }})
 }
 
 /// The clone at `root`: its full path, and its directory's name.
