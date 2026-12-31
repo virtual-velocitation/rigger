@@ -34,28 +34,43 @@ never ended.
 - A round entered from the log re-plans only where the log shows that the driver records its
   spawns: the spawn of the adjudicator that rejected is on it. A project whose driver records
   none re-plans as today.
-- A re-plan has ended where either of its two sessions has, however it ended. One that ended
-  in an error is not made again.
+- A re-plan has ended where either of its two sessions has, by the one rule the tree has for
+  an ended spawn (`ended_by`, `crates/rigger-domain/src/spawn.rs:1232`). An error a session
+  ended on is an end, so that re-plan is not made again. A liveness fault alone is not one, so
+  that re-plan is made again.
+- A round whose own adversary or adjudicator has a request on the log finishes on the plan it
+  began with and re-plans nothing, since what those reviewers said was said of that plan.
 - What a round entered from the log does about its reject is what a round in one process
   does (`remediation`): a reject that spent the gate's attempts escalates and re-plans
   nothing, and a gate a person resumed past its bound re-plans before it reviews.
-- A gate stopped on a defect of the spec re-plans as it does today.
+- The reject that stopped a gate on a defect of the spec is not re-planned when a person
+  resumes the gate. The stop's own record says which reject that was (`spec_defect_stop`),
+  whether or not it also spent the gate's attempts, and the round the resume opens reviews the
+  plan as it stands. A later reject of that gate is re-planned like any other, and the stop
+  fires where it does today.
 - No new kind of record is added.
 - Hyphens, not em dashes. Every gate green.
 
 ## Done when
 
 - [ ] A round of a plan review that is entered from the log re-plans before it reviews, where
-  the reject it answers is on the log with the spawn of the adjudicator that made it, and
-  neither session of the re-plan for it has ended (`plan_critique_loop`, `re_plan`). This
-  criterion owns when a round entered from the log re-plans. The test
-  `a_plan_critique_round_re_entered_in_a_later_process_opens_with_the_logged_reject` is
-  rewritten to it, with a driver that records its spawns. A test proves it for a re-plan
-  that parked on a person's hold before its request was written, for a driver that ended
-  between the reject and the request, and for a re-plan that was requested and never ended.
-  Tests prove that a round is not re-planned again where its re-plan ended, where only its
-  second session ended, and where it ended in an error; that a reject which spent the gate's
-  attempts escalates; and that a round of a driver that records no spawn re-plans nothing.
+  the reject it answers is on the log with the spawn of the adjudicator that made it, neither
+  session of the re-plan for it has ended (`ended_by`), no reviewer of the round has a request
+  on the log, and the reject is not the one that stopped the gate on a defect of the spec
+  (`plan_critique_loop`, `re_plan`, `spec_defect_stop`). This criterion owns when a round
+  entered from the log re-plans. The test
+  `a_plan_critique_round_re_entered_in_a_later_process_opens_with_the_logged_reject` keeps its
+  present case, a driver that records no spawn, whose round re-plans nothing. Every other
+  test here has a driver that records its spawns. Tests prove the re-plan is made where it
+  parked on a person's hold before its request was written, the log holding no request for it
+  before the release; where the driver ended between the reject and the request; where it was
+  requested and never ended; and where it has a liveness fault alone. Tests prove none is
+  made where the re-plan ended, where only its second session ended, where it ended in an
+  error, where the round's adversary has ended or has only been requested, and where a person
+  resumed a gate the reject stopped, with attempts left and with none. Tests prove that a
+  reject which spent the gate's attempts escalates, that a gate with a bound of two and one
+  reject on the log re-plans, and that a gate resumed past its bound with one attempt granted
+  re-plans before it reviews.
 
 ## Out
 
