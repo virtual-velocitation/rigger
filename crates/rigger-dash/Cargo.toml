@@ -57,6 +57,9 @@ rigger-store = { path = "../rigger-store", default-features = false }
 rigger-worktree-git = { path = "../rigger-worktree-git", default-features = false }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+# Compresses what a saved copy of the console page holds, which the page decompresses with what the
+# browser itself provides. Written in Rust alone.
+miniz_oxide = "0.9"
 
 [dev-dependencies]
 tempfile = "3"

@@ -2431,6 +2431,7 @@ dependencies = [
 name = "rigger-dash"
 version = "0.3.0"
 dependencies = [
+ "miniz_oxide",
  "rigger-conductor",
  "rigger-console",
  "rigger-domain",

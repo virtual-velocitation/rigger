@@ -12,8 +12,8 @@
 //!
 //! Two hard lines the spec draws, enforced structurally:
 //!   - **No async runtime.** The HTTP layer is hand-rolled and synchronous over
-//!     [`std::net::TcpListener`], loopback only. The default build gains no tokio/axum and
-//!     no new dependency at all. Each connection's request is read on a plain `std::thread` of
+//!     [`std::net::TcpListener`], loopback only. Serving brings the default build no tokio/axum
+//!     and no dependency at all. Each connection's request is read on a plain `std::thread` of
 //!     its own (never an async task - the hard line above is unaffected), so none waits for
 //!     another to send one, and every request is then answered one at a time on the serving
 //!     thread, with THREE exceptions. `GET /liveness` (spec 307) is answered where it was read,
@@ -37,6 +37,7 @@ use std::sync::mpsc::{channel, Sender};
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant, SystemTime};
 
+use miniz_oxide::deflate::compress_to_vec_zlib;
 use rigger_process::whole_line;
 use rigger_process::xml_text::xml_text;
 use serde::Serialize;
@@ -3926,20 +3927,23 @@ fn spec_by_name(spec: &str, path: &str, project: &str) -> String {
 }
 
 /// [`console_page`] as one file that opens with no server: its core, its fonts and `answers`, what the
-/// page finds in the place of asking for it, inside it. It says it is of `project`, of its run `run` or
-/// with none of its understanding, and was saved at `saved`.
+/// page finds in the place of asking for it, inside it. The answers are compressed, as a zlib stream,
+/// which a browser decompresses by itself. It says it is of `project`, of its run `run` or with none of
+/// its understanding, and was saved at `saved`.
 fn saved_copy(
     run: Option<&str>,
     project: &str,
     saved: SystemTime,
     answers: serde_json::Value,
 ) -> String {
+    // The level zlib takes where none is named.
+    let answers = compress_to_vec_zlib(answers.to_string().as_bytes(), 6);
     let copy = serde_json::json!({
         "project": project,
         "run": run,
         "saved": unix_seconds(saved),
         "core": base64(CONSOLE_CORE_WASM),
-        "answers": answers,
+        "answers": base64(&answers),
     });
     let mut page = console_page_unfilled();
     for (name, content_type, bytes) in CONSOLE_FONTS {
@@ -3986,14 +3990,14 @@ fn console_page_unfilled() -> String {
 
 /// Neutralize a serialized-JSON payload for safe inlining inside an HTML `<script>` element.
 ///
-/// `serde_json` escapes none of `<`, `>`, `&`, so a string field carrying `</script>` - an
-/// agent-authored `DecisionMade`/`ReviewFinding` summary, a unit `spec_criterion`, or any other
-/// words of the record that a saved copy ([`saved_copy`]) holds - would close the script element
-/// and inject executing markup into the shared file. Rewriting each to its `\uXXXX` JSON escape - plus the U+2028/U+2029 line separators, which are valid inside a
-/// JSON string but terminate a JavaScript statement - keeps the value byte-identical once the
-/// browser parses the object literal while making a `</script>` breakout impossible. These five
-/// characters only ever occur inside JSON string content (structural JSON uses none of them), so
-/// a blanket rewrite of the serialized form stays valid JSON.
+/// `serde_json` escapes none of `<`, `>`, `&`, so a string field carrying `</script>` - the name of
+/// the project's folder or the id of the run that a saved copy ([`saved_copy`]) says it is of - would
+/// close the script element and inject executing markup into the shared file. Rewriting each to its
+/// `\uXXXX` JSON escape - plus the U+2028/U+2029 line separators, which are valid inside a JSON
+/// string but terminate a JavaScript statement - keeps the value byte-identical once the browser
+/// parses the object literal while making a `</script>` breakout impossible. These five characters
+/// only ever occur inside JSON string content (structural JSON uses none of them), so a blanket
+/// rewrite of the serialized form stays valid JSON.
 fn escape_for_script(json: &str) -> String {
     let mut out = String::with_capacity(json.len());
     for c in json.chars() {

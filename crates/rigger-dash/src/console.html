@@ -197,9 +197,10 @@ footer.scrub{display:grid;grid-template-columns:auto 1fr auto;gap:14px;align-ite
 // WHAT THIS PAGE IS A SAVED COPY OF, null in the page the dash serves: the `project` it is of, the id
 // of the `run` it is of (spec 305), null in a copy of the project's understanding (spec 306), when it
 // was `saved` in seconds after the epoch, the console's `core` in base64, and what the dash answered,
-// in `answers`: of a run each under the path of its address, the feed whole and each line of it that is
-// cut with all its `words`; of the understanding each under the whole address, its escapes undone, but
-// for the memory, whose every record stands once, as understandingHeld below reads it.
+// in `answers`, the base64 of its JSON as a zlib stream, which openHeld below opens: of a run each under
+// the path of its address, the feed whole and each line of it that is cut with all its `words`; of the
+// understanding each under the whole address, its escapes undone, but for the memory, whose every record
+// stands once, as understandingHeld below reads it.
 var COPY = __CONSOLE_COPY__;
 // A view's script is one call of this, with its `data-view` and what runs when the page
 // starts it, handed the `page` that `pageFor` makes: all a view may use of the frame.
@@ -353,16 +354,17 @@ __CONSOLE_VIEWS__    <aside class="dock" id="dock" aria-label="What needs you no
   var WASM_URL = "/console/core.wasm";
   var core = null; // { alloc, free, call, memory } once loadCore() resolves
 
+  // The bytes the base64 `text` stands for.
+  function bytesOf(text) {
+    var held = atob(text);
+    var bytes = new Uint8Array(held.length);
+    for (var i = 0; i < held.length; i++) bytes[i] = held.charCodeAt(i);
+    return bytes;
+  }
+
   // The core's own bytes: those a saved copy holds, or the ones the dash serves.
   function coreBytes() {
-    if (COPY) {
-      var held = atob(COPY.core);
-      return Promise.resolve(
-        Uint8Array.from(held, function (byte) {
-          return byte.charCodeAt(0);
-        })
-      );
-    }
+    if (COPY) return Promise.resolve(bytesOf(COPY.core));
     return fetch(WASM_URL).then(function (r) {
       return r.arrayBuffer();
     });
@@ -450,15 +452,43 @@ __CONSOLE_VIEWS__    <aside class="dock" id="dock" aria-label="What needs you no
   var RECORD_ROUTE = "/api/console/memory/record";
   var RECORD_ASKED = RECORD_ROUTE + "?id=";
 
-  // What a copy of the project's understanding answers, by the address asked, its escapes undone; null in
-  // any other page.
-  var UNDERSTANDING = COPY_OF === SAVES.understanding ? understandingHeld() : null;
+  // What a copy answers: of a run as COPY says, and of the understanding by the address asked, its escapes
+  // undone (understandingHeld). Null until openHeld has opened it, in a browser that cannot, and in the page
+  // the dash serves.
+  var HELD = null;
 
-  // Each answer the copy holds, and those about the memory made of its records, which it holds once, the
-  // newest first, each its `row` in a list and what its own page `adds`: the list with the historical
-  // ones is every row, the list in force those with no mark, and a record's page all that carry its id.
-  function understandingHeld() {
-    var answers = new Map(Object.entries(COPY.answers));
+  // The promise that HELD is what this copy holds, decompressed with what the browser itself provides.
+  // Where it has nothing to do so with, or fails at it, HELD stays null, and the place of each view whose
+  // data the copy holds says so.
+  function openHeld() {
+    return new Promise(function (opened) {
+      var packed = new Response(bytesOf(COPY.answers)).body;
+      opened(new Response(packed.pipeThrough(new DecompressionStream("deflate"))).json());
+    }).then(
+      function (answers) {
+        HELD = COPY_OF === SAVES.understanding ? understandingHeld(answers) : answers;
+      },
+      function () {
+        COPY_OF.views.forEach(function (view) {
+          sayInView(view, "This browser cannot decompress what this copy holds; open it in a newer one.");
+        });
+      }
+    );
+  }
+
+  // `words` stand in the place of all that `view` would draw.
+  function sayInView(view, words) {
+    document
+      .querySelector('section.view[data-view="' + view + '"]')
+      .replaceChildren(textEl("p", "hint", words));
+  }
+
+  // Each of the `held` answers of a copy of the understanding, and those about the memory made of its
+  // records, which it holds once, the newest first, each its `row` in a list and what its own page `adds`:
+  // the list with the historical ones is every row, the list in force those with no mark, and a record's
+  // page all that carry its id.
+  function understandingHeld(held) {
+    var answers = new Map(Object.entries(held));
     var records = answers.get(RECORD_ROUTE);
     var rows = records.map(function (record) {
       return record.row;
@@ -1177,8 +1207,10 @@ __CONSOLE_VIEWS__    <aside class="dock" id="dock" aria-label="What needs you no
     return RECORD_ASKED + encodeURIComponent(id);
   }
 
-  // What `view` with `selection` names that a saved copy does not hold, in words, or "".
+  // What `view` with `selection` names that a saved copy does not hold, in words, or "", as where what it
+  // holds could not be opened.
   function notHeld(view, selection) {
+    if (!HELD) return "";
     var id = selection.join("/");
     if (view === "brief" && id && id !== COPY.run) return notInCopy("The run " + id);
     if (view !== "map" || !id) return "";
@@ -1280,12 +1312,12 @@ __CONSOLE_VIEWS__    <aside class="dock" id="dock" aria-label="What needs you no
     goToAddress(parsed.at);
   }
 
-  // The answer to `url` a saved copy holds, or nothing: of the project's understanding, or of a run, which
-  // holds those about its run, each under what comes before the run's id.
+  // The answer to `url` a saved copy, opened, holds, or nothing: of the project's understanding, or of a
+  // run, which holds those about its run, each under what comes before the run's id.
   function held(url) {
-    if (UNDERSTANDING) return UNDERSTANDING.get(decodeURIComponent(url));
+    if (COPY_OF === SAVES.understanding) return HELD.get(decodeURIComponent(url));
     var asked = url.split("?id=");
-    return asked[1] === encodeURIComponent(COPY.run) ? COPY.answers[asked[0]] : undefined;
+    return asked[1] === encodeURIComponent(COPY.run) ? HELD[asked[0]] : undefined;
   }
 
   // The promise of that answer. What a copy does not hold fails as what is not on record does, with a
@@ -1797,8 +1829,8 @@ __CONSOLE_VIEWS__    <aside class="dock" id="dock" aria-label="What needs you no
   }
 
   // Over every view of a saved copy: what it is, of which project, when it was saved, what it holds
-  // and that nobody checked it. What the page fills from the live record goes, and each view whose
-  // data it does not hold says that it needs the dashboard, in the place of all that view would draw.
+  // and that nobody checked it. What the page fills from the live record goes, each view whose data it
+  // does not hold says that it needs the dashboard, and none shows until the address opens one.
   function sayCopy() {
     var line = document.getElementById("copyLine");
     line.textContent =
@@ -1812,17 +1844,26 @@ __CONSOLE_VIEWS__    <aside class="dock" id="dock" aria-label="What needs you no
     document.getElementById("paletteInput").placeholder = "Jump to a view";
     document.querySelectorAll("nav.tabs button[data-view]").forEach(function (tab) {
       var view = tab.getAttribute("data-view");
-      if (COPY_OF.views.indexOf(view) !== -1) return;
-      document
-        .querySelector('section.view[data-view="' + view + '"]')
-        .replaceChildren(textEl("p", "hint", needsDashboard("The " + tab.textContent + " view")));
+      if (COPY_OF.views.indexOf(view) === -1) {
+        sayInView(view, needsDashboard("The " + tab.textContent + " view"));
+      }
+    });
+    document.querySelectorAll("section.view[data-view]").forEach(function (section) {
+      section.hidden = true;
     });
   }
 
   function boot() {
-    if (COPY) sayCopy();
+    if (!COPY) return start();
+    sayCopy();
+    openHeld().then(start);
+  }
+
+  // Start the views, in a saved copy those whose data it holds and none where that could not be opened,
+  // and follow the address.
+  function start() {
     VIEWS.forEach(function (view) {
-      if (COPY && COPY_OF.views.indexOf(view.name) === -1) return;
+      if (COPY && (!HELD || COPY_OF.views.indexOf(view.name) === -1)) return;
       contained(view.name, function () {
         return view.start(pageFor(view.name));
       })();
