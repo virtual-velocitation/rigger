@@ -25,8 +25,8 @@ use common::cli::{
     read_run_events, recorded_progress, resolve, rigger_file, run_payloads, run_rigger,
     run_rigger_envs, run_rigger_envs_ok, run_rigger_ok, run_stream_identity,
     scratch_of_another_clone, seed_a_run, seed_critique, seed_critique_spawn, seed_on_the_run,
-    seed_store, stamps, temp_project, temp_repoless_project, this_host, told_lines,
-    write_spec_project, ORCHESTRATOR,
+    seed_store, stamps, temp_project, temp_repoless_project, temp_store_project, this_host,
+    told_lines, with_run_store, write_spec_project, ORCHESTRATOR,
 };
 use common::fixtures::{
     already_asked, answering, asking_about, claiming_an_answer, composed_system_prompt, git_ok,
@@ -48,10 +48,15 @@ use rigger::eventstore::sqlite::Store;
 use rigger::eventstore::{Direction, Event, EventStore, Filter};
 use rigger::liveness::{marker_path, scratch_subpath};
 use rigger::progress::{RunStamped, SpawnLaunched, StopFailure};
+use rigger::questions::asked;
 use rigger::review::{
-    critique_hash, critique_spawn_id, critique_unit, spec_critique_prompt, CRITIC_DENIED_TOOLS,
+    critique_hash, critique_spawn_id, critique_unit, meeting, spec_critique_prompt, turn_spawn_id,
+    turns, Meeting, CRITIC_DENIED_TOOLS,
 };
-use rigger::spawn::{SpawnEvent, SpawnResult, TYPE_SPAWN_REQUESTED, TYPE_SPAWN_RESULT};
+use rigger::run::read_decisions;
+use rigger::spawn::{
+    SpawnEvent, SpawnRequest, SpawnResult, TYPE_SPAWN_REQUESTED, TYPE_SPAWN_RESULT,
+};
 use rigger::wave::NO_CRITIC_CLAUSE;
 use rigger_domain::prompt_surface::CRITIQUE_RECORDED_FINDINGS;
 use serde_json::{json, Value};
@@ -199,6 +204,152 @@ fn stub_then(critique: &str, later: &str) -> (tempfile::TempDir, String) {
     let work = tempfile::tempdir().unwrap();
     let path = write_critique_stub_then(work.path(), critique, later);
     (work, path)
+}
+
+/// WHERE A SPEC'S MEETING STANDS, over the record as the product keeps it (spec 229): the seats' turns
+/// on the critique's own stream and the author's words, through `rigger emit`, on the project's.
+/// Given a meeting of two seats, when a turn or a word of the author's is recorded, then the
+/// reading places it among those of the other stream: the words recorded since a seat was started
+/// call it back, a spawn's decision and an "I don't know" do not, a close counts only once every
+/// seat has spoken, and an edited text opens its own meeting while the closed one stays closed.
+#[test]
+fn a_meeting_is_read_across_the_critique_stream_and_what_the_author_emits() {
+    let dir = temp_store_project();
+    let root = dir.path();
+    let named = |seats: &[&str]| seats.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+    let seats = named(&["critic", "builder"]);
+    let edited = critique_hash("an edited text");
+    let start_on = |hash: &str, seat: &str, attempt: u32| {
+        let request = SpawnRequest {
+            id: turn_spawn_id(hash, seat, attempt),
+            unit: critique_unit(hash),
+            title: SPEC_REL.to_string(),
+            reviews: seats.clone(),
+            ..SpawnRequest::default()
+        };
+        let request = serde_json::to_value(request).unwrap();
+        seed_critique(root, &[(TYPE_SPAWN_REQUESTED, request)]);
+    };
+    let say_on = |hash: &str, seat: &str, attempt: u32, words: &str| {
+        let result = SpawnResult::ok(turn_spawn_id(hash, seat, attempt), words);
+        let result = serde_json::to_value(result).unwrap();
+        seed_critique(root, &[(TYPE_SPAWN_RESULT, result)]);
+    };
+    let turn_on = |hash: &str, seat: &str, attempt: u32, words: &str| {
+        start_on(hash, seat, attempt);
+        say_on(hash, seat, attempt, words);
+    };
+    let nothing = "Nothing to add.";
+    let governing = |id: &str| json!({"id": id, "summary": "s", "governs": [SPEC_REL]});
+    let close = |id: &str| resolve(root, id, SPEC_REL, &[critique_unit(SPEC_HASH)]);
+    let stands = |hash: &str| {
+        let turns = turns(&critique_events(root), SPEC_REL, root);
+        let decisions = with_run_store(root, |store| {
+            read_decisions(store, rigger::conductor::STREAM).unwrap()
+        });
+        let asked = asked(&decisions);
+        meeting(&seats, &turns, &decisions, &asked, SPEC_REL, root, hash)
+    };
+    let owing = |seats: &[&str], all_spoke, unheard_at_close: &[&str]| Meeting::Owing {
+        seats: named(seats),
+        all_spoke,
+        unheard_at_close: named(unheard_at_close),
+    };
+    let both = ["critic", "builder"];
+    let early = ["builder"];
+    let closed = || Meeting::Closed {
+        owed: named(&["builder"]),
+    };
+
+    // (what is recorded, recording it, where the meeting then stands on the text), in order.
+    type Step<'a> = (&'a str, Box<dyn Fn() + 'a>, Meeting);
+    let steps: Vec<Step> = vec![
+        ("nothing", Box::new(|| ()), owing(&both, false, &[])),
+        (
+            "the critic's first turn",
+            Box::new(|| turn_on(SPEC_HASH, "critic", 0, nothing)),
+            owing(&["builder"], false, &[]),
+        ),
+        (
+            "a close before the builder's first turn",
+            Box::new(|| close("close-1")),
+            owing(&both, false, &early),
+        ),
+        (
+            "the builder's remark",
+            Box::new(|| turn_on(SPEC_HASH, "builder", 0, "What is a turn?")),
+            owing(&both, true, &early),
+        ),
+        (
+            "the critic's second turn",
+            Box::new(|| turn_on(SPEC_HASH, "critic", 1, nothing)),
+            owing(&["builder"], true, &early),
+        ),
+        (
+            "a decision a run's spawn emits",
+            Box::new(|| {
+                let decision = governing("d-spawn").to_string();
+                let spawn = ["emit", "--spawn", "u1/implementer#0"];
+                run_rigger_ok(root, &[&spawn[..], &["DecisionMade", &decision]].concat());
+            }),
+            owing(&["builder"], true, &early),
+        ),
+        (
+            "a question about the spec",
+            Box::new(|| emit_decision(root, &asking_about("q-1", SPEC_REL))),
+            owing(&both, true, &early),
+        ),
+        (
+            "the critic's third turn",
+            Box::new(|| turn_on(SPEC_HASH, "critic", 2, nothing)),
+            owing(&["builder"], true, &early),
+        ),
+        (
+            "an answer that says the answer is not known",
+            Box::new(|| emit_decision(root, &not_knowing("a-1", "q-1"))),
+            owing(&["builder"], true, &early),
+        ),
+        (
+            "an answer",
+            Box::new(|| emit_decision(root, &answering("a-2", "q-1", "go on"))),
+            owing(&both, true, &early),
+        ),
+        (
+            "the critic's fourth turn, a decision emitted while it was under way",
+            Box::new(|| {
+                start_on(SPEC_HASH, "critic", 3);
+                emit_decision(root, &governing("d-1"));
+                say_on(SPEC_HASH, "critic", 3, nothing);
+            }),
+            owing(&both, true, &early),
+        ),
+        (
+            "the critic's fifth turn",
+            Box::new(|| turn_on(SPEC_HASH, "critic", 4, nothing)),
+            owing(&["builder"], true, &early),
+        ),
+        (
+            "a close once every seat has spoken",
+            Box::new(|| close("close-2")),
+            closed(),
+        ),
+        (
+            "a decision after the close",
+            Box::new(|| emit_decision(root, &governing("d-2"))),
+            closed(),
+        ),
+    ];
+    for (recorded, record, expected) in steps {
+        record();
+        assert_eq!(stands(SPEC_HASH), expected, "after {recorded}");
+    }
+
+    assert_eq!(stands(&edited), owing(&both, false, &[]), "an edited text");
+    for seat in both {
+        turn_on(&edited, seat, 0, nothing);
+    }
+    assert_eq!(stands(&edited), Meeting::Settled, "the edited text");
+    assert_eq!(stands(SPEC_HASH), closed(), "the text it was edited from");
 }
 
 /// Given a critique, when its critic launches, then its spawn-bound server runs the running
