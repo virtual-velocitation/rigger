@@ -72,7 +72,7 @@ use rigger_domain::agent::{
 };
 use rigger_domain::gate_channel::{GateChannel, GateReply, GateRequest, GATE_SOCKET_ENV};
 use rigger_domain::prompt_surface::{debug_escaped, fill};
-use rigger_domain::reply::{within_budget, Budget};
+use rigger_domain::reply::{escaped_list, within_budget, Budget};
 use rigger_domain::run_at::{RunAt, RunAtMap};
 #[cfg(test)]
 use rigger_domain::wave::{ready_stages, unit_slug};
@@ -102,7 +102,7 @@ pub const TYPE_SPEC_DEFECT: &str = ledger::TYPE_SPEC_DEFECT;
 /// `ledger::TYPE_MANUAL_REVIEW`.
 pub const TYPE_MANUAL_REVIEW: &str = ledger::TYPE_MANUAL_REVIEW;
 /// A deferred gate FAILED when it ran at the run's phase boundary (§4.3). Surfaced
-/// truthfully: the ledger folds it (`RunState::deferred_gate_failed`) so the run is
+/// truthfully: the ledger folds it (`RunState::gates_to_pass`) so the run is
 /// never reported fully done with a red deferred gate. Kept in sync with
 /// `ledger::TYPE_DEFERRED_GATE_FAILED`.
 pub const TYPE_DEFERRED_GATE_FAILED: &str = ledger::TYPE_DEFERRED_GATE_FAILED;
@@ -3075,6 +3075,8 @@ struct UnitProposed {
 /// an earlier one's ([`GateSelection::First`]), so the re-drive records that pass again as its own.
 /// An outage those gates met is not kept: the check-in's writer then ran under a retry id the
 /// re-drive, which meets no outage, never asks for, so such a run replays only up to its check-in.
+/// The verdicts of the gates at the run's end are kept, and answer for a re-drive that lands nothing:
+/// once it lands a piece they are from before its last landing, and it asks its runner again.
 ///
 /// Each event is cloned with the stamps of whose it was, its run's, its clone's and its
 /// orchestrator's, stripped ([`crate::run::stamp::unmarked`]): the caller seeds these AFTER a
@@ -3611,35 +3613,18 @@ fn drive(
                 }
             }
 
-            // Phase boundary (§4.3): the wave loop has converged - every ready unit reached a
-            // terminal state and integrated on its INLINE gates. Now run the workflow's
-            // deferred gates ONCE, here, at the run's end, rather than per unit inline. Each
-            // deferred gate runs a single time; a failing one is surfaced truthfully (a
-            // DeferredGateFailed event + the run reported not-fully-done).
-            //
-            // The tree is FINAL - a deferred verdict measures the fully-assembled tree, not a
-            // partial one - exactly when NO unit is in a TRANSIENT pending state: none PARKED
-            // (a driver's unrecorded frontier a later step drains and integrates), none
-            // MANUAL-REVIEW-PAUSED (awaiting a human who will approve+integrate it on a later
-            // step). Recording a run-scoped deferred verdict against either partial tree would
-            // lock that result in forever - every later step replays it and the assembled tree is
-            // never validated (findings adv-deferred-replay-locks-partial-tree,
-            // adv-confirm-converged-nonpark-partial-tree). When the tree is not yet final the
-            // deferred gate is DEFERRED to the step that drains the last pending unit.
-            //
-            // We do NOT additionally require every unit to be integrated/terminal. A unit that
-            // ESCALATES is terminal-forever-yet-never-integrated, and `ready_stages` gates its
-            // dependents on INTEGRATED deps, so those dependents never schedule and never enter
-            // `terminal` - `stages.keys().all(terminal.contains)` would then stay false FOREVER
-            // and permanently SUPPRESS the whole-tree deferred gate (e.g. a security scan) for
-            // any workflow that escalates one unit but still assembles+delivers the rest
-            // (finding adv-converged-escalated-dep-suppresses-deferred). Once nothing is
-            // transiently pending, every remaining unit is settled - integrated, escalated,
-            // verified-but-does-not-integrate, or blocked-forever behind such a unit - so the
-            // as-assembled tree IS final and the deferred gate runs against it, once.
-            let converged =
-                !ctx.parked.load(Ordering::SeqCst) && !ctx.manual_review.load(Ordering::SeqCst);
-            ctx.run_deferred_gates(&stages, converged)?;
+            // Phase boundary (§4.3): the wave loop has nothing left to start. The workflow's
+            // deferred gates run here, at the run's end, rather than per unit inline, and
+            // only over the tree every piece has settled on (spec 312): the log says each has
+            // ([`accounts::is_settled`]), and this drive left none parked or paused for manual
+            // review. A verdict recorded over any other tree would answer for one it never saw (findings adv-deferred-replay-locks-partial-tree,
+            // adv-confirm-converged-nonpark-partial-tree), so until then the gates wait for the
+            // drive that settles the last piece. A run with a piece escalated for good runs none:
+            // it is never done and releases nothing.
+            let settled = !ctx.parked.load(Ordering::SeqCst)
+                && !ctx.manual_review.load(Ordering::SeqCst)
+                && accounts::is_settled(&ctx.read_current_run()?);
+            ctx.run_deferred_gates(&stages, settled)?;
             if !(ctx.set_going(&stages, &integrated, &mut terminal)?).is_empty() {
                 continue;
             }
@@ -3788,8 +3773,8 @@ struct RunCtx<'a> {
     gate_tracker: Mutex<HashMap<String, Gate>>,
     integrate_mu: Mutex<()>,
     /// Set the moment any in-flight spawn PARKS (its driver hit an unrecorded frontier,
-    /// [`is_parked`]). A parked wave loop empties with units still un-integrated, so the run
-    /// has NOT genuinely converged: a later step over the same log will drain the park and
+    /// [`is_parked`]). A parked wave loop empties with units still un-integrated, so not every
+    /// piece is settled: a later step over the same log will drain the park and
     /// integrate more units. The phase boundary consults this so the DEFERRED gate is held until
     /// the step that fully assembles the tree - never recording a verdict against the
     /// partial/base tree a parked frontier leaves behind (adv-deferred-replay-locks-partial-tree).
@@ -3797,7 +3782,7 @@ struct RunCtx<'a> {
     /// Set the moment a stage PAUSES for human review (§4.3, its effective autonomy is
     /// Manual): the unit emitted ManualReview and returned pending WITHOUT parking, so
     /// it is terminal-inserted but not integrated - and its autonomy does not change
-    /// across steps, so the run can never legitimately converge while it waits. The
+    /// across steps, so not every piece is settled while it waits. The
     /// tree is therefore NOT final: a human has yet to approve, and the unit's work is
     /// missing from the assembled tree. The phase boundary consults this so a DEFERRED
     /// gate is HELD rather than recorded against the partial/base tree the paused unit
@@ -5596,8 +5581,8 @@ impl RunCtx<'_> {
             // membership and the size signal read true structural width, so a beyond-cap high-risk
             // file still forces the full panel - and the seed and radius are recorded as a
             // `BlastRadiusComputed` audit (structural grounder only, incl. the empty-radius
-            // fail-safe). With `grep` or `nop`, `.safe` equals the seed, so routing is
-            // unchanged and no audit is emitted.
+            // fail-safe). With `grep` or `nop`, `.safe` is the seed and the files the planner
+            // named for the unit, and no audit is emitted.
             let stamped =
                 self.grounded_blast_radius_stamped(st, (!dir.is_empty()).then(|| Path::new(dir)));
             self.record_blast_radius(st, attempts, &stamped)?;
@@ -6152,9 +6137,8 @@ impl RunCtx<'_> {
                         // Route the review tier over the UNCAPPED safe-superset view (spec 16 unit 3),
                         // not the capped precise seed: high-risk membership tested over the full
                         // structural width forces the full panel for a beyond-cap high-risk file, and a
-                        // wide structural change earns the full panel by size. With `grep` or
-                        // `nop`, `radius.safe == radius.precise`, so routing is byte-for-byte
-                        // unchanged.
+                        // wide structural change earns the full panel by size. It holds each file
+                        // the planner named for the unit too, under any grounder.
                         //
                         // Nor is the review of a piece a question holds started (spec 202): one
                         // under way finishes to its final verdict, an outage's rerun included, and
@@ -6450,7 +6434,7 @@ impl RunCtx<'_> {
         // unit's two-view radius (spec 16 unit 3) supplies the UNCAPPED `.safe` view that routes
         // each lane's review tier. A speculation group is ONE unit reviewed per lane, so the audit
         // event is recorded once for the unit (keyed at attempt 0); with `grep` or `nop`
-        // `.safe` equals the seed and no audit is emitted.
+        // `.safe` is the seed and the files the planner named for the unit, and no audit is emitted.
         let stamped = self.grounded_blast_radius_stamped(st, None);
         self.record_blast_radius(st, 0, &stamped)?;
         self.tell_of_meetings();
@@ -6759,7 +6743,7 @@ impl RunCtx<'_> {
             // remediation, so the review tier routes by RISK per lane rather than force-routing
             // every lane>0 to the FULL panel (sdet-u13rt-flapped-conflates-lane-in-speculation).
             // Route the tier over the UNCAPPED safe-superset view (spec 16 unit 3), as the
-            // single-lane path does; `radius.safe == radius.precise` with `grep` or `nop`.
+            // single-lane path does.
             //
             // A throwaway `AtomicBool` for the any-parked out-param (spec 64 c1 round 4,
             // see `review_unit`'s doc comment): this phase-B loop already never tears a
@@ -9243,7 +9227,9 @@ fn choices_text(choices: &RunAtMap) -> String {
 /// criterion 5) from one a re-plan can fix. On a re-review it
 /// leads with the prior rejection so the reviewer judges the DAG against what was wrong before,
 /// saying the planner revised it only when `revised` (a re-plan proposed at the round's
-/// attempt). The same prompt feeds the adversary (which appends the
+/// attempt). Where an isolated re-planner worked before the round, `leavings` is what it is told of
+/// the file changes made there: each lesson on them, or, with none, that they do not land
+/// ([`REPLAN_FILES_DO_NOT_LAND`]). The same prompt feeds the adversary (which appends the
 /// review_protocol and emits findings) and the adjudicator (whose stdout verdict gates the
 /// fan-out).
 fn build_dag_critique_prompt(
@@ -9253,6 +9239,7 @@ fn build_dag_critique_prompt(
     serialized: bool,
     prior_reason: &str,
     revised: bool,
+    leavings: Option<&[String]>,
 ) -> String {
     let mut b = String::new();
     if !prior_reason.trim().is_empty() {
@@ -9265,6 +9252,14 @@ fn build_dag_critique_prompt(
         } else {
             DAG_UNCHANGED_SINCE_REJECT
         });
+    }
+    if let Some(lessons) = leavings {
+        let told = if lessons.is_empty() {
+            REPLAN_FILES_DO_NOT_LAND.to_string()
+        } else {
+            lessons.join("\n\n")
+        };
+        b.push_str(&format!("{told}\n\n"));
     }
     b.push_str(DAG_CRITIQUE_OPENER);
     b.push_str(DAG_UNITS_HEADER);
@@ -9325,9 +9320,13 @@ const DAG_FILES_NAMED: usize = 3;
 /// The plan critique's byte budget for its overlap block.
 const DAG_OVERLAP_BUDGET_BYTES: usize = 64 * 1024;
 
+/// How many characters of one lesson on a re-planner's file changes the plan critique is handed.
+const DAG_LEAVINGS_CHARS: usize = 16 * 1024;
+
 /// Rule 6's overlap over the critiqued units' blast radii, as the plan critique shows it: how many
-/// units hold each file, the files so many units hold that they stand once in one common row, and
-/// the pairs that share a file and run side by side.
+/// units hold each file, the files so many units hold that they stand once in one common row, the
+/// pairs that share a file and run side by side, and the proposed units with no file, whose
+/// overlap is unknown.
 struct DagOverlap {
     /// How many units hold each file.
     holders: HashMap<String, usize>,
@@ -9340,6 +9339,8 @@ struct DagOverlap {
     common: Vec<String>,
     /// Whether any two units share a file.
     shares: bool,
+    /// The proposed units with no file grounded, in the radii's order; a check-in is not one.
+    ungrounded: Vec<String>,
     /// The pairs `(a, other, shared)` that share a file and that no `needs` orders, directly or
     /// through other units, each `shared` holding the files it shares outside `common`; the pairs
     /// sharing the most such files come first, so a budget elides those sharing the fewest.
@@ -9347,8 +9348,14 @@ struct DagOverlap {
 }
 
 impl DagOverlap {
-    /// The overlap of the units of `stages` whose blast radii are `radii`.
-    fn new(stages: &BTreeMap<String, Stage>, radii: &[(String, Vec<String>)]) -> Self {
+    /// The overlap of the units of `stages` whose blast radii are `radii`. `authored`, the
+    /// workflow as authored, says which of them is a check-in ([`is_check_in`]): no planner
+    /// proposes one, so it is never named as a unit with no file.
+    fn new(
+        stages: &BTreeMap<String, Stage>,
+        authored: &BTreeMap<String, Stage>,
+        radii: &[(String, Vec<String>)],
+    ) -> Self {
         let mut holders: HashMap<String, usize> = HashMap::new();
         for (_, files) in radii {
             for file in files.iter().collect::<BTreeSet<_>>() {
@@ -9364,6 +9371,11 @@ impl DagOverlap {
             .collect();
         let conflicts = blast_radius_conflicts(radii);
         let shares = !conflicts.is_empty();
+        let ungrounded = radii
+            .iter()
+            .filter(|(name, files)| files.is_empty() && !is_check_in(&stages[name], authored))
+            .map(|(name, _)| format!("`{name}`"))
+            .collect();
         let after: HashMap<&str, BTreeSet<&str>> = radii
             .iter()
             .map(|(name, _)| (name.as_str(), needs_closure(stages, name)))
@@ -9386,6 +9398,7 @@ impl DagOverlap {
             least,
             common,
             shares,
+            ungrounded,
             pairs,
         }
     }
@@ -9418,17 +9431,32 @@ impl DagOverlap {
         (list, rest > 0)
     }
 
-    /// The overlap block: [`DAG_OVERLAP_DISJOINT`] when no two units share a file,
+    /// The overlap block. When no two units share a file it is [`DAG_OVERLAP_DISJOINT`], or
+    /// [`DAG_OVERLAP_UNKNOWN`] alone when any proposed unit has no file. Otherwise it is
     /// [`DAG_OVERLAP_ORDERED`] when `needs` orders every pair that does, else its header, which
     /// says the listed pairs are serialized only when `serialized`, the common row when any file
-    /// is common, and one row per side-by-side pair while the block stays under `budget_bytes`,
-    /// the pairs over it counted in one row. Also whether it left any file or pair out.
+    /// is common, and one row per side-by-side pair, the pairs that do not fit `budget_bytes`
+    /// counted in one row; either of these is followed by [`DAG_OVERLAP_UNKNOWN`] when any
+    /// proposed unit has no file. Also whether it left any file or pair out.
     fn block(&self, serialized: bool, budget_bytes: usize) -> (String, bool) {
+        let unknown = if self.ungrounded.is_empty() {
+            String::new()
+        } else {
+            fill(
+                DAG_OVERLAP_UNKNOWN,
+                &[("units", &self.ungrounded.join(", "))],
+            )
+        };
         if !self.shares {
-            return (DAG_OVERLAP_DISJOINT.to_string(), false);
+            let block = if unknown.is_empty() {
+                DAG_OVERLAP_DISJOINT.to_string()
+            } else {
+                unknown
+            };
+            return (block, false);
         }
         if self.pairs.is_empty() {
-            return (DAG_OVERLAP_ORDERED.to_string(), false);
+            return (format!("{DAG_OVERLAP_ORDERED}{unknown}"), false);
         }
         let mut b = String::from(if serialized {
             DAG_OVERLAP_HEADER
@@ -9462,7 +9490,8 @@ impl DagOverlap {
             );
             (row, capped)
         });
-        let room = budget_bytes.saturating_sub(b.len() + elided_row(self.pairs.len()).len());
+        let room = budget_bytes
+            .saturating_sub(b.len() + elided_row(self.pairs.len()).len() + unknown.len());
         let kept = within_budget(rows, usize::MAX, room, |(row, _)| row.len());
         let elided = self.pairs.len() - kept.len();
         for (row, capped) in &kept {
@@ -9472,6 +9501,7 @@ impl DagOverlap {
         if elided > 0 {
             b.push_str(&elided_row(elided));
         }
+        b.push_str(&unknown);
         (b, left_out || elided > 0)
     }
 }
@@ -9495,13 +9525,15 @@ fn needs_closure<'a>(stages: &'a BTreeMap<String, Stage>, name: &str) -> BTreeSe
 }
 
 /// The lead of a re-plan's prompt, ahead of the planner's own prompt: the plan
-/// critique's rejection `feedback` ([`REPLAN_LEAD`]), then how the re-plan's ids refine or replace
-/// the units an earlier pass proposed ([`REPLAN_ID_CONTRACT`]).
-fn re_plan_lead(feedback: &str) -> String {
-    format!(
-        "{}{REPLAN_ID_CONTRACT}",
-        fill(REPLAN_LEAD, &[("feedback", feedback.trim())])
-    )
+/// critique's rejection `feedback` ([`REPLAN_LEAD`]), then, for a re-planner working
+/// `in_review_tree`, that its file changes do not land ([`REPLAN_FILES_DO_NOT_LAND`]), then how the
+/// re-plan's ids refine or replace the units an earlier pass proposed ([`REPLAN_ID_CONTRACT`]).
+fn re_plan_lead(feedback: &str, in_review_tree: bool) -> String {
+    let mut lead = fill(REPLAN_LEAD, &[("feedback", feedback.trim())]);
+    if in_review_tree {
+        lead.push_str(&format!("{REPLAN_FILES_DO_NOT_LAND} "));
+    }
+    lead + REPLAN_ID_CONTRACT
 }
 
 /// The protocol a REVIEW agent (a lens or the adversary) follows so its findings
@@ -9657,16 +9689,6 @@ fn red_gates_block(events: &[Event], st: &Stage) -> String {
         return rows;
     }
     format!("{RED_GATES_HEADER}{rows}{RED_GATES_CLOSING}")
-}
-
-/// `items` joined by `, `, each escaped ([`debug_escaped`]), so a newline in one cannot end
-/// the line that lists them.
-fn escaped_list(items: &[String]) -> String {
-    items
-        .iter()
-        .map(|item| debug_escaped(item))
-        .collect::<Vec<_>>()
-        .join(", ")
 }
 
 /// A LATER REVIEW ROUND: an earlier round judged the unit at `base` and sent it back, its
@@ -10152,8 +10174,10 @@ fn render_capped_section<'a>(
     // the ids actually rendered so dependency-restore can seed from them and the elision note can
     // exclude anything restored.
     let mut rendered_ids: BTreeSet<&'a str> = BTreeSet::new();
+    // An entry too long for the whole section leaves out itself alone, not what ranks behind it.
+    let entries = candidates.iter().map(|&n| (n, line(n)));
     let slice = within_budget(
-        candidates.iter().map(|&n| (n, line(n))),
+        entries.filter(|(_, entry)| entry.len() <= budget_bytes),
         verbatim_n,
         budget_bytes,
         |(_, entry)| entry.len(),
@@ -11979,9 +12003,14 @@ fn quarantined_branch(
 /// isolated re-planner, and never survives its own stage, so its dir and branch derive
 /// DETERMINISTICALLY from the owning id and attempt (no per-process uuid) - a resumed step
 /// recomputes the same pair and reclaims it instead of leaking a fresh worktree each process.
-/// The kind's tag names both.
+/// The kind's two prefixes open their names.
 #[derive(Clone, Copy)]
-struct Throwaway(&'static str);
+struct Throwaway {
+    /// What its directory's name starts with.
+    tree: &'static str,
+    /// What its branch's name starts with.
+    branches: &'static str,
+}
 
 impl Throwaway {
     /// The worktree a STANDALONE review stage's reviewers (spec 06), or the plan-critique gate's
@@ -11990,9 +12019,13 @@ impl Throwaway {
     /// [`RunCtx::review_only_worktree`] discards any leftover and recreates it off the current
     /// HEAD (never adopting a stale checkout); [`RunCtx::run_fan_out_stage`] and
     /// [`RunCtx::run_plan_critique_gate`] remove both the dir and its branch when the stage or
-    /// gate ends. Its branch is NOT a unit's durable `rigger/u/*` checkpoint, so it must never
-    /// collide with, or survive as, a unit branch.
-    const REVIEW: Throwaway = Throwaway("review");
+    /// gate ends; what a stopped or parked one leaves, [`worktree::remove_review_trees`] removes.
+    /// Its branch is NOT a unit's durable `rigger/u/*` checkpoint, so it must never collide with,
+    /// or survive as, a unit branch.
+    const REVIEW: Throwaway = Throwaway {
+        tree: spawn::REVIEW_TREE_PREFIX,
+        branches: ledger::REVIEW_BRANCHES,
+    };
 
     /// A unit's post-merge re-gate worktree (spec 12, unit 5 / spec 103, criterion 7), keyed by
     /// the unit id and the integrate attempt. The post-merge re-gate certifies the MERGED
@@ -12004,15 +12037,18 @@ impl Throwaway {
     /// landed sha via [`Worktree::create_branch_at`] (so the worktree checks out precisely the
     /// tree `UnitIntegrated` is about to certify) and removes both the instant its gate suite
     /// ends, pass or fail.
-    const POSTMERGE: Throwaway = Throwaway("postmerge");
+    const POSTMERGE: Throwaway = Throwaway {
+        tree: "rigger-postmerge-",
+        branches: "rigger/postmerge/",
+    };
 
     /// The worktree dir `<scratch-root>/rigger-<kind>-<id-slug>-<attempt>` and its branch
     /// `rigger/<kind>/<id-slug>-<attempt>`.
     fn dir_and_branch(self, scratch_root: &str, id: &str, attempt: u32) -> (String, String) {
         let slug = format!("{}-{attempt}", sanitize_for_path(id));
         (
-            format!("{scratch_root}/rigger-{}-{slug}", self.0),
-            format!("rigger/{}/{slug}", self.0),
+            format!("{scratch_root}/{}{slug}", self.tree),
+            format!("{}{slug}", self.branches),
         )
     }
 }

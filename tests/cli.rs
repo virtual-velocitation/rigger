@@ -8769,6 +8769,74 @@ fn a_piece_a_question_holds_is_handed_back_for_it_and_waits_with_its_work_kept()
     }
 }
 
+/// A RUN'S LAST CHECK WAITS FOR A PIECE A QUESTION HOLDS (spec 312): given a run with a gate kept for
+/// its end and one piece, approved and handed back for the question q-x, when the run ends waiting and
+/// is started again, then that gate neither runs nor leaves a verdict; and once q-x is answered and the
+/// piece lands, it runs once, over the tree that holds the piece, and a later start runs it no more.
+#[cfg(unix)]
+#[test]
+fn a_runs_last_check_waits_for_a_piece_a_question_holds_and_runs_once_it_lands() {
+    use common::fixtures::{
+        a_harm, answering, claiming, count_of_type, gate_outcomes, ANSWER_ID, QUESTION_ID,
+    };
+    let project = reviewed_solo_project(1, "true");
+    let root = project.path();
+    let scratch = tempfile::tempdir().unwrap();
+    // The gate adds what the tree it judges holds of the piece's work to `judged`, once a run.
+    let judged = scratch.path().join("judged");
+    let late = format!("cat work.rs >> '{}'", judged.display());
+    let path = root.join(".rigger/workflow.yml");
+    let workflow = std::fs::read_to_string(&path).unwrap();
+    let deferring = workflow
+        .replacen(
+            "stages:\n",
+            &format!("  late: {{ run: \"{late}\", kind: deferred }}\nstages:\n"),
+            1,
+        )
+        .replacen("gates: [ok]", "gates: [ok, late]", 1);
+    std::fs::write(&path, deferring).unwrap();
+    commit_definitions(root);
+
+    let claim = [claiming("c-up", QUESTION_ID, a_harm())];
+    let arms = [
+        claiming_arm("solo/lens:lens#0", &claim, "echo reviewed"),
+        shown_arm("solo/adjudicator#0", r#"{"verdict":"approve"}"#),
+        builder_arm("solo/implementer#1", ":"),
+        reviewed_arms(1, r#"{"verdict":"approve"}"#),
+    ];
+    let arms = solo_arms(&arms.concat());
+    // One start of the run: how it ended, the pieces landed, how often the gate kept for the end was
+    // judged and passed, and what it read of the piece's work.
+    let start = |when: &str| {
+        let release = releasing_holds(root, 1, |_| true);
+        let (out, err, _, _fake) =
+            run_on_arms_beside(root, &["run"], scratch.path(), &arms, release);
+        let events = read_run_events(root);
+        let late = gate_outcomes(&events)
+            .into_iter()
+            .filter(|(gate, _)| gate == "late");
+        let left = (
+            how_the_run_ended(&out).join("\n"),
+            count_of_type(&events, rigger::ledger::TYPE_UNIT_INTEGRATED),
+            late.map(|(_, passed)| passed).collect::<Vec<_>>(),
+            std::fs::read_to_string(&judged).unwrap_or_default(),
+        );
+        (left, format!("{when}: stderr:\n{err}\nstdout:\n{out}"))
+    };
+    for when in ["handed back", "started again as it waits"] {
+        let (left, output) = start(when);
+        let waits = "incomplete: not every unit integrated".to_string();
+        assert_eq!(left, (waits, 0, vec![], String::new()), "{output}");
+    }
+    let answer = answering(ANSWER_ID, QUESTION_ID, "go on").to_string();
+    run_rigger_ok(root, &["emit", "DecisionMade", &answer]);
+    for when in ["answered", "started again once done"] {
+        let (left, output) = start(when);
+        let done = "done: every unit integrated".to_string();
+        assert_eq!(left, (done, 1, vec![true], format!("{WORK}\n")), "{output}");
+    }
+}
+
 /// AN ANSWER SETS A WAITING PIECE GOING IN THE RUN THAT IS GOING (spec 202): given a unit claimed for
 /// the question q-x with one attempt to its name, when the operator answers q-x at the terminal while
 /// its builder is at work or while the review that approves it is, then once what is under way finishes
@@ -16634,6 +16702,128 @@ fn rigger_run_reclaims_an_earlier_runs_leftover_worktree_and_cache_at_start() {
             && err.contains("rigger run: reclaimed 1 orphaned scratch entry"),
         "both run-start sweeps report what they reclaimed; stderr: {err}"
     );
+}
+
+/// A REVIEW TREE A STOPPED GATE LEFT, end to end: given one under the scratch root whose branch
+/// carries a commit, `rigger run` removes it with its branch at start and names it, in one line with
+/// the file that differs in it.
+#[cfg(unix)]
+#[test]
+fn rigger_run_removes_a_leftover_review_tree_and_its_branch_at_start() {
+    let dir = temp_git_project_with_commit();
+    let root = dir.path();
+    write_workflow_fixture(root, &REVIEWLESS_GIT_UNIT_WORKFLOW);
+    commit_definitions(root);
+    let scratch_dir = tempfile::tempdir().unwrap();
+    let scratch = scratch_dir.path().canonicalize().unwrap();
+    let (review, branch) = (scratch.join("rigger-review-plan-0"), "rigger/review/plan-0");
+    let at = review.to_str().unwrap();
+    git_ok(root, &["worktree", "add", "-q", "-b", branch, at]);
+    std::fs::write(review.join("plan.md"), "a plan\n").unwrap();
+    git_ok(&review, &["add", "plan.md"]);
+    common::fixtures::git_ok_with_identity(&review, &["commit", "-q", "-m", "a plan"]);
+    let tip = git_answer(root, &["rev-parse", branch]).unwrap();
+
+    let (out, err, ok, _fake) = run_recording(root, &["run"], &scratch);
+
+    assert!(ok, "the run must succeed\nstderr: {err}\nstdout: {out}");
+    let said: Vec<&str> = err.lines().filter(|line| line.contains(at)).collect();
+    let named = common::fixtures::review_tree_named(at, branch, &tip);
+    assert_eq!(
+        (
+            said,
+            review.exists(),
+            git_answer(root, &["rev-parse", "-q", "--verify", branch])
+        ),
+        (
+            vec![format!("rigger run: removed {named}; files that differ in it: plan.md").as_str()],
+            false,
+            None
+        ),
+        "(the lines naming the tree, the tree there, its branch)\nstderr: {err}"
+    );
+}
+
+/// NO LEFTOVER HOLDS BACK ANOTHER, end to end: given, under one scratch root, a locked review tree
+/// whose branch carries a commit, one whose branch git will not delete, one that holds a file git
+/// does not track and a review branch no tree has checked out, `rigger run` and `rigger reset
+/// --runs` each end well with one line for each: the locked tree stays with its branch, the branch
+/// git kept stays, and the rest is gone.
+#[cfg(unix)]
+#[test]
+fn a_start_and_a_reset_each_judge_every_leftover_review_tree_whatever_stays() {
+    for (args, says) in [
+        (&["run"][..], "rigger run: "),
+        (&["reset", "--runs"], "reset --runs: "),
+    ] {
+        let dir = temp_git_project_with_commit();
+        let root = dir.path();
+        write_workflow_fixture(root, &REVIEWLESS_GIT_UNIT_WORKFLOW);
+        commit_definitions(root);
+        common::cli::init_event_log(root);
+        let scratch_dir = tempfile::tempdir().unwrap();
+        let scratch = scratch_dir.path().canonicalize().unwrap();
+        let tree = |slug: &str| scratch.join(format!("rigger-review-{slug}"));
+        let branch = |slug: &str| format!("rigger/review/{slug}");
+        for slug in ["locked-0", "refused-0", "loose-0", "alone-0"] {
+            let (at, branch) = (tree(slug), branch(slug));
+            let at = at.to_str().unwrap();
+            git_ok(root, &["worktree", "add", "-q", "-b", &branch, at]);
+        }
+        for slug in ["locked-0", "alone-0"] {
+            std::fs::write(tree(slug).join("plan.md"), "a plan\n").unwrap();
+            git_ok(tree(slug), &["add", "plan.md"]);
+            let commit = ["commit", "-q", "-m", "a plan"];
+            common::fixtures::git_ok_with_identity(tree(slug), &commit);
+        }
+        std::fs::write(tree("loose-0").join("loose.md"), "loose\n").unwrap();
+        let at = |slug: &str| tree(slug).to_str().unwrap().to_string();
+        git_ok(root, &["worktree", "lock", &at("locked-0")]);
+        git_ok(root, &["worktree", "remove", &at("alone-0")]);
+        let held = root.join(".git/refs/heads/rigger/review/refused-0.lock");
+        std::fs::write(held, "").unwrap();
+        let tip = |slug: &str| git_answer(root, &["rev-parse", "-q", "--verify", &branch(slug)]);
+        let named = |slug: &str| {
+            common::fixtures::review_tree_named(&at(slug), &branch(slug), &tip(slug).unwrap())
+        };
+        let alone = format!("{} at {}", branch("alone-0"), tip("alone-0").unwrap());
+        let refused = format!("{says}could not remove {}: ", named("refused-0"));
+        let mut expected = vec![
+            format!("{says}kept {}: git marks it `locked`", named("locked-0")),
+            refused.clone(),
+            format!(
+                "{says}removed {}; files that differ in it: loose.md",
+                named("loose-0")
+            ),
+            format!(
+                "{says}deleted the review branch {alone}, which no tree has checked out; files \
+                 that differ in it: plan.md"
+            ),
+        ];
+
+        let (out, err, ok, _fake) = run_recording(root, args, &scratch);
+
+        assert!(ok, "{says}stderr: {err}\nstdout: {out}");
+        // What git said of the branch it kept is git's to word: the line is read up to it.
+        let mut said: Vec<String> = format!("{out}\n{err}")
+            .lines()
+            .filter(|line| line.contains("rigger/review/"))
+            .map(|line| match line.strip_prefix(&refused) {
+                Some(why) if !why.is_empty() => refused.clone(),
+                _ => line.to_string(),
+            })
+            .collect();
+        said.sort();
+        expected.sort();
+        assert_eq!(said, expected, "stderr: {err}\nstdout: {out}");
+        let left = ["locked-0", "refused-0", "loose-0", "alone-0"]
+            .map(|slug| (tree(slug).exists(), tip(slug).is_some()));
+        assert_eq!(
+            left,
+            [(true, true), (false, true), (false, false), (false, false)],
+            "{says}(the tree there, its branch there) of each"
+        );
+    }
 }
 
 /// NO ITEM'S TREE IS SWEPT, end to end: given a scratch root holding item trees - a
@@ -33842,6 +34032,127 @@ fn no_place_says_a_run_is_ready_to_merge_until_its_deferred_gate_has_passed() {
     let passed = [&inline[..], &[("late".to_string(), true)]].concat();
     assert_eq!(gate_outcomes(&read_run_events(root)), passed);
     assert_every_ready_to_merge_place_says(root, Some(None), "its deferred gate has passed");
+}
+
+/// A RUN WHOSE END-OF-RUN GATE FAILED SAYS SO AND RUNS IT AGAIN (spec 312), driven through the built
+/// binary: given a run whose one unit landed and whose gate over the whole tree is red, when `rigger
+/// run` ends, then it says the run is incomplete for that gate and not for a unit, and so at each
+/// start until the gate is green, when the run is done.
+#[test]
+fn a_run_whose_end_of_run_gate_failed_says_so_and_runs_it_again_at_the_next_start() {
+    use common::cli::{DEFERRED_GATE_RAN, DEFERRED_GATE_WORKFLOW};
+    use common::fixtures::gate_outcomes;
+    let dir = temp_git_project_with_commit();
+    let root = dir.path();
+    let scratch = tempfile::tempdir().unwrap();
+    let green = scratch.path().join("green");
+    let body = DEFERRED_GATE_WORKFLOW.body.replace(
+        &format!("touch {DEFERRED_GATE_RAN}"),
+        &format!("test -e {}", green.display()),
+    );
+    let worker = DEFERRED_GATE_WORKFLOW.worker;
+    common::cli::write_scaffold(root, &[("worker", worker)], &body);
+    commit_definitions(root);
+
+    let waits = "incomplete: every unit integrated, and no pass of its end-of-run gate(s) late is \
+                 recorded since its last landing";
+    let ends = [waits, waits, "done: every unit integrated"];
+    for (start, end) in ends.into_iter().enumerate() {
+        if end != waits {
+            std::fs::write(&green, "").unwrap();
+        }
+        let (out, err, ok, _fake) = run_recording(root, &["run"], scratch.path());
+        assert!(ok, "start {start}; stderr:\n{err}");
+        let says = |line: &&str| line.starts_with("incomplete: ") || line.starts_with("done: ");
+        assert_eq!(out.lines().filter(says).collect::<Vec<_>>(), [end]);
+    }
+    let late: Vec<bool> = (gate_outcomes(&read_run_events(root)).into_iter())
+        .filter_map(|(gate, pass)| (gate == "late").then_some(pass))
+        .collect();
+    assert_eq!(late, [false, false, true]);
+}
+
+/// A RUN THAT WAS DONE IS DONE NO MORE ONCE ITS END-OF-RUN GATE HAS NO PASS OF THE TREE AS IT STANDS
+/// (spec 312), driven through the built binary: given a finished run every place says is ready to
+/// merge, when a piece lands by hand after the gate's pass, or a driver dies between the gate's failed
+/// verdict and its failure's record, then no place says so. Each later start runs the gate again, each
+/// failure recorded beside the earlier one, and once it passes every place says the run is ready.
+#[test]
+fn a_finished_run_is_ready_to_merge_no_more_until_its_end_of_run_gate_passes_again() {
+    use common::cli::{seed_on_the_run, DEFERRED_GATE_RAN, DEFERRED_GATE_WORKFLOW};
+    use common::fixtures::{count_of_type, gate_outcomes};
+    use rigger::eventstore::Event;
+    use rigger::ledger::{
+        deferred_gate_verdict_key, REVERIFY_INFIX, TYPE_DEFERRED_GATE_FAILED, TYPE_UNIT_INTEGRATED,
+    };
+    let landing = Event::new(
+        TYPE_UNIT_INTEGRATED,
+        br#"{"id":"by-hand","commit":"abc"}"#.to_vec(),
+    );
+    let red_alone = Event::new(
+        rigger::contextgraph::TYPE_GATE_VERDICT,
+        br#"{"gate":"late","pass":false,"evidence":"red"}"#.to_vec(),
+    )
+    .with_meta(
+        rigger::conductor::META_REPLAY_KEY,
+        format!("{}{REVERIFY_INFIX}1", deferred_gate_verdict_key("late")),
+    );
+    // (what the log gains once the run is done, the gate's outcomes from then on)
+    let cases: [(&str, Event, &[bool]); 2] = [
+        ("a landing by hand", landing, &[false, false, true]),
+        (
+            "a failed verdict and no failure record",
+            red_alone,
+            &[false, false, false, true],
+        ),
+    ];
+    for (case, gained, since) in cases {
+        let dir = temp_git_project_with_commit();
+        let root = dir.path();
+        let scratch = tempfile::tempdir().unwrap();
+        let red = scratch.path().join("red");
+        let body = DEFERRED_GATE_WORKFLOW.body.replace(
+            &format!("touch {DEFERRED_GATE_RAN}"),
+            &format!("test ! -e {}", red.display()),
+        );
+        let worker = DEFERRED_GATE_WORKFLOW.worker;
+        common::cli::write_scaffold(root, &[("worker", worker)], &body);
+        commit_definitions(root);
+        let start = || {
+            let (_out, err, ok, _fake) = run_recording(root, &["run"], scratch.path());
+            assert!(ok, "{case}; stderr:\n{err}");
+        };
+        // The gate's outcomes in log order, and how many failures of it are recorded.
+        let of_the_gate = || {
+            let events = read_run_events(root);
+            let late: Vec<bool> = (gate_outcomes(&events).into_iter())
+                .filter_map(|(gate, pass)| (gate == "late").then_some(pass))
+                .collect();
+            (late, count_of_type(&events, TYPE_DEFERRED_GATE_FAILED))
+        };
+
+        start();
+        assert_eq!(of_the_gate(), (vec![true], 0), "{case}");
+        assert_every_ready_to_merge_place_says(root, Some(None), case);
+
+        seed_on_the_run(root, gained);
+        assert_every_ready_to_merge_place_says(root, None, case);
+        std::fs::write(&red, "").unwrap();
+        start();
+        start();
+        assert_every_ready_to_merge_place_says(root, None, case);
+        std::fs::remove_file(&red).unwrap();
+        start();
+        let whole = [&[true][..], since].concat();
+        assert_eq!(of_the_gate(), (whole.clone(), 2), "{case}");
+        assert_every_ready_to_merge_place_says(root, Some(None), case);
+        start();
+        assert_eq!(
+            of_the_gate(),
+            (whole, 2),
+            "{case}: a passed gate runs no more"
+        );
+    }
 }
 
 /// The JSON a `rigger dash` started in `own` serves at each of `views`: of its own project, then of

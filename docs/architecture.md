@@ -334,7 +334,8 @@ blast-radius size against a `threshold`, whether any blast-radius file matches a
 `high_risk_paths` glob, and whether the unit's gates *flapped* (needed remediation).
 Any high-risk signal runs the full panel; only a small, low-path, first-pass-green unit
 runs a reduced `light` roster. Risk signals **fail safe**: when risk cannot be measured
-(an empty grounded blast radius), the unit routes to the **full** panel, never `light`.
+(an empty blast radius, or one of new files alone, none of which the run branch holds),
+the unit routes to the **full** panel, never `light`.
 The **adjudicator and the full gate suite stay mandatory on every tier**. With no `tiers:`
 block every unit runs the full panel, so existing workflows are unchanged.
 
@@ -1026,8 +1027,8 @@ appends a `DecisionMade` in the group `messages`, naming every clone that had re
 sent with labels (`labels::Label`, `--about`) also names the clones that listened to one of them as
 it landed, and is given to those alone. What a clone listens to is read at the send
 (`run::read::listening_by`): the name its orchestrator last recorded under, its live run, that
-run's spec and the files the criteria of its started, unlanded pieces name, as `BlastRadiusComputed`
-records them under the `symbols` grounder, and each label it chose
+run's spec and the files its started, unlanded pieces name, in their criteria or by the planner that
+proposed them, as `BlastRadiusComputed` records them under the `symbols` grounder, and each label it chose
 with `rigger listen`. A choice and its end are each a `DecisionMade` in the group `listening`
 (`listening::choice`), folded by `listening::chosen`, which `rigger peers` and `rigger prime` leave
 out. `labels::Listens` keeps what a clone chose apart from what its work gives it. `Label::meets` is
@@ -1067,7 +1068,7 @@ sender's name and its clone's path on the one line too, so neither can lay out a
 
 rigger itself sends one kind of message, a record marked its own: that a started piece of one live run
 and one of another clone's name the same files, landed or not. `run::live::meetings` is the fold that
-finds each such pair, over the files the criteria of the pieces name and never the wider set
+finds each such pair, over the files the pieces name (`metrics::named_files`) and never the wider set
 `BlastRadiusComputed` also holds, and `message_store::tell_of_meetings` sends the message, labelled
 with both runs and each shared file and given to the clone whose driver sent it too. A file that a
 glob under `list_files` in the sending driver's workflow matches is no shared file: the message names

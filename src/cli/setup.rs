@@ -2126,7 +2126,7 @@ env: @BUILD_ENV@\n\
 #   check: { run: \"<command>\" }\n\
 # List the id under `gates:` of the implement and checkin stages, or it never runs.\n\
 # A gate may also carry:\n\
-#   kind: core (the default), elevated (never silent) or deferred (run once, at the end)\n\
+#   kind: core (the default), elevated (never silent) or deferred (run at the end, on the whole tree)\n\
 #   inputs: a list of globs, the files it checks; skipped while a piece touching none is built\n\
 #   requires: a list of the programs its command needs on PATH\n\
 #   post_merge: false when it is not run again once a piece has landed\n\

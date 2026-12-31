@@ -1773,12 +1773,15 @@ fn declared_unit_branches(workflows: &[&config::Workflow]) -> std::collections::
         .collect()
 }
 
-/// Remove the terminal worktrees under `root` (integrated units, review scaffolding) that an
-/// earlier run left, sparing every unit still live in the own run of the clone `clone` names
-/// ([`runscope::read::read_own_run`]), whatever another clone has started since, any branch whose
-/// latest spawn is still in flight and the dirty tree of a unit a stage of `workflows` declares
-/// ([`rigger::worktree::sweep_terminal`], [`declared_unit_branches`]). An unreadable stream skips
-/// the sweep ([`live_branches_for_sweep`]), since liveness may be under- but never over-determined.
+/// Remove the review trees an earlier run left under `root`, each with its branch, ending what
+/// still runs in one ([`rigger::worktree::remove_review_trees`]): no review is in flight at a start,
+/// so this reads no record and goes ahead where the stream cannot be read. Then remove the terminal
+/// worktrees under `root` (integrated units) that an earlier run left, sparing every unit still
+/// live in the own run of the clone `clone` names ([`runscope::read::read_own_run`]), whatever
+/// another clone has started since, any branch whose latest spawn is still in flight and the dirty
+/// tree of a unit a stage of `workflows` declares ([`rigger::worktree::sweep_terminal`],
+/// [`declared_unit_branches`]). An unreadable stream skips that sweep
+/// ([`live_branches_for_sweep`]), since liveness may be under- but never over-determined.
 /// Best-effort: a failure warns and never blocks the run.
 fn sweep_terminal_at_start(
     repo: &str,
@@ -1788,6 +1791,9 @@ fn sweep_terminal_at_start(
     store: &dyn EventStore,
     clone: &Stamp,
 ) {
+    rigger::worktree::remove_review_trees(repo, root, &|_| None, &mut |line| {
+        stderr_line(&format!("rigger run: {line}"))
+    });
     let own = runscope::read::read_own_run(store, conductor::STREAM, clone);
     let Some(live_branches) = live_branches_for_sweep(&own) else {
         return;
@@ -2634,7 +2640,8 @@ fn read_back(
 }
 
 /// Print the run as it ended: each unit's status, a unit waiting for its questions, or at the
-/// attempt their answers gave it, reading as `waiting` says it is (spec 202), whether every unit integrated, and on a done run the
+/// attempt their answers gave it, reading as `waiting` says it is (spec 202), whether every unit integrated and the
+/// end-of-run gates still to pass where every one did, and on a done run the
 /// ready-to-release handoff.
 fn print_run_state(
     rs: &RunState,
@@ -2655,6 +2662,8 @@ fn print_run_state(
     }
     if rs.done() {
         println!("done: every unit integrated");
+    } else if let Some(why) = rs.waits_for_its_gates() {
+        println!("incomplete: every unit integrated, and {why}");
     } else {
         println!("incomplete: not every unit integrated");
     }
@@ -3448,6 +3457,71 @@ mod tests {
             ),
             (false, true, true),
             "the merged tree is swept; the prunable tree's work and registration survive:\n{listed}"
+        );
+    }
+
+    /// A LEFTOVER REVIEW TREE GOES AT THE START though the record cannot be read (spec 312): no
+    /// review is in flight then, whatever the record holds, so its tree, whose branch carries a
+    /// commit, goes with that branch, and the process working in it ends; a unit's merged tree waits
+    /// for a start that can read which units are live.
+    #[cfg(unix)]
+    #[test]
+    fn a_start_removes_a_review_tree_and_its_branch_though_the_record_cannot_be_read() {
+        use crate::test_support::{
+            git_answer, git_ok, git_ok_with_identity, init_repo, sleeper_in, wait_until,
+            OwnedChild, ReadsFailWhenArmed,
+        };
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().canonicalize().unwrap();
+        init_repo(&root);
+        git_ok(&root, &["checkout", "-q", "-b", RUN_BRANCH]);
+        let repo = root.to_str().unwrap();
+        let tree = |name: &str, branch: &str| {
+            let dir = root.join(name);
+            rigger::worktree::Worktree::create(repo, dir.to_str().unwrap(), branch, "").unwrap();
+            dir
+        };
+        let review = tree("rigger-review-plan-0", "rigger/review/plan-0");
+        let commit = [
+            "commit",
+            "-q",
+            "--allow-empty",
+            "-m",
+            "a re-planner's commit",
+        ];
+        git_ok_with_identity(&review, &commit);
+        let unit = tree("rigger-wt-merged", "rigger/u/merged");
+        let mut child = OwnedChild::new(sleeper_in(&review));
+        assert!(
+            wait_until(|| rigger::holders::processes_holding(&review).contains(&child.id())),
+            "the child works in the review tree"
+        );
+        let store = Store::open(":memory:").unwrap();
+        let armed = std::sync::atomic::AtomicBool::new(true);
+        let unreadable = ReadsFailWhenArmed {
+            inner: &store,
+            armed: &armed,
+        };
+        let workflow = config::Workflow::default();
+        let clone = Stamp::of_clone(repo, "host", None);
+
+        sweep_terminal_at_start(repo, RUN_BRANCH, repo, &[&workflow], &unreadable, &clone);
+
+        let branch = [
+            "rev-parse",
+            "--verify",
+            "-q",
+            "refs/heads/rigger/review/plan-0",
+        ];
+        assert_eq!(
+            (
+                review.exists(),
+                git_answer(&root, &branch),
+                wait_until(|| child.child().try_wait().unwrap().is_some()),
+                unit.exists(),
+            ),
+            (false, None, true, true),
+            "(the review tree, its branch, its process ended, the unit's tree)"
         );
     }
 

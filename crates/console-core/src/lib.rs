@@ -29,7 +29,7 @@ use rigger_console::console;
 use rigger_console::console::theater::{theater, DeclaredStage, Theater};
 use rigger_domain::contextgraph::query::{graph_load, graph_query};
 use rigger_domain::contextgraph::{Graph, META_ACTOR};
-use rigger_domain::eventstore::Event;
+use rigger_domain::eventstore::{Event, META_REPLAY_KEY};
 use rigger_domain::run::current_run_start;
 use rigger_domain::run::stamp::{META_CLONE, META_HOST};
 use rigger_domain::run::META_RUN_ID;
@@ -147,7 +147,8 @@ thread_local! {
 /// and `position`, which `console::fold` (`ledger::project` / `blocker::from_state`) reads,
 /// `recorded_at` for `console::scrub_track`'s ticks, `spawn`, the spawn a record was stamped by,
 /// which `questions::waiting` reads to tell which piece a claim holds (spec 202), `run`, `clone`
-/// and `host`, whose the record is, which tell another run's claim from this run's (spec 215), and
+/// and `host`, whose the record is, which tell another run's claim from this run's (spec 215),
+/// `replay_key`, by which `ledger::project` knows the verdict of an end-of-run gate (spec 312), and
 /// `actor`, the agent named on it, which `questions::one_line` says asked (spec 231) - never
 /// the other store-stamped fields (`id`/`stream`/the rest of `meta`/`valid_from`/`revision`) a
 /// `core`-lane caller has no business minting.
@@ -186,6 +187,9 @@ struct WireEvent {
     clone: Option<String>,
     #[serde(default)]
     host: Option<String>,
+    // The key an end-of-run gate's verdict is known by, absent on every other record.
+    #[serde(default)]
+    replay_key: Option<String>,
     // The record's `META_ACTOR` stamp, which names its writer before the role of its spawn does.
     #[serde(default)]
     actor: Option<String>,
@@ -208,6 +212,7 @@ impl WireEvent {
             (META_RUN_ID, self.run),
             (META_CLONE, self.clone),
             (META_HOST, self.host),
+            (META_REPLAY_KEY, self.replay_key),
             (META_ACTOR, self.actor),
         ] {
             if let Some(said) = said {
@@ -2180,6 +2185,38 @@ mod dispatch_tests {
         let ticks = v["ticks"].as_array().expect("{v:?}");
         assert_eq!(ticks.len(), 1, "{v:?}");
         assert_eq!(ticks[0]["position"], 2, "{v:?}");
+    }
+
+    /// `fold_reset`'s wire events carry an OPTIONAL `replay_key` (spec 312), by which the fold knows
+    /// the verdict of a gate that waits for the run's end: a run that defers one reads done on the
+    /// page once that verdict passed, and not by a verdict that says no key.
+    #[test]
+    fn the_page_reads_a_run_done_once_its_end_of_run_gate_passed() {
+        let run = r#"{"type":"DagRecorded","data":{"units":["u"],"deferred":["late"]},"position":1},
+            {"type":"UnitStarted","data":{"id":"u"},"position":2},
+            {"type":"UnitIntegrated","data":{"id":"u","commit":"abc"},"position":3}"#;
+        let pass = |key: &str| {
+            format!(
+                r#",{{"type":"GateVerdict","data":{{"gate":"late","pass":true}},"position":4{key}}}"#
+            )
+        };
+        for (case, verdict, statusline) in [
+            ("not run", String::new(), "- . 1/1 units . healthy"),
+            ("no key", pass(""), "- . 1/1 units . healthy"),
+            (
+                "passed",
+                pass(r#","replay_key":"deferred/gate:late""#),
+                "- . 1/1 units . done",
+            ),
+        ] {
+            let mut s = ConsoleSession::new();
+            let v = call(
+                &mut s,
+                "fold_reset",
+                &format!(r#"{{"events":[{run}{verdict}]}}"#),
+            );
+            assert_eq!(v["statusline"], statusline, "{case}: {v}");
+        }
     }
 
     /// `fold_reset`'s wire events carry an OPTIONAL `spawn`, the record's spawn stamp, and its
