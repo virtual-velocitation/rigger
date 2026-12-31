@@ -37,7 +37,10 @@ plan-critique gate correctly escalated a spec for exactly this.
 
 **Countermeasure:** one observable behavior per checkbox. If the sentence contains "and" between
 two verifiable outcomes, it is two criteria wearing one checkbox - split it yourself rather
-than letting the planner guess.
+than letting the planner guess. When the second outcome cannot be built or proven alone (its code
+has its only caller in the first's, or neither can be observed without the other), the two are one
+criterion and one unit, and the criterion says so in a sentence ("landed as one piece, because
+..."). A criterion written this way is not a bundling defect.
 
 ### F3 - The self-contradictory spec (the most expensive single failure)
 
@@ -142,8 +145,9 @@ and a re-plan that draws the same reject.
 **Countermeasure:** simulate landing order before launch. For every ordered pair of criteria
 sharing a surface, ask "if A lands first, on a tree without B, does A's own text hold?" Each
 "no" is a defect to fix before launch: move the assertion to the later unit, split ownership at
-the seam in a named Design block, or make the earlier criterion's assertion conditional on what
-exists at its landing. The `spec-preflight` skill runs this simulation as its first step.
+the seam in a named Design block, make the earlier criterion's assertion conditional on what
+exists at its landing, or make the two one criterion when one cannot be built or proven alone
+(F2). The `spec-preflight` skill runs this simulation as its first step.
 
 ### F11 - Undecided removal
 

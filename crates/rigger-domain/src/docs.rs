@@ -317,7 +317,8 @@ fn discipline_body(ctx: &DocsContext) -> String {
     let _ = writeln!(s, "## Spec shape\n");
     let _ = writeln!(
         s,
-        "One observable behavior per criterion; the atomic unit is one checkbox; put type \
+        "One observable behavior per criterion, or two where one cannot be built or proven alone \
+         and the criterion says so; the atomic unit is one checkbox; put type \
          shapes and structural detail in a non-criteria Notes section. The loop's spec-shape \
          lint flags these shapes because a planner paraphrases or truncates them when told to \
          copy a criterion verbatim, which then fails the baseline match the conductor \
@@ -599,11 +600,13 @@ easy-but-wrong implementation is rejected by the text, not by attempt 4's advers
   (`rigger validate`) grounds nothing, so name the symbol a command runs through rather than
   the command line. A name ending in `_` (`TYPE_`) matches its whole family; when that family
   is wide, name the constants the unit touches instead.
-Type shapes, tables, long detail: a non-criteria Notes section. Two behaviors joined by "and":
-two checkboxes. A Landing order orders criteria and never bundles two into one unit: a plan
-critique reads a unit carrying two criteria as a bundled criterion and blocks it. Where one
-criterion's code has its only caller in another's, the Landing order lands the callee first and
-says that until the caller lands, a test is its only caller.
+Type shapes, tables, long detail: a non-criteria Notes section. Two behaviors joined by "and"
+that can each be built and observed alone: two checkboxes. When the second cannot be built or
+proven alone (its code has its only caller in the first's, or neither can be observed without the
+other), the two are one criterion and one unit, and the criterion says so in a sentence ("landed
+as one piece, because ..."). A criterion written this way is not a bundling defect. A Landing
+order orders criteria and never bundles two into one unit: a plan critique reads a unit carrying
+two criteria as a bundled criterion and blocks it.
 
 **6. Carry the project's own Global constraints.** State them once in the spec; every unit
 inherits them: no new event type unless the spec's whole point is one; fallback stated for any
@@ -635,7 +638,7 @@ escalates? Restart fresh: durable branches carry the work.
 | Signature in the run | Catalog class | Fix at spec time |
 |---|---|---|
 | Plan-critique rejects twins with identical criteria | F1 ownership | OWNS inside checkbox + neighbor exclusions |
-| Plan-critique names one criterion, two mitigations | F2 bundling | Split the checkbox |
+| Plan-critique names one criterion, two mitigations | F2 bundling | Split the checkbox, or make it say why the two land as one piece (step 5) |
 | Panel rejects every mechanism variant; `cause: spec-ambiguity` | F3 contradiction | Constraints walk (esp. revert) |
 | Implementer and reviewer disagree on a reading | F4 disposition | Decide it in Design |
 | Guard/dedup rejected as process-local | F5 state placement | Name where state lives + the banned stand-in |
@@ -692,10 +695,12 @@ repeat planning-a-spec (`../planning-a-spec/SKILL.md`); run that recipe first, t
    counter, a test double.
 3. For every ORDERED PAIR (A, B) sharing a surface, write one line:
    `If A lands first, on a tree WITHOUT B, does A's own text hold? yes/no - why.`
-4. Every "no" is a defect. Fix it now, one of three ways:
+4. Every "no" is a defect. Fix it now, one of four ways:
    - move the assertion to the later unit;
    - split ownership at the seam in a Design block named `CRITERIA A AND B SPLIT AT <seam>`;
-   - make the earlier criterion's assertion conditional on what exists at its landing.
+   - make the earlier criterion's assertion conditional on what exists at its landing;
+   - make the two one criterion when one cannot be built or proven alone, and say so in it
+     ("landed as one piece, because ...").
 5. Rule: a criterion is testable in isolation on the tree it lands on, never only on the
    finished tree.
 
@@ -924,7 +929,10 @@ plan-critique gate correctly escalated a spec for exactly this.
 
 **Countermeasure:** one observable behavior per checkbox. If the sentence contains "and" between
 two verifiable outcomes, it is two criteria wearing one checkbox - split it yourself rather
-than letting the planner guess.
+than letting the planner guess. When the second outcome cannot be built or proven alone (its code
+has its only caller in the first's, or neither can be observed without the other), the two are one
+criterion and one unit, and the criterion says so in a sentence ("landed as one piece, because
+..."). A criterion written this way is not a bundling defect.
 
 ### F3 - The self-contradictory spec (the most expensive single failure)
 
@@ -1029,8 +1037,9 @@ and a re-plan that draws the same reject.
 **Countermeasure:** simulate landing order before launch. For every ordered pair of criteria
 sharing a surface, ask "if A lands first, on a tree without B, does A's own text hold?" Each
 "no" is a defect to fix before launch: move the assertion to the later unit, split ownership at
-the seam in a named Design block, or make the earlier criterion's assertion conditional on what
-exists at its landing. The `spec-preflight` skill runs this simulation as its first step.
+the seam in a named Design block, make the earlier criterion's assertion conditional on what
+exists at its landing, or make the two one criterion when one cannot be built or proven alone
+(F2). The `spec-preflight` skill runs this simulation as its first step.
 
 ### F11 - Undecided removal
 

@@ -53,11 +53,13 @@ easy-but-wrong implementation is rejected by the text, not by attempt 4's advers
   (`rigger validate`) grounds nothing, so name the symbol a command runs through rather than
   the command line. A name ending in `_` (`TYPE_`) matches its whole family; when that family
   is wide, name the constants the unit touches instead.
-Type shapes, tables, long detail: a non-criteria Notes section. Two behaviors joined by "and":
-two checkboxes. A Landing order orders criteria and never bundles two into one unit: a plan
-critique reads a unit carrying two criteria as a bundled criterion and blocks it. Where one
-criterion's code has its only caller in another's, the Landing order lands the callee first and
-says that until the caller lands, a test is its only caller.
+Type shapes, tables, long detail: a non-criteria Notes section. Two behaviors joined by "and"
+that can each be built and observed alone: two checkboxes. When the second cannot be built or
+proven alone (its code has its only caller in the first's, or neither can be observed without the
+other), the two are one criterion and one unit, and the criterion says so in a sentence ("landed
+as one piece, because ..."). A criterion written this way is not a bundling defect. A Landing
+order orders criteria and never bundles two into one unit: a plan critique reads a unit carrying
+two criteria as a bundled criterion and blocks it.
 
 **6. Carry the project's own Global constraints.** State them once in the spec; every unit
 inherits them: no new event type unless the spec's whole point is one; fallback stated for any
@@ -85,7 +87,7 @@ escalates? Restart fresh: durable branches carry the work.
 | Signature in the run | Catalog class | Fix at spec time |
 |---|---|---|
 | Plan-critique rejects twins with identical criteria | F1 ownership | OWNS inside checkbox + neighbor exclusions |
-| Plan-critique names one criterion, two mitigations | F2 bundling | Split the checkbox |
+| Plan-critique names one criterion, two mitigations | F2 bundling | Split the checkbox, or make it say why the two land as one piece (step 5) |
 | Panel rejects every mechanism variant; `cause: spec-ambiguity` | F3 contradiction | Constraints walk (esp. revert) |
 | Implementer and reviewer disagree on a reading | F4 disposition | Decide it in Design |
 | Guard/dedup rejected as process-local | F5 state placement | Name where state lives + the banned stand-in |

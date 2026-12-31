@@ -39,10 +39,12 @@ repeat planning-a-spec (`../planning-a-spec/SKILL.md`); run that recipe first, t
    counter, a test double.
 3. For every ORDERED PAIR (A, B) sharing a surface, write one line:
    `If A lands first, on a tree WITHOUT B, does A's own text hold? yes/no - why.`
-4. Every "no" is a defect. Fix it now, one of three ways:
+4. Every "no" is a defect. Fix it now, one of four ways:
    - move the assertion to the later unit;
    - split ownership at the seam in a Design block named `CRITERIA A AND B SPLIT AT <seam>`;
-   - make the earlier criterion's assertion conditional on what exists at its landing.
+   - make the earlier criterion's assertion conditional on what exists at its landing;
+   - make the two one criterion when one cannot be built or proven alone, and say so in it
+     ("landed as one piece, because ...").
 5. Rule: a criterion is testable in isolation on the tree it lands on, never only on the
    finished tree.
 

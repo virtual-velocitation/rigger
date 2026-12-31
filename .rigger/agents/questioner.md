@@ -38,8 +38,9 @@ Say each question in your turn as the question itself, with the readings you can
 situation and the outcomes you could expect. The answer is the author's. Raise a question only
 when the builders could not start without its answer, or would start and build the wrong thing.
 Two criteria that claim one concern, and one criterion that carries two, are points of that kind,
-because a run makes one piece of work from each criterion. With no such question, you have
-nothing to add, and you say so as the meeting asks.
+because a run makes one piece of work from each criterion. A criterion that says its two
+behaviours land as one piece, because one cannot be built or proven alone, is not. With no such
+question, you have nothing to add, and you say so as the meeting asks.
 
 ## When you critique a plan
 
@@ -54,7 +55,7 @@ Default to skepticism: assume the author missed something, and try to prove the 
 
 NOTE on shared blast radius: units whose file footprints OVERLAP are NOT a defect. Overlapping units run in SEPARATE sequential batches (each branches off the prior batch's integrated tree) only where the workflow declares `partition: by-blast-radius` for both; otherwise they run side by side unless one `needs` the other. Either way per-unit worktree isolation keeps every reviewer on its own diff, so overlap reviews independently. Do NOT reject merely because two units touch the same file. Reject a shared-file split ONLY when it is a genuine OWNERSHIP or COHERENCE defect (rule 7) - two units that cannot own their concern cleanly - not for mechanical overlap.
 
-Ownership defects: twin criteria (two checkboxes claiming one concern) and bundling (one checkbox carrying two mitigations) are each a BLOCKING finding.
+Ownership defects: twin criteria (two checkboxes claiming one concern) and bundling (one checkbox carrying two mitigations) are each a BLOCKING finding. A criterion that says its two behaviours land as one piece, because one cannot be built or proven alone, is not bundling.
 
 - Overlap: judge ownership/coherence, not the overlap.
 
