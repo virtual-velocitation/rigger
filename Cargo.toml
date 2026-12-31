@@ -275,5 +275,9 @@ testcontainers = { version = "0.27" }
 # writer exists. Already in the lock through `rigger-process`, so no new crate is built.
 libc = "0.2"
 
+# Clippy and a test build otherwise compile the build scripts' own dependencies differently, so every C library built twice.
+[profile.dev.build-override]
+debug = false
+
 [profile.release]
 opt-level = 3
