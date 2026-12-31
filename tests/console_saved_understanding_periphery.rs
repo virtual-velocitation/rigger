@@ -7,8 +7,9 @@
 
 use crate::common;
 use crate::console_page::{
-    assert_whole_in_itself, copy_in, drive_page, drive_this_page, escaped, file_in, now,
-    over_its_own_core, over_the_palette, read_label, run_of, with_a_script_in, MARKED_WORDS, WHEN,
+    all_text_of, assert_held_compressed, assert_whole_in_itself, copy_in, drive_page,
+    drive_this_page, escaped, file_in, now, over_its_own_core, over_the_palette, read_label,
+    run_of, with_a_script_in, MARKED_WORDS, WHEN,
 };
 
 use common::fixtures::{
@@ -475,7 +476,10 @@ fn the_file_names_the_projects_folder_where_an_answer_gives_its_path() {
     };
     let (addr, _) = serving(reads(PATH));
     let file = file_in(&raw_answer(addr, FILE)).to_string();
-    assert!(!file.contains("/home/mia/kept"), "where it is");
+    assert!(
+        !all_text_of(&file).contains("/home/mia/kept"),
+        "where it is"
+    );
     let held = &copy_in(&file)["answers"];
     let odd = [ODD.to_string(), escaped(ODD)].map(|id| format!("{RECORD}{id}"));
     let parts = [(SYSTEM, SYSTEM), (GROUPS, GROUPS), (&odd[0], &odd[1])];
@@ -541,7 +545,7 @@ fn the_file_gives_no_path_of_the_spec_a_run_was_started_from() {
     let saved = listed(&copy_in(&file)["answers"][RUNS]);
     let inside = format!("{PROJECT}/specs/2-b.md");
     assert_eq!(saved, ["3-c.md", &inside, first].map(|spec| json!(spec)));
-    assert!(!file.contains("/home/mia"), "where a spec is");
+    assert!(!all_text_of(&file).contains("/home/mia"), "where a spec is");
 }
 
 /// WHAT IS AN ANSWER IS SAVED THOUGH IT TELLS OF SOMETHING UNREAD: an archive of earlier runs that could
@@ -558,7 +562,10 @@ fn an_unreadable_archive_is_held_as_such() {
         copy_in(&file)["answers"][RUNS]["archive"]["state"],
         "unreadable"
     );
-    assert!(!file.contains("/home/mia/other"), "where it is");
+    assert!(
+        !all_text_of(&file).contains("/home/mia/other"),
+        "where it is"
+    );
     let drive = r##"
         await settle();
         same([note("runsArchive"), rows("runs").length],
@@ -691,7 +698,10 @@ fn the_built_dash_makes_the_projects_understanding_into_one_file() {
         json!([label["worktree"], label["overlaid"]]),
         json!([folder, 1])
     );
-    assert!(!file.contains(at.to_str().unwrap()), "where it is");
+    assert!(
+        !all_text_of(file).contains(at.to_str().unwrap()),
+        "where it is"
+    );
     let after = http_probe(&served, "/console").unwrap();
     assert!(after == page, "the served page is as it was");
 }
@@ -732,8 +742,8 @@ fn the_built_dash_names_no_place_on_this_machine_where_its_code_store_cannot_be_
         let state = tempfile::tempdir().unwrap();
         let (_dash, served) = dash_over(at, state.path());
         let raw = http_probe(&served, FILE).unwrap();
-        let file = file_in(raw.as_bytes()).to_string();
-        (json_at(&served, SYSTEM), copy_in(&file), file)
+        let file = file_in(raw.as_bytes());
+        (json_at(&served, SYSTEM), copy_in(file), all_text_of(file))
     };
     for comparable in [true, false] {
         if !comparable {
@@ -771,6 +781,7 @@ fn the_built_dash_names_no_place_on_this_machine_where_its_code_store_cannot_be_
 fn a_saved_understanding_opens_with_nothing_to_ask() {
     let file = file_of(whole());
     assert_whole_in_itself(&file);
+    assert_held_compressed(&file, "d-7 is so");
     let copy = copy_in(&file);
     let times = (0..=IN_FORCE as u64).rev().map(|minute| WHEN + 60 * minute);
     let told: Vec<Value> = (told_newest_first().iter().zip(times))
@@ -781,6 +792,7 @@ fn a_saved_understanding_opens_with_nothing_to_ask() {
         .collect();
     let drive = format!(
         r##"
+        same([shownViews(), saidBy(["copyLine"])[0] === null], [[], false], "what it is stands before any view is open");
         await settle();
         const told = function(seconds){{ return new Date(seconds * 1000).toLocaleString(undefined,
           {{ dateStyle: "medium", timeStyle: "short", timeZone: process.env.TZ }}); }};

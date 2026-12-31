@@ -251,6 +251,9 @@ tokio = { version = "1", features = ["rt-multi-thread", "time"] }
 
 [dev-dependencies]
 tempfile = "3"
+# Opens what a saved copy of the console page holds, for the suites that read one. Pinned to the SAME
+# spec as rigger-dash's own, which compresses it, so Cargo unifies to one build.
+miniz_oxide = "0.9"
 # A raw connection for the periphery layer to open a BUILT graph.db as an independent
 # reader and inspect what the public `Projector` API deliberately does not expose: the
 # names in `sqlite_master` and the `EXPLAIN QUERY PLAN` a query resolves to. Pinned to the

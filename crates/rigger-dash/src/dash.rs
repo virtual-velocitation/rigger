@@ -7621,16 +7621,17 @@ mod tests {
         }
     }
 
-    /// Regression (adjudicator-blocked stored XSS): words a person or an agent wrote, which flow
-    /// verbatim into a saved copy, must never break out of the `<script>` container that holds it.
+    /// Regression (adjudicator-blocked stored XSS): words a person or an agent chose, a folder's name and
+    /// a run's id, which flow verbatim into a saved copy, must never break out of the `<script>`
+    /// container that holds it.
     /// `serde_json` escapes none of `< > &` nor the line separators U+2028 and U+2029, so a payload
     /// carrying `</script>` would close the script element and inject executing markup into the
     /// shared file.
     #[test]
-    fn a_saved_copy_neutralizes_a_script_breakout_in_the_answers_it_holds() {
+    fn a_saved_copy_neutralizes_a_script_breakout_in_what_it_says_it_is_of() {
         let words = "</script><img src=x onerror=alert(1)>&\u{2028}\u{2029}";
-        let answers = serde_json::json!({"/api/x": words});
-        let page = saved_copy(None, "it", SystemTime::UNIX_EPOCH, answers);
+        let answers = serde_json::json!({});
+        let page = saved_copy(Some(words), words, SystemTime::UNIX_EPOCH, answers);
 
         // No script closes in the copy but those that close in the served page.
         let closed = |page: &str| page.matches("</script>").count();
@@ -7641,9 +7642,9 @@ mod tests {
         let held = &held[..held.find(";\n").unwrap()];
         let escaped =
             r"\u003c/script\u003e\u003cimg src=x onerror=alert(1)\u003e\u0026\u2028\u2029";
-        assert!(held.contains(&format!("\"{escaped}\"")));
+        assert_eq!(held.matches(&format!("\"{escaped}\"")).count(), 2);
         let copy: serde_json::Value = serde_json::from_str(held).unwrap();
-        assert_eq!(copy["answers"]["/api/x"], words);
+        assert_eq!([&copy["project"], &copy["run"]], [words, words]);
     }
 
     /// Base64 as RFC 4648 gives it (its own vectors), over each length a last group can have, and its

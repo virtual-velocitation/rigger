@@ -2,24 +2,28 @@
 //! file of a run of a real project; the route is proven to read that run alone, to refuse what it
 //! cannot save whole and to hold up no other request while it makes the file; and the file's own
 //! script is run under node, over the stand-in browser of `console_page` with nothing there to
-//! answer it, for what a person who opens it reads. The served page is run there too, for how its
+//! answer it, for what a person who opens it reads, and what one reads of it or of a saved
+//! understanding in a browser that cannot decompress what it holds. The served page is run there too, for how its
 //! owner asks for that file or for the one of the project's understanding (spec 306), what they are
 //! told of it first and what they are given. The project the page's header names, served or saved
 //! (spec 308), is held here too.
 
 use crate::common;
 use crate::console_page::{
-    assert_whole_in_itself, copy_in, dash_over, drive_page, drive_this_page, file_in, json_at, now,
-    over_its_own_core, over_the_palette, run_of, MARKED_WORDS, WHEN,
+    all_text_of, assert_held_compressed, assert_whole_in_itself, copy_in, dash_over, drive_page,
+    drive_this_page, file_in, json_at, now, over_its_own_core, over_the_palette, read_label,
+    run_of, MARKED_WORDS, WHEN,
 };
 
 use common::cli::{run_rigger_ok, seed_run_events, temp_project};
-use common::fixtures::{ev, ev_at, init_repo, subdirectory_of};
+use common::fixtures::{at, ev, ev_at, init_repo, subdirectory_of};
 use common::git::relocated_worktree;
 use common::served::{
-    get_raw_reading_run, header_value, http_probe, http_send, raw_answer, served_console_body,
-    serving_run, split_response, PROJECT,
+    get_raw_reading_run, header_value, http_probe, http_send, memory_of, places_unread, raw_answer,
+    served_console_body, serving_run, serving_understanding, split_response, PROJECT,
 };
+use rigger::code_view::Compared;
+use rigger::dash::{GraphRead, OwedView, RunsView};
 use rigger::eventstore::Event;
 use rigger::run::list::Archive;
 use rigger::run::opened::feed::{LINES, SAID};
@@ -85,7 +89,8 @@ fn the_built_dash_makes_each_run_into_one_file() {
         let saved = copy["saved"].as_u64().unwrap();
         assert!((before..=now()).contains(&saved), "{saved}");
         assert_eq!(json!([copy["project"], copy["run"]]), json!([folder, id]));
-        assert!(!file.contains(root.to_str().unwrap()), "where it is");
+        let said = all_text_of(file);
+        assert!(!said.contains(root.to_str().unwrap()), "where it is");
         for line in copy["answers"][ANSWERS[3]]["lines"].as_array_mut().unwrap() {
             line.as_object_mut().unwrap().remove("words");
         }
@@ -153,7 +158,8 @@ fn a_copy_names_the_projects_folder_from_wherever_its_dash_is_started() {
             let file = file_in(raw.as_bytes());
             assert_eq!(copy_in(file)["project"], folder, "{}", place.display());
             assert_eq!(offered(file), option, "{}", place.display());
-            assert_eq!(file.matches(above.to_str().unwrap()).count(), 1, "one path");
+            let said = all_text_of(file);
+            assert_eq!(said.matches(above.to_str().unwrap()).count(), 1, "one path");
             let drive = format!(
                 r##"
                 await settle();
@@ -251,11 +257,13 @@ fn a_run(archive: Archive, latest: bool) -> OpenedRun {
 #[test]
 fn a_saved_run_opens_with_nothing_to_ask() {
     let file = file_of(a_run(Archive::Absent, false));
+    assert_held_compressed(&file, &"w".repeat(SAID));
     let lines: Vec<Value> = (1..=LINES)
         .map(|n| json!(["DecisionMade", "the run", "not recorded", format!("n {n}")]))
         .collect();
     let drive = format!(
         r##"
+        same([shownViews(), saidBy(["copyLine"])[0] === null], [[], false], "what it is stands before any view is open");
         await settle();
         const told = function(seconds){{ return new Date(seconds * 1000).toLocaleString(undefined,
           {{ dateStyle: "medium", timeStyle: "short", timeZone: process.env.TZ }}); }};
@@ -450,6 +458,116 @@ fn an_address_in_a_copy_opens_there_or_says_what_the_copy_lacks() {
     }
 }
 
+/// GIVEN a browser that has nothing to decompress what a copy holds with, that knows no such format or
+/// that fails at it, WHEN a saved run or a saved understanding is opened there, at whatever address, THEN
+/// what the copy is stands over every view as in any browser, one sentence says that it cannot in the
+/// place of each view the copy holds, and every other view goes on needing the dashboard; nothing is said
+/// not to have been read or not to be in the copy but the moment, which no copy holds; its tabs and its
+/// palette lead to its views; and nothing is asked of a server.
+#[test]
+fn a_browser_that_cannot_decompress_a_copy_says_so_in_place_of_its_views() {
+    let understanding = serving_understanding(
+        |_, _, _| GraphRead {
+            label: Some(read_label(Compared::Overlaid(0), 0)),
+            ..GraphRead::default()
+        },
+        || Ok(RunsView::of(&[], Archive::Read)),
+        || Ok(OwedView::of(Vec::new(), 0, at(WHEN), None, String::new())),
+        || Ok(memory_of(&[])),
+        places_unread,
+    );
+    let run = file_of(a_run(Archive::Read, true));
+    let understanding = file_in(&raw_answer(understanding, UNDERSTANDING)).to_string();
+    let browsers = [
+        "delete globalThis.DecompressionStream;",
+        r#"DecompressionStream = function (format) { throw new TypeError("no " + format); };"#,
+        r#"const Own = DecompressionStream; DecompressionStream = function () { return new Own("gzip"); };"#,
+    ];
+    let moment = |of: &str| {
+        json!(format!(
+            "Moment 7 is not in this copy, which holds {of} as it stood when it was saved."
+        ))
+    };
+    let nowhere = json!("No view of this page is named nowhere.");
+    let (none, brief, map) = (Value::Null, &["brief"][..], &["map", "brief"][..]);
+    let (of_run, of_all) = (moment("its run"), moment("the understanding"));
+    // (the file, what it says it is of and holds, the views it holds, the address, the view that shows,
+    // what is said of the address's view and of its moment)
+    let run_says = [
+        "a run",
+        "It holds the run's account, its story and its feed with the whole words of every line.",
+    ];
+    let all_says = [
+        "the understanding",
+        "It holds the account of the system, the map of the code, every record of the memory, the list of runs and what is owed.",
+    ];
+    let cases = [
+        (&run, run_says, brief, "", "brief", &none, &none),
+        (
+            &run,
+            run_says,
+            brief,
+            "#/brief/r9?at=7",
+            "brief",
+            &none,
+            &of_run,
+        ),
+        (&run, run_says, brief, "#/map/a.rs::f", "map", &none, &none),
+        (&run, run_says, brief, "#/nowhere", "brief", &nowhere, &none),
+        (&understanding, all_says, map, "", "map", &none, &none),
+        (
+            &understanding,
+            all_says,
+            map,
+            "#/map/memory/record/d?at=7",
+            "map",
+            &none,
+            &of_all,
+        ),
+        (
+            &understanding,
+            all_says,
+            map,
+            "#/brief/r9",
+            "brief",
+            &none,
+            &none,
+        ),
+    ];
+    for browser in browsers {
+        for (file, [of, holds], held, address, shows, of_view, of_moment) in cases {
+            let drive = over_the_palette(&format!(
+                r##"
+                const told = new Date({saved} * 1000).toLocaleString(undefined, {{ dateStyle: "medium", timeStyle: "short" }});
+                const over = "A saved copy of {of} of {PROJECT}, saved " + told + ". {holds} Nobody has checked this for secrets.";
+                const quiet = function(when){{
+                  same(saidBy(["copyLine", "addressHeld", "statusline"]), [over, null, null], "what is said, " + when);
+                  same(["runsNone", "owedNone", "groupsNeeds", "memoryNeeds", "systemLine"].map(function(id){{ return document.getElementById(id).textContent; }}),
+                    ["", "", "", "", ""], "no view says a word of its own, " + when); }};
+                same([shownViews(), saidBy(["addressView", "addressMoment"])], [[{shows:?}], [{of_view}, {of_moment}]], "where it opens");
+                quiet("as it opens");
+                const NAMES = {{ fleet: "Fleet", theater: "Theater", agents: "Agents", court: "Courtroom", map: "Knowledge", plan: "Plan", brief: "Briefing" }};
+                for (const view in NAMES) {{
+                  tab(view); await settle();
+                  same([shownViews(), failures(view)], [[view], [{held}.includes(view)
+                    ? "This browser cannot decompress what this copy holds; open it in a newer one."
+                    : "The " + NAMES[view] + " view needs the dashboard."]], "in " + view);
+                  quiet("in " + view);
+                }}
+                open(); type("plan"); press("Enter"); await settle();
+                same(shownViews(), ["plan"], "its palette");
+                same([fetched, source], [[], null], "nothing is asked");
+                "##,
+                saved = copy_in(file)["saved"],
+                held = json!(held),
+            ));
+            let page = file.replacen("<script>", &format!("<script>{browser}"), 1);
+            let claim = format!("a copy of {of} at {address:?} says it cannot be decompressed");
+            drive_this_page(&page, address, "UTC", false, &drive, &claim);
+        }
+    }
+}
+
 /// A COMMAND THAT NEEDS THE DASHBOARD SAYS SO, and none in a copy's palette leads to a moment: it
 /// offers its views and to save, which says that it needs the dashboard, whether or not the address
 /// names the copy's run, and typed words are not looked up in the code.
@@ -585,6 +703,7 @@ fn each_sentence_of_a_copy_is_spelled_once_in_the_page() {
         "needs the dashboard.",
         "is not in this copy",
         "obody has checked this for secrets",
+        "cannot decompress",
     ] {
         assert_eq!(page.matches(sentence).count(), 1, "{sentence}");
     }
@@ -627,7 +746,7 @@ fn a_run_that_cannot_be_read_whole_makes_no_file() {
         );
     }
     let file = file_of(start(true));
-    assert!(!file.contains("episodes.db is no database"));
+    assert!(!all_text_of(&file).contains("episodes.db is no database"));
     let archive = &copy_in(&file)["answers"][ANSWERS[1]]["archive"];
     assert_eq!(archive, &json!({"state": "read"}));
 }
