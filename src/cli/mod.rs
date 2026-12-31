@@ -14442,7 +14442,8 @@ mod tests {
     /// cannot be checked against the log fails the read with an error naming it and how to read the log
     /// alone. `joined_with_archive` says in each case what stands of the archive, a server-backed log's
     /// being read since none of its episodes are ever moved, and beside one it did not read answers the
-    /// live read as it was.
+    /// live read as it was. Beside an embedded log `archive_kept_out`, the reset's answer, gives the same
+    /// reason, and none where the archive is read or absent.
     #[test]
     fn with_archived_episodes_reads_only_an_archive_file_beside_a_sqlite_log() {
         use crate::test_support::{
@@ -14465,6 +14466,9 @@ mod tests {
             AnotherLogs,
             /// A store holding a row, beside a log that is no database.
             BesideNoDatabase,
+            /// A database that can be looked at and that the store's open refuses, as it refuses an empty
+            /// file it may not write: its `events` is a view, which takes no index.
+            NoStore,
         }
         let live = || {
             vec![Event {
@@ -14478,6 +14482,7 @@ mod tests {
         };
         let server = StoreSelection::Server("esdb://localhost:2113".to_string());
         let unreadable = || unreadable_archive("{archive}", NOT_A_DATABASE);
+        let no_store = || unreadable_archive("{archive}", "views may not be indexed");
         let another_logs = || archive_not_the_logs("{archive}");
         let unchecked = || {
             format!(
@@ -14579,6 +14584,14 @@ mod tests {
                 },
                 Err(unreadable()),
             ),
+            (
+                "an archive that opens to be looked at and not as a store",
+                live(),
+                &StoreSelection::Sqlite,
+                Setup::NoStore,
+                Archive::Unreadable { reason: no_store() },
+                Err(no_store()),
+            ),
         ];
         for (case, read, selection, setup, mut stands, expected) in cases {
             let dir = tempfile::tempdir().unwrap();
@@ -14588,6 +14601,10 @@ mod tests {
                 Setup::Absent => {}
                 Setup::NotADatabase => std::fs::write(&archive, NOT_A_DATABASE_BYTES).unwrap(),
                 Setup::Directory => std::fs::create_dir(&archive).unwrap(),
+                Setup::NoStore => rusqlite::Connection::open(&archive)
+                    .unwrap()
+                    .execute_batch("CREATE VIEW events AS SELECT 1 AS position, 'a' AS id WHERE 0;")
+                    .unwrap(),
                 Setup::Own => {
                     let events = ["Live", "Archived"].map(|t| Event::new(t, b"{}".to_vec()));
                     for file in [&db, &archive] {
@@ -14624,6 +14641,14 @@ mod tests {
                 assert_eq!(joined, read, "{case}: nothing of it is read");
             }
             assert_eq!(state, stands, "{case}: what stands of the archive");
+            if selection.is_sqlite() {
+                let reason = match stands {
+                    Archive::Unreadable { reason } => Some(reason),
+                    Archive::Read | Archive::Absent => None,
+                };
+                let kept_out = archive_kept_out(db.to_str().unwrap());
+                assert_eq!(kept_out, reason, "{case}: why the reset keeps out of it");
+            }
             let answer = with_archived_episodes(db.to_str().unwrap(), selection, read)
                 .map(|events| events.iter().map(|e| e.type_.clone()).collect::<Vec<_>>())
                 .map_err(|e| e.to_string());
