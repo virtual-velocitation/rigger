@@ -2579,7 +2579,7 @@ surface from its diff, write one test per behaviour at that surface.\n\
 \n\
 ## A documentation-only round\n\
 \n\
-Extend the existing owner test's needle for the changed sentence, or add no pin; never a new test.\n",
+A round that changed documentation only gets no test.\n",
     ),
     (
         "adversary.md",

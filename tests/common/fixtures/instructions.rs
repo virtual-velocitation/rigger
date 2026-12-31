@@ -25,8 +25,7 @@ pub fn sdet_author_seed() -> String {
          gates run: contract, API and integration tests that drive the\nunit from outside. \
          You never author or change a unit test. Find the unit's boundary\nsurface from its \
          diff, write one test per behaviour at that surface.\n\n## A documentation-only \
-         round\n\nExtend the existing owner test's needle for the changed \
-         sentence, or add no pin; never a new test.\n"
+         round\n\nA round that changed documentation only gets no test.\n"
         .to_string()
 }
 
