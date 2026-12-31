@@ -4961,8 +4961,8 @@ mod tests {
                 .chain(row.given.iter().copied())
                 .collect();
             assert_eq!(given, expected, "{name}: what the session was given");
-            let closes: Vec<Option<String>> = progress::read_run(&progress_store, "run-1")
-                .unwrap()
+            let recorded = progress::read_run(&progress_store, "run-1").unwrap();
+            let closes: Vec<Option<String>> = recorded
                 .iter()
                 .filter(|e| e.type_ == progress::TYPE_SPAWN_LAUNCHED)
                 .map(|e| {
@@ -4976,6 +4976,17 @@ mod tests {
                 [None, Some(row.ended.to_string())],
                 "{name}: the launch is recorded, then closed once"
             );
+            let cut: Vec<String> = recorded
+                .iter()
+                .filter(|e| e.type_ == progress::TYPE_AGENT_PROGRESS)
+                .map(|e| {
+                    serde_json::from_slice::<progress::AgentProgress>(&e.data)
+                        .unwrap()
+                        .activity
+                })
+                .filter(|activity| activity.starts_with("stream ("))
+                .collect();
+            assert!(cut.is_empty(), "{name}: the read was cut short: {cut:?}");
             assert_eq!(
                 dir.path().join("input-closed").exists(),
                 row.input_closed,
