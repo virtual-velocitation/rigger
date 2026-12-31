@@ -267,14 +267,15 @@ fn finishes_for_the_spawn(
 // A held writer never exits on its own, so a finish that waited for it would take the whole
 // bound.
 rigger::test_cases! {
-    // The writer writes its up byte a second after it starts, then exits: the byte is read only
-    // if the finish waited for it, and the finish has nothing left to end.
+    // The writer writes an up byte as it starts, so it runs under its own arguments before the
+    // finish begins, and another a second later, then exits: that second byte is read only if the
+    // finish waited for it, and the finish has nothing left to end.
     a_kept_finish_waits_for_a_writer_its_exited_main_left:
         finishes_for_the_spawn(
-            "sh -c 'sleep 1; printf u >&9' hook stop-failure --spawn u-late-writer --class x & up",
-            1,
-            true,
+            "sh -c \"$witness_up; sleep 1; $witness_up\" hook stop-failure --spawn u-late-writer --class x & up",
             2,
+            true,
+            3,
             Duration::ZERO..END_BOUND,
             0,
         );
@@ -309,10 +310,10 @@ rigger::test_cases! {
         );
     a_kept_finish_waits_for_the_tool_server_its_exited_main_left:
         finishes_for_the_spawn(
-            "sh -c 'sleep 1; printf u >&9' rigger mcp --spawn u-late-writer & up",
-            1,
-            true,
+            "sh -c \"$witness_up; sleep 1; $witness_up\" rigger mcp --spawn u-late-writer & up",
             2,
+            true,
+            3,
             Duration::ZERO..END_BOUND,
             0,
         );
