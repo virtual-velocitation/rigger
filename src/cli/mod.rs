@@ -3134,7 +3134,7 @@ fn spec_difference(
 ) -> Result<Option<String>, rigger::worktree::Error> {
     let file = canonical_or_spelled(Path::new(spec));
     let root = canonical_or_spelled(Path::new(repo));
-    let Some(path) = rigger::review::normalize_spec_path(&root, &file.to_string_lossy()) else {
+    let Some(path) = rigger::spec_path::normalize_spec_path(&root, &file.to_string_lossy()) else {
         return Ok(None);
     };
     let from = starts_from(item, base, planned);
@@ -6163,7 +6163,8 @@ enum InstallOutcome {
     /// [`AlreadyCurrent`](Self::AlreadyCurrent) and reports nothing for it.
     ProjectCopy,
     /// What an earlier setup wrote into the file was taken out of it: the docs pre-commit hook's
-    /// managed block, where the repository tracks no rendered document.
+    /// managed block, where the repository tracks no rendered document, or the lookup hook's entry
+    /// in `.claude/settings.json`, where the workflow does not declare `defaults.grep_guard`.
     Removed,
 }
 

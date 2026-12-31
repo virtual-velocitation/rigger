@@ -124,6 +124,7 @@ pub use rigger_domain::review;
 pub use rigger_domain::run;
 pub use rigger_domain::safety;
 pub use rigger_domain::sleep_hold;
+pub use rigger_domain::spec_path;
 #[cfg(any(feature = "store", not(feature = "core")))]
 pub use rigger_driver::hooks;
 #[cfg(any(feature = "store", not(feature = "core")))]

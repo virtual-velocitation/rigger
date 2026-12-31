@@ -2142,8 +2142,8 @@ impl RunStartCritique<'_> {
         if runscope::adopted_run(&started, criteria, fresh, true).is_some() {
             return Ok(());
         }
-        let path = review::normalize_spec_path(self.root, spec);
-        let named = review::spec_name(self.root, spec);
+        let path = rigger::spec_path::normalize_spec_path(self.root, spec);
+        let named = rigger::spec_path::spec_name(self.root, spec);
         let seats = rigger::wave::meeting_seats(self.workflow);
         if seats.is_empty() {
             rigger::whole_line::say(format_args!(

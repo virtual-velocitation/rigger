@@ -24,13 +24,12 @@
 //! list of what is owed ([`owed_line`]), and what an agent started on a spec is told of the
 //! questions asked about it ([`told`]), and one started on a piece that waited of those it went on
 //! with ([`went_on_with`]), and an adjudicator of the claims its verdict decides ([`to_decide`]). It reads no clock, and is pure and compiles in the `core`
-//! lane but for those that read a store. The one reading of a spec's path is here for that:
-//! [`normalize_spec_path`], and the name two spellings of one path share, [`spec_name`].
+//! lane but for those that read a store.
 
 use std::borrow::Cow;
 use std::cell::OnceCell;
 use std::collections::{BTreeMap, BTreeSet};
-use std::path::{Component, Path};
+use std::path::Path;
 use std::time::SystemTime;
 
 use serde_json::Value;
@@ -77,6 +76,7 @@ use crate::spawn::{
     resolves_conflict, respawns, spawn_role, unit_of, SpawnEvent, SpawnResult, META_SPAWN,
     TYPE_SPAWN_RESULT,
 };
+use crate::spec_path::is_one_spec;
 
 /// The key a `DecisionMade` carries its question under, the one it carries its answer under and the
 /// one it carries its claim under.
@@ -929,52 +929,6 @@ pub fn asked_before(run: &[Event]) -> Vec<Event> {
         Event::new(TYPE_DECISION_MADE, body.to_string().into_bytes())
     };
     before.into_iter().map(stand_in).collect()
-}
-
-/// `path`'s components resolved lexically: `.` dropped, `..` popping its parent, `None` when a
-/// `..` climbs above the start. No filesystem access.
-fn lexical_parts(path: &Path) -> Option<Vec<String>> {
-    let mut parts: Vec<String> = Vec::new();
-    for component in path.components() {
-        match component {
-            Component::Normal(part) => parts.push(part.to_string_lossy().into_owned()),
-            Component::ParentDir => {
-                parts.pop()?;
-            }
-            Component::CurDir | Component::RootDir | Component::Prefix(_) => {}
-        }
-    }
-    Some(parts)
-}
-
-/// A spec path made relative to `root`, lexically (no filesystem access, so a symlinked absolute
-/// spelling reads as outside): `.` components dropped, `..` resolved, an absolute path stripped
-/// of `root` component by component, the rest joined with `/`. `None` is the outside verdict: an
-/// absolute path not under `root`, or a `..` that climbs above it.
-pub fn normalize_spec_path(root: &Path, path: &str) -> Option<String> {
-    let path = Path::new(path);
-    let parts = lexical_parts(path)?;
-    let relative = if path.is_absolute() {
-        parts
-            .strip_prefix(lexical_parts(root)?.as_slice())?
-            .to_vec()
-    } else {
-        parts
-    };
-    Some(relative.join("/"))
-}
-
-/// The name of the spec at `path`: its place in the project at `root` ([`normalize_spec_path`]),
-/// or, for one outside the project, `path` as it was given. A question names its spec by it, and
-/// two paths name one spec when their names are equal.
-pub fn spec_name(root: &Path, path: &str) -> String {
-    normalize_spec_path(root, path).unwrap_or_else(|| path.to_string())
-}
-
-/// Whether the paths `one` and `other` name one spec of the project at `root` ([`spec_name`]),
-/// however each is written.
-pub(crate) fn is_one_spec(one: &str, other: &str, root: &Path) -> bool {
-    spec_name(root, one) == spec_name(root, other)
 }
 
 /// Whether `asked` is about the spec at `spec`: both paths name one file of the project at `root`,

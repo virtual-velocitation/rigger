@@ -21,8 +21,7 @@ use crate::prompt_surface::{
     fill, SEAT_CONTRACT, SEAT_DECISION, SEAT_FRAMING, SEAT_RECORD, SEAT_ROSTER, SEAT_SPEC,
     SEAT_TURN,
 };
-use crate::questions::{self, is_about, is_one_spec, made_at_a_terminal, Asked};
-pub use crate::questions::{normalize_spec_path, spec_name};
+use crate::questions::{self, is_about, made_at_a_terminal, Asked};
 use crate::reply::unbroken;
 use crate::spawn::{
     attempt_of, latest_results_lenient, requests, review_step_role, spawn_id, spawn_role, unit_of,
@@ -30,6 +29,7 @@ use crate::spawn::{
     TYPE_SPAWN_RESULT,
 };
 pub use crate::spawn::{has_verdict_line, verdict_approves, VERDICT_APPROVE};
+use crate::spec_path::{is_one_spec, spec_name};
 
 /// Match a glob `pattern` against a repo-relative `path` (spec 12, unit 3). `**` matches any
 /// run of characters INCLUDING `/` (any number of path segments, and a trailing `/` is
@@ -1908,30 +1908,6 @@ mod tests {
             unheard_at_close: vec![],
         };
         assert_eq!(record.stands(&owed, OTHER_TEXT), owing);
-    }
-
-    #[test]
-    fn a_spec_path_is_made_repo_relative_lexically_and_refused_outside_the_root() {
-        let root = Path::new("/work/repo");
-        let norm = |p: &str| normalize_spec_path(root, p);
-        assert_eq!(norm("specs/a.md").as_deref(), Some("specs/a.md"));
-        assert_eq!(norm("./specs/./a.md").as_deref(), Some("specs/a.md"));
-        assert_eq!(norm("/work/repo/specs/a.md").as_deref(), Some("specs/a.md"));
-        assert_eq!(
-            norm("/work/repo/specs/../docs/a.md").as_deref(),
-            Some("docs/a.md")
-        );
-        assert_eq!(norm("specs/../a.md").as_deref(), Some("a.md"));
-        for outside in [
-            "/work/other/a.md",
-            "/work/repository/a.md",
-            "/work/repo/../a.md",
-            "../repo/specs/a.md",
-            "specs/../../a.md",
-            "/../../a.md",
-        ] {
-            assert_eq!(norm(outside), None, "{outside:?} is outside {root:?}");
-        }
     }
 
     /// A `ReviewFinding` of `id` about `about` saying `summary`.

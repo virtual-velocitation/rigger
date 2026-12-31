@@ -3920,7 +3920,7 @@ fn by_name(said: &str, path: &str, project: &str) -> String {
 
 /// The spec a run was started from, recorded as `spec`, with no path on this machine: one named by its
 /// whole path is told by its place in the project's folder at `path`
-/// ([`normalize_spec_path`](rigger_domain::review::normalize_spec_path)), under that folder's name
+/// ([`normalize_spec_path`](rigger_domain::spec_path::normalize_spec_path)), under that folder's name
 /// `project` or, where that is "", alone, or, outside it or where `path` is "", not known, by its
 /// file's name alone.
 fn spec_by_name(spec: &str, path: &str, project: &str) -> String {
@@ -3929,7 +3929,7 @@ fn spec_by_name(spec: &str, path: &str, project: &str) -> String {
         return spec.to_string();
     }
     let within = (!path.is_empty())
-        .then(|| rigger_domain::review::normalize_spec_path(Path::new(path), spec))
+        .then(|| rigger_domain::spec_path::normalize_spec_path(Path::new(path), spec))
         .flatten();
     match within {
         Some(within) if project.is_empty() => within,
