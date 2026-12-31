@@ -1,5 +1,7 @@
 # Rigger
 
+[![weekly suite](https://github.com/virtual-velocitation/rigger/actions/workflows/rust.yml/badge.svg?event=schedule)](https://github.com/virtual-velocitation/rigger/actions/workflows/rust.yml?query=event%3Aschedule)
+
 Point Rigger at a spec and it produces working, integrated code by running a team of AI agents. What makes it different is memory. Every decision an agent makes is recorded, and the next agent can see it. No agent works blind.
 
 The name is a climbing reference. A rigger is the person who sets up your harness and checks your gear before you leave the ground. That is the job here: set up the agent fleet, hold the rope, keep everyone clipped into the same system.
