@@ -7,6 +7,7 @@ use rigger::config::{AgentDef, Config, ReviewPanel, Stage};
 use rigger::eventstore::{Event, EventStore};
 use rigger::gate;
 use rigger::ledger::{RunState, TYPE_UNIT_STATUS};
+use rigger_domain::agent::{Next, Room};
 
 use super::{agent, gate_def, gate_def_inputs, test_spawn_host};
 
@@ -24,6 +25,26 @@ pub const LOOKUP_POINTER: &str = "The knowledge graph answers lookups through fo
 /// A no-op emit sink for an `AgentDriver::spawn` whose emits the test does not observe.
 pub fn no_emit(_: &str, _: serde_json::Value) -> Result<(), Error> {
     Ok(())
+}
+
+/// A room that gives a session it keeps open one later turn, once it is idle, and then ends it.
+pub struct OneMoreTurn(std::sync::Mutex<Option<Next>>);
+
+impl OneMoreTurn {
+    /// The room whose later turn is the spawn `id`'s and begins with `message`.
+    pub fn new(id: &str, message: &str) -> Self {
+        let (id, message) = (id.to_string(), message.to_string());
+        OneMoreTurn(std::sync::Mutex::new(Some(Next::Turn { id, message })))
+    }
+}
+
+impl Room for OneMoreTurn {
+    fn next(&self, working: bool) -> Next {
+        if working {
+            return Next::Wait;
+        }
+        self.0.lock().unwrap().take().unwrap_or(Next::End)
+    }
 }
 
 /// A hold by `by` of `cause` carrying `action`, the fields a held step's line names.

@@ -83,7 +83,7 @@ mod tests {
     use std::sync::Mutex;
 
     use rigger_domain::agent::{
-        store_fault, AgentDriver, AgentResult, Error, RunSpec, SpawnHost, SpawnOpts,
+        store_fault, AgentDriver, AgentResult, Error, Next, Room, RunSpec, SpawnHost, SpawnOpts,
     };
     use rigger_domain::questions;
     use rigger_domain::spawn::META_SPAWN;
@@ -97,17 +97,22 @@ mod tests {
     use crate::test_support::{
         a_harm, agent, already_asked, already_decided, answering, append_decisions, asking_about,
         claiming, decision_lines, implementer_opts, no_emit, not_knowing, test_spawn_host,
-        told_line, what_an_answer_does, ReadCountingStore, ReadsFailWhenArmed,
+        told_line, what_an_answer_does, OneMoreTurn, ReadCountingStore, ReadsFailWhenArmed,
     };
 
     /// What one launch was handed: its prompt, then its options' `questions`, `resumed_from`,
     /// `resume_task`, `relaunch_task` and `id`.
     type Handed = (String, [String; 5]);
 
-    /// A host that records what each launch is handed, and apart from it the revision it was told
-    /// the questions up to, and answers `launched`.
+    /// A host that records what each launch is handed, apart from it the revision it was told
+    /// the questions up to, and apart from both the id and message of each later turn its room gives, and
+    /// answers `launched`.
     #[derive(Default)]
-    struct Host(Mutex<Vec<Handed>>, Mutex<Vec<Option<Revision>>>);
+    struct Host(
+        Mutex<Vec<Handed>>,
+        Mutex<Vec<Option<Revision>>>,
+        Mutex<Vec<(String, String)>>,
+    );
 
     impl AgentDriver for Host {
         fn spawn(
@@ -131,6 +136,19 @@ mod tests {
                 output: "launched".to_string(),
                 ..AgentResult::default()
             })
+        }
+
+        fn converse(
+            &self,
+            agent: &AgentDef,
+            prompt: &str,
+            opts: &SpawnOpts,
+            room: &dyn Room,
+        ) -> Result<AgentResult, Error> {
+            while let Next::Turn { id, message } = room.next(false) {
+                self.2.lock().unwrap().push((id, message));
+            }
+            self.spawn(agent, prompt, opts, &no_emit)
         }
     }
 
@@ -455,6 +473,33 @@ mod tests {
                 }
                 launch(&handed);
             }
+        }
+    }
+
+    /// A CONVERSATION IS TOLD WHAT ANY LAUNCH IS (spec 234), as it starts, in a run of a spec and in one of
+    /// none, and its room reaches the host, which is given its later turns as they were said.
+    #[test]
+    fn a_conversation_is_told_as_a_launch_is_and_its_room_reaches_the_host() {
+        let store = Store::open(":memory:").unwrap();
+        ask(&store, "q-0", "specs/run.md");
+        for spec in [Some("specs/run.md"), None] {
+            let host = Host::default();
+            let driver = AskedDriver::new(&host, &store);
+            let (agent, opts) = (agent("worker"), continuing(spec));
+            let room = OneMoreTurn::new("u/lens:a#0~turn2", "go on");
+            let spawned = driver.spawn(&agent, "the prompt", &opts, &no_emit);
+            let conversed = driver.converse(&agent, "the prompt", &opts, &room);
+
+            let answers = [spawned, conversed].map(|answer| answer.unwrap().output);
+            assert_eq!(answers, ["launched", "launched"], "{spec:?}");
+            let handed = host.0.lock().unwrap();
+            assert_eq!(handed.len(), 2, "{spec:?}: a start each");
+            assert_eq!(handed[0], handed[1], "{spec:?}: what each was handed");
+            let marks = host.1.lock().unwrap();
+            assert_eq!(*marks, [Some(0); 2], "{spec:?}: the mark of each");
+            let later = host.2.lock().unwrap();
+            let gave = ("u/lens:a#0~turn2".to_string(), "go on".to_string());
+            assert_eq!(*later, [gave], "{spec:?}: the later turns");
         }
     }
 

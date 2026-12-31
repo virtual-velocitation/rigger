@@ -323,7 +323,7 @@ mod tests {
 
     use rigger_domain::agent::{
         launch_interrupted, no_result_error, parked_spawn, store_fault, strip_failure_marker,
-        AgentDriver, AgentFailure, AgentResult, Error, SpawnOpts, API_UNSTABLE,
+        AgentDriver, AgentFailure, AgentResult, Error, Next, Room, SpawnOpts, API_UNSTABLE,
         EMIT_REFUSED_MARKER,
     };
     use serde_json::Value;
@@ -337,12 +337,15 @@ mod tests {
     use crate::spawn::{SpawnEvent, SpawnRequest, SpawnResult, TYPE_SPAWN_RESULT};
     use crate::test_support::{
         agent, conductor_fault_hold, ev, held_event, holds_in, implementer_opts, no_emit,
-        placed_positions, released_event, run_started, spawn_result_rows, ReadsFailWhenArmed,
+        placed_positions, released_event, run_started, spawn_result_rows, OneMoreTurn,
+        ReadsFailWhenArmed,
     };
 
     /// The spawn each row launches, and a second spawn id for the rows the bound keeps apart.
     const ID: &str = "solo/implementer#0";
     const SIBLING: &str = "other/implementer#0";
+    /// The later turn a conversation's room gives its session.
+    const LATER: &str = "solo/implementer#0~turn2";
     /// What a launch that ends well answers.
     const OUTPUT: &str = "the worker's output";
     /// What the store says when its reads are broken: [`ReadsFailWhenArmed`]'s backend error.
@@ -516,6 +519,22 @@ mod tests {
                 ..Default::default()
             })
         }
+
+        /// One scripted launch, as [`Self::spawn`] plays it, and where it ends well each later turn the
+        /// room gives, its id set down after the launch's.
+        fn converse(
+            &self,
+            agent: &AgentDef,
+            prompt: &str,
+            opts: &SpawnOpts,
+            room: &dyn Room,
+        ) -> Result<AgentResult, Error> {
+            let launched = self.spawn(agent, prompt, opts, &no_emit)?;
+            while let Next::Turn { id, .. } = room.next(false) {
+                self.launched.lock().unwrap().push(id);
+            }
+            Ok(launched)
+        }
     }
 
     /// What a row's pause does, standing in for the world moving while the decorator sleeps.
@@ -539,6 +558,9 @@ mod tests {
         script: Vec<Launch>,
         /// Each spawn call in order, with the id it asks for and what it must return.
         calls: Vec<(&'static str, Result<&'static str, Error>)>,
+        /// Whether each call holds a conversation, its room giving the later turn [`LATER`], where any
+        /// other is a spawn.
+        converses: bool,
         /// The id of every launch the host saw, in order.
         launched: Vec<&'static str>,
         /// How many launches had happened at each pause, so a pause before the first launch
@@ -566,6 +588,7 @@ mod tests {
                 reads_fail: false,
                 script: Vec::new(),
                 calls: Vec::new(),
+                converses: false,
                 launched: Vec::new(),
                 paused_at: Vec::new(),
                 results: Vec::new(),
@@ -634,18 +657,17 @@ mod tests {
                 held
             };
             for (call, (id, wants)) in row.calls.into_iter().enumerate() {
-                let answer = held
-                    .spawn(
-                        &agent("implementer"),
-                        "task",
-                        &SpawnOpts {
-                            unit: "solo".to_string(),
-                            ..implementer_opts(id)
-                        },
-                        &no_emit,
-                    )
-                    .map(|result| result.output)
-                    .map_err(|e| e.0);
+                let agent = agent("implementer");
+                let opts = SpawnOpts {
+                    unit: "solo".to_string(),
+                    ..implementer_opts(id)
+                };
+                let answer = if row.converses {
+                    held.converse(&agent, "task", &opts, &OneMoreTurn::new(LATER, "go on"))
+                } else {
+                    held.spawn(&agent, "task", &opts, &no_emit)
+                };
+                let answer = answer.map(|result| result.output).map_err(|e| e.0);
                 assert_eq!(
                     answer,
                     wants.map(str::to_string).map_err(|e| e.0),
@@ -749,6 +771,45 @@ mod tests {
                 calls: one_call(Err(refused_close())),
                 launched: vec![ID],
                 ..Row::default()
+            },
+        ]);
+    }
+
+    /// A CONVERSATION IS HELD BACK AND RELAUNCHED AS A SPAWN IS (spec 234), and its room reaches the host,
+    /// which is given its later turns there: a hold is waited out before its session starts, and a session
+    /// lost in its first turn starts again on the same id. One lost past that turn, whose result ended
+    /// that id, is its room's to ask anew, so its error is handed on and records nothing.
+    #[test]
+    fn a_conversation_is_held_back_and_relaunched_and_its_room_reaches_the_host() {
+        let conversation = || Row {
+            seeded: vec![requested()],
+            converses: true,
+            ..Row::default()
+        };
+        check(vec![
+            Row {
+                name: "a hold is waited out before the session starts",
+                seeded: vec![requested(), third_fault_hold()],
+                script: vec![done()],
+                calls: one_call(Ok(OUTPUT)),
+                launched: vec![ID, LATER],
+                paused_at: vec![0],
+                ..conversation()
+            },
+            Row {
+                name: "a session lost in its first turn starts again",
+                script: vec![held_then_fails(interrupted()), done()],
+                calls: one_call(Ok(OUTPUT)),
+                launched: vec![ID, ID, LATER],
+                paused_at: vec![1],
+                ..conversation()
+            },
+            Row {
+                name: "a session lost past its first turn is its room's to ask anew",
+                script: vec![fails(interrupted()).appending(ended())],
+                calls: one_call(Err(interrupted())),
+                launched: vec![ID],
+                ..conversation()
             },
         ]);
     }
