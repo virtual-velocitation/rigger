@@ -43773,3 +43773,46 @@ fn commit_definitions_commits_the_definitions_and_nothing_else() {
         );
     }
 }
+
+/// WATCH SAYS NOTHING OF CI WITH NO REMOTE (spec 231): over a run whose branch has a tip, the
+/// compiled `rigger watch --once` runs no `gh` and says nothing in a repository with no remote,
+/// and with a remote asks `gh` for the tip's checks and says a CI it cannot read.
+#[cfg(unix)]
+#[test]
+fn watch_reads_no_ci_in_a_repository_with_no_remote() {
+    use common::git::git_ok_with_identity;
+    for remote in [false, true] {
+        let proj = common::cli::temp_store_project();
+        let root = proj.path();
+        git_ok_with_identity(root, &["commit", "-q", "--allow-empty", "-m", "c"]);
+        git_ok(root, &["branch", "rigger-run"]);
+        if remote {
+            git_ok(root, &["remote", "add", "origin", "."]);
+        }
+        common::cli::start_run(root, "r", "specs/x.md");
+        let work = tempfile::tempdir().unwrap();
+        stub_path(work.path(), "gh", Some("gh-recording-unreadable.sh"));
+        let bin = work.path().join("bin");
+        let path = format!("{}:{}", bin.display(), path_without("cargo"));
+
+        let (out, err, ok) = run_rigger_envs(root, &["watch", "--once"], &[("PATH", &path)]);
+
+        let asked = std::fs::read_to_string(bin.join("gh-invocations")).ok();
+        let (said, calls) = if remote {
+            let tip = git_out(root, &["rev-parse", "rigger-run"]);
+            (
+                "rigger: watch: CI not read: gh api failed: gh: HTTP 401: Bad credentials\n",
+                Some(format!(
+                    "api repos/{{owner}}/{{repo}}/commits/{tip}/check-runs?per_page=100\n"
+                )),
+            )
+        } else {
+            ("", None)
+        };
+        assert_eq!(
+            (ok, out.as_str(), err.as_str(), asked),
+            (true, "", said, calls),
+            "with a remote: {remote}"
+        );
+    }
+}
