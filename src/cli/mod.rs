@@ -2758,10 +2758,9 @@ fn kept_line(path: &std::path::Path, why: &str) -> String {
 /// ([`ledger::ITEM_BRANCHES`]) checked out there. `None` where git has another branch or none
 /// there, or cannot say. The orphan sweep and the leftover scan ([`scan_residue`]) both ask here.
 fn item_checked_out(repo: &str, tree: &std::path::Path) -> Option<String> {
-    let branch = rigger::worktree::registered_branch_at(repo, &tree.to_string_lossy()).ok()??;
-    branch
-        .starts_with(ledger::ITEM_BRANCHES)
-        .then(|| format!("git has the item {branch} checked out there"))
+    let item = rigger::worktree::registered_branch_at(repo, &tree.to_string_lossy()).ok()??;
+    item.starts_with(ledger::ITEM_BRANCHES)
+        .then(|| format!("git has the item {item} checked out there"))
 }
 
 /// Run `run_id`'s progress reports out of `project`'s namespace of the progress store

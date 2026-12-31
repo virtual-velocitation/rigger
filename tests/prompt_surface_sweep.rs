@@ -468,7 +468,6 @@ const ALLOW_LIST: &[Allowed] = &[
             "result: {refusal}; pass --supersede to replace it",
             "{STEP_BUSY_TOKEN} in this repo (lock {}). Refusing to run co",
             "rigger run: scratch sweep skipped (liveness unreadable): {e}",
-            "rigger run: orphan sweep: kept {path:?} - {why}",
             "rigger run: orphan sweep: kept branch {branch} - {why}",
             "git has the item {item} checked out there",
             "run {run} recorded the item {base} as its base, and a base n",
