@@ -9,10 +9,12 @@ use crate::common;
 use crate::console_page::{dash_over, drive_page, json_at};
 
 use common::cli::{init_event_log, rigger_command, rigger_file};
-use common::fixtures::{git_init_quiet, subdirectory_of, temp_git_project_with_commit};
+use common::fixtures::{
+    driver_entry, git_init_quiet, subdirectory_of, temp_git_project_with_commit,
+};
 use common::git::{nested_worktree, relocated_worktree};
 use common::served::{http_probe, page_blocks, served_console_body};
-use rigger::registry::{self, Instance, StoreIdentity, Writer};
+use rigger::registry::{self, Instance, StoreIdentity};
 use serde_json::{json, Value};
 use std::path::{Path, PathBuf};
 
@@ -31,19 +33,6 @@ fn project(base: &Path, at: &str) -> PathBuf {
 /// The path of the embedded log of the project at `root`.
 fn store_of(root: &Path) -> String {
     root.join(".rigger/events.db").to_str().unwrap().to_string()
-}
-
-/// The registry entry a driver of the project `name` at `root` writes, heard from at `heard_ms`.
-fn entry(name: &str, root: &Path, heard_ms: u64) -> Instance {
-    Instance {
-        project: name.to_string(),
-        root: root.to_str().unwrap().to_string(),
-        store: StoreIdentity::Local {
-            path: store_of(root),
-        },
-        heartbeat_ms: heard_ms,
-        writer: Writer::Driver,
-    }
 }
 
 /// WHAT THE LIST IS OF: the projects heard from within the window, each with its name, folder,
@@ -72,7 +61,11 @@ fn the_built_dash_lists_the_live_projects_and_marks_the_open_one() {
     let now = registry::now_ms();
     let past = now - registry::DEFAULT_IDLE_MS - 60_000;
     let write = |name: &str, root: &Path, heard_ms: u64| {
-        registry::write(&registry_dir, &entry(name, root, heard_ms)).unwrap();
+        registry::write(
+            &registry_dir,
+            &driver_entry(name, root.to_str().unwrap(), heard_ms),
+        )
+        .unwrap();
     };
     write("app", &namesake, now - 61_000);
     write("zeta", &zeta, now);
@@ -124,7 +117,7 @@ fn an_address_naming_a_listed_project_opens_the_console_of_the_dashs_own() {
     let base = tempfile::tempdir().unwrap();
     let state = tempfile::tempdir().unwrap();
     let [own, other] = ["own", "other"].map(|at| project(base.path(), at));
-    let listed = entry("other", &other, registry::now_ms());
+    let listed = driver_entry("other", other.to_str().unwrap(), registry::now_ms());
     registry::write(&registry::instances_dir(state.path()), &listed).unwrap();
 
     let (_dash, served) = dash_over(&own, state.path());
@@ -289,12 +282,12 @@ fn the_fleet_reads_the_built_dashs_own_answer_from_wherever_it_is_opened() {
         let state = tempfile::tempdir().unwrap();
         let registry_dir = registry::instances_dir(state.path());
         let heard_ms = registry::now_ms() - registry::DEFAULT_IDLE_MS + 60_000;
-        let local = entry("local", &root, heard_ms);
+        let local = driver_entry("local", root.to_str().unwrap(), heard_ms);
         let shared = Instance {
             store: StoreIdentity::Shared {
                 endpoint: "kurrentdb://127.0.0.1:9".to_string(),
             },
-            ..entry("shared", &root, heard_ms)
+            ..driver_entry("shared", root.to_str().unwrap(), heard_ms)
         };
         for instance in [&local, &shared] {
             registry::write(&registry_dir, instance).unwrap();

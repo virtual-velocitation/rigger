@@ -18,7 +18,7 @@ use rigger::run::{RunHeld, RunReleased, TYPE_RUN_HELD, TYPE_RUN_RELEASED};
 
 pub use super::fixtures::keyed;
 use super::fixtures::{dated_ago, run_held_event, OwnedChild, CLEAN_CRITIQUE, STAMPS};
-use super::served::{http_probe, served_ok_json, started_dash_saying, EPHEMERAL_DASH};
+use super::served::{http_answer, served_ok_json, started_dash_saying, EPHEMERAL_DASH};
 
 /// A throwaway project directory that is its own (commit-less) git repo, so the project
 /// identity the binary resolves for it is its basename, stable across every call a test makes.
@@ -1954,7 +1954,7 @@ pub fn dash_answers<const N: usize>(
     let said = tempfile::NamedTempFile::new().expect("create the dash's error output");
     let dash = rigger_command(dir, &EPHEMERAL_DASH, &[], state.path());
     let (mut dash, served) = started_dash_saying(dash, said.reopen().unwrap().into());
-    let answers = views.map(|view| served_ok_json(view, http_probe(&served, view)));
+    let answers = views.map(|view| served_ok_json(view, http_answer(&served, view)));
     let ended = dash.wait().expect("the dash ends once its stdin closes");
     let said = std::fs::read_to_string(said.path()).unwrap();
     (answers, said, ended.success())

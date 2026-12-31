@@ -7,19 +7,20 @@ use crate::common;
 use crate::console_page::dash_over;
 
 use common::cli::{
-    planted_graph, rigger_file, run_stream_identity, seed_run_events, temp_project, with_store_file,
+    planted_graph, run_stream_identity, seed_run_events, temp_project, with_store_file,
 };
-use common::fixtures::{edge, node_with_attrs, plain};
+use common::fixtures::{driver_entry, edge, node_with_attrs, plain};
 use common::served::{header_value, http_probe, split_response};
 use rigger::contextgraph::{Graph, TIER_EXTRACTED};
 use rigger::progress::AgentProgress;
-use rigger::registry::{self, Instance, StoreIdentity, Writer};
+use rigger::registry::{self, Instance, StoreIdentity};
+use rigger::worktree::SHA1_EMPTY_TREE;
 use serde_json::{json, Value};
-use std::path::Path;
 
 /// The run's records, the oldest first: a gate that fails and then passes, one unit integrated, one
-/// with an agent still at work, two decisions, one replacing the other, and a finding.
-const RECORDS: [(&str, &str); 11] = [
+/// that needs it, its first attempt failed, with an agent still at work, two decisions,
+/// one replacing the other, and a finding.
+const RECORDS: [(&str, &str); 12] = [
     (
         "RunStarted",
         r#"{"run":"r1","spec":"specs/x.md","base":"origin/main"}"#,
@@ -30,15 +31,22 @@ const RECORDS: [(&str, &str); 11] = [
     ),
     ("GateVerdict", r#"{"gate":"test","pass":false}"#),
     ("GateVerdict", r#"{"gate":"test","pass":true}"#),
-    ("UnitStatus", r#"{"id":"u1","status":"reviewed"}"#),
+    (
+        "UnitStatus",
+        r#"{"id":"u1","status":"reviewed","evidence":{"test":"the door opened"}}"#,
+    ),
     ("UnitIntegrated", r#"{"id":"u1","commit":"abc123"}"#),
     (
         "UnitStarted",
-        r#"{"id":"u2","spec_criterion":"the door shuts","depends_on":["u1"]}"#,
+        r#"{"id":"u2","spec_criterion":"the door shuts","needs":["u1"],"branch":"rigger/u/u2"}"#,
+    ),
+    (
+        "UnitFailed",
+        r#"{"id":"u2","attempts":1,"attempt":0,"cause":"gate","max_retries":3}"#,
     ),
     (
         "SpawnRequested",
-        r#"{"id":"u2/implementer#0","unit":"u2","stage":"implement","prompt":"do it"}"#,
+        r#"{"id":"u2/implementer#1","unit":"u2","stage":"implement","prompt":"do it"}"#,
     ),
     (
         "DecisionMade",
@@ -83,18 +91,6 @@ fn record_graph() -> Graph {
                 TIER_EXTRACTED,
             ),
         ],
-    }
-}
-
-/// The entry a driver of `project` at `root`, heard from at `heard_ms`, registers.
-fn entry(project: &str, root: &Path, heard_ms: u64) -> Instance {
-    let path = rigger_file(root, "events.db").to_str().unwrap().to_string();
-    Instance {
-        project: project.to_string(),
-        root: root.to_str().unwrap().to_string(),
-        store: StoreIdentity::Local { path },
-        heartbeat_ms: heard_ms,
-        writer: Writer::Driver,
     }
 }
 
@@ -191,35 +187,43 @@ fn state_of_the_record() -> Value {
             ),
         ]),
     );
-    let mut agent = spine("agent", "attempt#0", "running", [false, true], json!([]));
+    let mut agent = spine("agent", "attempt#1", "running", [false, true], json!([]));
     agent["doing"] = json!("reading the door");
     let role = spine("role", "implementer", "running", LIVE, json!([agent]));
     let stage = spine("stage", "Implement", "running", LIVE, json!([role]));
-    let u2 = spine("unit", "u2", "building", LIVE, json!([stage]));
-    let unit = |id: &str, criterion: &str, status: &str, commit: &str| {
-        json!({
-            "id": id,
-            "spec_criterion": criterion,
-            "status": status,
-            "depends_on": [],
-            "attempts": 0,
-            "commit": commit,
-            "branch": "",
-            "evidence": {},
-            "spec_defect_reason": "",
-            "waiting": "",
-        })
-    };
+    let u2 = spine("unit", "u2", "reject-recurrence", LIVE, json!([stage]));
     json!({
         "generated_at": 0,
-        "position": 11,
+        "position": 12,
         "run": {
             "spec_defect": false,
             "deferred_gate_failed": false,
             "manual_review": [],
             "units": [
-                unit("u1", "the door opens", "integrated", "abc123"),
-                unit("u2", "the door shuts", "grounding", ""),
+                {
+                    "id": "u1",
+                    "spec_criterion": "the door opens",
+                    "status": "integrated",
+                    "depends_on": [],
+                    "attempts": 0,
+                    "commit": "abc123",
+                    "branch": "",
+                    "evidence": {"test": "the door opened"},
+                    "spec_defect_reason": "",
+                    "waiting": "",
+                },
+                {
+                    "id": "u2",
+                    "spec_criterion": "the door shuts",
+                    "status": "failed",
+                    "depends_on": ["u1"],
+                    "attempts": 1,
+                    "commit": "",
+                    "branch": "rigger/u/u2",
+                    "evidence": {},
+                    "spec_defect_reason": "",
+                    "waiting": "",
+                },
             ],
         },
         "metrics": {
@@ -229,27 +233,27 @@ fn state_of_the_record() -> Value {
             "units_escalated": 0,
             "escalation_rate": 0.0,
             "review_approve": 1,
-            "review_reject": 0,
+            "review_reject": 1,
             "grep_fallbacks": 1,
             "gates": [{"gate": "test", "pass": 1, "fail": 1, "total": 2}],
         },
         "blockers": [{
             "subject": "u2",
-            "kind": "building",
-            "detail": "building (attempt 1)",
-            "line": "u2: building (attempt 1)",
+            "kind": "reject-recurrence",
+            "detail": "reject-recurrence #1/3 (gate)",
+            "line": "u2: reject-recurrence #1/3 (gate)",
         }],
         "step": {
             "done": false,
-            "wave": [{"id": "u2/implementer#0", "unit": "u2", "stage": "implement"}],
+            "wave": [{"id": "u2/implementer#1", "unit": "u2", "stage": "implement"}],
         },
         "activity": [{
-            "id": "u2/implementer#0",
+            "id": "u2/implementer#1",
             "unit": "u2",
             "stage": "implement",
             "latest_activity": "reading the door",
             "activity_age_s": 0,
-            "last_milestone": "UnitStarted",
+            "last_milestone": "UnitFailed",
             "milestone_age_s": 0,
         }],
         "graph": {
@@ -260,8 +264,7 @@ fn state_of_the_record() -> Value {
             "findings": [
                 {"id": "f1", "summary": "the door sticks", "by": "adversary", "unit": "u2"},
             ],
-            // The empty tree: the project has no commit.
-            "label": {"read": "describes 4b825dc642cb6eb9a060e54bf8d69288fbee4904"},
+            "label": {"read": format!("describes {SHA1_EMPTY_TREE}")},
         },
         "tree": [
             spine("spec", "spec 1", "integrated", FOLDED, json!([u1])),
@@ -315,7 +318,7 @@ fn each_api_answer_of_a_fixed_record_is_what_it_was() {
     with_store_file(&root, "progress.db", |store| {
         for activity in ["grep-fallback: who opens it", "reading the door"] {
             let report = AgentProgress {
-                id: "u2/implementer#0".to_string(),
+                id: "u2/implementer#1".to_string(),
                 activity: activity.to_string(),
                 revision: None,
             };
@@ -325,8 +328,8 @@ fn each_api_answer_of_a_fixed_record_is_what_it_was() {
     drop(planted_graph(&root, &record_graph()));
     let registry_dir = registry::instances_dir(state.path());
     let project = run_stream_identity(&root);
-    let open = entry(&project, &root, registry::now_ms());
-    let other = entry("zz", Path::new("/nowhere/zz"), registry::now_ms());
+    let open = driver_entry(&project, root.to_str().unwrap(), registry::now_ms());
+    let other = driver_entry("zz", "/nowhere/zz", registry::now_ms());
     for instance in [&open, &other] {
         registry::write(&registry_dir, instance).unwrap();
     }
@@ -336,13 +339,13 @@ fn each_api_answer_of_a_fixed_record_is_what_it_was() {
         ("/api/state", state_of_the_record()),
         (
             "/api/events",
-            json!({"events": feed(&[1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11])}),
+            json!({"events": feed(&[1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12])}),
         ),
-        ("/api/events?since=9", json!({"events": feed(&[10, 11])})),
-        ("/api/events?since=11", json!({"events": []})),
+        ("/api/events?since=10", json!({"events": feed(&[11, 12])})),
+        ("/api/events?since=12", json!({"events": []})),
         (
             "/api/events?since=x",
-            json!({"events": feed(&[1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11])}),
+            json!({"events": feed(&[1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12])}),
         ),
         (
             "/api/graph",

@@ -626,7 +626,7 @@ pub fn served_ok_json(view: &str, response: Option<String>) -> serde_json::Value
         response.starts_with("HTTP/1.1 200"),
         "{view} is served 200: {response}"
     );
-    let body = &response[response.find("\r\n\r\n").map_or(0, |i| i + 4)..];
+    let body = body_of(&response);
     serde_json::from_str(body).unwrap_or_else(|e| panic!("{view} answers JSON ({e}): {body}"))
 }
 
@@ -656,10 +656,24 @@ pub fn http_attempt(hostport: &str, path: &str) -> Option<String> {
 
 /// [`http_attempt`] with the request's `method` given.
 pub fn http_send(hostport: &str, method: &str, path: &str) -> Option<String> {
+    http_send_within(
+        hostport,
+        method,
+        path,
+        Duration::from_secs(ATTEMPT_READ_SECS),
+    )
+}
+
+/// One GET of `path` from a dash that has said where it serves ([`started_dash`]), so nothing but
+/// its read is waited for: as long as its start is, since a loaded machine slows both.
+pub fn http_answer(hostport: &str, path: &str) -> Option<String> {
+    http_send_within(hostport, "GET", path, DASH_READY)
+}
+
+/// [`http_send`], each read of the answer waiting at most `wait`.
+fn http_send_within(hostport: &str, method: &str, path: &str, wait: Duration) -> Option<String> {
     let mut stream = TcpStream::connect(hostport).ok()?;
-    stream
-        .set_read_timeout(Some(Duration::from_secs(ATTEMPT_READ_SECS)))
-        .ok()?;
+    stream.set_read_timeout(Some(wait)).ok()?;
     write!(
         stream,
         "{method} {path} HTTP/1.1\r\nHost: {hostport}\r\nConnection: close\r\n\r\n"
@@ -700,7 +714,8 @@ pub fn http_probe(hostport: &str, path: &str) -> Option<String> {
 /// bound and ends once its stdin closes.
 pub const EPHEMERAL_DASH: [&str; 4] = ["dash", "--port-from", "0", "--exit-on-stdin-close"];
 
-/// How long a started dash has to report the address it serves at.
+/// How long a started dash has to report the address it serves at, and then to answer one request of
+/// [`http_answer`].
 const DASH_READY: Duration = Duration::from_secs(30);
 
 /// Start `dash`, a `rigger dash` with [`EPHEMERAL_DASH`]'s arguments, and answer the guard that
