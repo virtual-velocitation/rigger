@@ -1,30 +1,6 @@
-use std::path::Component;
-
-use rigger_domain::spec::code_spans;
+use rigger_domain::spec::{code_spans, named_file};
 
 use super::*;
-use crate::grounder::symbols::grounder::is_path;
-
-/// The file a code `span` names as a path from the project's root, held by a tree or not, or
-/// `None` when it names none: a span that does not read as a path ([`is_path`]), one of several
-/// words, a glob or a placeholder, a path ending in `/`, an absolute one and one holding `..`. A
-/// citation's anchor, whatever follows the first `:`, is dropped, and so is a leading `./`.
-fn named_file(span: &str) -> Option<String> {
-    let path = span.split(':').next().unwrap_or_default();
-    let is_pattern = |c: char| c.is_whitespace() || "*?<>{}".contains(c);
-    if !is_path(path) || path.ends_with('/') || path.contains(is_pattern) {
-        return None;
-    }
-    let parts: Option<Vec<&str>> = Path::new(path)
-        .components()
-        .filter(|part| *part != Component::CurDir)
-        .map(|part| match part {
-            Component::Normal(name) => name.to_str(),
-            _ => None,
-        })
-        .collect();
-    parts.map(|p| p.join("/")).filter(|p| !p.is_empty())
-}
 
 impl RunCtx<'_> {
     /// Build the SYSTEM prompt the conductor threads into every spawn: the agent's
@@ -294,7 +270,10 @@ impl RunCtx<'_> {
     /// `precise` is a k-FILE structural rank, so beyond the cap the recorded files would otherwise
     /// name files the prompt was never seeded on. The same `seed` seeds the spawn and is recorded
     /// here (derive-both-from-one-pass), so the audit provenance always matches what the agent saw.
-    /// The `safe` view still comes from the two-view `radius`, and
+    /// The files the planner named for the unit ([`named_files`](Self::named_files)) are recorded
+    /// apart, as `named`: they may stand in no tree yet, and no prompt was seeded on them, but they are
+    /// files the unit names ([`metrics::named_files`]), by which two clones are told that their
+    /// pieces meet. The `safe` view still comes from the two-view `radius`, and
     /// `metrics::project` reads only those - so recording the seed as `precise` does not perturb the
     /// retention metric.
     pub(super) fn record_blast_radius(
@@ -320,6 +299,7 @@ impl RunCtx<'_> {
                 "id": st.name,
                 "unit": st.name,
                 "precise": seed,
+                "named": self.named_files(st),
                 "safe": radius.safe,
                 "index_stamp": stamp,
                 "partitioned": self.partitions_by_blast(st),

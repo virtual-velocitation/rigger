@@ -6135,9 +6135,8 @@ impl RunCtx<'_> {
                         // Route the review tier over the UNCAPPED safe-superset view (spec 16 unit 3),
                         // not the capped precise seed: high-risk membership tested over the full
                         // structural width forces the full panel for a beyond-cap high-risk file, and a
-                        // wide structural change earns the full panel by size. With `grep` or
-                        // `nop`, `radius.safe == radius.precise`, so routing is byte-for-byte
-                        // unchanged.
+                        // wide structural change earns the full panel by size. It holds each file
+                        // the planner named for the unit too, under any grounder.
                         //
                         // Nor is the review of a piece a question holds started (spec 202): one
                         // under way finishes to its final verdict, an outage's rerun included, and
@@ -6742,7 +6741,7 @@ impl RunCtx<'_> {
             // remediation, so the review tier routes by RISK per lane rather than force-routing
             // every lane>0 to the FULL panel (sdet-u13rt-flapped-conflates-lane-in-speculation).
             // Route the tier over the UNCAPPED safe-superset view (spec 16 unit 3), as the
-            // single-lane path does; `radius.safe == radius.precise` with `grep` or `nop`.
+            // single-lane path does.
             //
             // A throwaway `AtomicBool` for the any-parked out-param (spec 64 c1 round 4,
             // see `review_unit`'s doc comment): this phase-B loop already never tears a
@@ -10173,8 +10172,10 @@ fn render_capped_section<'a>(
     // the ids actually rendered so dependency-restore can seed from them and the elision note can
     // exclude anything restored.
     let mut rendered_ids: BTreeSet<&'a str> = BTreeSet::new();
+    // An entry too long for the whole section leaves out itself alone, not what ranks behind it.
+    let entries = candidates.iter().map(|&n| (n, line(n)));
     let slice = within_budget(
-        candidates.iter().map(|&n| (n, line(n))),
+        entries.filter(|(_, entry)| entry.len() <= budget_bytes),
         verbatim_n,
         budget_bytes,
         |(_, entry)| entry.len(),

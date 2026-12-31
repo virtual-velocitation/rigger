@@ -75,7 +75,7 @@ impl RunCtx<'_> {
     /// runs in `dir`, the review tree of the gate `gate_name`, or in the run's checkout when that is
     /// empty ([`Self::re_plan_dir`]). Its revised `UnitProposed` emits land in the
     /// log; the caller re-harvests them into the DAG. None of the files it changes in the review
-    /// tree lands: after each of its sessions, however that ended, those are named
+    /// tree lands: after each of its sessions whose end this driver saw, those are named
     /// ([`Self::name_leavings`]).
     pub(super) fn re_plan(
         &self,
@@ -184,7 +184,8 @@ impl RunCtx<'_> {
     /// re-planner's file changes do not land ([`REPLAN_LEAVINGS`]). `named` holds the files an
     /// earlier session of the same re-plan was named for, which stand in the tree still and are not
     /// named again. Nothing is recorded where the session changed no other file, nor where it had no
-    /// review tree. A list git cannot give is said in its place and stops nothing; only a lesson that
+    /// review tree, nor where the driver died before it saw the session end, a hold waited out inside
+    /// the spawn included. A list git cannot give is said in its place and stops nothing; only a lesson that
     /// could not be recorded is an error.
     fn name_leavings(
         &self,

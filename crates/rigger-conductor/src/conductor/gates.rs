@@ -509,8 +509,8 @@ impl RunCtx<'_> {
                 .unwrap_or_default();
             let kind = gate::parse::<gate::Kind>(&gc.kind);
             // Deferred gates are NOT run inline in the per-unit lifecycle (§4.3): they
-            // are held until the run's phase boundary and run ONCE there (see
-            // `run_deferred_gates`), so a unit integrates on its inline Core/Elevated
+            // are held until the run's phase boundary and run there, on the tree every piece
+            // settled on (see `run_deferred_gates`), so a unit integrates on its inline Core/Elevated
             // gates without paying the expensive deferred check per unit.
             if !kind.runs_inline() {
                 continue;
@@ -773,7 +773,8 @@ impl RunCtx<'_> {
     /// ([`is_settled`](crate::run::accounts::is_settled)) and none parked or paused in this
     /// drive (spec 312). While one is not - escalated, handed back for a question, parked, paused
     /// or still to go on - no deferred gate runs and no verdict of one is recorded, since it would be
-    /// of a partial tree (finding adv-deferred-replay-locks-partial-tree). The step that settles the
+    /// of a partial tree (finding adv-deferred-replay-locks-partial-tree). A piece that ended unmerged
+    /// is settled though an open question claimed since holds it: nothing of it lands. The step that settles the
     /// last piece runs each gate. A pass recorded since the last landing is replayed regardless of
     /// `settled`, so re-stepping a completed run stays idempotent.
     ///

@@ -12,7 +12,7 @@ use serde_json::Value;
 use crate::contextgraph::TYPE_GATE_VERDICT;
 use crate::eventstore::{Event, META_REPLAY_KEY};
 use crate::ledger::{
-    deferred_gate_of, scope_of_gate_record, RunState, Status, STATUS_ANSWERED,
+    is_verdict_at_the_end, scope_of_gate_record, RunState, Status, STATUS_ANSWERED,
     STATUS_DOOR_CHECKS_START, TYPE_DAG_RECORDED, TYPE_DEFERRED_GATE_FAILED, TYPE_MANUAL_REVIEW,
     TYPE_UNIT_ESCALATED, TYPE_UNIT_FAILED, TYPE_UNIT_INTEGRATED, TYPE_UNIT_RESUMED,
     TYPE_UNIT_STARTED, TYPE_UNIT_STATUS,
@@ -284,7 +284,7 @@ impl Teller<'_> {
             return None;
         }
         let key = e.meta.get(META_REPLAY_KEY).map_or("", String::as_str);
-        if deferred_gate_of(key) == Some(&*verdict.gate) {
+        if is_verdict_at_the_end(key, &verdict.gate) {
             self.failed_at_end.insert(verdict.gate.clone());
             return Some(failed_at_end(verdict.gate));
         }

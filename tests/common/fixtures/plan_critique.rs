@@ -57,8 +57,7 @@ pub fn plan_protocol_text(implementer: &str, agents: &[&str], criteria: &str) ->
          unit per acceptance criterion below - the spec is decomposed by construction. Your \
          job is to REFINE that baseline, not to re-decompose it. Each part of a split \
          echoes the split criterion's id and ends its `criterion` text with an OWNS sentence \
-         naming its part (the conductor keeps that sentence after the criterion's exact text as \
-         that unit's contract).\n\
+         naming its part.\n\
          Each criterion below is shown with a STABLE id in [brackets]. When your unit serves \
          a criterion, your unit SUPERSEDES (replaces) that criterion's baseline - it does NOT \
          run alongside it - so identify the criterion you serve by ECHOING its id: copy the \

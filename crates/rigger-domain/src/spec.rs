@@ -87,10 +87,9 @@ pub fn path_tokens(text: &str) -> (Vec<String>, Vec<String>) {
             if is_tail {
                 continue;
             }
-            // A citation's anchor is whatever follows the first `:`, looser than the graph's
-            // line-span and node-id cuts, so a malformed anchor still leaves its file. A trailing sentence period and Markdown's `_` emphasis are dropped;
+            // A trailing sentence period and Markdown's `_` emphasis are dropped;
             // a leading `_` goes only with a trailing one, so `_periphery.rs` keeps its own.
-            let cited = run.split(':').next().unwrap_or_default();
+            let cited = without_anchor(run);
             let mut tok = cited.trim_end_matches(['.', '_']);
             if cited.trim_end_matches('.').ends_with('_') {
                 tok = tok.trim_start_matches('_');
@@ -111,6 +110,54 @@ pub fn path_tokens(text: &str) -> (Vec<String>, Vec<String>) {
         }
     }
     (paths, present_only)
+}
+
+/// `cited` without its citation's anchor: whatever follows the first `:` or `#`, looser than the
+/// graph's line-span and node-id cuts, so a malformed anchor still leaves its file.
+fn without_anchor(cited: &str) -> &str {
+    cited.split([':', '#']).next().unwrap_or_default()
+}
+
+/// Whether `path` goes down from the project's root by names alone: no empty segment, so it is not
+/// rooted and ends in no `/`, and no `.` or `..`.
+fn goes_down_by_names(path: &str) -> bool {
+    path.split('/').all(|seg| !matches!(seg, "" | "." | ".."))
+}
+
+/// The file extensions that make a dotted term a PATH (`ingest.rs`) rather than a member access
+/// (`store.open`).
+const FILE_EXTENSIONS: &[&str] = &[
+    "rs", "md", "toml", "yml", "yaml", "json", "sh", "py", "ts", "js", "txt", "lock", "html",
+    "css", "db",
+];
+
+/// A term reads as a file path when it has a `/`, starts with `.` (`.gitignore`) or ends in a
+/// known file extension. A term of a criterion grounds only when the tree holds that file; the
+/// files a planner names for a unit are read by the same shape, held or not ([`named_file`]).
+pub fn is_path(term: &str) -> bool {
+    term.contains('/')
+        || term.starts_with('.')
+        || term
+            .rsplit_once('.')
+            .is_some_and(|(stem, ext)| !stem.is_empty() && FILE_EXTENSIONS.contains(&ext))
+}
+
+/// The file a code `span` names as a path from the project's root, held by a tree or not, or
+/// `None` when it names none: a span that does not read as a path ([`is_path`]), one of several
+/// words, a call, a glob or a placeholder, a path ending in `/`, an absolute one, one holding `..`,
+/// one whose last name has no letter or digit (`...`) and a bare extension (`.rs`). A citation's
+/// anchor is dropped ([`without_anchor`]), and so is a leading `./`. Looser than [`path_tokens`],
+/// which refuses `.gitignore` and a name with no extension: a planner names those as files.
+pub fn named_file(span: &str) -> Option<String> {
+    let path = without_anchor(span).trim_start_matches("./");
+    let is_no_name = |c: char| c.is_whitespace() || "*?<>{}(".contains(c);
+    let is_extension = |dotted: &str| FILE_EXTENSIONS.contains(&dotted);
+    let is_file = is_path(path)
+        && goes_down_by_names(path)
+        && !path.contains(is_no_name)
+        && (path.rsplit('/').next()).is_some_and(|name| name.contains(char::is_alphanumeric))
+        && !path.strip_prefix('.').is_some_and(is_extension);
+    is_file.then(|| path.to_string())
 }
 
 /// Whether `c` stays inside the run of text [`path_tokens`] reads as one name: a letter or digit,
@@ -136,9 +183,8 @@ fn opens_a_template(run: &str, piece: &str) -> bool {
 /// [`path_tokens`]' paths free of false positives.
 fn looks_like_repo_path(tok: &str) -> bool {
     tok.contains('/')
-        && tok
-            .split('/')
-            .all(|seg| !matches!(seg, "" | "." | "..") && path_safe(seg))
+        && goes_down_by_names(tok)
+        && tok.split('/').all(path_safe)
         && tok.rsplit('/').next().is_some_and(looks_like_file_name)
 }
 

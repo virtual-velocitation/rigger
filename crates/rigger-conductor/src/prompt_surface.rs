@@ -28,8 +28,7 @@ pub const PLAN_ROLE: &str = "You are the planner. The conductor has ALREADY crea
 /// CONTRACT: how a split part and a refinement name the criterion they serve, the id the
 /// conductor pairs a unit with its baseline by.
 pub const PLAN_SPLIT_ID_ECHO: &str = "Each part of a split echoes the split criterion's id and \
-     ends its `criterion` text with an OWNS sentence naming its part (the conductor keeps that \
-     sentence after the criterion's exact text as that unit's contract).\nEach criterion below \
+     ends its `criterion` text with an OWNS sentence naming its part.\nEach criterion below \
      is shown with a STABLE id in [brackets]. When your unit serves a criterion, your unit \
      SUPERSEDES (replaces) that criterion's baseline - it does NOT run alongside it - so identify \
      the criterion you serve by ECHOING its id: copy the id shown in brackets next to that \

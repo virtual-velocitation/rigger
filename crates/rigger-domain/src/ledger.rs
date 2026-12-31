@@ -299,7 +299,7 @@ pub struct RunState {
     /// The units each unit needs landed before it starts, for each that needs any: the `needs` of
     /// the same record.
     pub needs: BTreeMap<String, Vec<String>>,
-    /// The gates that run once, at the run's end: the `deferred` of the same record.
+    /// The gates that run at the run's end, each until it passes after the last landing: the `deferred` of the same record.
     deferred: BTreeSet<String>,
     /// How each gate last ended at the run's end, a pass or not, by its verdict ([`deferred_gate_of`])
     /// or the record of its failure, but for the outcomes a landing since left answering for nothing.
@@ -1004,6 +1004,12 @@ pub fn deferred_gate_of(key: &str) -> Option<&str> {
     }
 }
 
+/// Whether `key` is that of a verdict of `gate`, the gate the verdict's body names, at the run's end: a
+/// verdict of a unit named `deferred` is none ([`deferred_gate_of`]).
+pub(crate) fn is_verdict_at_the_end(key: &str, gate: &str) -> bool {
+    deferred_gate_of(key) == Some(gate)
+}
+
 /// The unit, or `deferred` for the run's end, whose gate record `key` is the replay key of, whichever
 /// kind of record it is: every one is keyed `{unit}/{infix}:...`, the infix naming the gate or gates
 /// it records. `None` for a key of another shape.
@@ -1016,7 +1022,7 @@ pub fn scope_of_gate_record(key: &str) -> Option<&str> {
 }
 
 /// The outcome a deferred gate's verdict carries, and the gate, by which a verdict of a unit named
-/// `deferred` is told from it ([`deferred_gate_of`]).
+/// `deferred` is told from it ([`is_verdict_at_the_end`]).
 #[derive(Deserialize)]
 struct DeferredVerdict {
     gate: String,
@@ -1177,12 +1183,11 @@ impl RunState {
             }
             crate::contextgraph::TYPE_GATE_VERDICT => {
                 let key = e.meta.get(crate::eventstore::META_REPLAY_KEY);
-                if let Some(gate) = key.and_then(|key| deferred_gate_of(key)) {
-                    // A verdict of another shape says no outcome, and never fails the whole read.
-                    let verdict = e.decode::<DeferredVerdict>();
-                    if let Some(verdict) = verdict.filter(|verdict| verdict.gate == gate) {
-                        self.at_the_end.insert(verdict.gate, verdict.pass);
-                    }
+                let key = key.map_or("", String::as_str);
+                // A verdict of another shape says no outcome, and never fails the whole read.
+                let verdict = e.decode::<DeferredVerdict>();
+                if let Some(verdict) = verdict.filter(|v| is_verdict_at_the_end(key, &v.gate)) {
+                    self.at_the_end.insert(verdict.gate, verdict.pass);
                 }
             }
             _ => {}
@@ -1227,7 +1232,8 @@ impl RunState {
     }
 
     /// Whether a gate at the run's end failed on the tree as it stands: its last outcome is a
-    /// failure, and no piece has landed since.
+    /// failure, and no piece has landed since. The failure of a gate no plan names stands across a
+    /// landing, as nothing says it is to run again.
     pub fn deferred_gate_failed(&self) -> bool {
         self.at_the_end.values().any(|passed| !passed)
     }

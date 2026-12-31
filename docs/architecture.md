@@ -1024,8 +1024,8 @@ appends a `DecisionMade` in the group `messages`, naming every clone that had re
 sent with labels (`labels::Label`, `--about`) also names the clones that listened to one of them as
 it landed, and is given to those alone. What a clone listens to is read at the send
 (`run::read::listening_by`): the name its orchestrator last recorded under, its live run, that
-run's spec and the files the criteria of its started, unlanded pieces name, as `BlastRadiusComputed`
-records them under the `symbols` grounder, and each label it chose
+run's spec and the files its started, unlanded pieces name, in their criteria or by the planner that
+proposed them, as `BlastRadiusComputed` records them under the `symbols` grounder, and each label it chose
 with `rigger listen`. A choice and its end are each a `DecisionMade` in the group `listening`
 (`listening::choice`), folded by `listening::chosen`, which `rigger peers` and `rigger prime` leave
 out. `labels::Listens` keeps what a clone chose apart from what its work gives it. `Label::meets` is
@@ -1065,7 +1065,7 @@ sender's name and its clone's path on the one line too, so neither can lay out a
 
 rigger itself sends one kind of message, a record marked its own: that a started piece of one live run
 and one of another clone's name the same files, landed or not. `run::live::meetings` is the fold that
-finds each such pair, over the files the criteria of the pieces name and never the wider set
+finds each such pair, over the files the pieces name (`metrics::named_files`) and never the wider set
 `BlastRadiusComputed` also holds, and `message_store::tell_of_meetings` sends the message, labelled
 with both runs and each shared file and given to the clone whose driver sent it too. A driver looks
 when it takes the run up and after each start and each radius of a piece it records. The message names

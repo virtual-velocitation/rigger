@@ -5032,7 +5032,7 @@ fn top_pathspec(path: &str) -> String {
 /// [`STATUS_Z`] in `dir` with the `options` after it, which git reads over its own
 /// (`--untracked-files=all` lists each untracked file), limited to the `pathspecs` (git's pathspec
 /// magic, relative to `dir`; none reads the whole tree): the one status read [`path_is_dirty`],
-/// [`tracked_changes`], [`uncommitted_paths`], [`uncommitted_files`], [`changed_since`],
+/// [`tracked_changes`], [`uncommitted_paths`], [`uncommitted_files`], [`with_uncommitted`],
 /// [`commit_refusal`], [`own_commits_refusals`] and [`paths_in_the_way`] share. The records are git's standard output
 /// alone, kept as lossy text and as the bytes git gave, and its standard error is kept beside them
 /// as the warning, never read as a record: git warns there when it cannot open a directory in the
@@ -5061,31 +5061,28 @@ fn status_read(dir: &str, options: &[&str], pathspecs: &[&str]) -> Result<Status
 /// Every path `dir`'s tree changed since `commit`: the paths its `HEAD` differs from that commit
 /// at, then the [`uncommitted_paths`], sorted, each once.
 pub fn paths_changed_since(dir: &str, commit: &str) -> Result<Vec<String>, Error> {
-    changed_since(dir, commit, &[], &[])
+    let committed = git(dir, &["diff", "--name-only", "-z", commit, "HEAD"])?;
+    with_uncommitted(dir, nul_paths(&committed), &[])
 }
 
 /// [`paths_changed_since`], each file by itself: every file of an untracked directory rather than
 /// the directory, and a rename under both its names. A file git ignores is not named.
 pub fn files_changed_since(dir: &str, commit: &str) -> Result<Vec<String>, Error> {
+    let committed = changed_between(dir, commit, "HEAD")?;
     let uncommitted = ["--no-renames", "--untracked-files=all"];
-    changed_since(dir, commit, &["--no-renames"], &uncommitted)
+    with_uncommitted(dir, committed, &uncommitted)
 }
 
-/// The paths `dir`'s tree changed since `commit`, committed or not, sorted, each once: those
-/// `git diff` with the options `committed` names between `commit` and `HEAD`, and those a
-/// [`status_read`] with the options `uncommitted` names.
-fn changed_since(
+/// The paths `committed` and those a [`status_read`] of `dir`'s tree with `options` names, sorted,
+/// each once.
+fn with_uncommitted(
     dir: &str,
-    commit: &str,
-    committed: &[&str],
-    uncommitted: &[&str],
+    committed: impl IntoIterator<Item = String>,
+    options: &[&str],
 ) -> Result<Vec<String>, Error> {
-    let diff = [&["diff", "--name-only", "-z"], committed, &[commit, "HEAD"]].concat();
-    let mut paths = nul_paths(&git(dir, &diff)?);
-    paths.extend(parse_status_z(&status_read(dir, uncommitted, &[])?.records));
-    paths.sort();
-    paths.dedup();
-    Ok(paths)
+    let mut paths: std::collections::BTreeSet<String> = committed.into_iter().collect();
+    paths.extend(parse_status_z(&status_read(dir, options, &[])?.records));
+    Ok(paths.into_iter().collect())
 }
 
 /// Whether commit `ancestor` is in `descendant`'s history (either names any rev) in the

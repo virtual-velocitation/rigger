@@ -55904,7 +55904,7 @@ fn a_re_planners_tree_git_cannot_compare_is_said_and_holds_no_gate() {
     let rs = critique_step_under(&critique_cfg(), &st, &driver, repo).unwrap();
 
     let lessons = lessons_of(&run_log(&st));
-    let unread = leavings_lesson(&replan, "files git could not list (git diff ");
+    let unread = leavings_lesson(&replan, "files git could not list (git diff-tree ");
     assert_eq!(lessons.len(), 1, "one lesson: {lessons:?}");
     assert!(
         lessons[0].starts_with(&unread) && lessons[0].ends_with(')'),

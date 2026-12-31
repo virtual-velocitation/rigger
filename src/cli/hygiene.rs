@@ -890,12 +890,6 @@ impl LiveWriterFacts {
         )
     }
 
-    /// Every [`reasons`](Self::reasons) entry in one clause, joined by `; `: what the line of a
-    /// reap held back by a driver names.
-    fn joined_reasons(&self) -> String {
-        self.reasons().join("; ")
-    }
-
     /// Nothing is driving the run: none of the facts that show a driver at work holds - the one
     /// definition [`refuse_if_live`] passes on and `reset --runs` closes
     /// ([`close_landed_units`]) and reaps ([`reap_project_items`]) by. A non-terminal
@@ -1049,7 +1043,8 @@ fn driving_clones(
 /// process, and naming each other with what this repository's git reports there, leaving it for
 /// the operator (spec 169) ([`reap_project_items`]). Before the items, and with no driver of this
 /// clone alive either, every leftover review tree under the scratch root goes with its branch, one
-/// git marks locked or a process holds staying, named (spec 312) ([`reap_review_trees`]).
+/// git marks locked or a process holds staying, named (spec 312) ([`reap_review_trees`]). In a gate,
+/// whose store is not the project's, none is removed.
 ///
 /// Before anything else it prints and removes what a session's keeper left running
 /// (`.rigger/keeper.out`, [`relaunch::left_running_lines`]), whether or not a driver holds the
@@ -1116,8 +1111,14 @@ fn reset_runs(loc: &StoreLocation, selection: &StoreSelection, env: &ResetEnv) -
             );
         }
         close_landed_units(loc, store, &graph, &events, &probe.facts)?;
-        reap_review_trees(loc, env, &probe.facts)?;
-        reap_project_items(loc, store, selection, env, &probe.facts)?;
+        match ReapDesk::of(loc, env) {
+            Ok(Some(desk)) => {
+                reap_review_trees(&desk, &probe.facts);
+                reap_project_items(loc, store, selection, &desk, &probe.facts)?;
+            }
+            Ok(None) => {}
+            Err(why) => println!("reset --runs: {why}"),
+        }
         let others = driving_clones(loc, selection, env, DriversOf::OtherClones);
         let moved = match episode_move_refusal(selection, &probe.facts, &others) {
             Some(refusal) => vec![refusal],
@@ -1182,8 +1183,8 @@ fn episode_move_refusal(
     }));
     (!reasons.is_empty()).then(|| {
         format!(
-            "reset --runs: moved no episode row, since a run is live: {}",
-            reasons.join("; ")
+            "reset --runs: moved no episode row, since {}",
+            run_is_live(&reasons)
         )
     })
 }
@@ -1331,38 +1332,72 @@ fn landed_units(
         .collect()
 }
 
-/// `reset --runs`' removal of the review trees a stopped gate left (spec 312), with their branches
-/// ([`rigger::worktree::remove_review_trees`]), printing each line as `reset --runs: <line>`. Its
-/// repository and scratch root are [`reap_project_items`]', which says why git could not read the
-/// repository; no item is judged here, so the store need not lie at the repository's top. A tree a
-/// process holds stays, naming it. While `facts` show this clone's run live it removes none, since a
-/// review may be running in one, and says so in one line where a review branch exists.
-fn reap_review_trees(loc: &StoreLocation, env: &ResetEnv, facts: &LiveWriterFacts) -> Res {
-    let say = |line: &str| println!("reset --runs: {line}");
-    let site = Site::of(Path::new(&loc.repo_root()));
-    let Ok(Some(main)) = site.main_root() else {
-        return Ok(());
-    };
-    let desk = main.to_string_lossy();
-    if !facts.driver_dead() {
-        if rigger::worktree::review_branches(&desk).is_ok_and(|branches| !branches.is_empty()) {
-            say(&format!(
-                "removed no review tree, since a run is live: {}",
-                facts.joined_reasons()
-            ));
-        }
-        return Ok(());
+/// Where `reset --runs` reaps: the repository its store's owning root lies in, resolved once for
+/// the review trees ([`reap_review_trees`]) and the items ([`reap_project_items`]).
+struct ReapDesk {
+    /// The main checkout.
+    main: PathBuf,
+    /// The git top-level of the worktree the owning root lies in.
+    toplevel: String,
+    /// The scratch root this process resolves for it ([`marker_root`]).
+    scratch: String,
+}
+
+impl ReapDesk {
+    /// The desk of the store `loc`, `None` where it lies in no repository, so no item and no review
+    /// tree can exist; an error in git's words where git refuses to read one.
+    fn of(loc: &StoreLocation, env: &ResetEnv) -> Result<Option<Self>, String> {
+        let site = Site::of(Path::new(&loc.repo_root()));
+        let Some(main) = site.main_root()? else {
+            return Ok(None);
+        };
+        let toplevel = site.toplevel()?;
+        let scratch = marker_root(&toplevel, &env.workdir);
+        Ok(Some(Self {
+            main,
+            toplevel,
+            scratch,
+        }))
     }
-    let root = marker_root(&site.toplevel()?, &env.workdir);
+}
+
+/// `reset --runs`' removal of the review trees a stopped gate left (spec 312), with their branches
+/// ([`rigger::worktree::remove_review_trees`]), printing each line as `reset --runs: <line>`. No item
+/// is judged here, so the store need not lie at the repository's top. A tree a process holds stays,
+/// naming it. While `facts` show this clone's run live it removes none, since a review may be running
+/// in one, nor in a gate, whose fenced store ([`store_fence`]) says nothing of the project's driver,
+/// and says so in one line where a review branch exists.
+fn reap_review_trees(desk: &ReapDesk, facts: &LiveWriterFacts) {
+    let say = |line: &str| println!("reset --runs: {line}");
+    let main = desk.main.to_string_lossy();
+    let refusal = if store_fence().is_some() {
+        Some(
+            "this store is a gate's own and does not tell whether the project's run is live"
+                .to_string(),
+        )
+    } else {
+        (!facts.driver_dead()).then(|| run_is_live(&facts.reasons()))
+    };
+    if let Some(why) = refusal {
+        if rigger::worktree::review_branches(&main).is_ok_and(|branches| !branches.is_empty()) {
+            say(&format!("removed no review tree, since {why}"));
+        }
+        return;
+    }
     let held = |tree: &str| held_by("it", &rigger::holders::processes_holding(Path::new(tree)));
-    rigger::worktree::remove_review_trees(&desk, &root, &held, &mut |line| say(line));
-    Ok(())
+    rigger::worktree::remove_review_trees(&main, &desk.scratch, &held, &mut |line| say(line));
+}
+
+/// Why a step of `reset --runs` does nothing beside a live run, by the `reasons` it reads as live.
+fn run_is_live(reasons: &[String]) -> String {
+    format!("a run is live: {}", reasons.join("; "))
 }
 
 /// Which processes hold `what`: each of `holders`, by pid and command, or `None` with no holder.
 fn held_by(what: &str, holders: &[u32]) -> Option<String> {
     let line = |&pid: &u32| {
-        let command = rigger::os_process::command(pid);
+        // On one line, whatever a script given as an argument holds.
+        let command = rigger_domain::reply::normalize_ws(&rigger::os_process::command(pid));
         format!("{what} is held by process {pid} ({command})")
     };
     let lines: Vec<String> = holders.iter().map(line).collect();
@@ -1370,8 +1405,7 @@ fn held_by(what: &str, holders: &[u32]) -> Option<String> {
 }
 
 /// `reset --runs`' reap of this project's items ([`reap_items`]), printing each line as `reset
-/// --runs: <line>`. Its repository is the one the store's owning root lies in: with none it does
-/// nothing, since no item can exist, and git's refusal to read it is one line. It judges nothing
+/// --runs: <line>`. Its repository is that of `desk` ([`ReapDesk`]). It judges nothing
 /// while `facts` show this clone's run live, nor where the owning root, its git top-level and the main
 /// checkout are not one path (a store below its repository's top, or in a linked worktree), and
 /// then says one line why when an item exists. Otherwise it re-reads the whole run stream from
@@ -1379,7 +1413,7 @@ fn held_by(what: &str, holders: &[u32]) -> Option<String> {
 /// the archive of the records that say whether a run is done ([`runscope::landing::DONE_TYPES`]), so an
 /// ended run is judged by its plan and its end-of-run gates too (an archive that cannot be read is
 /// one line, and no item is judged). It reaps over the main checkout
-/// and the scratch root this process resolves ([`marker_root`] of the top-level); only there, with
+/// and the scratch root of `desk`; only there, with
 /// or without an item, is a `rigger-item-` directory no item names judged (spec 169), while an
 /// item's tree is found under whatever root its run kept it (spec 224). The items are this clone's
 /// repository's, so the records of another clone's runs, but for the landings on record, are left out
@@ -1388,27 +1422,22 @@ fn reap_project_items(
     loc: &StoreLocation,
     store: &dyn EventStore,
     selection: &StoreSelection,
-    env: &ResetEnv,
+    desk: &ReapDesk,
     facts: &LiveWriterFacts,
 ) -> Res {
     let say = |line: String| println!("reset --runs: {line}");
     let owner = loc.repo_root();
-    let site = Site::of(Path::new(&owner));
-    let main = match site.main_root() {
-        Ok(Some(main)) => main,
-        Ok(None) => return Ok(()),
-        Err(why) => {
-            say(why);
-            return Ok(());
-        }
-    };
-    let toplevel = site.toplevel()?;
+    let ReapDesk {
+        main,
+        toplevel,
+        scratch,
+    } = desk;
     let desk = main.to_string_lossy();
-    let paths = [Path::new(&owner), Path::new(&toplevel), main.as_path()].map(canonical_or_spelled);
+    let paths = [Path::new(&owner), Path::new(toplevel), main].map(canonical_or_spelled);
     let refusal = if !facts.driver_dead() {
         Some(format!(
-            "judged no item, since a run is live: {}",
-            facts.joined_reasons()
+            "judged no item, since {}",
+            run_is_live(&facts.reasons())
         ))
     } else if paths.iter().any(|path| *path != paths[0]) {
         Some(format!(
@@ -1438,7 +1467,7 @@ fn reap_project_items(
         return Ok(());
     }
     events.retain(|e| judges_items_of(&clone, e));
-    reap_items(&desk, &marker_root(&toplevel, &env.workdir), &events, say);
+    reap_items(&desk, scratch, &events, say);
     Ok(())
 }
 

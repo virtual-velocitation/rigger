@@ -533,7 +533,9 @@ fn has_ended(run: &[Event], state: &RunState) -> bool {
 /// judges (spec 312): each unit it owes or started has landed, is done with its work unmerged
 /// ([`is_done_unmerged`]), or never started and waits behind one that is. A unit handed back is not
 /// settled, though it once ended unmerged, and as every unit is asked for, nor is a run in which one
-/// waits behind it.
+/// waits behind it. A unit that ended unmerged is settled also where a question claimed since waits for
+/// its answer ([`waiting`](crate::questions::waiting)), until it is handed back: its work never lands,
+/// so no answer changes the tree the gate judges.
 pub fn is_settled(run: &[Event]) -> bool {
     let over = |unit: &Unit| unit.status != Status::Escalated && is_done_unmerged(run, unit);
     each_landed_or_over(&state_of(run), over)
