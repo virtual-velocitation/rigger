@@ -159,7 +159,8 @@ fn run_branch_at(repo: Option<&str>, events: &[Event]) -> String {
 /// when the item does not exist yet - once the item exists it is reused as the run's anchor and
 /// the base is not consulted (see [`Worktree::planned_run_branch_setup`]). If this default does
 /// not resolve (a repo with no remote, a `master`-default repo, or a pre-fetch clone) the item is
-/// cut from the current HEAD instead, so isolation is still established.
+/// cut from the current HEAD instead, so isolation is still established, and the run records the
+/// branch checked out there as its base ([`recorded_run_base`]).
 const DEFAULT_BASE_REF: &str = "origin/main";
 
 /// Where `rigger docs` writes the rendered handbook discipline chapter, relative to the
@@ -259,7 +260,7 @@ struct RunArgs {
     /// `--base <ref>` (spec 18, criterion 6): the run-branch base the run anchors on. `None`
     /// when the flag is absent, so the effective base resolves (via [`resolve_run_base`]) to
     /// the `RIGGER_BASE` env override or the load-bearing [`DEFAULT_BASE_REF`] (`origin/main`)
-    /// - the default stays unchanged.
+    /// - the default stays unchanged; what the run records as its base is [`recorded_run_base`]'s.
     base: Option<String>,
     /// `--adopt <run>`: the run this start must adopt, and no other. The background relaunch of a
     /// run whose driver died ([`relaunch`]) passes it, so a relaunch whose run is gone, or would be
@@ -398,8 +399,9 @@ fn parse_run_args(args: &[String]) -> Result<RunArgs, Box<dyn std::error::Error>
 /// (`argv_base`), then the `RIGGER_BASE` environment override (`env_base`), then the
 /// load-bearing [`DEFAULT_BASE_REF`]
 /// (`origin/main`). An empty override is treated as unset so a run never anchors on "".
-/// The bool is `true` when the base came from the flag or the env (used only to warn when
-/// an operator's chosen base is ignored because the run branch already exists).
+/// The bool is `true` when the base came from the flag or the env: an operator's chosen base is
+/// recorded as it is ([`recorded_run_base`]), carried to a relaunch, and warned of when it is
+/// ignored because the run branch already exists.
 fn resolve_run_base(argv_base: Option<&str>, env_base: Option<&str>) -> (String, bool) {
     let chosen = argv_base
         .filter(|s| !s.is_empty())
@@ -414,15 +416,25 @@ fn resolve_run_base(argv_base: Option<&str>, env_base: Option<&str>) -> (String,
 /// on: `base`, the ref [`resolve_run_base`] answered. Where that was not `chosen` and does not
 /// resolve in `repo`, the main checkout, it is the branch checked out there, whose tip the run is then cut
 /// from; a checkout on no branch, or on an item ([`ledger::names_an_item`]), records `base` still.
-fn recorded_run_base(_repo: &str, base: &str, _chosen: bool) -> String {
-    base.to_string()
+fn recorded_run_base(repo: &str, base: &str, chosen: bool) -> String {
+    let stands = chosen || repo.is_empty() || rigger::worktree::ref_resolves(repo, base);
+    let on = || rigger::worktree::current_branch(repo).ok().flatten();
+    (!stands)
+        .then(on)
+        .flatten()
+        .filter(|branch| !ledger::names_an_item(branch))
+        .unwrap_or_else(|| base.to_string())
 }
 
 /// How a person lands the work of a done run whose recorded base is `base`, read off the repository
 /// at `repo`: by a pull request where it has a remote, and where it has none by a merge, into `base`
 /// when that is a local branch. A repository git cannot be asked about is offered the pull request.
-fn hand_over(_repo: &str, _base: &str) -> HandOver {
-    HandOver::PullRequest
+fn hand_over(repo: &str, base: &str) -> HandOver {
+    match rigger::worktree::has_remote(repo) {
+        Ok(true) | Err(_) => HandOver::PullRequest,
+        Ok(false) if rigger::worktree::branch_exists(repo, base) => HandOver::Merge,
+        Ok(false) => HandOver::MergeAlone,
+    }
 }
 
 /// Which event-log backend a command resolves to (§48, "one resolution authority"): the

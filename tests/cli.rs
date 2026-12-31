@@ -26666,11 +26666,12 @@ fn real_relaunch_envs(ended: &common::cli::EndedRun) -> [(&str, &str); 2] {
 /// THE DESK'S BRANCH BOUNDS NO RUN: a relaunch from a desk the operator moved onto another branch,
 /// with a change staged and a further edit on disk, adopts its run in the item's tree and drives
 /// it to its end there, so the desk's HEAD, index and file are as the operator left them, and its
-/// output file holds the done run's stdout, the item handed over.
+/// output file holds the done run's stdout, the item handed over to the branch the run started from.
 #[test]
 fn a_relaunch_from_a_desk_on_another_branch_drives_and_leaves_the_desk_unchanged() {
     let dir = temp_git_project_with_commit();
     let root = dir.path();
+    git_ok(root, &["branch", "-M", "trunk"]);
     write_workflow_fixture(root, &REVIEWLESS_GIT_UNIT_WORKFLOW);
     let scratch = common::default_scratch_root(root);
     let ended = common::cli::a_run_ended_mid_unit(root, &scratch, &[], common::fixtures::cleanup);
@@ -26707,8 +26708,6 @@ fn a_relaunch_from_a_desk_on_another_branch_drives_and_leaves_the_desk_unchanged
         "the relaunched driver drives its run to its end and clears its record"
     );
     let tree = common::fixtures::item_tree(root, &scratch, NO_SPEC_ITEM);
-    let run = common::cli::current_run_id_of(root).expect("the relaunched run");
-    let head = format!("pr/{}", &run[..12]);
     assert_eq!(
         (
             desk(),
@@ -26722,9 +26721,8 @@ fn a_relaunch_from_a_desk_on_another_branch_drives_and_leaves_the_desk_unchanged
             Some(NO_SPEC_ITEM),
             format!(
                 "run state:\n  solo                 integrated\ndone: every unit integrated\n\
-                 release-ready: run branch \"{NO_SPEC_ITEM}\" is ready to open a PR to \"main\" \
-                 (1 unit integrated)\n  git push origin {NO_SPEC_ITEM}:{head}\n  gh pr create \
-                 --base main --head {head}\n"
+                 release-ready: run branch \"{NO_SPEC_ITEM}\" is ready to merge into \"trunk\" \
+                 (1 unit integrated)\n  git switch trunk\n  git merge {NO_SPEC_ITEM}\n"
             ),
         ),
         "the relaunch integrates the unit on the item, in its tree, leaves the desk's HEAD, \
@@ -34398,6 +34396,7 @@ fn setup_fails_in_gits_words_where_git_cannot_read_its_index() {
 fn release_ready_handoff_surfaces_on_status_for_a_done_run() {
     let dir = temp_store_project();
     let root = dir.path();
+    git_ok(root, &["remote", "add", "origin", "."]);
     // A done run: one unit started and integrated, no failed deferred gate.
     seed_run_events(
         root,
@@ -34467,6 +34466,7 @@ fn release_ready_handoff_surfaces_on_status_for_a_done_run() {
 fn release_ready_hands_off_a_unique_per_run_pr_head_naming_the_spec_stem_and_run_id() {
     let dir = temp_store_project();
     let root = dir.path();
+    git_ok(root, &["remote", "add", "origin", "."]);
     seed_run_events(
         root,
         &[
@@ -34502,6 +34502,7 @@ fn release_ready_hands_off_a_unique_per_run_pr_head_naming_the_spec_stem_and_run
     let dir2 = temp_project();
     let root2 = dir2.path();
     seed_store(root2);
+    git_ok(root2, &["remote", "add", "origin", "."]);
     seed_run_events(
         root2,
         &[
@@ -34575,6 +34576,8 @@ stages:
     // A REAL `rigger run <path>` - the everyday first launch of a spec-driven run - mints
     // RunStarted and synthesizes the sole baseline unit.
     commit_definitions(root);
+    let origin = tempfile::tempdir().unwrap();
+    common::fixtures::add_origin_main(root, origin.path());
     let (out, err, ok) = run_reporting(root, &["run", spec_rel]);
     assert!(
         ok,
@@ -34710,6 +34713,7 @@ fn release_ready_handoff_reaches_the_state_the_dash_serves() {
     // flow (head = `pr/r1`, this run's own id - no spec was seeded, so it degrades to the
     // run-short-id alone).
     let dir = temp_store_project();
+    git_ok(dir.path(), &["remote", "add", "origin", "."]);
     seed_run_events(dir.path(), &u1_landed);
     let state = common::cli::served_state(dir.path());
     assert_eq!(
@@ -34835,6 +34839,7 @@ fn release_ready_pluralizes_the_unit_count_on_status_for_a_multi_unit_run() {
 fn release_ready_names_the_runs_persisted_base_on_status_over_a_re_resolution() {
     let dir = temp_store_project();
     let root = dir.path();
+    git_ok(root, &["remote", "add", "origin", "."]);
     // A done run whose RunStarted persists its resolved run-branch base in META_BASE, the way
     // `runscope::start_fresh` stamps the resolved `--base` at mint.
     seed_done_run_with_persisted_base(root, "origin/release-9.9");
@@ -35563,6 +35568,7 @@ fn a_run_whose_item_is_merged_is_offered_for_a_pull_request_nowhere() {
             git(COMMIT);
         };
         git(&["branch", "-M", "main"]);
+        git(&["remote", "add", "origin", "."]);
         let start = git_out(root, &["rev-parse", "HEAD"]);
         git(&["checkout", "-q", "-b", "later"]);
         commit_work("later\n");
@@ -35726,6 +35732,7 @@ fn the_dashboard_names_a_runs_item_where_the_project_it_reads_holds_it() {
     use serde_json::json;
     let done = || {
         let dir = temp_git_project_with_commit();
+        git_ok(dir.path(), &["remote", "add", "origin", "."]);
         common::cli::start_run(dir.path(), "r1", "specs/x.md");
         seed_run_events(
             dir.path(),

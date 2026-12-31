@@ -615,27 +615,35 @@ pub enum HandOver {
 }
 
 /// The ready-to-release handoff (spec 38, criterion 3): the human-facing summary the loop
-/// surfaces on a DONE run so the operator can open the release PR. It is a pure projection
-/// over the run state, the run's branch/base config and the open questions about its spec - NO new
+/// surfaces on a DONE run so the operator can land it: open the release PR, or merge the run branch
+/// where the repository has no remote ([`HandOver`]). It is a pure projection
+/// over the run state, the run's branch/base config, how the caller says it is landed and the open
+/// questions about its spec - NO new
 /// event and no auto-merge, so a resume-by-replay of the same log re-reaches the identical summary
-/// and the loop stops at "ready to open a PR" (the human owns release). Built only by
+/// and the loop stops at "ready" (the human owns release). Built only by
 /// [`RunState::release_ready`], which returns `None` for any run that is not [`RunState::done`] or
 /// has a deferred gate still to pass, so an unfinished run surfaces nothing.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct ReleaseReady {
-    /// The run branch the approved units were integrated onto - the PR's head.
+    /// The run branch the approved units were integrated onto: what is pushed or merged.
     pub run_branch: String,
-    /// The release-target branch the run integrates toward - the PR's base. This is the
+    /// The release-target branch the run integrates toward. For a pull request this is the
     /// resolved base ref with a leading `origin/` remote prefix stripped (`origin/main` ->
-    /// `main`), so the surfaced PR command targets the branch and not the tracking ref.
+    /// `main`), so the surfaced PR command targets the branch and not the tracking ref; for a
+    /// merge it is that ref as it was recorded.
     pub base: String,
     /// How many units landed on the run branch (every unit, since the run is done).
     pub integrated_units: usize,
-    /// The two-command handoff a human runs to open the release PR (spec 82, criterion 1,
+    /// How the run is landed, which [`Self::lines`] says; the wire carries its commands alone.
+    #[serde(skip)]
+    pub hand_over: HandOver,
+    /// The commands a human runs to land the run. With no remote they are a `git switch` to the base
+    /// and a `git merge` of the run branch, or that merge alone ([`HandOver`]). With one they are the
+    /// two that open the release PR (spec 82, criterion 1,
     /// operator decision 2026-09-03): a `git push` minting a per-run-UNIQUE remote branch
     /// (`pr/<spec-stem>-<run-short-id>`), then `gh pr create --head` that same branch - NEVER
     /// the live run branch itself, so a merged PR's deleted head is never the loop's anchor.
-    /// The two commands are joined by a single `\n`; every render authority (this struct's
+    /// Two commands are joined by a single `\n`; every render authority (this struct's
     /// own [`Self::lines`], and the dash's `/api/state` DTO, which carries this field
     /// verbatim) is responsible for its own newline handling.
     pub pr_command: String,
@@ -649,15 +657,22 @@ pub struct ReleaseReady {
 impl ReleaseReady {
     /// The status-surface render: the human-readable lines `rigger status` and the run's
     /// end-of-run summary print, naming the run branch, the base, the integrated-unit count,
-    /// and the two-command PR handoff - each command its OWN indented line (spec 82,
+    /// and the commands that land the run - each command its OWN indented line (spec 82,
     /// criterion 1) - then each open question about the run's spec, or that there is none
     /// (spec 201). ONE render authority so every surface reads identically.
     pub fn lines(&self) -> Vec<String> {
         let plural = if self.integrated_units == 1 { "" } else { "s" };
+        let base = &self.base;
+        let ready_to = match self.hand_over {
+            HandOver::PullRequest => format!("open a PR to {base:?}"),
+            HandOver::Merge => format!("merge into {base:?}"),
+            HandOver::MergeAlone => {
+                format!("merge into the branch you are on, its base {base:?} being no local branch")
+            }
+        };
         let mut lines = vec![format!(
-            "release-ready: run branch {:?} is ready to open a PR to {:?} \
-             ({} unit{} integrated)",
-            self.run_branch, self.base, self.integrated_units, plural
+            "release-ready: run branch {:?} is ready to {ready_to} ({} unit{plural} integrated)",
+            self.run_branch, self.integrated_units
         )];
         lines.extend(self.pr_command.split('\n').map(|cmd| format!("  {cmd}")));
         match self.open_questions.as_deref() {
@@ -1235,8 +1250,11 @@ impl RunState {
     /// run has not FULLY finished the job - so an unfinished run (a unit still un-integrated, an
     /// owed unit not yet started, an empty run, a deferred phase-boundary gate that failed or has
     /// not run, or a run halted on an uncovered criterion) surfaces NO release-ready signal. On a
-    /// fully-done run it names `run_branch` and the release-target `base` (the resolved base ref
-    /// with a leading `origin/` remote prefix stripped), and derives the two-command unique-head PR handoff (spec 82,
+    /// fully-done run it names `run_branch` and the release-target `base`, and derives the commands
+    /// that land it as `to_land` answers. A [`HandOver::Merge`] is `git switch <base>` then `git merge
+    /// <run_branch>`, and a [`HandOver::MergeAlone`] that merge, over the resolved base ref as it is
+    /// (spec 231). A [`HandOver::PullRequest`] is, over that ref with a leading `origin/` remote prefix
+    /// stripped, the two-command unique-head PR handoff (spec 82,
     /// criterion 1, operator decision 2026-09-03): `git push origin <run_branch>:<head>` then
     /// `gh pr create --base <base> --head <head>`, where `<head>` is a per-run-UNIQUE remote
     /// branch (`pr/<spec-stem>-<run-short-id>`, from [`pr_head_branch`]) - NEVER `run_branch`
@@ -1246,9 +1264,13 @@ impl RunState {
     /// [`Self::apply`]. Purely derived (no new event, no auto-merge, no network action taken
     /// by rigger itself): a resume-by-replay of the same log re-reaches the identical handoff.
     ///
+    /// `to_land` answers how a person lands the run, which only its caller can read off the repository,
+    /// or `None` once its work has landed, which leaves nothing to hand over (specs 206 and 311). It is
+    /// called only once the run is ready, and before `questions`.
+    ///
     /// `questions` answers the open questions about the run's spec, `None` for a run with no spec:
     /// every place that says a run is ready to merge names them too (spec 201), so none can take
-    /// the handoff without them. It is called only once the run is ready, since it folds every
+    /// the handoff without them. It is called only once the run is ready and not landed, since it folds every
     /// run's decisions.
     ///
     /// The gate is [`Self::done`] AND no flagged spec defect AND a pass of every deferred gate -
@@ -1272,7 +1294,7 @@ impl RunState {
         if !self.done() || self.spec_defect || !self.deferred.is_subset(&self.deferred_passed) {
             return None;
         }
-        let _hand_over = to_land()?;
+        let hand_over = to_land()?;
         let integrated_units = self
             .units
             .values()
@@ -1282,15 +1304,26 @@ impl RunState {
         // --base` takes a branch name, so strip the default remote's `origin/` prefix
         // (`origin/main` -> `main`). A base that is already a plain branch, or one on another
         // remote, is left intact for the human to adjust.
-        let base = base.strip_prefix("origin/").unwrap_or(base).to_string();
-        let head = pr_head_branch(&self.spec_path, &self.run_id);
-        let pr_command = format!(
-            "git push origin {run_branch}:{head}\ngh pr create --base {base} --head {head}"
-        );
+        // A merge reads the ref itself, so there it stays as recorded.
+        let base = match hand_over {
+            HandOver::PullRequest => base.strip_prefix("origin/").unwrap_or(base),
+            HandOver::Merge | HandOver::MergeAlone => base,
+        };
+        let pr_command = match hand_over {
+            HandOver::PullRequest => {
+                let head = pr_head_branch(&self.spec_path, &self.run_id);
+                format!(
+                    "git push origin {run_branch}:{head}\ngh pr create --base {base} --head {head}"
+                )
+            }
+            HandOver::Merge => format!("git switch {base}\ngit merge {run_branch}"),
+            HandOver::MergeAlone => format!("git merge {run_branch}"),
+        };
         Some(ReleaseReady {
             run_branch: run_branch.to_string(),
-            base,
+            base: base.to_string(),
             integrated_units,
+            hand_over,
             pr_command,
             open_questions: questions().map(|open| open.iter().map(questions::one_line).collect()),
         })

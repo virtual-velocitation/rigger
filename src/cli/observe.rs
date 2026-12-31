@@ -436,10 +436,11 @@ fn status_over(
 
     // The ready-to-release handoff (spec 38, criterion 3): surfaced on this status surface
     // when the run is DONE (every unit integrated, every deferred gate passed), naming the run
-    // branch, the release-target base, the integrated-unit count, the PR command, and the open
+    // branch, the release-target base, the integrated-unit count, the commands that land it, and the open
     // questions about the run's spec. Empty for a run that is not done, so an unfinished run
     // surfaces NO release-ready signal, and for one whose work has landed (specs 206 and 311,
-    // [`Landings::landed`], asked for a done run alone).
+    // [`Landings::landed`], asked for a done run alone); the commands are the ones [`hand_over`] reads
+    // off the repository (spec 231).
     // The base is the one PERSISTED on this run's RunStarted, so
     // status names the SAME base the run anchored on - `rigger status` runs without the run's
     // `--base` flag on its argv and so cannot re-resolve it. A run predating base persistence (or

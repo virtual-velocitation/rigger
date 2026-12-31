@@ -1729,7 +1729,7 @@ fn run_cli(
     // the base PERSISTED on this run's RunStarted, so the end-of-run summary, `rigger status`,
     // and `rigger dash` all name the ONE base the run anchored on. A run started before base
     // persistence existed (or without a repo) carries none, so fall back to the base this
-    // start resolved. The same read answers the open questions about the run's spec, from any run
+    // start records. The same read answers the open questions about the run's spec, from any run
     // (spec 201), and what each unit waiting for its questions waits on (spec 202); one that
     // fails says so, since the handoff below then names none.
     let read = read_back(
@@ -1922,9 +1922,9 @@ fn ended_held(command: &str, run: &str, hold: Option<&ledger::Hold>, ended: &str
 /// supersession and continues, and a run whose recorded spec names another item is refused
 /// (spec 165). A fresh or unchanged run continues silently.
 ///
-/// `base` is the base the caller resolved (the `--base` flag, then the `RIGGER_BASE` env override,
-/// then the default) and its refusals judged, persisted on the `RunStarted` this mints (spec 38,
-/// criterion 3). Persisted only on a mint (a `--fresh` boundary or a new campaign); an adopted
+/// `base` is the base the caller's start records ([`recorded_run_base`]: the `--base` flag, then the
+/// `RIGGER_BASE` env override, then the default, or the checkout's branch where that does not
+/// resolve), persisted on the `RunStarted` this mints (spec 38, criterion 3). Persisted only on a mint (a `--fresh` boundary or a new campaign); an adopted
 /// resume keeps its original stamp.
 ///
 /// `base_tip` is the run branch's tip commit sha the caller anchored at (spec 91), resolved via

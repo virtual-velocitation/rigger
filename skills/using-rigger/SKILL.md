@@ -40,7 +40,7 @@ One observable behavior per criterion, or two where one cannot be built or prove
 
 ## Base anchoring
 
-A run anchors its branch on the working ref (default origin/main) and reuses that branch once it exists. Anchor on the ref you actually want the work to land on, not a stale default: the anchor is what every unit worktree branches from and every approved unit merges back into, so an anchor on the wrong ref lands the run in the wrong place.
+A run anchors its branch on the working ref (default origin/main) and reuses that branch once it exists. Anchor on the ref you actually want the work to land on, not a stale default: the anchor is what every unit worktree branches from and every approved unit merges back into, so an anchor on the wrong ref lands the run in the wrong place. Started with no `--base` where origin/main does not resolve, a run is cut from the commit checked out and its base is the branch checked out there. A finished run hands over the commands that land it: a push and a pull request or, in a repository with no remote, `git switch` to its base and `git merge` of its branch.
 
 ## When it wedges, fix the loop
 
@@ -56,7 +56,7 @@ Where several clones share a record, `rigger say "<text>"`, run in your clone, t
 
 ## Auto-integration on approve
 
-An approved unit integrates itself onto the run branch. A human reviews the whole run by opening a pull request FROM the run branch, never by cherry-picking approved units by hand - cherry-picking drops the run's accumulated context and its ordering. A failing unit is retried under a bounded budget (its stage's or fan-out template's own `max_retries`, else `defaults.max_retries`, 3 attempts when neither is set) and then escalated to a human rather than spinning forever.
+An approved unit integrates itself onto the run branch. A human reviews the whole run by opening a pull request FROM the run branch, or by reading that branch before merging it where the repository has no remote, never by cherry-picking approved units by hand - cherry-picking drops the run's accumulated context and its ordering. A failing unit is retried under a bounded budget (its stage's or fan-out template's own `max_retries`, else `defaults.max_retries`, 3 attempts when neither is set) and then escalated to a human rather than spinning forever.
 
 ## The verdict line
 

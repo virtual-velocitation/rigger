@@ -84,7 +84,13 @@ feature-branch case is not to change the default but to make an explicit base
 **reachable** on every driver and to **refuse** a base that cannot contain the work
 (§3.4).
 
-_Code:_ `DEFAULT_BASE_REF` (`src/cli/mod.rs`), `parse_step_args`, `ensure_item`
+Where `origin/main` does not resolve and no base was named, there is no shared trunk to
+anchor on: the item is cut from `HEAD`, and the run records the branch the main checkout is
+on as its base, so its hand-over and its landing name a branch that exists. A checkout on no
+branch, or on an item, leaves `origin/main` recorded. In a repository with no remote the
+hand-over is a switch to that base and a merge of the item, not a push and a pull request.
+
+_Code:_ `DEFAULT_BASE_REF`, `recorded_run_base` and `hand_over` (`src/cli/mod.rs`), `parse_step_args`, `ensure_item`
 (`src/cli/run.rs`), `Worktree::planned_run_branch_setup` and `Worktree::create_branch_at`
 (`crates/rigger-worktree-git/src/worktree.rs`).
 

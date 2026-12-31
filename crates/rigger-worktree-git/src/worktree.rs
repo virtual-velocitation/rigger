@@ -2496,10 +2496,14 @@ pub fn current_branch(dir: &str) -> Result<Option<String>, Error> {
     }
 }
 
-/// Whether the repository holding `dir` has any remote, whatever its name. A repository git
+/// Whether the repository holding `dir` has any remote, whatever its name. A name that git's
+/// configuration mentions with no URL, as a person's own can, is no remote. A repository git
 /// cannot be asked about is an error, never one with no remote.
 pub fn has_remote(dir: &str) -> Result<bool, Error> {
-    Ok(!git(dir, &["remote"])?.trim().is_empty())
+    // Each line is `<name>\t<url>`, the URL empty for a name with none.
+    let listed = git(dir, &["remote", "-v"])?;
+    let mut urls = listed.lines().filter_map(|line| line.split_once('\t'));
+    Ok(urls.any(|(_, url)| !url.trim().is_empty()))
 }
 
 // UNIT_WORKTREE_PREFIX, UNIT_CACHE_PREFIX, unit_cache_sibling, UNIT_GATE_SCRATCH_PREFIX,
