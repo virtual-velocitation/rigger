@@ -7,7 +7,9 @@
 //! `.rigger/episodes.db` and reclaims the space they held, keeping every other row of the log. On
 //! the records from before the stamps that these seed, those are the rows below the newest run's
 //! start (spec 215; two clones' runs are `tests/reset_two_clones_periphery.rs`'s). With a run live, or a server-backed log, it moves nothing and says why, and the prune
-//! goes on either way. A move that stops says what state it left and ends the reset.
+//! goes on either way. A move that stops says what state it left and ends the reset. Beside its own
+//! archive rigger says none of the words about one it keeps out (spec 315): a move stopped between its
+//! two commits is joined and completed, and a deleted archive is made new.
 //!
 //! These drive the COMPILED binary over the project [`common::episodes::seed_episodes`] seeds,
 //! since the contract is the log and the files the operator is left with.
@@ -16,8 +18,11 @@ use crate::common;
 
 use common::cli::{
     hold_step_lock, read_run_events, refusal_line, rigger_db, rigger_file, run_rigger_envs,
+    seed_run_events,
 };
-use common::episodes::{masked, moved, seed_episodes, Episodes, LIVE, PRUNE};
+use common::episodes::{
+    masked, move_the_archive_aside, moved, seed_episodes, Episodes, LIVE, PRUNE,
+};
 use rigger::retention::EPISODE_ARCHIVE;
 use rigger::run::TYPE_RUN_STARTED;
 
@@ -60,14 +65,16 @@ fn log_rows(root: &std::path::Path) -> Vec<Row> {
 }
 
 /// The log's rows a move keeps: every row but the episodic ones below the current run's one start,
-/// which on this record from before the stamps are the ended runs' rows.
-fn kept_rows(root: &std::path::Path, seeded: &Episodes) -> Vec<Row> {
+/// that of `current_run`, which on this record from before the stamps are the ended runs' rows.
+fn kept_rows(root: &std::path::Path, current_run: &str) -> Vec<Row> {
     let cut = read_run_events(root)
         .into_iter()
         .find(|e| {
             e.type_ == TYPE_RUN_STARTED
-                && e.decode::<rigger::run::RunStarted>().map(|r| r.run)
-                    == Some(seeded.current_run.clone())
+                && e.decode::<rigger::run::RunStarted>()
+                    .map(|r| r.run)
+                    .as_deref()
+                    == Some(current_run)
         })
         .expect("the current run started")
         .position;
@@ -169,7 +176,7 @@ fn reset_runs_moves_earlier_runs_episodes() {
         let seeded = seed_episodes();
         let root = seeded.root();
         let archive = rigger_file(root, EPISODE_ARCHIVE);
-        let due = kept_rows(root, &seeded)
+        let due = kept_rows(root, &seeded.current_run)
             .len()
             .abs_diff(log_rows(root).len());
         assert_eq!(
@@ -198,7 +205,7 @@ fn reset_runs_moves_earlier_runs_episodes() {
         };
         let before = log_rows(root);
         let expected_log = match log {
-            Log::Kept => kept_rows(root, &seeded),
+            Log::Kept => kept_rows(root, &seeded.current_run),
             Log::Unchanged => before.clone(),
         };
 
@@ -269,4 +276,126 @@ fn reset_runs_keeps_a_server_logs_episodes() {
             "the server-backed line, the prune, exit 0 and no archive; stderr: {err}"
         );
     });
+}
+
+/// The episode archive's rows as [`log_rows`] reads the log's.
+fn archive_rows(root: &std::path::Path) -> Vec<Row> {
+    let archive = rigger_db(root, EPISODE_ARCHIVE);
+    let mut rows = archive
+        .prepare("SELECT position, id, type FROM events ORDER BY position")
+        .unwrap();
+    rows.query_map([], |r| {
+        Ok((r.get::<_, i64>(0)? as u64, r.get(1)?, r.get(2)?))
+    })
+    .unwrap()
+    .map(Result::unwrap)
+    .collect()
+}
+
+/// `rigger stats --all` over the project, which succeeds and says nothing on stderr: its report.
+fn stats_of_all(seeded: &Episodes) -> String {
+    let (out, err, ok) = run_rigger_envs(seeded.root(), &["stats", "--all"], &seeded.envs());
+    assert_eq!((ok, err.as_str()), (true, ""), "stats --all: {out}");
+    out
+}
+
+/// Stop a reset's move between its two commits, the archive's made and the log's refused, and leave
+/// the log taking deletes again: the archive holds the due rows the log still holds, `rigger stats
+/// --all` joins it, and reports what it reported before.
+fn stop_a_move(seeded: &Episodes) {
+    let root = seeded.root();
+    let (before, report) = (log_rows(root), stats_of_all(seeded));
+    let log = rigger_db(root, "events.db");
+    log.execute_batch(
+        "CREATE TRIGGER stop_the_move BEFORE DELETE ON events \
+         BEGIN SELECT RAISE(ABORT, 'the move is stopped here'); END",
+    )
+    .unwrap();
+    let (out, err, ok) = seeded.reset();
+    assert!(
+        !ok && err.contains("the episode move stopped: ") && err.contains("is stopped here"),
+        "the move stops at the log's commit; stderr: {err}\n{out}"
+    );
+    log.execute_batch("DROP TRIGGER stop_the_move").unwrap();
+    let kept = kept_rows(root, &seeded.current_run);
+    let mut due = before.clone();
+    due.retain(|row| !kept.contains(row));
+    assert_eq!(
+        (log_rows(root), archive_rows(root)),
+        (before, due),
+        "each due row is in both"
+    );
+    assert_eq!(stats_of_all(seeded), report, "the joined report");
+}
+
+/// Move the ended runs' episodes, delete the archive, and end the current run by starting another,
+/// so a row is due.
+fn delete_the_archive_after_a_move(seeded: &Episodes) {
+    let (out, err, ok) = seeded.reset();
+    assert!(ok, "the first reset succeeds; stderr: {err}\n{out}");
+    drop(move_the_archive_aside(seeded.root()));
+    seed_run_events(
+        seeded.root(),
+        &[(TYPE_RUN_STARTED, r#"{"run":"r4","criteria":["c"]}"#)],
+    );
+}
+
+/// Beside its own archive `rigger reset --runs` says none of the words about an archive it keeps
+/// out: it completes a move stopped between its two commits, and after the archive was deleted it
+/// makes a new one. Each row is (case, what happened before, the run then current, the rows due,
+/// the reclamation line).
+#[test]
+fn reset_runs_beside_its_own_archive_moves_the_due_rows_and_says_nothing_else() {
+    type Own = (
+        &'static str,
+        fn(&Episodes),
+        &'static str,
+        usize,
+        &'static str,
+    );
+    let cases: [Own; 2] = [
+        (
+            "a move stopped between its two commits",
+            stop_a_move,
+            "r3",
+            6,
+            RECLAIMED,
+        ),
+        (
+            "an archive deleted after a move",
+            delete_the_archive_after_a_move,
+            "r4",
+            2,
+            NOTHING_TO_RECLAIM,
+        ),
+    ];
+    for (case, happened, current_run, rows_due, reclamation) in cases {
+        let seeded = seed_episodes();
+        let root = seeded.root();
+        happened(&seeded);
+        let kept = kept_rows(root, current_run);
+        let mut due = log_rows(root);
+        due.retain(|row| !kept.contains(row));
+        assert_eq!(due.len(), rows_due, "{case}: the rows due");
+
+        let (out, err, ok) = seeded.reset();
+
+        assert_eq!((ok, err.as_str()), (true, ""), "{case}: {out}");
+        let lines: Vec<&str> = out.lines().collect();
+        assert_eq!(
+            lines.iter().map(|l| masked(l)).collect::<Vec<_>>(),
+            [MOVED, reclamation, PRUNE],
+            "{case}: stdout, line by line, digits masked"
+        );
+        assert_eq!(
+            lines[0],
+            moved(rows_due, rows_due),
+            "{case}: the moved line"
+        );
+        assert_eq!(
+            (log_rows(root), archive_rows(root)),
+            (kept, due),
+            "{case}: the log and the archive"
+        );
+    }
 }
