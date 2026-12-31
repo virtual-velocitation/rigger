@@ -23,18 +23,18 @@ use std::path::Path;
 use common::cli::{
     assert_selected_server, clone_at, close_as_printed, declare_grep_guard, emit, emit_decision,
     failure_line, init_event_log, no_result_failure, pin_identity, progress_events, question_line,
-    read_run_events, recorded_progress, refusal_line, resolve, rigger_file, run_payloads,
-    run_rigger, run_rigger_envs, run_rigger_envs_ok, run_rigger_ok, run_stream_identity,
-    scratch_of_another_clone, seed_a_run, seed_critique, seed_on_the_run, seed_store, seed_turn,
-    seed_turn_start, seed_turn_words, stamps, temp_project, temp_repoless_project,
-    temp_store_project, this_host, told_lines, with_run_store, write_spec_project, SeatTurn,
-    Standing, ORCHESTRATOR,
+    read_run_events, recorded_progress, refusal_line, resolve, rigger_command, rigger_file,
+    run_payloads, run_rigger, run_rigger_envs, run_rigger_envs_ok, run_rigger_ok,
+    run_stream_identity, scratch_of_another_clone, seed_a_run, seed_critique, seed_on_the_run,
+    seed_store, seed_turn, seed_turn_start, seed_turn_words, stamps, temp_project,
+    temp_repoless_project, temp_store_project, this_host, told_lines, with_run_store,
+    write_spec_project, SeatTurn, Standing, ORCHESTRATOR,
 };
 use common::fixtures::{
     answering, asking_about, claiming_an_answer, composed_system_prompt, git_ok, held_event,
     helper_copies_in, helper_files, not_knowing, sorted_dir_names, temp_git_project_with_commit,
-    told_line, write_helper_copies, HelperFile, AS_SPACES, BREAKS_AND_CONTROLS, NOTHING,
-    OPERATOR_HELPER_COPIES, REMARK,
+    told_line, write_helper_copies, HelperFile, OwnedChild, AS_SPACES, BREAKS_AND_CONTROLS,
+    NOTHING, OPERATOR_HELPER_COPIES, REMARK,
 };
 use common::repo::{
     assert_carries_spawn_hooks, collect_files, critique_stub_argv, critique_stub_launch_helpers,
@@ -1575,6 +1575,111 @@ fn a_launch_that_records_no_result_says_why_and_the_next_call_starts_that_seat_a
         spawn_events(&critique_events(root)),
         [&turns[..1], &turns[2..]].concat()
     );
+}
+
+/// A TURN STARTED WITH NOTHING RECORDED (spec 229): given a call whose seat is speaking, when another
+/// call is made on the text, the first ended from outside by then or still under way, then the turn
+/// that call started, its liveness marker as fresh as a live one's, does not hold the other: it starts
+/// that seat again and settles the text. The session of the ended call records no turn; the one under
+/// way records its own, so that seat has spoken twice.
+#[test]
+fn a_turn_another_call_started_holds_no_call_whether_that_call_was_ended_or_is_under_way() {
+    let first_turn = turn_events(SPEC_HASH, &[("critic", 0)]);
+    let second_turn = turn_events(SPEC_HASH, &[("critic", 1)]);
+    let ended = [&first_turn[..1], &second_turn].concat();
+    let under_way = [&first_turn[..1], &second_turn, &first_turn[1..]].concat();
+    for (name, is_ended, recorded) in [
+        ("an ended call", true, ended),
+        ("a call under way", false, under_way),
+    ] {
+        let dir = temp_project();
+        let root = dir.path();
+        scaffold(root, CRITIC_WORKFLOW);
+        let (scratch, state) = (root.join("scratch"), tempfile::tempdir().unwrap());
+        let (work, path) = stub(&[NOTHING]);
+        let (speaking, is_speaking) = std::sync::mpsc::channel();
+        let (release, released) = std::sync::mpsc::channel::<()>();
+        let held = hold_critique_stub(work.path(), move || {
+            speaking.send(()).unwrap();
+            // Until the other call is done, which drops its end.
+            let _ = released.recv();
+        });
+        let envs = [
+            ("PATH", &*path),
+            ("RIGGER_TMPDIR", scratch.to_str().unwrap()),
+        ];
+        let first = rigger_command(root, &["critique", SPEC_REL], &envs, state.path())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped())
+            .spawn()
+            .unwrap();
+        let mut first = OwnedChild::new(first);
+        is_speaking.recv().expect("the first call's seat speaks");
+        if is_ended {
+            first.child().kill().unwrap();
+            first.child().wait().unwrap();
+        }
+
+        let (again, again_path) = stub(&[NOTHING]);
+        let (out, err, ok) = critique(root, SPEC_REL, &again_path, &scratch);
+        drop(release);
+        held.join().expect("the turn was held and released");
+        let first = first.into_child().wait_with_output().unwrap();
+
+        assert!(ok, "{name}: the other call exits 0; stderr:\n{err}");
+        assert_settled_by_the_critic(&out);
+        assert_eq!(critique_stub_spawns(again.path()), 1, "{name}");
+        let first_said = String::from_utf8(first.stdout).unwrap();
+        assert_eq!(first.status.success(), !is_ended, "{name}: {first_said}");
+        if is_ended {
+            assert_eq!(first_said, "", "{name}: it ended before a turn");
+        } else {
+            assert_settled_by_the_critic(&first_said);
+        }
+        assert_eq!(
+            spawn_events(&critique_events(root)),
+            recorded,
+            "{name}: the seat's second turn is recorded while its first has no words yet"
+        );
+    }
+}
+
+/// THE AUTHOR ANSWERS BY A DECISION (spec 229): given a round that left one seat's remark open, when
+/// the author records a decision that governs the spec, then the next call asks every seat again, those
+/// that had nothing to add included, and the text is settled; and a decision recorded after that
+/// calls no seat back, the text settled still.
+#[test]
+fn the_authors_decision_calls_every_seat_back_until_the_text_is_settled_and_none_after() {
+    let dir = temp_project();
+    let root = dir.path();
+    scaffold(root, SEATS_WORKFLOW);
+    let scratch = root.join("scratch");
+    let everyone = SEATS.map(|seat| (seat, NOTHING));
+    let remarked = [&[("critic", REMARK)], &everyone[1..]].concat();
+    let owing = Standing::owing_closable(SPEC_REL, SPEC, &["critic"]);
+    // Each call's turns, and where the meeting stands after it; a decision is recorded between two.
+    let calls: [(&[(&str, &str)], Standing); 3] = [
+        (&remarked, owing),
+        (&everyone, Standing::settled()),
+        (&[], Standing::settled()),
+    ];
+    for (call, (turns, stands)) in calls.into_iter().enumerate() {
+        if call > 0 {
+            let id = format!("answer-{call}");
+            let ruling = json!({"id": id, "summary": "it is so", "governs": [SPEC_REL]});
+            emit_decision(root, &ruling);
+        }
+        let says: Vec<&str> = turns.iter().map(|(_, words)| *words).collect();
+        let (work, path) = stub(if says.is_empty() { &[REMARK] } else { &says });
+        let (out, err, ok) = critique(root, SPEC_REL, &path, &scratch);
+        assert!(ok, "call {call} exits 0; stderr:\n{err}");
+        assert_eq!(after_turns(&out, SPEC_HASH, turns), stands, "call {call}");
+        assert_eq!(
+            critique_stub_spawns(work.path()),
+            turns.len(),
+            "call {call}"
+        );
+    }
 }
 
 #[test]
