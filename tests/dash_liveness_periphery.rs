@@ -181,6 +181,65 @@ fn connections_to(silent: &TcpListener) -> Vec<TcpStream> {
     .collect()
 }
 
+/// A server's address that takes connections and never answers, and the connection string of a record
+/// there: the client waits for the answer longer than a test runs, on one connection.
+fn silent_server() -> (TcpListener, String) {
+    let silent = TcpListener::bind("127.0.0.1:0").unwrap();
+    silent.set_nonblocking(true).unwrap();
+    let port = silent.local_addr().unwrap().port();
+    let conn = format!("kurrentdb://127.0.0.1:{port}/?tls=false&gossipTimeout=600000");
+    (silent, conn)
+}
+
+/// Whether the dash has neither answered on `asking` nor closed it.
+fn still_waits(asking: &TcpStream) -> bool {
+    asking.set_nonblocking(true).unwrap();
+    let waits = matches!(asking.peek(&mut [0]), Err(e) if e.kind() == ErrorKind::WouldBlock);
+    asking.set_nonblocking(false).unwrap();
+    waits
+}
+
+/// GIVEN a dash another connection keeps waiting, one whose request reads a record that never answers or
+/// one that has sent nothing, WHEN the liveness is asked, THEN it answers what stands of the record,
+/// inside the time the probe waits, while that connection still waits.
+#[test]
+fn liveness_answers_in_time_while_another_connection_waits() {
+    // (what the other connection sends, whether the record answers, the status line and the words)
+    let silent_record = (WRONG, DID_NOT_ANSWER);
+    let cases = [
+        ("GET /api/state HTTP/1.1\r\n\r\n", false, silent_record),
+        (
+            "GET /api/console/runs HTTP/1.1\r\n\r\n",
+            false,
+            silent_record,
+        ),
+        ("", true, (HEALTHY, "healthy")),
+    ];
+    for (sent, answers, wanted) in cases {
+        let project = temp_rigger_project();
+        let root = project.path();
+        start_run(root, "r1", "specs/a.md");
+        let (_silent, conn) = silent_server();
+        if !answers {
+            write_store_conn(root, &conn);
+        }
+        let state = tempfile::tempdir().unwrap();
+        let (_dash, served) = dash_over(root, state.path());
+        let window = Duration::from_millis(DASH_PROBE_WINDOW_MS);
+        let in_time = (0..TRIES).any(|_| {
+            let mut other = TcpStream::connect(&served).unwrap();
+            other.write_all(sent.as_bytes()).unwrap();
+            let asked = Instant::now();
+            let answer = http_attempt(&served, "/liveness");
+            let took = asked.elapsed();
+            answer.is_some_and(|answer| said(&answer) == wanted)
+                && took < window
+                && still_waits(&other)
+        });
+        assert!(in_time, "{wanted:?} inside {window:?}, beside {sent:?}");
+    }
+}
+
 /// GIVEN a record on a server that takes the dash's connection and never answers, WHEN its liveness is
 /// asked, THEN it says so inside the time the probe waits, every other address answers meanwhile, and
 /// however often it is asked one read is out; and once that read ends and the record can be read, it is
@@ -190,11 +249,7 @@ fn a_record_that_never_answers_is_said_to_inside_the_probes_wait() {
     let project = temp_rigger_project();
     let root = project.path();
     start_run(root, "r1", "specs/a.md");
-    let silent = TcpListener::bind("127.0.0.1:0").unwrap();
-    silent.set_nonblocking(true).unwrap();
-    let port = silent.local_addr().unwrap().port();
-    // The client waits for the server's answer longer than this test runs, on one connection.
-    let conn = format!("kurrentdb://127.0.0.1:{port}/?tls=false&gossipTimeout=600000");
+    let (silent, conn) = silent_server();
     write_store_conn(root, &conn);
     let state = tempfile::tempdir().unwrap();
     let (_dash, served) = dash_over(root, state.path());
@@ -213,9 +268,7 @@ fn a_record_that_never_answers_is_said_to_inside_the_probes_wait() {
         write!(asking, "GET /liveness HTTP/1.1\r\nHost: {served}\r\n\r\n").unwrap();
         let page = http_attempt(&served, "/console").expect("the page is answered");
         assert!(page.starts_with(HEALTHY), "{page}");
-        asking.set_nonblocking(true).unwrap();
-        let waits = matches!(asking.peek(&mut [0]), Err(e) if e.kind() == ErrorKind::WouldBlock);
-        asking.set_nonblocking(false).unwrap();
+        let waits = still_waits(&asking);
         let mut answer = String::new();
         asking.read_to_string(&mut answer).unwrap();
         assert_eq!(said(&answer), (WRONG, DID_NOT_ANSWER));
