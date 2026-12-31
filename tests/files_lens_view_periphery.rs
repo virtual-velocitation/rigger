@@ -170,13 +170,12 @@ fn files_lens_overview_buckets_code_entities_by_file_and_excludes_every_other_no
 /// fix to [`REPROJECT_FILES_UNRESOLVED`]'s reprojection-cell contract): a NON-EMPTY graph whose Files
 /// fold admits NOTHING at all - every node either falls outside `KIND_CODE_ENTITY` or is a bare
 /// placeholder [`clustered_overview`] cannot honestly attribute to one file - must still
-/// carry [`WHOLE_GRAPH_FILES_UNRESOLVED`] as its `empty_state`, never a bare `None` that dash.html's
-/// `renderKgOverview` would otherwise mistake for a truly empty graph and caption "empty graph -
-/// nothing to explore yet" on a graph that plainly is not. This is the IDENTICAL defect class this
+/// carry [`WHOLE_GRAPH_FILES_UNRESOLVED`] as its `empty_state`, never a bare `None` that a
+/// reader would otherwise mistake for a truly empty graph, which this plainly is not. This is the IDENTICAL defect class this
 /// spec already fixed for the derived lenses' own whole-graph surface (`CODE_LENS_UNDERIVED` /
 /// `CONCEPTS_LENS_UNDERIVED` firing on the fold's own post-fold emptiness, not merely on
 /// `Buckets::underived()`), extended here to the Files lens's own purity-excluded case. A TRULY empty
-/// graph (zero nodes at all) stays `None` - that one degrades to the generic caption correctly.
+/// graph (zero nodes at all) stays `None`, which says so.
 #[test]
 fn clustered_overview_under_files_lens_carries_an_accurate_empty_state_when_the_fold_admits_nothing(
 ) {
@@ -233,8 +232,7 @@ fn clustered_overview_under_files_lens_carries_an_accurate_empty_state_when_the_
     );
 
     // A TRULY empty graph (no nodes at all) is a DIFFERENT, already-documented degenerate case: it
-    // stays `None`, so dash.html's generic "empty graph - nothing to explore yet" caption fires
-    // instead - accurate there, unlike the non-empty cases above.
+    // stays `None` - accurate there, unlike the non-empty cases above.
     let empty = Graph {
         nodes: Vec::new(),
         edges: Vec::new(),
@@ -300,8 +298,7 @@ fn the_served_graph_route_carries_the_accurate_empty_state_when_the_files_fold_a
     );
     assert!(
         truly_empty.get("empty_state").is_none(),
-        "a truly empty graph carries no empty_state key on the wire, so dash.html's generic \
-         empty-graph caption fires instead: {truly_empty}"
+        "a truly empty graph carries no empty_state key on the wire: {truly_empty}"
     );
 }
 

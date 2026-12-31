@@ -279,7 +279,7 @@ fn the_state_json_body_always_carries_the_grep_fallbacks_key_even_at_zero() {
     )
     .unwrap();
 
-    // Parse the served body and reach the metrics.grep_fallbacks the panel reads.
+    // Parse the served body and reach the metrics.grep_fallbacks a reader reads.
     let v: serde_json::Value = serde_json::from_str(&body).unwrap();
     let count = v
         .get("metrics")

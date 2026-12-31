@@ -89,10 +89,6 @@ mod graph_fixtures;
 mod obligation_fixtures;
 #[cfg(all(test, any(feature = "store", not(feature = "core"))))]
 #[allow(dead_code, unused_imports)]
-#[path = "../../../tests/common/fixtures/page.rs"]
-mod page_fixtures;
-#[cfg(all(test, any(feature = "store", not(feature = "core"))))]
-#[allow(dead_code, unused_imports)]
 #[path = "../../../tests/common/fixtures/prompt_surface.rs"]
 mod prompt_surface_fixtures;
 #[cfg(all(test, any(feature = "store", not(feature = "core"))))]
@@ -112,7 +108,6 @@ mod test_support {
     pub use crate::fold_fixtures::*;
     pub use crate::graph_fixtures::*;
     pub use crate::obligation_fixtures::*;
-    pub use crate::page_fixtures::*;
     pub use crate::shown_fixtures::*;
     pub use crate::spawn_fixtures::*;
 }

@@ -921,18 +921,10 @@ pub fn run_page_harness(page: &str, harness_src: &str) -> (bool, String, String)
     )
 }
 
-/// [`run_node_harness`] against the served client seam, skipped (loudly) when there is no `node` runtime on PATH - node is
+/// Run `harness_src` under node against `page`'s script, asserting node succeeds and prints
+/// `ok_token` - the sentinel that proves the driver ran to its end; a failure reports `claim`,
+/// what the harness proves. Skipped (loudly) when there is no `node` runtime on PATH - node is
 /// present on dev machines and ubuntu-latest CI, so only a machine without it skips.
-pub fn node_harness_passes(harness_src: &str, ok_token: &str) {
-    node_harness_claims(harness_src, ok_token, SERVED_CLIENT_SEAM);
-}
-
-/// [`node_harness_passes`] whose failure reports `claim` - what the harness proves.
-pub fn node_harness_claims(harness_src: &str, ok_token: &str, claim: &str) {
-    node_harness_claims_on(&dash::live_page(), harness_src, ok_token, claim);
-}
-
-/// [`node_harness_claims`] against `page`'s script.
 pub fn node_harness_claims_on(page: &str, harness_src: &str, ok_token: &str, claim: &str) {
     if !super::fixtures::tool_available("node", "--version") {
         eprintln!(
@@ -941,21 +933,6 @@ pub fn node_harness_claims_on(page: &str, harness_src: &str, ok_token: &str, cla
         );
         return;
     }
-    run_node_harness_on(page, harness_src, ok_token, claim);
-}
-
-/// What a served-page runtime harness proves unless its caller names more.
-pub const SERVED_CLIENT_SEAM: &str = "the runtime harness must drive the served client seam";
-
-/// Run `harness_src` against the live served page, asserting node succeeds and prints
-/// `ok_token` - the sentinel that proves the driver ran to its end; a failure reports `claim`,
-/// what the harness proves.
-pub fn run_node_harness(harness_src: &str, ok_token: &str, claim: &str) {
-    run_node_harness_on(&dash::live_page(), harness_src, ok_token, claim);
-}
-
-/// [`run_node_harness`] against `page`'s script.
-fn run_node_harness_on(page: &str, harness_src: &str, ok_token: &str, claim: &str) {
     let (ok, stdout, stderr) = run_page_harness(page, harness_src);
     assert!(
         ok,

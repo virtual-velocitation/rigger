@@ -1,31 +1,26 @@
-//! Periphery (integration) test for the dash's UNIFIED-KG detail panel (spec 30, criterion c5): the
-//! read-only `GET /api/graph?seed=&depth=&tier=` route returns the SEEDED NEIGHBORHOOD of a selected
-//! node (nodes + TIER-TAGGED edges) as self-contained JSON, and the page's script is wired so selecting
-//! a tree node (or a graph node) SETS that seed - there is no hand-seeding. This criterion OWNS the
-//! graph route and select-to-seed.
+//! Periphery (integration) test for the dash's graph route (spec 30, criterion c5): the read-only
+//! `GET /api/graph?seed=&depth=&tier=` returns the SEEDED NEIGHBORHOOD of a node (nodes + TIER-TAGGED
+//! edges) as self-contained JSON.
 //!
 //! This runs OUTSIDE the crate, over the library's PUBLIC surface (`rigger::dash::serve_on`), and crosses
-//! the REAL loopback HTTP socket the operator's browser actually hits. The implementer's inside-out
+//! the REAL loopback HTTP socket a client hits. The implementer's inside-out
 //! unit tests in `dash.rs` call the pure `route`/`neighborhood` IN-PROCESS: they are structurally
 //! blind to the serve path (the `route` dispatch of `GET /api/graph` and the HTTP framing the socket
 //! delivers). This layer proves the SERVED route - the bytes a client receives from the public
-//! `serve` entrypoint - carries the c5 seeded neighborhood end-to-end. The page-script drivers run the
-//! select-to-seed wiring under node.
+//! `serve` entrypoint - carries the c5 seeded neighborhood end-to-end.
 //!
 //! The member-rule test (spec 119) reads the same `route` dispatch in-process through the shared
 //! `served_json`, since what it proves is which nodes the seed and card routes answer with, the
 //! socket framing being the other tests' subject.
 //!
-//! Criterion 6 (query-path + god-node) and criterion 7 (explain provenance + client tier-filter)
-//! EXTEND the same served route + panel, so their periphery guards live here too, each bound to its
-//! own mechanism; the c5 tests stay scoped to the neighborhood shape (nodes + tier-tagged edges) and
-//! the select-to-seed mechanism c5 owns.
+//! Criterion 6 (query-path + god-node) and criterion 7 (explain provenance) EXTEND the same served
+//! route, so their periphery guards live here too, each bound to its own mechanism; the c5 tests stay
+//! scoped to the neighborhood shape (nodes + tier-tagged edges).
 //!
 //! `dash`, `contextgraph` are compiled on BOTH the default and the `--no-default-features` lane (none
 //! feature-gated), so this guards the served boundary in both lanes.
 
 use crate::common;
-use crate::vm_harness::{vm_harness, DomShim, Fetch, Fields, Query};
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::io::{Read, Write};
@@ -39,7 +34,6 @@ use common::fixtures::summarized_node as node;
 use common::fixtures::{file_half, member_graph, FILE_MATE, LEAF_PLACEHOLDER, NESTED_METHOD};
 use common::served::body_of;
 use common::served::fetch_served;
-use common::served::node_harness_passes;
 use common::served::served_json;
 use rigger::contextgraph::query::path_leaf;
 use rigger::contextgraph::{
@@ -144,98 +138,12 @@ fn the_served_graph_route_returns_a_tier_tagged_seeded_neighborhood() {
     );
 }
 
-/// The DOM the select-to-seed, god-node and tier-filter drivers run in: elements that hold markup and
-/// record their listeners, so a driver dispatches a click through the page's delegated listener. No
-/// size and no `querySelector`: these drivers only load and dispatch, and `window` takes the page's
-/// drag-pan handlers without keeping them.
-const DISPATCH_DOM: DomShim = DomShim {
-    listeners: true,
-    ..DomShim::MARKUP
-};
-
-/// A fixture neighborhood standing in for the /api/graph body: `fetch` resolves it for the graph route
-/// and rejects everything else (the load-time poll's /api/state fetch), recording the graph URL so the
-/// driver can assert the seed was carried.
-const SELECT_TO_SEED_FIXTURE: &str = r#"
-// Every '/api/graph' URL fetched, in order (spec 63 c2 added a SECOND, additive fetch -
-// card=<seed> - right after a plain seed renders, so this must NOT collapse to a single
-// last-writer-wins string: asserting "the seed URL is IN the fetched set" survives that additive
-// fetch, where asserting "the LAST fetch equals the seed URL" would not).
-const __fetchedGraphUrls = [];
-const __NB = { seed: "u1", depth: 2,
-  nodes: [ { id: "u1", kind: "unit", label: "u1" }, { id: "d1", kind: "decision", label: "the d1 decision" } ],
-  edges: [ { from: "d1", to: "u1", rel: "DECIDED", tier: "extracted" } ] };
-const fetch = function(url){
-  if (String(url).indexOf("/api/graph") !== -1) {
-    __fetchedGraphUrls.push(String(url));
-    // A card=<id> fetch (spec 63 c2) resolves gracefully empty here - this harness's own fixture
-    // is the plain-neighborhood shape __NB, which carries no card field.
-    const body = String(url).indexOf("card=") !== -1 ? { card: null } : __NB;
-    return Promise.resolve({ headers: { get: function(){ return null; } }, json: function(){ return Promise.resolve(body); } });
-  }
-  return Promise.reject(new Error("no network for " + url));
-};
-"#;
-
-/// A test driver (JavaScript) that RUNS the served page's OWN select-to-seed path: it
-/// dispatches a click carrying `data-seed` through the tree's delegated listener, lets `seedGraph`
-/// fetch a fixture neighborhood, and asserts (a) the click SET the seed and fetched `/api/graph` for
-/// it, (b) the panel rendered the tier-tagged neighborhood, and (c) a subsequent live-poll `render()`
-/// leaves the KG panel UNTOUCHED (the operator's selection survives the poll).
-///
-/// A template grep only proves the wiring TOKENS ship; it is blind to the RUNTIME behavior -
-/// that a click actually reaches `seedGraph`, that `seedGraph` fetches the right seed, and that
-/// `render()` does not clobber the panel. This driver executes the real page script under node's
-/// built-in `vm` (no npm, hermetic - `fetch` is a fixture and `setTimeout` is inert so the live tail
-/// never touches the network). Mutation-proven: dropping the delegated listener (or letting
-/// `render()` write `el("kgpanel")`) makes the driver throw.
-const SELECT_TO_SEED_DRIVER: &str = r#"
-;(async function(){
-  // A click on a run-tree node carrying data-seed="u1" (what treeNode() emits), dispatched through
-  // the tree container's delegated listener that wireSelectToSeed() attached at load.
-  const tree = el("tree");
-  const handlers = (tree._listeners && tree._listeners.click) || [];
-  if (!handlers.length) throw new Error("no delegated click listener on the tree (select-to-seed unwired)");
-  const target = { dataset: { seed: "u1" }, closest: function(sel){ return sel === "[data-seed]" ? this : null; } };
-  handlers.forEach(function(fn){ fn({ target: target }); });
-
-  // seedGraph() is async (fetch -> json -> renderGraph); flush the microtask queue so it completes.
-  for (let k = 0; k < 12; k++) { await Promise.resolve(); }
-
-  if (kgSeed !== "u1") throw new Error("clicking a data-seed node did not set the seed: " + kgSeed);
-  if (!__fetchedGraphUrls.some(function(u){ return u.indexOf("seed=u1") !== -1; }))
-    throw new Error("select-to-seed did not fetch /api/graph for the selected seed: " + __fetchedGraphUrls);
-  const panel = el("kgpanel")._html;
-  if (panel.indexOf("DECIDED") === -1) throw new Error("the KG panel did not render the neighborhood edge: " + panel);
-  if (panel.indexOf("extracted") === -1) throw new Error("the KG panel did not render the edge confidence tier: " + panel);
-  if (panel.indexOf("d1") === -1) throw new Error("the KG panel did not render the neighborhood node: " + panel);
-
-  // A live-poll re-render must NOT wipe the operator's KG selection: render() never touches kgpanel.
-  const before = el("kgpanel")._html;
-  render({ run: { units: [] }, metrics: {}, step: { wave: [] }, graph: { decisions: [], findings: [] },
-           tree: [], blockers: [], events: [], generated_at: 0, position: 1 });
-  if (el("kgpanel")._html !== before)
-    throw new Error("REGRESSION: the live poll re-render wiped the operator's KG panel selection");
-
-  console.log("OK select-to-seed-and-survives-poll");
-})().catch(function(e){ console.error(String((e && e.stack) || e)); throw e; });
-"#;
-
-rigger::test_cases! {
-    /// RUNTIME guard for spec 30 c5's select-to-seed charter: selecting a node (a click on a `data-seed`
-    /// handle) SETS the seed, fetches its `/api/graph` neighborhood, renders it tier-tagged, and the
-    /// selection SURVIVES the 1.5s live poll. This drives the SERVED page's real listener + `seedGraph` +
-    /// `render()` under a DOM shim (via node's `vm`); it is the runtime check a grep test cannot make -
-    /// dropping the delegated listener, or letting `render()` clobber the panel, makes it go red.
-    selecting_a_node_seeds_the_kg_panel_and_it_survives_the_live_poll: node_harness_passes(&vm_harness(&[&DISPATCH_DOM.render(), SELECT_TO_SEED_FIXTURE], SELECT_TO_SEED_DRIVER, "dash-kg-harness.js"), "OK select-to-seed-and-survives-poll");
-}
-
-/// The served `/api/graph` route's DEPTH query-param edges (spec 30 c5): the panel's `depth=` is
+/// The served `/api/graph` route's DEPTH query-param edges (spec 30 c5): `depth=` is
 /// defaulted, clamped, and ECHOED on the wire. Over the real serve socket against a linear chain:
 /// an omitted `depth` applies `DEFAULT_GRAPH_DEPTH` (2 hops); an over-large / hostile `depth` is
 /// clamped to `MAX_GRAPH_DEPTH` (6 hops) so it can NEVER make the in-memory walk churn the whole
 /// graph; a non-numeric `depth` falls back to the default (never a 500); and the response echoes the
-/// EFFECTIVE depth (the field `renderGraph()` shows as "depth N"). These are the two public depth
+/// EFFECTIVE depth. These are the two public depth
 /// consts + the route's parse/clamp/default that the in-process route tests never exercise at the
 /// wire. Expectations are hardcoded (2, 6), not read from the consts, so a change to either const
 /// reddens this guard.
@@ -313,8 +221,8 @@ fn the_served_graph_route_defaults_and_clamps_the_depth_and_echoes_it() {
         "depth=0 is the seed node alone: {zero}"
     );
 
-    // A bare node's served label is its id (node_label's id fallback), so the panel always has a
-    // handle to render even for a node with no summary / title / name.
+    // A bare node's served label is its id (node_label's id fallback), so a reader always has a
+    // handle to show even for a node with no summary / title / name.
     let json: serde_json::Value = serde_json::from_str(body_of(&def)).unwrap();
     let n1 = json["nodes"]
         .as_array()
@@ -427,7 +335,7 @@ fn the_served_graph_route_flags_god_nodes_and_returns_the_query_path() {
         1,
         "a leaf spoke has degree 1: {json}"
     );
-    // A seed-only request carries NO query path (the panel highlights a path only for two selections).
+    // A seed-only request carries NO query path (a path is between two nodes).
     assert!(
         json.get("path").is_none(),
         "a seed-only neighborhood omits the query path: {json}"
@@ -454,91 +362,9 @@ fn the_served_graph_route_flags_god_nodes_and_returns_the_query_path() {
     );
 }
 
-/// The god-node and query-path neighborhoods standing in for the /api/graph body: `fetch` resolves the
-/// path for a `from=` URL and the seeded neighborhood otherwise, recording every graph URL, and
-/// rejects everything else.
-const GOD_PATH_FIXTURE: &str = r#"
-// Every '/api/graph' URL fetched, in order (spec 63 c2 added a SECOND, additive fetch -
-// card=<seed> - right after a plain seed renders, so this must NOT collapse to a single
-// last-writer-wins string: asserting "the query-path URL is IN the fetched set" survives that
-// additive fetch, where asserting "the LAST fetch equals the query-path URL" would not).
-const __fetchedGraphUrls = [];
-const __NB_PATH = { seed: "a", depth: 2,
-  nodes: [ { id: "a", kind: "unit", label: "a", degree: 1, god: false },
-           { id: "b", kind: "unit", label: "b", degree: 2, god: false },
-           { id: "h", kind: "unit", label: "h", degree: 6, god: true } ],
-  edges: [ { from: "a", to: "b", rel: "REFERENCES", tier: "extracted" },
-           { from: "b", to: "h", rel: "REFERENCES", tier: "inferred" } ],
-  path: [ "a", "b", "h" ] };
-const __NB_SEED = { seed: "a", depth: 2,
-  nodes: [ { id: "a", kind: "unit", label: "a", degree: 1, god: false },
-           { id: "b", kind: "unit", label: "b", degree: 1, god: false } ],
-  edges: [ { from: "a", to: "b", rel: "REFERENCES", tier: "extracted" } ] };
-const fetch = function(url){
-  if (String(url).indexOf("/api/graph") !== -1) {
-    __fetchedGraphUrls.push(String(url));
-    // A card=<id> fetch (spec 63 c2) resolves gracefully empty here - this harness's own
-    // fixtures carry no card field.
-    const body = String(url).indexOf("card=") !== -1 ? { card: null }
-      : String(url).indexOf("from=") !== -1 ? __NB_PATH : __NB_SEED;
-    return Promise.resolve({ headers: { get: function(){ return null; } }, json: function(){ return Promise.resolve(body); } });
-  }
-  return Promise.reject(new Error("no network for " + url));
-};
-"#;
-
-/// A test driver (JavaScript) that RUNS the served page's OWN c6 rendering: (A) it calls
-/// `renderGraph` with a neighborhood carrying a `god` node and a `path`, and asserts the panel shows
-/// the god-node badge (with the degree) and highlights the path; (B) it seeds a node, then dispatches
-/// a SHIFT-click on a second node through the KG panel's delegated listener, and asserts `pathTo`
-/// fetched `/api/graph` with `from=&to=` and the panel highlighted the returned path. The
-/// template grep only proves the TOKENS ship; this proves the RUNTIME behavior. Hermetic under
-/// node's built-in `vm` (no npm; `fetch` is a fixture, `setTimeout` inert). Mutation-proven: dropping
-/// the god badge (or the onpath highlight, or the shift-click branch) makes the driver throw.
-const GOD_PATH_DRIVER: &str = r#"
-;(async function(){
-  // (A) Direct render of a neighborhood carrying a god node + a query path: the badge + highlight show.
-  renderGraph(__NB_PATH);
-  let panel = el("kgpanel")._html;
-  if (panel.indexOf("kggod") === -1) throw new Error("no god-node badge rendered: " + panel);
-  if (panel.indexOf("deg 6") === -1) throw new Error("god badge missing the degree: " + panel);
-  if (panel.indexOf("onpath") === -1) throw new Error("the query path was not highlighted: " + panel);
-  // The badge is CONDITIONAL on n.god: exactly one of the three nodes (h) is a god-node.
-  if ((panel.match(/kggod/g) || []).length !== 1)
-    throw new Error("the god badge must be conditional on n.god (expected exactly one): " + panel);
-
-  // (B) Seed a node, then SHIFT-click a second: pathTo fetches from=&to= and highlights the path.
-  await seedGraph("a");
-  for (let k = 0; k < 12; k++) { await Promise.resolve(); }
-  if (el("kgpanel")._html.indexOf("onpath") !== -1)
-    throw new Error("a seed-only render must not highlight a path");
-  const panelEl = el("kgpanel");
-  const handlers = (panelEl._listeners && panelEl._listeners.click) || [];
-  if (!handlers.length) throw new Error("no delegated click listener on the KG panel");
-  const target = { dataset: { seed: "h" }, closest: function(sel){ return sel === "[data-seed]" ? this : null; } };
-  handlers.forEach(function(fn){ fn({ target: target, shiftKey: true }); });
-  for (let k = 0; k < 12; k++) { await Promise.resolve(); }
-  if (!__fetchedGraphUrls.some(function(u){ return u.indexOf("from=") !== -1 && u.indexOf("to=h") !== -1; }))
-    throw new Error("a shift-click did not request the query path (from/to): " + __fetchedGraphUrls);
-  if (el("kgpanel")._html.indexOf("onpath") === -1)
-    throw new Error("the shift-click query path was not highlighted: " + el("kgpanel")._html);
-
-  console.log("OK god-node-and-query-path");
-})().catch(function(e){ console.error(String((e && e.stack) || e)); throw e; });
-"#;
-
-rigger::test_cases! {
-    /// RUNTIME guard for spec 30 c6's client rendering: a GOD-NODE flagged by the server renders a badge
-    /// (with its degree), the returned QUERY-PATH highlights the nodes/edges on it, and a SHIFT-click on a
-    /// second node fetches the `from=&to=` path and highlights it. Drives the SERVED page's real
-    /// `renderGraph` + `pathTo` + delegated listener under a DOM shim (node's `vm`) - the runtime check
-    /// a grep test cannot make.
-    a_god_node_renders_a_badge_and_a_shift_click_traces_the_query_path: node_harness_passes(&vm_harness(&[&DISPATCH_DOM.render(), GOD_PATH_FIXTURE], GOD_PATH_DRIVER, "dash-kg-c6-harness.js"), "OK god-node-and-query-path");
-}
-
 /// The served `/api/graph` percent-decodes the c6 `from=`/`to=` PATH ENDPOINTS that crossed the REAL
 /// socket, exactly as it does the seed (spec 30 c6). A node id carries `#` (a rationale's
-/// `<file>#L<line>`) and `/`, which the client `pathTo` `encodeURIComponent`s onto `?from=&to=`. Over
+/// `<file>#L<line>`) and `/`, which a client `encodeURIComponent`s onto `?from=&to=`. Over
 /// the wire those escapes must survive the request-line + query parsing and the route must decode BOTH
 /// endpoints back to the EXACT ids, or shift-clicking such a node would trace no path. Percent-decode
 /// of `from`/`to` happens ONLY in the route arm - the unit `path`/`graph_json` tests pass plain ids and
@@ -594,7 +420,7 @@ fn the_served_graph_route_percent_decodes_special_char_path_endpoints() {
 
 /// The served `/api/graph` returns the query path ONLY when BOTH endpoints are given AND a route
 /// between them exists; otherwise the `path` key is OMITTED from the JSON entirely (never `[]`), so the
-/// client's `g.path` is falsy and nothing is highlighted (spec 30 c6). Four omission cases + one
+/// client's `g.path` is falsy (spec 30 c6). Four omission cases + one
 /// control, all over the real socket: (1) `from=` alone, (2) `to=` alone, (3) both given but the target
 /// is unreachable, (4) both given but an endpoint is absent - each a graceful 200 with NO path key; the
 /// control (both given, reachable) DOES carry it. The `skip_serializing_if` omission is observable only
@@ -661,7 +487,7 @@ fn the_served_graph_route_omits_the_path_for_a_partial_or_unreachable_selection(
 /// socket: `explain(<seed>)` returns the events/decisions that produced the selected node as the
 /// source-stamped edges incident to it. Over the wire against a graph whose seed's incident edges
 /// carry DISTINCT source event positions and tiers, the served body's `explain` names the seed and
-/// lists those provenance edges with their `source` positions - so the panel answers explain with no
+/// lists those provenance edges with their `source` positions - so a reader answers explain with no
 /// new route param and no second query. Guards the serve/route/framing seam the pure route test is
 /// blind to, and proves the c7 explain DTO crosses the wire in both feature lanes.
 #[test]
@@ -743,7 +569,7 @@ fn the_served_graph_route_carries_the_seed_nodes_explain_provenance_over_the_soc
 /// observable ONLY through the wire serialization - the in-process `route` unit test asserts on
 /// `r.body` and is blind to the serve/framing seam. Two cases + one control, all over the socket:
 /// (A) an UNKNOWN seed (not a graph node) has nothing to explain -> the `explain` key is OMITTED
-/// entirely from the JSON (never `null`), so the client's `g.explain` is falsy and the panel shows no
+/// entirely from the JSON (never `null`), so the client's `g.explain` is falsy and it shows no
 /// provenance section (the graceful-empty it degrades to); (B) a seed node that EXISTS but is
 /// ISOLATED (no incident edges) is present-but-empty -> `explain` IS carried, names the seed, and its
 /// `sources` is `[]` (distinct from the OMITTED unknown-seed case, so the two graceful states do not
@@ -827,89 +653,6 @@ fn the_served_graph_route_omits_explain_for_an_unknown_seed_and_is_empty_for_an_
     );
 }
 
-/// [`DISPATCH_DOM`] with every fetch refused: the tier-filter driver renders its neighborhood directly.
-const TIER_FILTER_DOM: DomShim = DomShim {
-    fetch: Fetch::Refused(r#""no network for " + url"#),
-    ..DISPATCH_DOM
-};
-
-/// The tier-tagged neighborhood the driver renders, carrying a c6 god node, a c6 query path and the c7
-/// `explain` provenance.
-const TIER_FILTER_FIXTURE: &str = r#"
-const __NB = { seed: "u1", depth: 2,
-  nodes: [ { id: "u1", kind: "unit", label: "u1", degree: 6, god: true },
-           { id: "d1", kind: "decision", label: "the d1 decision", degree: 2, god: false },
-           { id: "c1", kind: "code-entity", label: "c1", degree: 1, god: false } ],
-  edges: [ { from: "d1", to: "u1", rel: "DECIDED", tier: "extracted" },
-           { from: "d1", to: "c1", rel: "REFERENCES", tier: "inferred" } ],
-  path: [ "u1", "d1" ],
-  explain: { node: "u1", sources: [ { rel: "DECIDED", from: "d1", to: "u1", tier: "extracted", source: 42 } ] } };
-"#;
-
-/// A test driver (JavaScript) that RUNS the served page's OWN c7 rendering: it calls
-/// `renderGraph` with a tier-tagged neighborhood that ALSO carries a c6 god node, a c6 query path,
-/// and the c7 `explain` provenance, then (A) asserts both tier edges draw and the god badge, path
-/// highlight, and provenance section all render; (B) toggles the INFERRED tier OFF through the KG
-/// panel's delegated `change` listener and asserts that tier's edge is HIDDEN while the extracted
-/// edge and the c6 god/path render survive (a visibility toggle that COEXISTS with c6, per
-/// d30-c6-client-god-path-render); (C) toggles it back ON to prove the filter is reversible; and (D)
-/// asserts a live-poll `render()` leaves the panel untouched, so the tier filter/selection survive
-/// the poll. Hermetic under node's built-in `vm` (no npm; `fetch` unused here, `setTimeout` inert).
-/// Mutation-proven: dropping the tier filter (or the explain render) in `renderGraph` makes it throw.
-const TIER_FILTER_DRIVER: &str = r#"
-;(async function(){
-  const panel = function(){ return el("kgpanel")._html; };
-  const edgeCount = function(){ return (panel().match(/class="kgedge/g) || []).length; };
-
-  // (A) Render the c7-extended neighborhood: both tier edges draw; the c6 god badge + path highlight
-  // COEXIST; the c7 explain provenance (with its source event position) renders; a tier toggle ships.
-  renderGraph(__NB);
-  if (edgeCount() !== 2) throw new Error("both tier edges must draw initially: " + panel());
-  if (panel().indexOf("REFERENCES") === -1) throw new Error("the inferred edge must draw initially: " + panel());
-  if (panel().indexOf("kggod") === -1) throw new Error("the c6 god badge must COEXIST with the tier filter: " + panel());
-  if (panel().indexOf("onpath") === -1) throw new Error("the c6 path highlight must COEXIST with the tier filter: " + panel());
-  if (panel().indexOf("kgprov") === -1) throw new Error("the c7 explain provenance section must render: " + panel());
-  if (panel().indexOf("42") === -1) throw new Error("the explain provenance must show the source event position: " + panel());
-  if (panel().indexOf('data-tier="inferred"') === -1) throw new Error("a tier toggle checkbox must ship per tier: " + panel());
-
-  // (B) Toggle the INFERRED tier OFF via the panel's delegated change listener: its edge is HIDDEN,
-  // the extracted edge stays, and the c6 god badge + path highlight survive (visibility, not replace).
-  const panelEl = el("kgpanel");
-  const changers = (panelEl._listeners && panelEl._listeners.change) || [];
-  if (!changers.length) throw new Error("no delegated change listener on the KG panel (tier toggle unwired)");
-  const mk = function(checked){ return { target: { dataset: { tier: "inferred" }, checked: checked,
-    closest: function(sel){ return sel === "[data-tier]" ? this : null; } } }; };
-  changers.forEach(function(fn){ fn(mk(false)); });
-  if (edgeCount() !== 1) throw new Error("toggling inferred OFF must hide its edge: " + panel());
-  if (panel().indexOf("REFERENCES") !== -1) throw new Error("the inferred edge must be HIDDEN after toggling it off: " + panel());
-  if (panel().indexOf("DECIDED") === -1) throw new Error("the extracted edge must stay visible: " + panel());
-  if (panel().indexOf("kggod") === -1) throw new Error("the god badge must survive the tier toggle: " + panel());
-  if (panel().indexOf("onpath") === -1) throw new Error("the path highlight must survive the tier toggle: " + panel());
-
-  // (C) Toggle it back ON: the hidden edge returns (a reversible visibility toggle).
-  changers.forEach(function(fn){ fn(mk(true)); });
-  if (edgeCount() !== 2) throw new Error("toggling inferred back ON must restore its edge: " + panel());
-
-  // (D) The tier filter + selection SURVIVE the live poll: render() never touches kgpanel.
-  const before = panel();
-  render({ run: { units: [] }, metrics: {}, step: { wave: [] }, graph: { decisions: [], findings: [] },
-           tree: [], blockers: [], events: [], generated_at: 0, position: 1 });
-  if (panel() !== before) throw new Error("REGRESSION: the live poll wiped the KG panel tier filter/selection");
-
-  console.log("OK tier-filter-and-explain");
-})().catch(function(e){ console.error(String((e && e.stack) || e)); throw e; });
-"#;
-
-rigger::test_cases! {
-    /// RUNTIME guard for spec 30 c7's client rendering: the confidence-TIER FILTER is a client-side
-    /// visibility toggle over the c5 tier tags (toggling a tier HIDES its edges and is reversible), and
-    /// the c7 EXPLAIN provenance section renders the seed's origin - both COEXISTING with the c6 god
-    /// badge + path highlight and SURVIVING the live poll. Drives the SERVED page's real `renderGraph` +
-    /// the delegated tier-toggle listener under a DOM shim (node's `vm`) - the runtime check the grep
-    /// test cannot make.
-    toggling_a_tier_hides_that_tiers_edges_and_the_explain_provenance_renders: node_harness_passes(&vm_harness(&[&TIER_FILTER_DOM.render(), TIER_FILTER_FIXTURE], TIER_FILTER_DRIVER, "dash-kg-c7-harness.js"), "OK tier-filter-and-explain");
-}
-
 /// A two-file + decision + community fixture the EXPLORATION route (spec 42 c4) drills, overviews,
 /// and seeds over the real socket. Under the DEFAULT (Files) lens (spec 63 c3, FILES-LENS PURITY): a
 /// cluster IS A FILE, not a directory - the two `src/a/mod.rs` entities merge into ONE cluster there,
@@ -977,7 +720,7 @@ fn the_served_graph_route_dispatches_the_exploration_overview_drill_and_seed() {
     );
 
     // OVERVIEW: the no-argument request returns the whole-graph fold (clusters + total) under the
-    // DEFAULT (Files) lens, NOT a neighborhood - the default KG view the panel loads on open. Spec 63
+    // DEFAULT (Files) lens, NOT a neighborhood - the route's default view. Spec 63
     // c3 purity: a cluster is a FILE (the two src/a entities merge into one), and the decision node
     // carries no cluster at all.
     let overview = served("/api/graph");
@@ -1106,7 +849,7 @@ fn the_served_graph_route_precedence_and_graceful_empty_cluster() {
 
 /// Spec 45, criterion 1 (the PROVIDER SPLIT) proven at the PUBLIC `serve` boundary over the real
 /// loopback socket. `/api/graph` reads the whole graph through a SEPARATE, lazy `graph_provider`
-/// that `serve` opens ONLY when a graph request arrives; every other `/api/*` path - the 1.5s state
+/// that `serve` opens ONLY when a graph request arrives; every other `/api/*` path - the state
 /// poll and the events feed - rides the cheap polled `provider` and must NEVER consult it, so the
 /// poll no longer drags a whole-graph read. The implementer's inside-out test drives the PRIVATE
 /// `handle_conn` in-process; this crosses the public `serve` entrypoint `cmd_dash` actually calls,
@@ -1305,8 +1048,8 @@ fn the_served_graph_route_reads_the_lazy_provider_only_and_never_on_the_state_po
     );
 }
 
-/// Spec 119, THE MEMBER RULE at the panel's graph routes: GIVEN [`member_graph`], which holds no
-/// edge, so no `CONTAINS` reaches any node, WHEN the panel asks `/api/graph?seed=` for a file,
+/// Spec 119, THE MEMBER RULE at the graph routes: GIVEN [`member_graph`], which holds no
+/// edge, so no `CONTAINS` reaches any node, WHEN a client asks `/api/graph?seed=` for a file,
 /// THEN depth 0 serves the file alone and depth 1 adds its nested method and its file-mate, never
 /// the placeholder, the bare parent or the `artifact` its id range holds; seeded at the nested
 /// method, depth 1 serves its file beside it; seeded at the placeholder, depth 2 serves it alone;
@@ -1354,399 +1097,6 @@ fn the_graph_routes_give_a_file_its_members_and_a_member_its_file_with_no_contai
         json!([entity(NESTED_METHOD), entity(FILE_MATE)]),
         "{card}"
     );
-}
-
-/// The DOM the graph header's harnesses touch: elements with text, `hidden` and a class list, in a
-/// 320px panel that measures its drawing's slot, so the drawing gets 276px.
-const LABEL_DOM: DomShim = DomShim {
-    query: Query::Element,
-    fields: Fields::Classed,
-    panel_height: Some(320),
-    interval: true,
-    ..DomShim::PANEL
-};
-
-/// The graph reads the header's drivers answer: every fetch resolves to the reply and headers the
-/// driver sets, plus the headers its URL names.
-const LABEL_FETCH: &str = r#"
-// A driver answers graph reads itself by replacing __reply(url); by default a read is an empty overview.
-let __reply = function(){ return { clusters: [], edges: [], total: 0 }; };
-// Each graph reply carries the headers a driver sets in __headers, plus those its URL names: label=
-// a label, error= an error.
-let __headers = {};
-const fetch = function(url){
-  const u = String(url);
-  const sent = Object.assign({}, __headers);
-  const at = function(k){ const m = u.match(new RegExp("[?&]" + k + "=([^&]*)")); return m ? m[1] : null; };
-  if (at("label") !== null) sent["X-Rigger-Graph-Label"] = at("label");
-  if (at("error") !== null) sent["X-Rigger-Graph-Error"] = at("error");
-  return Promise.resolve({
-    headers: { get: function(k){ return Object.prototype.hasOwnProperty.call(sent, k) ? sent[k] : null; } },
-    json: function(){ return Promise.resolve(__reply(u)); }
-  });
-};
-"#;
-
-/// [`LABEL_DOM`] and [`LABEL_FETCH`], the stand-ins every graph header driver runs over.
-fn label_shim() -> String {
-    [LABEL_DOM.render().as_str(), LABEL_FETCH].join("\n")
-}
-
-/// Driver: three graph replies in turn, one carrying a percent-encoded label, one an error, one
-/// neither, each read through the page's one graph fetch; the header shows the decoded label, then
-/// the error marked as one, then keeps the error a reply stating nothing does not replace.
-const LABEL_DRIVER: &str = r#"
-;(async function(){
-  const box = el("kglabel");
-  const rows = [
-    ["label=describes%20%2Fw%2F%C3%BC%20%28c1%20%2B%201%20file%29%3B%20groupings%20describe%20c1",
-     "describes /w/ü (c1 + 1 file); groupings describe c1", false],
-    ["error=no%20graph%20has%20been%20built", "no graph has been built", true],
-    ["", "no graph has been built", true],
-  ];
-  // Each read is the latest of its kind, so its reply answers.
-  const live = function(){ return true; };
-  for (const [query, shown, error] of rows) {
-    await graphFetch("/api/graph?" + query, live);
-    if (box.hidden) throw new Error(query + ": the header is hidden");
-    if (box.textContent !== shown) throw new Error(query + ": the header shows " + JSON.stringify(box.textContent));
-    if (box.classList.contains("kglabel-error") !== error) throw new Error(query + ": error marking is not " + error);
-  }
-  console.log("OK the-graph-header-shows-what-each-read-describes");
-})().catch(function(e){ console.error(String((e && e.stack) || e)); process.exit(1); });
-"#;
-
-rigger::test_cases! {
-    /// RUNTIME guard (spec 6.1): every graph read goes through `graphFetch`, which shows the reply's
-    /// label in the explorer's header, decoded, or the reason no graph could be read, marked as an
-    /// error; a reply stating neither leaves the header as it was.
-    the_graph_header_shows_what_each_read_describes: node_harness_passes(&vm_harness(&[&label_shim()], LABEL_DRIVER, "dash-graph-label-harness.js"), "OK the-graph-header-shows-what-each-read-describes");
-}
-
-/// Driver: each graph view loads through its own loader over a read that answers an empty body,
-/// first under replies stating the graph could not be read (an error alone, then an error beside a
-/// label, as a read over two stores sends), then under a reply stating a read graph. Under an unread
-/// graph the panel states the header's reason and none of the view's own empty captions (the
-/// generic one nor the body's `empty_state`); under a read graph each view keeps its own caption.
-const UNREAD_DRIVER: &str = r#"
-;(async function(){
-  function flush(){ return (async()=>{ for (let k=0;k<40;k++) await Promise.resolve(); })(); }
-  await flush();
-  const reason = "no graph has been built at g.db", underived = "code lens not derived yet";
-  const empty = { clusters: [], edges: [], total: 0 };
-  const views = [
-    ["the files overview", function(){ kgLens = "files"; return loadKgOverview(); }, empty,
-     "empty graph - nothing to explore yet"],
-    ["the code-lens overview", function(){ kgLens = "code"; return loadKgOverview(); },
-     Object.assign({ empty_state: underived }, empty), underived],
-    ["the subject re-projection", function(){ kgLens = "code"; return reprojectSubject("src/a.rs"); },
-     Object.assign({ subject: "src/a.rs", empty_state: "no derived communities" }, empty), "no derived communities"],
-    ["the subject re-projection with no empty state", function(){ kgLens = "files"; return reprojectSubject("src/a.rs"); },
-     Object.assign({ subject: "src/a.rs" }, empty), "this subject has no members under this lens"],
-    ["the seeded neighborhood", function(){ return seedGraph("src/a.rs::f"); },
-     { seed: "src/a.rs::f", depth: 2, nodes: [], edges: [] }, "no knowledge-graph neighborhood for this node"],
-    ["the cluster drill", function(){ kgLens = "files"; return drillCluster("src"); },
-     { seed: "src", depth: 0, nodes: [], edges: [] }, "this cluster has no members to show"],
-    ["the call walk", function(){ return seedCalls("src/a.rs::f", "down"); },
-     { seed: "src/a.rs::f", dir: "down", depth: 6, nodes: [], edges: [] }, "no calls for this node in this direction"],
-  ];
-  const error = { "X-Rigger-Graph-Error": encodeURIComponent(reason) };
-  const label = { "X-Rigger-Graph-Label": "describes%20g" };
-  const replies = [["an error", error, true], ["an error beside a label", Object.assign({}, label, error), true],
-    ["a label", label, false]];
-  for (const [sent, headers, unread] of replies) {
-    __headers = headers;
-    for (const [view, load, body, caption] of views) {
-      __reply = function(u){ return u.indexOf("card=") !== -1 ? {} : body; };
-      el("kgpanel").innerHTML = "";
-      await load();
-      await flush();
-      const html = el("kgpanel")._html;
-      if (unread && (html.indexOf(reason) === -1 || html.indexOf(caption) !== -1))
-        throw new Error("REGRESSION: " + view + " under a reply carrying " + sent + " must state why no graph was read, never its empty caption " + JSON.stringify(caption) + ": " + html);
-      if (!unread && (html.indexOf(caption) === -1 || html.indexOf(reason) !== -1))
-        throw new Error("REGRESSION: " + view + " over a read graph that draws nothing must keep its own caption " + JSON.stringify(caption) + ": " + html);
-    }
-  }
-  console.log("OK a-view-over-an-unread-graph-states-why");
-})().catch(function(e){ console.error(String((e && e.stack) || e)); process.exit(1); });
-"#;
-
-rigger::test_cases! {
-    /// RUNTIME guard (the code store's stated-error rule): a graph view whose read could not read a
-    /// graph states the reason the header states in its panel, never the view's empty caption or the
-    /// body's `empty_state`, so an unread graph never reads as an empty one; a read graph that draws
-    /// nothing keeps each view's own caption.
-    a_view_over_a_graph_that_could_not_be_read_states_why_never_an_empty_graph: node_harness_passes(&vm_harness(&[&label_shim()], UNREAD_DRIVER, "dash-graph-unread-harness.js"), "OK a-view-over-an-unread-graph-states-why");
-}
-
-/// Driver: the overview and a re-projection under each derived lens, asked for a grain in a
-/// spelling other than its own (`2.0`), then for a text that names no grain. The grain input shows
-/// the grain the reply says it displays (`2`), and, when the reply displays none, the text as
-/// asked, beside the reply's empty state.
-const GRAIN_DRIVER: &str = r#"
-;(async function(){
-  function flush(){ return (async()=>{ for (let k=0;k<40;k++) await Promise.resolve(); })(); }
-  await flush();
-  const asked = [];
-  const shown = function(){
-    const m = el("kgpanel")._html.match(/class="kgres"[^>]*value="([^"]*)"/);
-    return m ? m[1] : null;
-  };
-  for (const lens of ["code", "concepts"]) {
-    const views = [
-      ["overview", function(){ return loadKgOverview(); }],
-      ["re-projection", function(){ return reprojectSubject("src/a.rs"); }],
-    ];
-    for (const [view, load] of views) {
-      for (const [text, grain, want] of [["2.0", "2", "2"], ["abc", null, "abc"]]) {
-        kgLens = lens;
-        kgResolution = text;
-        __reply = function(u){
-          if (u.indexOf("card=") !== -1) return {};
-          asked.push(u);
-          const body = { subject: "src/a.rs", clusters: [], edges: [], total: 0 };
-          if (grain) {
-            body.clusters = [{ key: lens.replace("code", "community").replace("concepts", "concept") + "/2/0", count: 1, kind: "code-entity" }];
-            body.total = 1;
-            body.grain = grain;
-          } else {
-            body.empty_state = 'resolution "' + text + '" is not a grain';
-          }
-          return body;
-        };
-        await load();
-        await flush();
-        const last = asked[asked.length - 1] || "";
-        if (last.indexOf("resolution=" + encodeURIComponent(text)) === -1)
-          throw new Error(lens + " " + view + ": the read did not ask for " + text + ": " + last);
-        if (shown() !== want)
-          throw new Error("REGRESSION: the " + lens + " " + view + " asked for " + JSON.stringify(text)
-            + " shows grain " + JSON.stringify(shown()) + ", not the grain it displays " + JSON.stringify(want));
-      }
-    }
-  }
-  console.log("OK the-grain-input-shows-the-grain-displayed");
-})().catch(function(e){ console.error(String((e && e.stack) || e)); process.exit(1); });
-"#;
-
-rigger::test_cases! {
-    /// RUNTIME guard: the explorer shows the grain a derived view displays, as the reply states it,
-    /// never only the text the operator typed; a text naming no grain stays as typed beside the
-    /// reply's empty state.
-    the_grain_input_shows_the_grain_the_view_displays: node_harness_passes(&vm_harness(&[&label_shim()], GRAIN_DRIVER, "dash-grain-shown-harness.js"), "OK the-grain-input-shows-the-grain-displayed");
-}
-
-/// Driver: on a fresh page, the derived read `__FIRST__` names comes first, then the operator
-/// empties the code overview's grain box. Neither read names a grain: the server reads its default
-/// grain, its reply names the grain it displays (`7` here, a grain no copy in the page could hold),
-/// and the box shows that grain.
-const DEFAULT_GRAIN_DRIVER: &str = r#"
-;(async function(){
-  function flush(){ return (async()=>{ for (let k=0;k<40;k++) await Promise.resolve(); })(); }
-  await flush();
-  const SERVED = "7";
-  const asked = [];
-  const named = function(u){ const m = u.match(/[?&]resolution=([^&]*)/); return m ? decodeURIComponent(m[1]) : ""; };
-  __reply = function(u){
-    if (u.indexOf("card=") !== -1) return {};
-    if (u.indexOf("lens=") === -1) return { clusters: [], edges: [], total: 0 };
-    asked.push(u);
-    const grain = named(u) || SERVED;
-    const key = (u.indexOf("lens=concepts") !== -1 ? "concept/" : "community/") + grain + "/0";
-    return { subject: "src/a.rs", clusters: [{ key: key, count: 1, kind: "code-entity" }], edges: [],
-      total: 1, grain: grain };
-  };
-  const shown = function(){
-    const m = el("kgpanel")._html.match(/class="kgres"[^>]*value="([^"]*)"/);
-    return m ? m[1] : null;
-  };
-  const emptied = async function(){
-    kgLens = "code";
-    const box = { value: "", dataset: {}, isConnected: true, closest: function(sel){ return sel === "[data-lens-res]" ? this : null; } };
-    el("kgpanel")._listeners.change.forEach(function(fn){ fn({ target: box }); });
-    await flush();
-  };
-  const steps = [__FIRST__, ["the code overview with its grain box emptied", emptied, SERVED]];
-  for (const [step, act, box] of steps) {
-    const before = asked.length;
-    await act();
-    await flush();
-    if (asked.length === before) throw new Error(step + ": no derived read was asked");
-    const u = asked[asked.length - 1];
-    if (named(u) !== "")
-      throw new Error("REGRESSION: " + step + " asked for grain " + JSON.stringify(named(u))
-        + ", which the operator never chose: " + u);
-    if (box !== null && shown() !== box)
-      throw new Error("REGRESSION: after " + step + " the grain box shows " + JSON.stringify(shown())
-        + ", not the grain the reply displays " + JSON.stringify(box));
-  }
-  console.log("OK a-derived-read-asks-for-no-grain-the-operator-did-not-choose");
-})().catch(function(e){ console.error(String((e && e.stack) || e)); process.exit(1); });
-"#;
-
-/// The [`DEFAULT_GRAIN_DRIVER`] harness whose first derived read is `first`, a `[step, act, box]`
-/// row whose `box` is the grain the box then shows, or `null` for a view that draws no box.
-fn default_grain_harness(first: &str) -> String {
-    vm_harness(
-        &[&label_shim()],
-        &DEFAULT_GRAIN_DRIVER.replace("__FIRST__", first),
-        "dash-default-grain-harness.js",
-    )
-}
-
-rigger::test_cases! {
-    /// RUNTIME guard: the derived lenses' default grain has one definition, the server's. A fresh
-    /// page's first overview and an emptied grain box ask for no grain, and the box shows the grain
-    /// the reply displays.
-    a_fresh_page_s_first_derived_overview_asks_for_no_grain: node_harness_passes(&default_grain_harness(r#"["the first code overview of a fresh page", function(){ kgLens = "code"; return loadKgOverview(); }, SERVED]"#), "OK a-derived-read-asks-for-no-grain-the-operator-did-not-choose");
-    /// RUNTIME guard: a fresh page's first re-projection under a derived lens asks for no grain
-    /// either.
-    a_fresh_page_s_first_derived_re_projection_asks_for_no_grain: node_harness_passes(&default_grain_harness(r#"["the first concepts re-projection of a fresh page", function(){ kgLens = "concepts"; return reprojectSubject("src/a.rs"); }, null]"#), "OK a-derived-read-asks-for-no-grain-the-operator-did-not-choose");
-}
-
-/// A node program loading the served page into a fresh realm per load over a browser store the
-/// loads share, so a second load is a reload in the same browser. It steps the explorer's tests
-/// toggle through the header's own click dispatch and records, per load, the toggle's text and the
-/// tests filter a graph read carries.
-const TESTS_CHOICE_HARNESS: &str = r#""use strict";
-const vm = require("vm");
-const fs = require("fs");
-const pageScript = fs.readFileSync(process.argv[2], "utf8");
-const SHIM = String.raw`__SHIM__`;
-// A browser store over `items`, which the test reads and corrupts directly.
-function store(items) {
-  return {
-    getItem: function(k){ return Object.prototype.hasOwnProperty.call(items, k) ? items[k] : null; },
-    setItem: function(k, v){ items[k] = String(v); },
-    removeItem: function(k){ delete items[k]; },
-  };
-}
-const refused = function(){ throw new Error("SecurityError: the store is blocked"); };
-// One page load: `storage` is a store, a getter standing for a store whose access throws, or
-// undefined for a realm with no store at all.
-function load(storage) {
-  const sandbox = { console: console, process: process };
-  if (typeof storage === "function") Object.defineProperty(sandbox, "localStorage", { get: storage });
-  else if (storage !== undefined) sandbox.localStorage = storage;
-  vm.createContext(sandbox);
-  vm.runInContext(SHIM + "\n" + pageScript, sandbox, { filename: "dash-tests-choice-harness.js" });
-  const page = vm.runInContext("({ el: el, apiUrl: apiUrl })", sandbox);
-  const seen = function(){
-    const m = page.apiUrl("/api/graph").match(/[?&]tests=([^&]*)/);
-    return page.el("kgteststoggle").textContent + " / " + (m ? m[1] : "exclude");
-  };
-  const step = function(){
-    const click = page.el("kghead")._listeners.click[0];
-    click({ target: { closest: function(sel){ return sel === "[data-tests]" ? {} : null; } },
-            preventDefault: function(){} });
-    return seen();
-  };
-  return { seen: seen, step: step };
-}
-const trace = [];
-const items = {};
-const browser = store(items);
-let page = load(browser);
-trace.push("fresh: " + page.seen());
-for (const _ of [1, 2, 3]) {
-  trace.push("step: " + page.step());
-  page = load(browser);
-  trace.push("reload: " + page.seen());
-}
-page.step();
-for (const k of Object.keys(items)) items[k] = "bogus";
-trace.push("garbage kept: " + load(browser).seen());
-for (const [name, storage] of [["no store", undefined], ["blocked store", refused],
-    ["full store", { getItem: refused, setItem: refused, removeItem: refused }]]) {
-  page = load(storage);
-  trace.push(name + ": " + page.seen() + ", step: " + page.step() + ", reload: " + load(storage).seen());
-}
-const expected = [
-  "fresh: Show tests / exclude",
-  "step: tests: shown / include",
-  "reload: tests: shown / include",
-  "step: tests: only / only",
-  "reload: tests: only / only",
-  "step: Show tests / exclude",
-  "reload: Show tests / exclude",
-  "garbage kept: Show tests / exclude",
-  "no store: Show tests / exclude, step: tests: shown / include, reload: Show tests / exclude",
-  "blocked store: Show tests / exclude, step: tests: shown / include, reload: Show tests / exclude",
-  "full store: Show tests / exclude, step: tests: shown / include, reload: Show tests / exclude",
-];
-if (JSON.stringify(trace) !== JSON.stringify(expected)) {
-  console.error("got:\n" + trace.join("\n") + "\nwant:\n" + expected.join("\n"));
-  process.exit(1);
-}
-console.log("OK the-explorer-remembers-its-tests-choice");
-"#;
-
-rigger::test_cases! {
-    /// RUNTIME guard: the explorer remembers its tests choice per browser, so a reload keeps it, and
-    /// starts at exclude when nothing is kept, the kept value is not a choice, or the browser's store
-    /// cannot be read or written, the toggle still cycling within the page.
-    the_explorer_remembers_its_tests_choice_across_a_reload: node_harness_passes(&TESTS_CHOICE_HARNESS.replace("__SHIM__", &label_shim()), "OK the-explorer-remembers-its-tests-choice");
-}
-
-/// Driver: under each tests filter in turn, the explorer opens every graph view through its own
-/// entry (the overview, a seeded neighbourhood, a cluster drill, a re-projection, a call walk) and
-/// records what the header says beside the tests toggle, and the overview's own hidden-test count.
-/// While tests are hidden, every view but the overview says so beside the toggle, and the overview
-/// keeps its count; while they are shown, nothing is said.
-const TESTS_STATE_DRIVER: &str = r#"
-;(async function(){
-  const flush = async function(){ for (let k = 0; k < 24; k++) { await Promise.resolve(); } };
-  __reply = function(u){
-    if (/^\/api\/graph(\?tests=[a-z]*)?$/.test(u)) {
-      return { clusters: [{ key: "src", count: 2, kind: "code-entity" }], edges: [], total: 2,
-               tests_hidden: u.indexOf("tests=") === -1 ? 3 : 0 };
-    }
-    return { nodes: [], edges: [] };
-  };
-  const views = [
-    ["overview", function(){ return loadKgOverview(); }],
-    ["seeded neighbourhood", function(){ return seedGraph("src/a.rs::a"); }],
-    ["cluster drill", function(){ return drillCluster("src"); }],
-    ["re-projection", function(){ return reprojectSubject("src/a.rs::a"); }],
-    ["call walk", function(){ return seedCalls("src/a.rs::a", "down"); }],
-  ];
-  const beside = function(){
-    const s = el("kgtestsstate");
-    return s.hidden ? "nothing" : JSON.stringify(s.textContent);
-  };
-  const trace = [];
-  for (const tests of ["exclude", "include", "only", "exclude"]) {
-    if (kgTests !== tests) setTests({ exclude: "include", include: "only", only: "exclude" }[kgTests]);
-    await flush();
-    for (const [name, open] of views) {
-      await open();
-      await flush();
-      const count = el("kgpanel")._html.match(/(\d+) tests hidden/);
-      trace.push(tests + " " + name + ": " + beside() + (count ? ", toolbar " + count[1] : ""));
-    }
-  }
-  const expected = [];
-  for (const tests of ["exclude", "include", "only", "exclude"]) {
-    for (const [name] of views) {
-      const hidden = tests === "exclude";
-      expected.push(tests + " " + name + ": "
-        + (name === "overview" ? "nothing" + (hidden ? ", toolbar 3" : "") : hidden ? '"tests hidden"' : "nothing"));
-    }
-  }
-  if (JSON.stringify(trace) !== JSON.stringify(expected)) {
-    throw new Error("got:\n" + trace.join("\n") + "\nwant:\n" + expected.join("\n"));
-  }
-  console.log("OK every-view-says-when-tests-are-hidden");
-})().catch(function(e){ console.error(String((e && e.stack) || e)); process.exit(1); });
-"#;
-
-rigger::test_cases! {
-    /// RUNTIME guard: no graph view looks complete while the tests filter hides tests. The overview
-    /// keeps its own count of the hidden tests; every other view (a seeded neighbourhood and its
-    /// card, a cluster drill, a re-projection, a call walk) says "tests hidden" beside the toggle,
-    /// and says nothing while tests are shown.
-    every_graph_view_says_when_tests_are_hidden: node_harness_passes(&vm_harness(&[&label_shim()], TESTS_STATE_DRIVER, "dash-tests-state-harness.js"), "OK every-view-says-when-tests-are-hidden");
 }
 
 /// A product tree and its tests, one per way a test calls product code: a same-file test module, a
@@ -1802,7 +1152,7 @@ type Touch = (&'static str, &'static str, &'static str);
 /// edge, and a call at a test file's top level by the file's CALLS edge beside its REFERENCES
 /// edge; under `exclude` none.
 /// A test calling its own helper keeps that edge, and a product caller's edge is the same under
-/// every filter. Read through the store's walk and through the explorer's seeded route.
+/// every filter. Read through the store's walk and through the seeded route.
 #[cfg(feature = "symbols")]
 #[test]
 fn a_product_entity_s_neighbourhood_holds_the_shown_tests_that_call_it() {
@@ -1942,76 +1292,4 @@ fn a_product_entity_s_neighbourhood_holds_the_shown_tests_that_call_it() {
         }
     }
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
-}
-
-/// Driver: the explorer seeds the product entity `src/w.rs::widget`, each seed read answered by the
-/// served route's own reply under the filter the request carries (`__SERVED__`). By default the
-/// panel draws no test entity; toggled to `include`, then `only`, it draws each test calling the
-/// entity, from its own file and from others, as a node with its CALLS edge.
-#[cfg(feature = "symbols")]
-const PROOF_DRAWN_DRIVER: &str = r#"
-;(async function(){
-  const SERVED = __SERVED__;
-  __reply = function(u){
-    if (u.indexOf("seed=") === -1) return { clusters: [], edges: [], total: 0, card: null };
-    const m = u.match(/[?&]tests=([^&]*)/);
-    return SERVED[m ? m[1] : "exclude"];
-  };
-  const flush = async function(){ for (let k = 0; k < 24; k++) { await Promise.resolve(); } };
-  const callers = ["src/w.rs::tests::widget_works", "tests/t.rs::from_outside", "tests/path.rs::by_path"];
-  const drawn = function(id){ return el("kgpanel")._html.indexOf('data-seed="' + id + '"') !== -1; };
-  const calls = function(id){
-    return el("kgpanel")._html.indexOf(id + ' <span class="kgrel">CALLS</span> src/w.rs::widget') !== -1;
-  };
-  seedGraph("src/w.rs::widget");
-  await flush();
-  if (!drawn("src/w.rs::widget")) throw new Error("the seed is not drawn: " + el("kgpanel")._html);
-  for (const id of callers) {
-    if (drawn(id) || calls(id)) throw new Error("exclude draws the test " + id + ": " + el("kgpanel")._html);
-  }
-  for (const tests of ["include", "only"]) {
-    setTests(tests);
-    await flush();
-    for (const id of callers) {
-      if (!drawn(id)) throw new Error(tests + " does not draw the test " + id + ": " + el("kgpanel")._html);
-      if (!calls(id)) throw new Error(tests + " does not draw " + id + "'s CALLS edge: " + el("kgpanel")._html);
-    }
-  }
-  console.log("OK the-explorer-draws-the-tests-that-call-an-entity");
-})().catch(function(e){ console.error(String((e && e.stack) || e)); process.exit(1); });
-"#;
-
-/// The explorer draws what the served route answers for a product entity's seeded neighbourhood:
-/// no test entity by default, and under `include` and `only` every test that calls the entity,
-/// with its CALLS edge. Each reply is the route's own JSON for the extracted [`PROVED_TREE`].
-#[cfg(feature = "symbols")]
-#[test]
-fn the_explorer_draws_the_tests_that_call_a_product_entity() {
-    use rigger::code_view::{Tests, ViewFilter};
-    use rigger::contextgraph::ContextGraph;
-    let records = rigger::contextgraph::sqlite::Projector::open(":memory:", "test").unwrap();
-    let view = common::fixtures::files_view(&rigger_grounder::facts::FactsExtractor, PROVED_TREE);
-    let mut served = serde_json::Map::new();
-    for (name, tests) in [
-        ("exclude", Tests::Exclude),
-        ("include", Tests::Include),
-        ("only", Tests::Only),
-    ] {
-        let honesty = rigger::composed::Honesty {
-            worktree: "the worktree".to_string(),
-            compared: rigger::code_view::Compared::Overlaid(0),
-            behind: None,
-        };
-        let g = rigger::composed::Composed::new(&records, &view, ViewFilter { tests }, honesty)
-            .expect("a view composes");
-        let whole = ContextGraph::whole(&g).unwrap();
-        let reply = served_json(&whole, "/api/graph?seed=src/w.rs::widget&depth=2");
-        served.insert(name.to_string(), reply);
-    }
-    let driver =
-        PROOF_DRAWN_DRIVER.replace("__SERVED__", &serde_json::Value::Object(served).to_string());
-    node_harness_passes(
-        &vm_harness(&[&label_shim()], &driver, "dash-proof-drawn-harness.js"),
-        "OK the-explorer-draws-the-tests-that-call-an-entity",
-    );
 }

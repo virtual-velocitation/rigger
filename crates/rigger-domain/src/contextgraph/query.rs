@@ -40,7 +40,7 @@ use crate::test_view::TESTS_ATTR;
 
 /// The default hop bound for a seeded [`neighborhood`] walk (spec 30 c5) - the same breadth an
 /// agent's own blast-radius grounding walk uses (`subgraph` calls it, and `rigger graph --around`
-/// calls it), so the panel's default breadth is the same the run grounds on.
+/// calls it), so a reader's default breadth is the same the run grounds on.
 pub const DEFAULT_GRAPH_DEPTH: i64 = 2;
 
 /// The upper bound on a [`neighborhood`] walk's `depth`, so an over-large (or hostile) request can
@@ -49,7 +49,7 @@ pub const DEFAULT_GRAPH_DEPTH: i64 = 2;
 pub const MAX_GRAPH_DEPTH: i64 = 6;
 
 /// The GOD-NODE degree threshold (spec 30 c6): a node whose degree WITHIN the returned neighborhood
-/// is STRICTLY above this is a high-degree hub the panel flags. A neighborhood detail view is a
+/// is STRICTLY above this is a high-degree hub a reader flags. A neighborhood detail view is a
 /// handful of nodes, so a node wired to more than this many of its in-view neighbors dominates the
 /// picture and is worth calling out; a leaf or an ordinary chain node stays well under it.
 pub const GOD_NODE_DEGREE_THRESHOLD: usize = 5;
@@ -70,7 +70,7 @@ pub fn node_label(node: &Node) -> String {
 
 // ---------------------------------------------------------------------------
 // The whole-graph exploration fold (spec 42 c1): [`cluster_key`] folds EVERY graph node into one
-// super-node bucket, so the KG panel can render a 7k-node graph as a few dozen clusters instead of
+// super-node bucket, so a reader can render a 7k-node graph as a few dozen clusters instead of
 // node-for-node. A node whose id NAMES A FILE under its kind's arm of [`node_file`]'s table
 // clusters by that file's DIRECTORY (its module); a directory-less (repo-root) path falls back to
 // the `(root)` bucket. Every node whose id names no file under its kind's arm - every dev-loop
@@ -1192,7 +1192,7 @@ pub fn cluster_detail(graph: &Graph, key: &str, lens: &Lens) -> Neighborhood {
     let rendered: BTreeSet<&str> = rendered.into_iter().collect();
 
     // The returned edges: currently-valid, BOTH endpoints in the RENDERED set (a dropped member's
-    // edges never dangle). Built FIRST so the in-view degree counts exactly what the panel draws.
+    // edges never dangle). Built FIRST so the in-view degree counts exactly what a reader draws.
     let edges: Vec<NeighborhoodEdge> = graph
         .edges
         .iter()
@@ -1322,7 +1322,7 @@ pub fn member_set<'g>(graph: &'g Graph, subject: &str) -> Vec<&'g Node> {
 /// among them. This mirrors [`crate::contextgraph::ContextGraph::subgraph`]'s traversal
 /// (both-direction, valid-only, the two member hops, node-and-edge-in-set) applied to the graph
 /// the dash already loaded, so the route stays a pure
-/// read over the projected inputs - the panel never re-queries the store. An unknown seed or an
+/// read over the projected inputs - a reader never re-queries the store. An unknown seed or an
 /// empty graph yields an empty neighborhood (never an error), the graceful degradation the spec's
 /// KG-feature-off / empty-graph case requires.
 pub fn neighborhood(graph: &Graph, seed: &str, depth: i64) -> Neighborhood {
@@ -1447,7 +1447,7 @@ pub fn neighborhood_of(
     }
 
     // The tier-tagged edges of the neighborhood: currently-valid, both endpoints reached. Built
-    // FIRST so the GOD-NODE degree is counted over the edges the panel actually draws.
+    // FIRST so the GOD-NODE degree is counted over the edges a reader actually draws.
     let edges: Vec<NeighborhoodEdge> = graph
         .edges
         .iter()
@@ -1465,7 +1465,7 @@ pub fn neighborhood_of(
     // Each node's degree WITHIN the returned neighborhood (spec 30 c6 GOD-NODE analysis): the count
     // of returned edges incident to it. Each edge adds one to each distinct endpoint, so a self-loop
     // counts once. A node reads as a hub only when enough of its neighbors are in the returned set,
-    // which is the honest degree of what the panel renders (never a global-graph claim that the
+    // which is the honest degree of what a reader renders (never a global-graph claim that the
     // depth-bounded pre-fetch could not back).
     let mut degree: BTreeMap<&str, usize> = BTreeMap::new();
     for e in &edges {
@@ -1523,9 +1523,9 @@ pub fn neighborhood_of(
 /// currently-valid edge incident to the node, each carrying its relation, endpoints, confidence
 /// tier, and the source event POSITION that folded it. `explain(<node>)` answers "what produced
 /// this node" purely over the already-projected `graph` (the same neighborhood input the rest of
-/// the KG panel reads), reusing the graph's recorded [`crate::contextgraph::Edge::source`] stamp
+/// a reader reads), reusing the graph's recorded [`crate::contextgraph::Edge::source`] stamp
 /// rather than re-deriving any fold logic. Returns `None` when `node` is not a graph node (an
-/// unknown / absent id explains nothing - the graceful empty the panel degrades to); a superseded
+/// unknown / absent id explains nothing - the graceful empty a reader degrades to); a superseded
 /// (invalidated) edge is not live provenance, matching the currently-valid view [`neighborhood`]
 /// and [`path`] present.
 pub fn explain(graph: &Graph, node: &str) -> Option<Explanation> {
@@ -1611,11 +1611,11 @@ pub struct ConceptRef {
 }
 
 /// The DOCKED MEMORY RAIL body (spec 63 c5): a subject's governing decisions, findings, and
-/// concepts, grouped for the panel's rail cards. Decisions/findings are [`RationaleLeaf`]s - the
+/// concepts, grouped for a reader's rail cards. Decisions/findings are [`RationaleLeaf`]s - the
 /// same GOVERNS/ABOUT content [`node_rationale`] computes - narrowed to [`KIND_DECISION`] /
 /// [`KIND_FINDING`] only; a `lesson` is deliberately excluded (it is memory ABOUT the build
 /// process, not the target project's design memory the rail exists to surface). Concepts are
-/// [`ConceptRef`]s. Each list may be independently empty; the explorer shows the rail only while
+/// [`ConceptRef`]s. Each list may be independently empty; a reader shows the rail only while
 /// one of them has an entry.
 #[derive(Debug, Serialize, PartialEq, Eq)]
 pub struct MemoryRail {
@@ -1625,7 +1625,7 @@ pub struct MemoryRail {
 }
 
 /// The memory rail of `node` (spec 63 c5, the SUBJECT VIEW's docked rail): `node`'s governing
-/// decisions, its ABOUT findings, and the concepts it REALIZES - grouped for the panel, as a pure
+/// decisions, its ABOUT findings, and the concepts it REALIZES - grouped for a reader, as a pure
 /// SEPARATE read over the already-projected `graph` that never touches the walked
 /// neighborhood - listing a subject's memory here adds no node to any `nodes`/`edges` list.
 pub fn memory_rail(graph: &Graph, node: &str) -> MemoryRail {
@@ -1858,7 +1858,7 @@ pub fn card(graph: &Graph, id: &str) -> Option<Card> {
 /// direction (the same undirected, valid-only traversal [`neighborhood`] uses). A breadth-first
 /// search, so the returned chain is a fewest-hops path; ties break by the deterministic edge order.
 /// Returns just `[from]` when `from == to` and an EMPTY path when `to` is unreachable or either
-/// endpoint is absent, so the panel highlights a path only when one genuinely exists - never an
+/// endpoint is absent, so a reader highlights a path only when one genuinely exists - never an
 /// error. Pure over the already-projected `graph`, like the rest of the KG detail panel.
 pub fn path(graph: &Graph, from: &str, to: &str) -> Vec<String> {
     // Neither endpoint present -> no path (a selection that is not a node highlights nothing).
@@ -1904,10 +1904,10 @@ pub fn path(graph: &Graph, from: &str, to: &str) -> Vec<String> {
 }
 
 /// One node in a seeded KG neighborhood (spec 30 c5). `label` is the node's human-readable handle
-/// (its summary / title / name, else its id), so the panel renders it without re-deriving the
-/// label, and `kind` lets the panel style it. `degree` and `god` are the c6 GOD-NODE analysis: the
+/// (its summary / title / name, else its id), so a reader renders it without re-deriving the
+/// label, and `kind` lets a reader style it. `degree` and `god` are the c6 GOD-NODE analysis: the
 /// node's degree WITHIN the returned neighborhood and whether that makes it a high-degree hub, so
-/// the panel flags hubs without re-counting edges.
+/// a reader flags hubs without re-counting edges.
 #[derive(Debug, Serialize, PartialEq, Eq)]
 pub struct NeighborhoodNode {
     pub id: String,
@@ -1915,11 +1915,11 @@ pub struct NeighborhoodNode {
     pub label: String,
     /// This node's degree WITHIN the returned neighborhood: the number of returned (currently-valid,
     /// both-endpoints-in-set) edges incident to it. A self-loop counts once. It is the degree of
-    /// what the panel actually draws, so a hub only reads as a hub when enough of its neighbors are
+    /// what a reader actually draws, so a hub only reads as a hub when enough of its neighbors are
     /// in view.
     pub degree: usize,
     /// True when this node is a GOD-NODE (spec 30 c6): its in-neighborhood `degree` is strictly
-    /// above [`GOD_NODE_DEGREE_THRESHOLD`], i.e. a high-degree hub the panel flags.
+    /// above [`GOD_NODE_DEGREE_THRESHOLD`], i.e. a high-degree hub a reader flags.
     pub god: bool,
     /// The DIRECTED-CALL LAYER (spec 52 c4): the node's SIGNED x-ordinate in a `view=calls` DAG -
     /// the seed is `0`, a callee sits at `+hop` (so a DOWN walk draws the seed at the LEFT), and a
@@ -1960,7 +1960,7 @@ pub struct NeighborhoodEdge {
 
 /// The `/api/graph` body (spec 30 c5): the seeded neighborhood of a selected node as
 /// self-contained JSON - the reachable nodes and the tier-tagged edges among them, plus the `seed`
-/// and `depth` the panel echoes. Built by [`neighborhood`] from the graph the dash already
+/// and `depth` a reader echoes. Built by [`neighborhood`] from the graph the dash already
 /// projected, so the KG detail panel is a pure read (never a live re-query, never an error).
 #[derive(Debug, Serialize, PartialEq, Eq)]
 pub struct Neighborhood {
@@ -1971,17 +1971,17 @@ pub struct Neighborhood {
     /// The QUERY-PATH between two selected nodes (spec 30 c6): the shortest chain of node ids from
     /// `from` to `to` (inclusive) over the currently-valid edges, filled ONLY when the route is
     /// given both `from=` and `to=`. Empty (and omitted from the JSON) for a plain seed request, so
-    /// the panel highlights a path only when the operator has selected two nodes.
+    /// a reader highlights a path only when the operator has selected two nodes.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub path: Vec<String>,
     /// The PROVENANCE of the SEED node (spec 30 c7): the events/decisions that produced it, as the
     /// currently-valid edges incident to the seed (each stamped with its source event position and
     /// tier). Filled by the route for a seed that resolves to a graph node; absent (omitted) for an
-    /// unknown seed / empty graph, so the panel shows provenance only when there is a node to explain.
+    /// unknown seed / empty graph, so a reader shows provenance only when there is a node to explain.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub explain: Option<Explanation>,
     /// The DRILL RENDER-BUDGET marker (spec 42 c3): the FULL member count of a drilled cluster whose
-    /// membership EXCEEDED [`CLUSTER_RENDER_BUDGET`], so the panel can caption "showing the N
+    /// membership EXCEEDED [`CLUSTER_RENDER_BUDGET`], so a reader can caption "showing the N
     /// most-connected of M". Set ONLY by [`cluster_detail`] when the cap fired; omitted (`None`) for a
     /// COMPLETE node set - a plain [`neighborhood`] and a drill at/under the budget.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -2005,7 +2005,7 @@ pub struct Neighborhood {
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub referenced_not_called: Vec<NeighborhoodNode>,
     /// The SUBJECT VIEW's docked MEMORY RAIL (spec 63 c5): the seed's governing decisions,
-    /// findings, and concepts, grouped for the panel's rail cards - metadata on the subject, never
+    /// findings, and concepts, grouped for a reader's rail cards - metadata on the subject, never
     /// additional graph nodes. Set ONLY by `dash.rs`'s `graph_json` (the plain seeded-neighborhood
     /// path); omitted for a cluster drill and a directed-call view.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -2018,7 +2018,7 @@ pub struct Neighborhood {
 /// response for the SEED node.
 #[derive(Debug, Serialize, PartialEq, Eq)]
 pub struct Explanation {
-    /// The explained node's id (echoed so the panel can label the provenance section).
+    /// The explained node's id (echoed so a reader can label the provenance section).
     pub node: String,
     /// The provenance facts: every currently-valid edge incident to the node, each stamped with the
     /// event that folded it. Empty when the node exists but is isolated (no incident edges).
@@ -2057,7 +2057,7 @@ pub struct RationaleLeaf {
 }
 
 /// One super-node in the whole-graph clustered overview (spec 42 c2): a [`cluster_key`] bucket the
-/// KG panel draws as a single circle instead of its member nodes. `count` is how many graph nodes
+/// reader draws as a single circle instead of its member nodes. `count` is how many graph nodes
 /// folded into it (the circle's size) and `kind` is its DOMINANT member kind (the kind the most of
 /// its members carry, for the circle's colour). Ties for the dominant kind resolve to the
 /// lexicographically-smallest kind, so a given graph yields one stable colour per cluster. Built by
@@ -2065,16 +2065,16 @@ pub struct RationaleLeaf {
 #[derive(Debug, Serialize, PartialEq, Eq)]
 pub struct Cluster {
     /// The cluster's fold key: a module DIRECTORY, the [`CLUSTER_ROOT`] sentinel, or a node KIND -
-    /// whatever [`cluster_key`] folded its members into. Also the panel's cluster label.
+    /// whatever [`cluster_key`] folded its members into. Also a reader's cluster label.
     pub key: String,
     /// The number of graph nodes that folded into this cluster (its super-node size).
     pub count: usize,
     /// The cluster's DOMINANT member kind (the most common kind among its members; ties broken by the
-    /// lexicographically-smallest kind), so the panel colours the super-node without re-counting.
+    /// lexicographically-smallest kind), so a reader colours the super-node without re-counting.
     pub kind: String,
     /// The human DISPLAY label under [`Lens::Code`]: a coupling community's deterministic `label`
     /// attr (its highest-degree member, folded by the `CommunityAssigned` recording of spec 53 c3),
-    /// so the panel names the subsystem instead of its opaque `community/<r>/<n>` id. Absent (skipped
+    /// so a reader names the subsystem instead of its opaque `community/<r>/<n>` id. Absent (skipped
     /// in JSON) under [`Lens::Files`] and for a non-community bucket, where `key` already names the
     /// module / kind - so the default files overview stays byte-identical.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -2096,7 +2096,7 @@ fn is_zero(n: &usize) -> bool {
 /// Directionless - `from` and `to` are canonicalized so `from <= to` by cluster key - so an `a -> b`
 /// and a `b -> a` graph edge fold into ONE cluster edge whose weight sums both. Intra-cluster graph
 /// edges (both endpoints in one cluster, self-loops included) contribute nothing. Built by
-/// [`clustered_overview`], so the panel scales the line thickness by `weight` with no re-derivation.
+/// [`clustered_overview`], so a reader scales the line thickness by `weight` with no re-derivation.
 #[derive(Debug, Serialize, PartialEq, Eq)]
 pub struct ClusterEdge {
     /// The lexicographically-smaller endpoint cluster key (the canonical `from <= to` orientation).
@@ -2109,7 +2109,7 @@ pub struct ClusterEdge {
 
 /// The whole-graph clustered overview (spec 42 c2): the DEFAULT KG view. Every graph node is folded
 /// (by [`cluster_key`]) into a few dozen [`Cluster`] super-nodes and the [`ClusterEdge`]s among them,
-/// plus the full node `total` so the panel can say "N nodes in M clusters". Bounded by the module /
+/// plus the full node `total` so a reader can say "N nodes in M clusters". Bounded by the module /
 /// kind count, never the node count, so it renders at any graph size. Built by [`clustered_overview`]
 /// as a pure read over the already-projected graph - it adds no event type and never touches the
 /// store.
@@ -2119,11 +2119,11 @@ pub struct ClusterOverview {
     pub clusters: Vec<Cluster>,
     /// The cross-cluster edges, ordered deterministically by `(from, to)` key.
     pub edges: Vec<ClusterEdge>,
-    /// The full graph node count (every node, folded or not), so the panel reports the whole size.
+    /// The full graph node count (every node, folded or not), so a reader reports the whole size.
     pub total: usize,
     /// The documented empty state of a derived lens that folds nothing: [`community::NotAGrain`]'s
     /// sentence when its grain text names no grain, else [`CODE_LENS_UNDERIVED`] /
-    /// [`CONCEPTS_LENS_UNDERIVED`] when its grain has NO assignments, so the panel says why instead
+    /// [`CONCEPTS_LENS_UNDERIVED`] when its grain has NO assignments, so a reader says why instead
     /// of an error or a bare kind-bucket view; [`WHOLE_GRAPH_FILES_UNRESOLVED`] under [`Lens::Files`]
     /// when a non-empty graph resolves no node to a file. Absent (skipped in JSON) whenever a cluster
     /// folds and over an empty graph, so the default files overview stays byte-identical.
@@ -2155,7 +2155,7 @@ pub struct ClusterOverview {
 pub const SEARCH_RESULT_LIMIT: usize = 50;
 
 /// One [`search`] match: the node's id, kind, and display label (mirroring [`CardRef`]'s shape) plus
-/// which FIELD matched, so the panel can show why a hit surfaced.
+/// which FIELD matched, so a reader can show why a hit surfaced.
 #[derive(Debug, Serialize, PartialEq, Eq)]
 pub struct SearchHit {
     pub id: String,

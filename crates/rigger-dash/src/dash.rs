@@ -1,5 +1,5 @@
-//! `rigger dash` - an embedded, read-only observability page over the existing
-//! projections (spec 11, unit 2).
+//! `rigger dash` - the dashboard: the console, one embedded page ([`console_page`]), and the
+//! read-only JSON routes over the existing projections (spec 11, unit 2).
 //!
 //! This module owns ALL of the dash's HTTP serving and rendering. It is a THIN
 //! adapter: every number it shows is folded by an existing read-model
@@ -97,13 +97,6 @@ use rigger_grounder::lookup::Parts;
 /// historical path.
 pub use rigger_process::child_tree::ReapedChild;
 
-/// The single-file page, embedded at compile time (vanilla HTML/CSS/JS, no build step).
-/// [`STATE_PLACEHOLDER`] is substituted with `null`: the page polls the JSON endpoints.
-const PAGE_TEMPLATE: &str = include_str!("dash.html");
-
-/// The token in [`PAGE_TEMPLATE`] replaced with `null`. It sits on the right of a JS assignment.
-const STATE_PLACEHOLDER: &str = "__RIGGER_STATE__";
-
 /// The console core's compiled WebAssembly module (spec 93 criterion 3, THE BUILD EMBEDS
 /// IT): `build.rs` cross-compiles `crates/console-core` for `wasm32-unknown-unknown` and
 /// writes the artifact into `OUT_DIR`; this embeds it at compile time, never fetched,
@@ -115,8 +108,8 @@ const STATE_PLACEHOLDER: &str = "__RIGGER_STATE__";
 /// 87's audit must disposition; see that test's own doc comment.
 const CONSOLE_CORE_WASM: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/console_core.wasm"));
 
-/// The frame of the Mission Control page (spec 94 criterion 1, THE PAGE), embedded like
-/// [`PAGE_TEMPLATE`] and served at `/`, `/index.html` and `/console` (spec 307): the header, tabs, dock, time slider and palette, and what a
+/// The frame of the Mission Control page (spec 94 criterion 1, THE PAGE), embedded at compile
+/// time and served at `/`, `/index.html` and `/console` (spec 307): the header, tabs, dock, time slider and palette, and what a
 /// view may use of them. The views stand where it says [`CONSOLE_VIEWS_PLACEHOLDER`].
 const CONSOLE_PAGE: &str = include_str!("console.html");
 
@@ -1078,7 +1071,7 @@ pub fn instances_json(instances: &[InstanceView]) -> String {
 // ---------------------------------------------------------------------------
 
 /// The whole `/api/state` payload: one snapshot of the run, assembled from the four
-/// projections. The page tails the run's events separately ([`events_json`]).
+/// projections. The run's events are read separately ([`events_json`]).
 #[derive(Debug, Serialize)]
 pub struct StateView {
     /// Unix seconds when this snapshot was built (client shows it as the freshness clock).
@@ -1103,7 +1096,7 @@ pub struct StateView {
     pub graph: GraphView,
     /// The run-tree SPINE (spec 30 c3): the run projected as
     /// `spec -> unit -> stage -> role -> agent`, with the collapse/expand hints and live
-    /// status the page renders. One root per spec (typically one).
+    /// status of each node. One root per spec (typically one).
     pub tree: Vec<TreeNode>,
     /// The ready-to-release handoff (spec 38, criterion 3): present ONLY when the run is done
     /// (every unit integrated, every deferred gate passed), naming the run branch, the
@@ -1130,7 +1123,7 @@ pub struct RunView {
 
 /// One current-blocker line (spec 19a, unit 1), from the shared [`blocker::Blocker`].
 /// `line` is the exact one-liner `rigger status` also prints, so the two surfaces cannot
-/// drift; `subject` and `kind` are the same value pre-split for the page's table + styling.
+/// drift; `subject` and `kind` are the same value pre-split for a reader that groups them.
 #[derive(Debug, Serialize)]
 pub struct BlockerView {
     /// The subject: a unit id.
@@ -1156,11 +1149,10 @@ pub struct UnitView {
     pub branch: String,
     pub evidence: BTreeMap<String, String>,
     /// The spec-defect stop this unit carries ([`ledger::Unit::spec_defect_reason`], spec 112
-    /// criterion 5), empty for every other unit: the reason the page's spec-defect block prints.
+    /// criterion 5), empty for every other unit.
     pub spec_defect_reason: String,
     /// What a unit waiting for a question waits on, or who answered one that went on
-    /// ([`questions::Waiting::line`], spec 202), empty for every other unit: the line the page's
-    /// inbox prints for a unit handed back.
+    /// ([`questions::Waiting::line`], spec 202), empty for every other unit.
     pub waiting: String,
 }
 
@@ -1222,7 +1214,7 @@ impl From<&GraphLabel> for GraphLabelView {
 }
 
 /// A decision node; `superseded` is true when a currently-valid `SUPERSEDES` edge points
-/// at it (so the page strikes it through), read straight from the context graph rather
+/// at it, read straight from the context graph rather
 /// than re-folding supersession here.
 #[derive(Debug, Serialize)]
 pub struct DecisionView {
@@ -1278,7 +1270,7 @@ pub struct RationaleBatch {
 /// byte-identical body.
 #[derive(Debug, Serialize, PartialEq, Eq, Default)]
 pub struct Reprojection {
-    /// The re-grained subject's id, echoed so the panel labels the view and its back link (the
+    /// The re-grained subject's id, echoed so a reader labels the view and its back link (the
     /// re-projection's analogue of [`Neighborhood::seed`]).
     pub subject: String,
     /// The re-bucketed member set as [`Cluster`] super-nodes, ordered deterministically by
@@ -1289,7 +1281,7 @@ pub struct Reprojection {
     /// The symmetric cross-bucket coupling edges AMONG the member set (the same [`ClusterEdge`] fold
     /// the overview uses, restricted to member-to-member edges), ordered by `(from, to)`.
     pub edges: Vec<ClusterEdge>,
-    /// The member-set size (every member, resolved or not), so the panel reports the re-grain size -
+    /// The member-set size (every member, resolved or not), so a reader reports the re-grain size -
     /// NOT the whole-graph node count.
     pub total: usize,
     /// The MARKED-UNRESOLVED members (spec 55 c1 honesty rule, extended by spec 63 c3's FILES-LENS
@@ -1304,7 +1296,7 @@ pub struct Reprojection {
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub unresolved: Vec<UnresolvedMember>,
     /// The member ids flagged SHARED (spec 55 c2): a member realizing MORE THAN ONE concept folds
-    /// under its PRIMARY concept (criterion 1, so it appears ONCE) and is listed here, so the panel
+    /// under its PRIMARY concept (criterion 1, so it appears ONCE) and is listed here, so a reader
     /// marks a multi-bucket member rather than silently duplicating or hiding it - the re-projection's
     /// twin of the drill's per-node `shared` flag. Sorted by member id. Always empty (and omitted from
     /// the JSON) under [`Lens::Code`] (a node carries at most one community) and [`Lens::Files`] (files
@@ -1313,7 +1305,7 @@ pub struct Reprojection {
     pub shared: Vec<String>,
     /// The full BUCKET count when a WIDE re-grain was capped to [`CLUSTER_RENDER_BUDGET`] (spec 55 c2):
     /// the largest buckets are kept (ties by key), the cross-bucket edges are pruned to the kept set,
-    /// and this carries M so the panel captions "showing N of M". Absent (`None`, omitted from the
+    /// and this carries M so a reader captions "showing N of M". Absent (`None`, omitted from the
     /// JSON) for an at/under-budget re-grain, so a present `truncated` unambiguously means the cell was
     /// capped - mirroring [`Neighborhood::truncated`].
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -1355,9 +1347,8 @@ pub struct UnresolvedMember {
 
 /// One node in the run-tree SPINE (spec 30 c3): the run projected as
 /// `spec -> unit -> stage -> role -> agent`, each node carrying its live status plus the
-/// collapse/expand hints the client renders. It is a plain serde DTO built HERE from the
-/// existing projections; dash.html renders the tree HTML client-side and `dash.rs` never
-/// emits it (the spec-30 render boundary: `dash.rs` ships JSON, the page draws it).
+/// collapse/expand hints for a reader that draws it. It is a plain serde DTO built HERE from the
+/// existing projections and shipped as JSON in `/api/state`.
 #[derive(Debug, Serialize, PartialEq, Eq)]
 pub struct TreeNode {
     /// The node's display label (spec id, unit id, stage name, role, or agent handle).
@@ -1376,8 +1367,7 @@ pub struct TreeNode {
     /// result), so the client auto-expands it and the operator lands on the live work.
     pub auto_expand: bool,
     /// The live courier "doing" line for a RUNNING agent with no recorded result (spec 14's
-    /// `latest_activity`), folded onto its tree node so the spine subsumes the old
-    /// live-agent-activity panel without losing it; [`progress::STARTING`] while the agent has
+    /// `latest_activity`), folded onto its tree node; [`progress::STARTING`] while the agent has
     /// no such line. An agent whose latest result is a liveness fault runs without one. A unit
     /// waiting for a question carries the questions it waits on here instead, and one that went
     /// on who answered them (spec 202). Absent on every other node.
@@ -2194,7 +2184,7 @@ pub fn build_state(
     })
 }
 
-/// Translate a context [`Graph`] into the decisions/findings the page renders. A decision
+/// Translate a context [`Graph`] into the decisions/findings of `/api/state`. A decision
 /// is marked `superseded` when a currently-valid `SUPERSEDES` edge targets it - the graph
 /// keeps such edges valid (only the superseded decision's GOVERNS edges are invalidated),
 /// so this is a faithful read of the graph's own supersession, not a re-derivation.
@@ -2288,7 +2278,7 @@ pub fn reproject(graph: &Graph, subject: &str, lens: &Lens) -> Reprojection {
 /// Cap a re-projection's bucket list to [`CLUSTER_RENDER_BUDGET`] (spec 55 c2, the WIDE cell): keep
 /// the LARGEST buckets (ties broken by key ascending, for a pick stable across polls), and PRUNE every
 /// cross-bucket edge that touches a dropped bucket so none dangles. Returns `Some(full bucket count)`
-/// for the panel's "showing N of M" caption when the cap fired, `None` when the re-grain already fit.
+/// for a reader's "showing N of M" caption when the cap fired, `None` when the re-grain already fit.
 /// The kept buckets keep their by-key sort order ([`fold_buckets`] emits them sorted), so the capped
 /// body is deterministic. Mirrors the [`cluster_detail`] drill's degree cap, at the bucket grain.
 fn cap_clusters(clusters: &mut Vec<Cluster>, edges: &mut Vec<ClusterEdge>) -> Option<usize> {
@@ -2362,7 +2352,7 @@ fn reproject_derived(graph: &Graph, subject: &str, lens: &Lens, members: &[&Node
     count_tests(&mut clusters, graph, &buckets);
     // Spec 55 c2, the EMPTY cell: when NO member folds into a derived (community/concept) bucket, the
     // cell is defined-but-empty. The kind-fallback clusters above still render (criterion 1, nothing
-    // dropped); this message is the additive caption the panel shows. A single member with a derived
+    // dropped); this message is the additive caption a reader shows. A single member with a derived
     // membership makes the cell full and clears the message - PROVIDED that membership actually landed
     // a cluster: a member `reprojection_lens_key` purity-excludes (spec 63 c1, a non-code-entity kind
     // under `Lens::Code`) contributes NO cluster at all, so its raw `buckets.membership` entry must not
@@ -2550,7 +2540,7 @@ pub struct CardResponse {
     pub card: Option<Card>,
 }
 
-/// A body the explorer draws graph nodes from, by the ids of the nodes it draws.
+/// A body of `/api/graph` that holds graph nodes to draw, by their ids.
 trait DrawsNodes: Serialize {
     fn drawn(&self) -> Vec<&str>;
 }
@@ -2588,7 +2578,7 @@ impl DrawsNodes for CardResponse {
 }
 
 /// A drawn view's body: the view, and the ids of its drawn nodes ([`DrawsNodes::drawn`]) that are
-/// test code, so the page marks them apart from product code. Omitted when none is - always so
+/// test code, so a reader can mark them apart from product code. Omitted when none is - always so
 /// with tests hidden - leaving the body byte-identical.
 #[derive(Serialize)]
 struct MarkedView<'v, V> {
@@ -2792,7 +2782,7 @@ fn calls_view(
     let edges: Vec<NeighborhoodEdge> = edge_by_key.into_values().collect();
 
     // The honest in-view degree of each node (incident merged edges, a self-loop once) - the same
-    // measure the neighborhood reports, so a node's degree is of what the panel actually draws.
+    // measure the neighborhood reports, so a node's degree is of what a reader actually draws.
     let mut degree: BTreeMap<&str, usize> = BTreeMap::new();
     for e in &edges {
         *degree.entry(e.from.as_str()).or_default() += 1;
@@ -2892,7 +2882,7 @@ where
     let body = view_json(&view, read);
     let labels = [down, up].into_iter().flatten().filter_map(|r| r.label);
     // Serializing these plain view DTOs cannot realistically fail; degrade a serialization error to
-    // a 500 with the same shape the neighborhood route uses, so the panel never sees a torn body.
+    // a 500 with the same shape the neighborhood route uses, so a reader never sees a torn body.
     let response = match body {
         Ok(body) => Response::rendered(200, JSON_CONTENT_TYPE, body),
         Err(e) => Response::text(500, &format!("dash: calls projection failed: {e}")),
@@ -2907,7 +2897,7 @@ where
 // recorded spawns - it derives nothing those authorities already own.
 // ---------------------------------------------------------------------------
 
-/// Project the run into the tree the dash renders as its SPINE. One root per spec (units
+/// Project the run into the tree `/api/state` carries, its SPINE. One root per spec (units
 /// group by their id's spec prefix); under each unit its present lifecycle stages; under each
 /// worker stage the roles; under each role its agents (one per recorded spawn). `Gates` and
 /// `Integrate` are run by the driver itself (no worker agent), so each collapses to a single
@@ -2927,8 +2917,7 @@ pub fn build_run_tree(
 ) -> Result<Vec<TreeNode>, serde_json::Error> {
     let spawns = spawn::recorded(events)?;
 
-    // The live courier "doing" line per spawn id (spec 14), folded onto running agents so the
-    // tree subsumes the old live-agent-activity panel without losing its signal.
+    // The live courier "doing" line per spawn id (spec 14), folded onto running agents.
     let doing_by_id: HashMap<&str, &str> = activity
         .iter()
         .map(|a| (a.id.as_str(), a.latest_activity.as_str()))
@@ -3442,7 +3431,7 @@ pub fn unit_seeds(events: &[Event], unit: &str) -> Vec<String> {
 /// click-to-seed re-point):
 ///
 /// - A seed that IS a node in the pre-fetched `graph` (a content or code node the operator clicked)
-///   is returned unchanged - the spec 30 seeded panel, so a normal node click never regresses.
+///   is returned unchanged - the spec 30 seeded neighborhood.
 /// - A seed that is NOT a node is a run-tree UNIT click (the unit node was de-noised away, spec 43):
 ///   re-point it onto that unit's content nodes ([`unit_seeds`]), keeping ONLY the ones that are
 ///   real nodes in the graph. Filtering to present nodes is the canonicalization guard
@@ -3450,7 +3439,7 @@ pub fn unit_seeds(events: &[Event], unit: &str) -> Vec<String> {
 ///   became a node is dropped rather than seeded best-effort, and its file is still reached through
 ///   the content node's GOVERNS / ABOUT edge.
 /// - When that yields nothing (a genuinely unknown seed, no unit content in the graph), fall back to
-///   the seed itself so the neighborhood degrades to the graceful empty the panel already handles.
+///   the seed itself so the neighborhood degrades to the graceful empty a reader already handles.
 pub fn repoint_seed(events: &[Event], graph: &Graph, seed: &str) -> Vec<String> {
     seed_node(graph, seed).unwrap_or_else(|| unit_content_seeds(events, graph, seed))
 }
@@ -3740,12 +3729,6 @@ pub fn console_snapshot_json(
     })
 }
 
-/// The live page: the template with the state placeholder resolved to `null`, so the
-/// browser polls the JSON endpoints.
-pub fn live_page() -> String {
-    PAGE_TEMPLATE.replace(STATE_PLACEHOLDER, "null")
-}
-
 /// The Mission Control page as one document (spec 94 criterion 1, spec 300): [`CONSOLE_PAGE`]
 /// with each of [`CONSOLE_VIEWS`] in its place, and [`CONSOLE_SYSTEM_LINE`], [`CONSOLE_PART`],
 /// [`CONSOLE_PART_RECORDS`], [`CONSOLE_MEMORY`] and [`CONSOLE_RECORD`] inside the Knowledge view. All of
@@ -3989,7 +3972,7 @@ pub struct Response {
     pub content_type: &'static str,
     pub body: Vec<u8>,
     /// What the graph reads behind a graph view describe, one per open, which the response states
-    /// in its [`GRAPH_LABEL_HEADER`] and [`GRAPH_ERROR_HEADER`] for the page's header to show.
+    /// in its [`GRAPH_LABEL_HEADER`] and [`GRAPH_ERROR_HEADER`].
     pub graph_labels: Vec<GraphLabel>,
     /// The project the response says it is of, in its `X-Rigger-Project` header as
     /// [`header_encode`] writes it: the file of a project's understanding alone says it.
@@ -4363,7 +4346,6 @@ fn route_hiding(
     }
     let path = target.split('?').next().unwrap_or(target);
     match path {
-        "/" | "/index.html" => Response::rendered(200, HTML_CONTENT_TYPE, live_page()),
         // The LANDING list (spec 50, criterion 3): every registered rigger instance the operator
         // can attach to, read from the machine-global registry by the server's `instances`
         // provider. A registry projection, independent of any single instance's store - so it
@@ -4423,8 +4405,8 @@ fn route_hiding(
                 .unwrap_or(0);
             Response::rendered(200, JSON_CONTENT_TYPE, events_json(events, since))
         }
-        // The unified-KG panel: ONE route, THREE views selected by parameter (spec 42 c4, extending
-        // the spec 30 c5 seeded panel):
+        // The graph's views: ONE route, THREE views selected by parameter (spec 42 c4, extending
+        // the spec 30 c5 seeded neighborhood):
         //   * `cluster=<key>` -> the DRILL: `cluster_detail(key)` as a Neighborhood (the cluster's
         //     members, so the same renderer draws it). The key is the bucket key the lens folds to:
         //     under the files lens a FILE PATH, which drills to that file's members by spec 119's
@@ -4433,10 +4415,10 @@ fn route_hiding(
         //     exact fold key; an empty / unknown key drills to an empty neighborhood (graceful),
         //     never an error.
         //   * an empty `seed` with no `cluster` -> the DEFAULT view: `clustered_overview`, the
-        //     whole-graph fold the panel loads on open.
+        //     whole-graph fold.
         //   * a non-empty `seed` -> the spec 30 seeded neighborhood, UNCHANGED. A spec-30 request never
         //     carries `cluster=`, so it always falls through to this branch; the c4 dispatch cannot
-        //     regress the seeded panel.
+        //     regress the seeded neighborhood.
         // The overview and drill bucket key is the pluggable `lens=` (spec 53 c4): `lens=code` folds
         // by coupling community at `resolution=` (default grain otherwise); an absent / other `lens`
         // is `Lens::Files`, byte-identical to today. The lens rides only the overview and drill (both
@@ -4877,7 +4859,7 @@ fn report_error(
 ///
 /// The graph is read by need (spec 45, criterion 1): `provider` yields the cheap run-scoped
 /// inputs (events, progress, liveness) every `/api/*` request rides but those another provider
-/// answers alone - including the 1.5s state poll and every console stream poll - what the log of questions says of the run, and the
+/// answers alone - including a poll of the state and every console stream poll - what the log of questions says of the run, and the
 /// repository root they were read at, while `state_graph_provider` draws the run-seeded graph
 /// from those events for `/api/state` alone, `merged_provider` says for `/api/state` whether a done
 /// run's work is merged into its base, and `graph_provider` opens the projection and reads
@@ -4892,7 +4874,7 @@ fn report_error(
 /// one, each on a thread of its own, and the dash's liveness, which waits for neither this thread nor
 /// another connection ([`take_conn`]): loopback single-operator traffic needs no more
 /// concurrency, and answering serially keeps the sqlite reads and the whole server free of any
-/// async runtime. Only the `/api/*` paths and `/liveness` consult a provider; the pages and the
+/// async runtime. Only the `/api/*` paths and `/liveness` consult a provider; the page and the
 /// method/not-found guards need no store read, so a page still serves before a run has
 /// created the store. The header of the console's page (`/`, `/index.html` and `/console`) names
 /// `project`, the name of the dash's own project's folder.
@@ -5761,7 +5743,6 @@ mod tests {
     };
     use crate::eventstore::Event;
     use crate::spawn::SpawnEvent;
-    use crate::test_support::assert_decisions_region_discloses_progressively;
     use crate::test_support::chain_graph;
     use crate::test_support::ev;
     use crate::test_support::positioned;
@@ -5792,7 +5773,7 @@ mod tests {
     }
 
     /// A `GET target` against the router with no run, graph, progress or instances - the
-    /// static routes (the old page, the console's assets, an unknown path).
+    /// static routes (the console's assets, an unknown path).
     fn get_static(target: &str) -> Response {
         route(
             "GET",
@@ -6157,7 +6138,7 @@ mod tests {
 
     /// Spec 94 criterion 1 OWNS "the theme toggle's persistence in the browser's
     /// storage": proven the same way this codebase already proves served-page JS
-    /// contracts (`page.contains("fetch(...")`, elsewhere in this file) - the page's own
+    /// contracts, by the text of the page - the page's own
     /// script both READS the stored theme back on load and WRITES it on toggle, under
     /// the same key, so a choice actually round-trips across a reload.
     #[test]
@@ -6173,23 +6154,6 @@ mod tests {
             ),
             ("themebtn", "the toggle button itself must be present"),
         ]);
-    }
-
-    #[test]
-    fn root_serves_the_embedded_page_with_the_placeholder_resolved() {
-        let r = get_static("/");
-        assert_eq!(r.status, 200);
-        assert_eq!(r.content_type, "text/html; charset=utf-8");
-        let body = String::from_utf8(r.body).unwrap();
-        assert!(body.contains("rigger dash"), "serves the page");
-        assert!(
-            !body.contains(STATE_PLACEHOLDER),
-            "the live page must resolve the state placeholder (to null), not leak the token"
-        );
-        assert!(
-            body.contains("EMBEDDED_STATE = null"),
-            "live serving inlines a null state so the page polls"
-        );
     }
 
     /// [`gates_status`] chooses the Gates driver line's outcome from the RECORDED verdict, and on a
@@ -6660,2035 +6624,6 @@ mod tests {
         }
     }
 
-    /// Spec 19b c2 (responsive redesign): the page BODY must never scroll horizontally at
-    /// narrow OR wide widths, and the decision history must wrap long text instead of pushing
-    /// the body wide. Visual responsiveness is outside the gate set (rule 4), so this is a
-    /// STRUCTURAL guard on the CSS mechanisms that deliver that behavior - it pins them so a
-    /// later edit cannot silently reintroduce the `1fr` = `minmax(auto,1fr)` blowout, drop the
-    /// `min-width:0` that lets grid children shrink, remove the body backstop, or un-wrap the
-    /// decision cells. The adjudicator still demands the changed CSS/markup + a narrow/wide
-    /// behavior description; this test guarantees they cannot regress unnoticed.
-    #[test]
-    fn the_page_layout_cannot_scroll_the_body_horizontally() {
-        let page = live_page();
-
-        // Grid tracks use `minmax(0, 1fr)`, never a bare `1fr`, so a wide child cannot force
-        // the track (and thus the body) past the viewport - `1fr` alone is `minmax(auto, 1fr)`
-        // whose `auto` minimum is the child's max-content.
-        assert!(
-            page.contains("minmax(0, 1fr)"),
-            "grid columns must be minmax(0, 1fr) so a track can shrink below its content"
-        );
-        assert!(
-            !page.contains("grid-template-columns: 1fr 1fr"),
-            "the bare `1fr 1fr` blowout track must be gone (replaced by minmax(0, 1fr) pairs)"
-        );
-
-        // Grid children (the cards, the view sections) get `min-width: 0` so they honor the
-        // shrinkable track instead of refusing to go below their content's min-content width.
-        assert!(
-            page.contains("min-width: 0"),
-            "grid children need min-width: 0 to actually shrink into the minmax(0, 1fr) track"
-        );
-
-        // The body carries an overflow backstop (the one-screen shell hides page overflow entirely),
-        // so a stray wide child is clipped, never turned into a body-level scrollbar.
-        assert!(
-            page.contains("overflow: hidden") || page.contains("overflow-x: hidden"),
-            "the body needs an overflow backstop so it can never scroll"
-        );
-
-        // The decision history wraps long decision/finding text instead of scrolling it far
-        // right - rendered as wrapped rows, breaking even an unbreakable token.
-        assert!(
-            page.contains("overflow-wrap: anywhere"),
-            "decision/finding text must wrap (overflow-wrap: anywhere), not scroll horizontally"
-        );
-    }
-
-    /// Spec 50 c3, the LANDING VIEW's operator-facing WIRING - the criterion-3 deliverable the
-    /// backend endpoint/resolver only ENABLE. The done-when is "the dash's landing view LISTS
-    /// registered instances, and SELECTING one serves THAT instance's run and graph views," so the
-    /// served page must actually CONSUME the registry: fetch GET `/api/instances`, render the list,
-    /// and thread the selected `?instance=<id>` into its store-reading polls. The cli wire-contract
-    /// test pins the JSON the endpoint SHIPS; this pins that the page is not left un-wired (the exact
-    /// regression that shipped criterion 3 with a complete backend but a dead-ended UI). Structural
-    /// string-pins on the live page's JS, mirroring the sibling one-screen/layout page tests.
-    #[test]
-    fn the_landing_view_lists_instances_and_threads_the_attach_selector() {
-        let page = live_page();
-
-        // The page FETCHES the landing list from the registry projection, and renders it into a
-        // container, tracking which instance is selected.
-        assert!(
-            page.contains("fetch(\"/api/instances\""),
-            "the page must fetch the landing list from /api/instances"
-        );
-        assert!(
-            page.contains("id=\"instances\"") && page.contains("selectedInstance"),
-            "the page must render the instances list into a container and track the selection"
-        );
-        assert!(
-            page.contains("function renderInstances") && page.contains("data-instance"),
-            "the page must render selectable instance rows (data-instance carries the attach id)"
-        );
-
-        // It THREADS the selected instance into the STORE-READING polls via the apiUrl helper (which
-        // appends `instance=<id>`), so selecting an instance switches the run and graph views to it.
-        assert!(
-            page.contains("function apiUrl") && page.contains("instance=\" + encodeURIComponent"),
-            "the page must thread ?instance=<id> onto its store-reading API calls"
-        );
-        assert!(
-            page.contains("apiUrl(\"/api/state\")")
-                && page.contains("apiUrl(\"/api/events")
-                && page.contains("graphFetch(\"/api/graph")
-                && page.contains("await fetch(apiUrl(path), { cache: \"no-store\" })"),
-            "each store-reading poll (state/events/graph) must go through apiUrl (attach-threaded), \
-             a graph read through graphFetch, which builds its URL with apiUrl"
-        );
-
-        // The registry landing itself is NEVER threaded - it lists every instance regardless of the
-        // current selection (a threaded /api/instances would only ever show the attached one).
-        assert!(
-            !page.contains("apiUrl(\"/api/instances"),
-            "the /api/instances landing list must not be threaded with the attach selector"
-        );
-    }
-
-    /// Return the CSS declaration block for `selector` (from the selector to its closing `}`),
-    /// so an assertion can bind to one rule instead of the whole page. Panics if the selector is
-    /// absent, which is itself a meaningful failure (the rule must exist to be checked).
-    fn css_rule<'a>(page: &'a str, selector: &'a str) -> &'a str {
-        let start = page
-            .find(selector)
-            .unwrap_or_else(|| panic!("CSS selector {selector:?} not found in the page"));
-        let end = page[start..]
-            .find('}')
-            .map(|i| start + i + 1)
-            .unwrap_or(page.len());
-        &page[start..end]
-    }
-
-    /// Spec 30 c1, revised to the ONE-SCREEN dashboard: the page fits exactly one viewport with NO
-    /// page scroll. The body is a full-height flex column (`height: 100vh` + `overflow: hidden`),
-    /// the KG holds the top ~half for graph exploration, and the two columns hold the remaining half
-    /// and scroll INTERNALLY so a content-heavy panel never overflows the page. `main` keeps no fixed
-    /// `max-width`. Visual layout is outside the gate set (rule 4), so this is a STRUCTURAL guard on
-    /// the CSS mechanisms that deliver the one-screen fit, pinning them so a later edit cannot re-cap
-    /// the shell, let the page scroll, or drop the columns' internal scroll. It binds to specific
-    /// rules so it cannot be satisfied by some other block.
-    #[test]
-    fn the_dashboard_fits_one_screen_with_internal_scroll() {
-        let page = live_page();
-        let main_rule = css_rule(&page, "main {");
-        let body_rule = css_rule(&page, "body {");
-
-        // No fixed max-width cap on the content region: it fills the whole viewport.
-        assert!(
-            !main_rule.contains("max-width"),
-            "the content region (main) must not re-cap its width: {main_rule}"
-        );
-
-        // The body is a full-height flex column that never scrolls the page - the one-screen shell.
-        assert!(
-            body_rule.contains("height: 100vh")
-                && body_rule.contains("flex-direction: column")
-                && body_rule.contains("overflow: hidden"),
-            "the body must be a full-height flex column with overflow: hidden (one screen, no page scroll): {body_rule}"
-        );
-
-        // main fills the remaining height as a flex column and hides its own overflow, so its
-        // children (the KG and the columns) partition the viewport instead of overflowing the page.
-        assert!(
-            main_rule.contains("flex-direction: column") && main_rule.contains("overflow: hidden"),
-            "main must be a flex column with overflow: hidden so its children partition the viewport: {main_rule}"
-        );
-
-        // The KG reserves ~half the viewport height for graph exploration.
-        let kg_rule = css_rule(&page, "#kg {");
-        assert!(
-            kg_rule.contains("48%") || kg_rule.contains("50%"),
-            "#kg must reserve ~half the viewport height (flex-basis ~48-50%): {kg_rule}"
-        );
-
-        // The columns scroll INTERNALLY so the bottom half contains its content without page scroll.
-        let col_rule = css_rule(&page, ".columns > .col {");
-        assert!(
-            col_rule.contains("overflow-y: auto"),
-            "the columns must scroll internally (overflow-y: auto) so the page never scrolls: {col_rule}"
-        );
-
-        // Narrow screens drop the fixed one-screen layout and allow normal page scroll.
-        assert!(
-            page.contains("body { height: auto; overflow: auto; }"),
-            "a narrow-screen media query must let the body scroll normally when the one-screen layout won't fit"
-        );
-    }
-
-    /// One element of the explorer section's markup: its tag, id and classes, whether it carries
-    /// the `hidden` attribute, and the indices of its ancestors within the section, outermost
-    /// first.
-    struct Element {
-        tag: String,
-        id: String,
-        classes: Vec<String>,
-        hidden: bool,
-        ancestors: Vec<usize>,
-    }
-
-    impl Element {
-        /// An element outside the markup that carries only `class`, to read the rules naming it.
-        fn of_class(class: &str) -> Self {
-            Element {
-                tag: String::new(),
-                id: String::new(),
-                classes: vec![class.to_string()],
-                hidden: false,
-                ancestors: Vec::new(),
-            }
-        }
-    }
-
-    /// The explorer section's (`#kg`) elements in document order, read by a tag scan of the served
-    /// markup, which holds only container elements, text and comments there.
-    fn explorer_markup(page: &str) -> Vec<Element> {
-        let start = page
-            .find(r#"<section class="view" id="kg">"#)
-            .expect("the page holds the explorer section");
-        let end = start
-            + page[start..]
-                .find("</section>")
-                .expect("the section closes");
-        markup_in(&page[start..end])
-    }
-
-    /// The explorer section's markup inside the page boxes its height comes from: the body, with
-    /// the rows above `main` (read from the served markup) and `main`, holding the section and,
-    /// after it, the columns, each of those two a box with no children.
-    fn page_markup(page: &str) -> Vec<Element> {
-        let rows = page.find("<body>").expect("the page has a body") + "<body>".len();
-        let main = page.find("<main>").expect("the page has a main region");
-        let (section, columns) = (
-            page[main..].find(r#"<section class="view" id="kg">"#),
-            page[main..].find(r#"<div class="columns">"#),
-        );
-        assert!(
-            section.is_some() && section < columns,
-            "main holds the explorer section and then the columns"
-        );
-        let bare = |tag: &str, class: &str, ancestors: Vec<usize>| Element {
-            tag: tag.to_string(),
-            id: String::new(),
-            classes: class.split_whitespace().map(str::to_string).collect(),
-            hidden: false,
-            ancestors,
-        };
-        let adopt = |markup: &mut Vec<Element>, children: Vec<Element>, parents: &[usize]| {
-            let from = markup.len();
-            markup.extend(children.into_iter().map(|mut child| {
-                child.ancestors = parents
-                    .iter()
-                    .copied()
-                    .chain(child.ancestors.iter().map(|a| a + from))
-                    .collect();
-                child
-            }));
-        };
-        let mut markup = vec![bare("body", "", Vec::new())];
-        adopt(&mut markup, markup_in(&page[rows..main]), &[0]);
-        markup.push(bare("main", "", vec![0]));
-        let main = markup.len() - 1;
-        adopt(&mut markup, explorer_markup(page), &[0, main]);
-        markup.push(bare("div", "columns", vec![0, main]));
-        markup
-    }
-
-    /// The elements of `html`, a run of container elements, text and comments, in document order.
-    fn markup_in(html: &str) -> Vec<Element> {
-        let attr = |tag: &str, name: &str| {
-            let key = format!(" {name}=\"");
-            tag.find(&key).map(|at| {
-                let value = &tag[at + key.len()..];
-                value[..value.find('"').expect("a quoted value")].to_string()
-            })
-        };
-        let mut elements = Vec::new();
-        let mut open: Vec<usize> = Vec::new();
-        let mut rest = html;
-        while let Some(at) = rest.find('<') {
-            rest = &rest[at..];
-            if let Some(comment) = rest.strip_prefix("<!--") {
-                rest = &comment[comment.find("-->").expect("the comment closes") + 3..];
-                continue;
-            }
-            let close = rest.find('>').expect("the tag closes");
-            let tag = &rest[..=close];
-            rest = &rest[close + 1..];
-            if tag.starts_with("</") {
-                open.pop();
-                continue;
-            }
-            elements.push(Element {
-                tag: tag[1..]
-                    .split(|c: char| c.is_whitespace() || c == '>')
-                    .next()
-                    .unwrap_or_default()
-                    .to_string(),
-                id: attr(tag, "id").unwrap_or_default(),
-                classes: attr(tag, "class")
-                    .map(|c| c.split_whitespace().map(str::to_string).collect())
-                    .unwrap_or_default(),
-                hidden: tag
-                    .split_whitespace()
-                    .any(|word| word.trim_end_matches('>') == "hidden"),
-                ancestors: open.clone(),
-            });
-            open.push(elements.len() - 1);
-        }
-        elements
-    }
-
-    /// The CSS rules selecting `element` by its id or by one of its classes alone: each rule
-    /// whose line opens with a selector list naming `#id` or `.class` as one of its selectors,
-    /// from the selector list to its closing `}`.
-    fn rules_of<'a>(page: &'a str, element: &Element) -> Vec<&'a str> {
-        let names: Vec<String> = std::iter::once(format!("#{}", element.id))
-            .filter(|_| !element.id.is_empty())
-            .chain(element.classes.iter().map(|c| format!(".{c}")))
-            .collect();
-        rules_selecting(page, |selector| names.iter().any(|name| selector == name))
-    }
-
-    /// The top-level CSS rules whose selector list holds a selector `picks` accepts (each
-    /// selector trimmed), from the selector list to its closing `}`. A rule inside an at-rule
-    /// applies only under that rule's condition, so it is left to [`ExplorerLayout`], which
-    /// reads conditions.
-    fn rules_selecting(page: &str, picks: impl Fn(&str) -> bool) -> Vec<&str> {
-        style_rules(page)
-            .into_iter()
-            .filter(|rule| rule.at.is_none() && rule.selectors.iter().any(|s| picks(s)))
-            .map(|rule| rule.text)
-            .collect()
-    }
-
-    /// One style rule of the served page's stylesheet: the prelude of the at-rule it sits in
-    /// (`None` at the top level), its selectors, its declarations in source order (comments
-    /// dropped) and its text from the selector list to its closing `}`.
-    struct StyleRule<'a> {
-        at: Option<&'a str>,
-        selectors: Vec<&'a str>,
-        declarations: Vec<(String, String)>,
-        text: &'a str,
-    }
-
-    /// The served page's style rules in source order, read from its `<style>` block. A rule
-    /// inside an at-rule carries that at-rule's prelude; a block nested any deeper panics, since
-    /// the pins reading the rules model one level.
-    fn style_rules(page: &str) -> Vec<StyleRule<'_>> {
-        let start = page.find("<style>").expect("the page has a stylesheet") + "<style>".len();
-        let end = start
-            + page[start..]
-                .find("</style>")
-                .expect("the stylesheet closes");
-        let mut rules = Vec::new();
-        let mut at = None;
-        let mut i = start;
-        loop {
-            let rest = &page[i..end];
-            let next = rest.trim_start();
-            i += rest.len() - next.len();
-            if next.is_empty() {
-                break;
-            }
-            if let Some(comment) = next.strip_prefix("/*") {
-                i += 2 + comment.find("*/").expect("the comment closes") + 2;
-            } else if next.starts_with('}') {
-                assert!(
-                    at.take().is_some(),
-                    "a `}}` closes no block: {:?}",
-                    &next[..40]
-                );
-                i += 1;
-            } else {
-                let open = i + next.find('{').expect("a rule opens its block");
-                let prelude = page[i..open].trim();
-                assert!(!prelude.contains("/*"), "a comment inside {prelude:?}");
-                if prelude.starts_with('@') {
-                    assert!(
-                        at.replace(prelude).is_none(),
-                        "{prelude:?} nests in an at-rule"
-                    );
-                    i = open + 1;
-                    continue;
-                }
-                let close = open + page[open..].find('}').expect("the rule closes");
-                let mut block = page[open + 1..close].to_string();
-                while let Some(from) = block.find("/*") {
-                    let to = from + block[from..].find("*/").expect("the comment closes") + 2;
-                    block.replace_range(from..to, "");
-                }
-                assert!(
-                    !block.contains('{'),
-                    "the rule {prelude:?} holds a nested block"
-                );
-                rules.push(StyleRule {
-                    at,
-                    selectors: split_top(prelude, ','),
-                    declarations: block
-                        .split(';')
-                        .filter_map(|declaration| declaration.split_once(':'))
-                        .map(|(name, value)| (name.trim().to_string(), value.trim().to_string()))
-                        .collect(),
-                    text: &page[i..=close],
-                });
-                i = close + 1;
-            }
-        }
-        assert!(at.is_none(), "an at-rule never closes");
-        rules
-    }
-
-    /// `text` split at each `separator` outside parentheses and brackets, each piece trimmed and
-    /// empty pieces dropped.
-    fn split_top(text: &str, separator: char) -> Vec<&str> {
-        let mut pieces = Vec::new();
-        let (mut depth, mut from) = (0usize, 0);
-        for (i, c) in text.char_indices() {
-            match c {
-                '(' | '[' => depth += 1,
-                ')' | ']' => depth -= 1,
-                c if c == separator && depth == 0 => {
-                    pieces.push(text[from..i].trim());
-                    from = i + c.len_utf8();
-                }
-                _ => {}
-            }
-        }
-        pieces.push(text[from..].trim());
-        pieces.retain(|piece| !piece.is_empty());
-        pieces
-    }
-
-    /// The compound selectors of one complex selector, left to right, each with the combinator
-    /// before it (`' '` for a descendant, and for the first).
-    fn compounds(selector: &str) -> Vec<(char, &str)> {
-        let mut parts = Vec::new();
-        let (mut depth, mut from, mut combinator) = (0usize, 0, ' ');
-        for (i, c) in selector.char_indices() {
-            match c {
-                '(' | '[' => depth += 1,
-                ')' | ']' => depth -= 1,
-                ' ' | '>' | '~' | '+' if depth == 0 => {
-                    if from < i {
-                        parts.push((combinator, &selector[from..i]));
-                        combinator = ' ';
-                    }
-                    if c != ' ' {
-                        combinator = c;
-                    }
-                    from = i + 1;
-                }
-                _ => {}
-            }
-        }
-        if from < selector.len() {
-            parts.push((combinator, &selector[from..]));
-        }
-        parts
-    }
-
-    /// The simple selectors of one compound selector, each with its leading sigil (`#`, `.`,
-    /// `[`, `:` or `::`), `*`, or a type name.
-    fn simples(compound: &str) -> Vec<&str> {
-        let name_end = |from: usize| {
-            compound[from..]
-                .find(|c: char| !(c.is_ascii_alphanumeric() || c == '-' || c == '_'))
-                .map_or(compound.len(), |k| from + k)
-        };
-        let mut parts = Vec::new();
-        let mut i = 0;
-        while i < compound.len() {
-            let rest = &compound[i..];
-            let end = if rest.starts_with('[') {
-                i + rest.find(']').expect("an attribute selector closes") + 1
-            } else if rest.starts_with("::") {
-                name_end(i + 2)
-            } else if rest.starts_with(['#', '.', ':']) {
-                let name = name_end(i + 1);
-                if compound[name..].starts_with('(') {
-                    let mut depth = 0usize;
-                    let close = compound[name..]
-                        .char_indices()
-                        .find(|&(_, c)| {
-                            match c {
-                                '(' => depth += 1,
-                                ')' => depth -= 1,
-                                _ => {}
-                            }
-                            depth == 0
-                        })
-                        .expect("a pseudo-class's arguments close")
-                        .0;
-                    name + close + 1
-                } else {
-                    name
-                }
-            } else if rest.starts_with('*') {
-                i + 1
-            } else {
-                name_end(i)
-            };
-            assert!(
-                end > i,
-                "{compound:?} holds a part the layout model cannot split: {rest:?}"
-            );
-            parts.push(&compound[i..end]);
-            i = end;
-        }
-        parts
-    }
-
-    /// A selector's specificity: its id, class-like and type counts.
-    type Weight = (usize, usize, usize);
-
-    /// The specificity of a complex selector, a `:not()` or `:has()` counting as its argument.
-    fn specificity(selector: &str) -> Weight {
-        compounds(selector)
-            .iter()
-            .flat_map(|(_, compound)| simples(compound))
-            .map(|simple| match simple {
-                "*" => (0, 0, 0),
-                s if s.starts_with(":not(") || s.starts_with(":has(") => specificity(
-                    s[5..s.len() - 1]
-                        .trim()
-                        .trim_start_matches(['~', '>', '+'])
-                        .trim(),
-                ),
-                s if s.starts_with("::") => (0, 0, 1),
-                s if s.starts_with('#') => (1, 0, 0),
-                s if s.starts_with(['.', '[', ':']) => (0, 1, 0),
-                _ => (0, 0, 1),
-            })
-            .fold((0, 0, 0), |(a, b, c), (x, y, z)| (a + x, b + y, c + z))
-    }
-
-    /// The served stylesheet's rules and the explorer's markup inside the page boxes around it
-    /// ([`page_markup`]), with, for each element, the rules holding a selector whose last compound
-    /// names nothing the element lacks (an id, a class, a type): the only rules that can select
-    /// it in any state.
-    struct ExplorerStyle<'a> {
-        rules: Vec<StyleRule<'a>>,
-        markup: Vec<Element>,
-        candidates: Vec<Vec<usize>>,
-    }
-
-    impl<'a> ExplorerStyle<'a> {
-        fn read(page: &'a str) -> Self {
-            let rules = style_rules(page);
-            let markup = page_markup(page);
-            let candidates = markup
-                .iter()
-                .map(|element| {
-                    let named = |simple: &str| match simple {
-                        s if s.starts_with('#') => element.id == s[1..],
-                        s if s.starts_with('.') => element.classes.iter().any(|c| *c == s[1..]),
-                        s if s.starts_with(|c: char| c.is_ascii_alphabetic()) => element.tag == s,
-                        _ => true,
-                    };
-                    (0..rules.len())
-                        .filter(|&r| {
-                            rules[r].selectors.iter().any(|selector| {
-                                compounds(selector)
-                                    .last()
-                                    .is_some_and(|(_, last)| simples(last).into_iter().all(&named))
-                            })
-                        })
-                        .collect()
-                })
-                .collect();
-            ExplorerStyle {
-                rules,
-                markup,
-                candidates,
-            }
-        }
-
-        /// The explorer laid out with the rail and the card shown or hidden as given, in a body
-        /// `body` px wide.
-        fn layout(&self, rail: bool, card: bool, body: f64) -> ExplorerLayout<'_, 'a> {
-            let hidden = self
-                .markup
-                .iter()
-                .map(|e| match e.id.as_str() {
-                    "kgrail" => !rail,
-                    "kgcard" => !card,
-                    _ => e.hidden,
-                })
-                .collect();
-            ExplorerLayout {
-                style: self,
-                hidden,
-                body,
-                viewport: None,
-                values: Default::default(),
-            }
-        }
-
-        /// The explorer laid out with the rail and the card shown or hidden as given, in a
-        /// viewport `[width, height]` px holding a page that `overflows` it or fits it: the body
-        /// is as wide as the viewport less the page's scrollbar ([`ExplorerLayout::scrollbar`])
-        /// and the margin, border and padding of each box from the page's body down to the
-        /// explorer body.
-        fn layout_at(
-            &self,
-            rail: bool,
-            card: bool,
-            viewport: [f64; 2],
-            overflows: bool,
-        ) -> ExplorerLayout<'_, 'a> {
-            let mut layout = self.layout(rail, card, f64::NAN);
-            layout.viewport = Some(viewport);
-            let body = layout.index_where(|e| e.classes.iter().any(|c| c == "kgbody"));
-            let chain = self.markup[body].ancestors.iter().copied().chain([body]);
-            layout.body = chain.fold(viewport[0] - layout.scrollbar(overflows), |width, at| {
-                ["left", "right"].iter().fold(width, |width, side| {
-                    width - layout.px(at, &format!("margin-{side}")) - layout.edge(at, side)
-                })
-            });
-            // A container query reads the body's width, unknown until now.
-            layout.values.get_mut().clear();
-            layout
-        }
-    }
-
-    /// The width a classic scrollbar takes beside what it scrolls (Firefox on Linux draws 12px,
-    /// other platforms up to 17px); an overlay scrollbar takes none. The pins hold for any width.
-    const SCROLLBAR: f64 = 12.0;
-
-    /// The explorer laid out by the served stylesheet in one state - which panes show, and how
-    /// wide the body (`.kgbody`, the panes' and the panel's parent) is, and, for the heights, the
-    /// viewport - reading only what places the panes and the panel: the cascade of the rules
-    /// selecting them (selectors, specificity, source order, container and media queries) and
-    /// the lengths those rules declare. Anything it would have to read and cannot - a selector
-    /// part, an at-rule, a length form - panics, so a pin built on it fails loudly instead of
-    /// reading past a rule it does not understand.
-    struct ExplorerLayout<'s, 'a> {
-        style: &'s ExplorerStyle<'a>,
-        hidden: Vec<bool>,
-        body: f64,
-        viewport: Option<[f64; 2]>,
-        values: std::cell::RefCell<HashMap<(usize, String), Option<String>>>,
-    }
-
-    impl ExplorerLayout<'_, '_> {
-        fn index(&self, id: &str) -> usize {
-            explorer_index(&self.style.markup, id)
-        }
-
-        /// The elements after `at` sharing its parent, or before it when `before`.
-        fn siblings(&self, at: usize, before: bool) -> Vec<usize> {
-            let parent = &self.style.markup[at].ancestors;
-            let range = if before {
-                0..at
-            } else {
-                at + 1..self.style.markup.len()
-            };
-            range
-                .filter(|&j| self.style.markup[j].ancestors == *parent)
-                .collect()
-        }
-
-        fn selects(&self, selector: &str, at: usize) -> bool {
-            let parts = compounds(selector);
-            self.selects_from(&parts, parts.len() - 1, at)
-        }
-
-        fn selects_from(&self, parts: &[(char, &str)], k: usize, at: usize) -> bool {
-            if !self.compound_selects(parts[k].1, at) {
-                return false;
-            }
-            if k == 0 {
-                return true;
-            }
-            let ancestors = &self.style.markup[at].ancestors;
-            let candidates: Vec<usize> = match parts[k].0 {
-                ' ' => ancestors.clone(),
-                '>' => ancestors.last().copied().into_iter().collect(),
-                '~' => self.siblings(at, true),
-                '+' => self
-                    .siblings(at, true)
-                    .last()
-                    .copied()
-                    .into_iter()
-                    .collect(),
-                other => panic!("the layout model reads no {other:?} combinator"),
-            };
-            candidates
-                .into_iter()
-                .any(|c| self.selects_from(parts, k - 1, c))
-        }
-
-        fn compound_selects(&self, compound: &str, at: usize) -> bool {
-            let element = &self.style.markup[at];
-            let mut unread = None;
-            for simple in simples(compound) {
-                let read = match simple {
-                    "*" => Some(true),
-                    "[hidden]" => Some(self.hidden[at]),
-                    ":root" | ":hover" | ":focus" | ":active" | ":visited" | ":focus-visible"
-                    | ":focus-within" => Some(false),
-                    s if s.starts_with("::") => Some(false),
-                    s if s.starts_with('#') => Some(element.id == s[1..]),
-                    s if s.starts_with('.') => Some(element.classes.iter().any(|c| *c == s[1..])),
-                    s if s.starts_with(":not(") => {
-                        Some(!self.compound_selects(&s[5..s.len() - 1], at))
-                    }
-                    s if s.starts_with(":has(") => {
-                        s[5..s.len() - 1].trim().strip_prefix('~').map(|later| {
-                            self.siblings(at, false)
-                                .into_iter()
-                                .any(|j| self.compound_selects(later.trim(), j))
-                        })
-                    }
-                    s if s.starts_with(|c: char| c.is_ascii_alphabetic()) => Some(element.tag == s),
-                    _ => None,
-                };
-                match read {
-                    Some(false) => return false,
-                    Some(true) => {}
-                    None => unread = Some(simple),
-                }
-            }
-            if let Some(simple) = unread {
-                panic!(
-                    "the layout model cannot read {simple:?} in {compound:?}, which may select \
-                     #{} {:?}",
-                    element.id, element.classes
-                );
-            }
-            true
-        }
-
-        /// Whether `rule`'s at-rule holds for element `at`: always at the top level; under
-        /// `@media`, when the viewport's width meets every condition; under `@container`, when
-        /// the element's nearest query container of that name is the body and the body's width
-        /// meets every condition.
-        fn condition_holds(&self, rule: &StyleRule<'_>, at: usize) -> bool {
-            let Some(prelude) = rule.at else {
-                return true;
-            };
-            let element = &self.style.markup[at];
-            if let Some(query) = prelude.strip_prefix("@media") {
-                let [width, _] = self.viewport.unwrap_or_else(|| {
-                    panic!(
-                        "the layout model reads {prelude:?}, which may select #{} {:?}, only in \
-                         a viewport",
-                        element.id, element.classes
-                    )
-                });
-                return width_meets(query.trim(), width, |v| self.length(at, v));
-            }
-            let query = prelude
-                .strip_prefix("@container")
-                .unwrap_or_else(|| {
-                    panic!(
-                        "the layout model reads no {prelude:?} rule, and one selects #{} {:?}",
-                        element.id, element.classes
-                    )
-                })
-                .trim();
-            let (name, condition) = match query.split_once(' ') {
-                Some((name, condition)) if !name.starts_with('(') => (Some(name), condition),
-                _ => (None, query),
-            };
-            let container = element.ancestors.iter().rev().copied().find(|&a| {
-                assert!(
-                    self.value(a, "container-type").is_none()
-                        && self.value(a, "container-name").is_none(),
-                    "the layout model reads the container shorthand only"
-                );
-                self.value(a, "container").is_some_and(|declared| {
-                    let (names, kind) = declared.split_once('/').unwrap_or(("", declared.as_str()));
-                    kind.trim() != "normal"
-                        && name.is_none_or(|n| names.split_whitespace().any(|m| m == n))
-                })
-            });
-            let Some(container) = container else {
-                return false;
-            };
-            assert!(
-                self.style.markup[container]
-                    .classes
-                    .iter()
-                    .any(|c| c == "kgbody"),
-                "the layout model knows only the explorer body's width"
-            );
-            width_meets(condition, self.body, |v| self.length(container, v))
-        }
-
-        /// The value the cascade gives `property` on element `at`: the latest declaration of the
-        /// most specific, then latest, rule selecting it whose at-rule holds. A shorthand counts
-        /// toward each longhand it sets ([`longhand`]).
-        fn value(&self, at: usize, property: &str) -> Option<String> {
-            let key = (at, property.to_string());
-            if let Some(known) = self.values.borrow().get(&key) {
-                return known.clone();
-            }
-            let mut best: Option<(Weight, usize, usize, String)> = None;
-            for &r in &self.style.candidates[at] {
-                let rule = &self.style.rules[r];
-                let declared: Vec<(usize, String)> = rule
-                    .declarations
-                    .iter()
-                    .enumerate()
-                    .filter_map(|(d, (name, value))| {
-                        let set = longhand(name, value, property)?;
-                        assert!(!value.contains("!important"), "an !important {name}");
-                        Some((d, set))
-                    })
-                    .collect();
-                if declared.is_empty() {
-                    continue;
-                }
-                let Some(weight) = rule
-                    .selectors
-                    .iter()
-                    .filter(|selector| self.selects(selector, at))
-                    .map(|selector| specificity(selector))
-                    .max()
-                else {
-                    continue;
-                };
-                if !self.condition_holds(rule, at) {
-                    continue;
-                }
-                for (d, value) in declared {
-                    if best
-                        .as_ref()
-                        .is_none_or(|b| (b.0, b.1, b.2) <= (weight, r, d))
-                    {
-                        best = Some((weight, r, d, value));
-                    }
-                }
-            }
-            let value = best.map(|(.., value)| value);
-            self.values.borrow_mut().insert(key, value.clone());
-            value
-        }
-
-        /// The element of the markup `picks` accepts first.
-        fn index_where(&self, picks: impl Fn(&Element) -> bool) -> usize {
-            self.style
-                .markup
-                .iter()
-                .position(picks)
-                .expect("the markup holds the element")
-        }
-
-        /// The px the length the cascade gives `property` on element `at` resolves to, 0 when
-        /// nothing declares it.
-        fn px(&self, at: usize, property: &str) -> f64 {
-            self.value(at, property)
-                .map_or(0.0, |value| self.length(at, &value))
-        }
-
-        /// The border and padding of element `at` on `side`.
-        fn edge(&self, at: usize, side: &str) -> f64 {
-            self.px(at, &format!("border-{side}-width")) + self.px(at, &format!("padding-{side}"))
-        }
-
-        /// The viewport the layout was made for.
-        fn viewport(&self) -> [f64; 2] {
-            self.viewport
-                .expect("a viewport length is read only in a layout made for a viewport")
-        }
-
-        /// The value the stylesheet's last rule selecting the page's root (`html` or `:root`)
-        /// whose at-rule holds declares for `property`: a top-level rule, or one under `@media`
-        /// when the viewport's width meets it. The root is no box the layout model places, so a
-        /// rule under any other at-rule declaring it panics.
-        fn root(&self, property: &str) -> Option<String> {
-            let body = self.index_where(|e| e.tag == "body");
-            let mut value = None;
-            for rule in &self.style.rules {
-                if !rule
-                    .selectors
-                    .iter()
-                    .any(|s| matches!(*s, "html" | ":root"))
-                {
-                    continue;
-                }
-                for (name, declared) in &rule.declarations {
-                    if let Some(set) = longhand(name, declared, property) {
-                        assert!(
-                            rule.at.is_none_or(|at| at.starts_with("@media")),
-                            "the layout model reads the root's {property} at the top level or \
-                             under @media only: {:?}",
-                            rule.text
-                        );
-                        if self.condition_holds(rule, body) {
-                            value = Some(set);
-                        }
-                    }
-                }
-            }
-            value
-        }
-
-        /// How the page's viewport scrolls: by the root's overflow, or by the body's when the
-        /// root's is `visible` (the body's propagates), reading `visible` as `auto` and `clip` as
-        /// `hidden`.
-        fn viewport_overflow(&self) -> &'static str {
-            let body = self.index_where(|e| e.tag == "body");
-            let overflow = self
-                .root("overflow-y")
-                .filter(|o| o != "visible")
-                .or_else(|| self.value(body, "overflow-y"))
-                .unwrap_or_else(|| "visible".to_string());
-            match overflow.as_str() {
-                "scroll" => "scroll",
-                "auto" | "visible" => "auto",
-                "hidden" | "clip" => "hidden",
-                other => panic!("the layout model reads no overflow {other:?} on the viewport"),
-            }
-        }
-
-        /// The width the page's scrollbar takes from the viewport when the page `overflows` it or
-        /// fits it: a classic scrollbar's [`SCROLLBAR`] when the viewport shows one (it scrolls
-        /// by `scroll`, or by `auto` and the page overflows, [`Self::viewport_overflow`]) or when
-        /// the root keeps the gutter (`scrollbar-gutter: stable`), and none otherwise.
-        fn scrollbar(&self, overflows: bool) -> f64 {
-            let shows = match self.viewport_overflow() {
-                "scroll" => true,
-                "auto" => overflows,
-                _ => false,
-            };
-            let gutter = self.root("scrollbar-gutter");
-            let kept = match gutter.as_deref() {
-                None | Some("auto") => false,
-                Some(stable) if stable.starts_with("stable") => true,
-                Some(other) => panic!("the layout model reads no scrollbar-gutter {other:?}"),
-            };
-            if shows || kept {
-                SCROLLBAR
-            } else {
-                0.0
-            }
-        }
-
-        /// The border-box height of each box from the page's body down to the panel and of each
-        /// box in flow beside them, when the panel holds `content` px of drawing or list and each
-        /// stacked pane `content` px of rows, in the viewport the layout was made for (`None` for
-        /// a box it does not place). The body takes
-        /// its declared height, or else its content's; each box on the way down to the panel is a
-        /// column flex container sharing its height among its children in flow ([`Self::flex`]);
-        /// every other box is one row ([`Self::natural`]).
-        fn heights(&self, content: f64) -> Vec<Option<f64>> {
-            let body = self.style.markup[self.index("kgpanel")].ancestors[0];
-            for bound in ["min-height", "max-height"] {
-                assert!(
-                    self.value(body, bound).is_none(),
-                    "the layout model reads no {bound} on the page's body"
-                );
-            }
-            let height = self
-                .value(body, "height")
-                .filter(|height| height != "auto")
-                .map_or_else(
-                    || self.natural(body, content),
-                    |height| self.length(body, &height),
-                );
-            let mut used = vec![None; self.style.markup.len()];
-            self.lay(body, height, content, &mut used);
-            used
-        }
-
-        /// Gives element `at` the border-box height `height` and, on the way down to the panel,
-        /// shares the room inside it among its children.
-        fn lay(&self, at: usize, height: f64, content: f64, used: &mut [Option<f64>]) {
-            used[at] = Some(height);
-            if self.on_the_way_to_the_panel(at) {
-                let room = height - self.vertical_edges(at);
-                for (child, size) in self.flex(at, Some(room), content) {
-                    self.lay(child, size, content, used);
-                }
-            }
-        }
-
-        fn on_the_way_to_the_panel(&self, at: usize) -> bool {
-            self.style.markup[self.index("kgpanel")]
-                .ancestors
-                .contains(&at)
-        }
-
-        /// The border-box height element `at` takes from its content when nothing sizes it: on
-        /// the way down to the panel, its children in flow at their hypothetical heights with the
-        /// gaps and margins between them; any other box is one row of [`Self::nominal`] content
-        /// height. Either way with its own border and padding.
-        fn natural(&self, at: usize, content: f64) -> f64 {
-            let edges = self.vertical_edges(at);
-            if !self.on_the_way_to_the_panel(at) {
-                return self.nominal(at, content) + edges;
-            }
-            let (children, sizes): (Vec<usize>, Vec<f64>) =
-                self.flex(at, None, content).into_iter().unzip();
-            sizes.iter().sum::<f64>() + self.spacing(at, &children) + edges
-        }
-
-        /// The border and padding of element `at` above and below.
-        fn vertical_edges(&self, at: usize) -> f64 {
-            self.edge(at, "top") + self.edge(at, "bottom")
-        }
-
-        /// The room the flex container `at` keeps between and around `children`: the gaps
-        /// between them and their margins above and below.
-        fn spacing(&self, at: usize, children: &[usize]) -> f64 {
-            self.px(at, "row-gap") * children.len().saturating_sub(1) as f64
-                + children.iter().map(|&c| self.margins(c)).sum::<f64>()
-        }
-
-        /// The content height of a box the layout model places as one row: `content` for the
-        /// panel and for a stacked card or rail, and for every other box a nominal height of the
-        /// rows it holds (the header's title, the instances strip, the explorer's title and its
-        /// header's controls, the columns below the explorer). A box with none panics.
-        fn nominal(&self, at: usize, content: f64) -> f64 {
-            let element = &self.style.markup[at];
-            match (element.tag.as_str(), element.id.as_str()) {
-                (_, "kgpanel" | "kgcard" | "kgrail") => content,
-                ("header", _) => 21.0,
-                (_, "landing") => 23.0,
-                ("h2", _) => 19.5,
-                (_, "kghead") => 21.5,
-                _ if element.classes.iter().any(|c| c == "columns") => 2400.0,
-                _ => panic!(
-                    "the layout model has no content height for <{}> #{} {:?}",
-                    element.tag, element.id, element.classes
-                ),
-            }
-        }
-
-        /// The margins above and below element `at`.
-        fn margins(&self, at: usize) -> f64 {
-            self.px(at, "margin-top") + self.px(at, "margin-bottom")
-        }
-
-        /// Whether element `at` takes room in its parent's column: shown, displayed, and neither
-        /// absolutely nor fixed positioned.
-        fn in_flow(&self, at: usize) -> bool {
-            let display = self.value(at, "display");
-            if self.hidden[at] {
-                assert!(
-                    display.as_deref().is_none_or(|d| d == "none"),
-                    "a hidden #{} hides",
-                    self.style.markup[at].id
-                );
-                return false;
-            }
-            display.as_deref() != Some("none")
-                && !matches!(
-                    self.value(at, "position").as_deref(),
-                    Some("absolute" | "fixed")
-                )
-        }
-
-        /// The children in flow of the column flex container `at` with the border-box height
-        /// each takes, by the flex layout algorithm, in `room` px (`None` when the container is
-        /// sized by its content, where each takes its hypothetical height): each child's flex
-        /// basis (a length, a percentage of a definite `room`, or its declared or content
-        /// height) clamped by its minimum and maximum (a box that does not clip its content
-        /// never shrinks below it), then grown or shrunk by its factors to fill `room`, freezing
-        /// each child that its minimum or maximum stops.
-        fn flex(&self, at: usize, room: Option<f64>, content: f64) -> Vec<(usize, f64)> {
-            let markup = &self.style.markup;
-            for (property, laid) in [("display", "flex"), ("flex-direction", "column")] {
-                assert_eq!(
-                    self.value(at, property).as_deref(),
-                    Some(laid),
-                    "the layout model lays out column flex containers only, not <{}> #{} {:?}",
-                    markup[at].tag,
-                    markup[at].id,
-                    markup[at].classes
-                );
-            }
-            assert!(
-                self.value(at, "flex-wrap")
-                    .is_none_or(|wrap| wrap == "nowrap"),
-                "the layout model lays out single-line flex containers only"
-            );
-            let children: Vec<usize> = (at + 1..markup.len())
-                .filter(|&j| markup[j].ancestors.last() == Some(&at) && self.in_flow(j))
-                .collect();
-            let height = |child: usize, value: &str| match value.strip_suffix('%') {
-                Some(percent) => room.map(|room| {
-                    percent.parse::<f64>().expect("a percentage is a number") * room / 100.0
-                }),
-                None => {
-                    assert!(
-                        !value.contains('%'),
-                        "the layout model reads a height percentage only bare: {value:?}"
-                    );
-                    Some(self.length(child, value))
-                }
-            };
-            let mut base = Vec::new();
-            let mut least = Vec::new();
-            let mut most = Vec::new();
-            let mut grow = Vec::new();
-            let mut shrink = Vec::new();
-            for &child in &children {
-                assert_eq!(
-                    self.value(child, "box-sizing").as_deref(),
-                    Some("border-box"),
-                    "the layout model sizes border boxes"
-                );
-                let once = std::cell::OnceCell::new();
-                let natural = || *once.get_or_init(|| self.natural(child, content));
-                let declared = self
-                    .value(child, "height")
-                    .filter(|h| h != "auto")
-                    .and_then(|h| height(child, &h));
-                let basis = self.value(child, "flex-basis");
-                base.push(match basis.as_deref().unwrap_or("auto") {
-                    "auto" => declared.unwrap_or_else(natural),
-                    "content" => natural(),
-                    basis => height(child, basis).unwrap_or_else(natural),
-                });
-                let clips = ["overflow-x", "overflow-y"]
-                    .iter()
-                    .any(|axis| self.value(child, axis).is_some_and(|o| o != "visible"));
-                let edges = self.vertical_edges(child);
-                let max = match self.value(child, "max-height").as_deref() {
-                    None | Some("none") => f64::INFINITY,
-                    Some(max) => height(child, max).unwrap_or(f64::INFINITY),
-                };
-                // A box's automatic minimum is its content's height or its declared one, the
-                // less, and never more than its maximum.
-                let min = match self.value(child, "min-height").as_deref() {
-                    None | Some("auto") if clips => 0.0,
-                    None | Some("auto") => {
-                        natural().min(declared.unwrap_or(f64::INFINITY)).min(max)
-                    }
-                    Some(min) => height(child, min).unwrap_or(0.0),
-                };
-                least.push(min.max(edges));
-                most.push(max);
-                let factor = |property: &str, otherwise: f64| {
-                    self.value(child, property)
-                        .map_or(otherwise, |f| f.parse().expect("a flex factor is a number"))
-                };
-                grow.push(factor("flex-grow", 0.0));
-                shrink.push(factor("flex-shrink", 1.0));
-            }
-            let clamp = |i: usize, size: f64| size.min(most[i]).max(least[i]);
-            let mut size: Vec<f64> = (0..children.len()).map(|i| clamp(i, base[i])).collect();
-            let Some(room) = room else {
-                return children.into_iter().zip(size).collect();
-            };
-            let room = room - self.spacing(at, &children);
-            let growing = size.iter().sum::<f64>() < room;
-            let factor = |i: usize| if growing { grow[i] } else { shrink[i] };
-            let mut frozen: Vec<bool> = (0..children.len())
-                .map(|i| {
-                    factor(i) == 0.0
-                        || (growing && base[i] > size[i])
-                        || (!growing && base[i] < size[i])
-                })
-                .collect();
-            let free = |frozen: &[bool], size: &[f64]| {
-                room - (0..children.len())
-                    .map(|i| if frozen[i] { size[i] } else { base[i] })
-                    .sum::<f64>()
-            };
-            let initial = free(&frozen, &size);
-            while frozen.contains(&false) {
-                let open: Vec<usize> = (0..children.len()).filter(|&i| !frozen[i]).collect();
-                let factors: f64 = open.iter().map(|&i| factor(i)).sum();
-                let mut left = free(&frozen, &size);
-                if factors < 1.0 && (initial * factors).abs() < left.abs() {
-                    left = initial * factors;
-                }
-                let scaled = |i: usize| {
-                    if growing {
-                        grow[i]
-                    } else {
-                        shrink[i] * base[i]
-                    }
-                };
-                let weights: f64 = open.iter().map(|&i| scaled(i)).sum();
-                let mut violation = 0.0;
-                let mut moved = Vec::new();
-                for &i in &open {
-                    let target = if weights > 0.0 {
-                        base[i] + left * scaled(i) / weights
-                    } else {
-                        base[i]
-                    };
-                    size[i] = clamp(i, target);
-                    violation += size[i] - target;
-                    moved.push((i, size[i] - target));
-                }
-                for (i, by) in moved {
-                    frozen[i] |= violation == 0.0
-                        || (violation > 0.0 && by > 0.0)
-                        || (violation < 0.0 && by < 0.0);
-                }
-            }
-            children.into_iter().zip(size).collect()
-        }
-
-        /// The px a length declared on element `at` resolves to, a percentage of the body's
-        /// width (the containing block of every box the model places) and a viewport unit of the
-        /// viewport the layout was made for.
-        fn length(&self, at: usize, value: &str) -> f64 {
-            let value = value.trim();
-            let call = |name: &str| {
-                value
-                    .strip_prefix(name)
-                    .and_then(|v| v.strip_prefix('('))
-                    .and_then(|v| v.strip_suffix(')'))
-            };
-            if value == "0" {
-                0.0
-            } else if let Some(px) = value.strip_suffix("px").and_then(|n| n.parse::<f64>().ok()) {
-                px
-            } else if let Some(pc) = value.strip_suffix('%').and_then(|n| n.parse::<f64>().ok()) {
-                pc * self.body / 100.0
-            } else if let Some(vh) = value.strip_suffix("vh").and_then(|n| n.parse::<f64>().ok()) {
-                vh * self.viewport()[1] / 100.0
-            } else if let Some(vw) = value.strip_suffix("vw").and_then(|n| n.parse::<f64>().ok()) {
-                vw * self.viewport()[0] / 100.0
-            } else if let Some(args) = call("var") {
-                let (name, fallback) = args
-                    .split_once(',')
-                    .map_or((args, None), |(n, f)| (n.trim(), Some(f.trim())));
-                let found = std::iter::once(at)
-                    .chain(self.style.markup[at].ancestors.iter().rev().copied())
-                    .find_map(|a| self.value(a, name));
-                let declared = found.as_deref().or(fallback);
-                self.length(
-                    at,
-                    declared.unwrap_or_else(|| panic!("{name} is declared on no box it reads")),
-                )
-            } else if let Some(args) = call("min") {
-                split_top(args, ',')
-                    .into_iter()
-                    .map(|a| self.length(at, a))
-                    .fold(f64::INFINITY, f64::min)
-            } else if let Some(args) = call("max") {
-                split_top(args, ',')
-                    .into_iter()
-                    .map(|a| self.length(at, a))
-                    .fold(f64::NEG_INFINITY, f64::max)
-            } else if let Some(sum) = call("calc") {
-                let terms = split_top(sum, ' ');
-                terms[1..]
-                    .chunks(2)
-                    .fold(self.length(at, terms[0]), |total, pair| match pair {
-                        ["+", term] => total + self.length(at, term),
-                        ["-", term] => total - self.length(at, term),
-                        _ => panic!("the layout model reads sums only: {sum:?}"),
-                    })
-            } else {
-                panic!("the layout model cannot read the length {value:?}")
-            }
-        }
-
-        /// Where the pane `id` sits: `None` hidden (no box), `Some(Some(column))` docked beside
-        /// the panel - absolutely positioned, its column its width plus its inset on `side` - or
-        /// `Some(None)` stacked in the body's column at the body's full width.
-        fn pane(&self, id: &str, side: &str) -> Option<Option<f64>> {
-            let at = self.index(id);
-            assert!(
-                self.value(at, "order").is_none(),
-                "#{id} keeps its markup order"
-            );
-            if self.hidden[at] {
-                assert_eq!(
-                    self.value(at, "display").as_deref(),
-                    Some("none"),
-                    "#{id} hides"
-                );
-                return None;
-            }
-            let length = |property: &str| self.value(at, property).map(|v| self.length(at, &v));
-            match self.value(at, "position").as_deref().unwrap_or("static") {
-                "absolute" => Some(Some(
-                    length("width").expect("a docked pane declares its width")
-                        + length(side).unwrap_or(0.0),
-                )),
-                "static" | "relative" => {
-                    let width = self.value(at, "width");
-                    assert!(
-                        width.as_deref().is_none_or(|w| w == "auto"),
-                        "a stacked #{id} spans the body's column, not {width:?}"
-                    );
-                    Some(None)
-                }
-                other => panic!("the layout model places no {other:?} #{id}"),
-            }
-        }
-
-        /// The panel's margin on `side`.
-        fn panel_margin(&self, side: &str) -> f64 {
-            let at = self.index("kgpanel");
-            for sized in ["width", "min-width", "max-width"] {
-                assert!(
-                    self.value(at, sized).is_none(),
-                    "the panel's {sized} is its column's"
-                );
-            }
-            self.px(at, &format!("margin-{side}"))
-        }
-    }
-
-    /// Whether a box `width` px wide meets `condition`, an `and`-joined run of parenthesised width
-    /// features (`min-width:`, `max-width:` or a `width` range), each length read by `px`.
-    fn width_meets(condition: &str, width: f64, px: impl Fn(&str) -> f64) -> bool {
-        assert!(
-            !condition.contains(" or ") && !condition.starts_with("not"),
-            "the layout model reads `and`-joined width conditions only: {condition:?}"
-        );
-        condition.split(" and ").all(|feature| {
-            let feature = feature
-                .trim()
-                .strip_prefix('(')
-                .and_then(|f| f.strip_suffix(')'))
-                .unwrap_or_else(|| panic!("a parenthesised feature: {feature:?}"));
-            if let Some(v) = feature.strip_prefix("min-width:") {
-                return width >= px(v);
-            }
-            if let Some(v) = feature.strip_prefix("max-width:") {
-                return width <= px(v);
-            }
-            let range = feature
-                .strip_prefix("width")
-                .unwrap_or_else(|| panic!("a width feature: {feature:?}"))
-                .trim();
-            if let Some(v) = range.strip_prefix(">=") {
-                width >= px(v)
-            } else if let Some(v) = range.strip_prefix("<=") {
-                width <= px(v)
-            } else if let Some(v) = range.strip_prefix('>') {
-                width > px(v)
-            } else if let Some(v) = range.strip_prefix('<') {
-                width < px(v)
-            } else {
-                panic!("the layout model cannot read the width feature {feature:?}")
-            }
-        })
-    }
-
-    /// What the declaration `name: value` sets the longhand `property` to: `value` when `name` is
-    /// `property`; the part of a shorthand that sets it (a side of `margin`, `padding` or
-    /// `border-width`; the width of `border` or `border-<side>`, nothing without a drawn style;
-    /// `flex`'s factors and basis; `gap`'s row or column; `overflow`'s axis); `None` when the
-    /// declaration does not set it.
-    fn longhand(name: &str, value: &str, property: &str) -> Option<String> {
-        if name == property {
-            return Some(value.to_string());
-        }
-        let shorthand = matches!(
-            name,
-            "margin"
-                | "padding"
-                | "border"
-                | "border-width"
-                | "border-top"
-                | "border-right"
-                | "border-bottom"
-                | "border-left"
-                | "flex"
-                | "gap"
-                | "overflow"
-        );
-        if !shorthand {
-            return None;
-        }
-        let values = split_top(value, ' ');
-        let side = |values: &[&str], side: &str| {
-            let pick = match (values.len(), side) {
-                (1, _) => 0,
-                (2 | 3, "left" | "right") => 1,
-                (4, "right") => 1,
-                (4, "left") => 3,
-                (_, "top") => 0,
-                (2, "bottom") => 0,
-                _ => 2,
-            };
-            values[pick].to_string()
-        };
-        let sides = ["top", "right", "bottom", "left"];
-        for shorthand in ["margin", "padding"] {
-            let of = property
-                .strip_prefix(shorthand)
-                .and_then(|rest| rest.strip_prefix('-'));
-            if let Some(at) = of.filter(|at| name == shorthand && sides.contains(at)) {
-                return Some(side(&values, at));
-            }
-        }
-        if let Some(at) = property
-            .strip_prefix("border-")
-            .and_then(|rest| rest.strip_suffix("-width"))
-            .filter(|at| sides.contains(at))
-        {
-            if name == "border-width" {
-                return Some(side(&values, at));
-            }
-            if name == "border" || name == format!("border-{at}") {
-                let drawn = values.iter().any(|v| {
-                    matches!(
-                        *v,
-                        "solid"
-                            | "dashed"
-                            | "dotted"
-                            | "double"
-                            | "groove"
-                            | "ridge"
-                            | "inset"
-                            | "outset"
-                    )
-                });
-                let width = values.iter().find(|v| {
-                    v.ends_with("px") || **v == "0" || matches!(**v, "thin" | "medium" | "thick")
-                });
-                return Some(if drawn {
-                    width.map_or("medium", |w| w).to_string()
-                } else {
-                    "0".to_string()
-                });
-            }
-        }
-        let number = |v: &str| v.parse::<f64>().is_ok();
-        match (name, property) {
-            ("flex", "flex-grow" | "flex-shrink" | "flex-basis") => {
-                let [grow, shrink, basis] = match values.as_slice() {
-                    ["none"] => ["0", "0", "auto"],
-                    ["auto"] => ["1", "1", "auto"],
-                    ["initial"] => ["0", "1", "auto"],
-                    [grow] if number(grow) => [*grow, "1", "0"],
-                    [basis] => ["1", "1", *basis],
-                    [grow, shrink] if number(shrink) => [*grow, *shrink, "0"],
-                    [grow, basis] => [*grow, "1", *basis],
-                    [grow, shrink, basis] => [*grow, *shrink, *basis],
-                    _ => panic!("the layout model cannot read flex: {value}"),
-                };
-                Some(
-                    match property {
-                        "flex-grow" => grow,
-                        "flex-shrink" => shrink,
-                        _ => basis,
-                    }
-                    .to_string(),
-                )
-            }
-            ("gap", "row-gap") => values.first().map(|v| v.to_string()),
-            ("gap", "column-gap") | ("overflow", "overflow-y") => {
-                values.last().map(|v| v.to_string())
-            }
-            ("overflow", "overflow-x") => values.first().map(|v| v.to_string()),
-            _ => None,
-        }
-    }
-
-    /// The value `rules` last declare for `property`, as the cascade reads them.
-    fn declared(rules: &[&str], property: &str) -> Option<String> {
-        rules
-            .iter()
-            .flat_map(|rule| rule[rule.find('{').map_or(0, |i| i + 1)..].split(';'))
-            .filter_map(|declaration| declaration.split_once(':'))
-            .filter(|(name, _)| name.trim() == property)
-            .map(|(_, value)| value.trim().trim_end_matches('}').trim().to_string())
-            .next_back()
-    }
-
-    /// The explorer element whose id is `id`, by its index in [`explorer_markup`].
-    fn explorer_index(markup: &[Element], id: &str) -> usize {
-        markup
-            .iter()
-            .position(|e| e.id == id)
-            .unwrap_or_else(|| panic!("the explorer holds #{id}"))
-    }
-
-    /// GIVEN the served page, WHEN the explorer docks its memory rail and its metadata card (a body
-    /// with room for both), THEN each is absolutely positioned against a box that does not hold
-    /// the explorer's header, so neither covers the header or its controls (the lens control, the
-    /// label, the toggles and the tests state) in any view. Layout is outside what the page
-    /// harness can run, so this pins the box each docks against.
-    #[test]
-    fn the_rail_and_the_card_dock_below_the_explorer_header() {
-        let page = live_page();
-        let style = ExplorerStyle::read(&page);
-        let wide = style.layout(true, true, 1400.0);
-        let markup = &style.markup;
-        let positioned = |e: &Element, how: &[&str]| {
-            rules_of(&page, e).iter().any(|rule| {
-                how.iter()
-                    .any(|value| rule.contains(&format!("position: {value}")))
-            })
-        };
-        let header = explorer_index(markup, "kghead");
-        for (docked, side) in [("kgrail", "right"), ("kgcard", "left")] {
-            let at = explorer_index(markup, docked);
-            assert!(
-                matches!(wide.pane(docked, side), Some(Some(_))),
-                "#{docked} docks absolutely in a body with room for it"
-            );
-            let block = markup[at]
-                .ancestors
-                .iter()
-                .rev()
-                .copied()
-                .find(|&a| positioned(&markup[a], &["relative", "absolute", "fixed", "sticky"]))
-                .unwrap_or_else(|| panic!("#{docked} has a positioned box to dock against"));
-            assert!(
-                !markup[header].ancestors.contains(&block),
-                "#{docked} docks against #{} {:?}, which holds the header it would cover",
-                markup[block].id,
-                markup[block].classes
-            );
-        }
-    }
-
-    /// GIVEN the served page, WHEN the explorer's header wraps (a long label, a narrow window),
-    /// THEN the tests state stays beside the tests toggle: it is the toggle's next sibling, in a
-    /// box of its own that does not wrap, so a wrap never carries it away from the toggle.
-    #[test]
-    fn the_tests_state_stays_beside_the_tests_toggle() {
-        let page = live_page();
-        let markup = explorer_markup(&page);
-        let toggle = explorer_index(&markup, "kgteststoggle");
-        let state = explorer_index(&markup, "kgtestsstate");
-        assert_eq!(
-            (state, &markup[state].ancestors),
-            (toggle + 1, &markup[toggle].ancestors),
-            "the tests state is the tests toggle's next sibling"
-        );
-        let pair = &markup[*markup[toggle].ancestors.last().expect("a parent")];
-        let rules = rules_of(&page, pair);
-        assert!(
-            rules.iter().any(|r| r.contains("white-space: nowrap"))
-                && !rules.iter().any(|r| r.contains("flex-wrap: wrap")),
-            "the box holding the toggle and its state, #{} {:?}, does not wrap: {rules:?}",
-            pair.id,
-            pair.classes
-        );
-    }
-
-    /// GIVEN the served page, WHEN the memory rail or the metadata card docks beside the panel
-    /// (alone or together, at every body width that docks it), THEN the pane's column runs the
-    /// body's whole height: its top and its bottom are its own inset on its side, so it starts at
-    /// the top of the body, leaves no band above it and moves with no control row the panel
-    /// draws. Layout is outside what the page harness can run, so this reads each docked pane's
-    /// top and bottom through the page's own stylesheet.
-    #[test]
-    fn a_docked_pane_s_column_runs_the_body_s_whole_height() {
-        let page = live_page();
-        let style = ExplorerStyle::read(&page);
-        let mut docked = 0;
-        for width in 280..=1400 {
-            let width = f64::from(width);
-            for (rail, card) in [(true, false), (false, true), (true, true)] {
-                let layout = style.layout(rail, card, width);
-                for (pane, side) in [("kgrail", "right"), ("kgcard", "left")] {
-                    if !matches!(layout.pane(pane, side), Some(Some(_))) {
-                        continue;
-                    }
-                    docked += 1;
-                    let at = layout.index(pane);
-                    let inset = |property: &str| {
-                        layout
-                            .value(at, property)
-                            .map(|value| layout.length(at, &value))
-                    };
-                    let edge = inset(side).unwrap_or(0.0);
-                    assert_eq!(
-                        (inset("top"), inset("bottom")),
-                        (Some(edge), Some(edge)),
-                        "a docked #{pane} in a {width}px body starts at the body's top and ends \
-                         at its bottom, inset as on its {side}"
-                    );
-                }
-            }
-        }
-        assert!(docked > 0, "some body width docks a pane");
-    }
-
-    /// GIVEN the served page, WHEN the metadata card carries more rows than the explorer's body
-    /// has room for, THEN the card scrolls inside the body and never extends past its bottom:
-    /// `#kgcard` is a dock inset at both ends, and the visible card inside it keeps its content
-    /// height up to the dock's height and scrolls past that. Layout is outside what the page
-    /// harness can run, so this pins the box each declares and that `renderCard` writes the card
-    /// inside the dock.
-    #[test]
-    fn a_card_taller_than_the_explorer_body_scrolls_inside_it() {
-        let page = live_page();
-        let markup = explorer_markup(&page);
-        let dock = rules_of(&page, &markup[explorer_index(&markup, "kgcard")]);
-        let body = rules_of(&page, &Element::of_class("kgcard-body"));
-        let read = |rules: &[&str], property: &str| declared(rules, property).unwrap_or_default();
-        assert_eq!(
-            (
-                read(&dock, "bottom").is_empty(),
-                read(&dock, "display"),
-                read(&dock, "flex-direction"),
-            ),
-            (false, "flex".into(), "column".into()),
-            "#kgcard is a column dock inset at its bottom: {dock:?}"
-        );
-        assert_eq!(
-            (read(&body, "min-height"), read(&body, "overflow-y")),
-            ("0".into(), "auto".into()),
-            "the visible card shrinks to the dock and scrolls its rows: {body:?}"
-        );
-        assert!(
-            page.contains(r#"box.innerHTML = '<div class="kgcard-body">'"#),
-            "renderCard writes the card's rows inside the visible card"
-        );
-    }
-
-    /// GIVEN the served page, WHEN the card, the rail or the call view's frontier list shows a
-    /// name with no break opportunity in it (a long path, an id), THEN the name wraps inside it and
-    /// never scrolls it, or the panel holding it, sideways: each wraps anywhere (`overflow-wrap:
-    /// anywhere`, which every row, chip and candidate its renderer writes inside it inherits, and
-    /// which, unlike `break-word`, lets an inline-block chip shrink to the pane's width), docked or
-    /// stacked, and no rule styling a part one's renderer writes (a `kgcard-`, `kgrail-` or `kgfr`
-    /// class) wraps it otherwise or keeps it on one line. The frontier list is a slot the page's
-    /// script writes into the panel, so the rule wrapping it is read where it selects the slot's
-    /// class, at the top level of the stylesheet. Layout is outside what the page harness can run,
-    /// so this reads these rules through the page's own stylesheet.
-    #[test]
-    fn a_long_name_wraps_inside_the_card_the_rail_and_the_frontier_list() {
-        let page = live_page();
-        let style = ExplorerStyle::read(&page);
-        for body in [400.0, 1400.0] {
-            let layout = style.layout(true, true, body);
-            for pane in ["kgcard", "kgrail"] {
-                assert_eq!(
-                    layout.value(layout.index(pane), "overflow-wrap").as_deref(),
-                    Some("anywhere"),
-                    "#{pane} in a {body}px body wraps a long name anywhere, so every chip and row \
-                     its renderer writes inside it wraps inside it"
-                );
-            }
-        }
-        let wraps_the_list = style_rules(&page).iter().any(|rule| {
-            rule.at.is_none()
-                && rule.selectors.contains(&".kgfrontier")
-                && rule
-                    .declarations
-                    .iter()
-                    .any(|(name, value)| name == "overflow-wrap" && value == "anywhere")
-        });
-        assert!(
-            wraps_the_list,
-            "the frontier list (.kgfrontier) wraps a long name anywhere, so every candidate its \
-             renderer writes inside it wraps inside the panel"
-        );
-        let mut parts = 0;
-        for rule in style_rules(&page) {
-            let styles_a_part = rule
-                .selectors
-                .iter()
-                .any(|s| s.contains(".kgcard-") || s.contains(".kgrail-") || s.contains(".kgfr"));
-            if !styles_a_part {
-                continue;
-            }
-            parts += 1;
-            for (name, value) in &rule.declarations {
-                let keeps_a_line = match name.as_str() {
-                    "overflow-wrap" | "word-wrap" => value != "anywhere",
-                    "white-space" => matches!(value.as_str(), "nowrap" | "pre"),
-                    "word-break" => value == "keep-all",
-                    _ => false,
-                };
-                assert!(
-                    !keeps_a_line,
-                    "{:?} sets {name}: {value} on a part of a pane, so a long name there does \
-                     not wrap as the pane does",
-                    rule.text
-                );
-            }
-        }
-        assert!(parts > 0, "some rule styles a part of a pane");
-    }
-
-    /// GIVEN the served page, WHEN the explorer draws, THEN no rule that may select the drawing's
-    /// svg (`<svg class="kgsvg">`, which the page's script writes into the panel) gives it a border
-    /// or padding, so its box is the drawing's surface: `kgDims` draws at that box's width, the
-    /// drawing is seen at a scale of 1, and the page harnesses' DOM shims hold the svg's box as
-    /// its surface. A rule may select it unless its last compound names another id, class or tag,
-    /// or a pseudo-element.
-    #[test]
-    fn the_drawing_svg_takes_no_border_or_padding() {
-        let page = live_page();
-        let may_select = |simple: &str| match simple {
-            s if s.starts_with('#') || s.starts_with("::") => false,
-            s if s.starts_with('.') => s == ".kgsvg",
-            s if s.starts_with(|c: char| c.is_ascii_alphabetic()) => s == "svg",
-            _ => true,
-        };
-        let mut styled = 0;
-        for rule in style_rules(&page) {
-            let selects = rule.selectors.iter().any(|selector| {
-                compounds(selector)
-                    .last()
-                    .is_some_and(|(_, last)| simples(last).into_iter().all(may_select))
-            });
-            if !selects {
-                continue;
-            }
-            styled += 1;
-            for side in ["top", "right", "bottom", "left"] {
-                for property in [format!("border-{side}-width"), format!("padding-{side}")] {
-                    for (name, value) in &rule.declarations {
-                        if let Some(set) = longhand(name, value, &property) {
-                            assert!(
-                                matches!(set.as_str(), "0" | "0px"),
-                                "{:?} gives the drawing's svg {property} {set}, so its box is \
-                                 larger than the surface the drawing shows on",
-                                rule.text
-                            );
-                        }
-                    }
-                }
-            }
-        }
-        assert!(styled > 0, "some rule styles the drawing's svg");
-    }
-
-    /// The narrowest content box, the drawing's surface, a docked pane leaves the panel while it
-    /// shows no scrollbar of its own: where the panes' columns would leave less, they stack above
-    /// the panel. A scrollbar the panel shows when what it holds overflows takes its width from
-    /// that box, and `kgDims` makes the drawing at whatever width is left.
-    const LEAST_DOCKED_CONTENT: f64 = 320.0;
-
-    /// GIVEN the served page, WHEN the memory rail, the metadata card, both or neither show in an
-    /// explorer body of any width from a phone's to a wide screen's, THEN the panel keeps its
-    /// content box at least `LEAST_DOCKED_CONTENT`: shown panes dock
-    /// beside the panel (absolutely positioned, each taking exactly its own column and inset from
-    /// the panel's margin on its side) wherever their columns leave the panel's content box that
-    /// width, and everywhere else every shown pane stacks above the panel at the body's full width
-    /// and the panel reserves no margin. Layout is outside what the page harness can run, so this
-    /// lays the explorer out by the page's own stylesheet (selectors, cascade, container queries
-    /// and lengths) at each width from 280px to 1400px.
-    #[test]
-    fn the_panel_keeps_the_drawing_width_beside_the_rail_and_the_card() {
-        let page = live_page();
-        let style = ExplorerStyle::read(&page);
-        let panel = explorer_index(&style.markup, "kgpanel");
-        let body = *style.markup[panel]
-            .ancestors
-            .last()
-            .expect("the panel has a parent");
-        for pane in ["kgrail", "kgcard"] {
-            let at = explorer_index(&style.markup, pane);
-            assert!(
-                at < panel && style.markup[at].ancestors == style.markup[panel].ancestors,
-                "#{pane} precedes #kgpanel as its sibling, so it stacks above the panel"
-            );
-        }
-        assert_eq!(
-            declared(&rules_of(&page, &style.markup[body]), "flex-direction").as_deref(),
-            Some("column"),
-            "the body lays its children out top to bottom"
-        );
-        let mut columns: HashMap<&str, f64> = HashMap::new();
-        let mut laid_out = Vec::new();
-        for width in 280..=1400 {
-            let width = f64::from(width);
-            for (shown, rail, card) in PANE_STATES {
-                let layout = style.layout(rail, card, width);
-                let (left, right) = (layout.panel_margin("left"), layout.panel_margin("right"));
-                // The panel's content box before any scrollbar of its own: its width less its
-                // margins, and its own border and padding on each side.
-                let edges = layout.edge(panel, "left") + layout.edge(panel, "right");
-                let content = width - left - right - edges;
-                let mut docked = Vec::new();
-                for (pane, side, margin) in [("kgcard", "left", left), ("kgrail", "right", right)] {
-                    match layout.pane(pane, side) {
-                        None => assert_eq!(margin, 0.0, "a hidden #{pane} reserves no margin"),
-                        Some(None) => {
-                            docked.push(false);
-                            assert_eq!(
-                                margin, 0.0,
-                                "a stacked #{pane} reserves no margin at a {width}px body"
-                            );
-                        }
-                        Some(Some(column)) => {
-                            docked.push(true);
-                            assert_eq!(
-                                margin, column,
-                                "a docked #{pane} takes exactly its column from the panel at a \
-                                 {width}px body"
-                            );
-                            let fixed = *columns.entry(pane).or_insert(column);
-                            assert_eq!(column, fixed, "a docked #{pane}'s column is fixed");
-                        }
-                    }
-                }
-                assert!(
-                    docked.iter().all(|&d| d) || docked.iter().all(|&d| !d),
-                    "with {shown} shown in a {width}px body every shown pane docks or every one \
-                     stacks: {docked:?}"
-                );
-                if docked.first() == Some(&true) {
-                    assert!(
-                        content >= LEAST_DOCKED_CONTENT,
-                        "with {shown} shown in a {width}px body the panel's content box keeps \
-                         {content}px, less than the {LEAST_DOCKED_CONTENT}px a docked pane leaves it"
-                    );
-                }
-                laid_out.push((shown, rail, card, width, edges, docked.first().copied()));
-            }
-        }
-        for (shown, rail, card, width, edges, docked) in laid_out {
-            let Some(docked) = docked else { continue };
-            let column = |pane: &str, on: bool| {
-                if on {
-                    *columns
-                        .get(pane)
-                        .unwrap_or_else(|| panic!("#{pane} docks at some width"))
-                } else {
-                    0.0
-                }
-            };
-            let needs =
-                LEAST_DOCKED_CONTENT + edges + column("kgrail", rail) + column("kgcard", card);
-            assert_eq!(
-                docked,
-                width >= needs,
-                "with {shown} shown in a {width}px body the panes dock exactly where their \
-                 columns leave the panel's content box {LEAST_DOCKED_CONTENT}px (from {needs}px)"
-            );
-        }
-    }
-
-    /// The explorer's panes in each state a subject can leave them: what shows, the rail shown,
-    /// the card shown.
-    const PANE_STATES: [(&str, bool, bool); 4] = [
-        ("neither pane", false, false),
-        ("the rail", true, false),
-        ("the card", false, true),
-        ("the rail and the card", true, true),
-    ];
-
-    /// GIVEN the served page, WHEN the explorer's panel holds a drawing or a list of any length (a
-    /// well-connected seed's neighbour columns run to hundreds of thousands of px) in a viewport of
-    /// any width from a phone's to a wide screen's, with the rail, the card, both or neither shown,
-    /// THEN the panel keeps one height whatever it holds, no taller than the viewport, and scrolls
-    /// what does not fit inside it: the height `kgDims` reads from the panel, which the next view
-    /// draws at, is the panel's own and never the length of what the last view drew. Layout is
-    /// outside what the page harness can run, so this lays the page out by its own stylesheet (the
-    /// flex rules from the body down to the panel, media and container queries, lengths) at each
-    /// viewport width from 320px to 1600px.
-    #[test]
-    fn the_panel_keeps_one_height_whatever_it_holds_at_every_viewport_width() {
-        let page = live_page();
-        let style = ExplorerStyle::read(&page);
-        let panel = explorer_index(&style.markup, "kgpanel");
-        for tall in [640, 900] {
-            let tall = f64::from(tall);
-            for wide in 320..=1600 {
-                let wide = f64::from(wide);
-                for (shown, rail, card) in PANE_STATES {
-                    let layout = style.layout_at(rail, card, [wide, tall], true);
-                    let [short, long] = [200.0, 333_000.0]
-                        .map(|held| layout.heights(held)[panel].expect("the panel is laid out"));
-                    // One height to a browser's layout unit (1/64 px): the flex arithmetic rounds
-                    // differently with a long list than with a short one.
-                    assert!(
-                        (short - long).abs() < 1.0 / 64.0,
-                        "with {shown} shown in a {wide}x{tall} viewport the panel keeps one height \
-                         whatever it holds: {short}px holding 200px, {long}px holding 333000px"
-                    );
-                    assert!(
-                        short > 0.0 && short <= tall,
-                        "with {shown} shown in a {wide}x{tall} viewport the panel ({short}px) fits \
-                         the viewport"
-                    );
-                    assert!(
-                        matches!(
-                            layout.value(panel, "overflow-y").as_deref(),
-                            Some("auto" | "scroll")
-                        ),
-                        "the panel scrolls what does not fit inside it"
-                    );
-                }
-            }
-        }
-    }
-
-    /// GIVEN the served page, WHEN the rail, the card or both stack above the panel (a body too
-    /// narrow to dock them) holding rows of any length, in a viewport of any width from a phone's
-    /// to a wide screen's, THEN each stacked pane keeps the height of its rows up to the height a
-    /// docked pane's column runs, the body's height with no pane in its flow, and no more, so the
-    /// panel never sits more than that height per stacked pane below the explorer's header; the
-    /// rows past it scroll inside the pane (the rail's own overflow, the card's as
-    /// `a_card_taller_than_the_explorer_body_scrolls_inside_it` pins). Layout is outside what the
-    /// page harness can run, so this lays the page out by its own stylesheet at each viewport
-    /// width from 320px to 1600px.
-    #[test]
-    fn a_stacked_pane_is_capped_at_the_height_a_docked_one_spans() {
-        let page = live_page();
-        let style = ExplorerStyle::read(&page);
-        let mut stacked = 0;
-        for tall in [640, 900] {
-            let tall = f64::from(tall);
-            for wide in 320..=1600 {
-                let viewport = [f64::from(wide), tall];
-                let bare = style.layout_at(false, false, viewport, true);
-                let body = bare.index_where(|e| e.classes.iter().any(|c| c == "kgbody"));
-                let layouts = PANE_STATES.map(|(shown, rail, card)| {
-                    (shown, style.layout_at(rail, card, viewport, true))
-                });
-                for held in [200.0, 333_000.0] {
-                    let column = bare.heights(held)[body].expect("the body is laid out");
-                    for (shown, layout) in &layouts {
-                        let heights = layout.heights(held);
-                        for (pane, side) in [("kgrail", "right"), ("kgcard", "left")] {
-                            if layout.pane(pane, side) != Some(None) {
-                                continue;
-                            }
-                            stacked += 1;
-                            let at = layout.index(pane);
-                            let height = heights[at].expect("a stacked pane is laid out");
-                            let rows = held + layout.vertical_edges(at);
-                            assert!(
-                                (height - rows.min(column)).abs() < 1.0 / 64.0,
-                                "with {shown} shown in a {wide}x{tall} viewport a stacked #{pane} \
-                                 holding {held}px of rows takes {height}px, not its rows' {rows}px \
-                                 capped at the {column}px a docked pane's column runs"
-                            );
-                        }
-                    }
-                }
-            }
-        }
-        assert!(stacked > 0, "some viewport stacks a pane");
-    }
-
-    /// GIVEN the served page, WHEN it lays out in a viewport of any width from a phone's to a wide
-    /// screen's, with the rail, the card, both or neither shown, on a platform whose scrollbar
-    /// takes room beside what it scrolls ([`SCROLLBAR`]), THEN the explorer body's width, and
-    /// with it where each pane sits, is the same whether the page fits the viewport or overflows
-    /// it: where the page scrolls (the narrow layout, whose stacked panes can make it overflow)
-    /// the body's width is one function of the viewport's, so whether the panes dock never
-    /// depends on whether stacked panes made the page overflow, nor on the order a view and a
-    /// resize arrived in; and where the page never scrolls (the wide layout, 1400px among it) it
-    /// keeps no gutter for a scrollbar it never shows, so the page reads the whole viewport. The
-    /// media query choosing the layout reads the viewport's width with any scrollbar in it, so
-    /// the gutter one side of it keeps cannot move a viewport across it: the widths either side
-    /// of the boundary are among those laid out. Layout is outside what the page harness can
-    /// run, so this lays the page out by its own stylesheet at each viewport width from 320px
-    /// to 1600px.
-    #[test]
-    fn where_a_pane_sits_does_not_depend_on_whether_the_page_overflows() {
-        let page = live_page();
-        let style = ExplorerStyle::read(&page);
-        for tall in [640, 900] {
-            let tall = f64::from(tall);
-            for wide in 320..=1600 {
-                let wide = f64::from(wide);
-                for (shown, rail, card) in PANE_STATES {
-                    let [fits, overflows] = [false, true].map(|overflows| {
-                        let layout = style.layout_at(rail, card, [wide, tall], overflows);
-                        let sits = (
-                            layout.pane("kgrail", "right"),
-                            layout.pane("kgcard", "left"),
-                        );
-                        let scrolls = layout.viewport_overflow() != "hidden";
-                        (layout.body, sits, scrolls, layout.scrollbar(overflows))
-                    });
-                    assert_eq!(
-                        fits, overflows,
-                        "with {shown} shown in a {wide}x{tall} viewport the explorer body's width \
-                         and where its panes sit are the same whether the page fits the viewport \
-                         or overflows it"
-                    );
-                    let (.., scrolls, scrollbar) = fits;
-                    assert!(
-                        scrolls || scrollbar == 0.0,
-                        "with {shown} shown in a {wide}x{tall} viewport the page never scrolls, so \
-                         it keeps no gutter: it reads {} of the viewport's {wide}px",
-                        wide - scrollbar
-                    );
-                    assert!(
-                        wide != 1400.0 || (!scrolls && wide - scrollbar == 1400.0),
-                        "with {shown} shown in a 1400x{tall} viewport the wide layout never \
-                         scrolls and the page reads all 1400px, not {}",
-                        wide - scrollbar
-                    );
-                }
-            }
-        }
-    }
-
-    /// Spec 30 c2 (CELLS FIT OR WRAP): id and long-text table cells must SIZE-TO-CONTENT or
-    /// WRAP at their hyphen/slash break opportunities - never one char per line, never forcing a
-    /// page-level horizontal scrollbar - and the genuinely-wide cells (the event-feed JSON and
-    /// the agent doing-line) must live inside an in-cell `overflow-x:auto` scroll/wrap container
-    /// so any residual width scrolls INSIDE the cell, never the page body. Visual layout is
-    /// outside the gate set (rule 4), so this is a STRUCTURAL guard on the CSS mechanisms that
-    /// deliver fit-or-wrap: it pins them so a later edit cannot silently re-`nowrap` the cells
-    /// (reintroducing the char-by-char / body-scroll blowout) or drop the in-cell scroll
-    /// container. This criterion OWNS cell fit/wrap; the shell (`main {}`) is criterion 1's, so
-    /// the test binds the CELL-level CSS rules (`th, td` / `.scroll` / `.feed`), not the markup
-    /// ids the concurrent tree/panel units restructure.
-    #[test]
-    fn cells_fit_or_wrap_and_wide_cells_scroll_in_their_own_container() {
-        let page = live_page();
-
-        // (a) id + long-text cells wrap / size-to-content: the default table cell must NOT pin
-        // `white-space: nowrap` (which keeps a long id on one line and forces the table - and,
-        // without containment, the body - wide) and it carries `overflow-wrap` so a long id
-        // breaks at its hyphen/slash opportunities and even a token with no break opportunity
-        // breaks INSIDE the cell rather than rendering one char per line.
-        let cell_rule = css_rule(&page, "th, td {");
-        assert!(
-            !cell_rule.contains("nowrap"),
-            "table cells must not be white-space:nowrap or a long id cannot wrap at its hyphens: {cell_rule}"
-        );
-        assert!(
-            cell_rule.contains("overflow-wrap"),
-            "table cells need overflow-wrap so an unbreakable id breaks inside the cell, not char-by-char: {cell_rule}"
-        );
-
-        // (b) the wide cells scroll INSIDE their cell: `.scroll` is the in-cell overflow-x:auto
-        // container the wide tables (the agent doing-line, the event/dag tables) render into, so
-        // a genuinely-wide row scrolls within its card and never drags the page body horizontally.
-        let scroll_rule = css_rule(&page, ".scroll {");
-        assert!(
-            scroll_rule.contains("overflow-x: auto"),
-            "the in-cell wide-cell container (.scroll) must be overflow-x: auto: {scroll_rule}"
-        );
-
-        // (b) the event-feed cell (the widest, raw event JSON) is its OWN overflow container, so a
-        // long JSON summary stays inside the feed panel instead of widening the body.
-        let feed_rule = css_rule(&page, ".feed {");
-        assert!(
-            feed_rule.contains("overflow"),
-            "the event feed (event JSON) must be its own overflow container so it stays in-cell: {feed_rule}"
-        );
-    }
-
-    /// Spec 30 c4 (DECISION PREVIEW/EXPAND): the decision history must render as PROGRESSIVE
-    /// DISCLOSURE - each decision a native `<details>` whose `<summary>` previews `id + a
-    /// one-line summary` and whose expandable body carries the FULL reasoning, so a multi-KB
-    /// decision never dumps inline (the dash charter: no framework, no inline multi-KB dumps).
-    /// Interactive expand/collapse is a browser behavior outside the gate set (rule 4), so this
-    /// is a STRUCTURAL guard on the render mechanisms that deliver it: it binds to the decisions
-    /// render region (`el("decisions")` .. the empty-state sentinel) so it cannot be satisfied by
-    /// a `<details>` some other panel emits, and it pins that the old flat `<table>` dump is gone,
-    /// the `<summary>` carries `id + preview(summary)`, the body carries the full `summary`, the
-    /// `preview()` helper collapses to ONE line, and superseded entries stay struck. This
-    /// criterion OWNS progressive disclosure; the tree section is criterion 3's, so the test does
-    /// NOT touch the tree render.
-    #[test]
-    fn the_decision_history_renders_each_decision_as_a_native_details_with_preview_and_full_body() {
-        assert_decisions_region_discloses_progressively(&live_page());
-    }
-
     #[test]
     fn state_endpoint_projects_the_seeded_run() {
         let events = seeded_run();
@@ -8716,7 +6651,7 @@ mod tests {
         assert_eq!(gates[0]["gate"], "cargo test");
         assert_eq!(gates[0]["pass"], 1);
         assert_eq!(gates[0]["fail"], 1);
-        // The live /api/state does not inline the event feed (the page tails it separately).
+        // The live /api/state does not inline the event feed (`/api/events` answers it).
         assert!(v.get("events").is_none() || v["events"].is_null());
     }
 
@@ -9026,7 +6961,7 @@ mod tests {
     fn state_carries_the_live_agent_activity() {
         // spec 14, unit 4: the present view carries each in-flight agent's live activity +
         // ages, folded by the consolidator from the frontier + this run's progress + the
-        // marker ages the caller read, and it appears in the /api/state body the page consumes.
+        // marker ages the caller read, and it appears in the /api/state body.
         let req = crate::spawn::test_request("u", "u", "implementer", 0, "do it");
         // A run: a unit started, its implementer parked (in-flight, no result).
         let events = positioned(vec![
@@ -9069,7 +7004,7 @@ mod tests {
         assert_eq!(a.liveness_age_s, Some(15));
         assert_eq!(a.last_milestone.as_deref(), Some("UnitStarted"));
 
-        // And the activity serializes into the /api/state body the page renders.
+        // And the activity serializes into the /api/state body.
         let body = state_json(
             &events,
             LabelledGraph::from(&Graph::default()),
@@ -9262,7 +7197,7 @@ mod tests {
     /// levels are marked auto-collapse, the path to whatever is RUNNING is marked
     /// auto-expand, the driver-run steps (Gates, Integrate) collapse to a single "driver"
     /// line, and every node carries its live status. This is the criterion-3 OWNED
-    /// projection; the tree HTML is rendered client-side in dash.html (the render boundary).
+    /// projection, which `/api/state` ships as JSON.
     #[test]
     fn run_tree_projects_the_spine_with_collapse_expand_and_driver_lines() {
         use crate::spawn::{
@@ -9434,7 +7369,7 @@ mod tests {
         // The fully-integrated unit is NOT on the running path.
         assert!(!unit_a.auto_expand, "a done unit is not auto-expanded");
 
-        // The tree serializes into the /api/state body the page renders.
+        // The tree serializes into the /api/state body.
         let body = state_json(
             &events,
             LabelledGraph::from(&Graph::default()),
@@ -10875,7 +8810,7 @@ mod tests {
         );
 
         // Every node carries its own label (a decision node's label is its summary; a bare node's is
-        // its id) and kind, so the panel renders it without re-deriving.
+        // its id) and kind, so a reader renders it without re-deriving.
         let b = body["nodes"]
             .as_array()
             .unwrap()
@@ -11117,7 +9052,7 @@ mod tests {
     #[test]
     fn the_graph_route_degrades_gracefully_for_an_unknown_seed_and_an_empty_graph() {
         // Spec 30 global constraint: with the KG feature off / an empty graph (or a seed that is not
-        // a node), the panel degrades to an empty neighborhood - never an error.
+        // a node), a reader degrades to an empty neighborhood - never an error.
         for (label, graph) in [
             ("empty graph", Graph::default()),
             ("populated graph, unknown seed", tiered_chain_graph()),
@@ -11291,7 +9226,7 @@ mod tests {
 
     /// GRACEFUL DEGRADATION (spec 42 c6): the overview route over an EMPTY graph returns a
     /// well-formed empty overview - zero clusters, zero cross-cluster edges, zero total - as a
-    /// `200` JSON response, NOT an error, so the KG panel renders its "empty graph" message
+    /// `200` JSON response, NOT an error, so a reader can say the graph is empty
     /// instead of throwing. This is the KG-feature-off / absent-graph.db case AT THE ROUTE
     /// boundary: the serving command builds the context graph best-effort, so an absent or
     /// unreadable graph arrives here as [`Graph::default`] (an empty graph). Both entry points
@@ -11304,7 +9239,7 @@ mod tests {
     fn the_overview_route_degrades_gracefully_on_an_empty_graph() {
         let empty = Graph::default();
         // The two entry points to the DEFAULT overview view - a bare request and an explicit
-        // empty `seed=` - are what the panel loads on open; each must degrade, never error.
+        // empty `seed=` - are what a reader loads on open; each must degrade, never error.
         for target in ["/api/graph", "/api/graph?seed="] {
             let r = route(
                 "GET",
@@ -11318,7 +9253,7 @@ mod tests {
                 "origin/main",
                 &[],
             );
-            // A well-formed response, never the 500 projection-error path: the panel gets JSON.
+            // A well-formed response, never the 500 projection-error path: a reader gets JSON.
             assert_eq!(
                 r.status, 200,
                 "{target}: an empty graph answers 200, not an error status"
@@ -11331,7 +9266,7 @@ mod tests {
                 .expect("the empty overview body is well-formed JSON");
             // A well-formed empty OVERVIEW (not a neighborhood): the overview carries no `nodes`
             // key, reports zero `total`, and folds into zero clusters and zero edges - exactly the
-            // shape the panel keys its empty-graph message off.
+            // shape a reader keys its empty-graph message off.
             assert!(
                 body["nodes"].is_null(),
                 "{target}: the empty view is an overview, not a neighborhood (no `nodes`): {body}"
@@ -11496,7 +9431,7 @@ mod tests {
         assert_eq!(path(&g, "a", "a"), vec!["a".to_string()]);
 
         // An unreachable target (`z` is isolated) and a missing endpoint both yield an EMPTY path -
-        // the panel highlights nothing, never an error.
+        // a reader highlights nothing, never an error.
         assert!(
             path(&g, "a", "z").is_empty(),
             "no route to an isolated node"
@@ -11528,7 +9463,7 @@ mod tests {
     #[test]
     fn the_graph_route_flags_god_nodes_and_returns_the_query_path_between_two_selected_nodes() {
         // Seeding the hub returns the star; the hub is flagged as a god-node on the wire and every
-        // node carries its in-neighborhood degree, so the panel renders the hub without re-deriving.
+        // node carries its in-neighborhood degree, so a reader renders the hub without re-deriving.
         let g = star_graph("hub", GOD_NODE_DEGREE_THRESHOLD + 1);
         let r = route(
             "GET",
@@ -11559,7 +9494,7 @@ mod tests {
             (GOD_NODE_DEGREE_THRESHOLD + 1) as u64,
             "the hub's degree crosses the wire: {body}"
         );
-        // A plain seed request (no from/to) carries NO `path` key - the panel highlights a path only
+        // A plain seed request (no from/to) carries NO `path` key - a reader highlights a path only
         // when two nodes are selected.
         assert!(
             body.get("path").is_none(),
@@ -11682,7 +9617,7 @@ mod tests {
             "explain gathers the edge where the node is the `to` endpoint too"
         );
 
-        // An unknown / absent id explains nothing (None), the graceful empty the panel degrades to.
+        // An unknown / absent id explains nothing (None), the graceful empty a reader degrades to.
         assert!(
             explain(&g, "does-not-exist").is_none(),
             "explaining a non-node yields no explanation"
@@ -11708,7 +9643,7 @@ mod tests {
         let body: serde_json::Value = serde_json::from_slice(&r.body).unwrap();
 
         // The response carries the SEED's explain provenance (spec 30 c7): the node it explains and
-        // the source-stamped edges that produced it, so the panel answers explain(seed) with no
+        // the source-stamped edges that produced it, so a reader answers explain(seed) with no
         // extra query and NO new route param (it rides the existing /api/graph response).
         assert_eq!(
             body["explain"]["node"], "d1",
@@ -12093,35 +10028,9 @@ mod tests {
         );
     }
 
-    /// Spec 112, criterion 5: the legacy page's spec-defect block prints the reason each unit
-    /// view carries in place of its uncovered-criterion text, and keeps that text for a coverage
-    /// gap no unit carries a reason for.
-    #[test]
-    fn the_spec_defect_block_prints_a_stopped_gate_s_reason_before_the_uncovered_text() {
-        let page = live_page();
-        let reasons = "const stops = units.map(u => u.spec_defect_reason).filter(Boolean);";
-        let block = &page[page
-            .find(reasons)
-            .expect("the block collects the units' reasons")..];
-        let block = &block[..block.find("\n\n").unwrap()];
-        let order = [
-            "el(\"uncovered\").innerHTML = stops.length",
-            "stops.map(r => '<div class=\"pill st-bad\">' + esc(r) + '</div>').join(\"\")",
-            "run.spec_defect",
-            "a criterion is uncovered (spec defect flagged)",
-            "no uncovered criteria flagged",
-        ];
-        let at: Vec<Option<usize>> = order.iter().map(|text| block.find(text)).collect();
-        assert!(
-            at.iter().all(Option::is_some) && at.windows(2).all(|w| w[0] < w[1]),
-            "the block prints the reasons first, else today's coverage text: {block}"
-        );
-    }
-
     /// Spec 202: a piece waiting for a question reads as waiting on it wherever the dash shows
     /// it, the questions it waits on and those left beside it: its unit view, its blocker line, its
-    /// run-tree node and its spec's root, and the page's inbox prints that line in place of the
-    /// escalation, whatever status it was left in; a piece handed back with no question holding it
+    /// run-tree node and its spec's root, whatever status it was left in; a piece handed back with no question holding it
     /// reads as escalated, and one that went on with the answer as answered and by whom.
     #[test]
     fn a_piece_handed_back_for_a_question_reads_as_waiting_on_it_with_the_questions_left() {
@@ -12222,16 +10131,6 @@ mod tests {
             );
             assert_eq!(spec.status, root, "{unit}");
         }
-        for inbox in [
-            "u.waiting ? u.id + \": \" + u.waiting\n      : \"ESCALATED: \"",
-            "units.filter(u => u.status === \"escalated\" || waits.has(u.id))",
-            "units.filter(u => u.status === \"failed\" && !waits.has(u.id))",
-        ] {
-            assert!(
-                live_page().contains(inbox),
-                "the inbox prints a waiting piece's line in place of its escalation: {inbox}"
-            );
-        }
     }
 
     #[test]
@@ -12301,7 +10200,7 @@ mod tests {
             "{}",
             rr.pr_command
         );
-        // It serializes into the /api/state body the page reads.
+        // It serializes into the /api/state body.
         let body = state_json(
             &done,
             LabelledGraph::from(&Graph::default()),
@@ -12417,78 +10316,6 @@ mod tests {
                 .collect();
             assert_eq!(asked.into_inner(), expected, "{case}");
         }
-    }
-
-    /// Spec 82, criterion 2 (DASH HANDOFF MATCHES): the two-command PR handoff renders as a
-    /// REAL line break on the dash, not a run-on single line. `ledger::RunState::pr_command`
-    /// joins the two commands with an actual `\n` byte (proven below via the SAME authority
-    /// `release_ready_is_surfaced_on_the_dash_only_for_a_done_run` drives, not a hand-typed
-    /// stand-in string); the page's `render()` splices that string into `<code class="pr">`
-    /// verbatim via `esc()` - which escapes only `& < > " '`, never whitespace - confirmed
-    /// below by binding the exact JS line, not merely asserting `esc` exists somewhere. Under
-    /// the DEFAULT `white-space: normal` inherited everywhere else on this page, a browser
-    /// collapses that surviving `\n` to a single space, defeating the handoff. This codebase
-    /// has no headless-JS runner to execute `render()` and observe the live DOM directly, so
-    /// this test instead binds the three facts that TOGETHER guarantee a real rendered line
-    /// break: (a) a genuine newline reaches the node, (b) unmangled, and (c) the CSS rule
-    /// governing exactly that node preserves it. A regression in any one of the three fails
-    /// this test, where the prior (rejected) closure's substring match against the raw
-    /// un-rendered JSON payload caught none of them.
-    #[test]
-    fn release_ready_pr_command_newline_renders_as_a_real_line_break_not_a_collapsed_run_on() {
-        // (a) the real authority embeds a genuine `\n` between the two commands.
-        let done = positioned(vec![
-            ev(
-                "RunStarted",
-                r#"{"run":"7ad52031-01f1-4d37-aa19-ad48090f84a5","spec":"specs/82-unique-pr-heads.md"}"#,
-            ),
-            ev("UnitStarted", r#"{"id":"u1"}"#),
-            ev("UnitIntegrated", r#"{"id":"u1","commit":"abc"}"#),
-        ]);
-        let state = build_state(
-            &done,
-            &Graph::default(),
-            None,
-            &[],
-            &HashMap::new(),
-            3,
-            Release::unasked("rigger-run", "origin/main"),
-        )
-        .unwrap();
-        let rr = state
-            .release_ready
-            .as_ref()
-            .expect("a done run surfaces the release-ready handoff on the dash");
-        assert!(
-            rr.pr_command.contains('\n'),
-            "the two-command handoff must be joined by a real newline byte, not a space or a \
-             literal backslash-n escape: {:?}",
-            rr.pr_command
-        );
-
-        // (b) the page splices that string into the release banner's `<code class="pr">` node
-        // via `esc()` alone - never through `preview()` (which collapses `\s+` to one space and
-        // would re-introduce exactly this defect) or any other whitespace-mangling helper.
-        let page = live_page();
-        assert!(
-            page.contains("'<code class=\"pr\">' + esc(rr.pr_command) + '</code>'"),
-            "the release banner must splice rr.pr_command through esc() alone, unmangled by \
-             preview() or any newline-stripping helper, or the embedded newline never reaches \
-             the DOM node at all"
-        );
-
-        // (c) the CSS rule governing exactly that node preserves embedded newlines as real
-        // line breaks - the default `white-space: normal` inherited everywhere else on this
-        // page collapses them to a single space, which is the defect this test guards against.
-        let pr_rule = css_rule(&page, ".release code.pr {");
-        assert!(
-            pr_rule.contains("white-space: pre-wrap")
-                || pr_rule.contains("white-space: pre-line")
-                || pr_rule.contains("white-space: pre;"),
-            "the .release code.pr rule must preserve embedded newlines as real line breaks \
-             (white-space: pre-wrap, matching this file's own `.reasoning` idiom), or the \
-             two-command handoff renders as one run-on invalid shell line: {pr_rule}"
-        );
     }
 
     #[test]
@@ -13195,68 +11022,6 @@ mod tests {
         }
     }
 
-    /// The explorer offers a "Show tests" toggle in its static header, cycling the filter
-    /// exclude -> include -> only, and every `/api/graph` fetch carries the choice through the one
-    /// graph fetch, `graphFetch`, which builds its URL with `apiUrl`, so no view reads past it.
-    #[test]
-    fn explorer_offers_a_show_tests_toggle() {
-        let page = live_page();
-        for needle in [
-            r#"id="kgteststoggle""#,
-            "Show tests",
-            r#"return kept === "include" || kept === "only" ? kept : "exclude";"#,
-            r#""tests=" + encodeURIComponent(kgTests)"#,
-            "function setTests(",
-            "tests_hidden",
-        ] {
-            assert!(page.contains(needle), "the page lacks {needle}");
-        }
-        for bypass in [r#"fetch("/api/graph"#, r#"fetch(apiUrl("/api/graph"#] {
-            assert!(
-                !page.contains(bypass),
-                "every graph fetch goes through graphFetch, not {bypass}"
-            );
-        }
-        assert!(
-            page.contains(r#"const resp = await fetch(apiUrl(path), { cache: "no-store" });"#),
-            "graphFetch builds its URL with apiUrl"
-        );
-        let fetches = page.matches(r#"graphFetch("/api/graph"#).count();
-        assert!(fetches >= 8, "{fetches} graph fetches ride graphFetch");
-    }
-
-    /// The explorer's static header states what the graph on show describes: the one graph fetch
-    /// reads the label and the error header off every graph reply into it, an error marked so.
-    #[test]
-    fn the_graph_header_states_what_its_reads_describe() {
-        let page = live_page();
-        for needle in [
-            r#"id="kglabel""#,
-            &format!(r#"resp.headers.get("{GRAPH_LABEL_HEADER}")"#),
-            &format!(r#"resp.headers.get("{GRAPH_ERROR_HEADER}")"#),
-            "decodeURIComponent(error !== null ? error : label)",
-            r#"box.classList.toggle("kglabel-error", error !== null)"#,
-        ] {
-            assert!(page.contains(needle), "the page lacks {needle}");
-        }
-    }
-
-    /// The run snapshot's decision history states what its graph read describes: the label the
-    /// state's graph carries, or the reason it could not be read, marked so.
-    #[test]
-    fn the_decision_history_states_what_its_graph_read_describes() {
-        let page = live_page();
-        for needle in [
-            r#"id="decisionslabel""#,
-            "const read = graph.label || {};",
-            r#"readBox.textContent = read.unread !== undefined ? read.unread : (read.read || "");"#,
-            r#"readBox.className = read.unread !== undefined ? "kglabel kglabel-error" : "kglabel";"#,
-            "readBox.hidden = read.unread === undefined && read.read === undefined;",
-        ] {
-            assert!(page.contains(needle), "the page lacks {needle}");
-        }
-    }
-
     /// `/api/graph` takes `tests=exclude|include|only` (`exclude` when absent) and hands it to the
     /// graph provider, to the directed-call provider too; a value that is none of the three is
     /// refused 400 before either provider is consulted. Each row: the request's target, the status
@@ -13682,7 +11447,7 @@ mod tests {
 
     /// Spec 45, criterion 1 (the PROVIDER SPLIT): `/api/graph` reads through a SEPARATE,
     /// lazy graph provider that is opened ONLY when a graph request arrives - a `/api/state`
-    /// (or `/api/events`) request must NEVER consult it, so the 1.5s state poll no longer
+    /// (or `/api/events`) request must NEVER consult it, so a poll of the state no longer
     /// rides a whole-graph read. A spy graph provider counts each time it is consulted:
     /// after `/api/state` and `/api/events` the count stays 0; a `/api/graph` request opens it
     /// exactly once and the served body is derived from the graph the provider yields (not the
@@ -14623,89 +12388,6 @@ mod tests {
         );
     }
 
-    /// Spec 52 c5 (the RENDERING): the served page carries the DIRECTED-CALL layered layout - the
-    /// left-to-right DAG behind the SHARED SVG emitter (a barycenter within-layer sweep), the SVG
-    /// ARROWHEAD marker definition (which the page did not have before), the DISTINCT back-edge
-    /// rendering (a curved return arc), and the FRONTIER expand-and-reseed wiring - plus the entry
-    /// affordance that offers the two directed queries from a code-entity node. Visual layout is
-    /// outside the gate set (rule 4), so this is a STRUCTURAL guard on the JS that delivers the
-    /// rendering, mirroring the sibling exploration-viz page tests: it pins the mechanisms so a later
-    /// edit cannot drop the arrowheads, the back-edge distinction, the layered layout, or the
-    /// frontier re-seed.
-    #[test]
-    fn the_page_carries_the_directed_call_layered_render() {
-        let page = live_page();
-
-        // The LAYERED layout behind the shared emitter: x by server layer, a within-layer barycenter
-        // sweep (average of neighbour positions) - not a second force-layout copy.
-        assert!(
-            page.contains("function layeredLayout"),
-            "the page must carry the layered left-to-right call layout",
-        );
-        assert!(
-            page.contains("barycenter") || page.contains("bary"),
-            "the layered layout must order within-layer nodes by a barycenter sweep",
-        );
-        // The layered layout is drawn through the SAME kgSvg emitter (an injected layout callback),
-        // never a second SVG emitter reimplementing circles/lines.
-        assert!(
-            page.contains("layout: layeredLayout"),
-            "the calls view must reuse the shared kgSvg emitter with an injected layered layout",
-        );
-
-        // Direction is DRAWN: an SVG arrowhead marker definition (new to the page) and a marker-end
-        // on the forward edges.
-        assert!(
-            page.contains("<marker") && page.contains("marker-end"),
-            "the page must define an SVG arrowhead marker and apply it to directed edges",
-        );
-
-        // BACK edges (recursion) render DISTINCTLY: a curved return arc (a path with a quadratic
-        // segment) carrying a distinguishing class, not just another straight line.
-        assert!(
-            page.contains("kgline back"),
-            "a back edge must carry a distinguishing class so recursion reads distinctly",
-        );
-        assert!(
-            page.contains("edgeBack"),
-            "the emitter must render a back edge as a distinct curved arc via edgeBack",
-        );
-
-        // FRONTIERS are ACTIONABLE: a frontier node carries its candidates and expands on click, and
-        // choosing a candidate RE-SEEDS the call view on it.
-        assert!(
-            page.contains("data-frontier") && page.contains("data-candidates"),
-            "a multi-candidate frontier node must carry its candidate ids for the expand",
-        );
-        assert!(
-            page.contains("data-candidate") && page.contains("function seedCalls"),
-            "choosing a frontier candidate must re-seed the directed-call view on it",
-        );
-
-        // The call views are REACHABLE from a code-entity node: the neighborhood offers the two
-        // directed queries (execution path / call sites) beside it, wired through the delegated
-        // listener the exploration views already share.
-        assert!(
-            page.contains("data-calls-down") && page.contains("data-calls-up"),
-            "a code-entity node must offer the two directed queries (execution path / call sites)",
-        );
-        assert!(
-            page.contains("view=calls"),
-            "the page must fetch the directed-call views from the c4 route",
-        );
-        assert!(
-            page.contains("function renderKgCalls"),
-            "the page must carry the directed-call renderer",
-        );
-
-        // HIGH FAN-OUT within a layer caps at the render budget with a "+K more" note, so a
-        // widely-called function does not overplot its layer into an unreadable smear.
-        assert!(
-            page.contains("LAYER_FANOUT_BUDGET") && page.contains("held back"),
-            "a layer over the render budget must cap with a '+K more' held-back note",
-        );
-    }
-
     /// Spec 52 c4 (the ROUTE): the `/api/graph?view=calls&dir=down|up|both` dispatch. These are the
     /// implementer's inside-out unit tests over the pure builder [`calls_view`] and the dispatch
     /// [`calls_route`] - the CallGraph -> Neighborhood-shaped mapping (signed layers, frontier, back,
@@ -15384,7 +13066,7 @@ mod rationale_overlay_c3 {
 
 /// Spec 63, criterion 5 - the SUBJECT VIEW's docked MEMORY RAIL. Inside-out unit tests over the
 /// pure [`memory_rail`] surface and its wiring into the `/api/graph?seed=` route branch: a
-/// subject's governing decisions/findings/concepts, grouped for the panel's rail, computed as a
+/// subject's governing decisions/findings/concepts, grouped for a reader's rail, computed as a
 /// SEPARATE read from the walked neighborhood so listing them never adds a node to the layout.
 /// This criterion rides the EXISTING seedGraph/neighborhood click mechanism (spec 30/55)
 /// unchanged - it owns only the rail's own content and its non-interference with the neighborhood.
@@ -15446,7 +13128,7 @@ mod subject_view_c5 {
     }
 
     /// A node with no governing memory at all returns an entirely empty rail (every list empty),
-    /// never an error - the answer on which the explorer shows no rail.
+    /// never an error - the answer that says there is no rail to show.
     #[test]
     fn memory_rail_is_empty_for_a_node_with_no_governing_memory() {
         let g = subject_graph();
@@ -15646,8 +13328,7 @@ mod subject_view_c5 {
 /// (spec 63 c5's rail carries the full leaves; the card carries only the chip's count); a file
 /// subject's card lists its members (by `query::member_file`) as `top_entities`; a concept subject's card lists
 /// its REALIZING members as `top_evidence`. Every field the subject's own taxonomy does not name
-/// stays empty/absent - ONE struct serves every lens, never a per-taxonomy card type. The served-
-/// boundary + chip-handoff proof lives in `tests/metadata_card_handoff_viz.rs`.
+/// stays empty/absent - ONE struct serves every lens, never a per-taxonomy card type.
 #[cfg(test)]
 mod metadata_card_c2 {
     use super::*;

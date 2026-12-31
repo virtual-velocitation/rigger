@@ -867,11 +867,9 @@ and the label travels with every answer:
 - the CLI prints it;
 - the MCP tools return it as a field;
 - the dash sends it beside every graph reply (`X-Rigger-Graph-Label`, from the same open as the
-  body) and shows it in the explorer's header; a graph it cannot read (none built, a store that
-  cannot be opened, an instance not registered) is a stated error (`X-Rigger-Graph-Error`) shown
-  there and in place of any view's empty caption, never an empty graph;
-  the polled run snapshot (`/api/state`) carries the same label or reason as `graph.label` and
-  shows it over the decision history.
+  body); a graph it cannot read (none built, a store that cannot be opened, an instance not
+  registered) is a stated error (`X-Rigger-Graph-Error`), never an empty graph alone;
+  the run snapshot (`/api/state`) carries the same label or reason as `graph.label`.
 
 The symbols grounder carries the label too (`Grounder::ground_labelled`, one open of the store
 for the rows and the label; the CLI prints it on stderr, beside the rows). It reads the same
@@ -1179,7 +1177,7 @@ It splits by role:
 | `rigger graph build / communities / concepts` | fold, then write groupings as events | `open_current`; read-only reports |
 | MCP `rigger_graph`, `rigger_ground` (`mcpserver.rs`, 7 sites) | `dyn Projection` | `&dyn ContextGraph` + a `tests` argument + the label field |
 | combined lookup (`lookup/graph.rs`, `names.rs`, `prose.rs`, `text.rs`) | `Result<&dyn Projection, String>` and the per-hit freshness check | `Result<&dyn ContextGraph, String>`; freshness removed; withheld hits counted |
-| dash `/api/graph`, explorer, lenses (`dash.rs`) | `whole()` on graph.db | `whole()` on `Composed` with `tests=exclude\|include\|only`; the label of the same open in the header, a graph it cannot read a stated error |
+| dash `/api/graph`, lenses (`dash.rs`) | `whole()` on graph.db | `whole()` on `Composed` with `tests=exclude\|include\|only`; the label of the same open in the header, a graph it cannot read a stated error |
 | symbols grounding (`SymbolGrounder`, registry, `staleness`) | `.rigger/symbols/index.json` | `CodeView::defs_named` / `file` |
 | console map (`console/map.rs`) | CommunityAssigned folded | GROUPINGS through `ContextGraph` |
 | record fold (`sqlite.rs`) | `impl Projection` | `impl RecordFold + Neighbors` (records only) |
@@ -1233,7 +1231,7 @@ hidden test.
  concept evidence        product; "N tests hidden"      both                  tests
  lookups (CLI, MCP)      product hits; test hits as     all hits, marked      test hits
                          a separate count
- explorer code view      product; "Show tests" toggle   product + tests;      tests, each
+ dash `/api/graph`       product; the count hidden      product + tests;      tests, each
                                                         each test marked      marked
  proofs (proven_by,      always computed from test      same                  same
  proof_evidence)         mentions
@@ -1254,11 +1252,10 @@ hidden test.
     never steps from a hidden test, so a test reaching a shown node only through another hidden
     test is not counted.
 - **The filter is a parameter of the view:**
-  - the dash takes `tests=exclude|include|only` on `/api/graph`, and the explorer's "Show tests"
-    toggle sets it; each reply that draws nodes names the drawn ones that are test code
-    (`test_nodes`, from their `test` attribute), and the explorer marks each apart from product
-    code: a neighborhood's, a drill's and a call walk's nodes and its referenced-not-called list,
-    a re-projection's unresolved and shared members, and a card's subject, file and member chips;
+  - the dash takes `tests=exclude|include|only` on `/api/graph`; each reply that draws nodes names
+    the drawn ones that are test code (`test_nodes`, from their `test` attribute): a neighborhood's,
+    a drill's and a call walk's nodes and its referenced-not-called list, a re-projection's
+    unresolved and shared members, and a card's subject, file and members;
   - the MCP tools and the CLI take `tests` / `--tests`.
 
 ---
