@@ -806,7 +806,9 @@ mod tests {
     use crate::critique_fixtures::{finding, pass_at, CLEAN_CRITIQUE, NO_VERDICT};
     use crate::event_fixtures::{ev_at, ev_value, HandBuiltLog};
     use crate::spawn::TYPE_SPAWN_RESULT;
-    use crate::test_support::{already_asked, answering, asking_about, told_line};
+    use crate::test_support::{
+        already_asked, answering, asking_about, not_knowing, positioned, told_line,
+    };
     use serde_json::json;
     use std::path::{Path, PathBuf};
 
@@ -1339,6 +1341,610 @@ mod tests {
         );
     }
 
+    /// The spec whose meeting the turns of the tests below are of, and another text's hash.
+    const SPEC: &str = "specs/x.md";
+    const OTHER_TEXT: &str = "fedcba9876543210";
+
+    /// The words of a turn with nothing to add, and those of a remark.
+    const NOTHING: &str = "Nothing to add.";
+    const REMARK: &str = "What is a turn?";
+
+    /// The persona ids of `seats`.
+    fn named(seats: &[&str]) -> Vec<String> {
+        seats.iter().map(|seat| seat.to_string()).collect()
+    }
+
+    /// The turn `seat` took on the text of `hash` in a meeting held with `seats`, its places the
+    /// one it was started at and the one its `words` were recorded at.
+    fn a_turn(
+        hash: &str,
+        seats: &[&str],
+        seat: &str,
+        (started, recorded): (Position, Position),
+        words: &str,
+    ) -> Turn {
+        Turn {
+            seat: seat.to_string(),
+            hash: hash.to_string(),
+            seats: named(seats),
+            started,
+            recorded,
+            words: words.to_string(),
+        }
+    }
+
+    /// The request that starts the turn `id`, of the meeting of the spec at `spec` held with
+    /// `seats`.
+    fn starting(id: &str, spec: &str, seats: &[&str]) -> Event {
+        let request = SpawnRequest {
+            id: id.to_string(),
+            title: spec.to_string(),
+            reviews: named(seats),
+            ..SpawnRequest::default()
+        };
+        request.to_event().unwrap()
+    }
+
+    /// The result that records `words` as the turn `id`'s.
+    fn saying(id: &str, words: &str) -> Event {
+        SpawnResult::ok(id, words).to_event().unwrap()
+    }
+
+    /// [`starting`] and [`saying`] of `seat`'s `n`-th turn on the text of `hash`, in a meeting held
+    /// with `seats`.
+    fn turn_on(hash: &str, seats: &[&str], (seat, n): (&str, u32), words: &str) -> Vec<Event> {
+        let id = turn_spawn_id(hash, seat, n);
+        vec![starting(&id, SPEC, seats), saying(&id, words)]
+    }
+
+    /// The `DecisionMade` `data`, recorded at a terminal.
+    fn ruled(data: Value) -> Event {
+        ev_value(TYPE_DECISION_MADE, data)
+    }
+
+    /// A decision under `id` that governs `spec` and resolves `resolves`.
+    fn ruling(id: &str, spec: &str, resolves: &[&str]) -> Event {
+        ruled(json!({"id": id, "summary": "s", "governs": [spec], "resolves": resolves}))
+    }
+
+    /// `event` as a run's spawn records it.
+    fn by_a_spawn(event: Event) -> Event {
+        event.with_meta(crate::spawn::META_SPAWN, "u1/implementer#0")
+    }
+
+    /// A turn's id names its seat under a role of its own, so the pass an earlier critique recorded
+    /// for a critic called `adversary` is no turn of that seat.
+    #[test]
+    fn a_turns_id_is_its_seats_on_the_critique_run_of_the_text() {
+        assert_eq!(
+            turn_spawn_id(HASH, "adversary", 2),
+            "critique-0123456789abcdef/seat:adversary#2"
+        );
+    }
+
+    /// A turn is a remark unless its words, the blank space around them aside, are exactly that
+    /// there is nothing to add.
+    #[test]
+    fn a_turn_is_a_remark_unless_it_says_exactly_that_there_is_nothing_to_add() {
+        for (words, is_remark) in [
+            (NOTHING, false),
+            ("\n  Nothing to add. \n", false),
+            ("Nothing to add", true),
+            ("nothing to add.", true),
+            ("Nothing to add. But what is a turn?", true),
+            ("Builder: Nothing to add.", true),
+        ] {
+            let turn = a_turn(HASH, &["critic"], "critic", (1, 2), words);
+            assert_eq!(turn.is_remark(), is_remark, "{words:?}");
+        }
+    }
+
+    /// THE TURNS OF A SPEC'S MEETING, on whichever text, in the order their words were recorded:
+    /// each result with words and no error of a turn requested for the spec's path, started where
+    /// its id was first requested. Nothing else on the critique stream is one.
+    #[test]
+    fn the_turns_of_a_meeting_are_the_words_its_seats_recorded_for_the_specs_path() {
+        let id = |seat: &str, n| turn_spawn_id(HASH, seat, n);
+        let seats = ["critic", "builder"];
+        let failed = SpawnResult {
+            output: "half a turn".to_string(),
+            ..SpawnResult::failed(id("critic", 1), "the session ended")
+        };
+        let log = positioned(vec![
+            // The pass of a critique recorded before turns were, for the same path and text.
+            starting(&critique_spawn_id(HASH, 0), SPEC, &[]),
+            saying(&critique_spawn_id(HASH, 0), CLEAN_CRITIQUE),
+            starting(&id("critic", 0), SPEC, &seats),
+            starting(&id("builder", 0), "./specs/x.md", &seats),
+            // Another meeting's, on the same text at another path.
+            starting(&id("tester", 0), "specs/y.md", &seats),
+            saying(&id("tester", 0), REMARK),
+            saying(&id("builder", 0), REMARK),
+            saying(&id("critic", 0), " Nothing to add.\n"),
+            // Ended with an error, with no words, and with nothing recorded.
+            starting(&id("critic", 1), SPEC, &seats),
+            failed.to_event().unwrap(),
+            starting(&id("critic", 2), SPEC, &seats),
+            saying(&id("critic", 2), " \n"),
+            starting(&id("critic", 3), SPEC, &seats),
+            // Never requested, and a request and a result that cannot be read.
+            saying(&id("critic", 9), REMARK),
+            ev_value(TYPE_SPAWN_REQUESTED, json!({"id": 7})),
+            ev_value(TYPE_SPAWN_RESULT, json!({"output": REMARK})),
+            // An earlier text of the path, its one id requested by two calls at once.
+            starting(&turn_spawn_id(OTHER_TEXT, "critic", 0), SPEC, &["critic"]),
+            starting(&turn_spawn_id(OTHER_TEXT, "critic", 0), SPEC, &seats),
+            saying(&turn_spawn_id(OTHER_TEXT, "critic", 0), REMARK),
+            saying(&turn_spawn_id(OTHER_TEXT, "critic", 0), NOTHING),
+        ]);
+        let expected = [
+            a_turn(HASH, &seats, "builder", (4, 7), REMARK),
+            a_turn(HASH, &seats, "critic", (3, 8), " Nothing to add.\n"),
+            a_turn(OTHER_TEXT, &["critic"], "critic", (17, 19), REMARK),
+            a_turn(OTHER_TEXT, &["critic"], "critic", (17, 20), NOTHING),
+        ];
+        let root = Path::new("/work/repo");
+        for spec in [SPEC, "/work/repo/specs/x.md"] {
+            assert_eq!(turns(&log, spec, root), expected, "read for {spec}");
+        }
+    }
+
+    /// WHERE A MEETING STANDS ON A TEXT (spec 229), read from the whole record with the seats the
+    /// workflow names now.
+    #[test]
+    fn where_a_meeting_stands_is_read_from_the_whole_record_with_the_seats_named_now() {
+        const ONE: &[&str] = &["critic"];
+        const TWO: &[&str] = &["critic", "builder"];
+        const THREE: &[&str] = &["critic", "builder", "tester"];
+        let owing = |seats: &[&str], all_spoke, unheard_at_close: &[&str]| Meeting::Owing {
+            seats: named(seats),
+            all_spoke,
+            unheard_at_close: named(unheard_at_close),
+        };
+        let closed = |owed: &[&str]| Meeting::Closed { owed: named(owed) };
+        // A turn in a meeting held with the first two seats, and one held with all three.
+        let turn = |seat, words| turn_on(HASH, TWO, seat, words);
+        let among_three = |seat, words| turn_on(HASH, THREE, seat, words);
+        let critic = |words| turn(("critic", 0), words);
+        let builder = |words| turn(("builder", 0), words);
+        let start = |seat, n| vec![starting(&turn_spawn_id(HASH, seat, n), SPEC, TWO)];
+        let said = |seat, n, words| vec![saying(&turn_spawn_id(HASH, seat, n), words)];
+        let decided = || vec![ruling("d-1", SPEC, &[])];
+        let this_text = critique_unit(HASH);
+        let close = || vec![ruling("close", SPEC, &[&this_text])];
+        let asks = |spec| vec![ruled(asking_about("q-1", spec))];
+        let answers = || vec![ruled(answering("a-1", "q-1", "go on"))];
+        let settled = || [critic(NOTHING), builder(NOTHING)].concat();
+
+        // (the case, the seats named now, the record in order, where the meeting stands)
+        type Row<'a> = (&'a str, &'a [&'a str], Vec<Vec<Event>>, Meeting);
+        let rows: Vec<Row> =
+            vec![
+            // WHO OWES A TURN.
+            ("no turn yet", THREE, vec![], owing(THREE, false, &[])),
+            (
+                "a last turn that is a remark",
+                TWO,
+                vec![critic(REMARK), builder(NOTHING)],
+                owing(ONE, true, &[]),
+            ),
+            (
+                "another seat's remark since",
+                TWO,
+                vec![builder(NOTHING), critic(REMARK), turn(("critic", 1), NOTHING)],
+                owing(&["builder"], true, &[]),
+            ),
+            (
+                "a terminal's decision governing the spec since",
+                TWO,
+                vec![critic(NOTHING), decided(), builder(NOTHING)],
+                owing(ONE, true, &[]),
+            ),
+            (
+                "a question about the spec since",
+                TWO,
+                vec![critic(NOTHING), asks("./specs/x.md"), builder(NOTHING)],
+                owing(ONE, true, &[]),
+            ),
+            (
+                "a question a run's spawn asked since",
+                TWO,
+                vec![
+                    critic(NOTHING),
+                    vec![by_a_spawn(ruled(asking_about("q-1", SPEC)))],
+                    builder(NOTHING),
+                ],
+                owing(ONE, true, &[]),
+            ),
+            (
+                "a question's words stated again since",
+                TWO,
+                vec![asks(SPEC), critic(NOTHING), asks(SPEC), builder(NOTHING)],
+                owing(ONE, true, &[]),
+            ),
+            (
+                "an answer since",
+                TWO,
+                vec![asks(SPEC), critic(NOTHING), answers(), builder(NOTHING)],
+                owing(ONE, true, &[]),
+            ),
+            (
+                "only the others' `Nothing to add.` since",
+                THREE,
+                vec![critic(NOTHING), builder(NOTHING)],
+                owing(&["tester"], false, &[]),
+            ),
+            (
+                "a decision recorded once a seat was started and before its words came back",
+                TWO,
+                vec![
+                    start("critic", 0),
+                    decided(),
+                    said("critic", 0, NOTHING),
+                    builder(NOTHING),
+                ],
+                owing(ONE, true, &[]),
+            ),
+            (
+                "a decision a spawn recorded",
+                TWO,
+                vec![
+                    critic(NOTHING),
+                    vec![by_a_spawn(ruling("d-1", SPEC, &[]))],
+                    builder(NOTHING),
+                ],
+                Meeting::Settled,
+            ),
+            (
+                "a turn on an earlier text of the path",
+                TWO,
+                vec![
+                    turn_on(OTHER_TEXT, TWO, ("critic", 0), NOTHING),
+                    builder(NOTHING),
+                ],
+                owing(ONE, false, &[]),
+            ),
+            (
+                "a remark on an earlier text of the path",
+                TWO,
+                vec![
+                    critic(NOTHING),
+                    turn_on(OTHER_TEXT, TWO, ("builder", 0), REMARK),
+                    builder(NOTHING),
+                ],
+                Meeting::Settled,
+            ),
+            (
+                "of two turns, the one started later finished first, with nothing to add",
+                TWO,
+                vec![
+                    start("critic", 0),
+                    start("critic", 1),
+                    said("critic", 1, NOTHING),
+                    said("critic", 0, REMARK),
+                    builder(NOTHING),
+                ],
+                Meeting::Settled,
+            ),
+            (
+                "of two turns, the one started later finished first, with a remark",
+                TWO,
+                vec![
+                    start("critic", 0),
+                    start("critic", 1),
+                    said("critic", 1, REMARK),
+                    said("critic", 0, NOTHING),
+                    builder(NOTHING),
+                ],
+                owing(ONE, true, &[]),
+            ),
+            (
+                "a pass recorded before turns were, by a critic called `adversary`",
+                &["adversary"],
+                vec![vec![
+                    starting(&critique_spawn_id(HASH, 0), SPEC, &[]),
+                    saying(&critique_spawn_id(HASH, 0), NOTHING),
+                ]],
+                owing(&["adversary"], false, &[]),
+            ),
+            // THE CRITIC'S FIRST TURN ON A TEXT IS A COLD READ.
+            (
+                "a remark its cold read was not handed",
+                TWO,
+                vec![
+                    builder(REMARK),
+                    critic(NOTHING),
+                    turn(("builder", 1), NOTHING),
+                ],
+                owing(ONE, true, &[]),
+            ),
+            (
+                "a remark the cold read was not handed and the critic's second turn was",
+                TWO,
+                vec![
+                    builder(REMARK),
+                    critic(NOTHING),
+                    turn(("builder", 1), NOTHING),
+                    turn(("critic", 1), NOTHING),
+                ],
+                Meeting::Settled,
+            ),
+            (
+                "a remark no cold read was handed, two of them started before either spoke",
+                TWO,
+                vec![
+                    builder(REMARK),
+                    start("critic", 0),
+                    start("critic", 1),
+                    said("critic", 0, NOTHING),
+                    said("critic", 1, NOTHING),
+                    turn(("builder", 1), NOTHING),
+                ],
+                owing(ONE, true, &[]),
+            ),
+            (
+                "a remark another seat's first turn was handed",
+                TWO,
+                vec![
+                    critic(REMARK),
+                    builder(NOTHING),
+                    turn(("critic", 1), NOTHING),
+                ],
+                Meeting::Settled,
+            ),
+            // WHAT CHANGES NOTHING.
+            (
+                "an answer that says the answer is not known",
+                TWO,
+                vec![
+                    asks(SPEC),
+                    critic(NOTHING),
+                    vec![ruled(not_knowing("a-1", "q-1"))],
+                    builder(NOTHING),
+                ],
+                Meeting::Settled,
+            ),
+            (
+                "a terminal's decision that does not govern the spec",
+                TWO,
+                vec![
+                    critic(NOTHING),
+                    vec![ruling("d-1", "specs/y.md", &[&this_text])],
+                    builder(NOTHING),
+                ],
+                Meeting::Settled,
+            ),
+            (
+                "a question about another spec, and its answer",
+                TWO,
+                vec![critic(NOTHING), asks("specs/y.md"), answers(), builder(NOTHING)],
+                Meeting::Settled,
+            ),
+            // A SETTLED TEXT STAYS SETTLED.
+            ("settled", TWO, vec![settled()], Meeting::Settled),
+            (
+                "settled, then a decision",
+                TWO,
+                vec![settled(), decided()],
+                Meeting::Settled,
+            ),
+            (
+                "settled, then a question",
+                TWO,
+                vec![settled(), asks(SPEC)],
+                Meeting::Settled,
+            ),
+            (
+                "settled, then a remark",
+                TWO,
+                vec![settled(), turn(("builder", 1), REMARK)],
+                Meeting::Settled,
+            ),
+            (
+                "settled, then its close",
+                TWO,
+                vec![settled(), close()],
+                Meeting::Settled,
+            ),
+            (
+                "settled, then an earlier question about another spec is stated again as its own",
+                TWO,
+                vec![
+                    critic(NOTHING),
+                    asks("specs/y.md"),
+                    builder(NOTHING),
+                    asks(SPEC),
+                ],
+                Meeting::Settled,
+            ),
+            // A CLOSE BY THE AUTHOR.
+            (
+                "closed once every seat had spoken",
+                TWO,
+                vec![critic(REMARK), builder(NOTHING), close()],
+                closed(ONE),
+            ),
+            (
+                "closed, then other words and a decision that supersedes the close",
+                TWO,
+                vec![
+                    critic(REMARK),
+                    builder(NOTHING),
+                    close(),
+                    asks(SPEC),
+                    turn(("critic", 1), NOTHING),
+                    turn(("builder", 1), NOTHING),
+                    vec![ruled(json!({"id": "d-2", "summary": "s", "governs": [SPEC],
+                                      "supersedes": "close"}))],
+                ],
+                closed(ONE),
+            ),
+            (
+                "closed with every seat owing",
+                TWO,
+                vec![critic(REMARK), builder(REMARK), close()],
+                closed(TWO),
+            ),
+            (
+                "closed before the last seat's first turn",
+                TWO,
+                vec![critic(REMARK), close(), builder(NOTHING)],
+                owing(ONE, true, &["builder"]),
+            ),
+            (
+                "closed before the last seat's first turn, then settled",
+                TWO,
+                vec![
+                    critic(REMARK),
+                    close(),
+                    builder(NOTHING),
+                    turn(("critic", 1), NOTHING),
+                ],
+                Meeting::Settled,
+            ),
+            (
+                "closed while the last seat's first turn was under way",
+                TWO,
+                vec![
+                    critic(NOTHING),
+                    start("builder", 0),
+                    close(),
+                    said("builder", 0, NOTHING),
+                ],
+                owing(TWO, true, &["builder"]),
+            ),
+            (
+                "closed too early twice, the seats of the later one",
+                THREE,
+                vec![close(), critic(REMARK), close(), builder(NOTHING)],
+                owing(&["critic", "tester"], false, &["builder", "tester"]),
+            ),
+            (
+                "closed too early, then in time",
+                TWO,
+                vec![critic(REMARK), close(), builder(NOTHING), close()],
+                closed(ONE),
+            ),
+            (
+                "a close that names another text's critique",
+                TWO,
+                vec![
+                    critic(REMARK),
+                    builder(NOTHING),
+                    vec![ruling("close", SPEC, &[&critique_unit(OTHER_TEXT)])],
+                ],
+                owing(TWO, true, &[]),
+            ),
+            (
+                "a close a spawn recorded",
+                TWO,
+                vec![
+                    critic(REMARK),
+                    builder(NOTHING),
+                    vec![by_a_spawn(ruling("close", SPEC, &[&this_text]))],
+                ],
+                owing(ONE, true, &[]),
+            ),
+            // A SEAT ADDED.
+            (
+                "a seat added once the text was settled",
+                THREE,
+                vec![settled()],
+                owing(&["tester"], false, &[]),
+            ),
+            (
+                "a seat added once the text was closed",
+                THREE,
+                vec![critic(REMARK), builder(NOTHING), close()],
+                owing(THREE, false, &["tester"]),
+            ),
+            (
+                "two seats settle a text, a decision is recorded, and a third is added and adds \
+                 nothing",
+                THREE,
+                vec![settled(), decided(), among_three(("tester", 0), NOTHING)],
+                owing(TWO, true, &[]),
+            ),
+            // A SEAT REMOVED.
+            (
+                "a seat removed is not waited for",
+                TWO,
+                vec![
+                    among_three(("critic", 0), NOTHING),
+                    among_three(("builder", 0), NOTHING),
+                ],
+                Meeting::Settled,
+            ),
+            (
+                "a removed seat's remark puts no seat in debt",
+                TWO,
+                vec![
+                    among_three(("critic", 0), NOTHING),
+                    among_three(("tester", 0), REMARK),
+                    among_three(("builder", 0), NOTHING),
+                ],
+                Meeting::Settled,
+            ),
+            (
+                "closed before a seat's first turn, which is then removed",
+                TWO,
+                vec![
+                    among_three(("critic", 0), REMARK),
+                    among_three(("builder", 0), NOTHING),
+                    close(),
+                ],
+                owing(TWO, false, &["tester"]),
+            ),
+            (
+                "closed again once a round was held without the seat removed",
+                TWO,
+                vec![
+                    among_three(("critic", 0), REMARK),
+                    among_three(("builder", 0), NOTHING),
+                    close(),
+                    turn(("critic", 1), REMARK),
+                    turn(("builder", 1), NOTHING),
+                    close(),
+                ],
+                closed(ONE),
+            ),
+            (
+                "closed while an added seat's first turn was under way, which is then removed",
+                TWO,
+                vec![
+                    critic(REMARK),
+                    builder(NOTHING),
+                    vec![starting(&turn_spawn_id(HASH, "tester", 0), SPEC, THREE)],
+                    close(),
+                    said("tester", 0, NOTHING),
+                ],
+                owing(TWO, true, &["tester"]),
+            ),
+            (
+                "closed in time, then a seat is added, speaks and is removed",
+                TWO,
+                vec![
+                    critic(REMARK),
+                    builder(NOTHING),
+                    close(),
+                    among_three(("tester", 0), NOTHING),
+                ],
+                closed(ONE),
+            ),
+        ];
+        let root = Path::new("/work/repo");
+        for (case, seats, log, stands) in rows {
+            let log = positioned(log.concat());
+            let turns = turns(&log, SPEC, root);
+            let asked = questions::asked(&log);
+            assert_eq!(
+                meeting(&named(seats), &turns, &log, &asked, SPEC, root, HASH),
+                stands,
+                "{case}"
+            );
+        }
+    }
+
     /// The critique method is the persona's: the prompt is the task framing, the voided-duties
     /// clause, the output contract and the spec verbatim, byte for byte and nothing else.
     #[test]
@@ -1576,7 +2182,7 @@ mod tests {
     /// the critique's result names in `resolves` while its `governs` names the spec under any
     /// spelling that normalizes to it; nothing else closes one.
     #[test]
-    fn the_open_findings_are_the_blocking_ids_no_later_resolution_of_the_spec_names() {
+    fn the_open_findings_are_the_blocking_ids_no_later_resolution_of_the_spec_named() {
         let root = Path::new("/work/repo");
         let spec = "specs/a.md";
         let critique = critique_at_ten(&[
@@ -1645,7 +2251,7 @@ mod tests {
     /// A later resolution whose `governs` cites lines of the spec (`path:line`, `path:from-to`)
     /// governs the spec, so it closes the ids it names.
     #[test]
-    fn a_resolution_citing_lines_of_the_spec_closes_the_ids_it_names() {
+    fn a_resolution_citing_lines_of_the_spec_closes_the_ids_it_named() {
         let critique = critique_at_ten(&[("b1", true), ("b2", true), ("b3", true)]);
         assert_eq!(
             open_findings(

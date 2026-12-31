@@ -2140,7 +2140,10 @@ mod tests {
                     by: who.to_string(),
                     piece: piece.map(str::to_string),
                     at: at(7),
-                    restated: 0,
+                    stated: vec![Stated {
+                        position: 7,
+                        spec: "specs/x.md".to_string(),
+                    }],
                     answers: vec![],
                     claims: vec![],
                 }],
@@ -2150,8 +2153,8 @@ mod tests {
     }
 
     /// THE FOLD over a log: each id once, in the order it was first asked, a restated one with its
-    /// newest words and its first asker and time, and one a later record restates without
-    /// `question`, or names in `supersedes`, still asked.
+    /// newest words, its first asker and time and the place and spec of each statement, and one a
+    /// later record restates without `question`, or names in `supersedes`, still asked.
     #[test]
     fn the_fold_keeps_every_question_and_restates_one_in_place() {
         let about = |spec: &str| {
@@ -2172,25 +2175,31 @@ mod tests {
             recorded(json!({"id": "d-1", "supersedes": "q-1"}), 6, None),
             recorded(json!({"id": "q-3", "question": {"spec": "d.md"}}), 7, None),
         ];
+        // `stated`: the place of each statement and the spec it was about, the first the asking.
         let read =
-            |id: &str, summary: &str, spec: &str, by: &str, piece: Option<&str>, secs, restated| {
+            |id: &str, summary: &str, by: &str, piece: Option<&str>, stated: &[(u64, &str)]| {
+                let statement = |(position, spec): &(u64, &str)| Stated {
+                    position: *position,
+                    spec: spec.to_string(),
+                };
                 Asked {
                     id: id.to_string(),
                     summary: summary.to_string(),
-                    question: read_question(spec),
+                    question: read_question(stated[stated.len() - 1].1),
                     by: by.to_string(),
                     piece: piece.map(str::to_string),
-                    at: at(secs),
-                    restated,
+                    at: at(stated[0].0),
+                    stated: stated.iter().map(statement).collect(),
                     answers: vec![],
                     claims: vec![],
                 }
             };
+        let moved = [(1, "a.md"), (4, "c.md")];
         assert_eq!(
             asked(&events),
             [
-                read("q-1", "newer", "c.md", "implementer", Some("u1"), 1, 1),
-                read("q-2", "other", "b.md", "no name given", None, 2, 0),
+                read("q-1", "newer", "implementer", Some("u1"), &moved),
+                read("q-2", "other", "no name given", None, &[(2, "b.md")]),
             ]
         );
     }
@@ -2336,6 +2345,8 @@ mod tests {
             let question = read.iter().find(|q| q.id == QUESTION_ID).expect("asked");
             assert_eq!(question.answers, answers, "{case}");
             assert_eq!(question.summary, "wait?", "{case}");
+            let stated: Vec<Position> = question.stated.iter().map(|s| s.position).collect();
+            assert_eq!(stated, [1], "{case}: no statement once an answer stands");
             assert_eq!(question.standing().map(|a| a.id.as_str()), stands, "{case}");
             let is_open = open(&log).iter().any(|q| q.id == QUESTION_ID);
             assert_eq!(is_open, stands.is_none(), "{case}: whether it is open");
