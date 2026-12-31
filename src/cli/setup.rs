@@ -1148,9 +1148,9 @@ pub(crate) fn cmd_setup(args: &[String]) -> Res {
              status` prints first",
             hooks::STATUS_LINE_COMMAND
         ),
-        InstallOutcome::Refreshed => println!(
-            "set the rigger status line command in the existing .claude/settings.json"
-        ),
+        InstallOutcome::Refreshed => {
+            println!("set the rigger status line command in the existing .claude/settings.json")
+        }
         InstallOutcome::AlreadyCurrent | InstallOutcome::ProjectCopy => {}
     }
     if code_store.moved {

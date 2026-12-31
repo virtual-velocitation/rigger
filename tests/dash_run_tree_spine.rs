@@ -345,7 +345,8 @@ fn a_running_agents_node_carries_its_live_line_and_starting_until_it_has_one() {
         "the silent agent is also running"
     );
     assert_eq!(
-        quiet_agent["doing"], rigger::progress::STARTING,
+        quiet_agent["doing"],
+        rigger::progress::STARTING,
         "an agent with no reported line reads as starting"
     );
 }

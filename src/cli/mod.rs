@@ -3260,7 +3260,8 @@ fn parallelism_retention_line(m: &Metrics) -> Option<String> {
     );
     if m.empty_radii > 0 {
         line.push_str(&format!(
-            "; {} of {} grounded units name no code (an empty radius runs alone under the partition)",
+            "; {} of {} grounded units name no code the project holds yet (each runs alone under the \
+             partition)",
             m.empty_radii, m.grounded_units,
         ));
     }
