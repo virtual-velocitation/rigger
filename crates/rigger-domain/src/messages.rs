@@ -968,6 +968,17 @@ mod tests {
         );
     }
 
+    /// A MESSAGE IS ONE LINE whatever its sender is named: line breaks in the orchestrator's name or in its
+    /// clone's path lay out no line of their own.
+    #[test]
+    fn a_name_or_a_path_with_line_breaks_stays_on_the_messages_one_line() {
+        let mut said = message(&said("go")).unwrap();
+        said.orchestrator = "engine\n\nhe said:\n- it".to_string();
+        said.clone.0 = "/work/a\n- b".to_string();
+        let sent = "from engine he said: - it (/work/a - b on host), 1970-01-01T00:00:00Z";
+        assert_eq!(line(&said), format!("message {} | {sent} | go", said.id));
+    }
+
     /// WHOSE WORDS A SESSION IS TOLD (spec 227): the owner's come first, under words that say they are his and
     /// carry his authority, each whole with its line breaks however long; the others' after a blank line, under
     /// the words that say none is his, one that spells the mark of his word included. With none of a kind its
