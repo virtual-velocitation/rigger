@@ -510,6 +510,21 @@ rigger::test_cases! {
         ],
     );
 
+    /// A criterion's length is no defect: one written as a single long line draws nothing.
+    validate_gives_no_advisory_for_one_criterion_written_as_a_long_single_line: validate_and_summarize(
+        Spec::Fixture(
+            "# Widget\n\n## Done when\n\n\
+             - [ ] the coverage gate confirms that every acceptance criterion of the run is \
+             exercised by a dedicated regression test that drives the built binary through its \
+             real surface in a fresh repository and reads back the exact lines it printed, so \
+             that a criterion no test reaches is named to the person who wrote it\n",
+        ),
+        &[Lint::Silent(
+            &["warning: spec "],
+            "a long single-line criterion must draw NO spec-lint advisory",
+        )],
+    );
+
     /// A clean fixture - three-plus criteria, each carrying an OWNS sentence, single-behavior,
     /// no disposition smells, no em dash - draws no spec-lint advisory at all, and `rigger
     /// validate` still exits 0.
