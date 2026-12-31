@@ -38,7 +38,8 @@ use common::cli::{
 };
 use common::fixtures::commit_definitions;
 use common::fixtures::{
-    ev_value, stamped, temp_git_project_with_commit, with_kurrentdb, OwnedChild,
+    ev_value, git_ok_with_identity, stamped, temp_git_project_with_commit, with_kurrentdb,
+    OwnedChild,
 };
 use common::git::linked_worktree;
 use common::mcp::{as_text, messages_given, peer_listing, peer_surfaces, McpSession};
@@ -1551,9 +1552,39 @@ fn drives_to_its_wait(root: &Path, who: &str, spec: &str, scratch: &Path) {
 /// the engine's run starts that piece and waits for a person, then no message is sent; once the docs'
 /// piece names the engine's file too and the engine's run is taken up again, each watch prints one
 /// message, of the file both name and not the other, and neither clone owes anything for it; and it is
-/// the only one though the files are recorded again and the run taken up once more.
+/// the only one though the files are recorded again and the run taken up once more. And the same where
+/// the file they shared first is one the engine's workflow lists under `list_files` (spec 314): a pair
+/// that shares only listed files is told nothing, and the message it is told of once it shares another
+/// names that other alone, in its words and its labels.
 #[test]
 fn a_run_taken_up_again_tells_once_of_a_file_another_run_named_since() {
+    // (the engine's `list_files` glob, the files its piece names, those it might touch, the docs' first)
+    type Row<'a> = (Option<&'a str>, &'a [&'a str], &'a [&'a str], &'a str);
+    let rows: [Row; 2] = [
+        (
+            None,
+            &["src/named.rs"],
+            &["src/caller.rs", "src/named.rs"],
+            "src/caller.rs",
+        ),
+        (
+            Some("**/apart.rs"),
+            &["src/apart.rs", "src/named.rs"],
+            &["src/apart.rs", "src/caller.rs", "src/named.rs"],
+            "src/apart.rs",
+        ),
+    ];
+    for (list, precise, safe, first) in rows {
+        tells_once_of_a_file_named_since(list, precise, safe, first);
+    }
+}
+
+fn tells_once_of_a_file_named_since(
+    list: Option<&str>,
+    precise: &[&str],
+    safe: &[&str],
+    first: &str,
+) {
     let two = Clones::on_one_record(2, 2);
     let (engine, docs, shared) = (two.root(0), two.root(1), two.shared.path());
     let watches = [engine, docs].map(Watch::start);
@@ -1569,8 +1600,17 @@ fn a_run_taken_up_again_tells_once_of_a_file_another_run_named_since() {
         ),
     ];
     two.run_records(1, "r-docs", "docs", &begun);
-    names(&["src/caller.rs"]);
+    names(&[first]);
     write_a_piece_that_waits(engine, "specs/x.md");
+    if let Some(glob) = list {
+        let workflow = rigger_file(engine, "workflow.yml");
+        let mut text = std::fs::read_to_string(&workflow).unwrap();
+        text.push_str(&format!("list_files: [\"{glob}\"]\n"));
+        std::fs::write(&workflow, text).unwrap();
+        commit_definitions(engine);
+        std::fs::write(engine.join("src/apart.rs"), "pub fn work_on() {}\n").unwrap();
+        git_ok_with_identity(engine, &["commit", "-q", "-am", "a second file of work_on"]);
+    }
     let scratch = tempfile::tempdir().unwrap();
     let drives = || drives_to_its_wait(engine, "engine", "specs/x.md", scratch.path());
 
@@ -1580,19 +1620,15 @@ fn a_run_taken_up_again_tells_once_of_a_file_another_run_named_since() {
     let radius: Value = radius.unwrap().decode().unwrap();
     assert_eq!(
         [&radius["id"], &radius["precise"], &radius["safe"]],
-        [
-            &json!("solo"),
-            &json!(["src/named.rs"]),
-            &json!(["src/caller.rs", "src/named.rs"])
-        ]
+        [&json!("solo"), &json!(precise), &json!(safe)]
     );
     assert_eq!(
         messages_on(shared),
         [json!(null); 0],
-        "one only might touch it"
+        "they share {first} alone"
     );
 
-    names(&["src/caller.rs", "src/named.rs"]);
+    names(&[first, "src/named.rs"]);
     drives();
     let sent = messages_on(shared);
     assert_eq!(sent.len(), 1, "{sent:?}");

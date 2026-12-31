@@ -918,19 +918,70 @@ mod tests {
             let log = [vec![start("a-1", A), start("b-1", B)], records].concat();
             for clone in [A, B] {
                 let whose = at(clone).of_run(run(clone), &[]);
-                assert_eq!(met_by(&log, &whose, |_, _| false), met, "{case}: {clone}");
+                assert_eq!(
+                    met_by(&log, &whose, &[], |_, _| false),
+                    met,
+                    "{case}: {clone}"
+                );
             }
+        }
+
+        // A file a glob of the reader's list matches is no file of a meeting (spec 314).
+        // (the case, the list, the files each piece names, those of the meeting, if any)
+        type Listed<'a> = (&'a str, &'a [&'a str], &'a [&'a str], Option<&'a str>);
+        let rows: [Listed; 5] = [
+            ("no list", &[], &["a.rs", "b.rs"], Some("a.rs b.rs")),
+            (
+                "one listed beside another",
+                &["a.rs"],
+                &["a.rs", "b.rs"],
+                Some("b.rs"),
+            ),
+            (
+                "listed files alone",
+                &["a.rs", "b.rs"],
+                &["a.rs", "b.rs"],
+                None,
+            ),
+            (
+                "a glob across directories",
+                &["**/docs.rs"],
+                &["crates/x/src/docs.rs", "src/cli.rs"],
+                Some("src/cli.rs"),
+            ),
+            (
+                "a glob of one part matches no nested file",
+                &["*.rs"],
+                &["src/a.rs"],
+                Some("src/a.rs"),
+            ),
+        ];
+        for (case, list, files, met) in rows {
+            let log = [vec![start("a-1", A), start("b-1", B)], both(files, files)].concat();
+            let list: Vec<String> = list.iter().map(|glob| glob.to_string()).collect();
+            let whose = at(A).of_run(run(A), &[]);
+            let met: Vec<String> = met
+                .map(|files| format!("a-1/u1 b-1/u1: {files}"))
+                .into_iter()
+                .collect();
+            assert_eq!(met_by(&log, &whose, &list, |_, _| false), met, "{case}");
         }
     }
 
     /// Each meeting `whose` has by `log`, as `run/unit run/unit: file file`, in order.
-    fn met_by(log: &[Event], whose: &Stamp, gone: impl Fn(&str, &str) -> bool) -> Vec<String> {
+    fn met_by(
+        log: &[Event],
+        whose: &Stamp,
+        list_files: &[String],
+        gone: impl Fn(&str, &str) -> bool,
+    ) -> Vec<String> {
         let told = |Meeting { pieces, files }: Meeting| {
             let [one, other] = pieces.map(|piece| format!("{}/{}", piece.run, piece.unit));
             let files: Vec<String> = files.into_iter().collect();
             format!("{one} {other}: {}", files.join(" "))
         };
-        let mut met: Vec<String> = meetings(log, whose, gone).into_iter().map(told).collect();
+        let met = meetings(log, whose, list_files, gone).into_iter();
+        let mut met: Vec<String> = met.map(told).collect();
         met.sort();
         met
     }
@@ -1005,7 +1056,8 @@ mod tests {
             ),
         ];
         for (case, log, whose, gone, met) in rows {
-            assert_eq!(met_by(&log, whose, |clone, _| clone == gone), met, "{case}");
+            let met_so = met_by(&log, whose, &[], |clone, _| clone == gone);
+            assert_eq!(met_so, met, "{case}");
         }
 
         let named = |run: &str, clone: &str, name: &str| {
@@ -1022,7 +1074,7 @@ mod tests {
             pieces: [piece("a-1", "engine"), piece("b-1", "docs")],
             files: ["a.rs".to_string()].into(),
         };
-        assert_eq!(meetings(&log, &b, |_, _| false), [meeting]);
+        assert_eq!(meetings(&log, &b, &[], |_, _| false), [meeting]);
     }
 
     /// WHAT A RUN MAKES ITS CLONE LISTEN TO (spec 223): the run, its spec by its number and the files the
