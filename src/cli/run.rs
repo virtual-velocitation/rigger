@@ -2202,7 +2202,8 @@ impl RunStartCritique<'_> {
 ///
 /// It hands back the criteria beside the exact text its one read read (an empty text, with no
 /// read, when there is no spec path), so a caller that also hashes or prompts on the spec - the
-/// `rigger critique` verb (spec 112) - never reads it a second time.
+/// `rigger critique` verb (spec 112), at its start and for each text its author brings into the open
+/// meeting (spec 232) - works on the text this checked.
 pub(crate) fn load_criteria(
     spec_path: Option<&str>,
 ) -> Result<(Vec<String>, String), Box<dyn std::error::Error>> {

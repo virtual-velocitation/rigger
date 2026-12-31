@@ -1149,7 +1149,9 @@ carries it onto the parked spawn request (`SpawnRequest.blast_radius`).
   launch pre-approves, so this driver leaves `emit` unused. `driver::cli::Driver`, the blocking
   subprocess host, stays as the host `rigger canary` probes with.
 - **A session kept open (`converse`).** A spec's meeting (`rigger critique`) holds each seat's
-  session open until the meeting ends, so a seat answers the others where it stands. The host asks
+  session open until the meeting ends, so a seat answers the others where it stands, and answers for a
+  text the author changes in the meeting too; the critic alone reads a changed text in a new session,
+  cold. The host asks
   the meeting's `Room` what the session is given: while the session is idle, the next message,
   which begins a turn recorded under that turn's own spawn id, or that the meeting is over; while
   a turn is under way, only whether the meeting is over, which stops the session at once and leaves

@@ -91,7 +91,9 @@ The call ends by saying where the meeting stands:
   call.
 
 It exits 0 whichever it says, and every session is ended then: a seat still speaking has no turn
-recorded. On a settled or closed text it starts no seat. A seat whose session ends in an error or
+recorded. Where the spec's file holds another text by then, one more line says so, and whether no seat
+has spoken on it: that text needs a meeting of its own before a run. On a settled or closed text the
+call starts no seat. A seat whose session ends in an error or
 with no words has no turn recorded: the call stops with that error. A call that ended, however it
 ended, holds nobody: the next goes on from what is recorded and asks only the seats that owe a turn.
 Hold one call on a spec at a time: a second starts sessions of its own, and a seat then speaks
@@ -108,14 +110,19 @@ Every seat is given it in its open session and asked again, in that call. Each d
 the seats as it was recorded; but for a request, the meeting does not read whether one supersedes
 another.
 
-You may answer by changing the text instead. A changed text is a new one to settle, and a call holds
-the meeting on the text it began with: end that call, change the text and hold the meeting on the
-new text. The turns made on the earlier text are still handed to the seats. A spec moved to a new
-path starts a meeting with nothing said.
+Where the answer changes the text, edit the file first and record the decision once the edit is
+finished: the waiting call reads the file when you next record a decision that governs the spec, and
+never on the edit alone. A changed text is a new one to settle, and the same call settles it. Every
+seat is given the new text whole in its open session and owes a turn on it, but for the critic, which
+reads it cold in a new session. A seat still at work finishes its turn on the text it was asked on and
+is given the new one after. The turns made on the earlier text stay on the record, and a question held
+open on it is asked again only if its seat asks it of the new one. A text with no Done-when criteria is
+not taken: the call says why and goes on on the one it has, until you mend the file and record a
+decision again. A spec moved to a new path starts a meeting with nothing said.
 
 Write into the text only what answers something a seat said, and change nothing for a pedantic
-remark. After a change, walk `spec-preflight` Steps 1 and 2 again over what changed before the
-meeting on the new text.
+remark. After a change, walk `spec-preflight` Steps 1 and 2 again over what changed before you record
+the decision that brings it into the meeting.
 
 ## When a text is settled
 
@@ -135,7 +142,9 @@ neither, and a seat removed is not waited for.
 
 You may close the meeting over the seats that still have something: run the close line the call
 printed, a decision that governs the spec and names the text's critique, `critique-<hash>`, in
-`resolves`. A close recorded while the call is open ends it. It counts only when every seat had had
+`resolves`. It closes the text it names and no other. A close of the text the call holds the meeting on
+ends the call, an edit you have made since included, and the call then says that the file holds another
+text. It counts only when every seat had had
 a turn on that text as it was recorded; one recorded earlier never takes effect later. A closed text may run, reads as closed by its author and
 never as settled, and stays closed whatever is recorded afterwards, a decision that supersedes the
 close included: changing the text is the only way back.
