@@ -40069,6 +40069,34 @@ fn grep_guard_bounces_every_bash_grep_target_and_passes_literal() {
     );
 }
 
+/// `rigger grep-guard` answers a `Bash` call whose `cat` has nothing to read with the denial its
+/// host reads, the reason its own, and lets the same command through once the `cat` is given a file
+/// or left out - end to end through the compiled binary reading real PreToolUse JSON from stdin.
+#[test]
+fn grep_guard_refuses_a_cat_with_nothing_to_read_end_to_end() {
+    let denied = serde_json::json!({
+        "hookSpecificOutput": {
+            "hookEventName": "PreToolUse",
+            "permissionDecision": "deny",
+            "permissionDecisionReason": "The `cat` in this command names no file and is given no \
+                input, so it would read the session's own input, which can stay open until the \
+                tool's time limit. Write the command again without that `cat`, or name the file it \
+                is to read.",
+        }
+    });
+    let rows = [
+        ("cat > /dev/null; python3 - <<'E'\nprint(1)\nE", denied),
+        (
+            "cat notes > /dev/null; python3 - <<'E'\nprint(1)\nE",
+            serde_json::json!({}),
+        ),
+        ("python3 - <<'E'\nprint(1)\nE", serde_json::json!({})),
+    ];
+    for (command, expected) in rows {
+        assert_eq!(grep_guard_bash(command), expected, "{command:?}");
+    }
+}
+
 // ===========================================================================================
 // `rigger guard-write` (spec 104 criterion 4, THE WRITE GUARD) end to end through the
 // compiled binary: real PreToolUse JSON on stdin, real roots on argv, a real filesystem for

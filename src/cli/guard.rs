@@ -1405,6 +1405,242 @@ mod tests {
         }
     }
 
+    /// A `cat` that names no file and is given no input is refused with its own text wherever it
+    /// stands as a command of its own in the line, and `# --literal`, which answers the name search
+    /// alone, does not let it through. It passes where it names a file, is fed, has an operand the
+    /// command line does not show as text, stands inside a construct that may feed it, or is text
+    /// itself, and so does a command the guard cannot parse.
+    #[test]
+    fn grep_guard_decision_refuses_a_cat_with_nothing_to_read() {
+        let refused = [
+            // The shape seen to hang sessions, whole and as its first line alone.
+            "cat > /dev/null; python3 - <<'E'\nprint(1)\nE",
+            "cat > /dev/null; python3 - <<'E'",
+            // Options, `-` and redirections of the output name no file.
+            "cat",
+            "cat -",
+            "cat -n",
+            "cat --",
+            "cat -- -",
+            "cat - -",
+            "cat >/dev/null",
+            "cat 2>/dev/null",
+            "cat 2>&1 >>out",
+            "cat &>out",
+            "cat >| out",
+            "cat > $F",
+            "cat > \"$F\"",
+            "> out cat",
+            // An input of another descriptor feeds nothing.
+            "cat 3<f",
+            "cat 10<f",
+            // Any spelling of the command.
+            "/bin/cat",
+            "/usr/bin/cat -n",
+            "\\cat",
+            "\"cat\"",
+            "c''at",
+            "ca\\\nt",
+            "LC_ALL=C cat",
+            "! cat",
+            "time cat",
+            // Wherever the command stands in the line.
+            "cat | wc -l",
+            "cat |& wc -l",
+            "echo a; cat",
+            "echo a && cat",
+            "echo a || cat",
+            "echo a\ncat",
+            "echo a & cat",
+            "a | b; cat",
+            "a | b && cat",
+            "a | b\ncat",
+            "a | (b)\ncat",
+            "cat; echo a",
+            "cat && echo a",
+            "cat\necho a &",
+            "cat > out # why",
+            // After constructs, quotes, substitutions and here-documents, each read to its end.
+            "{ { x; } }; cat",
+            "if a; then b; elif c; then d; else e; fi; cat",
+            "for f in a b; do x; done\ncat",
+            "while a; do if b; then c; fi; done; cat",
+            "case $x in a|b) y;; (c) z;; esac; cat",
+            "f() { x; }; cat",
+            "(x); cat",
+            "((x = 1 << 3))\ncat",
+            "echo $((1 << 3))\ncat",
+            "a=(x y); cat",
+            "echo 'it'; cat",
+            "echo $'it\\'s'; cat",
+            "echo \"a \\\" b\"; cat",
+            "echo \"$(basename \"$f\" ')')\"; cat",
+            "echo \"${x:-it's}\"; cat",
+            "echo ${x:-'}'} ${#x} $#; cat",
+            "echo `x 'a'`; cat",
+            "x=$(y # it's )\n); cat",
+            "tee <<E\nit's\nE\ncat",
+            "tee <<E # it's\nx\nE\ncat",
+            "tee <<-'E'\n\tit's\n\tE\ncat",
+            "tee <<A <<\"B\"\nB\nit's\nA\nit's\nB\ncat",
+            "x \"$(tee <<'E'\nit's \"\nE\n)\"; cat",
+            "x=$(tee <<E\nit's\nE); cat",
+            "wc <<<x\ncat",
+            // `# --literal` answers the name search alone.
+            "cat # --literal",
+            "cat > /dev/null; grep x src # --literal",
+        ];
+        let passed = [
+            // It names a file.
+            "cat f",
+            "cat -n f",
+            "cat f -",
+            "cat - f",
+            "cat -- -n",
+            "cat 2",
+            "cat \"2\">f",
+            "cat ''",
+            "cat ~/f",
+            "cat > out f",
+            "cat --help",
+            "cat --version",
+            // An operand the command line does not show as text.
+            "cat $F",
+            "cat \"$F\"",
+            "cat ${F:-a b}",
+            "cat $(ls)",
+            "cat `ls`",
+            "cat *",
+            "cat ?",
+            "cat [a]",
+            "cat $'f'",
+            "cat <(ls)",
+            "cat -n \"$(ls \"a b\")\"",
+            // It is fed.
+            "a | cat",
+            "a |& cat",
+            "a|cat > out",
+            "a |\ncat",
+            "a | # why\n\ncat",
+            "(a) | cat",
+            "{ a; } | cat",
+            "a | cat | wc -l",
+            "cat < f",
+            "< f cat",
+            "cat<f",
+            "cat 0<f",
+            "cat <&3",
+            "cat <> f",
+            "cat < <(ls)",
+            "cat <<<x",
+            "cat <<'E'\nx\nE",
+            "cat <<-E > out\n\tx\n\tE",
+            "<<E cat\nx\nE",
+            // A construct around it may feed it, whatever the construct is given.
+            "a | { cat; }",
+            "{ cat; } < f",
+            "{\ncat\n}",
+            "(cat)",
+            "( x; cat )",
+            "while read l; do cat; done < f",
+            "until a; do cat; done",
+            "for f in a; do\ncat\ndone",
+            "if a; then cat; fi",
+            "case $x in a) cat;; esac",
+            "f() { cat; }",
+            "f ()\n{\ncat\n}",
+            "function f {\ncat\n}",
+            "coproc {\ncat\n}",
+            "x=$(cat)",
+            "x=\"$(y; cat)\"",
+            "x=`cat`",
+            "tee >(cat)",
+            // Its input may be another by then, or is closed, or it may be no `cat` at all.
+            "exec < f; cat",
+            "{ exec < f; }; cat",
+            "cat &",
+            "cat > out & wait",
+            "cat | wc -l &",
+            "cat && echo a &",
+            "cat() { x; }; cat",
+            "function cat { x; }; cat",
+            // Another command that names it.
+            "ls | xargs cat",
+            "xargs cat",
+            "bat",
+            "./cat",
+            "= cat",
+            "a/b=c cat",
+            "echo cat",
+            "[[ a && cat ]]",
+            // It is text.
+            "echo 'x; cat'",
+            "echo \"x\ncat\n\"",
+            "echo \"$(echo \"x; cat\")\"",
+            "ls # cat\n",
+            "ls # x; cat",
+            "tee <<E\ncat\nE",
+            "tee <<'E'\ncat\nE",
+            "tee <<\"E\"\ncat\nE",
+            "tee <<-E\n\tcat\n\tE",
+            "tee << E\ncat\nE1\n E\ncat",
+            "x \"$(tee <<'E'\n\"\ncat\n\"\nE\n)\"",
+            // It does not parse.
+            "cat; echo 'x",
+            "cat; echo \"x",
+            "cat; echo $(x",
+            "cat; { x",
+            "cat; if x",
+            "cat; x)",
+            "cat |",
+            "cat &&",
+            "cat >",
+            "cat;; x",
+            "cat; | x",
+            // A `case` pattern in a substitution reads as its end, so the line does not parse.
+            "x=$(case a in a) cat;; esac)",
+            "",
+        ];
+        let deny = GuardDecision::Deny(GREP_GUARD_CAT_WAITS.to_string());
+        let rows = refused
+            .map(|command| (command, &deny))
+            .into_iter()
+            .chain(passed.map(|command| (command, &GuardDecision::Allow)));
+        for (command, expected) in rows {
+            assert_eq!(
+                &grep_guard_decision("Bash", &serde_json::json!({ "command": command })),
+                expected,
+                "{command:?}"
+            );
+        }
+    }
+
+    /// The name search reads a line flat, beside the judging of a `cat`: the words of a
+    /// here-document's body are read, a quote left open in the body holds what follows it, and a
+    /// quote inside a quoted substitution closes the outer one. Where a command both searches and
+    /// holds a `cat` with nothing to read, the search is answered first.
+    #[test]
+    fn grep_guard_decision_answers_a_search_first_and_reads_it_flat() {
+        let deny = GuardDecision::Deny(GREP_GUARD_MESSAGE.to_string());
+        let rows = [
+            ("cat > /dev/null; grep x src", &deny),
+            ("bash <<'E'\ngrep x src\nE", &deny),
+            ("echo \"$(printf \"a grep b\")\"", &deny),
+            (
+                "bash <<'E'\ngrep x src # --literal\nE",
+                &GuardDecision::Allow,
+            ),
+            ("tee f <<'E'\nit's\nE\ngrep x src", &GuardDecision::Allow),
+        ];
+        for (command, expected) in rows {
+            assert_eq!(
+                &grep_guard_decision("Bash", &serde_json::json!({ "command": command })),
+                expected,
+                "{command:?}"
+            );
+        }
+    }
+
     /// The denial answers the question the search was asking before it names the escape: the
     /// combined lookup first, then who calls a name is `rigger_graph` around it and where a name
     /// is defined is `rigger_graph` show it, all ahead of the `# --literal` comment.
@@ -1896,12 +2132,12 @@ mod tests {
         }
     }
 
-    /// Spec 121, criterion 16: `rigger grep-guard`'s deny reason is its surface's one group on
-    /// each deny branch, and nothing on the allow branch.
+    /// Spec 121, criterion 16: `rigger grep-guard`'s deny reason is one of its surface's
+    /// groups on each deny branch, and nothing on the allow branch.
     #[test]
     fn the_grep_guard_reason_is_its_group_on_each_branch() {
         let picks = GroupPicks::new(rigger::prompt_surface::prompt_groups());
-        let rows: [(&str, &str, serde_json::Value, &[&str]); 3] = [
+        let rows: [(&str, &str, serde_json::Value, &[&str]); 4] = [
             (
                 "the Grep tool",
                 "Grep",
@@ -1913,6 +2149,12 @@ mod tests {
                 "Bash",
                 serde_json::json!({"command": "grep x src"}),
                 &["GREP_GUARD_MESSAGE"],
+            ),
+            (
+                "a Bash cat with nothing to read",
+                "Bash",
+                serde_json::json!({"command": "cat > /dev/null"}),
+                &["GREP_GUARD_CAT_WAITS"],
             ),
             (
                 "a Bash grep ending in the literal comment",
