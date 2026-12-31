@@ -3,12 +3,16 @@
 //! GIVEN the committed manifests and sources, WHEN any build that is not the pure `core` one is
 //! resolved, THEN the parser is in it: no manifest declares the `symbols` feature, no line of code
 //! names it, and the parser's crates are dependencies no feature switches. The browser build of
-//! the console's core resolves none of them.
+//! the console's core resolves none of them, and the `core` build compiles no code that names
+//! them.
 
 use crate::common;
 
+use std::collections::BTreeSet;
+
 use common::repo::{
-    cargo_tree, files_under, repo_root, repo_text, table_declares_key, table_lines,
+    cargo_tree, files_under, line_above, repo_root, repo_text, rs_sources_under,
+    table_declares_key, table_lines, STORE_GATE,
 };
 
 use crate::retired_feature;
@@ -35,12 +39,17 @@ const PARSER_CRATES: [&str; 7] = [
     "tree-sitter-typescript",
 ];
 
+/// Every workspace manifest, the root's first.
+fn manifests() -> impl Iterator<Item = String> {
+    std::iter::once("Cargo.toml".to_string())
+        .chain(files_under(&repo_root(), &["crates"]))
+        .filter(|rel| rel.ends_with("Cargo.toml"))
+}
+
 /// No workspace manifest declares the feature, and no feature's value forwards to it.
 #[test]
 fn no_manifest_declares_the_symbols_feature() {
-    let declaring: Vec<String> = std::iter::once("Cargo.toml".to_string())
-        .chain(files_under(&repo_root(), &["crates"]))
-        .filter(|rel| rel.ends_with("Cargo.toml"))
+    let declaring: Vec<String> = manifests()
         .filter(|rel| {
             let manifest = repo_text(rel);
             let values = table_lines(&manifest, "features")
@@ -133,4 +142,38 @@ fn every_build_but_the_browsers_resolves_the_parser() {
         resolved.dedup();
         assert_eq!(resolved, parser, "the parser's crates in {build}");
     }
+}
+
+/// The `core` build leaves out all of rigger's code that needs the parser, and every other build
+/// keeps it. A native `core` build links the parser's crates, so the compiler refuses no use of
+/// them there: only the grounder's manifest declares them, and each of its modules that names
+/// them is declared directly under the gate.
+#[test]
+fn every_module_that_names_the_parser_is_gated_out_of_the_core_build() {
+    let declaring: Vec<String> = manifests()
+        .filter(|rel| (repo_text(rel).lines()).any(|line| line.starts_with("tree-sitter")))
+        .collect();
+    assert_eq!(declaring, [GROUNDER_MANIFEST]);
+
+    let src = "crates/rigger-grounder/src";
+    let naming: BTreeSet<String> = rs_sources_under(&repo_root(), &[src])
+        .into_iter()
+        .filter(|(_, text)| text.contains("tree_sitter"))
+        .map(|(rel, _)| {
+            let inside = rel.trim_start_matches(src).trim_start_matches('/');
+            let top = inside.split('/').next().unwrap_or(inside);
+            top.trim_end_matches(".rs").to_string()
+        })
+        .collect();
+    let gated: Vec<(&str, String)> = (naming.iter())
+        .map(|module| {
+            let declaration = format!("pub mod {module};");
+            (
+                module.as_str(),
+                line_above(&format!("{src}/lib.rs"), &declaration),
+            )
+        })
+        .collect();
+    let under_the_gate = |module| (module, STORE_GATE.to_string());
+    assert_eq!(gated, ["facts", "grounder"].map(under_the_gate));
 }

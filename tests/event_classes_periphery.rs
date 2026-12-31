@@ -23,14 +23,11 @@ use common::fixtures::{
     apply_governs_at, apply_json, governs, live_node_ids, view_graph, PlantedTree,
     TWO_SUBSYSTEM_DEFS,
 };
-use common::repo::repo_text;
+use common::repo::{line_above, STORE_GATE};
 use rigger::code_view::CodeView;
 use rigger::contextgraph::sqlite::Projector;
 use rigger::contextgraph::{ContextGraph, Graph, KIND_DECISION, KIND_FILE};
 use rigger::retention::EPISODIC_TYPES;
-
-/// The feature gate `ingest` and `retention` are declared under.
-const STORE_GATE: &str = "#[cfg(any(feature = \"store\", not(feature = \"core\")))]";
 
 /// The files [`TWO_SUBSYSTEM_DEFS`] defines entities in, in their order.
 fn seeded_files() -> Vec<String> {
@@ -75,20 +72,6 @@ fn each_moved_type_string_reads_the_same_through_the_conductor_and_the_ledger() 
         );
         assert_eq!(through_ledger, wire, "ledger::{name} is the wire string");
     }
-}
-
-/// The trimmed line directly above the one line of `rel` that is exactly `declaration`.
-fn line_above(rel: &str, declaration: &str) -> String {
-    let text = repo_text(rel);
-    let lines: Vec<&str> = text.lines().collect();
-    let at: Vec<usize> = lines
-        .iter()
-        .enumerate()
-        .filter(|(_, line)| line.trim() == declaration)
-        .map(|(i, _)| i)
-        .collect();
-    assert_eq!(at.len(), 1, "{rel} declares `{declaration}` exactly once");
-    lines[at[0] - 1].trim().to_string()
 }
 
 #[test]
