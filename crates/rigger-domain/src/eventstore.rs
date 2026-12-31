@@ -1428,6 +1428,26 @@ mod alias_history_tests {
     }
 }
 
+/// What a caller that reads a log again only once it has grown has seen: the newest event of one type
+/// on one stream, which [`EventStore::last_position`] looks up without a read of the log.
+#[derive(Default)]
+pub struct Watch {
+    seen: Option<Revision>,
+}
+
+impl Watch {
+    /// Whether `stream` of `store` holds an event of `event_type` recorded since the last look.
+    pub fn moved(
+        &mut self,
+        store: &dyn EventStore,
+        stream: &str,
+        event_type: &str,
+    ) -> Result<bool, Error> {
+        let latest = store.last_position(stream, event_type)?;
+        Ok(std::mem::replace(&mut self.seen, latest) != latest)
+    }
+}
+
 #[cfg(test)]
 mod watch_tests {
     use super::*;

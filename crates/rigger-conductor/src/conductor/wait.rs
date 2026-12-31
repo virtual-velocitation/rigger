@@ -14,7 +14,7 @@
 use std::time::Duration;
 
 use rigger_domain::contextgraph::TYPE_DECISION_MADE;
-use rigger_domain::eventstore::Revision;
+use rigger_domain::eventstore::Watch;
 use rigger_domain::questions::{self, STATUS_LANDING_OVER, STATUS_LANDING_START};
 
 use super::*;
@@ -31,20 +31,11 @@ const LANDING_REFUSED: &str = "refused";
 /// may be waiting for.
 pub(super) const ANSWER_LOOK: Duration = Duration::from_secs(1);
 
-/// What a run that looks for an answer while its pieces are at work has seen: the latest decision
-/// on the log, which a question, a claim and an answer each are, so that the log is folded again
-/// only once there is another.
-#[derive(Default)]
-pub(super) struct AnswerWatch {
-    seen: Option<Revision>,
-}
-
-impl AnswerWatch {
-    /// Whether `store` holds a decision recorded since the last look.
-    pub(super) fn moved(&mut self, store: &dyn EventStore) -> Result<bool, Error> {
-        let latest = (store.last_position(STREAM, TYPE_DECISION_MADE)).map_err(infra_fault)?;
-        Ok(std::mem::replace(&mut self.seen, latest) != latest)
-    }
+/// Whether `store` holds a decision recorded since `answers` last looked, which a question, a claim
+/// and an answer each are: a run that looks for an answer while its pieces are at work folds the log
+/// again only once there is another.
+pub(super) fn answer_moved(answers: &mut Watch, store: &dyn EventStore) -> Result<bool, Error> {
+    (answers.moved(store, STREAM, TYPE_DECISION_MADE)).map_err(infra_fault)
 }
 
 /// Whether a stage of `stages` has stopped without landing, as one handed back for a question has.

@@ -580,6 +580,13 @@ pub enum Meeting {
     },
 }
 
+impl Meeting {
+    /// Whether the text is still open: neither settled nor closed.
+    pub fn is_owing(&self) -> bool {
+        matches!(self, Meeting::Owing { .. })
+    }
+}
+
 /// The `DecisionMade` data `event` records at a terminal, when it governs the spec at `spec`: the
 /// words of the author's that a meeting hears.
 fn terminal_ruling(event: &Event, spec: &str, root: &Path) -> Option<Value> {
@@ -778,6 +785,9 @@ pub fn close_decision(spec: &str, hash: &str) -> Value {
     })
 }
 
+/// A turn whose request is recorded ([`MeetingRecord::start_turns`]): its seat, attempt and message.
+pub type StartedTurn = (String, u32, String);
+
 /// The record of one spec's meeting (spec 229) as it stood when it was read: what [`meeting`] reads,
 /// and what a seat is handed.
 pub struct MeetingRecord {
@@ -845,7 +855,7 @@ impl MeetingRecord {
     /// speaking and none left to be given anything, each seat whose last word is a remark is asked
     /// whether anything in it still waits for the author.
     pub fn asks(&self, seats: &[String], hash: &str, speaking: &[String]) -> Vec<(String, Ask)> {
-        if !matches!(self.stands(seats, hash), Meeting::Owing { .. }) {
+        if !self.stands(seats, hash).is_owing() {
             return Vec::new();
         }
         let on = self.on_text(seats, hash);
@@ -881,30 +891,39 @@ impl MeetingRecord {
         OnText::read(seats, turns, decisions, asked, &self.spec, &self.root, hash)
     }
 
-    /// Start a turn of `seat` on the text of `hash`: `message` says what the seat is asked with as a
-    /// record stands, `None` where it is not asked, `request` records the turn's request, given its
-    /// attempt ([`Self::next_attempt`]) and that message, and `read` reads the meeting's record again.
+    /// Start a turn on the text of `hash` of every seat asked for one: `messages` says which seats are
+    /// asked as a record stands, each with its message, `request` records a turn's request, given its
+    /// seat, its attempt ([`Self::next_attempt`]) and that message, and `read` reads the meeting's record
+    /// again, once for all the requests recorded together.
     /// What was recorded before a request counts as given to the seat ([`meeting`]), so where the record
     /// read after it would ask the seat with other words, that request is left as an ended call leaves
     /// one, and the seat is asked anew while it is still asked. Returns the record as last read, and the
-    /// attempt and message of the turn to hold; `None` where the seat is no longer asked.
-    pub fn start_turn<E: From<StoreError>>(
+    /// seat, attempt and message of each turn to hold.
+    pub fn start_turns<E: From<StoreError>>(
         mut self,
-        seat: &str,
         hash: &str,
-        message: impl Fn(&Self) -> Option<String>,
-        read: impl Fn() -> Result<Self, E>,
-        mut request: impl FnMut(u32, &str) -> Result<(), E>,
-    ) -> Result<(Self, Option<(u32, String)>), E> {
-        while let Some(asked) = message(&self) {
-            let attempt = self.next_attempt(hash, seat)?;
-            request(attempt, &asked)?;
-            self = read()?;
-            if message(&self).as_ref() == Some(&asked) {
-                return Ok((self, Some((attempt, asked))));
+        messages: impl Fn(&Self) -> Vec<(String, String)>,
+        mut read: impl FnMut() -> Result<Self, E>,
+        mut request: impl FnMut(&str, u32, &str) -> Result<(), E>,
+    ) -> Result<(Self, Vec<StartedTurn>), E> {
+        let mut started: Vec<StartedTurn> = Vec::new();
+        loop {
+            let mut asked = messages(&self);
+            started.retain(|(seat, _, message)| {
+                let same = |(of, with): &(String, String)| of == seat && with == message;
+                let at = asked.iter().position(same);
+                at.map(|at| asked.remove(at)).is_some()
+            });
+            if asked.is_empty() {
+                return Ok((self, started));
             }
+            for (seat, message) in asked {
+                let attempt = self.next_attempt(hash, &seat)?;
+                request(&seat, attempt, &message)?;
+                started.push((seat, attempt, message));
+            }
+            self = read()?;
         }
-        Ok((self, None))
     }
 
     /// The author's last decision: one a terminal recorded that governs the spec
@@ -917,12 +936,7 @@ impl MeetingRecord {
     /// Whether the next turn of `seat`, one of `seats`, on the text of `hash` is a cold read
     /// ([`is_cold_read`]), which takes a session that was given nothing yet.
     pub fn reads_cold(&self, seat: &str, seats: &[String], hash: &str) -> bool {
-        let mut said = self.turns.said.iter();
-        is_cold_read(
-            seats,
-            seat,
-            said.any(|turn| turn.hash == hash && turn.seat == seat),
-        )
+        is_cold_read(seats, seat, self.last_word(seat, seats, hash).is_some())
     }
 
     /// The words of the last turn of `seat`, one of `seats`, on the text of `hash`: its last word,
@@ -1996,7 +2010,7 @@ mod tests {
             let mut before = read(&[]);
             for (at, event) in (1..).zip(&log) {
                 let now = read(&log[..at]);
-                if !matches!(before, Meeting::Owing { .. }) {
+                if !before.is_owing() {
                     assert_eq!(now, before, "{case}, at {at}");
                 } else if matches!(now, Meeting::Closed { .. }) {
                     let resolves = &event.decode::<Value>().unwrap()["resolves"];
