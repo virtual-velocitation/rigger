@@ -7,15 +7,19 @@
 //! process. What this file adds is that a session's own commit and what it leaves uncommitted in
 //! the tree it was started in are both named on `rigger run`'s stderr, that a later `rigger run`
 //! hands the next round what an earlier process recorded, and that no ref holds the commit after.
+//!
+//! It drives criterion 7 (THE REMOVAL OF A KEPT REVIEW TREE) over the same gate, on the tree and
+//! branch a driver itself made and left when it died.
 
 use crate::common;
 use common::cli::{
-    emit_unit_proposed, project_of_agents, read_run_events, rigger_file, run_on_arms_beside,
-    short_scratch, widget_unit, with_run_store,
+    a_run_ended_mid_units, emit_unit_proposed, project_of_agents, read_run_events,
+    release_the_unit, rigger_file, run_on_arms_beside, run_rigger_envs_ok, short_scratch,
+    widget_unit, with_run_store,
 };
 use common::fixtures::{
-    commit_definitions, critique_reject, git_out, leavings_lesson, lessons_of, served_task,
-    DAG_PRIOR_REJECT_HEADER, RECORD_EACH_LAUNCH, REPLAN_FILES_RULE,
+    cleanup, commit_definitions, critique_reject, git_out, leavings_lesson, lessons_of, physical,
+    review_tree_named, served_task, DAG_PRIOR_REJECT_HEADER, RECORD_EACH_LAUNCH, REPLAN_FILES_RULE,
 };
 
 use rigger::run::HOLD_BY_OPERATOR;
@@ -194,4 +198,81 @@ fn a_re_planners_files_are_named_and_the_next_round_is_told_they_do_not_land() {
             "{case}: which files a commit of some ref holds"
         );
     }
+}
+
+/// Given a driver at work on a re-plan whose session committed one file in the gate's review tree
+/// and left another, when `rigger reset --runs` runs beside it, then that tree stays with its
+/// branch, said in one line; and when the driver has died there, then the next `rigger run` names
+/// the tree, its branch and both files in one line, removes both and drives the gate to its end.
+#[test]
+fn a_dead_drivers_review_tree_goes_at_the_next_start_and_a_live_drivers_stays() {
+    let project = project_of_agents(&AGENTS, WORKFLOW);
+    let root = project.path();
+    let scratch = short_scratch();
+    let work = format!(
+        "{WRITES}    : > \"$here/started\"\n    \
+         while [ ! -e \"$here/release\" ]; do sleep 0.05; done\n"
+    );
+    let reject = critique_reject("decomposition-conflict", &["adv-1"]);
+    let arm = arm(&work, 0, &reject);
+    let listed = || git_out(root, &["worktree", "list", "--porcelain"]);
+    let of_review = |text: &str| -> Vec<String> {
+        let says = |line: &&str| {
+            line.starts_with("rigger run: removed ") || line.starts_with("reset --runs: removed ")
+        };
+        text.lines().filter(says).map(String::from).collect()
+    };
+    let (mut branch, mut tree, mut tip) = Default::default();
+
+    let died = a_run_ended_mid_units(
+        root,
+        &["run"],
+        scratch.path(),
+        &[],
+        &arm,
+        &["started"],
+        |driver| {
+            let review = "--format=%(refname:short)";
+            branch = git_out(root, &["for-each-ref", review, "refs/heads/rigger/review/"]);
+            let slug = branch.strip_prefix("rigger/review/").unwrap();
+            tree = format!("{}/rigger-review-{slug}", physical(scratch.path()));
+            tip = git_out(root, &["rev-parse", &branch]);
+            let registered = format!("worktree {tree}\nHEAD {tip}\nbranch refs/heads/{branch}");
+            assert!(listed().contains(&registered), "premise: {}", listed());
+            let envs = [("RIGGER_TMPDIR", scratch.path().to_str().unwrap())];
+
+            let out = run_rigger_envs_ok(root, &["reset", "--runs"], &envs);
+
+            let said = of_review(&out);
+            let none = "reset --runs: removed no review tree, since a run is live: ";
+            assert!(
+                said.len() == 1 && said[0].starts_with(none),
+                "the reset's lines of review trees: {said:?}"
+            );
+            assert!(
+                listed().contains(&registered),
+                "the live driver's tree stays"
+            );
+            cleanup(driver);
+        },
+    );
+    let (out, err, ok, _fake) =
+        run_on_arms_beside(root, &["run"], scratch.path(), &arm, release_the_unit);
+    release_the_unit(died.fake.path());
+
+    let named = review_tree_named(&tree, &branch, &tip);
+    assert_eq!(
+        of_review(&err),
+        [format!(
+            "rigger run: removed {named}; files that differ in it: {WRITTEN}"
+        )],
+        "stderr:\n{err}"
+    );
+    assert!(ok, "the run is done; stdout:\n{out}\nstderr:\n{err}");
+    let left = git_out(root, &["for-each-ref", "refs/heads/rigger/review/"]);
+    assert_eq!(
+        (left.as_str(), std::path::Path::new(&tree).exists()),
+        ("", false),
+        "the review branches and the tree once the run is done"
+    );
 }

@@ -16741,6 +16741,88 @@ fn rigger_run_removes_a_leftover_review_tree_and_its_branch_at_start() {
     );
 }
 
+/// NO LEFTOVER HOLDS BACK ANOTHER, end to end: given, under one scratch root, a locked review tree
+/// whose branch carries a commit, one whose branch git will not delete, one that holds a file git
+/// does not track and a review branch no tree has checked out, `rigger run` and `rigger reset
+/// --runs` each end well with one line for each: the locked tree stays with its branch, the branch
+/// git kept stays, and the rest is gone.
+#[cfg(unix)]
+#[test]
+fn a_start_and_a_reset_each_judge_every_leftover_review_tree_whatever_stays() {
+    for (args, says) in [
+        (&["run"][..], "rigger run: "),
+        (&["reset", "--runs"], "reset --runs: "),
+    ] {
+        let dir = temp_git_project_with_commit();
+        let root = dir.path();
+        write_workflow_fixture(root, &REVIEWLESS_GIT_UNIT_WORKFLOW);
+        commit_definitions(root);
+        common::cli::init_event_log(root);
+        let scratch_dir = tempfile::tempdir().unwrap();
+        let scratch = scratch_dir.path().canonicalize().unwrap();
+        let tree = |slug: &str| scratch.join(format!("rigger-review-{slug}"));
+        let branch = |slug: &str| format!("rigger/review/{slug}");
+        for slug in ["locked-0", "refused-0", "loose-0", "alone-0"] {
+            let (at, branch) = (tree(slug), branch(slug));
+            let at = at.to_str().unwrap();
+            git_ok(root, &["worktree", "add", "-q", "-b", &branch, at]);
+        }
+        for slug in ["locked-0", "alone-0"] {
+            std::fs::write(tree(slug).join("plan.md"), "a plan\n").unwrap();
+            git_ok(tree(slug), &["add", "plan.md"]);
+            let commit = ["commit", "-q", "-m", "a plan"];
+            common::fixtures::git_ok_with_identity(tree(slug), &commit);
+        }
+        std::fs::write(tree("loose-0").join("loose.md"), "loose\n").unwrap();
+        let at = |slug: &str| tree(slug).to_str().unwrap().to_string();
+        git_ok(root, &["worktree", "lock", &at("locked-0")]);
+        git_ok(root, &["worktree", "remove", &at("alone-0")]);
+        let held = root.join(".git/refs/heads/rigger/review/refused-0.lock");
+        std::fs::write(held, "").unwrap();
+        let tip = |slug: &str| git_answer(root, &["rev-parse", "-q", "--verify", &branch(slug)]);
+        let named = |slug: &str| {
+            common::fixtures::review_tree_named(&at(slug), &branch(slug), &tip(slug).unwrap())
+        };
+        let alone = format!("{} at {}", branch("alone-0"), tip("alone-0").unwrap());
+        let refused = format!("{says}could not remove {}: ", named("refused-0"));
+        let mut expected = vec![
+            format!("{says}kept {}: git marks it `locked`", named("locked-0")),
+            refused.clone(),
+            format!(
+                "{says}removed {}; files that differ in it: loose.md",
+                named("loose-0")
+            ),
+            format!(
+                "{says}deleted the review branch {alone}, which no tree has checked out; files \
+                 that differ in it: plan.md"
+            ),
+        ];
+
+        let (out, err, ok, _fake) = run_recording(root, args, &scratch);
+
+        assert!(ok, "{says}stderr: {err}\nstdout: {out}");
+        // What git said of the branch it kept is git's to word: the line is read up to it.
+        let mut said: Vec<String> = format!("{out}\n{err}")
+            .lines()
+            .filter(|line| line.contains("rigger/review/"))
+            .map(|line| match line.strip_prefix(&refused) {
+                Some(why) if !why.is_empty() => refused.clone(),
+                _ => line.to_string(),
+            })
+            .collect();
+        said.sort();
+        expected.sort();
+        assert_eq!(said, expected, "stderr: {err}\nstdout: {out}");
+        let left = ["locked-0", "refused-0", "loose-0", "alone-0"]
+            .map(|slug| (tree(slug).exists(), tip(slug).is_some()));
+        assert_eq!(
+            left,
+            [(true, true), (false, true), (false, false), (false, false)],
+            "{says}(the tree there, its branch there) of each"
+        );
+    }
+}
+
 /// NO ITEM'S TREE IS SWEPT, end to end: given a scratch root holding item trees - a
 /// `rigger-item-` tree on another branch, a tree on an item branch under another name, and a
 /// `rigger-wt-` tree of an undeclared slug on an item branch - each in the run's item's history
