@@ -10,9 +10,6 @@
 //! dependent on a specific operator's own store. This reproduces spec 84's own Goal exactly:
 //! communities that form by REAL file co-location, at real repository scale - the thing a
 //! two-node hand fixture cannot exhibit.
-//!
-//! Gated on `symbols` (the extractors the code store reads the tree with) - the light
-//! (`--no-default-features`) lane compiles this file to nothing.
 
 use crate::common;
 use rigger::console::map;

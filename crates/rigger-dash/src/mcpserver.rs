@@ -91,7 +91,7 @@ pub struct Server<'a> {
     /// `rigger_ground` then reports that as its own tool-call error.
     grounder: Option<&'a dyn Grounder>,
     /// Set instead of [`grounder`](Server::grounder) when the caller's own grounder resolution
-    /// FAILED (e.g. `--no-default-features` with no `defaults.grounder` pinned, spec 57's
+    /// FAILED (e.g. a retired `defaults.grounder`, spec 57's
     /// never-silently-degrade grounder-selection contract) - via
     /// [`with_grounder`]'s `Err` arm. Peers and graph keep answering (a grounder
     /// misconfiguration is not a reason to refuse the whole server), but

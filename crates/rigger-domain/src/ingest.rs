@@ -252,7 +252,7 @@ mod current_tests {
 }
 
 /// The suppression predicate's OWN contract, at the unit level: which recorded keys it hands a
-/// sink, given a stream. Both lanes compile it, because the predicate is not `symbols`-gated - it
+/// sink, given a stream. Both lanes compile it: the predicate
 /// reads recorded events, it does not walk a tree. The two SEAM-level proofs BELONG to their own
 /// criteria and are not in this tree yet: that a prior run's non-ingest key never suppresses this
 /// run's keyed emit is criterion 2's, and that a reverted file survives the full suppression stack

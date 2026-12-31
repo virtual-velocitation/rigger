@@ -7,9 +7,8 @@
 //! keeps the result in the snapshot ([`crate::groupings`]), so a grouping is a pure function of
 //! the tree, never recorded as an event.
 //!
-//! ALWAYS compiled. Detection reads only coupling edges and needs no grammar, so it carries no
-//! `symbols` gate: the pass, its determinism, and its connectedness are proven identically in
-//! BOTH feature lanes.
+//! ALWAYS compiled. Detection reads only coupling edges and needs no grammar: the pass, its
+//! determinism, and its connectedness are proven identically in BOTH feature lanes.
 //!
 //! # Determinism (a hard requirement, not a wish)
 //!

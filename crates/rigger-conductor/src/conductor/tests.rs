@@ -9268,8 +9268,7 @@ fn a_regeneration_committed_at_landing_reaches_file_touched() {
 ///
 /// This criterion adds no implementation: the predicate it pins is criterion 1's. It drives the
 /// real [`run`] entry twice because the seam under test IS that entry's seeding, and it needs
-/// neither a tree nor a graph (no derived event is involved), so unlike criterion 1's proof it
-/// is not `symbols`-gated and locks the seam in BOTH feature lanes.
+/// neither a tree nor a graph (no derived event is involved), unlike criterion 1's proof.
 #[test]
 fn a_prior_runs_non_ingest_replay_key_never_suppresses_this_runs_keyed_emit() {
     // The stage id is the code ingest's OWN prefix and the gate id carries an `@`, so this
@@ -39389,7 +39388,7 @@ fn the_empty_radius_fail_safe_still_records_the_audit_and_routes_full() {
 /// radius stamp, the grep / nop grounders) records NO `BlastRadiusComputed` event
 /// and drives no retention metric - the shipped default is byte-for-byte unchanged on the
 /// audit dimension. `StubGrounder` inherits the empty default stamp, exactly like the shipped
-/// non-symbols grounders.
+/// `grep` and `nop` grounders.
 #[test]
 fn a_non_structural_grounder_records_no_blast_radius_audit() {
     let repo = temp_git_project_with_commit();

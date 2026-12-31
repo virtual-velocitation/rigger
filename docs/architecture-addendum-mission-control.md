@@ -236,8 +236,8 @@ JavaScript is generated: the whole page-side ABI is thirty lines of loader.
 **The build.** A workspace member `crates/console-core` is a `cdylib` that depends on the
 library with `default-features = false, features = ["core"]`. The library's I/O dependencies
 (the SQLite and server event-store backends, the async runtime, process and filesystem
-helpers) move behind a `store` feature that stays in `default`, so today's two lanes build
-exactly what they build now and a third lane, `--no-default-features --features core`, builds
+helpers) move behind a `store` feature that stays in `default`, so the default lane builds
+exactly what it builds now and a second lane, `--no-default-features --features core`, builds
 the pure subset for any target. The main crate's `build.rs` compiles the member for
 `wasm32-unknown-unknown` in release mode into `OUT_DIR` (a nested cargo invocation with its
 own target directory, so it never contends for the outer build's lock), and the binary embeds

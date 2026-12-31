@@ -118,9 +118,7 @@ where
     /// this method - so the batching and the fold can never diverge between them. Two
     /// single-event folds are not this body: `rigger emit`
     /// (`mcpserver::emit_event`) and `rigger result` (`fold_recorded_result`) each append their one
-    /// event through the store and fold it through [`Fold::of`]. It is deliberately NOT
-    /// `symbols`-gated: it only moves events through the store and graph interfaces, which both feature
-    /// lanes compile.
+    /// event through the store and fold it through [`Fold::of`].
     pub fn append_and_fold(
         &self,
         stream: &str,

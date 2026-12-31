@@ -2267,9 +2267,8 @@ pub(crate) fn load_criteria(
 /// and re-reads them on EACH request, so the page reflects the run
 /// as it advances. An ABSENT `events.db` reads as an empty run (guarded BEFORE
 /// [`Store::open`], which would otherwise create it), so an operator can launch the dash
-/// first and watch the run populate it. The context graph is best-effort: a grep-only run
-/// never builds one, and an absent or unreadable `graph.db` yields an empty graph rather
-/// than failing the whole page.
+/// first and watch the run populate it. The context graph is best-effort: an absent
+/// or unreadable `graph.db` yields an empty graph rather than failing the whole page.
 /// Auto-start a read-only `rigger dash` for the run a driver is about to drive, so an active
 /// harness is never invisible (spec 19b, unit 1: always-on, no opt-in flag). The dash binds
 /// [`dash::DEFAULT_PORT`] or the next free loopback port itself (so two concurrent harnesses each

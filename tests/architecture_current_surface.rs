@@ -101,8 +101,8 @@ const CURRENT_SURFACE_TOKENS: &[(&str, &str)] = &[
     ("the execution-path (forward) call direction", "dir=down"),
     ("the call-sites (reverse) call direction", "dir=up"),
     // The grounder configuration surface (spec 57): `symbols` (the structural grounder) is
-    // the unset DEFAULT - an unset `defaults.grounder` resolves to it and it ships in the
-    // default build; `grep` and `nop` are the explicit, named-only opt-outs. The vector
+    // the unset DEFAULT - an unset `defaults.grounder` resolves to it and it is compiled into
+    // the binary; `grep` and `nop` are the explicit, named-only opt-outs. The vector
     // engine (`turbovec`) and its composite mode (`hybrid`) were RETIRED, so the front-door
     // document must name `symbols` as the default. `main::select_grounder` /
     // `grounder::grounder_for` are the resolution authority. A regression to a retired-engine
@@ -172,8 +172,8 @@ rigger::test_cases! {
         "docs/architecture.md",
         WRONG_DEFAULT_OR_RETIRED_PHRASINGS,
         "must describe the grounder surface that EXISTS (spec 57): `symbols` is the unset \
-         default (an unset `defaults.grounder` resolves to it and it ships in the default \
-         build), and `grep` / `nop` are the explicit, named-only opt-outs. The vector engine \
+         default (an unset `defaults.grounder` resolves to it and it is compiled into the \
+         binary), and `grep` / `nop` are the explicit, named-only opt-outs. The vector engine \
          `turbovec` and its `hybrid` composite were RETIRED - they are neither the default nor \
          a live choice, so the front-door document must not name them, and must never call \
          `grep` the default. Every grounder enumeration (the seams diagram, the seams table, \

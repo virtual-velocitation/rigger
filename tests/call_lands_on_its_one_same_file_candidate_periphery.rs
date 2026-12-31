@@ -5,8 +5,6 @@
 //! reads from what the real pipeline leaves behind, a decision still holding the dropped
 //! definition's node included. The crate's tests pin the rule over hand-built events; these pin
 //! that the binary's own extraction and supersession hand it the same facts.
-//!
-//! Every test extracts real source, so the file runs on the `symbols` lane alone.
 
 use crate::common;
 

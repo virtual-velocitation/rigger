@@ -10,8 +10,8 @@
 //!    one tree, so an edit is the next tree read whole: each test walks one or more tree
 //!    generations and pins the proof every generation shows - an edit to the defining file keeps a
 //!    cross-file proof, an edit to a test file moves its proof whole, a deleted reference retracts
-//!    it, and an ambiguous same-named pair is never credited. These tests live in the `symbols`
-//!    lane only (they drive the real tree-sitter extractor).
+//!    it, and an ambiguous same-named pair is never credited. These tests drive the real
+//!    tree-sitter extractor.
 //!  - The SERVED `/api/graph?card=<id>` wire contract for the two `Card` proof fields, across the
 //!    real socket: the serde `skip_serializing_if` contract (a JSON KEY present or absent over the
 //!    wire) and `proof_evidence` arriving as a genuine JSON ARRAY, not a double-encoded string.

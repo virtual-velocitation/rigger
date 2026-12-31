@@ -245,7 +245,7 @@ mod tests {
         assert!(g.ground("apply_damage", 0).is_empty());
     }
 
-    /// The DEFAULT `blast_radius` (the one a non-symbols grounder inherits) is EXACTLY the
+    /// The DEFAULT `blast_radius` (the one `grep` and `nop` inherit) is EXACTLY the
     /// grounder's own radius: `precise == safe` = the distinct files of every hit it grounds.
     /// This test is ungated: it holds identically in both feature lanes because the default impl
     /// touches no structural index.
@@ -394,7 +394,7 @@ mod tests {
     /// A non-structural grounder (grep / nop / the trait default) has NO cross-reference index,
     /// so the stamp of its radius is EMPTY. That empty stamp is the signal unit 3's conductor reads to
     /// emit NO `BlastRadiusComputed` audit and drive NO retention metric on this path - the exact
-    /// mechanism that keeps the shipped (non-symbols) default byte-for-byte unchanged. Ungated: it
+    /// mechanism that keeps a `grep` or `nop` run byte-for-byte unchanged. Ungated: it
     /// holds identically in both feature lanes (the default impl touches no structural index).
     #[test]
     fn default_radius_stamp_is_empty_so_the_default_path_drives_no_audit() {

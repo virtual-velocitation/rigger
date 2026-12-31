@@ -15,7 +15,7 @@
 
 defaults:
   autonomy: auto_notify     # manual | auto_notify | silent
-  grounder: symbols         # symbols (default; the structural symbol index, a default cargo feature) | grep | nop
+  grounder: symbols         # symbols (default; the structural symbol index, built in) | grep | nop
 
   # The three-tier review panel applied to EVERY implementer unit (§3.2). TIER 1:
   # the expert lenses review the unit's diff in parallel and emit findings. TIER 2:

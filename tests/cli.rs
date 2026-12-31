@@ -716,8 +716,8 @@ fn reset_runs_prunes_dead_runs_from_the_graph_keeping_lessons_active_run_and_reu
 /// The superseded edge is created by DECISION supersession, which spec 41 names as one of the three
 /// accumulation sources and which the reclamation SQL matches relationship-agnostically (any
 /// `valid_to IS NOT NULL` row before the boundary). It is reachable through the `rigger emit`
-/// courier in EITHER feature lane - unlike a structural CONTAINS edge, whose extraction is
-/// symbols-gated - so this integration test drives the real binary in both lanes.
+/// courier with no source tree to extract, unlike a structural CONTAINS edge, so this
+/// integration test drives the real binary.
 ///
 /// Fixture: `keep-d` (dead run r1) governs `old.rs`, then `super-d` (also r1) supersedes it - which
 /// retires `keep-d`'s GOVERNS(old.rs) edge with `valid_to` = super-d's fold time, strictly BEFORE
@@ -2942,9 +2942,9 @@ fn ground_ranked_via_cli_gives_ambiguous_definitions_zero_degree_and_pools_the_r
 /// LOUDLY with the migration message, never silently degrade to grep. This drives the whole
 /// operator seam the in-module resolver test cannot see: `.rigger/workflow.yml` ->
 /// `config::load` -> `select_grounder` -> `grounder::grounder_for` -> the process's stderr +
-/// exit code. It is feature-INDEPENDENT: `select_grounder` only intercepts the unset /
+/// exit code. `select_grounder` only intercepts the unset /
 /// `symbols` default for the real grounder, so every retired name falls through to
-/// `grounder_for` in BOTH lanes - hence ungated. The NON-ZERO exit is the discriminating
+/// `grounder_for`. The NON-ZERO exit is the discriminating
 /// signal: a silent grep degrade would exit 0, so `!ok` is what keeps this test non-vacuous.
 #[test]
 fn ground_rejects_a_retired_grounder_with_the_migration_error() {
@@ -2979,8 +2979,7 @@ fn ground_rejects_a_retired_grounder_with_the_migration_error() {
 /// PERIPHERY (integration): an UNKNOWN grounder name makes `rigger ground` fail with a
 /// message advertising the EXACT accepted set (`symbols` (default) / `grep` / `nop`) and
 /// nothing else - not a retired engine, not a silent grep degrade. Same operator seam as
-/// the retired-name test; feature-independent (unknown names route through `grounder_for`
-/// in both lanes), so ungated.
+/// the retired-name test (unknown names route through `grounder_for`).
 #[test]
 fn ground_rejects_an_unknown_grounder_naming_only_the_accepted_set() {
     let dir = temp_project();
@@ -39604,9 +39603,7 @@ rigger::test_cases! {
     /// subject).
     mcp_serves_peers_ground_and_graph_over_stdio:
         // Pin the literal grep grounder (same helper `ground_returns_references_from_the_repo`
-        // uses): the default `symbols` grounder is unavailable in a `--no-default-features`
-        // build, and this test's subject is the MCP plumbing, not which grounder answers - so
-        // pinning `grep` keeps the assertion true in EITHER feature lane.
+        // uses): this test's subject is the MCP plumbing, not which grounder answers.
         assert_mcp_serves_its_tools("grep", "nothing indexed yet", |ground| {
             assert!(
                 ground["result"]["structuredContent"]["results"].is_array(),
@@ -39614,8 +39611,7 @@ rigger::test_cases! {
             );
         });
     /// Reject-fix regression: a grounder that fails to RESOLVE (here, an unset/misconfigured
-    /// name - `turbovec`, retired regardless of feature flags, is a feature-independent way to
-    /// force the same failure `--no-default-features` with no `defaults.grounder` pinned hits)
+    /// name - the retired `turbovec`)
     /// must never take the WHOLE `rigger mcp` server down. `rigger_peers` and `rigger_graph` have
     /// nothing to do with grounding and must keep answering; only `rigger_ground` itself reports
     /// the resolution failure, lazily, as its own tool-call error - exactly as the pre-fix

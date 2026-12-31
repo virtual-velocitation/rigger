@@ -80,7 +80,7 @@ fn stage1_record_has_the_shape_every_consumer_relies_on() {
     );
     assert!(
         lanes.contains(&"--no-default-features"),
-        "the light lane was not recorded as checked"
+        "the `--no-default-features` lane was not recorded as checked"
     );
 
     // Every visibility fix names enough to be independently re-verified against the tree.

@@ -119,7 +119,7 @@ pub struct TierRouting<'a> {
 /// unit's `.safe` structural blast-radius view (spec 16 unit 3): on the STRUCTURAL
 /// grounder it is the UNCAPPED structural-width superset, so `threshold` is a LIVE gate
 /// over the change's true width and a `threshold >= 8` is NOT inert - any wider change
-/// routes to the full panel; on the default / grep lane `.safe` equals the capped
+/// routes to the full panel; with `grep` or `nop`, `.safe` equals the capped
 /// grounded seed, so the threshold behaves exactly as it did before unit 3 (tune it to
 /// the structural-width distribution - see
 /// [`ReviewDepth::threshold`](crate::config::ReviewDepth::threshold)).

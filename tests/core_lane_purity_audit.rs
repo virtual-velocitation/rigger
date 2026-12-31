@@ -1,7 +1,7 @@
 //! Spec 93 criterion 1, THE CORE LANE IS PURE: `--no-default-features --features core` builds
 //! the library natively and for `wasm32-unknown-unknown`, an audit over the sources finds no
-//! `core` module importing the banned set, and `default` still carries `store` so today's two
-//! lanes are byte-for-byte unchanged in behavior.
+//! `core` module importing the banned set, and `default` still carries `store` so the default
+//! lane is byte-for-byte unchanged in behavior.
 //!
 //! `docs/audit/core-lane-purity.json` is the evidence this file checks: the exact set of
 //! always-on (`core`) module files derived from `src/lib.rs`'s own `#[cfg(...)]` gates, the

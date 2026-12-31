@@ -3158,8 +3158,9 @@ const NO_OWN_RUN_MESSAGE: &str =
 
 /// The operator-facing parallelism-retention line for a run (spec 17 criterion 4c), or `None`
 /// when the metric was NOT measured: [`parallelism_retention`](Metrics::parallelism_retention) is
-/// `None` because no `BlastRadiusComputed` audit was recorded, which is the shipped non-symbols
-/// default. Both operator surfaces then omit the line, so default output is byte-for-byte unchanged.
+/// `None` because no `BlastRadiusComputed` audit was recorded, which is so with
+/// `grep` or `nop`. Both operator surfaces then omit the line, so default output is byte-for-byte
+/// unchanged.
 ///
 /// When the recorded radii say no stage asked for a `by-blast-radius` partition, it says the
 /// partition was not declared instead of a share, since no radius held a unit apart.
@@ -3221,7 +3222,7 @@ fn format_stats(m: &Metrics) -> Vec<String> {
         m.review_approve, m.review_reject,
     ));
     // The runtime parallelism-retention row (spec 17 criterion 4c): shown only when structural
-    // grounding measured it (`Some`); omitted on the shipped non-symbols default so that output
+    // grounding measured it (`Some`); omitted with `grep` or `nop` so that output
     // is unchanged. The line is `parallelism_retention_line`'s, shared with the end-of-run
     // stderr notice.
     if let Some(body) = parallelism_retention_line(m) {
@@ -13272,8 +13273,8 @@ mod tests {
     /// spec 17 criterion 4c: the runtime parallelism-retention metric must REACH an operator on
     /// the production `rigger stats` render (previously it was computed by `metrics::project` but
     /// no path surfaced it). A MEASURED retention shows a row with the co-schedulable share and
-    /// no threshold or WARN at any value; and an UNMEASURED retention (`None` - the
-    /// shipped non-symbols default records no `BlastRadiusComputed` audit) OMITS the row entirely,
+    /// no threshold or WARN at any value; and an UNMEASURED retention (`None` - a
+    /// `grep` or `nop` run records no `BlastRadiusComputed` audit) OMITS the row entirely,
     /// so the default `rigger stats` output is byte-for-byte unchanged.
     #[test]
     fn format_stats_surfaces_parallelism_retention_with_no_threshold() {
@@ -13301,7 +13302,7 @@ mod tests {
         );
         assert!(!out.contains("WARN"), "no retention warns:\n{out}");
 
-        // Unmeasured (the shipped non-symbols default): no retention row at all.
+        // Unmeasured (a `grep` or `nop` run): no retention row at all.
         let unmeasured = Metrics {
             parallelism_retention: None,
             ..Default::default()

@@ -714,7 +714,7 @@ fn graph_show_bounds_body_at_the_definitions_own_extent() {
 /// symbols authority bounds the definition by the grammar's own node range, which SPANS the nested
 /// child, so the child is part of the shown body and the extent stops at the definition's own end -
 /// never bleeding into a following sibling. This is the criterion-1 OUTPUT truncation the round-1
-/// defect exposed; here it is bounded through the shared multi-grammar authority. Gated to `symbols`.
+/// defect exposed; here it is bounded through the shared multi-grammar authority.
 #[test]
 fn graph_show_shows_full_body_past_nested_definition() {
     let dir = temp_project();
@@ -794,7 +794,6 @@ fn graph_show_shows_full_body_past_nested_definition() {
 /// signature, silently truncating the body to that one line. The symbols authority bounds by the
 /// grammar's own node range, which spans the WHOLE function, so the full body is shown. This is the
 /// exact round-2 reject (adv-u58c1-signature-brace-early-close) proven fixed through the real CLI.
-/// Gated to `symbols`.
 #[test]
 fn graph_show_shows_full_body_of_a_destructuring_signature() {
     let dir = temp_project();
@@ -844,7 +843,7 @@ fn graph_show_shows_full_body_of_a_destructuring_signature() {
 /// LEXICAL face: the extent counts only STRUCTURAL braces - a `}` inside a string literal, a line
 /// comment, or a char literal does NOT close the body. A naive brace counter would stop at the first
 /// such `}` and silently truncate the body to a fragment; the grammar knows the `}` is inside a
-/// string / comment / char, so the extent spans the whole definition. Gated to `symbols`.
+/// string / comment / char, so the extent spans the whole definition.
 #[test]
 fn graph_show_extent_ignores_braces_in_strings_comments_and_chars() {
     let dir = temp_project();
@@ -890,7 +889,7 @@ fn graph_show_extent_ignores_braces_in_strings_comments_and_chars() {
 /// outer's body spans past the nested child, and the nested child is bounded by its own block, not
 /// the outer's tail. A Rust brace lexer finds no `{` and falls back to a next-def-by-line truncation
 /// on this grammar; the shared symbols authority is correct. Proves the extent generalizes across
-/// the grammars the graph ingests (adv-u58c1-multigrammar-mislex). Gated to `symbols`.
+/// the grammars the graph ingests (adv-u58c1-multigrammar-mislex).
 #[test]
 fn graph_show_shows_full_body_of_a_python_nested_def() {
     let dir = temp_project();
@@ -956,8 +955,7 @@ fn graph_show_shows_full_body_of_a_python_nested_def() {
 /// does not treat a single quote as a string delimiter counts that `{` as a body open and swallows
 /// the following function (presenting an adjacent definition as this body - worse than truncation).
 /// The grammar knows the quote is a string, so the extent stops at the function's own close. Proves
-/// the extent generalizes to JS (adv-u58c1-multigrammar-mislex, the over-read case). Gated to
-/// `symbols`.
+/// the extent generalizes to JS (adv-u58c1-multigrammar-mislex, the over-read case).
 #[test]
 fn graph_show_does_not_overread_a_js_single_quote_brace_body() {
     let dir = temp_project();
@@ -1002,7 +1000,7 @@ fn graph_show_does_not_overread_a_js_single_quote_brace_body() {
 /// the whole definition. Guards the `window_cap` (`start + SHOW_MAX_BODY_LINES - 1`) and the clamp
 /// note through the real CLI: it is the one bound that survives a definition whose extent would
 /// otherwise run to end-of-file. (`SHOW_MAX_BODY_LINES` is a private binary const, so 60 is asserted
-/// by value here.) Gated to `symbols` (the extent is grammar-derived).
+/// by value here.)
 #[test]
 fn graph_show_clamps_body_to_the_max_window() {
     let dir = temp_project();
