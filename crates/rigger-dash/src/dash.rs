@@ -3581,8 +3581,9 @@ fn is_console_event(e: &Event) -> bool {
 /// additive fourth - the wall-clock second `console::scrub_track`'s hour ticks need, since a
 /// core-built `Event` has no clock of its own and reads its time off exactly this wire field),
 /// and, each on a record that says it, `spawn`, its [`spawn::META_SPAWN`] stamp, which tells the page's
-/// fold the piece a claim holds (spec 202), and `run`, `clone` and `host`, whose the record is, which
-/// tell it another run's claim from this run's (spec 215).
+/// fold the piece a claim holds (spec 202), `run`, `clone` and `host`, whose the record is, which
+/// tell it another run's claim from this run's (spec 215), and `actor`, the agent named on it, by
+/// which it says who asked a question (spec 231).
 /// `data` is the event's own JSON body embedded whole (parsed once here, never re-derived into
 /// a truncated summary like [`event_view`]'s `EventView`) so the served page hands this value
 /// straight to `fold_reset`/`fold_push` with zero reshaping, but for the spec of a run's start,
@@ -3599,8 +3600,9 @@ fn console_event_wire(e: &Event, root: &str) -> serde_json::Value {
         crate::contextgraph::TYPE_DECISION_MADE => data.pointer_mut("/question/spec"),
         _ => None,
     };
-    // shortcut: two specs outside the project with one file name read as one on the page; send what
-    // tells them apart if runs of specs outside their project become usual.
+    // shortcut: a spec outside the project reads on the page as any other of its file name outside it
+    // and as one of that name at the project's top; send what tells them apart if runs of specs
+    // outside their project become usual.
     if let Some(serde_json::Value::String(spec)) = spec {
         *spec = spec_by_name(spec, root, "");
     }
@@ -3615,6 +3617,7 @@ fn console_event_wire(e: &Event, root: &str) -> serde_json::Value {
         ("run", run::META_RUN_ID),
         ("clone", run::stamp::META_CLONE),
         ("host", run::stamp::META_HOST),
+        ("actor", crate::contextgraph::META_ACTOR),
     ] {
         if let Some(said) = e.meta.get(stamp) {
             wire[key] = serde_json::json!(said);

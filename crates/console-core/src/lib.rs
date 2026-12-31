@@ -28,7 +28,7 @@ use std::path::Path;
 use rigger_console::console;
 use rigger_console::console::theater::{theater, DeclaredStage, Theater};
 use rigger_domain::contextgraph::query::{graph_load, graph_query};
-use rigger_domain::contextgraph::Graph;
+use rigger_domain::contextgraph::{Graph, META_ACTOR};
 use rigger_domain::eventstore::Event;
 use rigger_domain::run::current_run_start;
 use rigger_domain::run::stamp::{META_CLONE, META_HOST};
@@ -146,8 +146,9 @@ thread_local! {
 /// The wire shape for one event a page sends into `fold_reset`/`fold_push`: `type_`, `data`
 /// and `position`, which `console::fold` (`ledger::project` / `blocker::from_state`) reads,
 /// `recorded_at` for `console::scrub_track`'s ticks, `spawn`, the spawn a record was stamped by,
-/// which `questions::waiting` reads to tell which piece a claim holds (spec 202), and `run`, `clone`
-/// and `host`, whose the record is, which tell another run's claim from this run's (spec 215) - never
+/// which `questions::waiting` reads to tell which piece a claim holds (spec 202), `run`, `clone`
+/// and `host`, whose the record is, which tell another run's claim from this run's (spec 215), and
+/// `actor`, the agent named on it, which `questions::one_line` says asked (spec 231) - never
 /// the other store-stamped fields (`id`/`stream`/the rest of `meta`/`valid_from`/`revision`) a
 /// `core`-lane caller has no business minting.
 /// `ledger::project` also reads `valid_from` and `revision` for a hold, which stay at the mint
@@ -185,6 +186,9 @@ struct WireEvent {
     clone: Option<String>,
     #[serde(default)]
     host: Option<String>,
+    // The record's `META_ACTOR` stamp, which names its writer before the role of its spawn does.
+    #[serde(default)]
+    actor: Option<String>,
 }
 
 impl WireEvent {
@@ -204,6 +208,7 @@ impl WireEvent {
             (META_RUN_ID, self.run),
             (META_CLONE, self.clone),
             (META_HOST, self.host),
+            (META_ACTOR, self.actor),
         ] {
             if let Some(said) = said {
                 e = e.with_meta(key, said);
