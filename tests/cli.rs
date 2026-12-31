@@ -16758,32 +16758,35 @@ fn rigger_run_sweeps_no_items_tree_at_start() {
 /// THE SWEEP READS THE ARCHIVE BESIDE THE LOG, end to end: given an earlier run owing a unit it
 /// never started, whose `DagRecorded` `rigger reset --runs` moved to the episode archive, when the
 /// next `rigger run` starts, that run's unit branch is kept as not done. Judged on the log alone the
-/// run would read done and the branch would be deleted.
+/// run would read done and the branch would be deleted. Beside another log's archive in its place (spec
+/// 315) the branch is kept too, unjudged, the run's start warns why and the run goes on.
 #[cfg(unix)]
 #[test]
-fn rigger_run_keeps_the_unit_branch_of_a_run_the_episode_archive_shows_unfinished() {
-    let dir = temp_git_project_with_commit();
-    let root = dir.path();
-    write_workflow_fixture(root, &REVIEWLESS_GIT_UNIT_WORKFLOW);
-    commit_definitions(root);
-    git_ok(root, &["branch", NO_SPEC_ITEM]);
-    git_ok(root, &["checkout", "-q", "-b", "rigger/u/u1"]);
-    git_ok(root, &["commit", "-q", "--allow-empty", "-m", "work"]);
-    git_ok(root, &["checkout", "-q", "-"]);
-    let tip = git_answer(root, &["rev-parse", "rigger/u/u1"]);
-    seed_run_events(
-        root,
-        &[
-            ("RunStarted", r#"{"run":"r0","spec":"specs/3-gone.md"}"#),
-            ("DagRecorded", r#"{"units":["u1","u9"]}"#),
-            ("UnitStarted", r#"{"id":"u1","branch":"rigger/u/u1"}"#),
-            ("UnitIntegrated", r#"{"id":"u1","commit":"abc"}"#),
-            ("RunStarted", r#"{"run":"r1"}"#),
-        ],
-    );
-    let (out, err, ok) = run_rigger(root, &["reset", "--runs"]);
-    assert!(ok, "the reset must succeed\nstderr: {err}\nstdout: {out}");
-    assert_eq!(
+fn rigger_run_judges_a_dead_runs_unit_branch_by_the_logs_own_archive_alone() {
+    use common::episodes::{move_the_archive_aside, EpisodeArchive};
+    for another_logs in [false, true] {
+        let dir = temp_git_project_with_commit();
+        let root = dir.path();
+        write_workflow_fixture(root, &REVIEWLESS_GIT_UNIT_WORKFLOW);
+        commit_definitions(root);
+        git_ok(root, &["branch", NO_SPEC_ITEM]);
+        git_ok(root, &["checkout", "-q", "-b", "rigger/u/u1"]);
+        git_ok(root, &["commit", "-q", "--allow-empty", "-m", "work"]);
+        git_ok(root, &["checkout", "-q", "-"]);
+        let tip = git_answer(root, &["rev-parse", "rigger/u/u1"]);
+        seed_run_events(
+            root,
+            &[
+                ("RunStarted", r#"{"run":"r0","spec":"specs/3-gone.md"}"#),
+                ("DagRecorded", r#"{"units":["u1","u9"]}"#),
+                ("UnitStarted", r#"{"id":"u1","branch":"rigger/u/u1"}"#),
+                ("UnitIntegrated", r#"{"id":"u1","commit":"abc"}"#),
+                ("RunStarted", r#"{"run":"r1"}"#),
+            ],
+        );
+        let (out, err, ok) = run_rigger(root, &["reset", "--runs"]);
+        assert!(ok, "the reset must succeed\nstderr: {err}\nstdout: {out}");
+        assert_eq!(
         read_run_events(root)
             .iter()
             .filter(|event| event.type_ == "DagRecorded")
@@ -16792,29 +16795,37 @@ fn rigger_run_keeps_the_unit_branch_of_a_run_the_episode_archive_shows_unfinishe
         "precondition: the reset moved the earlier run's DagRecorded out of the log\nstdout: {out}"
     );
 
-    let scratch = tempfile::tempdir().unwrap();
-    let (out, err, ok, _fake) = run_recording(root, &["run"], scratch.path());
+        let why = if another_logs {
+            move_the_archive_aside(root);
+            let kind = EpisodeArchive::AnotherLogs;
+            kind.stands_beside(root);
+            // The run names the archive of the record it was started beside.
+            let words = kind.words(Path::new(".rigger/episodes.db"));
+            format!("the last run of its item rigger/item/3-gone could not be read: {words}")
+        } else {
+            common::fixtures::GONE_AND_NOT_DONE.to_string()
+        };
 
-    assert!(ok, "the run must succeed\nstderr: {err}\nstdout: {out}");
-    let sweep_lines: Vec<&str> = err
-        .lines()
-        .filter(|line| line.starts_with("rigger run: orphan sweep:"))
-        .collect();
-    assert_eq!(
+        let scratch = tempfile::tempdir().unwrap();
+        let (out, err, ok, _fake) = run_recording(root, &["run"], scratch.path());
+
+        assert!(ok, "the run must succeed\nstderr: {err}\nstdout: {out}");
+        let sweep_lines: Vec<&str> = err
+            .lines()
+            .filter(|line| line.starts_with("rigger run: orphan sweep:"))
+            .collect();
+        assert_eq!(
         (
             git_answer(root, &["rev-parse", "--verify", "-q", "rigger/u/u1"]),
             sweep_lines,
         ),
         (
             tip,
-            vec![common::fixtures::kept_branch_line(
-                "rigger/u/u1",
-                common::fixtures::GONE_AND_NOT_DONE
-            )
-            .as_str()],
+            vec![common::fixtures::kept_branch_line("rigger/u/u1", &why).as_str()],
         ),
-        "(the branch's tip, the sweep's lines)\nstderr: {err}"
+        "another log's archive: {another_logs}: (the branch's tip, the sweep's lines)\nstderr: {err}"
     );
+    }
 }
 
 /// ANOTHER CLONE'S RUN NEVER GETS THIS CLONE'S BRANCH DELETED, end to end: given a record two clones
@@ -17140,7 +17151,7 @@ fn stats_are_of_the_clones_own_run_and_all_of_every_run() {
 /// archived verdict is counted beside the one the log still holds, and the other run's is not.
 #[test]
 fn stats_of_a_run_another_followed_count_its_archived_episodes() {
-    use rigger::eventstore::{Event, EventStore, ExpectedRevision};
+    use rigger::eventstore::{sqlite::Store, Event};
     const GATE: &str = "the-gate";
     let dir = temp_store_project();
     let root = dir.path();
@@ -17158,22 +17169,27 @@ fn stats_of_a_run_another_followed_count_its_archived_episodes() {
         ours(event("RunStarted", r#"{"run":"r1","criteria":["c"]}"#)),
         theirs(event("RunStarted", r#"{"run":"r2","criteria":["c"]}"#)),
         ours(verdict()),
+        ours(verdict()),
+        theirs(verdict()),
     ] {
         common::cli::seed_on_the_run(root, seeded);
     }
-    // The archive keeps each row's place on the log, so its verdicts stand past the log's rows.
-    let archive = common::cli::rigger_file(root, "episodes.db");
-    let archive = rigger::eventstore::sqlite::Store::open(archive.to_str().unwrap()).unwrap();
-    let placed = [
-        event("Before", "{}"),
-        event("Before", "{}"),
-        event("Before", "{}"),
-        ours(verdict()),
-        theirs(verdict()),
-    ];
-    archive
-        .append(rigger::conductor::STREAM, ExpectedRevision::Any, &placed)
+    // One verdict of each goes to the archive, at its place on the log.
+    let moved: Vec<u64> = read_run_events(root)[3..]
+        .iter()
+        .map(|e| e.position)
+        .collect();
+    let [log, archive] = ["events.db", "episodes.db"].map(|f| common::cli::rigger_file(root, f));
+    let archived = Store::open(log.to_str().unwrap())
+        .unwrap()
+        .archive_episodes(
+            archive.to_str().unwrap(),
+            &common::cli::run_stream_identity(root),
+            rigger::conductor::STREAM,
+            &moved,
+        )
         .unwrap();
+    assert_eq!((archived.moved, archived.due), (2, 2));
 
     for (args, counted) in [
         (&["stats"][..], "2 pass / 0 fail / 2 total"),
@@ -22670,12 +22686,14 @@ fn stats_and_replay_answer_the_same() {
 }
 
 /// spec 143, THE READERS, at the binary: `rigger stats --all` beside no archive creates none, and
-/// a `.rigger/episodes.db` that is no database fails the two readers that merge the archive,
-/// `rigger stats --all` and `rigger replay`, each with nothing on stdout and its last stderr line
-/// naming the file and how to read the log alone, while `rigger stats` of a run none has followed,
-/// whose episodes are never moved, answers as it did before the file was there.
+/// a `.rigger/episodes.db` that is no database, or another log's (spec 315), fails the two readers
+/// that merge the archive, `rigger stats --all` and `rigger replay`, each with nothing on stdout and
+/// its last stderr line saying which of the two it is, naming the file and how to read the log alone,
+/// while `rigger stats` of a run none has followed, whose episodes are never moved, answers as it did
+/// before the file was there and says nothing of it.
 #[test]
-fn an_unreadable_episode_archive_fails_the_readers_that_merge_it_and_names_it() {
+fn an_episode_archive_that_is_not_joined_fails_the_readers_that_merge_it_and_names_it() {
+    use common::episodes::{move_the_archive_aside, EpisodeArchive};
     let dir = temp_repoless_project();
     let root = dir.path();
     write_gated_reviewed_workflow(root);
@@ -22694,37 +22712,37 @@ fn an_unreadable_episode_archive_fails_the_readers_that_merge_it_and_names_it() 
         ok && !archive.exists(),
         "stats --all beside no archive succeeds and creates none; stderr: {err}"
     );
-    std::fs::write(&archive, common::fixtures::NOT_A_DATABASE_BYTES).unwrap();
-    let refused = common::cli::refusal_line(&common::fixtures::unreadable_archive(
-        archive.display(),
-        common::fixtures::NOT_A_DATABASE,
-    ));
-
-    // (row, the command, its stdout and the line its stderr ends with when it fails)
-    let cases = [
-        (
-            "stats of the newest run reads the log alone",
-            &["stats"] as &[&str],
-            (latest.as_str(), None),
-        ),
-        (
-            "stats --all merges the archive",
-            &["stats", "--all"],
-            ("", Some(refused.as_str())),
-        ),
-        (
-            "replay merges the archive",
-            &["replay", "latest", "--against", "HEAD"],
-            ("", Some(refused.as_str())),
-        ),
-    ];
-    for (case, args, expected) in cases {
-        let (out, err, ok) = run_rigger(root, args);
-        assert_eq!(
-            (out.as_str(), common::cli::failure_line(ok, &err).as_deref()),
-            expected,
-            "{case}; stderr: {err}"
-        );
+    for kind in EpisodeArchive::EACH {
+        let words = kind.words(&kind.stands_beside(root));
+        let refused = common::cli::refusal_line(&words);
+        // (row, the command, its stdout and the line its stderr ends with when it fails)
+        let cases = [
+            (
+                "stats of the newest run reads the log alone",
+                &["stats"] as &[&str],
+                (latest.as_str(), None),
+            ),
+            (
+                "stats --all merges the archive",
+                &["stats", "--all"],
+                ("", Some(refused.as_str())),
+            ),
+            (
+                "replay merges the archive",
+                &["replay", "latest", "--against", "HEAD"],
+                ("", Some(refused.as_str())),
+            ),
+        ];
+        for (case, args, expected) in cases {
+            let (out, err, ok) = run_rigger(root, args);
+            assert_eq!(
+                (out.as_str(), common::cli::failure_line(ok, &err).as_deref()),
+                expected,
+                "{kind:?}: {case}; stderr: {err}"
+            );
+            assert_eq!(err.contains(&words), !ok, "{kind:?}: {case}; stderr: {err}");
+        }
+        move_the_archive_aside(root);
     }
 }
 

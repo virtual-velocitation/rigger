@@ -698,7 +698,8 @@ clone still on that file copies nothing and sets it to the server; no other serv
 server must hold nothing of the project, or the start of
 that record: a rerun compares what is there record by record and appends the rest, each append pinned
 to the revision its stream ends at. It refuses, changing nothing, where the two part, while a driver
-is alive on the record, and in a project whose record is not yet filed under a `.rigger/project.id`.
+is alive on the record, in a project whose record is not yet filed under a `.rigger/project.id`, and
+beside an episode archive that is not the log's (spec 315).
 No event of the local file or its archive is ever written, changed or removed.
 
 **Projections stay local and rebuildable regardless of backend.** The knowledge graph and

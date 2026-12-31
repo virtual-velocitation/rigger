@@ -193,8 +193,8 @@ impl Landings {
     /// LOOK FOR EVERY DONE RUN NOT YET FOUND, whichever clone's, on the base that run recorded, in the
     /// repository of the store at `loc`, and record the landing of each whose whole work is there
     /// ([`rigger::run_store::record_landing`]). A run is judged done by the log and the episode archive
-    /// beside it, where an ended run's plan is, so an archive that cannot be read is an error. `store` is what
-    /// the watch reads the log through.
+    /// beside it, where an ended run's plan is, so an archive that cannot be read, or is not that log's, is an
+    /// error. `store` is what the watch reads the log through.
     pub(super) fn record_found(
         &self,
         store: &mut KeptStore,

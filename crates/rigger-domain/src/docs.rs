@@ -1223,7 +1223,14 @@ fn render_reset_store_skill(_ctx: &DocsContext) -> String {
              it is deleted they read `events.db` alone. It is valid only \
              beside the log that wrote it: whoever deletes `events.db` deletes it too, and \
              whoever restores `events.db` from a backup first moves `episodes.db`, \
-             `episodes.db-wal` and `episodes.db-shm` aside.",
+             `episodes.db-wal` and `episodes.db-shm` aside. rigger names an archive that is not the \
+             log's where the two files show it: the archive holds a row past the last position the \
+             log has handed out, as beside a new log or one put back from an older copy, or the two \
+             hold different events at one position, as once such a log has grown. It changes \
+             nothing in that archive. The rule for a restored log stays all the same, since the \
+             files do not always show it. A quiet `rigger stats` proves nothing: it reads the \
+             archive on some runs only. `rigger reset --runs` is the command that always answers \
+             where a log stands.",
             "- `graph.db` - the context graph. A REBUILDABLE projection of the event log and \
              the tree: rigger-build-graph regenerates it from `events.db` and the project's \
              files, so losing it loses time, never truth.",
@@ -1251,7 +1258,11 @@ fn render_reset_store_skill(_ctx: &DocsContext) -> String {
              list` names, where a hand landing merges the unit without squashing (`git -C <item \
              tree> merge rigger/u/<unit-id>`). \
              {EPISODE_MOVE}; a server-backed log keeps its episodes, and with a run live the \
-             reset moves none and says why. {EPISODE_MOVE_COST} {ITEM_REAP} Besides that move, its only \
+             reset moves none and says why. On every run of it on that store, a row to move or none \
+             and a run live or not, it checks that `episodes.db` is the log's: beside one that is \
+             not, or that cannot be opened, it moves none, names the file and says to move it aside \
+             with its `-wal` and `-shm`, prunes and runs every other mode given, and then ends as a \
+             failure. {EPISODE_MOVE_COST} {ITEM_REAP} Besides that move, its only \
              writes to the log are appends; a live run is left untouched, so stop its driver first: \
              {stop} A \
              spawn answered only by its liveness \
@@ -1295,7 +1306,8 @@ fn render_reset_store_skill(_ctx: &DocsContext) -> String {
              moves: a command that would record on it, from any clone, is refused, saying the \
              record has moved and where, and one that reads it answers from it and says the same \
              on stderr, `rigger mcp` and `rigger dash` once, as they start. It refuses, \
-             changing nothing, while a driver is alive on the record, and where the server holds \
+             changing nothing, while a driver is alive on the record, beside an `episodes.db` that is \
+             not the log's, and where the server holds \
              records of this project that are not the start of this one. Stopped partway, run it \
              again: it copies only what is missing. Then run `rigger setup`, which rebuilds \
              `graph.db` from the server. Every other clone is set to the server by the connection \
