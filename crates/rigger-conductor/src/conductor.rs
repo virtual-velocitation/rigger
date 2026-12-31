@@ -4257,11 +4257,9 @@ impl RunCtx<'_> {
 
     /// The missed handover of author spawn `id`'s `result`, naming the author `who`, when it did
     /// not hand its work over ([`author_handed_over`]), or when it `owes` an account, of its piece or
-    /// of the run (spec 218), and itself recorded none ([`AccountOf::is_told`]), read against the
+    /// of the run (spec 218), and it is missing ([`AccountOf::is_missing`]), read against the
     /// request the current run recorded for `id`, if any: the ONE handover check the implementer, the
-    /// test author and each speculation lane take. A session told of no account owes none: one whose
-    /// recorded prompt asked for none, launched before any did, or whose result the log holds
-    /// without its request. A driver that runs no session has no hand-over line to miss and an
+    /// test author and each speculation lane take. A driver that runs no session has no hand-over line to miss and an
     /// account to record as any other. The miss says what is missing, and carries the result's last
     /// line and the permission denials the run's recorded result for `id` counts, when one was
     /// recorded. A result that owes no account and has no session, or ends on the hand-over line,
@@ -4292,11 +4290,9 @@ impl RunCtx<'_> {
         // A result body that cannot be read leaves the count unknown: the miss is the finding,
         // the count only its context.
         let answered = spawn::result_of(&events, id).ok().flatten();
-        let asked =
-            |of: &AccountOf| told.map_or(answered.is_none(), |told| told.contains(of.shape()));
         let missing = Missing {
             line: !author_handed_over(result, told),
-            account: owes.filter(|of| asked(of) && !of.is_told(&events, id)),
+            account: owes.filter(|of| of.is_missing(&events, id)),
         };
         if missing == Missing::default() {
             return Ok(None);
@@ -11355,7 +11351,11 @@ fn failures_since<'a>(
 fn recorded_review_tier(events: &[Event], unit: &str, attempt: u32) -> Option<String> {
     logged_under(events, &review_tier_key(unit, attempt))
         .and_then(Event::decode::<Value>)
-        .and_then(|v| v["evidence"]["review-tier"].as_str().map(str::to_string))
+        .and_then(|v| {
+            v["evidence"][STATUS_REVIEW_TIER]
+                .as_str()
+                .map(str::to_string)
+        })
 }
 
 /// The role tokens of the members of `steps` a later review `round` of `unit` at `attempt`
@@ -11557,12 +11557,19 @@ impl AccountOf {
         }
     }
 
-    /// Whether the session `spawn` recorded its own among the `events` of its run.
-    fn is_told(self, events: &[Event], spawn: &str) -> bool {
-        match self {
+    /// Whether the session `spawn` was asked for one and recorded none, by the `events` of its run. One
+    /// is asked for none whose recorded prompt asked for none, launched before any did, or whose result
+    /// the log holds without its request.
+    fn is_missing(self, events: &[Event], spawn: &str) -> bool {
+        let asked = match spawn::recorded_request_lenient(events, spawn) {
+            Some(request) => request.prompt.contains(self.shape()),
+            None => !matches!(spawn::result_of(events, spawn), Ok(Some(_))),
+        };
+        let told = match self {
             AccountOf::Piece => accounts::account_of(events, spawn).is_some(),
             AccountOf::Run => accounts::closing_of(events, spawn).is_some(),
-        }
+        };
+        asked && !told
     }
 
     /// What a hand-back without one lacks, as [`HandoverMiss::evidence`] names it.
@@ -11655,7 +11662,7 @@ struct Missed {
     /// The session that missed, empty when it recorded none: a rerun that cannot be continued,
     /// whose fresh prompt then says the tree holds that session's partial work.
     session: String,
-    /// The account it owed and did not record, if any.
+    /// The account it was asked for and did not record, if any.
     no_account: Option<AccountOf>,
 }
 
@@ -11684,7 +11691,7 @@ fn missed_handover(
             .last()
             .and_then(|(_, _, e)| e.meta.get(META_SESSION_ID).cloned())
             .unwrap_or_default(),
-        no_account: owes.filter(|of| !of.is_told(events, &missed)),
+        no_account: owes.filter(|of| of.is_missing(events, &missed)),
     })
 }
 

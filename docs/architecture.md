@@ -384,8 +384,8 @@ the check-in stage for the run's instead. Every reviewer reads the newest accoun
 and a stage that only reviews reads those of the pieces that landed; a speculation lane is reviewed on
 its own, and the winning lane's is the piece's. An approve of an unchanged tree is reused only when the
 account says what the approved one said. `run::accounts` is the one read of them, and `rigger status`
-prints what each piece changed; a run started before accounts were recorded reads "not recorded" for
-good, since its `RunStarted` does not say it records them.
+prints what each piece changed, marking one that has not landed; a run started before accounts were
+recorded reads "not recorded" for good, since its `RunStarted` does not say it records them.
 
 **A run leaves a closing account, and the record says who checked it.** The check-in stage, whose
 prompt gives it what the run set out to do and every piece with its account, records it: a

@@ -483,7 +483,8 @@ fn status_over(
     if let Some(line) = dash_status_line(&dash_status) {
         println!("{line}");
     }
-    if let Some(line) = relaunch::stopped_relaunch_line(&loc.dir, &ledger::project(run_events)?) {
+    let state = ledger::project(run_events)?;
+    if let Some(line) = relaunch::stopped_relaunch_line(&loc.dir, &state) {
         println!("{line}");
     }
 
@@ -545,7 +546,7 @@ fn status_over(
             println!("  {line}");
         }
     }
-    for line in piece_account_lines(run_events) {
+    for line in piece_account_lines(run_events, &state) {
         println!("{line}");
     }
     for line in closing_account_lines(run_events) {
@@ -568,17 +569,20 @@ fn status_over(
     Ok(())
 }
 
-/// What `rigger status` says each piece of the run of `events` changed (spec 218), in its writer's
-/// words, with what was asked and not done where anything was; that it is not recorded for a run from
-/// before accounts were, and nothing while no piece has told its account.
-fn piece_account_lines(events: &[Event]) -> Vec<String> {
+/// What `rigger status` says each piece of the run of `events`, which fold to `state`, changed (spec
+/// 218), in its writer's words, with that it has not landed where it has not and what was asked and not
+/// done where anything was; that it is not recorded for a run from before accounts were, and nothing
+/// while no piece has told its account.
+fn piece_account_lines(events: &[Event], state: &ledger::RunState) -> Vec<String> {
     let Some(pieces) = accounts::pieces(events) else {
         return vec!["what each piece changed: not recorded".to_string()];
     };
     let of_each = pieces.iter().flat_map(|piece| {
         let not_done = normalize_ws(&piece.not_done);
         let not_done = (!not_done.is_empty()).then(|| format!("      not done: {not_done}"));
-        let said = format!("  {}: {}", piece.unit, normalize_ws(&piece.summary));
+        let landed = state.landed(&piece.unit);
+        let stands = if landed { "" } else { " (not landed)" };
+        let said = format!("  {}{stands}: {}", piece.unit, normalize_ws(&piece.summary));
         std::iter::once(said).chain(not_done)
     });
     let heading = (!pieces.is_empty()).then(|| "what each piece changed:".to_string());
