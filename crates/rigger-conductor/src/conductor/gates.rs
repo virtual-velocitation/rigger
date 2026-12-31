@@ -117,13 +117,38 @@ impl RunCtx<'_> {
         infra: &mut InfraRetries,
     ) -> Result<GateOutcome, Error> {
         self.mark(&st.name, STATUS_DOOR_CHECKS_START, attempt, json!({}))?;
-        loop {
-            let full =
-                self.run_gates_at(st, dir, attempt, infra.ordinal, GateSelection::Exhaustive)?;
-            if !self.gates_rerun(&st.name, attempt, infra, &full)? {
-                return Ok(full);
-            }
-        }
+        self.gates_past_outages(&st.name, attempt, infra, |ordinal| {
+            self.run_gates_at(st, dir, attempt, ordinal, GateSelection::Exhaustive)
+        })
+    }
+
+    /// The commit the latest of the gate verdicts whose replay key `of` takes was given on, a verdict
+    /// on no tree left out; empty where there is none.
+    pub(super) fn last_judged(&self, of: impl Fn(&str) -> bool) -> String {
+        let verdicts = self.gate_verdicts.lock().unwrap();
+        let on_a_tree = (verdicts.iter()).filter(|(key, v)| of(key) && !v.commit.is_empty());
+        let latest = on_a_tree.max_by_key(|(_, v)| v.position);
+        latest.map(|(_, v)| v.commit.clone()).unwrap_or_default()
+    }
+
+    /// Whether the tree `wt` of the check-in `unit` holds what the driver's gates last judged of it
+    /// (spec 310): nothing uncommitted, and every file as in that commit. A verdict the check-in's
+    /// writer asked `rigger gate` for is none of those gates'. False where it has no tree, or no gate
+    /// judged one.
+    pub(super) fn is_as_last_judged(
+        &self,
+        unit: &str,
+        wt: Option<&Worktree>,
+    ) -> Result<bool, Error> {
+        let of_unit = format!("{unit}/");
+        let judged =
+            self.last_judged(|key| key.starts_with(&of_unit) && !key.contains(GATE_VERB_INFIX));
+        let Some(wt) = wt.filter(|_| !judged.is_empty()) else {
+            return Ok(false);
+        };
+        git_step(wt.ensure_present())?;
+        Ok(git_step(wt.changed_files())?.is_empty()
+            && wt.same_tree(&judged, "HEAD").unwrap_or(false))
     }
 
     /// Run every gate of the check-in `st` on the merged tree at `dir`, before its writer (spec 310),
@@ -473,8 +498,8 @@ impl RunCtx<'_> {
         // (spec 12, unit 5 / spec 103, criterion 7) runs in its own throwaway worktree yet
         // certifies THIS unit's merged tree, so it borrows the unit's own worktree path
         // ([`Self::postmerge_unit_dir`]) for its cache and gate scratch root.
-        let postmerge_unit_dir = matches!(selection, GateSelection::PostMerge)
-            .then(|| self.postmerge_unit_dir(&st.name));
+        let on_what_landed = matches!(selection, GateSelection::PostMerge | GateSelection::Tip(_));
+        let postmerge_unit_dir = on_what_landed.then(|| self.postmerge_unit_dir(&st.name));
         let inputs = GateInputs::resolve(
             self.cfg,
             &self.deps.repo,
@@ -501,13 +526,24 @@ impl RunCtx<'_> {
             }
             // The post-merge re-gate (spec 12, unit 5) keys apart from the pre-merge
             // `{unit}/gate:` verdict at the SAME `(unit, attempt)`, so it re-verifies the
-            // MERGED tree under its own key instead of REPLAYING the isolation green. A check-in's
+            // MERGED tree under its own key instead of REPLAYING the isolation green, and one on the
+            // run branch's tip names that commit in it. A check-in's
             // first gates (spec 310) run afresh on each pass, so each run takes the first key of its
             // gate the run holds no record under. Every other selection uses the canonical gate-run
             // key.
             let mut key = match selection {
                 GateSelection::PostMerge => {
                     gate_key(GateKey::PostMergeVerdict, &st.name, attempt, ordinal, gid)
+                }
+                GateSelection::Tip(tip) => {
+                    let on_tip = format!("{gid}@{tip}");
+                    gate_key(
+                        GateKey::PostMergeVerdict,
+                        &st.name,
+                        attempt,
+                        ordinal,
+                        &on_tip,
+                    )
                 }
                 GateSelection::First => (0..)
                     .map(|n| first_gate_key(&st.name, gid, n))
@@ -566,7 +602,7 @@ impl RunCtx<'_> {
             // nothing, so it is SKIPPED and logged (never silent). Only the post-merge pass
             // skips it - the implement, remediate and integrate passes ran it on the diff before
             // the merge. The engine knows no gate by name; the declaration is the project's.
-            if matches!(selection, GateSelection::PostMerge) && !gc.post_merge {
+            if on_what_landed && !gc.post_merge {
                 let reason = format!(
                     "skipped: gate {gid:?} declares post_merge: false, so it judges only the \
                      unit's own diff and the post-merge pass over the landed tree would check \

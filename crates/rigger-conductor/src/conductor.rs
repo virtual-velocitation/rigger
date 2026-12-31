@@ -1513,6 +1513,9 @@ fn gate_line(gate: &str, found: &str) -> String {
 ///   tree. Skips only a gate the project declares `post_merge: false` (a gate judging the
 ///   unit's own diff, which the landed tree no longer differs from) and logs that skip; every
 ///   other gate runs, as in `Exhaustive`.
+/// - [`GateSelection::Tip`] is [`GateSelection::PostMerge`] on the run branch's tip it names, where a
+///   check-in lands nothing on it (spec 310): the key names that commit too, so a verdict on an
+///   earlier tip never answers for a later one.
 /// - [`GateSelection::First`] is the pass a check-in starts with, before its writer (spec 310): the
 ///   FULL library runs on the merged tree, keyed apart (`{unit}/first-gate:`) with each run of a gate
 ///   under a key of its own, so a pass never replays an earlier one's verdict and still consults
@@ -1521,6 +1524,7 @@ enum GateSelection<'a> {
     Narrowed(&'a [String]),
     Exhaustive,
     PostMerge,
+    Tip(&'a str),
     First,
 }
 
@@ -1531,9 +1535,10 @@ struct Integration {
     commit: String,
     /// The post-merge re-gate went RED on the merged tree (spec 12, unit 5): the merge was ROLLED
     /// BACK (nothing landed, no `UnitIntegrated`) and this carries the merge-break gate evidence,
-    /// so the caller falls to remediation exactly like a pre-merge gate failure. An all-infra red
-    /// never sets it ([`RunCtx::gates_rerun`]). `None` on a clean integration (or a read-only /
-    /// no-change unit).
+    /// so the caller falls to remediation exactly like a pre-merge gate failure. A check-in with
+    /// nothing to land, red on the run branch's tip, sets it too ([`RunCtx::end_on_the_tip`]). An
+    /// all-infra red never sets it ([`RunCtx::gates_rerun`]). `None` on a clean integration (or a
+    /// read-only / no-change unit).
     blocked: Option<Vec<String>>,
     /// The landing stopped for a claim on the unit (spec 202, [`RunCtx::land`]): nothing more of
     /// it lands, and the caller hands the unit back.
@@ -5552,6 +5557,7 @@ impl RunCtx<'_> {
         // Only the first iteration is skipped - if review then rejects, the retry
         // re-spawns the implementer normally to fix the rejected code.
         let mut skip_implement = phase == ResumePhase::Implemented;
+        let check_in = is_check_in(st, &self.cfg.workflow.stages);
         // A check-in proves the merged tree before its writer (spec 310): its gates run once, until
         // the first writer of the run is asked for. An attempt after a failure, or one that goes on
         // with an answer once a writer worked, starts with its writer.
@@ -5678,7 +5684,7 @@ impl RunCtx<'_> {
                 // review upheld, read from the log at stage entry, and each gate that was red, read
                 // from the log now. An attempt after a failure answers its gates, as every stage's
                 // does.
-                if !failed_before && is_check_in(st, &self.cfg.workflow.stages) {
+                if !failed_before && check_in {
                     let notes = run_notes(&events).map_err(infra_fault)?;
                     prompt.push_str(&notes_block(&notes));
                     prompt.push_str(&red_gates_block(&self.read_current_run()?, st));
@@ -5901,7 +5907,7 @@ impl RunCtx<'_> {
 
             // The SDET-author spawn (spec 33): author periphery tests into the implementer's OWN
             // worktree (`dir`) at the build seam - AFTER the implementer's green status and BEFORE
-            // the pre-gate commit below - so on every unit the SDET authors its periphery tests
+            // the pre-gate commit below - so on each unit it runs for the SDET authors its tests
             // into the same tree that commit sweeps in and the unscoped gates and the reviewers
             // judge. ONE shared seam authority (`spawn_sdet_author`), so the single-lane path and
             // the speculation path place the spawn identically; a producer writes no code, so it
@@ -5913,8 +5919,13 @@ impl RunCtx<'_> {
             // the seam: an adopting relaunch or an F3 review rerun re-enters with the seam's work
             // committed and gated, and a fresh sdet-author would move a tip whose gate verdicts,
             // `verified` stamp and review-round start all replay from the log.
+            // Nor does it run where the check-in's writer hands back the tree its gates last judged:
+            // it changed nothing to write a test for (spec 310).
+            let nothing_to_test =
+                check_in && cause.is_empty() && self.is_as_last_judged(&st.name, wt)?;
             if cause.is_empty()
                 && !is_producer(st)
+                && !nothing_to_test
                 && !self.attempt_gates_started(&st.name, attempts)
             {
                 // Nor is the agent that would next write a held piece's tests started (spec 202).
@@ -6059,7 +6070,9 @@ impl RunCtx<'_> {
                     // blast radius (its `grounded_seed`, the SAME radius the spawn uses),
                     // skipping and logging the rest. A remediation iteration
                     // then re-verifies only what its change could have touched; the exhaustive suite
-                    // is asserted once at the integrate door below.
+                    // is asserted once at the integrate door below. A check-in's radius says nothing of
+                    // what its gates found on the merged tree, so it skips none: one still red fails
+                    // the attempt before its review starts (spec 310).
                     //
                     // The checks of a piece a question holds are not started (spec 202), a run of
                     // them under way finishes whole, and one that passed is not made again for the
@@ -6070,13 +6083,11 @@ impl RunCtx<'_> {
                         Go::On => {
                             checkpoint_attempt(wt, &st.name, attempts)?;
                             self.mark(&st.name, STATUS_CHECKS_START, attempts, json!({}))?;
-                            self.run_gates_at(
-                                st,
-                                dir,
-                                attempts,
-                                infra.ordinal,
-                                GateSelection::Narrowed(&blast_radius),
-                            )?
+                            let selection = match check_in {
+                                true => GateSelection::Exhaustive,
+                                false => GateSelection::Narrowed(&blast_radius),
+                            };
+                            self.run_gates_at(st, dir, attempts, infra.ordinal, selection)?
                         }
                     };
                     if gate_outcome.pass {
@@ -7351,13 +7362,17 @@ impl RunCtx<'_> {
                         // runs for real (or content-cache-hits, exactly as a live pass
                         // would) before `UnitIntegrated` is ever emitted. Only a unit with
                         // NO landed row at all - genuinely never landed anything - keeps
-                        // the true no-op short circuit. A landing a hold took back
+                        // the true no-op short circuit, a check-in once its gates are green on
+                        // the run branch's tip ([`Self::end_on_the_tip`]). A landing a hold took back
                         // ([`Self::take_back`]) left the run branch, so its merge lands again
                         // through the loop below, however little it changes there.
                         match cached(&self.landed, &conflict_regenerate_key(&st.name, attempt)) {
                             Some((_, sha, _)) if self.was_taken_back(&sha) => {}
                             Some((landed_pass, sha, pre_merge)) => {
                                 already_landed = Some((landed_pass, sha, pre_merge));
+                            }
+                            None if is_check_in(st, &self.cfg.workflow.stages) => {
+                                return self.end_on_the_tip(wt, st, attempt, infra);
                             }
                             None => return Ok(Integration::default()),
                         }
@@ -7782,7 +7797,13 @@ impl RunCtx<'_> {
             // land over that merge ungated. The resolution a mixed conflict landed in an earlier
             // pass stays, as it does when the merge is red: a sibling may have landed over it.
             let merged = loop {
-                let merged = self.gate_the_merge(st, attempt, infra.ordinal, &commit)?;
+                let merged = self.gate_the_merge(
+                    st,
+                    attempt,
+                    infra.ordinal,
+                    &commit,
+                    GateSelection::PostMerge,
+                )?;
                 match self.gates_rerun(&st.name, attempt, infra, &merged) {
                     Ok(true) => {}
                     Ok(false) => break merged,
@@ -7852,15 +7873,50 @@ impl RunCtx<'_> {
         })
     }
 
-    /// Run `st`'s FULL gate library at `attempt` under infra retry `ordinal` on `commit`, the merge
-    /// that just landed, in a throwaway worktree reaped before this returns, whatever the gates
-    /// came to.
+    /// END THE CHECK-IN `st`, WHICH HAS NOTHING TO LAND, ON GATES GREEN ON THE RUN BRANCH'S TIP (spec
+    /// 310). Where that tip is the commit the check-in's own gates last judged, they are. Where it is
+    /// not, they run on it as on a landed merge ([`Self::gate_the_merge`]), an outage rerunning them
+    /// under `infra`. A red there blocks the check-in as a red merge does, its tree `wt` set to that
+    /// tip, never merged with it, for the attempt that answers the red to work from.
+    fn end_on_the_tip(
+        &self,
+        wt: &Worktree,
+        st: &Stage,
+        attempt: u32,
+        infra: &mut InfraRetries,
+    ) -> Result<Integration, Error> {
+        // Held as a landing holds it, so no sibling lands over the tip while its gates run.
+        let _landing = self.integrate_mu.lock().unwrap();
+        let tip = worktree::head_sha_of(&self.deps.repo);
+        // Its own gates alone: those of a run on the tip that a stopped driver cut off, or that
+        // were red, name the tip too.
+        if self.last_judged(|key| unit_of_gate_key(key) == Some(&*st.name)) == tip {
+            return Ok(Integration::default());
+        }
+        let on_the_tip = self.gates_past_outages(&st.name, attempt, infra, |ordinal| {
+            self.gate_the_merge(st, attempt, ordinal, &tip, GateSelection::Tip(&tip))
+        })?;
+        if on_the_tip.pass {
+            return Ok(Integration::default());
+        }
+        git_step(wt.ensure_present())?;
+        git_step(wt.reset_branch_to(&tip))?;
+        Ok(Integration {
+            blocked: Some(on_the_tip.evidence),
+            ..Default::default()
+        })
+    }
+
+    /// Run `st`'s gates as `selection` says, at `attempt` under infra retry `ordinal`, on `commit`, the
+    /// merge that just landed or the run branch's tip, in a throwaway worktree reaped before this
+    /// returns, whatever the gates came to.
     fn gate_the_merge(
         &self,
         st: &Stage,
         attempt: u32,
         ordinal: u32,
         commit: &str,
+        selection: GateSelection,
     ) -> Result<GateOutcome, Error> {
         // Spec 103, criterion 7 (POST-MERGE GATES RUN ON THE LANDED TREE): the re-gate
         // NEVER runs in `self.deps.repo` - an untracked or locally-modified file sitting
@@ -7922,8 +7978,7 @@ impl RunCtx<'_> {
         // re-gate never parks - reap it UNCONDITIONALLY before propagating any Err,
         // exactly as this function's own doc comment and spec 103 criterion 7's
         // Design text both already (unconditionally) promise.
-        let gate_result =
-            self.run_gates_at(st, &pm_wt.dir, attempt, ordinal, GateSelection::PostMerge);
+        let gate_result = self.run_gates_at(st, &pm_wt.dir, attempt, ordinal, selection);
         self.remove_or_say(&pm_wt);
         let _ = Worktree::delete_branch(&self.deps.repo, &pm_branch);
         gate_result

@@ -67,6 +67,23 @@ impl RunCtx<'_> {
         Ok(true)
     }
 
+    /// What `gates`, a run of gates of `unit` at `attempt` under the infra retry ordinal it is given,
+    /// came to once no outage spoiled it ([`Self::gates_rerun`]).
+    pub(super) fn gates_past_outages(
+        &self,
+        unit: &str,
+        attempt: u32,
+        infra: &mut InfraRetries,
+        gates: impl Fn(u32) -> Result<GateOutcome, Error>,
+    ) -> Result<GateOutcome, Error> {
+        loop {
+            let outcome = gates(infra.ordinal)?;
+            if !self.gates_rerun(unit, attempt, infra, &outcome)? {
+                return Ok(outcome);
+            }
+        }
+    }
+
     /// Land `st` at `attempts` under `approval` ([`Self::land`]), rerunning the merge uncharged on a
     /// [`spawn_crash`] its conflict resolver returned (a store fault before a round's launch):
     /// each crash records an infra-retry mark under `infra`'s ordinal ([`CAUSE_INFRA_SPAWN`]),
