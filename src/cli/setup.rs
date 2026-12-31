@@ -3278,6 +3278,12 @@ mod tests {
                  round, the gates again"
             );
             assert_eq!(checkin.on_pass, "merge", "{label}");
+            // One reviewer checks in: the adjudicator alone (spec 310).
+            assert_eq!(
+                cfg.workflow.effective_review_panel(checkin).steps(),
+                [config::ReviewStep::Adjudicator("adjudicator".to_string())],
+                "{label}"
+            );
             let review = &cfg.workflow.defaults.review;
             assert_eq!(review.lenses, ["architecture-reviewer", "sdet"], "{label}");
             assert_eq!(review.adversary, "adversary", "{label}");
