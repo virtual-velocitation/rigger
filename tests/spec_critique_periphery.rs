@@ -29,8 +29,8 @@ use std::path::Path;
 use common::cli::{
     assert_selected_server, clone_at, close_as_printed, declare_grep_guard, emit, emit_decision,
     failure_line, init_event_log, no_result_failure, pin_identity, progress_events, question_line,
-    read_run_events, recorded_progress, refusal_line, resolve, rigger_command, rigger_file,
-    run_payloads, run_rigger, run_rigger_envs, run_rigger_envs_ok, run_rigger_ok,
+    read_run_events, recorded_progress, refusal_line, resolve, rigger_command, rigger_db,
+    rigger_file, run_payloads, run_rigger, run_rigger_envs, run_rigger_envs_ok, run_rigger_ok,
     run_stream_identity, scratch_of_another_clone, seed_a_run, seed_critique, seed_on_the_run,
     seed_store, seed_turn, seed_turn_start, seed_turn_words, stamps, temp_project,
     temp_repoless_project, temp_store_project, this_host, told_lines, with_run_store,
@@ -1390,6 +1390,57 @@ fn an_edited_text_is_taken_with_the_authors_decision_and_settled_in_the_same_cal
         let (critique, _) = data["id"].as_str().unwrap().split_once('/').unwrap();
         assert_eq!(stamps(&event)[0], Some(critique), "{data}");
     }
+}
+
+/// A DECISION THAT LANDS AS THE SEATS ARE ASKED (spec 232): given a text edited while the call waits for
+/// its author, when a question about the spec, which is no decision that governs it, calls the seats
+/// back, and the author's decision lands right behind the first request recorded for that, then no seat
+/// has a turn more on the text the author replaced, and the new one is settled in that call.
+#[test]
+fn no_seat_is_asked_on_the_replaced_text_once_the_authors_decision_has_landed() {
+    let dir = temp_project();
+    let root = dir.path();
+    scaffold(root, SEATS_WORKFLOW);
+    let (_work, path) = seats_stub(&[("builder", &[ASKS_THE_AUTHOR, NOTHING])]);
+    let mut call = live_critique(root, &path, &root.join("scratch"));
+    let waiting = call.waiting("");
+
+    let edited = SPEC.replace("The widget renders.", "The widget renders twice.");
+    let hash = edit_spec(root, &edited);
+    // The author's decision, recorded as the question is, right behind the next request.
+    rigger_db(root, "events.db")
+        .execute_batch(&format!(
+            "CREATE TRIGGER lands_behind AFTER INSERT ON events
+             WHEN NEW.type = 'SpawnRequested'
+                 AND NOT EXISTS (SELECT 1 FROM events WHERE id = 'lands-behind')
+             BEGIN
+                 INSERT INTO events
+                     (stream, type, id, data, meta, valid_from, recorded_at, revision)
+                 SELECT stream, type, 'lands-behind', CAST('{}' AS BLOB), meta, NEW.valid_from,
+                     NEW.recorded_at, (SELECT MAX(revision) + 1 FROM events WHERE stream = q.stream)
+                 FROM events q WHERE type = 'DecisionMade' ORDER BY position DESC LIMIT 1;
+             END;",
+            deciding("d-1", "it renders twice")
+        ))
+        .unwrap();
+    emit_decision(root, &asking_about("q-1", SPEC_REL));
+    let (out, err, ok) = call.ended();
+
+    assert!(ok, "the call exits 0; stderr:\n{err}");
+    let after = out.strip_prefix(&*waiting);
+    let after = after.expect("the call goes on from what it printed");
+    let nothing = SEATS.map(|seat| (seat, NOTHING));
+    assert_eq!(
+        after_turns(after, &hash, &nothing),
+        Standing::settled(),
+        "each seat has one turn more, on the new text:\n{after}"
+    );
+    let mut first = nothing.map(|(seat, words)| match seat {
+        "builder" => (seat, ASKS_THE_AUTHOR),
+        _ => (seat, words),
+    });
+    first.sort_unstable();
+    assert_eq!(said_on(root, SPEC_HASH), as_said(&first), "the old text");
 }
 
 /// AN EDIT WITH NO DECISION AFTER IT CHANGES NOTHING IN THE ROOM (spec 232): given a text edited while the
