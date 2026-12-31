@@ -1,11 +1,11 @@
 //! The store half of [`rigger_domain::messages`] (spec 216): [`say`] sends a message on the project's
 //! record, one with labels to the clones that listen to what it is about as it lands (spec 223), an
 //! answer to the clone that asked as well (spec 222), [`tell_of_meetings`] sends rigger's own where two
-//! live runs meet in a file, once for each pair of pieces, and [`take`] answers the messages a clone was not
-//! given yet and marks them given. What a clone was given is its own to know, so the mark is kept in the
-//! clone's progress store, on a stream of its own ([`GIVEN`]), and never on the project's record. Every
-//! look for a clone's messages costs the last one read and those sent since
-//! ([`EventStore::read_group`]), never the record.
+//! live runs meet in a file, once for each pair of pieces, a line of the owner's is passed on once
+//! (spec 227), and [`take`] answers the messages a clone was not given yet and marks them given. What a
+//! clone was given is its own to know, so the mark is kept in the clone's progress store, on a stream
+//! of its own ([`GIVEN`]), and never on the project's record. Every look for a clone's messages costs
+//! the last one read and those sent since ([`EventStore::read_group`]), never the record.
 
 use std::collections::{BTreeMap, HashSet};
 
@@ -28,12 +28,24 @@ use crate::run::STREAM;
 /// How many records [`note_from`] holds at once while it reads who has recorded.
 const BATCH: usize = 500;
 
+/// What came of a message asked for ([`say`]).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Said {
+    /// It is sent, under this id.
+    Sent(String),
+    /// It answers no ask on the record, and is not sent.
+    NoAsk,
+    /// The message of this id says it already, of what is said once ([`Act::is_said_once`]), and it is not
+    /// sent again.
+    Already(String),
+}
+
 /// SEND `saying` for the orchestrator `store` is for ([`EventStore::whose`]), or for rigger itself, to each
-/// clone that listens to one of its labels, or with none to every clone that has recorded on the project: the id of
-/// the message. An answer goes to the clone that asked whatever its labels, and one that names no ask on the
-/// record ([`asker`]) is not sent: `None`. An ask stays one whatever closed it, so that is read once. Nor is
-/// one sent of two pieces that meet where the record holds one of them already ([`told_to_meet`]): that is
-/// asked as it lands, since the drivers of both may send it at once. A store that names nobody is refused.
+/// clone that listens to one of its labels, or with none to every clone that has recorded on the project. An
+/// answer goes to the clone that asked whatever its labels, and one that names no ask on the record ([`asker`])
+/// is not sent. An ask stays one whatever closed it, so that is read once. Nor is a message of two pieces that
+/// meet, or of a line of the owner's, sent where the record holds one already: that is asked as it lands, since
+/// two may send it at once. A store that names nobody is refused.
 ///
 /// The clones that have recorded are those of the newest message, its sender's with them, and those of each
 /// record since, so a send reads what was recorded after the last one and only the first, or one after a
@@ -42,14 +54,14 @@ const BATCH: usize = 500;
 /// last record read, so a clone that records first while it is sent is among them, and what each listens to
 /// is what it listens to as the message lands. One overtaken by another record reads the choices again and,
 /// of the rest, only what landed since ([`read_on`]).
-pub fn say(store: &dyn EventStore, saying: &Saying) -> Result<Option<String>, Error> {
+pub fn say(store: &dyn EventStore, saying: &Saying) -> Result<Said, Error> {
     let Some(by) = store.whose() else {
         return Err(Error::Backend("a message has no sender".to_string()));
     };
     let asker = match saying.act.answers() {
         None => None,
         Some(ask) => match asker(store, ask)? {
-            None => return Ok(None),
+            None => return Ok(Said::NoAsk),
             asked => asked,
         },
     };
@@ -58,9 +70,10 @@ pub fn say(store: &dyn EventStore, saying: &Saying) -> Result<Option<String>, Er
     let mut runs: Option<Vec<Event>> = None;
     loop {
         last = note_from(store, &mut named, from)?.unwrap_or(last);
-        if let Some(pieces) = saying.act.meets() {
-            if told_to_meet(store)?.contains(pieces) {
-                return Ok(None);
+        if saying.act.is_said_once() {
+            let said = messages(store)?;
+            if let Some(first) = said.into_iter().find(|said| saying.act.repeats(&said.act)) {
+                return Ok(Said::Already(first.id));
             }
         }
         let listening = match saying.about.is_empty() {
@@ -85,7 +98,7 @@ pub fn say(store: &dyn EventStore, saying: &Saying) -> Result<Option<String>, Er
         let (id, event) = sent(saying, by, asker.as_ref(), &named, &listening);
         let landed = store.append(STREAM, ExpectedRevision::after(last), &[event]);
         match landed {
-            Ok(appended) => return appended.one("the message").map(|_| Some(id)),
+            Ok(appended) => return appended.one("the message").map(|_| Said::Sent(id)),
             Err(Error::Conflict { actual, .. }) => {
                 from = last + 1;
                 last = last.max(actual);
@@ -116,10 +129,15 @@ pub fn tell_of_meetings(store: &dyn EventStore) -> Result<(), Error> {
     Ok(())
 }
 
+/// Every message on the record, in the order sent.
+fn messages(store: &dyn EventStore) -> Result<Vec<Message>, Error> {
+    let group = store.read_group(STREAM, GROUP, 0)?;
+    Ok(group.iter().filter_map(message).collect())
+}
+
 /// Each pair of pieces a message on the record says meet.
 fn told_to_meet(store: &dyn EventStore) -> Result<Vec<[Piece; 2]>, Error> {
-    let messages = store.read_group(STREAM, GROUP, 0)?;
-    let messages = messages.iter().filter_map(message);
+    let messages = messages(store)?.into_iter();
     Ok(messages
         .filter_map(|message| message.act.meets().cloned())
         .collect())
@@ -324,6 +342,7 @@ mod tests {
     use crate::listening_store::{listen, stop};
     use crate::test_support::{CountedRead, ReadCountingStore};
     use rigger_domain::labels::{Label, Listens};
+    use rigger_domain::messages::Passed;
     use rigger_domain::run::stamp::{Stamp, META_ORCHESTRATOR};
 
     fn memory() -> Store {
@@ -351,8 +370,10 @@ mod tests {
         text: &str,
         about: BTreeSet<Label>,
     ) -> Result<String, Error> {
-        let sent = say_to(store, text, about, Act::Tells)?;
-        Ok(sent.expect("a message that answers nothing is sent"))
+        match say_to(store, text, about, Act::Tells)? {
+            Said::Sent(id) => Ok(id),
+            other => panic!("a message that answers nothing is sent: {other:?}"),
+        }
     }
 
     /// SEND `text` about the labels `about`, doing `act`.
@@ -361,7 +382,7 @@ mod tests {
         text: &str,
         about: BTreeSet<Label>,
         act: Act,
-    ) -> Result<Option<String>, Error> {
+    ) -> Result<Said, Error> {
         let text = text.to_string();
         super::say(store, &Saying { text, about, act })
     }
@@ -592,13 +613,15 @@ mod tests {
         let backend = memory();
         let about = || BTreeSet::from(["tag:nobodys".parse().unwrap()]);
         let ask = say_to(&of(&backend, "a"), "may I?", about(), Act::Asks);
-        let ask = ask.unwrap().unwrap();
+        let Said::Sent(ask) = ask.unwrap() else {
+            panic!("an ask is sent");
+        };
         let told = say(&of(&backend, "a"), "hi").unwrap();
         let head = || newest(&of(&backend, "a")).unwrap().unwrap();
         for id in [&told, "message-none", ""] {
             let act = Act::Answers(id.to_string());
             let sent = say_to(&of(&backend, "b"), "yes", about(), act).unwrap();
-            assert_eq!((sent, head().id), (None, told.clone()), "{id:?}");
+            assert_eq!((sent, head().id), (Said::NoAsk, told.clone()), "{id:?}");
         }
         let counted = ReadCountingStore::new(&backend);
         let answers = Act::Answers(ask);
@@ -677,6 +700,55 @@ mod tests {
             assert_eq!(told(&backend), ["r-a/u1 r-b/u7"], "behind read {at}");
             let sent = newest(&of(&backend, "a")).unwrap().unwrap();
             assert_eq!(sent.to, ["a", "b"].map(clone).into(), "behind read {at}");
+        }
+    }
+
+    /// A LINE OF THE OWNER'S IS PASSED ON ONCE (spec 227), known by its host's id for it: asked for again, by
+    /// the clone that did or another, it is not sent and the first message is named; and so where another
+    /// sends it between any two reads of this one's. The same words typed again are another line.
+    #[test]
+    fn a_line_of_the_owners_is_passed_on_once_however_two_sends_interleave() {
+        let pass_on = |store: &dyn EventStore, line: &str| {
+            let at = std::time::SystemTime::UNIX_EPOCH;
+            let line = line.to_string();
+            let act = Act::Passes(Passed { line, at });
+            say_to(store, "go", BTreeSet::new(), act).unwrap()
+        };
+        let sent = |store: &dyn EventStore| -> Vec<String> {
+            let sent = messages(&of(store, "a")).unwrap().into_iter();
+            sent.map(|message| message.id).collect()
+        };
+        let alone = memory();
+        records(&alone, "b");
+        let counted = ReadCountingStore::new(&alone);
+        let Said::Sent(first) = pass_on(&of(&counted, "a"), "l-1") else {
+            panic!("the first is sent");
+        };
+        let reads = counted.reads().len();
+        for name in ["a", "b"] {
+            let again = pass_on(&of(&alone, name), "l-1");
+            assert_eq!(again, Said::Already(first.clone()), "{name}");
+        }
+        assert_eq!(sent(&alone), std::slice::from_ref(&first));
+        let Said::Sent(second) = pass_on(&of(&alone, "a"), "l-2") else {
+            panic!("another line is sent");
+        };
+        assert_eq!(sent(&alone), [first, second]);
+
+        for at in 0..reads {
+            let backend = memory();
+            records(&backend, "b");
+            let counted = ReadCountingStore::new(&backend);
+            let (tell, told) = std::sync::mpsc::channel();
+            counted.after_call(at, move |inner| {
+                tell.send(pass_on(&of(inner, "b"), "l-1")).unwrap();
+            });
+            let said = pass_on(&of(&counted, "a"), "l-1");
+            let Ok(Said::Sent(others)) = told.try_recv() else {
+                panic!("the other is sent behind read {at}");
+            };
+            assert_eq!(said, Said::Already(others.clone()), "behind read {at}");
+            assert_eq!(sent(&backend), [others], "behind read {at}");
         }
     }
 

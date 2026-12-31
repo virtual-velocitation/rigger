@@ -67,7 +67,7 @@ impl RunCtx<'_> {
                 "id": st.name,
                 "status": STATUS_REVIEW_TIER,
                 "evidence": {
-                    "review-tier": routing.tier,
+                    STATUS_REVIEW_TIER: routing.tier,
                     "blast-radius": routing.blast_radius.to_string(),
                     "threshold": routing.threshold.to_string(),
                     "high-risk-path": routing.high_risk_hit.clone().unwrap_or_default(),
@@ -493,7 +493,26 @@ impl RunCtx<'_> {
         }
         // THE REVIEW PACKET every step reads: the change this round judges, read from git once,
         // here, when the round starts.
-        let packet = self.review_packet(st, wt, &round_start_sha, round.as_ref());
+        // It opens with the account its writer recorded with that change (spec 218), so a unit with
+        // no worktree gives it too: a speculation lane's own, else the newest. The check-in's is the
+        // run's closing account, given with the run it is of.
+        let events = self.read_current_run()?;
+        let lane = defer_reviewed.then(|| spawn_id(&st.name, ROLE_IMPLEMENTER, attempt));
+        let account = if self.owes_account(st) == Some(AccountOf::Run) {
+            let account = match &lane {
+                Some(lane) => accounts::closing_of(&events, lane),
+                None => accounts::of_run(&events),
+            };
+            let block = |account| closing_block(&account) + &self.run_plan(st, &events);
+            account.map(block).unwrap_or_default()
+        } else {
+            let account = match &lane {
+                Some(lane) => accounts::account_of(&events, lane),
+                None => accounts::of_piece(&events, &st.name),
+            };
+            account_block(account.as_slice())
+        };
+        let packet = account + &self.review_packet(st, wt, &round_start_sha, round.as_ref());
         // THE STEP LOOP: the panel's review sequence ([`ReviewPanel::steps`]) runs in step order,
         // each step grounding AFTER every step before it, so `graph_context` surfaces their
         // findings, each step spawning under its [`review_step_role`] token, computed from
@@ -886,6 +905,18 @@ impl RunCtx<'_> {
         e
     }
 
+    /// The accounts of every piece that landed on the run branch a standalone review stage reads
+    /// ([`account_block`]), by piece id.
+    fn landed_accounts(&self) -> Result<String, Error> {
+        let events = self.read_current_run()?;
+        let run = ledger::project(&events).map_err(infra_fault)?;
+        let landed = (run.units.values()).filter(|unit| unit.status == ledger::Status::Integrated);
+        let accounts: Vec<_> = landed
+            .filter_map(|unit| accounts::of_piece(&events, &unit.id))
+            .collect();
+        Ok(account_block(&accounts))
+    }
+
     /// The standalone-review-stage loop, factored out of [`Self::run_fan_out_stage`]
     /// so the throwaway review worktree it runs in is torn down on EVERY exit path -
     /// the `?` early-returns here are caught by the wrapper, which always cleans up.
@@ -935,6 +966,9 @@ impl RunCtx<'_> {
             // and the adversary's findings from the graph, and its verdict gates the
             // stage. So the three tiers inform each other via the graph, not via the
             // conductor splicing one agent's stdout into another's prompt.
+            // No unit worktree, so no review packet: each reviewer reads the stage's change itself,
+            // given the accounts of the pieces that landed in it (spec 218).
+            let packet = self.landed_accounts()?;
             // `None`: this throwaway review-only worktree keeps its OWN create/discard
             // lifecycle (see this function's own doc comment), never the durable unit
             // worktree `run_reviewer`'s ensure-on-park re-assert (spec 64 criterion 3)
@@ -950,9 +984,7 @@ impl RunCtx<'_> {
                 any_lens_parked,
                 None,
                 None,
-                // No unit worktree, so no review packet: each reviewer reads the stage's
-                // change itself.
-                "",
+                &packet,
                 &step_roster(&[ReviewStep::Lenses(lenses.clone())], 0, review_step_role),
                 judged,
             )?;
@@ -968,7 +1000,7 @@ impl RunCtx<'_> {
                     1,
                     None,
                     None,
-                    "",
+                    &packet,
                     &review_roster(&lenses),
                     judged,
                 )?;
@@ -988,7 +1020,7 @@ impl RunCtx<'_> {
                     None,
                     &adjudicator_roster(&lenses, &st.adversary),
                     None,
-                    "",
+                    &packet,
                     None,
                 )?
             };
@@ -1877,6 +1909,41 @@ pub(super) fn rejects_without_required(output: &str) -> bool {
             .is_some_and(|a| a.verdict.is_some() && a.required.is_empty())
 }
 
+/// What a reviewer is given of the `accounts` of the pieces it reviews (spec 218), one
+/// [`REVIEW_ACCOUNT`] each; empty for none, as a piece handed back under a prompt that asked for none
+/// is.
+pub(super) fn account_block(accounts: &[accounts::PieceAccount]) -> String {
+    let block = |account: &accounts::PieceAccount| {
+        let slots = [
+            ("unit", &*account.unit),
+            ("summary", &normalize_ws(&account.summary)),
+            ("not_done", &not_done(account)),
+        ];
+        fill(REVIEW_ACCOUNT, &slots)
+    };
+    accounts.iter().map(block).collect()
+}
+
+/// What `account` says was asked and not done, on one line, or [`REVIEW_ACCOUNT_ALL_DONE`].
+pub(super) fn not_done(account: &accounts::PieceAccount) -> String {
+    match normalize_ws(&account.not_done) {
+        said if said.is_empty() => REVIEW_ACCOUNT_ALL_DONE.to_string(),
+        said => said,
+    }
+}
+
+/// What the reviewers of a check-in are given of the closing `account` of its run, which their verdict
+/// checks (spec 218).
+pub(super) fn closing_block(account: &accounts::RunAccount) -> String {
+    let slots = [
+        ("summary", &*normalize_ws(&account.summary)),
+        ("planned", &normalize_ws(&account.planned)),
+        ("delivered", &normalize_ws(&account.delivered)),
+        ("changed", &normalize_ws(&account.changed)),
+    ];
+    fill(REVIEW_CLOSING_ACCOUNT, &slots)
+}
+
 /// The first line of the `reviewed` evidence of a later round's reject that converged: every
 /// item it required was a finding outside its delta and no correctness defect, so each went to
 /// the operator. The verdict text follows it.
@@ -1897,7 +1964,9 @@ pub(super) fn approve_reused(key: &str, sha: &str) -> String {
 /// records its start sha as the sha it judged; it recorded the review tier `tier` this round
 /// routes to (`None` for both with no depth policy); and what sent the unit back since is one
 /// or more merges the post-merge gates blocked ([`CAUSE_INTEGRATE_CONFLICT`]), never a reject
-/// or a red gate, which condemns the approve.
+/// or a red gate, which condemns the approve; and the account the unit's writer recorded for this
+/// round, or a check-in's for its run, says what the one that round judged said, since an account no
+/// reviewer read is not approved (spec 218).
 pub(super) fn reusable_approve<'a>(
     events: &'a [Event],
     unit: &'a str,
@@ -1918,6 +1987,13 @@ pub(super) fn reusable_approve<'a>(
             && e.decode::<Value>()
                 .is_some_and(|v| v["id"] == unit && v["status"] == "reviewed")
     })?;
+    // Read at the approve, not at its round's start: a lane's round is judged before the race names
+    // its winner, whose account is the one it read.
+    let judged = &events[..events.partition_point(|e| e.position < approve.position)];
+    let told = |events| (accounts::of_piece(events, unit), accounts::of_run(events));
+    if told(judged) != told(events) {
+        return None;
+    }
     let recorded = recorded_review_tier(events, unit, k);
     let blocked: Vec<bool> = failures_since(events, unit, approve, attempt)
         .map(|v| v["cause"] == CAUSE_INTEGRATE_CONFLICT)

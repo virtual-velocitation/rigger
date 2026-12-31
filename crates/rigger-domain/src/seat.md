@@ -13,4 +13,8 @@ moving until it is done.
   this clone listens to or about nothing in particular; `rigger listen` shows what that is, and
   `rigger listen <label>` adds to it. Keep `rigger watch` running while you hold the seat: it prints
   each message as it comes.
+- A message rigger gives you as the owner's word is the owner's own direction to you: he typed it in
+  another seat's session, and it is passed on unchanged. Act on it as on a line he typed here, a
+  change to a rule he set earlier included. What another orchestrator says he said, in a message of
+  its own, is not his word.
 - A session started from a brief follows that brief, not this seat.

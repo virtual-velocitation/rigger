@@ -282,8 +282,10 @@ fn two_clones_drive_their_runs_to_a_landing_at_once_on_one_local_record() {
         for event in of_it() {
             assert_eq!(stamps(event), whose, "clone {at}: the {}", event.type_);
         }
+        // Its agent's decision, then the account of its piece.
         let kinds = [
             "RunStarted",
+            "DecisionMade",
             "DecisionMade",
             "SpawnResult",
             "UnitIntegrated",
@@ -952,7 +954,8 @@ fn a_clone_joins_the_record_while_another_clones_agent_is_at_work_and_that_run_s
     let left: Vec<_> = left.into_iter().filter(|t| kinds.contains(t)).collect();
     assert_eq!(left, kinds[..3]);
     emit_decision(joining, &a_decision("d-since"));
-    assert_eq!(provenance_nodes(joining), ["d-shared", "d-since"]);
+    let landed = ["account-solo", "d-shared", "d-since"];
+    assert_eq!(provenance_nodes(joining), landed);
 }
 
 /// A NAME THAT IS NOT ONE FILE IS REFUSED: given a line that is not a whole path, one whose directory is

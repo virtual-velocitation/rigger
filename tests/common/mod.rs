@@ -158,8 +158,12 @@ pub fn session_containment() -> &'static rigger::child_tree::Containment {
 /// Also keeps the git it starts off the machine's configuration
 /// ([`fixtures::NO_MACHINE_GIT_CONFIG`]); a test that drives a git configuration re-sets the
 /// variable with `.env(...)`, which wins.
+///
+/// Names this binary in `RIGGER_TEST_BIN`, through which a stand-in agent a run starts records its
+/// piece's account (`tests/fixtures/launch-args.sh`'s `account_for`).
 pub fn rigger_courier() -> Command {
     let mut cmd = Command::new(rigger_bin());
+    cmd.env("RIGGER_TEST_BIN", rigger_bin());
     unfenced(&mut cmd);
     cmd
 }

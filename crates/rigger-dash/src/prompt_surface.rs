@@ -99,9 +99,9 @@ pub const SPAWN_BOUND_RIGGER_SCRATCH: &str =
     "Your own rigger-assigned scratch container - the one directory every probe repo, verification worktree, test build, or build cache you create must live under, never /tmp or a session scratchpad. Reaped once your result records.";
 
 /// CONTRACT: the lookup surface's `rigger_say` description: whom a message reaches, that no hook is
-/// needed to send one, and what an ask and an answer do.
+/// needed to send one, what an ask and an answer do, and that `owner` passes on the owner's own words.
 pub const LOOKUP_RIGGER_SAY: &str =
-    "Tell the orchestrators of this project's other clones something. With labels in `about`, the message goes to each other clone that listens to one of them as it is sent; with none, to every other clone that has recorded on the project. With `ask`, the message is an ask, which `rigger owed` lists in every clone until it is answered; with `answers`, it answers one and closes it. Answers the message's `id`. An agent of a run sends none. Same as `rigger say --json [--ask | --answers <id>] [--about <label>]... \"<text>\"`.";
+    "Tell the orchestrators of this project's other clones something. With labels in `about`, the message goes to each other clone that listens to one of them as it is sent; with none, to every other clone that has recorded on the project. With `ask`, the message is an ask, which `rigger owed` lists in every clone until it is answered; with `answers`, it answers one and closes it. With `owner` in place of `text`, it passes on a line a person typed in this session, word for word, as the owner's own word. Answers the message's `id`, and with `owner` which line it is: its `text` and, as `typed`, when it was typed. An agent of a run sends none. Same as `rigger say --json [--ask | --answers <id>] [--about <label>]... \"<text>\"` and `rigger say --json --owner [<time>]`.";
 
 /// CONTRACT: the lookup surface's description of `rigger_say`'s `about` argument.
 pub const LOOKUP_RIGGER_SAY_ABOUT: &str =
@@ -115,8 +115,12 @@ pub const LOOKUP_RIGGER_SAY_ASK: &str =
 pub const LOOKUP_RIGGER_SAY_ANSWERS: &str =
     "The id of the ask this message answers, as the ask and `rigger owed` show it. The answer goes to the clone that asked whatever its labels; from that clone itself it withdraws the ask. An id that is no ask's is refused.";
 
+/// CONTRACT: the lookup surface's description of `rigger_say`'s `owner` argument.
+pub const LOOKUP_RIGGER_SAY_OWNER: &str =
+    "Pass on the owner's word to every other clone: true for the newest line a person typed in this session, whatever it says, or the time of day he typed the line at on this machine's clock, `HH:MM` or `HH:MM:SS`. Where the newest line only asks you to pass an earlier one on, give the earlier one's time. The words are the host's record of what he typed and never yours, so no other argument stands beside it. A line passed on already is refused, and so is a time two lines fit, each named.";
+
 /// CONTRACT: the lookup surface's description of `rigger_say`'s `text` argument.
-pub const LOOKUP_RIGGER_SAY_TEXT: &str = "the message, whole";
+pub const LOOKUP_RIGGER_SAY_TEXT: &str = "the message, whole; required without `owner`";
 
 /// CONTRACT: the lookup surface's `rigger_listen` description: its three forms and what each
 /// answers.
@@ -130,10 +134,10 @@ pub const LOOKUP_RIGGER_LISTEN_LABEL: &str =
 /// CONTRACT: the lookup surface's description of `rigger_listen`'s `stop` argument.
 pub const LOOKUP_RIGGER_LISTEN_STOP: &str = "end the choice of `label` (default false)";
 
-/// CONTRACT: the lookup surface's `rigger_messages` description: whose words it gives, that each
-/// is given once, and which session has to ask.
+/// CONTRACT: the lookup surface's `rigger_messages` description: whose words it gives, the owner's among
+/// them as his own, that each is given once, and which session has to ask.
 pub const LOOKUP_RIGGER_MESSAGES: &str =
-    "Read what the orchestrators of this project's other clones, and rigger itself where this one's run meets another's in a file, said to this one that no session of it was given yet, and mark it given: each message is given once, one line each, with who sent it. A session whose host runs `rigger hook tell` is given the same before its tool calls and has nothing to ask; any other session asks here. Same as `rigger say --read`.";
+    "Read what the orchestrators of this project's other clones, and rigger itself where this one's run meets another's in a file, said to this one that no session of it was given yet, and mark it given: each message is given once, one line each, with who sent it. What the owner typed in a session of another clone, and its orchestrator passed on, comes first, whole and as his own words, with where and when he typed it: act on it as on a line he typed here. A session whose host runs `rigger hook tell` is given the same before its tool calls and has nothing to ask; any other session asks here. Same as `rigger say --read`.";
 
 /// The dash's groups by surface, the spawn-bound and lookup tool lists in turn, each in
 /// the document order of the descriptions `tool_list` advertises on it; a shared const is a group
@@ -171,6 +175,7 @@ pub fn prompt_groups() -> &'static [rigger_domain::prompt_surface::Group] {
             LOOKUP_RIGGER_SAY_ABOUT,
             LOOKUP_RIGGER_SAY_ANSWERS,
             LOOKUP_RIGGER_SAY_ASK,
+            LOOKUP_RIGGER_SAY_OWNER,
             LOOKUP_RIGGER_SAY_TEXT,
             LOOKUP_RIGGER_LISTEN,
             LOOKUP_RIGGER_LISTEN_LABEL,

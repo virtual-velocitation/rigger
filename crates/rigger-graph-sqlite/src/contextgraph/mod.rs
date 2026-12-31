@@ -176,6 +176,10 @@ pub fn check_fold_payload(type_: &str, data: &[u8]) -> Result<(), String> {
 /// fold, then a lesson or finding naming no location ([`refuse_a_record_naming_no_location`]),
 /// then a decision carrying a message to other orchestrators or a choice to listen, whoever emits it
 /// ([`rigger_domain::messages::refuse_emit`]),
+/// then a decision whose `account` is malformed, blank, or not its piece's writer's or its run's
+/// check-in's ([`rigger_domain::run::accounts::refuse_emit`]),
+/// then a decision whose `landed` is malformed, a run's agent's or of a run whose landing is never read
+/// ([`rigger_domain::run::landing::refuse_emit`]),
 /// then a decision whose `owed` is malformed or leaves a field empty, and a record a run's spawn
 /// wrote that writes the ledger of what is owed ([`rigger_domain::obligations::refuse_emit`]),
 /// then a question about a spec that lacks a part, rules something, takes the id of a decision,
@@ -186,14 +190,14 @@ pub fn check_fold_payload(type_: &str, data: &[u8]) -> Result<(), String> {
 /// record ([`rigger_domain::questions::refuse_emit`]),
 /// then a record whose id another author's kept record holds ([`refuse_another_authors_id`]). A
 /// stamped emit of one of the three record types reads the run once ([`run::read::read_run`]),
-/// and the obligation, question and id steps all judge over that read, the id step beside every
+/// and the account, obligation, question and id steps all judge over that read, the id step beside every
 /// run's start, which it reads only where another author's record has the id, since one of another
 /// clone's newest run holds it too (spec 215). A question that is whole
 /// and rules nothing, stamped or not, also reads the records its id holds, and an unstamped one
 /// whose id a question holds then reads the run as well; an unstamped answer that is whole and
 /// rules nothing, and a claim on a question already asked that names one and rules nothing, stamped
 /// or not, read those of its own id and of the question's it names
-/// ([`run::read::read_records`]). Any other emit reads nothing. The error reads "refusing to
+/// ([`run::read::read_records`]). A landing reads every run's start. Any other emit reads nothing. The error reads "refusing to
 /// emit ..."; each surface prefixes its own name.
 #[cfg(any(feature = "store", not(feature = "core")))]
 pub fn check_emit(store: &dyn EventStore, stream: &str, event: &Event) -> Result<(), String> {
@@ -207,6 +211,11 @@ pub fn check_emit(store: &dyn EventStore, stream: &str, event: &Event) -> Result
     check_fold_payload(&event.type_, &event.data).map_err(|e| format!("refusing to emit: {e}"))?;
     refuse_a_record_naming_no_location(event)?;
     rigger_domain::messages::refuse_emit(event)?;
+    let starts = || {
+        let starts = TypeSelection::Only(&[run::TYPE_RUN_STARTED]);
+        let starts = store.read_stream_typed(stream, 0, starts);
+        starts.map_err(|e| e.to_string())
+    };
     let stamped =
         seat(event).filter(|_| run::read::CARRY_OVER_TYPES.contains(&event.type_.as_str()));
     let read_run = || run::read::read_run(store, stream).map_err(|e| e.to_string());
@@ -214,15 +223,13 @@ pub fn check_emit(store: &dyn EventStore, stream: &str, event: &Event) -> Result
         .map(|emitter| read_run().map(|events| (emitter, events)))
         .transpose()?;
     let run = read.as_ref().map(|(_, events)| &events[..]);
+    run::accounts::refuse_emit(event, run)?;
+    run::landing::refuse_emit(event, starts)?;
     rigger_domain::obligations::refuse_emit(event, run)?;
     let held = |id: &str| run::read::read_records(store, stream, id).map_err(|e| e.to_string());
     rigger_domain::questions::refuse_emit(event, run, held, read_run)?;
     match read {
-        Some((emitter, events)) => refuse_another_authors_id(&emitter, event, events, || {
-            let starts = TypeSelection::Only(&[run::TYPE_RUN_STARTED]);
-            let starts = store.read_stream_typed(stream, 0, starts);
-            starts.map_err(|e| e.to_string())
-        }),
+        Some((emitter, events)) => refuse_another_authors_id(&emitter, event, events, starts),
         None => Ok(()),
     }
 }

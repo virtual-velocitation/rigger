@@ -38,13 +38,14 @@
 //! (`git diff` on `src/` clean) returns it to green.
 
 use crate::common;
+use common::fixtures::run_isolated as run;
 use common::fixtures::test_spawn_host;
 
 use common::fixtures::{
     assert_winner_reviewed_sha_is_round_start, speculation_regen_door_cfg, WriteAndApprove,
 };
 use common::git::temp_git_project_with_commit;
-use rigger::conductor::{run, Deps, STREAM};
+use rigger::conductor::{Deps, STREAM};
 use rigger::eventstore::sqlite::Store;
 use rigger::eventstore::{Direction, EventStore};
 use rigger::gate::ExecRunner;

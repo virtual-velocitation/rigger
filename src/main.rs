@@ -279,7 +279,8 @@ the record a clone set to another than its own reads;\n                         
 neither names another clone's run. The readable form also\n                              \
 names each run another clone has live on the record: its\n                              \
 orchestrator, its spec, whether its driver is alive and\n                              \
-the files its pieces at work name\n  \
+the files its pieces at work name, and says where the work\n                              \
+of a done run landed\n  \
 rigger dash [--port <n>]    serve the console, the read-only page of this project's\n                              \
 runs, memory and code, on 127.0.0.1 (default port 7420).\n                              \
 A run and the project's understanding each save as one\n                              \
@@ -297,7 +298,10 @@ anomalies and exits (cron/CI); default streams (poll every\n                    
 180s, dedup'd) and never talks to the driver - it works\n                              \
 with the driver dead. It also prints each message another\n                              \
 orchestrator sends this clone with `rigger say`, within\n                              \
-seconds, and as it starts those no session here was given\n  \
+seconds, and as it starts those no session here was given.\n                              \
+Each poll also looks for the work of every done run on\n                              \
+its base and records the landing of each it finds there,\n                              \
+once, for `rigger status` to tell\n  \
 rigger ground <query> [k]   print up to k (default 8) repo references the project's\n                              \
 configured grounder finds for <query>, as `file:line: text`\n  \
 rigger emit <type> <json>   append {type, data:<json>} to the event store and fold\n                              \
@@ -363,8 +367,17 @@ that id, whichever clone runs it, tells the clone that\n                        
 asked whatever the labels, and closes the ask; run in\n                              \
 that clone itself it withdraws the ask. An id that is no\n                              \
 ask's is refused\n            \
+[--json] --owner [<time>] instead tell every other clone that has recorded what a\n                              \
+person typed in this session, word for word as its host\n                              \
+recorded it, as the owner's word: his newest line, or the\n                              \
+one typed at <time>, HH:MM or HH:MM:SS on this machine's\n                              \
+clock. Prints which line and when he typed it. It takes\n                              \
+no words, label, ask or answer. A time two lines fit is\n                              \
+refused, naming each, and so are a line passed on\n                              \
+already and a host that does not record who began a turn\n            \
 [--read [--json]]         instead print what the others said that no session\n                              \
-of this clone was given yet, and mark it given: how a\n                              \
+of this clone was given yet, the owner's word first,\n                              \
+whole and as his own, and mark it given: how a\n                              \
 session whose host runs no `rigger hook tell` gets it,\n                              \
 as by the `rigger_messages` tool of `rigger mcp`.\n                              \
 --json prints each message whole\n  \
@@ -657,6 +670,8 @@ mod prompt_surface_registry {
         ("STOP_HOOK_UNCOMMITTED", "FRAMING"),
         ("TELL_HOOK_OPERATOR", "FRAMING"),
         ("TELL_HOOK_ORCHESTRATORS", "FRAMING"),
+        ("TELL_HOOK_OWNER", "FRAMING"),
+        ("TELL_HOOK_OWNER_AND_ORCHESTRATORS", "FRAMING"),
         ("TELL_HOOK_REFUSAL", "FRAMING"),
         ("TELL_HOOK_REFUSED", "FRAMING"),
         ("PRIME_OBLIGATIONS", "FRAMING"),

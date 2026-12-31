@@ -13,6 +13,9 @@ pub mod claude_auth;
 /// effort levels of each.
 #[cfg(any(feature = "store", not(feature = "core")))]
 pub mod claude_models;
+/// The one reader of the lines a person typed in a session, as the session host recorded them.
+#[cfg(any(feature = "store", not(feature = "core")))]
+pub mod claude_typed;
 /// The one reader of `claude --version`: the session host's version and whether the installed
 /// hooks need a newer one.
 #[cfg(any(feature = "store", not(feature = "core")))]

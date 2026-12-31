@@ -3,8 +3,9 @@
 //! answer them ([`AtThisClone`]).
 
 use super::*;
+use rigger::claude_typed::TypedInSession;
 use rigger::listening::Asked;
-use rigger::messages::{Saying, Talk};
+use rigger::messages::{ClockTime, Saying, Talk};
 use serde_json::Value;
 
 /// What came of an act: the words it is told in, empty for nothing to tell, and the same as a program
@@ -36,6 +37,10 @@ pub(super) struct AtThisClone;
 impl Talk for AtThisClone {
     fn say(&self, saying: &Saying) -> Result<Value, String> {
         view(say::send(saying))
+    }
+
+    fn pass_on(&self, at: Option<&ClockTime>) -> Result<Value, String> {
+        view(say::pass_on(at, TypedInSession::of_a_server))
     }
 
     fn listen(&self, asked: Asked) -> Result<Value, String> {

@@ -374,6 +374,45 @@ sent only what changed - the prior-failure block, or the round's delta and REQUI
 the questions already asked about the run's spec, with the answers that stand. A role with no recorded session, or whose
 session transcript is gone, starts fresh on the full prompt.
 
+**A piece leaves an account as part of its work.** Before it hands its work over, a piece's writer
+records what its change does to the system and why, in words a person who does not read code can
+follow, with what was asked and not done: a `DecisionMade` whose `account` is `of: "piece"` and names
+the piece, under the writer's own stamp, which no other session may record
+(`run::accounts::refuse_emit`, behind the emit guard). A hand-back whose own session recorded none is
+refused saying so and its writer run again, uncharged, as one without its hand-over line is; the
+test author, the planner, a stage that only reviews and a conflict's resolver are asked for none, and
+the check-in stage for the run's instead. Every reviewer reads the newest account ahead of the review packet, in every round,
+and a stage that only reviews reads those of the pieces that landed; a speculation lane is reviewed on
+its own, and the winning lane's is the piece's. An approve of an unchanged tree is reused only when the
+account says what the approved one said. `run::accounts` is the one read of them, and `rigger status`
+prints what each piece changed, marking one that has not landed; a run started before accounts were
+recorded reads "not recorded" for good, since its `RunStarted` does not say it records them.
+
+**A run leaves a closing account, and the record says who checked it.** The check-in stage, whose
+prompt gives it what the run set out to do and every piece with its account, records it: a
+`DecisionMade` whose `account` is `of: "run"`, names the run and says what was `planned`, `delivered`
+and `changed`, what was dropped included. Only that run's check-in may record it, it owes one even
+where it had nothing to change, and a hand-back without one is refused as a piece's is. The stage's own
+review reads it with the change and the run it is of, and its adjudicator's verdict on that hand-back
+is who checked or refused it: no second record says so. `run::accounts::closing` is the one read of it,
+and `rigger status` prints it with who checked it, who refused it, or that nobody did. Where the
+workflow declares no check-in, the reviewed account of a run's one piece serves; any other run that
+ended without one reads "no closing account was written", and one from before accounts "not recorded".
+
+**A landing is on record.** Each poll of `rigger watch` looks for every done run not yet found, whichever
+clone's, on the base that run recorded (`Landings::record_found`), and the first time the whole of its
+work is there records it: a `DecisionMade` whose `landed` names the run, the base and the base's commit
+then, stamped as that run's and as rigger's own, whose recorded time is when it was found. A run's work is
+what its pieces landed, never its item branch's tip, and it is there only where git's history or git's own
+merge shows all of it (`landed_since`). Of two clones that find it at once one records it
+(`run_store::record_landing`), and work once found stays found. Where git cannot show it, as after a fix
+made on the pull request alone, an orchestrator records the same `landed` by hand; a run's agents may not
+(`run::landing::refuse_emit`). `run::landing::of` is the one read of it, for the terminal and the console
+alike, and `rigger status`, which only reads, tells it: found, with when and by whom where by hand; "not
+found on the main line" or "cannot tell yet", each with when this clone's base was last brought up to date;
+or that there was nothing to land. A base that names an item is never looked on, and a run from before
+accounts were recorded reads "not recorded" for good.
+
 ```mermaid
 flowchart LR
   S["spec"] --> RDY{"loop-ready?<br/>(enumerable<br/>Done-when criteria)"}
@@ -947,6 +986,24 @@ every clone, until a decision supersedes it, and an answer (`--answers`) is a me
 `supersedes` names the ask (`messages::Act`); it also goes to the clone that asked, whatever its
 labels, and one whose id is no ask's is refused before anything is recorded.
 
+The owner's word is a message too (`--owner`), one that passes on a line he typed in a session of its
+sender's clone (`messages::Act::Passes`). Its words come from the host and never from the caller: the
+interface `messages::TypedLines` answers the lines a person typed in the session, each with its host's id
+for it, its words and when it was typed, and `messages::chosen` picks the newest, or the one a time of day
+names. Its one implementation, `rigger_driver::claude_typed`, reads the log Claude Code keeps of the
+session, in which a line a person typed has an `origin` of the kind `human`. A command finds its session by
+the id the host put in its environment. The server of `rigger mcp` outlives a session its host leaves, by
+`/clear` say, with the old id still in its environment, so it reads which session its host is in now from
+the file that host keeps of itself, at each call. The record keeps the line's id and when it was typed, its
+summary opens with the mark of the owner's word (`MESSAGE_OWNERS`), and it goes to every clone that has
+recorded. `message_store::say` sends none for a line a message on the record passes on already, asked as it
+lands, as it asks for a pair of pieces that meet. `messages::words`, what a session is told however it
+is handed its messages, gives the owner's words first, whole, under a lead-in of their own
+(`OWNERS_WORDS`) that says they are his and carry his authority, and the rest under `MESSAGES`, which
+says none of them is his word, so a peer that spells the mark in a message of its own is not taken for
+him. `messages::line`, which the watch prints, keeps the mark and cuts his words as it cuts any; it puts a
+sender's name and its clone's path on the one line too, so neither can lay out a part that reads as his.
+
 rigger itself sends one kind of message, a record marked its own: that a started piece of one live run
 and one of another clone's name the same files, landed or not. `run::live::meetings` is the fold that
 finds each such pair, over the files the criteria of the pieces name and never the wider set
@@ -1175,6 +1232,7 @@ structurally.
 | A conceptual criterion covered only by a mechanical gate | `coverage` proxy-gap guard => NOT covered; demands a real (LLM-judge) verifier |
 | Two concurrent units edit the same file | Where the workflow declares `partition: by-blast-radius` for both, wave admission starts one only while its blast radius shares no file with the other in flight; either way they never share a worktree |
 | Agent crashes / hits usage limit mid-spawn | headless host: a session that ends without a result is never a `remediate` charge. The host records no `SpawnResult` for it; on `rigger run` the held-run decorator (`HeldDriver`) records the error as the spawn's result, so a restarted run answers that spawn from the log instead of launching it again. A HOLD- or WAIT-class category holds the run: the launch ends `interrupted` and resumes uncharged once the hold ends. Any other failed launch reruns the stage uncharged as infra, up to the failure taxonomy's infra limit, where the step halts, with two exceptions: an unmarked error of a launched conflict-resolver spawn spends a conflict round, bounded by `CONFLICT_RESOLVE_BOUND`, and a crashed speculation candidate is never rerun: it loses its lane, and the remaining candidates race on |
+| A piece's writer hands back no account of it, or a check-in none of its run | The hand-back is refused naming what is missing and the writer's session goes on, told to record it, charged nothing, up to the failure taxonomy's infra limit, where the step halts; a speculation candidate loses its lane. A session launched before its prompt asked for an account is not refused |
 | A reviewer spawn is killed externally (no verdict) | Reviewer re-park (section 4.4): discard the dead spawn, re-park a fresh attempt, bounded - never a bogus remediation charge on the reviewed unit |
 | A leftover / stale worktree dir blocks a fresh one | Self-healing worktree (section 4.4): reconcile from the deterministic branch, never wedge the next window |
 | Stale base (a peer landed while I ran) | Integrate does `pull --rebase` + re-runs gates; the graph's `TOUCHES` edges flag the overlap pre-merge |

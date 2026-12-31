@@ -223,7 +223,8 @@ impl RunCtx<'_> {
     /// Record a confirmed speculation WINNER's DEFERRED lifecycle statuses (spec 13, unit 3):
     /// `green` + `verified` + (when an adjudicator actually rendered the verdict) `reviewed`,
     /// each keyed by the winning candidate's attempt and tagged with the speculation `group`.
-    /// `candidates` are those from the winner on. The `green`, recorded first, names the lanes still
+    /// `candidates` are those from the winner on. The `green`, recorded first, names the winner
+    /// ([`META_SPEC_WINNER`]), whose account is the piece's from then on (spec 218), and the lanes still
     /// in the running ([`GROUP_RUNNING`]), those of `candidates` and those `lost` says built nothing
     /// to judge: an answer brings a unit whose stage never merges back by them (spec 202). These are
     /// DEFERRED from phase A/B - a candidate that never wins emits NONE of them - so a speculating
@@ -264,6 +265,10 @@ impl RunCtx<'_> {
                 (META_MODEL_ALIAS, &winner_alias),
                 (META_MODEL_RESOLVED, &winner_resolved),
                 (META_SPEC_GROUP, group),
+                (
+                    META_SPEC_WINNER,
+                    &spawn_id(&st.name, ROLE_IMPLEMENTER, attempt),
+                ),
             ],
         )?;
         // Ensure-on-park, defense in depth (spec 64 criterion 3, round 5,
