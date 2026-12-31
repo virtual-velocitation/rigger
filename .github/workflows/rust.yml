@@ -254,7 +254,8 @@ jobs:
       # A red leg never cancels the other, so each OS reports its own errors in the one run.
       fail-fast: false
       matrix:
-        os: [windows-latest, macos-latest]
+        # macos-latest is off while its runners queue for hours; add it back when they answer.
+        os: [windows-latest]
     runs-on: ${{ matrix.os }}
     env:
       # The test steps compile the dev profile; line tables keep the file:line of their panics.
