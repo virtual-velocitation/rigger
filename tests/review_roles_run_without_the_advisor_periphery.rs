@@ -8,15 +8,13 @@
 //! inherits the host's setting and the launch carries nothing about it.
 //!
 //! Every launch below goes through the real parser (`parse_agent`) into the real argv builder of
-//! each host, so the key is proven READ, not merely tolerated. The last two tests pin which
-//! personas carry the key: exactly the roles the workflow's review panels and stages name as
-//! judges, in this repository and in the personas `rigger init` seeds, so a review persona added
-//! later cannot silently inherit the advisor.
+//! each host, so the key is proven READ, not merely tolerated. The last test holds which
+//! personas `rigger init` seeds carry the key: exactly the roles the workflow it writes names as
+//! judges, so a review persona added later cannot silently inherit the advisor.
 
 use crate::common;
 use common::cli::{loaded_config, run_rigger_ok, temp_project};
 use common::fixtures::implementer_opts;
-use common::repo::repo_root;
 
 use std::collections::BTreeSet;
 
@@ -196,30 +194,6 @@ fn agents_without_the_advisor(cfg: &Config) -> BTreeSet<String> {
 
 fn ids(ids: &[&str]) -> BTreeSet<String> {
     ids.iter().map(|id| (*id).to_string()).collect()
-}
-
-/// This repository's personas carry `advisor: false` exactly on the roles its workflow names as
-/// judges, and those are the four review personas and the questioner, the plan critique's adversary.
-#[test]
-fn this_repositorys_judging_personas_run_without_the_advisor_and_no_other_persona_does() {
-    let cfg = loaded_config(&repo_root());
-    let judging = judging_roles(&cfg);
-    assert_eq!(
-        judging,
-        ids(&[
-            "adjudicator",
-            "adversary",
-            "architecture-reviewer",
-            "questioner",
-            "sdet"
-        ]),
-        "the workflow's judging roles"
-    );
-    assert_eq!(
-        agents_without_the_advisor(&cfg),
-        judging,
-        "a persona runs without the advisor exactly when the workflow names it a judge"
-    );
 }
 
 /// The personas `rigger init` seeds follow the same rule: the review roles of the workflow it

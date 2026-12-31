@@ -982,7 +982,8 @@ pub struct Defaults {
     #[serde(default)]
     pub failure_rules: Vec<FailureRuleDef>,
     /// Whether rigger installs the PreToolUse grep-guard, which denies a `grep` that is not
-    /// marked literal: `true` merges it into every spawn's settings and `rigger setup` installs
+    /// marked literal, and a shell command whose `cat` names no file and is given no input:
+    /// `true` merges it into every spawn's settings and `rigger setup` installs
     /// it in the operator's checkout; absent or `false` (the default) leaves it out of every
     /// spawn and has `rigger setup` remove rigger's own entry.
     #[serde(default)]

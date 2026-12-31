@@ -1,8 +1,7 @@
 //! Periphery (integration) tests for spec 86 criterion 2 (PROOF LANDS ON THE CARD), independent of
-//! both the implementer's own fixtures and the client-seam test in
-//! `proof_row_renders_on_the_card.rs`.
+//! the implementer's own fixtures.
 //!
-//! Two boundaries neither of those reaches:
+//! Two boundaries those do not reach:
 //!
 //!  - The Done-when end to end through the crate's PUBLIC API: the code store's view of a real
 //!    tree, read by the real extractor and composed beside the record half

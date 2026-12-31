@@ -155,8 +155,7 @@ pub fn panel_with_lenses(lenses: &[&str]) -> ReviewPanel {
     panel_of(lenses, "adv", "adj")
 }
 
-/// The panel this repository's `.rigger/workflow.yml` declares for its implement stage, held
-/// equal to that file by `tests/review_steps_periphery.rs`.
+/// The scaffolded three-tier panel: two lenses, the adversary and the adjudicator.
 pub fn repo_review_panel() -> ReviewPanel {
     panel_of(
         &["architecture-reviewer", "sdet"],
@@ -165,7 +164,7 @@ pub fn repo_review_panel() -> ReviewPanel {
     )
 }
 
-/// The steps the repository's workflow and every rendering of it declare, spelled literally so
+/// The steps of [`repo_review_panel`], which `rigger init` scaffolds, spelled literally so
 /// no parse or accessor under test stands behind the expected value.
 pub fn repo_review_steps() -> [ReviewStep; 3] {
     [

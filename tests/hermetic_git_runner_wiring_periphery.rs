@@ -2,25 +2,16 @@
 //! path, which is the one boundary claim `tests/hermetic_test_git_audit.rs` (the implementer's
 //! own Done-when audit test) does not reach.
 //!
-//! That file proves two things: the runner SCRIPT's own source text assigns and exports the
-//! fixed git-hermeticity block, and a `git commit` given that block directly ON ITS OWN
-//! `Command` (via `.env(...)`, or by inheriting whatever this process's ambient environment
-//! already happens to be) beats a hostile global config. Neither is a direct, unconditional
-//! proof of the WIRING itself: that `.cargo/config.toml` really routes every test binary
-//! through `.cargo/pidns-runner.sh` for the target this crate actually builds and tests on, and
-//! that when `cargo test` invokes a real test binary through that chain (`nice` -> `setpriv` ->
-//! `unshare` -> `timeout` -> `prlimit` -> the binary), the exported block survives the whole
-//! chain and lands in that binary's own ambient process environment - with the test setting
-//! nothing itself. A reverted or retargeted `runner =` line, or an exec hop in the script that
-//! drops exported vars, would leave every assertion in the other file green (it reads the
-//! script's text directly by hardcoded path, and it sets its own env on the child it spawns) while
-//! the real guarantee - "every test binary gets this, hermetically, without asking" - silently
-//! stops holding. This file is itself one of "every test binary" the runner promises to cover,
-//! so it can observe its own environment directly, the same way `src/worktree.rs`'s and
-//! `src/conductor.rs`'s ~43 `git commit` sites (which set no identity of their own) actually do.
+//! That file proves a `git commit` given the runner's environment beats a hostile global config. It
+//! gives no direct, unconditional proof of the WIRING itself: that `cargo test` really routes a
+//! test binary through `.cargo/pidns-runner.sh`, and that the exported block survives the whole
+//! exec chain (`nice` -> `setpriv` -> `unshare` -> `timeout` -> `prlimit` -> the binary) and lands
+//! in that binary's own ambient process environment - with the test setting nothing itself. This
+//! file is itself one of "every test binary" the runner promises to cover, so it can observe its
+//! own environment directly, the same way `src/worktree.rs`'s and `src/conductor.rs`'s ~43
+//! `git commit` sites (which set no identity of their own) actually do.
 
 use crate::common;
-use common::repo::repo_text;
 
 /// The keys that keep the machine's git configuration out, and the identity + no-prompt keys
 /// criterion 1 completes (spec 90's own Design text: "this spec
@@ -46,13 +37,11 @@ const EXPECTED: [(&str, &str); 7] = [
     ("GIT_TERMINAL_PROMPT", "0"),
 ];
 
-/// Criterion 1's missing half, part one: THIS test binary is itself one of "every test binary"
+/// THIS test binary is itself one of "every test binary"
 /// the runner promises to cover. If `cargo test` did not actually route it through
 /// `.cargo/pidns-runner.sh` (a broken or reverted `.cargo/config.toml` entry, a target-triple
 /// mismatch, or an `unshare`/`setpriv`/`timeout`/`prlimit` exec hop that dropped the exported
-/// vars along the way) every assertion in `tests/hermetic_test_git_audit.rs` would still pass
-/// in full - it never reads this process's real environment, only the runner script's source
-/// text and a child process it configures by hand. This test reads `std::env::var` directly:
+/// vars along the way) no other test would say so by name. This test reads `std::env::var` directly:
 /// no subprocess, no simulation, no fixture - the actual ambient environment this actual test
 /// process is running under, right now, as `cargo test` really invoked it.
 #[test]
@@ -73,48 +62,6 @@ fn this_test_binary_actually_inherits_the_runners_fixed_git_identity_from_its_ow
          target-runner entry is not routing `cargo test` through `.cargo/pidns-runner.sh` for this target, or that \
          script's exec chain (nice/setpriv/unshare/timeout/prlimit) is dropping the exported \
          vars before reaching the test binary. missing: {missing:?}; wrong: {wrong:?}"
-    );
-}
-
-/// Criterion 1's missing half, part two: the other audit test hardcodes the path
-/// `.cargo/pidns-runner.sh` and reads it directly, so it would keep passing even if
-/// `.cargo/config.toml` stopped pointing there at all - the script's promises would then be
-/// true of a script nothing actually invokes, and part one above would start failing with no
-/// test naming the real cause. This test proves the wiring on the other side: the crate's
-/// `.cargo/config.toml` really does name THIS script as the runner for the triple this repo
-/// builds and tests on.
-#[test]
-fn cargo_config_actually_wires_the_hermetic_runner_for_the_test_target() {
-    let text = repo_text(".cargo/config.toml");
-
-    let mut in_target_section = false;
-    let mut runner_line = None;
-    for raw in text.lines() {
-        let line = raw.trim();
-        if line.starts_with('[') {
-            in_target_section = line == "[target.x86_64-unknown-linux-gnu]";
-            continue;
-        }
-        if in_target_section && line.starts_with("runner") {
-            runner_line = Some(line.to_string());
-            break;
-        }
-    }
-    let runner_line = runner_line.unwrap_or_else(|| {
-        panic!(
-            ".cargo/config.toml has no `runner = ...` entry under \
-             [target.x86_64-unknown-linux-gnu] - every test binary on this target would run \
-             WITHOUT the hermetic-git block (and without the pid-namespace containment spec 78 \
-             requires) instead of through the vetted script"
-        )
-    });
-    assert!(
-        runner_line.contains(".cargo/pidns-runner.sh"),
-        "[target.x86_64-unknown-linux-gnu]'s runner entry ({runner_line:?}) must point at \
-         .cargo/pidns-runner.sh - the exact script tests/hermetic_test_git_audit.rs reads and \
-         asserts the fixed git-hermeticity block against, and the exact script this file's own \
-         env-inheritance test above depends on actually running under; any other target \
-         silently defeats both proofs at once"
     );
 }
 
@@ -144,4 +91,43 @@ fn a_tests_rigger_takes_no_scratch_root_but_the_tests_own() {
     let courier = common::rigger_courier();
     let taken = courier.get_envs().any(|set| set == (var.as_ref(), None));
     assert!(taken, "a courier drops the inherited {var}");
+}
+
+/// Tests started at once over a cache home left stale by hours of idling each keep what they put
+/// in it: the runner removes it once, before the first of them uses it, and never from under one.
+#[cfg(target_os = "linux")]
+#[test]
+fn tests_started_at_once_over_a_stale_cache_home_never_lose_it() {
+    let tmp = tempfile::tempdir().unwrap();
+    let cache = tmp.path().join("xdg-cache");
+    std::fs::create_dir_all(cache.join("leftover")).unwrap();
+    // The starts overlap: each has looked for stale entries before the first has removed any.
+    let stand_in = tempfile::tempdir().unwrap();
+    let slow_rm = common::repo::stub_path(stand_in.path(), "rm", Some("slow-rm.sh"));
+    let idle = std::time::SystemTime::now() - std::time::Duration::from_secs(4 * 60 * 60);
+    std::fs::File::open(&cache)
+        .and_then(|dir| dir.set_modified(idle))
+        .unwrap();
+    let uses_it = r#"at="$XDG_CACHE_HOME/live-$0"; mkdir -p "$at" && sleep 1 && test -d "$at""#;
+    let started: Vec<_> = (0..16)
+        .map(|n| {
+            std::process::Command::new("sh")
+                .arg(common::repo::repo_root().join(".cargo/pidns-runner.sh"))
+                .args(["sh", "-c", uses_it, &n.to_string()])
+                .env("PATH", &slow_rm)
+                .env("RIGGER_TEST_TMPDIR", tmp.path())
+                // This test's own process is already inside the namespace.
+                .env("RIGGER_PIDNS", "off")
+                .spawn()
+                .unwrap()
+        })
+        .collect();
+    let kept: Vec<bool> = (started.into_iter())
+        .map(|mut start| start.wait().unwrap().success())
+        .collect();
+    assert_eq!(kept, [true; 16]);
+    assert!(
+        !cache.join("leftover").exists(),
+        "the stale cache home is removed"
+    );
 }

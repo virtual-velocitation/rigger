@@ -43,22 +43,18 @@ use rigger::gate::ExecRunner;
 use rigger::grounder::{Grounder, Ref};
 use rigger::progress::GREP_FALLBACK_PREFIX;
 use rigger::spawn::ROLE_SDET_AUTHOR;
-use rigger::wave::normalize_ws;
 use rigger_conductor::prompt_surface::REVIEWER_DISCIPLINE;
 use serde_json::{json, Value};
 
 use common::fixtures::apply_next_json;
-use common::fixtures::assert_carries_each;
+use common::fixtures::assert_carries_each_built_in;
 use common::fixtures::assert_task_prompt_carries_only_the_reviewer_contract;
 use common::fixtures::declare_test_author;
 use common::fixtures::language_marker_hits;
 use common::fixtures::run_isolated as run;
 use common::fixtures::test_spawn_host;
+use common::fixtures::LOOKUP_POINTER;
 use common::fixtures::{define_member, file_half, NESTED_METHOD, RANGE_ARTIFACT};
-use common::fixtures::{
-    CHECK_THE_PEERS, GROUNDING_METHOD, LOOKUP_METHOD, LOOKUP_POINTER, RECORD_EACH_DECISION,
-    RECORD_EACH_FINDING, SUPERSEDE_A_PEER, WHEN_YOU_REVIEW, WHOLE_SPEC,
-};
 
 /// The opening words of the code-neighborhood section's header.
 const CODE_NEIGHBORHOOD: &str = "Code neighborhood of these files";
@@ -934,32 +930,12 @@ fn the_review_prompt_carries_the_three_verb_lookup_pointer() {
     }
 }
 
-/// Spec 121's THE LOOKUP POINTER NAMES ONLY THE TOOLS and THE TASK PROMPTS CARRY NO CADENCE OR
-/// METHOD, at the review boundary end to end, with spec 120's THE REVIEWER PROMPT CARRIES ONLY THE
-/// CONTRACT: each method the prompt texts leave to a built-in reaches every spawn through the
-/// built-in its system prompt composes. The rows are spec 200's `working-discipline` section
-/// `## The whole spec`; the review method the reviewer discipline left to
-/// `working-discipline`'s `## When you review` section; the lookup method the grounding pointer
-/// left to its Fan out section; the grounding method the grounding sections' headers and
-/// `review_protocol` left to its One-pass section; and, each left to `communication`, the record
-/// cadence `EMIT_PROTOCOL` and `review_protocol` left, the peers check a peers refresh left, and
-/// the supersede rule the decisions header and the peers refresh left. Given a live fan-out `run`
+/// The built-in instruction layer, at the review boundary end to end: given a live fan-out `run`
 /// whose empty operator layer neither replaces nor switches off a built-in, when the lens, the
-/// adversary and the adjudicator each spawn through the `AgentDriver` interface, then each one's system
-/// prompt carries each row's sentences exactly once and its task prompt carries none of those
-/// sentences.
-///
-/// Non-vacuous: restoring the Fan out section's former `lookup` bullet ending, the one rule in
-/// another wording, reddens the lookup row on every tier; dropping the whole-spec section reddens
-/// the whole-spec row on every tier; dropping the One-pass section's grounding
-/// paragraph reddens the grounding row on every tier; spelling a row's sentence a second time in
-/// any built-in reddens that row on every tier, and spelling it once in a task-prompt text reddens
-/// that row on each tier the text reaches. A task-prompt text restoring a cut clause in its own
-/// wording, never a row's sentence, stays green here: the conductor's
-/// `every_task_prompt_text_keeps_its_shape_and_leaves_its_cadence_and_method_to_a_built_in`, which
-/// compares each text whole, is the guard against that.
+/// adversary and the adjudicator each spawn through the `AgentDriver` interface, then each one's
+/// system prompt carries each built-in's body exactly once and its task prompt carries none.
 #[test]
-fn every_review_spawn_receives_each_method_left_to_a_built_in_once_through_its_system_prompt() {
+fn every_review_spawn_receives_each_built_in_once_through_its_system_prompt() {
     let graph = Projector::open(":memory:", "test").unwrap();
     let finding = json!({
         "id": "f_method",
@@ -975,32 +951,9 @@ fn every_review_spawn_receives_each_method_left_to_a_built_in_once_through_its_s
         (vec!["lens", "adversary", "adj"], 3),
         "the three review tiers spawn once each, in order, each with a system prompt"
     );
-    let moved: [(&str, &[&str]); 6] = [
-        ("whole spec", &WHOLE_SPEC),
-        ("review method", &WHEN_YOU_REVIEW),
-        ("lookup method", &LOOKUP_METHOD),
-        ("grounding method", &[GROUNDING_METHOD]),
-        (
-            "record and peers cadence",
-            &[RECORD_EACH_DECISION, RECORD_EACH_FINDING, CHECK_THE_PEERS],
-        ),
-        ("supersede rule", &SUPERSEDE_A_PEER),
-    ];
     for ((role, prompt), system) in prompts.iter().zip(&system_prompts) {
-        for (method, sentences) in moved {
-            assert_carries_each(
-                &format!("the {role:?} review system prompt, for the {method},"),
-                &normalize_ws(system),
-                sentences,
-                1,
-            );
-            assert_carries_each(
-                &format!("the {role:?} review task prompt, for the {method},"),
-                &normalize_ws(prompt),
-                sentences,
-                0,
-            );
-        }
+        assert_carries_each_built_in(&format!("the {role:?} review system prompt"), system, 1);
+        assert_carries_each_built_in(&format!("the {role:?} review task prompt"), prompt, 0);
     }
 }
 
@@ -1008,11 +961,10 @@ fn every_review_spawn_receives_each_method_left_to_a_built_in_once_through_its_s
 /// prompt the lens, the adversary AND the adjudicator each receive through the `AgentDriver` interface
 /// during a live fan-out `run` names the one gate the core once knew or its tool. Spec 120's THE
 /// REVIEWER PROMPT CARRIES ONLY THE CONTRACT at the same boundary: each tier's task prompt carries
-/// the reviewer discipline whole and once, and none of the review method `## When you review`
-/// holds, so a review call site that dropped the discipline, or a core string that restated the
-/// method, reddens here; the method reaches every tier through its system prompt instead, which
-/// `every_review_spawn_receives_each_method_left_to_a_built_in_once_through_its_system_prompt`
-/// pins as its review-method row. Spec 120's THE BUILT-IN LAYER NAMES NO LANGUAGE: the discipline
+/// the reviewer discipline whole and once, and no built-in instruction's body, so a review call site
+/// that dropped the discipline reddens here; the built-ins reach every tier through its system
+/// prompt instead, which
+/// `every_review_spawn_receives_each_built_in_once_through_its_system_prompt` holds. Spec 120's THE BUILT-IN LAYER NAMES NO LANGUAGE: the discipline
 /// as received spells no marker of the MARKERS rule.
 #[test]
 fn every_review_spawn_carries_the_reviewer_contract_without_naming_the_gate_or_its_tool() {

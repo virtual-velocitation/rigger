@@ -40,7 +40,8 @@ easy-but-wrong implementation is rejected by the text, not by attempt 4's advers
 **5. Write criteria to the criterion contract.** Each checkbox is:
 - ONE observable behavior, self-contained in one-to-two sentences, copyable verbatim as a
   unit's whole contract (the planner copies it; the conductor baseline-matches the copy);
-- named verification ("a test proves X ... pinned at the Y seam"), not just a state;
+- named verification ("a test proves X ... pinned at the Y seam"), not just a state. A criterion
+  that changes only config or wording names no test: it is made and read by the reviewer;
 - ownership INSIDE the checkbox ("This criterion OWNS the selection surface") with exclusions
   on every neighbor that could claim the concern ("the advisory is criterion 3's, NOT this
   one's");

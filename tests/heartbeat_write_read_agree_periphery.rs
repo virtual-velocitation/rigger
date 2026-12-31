@@ -37,7 +37,7 @@
 //! names.
 //!
 //! Spec 105's LIVENESS reads through the same seam: `rigger status --json`'s `liveness_age_s` leaves
-//! the run's hold intervals out of a marker's age, while `rigger dash --export` reads the same
+//! the run's hold intervals out of a marker's age, while `rigger dash` reads the same
 //! marker on wall clock.
 
 use crate::common;
@@ -463,36 +463,31 @@ fn status_reads_a_marker_silent_across_a_released_17_h_hold_as_minutes() {
 /// Spec 105's LIVENESS keeps every marker-age reader but `rigger status` and the console's Agents
 /// view on wall clock: the marker
 /// `rigger status --json` reads as the 10 min outside a 17 h hold reads its whole age through
-/// `rigger dash --export`, with that hold in the log it reads.
+/// `rigger dash`, with that hold in the log it reads.
 #[test]
 fn the_dash_reads_a_marker_silent_across_a_released_hold_on_wall_clock() {
     let project = main_repo_with_commit();
     let root = project.path();
     seed_a_marker_silent_across_a_released_17_h_hold(root);
 
-    let age = exported_liveness_age(root);
+    let age = dash_liveness_age(root);
     // Only this test's own wall-clock overhead sits above the marker's age.
     let wall_clock = MARKER_AGE as u64..MARKER_AGE as u64 + 120;
     assert!(
         age.is_some_and(|age| wall_clock.contains(&age)),
-        "rigger dash --export reads the marker's whole age: {age:?}"
+        "rigger dash reads the marker's whole age: {age:?}"
     );
 }
 
-/// The `liveness_age_s` of [`SPAWN_ID`], the one in-flight spawn, in `root`'s `rigger dash --export`
-/// snapshot.
-fn exported_liveness_age(root: &Path) -> Option<u64> {
-    let export_path = root.join("dash-snapshot.html");
-    let out = run_rigger(root, &["dash", "--export", export_path.to_str().unwrap()]);
-    assert!(
-        out.status.success(),
-        "rigger dash --export must succeed; stderr: {}",
-        String::from_utf8_lossy(&out.stderr)
-    );
-    let html = std::fs::read_to_string(&export_path).unwrap();
-    let (_, age) = html.split_once("\"liveness_age_s\":")?;
-    let digits = age.find(|c: char| !c.is_ascii_digit())?;
-    age[..digits].parse().ok()
+/// The `liveness_age_s` of [`SPAWN_ID`], the one agent at work, in the state `rigger dash` serves in
+/// `root`; `None` where the state gives it none.
+fn dash_liveness_age(root: &Path) -> Option<u64> {
+    let state = common::cli::served_state(root);
+    let [agent] = &state["activity"].as_array().unwrap()[..] else {
+        panic!("one agent is at work: {state}");
+    };
+    assert_eq!(agent["id"], SPAWN_ID);
+    agent["liveness_age_s"].as_u64()
 }
 
 /// The SAME round-2 seam as `status_resolves_a_configured_workdir_from_the_owning_root_with_
@@ -558,46 +553,27 @@ fn watch_once_suppresses_a_false_dead_driver_when_the_configured_workdir_resolve
 /// implementation of the identical resolution concern for the SAME per-spawn liveness-age
 /// rendering `cmd_status` already gets right (`dash_read_liveness` is fed the identical
 /// `scratch_root`/`AgentActivity.liveness_age_s` shape `progress::consolidate` produces for
-/// `cmd_status --json`). `rigger dash --export` (a one-shot snapshot render, no server bind
-/// needed) is the lightest real-binary surface that exercises it: a configured, non-default
+/// `cmd_status --json`). The state `rigger dash` serves exercises it: a configured, non-default
 /// `defaults.workdir` at an agents-less owning root must still surface the spawn's fresh
-/// heartbeat in the exported snapshot, never a silently ABSENT `liveness_age_s` (the field is
+/// heartbeat in that state, never a silently ABSENT `liveness_age_s` (the field is
 /// `skip_serializing_if = "Option::is_none"`, so a mis-resolved workdir drops it from the JSON
 /// entirely rather than nulling it) because `config_store::load(".")` failed on the missing agents
 /// fleet.
 #[test]
-fn dash_export_resolves_a_configured_workdir_from_the_owning_root_with_no_agents_fleet_present() {
+fn the_dash_resolves_a_configured_workdir_from_the_owning_root_with_no_agents_fleet_present() {
     let project = main_repo_with_commit();
     let root = project.path();
     seed_in_flight_spawn(root);
 
     let (_relocated, _) = marker_under_a_configured_workdir(root, root);
 
-    let export_path = root.join("dash-snapshot.html");
-    let out = run_rigger(root, &["dash", "--export", export_path.to_str().unwrap()]);
+    // An age proves the marker under the CONFIGURED workdir was found - a mis-resolved
+    // workdir (silently falling back to the default, unconfigured root because
+    // `config_store::load(".")` failed on the missing agents fleet) would find none.
     assert!(
-        out.status.success(),
-        "rigger dash --export must succeed even when the owning root has no agents fleet at \
-         all; stderr: {}",
-        String::from_utf8_lossy(&out.stderr)
-    );
-
-    let html = std::fs::read_to_string(&export_path)
-        .expect("rigger dash --export must write the snapshot file");
-    let needle = format!("\"id\":\"{SPAWN_ID}\"");
-    assert!(
-        html.contains(&needle),
-        "the exported snapshot must carry the in-flight spawn {SPAWN_ID:?}; snapshot did not \
-         contain {needle:?}"
-    );
-    // A present `liveness_age_s` key proves the marker under the CONFIGURED workdir was found -
-    // a mis-resolved workdir (silently falling back to the default, unconfigured root because
-    // `config_store::load(\".\")` failed on the missing agents fleet) would omit the field entirely
-    // (it is `skip_serializing_if = "Option::is_none"`, never a printed `null`).
-    assert!(
-        html.contains("\"liveness_age_s\":"),
-        "the exported snapshot must carry a liveness_age_s for the in-flight spawn: the \
-         configured defaults.workdir must be read from the owning root without requiring a \
-         loadable agents fleet there; snapshot did not contain the field at all"
+        dash_liveness_age(root).is_some_and(|age| age < 120),
+        "the dash must give the liveness_age_s of the marker just touched: the configured \
+         defaults.workdir must be read from the owning root without requiring a loadable agents \
+         fleet there"
     );
 }

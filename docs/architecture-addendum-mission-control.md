@@ -5,8 +5,9 @@ doing right now, what happens next, what needs a human, why a unit was rejected,
 the codebase being changed - for every project the machine is running, at any moment of a run,
 not only its head. It is one browser page that rigger serves itself. Everything on it is folded
 from the log by the same Rust that drives the loop, compiled to WebAssembly and run in the
-page, so the console can never disagree with the conductor or with `rigger status`. It replaces
-the dashboard; the dashboard's knowledge-graph panel becomes the console's Knowledge tab.
+page, so the console can never disagree with the conductor or with `rigger status`. It is the page
+the dashboard serves: the older page is gone, and the Knowledge tab takes the place of its
+knowledge-graph panel.
 
 The visual contract is the Rigger Mission Control mock, artifact
 `54f8451e-ca21-45a5-bab7-575e57451b20` (approved 2026-09-06 as the goal). Every mark the mock
@@ -16,12 +17,14 @@ made to hold everything the mock shows.
 
 ## Problem
 
+This is what the design found. The dashboard page it speaks of is the older one, since removed.
+
 The loop records a great deal: every spawn, every progress line, every gate verdict, every
 finding, stance and ruling, every merge. Two things it does not record, and five surfaces it
 lacks, stand between that record and the four questions a person asks while a run is live.
 
 - **No surface answers the operator's questions.** `rigger status` prints the frontier and the
-  blocker lines; the dashboard (`crates/rigger-dash/src/dash.rs`, 11,240 lines, and `crates/rigger-dash/src/dash.html`, 2,398 lines)
+  blocker lines; the dashboard (`crates/rigger-dash/src/dash.rs`, 11,240 lines, and its page, 2,398 lines)
   renders a run tree, gate metrics and a graph panel. Both are snapshots of *state*. Neither
   says what an agent is doing at this second, what the next three steps of the run are, what
   needs a human and with which command, or why round 4 was rejected when round 3 fixed the
@@ -862,7 +865,7 @@ once and moves into the Knowledge tab unchanged; it therefore follows spec 93.
 | 95 | Theater, Agents and the dock: lanes and phase cells, agent cards with transcript-derived activity, the drive lane, the transcript view with prompt, turns, gate evidence, diff and result, Next and Needs-you and Run |
 | 96 | Courtroom and Plan: the review record's shape, the findings board with adversary threads and verdict cards, the code pane, governing decisions, the finding audit; the DAG with critical path, the instruments with provenance-named ETA, token burn, the gates table |
 | 97 | Briefing, Fleet and attention: the generated brief, the fleet board over the registry with per-instance folds, the cross-project inbox, notifications, the guarded action set |
-| 98 | The Knowledge tab absorbs the inspector: the three lenses in the console with the run-activity overlay and the Memory hand-off, and the old dashboard page retired - `rigger dash` serves the console |
+| 98 | The Knowledge tab absorbs the inspector: the three lenses in the console with the run-activity overlay and the Memory hand-off. The old dashboard page went with spec 307, and `rigger dash` serves the console |
 
 Operator prerequisites, named in spec 93: `rustup target add wasm32-unknown-unknown`; CI
 installs the same target at workflow level.

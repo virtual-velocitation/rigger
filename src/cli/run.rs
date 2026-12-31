@@ -2254,21 +2254,6 @@ pub(crate) fn load_criteria(
     Ok((criteria, text))
 }
 
-/// `rigger dash` - serve or export the embedded observability page (spec 11, unit 2).
-///
-/// A READ-ONLY window over the existing projections: the conductor stays the sole mutation
-/// authority, so the dash has no write or control surface (enforced in [`dash::route`],
-/// which answers only `GET`). `rigger dash` serves the live-polling single-file page on
-/// loopback (`127.0.0.1`, default [`dash::DEFAULT_PORT`], override with `--port`);
-/// `rigger dash --export <path>` writes the equivalent static, shareable snapshot.
-///
-/// Composition mirrors the sibling operator reads (`stats`, `graph`): it reads the root's
-/// `events.db` + `graph.db`, resolved as every reader resolves its store ([`store_to_read_in`]),
-/// and re-reads them on EACH request, so the page reflects the run
-/// as it advances. An ABSENT `events.db` reads as an empty run (guarded BEFORE
-/// [`Store::open`], which would otherwise create it), so an operator can launch the dash
-/// first and watch the run populate it. The context graph is best-effort: an absent
-/// or unreadable `graph.db` yields an empty graph rather than failing the whole page.
 /// Auto-start a read-only `rigger dash` for the run a driver is about to drive, so an active
 /// harness is never invisible (spec 19b, unit 1: always-on, no opt-in flag). The dash binds
 /// [`dash::DEFAULT_PORT`] or the next free loopback port itself (so two concurrent harnesses each

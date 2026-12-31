@@ -14,6 +14,7 @@
 
 mod build_env;
 mod caller_sources;
+mod canned_reply;
 mod config;
 mod csharp_definition_sources;
 mod dir_listing;
@@ -36,7 +37,6 @@ mod manifest;
 mod name_filter_sources;
 mod obligations;
 mod orphan_sweep;
-mod page;
 mod panic_message;
 mod production_boundary;
 mod project_skill;
@@ -53,6 +53,7 @@ mod spawn;
 mod text_scan;
 pub use build_env::*;
 pub use caller_sources::*;
+pub use canned_reply::*;
 pub use config::*;
 pub use csharp_definition_sources::*;
 pub use dir_listing::*;
@@ -75,7 +76,6 @@ pub use manifest::*;
 pub use name_filter_sources::*;
 pub use obligations::*;
 pub use orphan_sweep::*;
-pub use page::*;
 pub use panic_message::*;
 pub use production_boundary::*;
 pub use project_skill::*;
@@ -151,32 +151,6 @@ pub use sqlite::*;
 pub use store::*;
 #[cfg(any(feature = "store", not(feature = "core")))]
 pub use write_lock::*;
-
-/// The persona `text`, which `at` names, holds each sentence of `holds` once, under its critique
-/// section, and none of `leaves`. It lives here, beside the re-exports, because only the root
-/// tests call it and it reads `rigger::wave`, which the crates mounting the instruction fixtures
-/// one at a time need not name.
-pub fn assert_holds_its_critique_method(at: &str, text: &str, holds: &[&str], leaves: &[&str]) {
-    let whole = rigger::wave::normalize_ws(text);
-    let section = rigger::wave::normalize_ws(markdown_section(text, WHEN_YOU_CRITIQUE_HEADING));
-    for sentence in holds {
-        assert_eq!(
-            (
-                section.matches(sentence).count(),
-                whole.matches(sentence).count()
-            ),
-            (1, 1),
-            "{at} holds {sentence:?} once, under its critique section:\n{section}"
-        );
-    }
-    for sentence in leaves {
-        assert_eq!(
-            whole.matches(sentence).count(),
-            0,
-            "{at} leaves {sentence:?} to the other role"
-        );
-    }
-}
 
 /// The text of the README in `root`'s operator instruction directory. It lives here, beside the
 /// re-exports, because it reads through two areas' fixtures ([`read_text`] and

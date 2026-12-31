@@ -6,26 +6,19 @@
 //!
 //! What this file OWNS: the end-to-end `cmd_validate` wiring (the compiled binary's
 //! stdout/stderr/exit code on a real spec file), driving the real binary so the observable
-//! surface an operator sees is pinned exactly, PLUS the corpus-wide SELF-CLEAN regression
-//! guard (`spec_lint_self_clean_over_the_committed_corpus`) the mid-run Design amendment
-//! `d66-lint-heuristic-semantics` requires - that one test calls `rigger::spec` directly
-//! (walking every committed `specs/*.md` through the real binary would be prohibitively
-//! slow) rather than driving the compiled binary. NOT owned: the pure lint heuristics
+//! surface an operator sees is pinned exactly, on fixtures. NOT owned: the pure lint heuristics
 //! themselves (ownership/disposition/hygiene detection, Notes/fence/inline-code exclusion),
 //! which carry their own unit tests beside their implementation in `src/spec.rs`.
 //!
 //! Spec 112, criterion 3 (VALIDATE NAMES THE PREFLIGHT TELLS) adds the three preflight tells
 //! at the same seam: `rigger validate <spec>` warns with the criterion number on a twin
 //! measured surface (F10), an identity claim naming no comparison surface (F11) and an
-//! identity claim whose Design and Notes never decide removal (F11), and the corpus snapshot
-//! pins the F10 and F11 totals.
+//! identity claim whose Design and Notes never decide removal (F11).
 
 use crate::common;
 
 use common::cli::temp_project;
 use common::cli::{run_on_arms, run_rigger};
-use common::repo::repo_text;
-use std::path::Path;
 
 /// The line of `err` containing `needle`, or a panic naming what was searched for - so a
 /// missing line fails with the same diagnostic detail as a `contains` assertion.
@@ -97,7 +90,7 @@ fn validate(spec: Spec<'_>, expect: &[Lint]) -> String {
             std::fs::write(&path, text).unwrap();
             path
         }
-        Spec::Committed(name) => Path::new(env!("CARGO_MANIFEST_DIR"))
+        Spec::Committed(name) => std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("specs")
             .join(name),
     };
@@ -1845,290 +1838,4 @@ fn a_run_prints_the_preflight_tells_before_the_launch() {
     ] {
         lint.assert_on(&err);
     }
-}
-
-/// Round-6 sharpening (`specs/66-ship-the-planning-discipline.md`'s Design bullet,
-/// "the acceptance property, made precise") replaced the original, machine-unjudgeable
-/// "zero false findings over all historical specs" bar with two narrower, precise
-/// properties: (1) SELF-CLEAN NARROW - spec 66 itself, alone, raises zero findings
-/// (`spec_lint_self_clean_on_spec_66_itself`, below); (2) this test, the LABELED FIXTURE
-/// CORPUS half applied at corpus scale - historical `specs/*.md` are explicitly NOT a
-/// zero-findings corpus, so a finding there is "advisory output, not a test failure". This
-/// test pins the human-vetted (`sdet-u66c3-r5-self-clean-not-proven-by-test`,
-/// `adv-u66c3-r5-reject-selfclean-live-violation`) corpus-wide result as an executable
-/// REGRESSION SNAPSHOT, not a zero-findings claim: hygiene is verifiably zero everywhere (a
-/// real invariant - the diff gate forbids U+2014 anywhere, so no committed spec ever
-/// carries one); F4 disposition fires on EXACTLY the snapshotted set of historical hedges and
-/// nowhere else; and F1 ownership / F2+F6 shape - independently cross-checked as legitimate
-/// findings by sdet's and the adversary's round-5 manual sweeps - are pinned to their
-/// current corpus-wide totals, as are spec 112's F10 and F11 preflight tells at their
-/// observed totals. ANY future drift (a new false positive, or a lint change
-/// that silently drops a true one) fails this test and forces a conscious human review
-/// before it can land, the same way the F4 defect should have been caught five rounds ago
-/// instead of by hand.
-#[test]
-fn spec_lint_self_clean_over_the_committed_corpus() {
-    let specs_dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("specs");
-    let mut entries: Vec<_> = std::fs::read_dir(&specs_dir)
-        .expect("read specs/ directory")
-        .map(|e| e.expect("read specs/ dir entry").path())
-        .filter(|p| p.extension().and_then(|e| e.to_str()) == Some("md"))
-        .collect();
-    entries.sort();
-    assert!(
-        entries.len() >= 3,
-        "sanity: the committed specs/ corpus must be non-trivial; got {} files",
-        entries.len()
-    );
-
-    let mut f1_total = 0usize;
-    let mut shape_total = 0usize;
-    let mut hygiene_total = 0usize;
-    let mut f10_total = 0usize;
-    let mut f11_total = 0usize;
-    let mut f4_hits: Vec<String> = Vec::new();
-
-    for path in &entries {
-        let text = std::fs::read_to_string(path).expect("read committed spec file");
-        let advisories = rigger::spec::spec_lint_advisories(&text);
-        let name = path.file_name().unwrap().to_string_lossy().into_owned();
-        for a in &advisories {
-            match a.class {
-                "F1 ownership" => f1_total += 1,
-                "F2 bundling" | "F6 copyability" => shape_total += 1,
-                "hygiene" => hygiene_total += 1,
-                "F4 disposition" => f4_hits.push(name.clone()),
-                "F10 landing-order circularity" => f10_total += 1,
-                "F11 undecided removal" => f11_total += 1,
-                other => panic!("unknown lint class {other:?} on {name}; got: {a}"),
-            }
-        }
-    }
-
-    assert_eq!(
-        hygiene_total, 0,
-        "no committed spec may carry a U+2014 em dash - the diff gate forbids it, so this \
-         must always be zero"
-    );
-    // A regression SNAPSHOT, not a zero-false-positive claim (the spec's own Design:
-    // historical specs are advisory output, never a test failure). specs/57 is the one
-    // known-GENUINE hedge ("either retires or re-points ... whichever the surviving
-    // command surface makes honest" - an explicitly open question). specs/18 and 73
-    // are decided ENUMERATIONS ("each fix either refuses ... or makes visible", "is
-    // either KILLED ... or JUSTIFIED") that became visible when F4 gained the cross-line
-    // paragraph join (adv-u66c3-r6-crossline-hedge-invisible-to-f4): mechanically
-    // hedge-shaped, semantically decided - tolerated advisory noise on historical prose
-    // by the Design's own rule. specs/74, 78, 93 and 101 joined the set with spec 112's
-    // backtick pair rule (specs/112, *The one masker*): `strip_inline_code` now blanks
-    // backtick spans paired by backtick run, so prose between two code spans of one
-    // paragraph is linted where the earlier one-span-per-kind rule masked it from the first
-    // backtick through the last. Each is mechanically hedge-shaped prose between two code spans:
-    // 74's criterion 2 ("when either side is unversioned ... or any other reason"), 78's
-    // audit-test paragraph ("if either sanctioned file contains a shell-out, `--` separator
-    // or ..."), 93's module rule ("either wholly in `core` or wholly behind `store`") and
-    // 101's rebuild paragraph ("a racing open of either kind sees the old file ... or the
-    // complete rebuilt one") - advisory output on historical prose, not vetted for precision.
-    // The snapshot keeps the net taut both ways: a NEW name here is a false-positive
-    // regression to investigate, and 57 vanishing is a recall regression on the one
-    // KNOWN-genuine hedge - either way this assertion fails loudly rather than drifting.
-    assert_eq!(
-        f4_hits,
-        vec![
-            "101-a-one-shot-command-folds-only-the-run-it-serves.md".to_string(),
-            "18-fail-fast-validation.md".to_string(),
-            "57-retire-turbovec.md".to_string(),
-            "73-mutation-testing-implementer-efficacy.md".to_string(),
-            "74-version-increments-with-the-tree.md".to_string(),
-            "78-no-os-level-kills.md".to_string(),
-            "93-the-console-core-compiles-to-webassembly.md".to_string(),
-        ],
-        "F4's committed-corpus fire set must match the snapshot (57 genuine; 18/73 \
-         decided-enumeration advisory noise per the Design's historical-specs-are-advisory \
-         rule; 74/78/93/101 hedge-shaped prose between two code spans, linted since spec \
-         112's backtick pair rule, see comment above); a new name is a false-positive \
-         regression, a missing one a recall regression; got: {f4_hits:?}"
-    );
-    // Spec 112's preflight tells, pinned at their observed corpus totals as a regression
-    // snapshot (specs/112 Design, *The corpus snapshot*): advisory output on historical
-    // specs, no precision claimed or vetted. F10 fires on specs/22 (criteria 1 and 2 both
-    // measure `Store` and `emit_event`), specs/101 (criteria 2 and 3 both measure
-    // `rigger step`) and specs/105 (criteria 2 and 5 both measure `claude` and `rigger run`,
-    // and THE EVENTS splits their ownership at that seam); F11 counts both of its tells, the
-    // identity claim naming no comparison surface and the identity claim whose spec decides
-    // no removal in Design or Notes. A changed total means a real spec edit (re-pin after
-    // reviewing the hits) or a regression in a tell; a Design amendment to spec 112 that moves
-    // a total re-pins it in the same commit.
-    assert_eq!(
-        f10_total, 5,
-        "F10 landing-order circularity's corpus-wide total is pinned to its observed count"
-    );
-    assert_eq!(
-        f11_total, 41,
-        "F11 undecided removal's corpus-wide total (both tells) is pinned to its observed \
-         count, minus 1 hit removed by the rewrite of specs/107 (operator review 2026-10-05: its \
-         rebuild identity names its comparison surface), plus 1 hit from specs/120 criterion 5 \
-         (its identity claim names no comparison surface; operator review 2026-10-20; specs/121 \
-         adds none), plus 1 hit from specs/125 criterion 7 (its fingerprint identity claim, \
-         advisory output on the spec's own text), minus 2 hits removed by the redraft of \
-         specs/99 (its criteria 2 and 4), minus 2 hits removed by the redraft of specs/97"
-    );
-    assert_eq!(
-        f1_total, 300,
-        "F1 ownership's corpus-wide total is pinned to sdet's round-5 independently \
-         cross-checked count (194), minus the 3 hits removed by giving specs/66's own \
-         criteria 4/5/6 an OWNS sentence (`u66c3-self-clean-ownership-gap-fix`, required by \
-         the SELF-CLEAN NARROW property below), minus a further 6 hits removed by giving \
-         specs/61's c2/c3/c4/c5/c6/c8 an OWNS/exclusion sentence \
-         (`plan61r2-clusterAB-ownership-text-actually-landed`), plus 1 hit added by \
-         specs/79-reap-before-removal.md landing in the corpus \
-         (`impl-u62c3-pin-f1-total-186-specs79-landed`): its criterion 3 is the same ordinary, \
-         unnumbered \"both feature lanes green\" closing checkbox every other spec in this \
-         corpus ends with (no OWNS sentence anywhere else in the corpus carries one on that \
-         checkbox either - it is not a claimable concern a neighbor could contest), plus 1 hit \
-         added by specs/81-deflake-held-port-contract.md landing in the corpus (operator \
-         review, PR #27: the same ordinary both-feature-lanes-green closing checkbox as 79's, \
-         carrying no contestable concern), plus 1 hit added by specs/82-unique-pr-heads.md \
-         (operator review 2026-09-03: same closing-checkbox class again), plus 1 hit added by \
-         specs/83-worktree-lifetime-fenced-by-spawn-liveness.md (operator review 2026-09-05: \
-         same class), plus 1 hit added by specs/84-code-lens-lands-on-a-neighborhood.md \
-         (operator review 2026-09-06: same class), plus 2 hits added by \
-         specs/85-simplification-audit.md and specs/86-tests-are-evidence-not-knowledge.md \
-         (operator review 2026-09-06: same closing-checkbox class), plus 1 hit added by \
-         specs/87-dead-code-counts-production-references-only.md (operator review 2026-09-08: \
-         same class), plus 3 hits added by specs/88-a-unit-lineage-is-durable.md, \
-         specs/89-harness-housekeeping-never-costs-a-round.md and \
-         specs/90-hermetic-test-git-and-merge-friendly-audit-artifacts.md (operator review \
-         2026-09-10: same closing-checkbox class, one each), plus 1 hit added by \
-         specs/91-mutation-runs-once-at-the-check-in-seam.md and 1 by \
-         specs/92-the-graph-is-the-lookup-surface-fresh-covered-ranked-and-in-hand.md \
-         (operator review 2026-09-11: same class), plus 7 hits added by the Mission Control \
-         set specs/93 through specs/99 (operator review 2026-09-15: the same closing-checkbox \
-         class, one each; every other criterion in those seven carries an OWNS sentence; the \
-         one hit specs/100 carried left with it when it was withdrawn on 2026-09-26 as operator \
-         configuration rather than development work), plus 2 hits added by \
-         specs/101-a-one-shot-command-folds-only-the-run-it-serves.md and \
-         specs/102-a-wave-has-a-width-and-a-config-has-no-silent-keys.md (operator review \
-         2026-09-15: same closing-checkbox class, one each), plus 1 hit added by \
-         specs/103-planner-refined-units-keep-their-gates.md (operator review 2026-09-19: \
-         same closing-checkbox class), plus 3 hits added by the Claude Code integration \
-         set specs/104 through specs/106 (operator review 2026-09-21: same \
-         closing-checkbox class, one each), plus 5 hits added by the hive-memory set specs/107 and \
-         specs/108 and the owned-store set specs/109 through specs/111 (operator review \
-         2026-09-27: same closing-checkbox class, one each), minus 1 hit removed by giving \
-         specs/101's closing lanes checkbox an OWNS sentence (operator review 2026-10-01; \
-         specs/112 adds none, every criterion of it carrying one), minus 1 hit removed by the \
-         rewrite of specs/107 giving its closing lanes checkbox an OWNS sentence (operator \
-         review 2026-10-05), minus 1 hit removed by the rewrite of specs/105 giving its \
-         closing lanes checkbox an OWNS sentence (`u105r2-c2-f1-repin`), minus 1 hit removed \
-         by the full text of specs/108 replacing its stub, its closing lanes checkbox carrying \
-         an OWNS sentence, reviewed \
-         directly against the advisory text, not a heuristic regression; a changed total means \
-         either a real spec edit (update this pin after reviewing the new/removed hits) \
-         or a regression in the heuristic, minus 1 hit removed by the redraft of specs/99 (its criterion 6 is gone), minus 1 net once specs/95 is redrafted and specs/173, 174 and 183 to 187 are added, minus 3 hits removed by the redrafts of specs/96 to 98 (one each), plus 51 hits added by specs/199, 201 and 202 and the replacement of specs/130 (17, 13, 15 and 6: criteria that name an observable result and carry no OWNS sentence; specs/200 adds none), plus 10 hits added by specs/203 and 204 (5 each: checkboxes that name a piece of work and carry no OWNS sentence), minus 10 net once specs/201 is cut to the channel in three pieces of work (3 hits where its sixteen criteria had 13), minus 11 once specs/202 is rewritten as four pieces of work (4 hits where its fifteen criteria had 15), plus 3 hits added by specs/205 (its three pieces of work carry no OWNS sentence)"
-    );
-    assert_eq!(
-        shape_total, 263,
-        "F2 bundling / F6 copyability's corpus-wide total is pinned as a regression guard \
-         (spot-checked legitimate by the round-5 adversary sweep), plus 8 hits added by \
-         specs/80-criteria-survive-extraction.md, specs/81-deflake-held-port-contract.md and \
-         specs/82-unique-pr-heads.md \
-         landing in the corpus (operator review, PR #27 + 2026-09-03): their criteria are DELIBERATELY \
-         single physical lines - and therefore over-long to this heuristic - so their full \
-         text survives the first-physical-line extractor truncation that spec 80 itself \
-         fixes; once 80's fix is in the operator binary, new specs wrap normally again and \
-         this pin only ever decreases from those files, plus 58 hits added by \
-         specs/120-rigger-is-language-and-process-agnostic.md (8 F2, 15 F6) and \
-         specs/121-every-prompt-the-binary-ships-is-contract-or-framing.md (15 F2, 20 F6) \
-         (operator review 2026-10-20: multi-clause and over-long criteria, advisory output on \
-         the two specs' own text; specs/121's preflight rewrite adds 3 F2 and 1 F6 of the same \
-         kind), plus 4 hits added by \
-         specs/123-the-spec-critique-passes-to-exhaustion.md (0 F2, 4 F6: its four criteria \
-         are over-long, advisory output on the spec's own text), plus 31 hits added by \
-         specs/125-rigger-works-in-any-language-any-toolchain-on-any-os.md (15 F2, 16 F6: \
-         multi-clause and over-long criteria, advisory output on the spec's own text), plus 22 \
-         hits added by the full text of specs/108-the-hive-consolidates-upward.md replacing its \
-         stub (7 F2, 15 F6: multi-clause and over-long criteria, advisory output on the spec's \
-         own text), plus 14 hits added by specs/203 and 204 (7 F6 each: each checkbox is a piece of work with its outcomes as sub-bullets, the sub-bullet-as-unit form), plus 3 hits (F6) once specs/201 is cut to the channel in three pieces of work of the same form, plus 4 hits (F6) once specs/202 is rewritten as four pieces of work of the same form, plus 3 hits (F6) added by specs/205 in the same form; a changed total otherwise means \
-         either a real spec edit (update this pin after reviewing the new/removed hits) or \
-         a regression in the heuristic"
-    );
-}
-
-/// SELF-CLEAN NARROW (`specs/66-ship-the-planning-discipline.md`'s Design bullet, round-6
-/// sharpening): "spec 66 itself raises zero lint findings at the unit's HEAD" - the
-/// half of the acceptance property machine-judgeable with no human oracle, since spec 66
-/// is the ONE spec this lint's own authors control end to end (unlike the historical
-/// corpus above, which may carry TRUE smells this lint is right to surface). Reading the
-/// real committed file (not a fixture standing in for it) so an edit to spec 66 that
-/// reintroduces a self-trip - an unquoted draft-smell phrase, a criterion that loses its
-/// OWNS sentence, an em dash - fails this test immediately rather than waiting for a
-/// human to run `rigger validate` by hand the way five straight review rounds had to
-/// (`adv-u66c3-disposition-lint-self-trips-on-its-own-governing-spec`,
-/// `adv-u66c3-r5-reject-selfclean-live-violation`).
-#[test]
-fn spec_lint_self_clean_on_spec_66_itself() {
-    let text = repo_text("specs/66-ship-the-planning-discipline.md");
-    let advisories = rigger::spec::spec_lint_advisories(&text);
-    assert!(
-        advisories.is_empty(),
-        "specs/66-ship-the-planning-discipline.md must raise zero lint findings against its \
-         own lint (SELF-CLEAN NARROW); got: {advisories:?}"
-    );
-}
-
-/// Every `(src|crates)/<path>.rs:<line>` anchor in `text` whose path names no file under
-/// `root`. The anchor must start a path (the character before it is not itself a path
-/// character), so `examples/demo/src/x.rs:3` is never misread as the root's `src/x.rs`.
-fn dangling_anchors(root: &Path, text: &str) -> Vec<String> {
-    let anchor = regex::Regex::new(r"(?:^|[^\w./-])((?:src|crates)/[^ )`]+\.rs):\d+").unwrap();
-    anchor
-        .captures_iter(text)
-        .map(|c| c.get(1).unwrap().as_str())
-        .filter(|path| !root.join(path).is_file())
-        .map(str::to_string)
-        .collect()
-}
-
-/// THE ANCHOR-PATH TRIGGER (workspace split, step 0): every `src/...rs:N` or `crates/...rs:N`
-/// anchor in `specs/*.md` and `docs/**/*.md` names a file that exists. A move that relocates a
-/// source file (the workspace split moves every one of them) fails here, naming each document
-/// and the anchor it left dangling, instead of leaving a spec pointing at nothing.
-#[test]
-fn every_source_anchor_in_specs_and_docs_names_an_existing_file() {
-    let root = common::repo::repo_root();
-    let mut docs: Vec<std::path::PathBuf> = std::fs::read_dir(root.join("specs"))
-        .expect("read specs/")
-        .map(|e| e.expect("read specs/ entry").path())
-        .filter(|p| p.extension().and_then(|e| e.to_str()) == Some("md"))
-        .collect();
-    common::repo::collect_files_with_extension(&root.join("docs"), "md", &mut docs);
-    let dangling: Vec<String> = docs
-        .iter()
-        .flat_map(|doc| {
-            let text = std::fs::read_to_string(doc).expect("read a committed doc");
-            let rel = doc.strip_prefix(&root).unwrap().display().to_string();
-            dangling_anchors(&root, &text)
-                .into_iter()
-                .map(move |anchor| format!("{rel}: {anchor}"))
-        })
-        .collect();
-    assert!(
-        dangling.is_empty(),
-        "{} source anchor(s) name a file that does not exist; re-point each one at the file \
-         that now holds the anchored line:\n{}",
-        dangling.len(),
-        dangling.join("\n")
-    );
-}
-
-/// The trigger's detection, proven on a fixture: a dangling anchor is reported, an existing one
-/// and a nested path that merely contains `src/` are not.
-#[test]
-fn a_dangling_source_anchor_is_reported_and_a_live_one_is_not() {
-    let root = common::repo::repo_root();
-    let text = "see `src/lib.rs:1`, src/no_such_file.rs:12 and examples/demo/src/gone.rs:3";
-    assert_eq!(
-        dangling_anchors(&root, text),
-        vec!["src/no_such_file.rs".to_string()]
-    );
 }

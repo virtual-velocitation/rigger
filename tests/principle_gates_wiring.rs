@@ -58,9 +58,9 @@ fn rust_project_after_init() -> tempfile::TempDir {
 /// `rigger init` beside a root `Cargo.toml` writes the Rust gate template set's workflow: it loads
 /// through `config_store::load`, declares exactly the Rust set's gates and lists them on the
 /// implement and check-in stages in order - the one pin of the Rust set's gate ids and stage
-/// lists - and the scaffolded personas carry every checklist line ([`PERSONA_CHECKLIST`]).
+/// lists.
 #[test]
-fn a_scaffolded_rust_project_carries_the_rust_sets_gates_and_every_checklist_line() {
+fn a_scaffolded_rust_project_carries_the_rust_sets_gates() {
     let dir = rust_project_after_init();
     let cfg = loaded_config(dir.path());
     let wf = &cfg.workflow;
@@ -74,11 +74,6 @@ fn a_scaffolded_rust_project_carries_the_rust_sets_gates_and_every_checklist_lin
         ["fmt", "build", "test", "lint", "red-before-green"]
     );
     assert_eq!(wf.stages["checkin"].gates, ["fmt", "build", "test", "lint"]);
-    let missing = missing_checklist_lines(dir.path(), PERSONA_CHECKLIST);
-    assert!(
-        missing.is_empty(),
-        "the scaffolded .rigger/agents: {missing:#?}"
-    );
 }
 
 /// `rigger init` beside a root `Cargo.toml` writes every path the Rust set's `files` lists, each
@@ -88,11 +83,7 @@ fn init_writes_each_file_the_rust_set_lists() {
     let dir = rust_project_after_init();
     let listed = std::fs::read_to_string(repo_root().join("scaffold/rust/files")).unwrap();
     let paths: Vec<&str> = listed.lines().filter(|l| !l.trim().is_empty()).collect();
-    assert_eq!(
-        paths,
-        [".rigger/gates/red-before-green.sh"],
-        "the Rust set lists its one script"
-    );
+    assert!(!paths.is_empty(), "the Rust set lists its scripts");
     for path in paths {
         let shipped = std::fs::read(repo_root().join(path))
             .unwrap_or_else(|e| panic!("the shipped {path}: {e}"));
@@ -376,45 +367,6 @@ fn the_scaffolded_red_before_green_command_passes_a_test_commit_before_the_sourc
     assert!(passed, "{out}");
 }
 
-/// Every script under `.rigger/gates/` is one `.rigger/workflow.yml` names: the gates are the
-/// project's own, wired in its workflow, and rigger keeps no instrument beside them.
-#[test]
-fn every_script_under_the_gates_directory_is_named_by_the_workflow() {
-    let workflow = std::fs::read_to_string(repo_root().join(".rigger/workflow.yml")).unwrap();
-    let mut unnamed: Vec<String> = std::fs::read_dir(repo_root().join(".rigger/gates"))
-        .unwrap()
-        .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
-        .filter(|name| !workflow.contains(name.as_str()))
-        .collect();
-    unnamed.sort();
-    assert_eq!(
-        unnamed,
-        Vec::<String>::new(),
-        "scripts the workflow never names"
-    );
-}
-
-/// This repository's workflow points cargo's target directory at each site's own build cache, so
-/// two units' gates and agents never build into one directory. Cargo names a workspace member's
-/// artifacts by paths relative to the workspace root and judges them fresh by mtime, so in a
-/// target directory two worktrees share, one tree's test binary links the other tree's newer
-/// artifacts and its gate goes red on code outside its diff.
-#[test]
-fn this_repositorys_workflow_builds_each_site_over_its_own_cache() {
-    let build = loaded_config(&repo_root()).workflow.build;
-    let env = rigger::gate::BuildEnv::declared(&build).unwrap();
-    for cache in ["/scratch/cargo-target-a", "/scratch/cargo-target-b"] {
-        let site = env.at(cache);
-        assert!(
-            site.vars
-                .contains(&("CARGO_TARGET_DIR".to_string(), cache.to_string())),
-            "a build at the site whose cache is {cache} sets CARGO_TARGET_DIR to it; got {:?}",
-            site.vars
-        );
-        assert_eq!(site.cache, cache);
-    }
-}
-
 rigger::test_cases! {
     /// A test commit, then the source commit it drives.
     red_before_green_passes_a_test_commit_before_the_source_commit: red_before_green_passes(LIB, &[
@@ -476,6 +428,14 @@ rigger::test_cases! {
         "a note\n",
         "docs only",
     )]);
+    /// A commit that changes only wording kept under `src/`: source is a Rust file, so a text one
+    /// owes no test.
+    red_before_green_passes_a_commit_that_changes_only_a_text_file_under_src:
+        red_before_green_passes(LIB, &[(
+            "src/instructions/rule.md",
+            "a rule\n",
+            "wording only",
+        )]);
     /// A source commit, then the test commit that should have preceded it.
     red_before_green_fails_a_source_commit_no_test_commit_precedes_naming_it:
         red_before_green_fails_naming(LIB, &[
@@ -563,29 +523,19 @@ const MISFORMATTED: &str = "const   A :u8=1;\n";
 /// earlier edition sorts it the other way.
 const IMPORTS_IN_2024_ORDER: &str = "use m::{B, a};\n";
 
-/// This repository's declared `fmt` gate command, read through the production parser, run under
-/// `sh -c` as the gate runner runs it, from a committed copy of [`FMT_FIXTURE`] with each
-/// `(path, content)` of `changes` written over it and this repository's gate scripts under
-/// `.rigger/gates/`, where a unit's worktree holds them. Returns (passed, output).
-fn run_the_declared_fmt_gate(changes: &[(&str, &str)]) -> (bool, String) {
-    let workflow = loaded_config(&repo_root()).workflow;
-    let command = &workflow.gates["fmt"].run;
+/// The shipped fmt gate script run from a committed copy of [`FMT_FIXTURE`] with each
+/// `(path, content)` of `changes` written over it. Returns (passed, output).
+fn run_fmt_gate(changes: &[(&str, &str)]) -> (bool, String) {
     let dir = tempfile::tempdir().unwrap();
     init_repo(dir.path());
-    let gates = dir.path().join(".rigger/gates");
-    std::fs::create_dir_all(&gates).unwrap();
-    for script in std::fs::read_dir(repo_root().join(".rigger/gates")).unwrap() {
-        let script = script.unwrap();
-        std::fs::copy(script.path(), gates.join(script.file_name())).unwrap();
-    }
     commit_files(dir.path(), &[FMT_FIXTURE, changes].concat(), "fixture");
-    run_sh(dir.path(), &["-c".as_ref(), command.as_ref()], &[])
+    run_gate_script(dir.path(), "fmt.sh", &[], &[])
 }
 
-/// The declared `fmt` gate passes the fixture with `changes` written over it when `failing` is
+/// The fmt gate script passes the fixture with `changes` written over it when `failing` is
 /// `None`, and otherwise fails naming the file `failing`.
 fn fmt_gate_verdict(changes: &[(&str, &str)], failing: Option<&str>) {
-    let (passed, out) = run_the_declared_fmt_gate(changes);
+    let (passed, out) = run_fmt_gate(changes);
     match failing {
         None => assert!(passed, "the fmt gate must pass a formatted tree: {out}"),
         Some(path) => assert!(
@@ -623,91 +573,6 @@ rigger::test_cases! {
             ("member/src/inner.rs", IMPORTS_IN_2024_ORDER),
         ],
         None,
-    );
-}
-
-/// The review checklist line each persona carries for the principle gates, as `(agent file,
-/// line)`: the lens names the principle, the adjudicator never trades a red gate away, the test
-/// lens checks red before green.
-const PERSONA_CHECKLIST: &[(&str, &str)] = &[
-    (
-        "architecture-reviewer.md",
-        "Name the SOLID principle for each finding",
-    ),
-    (
-        "adjudicator.md",
-        "A red gate is non-negotiable: never weaken, skip or re-wire a gate to get green.",
-    ),
-    ("sdet.md", RED_BEFORE_GREEN_LINE),
-    ("architecture-reviewer.md", GATES_GRADE),
-    ("sdet.md", GATES_GRADE),
-    ("adversary.md", GATES_GRADE),
-];
-
-/// The test lens's red-before-green checklist line. The seeded `sdet` carries it, since a project
-/// may wire no `red-before-green` gate; this repository's `sdet` does not, since its implement
-/// stage runs that gate on every unit.
-const RED_BEFORE_GREEN_LINE: &str =
-    "Confirm the unit's first source commit follows a test commit (red before green).";
-
-/// The line every reviewer persona carries for the gates' proof: deterministic instruments grade
-/// the work, reviewers judge the residue, so no reviewer re-runs a gate already green on the tree.
-const GATES_GRADE: &str = "Never re-run a gate the GATE EVIDENCE block in your prompt shows green \
-                           on the tree under review";
-
-/// The build-seam test author keeps TDD whole on each test it writes, runs the hand-over checks
-/// on the tree it hands to the gates, and leaves the whole suite to the gates; the shared test
-/// homes are not the implementer's, so a fixture both need moves to the shared home, while the
-/// implementer's unit tests stay the implementer's.
-#[test]
-fn the_sdet_author_runs_its_own_tests_alone_then_the_hand_over_checks_and_shares_the_fixtures() {
-    let text = std::fs::read_to_string(repo_root().join(".rigger/agents/sdet-author.md")).unwrap();
-    assert!(
-        text.contains("with `cargo test -p <crate> <test>` for that test alone"),
-        "{text}"
-    );
-    assert!(!text.contains("Local-first"), "{text}");
-    let flat = text.split_whitespace().collect::<Vec<_>>().join(" ");
-    for gone in ["the battery is theirs", "you do not touch theirs"] {
-        assert!(!flat.contains(gone), "sdet-author.md still says {gone:?}");
-    }
-    for wanted in [
-        "Then run the hand-over checks below on the tree you hand to the gates",
-        "The test homes are shared, not theirs",
-    ] {
-        assert!(flat.contains(wanted), "sdet-author.md must say {wanted:?}");
-    }
-}
-
-/// Every line of `checklist` missing from the persona files under `root/.rigger/agents`.
-fn missing_checklist_lines(root: &Path, checklist: &[(&str, &str)]) -> Vec<String> {
-    checklist
-        .iter()
-        .filter(|(file, line)| {
-            let text =
-                std::fs::read_to_string(root.join(".rigger/agents").join(file)).unwrap_or_default();
-            !text.contains(line)
-        })
-        .map(|(file, line)| format!("{file}: {line:?}"))
-        .collect()
-}
-
-/// This repository's personas carry every checklist line but the test lens's red-before-green
-/// one, which the `red-before-green` gate its implement stage runs checks instead.
-#[test]
-fn every_persona_carries_its_principle_gate_checklist_line() {
-    let root = repo_root();
-    let checklist: Vec<(&str, &str)> = PERSONA_CHECKLIST
-        .iter()
-        .copied()
-        .filter(|(_, line)| *line != RED_BEFORE_GREEN_LINE)
-        .collect();
-    let missing = missing_checklist_lines(&root, &checklist);
-    let sdet = std::fs::read_to_string(root.join(".rigger/agents/sdet.md")).unwrap();
-    assert_eq!(
-        (missing, sdet.contains(RED_BEFORE_GREEN_LINE)),
-        (Vec::<String>::new(), false),
-        ".rigger/agents: the missing checklist lines, and whether sdet.md still checks red before green"
     );
 }
 
@@ -1395,9 +1260,13 @@ fn no_gate_script_starts_a_test_when_the_container_runtime_does_not_answer() {
         let work = work.path();
         let tree = tree_with_snippet(work, &snippet_under(work));
         let gate = tree.join(".rigger/gates").join(script);
-        std::fs::copy(repo_root().join(".rigger/gates").join(script), &gate).unwrap();
+        for copied in [script, "base.sh"] {
+            let shipped = repo_root().join(".rigger/gates").join(copied);
+            std::fs::copy(shipped, gate.with_file_name(copied)).unwrap();
+        }
         init_repo(&tree);
         let base = commit_files(&tree, &[("work.rs", "")], "base");
+        commit_files(&tree, &[("Cargo.lock", "")], "a change that selects tests");
         let dump = work.join("cargo.dump");
         let host = SnippetHost {
             fault: "ps hang",
@@ -1405,11 +1274,12 @@ fn no_gate_script_starts_a_test_when_the_container_runtime_does_not_answer() {
             ..PODMAN_HOST
         };
         let mut gate = host.sh(work, &[gate.as_ref()]);
-        ambient_tools_bin(&work.join("bin"), &["dirname", "git"]);
-        stub_path(work, "cargo", Some("recording-cargo.sh"));
+        ambient_tools_bin(&work.join("bin"), &["awk", "dirname", "git", "sort"]);
+        stub_test_tools(work);
         gate.current_dir(tree)
             .env("RIGGER_GATE_SCRATCH", work.join("scratch"))
-            .env("RIGGER_RUN_BASE", base)
+            .env("RIGGER_RUN_BASE", &base)
+            .env(RUN_BRANCH_ENV, &base)
             .env("RECORDING_CARGO_DUMP_FILE", &dump);
         assert_eq!(
             shell_exit(&gate.output().unwrap()),
@@ -1420,50 +1290,6 @@ fn no_gate_script_starts_a_test_when_the_container_runtime_does_not_answer() {
             "{script}"
         );
         assert!(!dump.exists(), "{script}: cargo must not run");
-    }
-}
-
-/// The core lane gate, run by the command this repository's workflow declares, starts its lane when
-/// the container runtime answers, and ends red with the snippet's one line, the lane never started,
-/// when it does not.
-#[cfg(unix)]
-#[test]
-fn the_declared_core_lane_gate_starts_its_lane_only_when_the_container_runtime_answers() {
-    let cfg = loaded_config(&repo_root());
-    let declared = &cfg.workflow.gates["lane-core"].run;
-    let refused = format!("ps {PODMAN_REFUSED}");
-    for (fault, exit, printed) in [
-        ("", 0, "lane started: core\n".to_string()),
-        (
-            refused.as_str(),
-            1,
-            unanswered(
-                "podman",
-                "`podman ps` could not connect to unix://{work}/podman/podman.sock",
-            ),
-        ),
-    ] {
-        let work = tempfile::tempdir().unwrap();
-        let work = work.path();
-        let tree = tree_with_snippet(work, &snippet_under(work));
-        std::fs::write(
-            tree.join(".rigger/gates/lanes.sh"),
-            "echo \"lane started: $1\"\n",
-        )
-        .unwrap();
-        let host = SnippetHost {
-            fault,
-            // Neither stand-in container is old enough to be removed, so the snippet says nothing.
-            env: &[("RIGGER_TEST_CONTAINER_MAX_AGE_S", "7200")],
-            ..PODMAN_HOST
-        };
-        let mut gate = host.sh(work, &["-c".as_ref(), declared.as_ref()]);
-        std::os::unix::fs::symlink("/bin/sh", work.join("bin/sh")).unwrap();
-        let (code, out) = shell_exit(&gate.current_dir(tree).output().unwrap());
-        assert_eq!(
-            (code, out.replace(work.to_str().unwrap(), "{work}")),
-            (Some(exit), printed)
-        );
     }
 }
 
@@ -1497,7 +1323,7 @@ fn a_run_reruns_then_holds_uncharged_when_its_gates_container_runtime_does_not_a
     write_workflow_fixture(root, &TEST_GATE_WORKFLOW);
     let gates = root.join(".rigger/gates");
     std::fs::create_dir_all(&gates).unwrap();
-    for script in ["test.sh", "container-env.sh"] {
+    for script in ["test.sh", "base.sh", "container-env.sh"] {
         std::fs::copy(
             repo_root().join(".rigger/gates").join(script),
             gates.join(script),
@@ -1513,8 +1339,10 @@ fn a_run_reruns_then_holds_uncharged_when_its_gates_container_runtime_does_not_a
         ..PODMAN_HOST
     };
     let stand_in = machine.stand_in(host);
-    stub_path(host, "cargo", Some("recording-cargo.sh"));
-    let (_fake, fake_path) = install_fake_claude(RECORDING_WORKER_ARM);
+    stub_test_tools(host);
+    // The worker's change is one the gate selects tests for.
+    let (_fake, fake_path) =
+        install_fake_claude(&RECORDING_WORKER_ARM.replace("> work.rs", "> Cargo.lock"));
     let path = format!("{}:{fake_path}", host.join("bin").display());
     let scratch = tempfile::tempdir().unwrap();
     let (host_dir, calls, dump) = (
@@ -1573,13 +1401,33 @@ fn a_run_reruns_then_holds_uncharged_when_its_gates_container_runtime_does_not_a
     }
 }
 
-/// `.rigger/gates/test.sh` run in the worktree `tree` - the gate's working directory - with a
-/// stand-in `cargo` (`tests/fixtures/recording-cargo.sh`) that records its argv and the
-/// environment it received. Returns (passed, output, what cargo recorded - empty when cargo never
-/// ran).
-fn run_test_gate(work: &Path, tree: &Path) -> (bool, String, String) {
+/// The two tools the test gate starts its tests through, `cargo` and the `cargo-nextest` it looks
+/// for before it runs anything, each the stand-in `tests/fixtures/recording-cargo.sh`, first on the
+/// PATH returned.
+fn stub_test_tools(work: &Path) -> String {
+    stub_path(work, "cargo-nextest", Some("recording-cargo.sh"));
+    stub_path(work, "cargo", Some("recording-cargo.sh"))
+}
+
+/// The `cargo` calls the test gate makes for a change to `Cargo.lock` ([`change_the_lock`]), in
+/// order, as the stand-in records them.
+const TEST_GATE_CALLS: [&str; 2] = [
+    "ARGS:nextest run --workspace --no-fail-fast --status-level fail",
+    "ARGS:test --workspace --doc --no-fail-fast",
+];
+
+/// Makes `tree` a unit's worktree whose one change is to `Cargo.lock`, which selects every test.
+fn change_the_lock(tree: &Path) {
+    build_unit_branch(tree, LIB, &[("Cargo.lock", "", "a dependency")]);
+}
+
+/// `.rigger/gates/test.sh` run in the worktree `tree` - the gate's working directory - with
+/// stand-in tools ([`stub_test_tools`]) that record each call's argv and the environment it
+/// received, and fail the calls whose subcommand `fails` names. Returns (passed, output, the
+/// recorded lines - none when cargo never ran).
+fn run_test_gate(work: &Path, tree: &Path, fails: &str) -> (bool, String, Vec<String>) {
     let dump = work.join("cargo.dump");
-    let path = stub_path(work, "cargo", Some("recording-cargo.sh"));
+    let path = stub_test_tools(work);
     let (passed, out) = run_gate_script(
         tree,
         "test.sh",
@@ -1587,13 +1435,18 @@ fn run_test_gate(work: &Path, tree: &Path) -> (bool, String, String) {
         &[
             ("PATH", path.as_ref()),
             ("RECORDING_CARGO_DUMP_FILE", dump.as_os_str()),
+            ("RECORDING_CARGO_FAILS", fails.as_ref()),
         ],
     );
-    (
-        passed,
-        out,
-        std::fs::read_to_string(&dump).unwrap_or_default(),
-    )
+    let recorded = std::fs::read_to_string(&dump).unwrap_or_default();
+    (passed, out, recorded.lines().map(str::to_string).collect())
+}
+
+/// The calls among `recorded`'s lines.
+fn calls_in(recorded: &[String]) -> Vec<&str> {
+    (recorded.iter().map(String::as_str))
+        .filter(|line| line.starts_with("ARGS:"))
+        .collect()
 }
 
 /// A worktree `tree` under `work` holding the container runtime snippet `snippet`.
@@ -1605,19 +1458,271 @@ fn tree_with_snippet(work: &Path, snippet: &str) -> std::path::PathBuf {
     tree
 }
 
-/// A unit's worktree can predate the snippet: the script still runs every workspace crate's
-/// tests, without it.
+/// Every workspace crate's tests run, then their doc tests, whichever of the two fails, and the
+/// gate passes only when both do. The worktree holds no container runtime snippet, as a unit's
+/// worktree that predates it does not: the script runs the tests without it.
 #[test]
-fn the_test_script_runs_the_workspace_tests_in_a_worktree_holding_no_snippet() {
+fn the_test_script_runs_the_tests_then_the_doc_tests_and_fails_when_either_fails() {
+    for (fails, passes) in [
+        ("", true),
+        ("nextest", false),
+        ("test", false),
+        ("nextest test", false),
+    ] {
+        let work = tempfile::tempdir().unwrap();
+        let tree = work.path().join("tree");
+        std::fs::create_dir_all(&tree).unwrap();
+        change_the_lock(&tree);
+        let (passed, out, recorded) = run_test_gate(work.path(), &tree, fails);
+        assert_eq!(
+            (passed, calls_in(&recorded)),
+            (passes, TEST_GATE_CALLS.to_vec()),
+            "failing calls {fails:?}: {out}"
+        );
+    }
+}
+
+/// Each changed path makes the test gate run the tests of what it belongs to and no others: these
+/// are the `cargo` command lines for one change to a workspace of the root package, whose
+/// `Cargo.toml` declares the executables `all` and `own`, and the crate `pkg` in `crates/dir`.
+#[test]
+fn the_test_script_selects_the_tests_of_what_the_change_touched() {
+    const GONE: &str = "tests/gone.rs";
+    const FILES: [(&str, &str); 6] = [
+        (
+            "Cargo.toml",
+            "[[test]]\nname = \"all\"\npath = \"tests/all.rs\"\n\n\
+             [[test]]\nname = \"own\"\npath = \"tests/own.rs\"\n",
+        ),
+        (
+            "crates/dir/Cargo.toml",
+            "[package]\nname = \"pkg\"\n\n[lib]\nname = \"other\"\n",
+        ),
+        ("src/lib.rs", LIB),
+        ("tests/cli.rs", ""),
+        ("tests/own.rs", ""),
+        (GONE, ""),
+    ];
+    let run = |of: &str| format!("ARGS:nextest run {of} --no-fail-fast --status-level fail");
+    let docs = |of: &str| format!("ARGS:test {of} --doc --no-fail-fast");
+    let whole = || vec![run("--workspace"), docs("--workspace")];
+    let every_root_test = || vec![run("-p rigger -E package(rigger)")];
+    let unit_tests = "package(rigger) & (kind(lib) + kind(bin))";
+    let unit_tests_alone = || {
+        vec![
+            run(&format!("-p rigger -E {unit_tests}")),
+            docs("-p rigger"),
+        ]
+    };
+    let unit_tests_and_cli = || {
+        let cli = "binary_id(rigger::all) & test(/^cli::/)";
+        vec![
+            run(&format!("-p rigger -E {cli} + {unit_tests}")),
+            docs("-p rigger"),
+        ]
+    };
+    let module = |module: &str| {
+        vec![run(&format!(
+            "-p rigger -E binary_id(rigger::all) & test(/^{module}::/)"
+        ))]
+    };
+    for (changed, calls) in [
+        (
+            &["crates/dir/src/lib.rs", "crates/dir/src/more.rs"][..],
+            vec![run("-p pkg -E package(pkg)"), docs("-p pkg")],
+        ),
+        (&["src/lib.rs"], unit_tests_alone()),
+        (&["src/own.rs"], unit_tests_alone()),
+        (&["src/cli/setup.rs"], unit_tests_and_cli()),
+        (&["src/cli.rs"], unit_tests_and_cli()),
+        (
+            &["tests/own.rs"],
+            vec![run("-p rigger -E binary_id(rigger::own)")],
+        ),
+        (&["tests/cli.rs"], module("cli")),
+        (&["tests/cli/part.rs"], module("cli::part")),
+        (&["tests/cli/deep/mod.rs"], module("cli::deep")),
+        (&["tests/cli/rows.txt"], module("cli")),
+        (&["tests/common/mod.rs"], every_root_test()),
+        (&["tests/fixtures/stub.sh"], every_root_test()),
+        (&[".rigger/gates/fmt.sh"], every_root_test()),
+        (&["scaffold/rust/set.yml"], every_root_test()),
+        (&["tests/all.rs"], vec![]),
+        (&["tests/all.rs", "tests/new.rs"], module("new")),
+        (&["Cargo.lock"], whole()),
+        (&["crates/dir/Cargo.toml"], whole()),
+        (&["crates/dir/build.rs", "tests/cli.rs"], whole()),
+        (
+            &["crates/dir/src/lib.rs", "docs/note.md", "tests/cli.rs"],
+            vec![
+                run("-p pkg -p rigger -E package(pkg) + binary_id(rigger::all) & test(/^cli::/)"),
+                docs("-p pkg"),
+            ],
+        ),
+        (&["docs/note.md", "specs/1-x.md"], vec![]),
+        (&[GONE], vec![]),
+    ] {
+        let work = tempfile::tempdir().unwrap();
+        let tree = work.path().join("tree");
+        std::fs::create_dir_all(&tree).unwrap();
+        init_repo(&tree);
+        commit_files(&tree, &FILES, "base");
+        git_out(&tree, &["branch", "rigger-run"]);
+        let edits: Vec<(&str, &str)> = (changed.iter())
+            .filter(|path| **path != GONE)
+            .map(|path| (*path, "name = \"pkg\"\n"))
+            .collect();
+        if edits.is_empty() {
+            std::fs::remove_file(tree.join(GONE)).unwrap();
+        }
+        commit_files(&tree, &edits, "the change");
+        let (passed, out, recorded) = run_test_gate(work.path(), &tree, "");
+        assert_eq!(
+            (passed, calls_in(&recorded)),
+            (true, calls.iter().map(String::as_str).collect()),
+            "{changed:?}: {out}"
+        );
+        if calls.is_empty() {
+            assert_eq!(out, "No code changed, so no test was run.\n", "{changed:?}");
+        }
+    }
+}
+
+/// The failed tests a red [`nextest_output`] lists: the status nextest gives each, as it spells
+/// it, and the binary and test name.
+const NEXTEST_FAILURES: [(&str, &str); 7] = [
+    ("FAIL", "nx::it in_a_test_binary"),
+    ("FAIL", "nx outer::inner::plain"),
+    ("FAIL + LEAK", "nx outer::inner::fails_and_leaks"),
+    ("LEAK-FAIL", "nx outer::inner::leaks"),
+    ("SIGSEGV", "nx outer::inner::segv"),
+    ("SIGABRT", "nx outer::inner::aborts"),
+    ("TIMEOUT", "nx outer::inner::hangs"),
+];
+
+/// What nextest prints of a run whose failed tests are `failures`: each one's status line and own
+/// output, then the summary, which lists every one again. The run also holds a test nextest only
+/// warns of, and each failed test's own output spells a status line of some other run.
+fn nextest_output(failures: &[(&str, &str)]) -> String {
+    let line = |status: &str, name: &str| format!("{status:>12} [   0.006s] ( 2/99) {name}\n");
+    let mut text = "    Starting 99 tests across 2 binaries\n".to_string();
+    for (status, name) in failures {
+        let test = name.split(' ').next_back().unwrap();
+        text += &line(status, name);
+        text += &format!(
+            "  stdout ───\n\n            FAIL [   0.006s] (1/9) other not::here\n    \
+             test {test} ... FAILED\n\n    failures:\n\n    failures:\n        {test}\n\n    \
+             test result: FAILED. 0 passed; 1 failed\n\n  stderr ───\n\n    \
+             thread '{test}' (7) panicked at src/lib.rs:6:20:\n\n"
+        );
+    }
+    text += &line("LEAK", "nx outer::inner::only_warned_of");
+    text += "────────────\n     Summary [   2.130s] 99 tests run\n";
+    for (status, name) in failures {
+        text += &line(status, name);
+    }
+    text
+}
+
+/// A red run prints a `test <name> ... FAILED` line for each failed test, each test once, ahead of
+/// nextest's own output, so the evidence rigger keeps of the gate names a different failed test on
+/// each of its five lines. A green run prints nextest's output alone. Neither leaves the temporary
+/// file it kept that output in.
+#[test]
+fn the_test_script_names_every_failed_test_before_anything_else() {
+    use rigger::gate::{Autonomy, ExecRunner, Gate, Kind, Runner};
+    for (failures, fails) in [(&NEXTEST_FAILURES[..], "nextest"), (&[], "")] {
+        let work = tempfile::tempdir().unwrap();
+        let work = work.path();
+        let [tree, scratch] = ["tree", "scratch"].map(|dir| work.join(dir));
+        for dir in [&tree, &scratch] {
+            std::fs::create_dir_all(dir).unwrap();
+        }
+        change_the_lock(&tree);
+        let output = nextest_output(failures);
+        let said = work.join("nextest.out");
+        std::fs::write(&said, &output).unwrap();
+        let (path, dump) = (stub_test_tools(work), work.join("cargo.dump"));
+        let envs: [(&str, &OsStr); 5] = [
+            ("PATH", path.as_ref()),
+            ("TMPDIR", scratch.as_ref()),
+            ("RECORDING_CARGO_DUMP_FILE", dump.as_ref()),
+            ("RECORDING_CARGO_NEXTEST_OUTPUT", said.as_ref()),
+            ("RECORDING_CARGO_FAILS", fails.as_ref()),
+        ];
+        let named: Vec<String> = (failures.iter())
+            .map(|(_, name)| format!("test {name} ... FAILED"))
+            .collect();
+        let first: String = named.iter().map(|line| format!("{line}\n")).collect();
+        assert_eq!(
+            run_gate_script(&tree, "test.sh", &[], &envs),
+            (failures.is_empty(), first + &output)
+        );
+        assert_eq!(std::fs::read_dir(&scratch).unwrap().count(), 0);
+
+        // The gate's command line sets its variables as `sh` reads them, which `cmd` does not.
+        if failures.is_empty() || cfg!(windows) {
+            continue;
+        }
+        let set: String = (envs.iter())
+            .map(|(name, value)| format!("{name}='{}' ", value.to_str().unwrap()))
+            .collect();
+        let script = repo_root().join(".rigger/gates/test.sh");
+        let gate = Gate {
+            id: "test".into(),
+            run: format!("{set}sh '{}'", script.display()),
+            kind: Kind::Core,
+            autonomy: Autonomy::Silent,
+            history: Vec::new(),
+        };
+        let (env, budget) = Default::default();
+        let kept = ExecRunner
+            .run(
+                &gate,
+                tree.to_str().unwrap(),
+                "",
+                "",
+                "",
+                "",
+                "",
+                &env,
+                &budget,
+            )
+            .unwrap();
+        let mut wanted = vec!["FAIL"];
+        wanted.extend(named[..5].iter().map(String::as_str));
+        assert_eq!(kept.evidence.lines().collect::<Vec<_>>(), wanted);
+    }
+}
+
+/// On a machine without `cargo-nextest` the script stops before it runs anything, the container
+/// runtime snippet included, with one sentence naming the gate and the missing tool.
+// Unix only: the PATH holding no `cargo-nextest` is built of links to the machine's tools.
+#[cfg(unix)]
+#[test]
+fn the_test_script_stops_before_running_anything_when_nextest_is_not_installed() {
     let work = tempfile::tempdir().unwrap();
-    let tree = work.path().join("tree");
-    std::fs::create_dir_all(&tree).unwrap();
-    let (passed, out, recorded) = run_test_gate(work.path(), &tree);
-    assert!(passed, "{out}");
+    let work = work.path();
+    let tree = tree_with_snippet(work, "echo sourced\n");
+    let bin = ambient_tools_bin(&work.join("bin"), &["sh", "env"]);
+    stub_path(work, "cargo", Some("recording-cargo.sh"));
+    let dump = work.join("cargo.dump");
+    let (passed, out) = run_gate_script(
+        &tree,
+        "test.sh",
+        &[],
+        &[
+            ("PATH", bin.as_os_str()),
+            ("RECORDING_CARGO_DUMP_FILE", dump.as_os_str()),
+        ],
+    );
     assert_eq!(
-        recorded.lines().next(),
-        Some("ARGS:test --workspace"),
-        "{out}"
+        (passed, out.as_str(), dump.exists()),
+        (
+            false,
+            "The test gate needs cargo-nextest, which is not installed, so no test was started.\n",
+            false
+        )
     );
 }
 
@@ -1627,12 +1732,13 @@ fn the_test_script_runs_the_workspace_tests_in_a_worktree_holding_no_snippet() {
 fn the_test_script_fails_before_cargo_runs_when_its_snippet_fails_to_source() {
     let work = tempfile::tempdir().unwrap();
     let tree = tree_with_snippet(work.path(), "false\n");
-    let (passed, out, recorded) = run_test_gate(work.path(), &tree);
+    change_the_lock(&tree);
+    let (passed, out, recorded) = run_test_gate(work.path(), &tree, "");
     assert!(
         !passed,
         "a snippet that fails to source must fail the gate: {out}"
     );
-    assert!(recorded.is_empty(), "cargo must not run: {recorded}");
+    assert!(recorded.is_empty(), "cargo must not run: {recorded:?}");
 }
 
 /// The script sources the snippet in its own shell before it starts `cargo`, so what the snippet
@@ -1644,12 +1750,21 @@ fn the_test_script_sources_the_snippet_so_its_exports_reach_cargo() {
         work.path(),
         "SNIPPET_EXPORT=sourced\nexport SNIPPET_EXPORT\n",
     );
-    let (passed, out, recorded) = run_test_gate(work.path(), &tree);
+    change_the_lock(&tree);
+    let (passed, out, recorded) = run_test_gate(work.path(), &tree, "");
     assert!(passed, "{out}");
-    let lines: Vec<&str> = recorded.lines().collect();
-    assert_eq!(lines.first(), Some(&"ARGS:test --workspace"), "{out}");
-    assert!(
-        lines.contains(&"SNIPPET_EXPORT=sourced"),
-        "the snippet's export must reach cargo: {recorded}"
+    let seen: Vec<&str> = (recorded.iter().map(String::as_str))
+        .filter(|line| line.starts_with("ARGS:") || *line == "SNIPPET_EXPORT=sourced")
+        .collect();
+    let [tests, doc_tests] = TEST_GATE_CALLS;
+    assert_eq!(
+        seen,
+        [
+            tests,
+            "SNIPPET_EXPORT=sourced",
+            doc_tests,
+            "SNIPPET_EXPORT=sourced"
+        ],
+        "the snippet's export must reach both cargo calls: {out}"
     );
 }

@@ -1,5 +1,5 @@
 //! The binary crate's prompt texts (spec 121, criterion 16), each one `pub const` whose doc
-//! comment opens with its class: `rigger grep-guard`'s deny reason, `rigger guard-write`'s deny
+//! comment opens with its class: `rigger grep-guard`'s two deny reasons, `rigger guard-write`'s deny
 //! reason and the stderr texts of its exit-2 refusals, `rigger prime`'s fixed texts, its count of
 //! the open obligations and its seat lines among them, and `rigger owed`'s fixed lines: what it
 //! prints with nothing owed, which prime's count prints too, and its age bound line. The
@@ -24,6 +24,13 @@ pub const GREP_GUARD_MESSAGE: &str =
      call; who calls <name> is rigger_graph `around` <name>, and where <name> is defined is \
      rigger_graph `show` <name>. A grep, or a sed or awk pattern search, is for literal text - end \
      the command with a `# --literal` comment to proceed";
+
+/// FRAMING: `rigger grep-guard`'s refusal of a `Bash` command holding a `cat` that names no file and
+/// is given no input. It says the input can stay open, never that it does, which is the host's to
+/// decide.
+pub const GREP_GUARD_CAT_WAITS: &str = "The `cat` in this command names no file and is given no \
+     input, so it would read the session's own input, which can stay open until the tool's time \
+     limit. Write the command again without that `cat`, or name the file it is to read.";
 
 /// FRAMING: `rigger guard-write`'s deny reason, naming in `{root}` the first root the write falls
 /// outside of, on every denial, the unreadable-target one included.
@@ -177,7 +184,8 @@ pub const OWED_BOUND_UNREADABLE: &str =
     "the obligation age bound could not be read from .rigger/workflow.yml: {error}";
 
 /// This crate's groups by surface, each named by its renderer and in render order: the
-/// discipline docs' grep-guard message, the two guards' deny reasons, `rigger guard-write`'s
+/// discipline docs' grep-guard message, `rigger grep-guard`'s deny reasons (that message, or that a
+/// `cat` has nothing to read), `rigger guard-write`'s deny reason and its
 /// exit-2 prefix and refusals, `rigger hook stop`'s reason, `rigger hook tell`'s refusal and the note
 /// beside it with whose words it gives, `rigger prime`'s fixed texts, its
 /// count line ([`PRIME_OBLIGATIONS`] with the slot-filling [`PRIME_OBLIGATIONS_OVERDUE`] and
@@ -187,7 +195,7 @@ pub const OWED_BOUND_UNREADABLE: &str =
 pub fn prompt_groups() -> &'static [Group] {
     rigger_domain::prompt_groups![
         "cli::docs_context" => [GREP_GUARD_MESSAGE],
-        "guard::grep_guard_decision" => [GREP_GUARD_MESSAGE],
+        "guard::grep_guard_decision" => [GREP_GUARD_MESSAGE, GREP_GUARD_CAT_WAITS],
         "guard::guard_write_deny_outside_first_root" => [GUARD_WRITE_DENY],
         "guard::cmd_guard_write" => [
             GUARD_WRITE_STDERR_PREFIX,

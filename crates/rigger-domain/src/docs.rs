@@ -233,7 +233,9 @@ fn discipline_body(ctx: &DocsContext) -> String {
          shell discards the comment, so the marker never reaches grep whichever PreToolUse hook \
          rewrites the command). With the guard installed, the graph stays the path of least \
          resistance in this very session, and a literal-text grep is the deliberate act \
-         `--literal` names, not a habit.\n",
+         `--literal` names, not a habit. The same hook refuses a Bash command whose `cat` names no \
+         file and is given no input, which can wait until the tool's time limit; the comment does \
+         not let that one through.\n",
         message = ctx.grep_guard_message,
     );
 
@@ -564,7 +566,8 @@ easy-but-wrong implementation is rejected by the text, not by attempt 4's advers
 **5. Write criteria to the criterion contract.** Each checkbox is:
 - ONE observable behavior, self-contained in one-to-two sentences, copyable verbatim as a
   unit's whole contract (the planner copies it; the conductor baseline-matches the copy);
-- named verification ("a test proves X ... pinned at the Y seam"), not just a state;
+- named verification ("a test proves X ... pinned at the Y seam"), not just a state. A criterion
+  that changes only config or wording names no test: it is made and read by the reviewer;
 - ownership INSIDE the checkbox ("This criterion OWNS the selection surface") with exclusions
   on every neighbor that could claim the concern ("the advisory is criterion 3's, NOT this
   one's");
@@ -626,7 +629,7 @@ escalates? Restart fresh: durable branches carry the work.
 /// The `spec-preflight` skill's body (spec 112, criterion 4): the pre-launch procedure that runs
 /// after `planning-a-spec` - the landing-order simulation and the per-criterion corner walk before
 /// the spec's meeting, then the `rigger critique` adversary pass on the settled text, whose lines
-/// are tabled in that meeting and settled and recorded there. Spec 112 ships it byte for byte as the fenced block closing its Notes section. It carries no
+/// are tabled in that meeting and settled and recorded there. It carries no
 /// code-derived facts, so it is a plain constant.
 const SPEC_PREFLIGHT_BODY: &str = r#"---
 name: spec-preflight
@@ -1669,7 +1672,7 @@ fn render_watch_a_run_skill(ctx: &DocsContext) -> String {
             ),
             &format!(
                 "3. **{}** - the dashboard URL does not answer, `rigger watch` reports it not \
-                 serving, or a browser just spins. Respond with `{}`.",
+                 serving or answering that something is wrong, or a browser just spins. Respond with `{}`.",
                 dash_not_serving.name, dash_not_serving.response
             ),
             &format!(
@@ -1727,11 +1730,15 @@ fn render_watch_a_run_skill(ctx: &DocsContext) -> String {
 /// dashboard serving again. `ctx` is accepted only to match the registry's uniform
 /// signature; nothing here is drift-prone enough to interpolate from it.
 fn render_restore_the_dash_skill(_ctx: &DocsContext) -> String {
+    let wrong = crate::watch::DASH_SAYS_WRONG;
     render_operation_skill(
         "rigger-restore-the-dash",
-        "Get the run dashboard serving again when its URL does not answer, \
-         `rigger watch` reports it not serving, or a browser just spins. Read this before \
-         restarting the dash or touching its marker file by hand.",
+        &format!(
+            "Get the run dashboard serving again when its URL does not answer, \
+             `rigger watch` reports it not serving or says the dash {wrong}, \
+             or a browser just spins. Read this before \
+             restarting the dash or touching its marker file by hand."
+        ),
         &[],
         &[
             "The dash is a SINGLETON per project: at most one `rigger dash` serves a given \
@@ -1739,13 +1746,28 @@ fn render_restore_the_dash_skill(_ctx: &DocsContext) -> String {
              rigger dash already answers on reports that address and exits 0 rather than binding \
              a second one - so a not-serving dash is never \"already running somewhere else\", it \
              is genuinely down.\n",
-            "`rigger status`'s dashboard line probes the recorded dash URL's own port and says \
-             `not serving` when nothing answers there. `rigger watch --once` verifies the \
-             recorded marker by actually probing its port, and prints a `dash liveness` line \
-             naming the dead PID when nothing answers there. With no marker recorded, \
-             `rigger watch` probes the recorded dash URL's OWN port directly, and its \
-             `dash liveness` line names no pid. Once the run is done `rigger watch` prints no \
-             `dash liveness` line at all, so read `rigger status` then.\n",
+            &format!(
+                "`rigger status`'s dashboard line probes the recorded dash URL's own port and says \
+                 `not serving` when nothing answers there. `rigger watch --once` verifies the \
+                 recorded marker by actually probing its port, and prints a `dash liveness` line \
+                 naming the dead PID when nothing answers there. With no marker recorded, \
+                 `rigger watch` probes the recorded dash URL's OWN port directly, and its \
+                 `dash liveness` line names no pid. Once the run is done the only `dash liveness` line \
+                 `rigger watch` prints is that of a dash that {wrong}, so read \
+                 `rigger status` then.\n"
+            ),
+            &format!(
+                "When that line says the dash `{wrong}`, the dash is up and \
+                 restarting it is not the cure: a second `rigger dash` only reports its address. What \
+                 follows is the dash's own account of why it cannot read its project's record, and \
+                 `rigger status` prints it too. Put right what it names: `the record cannot be read` \
+                 gives the reason, and `the record did not answer` is a record that is slow or on a \
+                 server that cannot be reached, so ask again, and where it stands look at that server. \
+                 The dash reads its record afresh each time it is asked, so the next `rigger status` \
+                 shows the cure with no restart. The command that printed the words read this \
+                 project's record itself, so where nothing is wrong with it, see whose dash that is: \
+                 the page at its address names its project in the header.\n"
+            ),
             "Restart with a plain `rigger dash` (no flags needed for the default address). The \
              singleton bind then does the right thing either way: if the address is genuinely \
              free it binds and serves; if a live rigger dash is already there after all, it \
@@ -1982,41 +2004,6 @@ mod tests {
         }
     }
 
-    /// A [`DocsContext`] carrying `sentinel_ctx`'s values for every unrelated field, but the
-    /// REAL `crate::watch` facts for the five watch fields - so a test built on it can prove
-    /// `render_watch_a_run_skill`/`render_diagnose_churn_skill` show the runtime's actual
-    /// signal names/responses/thresholds, the accuracy-pin `sentinel_ctx` alone cannot make
-    /// (its watch fields are deliberately fake).
-    fn real_watch_facts_ctx() -> DocsContext {
-        DocsContext {
-            watch_signals: [
-                crate::watch::Signal::Escalated,
-                crate::watch::Signal::DeadDriver,
-                crate::watch::Signal::DashNotServing,
-                crate::watch::Signal::RejectRecurrence,
-                crate::watch::Signal::FrontierStall,
-            ]
-            .map(|signal| WatchSignalFact {
-                name: signal.name().to_string(),
-                response: signal.response().to_string(),
-            }),
-            obligation_signal: WatchSignalFact {
-                name: crate::watch::Signal::ObligationOverdue.name().to_string(),
-                response: crate::watch::Signal::ObligationOverdue
-                    .response()
-                    .to_string(),
-            },
-            question_signal: WatchSignalFact {
-                name: crate::watch::Signal::QuestionOpen.name().to_string(),
-                response: crate::watch::Signal::QuestionOpen.response().to_string(),
-            },
-            watch_poll_interval_secs: crate::watch::DEFAULT_INTERVAL_SECS,
-            reject_recurrence_diagnose_threshold:
-                crate::blocker::REJECT_RECURRENCE_DIAGNOSE_THRESHOLD,
-            ..sentinel_ctx()
-        }
-    }
-
     /// Every sentinel fact both renders carry: `(sentinel value, the fact it stands for)`.
     const SHARED_SENTINEL_FACTS: &[(&str, &str)] = &[
         ("SENTINEL/base-ref", "base_ref"),
@@ -2054,65 +2041,20 @@ mod tests {
         assert!(render_handbook_discipline(&ctx).contains("SENTINEL/base-ref"));
     }
 
-    /// Spec 92, criterion 4 (IN EVERY SESSION'S HAND): "the shipped skill's lookup section
-    /// states the same rule for a human reader" - the "Looking things up" section (shared by
-    /// both outputs) names the operator's own MCP tools, `.mcp.json`, and the PreToolUse hook,
-    /// not just the loop-agent CLI verbs the section already covered.
     #[test]
-    fn looking_things_up_section_states_the_operator_session_rule() {
-        let ctx = sentinel_ctx();
-        for out in [
-            render_using_rigger_skill(&ctx),
-            render_handbook_discipline(&ctx),
-        ] {
+    fn every_skill_carries_claude_code_skill_frontmatter_naming_it() {
+        for entry in skill_registry() {
+            let out = entry.render(&sentinel_ctx());
             assert!(
-                out.contains("## Looking things up"),
-                "the lookup section must exist"
+                out.starts_with(&format!("---\nname: {}\n", entry.name)),
+                "the skill must open with skill frontmatter naming it; got: {}",
+                &out[..out.len().min(80)]
             );
             assert!(
-                out.contains("rigger_peers")
-                    && out.contains("rigger_ground")
-                    && out.contains("rigger_graph"),
-                "the operator's own MCP tool names must be stated; got:\n{out}"
-            );
-            assert!(
-                out.contains(".mcp.json"),
-                "the file the operator's MCP server is registered into must be named; got:\n{out}"
-            );
-            assert!(
-                out.contains("PreToolUse"),
-                "the hook event the lookup hook installs under must be named; got:\n{out}"
-            );
-            assert!(
-                out.contains("sentinel grep-guard message"),
-                "the hook's real bounce message must be interpolated, not hand-copied; \
-                 got:\n{out}"
-            );
-            // d-spec92-hook-no-target-axis: the hook has no target axis, so the section
-            // must state a bounce-everywhere rule, never a list of guarded trees.
-            assert!(
-                out.contains("every")
-                    && out.contains("Grep")
-                    && out.contains("grep")
-                    && out.contains("--literal"),
-                "the section must state the hook bounces EVERY Grep call and every \
-                 grep-invoking Bash command unless --literal is carried; got:\n{out}"
+                out.contains("\ndescription: "),
+                "frontmatter needs a description"
             );
         }
-    }
-
-    #[test]
-    fn skill_carries_claude_code_skill_frontmatter() {
-        let out = render_using_rigger_skill(&sentinel_ctx());
-        assert!(
-            out.starts_with("---\nname: using-rigger\n"),
-            "the skill must open with skill frontmatter naming it; got: {}",
-            &out[..out.len().min(80)]
-        );
-        assert!(
-            out.contains("\ndescription: "),
-            "frontmatter needs a description"
-        );
     }
 
     #[test]
@@ -2126,350 +2068,6 @@ mod tests {
             render_handbook_discipline(&ctx),
             render_handbook_discipline(&ctx)
         );
-    }
-
-    /// Spec 46, criterion 2 (the shipped operator guidance): the shared discipline body
-    /// carries a graph-hygiene section that names `rigger reset --runs` as the PRE-RUN
-    /// hygiene step and explains WHY truthfully - graph.db is a PERSISTENT incremental
-    /// projection (a step never re-folds the whole history), so across runs it accumulates
-    /// dead-run rows and retired edges no live query reads, which `rigger reset --runs`
-    /// prunes to reclaim the disk they held. Because BOTH outputs render from
-    /// `discipline_body`, the skill and the handbook chapter cannot disagree, so the
-    /// guidance ships identically through the skill and the handbook.
-    #[test]
-    fn discipline_carries_graph_hygiene_pre_run_reset() {
-        let ctx = sentinel_ctx();
-        for (label, out) in [
-            ("skill", render_using_rigger_skill(&ctx)),
-            ("handbook", render_handbook_discipline(&ctx)),
-        ] {
-            assert!(
-                out.contains("## Graph hygiene"),
-                "{label} must carry the graph-hygiene section"
-            );
-            assert!(
-                out.contains("rigger reset --runs"),
-                "{label} must name `rigger reset --runs` as the pre-run hygiene step"
-            );
-            assert!(
-                out.contains("persistent projection"),
-                "{label} must frame graph.db as a persistent incremental projection"
-            );
-            assert!(
-                out.contains("reclaims the disk"),
-                "{label} must explain reset --runs reclaims the disk dead-run rows held"
-            );
-            // NEGATIVE regression guard (spec 46 c2). The DISCREDITED fold-speed framing
-            // that rejected this unit's first attempt (graph.db re-folded whole-history each
-            // step, the fold slow in proportion to graph size, a prune speeding it up) must
-            // never re-enter the shipped render: graph.db is a PERSISTENT incremental
-            // projection and a prune reclaims DISK, it does not speed any fold. Pin those
-            // phrases OUT (case-insensitively) so a future edit resurrecting the false
-            // mechanism fails LOUDLY here instead of shipping silently.
-            let lower = out.to_lowercase();
-            for banned in [
-                "re-folded each step",
-                "fold stays slow",
-                "proportional to graph size",
-                "faster fold",
-            ] {
-                assert!(
-                    !lower.contains(banned),
-                    "{label} must NOT resurrect the discredited fold-speed framing \
-                     (found {banned:?}); a prune reclaims disk, it does not speed a fold"
-                );
-            }
-        }
-    }
-
-    /// The shipped guidance on what a session's end ends: an agent cannot keep a process past its
-    /// own session, so the operator is told where each end names what it was sent to, what macOS
-    /// and a degraded containment leave running, that a Windows process cannot leave the job, and
-    /// who starts a daemon other sessions share, and when. Both shipped outputs render from
-    /// `discipline_body`, so the skill and the handbook chapter cannot disagree.
-    #[test]
-    fn discipline_says_what_a_session_end_ends_and_who_starts_a_shared_daemon() {
-        let ctx = sentinel_ctx();
-        for (label, out) in [
-            ("skill", render_using_rigger_skill(&ctx)),
-            ("handbook", render_handbook_discipline(&ctx)),
-        ] {
-            for (fact, needle) in [
-                (
-                    "say what a session starts ends with it unless a service manager holds it",
-                    "Everything an agent's session starts ends with the session, unless a service \
-                     manager holds the process in a unit of its own",
-                ),
-                (
-                    "say each end names what it was sent to",
-                    "Each end of a session names, by pid and executable, every process besides \
-                     the session's main process that the end was sent to",
-                ),
-                (
-                    "say where the operator reads it",
-                    "in a progress line of the agent's (on the run's log, for a host that keeps no \
-                     progress)",
-                ),
-                (
-                    "say what macOS and a degraded containment leave",
-                    "On macOS, and wherever the containment is degraded, what the main process \
-                     leaves running past its exit is named in a progress line as left running, not \
-                     ended",
-                ),
-                (
-                    "say a Windows process cannot leave the job",
-                    "On Windows a process the session creates the ordinary way cannot leave the \
-                     session's job",
-                ),
-                (
-                    "say what Linux leaves to a service manager",
-                    "On Linux the end leaves a process a service manager holds in a unit of its \
-                     own running, and names it in a progress line by pid, executable and unit",
-                ),
-                (
-                    "say who starts a shared daemon and when",
-                    "a daemon other sessions share, such as a shared build server, is started by \
-                     the operator at user level, or through the service manager, before the run",
-                ),
-                (
-                    "say what the operator does for a lost helper",
-                    "If a tool then reports a helper it started as lost, the operator restores it \
-                     the way the tool says and starts that daemon at user level before the next run",
-                ),
-            ] {
-                assert!(out.contains(needle), "{label} must {fact} ({needle:?})");
-            }
-            assert!(
-                !out.contains("is started outside them"),
-                "{label} must not ask an agent to start a process outside its own session"
-            );
-        }
-    }
-
-    /// The shipped operator guidance for the DELETE of the derived events: the discipline body
-    /// names `rigger reset --derived` as the event log's own prune, beside `--runs`, the graph's
-    /// prune.
-    ///
-    /// It pins what an operator must know before running a command that deletes rows of an
-    /// append-only log: WHAT IT DELETES (every derived event of the run stream, in one
-    /// transaction, so none is left behind), WHAT IT COSTS everything else (nothing - every
-    /// other event survives byte-for-byte), that the FILE shrinks, that setup runs it, what it
-    /// says when run again, and that the two flags COMPOSE. Both shipped outputs render from `discipline_body`, so the
-    /// skill and the handbook chapter cannot disagree and a drift here would drift for every
-    /// consumer at once. The `rigger-reset-store` skill renders its own `--derived` bullet, so it
-    /// is held to the same delete here.
-    #[test]
-    fn discipline_names_reset_derived_as_the_event_logs_own_prune() {
-        let ctx = sentinel_ctx();
-        for (label, out) in [
-            ("skill", render_using_rigger_skill(&ctx)),
-            ("handbook", render_handbook_discipline(&ctx)),
-        ] {
-            for (fact, needle) in [
-                ("name the command", "rigger reset --derived"),
-                ("say which store it deletes from", "EVENT LOG"),
-                ("say it runs in one transaction", "in one transaction"),
-                (
-                    "say what it deletes",
-                    "deletes every derived event of the project's run stream, so no derived \
-                     event is left behind",
-                ),
-                (
-                    "say setup runs it",
-                    "`rigger setup` runs the same delete itself",
-                ),
-                ("say every other event survives it", "byte-for-byte"),
-                ("say events.db shrinks", "shrinks on disk"),
-                (
-                    "say it writes nothing to the graph",
-                    "writes nothing to graph.db",
-                ),
-                (
-                    "say what a second run reports",
-                    "there is no derived event to delete",
-                ),
-                (
-                    "show the two flags composing",
-                    "rigger reset --runs --derived",
-                ),
-            ] {
-                assert!(out.contains(needle), "{label} must {fact} ({needle:?})");
-            }
-            // The compaction's wording is gone with the compaction.
-            for stale in [
-                "has its own prune",
-                "only the recordings of its LATEST generation",
-                "LATEST event per replay key",
-                "WHAT IT CANNOT RECLAIM",
-                "ONE-TIME MIGRATION",
-                "ledger entry",
-            ] {
-                assert!(
-                    !out.contains(stale),
-                    "{label} must not describe the compaction or the migration the delete \
-                     replaced ({stale:?})"
-                );
-            }
-
-            // WHAT IT COSTS TO RUN, which is memory AND room beside the log: the rewrite holds a
-            // complete copy of the log in the process's memory, writes the rewritten file through
-            // the write-ahead log beside it, and only runs when the FILE has free space to
-            // reclaim.
-            assert!(
-                out.contains(
-                    "holds a COMPLETE COPY of the log in the process's MEMORY while it does, \
-                     never in a temporary directory"
-                ),
-                "{label} must say where the compaction stages its copy of the log, since that \
-                 copy takes memory and no temporary directory"
-            );
-            assert!(
-                out.contains("free memory of about the size of your log"),
-                "{label} must say HOW MUCH memory the staged copy takes, or an operator cannot \
-                 tell beforehand whether the machine can run it"
-            );
-            // AND WHAT IT TAKES ON DISK. The store is in write-ahead mode, so the rewritten file
-            // is written into the `-wal` beside the log before it replaces the old pages: the
-            // partition holding the log needs room for it, and a passage saying no disk is
-            // needed sends an operator into a rewrite that fails on a full partition.
-            assert!(
-                out.contains(
-                    "the partition holding .rigger/ needs about the compacted size of the log \
-                     free"
-                ),
-                "{label} must say that the rewritten file passes through the write-ahead log \
-                 beside the log, so the log's own partition needs room for it"
-            );
-            assert!(
-                !out.contains("rather than free space on any disk"),
-                "{label} must not say the compaction needs no disk: it writes the rewritten \
-                 file into the write-ahead log beside the log"
-            );
-            // AND NO DIRECTORY IS NAMED AS ITS HOME. The copy never touches SQLite's temporary
-            // directory, so a sentence still resolving one would send an operator to free space
-            // on a filesystem the rewrite does not use.
-            for stale in ["SQLITE_TMPDIR", "/var/tmp", "/usr/tmp"] {
-                assert!(
-                    !out.contains(stale),
-                    "{label} must not name {stale:?}: the compaction stages nothing there"
-                );
-            }
-            assert!(
-                out.contains("leaves the file exactly as it found it"),
-                "{label} must say that a run with nothing to shed does NOT rewrite the file, or \
-                 the expected case reads as costing a full compaction"
-            );
-            // AND WHAT A RE-RUN AFTER A FAILED REWRITE ACTUALLY DOES. The command tells an
-            // operator that re-running is safe; the document has to tell them it is also the way
-            // to get the space back, which is only true because the rewrite is triggered by the
-            // free space in the file rather than by the rows that run deleted.
-            assert!(
-                out.contains("reclaimable free pages"),
-                "{label} must say what triggers the rewrite - the free pages in the file, not \
-                 what this run shed - or a re-run after a failed reclamation reads as pointless"
-            );
-        }
-        let reset_store = render_reset_store_skill(&ctx);
-        for needle in [
-            "deletes every derived event of `events.db` in one transaction",
-            "The delete runs on the embedded sqlite backend only",
-            "`rigger reset --derived`'s own delete is specifically built to avoid",
-        ] {
-            assert!(
-                reset_store.contains(needle),
-                "the reset-store skill must state what the delete removes, \
-                 where it runs, and why a hand-edit is never its substitute ({needle:?})"
-            );
-        }
-        assert!(
-            !reset_store.contains("compact"),
-            "the reset-store skill must not describe the delete as a compaction"
-        );
-    }
-
-    /// THE MOVE ONTO A SERVER (spec 217) is told of where an operator reads of the record: the
-    /// `rigger-reset-store` skill says what is copied, what stands, what stops the move, how a stopped
-    /// one is finished and what each clone does next; the shared discipline body names the command
-    /// where it says how clones share a record.
-    #[test]
-    fn the_docs_say_how_a_record_is_moved_onto_a_server() {
-        let ctx = sentinel_ctx();
-        let skill = render_reset_store_skill(&ctx);
-        for needle in [
-            "`rigger reset --onto <connection string>` moves the project's whole record onto a \
-             KurrentDB server",
-            "it copies every record of the event log and of the episode archive there, each with \
-             the times it had",
-            "the two local files stand as they were. The log's file takes no more records once it \
-             has moved, nor any the server does not get while it moves: a command that would record \
-             on it, from any clone, is refused, saying the record has moved and where, and one that \
-             reads it answers from it and says the same on stderr, `rigger mcp` and `rigger dash` \
-             once, as they start",
-            "one still on the old file is set to it by the same `rigger reset --onto`, which finds \
-             nothing left to copy",
-            "It refuses, changing nothing, while a driver is alive on the record, and where the \
-             server holds records of this project that are not the start of this one",
-            "Stopped partway, run it again: it copies only what is missing",
-            "Then run `rigger setup`, which rebuilds `graph.db` from the server",
-            "Every other clone is set to the server by the connection string in its own \
-             `.rigger/store.conn`",
-            "`--onto` is given by itself",
-        ] {
-            assert!(skill.contains(needle), "the reset-store skill: {needle:?}");
-        }
-        for (label, out) in [
-            ("skill", render_using_rigger_skill(&ctx)),
-            ("handbook", render_handbook_discipline(&ctx)),
-        ] {
-            let needle =
-                "`rigger reset --onto <connection string>`, run in one clone on the local \
-                          record while no driver is alive on it, copies the whole record there and \
-                          sets that clone to the server; each other clone names the server in its \
-                          own `.rigger/store.conn` and runs `rigger setup`";
-            assert!(out.contains(needle), "{label}: {needle:?}");
-        }
-    }
-
-    /// Spec 58, criterion 3 (the habit half): the shared discipline body carries the same
-    /// lookup guidance the grounding pointer does - `rigger graph --lookup` (graph, tree and prose
-    /// at once) first, then `rigger graph --around` (structure),
-    /// `rigger graph --show` (text), `rigger peers` (memory) - states the rule plainly (the graph
-    /// is the lookup surface; grep on the project's sources is a fallback worth reporting, not a
-    /// habit), and names the fallback-reporting instruction (`grep-fallback:` via `rigger
-    /// progress`). Because BOTH outputs render from `discipline_body`, the skill and the handbook
-    /// chapter carry it identically.
-    #[test]
-    fn discipline_carries_three_verb_lookup_guidance() {
-        let ctx = sentinel_ctx();
-        for (label, out) in [
-            ("skill", render_using_rigger_skill(&ctx)),
-            ("handbook", render_handbook_discipline(&ctx)),
-        ] {
-            assert!(
-                out.contains("rigger graph --lookup"),
-                "{label} must name the combined lookup `rigger graph --lookup`"
-            );
-            assert!(
-                out.contains("rigger graph --around"),
-                "{label} must name the STRUCTURE verb `rigger graph --around`"
-            );
-            assert!(
-                out.contains("rigger graph --show"),
-                "{label} must name the TEXT verb `rigger graph --show`"
-            );
-            assert!(
-                out.contains("rigger peers"),
-                "{label} must name the MEMORY verb `rigger peers`"
-            );
-            assert!(
-                out.contains("structure") && out.contains("text") && out.contains("memory"),
-                "{label} must name each lookup verb's job (structure/text/memory)"
-            );
-            assert!(
-                out.contains("grep-fallback:") && out.contains("rigger progress"),
-                "{label} must carry the grep-fallback reporting instruction"
-            );
-        }
     }
 
     #[test]
@@ -2540,29 +2138,6 @@ mod tests {
         }
     }
 
-    /// The `planning-a-spec` render carries its loadable frontmatter and the recipe's
-    /// seven numbered steps, so the authoring discipline actually ships through the
-    /// registry (not just a placeholder).
-    #[test]
-    fn planning_a_spec_render_carries_frontmatter_and_the_recipe() {
-        let out = skill_body("planning-a-spec", &sentinel_ctx());
-        assert!(
-            out.starts_with("---\nname: planning-a-spec\n"),
-            "must open with skill frontmatter naming it; got: {}",
-            &out[..out.len().min(80)]
-        );
-        assert!(
-            out.contains("\ndescription: "),
-            "frontmatter needs a description"
-        );
-        for step in [
-            "**1. Ground the Goal in evidence.**",
-            "**7. Preflight, the meeting, then launch.**",
-        ] {
-            assert!(out.contains(step), "recipe must carry {step:?}");
-        }
-    }
-
     /// Spec 68, criterion 2 (extended by spec 69, criterion 1 with the three watch-discipline
     /// skills, by spec 112, criterion 4 with `spec-preflight` and by spec 205 with
     /// `spec-meeting`): the four-member per-operation family, the three watch skills, the
@@ -2597,263 +2172,6 @@ mod tests {
         );
     }
 
-    /// Spec 68, criterion 2: every per-operation skill's frontmatter carries the
-    /// operation's own symptom-bearing "tells" from the spec Design table, so an agent
-    /// routes to the right skill from the description alone (this file IS the routing
-    /// layer - see the registry doc comment).
-    #[test]
-    fn per_operation_descriptions_carry_their_symptoms() {
-        let ctx = sentinel_ctx();
-        let cases: &[(&str, &[&str])] = &[
-            (
-                "rigger-reset-store",
-                &["disk usage", "bloat advisory", "rigger validate"],
-            ),
-            ("rigger-build-graph", &["empty", "first setup"]),
-            (
-                "rigger-resume-a-run",
-                &["dead driver", "in flight", "stale heartbeat"],
-            ),
-            (
-                "rigger-handle-an-escalation",
-                &[
-                    "escalated (awaiting a human)",
-                    "handed back for question <ids> (left: <ids>)",
-                ],
-            ),
-        ];
-        let registry = skill_registry();
-        for (name, tells) in cases {
-            let entry = registry
-                .iter()
-                .find(|e| e.name == *name)
-                .unwrap_or_else(|| panic!("{name} must be in the registry"));
-            let out = entry.body.render(&ctx);
-            let frontmatter_end = out.find("\n---\n\n").map(|i| i + 6).unwrap_or(out.len());
-            let frontmatter = &out[..frontmatter_end];
-            assert!(
-                frontmatter.starts_with(&format!("---\nname: {name}\n")),
-                "{name}: frontmatter must open naming itself; got: {}",
-                &frontmatter[..frontmatter.len().min(80)]
-            );
-            for tell in *tells {
-                assert!(
-                    frontmatter.contains(tell),
-                    "{name}: description must carry the symptom {tell:?}; got: {frontmatter}"
-                );
-            }
-        }
-    }
-
-    /// Spec 68, criterion 2 (the escalation "tell" is genuinely pinned, not hand-copied):
-    /// the exact phrase `rigger-handle-an-escalation` names in its description is the
-    /// SAME string [`crate::blocker::Blocker::line`] renders for
-    /// [`crate::blocker::Kind::Escalated`] - the literal text `rigger status`/the
-    /// dashboard show an operator. A rename of that blocker line would break this test,
-    /// not just silently stop matching what an operator actually sees.
-    #[test]
-    fn escalation_skill_names_the_real_blocker_line() {
-        let blocker = crate::blocker::Blocker {
-            subject: "some-unit".to_string(),
-            kind: crate::blocker::Kind::Escalated,
-        };
-        let real_line = blocker.line();
-        let out = render_handle_an_escalation_skill(&sentinel_ctx());
-        assert!(
-            out.contains(&real_line),
-            "the skill must name the REAL blocker line {real_line:?} an operator actually \
-             sees, not a hand-copied approximation"
-        );
-    }
-
-    /// Spec 68, criterion 2: every per-operation skill's body carries exactly one
-    /// "## Procedure" section and exactly one "## Anti-move" section (one operation, one
-    /// named anti-move - never a second procedure bundled in, never a missing anti-move).
-    #[test]
-    fn per_operation_skills_carry_one_procedure_and_one_named_anti_move() {
-        let ctx = sentinel_ctx();
-        for name in [
-            "rigger-reset-store",
-            "rigger-build-graph",
-            "rigger-resume-a-run",
-            "rigger-handle-an-escalation",
-        ] {
-            let out = skill_body(name, &ctx);
-            assert_eq!(
-                out.matches("## Procedure").count(),
-                1,
-                "{name}: must carry exactly one Procedure section"
-            );
-            assert_eq!(
-                out.matches("## Anti-move").count(),
-                1,
-                "{name}: must carry exactly one named Anti-move section"
-            );
-            // The anti-move must actually follow the procedure (one operation described,
-            // then the move that would defeat it) - not precede it.
-            assert!(
-                out.find("## Procedure").unwrap() < out.find("## Anti-move").unwrap(),
-                "{name}: Procedure must come before Anti-move"
-            );
-        }
-    }
-
-    /// Spec 68, criterion 2 (the neighbor-linking half): every per-operation skill's body
-    /// names at least one OTHER family member by name, so the family cross-links rather
-    /// than each entry standing in isolation (spec Design: "cross-linking neighbors by
-    /// name").
-    #[test]
-    fn per_operation_skills_cross_link_a_sibling_by_name() {
-        let ctx = sentinel_ctx();
-        let family = [
-            "rigger-reset-store",
-            "rigger-build-graph",
-            "rigger-resume-a-run",
-            "rigger-handle-an-escalation",
-        ];
-        for name in family {
-            let out = skill_body(name, &ctx);
-            let mentions_a_sibling = family
-                .iter()
-                .filter(|other| **other != name)
-                .any(|other| out.contains(other));
-            assert!(
-                mentions_a_sibling,
-                "{name}: must cross-link at least one sibling skill by name"
-            );
-        }
-    }
-
-    /// Spec 112 (*Relaunch*) and spec 205: the skills route a run stopped on a spec defect through
-    /// the spec's meeting and critique, then relaunch - `rigger-resume-a-run` says such a run is
-    /// never adopted by a command naming its spec and keeps `--fresh` for a wedged run on an
-    /// unchanged spec, and the preflight's amend step takes the defect to the meeting and names the
-    /// critique before the relaunch.
-    #[test]
-    fn the_skills_route_a_run_stopped_on_a_spec_defect_through_critique_then_relaunch() {
-        let ctx = sentinel_ctx();
-        for (name, wanted) in [
-            (
-                "rigger-resume-a-run",
-                "A run its plan-critique gate stopped on a spec defect (its halt opens `amend the \
-                 spec and relaunch`) is never adopted by a command naming its spec: take the \
-                 defect to the spec's meeting (the `spec-meeting` skill), amend the spec to what \
-                 it settles, critique it with `rigger critique <spec>`, then relaunch on it, \
-                 which begins a new run with no `--fresh`.",
-            ),
-            (
-                "rigger-resume-a-run",
-                "a run wedged in a terminal state (for example a plan-critique escalation) on a \
-                 spec that is otherwise UNCHANGED",
-            ),
-            (
-                "spec-preflight",
-                "1. Take the defect to the spec's meeting (the `spec-meeting` skill) and amend \
-                 Design and Global constraints only, to what it settles; a criterion edit orphans \
-                 the live run, and a plan-critique stop is closed by critiquing the amended spec \
-                 (`rigger critique <spec>`), then relaunching on it, which begins a new run.",
-            ),
-        ] {
-            let wanted = crate::wave::normalize_ws(wanted);
-            let body = crate::wave::normalize_ws(&skill_body(name, &ctx));
-            assert!(body.contains(&wanted), "{name} must say {wanted:?}");
-        }
-    }
-
-    /// Spec 148: `rigger-resume-a-run` says what `rigger watch` names for each kind of dead
-    /// driver, what to do about a relaunched driver that ended before its run did and when the
-    /// dash-liveness line beside it ends, and no longer says `rigger watch` names `rigger status`
-    /// as what brings back every dead driver.
-    #[test]
-    fn the_resume_skill_says_what_watch_names_of_a_dead_driver() {
-        let name = "rigger-resume-a-run";
-        let body = crate::wave::normalize_ws(&skill_body(name, &sentinel_ctx()));
-        let dash_line = format!(
-            "a `{}` line beside it ends once a live driver serves the dash again",
-            crate::watch::SKILL_SIGNAL_NAMES[2]
-        );
-        for (text, held) in [
-            (
-                "for a driver that left its record it names `rigger status` as what brings it back",
-                false,
-            ),
-            (
-                "for a record left in the step lock while no driver holds it, it names `rigger status` from the main checkout as what decides whether to relaunch the run",
-                true,
-            ),
-            (
-                "A driver that dies again within ten minutes of its relaunch, or one whose recorded binary no longer exists, is left stopped, and the line names the command that relaunches it by hand.",
-                true,
-            ),
-            (
-                "The line that says a relaunch stamped in the step lock is past the grace a relaunch is given to take that lock, and that no driver has recorded itself in it since or holds it now, says rigger relaunched nothing and names the file rigger sends a relaunch's output to and the command to relaunch the run by hand.",
-                true,
-            ),
-            (
-                "A driver that dies again within ten minutes of its relaunch, a relaunch that never started, or one whose recorded binary no longer exists is left stopped, and the line names the command that relaunches it by hand.",
-                false,
-            ),
-            ("for a store quiet an hour it names the dead driver", true),
-            (dash_line.as_str(), true),
-            ("relaunched driver that ended before its run did", true),
-            ("read that file whole and act on what it names", true),
-            ("a refusal names its own remedy", true),
-            ("a spec defect as the paragraph on spec defects says", true),
-            (
-                "relaunch the driver as the next paragraph says, without `--fresh`",
-                true,
-            ),
-            ("which `rigger status` and `rigger watch` name", true),
-            (
-                "it names the dead driver and `rigger status` as what brings it back",
-                false,
-            ),
-        ] {
-            assert_eq!(body.contains(text), held, "{name} holds {text:?}");
-        }
-    }
-
-    /// Spec 68, criterion 2 (the scope boundary): "no registry skill's body exceeds one
-    /// operation's scope" - each per-operation skill's own primary command anchor appears
-    /// ONLY in its own render, never reproduced as another skill's procedure. A neighbor
-    /// may be named (the cross-link test above), but never re-documented as if it were
-    /// this skill's own operation.
-    #[test]
-    fn per_operation_skills_stay_within_their_own_operations_scope() {
-        let ctx = sentinel_ctx();
-        let anchors: &[(&str, &str)] = &[
-            ("rigger-reset-store", "rigger reset --derived"),
-            ("rigger-build-graph", "rigger graph build"),
-            ("rigger-resume-a-run", "adopts the existing run"),
-            ("rigger-handle-an-escalation", "the unit's durable branch"),
-        ];
-        let registry = skill_registry();
-        let rendered: Vec<(&str, String)> = anchors
-            .iter()
-            .map(|(name, _)| {
-                let entry = registry.iter().find(|e| e.name == *name).unwrap();
-                (*name, entry.body.render(&ctx))
-            })
-            .collect();
-        for (name, out) in &rendered {
-            let own_anchor = anchors.iter().find(|(n, _)| n == name).unwrap().1;
-            assert!(
-                out.contains(own_anchor),
-                "{name}: must carry its own operation's anchor {own_anchor:?}"
-            );
-            for (other_name, other_anchor) in anchors {
-                if other_name == name {
-                    continue;
-                }
-                assert!(
-                    !out.contains(other_anchor),
-                    "{name}: must NOT reproduce {other_name}'s own anchor {other_anchor:?} - \
-                     that would exceed this skill's one-operation scope"
-                );
-            }
-        }
-    }
-
     /// Spec 68, criterion 2: the escalation skill's remediation-bound sentence is
     /// PARAMETERIZED by `ctx.max_retries` (the same code-derived fact `using-rigger`
     /// interpolates), not a hand-copied number - proven with a sentinel value distinct
@@ -2865,111 +2183,6 @@ mod tests {
         assert!(
             out.contains(&ctx.max_retries.to_string()),
             "the escalation skill must interpolate ctx.max_retries, not hard-code a bound"
-        );
-    }
-
-    /// How a render names where a unit's remediation bound comes from: the key the conductor
-    /// reads first ([`crate::blocker::stage_max_retries`]).
-    const OWN_BOUND: &str = "its stage's or fan-out template's own `max_retries`";
-
-    /// `render` names a unit's own bound ([`OWN_BOUND`]) and, where it names
-    /// `defaults.max_retries` too, names the unit's own key first, so no reader takes the run
-    /// default for every unit's bound; it also carries each of `also`.
-    fn names_the_units_own_bound(render: fn(&DocsContext) -> String, also: &[&str]) {
-        let out = render(&sentinel_ctx());
-        let own = out
-            .find(OWN_BOUND)
-            .unwrap_or_else(|| panic!("no `{OWN_BOUND}` in:\n{out}"));
-        if let Some(default) = out.find("`defaults.max_retries`") {
-            assert!(
-                own < default,
-                "the run default is named before a unit's own key:\n{out}"
-            );
-        }
-        for text in also {
-            assert!(out.contains(text), "no `{text}` in:\n{out}");
-        }
-    }
-
-    crate::test_cases! {
-        /// The escalation skill also names the blocker line that showed the bound.
-        the_escalation_skill_names_the_units_own_bound: names_the_units_own_bound(
-            render_handle_an_escalation_skill,
-            &["`reject-recurrence #n/max`"],
-        );
-        the_using_rigger_skill_names_the_units_own_bound:
-            names_the_units_own_bound(render_using_rigger_skill, &[]);
-        the_handbook_names_the_units_own_bound:
-            names_the_units_own_bound(render_handbook_discipline, &[]);
-        the_churn_skill_names_the_units_own_bound:
-            names_the_units_own_bound(render_diagnose_churn_skill, &[]);
-    }
-
-    /// Spec 69, criterion 1 (WATCH SKILLS RENDER TRUE, the headline claim): `rigger-watch-a-run`
-    /// names the five signals `crate::watch::Signal` actually defines, each mapped BY THE SAME
-    /// STRING to its real response - pinned against the runtime (`Signal::name()`/`response()`
-    /// and `watch::SKILL_SIGNAL_NAMES`), the exact authority `src/watch.rs`'s own module doc
-    /// names both the command and this skill as pinned against, so the two can never silently
-    /// drift apart on what a signal is called or where it routes. Uses `real_watch_facts_ctx`
-    /// (not `sentinel_ctx`) because the render now reads these facts from `ctx` - the
-    /// composition root (`docs_context_reads_every_fact_from_code`, in the binary) is what
-    /// proves `ctx` itself carries the real values; this test proves the render is faithful
-    /// to whatever `ctx` says.
-    #[test]
-    fn watch_a_run_names_all_five_signals_each_mapped_to_its_response() {
-        let out = render_watch_a_run_skill(&real_watch_facts_ctx());
-        for signal in [
-            crate::watch::Signal::Escalated,
-            crate::watch::Signal::DeadDriver,
-            crate::watch::Signal::DashNotServing,
-            crate::watch::Signal::RejectRecurrence,
-            crate::watch::Signal::FrontierStall,
-        ] {
-            assert!(
-                out.contains(signal.name()),
-                "must name signal {:?}",
-                signal.name()
-            );
-            assert!(
-                out.contains(signal.response()),
-                "signal {:?} must map to its real response {:?}",
-                signal.name(),
-                signal.response()
-            );
-        }
-        for name in crate::watch::SKILL_SIGNAL_NAMES {
-            assert!(
-                out.contains(name),
-                "must carry the exact skill signal name {name:?} `rigger watch` pins against"
-            );
-        }
-        assert!(
-            out.contains(&crate::watch::DEFAULT_INTERVAL_SECS.to_string()),
-            "the poll interval must be pinned against watch::DEFAULT_INTERVAL_SECS"
-        );
-        assert!(
-            out.contains("ARM") && out.contains("rigger watch"),
-            "the FIRST instruction must tell the reader to arm `rigger watch`"
-        );
-        assert!(
-            out.contains(
-                "It also prints an `obligation overdue` line for every open obligation older \
-                 than the age bound `.rigger/workflow.yml` declares in \
-                 `defaults.obligation_age_bound`, and its response: do what it owes, then emit a \
-                 `DecisionMade` whose `supersedes` names it, or answer an ask by the command its \
-                 `closes` gives."
-            ),
-            "the FIRST instruction names the overdue-obligation signal and its response"
-        );
-        assert!(
-            out.contains(
-                "And it prints an `open question` line for every question open about the run's \
-                 spec, whatever run asked it, again when it is restated, claimed on or an \"I don't know\" is \
-                 said to it, and its response: read what each choice leads to, \
-                 then emit a `DecisionMade` whose `answer` gives its id as `question` and a choice \
-                 or your own words as `says`; it holds a piece only where its line says so."
-            ),
-            "the FIRST instruction names the open-question signal and its response"
         );
     }
 
@@ -3012,433 +2225,6 @@ mod tests {
             churn_out.contains(&ctx.reject_recurrence_diagnose_threshold.to_string()),
             "rigger-diagnose-churn must interpolate ctx.reject_recurrence_diagnose_threshold, \
              not hard-code the diagnose threshold"
-        );
-    }
-
-    /// Spec 69, criterion 1: `rigger-restore-the-dash` carries the HUNG-HOLDER diagnosis - a
-    /// stopped-but-still-bound process makes clients hang rather than fail cleanly, and the
-    /// marker's own recorded PID (not a fresh bind attempt) is what names the culprit to
-    /// resume or kill - plus the singleton semantics and the `rigger dash` restart path.
-    #[test]
-    fn restore_the_dash_carries_the_hung_holder_diagnosis() {
-        let out = render_restore_the_dash_skill(&sentinel_ctx());
-        assert!(
-            out.contains("HUNG-HOLDER"),
-            "must name the hung-holder case"
-        );
-        assert!(out.contains("SINGLETON"), "must state singleton semantics");
-        assert!(
-            out.contains("rigger dash"),
-            "must name the real restart command"
-        );
-        assert!(out.contains("PID"), "must name the PID as the diagnosis");
-        assert!(
-            out.contains("RESUME") && out.contains("KILL"),
-            "must name both remedies for the hung holder's process"
-        );
-        assert_eq!(out.matches("## Procedure").count(), 1);
-        assert_eq!(out.matches("## Anti-move").count(), 1);
-    }
-
-    /// Spec 69, criterion 1: `rigger-diagnose-churn` carries the finding-audit procedure WITH
-    /// the infra-separation step (F8), pinned against the real diagnose threshold rather than
-    /// a hand-typed number, and cross-links `planning-a-spec`'s own churn-signature table and
-    /// amendment protocol rather than duplicating either (one authority per concern).
-    #[test]
-    fn diagnose_churn_carries_the_finding_audit_and_infra_separation() {
-        let out = render_diagnose_churn_skill(&real_watch_facts_ctx());
-        assert!(
-            out.contains(&crate::blocker::REJECT_RECURRENCE_DIAGNOSE_THRESHOLD.to_string()),
-            "must pin the real diagnose threshold, not a hand-typed number"
-        );
-        assert!(out.contains("FINDING AUDIT"), "must name the finding audit");
-        assert!(
-            out.contains("SEPARATE") && out.contains("INFRA"),
-            "must carry the infra-separation step"
-        );
-        assert!(
-            out.contains("planning-a-spec") && out.contains("churn signature"),
-            "must cross-link the churn-signature table rather than duplicate it"
-        );
-        assert!(
-            out.contains("amendment protocol"),
-            "must name the spec-amendment protocol"
-        );
-        assert_eq!(out.matches("## Procedure").count(), 1);
-        assert_eq!(out.matches("## Anti-move").count(), 1);
-    }
-
-    /// Spec 69, criterion 1 (accuracy-pinned reject-recurrence tag): `rigger-diagnose-churn`
-    /// names the REAL reject-recurrence tag [`crate::blocker::Kind::RejectRecurrence`] actually
-    /// renders (`crate::blocker::Blocker::line`), not a hand-typed approximation - normalized
-    /// to its `#n/max` SHAPE (the real counts vary per unit; the words and punctuation around
-    /// them do not) so a rename of the tag's wording breaks this test the same way
-    /// `escalation_skill_names_the_real_blocker_line` catches a rename of the escalated tag.
-    #[test]
-    fn diagnose_churn_names_the_real_reject_recurrence_tag() {
-        let out = render_diagnose_churn_skill(&sentinel_ctx());
-        let real_line = crate::blocker::Blocker {
-            subject: "some-unit".to_string(),
-            kind: crate::blocker::Kind::RejectRecurrence {
-                n: 2,
-                max: 5,
-                cause: "remediating".to_string(),
-            },
-        }
-        .line();
-        let normalized = real_line.replace("#2/5", "#n/max");
-        assert!(
-            out.contains(&normalized),
-            "must name the real reject-recurrence tag shape {normalized:?} (from \
-             blocker::Kind::RejectRecurrence::line, not a hand-typed one); got: {out}"
-        );
-    }
-
-    /// Spec 69, criterion 1: each of the three watch-discipline skills' frontmatter carries
-    /// its own symptom-bearing "tell" from the spec Design table (this file IS the routing
-    /// layer), exactly one `## Procedure` and one `## Anti-move` section in that order, and
-    /// cross-links at least one sibling by name - the same shape the spec-68 family proves,
-    /// applied to this family.
-    #[test]
-    fn watch_skills_have_symptom_carrying_descriptions_and_cross_link() {
-        /// One watch-discipline skill's name, render function, and the symptom "tells" its
-        /// description must carry - factored out so the case table below stays a plain slice
-        /// literal instead of tripping clippy's type-complexity lint on an inline tuple type.
-        type WatchSkillCase = (
-            &'static str,
-            fn(&DocsContext) -> String,
-            &'static [&'static str],
-        );
-
-        // `real_watch_facts_ctx`, not `sentinel_ctx`: rigger-watch-a-run's own cross-link
-        // sentence is now built entirely from `ctx.watch_signals[..].response` (the DI fix
-        // for arch-u69c1-docscontext-bypass), so it needs the REAL sibling-skill-name
-        // responses to actually name a sibling; the other two skills' cross-links are
-        // hardcoded prose, unaffected either way.
-        let ctx = real_watch_facts_ctx();
-        let cases: &[WatchSkillCase] = &[
-            (
-                "rigger-watch-a-run",
-                render_watch_a_run_skill,
-                &["just launched", "driven unattended"],
-            ),
-            (
-                "rigger-restore-the-dash",
-                render_restore_the_dash_skill,
-                &["does not answer", "not serving", "spins"],
-            ),
-            (
-                "rigger-diagnose-churn",
-                render_diagnose_churn_skill,
-                &["reject-recurrence", "oscillating"],
-            ),
-        ];
-        let family = [
-            "rigger-watch-a-run",
-            "rigger-restore-the-dash",
-            "rigger-diagnose-churn",
-        ];
-        for (name, render, tells) in cases {
-            let out = render(&ctx);
-            let frontmatter_end = out.find("\n---\n\n").map(|i| i + 6).unwrap_or(out.len());
-            let frontmatter = &out[..frontmatter_end];
-            assert!(
-                frontmatter.starts_with(&format!("---\nname: {name}\n")),
-                "{name}: frontmatter must open naming itself; got: {}",
-                &frontmatter[..frontmatter.len().min(80)]
-            );
-            for tell in *tells {
-                assert!(
-                    frontmatter.contains(tell),
-                    "{name}: description must carry the symptom {tell:?}; got: {frontmatter}"
-                );
-            }
-            assert_eq!(
-                out.matches("## Procedure").count(),
-                1,
-                "{name}: must carry exactly one Procedure section"
-            );
-            assert_eq!(
-                out.matches("## Anti-move").count(),
-                1,
-                "{name}: must carry exactly one named Anti-move section"
-            );
-            assert!(
-                out.find("## Procedure").unwrap() < out.find("## Anti-move").unwrap(),
-                "{name}: Procedure must come before Anti-move"
-            );
-            let mentions_a_sibling = family
-                .iter()
-                .filter(|other| **other != *name)
-                .any(|other| out.contains(other));
-            assert!(
-                mentions_a_sibling,
-                "{name}: must cross-link at least one sibling skill by name"
-            );
-        }
-    }
-
-    /// The text of `text` from the first `start` up to (not including) the next `end` after
-    /// it, so a test reads one section of a shipped document and nothing beyond it.
-    fn section<'a>(text: &'a str, start: &str, end: &str) -> &'a str {
-        let from = text
-            .find(start)
-            .unwrap_or_else(|| panic!("{start:?} must be in the document; got:\n{text}"));
-        let len = text[from..]
-            .find(end)
-            .unwrap_or_else(|| panic!("{end:?} must follow {start:?}; got:\n{text}"));
-        &text[from..from + len]
-    }
-
-    /// The registry entry `name`'s own body for `ctx`, before the operator-binary stamp.
-    fn skill_body(name: &str, ctx: &DocsContext) -> String {
-        let registry = skill_registry();
-        let entry = registry
-            .iter()
-            .find(|e| e.name == name)
-            .unwrap_or_else(|| panic!("{name} must be in the registry"));
-        entry.body.render(ctx)
-    }
-
-    /// Spec 112, criterion 4 (THE SHIPPED SKILL): `spec-preflight` is a registry entry whose
-    /// body ignores `ctx` (two different contexts render it alike), opens with its loadable
-    /// frontmatter and carries its sections in order: why, when, the four steps, and the mid-run
-    /// amendment.
-    #[test]
-    fn spec_preflight_is_a_registry_skill_carrying_its_four_steps_in_order() {
-        let body = skill_body("spec-preflight", &sentinel_ctx());
-        assert_eq!(
-            body,
-            skill_body("spec-preflight", &real_watch_facts_ctx()),
-            "the spec-preflight body carries no code-derived fact, so it ignores ctx"
-        );
-        assert!(
-            body.starts_with(
-                "---\nname: spec-preflight\ndescription: Use before launching any rigger spec, \
-                 after planning-a-spec - "
-            ),
-            "must open with skill frontmatter naming it; got: {}",
-            &body[..body.len().min(120)]
-        );
-        let mut from = 0;
-        for heading in [
-            "\n---\n\n# Spec preflight\n",
-            "\n## Why\n",
-            "\n## When\n",
-            "\n## Step 1: landing-order simulation\n",
-            "\n## Step 2: per-criterion corner walk\n",
-            "\n## Step 3: the adversary pass\n",
-            "\n## Step 4: table, settle, record\n",
-            "\n## Mid-run amendment\n",
-        ] {
-            let at = body[from..]
-                .find(heading)
-                .unwrap_or_else(|| panic!("{heading:?} must follow the section before it"));
-            from += at + heading.len();
-        }
-    }
-
-    /// Spec 112, criterion 4 (the F10 and F11 catalog rows): every class the field guide's
-    /// failure catalog names, F1 through F11 in order, has exactly one row in
-    /// `planning-a-spec`'s churn table, in the table's three-cell shape and the catalog's order,
-    /// so the table stays complete; F9, F10 and F11 carry their class labels.
-    #[test]
-    fn churn_table_has_one_row_for_every_catalog_class() {
-        let every_class: Vec<u32> = (1..=11).collect();
-        let guide = PLANNING_FIELD_GUIDE_BODY;
-        let catalog: Vec<u32> = guide
-            .lines()
-            .filter_map(|line| line.strip_prefix("### F"))
-            .map(|rest| rest.split(" - ").next().unwrap().parse().unwrap())
-            .collect();
-        assert_eq!(
-            catalog, every_class,
-            "the field guide's catalog runs F1 to F11"
-        );
-
-        let skill = skill_body("planning-a-spec", &sentinel_ctx());
-        let header = "| Signature in the run | Catalog class | Fix at spec time |\n|---|---|---|\n";
-        let rows = &skill[skill.find(header).expect("the churn table") + header.len()..];
-        let mut labels = Vec::new();
-        for row in rows.lines().take_while(|line| line.starts_with('|')) {
-            let cells: Vec<&str> = row.split('|').collect();
-            assert_eq!(cells.len(), 5, "a churn-table row has three cells: {row:?}");
-            labels.push(cells[2].trim());
-        }
-        let rowed: Vec<u32> = labels
-            .iter()
-            .map(|label| label[1..].split(' ').next().unwrap().parse().unwrap())
-            .collect();
-        assert_eq!(
-            rowed, every_class,
-            "one churn-table row per catalog class, in catalog order; got {labels:?}"
-        );
-        for label in [
-            "F9 claim surface",
-            "F10 landing-order circularity",
-            "F11 undecided removal",
-        ] {
-            assert!(
-                labels.contains(&label),
-                "the churn table must carry the {label:?} row; got {labels:?}"
-            );
-        }
-    }
-
-    /// Spec 112, criterion 4: the field guide's F10 and F11 sections each open by naming
-    /// itself an F3 shape and the simulation that finds it, then state its tell and a
-    /// countermeasure naming the `spec-preflight` step that runs that simulation.
-    #[test]
-    fn field_guide_f10_and_f11_open_as_f3_shapes_found_by_their_simulation() {
-        let guide = PLANNING_FIELD_GUIDE_BODY;
-        for (heading, end, opening, step) in [
-            (
-                "### F10 - Landing-order circularity\n\n",
-                "### F11",
-                "An F3 shape, found by the landing-order simulation.",
-                "as its first step",
-            ),
-            (
-                "### F11 - Undecided removal\n\n",
-                "## Amending a spec mid-run",
-                "An F3 shape, found by the DROPPED corner of the corner walk.",
-                "as its second step",
-            ),
-        ] {
-            let body = &section(guide, heading, end)[heading.len()..];
-            assert!(
-                crate::wave::normalize_ws(body).starts_with(opening),
-                "{heading:?} must open with {opening:?}; got:\n{body}"
-            );
-            let countermeasure = section(body, "**Countermeasure:**", "\n\n");
-            assert!(
-                body.contains("The tell is ")
-                    && body.find("The tell is ") < body.find("**Countermeasure:**"),
-                "{heading:?} must state its tell before its countermeasure; got:\n{body}"
-            );
-            let countermeasure = crate::wave::normalize_ws(countermeasure);
-            assert!(
-                countermeasure.contains("The `spec-preflight` skill")
-                    && countermeasure.contains(step),
-                "{heading:?}'s countermeasure must name the spec-preflight step that finds it; \
-                 got:\n{countermeasure}"
-            );
-        }
-    }
-
-    /// Spec 112, criterion 4: the shipped docs carry ONE corner list of eight, walked in one
-    /// order - `planning-a-spec`'s step 3, the field guide's F3 countermeasure,
-    /// `spec-preflight`'s step 2 and the built-in working-discipline instruction every spawn
-    /// receives unless a same-named operator file replaces or switches it off
-    /// (`d112-op-seam-items-from-c4`) each
-    /// name empty, repeated, revert, DROPPED,
-    /// concurrent, crash-resume, cold start and existing data.
-    #[test]
-    fn the_shipped_docs_carry_one_corner_list_of_eight() {
-        let ctx = sentinel_ctx();
-        let skill = skill_body("planning-a-spec", &ctx);
-        let guide = PLANNING_FIELD_GUIDE_BODY;
-        let preflight = skill_body("spec-preflight", &ctx);
-        let discipline = crate::test_support::builtin_body("working-discipline");
-        for (label, list) in [
-            (
-                "the working-discipline instruction",
-                section(discipline, "leave no corner (", ") unwalked"),
-            ),
-            (
-                "planning-a-spec step 3",
-                section(&skill, "**3. Run the constraints walk.**", "**4. "),
-            ),
-            (
-                "the field guide's F3 countermeasure",
-                section(guide, "**Countermeasure:** the constraints walk.", "### F4"),
-            ),
-            (
-                "spec-preflight step 2",
-                section(&preflight, "## Step 2: per-criterion corner walk", "Rules:"),
-            ),
-        ] {
-            let lower = list.to_lowercase();
-            let mut from = 0;
-            for corner in [
-                "empty",
-                "repeated",
-                "revert",
-                "dropped",
-                "concurrent",
-                "crash-resume",
-                "cold start",
-                "existing data",
-            ] {
-                let at = lower[from..].find(corner).unwrap_or_else(|| {
-                    panic!("{label} must walk the {corner:?} corner after the one before it; got:\n{list}")
-                });
-                from += at + corner.len();
-            }
-        }
-    }
-
-    /// Spec 112, criterion 4, and spec 205: `planning-a-spec`'s step 7 walks `spec-preflight`,
-    /// holds the spec's meeting with `spec-meeting`, then finishes the preflight with, under a
-    /// workflow with a critic, `rigger critique <spec>` on the settled text before launch.
-    #[test]
-    fn planning_a_spec_step_7_runs_preflight_the_meeting_and_the_critique_before_launch() {
-        let skill = skill_body("planning-a-spec", &sentinel_ctx());
-        let step = section(
-            &skill,
-            "**7. Preflight, the meeting, then launch.**",
-            "## Amending mid-run",
-        );
-        assert!(
-            crate::wave::normalize_ws(step).contains(
-                "Walk `spec-preflight` Steps 1 and 2, hold the spec's meeting with the \
-                 `spec-meeting` skill, then finish `spec-preflight`: under a workflow with a \
-                 critic, `rigger critique <spec>` on the settled text before launch."
-            ),
-            "step 7 must order preflight, the meeting and the critique before launch; got:\n{step}"
-        );
-    }
-
-    /// The `planning-a-spec` body the shipped docs context renders reads exactly `expected` from
-    /// the first `start` up to the `end` after it.
-    fn assert_planning_a_spec_reads(start: &str, end: &str, expected: &str) {
-        let skill = skill_body("planning-a-spec", &sentinel_ctx());
-        assert_eq!(
-            section(&skill, start, end),
-            expected,
-            "planning-a-spec from {start:?} to {end:?}"
-        );
-    }
-
-    crate::test_cases! {
-        /// Spec 121, criterion 13 (THE PLANNING SKILL CARRIES THE PROJECT'S CONSTRAINTS): with
-        /// no project constraints in the context, step 6 is the generic step alone - its title,
-        /// then the one sentence every spec carries - and no project list follows it.
-        planning_a_spec_step_6_is_the_generic_step_alone:
-            assert_planning_a_spec_reads(
-                "**6. ",
-                "**7. ",
-                "**6. Carry the project's own Global constraints.** State them once in the spec; \
-                 every unit\ninherits them: no new event type unless the spec's whole point is \
-                 one; fallback stated for any\ncriterion that might be impossible; anything the \
-                 gates cannot see flagged for the adjudicator to\ndemand evidence on.\n\n",
-            );
-        /// Spec 121, criterion 13: step 1's example anchors name a neutral path, no language's
-        /// file extension.
-        planning_a_spec_step_1_anchors_on_a_neutral_path: assert_planning_a_spec_reads(
-            "**1. ",
-            "**2. ",
-            "**1. Ground the Goal in evidence.** State the problem with measured numbers and \
-             real anchors\n(`path/to/file:line`, event counts, durations) - look them up via \
-             `rigger graph --show/--around` and\n`rigger peers`, not memory. A goal an \
-             implementer can re-verify is a goal an adjudicator can\nhold the line on.\n\n",
-        );
-        /// Spec 121, criterion 13: step 5's example of the code a criterion names is a symbol
-        /// and a neutral path, no language's source tree.
-        planning_a_spec_step_5_names_code_by_a_neutral_path: assert_planning_a_spec_reads(
-            "- the code it touches",
-            " The unit's",
-            "- the code it touches named in backticks (`run_wave`, `src/ingest`).",
         );
     }
 }

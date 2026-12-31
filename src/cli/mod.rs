@@ -4290,6 +4290,7 @@ fn watch_poll_over(
     // `pid` is the display value (already filtered through `dash::displayable_pid`).
     let probe = |port: u16, pid: Option<u32>| match dash::dash_answer_on(port) {
         dash::DashAnswer::Serving => watch::DashProbe::Serving,
+        dash::DashAnswer::Unhealthy(words) => watch::DashProbe::Unhealthy { pid, port, words },
         dash::DashAnswer::Unresponsive => watch::DashProbe::Unresponsive {
             pid,
             port,
@@ -7896,33 +7897,6 @@ mod tests {
         }
     }
 
-    /// `rigger --help` lists `rigger docs`, the verb that renders the committed discipline, on
-    /// its own line beside the setup verbs, and `rigger docs --check`, its writing-nothing
-    /// check, on the line after, so an operator can find both without the source.
-    #[test]
-    fn usage_text_lists_the_docs_verb_on_its_own_line() {
-        assert!(
-            USAGE_TEXT.contains(
-                "\n  rigger docs                 render the code-derived docs (every registry skill and\n"
-            ),
-            "the usage text must list `rigger docs` with its description; got:\n{USAGE_TEXT}"
-        );
-        assert!(
-            USAGE_TEXT.contains(
-                "\n  rigger docs --check         check every rendered output against a fresh render,\n"
-            ),
-            "the usage text must list `rigger docs --check` with its description; got:\n{USAGE_TEXT}"
-        );
-        let docs = USAGE_TEXT.find("\n  rigger docs ").unwrap();
-        let check = USAGE_TEXT.find("\n  rigger docs --check ").unwrap();
-        let setup = USAGE_TEXT.find("\n  rigger setup ").unwrap();
-        let prime = USAGE_TEXT.find("\n  rigger prime ").unwrap();
-        assert!(
-            setup < docs && docs < check && check < prime,
-            "`rigger docs` and then its check sit between setup and prime, as in the registry"
-        );
-    }
-
     /// Spec 20, unit 1; spec 68, criterion 1; spec 66, criterion 2: `rigger docs` renders
     /// EVERY registry skill plus every [`HANDBOOK_PAGES`] entry and writes them to their
     /// committed paths under the project root. Proven against a temp root so it needs no
@@ -8187,7 +8161,6 @@ mod tests {
             &events,
             &Graph::default(),
             None,
-            false,
             &[],
             &HashMap::new(),
             max_retries,
@@ -10990,58 +10963,6 @@ mod tests {
         }
     }
 
-    #[test]
-    fn usage_text_gives_the_jobs_flag_its_own_description_line() {
-        // Regression guard (spec 61, ITEM SHARDING AND THE JOBS CAP): a flag tag spliced
-        // into the MIDDLE of an unrelated sentence, landing its own description lines away
-        // from its tag, is the exact class of usage-text corruption this pins against for
-        // both halves of the --jobs/--corpus text.
-        let tag = "[--jobs <n>]";
-        let tag_pos = USAGE_TEXT
-            .find(tag)
-            .expect("usage text names the --jobs flag");
-        let after_tag = USAGE_TEXT[tag_pos + tag.len()..].trim_start_matches(' ');
-        assert!(
-            after_tag.starts_with("caps the total concurrent review-panel spawns"),
-            "the --jobs tag must introduce its OWN description, not text describing \
-             something else: found {:?}",
-            &after_tag[..after_tag.len().min(80)]
-        );
-
-        // The pre-existing --corpus sentence must stay intact and unsplit by any flag tag.
-        let corpus_start = USAGE_TEXT
-            .find("(default ./canaries) and score per-tier catch rate")
-            .expect("usage text names the --corpus default");
-        let corpus_end = USAGE_TEXT
-            .find("(read back with `rigger stats --canary`)")
-            .expect("usage text names the canary stats readback");
-        let corpus_sentence = &USAGE_TEXT[corpus_start..corpus_end];
-        assert!(
-            !corpus_sentence.contains('['),
-            "no flag tag may be spliced into the middle of the --corpus sentence: {corpus_sentence:?}"
-        );
-    }
-
-    #[test]
-    fn usage_text_names_the_build_cache_reset_mode() {
-        // spec 77 criterion 5 (BOUNDED SHARED CACHE), Done-when: "`rigger reset
-        // --build-cache` ... appears in the usage registry". Named right alongside its
-        // `--runs`/`--derived` siblings so an operator discovering one discovers all three.
-        assert!(
-            USAGE_TEXT.contains("rigger reset --build-cache"),
-            "usage text must name the build-cache reset mode"
-        );
-        let pos = USAGE_TEXT
-            .find("rigger reset --build-cache")
-            .expect("usage text names --build-cache");
-        let after = &USAGE_TEXT[pos..];
-        assert!(
-            after.contains("shared") && after.contains("build cache"),
-            "the --build-cache line must name what it reclaims: {:?}",
-            &after[..after.len().min(300)]
-        );
-    }
-
     /// The single-positional-spec rule every spec-taking verb's parser shares: an argument no
     /// flag arm claimed is an unknown flag when it starts with `--`, the spec when none was
     /// taken yet, and a refused second positional after one was - each refusal naming the verb.
@@ -12545,16 +12466,6 @@ mod tests {
             "global_constraints:\n  - Every lane green.\n",
             "This project's:\n- Every lane green.\n\n",
         );
-        /// Spec 121, criterion 13: this repository's own overlay lists its two constraints, and
-        /// the installed copy carries them under step 6 in the overlay's order.
-        this_repositorys_overlay_installs_its_constraints_under_step_6:
-            assert_installed_planning_skill_carries(
-                &crate::test_support::read_text(&rigger_path(
-                    Path::new(env!("CARGO_MANIFEST_DIR")),
-                    DOCS_OVERLAY_FILE,
-                )),
-                crate::test_support::THIS_REPOSITORYS_PLANNING_CONSTRAINTS,
-            );
     }
 
     /// A record that names a spec in the default specs location is about that spec to `rigger peers
@@ -15265,13 +15176,11 @@ mod tests {
     #[test]
     fn watch_once_reports_dash_not_serving_when_the_marker_names_a_dead_holder() {
         let (_dir, loc, _identity) = watch_test_store();
-        // A port nothing listens on: bind an ephemeral port, then drop the listener,
-        // freeing it - a probe against it afterward gets connection-refused, exactly
-        // the "hung holder is gone" case the marker/probe split exists to catch.
-        let dead_port = {
-            let l = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
-            l.local_addr().unwrap().port()
-        };
+        // A port nothing listens on - a probe against it gets connection-refused, exactly the
+        // "hung holder is gone" case the marker/probe split exists to catch. It is the reserved
+        // `tcpmux`, which the OS never hands to a caller that names no port, so no other test
+        // process can be given it.
+        let dead_port = 1;
         let marker_path = std::path::PathBuf::from(loc.file(DASH_MARKER_FILE));
         dash::DashMarker {
             port: dead_port,
@@ -15287,7 +15196,7 @@ mod tests {
         assert_eq!(a.signal, watch::Signal::DashNotServing);
         assert!(a.detail.contains("999999"), "detail: {}", a.detail);
         assert!(
-            a.detail.contains(&dead_port.to_string()),
+            a.detail.ends_with(&format!("on port {dead_port}")),
             "detail: {}",
             a.detail
         );

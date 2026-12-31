@@ -552,20 +552,4 @@ run: cargo fmt --check\n";
             "the fixture must actually extract something"
         );
     }
-
-    #[test]
-    fn extract_reads_this_projects_own_real_workflow_yml() {
-        // The strongest proof of THE WHOLE PRODUCT IS COVERED: extracting the REAL, committed
-        // `.rigger/workflow.yml` (not a fixture) yields its stage and agent concepts; its gates are
-        // the operator's to change, so no assertion reads them.
-        // `CARGO_MANIFEST_DIR` (not `.`), so this resolves the crate root regardless of the
-        // process's own working directory.
-        let path = concat!(env!("CARGO_MANIFEST_DIR"), "/../../.rigger/workflow.yml");
-        let text = std::fs::read_to_string(path).unwrap();
-        let (concepts, _) = extract(&config_store::parse_workflow(&text).unwrap());
-        let has_concept =
-            |kind: &str, id: &str| concepts.iter().any(|(k, i, _)| *k == kind && i == id);
-        assert!(has_concept(KIND_STAGE, "stage:implement"));
-        assert!(has_concept(KIND_AGENT, "agent:rust-engineer"));
-    }
 }

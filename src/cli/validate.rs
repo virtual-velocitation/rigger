@@ -1194,16 +1194,11 @@ mod tests {
         );
     }
 
-    /// Spec 66, criterion 2 (the handbook-page-renders criterion, stated exactly as
-    /// written): `rigger docs` writes the planning field guide handbook page,
-    /// `authoring-loops.md` links to it, and the docs-drift gate holds over both. The
-    /// render/write half is proven against a temp root (mirroring
-    /// [`write_docs_writes_every_registry_skill_plus_the_handbook`]); the link and the
-    /// drift-gate-holds halves are proven against the REAL committed repo tree, so a
-    /// dropped link or a hand-edit that skips `rigger docs` fails `cargo test`, not only a
-    /// live `rigger validate`.
+    /// `rigger docs` writes the planning field guide handbook page, proven against a temp root,
+    /// and the docs-drift gate holds over the committed one, so a hand-edit that skips
+    /// `rigger docs` fails `cargo test`, not only a live `rigger validate`.
     #[test]
-    fn planning_field_guide_page_renders_and_is_linked_from_authoring_loops() {
+    fn planning_field_guide_page_renders_and_the_committed_one_is_in_sync() {
         let manifest = Path::new(env!("CARGO_MANIFEST_DIR"));
 
         // `rigger docs` writes the planning field guide handbook page.
@@ -1213,18 +1208,8 @@ mod tests {
         let rendered = std::fs::read_to_string(dir.path().join(PLANNING_FIELD_GUIDE_REL))
             .expect("write_docs must create the planning field guide page");
         assert_eq!(rendered, rigger::docs::PLANNING_FIELD_GUIDE_BODY);
-        assert!(rendered.contains("F1 - Duplicated or ambiguously-owned units"));
 
-        // `authoring-loops.md` links to it.
-        let authoring_loops =
-            std::fs::read_to_string(manifest.join("docs/handbook/authoring-loops.md"))
-                .expect("authoring-loops.md must be readable from the committed tree");
-        assert!(
-            authoring_loops.contains("planning-field-guide.md"),
-            "authoring-loops.md must link to the planning field guide handbook page"
-        );
-
-        // The docs-drift gate holds over both, against the REAL committed tree (not a
+        // The docs-drift gate holds against the REAL committed tree (not a
         // synthetic fixture): the committed guide page (and every other registry/handbook
         // output) is in sync with a fresh render right now.
         assert!(

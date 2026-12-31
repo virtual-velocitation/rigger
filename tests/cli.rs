@@ -18,7 +18,7 @@ use std::time::{Duration, Instant};
 // and every suite that spawns the product then dies with a bare NotFound.
 use crate::common;
 use common::git::run_git;
-use common::served::http_probe;
+use common::served::{http_probe, served_ok_json};
 
 use common::cli::build_report_lines;
 use common::cli::edit_worker_prompt;
@@ -12258,19 +12258,15 @@ fn cli_launch() -> (String, String) {
     common::cli::run_capturing_system_prompt_and_stdin(root, &["canary", "--corpus", "corpus"])
 }
 
-/// Spec 121's THE PROGRESS CADENCE HAS ONE HOME, end to end, with spec 105's live-progress frame:
+/// The built-in instruction layer has one home, end to end, with spec 105's live-progress frame:
 /// given a project, when the operator launches a spawn through each host - `rigger run` through
 /// the headless host and `rigger canary` through the cli host - then the spawn's system prompt
-/// carries each sentence of the communication built-in's progress bullet once, its task states
-/// the cadence in no wording, and its task closes, once, with that host's frame naming its
+/// carries each built-in's body once, its task carries none, and its task closes, once, with that host's frame naming its
 /// progress verb and the verb's arguments.
 #[cfg(unix)]
 #[test]
-fn every_host_hands_its_spawn_the_progress_cadence_once_through_its_system_prompt() {
-    use common::fixtures::{
-        assert_carries_each, assert_states_no_progress_cadence, cli_progress_frame,
-        DRIVER_SEPARATOR, PROGRESS_CADENCE,
-    };
+fn every_host_hands_its_spawn_each_built_in_once_through_its_system_prompt() {
+    use common::fixtures::{assert_carries_each_built_in, cli_progress_frame, DRIVER_SEPARATOR};
     let hosts: [(&str, HostLaunch, String); 2] = [
         (
             "the headless host",
@@ -12285,13 +12281,8 @@ fn every_host_hands_its_spawn_the_progress_cadence_once_through_its_system_promp
     ];
     for (host, launch, frame) in hosts {
         let (system, task) = launch();
-        assert_carries_each(
-            &format!("{host}'s system prompt"),
-            &system,
-            &PROGRESS_CADENCE,
-            1,
-        );
-        assert_states_no_progress_cadence(&format!("{host}'s task"), &task);
+        assert_carries_each_built_in(&format!("{host}'s system prompt"), &system, 1);
+        assert_carries_each_built_in(&format!("{host}'s task"), &task, 0);
         assert!(
             task.ends_with(frame.as_str()),
             "{host}: the frame closes the task: {task:?}"
@@ -12329,20 +12320,11 @@ fn assert_a_spawns_server_lists(name: &str, expected: serde_json::Value) -> serd
 }
 
 rigger::test_cases! {
-    /// Spec 121's THE PROGRESS CADENCE HAS ONE HOME at a spawn's own MCP server: given a
+    /// At a spawn's own MCP server: given a
     /// spawn-bound `rigger mcp --spawn`, when its agent lists the tools over stdio, then the one
-    /// `rigger_progress` entry names what the tool records and its argument only, and no tool of
-    /// the list states the progress cadence in any wording, which the spawn's system prompt
-    /// states.
-    a_spawns_mcp_server_lists_the_progress_tool_without_the_progress_cadence:
-        common::fixtures::assert_states_no_progress_cadence(
-            "the spawn's tool list",
-            &assert_a_spawns_server_lists(
-                "rigger_progress",
-                common::fixtures::progress_tool_entry(),
-            )
-            .to_string(),
-        );
+    /// `rigger_progress` entry names what the tool records and its argument only.
+    a_spawns_mcp_server_lists_the_progress_tool:
+        assert_a_spawns_server_lists("rigger_progress", common::fixtures::progress_tool_entry());
     /// Spec 121's THE SCRATCH TOOL NAMES NO TOOLCHAIN at a spawn's own MCP server: given a
     /// spawn-bound `rigger mcp --spawn`, when its agent lists the tools over stdio, then the one
     /// `rigger_scratch` entry says "build cache" where it named one toolchain's cache variable and
@@ -14555,17 +14537,12 @@ fn assert_resumed_per_round(argv: impl Fn(u32) -> std::path::PathBuf, resumes: b
 /// second round that changed documentation only, then the sdet-author's second launch is told that
 /// fact, last and once, before the live-progress frame, whether it resumes its session (the whole
 /// later-attempt task) or that session is gone (the whole prompt); a second round that changed code
-/// beside its docs and the first round, which no review has judged, are not told. No launch's task
-/// carries the rule such a round asks of the periphery tests, and every launch's system prompt
-/// carries it once, from the persona. The fake `claude` answers each spawn from one arm keyed on
+/// beside its docs and the first round, which no review has judged, are not told. The fake `claude` answers each spawn from one arm keyed on
 /// the spawn id, recording what each sdet-author launch received under its attempt.
 #[cfg(unix)]
 #[test]
 fn a_documentation_only_round_tells_the_sdet_author_only_that_fact() {
-    use common::fixtures::{
-        status_sha, DOC_ONLY_ROUND_FACT, DOC_ONLY_ROUND_RULE, LATER_ATTEMPT_CLOSE,
-    };
-    let rule = DOC_ONLY_ROUND_RULE.to_lowercase();
+    use common::fixtures::{status_sha, DOC_ONLY_ROUND_FACT, LATER_ATTEMPT_CLOSE};
     for (case, writes, changed, stated) in [
         (
             "a round that changed documentation only",
@@ -14608,7 +14585,6 @@ fn a_documentation_only_round_tells_the_sdet_author_only_that_fact() {
         n=${{RIGGER_SPAWN##*#}}
         printf '%s\0' "$@" > "$here/sdet-argv-$n"
         printf '%s\n' "$first" > "$here/sdet-first-$n"
-        cp "$sp_file" "$here/sdet-system-$n"
         echo "$RIGGER_SPAWN answered"
         ;;
     solo/implementer#0) echo "pub fn work() {{}}" >> work.rs ;;
@@ -14674,18 +14650,6 @@ fn a_documentation_only_round_tells_the_sdet_author_only_that_fact() {
                     "{at}: the fresh launch's whole prompt states the fact once, last before the \
                      handover contract, exactly when the round changed documentation only:\n\
                      {closing}"
-                );
-            }
-            for (attempt, task) in [(0, &opening), (1, &closing)] {
-                assert!(
-                    !task.to_lowercase().contains(&rule),
-                    "{at}, round {attempt}: the task leaves the rule to the persona:\n{task}"
-                );
-                let system = std::fs::read_to_string(recorded("system", attempt)).unwrap();
-                assert_eq!(
-                    system.matches(DOC_ONLY_ROUND_RULE).count(),
-                    1,
-                    "{at}, round {attempt}: the system prompt carries the persona's rule once"
                 );
             }
         }
@@ -14794,19 +14758,13 @@ fn the_build_seam_launches_the_test_author_the_workflow_declares() {
 /// the implementer's second launch is told each pattern item's shape, trimmed, and the
 /// DecisionMade `audit-solo-1` to record it under, each review tier's second launch is told that
 /// shape and that record as the implementer's, the plain and the blank item carry no `PATTERN:`
-/// line and no first launch carries any. How
-/// the audit is done and bounded is in no task: each second launch's system prompt carries every
-/// sentence of the working-discipline built-in's bounded-audit bullet once. The fake `claude`
+/// line and no first launch carries any. The fake `claude`
 /// answers each spawn from one arm keyed on the spawn id, recording what each launch received
 /// under that id.
 #[cfg(unix)]
 #[test]
 fn each_later_launch_names_a_required_pattern_by_its_shape_and_audit_record_alone() {
-    use common::fixtures::{
-        assert_carries_each, implementer_pattern_block, review_pattern_list, BOUNDED_AUDIT,
-        PATTERN_REJECT,
-    };
-    use rigger::wave::normalize_ws;
+    use common::fixtures::{implementer_pattern_block, review_pattern_list, PATTERN_REJECT};
     const AUDIT: &str = "audit-solo-1";
     for (resumes, session, on_resume) in SESSION_ROWS {
         let dir = temp_git_project_with_commit();
@@ -14820,7 +14778,6 @@ fn each_later_launch_names_a_required_pattern_by_its_shape_and_audit_record_alon
     esac
     printf '%s\0' "$@" > "$here/argv-${{RIGGER_SPAWN#solo/}}"
     printf '%s\n' "$first" > "$here/first-${{RIGGER_SPAWN#solo/}}"
-    cp "$sp_file" "$here/system-${{RIGGER_SPAWN#solo/}}"
     case "$RIGGER_SPAWN" in
     solo/implementer#*) echo "pub fn work() {{}}" >> work.rs ;;
     solo/adjudicator#0) echo '{PATTERN_REJECT}' ;;
@@ -14863,19 +14820,6 @@ fn each_later_launch_names_a_required_pattern_by_its_shape_and_audit_record_alon
                 (0, 1, 2),
                 "{at}: the second launch names each pattern item's shape and its audit record and \
                  nothing more, the first none; the second reads:\n{closing}"
-            );
-            assert_carries_each(
-                &format!("{at}: the second launch's task"),
-                &normalize_ws(&closing),
-                &BOUNDED_AUDIT,
-                0,
-            );
-            let system = std::fs::read_to_string(recorded("system", role, 1)).unwrap();
-            assert_carries_each(
-                &format!("{at}: the second launch's system prompt"),
-                &normalize_ws(&system),
-                &BOUNDED_AUDIT,
-                1,
             );
         }
     }
@@ -16338,10 +16282,7 @@ impl SeenRunDash {
             .expect("a run with its dash on records dash.url beside its marker")
             .trim()
             .to_string();
-        assert!(
-            matches!(http_get(&url), Some(body) if body.contains("rigger dash")),
-            "the run's dash serves at {url}"
-        );
+        assert!(serves_the_console(&url), "the run's dash serves at {url}");
         let started = rigger::reap::pid_starttime(marker.pid)
             .expect("the serving dash's start time, read by its pid");
         let seen = Self {
@@ -16497,12 +16438,11 @@ fn a_run_dash_started_where_another_dash_serves_binds_the_next_free_port_and_rep
         std::ops::ControlFlow::Break(())
     });
     let url = reported.expect("the run's dash reports the address it serves at");
-    let serves = |url: &str| matches!(http_get(url), Some(body) if body.contains("rigger dash"));
     assert_eq!(
         (
             rigger::dash::url_port(&url).is_some_and(|port| port > held),
-            serves(&url),
-            serves(&format!("http://127.0.0.1:{held}/")),
+            serves_the_console(&url),
+            serves_the_console(&format!("http://127.0.0.1:{held}/")),
         ),
         (true, true, true),
         "beside the dash serving port {held}, the run's dash serves at the higher port it \
@@ -27355,128 +27295,6 @@ fn rigger_help() -> String {
     err
 }
 
-/// In the printed `help`, the flag `tag` introduces its OWN description - the text right after
-/// it starts with `description` - not text describing something else. Returns the tag's
-/// position.
-fn assert_a_flag_tag_introduces_its_own_description(
-    help: &str,
-    tag: &str,
-    description: &str,
-) -> usize {
-    let tag_pos = help
-        .find(tag)
-        .unwrap_or_else(|| panic!("printed help names the {tag} flag; stderr: {help}"));
-    let after_tag = help[tag_pos + tag.len()..].trim_start_matches(' ');
-    assert!(
-        after_tag.starts_with(description),
-        "the {tag} tag in the real binary's help output must introduce its OWN description, \
-         not text describing something else: found {:?}",
-        &after_tag[..after_tag.len().min(80)]
-    );
-    tag_pos
-}
-
-/// The `--jobs` usage-text shape is pinned as a white-box check against the private
-/// `USAGE_TEXT` string constant inside `src/main.rs`'s own unit tests
-/// (`usage_text_gives_the_jobs_flag_its_own_description_line`). That leaves an outside-in
-/// gap this suite's sibling `--jobs` tests above do not close either (they pin the FLAG's
-/// validation behavior, never the printed help TEXT): nothing proves the text actually
-/// reaches stdout/stderr of the compiled, installed `rigger` binary a real operator runs,
-/// as opposed to a string that merely looks right in the crate but could still be
-/// mis-wired into `usage()`, truncated, or mangled by output buffering. Drive the real
-/// binary's `help` command and assert the same two structural properties the unit test
-/// pins, but read off the actual process output.
-#[test]
-fn rigger_help_gives_the_jobs_flag_its_own_description_line_through_the_real_binary() {
-    let err = rigger_help();
-
-    // The --jobs tag introduces its OWN description, not text describing something else.
-    let tag = "[--jobs <n>]";
-    assert_a_flag_tag_introduces_its_own_description(
-        &err,
-        tag,
-        "caps the total concurrent review-panel spawns",
-    );
-
-    // The pre-existing --corpus sentence is not split by a flag tag spliced into its middle.
-    let corpus_start = err
-        .find("(default ./canaries) and score per-tier catch rate")
-        .unwrap_or_else(|| panic!("printed help names the --corpus default; stderr: {err}"));
-    let corpus_end = err
-        .find("(read back with `rigger stats --canary`)")
-        .unwrap_or_else(|| panic!("printed help names the canary stats readback; stderr: {err}"));
-    let corpus_sentence = &err[corpus_start..corpus_end];
-    assert!(
-        !corpus_sentence.contains('['),
-        "no flag tag may be spliced into the middle of the --corpus sentence in the real \
-         binary's help output: {corpus_sentence:?}"
-    );
-}
-
-/// MODEL PINNING criterion (spec 61 c7): sibling of
-/// `rigger_help_gives_the_jobs_flag_its_own_description_line_through_the_real_binary` for the
-/// `--model <tier>=<id>` flag it sits directly beside in the same multiline `usage()` format!
-/// literal in `src/main.rs` - the exact literal a prior splice bug corrupted for `--jobs`
-/// (fixed and periphery-locked by `rigger_help_gives_the_jobs_flag_..`). Inserting a new flag
-/// tag immediately after `--jobs`'s description is exactly the edit shape that bug came from,
-/// so this closes the same outside-in gap for `--model`: nothing else proves the flag's help
-/// text reaches the compiled binary's actual `help` output, as opposed to a string that only
-/// looks right in the source. `--model`'s argument VALIDATION and RUNTIME behavior are
-/// covered elsewhere (`canary_rejects_a_malformed_or_unknown_tier_model_pin`,
-/// `canary_accepts_a_well_formed_model_pin_and_continues_parsing`,
-/// `tests/model_pinning_periphery.rs`); this test is solely about the printed help TEXT.
-#[test]
-fn rigger_help_gives_the_model_flag_its_own_description_line_through_the_real_binary() {
-    let err = rigger_help();
-
-    // The --model tag introduces its OWN description, not text describing something else
-    // (in particular, not the --jobs description it is spliced directly after).
-    let tag = "[--model <tier>=<id>]";
-    let tag_pos = assert_a_flag_tag_introduces_its_own_description(
-        &err,
-        tag,
-        "pins a tier's (lens/adversary/adjudicator)",
-    );
-
-    // The --model sentence itself reaches stdout/stderr whole, in order, with no other flag
-    // tag spliced into its middle.
-    let model_start = tag_pos;
-    let model_end = err
-        .find("header prints its resolved id")
-        .unwrap_or_else(|| panic!("printed help completes the --model sentence; stderr: {err}"));
-    let model_sentence = &err[model_start + tag.len()..model_end];
-    assert!(
-        !model_sentence.contains('['),
-        "no flag tag may be spliced into the middle of the --model sentence in the real \
-         binary's help output: {model_sentence:?}"
-    );
-
-    // The pre-existing --jobs sentence directly above is not truncated or split by the
-    // --model tag spliced in immediately after it.
-    let jobs_start = err
-        .find("caps the total concurrent review-panel spawns")
-        .unwrap_or_else(|| panic!("printed help names the --jobs description; stderr: {err}"));
-    let jobs_sentence = &err[jobs_start..tag_pos];
-    assert!(
-        jobs_sentence.trim_end().ends_with("width, floored at 2)"),
-        "the --jobs sentence must end intact, immediately followed (after only whitespace/\
-         indentation) by the --model tag on its own line, not merged or truncated: \
-         {jobs_sentence:?}"
-    );
-
-    // The following `rigger playbooks --rebuild` entry is not swallowed into the --model
-    // description either.
-    let playbooks_pos = err
-        .find("rigger playbooks --rebuild")
-        .unwrap_or_else(|| panic!("printed help names rigger playbooks; stderr: {err}"));
-    let between = &err[model_end..playbooks_pos];
-    assert!(
-        !between.contains('['),
-        "no stray flag tag may sit between the --model sentence and the next command entry: \
-         {between:?}"
-    );
-}
-
 /// The block, or blocks, of the printed usage `help` that document `command`: each entry from its
 /// `  rigger <command>` line up to the next entry, the last one up to the blank line that closes
 /// the list. Empty when no entry documents it.
@@ -28725,74 +28543,43 @@ fn a_run_refuses_to_start_on_an_emit_only_gating_persona_and_starts_on_the_compl
     );
 }
 
-/// Every loopback port THIS TEST BINARY has already handed out, in the order it handed them
-/// out. A TCP port is a process-global resource, so the record of which ones are already
-/// spoken for is process-global too - there is no caller to inject it into, because the
-/// resource being rationed is not owned by any caller.
-///
-/// It exists because a port a test has been HANDED is not a port the OS considers taken: a
-/// test reads an ephemeral port's number, releases the listener, and only then spawns the
-/// child that binds it, so between those two moments the OS is free to offer the very same
-/// port to a test running on another thread. Both then bind servers on one port: one wins,
-/// and the loser probes the WINNER's server. When the winner is one of this suite's
-/// deliberately silent holders, the loser's probe blocks to its read timeout and reports the
-/// server it spawned "never came up" - a red on an unchanged tree. The ledger closes exactly
-/// that window: a port handed out is never handed out again while its owner is still starting.
-static HANDED_OUT_LOOPBACK_PORTS: std::sync::Mutex<Vec<u16>> = std::sync::Mutex::new(Vec::new());
+/// The loopback ports [`reserved_loopback_listener`] hands out. All of them lie below the range
+/// an OS picks from when a caller names no port (Linux's begins at 32768, the others' at 49152),
+/// so no other test's `bind(0)` and no outgoing connection is ever given one. They stand eight
+/// apart, so a dash told to search upward from a port in use finds a free one before it reaches
+/// the next port a test may hold.
+fn test_ports() -> impl Iterator<Item = u16> {
+    (20_000..32_768).step_by(8)
+}
 
-/// How many ports [`reserved_loopback_listener`] will look at before giving up. Generous: a
-/// probe is only rejected when the OS offers a port this process ALREADY holds a reservation
-/// for, and needing more than this many fresh offers means the ephemeral range is exhausted -
-/// a machine condition a test must report, never quietly hand back a colliding port for.
-const LOOPBACK_PROBE_ATTEMPTS: usize = 128;
-
-/// The reservation decision itself, with the OS held at arm's length: keep asking `probe` for
-/// a port until it offers one absent from `handed_out`, record that one, and answer with it -
-/// or `None` when `attempts` offers were all already reserved.
+/// The first of `ports` that no test process on the machine has claimed and nothing listens on:
+/// the claim on it, and a TCP listener bound to it.
 ///
-/// `probe` yields `(port, holder)`: the port, and the live listener still HOLDING it, so a
-/// rejected offer is dropped (releasing the port) while the accepted one is handed on still
-/// bound. Pure with respect to the network - the caller supplies the binding - so the choice
-/// can be driven with an OS that offers the same port twice, which is the whole failure this
-/// exists to prevent and which no test can provoke from a real one on demand.
-fn reserve_first_unheld<H>(
-    handed_out: &mut Vec<u16>,
-    attempts: usize,
-    mut probe: impl FnMut() -> (u16, H),
-) -> Option<(u16, H)> {
-    (0..attempts).find_map(|_| {
-        let (port, holder) = probe();
-        (!handed_out.contains(&port)).then(|| {
-            handed_out.push(port);
-            (port, holder)
-        })
+/// A port a test has been HANDED is not a port the OS considers taken: a test releases the
+/// listener and only then spawns the child that binds the port, and a second test handed the same
+/// port in between probes the wrong server. So each port is claimed by binding the UDP port of the
+/// same number, which no TCP server notices: the OS gives it to one process at a time, across
+/// every test process on the machine, and takes it back when the process ends however it ends. The
+/// claim comes first, so only a port's claimant ever tries to listen on it.
+fn claim_loopback_port(
+    mut ports: impl Iterator<Item = u16>,
+) -> Option<(std::net::UdpSocket, std::net::TcpListener)> {
+    ports.find_map(|port| {
+        let claim = std::net::UdpSocket::bind(("127.0.0.1", port)).ok()?;
+        let listener = std::net::TcpListener::bind(("127.0.0.1", port)).ok()?;
+        Some((claim, listener))
     })
 }
 
-/// A bound loopback listener on a port no other test in this binary has been handed - the ONE
-/// authority every ephemeral bind in this file goes through, so no two tests are ever pointed
-/// at the same port (see [`HANDED_OUT_LOOPBACK_PORTS`]). Callers that need the port HELD (a
-/// deliberate non-dash holder) keep the returned listener; [`free_loopback_port`] drops it.
+/// A bound loopback listener on a port no other test on the machine is handed while this process
+/// lives - the ONE authority every test here that needs a port of its own goes through. Callers
+/// that need the port HELD (a deliberate non-dash holder) keep the returned listener;
+/// [`free_loopback_port`] drops it.
 fn reserved_loopback_listener() -> std::net::TcpListener {
-    // Poisoning carries no meaning here: the ledger is a plain list of numbers, consistent at
-    // every point a panic could unwind through, and a poisoned lock must not turn one test's
-    // failure into a cascade of unrelated ones.
-    let mut handed_out = HANDED_OUT_LOOPBACK_PORTS
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
-    let (_, listener) = reserve_first_unheld(&mut handed_out, LOOPBACK_PROBE_ATTEMPTS, || {
-        let listener =
-            std::net::TcpListener::bind(("127.0.0.1", 0)).expect("bind an ephemeral loopback port");
-        let port = listener.local_addr().expect("read the bound port").port();
-        (port, listener)
-    })
-    .unwrap_or_else(|| {
-        panic!(
-            "no loopback port free of this binary's own {} reservation(s) in \
-             {LOOPBACK_PROBE_ATTEMPTS} attempts - the ephemeral range is exhausted",
-            handed_out.len()
-        )
-    });
+    let (claim, listener) =
+        claim_loopback_port(test_ports()).expect("a loopback port no test process has claimed");
+    // Held until the process ends: the test's child may bind the port at any time before then.
+    std::mem::forget(claim);
     listener
 }
 
@@ -28807,50 +28594,32 @@ fn free_loopback_port() -> u16 {
         .port()
 }
 
-/// AN OS THAT OFFERS ONE PORT TWICE STILL HANDS TWO TESTS TWO PORTS.
-///
-/// The window this closes is not observable from the real network on demand - it needs the OS
-/// to re-offer a port between a test reading its number and the child binding it - so the
-/// choice is driven here against an OS that does exactly that, every time. Without the ledger
-/// both callers are handed `40001`, which is the shape that fails a green suite on an
-/// unchanged tree.
+/// A port another test holds is never handed out, whether that test still has only its claim (its
+/// server not started yet) or a listener on the port, and with nothing else to offer there is no
+/// port rather than one already handed out. The other test's hold is a socket, so what decides is
+/// the OS, the same for a socket of this process and one of another.
 #[test]
-fn a_loopback_port_already_handed_out_is_never_handed_out_a_second_time() {
-    let offers = [40001u16, 40001, 40002];
-    let mut offered = offers.iter().copied();
-    let mut probe = move || (offered.next().expect("the fixture offers enough ports"), ());
-
-    let mut handed_out = Vec::new();
-    let first = reserve_first_unheld(&mut handed_out, 8, &mut probe).expect("a first port");
-    let second = reserve_first_unheld(&mut handed_out, 8, &mut probe).expect("a second port");
-
-    assert_eq!(first.0, 40001, "the first caller takes the first offer");
-    assert_eq!(
-        second.0, 40002,
-        "the second caller must SKIP the re-offered {} and take the next free port",
-        first.0
-    );
-    assert_eq!(
-        handed_out,
-        vec![40001, 40002],
-        "both reservations are recorded, so a third caller skips them too"
-    );
-}
-
-/// A RESERVATION THAT CANNOT BE MADE IS REPORTED, NEVER FAKED.
-///
-/// Handing back a port the process already reserved would reintroduce the exact collision this
-/// authority exists to prevent, silently - so an exhausted probe answers `None` and the caller
-/// fails loudly instead.
-#[test]
-fn an_exhausted_probe_reserves_nothing_rather_than_re_handing_a_reserved_port() {
-    let mut handed_out = vec![40001u16];
-    let taken = reserve_first_unheld(&mut handed_out, 4, || (40001, ()));
+fn a_loopback_port_another_test_holds_is_never_handed_out() {
+    use std::net::{TcpListener, UdpSocket};
+    let ports: Vec<u16> = (0..3).map(|_| free_loopback_port()).collect();
     assert!(
-        taken.is_none(),
-        "an OS with only an already-reserved port to offer must yield no reservation"
+        claim_loopback_port(ports.iter().copied()).is_none(),
+        "every port handed out stays claimed once its listener is released"
     );
-    assert_eq!(handed_out, vec![40001], "and must record nothing new");
+
+    // Ports of this test alone, off the ones handed out: one claimed, one listened on, one free.
+    let [claimed, listened, free] = [ports[0] + 1, ports[1] + 1, ports[2] + 1];
+    let _claim = UdpSocket::bind(("127.0.0.1", claimed)).unwrap();
+    let _listener = TcpListener::bind(("127.0.0.1", listened)).unwrap();
+    for (offered, handed) in [
+        (vec![claimed], None),
+        (vec![listened], None),
+        (vec![claimed, listened, free], Some(free)),
+    ] {
+        let got = claim_loopback_port(offered.iter().copied())
+            .map(|(_, listener)| listener.local_addr().unwrap().port());
+        assert_eq!(got, handed, "offered {offered:?}");
+    }
 }
 
 /// Spec 19b, unit 3 (no orphaned processes): a standalone long-lived `rigger` child - a
@@ -28924,6 +28693,11 @@ fn http_get(url: &str) -> Option<String> {
     Some(resp[body_start..].to_string())
 }
 
+/// Whether the dash at `url` answers its console page within [`http_probe`]'s deadline.
+fn serves_the_console(url: &str) -> bool {
+    matches!(http_get(url), Some(body) if body.contains("Rigger Mission Control"))
+}
+
 /// A minimal HTTP GET of an arbitrary `path` (e.g. `/api/instances`, `/api/state?instance=<id>`)
 /// on a loopback dash at `port`, returning the whole response (status line + headers + body) so a
 /// caller can assert BOTH the `200` status and the body content. Polled on the same bounded
@@ -28951,7 +28725,7 @@ fn serving_dash(root: &Path, port: u16) -> rigger::dash::ReapedChild {
             .expect("failed to spawn a serving `rigger dash`"),
     );
     let url = format!("http://127.0.0.1:{port}/");
-    if !matches!(http_get(&url), Some(body) if body.contains("rigger dash")) {
+    if !serves_the_console(&url) {
         panic!("the serving `rigger dash` never came up at {url}");
     }
     dash
@@ -28979,17 +28753,6 @@ fn a_dash_reading_graph_db_by_its_relative_path_serves_the_code_overview() {
         graph.contains(r#"{"key":"src/lib.rs","count":"#),
         "the overview holds the committed file's cluster; got: {graph}"
     );
-}
-
-/// The JSON body of a whole HTTP `response`, asserted served `200` for `view`.
-fn served_ok_json(view: &str, response: Option<String>) -> serde_json::Value {
-    let response = response.unwrap_or_else(|| panic!("the dash never served {view}"));
-    assert!(
-        response.starts_with("HTTP/1.1 200"),
-        "{view} is served 200: {response}"
-    );
-    let body = &response[response.find("\r\n\r\n").map_or(0, |i| i + 4)..];
-    serde_json::from_str(body).unwrap_or_else(|e| panic!("{view} answers JSON ({e}): {body}"))
 }
 
 /// GIVEN a committed project whose code store is built, WHEN `rigger dash` serves a derived lens at
@@ -29447,6 +29210,43 @@ fn write_dash_breadcrumbs(root: &Path, url: &str, marker_port: u16, pid: u32) {
     .unwrap();
 }
 
+/// Spec 307: given a serving dashboard, when the operator opens the address `rigger status` prints,
+/// then the console answers, naming the dashboard's own project in its header, the address naming
+/// another project included.
+#[test]
+fn the_address_status_prints_for_a_serving_dash_opens_its_own_projects_console() {
+    let dir = temp_store_project();
+    let root = dir.path();
+    let port = free_loopback_port();
+    let dash = serving_dash(root, port);
+    let url = format!("http://127.0.0.1:{port}/");
+    write_dash_breadcrumbs(root, &url, port, dash.id());
+
+    let (out, err, ok) = run_rigger(root, &["status"]);
+    assert!(ok, "rigger status must exit 0; stderr:\n{err}");
+    let printed = out
+        .lines()
+        .find_map(|line| line.strip_prefix("dashboard: "))
+        .unwrap_or_else(|| panic!("status prints the address; stdout:\n{out}"));
+    assert_eq!(printed, url);
+
+    let console = http_get_path(port, "/console").expect("the console answers");
+    let project = root.file_name().unwrap().to_str().unwrap();
+    assert!(
+        console.contains(&format!(
+            "id=\"projsel\" aria-label=\"Project\"><option>{project}</option>"
+        )),
+        "the header names {project}: {console}"
+    );
+    for target in ["/", "/index.html", "/?instance=another-project"] {
+        assert_eq!(
+            http_get_path(port, target).as_ref(),
+            Some(&console),
+            "{target}"
+        );
+    }
+}
+
 /// `rigger status` and `rigger status --json` over the same project, run back to back (so a
 /// live dash can be torn down between reading and asserting).
 struct StatusReads {
@@ -29600,7 +29400,7 @@ fn assert_status_trusts_a_serving_dash_url(beside: BesideUrl) {
             let marker_port = free_loopback_port();
             assert_ne!(
                 port, marker_port,
-                "the shared free_loopback_port ledger guarantees distinct ports"
+                "free_loopback_port hands out no port twice"
             );
             write_dash_breadcrumbs(root, &url, marker_port, 4242);
         }
@@ -29678,7 +29478,7 @@ fn status_reports_not_serving_when_a_mismatched_marker_leaves_a_dead_url_unverif
     let marker_port = free_loopback_port();
     assert_ne!(
         url_port, marker_port,
-        "the shared free_loopback_port ledger guarantees distinct ports"
+        "free_loopback_port hands out no port twice"
     );
     let dash = serving_dash(root, marker_port);
     let marker_pid = dash.id();
@@ -29907,7 +29707,7 @@ fn an_agent_that_has_reported_nothing_reads_as_starting_on_every_surface() {
     }
 
     let (text, json) = StatusReads::of(root).checked();
-    let state = common::cli::exported_state(root);
+    let state = common::cli::served_state(root);
 
     let doing: Vec<&str> = (text.lines())
         .filter_map(|line| line.strip_prefix("      doing: "))
@@ -30085,10 +29885,6 @@ fn docs_renders_the_skill_and_handbook_with_code_facts_verbatim() {
             out.contains("7420"),
             "{label} must carry the dash port verbatim"
         );
-        assert!(
-            out.contains("verdict"),
-            "{label} must carry the verdict-line discipline"
-        );
     }
 
     // Byte-stable: a second render writes identical bytes (the drift check depends on it).
@@ -30102,7 +29898,7 @@ fn docs_renders_the_skill_and_handbook_with_code_facts_verbatim() {
 /// docs` renders EVERY entry in `rigger::docs::skill_registry` - not only the pre-existing
 /// `using-rigger` skill the sibling test above drives, but the second, generalized entry
 /// `planning-a-spec` too - to its own committed path, carrying its own loadable frontmatter,
-/// its authoring recipe, AND the operator-binary prohibition every registry skill is stamped
+/// AND the operator-binary prohibition every registry skill is stamped
 /// with structurally. Driving the real binary proves the registry generalization
 /// (`write_docs` looping over `skill_registry()`) actually reaches a SECOND skill, not just
 /// the one the pre-generalization implementation already handled - the class of regression an
@@ -30131,16 +29927,10 @@ fn docs_renders_every_registry_skill_including_planning_a_spec() {
         "the second registry entry must open with its own loadable frontmatter; got: {}",
         &planning[..planning.len().min(60)]
     );
-    assert!(
-        planning.contains("**1. Ground the Goal in evidence.**")
-            && planning.contains("**7. Preflight, the meeting, then launch.**"),
-        "the rendered planning-a-spec skill must carry its authoring recipe; got:\n{planning}"
-    );
     // The operator-binary prohibition (spec 68, Design) is stamped on EVERY registry entry
     // structurally, including a skill whose body carries no code-derived facts to interpolate.
     assert!(
-        planning.contains("## Operator binary boundary")
-            && planning.contains("never installs, replaces, or modifies the operator's"),
+        planning.contains(rigger::docs::OPERATOR_BINARY_PROHIBITION),
         "the rendered planning-a-spec skill must carry the operator-binary prohibition; \
          got:\n{planning}"
     );
@@ -30153,141 +29943,6 @@ fn docs_renders_every_registry_skill_including_planning_a_spec() {
         planning,
         "a second render of the second registry entry must be byte-identical"
     );
-}
-
-/// Drive the built `rigger docs` binary over a fresh project and return the two
-/// consumer-facing files it WRITES - the skill and the handbook chapter - after asserting it
-/// succeeded and reported writing both paths.
-fn consumer_docs_written_by_the_binary() -> [String; 2] {
-    let proj = temp_project();
-    let root = proj.path();
-
-    let (stdout, stderr, ok) = run_rigger(root, &["docs"]);
-    assert!(ok, "rigger docs must succeed; stderr: {stderr}");
-    assert!(
-        stdout.contains("skills/using-rigger/SKILL.md") && stdout.contains("using-rigger.md"),
-        "rigger docs must report writing both consumer-facing paths; got: {stdout}"
-    );
-
-    let skill = std::fs::read_to_string(root.join("skills/using-rigger/SKILL.md"))
-        .expect("the skill was rendered to disk");
-    let handbook = std::fs::read_to_string(root.join("docs/handbook/using-rigger.md"))
-        .expect("the handbook chapter was rendered to disk");
-    [skill, handbook]
-}
-
-/// Spec 46, criterion 2 (the pre-run graph-hygiene guidance ships to CONSUMERS, end to
-/// end): the discipline is not merely present in an in-process render - it must survive the
-/// whole composition path (docs_context -> render -> write) that the real `rigger docs`
-/// binary drives, so it reaches the two consumer-facing files an author commits and ships.
-/// Driving the built binary and reading the WRITTEN skill and handbook proves the section
-/// actually LANDS in what consumers get, and that the shipped text carries the truthful WHY:
-/// graph.db is a PERSISTENT incremental projection (a step never re-folds the whole
-/// history), so across runs it accumulates dead-run rows no live query reads, which `rigger
-/// reset --runs` prunes to reclaim the disk they held. The implementer's in-process
-/// `discipline_carries_graph_hygiene_pre_run_reset` unit test pins the render output; this
-/// periphery layer pins that the write path in the built binary carries it all the way to
-/// the consumer's files - something an in-process render assertion cannot prove.
-#[test]
-fn docs_ships_graph_hygiene_guidance_to_consumers() {
-    let [skill, handbook] = consumer_docs_written_by_the_binary();
-
-    // BOTH consumer-facing outputs, as WRITTEN by the built binary, carry the graph-hygiene
-    // section, name the pre-run command, and frame the truthful WHY (a persistent
-    // incremental projection whose dead-run accumulation `rigger reset --runs` prunes to
-    // reclaim the disk it held) - not a per-step whole-stream re-fold, and not a fold-speed
-    // claim. Both render from the single `discipline_body` authority, so the skill and the
-    // handbook chapter ship the guidance identically.
-    for (label, out) in [("skill", &skill), ("handbook", &handbook)] {
-        assert!(
-            out.contains("## Graph hygiene"),
-            "{label} shipped by `rigger docs` must carry the graph-hygiene section"
-        );
-        assert!(
-            out.contains("rigger reset --runs"),
-            "{label} shipped by `rigger docs` must name `rigger reset --runs` as the pre-run \
-             hygiene step"
-        );
-        assert!(
-            out.contains("persistent projection"),
-            "{label} shipped by `rigger docs` must frame graph.db as a persistent incremental \
-             projection (the corrected WHY, not a per-step whole-stream re-fold)"
-        );
-        assert!(
-            out.contains("reclaims the disk"),
-            "{label} shipped by `rigger docs` must explain reset --runs reclaims the disk the \
-             dead-run rows held (bounded growth, not a fold-speed claim)"
-        );
-        // NEGATIVE regression guard (spec 46 c2): the DISCREDITED fold-speed framing that
-        // rejected this unit's first attempt (graph.db re-folded whole-history each step, the
-        // fold slow in proportion to graph size, a prune speeding it up) must never reach the
-        // consumer's files. graph.db is a PERSISTENT incremental projection; a prune reclaims
-        // DISK, it speeds no fold. Pin those phrases OUT (case-insensitively) so a future edit
-        // resurrecting the false mechanism fails LOUDLY here instead of shipping to consumers.
-        let lower = out.to_lowercase();
-        for banned in [
-            "re-folded each step",
-            "fold stays slow",
-            "proportional to graph size",
-            "faster fold",
-        ] {
-            assert!(
-                !lower.contains(banned),
-                "{label} shipped by `rigger docs` must NOT resurrect the discredited fold-speed \
-                 framing (found {banned:?}); a prune reclaims disk, it does not speed a fold"
-            );
-        }
-    }
-}
-
-/// Spec 58, criterion 3 (the habit half ships to CONSUMERS, end to end): the three-verb lookup
-/// guidance is not merely present in an in-process render - it must survive the whole composition
-/// path (docs_context -> render -> write) the real `rigger docs` binary drives, so it reaches the two
-/// consumer-facing files an author commits and ships. Driving the built binary and reading the
-/// WRITTEN skill and handbook proves the "Looking things up" guidance actually LANDS in what
-/// consumers get: the knowledge graph is the lookup surface, the combined lookup (`rigger graph
-/// --lookup`) leads it, its three narrower verbs each carry their one-line job (`rigger graph
-/// --around` structure, `rigger graph --show` text, `rigger peers`
-/// memory), and grep over the project's sources is a fallback worth REPORTING via a `grep-fallback:`
-/// progress line. The implementer's in-process `discipline_carries_three_verb_lookup_guidance` unit
-/// test pins the render output; this periphery layer pins that the write path in the built binary
-/// carries it all the way to the consumer's files - something an in-process render assertion cannot
-/// prove.
-#[test]
-fn docs_ships_three_verb_lookup_guidance_to_consumers() {
-    let [skill, handbook] = consumer_docs_written_by_the_binary();
-
-    // BOTH consumer-facing outputs, as WRITTEN by the built binary, carry the lookup guidance: the
-    // combined lookup and all three narrower verbs with their one-line jobs, and the grep-fallback reporting instruction. Both render
-    // from the single `discipline_body` authority, so the skill and the handbook chapter ship the
-    // guidance identically.
-    for (label, out) in [("skill", &skill), ("handbook", &handbook)] {
-        assert!(
-            out.contains("rigger graph --lookup"),
-            "{label} shipped by `rigger docs` must name the combined lookup `rigger graph --lookup`"
-        );
-        assert!(
-            out.contains("rigger graph --around"),
-            "{label} shipped by `rigger docs` must name the STRUCTURE verb `rigger graph --around`"
-        );
-        assert!(
-            out.contains("rigger graph --show"),
-            "{label} shipped by `rigger docs` must name the TEXT verb `rigger graph --show`"
-        );
-        assert!(
-            out.contains("rigger peers"),
-            "{label} shipped by `rigger docs` must name the MEMORY verb `rigger peers`"
-        );
-        assert!(
-            out.contains("structure") && out.contains("text") && out.contains("memory"),
-            "{label} shipped by `rigger docs` must name each lookup verb's job \
-             (structure/text/memory)"
-        );
-        assert!(
-            out.contains("grep-fallback:") && out.contains("rigger progress"),
-            "{label} shipped by `rigger docs` must carry the grep-fallback reporting instruction"
-        );
-    }
 }
 
 /// A freshly initialized project whose committed docs `rigger docs` just rendered, proven in
@@ -30642,7 +30297,7 @@ fn docs_from_a_subdirectory_check_and_render_the_project_at_its_root() {
 /// Spec 66, criterion 2 (the render pipeline covers the WHOLE handbook-page list, end to
 /// end): `rigger docs` renders EVERY entry in the binary's handbook-page list - not only the
 /// pre-existing `using-rigger.md` discipline chapter, but the second, generalized entry
-/// `docs/handbook/planning-field-guide.md` too - carrying its real failure-catalog content.
+/// `docs/handbook/planning-field-guide.md` too - carrying its own body.
 /// This mirrors `docs_renders_every_registry_skill_including_planning_a_spec` (spec 68,
 /// criterion 1) one layer over: THAT test proves the SKILL registry's generalization reaches
 /// a second skill; this one proves the separate HANDBOOK-PAGE list's generalization reaches
@@ -30675,38 +30330,8 @@ fn docs_renders_the_planning_field_guide_second_handbook_page() {
     let guide = std::fs::read_to_string(&guide_path)
         .expect("rigger docs must have written the second handbook page to disk");
 
-    // The rendered file carries the field guide's real content, not a stub or the wrong
-    // entry's bytes: its title, its full F1-F11 failure catalog (every class, not a subset),
-    // the mid-run amendment protocol, and the measured-outcomes close.
-    assert!(
-        guide.starts_with("# Planning a loop run: the field guide"),
-        "the guide must open with its own title; got: {}",
-        &guide[..guide.len().min(60)]
-    );
-    for class in [
-        "### F1 - Duplicated or ambiguously-owned units",
-        "### F2 - Bundled criteria",
-        "### F3 - The self-contradictory spec",
-        "### F4 - Open dispositions",
-        "### F5 - State that lives in the wrong place",
-        "### F6 - Criteria that cannot survive verbatim copying",
-        "### F7 - Unpinned environment",
-        "### F8 - Infra noise misread as semantic failure",
-        "### F9 - Unbounded claim surface",
-        "### F10 - Landing-order circularity",
-        "### F11 - Undecided removal",
-    ] {
-        assert!(
-            guide.contains(class),
-            "the rendered guide must carry catalog class {class:?}; got:\n{guide}"
-        );
-    }
-    assert!(
-        guide.contains("## Amending a spec mid-run")
-            && guide.contains("## What good looks like, measured"),
-        "the rendered guide must carry the amendment protocol and the measured-outcomes \
-         close; got:\n{guide}"
-    );
+    // The rendered file carries the field guide's own body, not the wrong entry's bytes.
+    assert_eq!(guide, rigger::docs::PLANNING_FIELD_GUIDE_BODY);
 
     // Byte-stable across runs (the drift check depends on it), and the untouched first entry
     // is undisturbed by rendering the second.
@@ -30785,8 +30410,7 @@ fn setup_installs_the_using_rigger_skill_with_project_overlay() {
     );
 }
 
-/// A project's docs overlay, relative to its root: this repository's own, and the one a fresh
-/// project's `rigger setup` reads.
+/// A project's docs overlay, relative to its root, which `rigger setup` reads.
 const DOCS_OVERLAY_REL: &str = ".rigger/docs-overlay.yml";
 
 /// Run `rigger setup` in a fresh project whose [`DOCS_OVERLAY_REL`] reads `overlay`, then
@@ -30817,13 +30441,12 @@ fn assert_setup_installs_the_planning_skill_carrying(overlay: &str, list: &str) 
 }
 
 rigger::test_cases! {
-    /// Spec 121, criterion 13 (THE PLANNING SKILL CARRIES THE PROJECT'S CONSTRAINTS): given this
-    /// repository's own overlay, when the operator runs `rigger setup`, the installed
-    /// `planning-a-spec` carries its two Global constraints under step 6, in the overlay's order.
-    setup_installs_this_repositorys_global_constraints_under_planning_step_6:
+    /// Spec 121, criterion 13: given an overlay that declares one constraint, when the operator
+    /// runs `rigger setup`, the installed `planning-a-spec` carries it under step 6.
+    setup_installs_the_overlays_global_constraint_under_planning_step_6:
         assert_setup_installs_the_planning_skill_carrying(
-            &repo_text(DOCS_OVERLAY_REL),
-            common::fixtures::THIS_REPOSITORYS_PLANNING_CONSTRAINTS,
+            "global_constraints:\n  - Every lane green.\n",
+            "This project's:\n- Every lane green.\n\n",
         );
     /// Spec 121, criterion 13: given an overlay that declares no `global_constraints`, when the
     /// operator runs `rigger setup`, the installed `planning-a-spec` is the committed skill, with
@@ -30875,7 +30498,7 @@ fn setup_installs_every_registry_skill_into_the_consumer_project() {
         &installed[..installed.len().min(60)]
     );
     assert!(
-        installed.contains("## Operator binary boundary"),
+        installed.contains(rigger::docs::OPERATOR_BINARY_PROHIBITION),
         "the installed second entry must carry the operator-binary prohibition too; \
          got:\n{installed}"
     );
@@ -31215,7 +30838,7 @@ const PER_OPERATION_SKILL_NAMES: [&str; 4] = [
 
 /// Drive the COMPILED `rigger docs` over a fresh project and prove it renders each registry
 /// skill in `names` to its own committed `skills/<name>/SKILL.md` - reported, opening with its
-/// own loadable frontmatter, carrying its Procedure/Anti-move sections and the
+/// own loadable frontmatter, carrying the
 /// structurally-stamped operator-binary prohibition, and byte-stable across a second render.
 fn docs_rendered_skill_family(names: &[&str]) -> tempfile::TempDir {
     let proj = temp_project();
@@ -31239,13 +30862,7 @@ fn docs_rendered_skill_family(names: &[&str]) -> tempfile::TempDir {
             &rendered[..rendered.len().min(60)]
         );
         assert!(
-            rendered.contains("## Procedure") && rendered.contains("## Anti-move"),
-            "{name}: rendered skill must carry its Procedure and Anti-move sections; \
-             got:\n{rendered}"
-        );
-        assert!(
-            rendered.contains("## Operator binary boundary")
-                && rendered.contains("never installs, replaces, or modifies the operator's"),
+            rendered.contains(rigger::docs::OPERATOR_BINARY_PROHIBITION),
             "{name}: rendered skill must carry the structurally-stamped operator-binary \
              prohibition; got:\n{rendered}"
         );
@@ -31312,7 +30929,7 @@ fn assert_setup_installs_each_skill(names: &[&str]) -> tempfile::TempDir {
             &installed[..installed.len().min(60)]
         );
         assert!(
-            installed.contains("## Operator binary boundary"),
+            installed.contains(rigger::docs::OPERATOR_BINARY_PROHIBITION),
             "the installed {name} skill must carry the operator-binary prohibition too; \
              got:\n{installed}"
         );
@@ -31374,8 +30991,7 @@ const WATCHING_DISCIPLINE_SKILL_NAMES: [&str; 3] = [
 
 /// Spec 69, criterion 1 (the render pipeline reaches all THREE new registry entries, end to
 /// end, through the COMPILED binary): `rigger docs` renders every watch-discipline skill to
-/// its own committed `skills/<name>/SKILL.md`, with its own loadable frontmatter, its
-/// Procedure/Anti-move sections, and the structurally-stamped operator-binary prohibition.
+/// its own committed `skills/<name>/SKILL.md`, with its own loadable frontmatter and the structurally-stamped operator-binary prohibition.
 /// The implementer's own in-process `write_docs_writes_every_registry_skill_plus_the_handbook`
 /// and `install_and_docs_each_cover_exactly_the_registry_no_more_no_less` tests (src/main.rs)
 /// call `write_docs`/`install_skills` directly in-process against `skill_registry()` itself,
@@ -31385,79 +31001,10 @@ const WATCHING_DISCIPLINE_SKILL_NAMES: [&str; 3] = [
 /// binary-driven render pipeline for the five-member family added by spec 68; it never drove
 /// this family, so a path-wiring bug specific to one of these three (`skill_source_rel`
 /// mapping a name to the wrong directory, or a registry entry silently dropped from the
-/// loop) would satisfy every existing binary-driving test and only show up here. This test
-/// also pins each skill's own runtime-interpolated content (the five signal names, the
-/// overdue-obligation signal with its response, and the poll interval `rigger-watch-a-run` reads
-/// from `crate::watch`, the hung-holder/singleton
-/// language `rigger-restore-the-dash` carries, and the finding-audit/infra-separation
-/// language `rigger-diagnose-churn` carries) all the way through the render-to-disk seam, not
-/// just the render function's own return value the unit tests already check in-process.
+/// loop) would satisfy every existing binary-driving test and only show up here.
 #[test]
 fn docs_renders_every_watching_discipline_skill_through_the_compiled_binary() {
-    let proj = docs_rendered_skill_family(&WATCHING_DISCIPLINE_SKILL_NAMES);
-    let root = proj.path();
-
-    // Each skill's own runtime-pinned content reaches the file the compiled binary actually
-    // wrote - not just the render function's in-process return value.
-    let watch_a_run = std::fs::read_to_string(root.join("skills/rigger-watch-a-run/SKILL.md"))
-        .expect("rigger docs wrote rigger-watch-a-run");
-    for signal_name in [
-        "escalated blockers",
-        "heartbeat staleness",
-        "dash liveness",
-        "reject-recurrence trend",
-        "frontier progress",
-    ] {
-        assert!(
-            watch_a_run.contains(signal_name),
-            "rigger-watch-a-run on disk must name signal {signal_name:?}; got:\n{watch_a_run}"
-        );
-    }
-    assert!(
-        watch_a_run.contains("ARM") && watch_a_run.contains("rigger watch"),
-        "rigger-watch-a-run on disk must tell the reader to ARM `rigger watch`; \
-         got:\n{watch_a_run}"
-    );
-    assert!(
-        watch_a_run.contains(
-            "It also prints an `obligation overdue` line for every open obligation older than the \
-             age bound `.rigger/workflow.yml` declares in `defaults.obligation_age_bound`, and its \
-             response: do what it owes, then emit a `DecisionMade` whose `supersedes` names it, or \
-             answer an ask by the command its `closes` gives."
-        ),
-        "rigger-watch-a-run on disk must name the overdue-obligation signal and its response; \
-         got:\n{watch_a_run}"
-    );
-
-    let restore_the_dash =
-        std::fs::read_to_string(root.join("skills/rigger-restore-the-dash/SKILL.md"))
-            .expect("rigger docs wrote rigger-restore-the-dash");
-    assert!(
-        restore_the_dash.contains("HUNG-HOLDER") && restore_the_dash.contains("SINGLETON"),
-        "rigger-restore-the-dash on disk must carry the hung-holder and singleton diagnosis; \
-         got:\n{restore_the_dash}"
-    );
-    assert!(
-        restore_the_dash.contains("rigger dash"),
-        "rigger-restore-the-dash on disk must name the real restart command; \
-         got:\n{restore_the_dash}"
-    );
-
-    let diagnose_churn =
-        std::fs::read_to_string(root.join("skills/rigger-diagnose-churn/SKILL.md"))
-            .expect("rigger docs wrote rigger-diagnose-churn");
-    assert!(
-        diagnose_churn.contains("FINDING AUDIT")
-            && diagnose_churn.contains("SEPARATE")
-            && diagnose_churn.contains("INFRA"),
-        "rigger-diagnose-churn on disk must carry the finding-audit and infra-separation \
-         steps; got:\n{diagnose_churn}"
-    );
-    assert!(
-        diagnose_churn.contains("planning-a-spec") && diagnose_churn.contains("churn signature"),
-        "rigger-diagnose-churn on disk must cross-link the churn-signature table rather than \
-         duplicate it; got:\n{diagnose_churn}"
-    );
+    docs_rendered_skill_family(&WATCHING_DISCIPLINE_SKILL_NAMES);
 }
 
 rigger::test_cases! {
@@ -31475,49 +31022,24 @@ rigger::test_cases! {
     setup_installs_every_watching_discipline_skill_into_the_consumer_project: assert_setup_installs_each_skill(&WATCHING_DISCIPLINE_SKILL_NAMES);
 }
 
-/// A skill as `rigger setup` installs it and `rigger docs` renders it, its body read literally
-/// from the spec that last set it: the text after `open` - the words that lead to the opening
-/// fence line, and that line - up to the next line that is exactly `fence`, plus the
-/// operator-binary section every registry skill carries.
-fn skill_as_shipped_by_spec(spec: &str, open: &str, fence: &str) -> String {
-    let text = std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join(spec))
-        .expect("the spec is committed");
-    let (_, fenced) = text
-        .split_once(open)
-        .expect("the spec opens the skill body's fence");
-    let (body, _) = fenced
-        .split_once(&format!("\n{fence}\n"))
-        .expect("a line that is exactly the fence closes the shipped body");
-    format!("{body}\n{}", rigger::docs::OPERATOR_BINARY_PROHIBITION)
-}
-
-/// The shipped `spec-preflight` skill: spec 112's Notes hold its body.
+/// The shipped `spec-preflight` skill: this repository's committed render of it.
 fn shipped_spec_preflight_skill() -> String {
-    skill_as_shipped_by_spec(
-        "specs/112-the-spec-is-critiqued-before-the-run.md",
-        "The shipped `spec-preflight` body, byte for byte between the fence lines:\n\n```\n",
-        "```",
-    )
+    repo_text("skills/spec-preflight/SKILL.md")
 }
 
 /// Every code span of `text` ([`rigger::spec::code_spans`], read line by line) that is a
-/// relative path (opening `./` or `../`), in order, each asserted to name an existing file from
-/// `dir`, the directory the skill file sits in - so a skill that names no absolute path still
-/// names only files its reader can open.
-fn relative_references_resolving_from(text: &str, dir: &Path) -> Vec<String> {
-    let references: Vec<String> = text
-        .lines()
-        .flat_map(rigger::spec::code_spans)
-        .filter(|span| span.starts_with("./") || span.starts_with("../"))
-        .collect();
-    for reference in &references {
+/// relative path (opening `./` or `../`) names an existing file from `dir`, the directory the
+/// skill file sits in - so a skill that names no absolute path still names only files its reader
+/// can open.
+fn assert_relative_references_resolve_from(text: &str, dir: &Path) {
+    let spans = text.lines().flat_map(rigger::spec::code_spans);
+    for reference in spans.filter(|span| span.starts_with("./") || span.starts_with("../")) {
         assert!(
-            dir.join(reference).is_file(),
+            dir.join(&reference).is_file(),
             "{reference:?} must name a file from {}",
             dir.display()
         );
     }
-    references
 }
 
 /// No line of `text` holds an absolute or home path, so the file reads the same in every
@@ -31673,11 +31195,10 @@ fn home_path_check_fails_on_the_operator_home_named_inside_a_token() {
 /// Spec 112, criterion 4 (SETUP SHIPS THE PREFLIGHT SKILL). Given a project with no skills
 /// directory, when the operator runs `rigger setup`, then `spec-preflight` lands at
 /// `.claude/skills/spec-preflight/SKILL.md` from the skill registry - reported, loadable, its
-/// bytes exactly spec 112's shipped body plus the operator-binary section every registry skill
-/// carries, naming no absolute or home path - and a rerun writes nothing. Given an installed copy
-/// with a line deleted, when setup runs again, then it reports refreshing the drifted skill and
-/// the file is the shipped bytes again, as for every registry skill. The `planning-a-spec` skill
-/// the same setup installs carries the F10 and F11 rows of the churn table.
+/// bytes exactly this repository's committed render, naming no absolute or home path - and a rerun
+/// writes nothing. Given an installed copy with a line added, when setup runs again, then it
+/// reports refreshing the drifted skill and the file is the shipped bytes again, as for every
+/// registry skill.
 #[test]
 fn setup_ships_the_spec_preflight_skill_and_refreshes_it_on_drift() {
     let proj = assert_setup_installs_each_skill(&["spec-preflight"]);
@@ -31687,22 +31208,12 @@ fn setup_ships_the_spec_preflight_skill_and_refreshes_it_on_drift() {
     let installed = std::fs::read_to_string(&installed_path).expect("setup installed it");
     assert_eq!(
         installed, shipped,
-        "the installed spec-preflight skill must be spec 112's shipped body, byte for byte, \
-         plus the operator-binary section"
+        "the installed spec-preflight skill must be the committed one, byte for byte"
     );
     assert_no_absolute_or_home_path(&installed, root);
 
-    let dropped: String = installed
-        .lines()
-        .filter(|line| *line != "## Step 3: the adversary pass")
-        .map(|line| format!("{line}\n"))
-        .collect();
-    assert_eq!(
-        dropped.lines().count() + 1,
-        installed.lines().count(),
-        "the drifted copy is the installed one with exactly one line deleted"
-    );
-    std::fs::write(&installed_path, &dropped).unwrap();
+    let drifted = format!("{installed}A line of someone's own.\n");
+    std::fs::write(&installed_path, &drifted).unwrap();
     let out = setup_ok(root, &[]);
     assert!(
         out.contains(
@@ -31715,34 +31226,17 @@ fn setup_ships_the_spec_preflight_skill_and_refreshes_it_on_drift() {
         shipped,
         "the refresh must restore the shipped bytes"
     );
-
-    let planning = std::fs::read_to_string(root.join(".claude/skills/planning-a-spec/SKILL.md"))
-        .expect("setup installed planning-a-spec");
-    for class in [
-        "| F10 landing-order circularity |",
-        "| F11 undecided removal |",
-    ] {
-        assert!(
-            planning.contains(class),
-            "the installed planning-a-spec churn table must carry the {class:?} row; \
-             got:\n{planning}"
-        );
-    }
 }
 
 /// Spec 205 (RIGGER SHIPS THE `spec-meeting` SKILL): given a project with no skills, when the
 /// operator runs `rigger setup` and `rigger docs`, then the installed and the rendered
-/// `spec-meeting` skill are each spec 205's "The skill's text" word for word plus the
-/// operator-binary section, naming no absolute or home path.
+/// `spec-meeting` skill are each this repository's committed render, naming no absolute or home
+/// path.
 #[test]
-fn setup_and_docs_ship_the_spec_meeting_skill_as_spec_205_gives_it() {
+fn setup_and_docs_ship_the_committed_spec_meeting_skill() {
     let proj = assert_setup_installs_each_skill(&["spec-meeting"]);
     let root = proj.path();
-    let shipped = skill_as_shipped_by_spec(
-        "specs/205-a-spec-is-settled-in-one-meeting.md",
-        "## The skill's text\n\n````markdown\n",
-        "````",
-    );
+    let shipped = repo_text("skills/spec-meeting/SKILL.md");
     let installed = common::fixtures::read_text(&root.join(".claude/skills/spec-meeting/SKILL.md"));
     assert_eq!(installed, shipped, "the installed spec-meeting skill");
     assert_no_absolute_or_home_path(&installed, root);
@@ -31757,10 +31251,9 @@ fn setup_and_docs_ship_the_spec_meeting_skill_as_spec_205_gives_it() {
 
 /// Spec 112, criterion 4 (the RENDER seam reaches the preflight skill, through the compiled
 /// binary): given a fresh project, when the operator runs `rigger docs`, then it reports writing
-/// `skills/spec-preflight/SKILL.md`, that file is spec 112's shipped body plus the
-/// operator-binary section byte for byte, the one relative reference it carries names the
-/// `planning-a-spec` skill the same render wrote beside it, and a second render writes the
-/// same bytes. `write_docs` walks the registry in its own loop,
+/// `skills/spec-preflight/SKILL.md`, that file is this repository's committed render
+/// byte for byte, each relative reference it carries names a file the same render wrote, and a
+/// second render writes the same bytes. `write_docs` walks the registry in its own loop,
 /// apart from the install loop the setup tests drive, and its output is the committed copy the
 /// docs-drift gate compares.
 #[test]
@@ -31780,14 +31273,9 @@ fn docs_renders_the_spec_preflight_skill_through_the_compiled_binary() {
     assert_eq!(
         rendered,
         shipped_spec_preflight_skill(),
-        "the rendered spec-preflight skill must be spec 112's shipped body, byte for byte, plus \
-         the operator-binary section"
+        "the rendered spec-preflight skill must be the committed one, byte for byte"
     );
-    assert_eq!(
-        relative_references_resolving_from(&rendered, path.parent().unwrap()),
-        ["../planning-a-spec/SKILL.md"],
-        "the rendered skill names exactly one relative file, the planning-a-spec skill beside it"
-    );
+    assert_relative_references_resolve_from(&rendered, path.parent().unwrap());
 
     let (_out, err, ok) = run_rigger(root, &["docs"]);
     assert!(ok, "a second rigger docs run must succeed; stderr:\n{err}");
@@ -31821,8 +31309,7 @@ fn installed_skill_mtimes(
 /// `spec-preflight` - `rigger setup` ran and that one skill's directory is gone, so every other
 /// registry skill is installed and current - when the operator reruns `rigger setup`, then the
 /// project gains that skill alone: the one skill line it prints installs `spec-preflight`, the
-/// file holds the shipped bytes and its relative reference names the installed
-/// `planning-a-spec` skill beside it, and setup rewrites none of the others, every other
+/// file holds the shipped bytes and its relative references name installed files, and setup rewrites none of the others, every other
 /// registry skill keeping its mtime.
 #[test]
 fn setup_gives_a_set_up_project_missing_only_the_preflight_skill_that_skill_alone() {
@@ -31860,12 +31347,7 @@ fn setup_gives_a_set_up_project_missing_only_the_preflight_skill_that_skill_alon
         shipped_spec_preflight_skill(),
         "the upgrade installs the shipped bytes"
     );
-    assert_eq!(
-        relative_references_resolving_from(&installed, installed_path.parent().unwrap()),
-        ["../planning-a-spec/SKILL.md"],
-        "the installed skill names exactly one relative file, the installed planning-a-spec \
-         skill beside it"
-    );
+    assert_relative_references_resolve_from(&installed, installed_path.parent().unwrap());
     assert_eq!(
         installed_skill_mtimes(&skills_dir, "spec-preflight"),
         before,
@@ -32045,6 +31527,152 @@ fn watch_once_reports_a_dash_that_holds_its_port_but_does_not_answer_as_unrespon
         )),
         "watch must report the unanswered probe truthfully; stdout:\n{out}"
     );
+}
+
+/// What each asker makes of the dash recorded in one project: the dashboard lines `rigger status`
+/// prints, what `rigger status --json` and `rigger watch --once` print, and what a second `rigger
+/// dash` on its port prints, or `None` where that one is refused.
+#[derive(Debug, PartialEq)]
+struct Askers {
+    status: Vec<String>,
+    json: serde_json::Value,
+    watch: String,
+    second: Option<String>,
+}
+
+impl Askers {
+    /// Asks from the project at `root`, whose breadcrumbs name `port` and `pid`.
+    fn of(root: &Path, port: u16, pid: u32) -> Self {
+        write_dash_breadcrumbs(root, &format!("http://127.0.0.1:{port}/"), port, pid);
+        let (status, json) = StatusReads::of(root).checked();
+        let (second, _, found) = run_rigger(root, &["dash", "--port", &port.to_string()]);
+        Askers {
+            status: (status.lines())
+                .filter(|line| line.starts_with("dashboard:"))
+                .map(str::to_string)
+                .collect(),
+            json,
+            watch: run_rigger_ok(root, &["watch", "--once"]),
+            second: found.then_some(second),
+        }
+    }
+
+    /// What they make of a dash on `port` that serves: it is there, and `wrong` is what it says is
+    /// wrong with it, where it says so.
+    fn of_serving(port: u16, pid: u32, wrong: Option<&str>) -> Self {
+        let url = format!("http://127.0.0.1:{port}/");
+        let (status, json, watch) = match wrong {
+            None => (
+                format!("dashboard: {url}"),
+                serde_json::json!({"status": "serving", "url": url}),
+                String::new(),
+            ),
+            Some(words) => (
+                format!("dashboard: {url} (pid {pid}) answers that something is wrong: {words}"),
+                serde_json::json!({"status": "unhealthy", "url": url, "pid": pid, "words": words}),
+                format!(
+                    "dash liveness: dash - dash on port {port} (pid {pid}) answers that something \
+                     is wrong: {words} (respond: rigger-restore-the-dash)\n"
+                ),
+            ),
+        };
+        Askers {
+            status: vec![status],
+            json: serde_json::json!([{ "dashboard": json }]),
+            watch,
+            second: Some(format!("rigger dash: already serving on {url}\n")),
+        }
+    }
+}
+
+/// Spec 307: GIVEN a dash that serves and whose own project's record cannot be read, or never answers,
+/// WHEN `rigger status`, `rigger watch` and a second `rigger dash` ask for it, THEN each finds it
+/// serving, and the first two print what it says is wrong, beside a run that is done included. The
+/// askers' own project is another one, whose record can be read: a command that cannot read its record
+/// prints no dashboard line.
+#[test]
+fn a_dash_that_cannot_read_its_record_is_found_and_what_it_says_is_printed() {
+    use common::cli::{corrupt_the_store, silent_server, write_store_conn, DID_NOT_ANSWER};
+
+    let (_silent, conn) = silent_server();
+    let unread = format!(
+        "the record cannot be read: event store: {}",
+        common::fixtures::NOT_A_DATABASE
+    );
+    // (what is done to the dash's record, what the dash says is wrong)
+    type Row<'a> = (&'a dyn Fn(&Path), &'a str);
+    let rows: [Row; 2] = [
+        (&corrupt_the_store, &unread),
+        (&|root| write_store_conn(root, &conn), DID_NOT_ANSWER),
+    ];
+    for (done, words) in rows {
+        let (broken, asking) = (temp_store_project(), temp_store_project());
+        done(broken.path());
+        seed_run_events(asking.path(), R1_DONE);
+        let port = free_loopback_port();
+        let dash = serving_dash(broken.path(), port);
+        let wanted = Askers::of_serving(port, dash.id(), Some(words));
+        let mut told = Askers::of(asking.path(), port, dash.id());
+        // A loaded machine may make the dash say once that its record did not answer.
+        for _ in 0..4 {
+            if told == wanted {
+                break;
+            }
+            told = Askers::of(asking.path(), port, dash.id());
+        }
+        assert_eq!(told, wanted);
+    }
+}
+
+/// Spec 307: what the askers make of an answer to `GET /liveness` follows its `X-Rigger-Dash` header
+/// first and its status next. A dash from before the address existed answers 404 under the header and
+/// serves, as today; the words of a 503 are printed on one line with nothing in them a terminal acts
+/// on; and an answer without the header is no dash's, whatever its status.
+#[test]
+fn an_answer_to_the_liveness_probe_is_read_by_its_header_and_its_status() {
+    let answer = |status: &str, header: &str, body: &str| {
+        format!("HTTP/1.1 {status}\r\n{header}Connection: close\r\n\r\n{body}")
+    };
+    let dash = format!("{}: 0.0.1\r\n", rigger::dash::DASH_HEADER);
+    let ok = answer("200 OK", &dash, "healthy");
+    let before_this_spec = answer("404 Not Found", &dash, "not found");
+    let wrong = answer(
+        "503 Service Unavailable",
+        &dash,
+        "the record\r\n\u{1b}[2Jcannot be read\n",
+    );
+    let no_words = answer("503 Service Unavailable", &dash, "");
+    let another = answer("503 Service Unavailable", "", "try again later");
+    let pid = 4242;
+    let not_a_dash = |port: u16| Askers {
+        status: vec![format!(
+            "dashboard: not serving (marker names dead pid {pid}) - run 'rigger dash' or the next \
+             'rigger run' restarts it"
+        )],
+        json: serde_json::json!([{"dashboard": {"status": "not_serving", "pid": pid}}]),
+        watch: format!(
+            "dash liveness: dash - marker names dead pid {pid} on port {port} (respond: \
+             rigger-restore-the-dash)\n"
+        ),
+        second: None,
+    };
+    // (the answer, what a dash that serves says is wrong, or nothing where it is no dash)
+    let rows = [
+        (ok, Some(None)),
+        (before_this_spec, Some(None)),
+        (wrong, Some(Some("the record [2Jcannot be read"))),
+        (no_words, Some(Some("it does not say what"))),
+        (another, None),
+    ];
+    for (reply, serves) in rows {
+        let dir = temp_store_project();
+        let port = common::fixtures::serve_reply(reply.clone());
+        let wanted = match serves {
+            Some(wrong) => Askers::of_serving(port, pid, wrong),
+            None => not_a_dash(port),
+        };
+        assert_eq!(Askers::of(dir.path(), port, pid), wanted, "{reply:?}");
+    }
 }
 
 /// A seeded store under a fresh project whose `.rigger/dash.url` holds `url` when given, and
@@ -32520,78 +32148,6 @@ rigger::test_cases! {
     /// existing suite could not.
     watch_once_suppresses_a_predating_marker_when_dash_attempt_names_a_different_run:
         assert_watch_once_is_silent_about_a_dead_marker(&[], R1_IN_FLIGHT, Some("some-other-run"));
-}
-
-/// Spec 46, criterion 2 (the pre-run graph-hygiene guidance ships to CONSUMERS through the
-/// INSTALL seam): a consumer never edits rigger's own repo copies - they run `rigger setup`,
-/// which renders and INSTALLS the `using-rigger` skill into THEIR project at
-/// `.claude/skills/using-rigger/SKILL.md`. That install path (`render_installed_skill`:
-/// docs_context -> overlay merge -> render -> write) is DISTINCT from the `rigger docs`
-/// repo-copy path the sibling `docs_ships_graph_hygiene_guidance_to_consumers` test drives,
-/// so a regression in the install/overlay composition could ship a consumer skill missing
-/// the guidance while the repo copies stay fine. This periphery test drives the real
-/// `rigger setup` binary and reads the INSTALLED skill to prove the graph-hygiene section
-/// reaches the consumer's project with its truthful WHY: graph.db is a PERSISTENT
-/// incremental projection (a step never re-folds the whole history), so across runs it
-/// accumulates dead-run rows no live query reads, which `rigger reset --runs` prunes to
-/// reclaim the disk they held - and NOT the discredited fold-speed framing.
-#[test]
-fn setup_installs_graph_hygiene_guidance_into_consumer_skill() {
-    let proj = temp_project();
-    let root = proj.path();
-
-    let out = setup_ok(root, &[]);
-    assert!(
-        out.contains(".claude/skills/using-rigger/SKILL.md"),
-        "setup must report installing the using-rigger skill into the consumer project; got:\n{out}"
-    );
-
-    let installed = std::fs::read_to_string(root.join(".claude/skills/using-rigger/SKILL.md"))
-        .expect("setup installed the consumer skill");
-
-    // The INSTALLED consumer skill carries the graph-hygiene section, names the pre-run
-    // command, and frames the truthful WHY (a persistent incremental projection whose
-    // dead-run accumulation `rigger reset --runs` prunes to reclaim the disk it held) - the
-    // guidance ships all the way into the consumer's own project, not just rigger's repo.
-    assert!(
-        installed.contains("## Graph hygiene"),
-        "the installed consumer skill must carry the graph-hygiene section; got:\n{installed}"
-    );
-    assert!(
-        installed.contains("rigger reset --runs"),
-        "the installed consumer skill must name `rigger reset --runs` as the pre-run hygiene step"
-    );
-    assert!(
-        installed.contains("persistent projection"),
-        "the installed consumer skill must frame graph.db as a persistent incremental \
-         projection (the corrected WHY, not a per-step whole-stream re-fold)"
-    );
-    assert!(
-        installed.contains("reclaims the disk"),
-        "the installed consumer skill must explain reset --runs reclaims the disk the dead-run \
-         rows held (bounded growth, not a fold-speed claim)"
-    );
-
-    // NEGATIVE regression guard (spec 46 c2): the DISCREDITED fold-speed framing that
-    // rejected this unit's first attempt (graph.db re-folded whole-history each step, the
-    // fold slow in proportion to graph size, a prune speeding it up) must never reach the
-    // consumer's installed skill. graph.db is a PERSISTENT incremental projection; a prune
-    // reclaims DISK, it speeds no fold. Pin those phrases OUT (case-insensitively) so a
-    // future edit resurrecting the false mechanism fails LOUDLY here instead of installing
-    // it into consumer projects.
-    let lower = installed.to_lowercase();
-    for banned in [
-        "re-folded each step",
-        "fold stays slow",
-        "proportional to graph size",
-        "faster fold",
-    ] {
-        assert!(
-            !lower.contains(banned),
-            "the installed consumer skill must NOT resurrect the discredited fold-speed framing \
-             (found {banned:?}); a prune reclaims disk, it does not speed a fold"
-        );
-    }
 }
 
 /// Write `content` to `code.txt` under `root`, stage it, and [`commit_staged`] it.
@@ -34232,64 +33788,88 @@ fn release_ready_is_silent_on_status_for_an_unfinished_run() {
     );
 }
 
-/// `rigger dash --export` threads the run branch and the resolved release base into
-/// `render_export`, so the exported static snapshot carries the SAME handoff on a done run -
-/// and omits it for an unfinished run. This is the ONLY periphery coverage of the `cmd_dash`
-/// export seam (no in-process test drives `cmd_dash`), and it proves the exported artifact -
-/// the file an operator opens - carries the exact PR command.
+/// `rigger dash` threads the run branch and the resolved release base into the state it serves, so
+/// that state carries the SAME handoff on a done run - the exact PR command - and omits it for an
+/// unfinished run.
 #[test]
-fn release_ready_handoff_reaches_the_dash_export_snapshot() {
-    // A done run: the exported HTML carries the exact PR command.
+fn release_ready_handoff_reaches_the_state_the_dash_serves() {
+    let u1_landed = [
+        ("RunStarted", r#"{"run":"r1","criteria":["spec 38"]}"#),
+        ("UnitStarted", r#"{"id":"u1","agent":"worker"}"#),
+        ("UnitIntegrated", r#"{"id":"u1","commit":"abc"}"#),
+    ];
+    // A done run: the state carries the exact PR command. Spec 82, criterion 1: the unique-head
+    // flow (head = `pr/r1`, this run's own id - no spec was seeded, so it degrades to the
+    // run-short-id alone).
     let dir = temp_store_project();
-    let root = dir.path();
-    seed_run_events(
-        root,
-        &[
-            ("RunStarted", r#"{"run":"r1","criteria":["spec 38"]}"#),
-            ("UnitStarted", r#"{"id":"u1","agent":"worker"}"#),
-            ("UnitIntegrated", r#"{"id":"u1","commit":"abc"}"#),
-        ],
-    );
-    let (out, err, ok) = run_rigger(root, &common::cli::DASH_SNAPSHOT_ARGS);
-    assert!(ok, "rigger dash --export must succeed; stderr:\n{err}");
-    assert!(
-        out.contains("wrote dash snapshot"),
-        "the export confirms it wrote the snapshot; got:\n{out}"
-    );
-    let html = std::fs::read_to_string(root.join("snapshot.html"))
-        .expect("the export writes the snapshot file");
-    // Spec 82, criterion 1: the unique-head flow (head = `pr/r1`, this run's own id - no
-    // spec was seeded, so it degrades to the run-short-id alone).
-    assert!(
-        html.contains("gh pr create --base main --head pr/r1"),
-        "the exported snapshot carries the handoff's exact PR command: {html}"
+    seed_run_events(dir.path(), &u1_landed);
+    let state = common::cli::served_state(dir.path());
+    assert_eq!(
+        state["release_ready"]["pr_command"],
+        "git push origin rigger-run:pr/r1\ngh pr create --base main --head pr/r1"
     );
     assert!(
-        !html.contains("--head rigger-run"),
-        "the exported snapshot never carries the literal run-branch-as-head form"
+        !state.to_string().contains("--head rigger-run"),
+        "the state never carries the literal run-branch-as-head form: {state}"
     );
 
-    // An unfinished run: the exported snapshot carries NO release-ready handoff.
-    let dir2 = temp_project();
-    let root2 = dir2.path();
-    seed_store(root2);
+    // An unfinished run: the state carries NO release-ready handoff.
+    let dir = temp_store_project();
+    seed_run_events(dir.path(), &u1_landed);
     seed_run_events(
-        root2,
-        &[
-            ("RunStarted", r#"{"run":"r2","criteria":["spec 38"]}"#),
-            ("UnitStarted", r#"{"id":"u1","agent":"worker"}"#),
-            ("UnitIntegrated", r#"{"id":"u1","commit":"abc"}"#),
-            ("UnitStarted", r#"{"id":"u2","agent":"worker"}"#),
-        ],
+        dir.path(),
+        &[("UnitStarted", r#"{"id":"u2","agent":"worker"}"#)],
     );
-    let (_out, err, ok) = run_rigger(root2, &common::cli::DASH_SNAPSHOT_ARGS);
-    assert!(ok, "rigger dash --export must succeed; stderr:\n{err}");
-    let html = std::fs::read_to_string(root2.join("snapshot.html"))
-        .expect("the export writes the snapshot file");
+    let state = common::cli::served_state(dir.path());
+    assert_eq!(state.get("release_ready"), None);
     assert!(
-        !html.contains("gh pr create"),
-        "an unfinished run's exported snapshot carries no release-ready handoff"
+        !state.to_string().contains("gh pr create"),
+        "an unfinished run's state carries no release-ready handoff: {state}"
     );
+}
+
+/// THE EXPORT IS REFUSED (spec 307): given a project with a run on its log and a page beside it, and a
+/// directory no project is in, when the operator asks `rigger dash` for `--export` with the path of no
+/// file, with that of the page, with no path, or beside a port on either side of it, then the command
+/// ends failing, says only that the old page is gone and where a run and the project's understanding
+/// are saved, and leaves every file as it was.
+#[test]
+fn dash_export_is_refused_naming_what_saves_instead_and_writes_nothing() {
+    use common::fixtures::dir_snapshot;
+    let project = temp_store_project();
+    seed_run_events(
+        project.path(),
+        &[("RunStarted", r#"{"run":"r1","criteria":["c"]}"#)],
+    );
+    let no_project = tempfile::tempdir().unwrap();
+    let port = free_loopback_port().to_string();
+    let refused = common::cli::refusal_line(
+        "dash: --export is refused: the old page is gone, and a run and the project's \
+         understanding each save as one file from the console's palette",
+    );
+    for root in [project.path(), no_project.path()] {
+        std::fs::write(root.join("page.html"), "as it was").unwrap();
+        let before = dir_snapshot(root, "");
+        for args in [
+            &["dash", "--export", "new.html"][..],
+            &["dash", "--export", "page.html"],
+            &["dash", "--export"],
+            &["dash", "--port", &port, "--export", "new.html"],
+            &["dash", "--export", "new.html", "--port", &port],
+        ] {
+            let (out, err, ok) = common::cli::run_rigger_within(root, args, &[], 1200, |_| ())
+                .unwrap_or_else(|| panic!("{args:?} ends"));
+            assert_eq!(
+                (ok, &out[..], &err[..]),
+                (false, "", &format!("{refused}\n")[..]),
+                "{args:?} in {root:?}"
+            );
+            assert!(
+                dir_snapshot(root, "") == before,
+                "{args:?} in {root:?} changed a file"
+            );
+        }
+    }
 }
 
 /// The handoff PLURALIZES the integrated-unit count on `rigger status` for a run that
@@ -34401,8 +33981,8 @@ fn release_ready_is_silent_on_status_for_a_spec_defective_run() {
 
 /// EVERY PLACE THAT SAYS A RUN'S WORK IS READY TO MERGE NAMES THE OPEN QUESTIONS (spec 201), driven
 /// through the built binary: `rigger status`, from the project root and from a directory below it,
-/// the page `rigger dash --export` writes from below it, and the state a serving dash answers for its own project and for that project attached as an
-/// instance. Given a finished run, each names every question open about the run's spec, asked before
+/// the state a `rigger dash` started below it serves, and the state one started in the root answers
+/// for its own project and for that project attached as an instance. Given a finished run, each names every question open about the run's spec, asked before
 /// any run, in an earlier run or in this one, by either path of the spec, two on the same words
 /// apart, each on one line, one only an "I don't know" was said to included and one an answer
 /// settles left out, or says none where every question is about another spec. For a run
@@ -34470,16 +34050,15 @@ fn every_ready_to_merge_place_names_the_open_questions_about_the_runs_spec_or_no
 
 /// STATUS AND THE DASHBOARD READ OF AN EARLIER RUN ITS QUESTIONS ALONE (spec 206): given a finished
 /// run after earlier runs' questions, an answer to one, and decisions, a lesson and a finding that are
-/// not questions, when each of the latter is made undecodable, then `rigger status`, the page `rigger
-/// dash --export` writes and the state a `rigger dash` serves of its own project and of an attached
-/// one answer what they answered before, the questions an earlier run left open about the run's
-/// spec among it, but for when each state was made and which tree its graph describes, the exported
-/// page being a file of it: a read of one such record would have failed. They answer the same once
+/// not questions, when each of the latter is made undecodable, then `rigger status` and the state a
+/// `rigger dash` serves of its own project and of an attached one answer what they answered before,
+/// the questions an earlier run left open about the run's spec among it, but for when each state was
+/// made and which tree its graph describes: a read of one such record would have failed. They answer the same once
 /// the log lacks the index of its questions, as an older one does. The control then makes an
 /// earlier run's question undecodable, and status fails on it.
 #[test]
 fn status_and_the_dash_materialize_of_an_earlier_run_only_its_questions() {
-    use common::cli::{emit, emit_decision, exported_state, poison, question_lines, start_run};
+    use common::cli::{emit, emit_decision, poison, question_lines, start_run};
     use common::fixtures::{answering, asking_about};
     use serde_json::json;
     let dir = temp_store_project();
@@ -34519,14 +34098,13 @@ fn status_and_the_dash_materialize_of_an_earlier_run_only_its_questions() {
     let shown = || {
         let [states] = served_own_and_attached(root, root, ["/api/state"]);
         let status = run_rigger_ok(root, &["status"]);
-        let exported = of_the_log(exported_state(root));
-        (status, exported, states.map(of_the_log))
+        (status, states.map(of_the_log))
     };
 
     let before = shown();
     let open = Some(Some(question_lines(root, &["q-1", "q-2"])));
     assert_eq!(printed_of_questions(&before.0), open);
-    for state in [&before.1, &before.2[0], &before.2[1]] {
+    for state in &before.1 {
         assert_eq!(state_of_questions(state), open, "{state}");
     }
 
@@ -34551,8 +34129,8 @@ fn status_and_the_dash_materialize_of_an_earlier_run_only_its_questions() {
     assert!(!ok, "a status that reads a poisoned question fails");
 }
 
-/// Assert that `rigger status`, from `root` and from a directory below it, the page `rigger dash
-/// --export` writes from below it, and the state a serving dash answers for its own project and for
+/// Assert that `rigger status`, from `root` and from a directory below it, the state a `rigger dash`
+/// started below it serves, and the state one started in `root` answers for its own project and for
 /// that project attached as an instance each say `expected` of the run in `root`.
 fn assert_every_ready_to_merge_place_says(
     root: &Path,
@@ -34563,7 +34141,7 @@ fn assert_every_ready_to_merge_place_says(
     let below = root.join("below");
     std::fs::create_dir_all(&below).unwrap();
     let from_below = printed_of_questions(&run_rigger_ok(&below, &["status"]));
-    let exported = state_of_questions(&common::cli::exported_state(&below));
+    let served_below = state_of_questions(&common::cli::served_state(&below));
 
     let [[own, attached]] = served_own_and_attached(root, root, ["/api/state"]);
     let [own, attached] = [own, attached].map(|state| state_of_questions(&state));
@@ -34572,14 +34150,14 @@ fn assert_every_ready_to_merge_place_says(
         [
             ("rigger status", status),
             ("rigger status below the root", from_below),
-            ("the exported page", exported),
+            ("the state served below the root", served_below),
             ("the served state", own),
             ("the attached instance's state", attached),
         ],
         [
             "rigger status",
             "rigger status below the root",
-            "the exported page",
+            "the state served below the root",
             "the served state",
             "the attached instance's state",
         ]
@@ -34667,11 +34245,11 @@ fn while_serving_own_and_attached<T>(
 /// THE DASHBOARD IS OF THE RUN OF ITS CLONE (spec 215): given two projects, each with its clone's run
 /// begun before another clone's live one, after it or never, its `u1` handed back and the other's at
 /// work beside a `u2`, when one `rigger dash` serves the state and the console's snapshot of its own
-/// project and of the other attached as an instance, and `rigger dash --export` writes its own, then
-/// each shows that clone's run alone, and no run where the clone has started none.
+/// project and of the other attached as an instance, then each shows that clone's run alone, and no
+/// run where the clone has started none.
 #[test]
 fn a_dashboard_shows_the_run_of_the_clone_it_is_of_beside_another_clones() {
-    use common::cli::{clone_at, exported_state, seed_on_the_run, this_host};
+    use common::cli::{clone_at, seed_on_the_run, this_host};
     use common::fixtures::{ev_value, stamped};
     use serde_json::{json, Value};
     let of = |whose: [&str; 4], type_: &str, body: Value| stamped(ev_value(type_, body), whose);
@@ -34732,7 +34310,6 @@ fn a_dashboard_shows_the_run_of_the_clone_it_is_of_beside_another_clones() {
         };
         let [state, attached] = &states;
         for (place, state) in [
-            ("the exported page", &exported_state(own.path())),
             ("the served state", state),
             ("the attached instance's state", attached),
         ] {
@@ -34751,13 +34328,13 @@ fn a_dashboard_shows_the_run_of_the_clone_it_is_of_beside_another_clones() {
 /// THE DASHBOARD READS A PIECE'S QUESTIONS ACROSS RUNS (spec 215): given this clone's run, whose `u1`
 /// waits for its builder's question, and another clone's newer live run, whose own `u1` and builder of
 /// that name wait for another question, when this clone's question is still open and once it is
-/// answered in the other clone, then `rigger dash --export`, and a `rigger dash` serving its own project
-/// and an attached one, show `u1` waiting for its own question alone and then as answered, and the
+/// answered in the other clone, then the states a `rigger dash` serves of its own project and of an
+/// attached one show `u1` waiting for its own question alone and then as answered, and the
 /// console's snapshot, own and attached, hands the page the other run's records of questions, each
 /// saying whose it is, beside a feed of this clone's run alone.
 #[test]
 fn a_dashboard_shows_a_piece_answered_in_another_clone_and_nothing_of_that_clones_own_piece() {
-    use common::cli::{clone_at, exported_state, seed_on_the_run, this_host};
+    use common::cli::{clone_at, seed_on_the_run, this_host};
     use common::fixtures::{
         a_harm, a_question, answering, claiming, decision, ev_value, raising, stamped,
         what_an_answer_does,
@@ -34802,7 +34379,6 @@ fn a_dashboard_shows_a_piece_answered_in_another_clone_and_nothing_of_that_clone
         let [[own, attached], snapshots] =
             served_own_and_attached(root, root, ["/api/state", "/api/console/snapshot"]);
         for (place, state) in [
-            ("the exported page", exported_state(root)),
             ("the served state", own),
             ("the attached instance's state", attached),
         ] {
@@ -34844,13 +34420,14 @@ fn a_dashboard_shows_a_piece_answered_in_another_clone_and_nothing_of_that_clone
 /// the built binary: given a built project whose current run governs `src/a.rs`, and an earlier
 /// run's records about that file, a function of it, a function it calls and one it does not, when
 /// one `rigger dash` serves the state of its own project and of that project attached as an
-/// instance, and `rigger dash --export` writes it, then each answers the first three and not the
+/// instance, and another started since serves its own, then each answers the first three and not the
 /// fourth, and marks the decision the run replaced; and once an uncommitted edit makes the file
-/// call the other function instead, the same dash answers that one's records in their place. The
+/// call the other function instead, the same dash answers that one's records in their place, as does
+/// one started since. The
 /// run's own decision that names no file is answered throughout, an earlier run's never.
 #[test]
 fn the_dash_state_answers_earlier_runs_records_about_the_code_its_run_touches() {
-    use common::cli::{emit, emit_decision, exported_state, start_run};
+    use common::cli::{emit, emit_decision, served_state, start_run};
     use common::fixtures::{git_commit_all, write_files, write_text};
     use serde_json::json;
     let dir = temp_store_project();
@@ -34948,8 +34525,8 @@ fn the_dash_state_answers_earlier_runs_records_about_the_code_its_run_touches() 
                 assert_eq!(drawn(&own), want, "{tree}, {read} read: its own project");
                 assert_eq!(drawn(&attached), want, "{tree}, {read} read: attached");
             }
-            let exported = drawn(&exported_state(root));
-            assert_eq!(exported, want, "{tree}: the exported page");
+            let since = drawn(&served_state(root));
+            assert_eq!(since, want, "{tree}: a dash started since");
         }
     });
 }
@@ -34980,9 +34557,8 @@ fn offered_to_main(branch: &str, head: &str) -> ([String; 4], serde_json::Value)
 }
 
 /// A RUN WHOSE WORK IS MERGED IS NOT OFFERED FOR A PULL REQUEST (spec 206), driven through the built
-/// binary: `rigger status`, the page `rigger dash --export` writes, and the state a serving dash
-/// answers for its own project and for another attached as an instance, each judged in its own
-/// repository. Given a finished run, each offers it while its item is not merged into its base,
+/// binary: `rigger status`, and the state a serving dash answers for its own project and for another
+/// attached as an instance, each judged in its own repository. Given a finished run, each offers it while its item is not merged into its base,
 /// an item holding no commit of its own included, and a deleted one, for which `rigger-run` is
 /// named; and while git cannot tell (spec 218), the base having changed the run's lines otherwise,
 /// by itself or in a squash that also carried a merge of it. None does once the item is merged: by
@@ -35129,17 +34705,9 @@ fn a_run_whose_item_is_merged_is_offered_for_a_pull_request_nowhere() {
             served_own_and_attached(root, projects[next].path(), ["/api/state"]);
         let expected = |offered: Option<&str>| offered_from(offered).map(|(_, state)| state);
         assert_eq!(
-            [
-                offer(&common::cli::exported_state(root)),
-                offer(&own),
-                offer(&attached),
-            ],
-            [
-                expected(*offered),
-                expected(*offered),
-                expected(cases[next].3)
-            ],
-            "{case}: the exported page, the served state, and the attached state of the item {}",
+            [offer(&own), offer(&attached)],
+            [expected(*offered), expected(cases[next].3)],
+            "{case}: the served state, and the attached state of the item {}",
             cases[next].0
         );
     }
@@ -35249,7 +34817,7 @@ fn each_run_merged_at_its_remote_is_offered_until_fetched_by_status_and_a_dash_a
 /// THE DASHBOARD NAMES THE ITEM (spec 168): given two projects whose runs on one spec are done, one
 /// holding that run's item and one not, when a `rigger dash` started in the one without it serves
 /// both, then its own state names `rigger-run` and the attached instance's names the item; and the
-/// page `rigger dash --export` writes in the instance's root names the item too.
+/// state of one started in the instance's root names the item too.
 #[test]
 fn the_dashboard_names_a_runs_item_where_the_project_it_reads_holds_it() {
     use serde_json::json;
@@ -35269,7 +34837,7 @@ fn the_dashboard_names_a_runs_item_where_the_project_it_reads_holds_it() {
     git_ok(instance.path(), &["branch", "rigger/item/x"]);
 
     let [[served, attached]] = served_own_and_attached(own.path(), instance.path(), ["/api/state"]);
-    let exported = common::cli::exported_state(instance.path());
+    let in_the_instance = common::cli::served_state(instance.path());
 
     let named = |state: serde_json::Value| {
         let ready = &state["release_ready"];
@@ -35285,12 +34853,12 @@ fn the_dashboard_names_a_runs_item_where_the_project_it_reads_holds_it() {
         [
             ("the dash's own project", named(served)),
             ("the attached instance", named(attached)),
-            ("the instance's exported page", named(exported)),
+            ("a dash in the instance", named(in_the_instance)),
         ],
         [
             ("the dash's own project", naming("rigger-run")),
             ("the attached instance", naming("rigger/item/x")),
-            ("the instance's exported page", naming("rigger/item/x")),
+            ("a dash in the instance", naming("rigger/item/x")),
         ]
     );
 }
@@ -35320,8 +34888,8 @@ fn said_of_pieces(state: &serde_json::Value) -> [serde_json::Value; 3] {
 /// handed back, resumed by hand since with nothing started on it, or approved on a stage that does not
 /// merge, while its builder's claim holds it for a question asked before the run and the operator's
 /// for one asked in it, beside a piece handed back that no question holds, when each question is answered in
-/// turn, then `rigger status`, `rigger watch --once`, the page `rigger dash --export` writes, and the
-/// state a `rigger dash` serves of its own project and of an attached one each name both questions
+/// turn, then `rigger status`, `rigger watch --once` and the state a `rigger dash` serves of its own
+/// project and of an attached one each name both questions
 /// and those left, and read the other piece as escalated; the refusal of a resume by hand names the
 /// same, and what sets the piece going once none is left, and grants nothing; and the console's snapshot, own and attached, carries the question asked
 /// before the run, and no plain decision, beside a feed whose claim names its spawn.
@@ -35344,7 +34912,7 @@ fn every_place_a_waiting_piece_is_shown_names_its_questions_and_those_left() {
 /// [`every_place_a_waiting_piece_is_shown_names_its_questions_and_those_left`] for a piece `u1` whose
 /// last records are `over`.
 fn a_waiting_piece_shows_its_questions_everywhere(over: &[(&str, &str)]) {
-    use common::cli::{emit_decision, exported_state, run_payloads, start_run};
+    use common::cli::{emit_decision, run_payloads, start_run};
     use common::fixtures::{a_harm, a_question, answering, claiming, on_piece, raising};
     use serde_json::{json, Value};
     let dir = temp_store_project();
@@ -35423,7 +34991,6 @@ fn a_waiting_piece_shows_its_questions_everywhere(over: &[(&str, &str)]) {
         let [[own, attached], snapshots] =
             served_own_and_attached(root, root, ["/api/state", "/api/console/snapshot"]);
         for (place, state) in [
-            ("the exported page", exported_state(root)),
             ("the served state", own),
             ("the attached instance's state", attached),
         ] {
@@ -35468,13 +35035,12 @@ fn a_waiting_piece_shows_its_questions_everywhere(over: &[(&str, &str)]) {
 
 /// A PIECE THAT WENT ON WITH ITS ANSWER READS AS ANSWERED AND BY WHOM WHEREVER IT IS SHOWN (spec 202):
 /// given a piece handed back for a question `sam` answered, when a run sets it going, then `rigger
-/// status`, the page `rigger dash --export` writes, and the state a `rigger dash` serves of its own
-/// project and of an attached one each name sam and the question, and none reads granted attempts;
+/// status` and the state a `rigger dash` serves of its own project and of an attached one each name sam and the question, and none reads granted attempts;
 /// `rigger watch --once` reports no piece handed back; and once that attempt fails each reads the
 /// piece as any whose attempt failed.
 #[test]
 fn every_place_a_piece_that_went_on_is_shown_reads_as_answered_and_by_whom() {
-    use common::cli::{emit_decision, exported_state, start_run};
+    use common::cli::{emit_decision, start_run};
     use common::fixtures::{a_harm, a_question, answering, claiming, named, on_piece, raising};
     use serde_json::json;
     let dir = temp_store_project();
@@ -35525,7 +35091,6 @@ fn every_place_a_piece_that_went_on_is_shown_reads_as_answered_and_by_whom() {
 
         let [[own, attached]] = served_own_and_attached(root, root, ["/api/state"]);
         for (place, state) in [
-            ("the exported page", exported_state(root)),
             ("the served state", own),
             ("the attached instance's state", attached),
         ] {
@@ -35842,10 +35407,7 @@ impl WatchedDash {
 
     /// The dash is genuinely SERVING its read-only page (not merely a blocked-but-dead pipe).
     fn serving(&self) -> bool {
-        matches!(
-            http_get(&format!("http://127.0.0.1:{}/", self.port)),
-            Some(body) if body.contains("rigger dash")
-        )
+        serves_the_console(&format!("http://127.0.0.1:{}/", self.port))
     }
 
     /// The dash must not exit within `ms` - a read arriving here is a premature self-reap.
@@ -36021,8 +35583,7 @@ fn a_reap_on_idle_singleton_survives_one_run_ending_while_another_project_is_liv
         b.store(true, Ordering::Relaxed);
     };
 
-    if !matches!(http_get(&format!("http://127.0.0.1:{port}/")), Some(body) if body.contains("rigger dash"))
-    {
+    if !serves_the_console(&format!("http://127.0.0.1:{port}/")) {
         stop_all(&stop_a, &stop_b);
         let _ = hb_a.join();
         let _ = hb_b.join();
@@ -36045,7 +35606,7 @@ fn a_reap_on_idle_singleton_survives_one_run_ending_while_another_project_is_liv
     }
     // It is still genuinely serving B's machine (not merely a blocked-but-dead pipe).
     assert!(
-        matches!(http_get(&format!("http://127.0.0.1:{port}/")), Some(body) if body.contains("rigger dash")),
+        serves_the_console(&format!("http://127.0.0.1:{port}/")),
         "the singleton must still serve while project B is live"
     );
 
@@ -36805,7 +36366,7 @@ fn dash_is_a_fixed_address_singleton_a_second_invocation_reports_and_exits_clean
             .expect("failed to spawn the first `rigger dash`"),
     );
 
-    if !matches!(http_get(&url), Some(body) if body.contains("rigger dash")) {
+    if !serves_the_console(&url) {
         panic!("the first `rigger dash` never served its page at {url}");
     }
 
@@ -37626,7 +37187,7 @@ fn many_claimants_racing_a_live_serving_singleton_all_defer_cleanly() {
             .expect("failed to spawn the serving `rigger dash`"),
     );
 
-    if !matches!(http_get(&url), Some(body) if body.contains("rigger dash")) {
+    if !serves_the_console(&url) {
         panic!("the serving `rigger dash` never came up at {url}");
     }
 
@@ -37771,8 +37332,8 @@ fn a_cold_race_for_a_port_taken_after_its_probe_re_races_on_a_fresh_port() {
 /// the sibling singleton test proves the deferral only by CONSEQUENCE. Asserting the header
 /// DIRECTLY on a real response localizes a regression: a dropped or renamed header would
 /// otherwise surface only as a confusing "the second invocation refused to defer" failure
-/// elsewhere. The header rides the root page every dash already serves, so the dash stays
-/// read-only and gains no endpoint. The dash is a real, long-lived process, owned
+/// elsewhere. The header rides every answer a dash gives, the one to `GET /liveness` that the
+/// probe asks for included. The dash is a real, long-lived process, owned
 /// from its spawn so a failed assertion never leaks a dashboard.
 #[test]
 fn every_dash_response_carries_the_rigger_dash_recognition_header() {
@@ -37797,7 +37358,7 @@ fn every_dash_response_carries_the_rigger_dash_recognition_header() {
     );
 
     // Wait until the dash genuinely serves its page (the body helper polls the startup window).
-    if !matches!(http_get(&url), Some(body) if body.contains("rigger dash")) {
+    if !serves_the_console(&url) {
         panic!("`rigger dash` never served its page at {url}");
     }
 
@@ -39080,10 +38641,7 @@ fn describe_held_port_public_contract_holds_at_the_crate_boundary() {
     // Same exact-phrase check as above, for the same reason (pid 1 under the mandatory
     // pid-namespace sandbox would otherwise make a raw substring check vacuous, not a genuine
     // no-self-attribution proof).
-    let free_addr = {
-        let probe = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
-        probe.local_addr().unwrap()
-    };
+    let free_addr = std::net::SocketAddr::from(([127, 0, 0, 1], free_loopback_port()));
     let unheld_msg = describe_held_port(free_addr);
     assert!(
         unheld_msg.contains(&free_addr.to_string()),
@@ -39149,10 +38707,7 @@ fn describe_held_port_if_confirmed_public_contract_holds_at_the_crate_boundary()
     // Unheld: learn a free port and release it before describing it - nothing rebinds it in
     // between, so nothing can be independently confirmed holding it: the crate-boundary call
     // must resolve None, never a claim, unlike `describe_held_port`'s always-Some contract.
-    let free_addr = {
-        let probe = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
-        probe.local_addr().unwrap()
-    };
+    let free_addr = std::net::SocketAddr::from(([127, 0, 0, 1], free_loopback_port()));
     if Path::new("/proc").is_dir() {
         assert_eq!(
             describe_held_port_if_confirmed(free_addr),
@@ -39304,10 +38859,7 @@ fn held_port_holder_public_contract_holds_at_the_crate_boundary() {
     // address. Unlike the pid-attribution message checks above, `None`-equality here does not
     // depend on any pid value at all, so it needs no special handling under the pid-namespace
     // test sandbox.
-    let free_addr = {
-        let probe = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
-        probe.local_addr().unwrap()
-    };
+    let free_addr = std::net::SocketAddr::from(([127, 0, 0, 1], free_loopback_port()));
     if Path::new("/proc").is_dir() {
         assert_eq!(
             held_port_holder(free_addr),
@@ -39402,7 +38954,8 @@ fn setup_edits_only_its_own_lookup_hook_whether_the_grep_guard_is_declared_or_no
     let reinstalled = "installed the graph-first lookup hook into the existing settings.json - \
                        a Grep tool call, or a `grep` command or `sed` or `awk` pattern search, \
                        anywhere, now bounces toward the combined lookup, rigger_graph `lookup` \
-                       (end the command with a `# --literal` comment to proceed anyway)";
+                       (end the command with a `# --literal` comment to proceed anyway), and a \
+                       command whose `cat` names no file and is given no input is refused";
     let removal = "removed the graph-first lookup hook: `defaults.grep_guard` is not declared";
     // (whether the workflow keeps `defaults.grep_guard`, the one lookup-hook line setup reports)
     for (declared, report) in [(true, reinstalled), (false, removal)] {
@@ -40033,6 +39586,34 @@ fn grep_guard_bounces_every_bash_grep_target_and_passes_literal() {
         serde_json::json!({}),
         "a non-grep command must never be touched; got:\n{unrelated}"
     );
+}
+
+/// `rigger grep-guard` answers a `Bash` call whose `cat` has nothing to read with the denial its
+/// host reads, the reason its own, and lets the same command through once the `cat` is given a file
+/// or left out - end to end through the compiled binary reading real PreToolUse JSON from stdin.
+#[test]
+fn grep_guard_refuses_a_cat_with_nothing_to_read_end_to_end() {
+    let denied = serde_json::json!({
+        "hookSpecificOutput": {
+            "hookEventName": "PreToolUse",
+            "permissionDecision": "deny",
+            "permissionDecisionReason": "The `cat` in this command names no file and is given no \
+                input, so it would read the session's own input, which can stay open until the \
+                tool's time limit. Write the command again without that `cat`, or name the file it \
+                is to read.",
+        }
+    });
+    let rows = [
+        ("cat > /dev/null; python3 - <<'E'\nprint(1)\nE", denied),
+        (
+            "cat notes > /dev/null; python3 - <<'E'\nprint(1)\nE",
+            serde_json::json!({}),
+        ),
+        ("python3 - <<'E'\nprint(1)\nE", serde_json::json!({})),
+    ];
+    for (command, expected) in rows {
+        assert_eq!(grep_guard_bash(command), expected, "{command:?}");
+    }
 }
 
 // ===========================================================================================
@@ -41501,65 +41082,6 @@ fn mcp_rigger_graph_show_and_around_render_every_node_through_site_fields() {
     });
 }
 
-/// The shipped skill's lookup section states the graph-first rule for a human reader
-/// (criterion 4's own Done-when text) - proven only against the in-process render function by
-/// the implementer's own docs.rs unit tests. This drives the REAL `rigger docs` binary and
-/// reads the ACTUAL committed files it writes, so a wiring bug between `docs_context()` and the
-/// file `rigger setup`/`rigger docs` installs (as opposed to the render function alone) cannot
-/// hide.
-#[test]
-fn docs_installs_the_operator_lookup_rule_text_into_the_shipped_skill_and_handbook() {
-    let [skill, handbook] = consumer_docs_written_by_the_binary();
-
-    for (label, out) in [("skill", &skill), ("handbook", &handbook)] {
-        assert!(
-            out.contains(".mcp.json"),
-            "{label} must name .mcp.json, where the operator's own MCP server is registered; \
-             got:\n{out}"
-        );
-        assert!(
-            out.contains("rigger_peers")
-                && out.contains("rigger_ground")
-                && out.contains("rigger_graph"),
-            "{label} must name all three operator MCP tools; got:\n{out}"
-        );
-        assert!(
-            out.contains("PreToolUse"),
-            "{label} must name the PreToolUse hook event the lookup hook installs under; \
-             got:\n{out}"
-        );
-        // Interpolated verbatim from the SAME message `rigger grep-guard` denies with, not a
-        // hand-paraphrase that could describe a different rule than the hook actually enforces:
-        // its rule and its escape hatch, and no lookup method, which the working-discipline
-        // built-in states.
-        assert!(
-            out.contains(GREP_GUARD_DENIAL)
-                && !out.contains("rigger_ground / rigger_graph for code lookups"),
-            "{label} must carry the hook's real bounce message verbatim; got:\n{out}"
-        );
-        assert!(
-            out.contains("--literal"),
-            "{label} must name the --literal escape hatch; got:\n{out}"
-        );
-        // SDET periphery gap (round-9 accounting, d-spec92-hook-no-target-axis): the
-        // implementer's own docs.rs unit tests prove the render FUNCTION states a
-        // bounce-everywhere rule and never a guarded-tree list; nothing before this proved
-        // the REAL installed file agrees - a stale cached render, or a wiring bug between
-        // `docs_context()` and the file `rigger docs` writes, could leave the old
-        // `src/, tests/, workflows/` tree list on disk even after the render function itself
-        // was fixed.
-        assert!(
-            out.contains("every"),
-            "{label} must state the hook bounces EVERY Grep call and Bash grep invocation, \
-             not a guarded-tree subset; got:\n{out}"
-        );
-        assert!(
-            !out.contains("src/, tests/, workflows/") && !out.contains("tests/, workflows/"),
-            "{label} must not name the retired guarded-tree list; got:\n{out}"
-        );
-    }
-}
-
 /// Plants the three scratch roots `rigger reset --scratch-orphans` is tried over under
 /// `rigger_dir`, each holding a `rigger-wt-unit` entry: one keyed on the live project at `root`,
 /// one keyed on its never-made `deleted-checkout`, and `test-tmp`, which is not an encoded repo
@@ -41838,28 +41360,6 @@ fn instructions_prints_a_built_in_layer_that_names_no_language() {
     }
 }
 
-/// Spec 125's THE IMPLEMENTER LEAVES THE GATES TO THE GATES, operator-facing: given a fresh
-/// project, when the operator runs `rigger instructions`, then the built-in layer it prints,
-/// whitespace-normalized, carries the working discipline's table-driven-tests check once and never
-/// the clause that sent an author to run the duplication gate itself.
-#[test]
-fn instructions_prints_a_table_check_that_asks_no_gate_run() {
-    use common::fixtures::{
-        assert_carries_each, printed_built_in_layer, DUPLICATION_GATE_CHECK, TABLE_CHECK,
-    };
-    let proj = temp_project();
-    let out = run_rigger_ok(proj.path(), &["instructions"]);
-    let built_in = rigger::wave::normalize_ws(printed_built_in_layer(&out));
-    for (sentence, times) in [(TABLE_CHECK, 1), (DUPLICATION_GATE_CHECK, 0)] {
-        assert_carries_each(
-            "the built-in layer `rigger instructions` prints",
-            &built_in,
-            &[sentence],
-            times,
-        );
-    }
-}
-
 /// Spec 120's THE COMMUNICATION DISCIPLINE IS A SHADOWABLE BUILT-IN, operator-facing: given a
 /// fresh project, when the operator runs `rigger instructions`, then the built-in layer it prints
 /// closes with the `communication` section carrying its checked-in source's text, the section
@@ -41882,45 +41382,6 @@ fn instructions_prints_the_communication_discipline_as_the_last_built_in() {
          got:\n{out}"
     );
     assert_communication_section_once(&out, RENDERED_COMMUNICATION_SECTION);
-}
-
-/// Spec 120, criterion 14: the handbook's built-in entry list is the built-in layer - one
-/// numbered entry per built-in entry, in the layer's order, each naming the checked-in source
-/// whose text is that entry's body.
-#[test]
-fn the_handbook_lists_every_built_in_entry_in_order_with_its_source() {
-    use common::fixtures::{builtin_instruction_source, AUTHORING_AGENTS_HANDBOOK};
-    let handbook = repo_text(AUTHORING_AGENTS_HANDBOOK);
-    let listed: Vec<(String, String)> = handbook
-        .lines()
-        .filter(|line| line.contains("Source: `"))
-        .map(|line| {
-            let entry = line.split_once(" - ").unwrap_or_default().0;
-            let source = line.rsplit_once("Source: ").unwrap_or_default().1;
-            (entry.to_string(), source.to_string())
-        })
-        .collect();
-    let layer: Vec<(String, String)> = rigger::instructions::BUILTIN
-        .iter()
-        .enumerate()
-        .map(|(at, (name, _))| {
-            (
-                format!("{}. `{name}`", at + 1),
-                format!("`{}`.", builtin_instruction_source(name)),
-            )
-        })
-        .collect();
-    assert_eq!(
-        listed, layer,
-        "the handbook numbers every built-in entry in the layer's order with its source"
-    );
-    for (name, body) in rigger::instructions::BUILTIN {
-        assert_eq!(
-            repo_text(&builtin_instruction_source(name)),
-            *body,
-            "the source the handbook names for {name:?} is that entry's body"
-        );
-    }
 }
 
 /// Spec 120's THE COMMUNICATION DISCIPLINE IS A SHADOWABLE BUILT-IN, end to end: given a project

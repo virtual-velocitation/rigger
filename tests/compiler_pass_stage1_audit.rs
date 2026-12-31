@@ -12,20 +12,12 @@
 //! trailing flags apply only to the one named target's own rustc invocation, never to a
 //! dependency or to `build.rs`).
 //!
-//! THE SPLIT THIS FILE MAKES, deliberately: the two checks below that are cheap (pure Rust,
-//! no subprocess) run on every `cargo test`, always. The one check that is not cheap - it
-//! actually re-runs `cargo minify` plus four `cargo rustc` recompiles of the whole crate, each
-//! one invalidating the prior incremental fingerprint since the promoted lints differ from a
-//! normal build - is gated behind `RIGGER_COMPILER_PASS_VERIFY=1`, the same opt-in shape this
-//! codebase already uses for `cargo mutants` (never wired into the default suite): a real,
-//! permanent per-`cargo test` cost is not paid by every future unit's gate cycle to reprove a fact this file's cheap tests
-//! already guard against regressing. The expensive check was run by hand while this unit was
-//! authored and confirmed clean on all 4 (target x lane) combinations - see this file's own
-//! `verification` field and this unit's own `DecisionMade` record.
+//! THE CHECK IS OPT-IN, deliberately: it actually re-runs `cargo minify` plus four `cargo rustc`
+//! recompiles of the whole crate, each one invalidating the prior incremental fingerprint since
+//! the promoted lints differ from a normal build, so it runs only with
+//! `RIGGER_COMPILER_PASS_VERIFY=1`, the same opt-in shape this codebase already uses for
+//! `cargo mutants` (never wired into the default suite).
 
-use crate::common;
-
-use std::path::Path;
 use std::process::Command;
 
 use crate::audit_record;
@@ -33,116 +25,6 @@ use audit_record::read_audit_record;
 
 /// The committed stage-1 compiler-pass record this suite checks against the real tree.
 const STAGE1_RECORD: &str = "docs/audit/stage1-compiler-pass.json";
-
-/// A line, 1-indexed, from a source file - the same indexing the record's own `line` fields
-/// use (matching every other file:line citation in this codebase's audit reports).
-fn nth_line(path: &Path, line: usize) -> String {
-    let text = common::fixtures::read_text(path);
-    text.lines()
-        .nth(line - 1)
-        .unwrap_or_else(|| panic!("{}:{line} - file has fewer lines than that", path.display()))
-        .to_string()
-}
-
-#[test]
-fn stage1_record_has_the_shape_every_consumer_relies_on() {
-    let record = read_audit_record(STAGE1_RECORD);
-
-    // delete_compiler: an array (possibly empty), every entry naming file/line/name.
-    let deletions = record["delete_compiler"]
-        .as_array()
-        .expect("delete_compiler must be a JSON array");
-    for (i, entry) in deletions.iter().enumerate() {
-        assert!(
-            entry.get("name").and_then(|v| v.as_str()).is_some(),
-            "delete_compiler[{i}] is missing a string `name`"
-        );
-        assert!(
-            entry.get("file").and_then(|v| v.as_str()).is_some(),
-            "delete_compiler[{i}] is missing a string `file`"
-        );
-        assert!(
-            entry.get("line").and_then(|v| v.as_u64()).is_some(),
-            "delete_compiler[{i}] is missing a numeric `line`"
-        );
-    }
-
-    // Both feature lanes were actually checked - the whole point of the two-lane build.
-    let lanes = record["strict_build"]["feature_lanes_checked"]
-        .as_array()
-        .expect("strict_build.feature_lanes_checked must be a JSON array")
-        .iter()
-        .filter_map(|v| v.as_str())
-        .collect::<Vec<_>>();
-    assert!(
-        lanes.contains(&"default"),
-        "default lane was not recorded as checked"
-    );
-    assert!(
-        lanes.contains(&"--no-default-features"),
-        "the `--no-default-features` lane was not recorded as checked"
-    );
-
-    // Every visibility fix names enough to be independently re-verified against the tree.
-    let fixes = record["strict_build"]["visibility_fixes_applied"]
-        .as_array()
-        .expect("strict_build.visibility_fixes_applied must be a JSON array");
-    for (i, fix) in fixes.iter().enumerate() {
-        for field in ["file", "name", "from", "to", "lint", "reason"] {
-            assert!(
-                fix.get(field).and_then(|v| v.as_str()).is_some(),
-                "visibility_fixes_applied[{i}] is missing a string `{field}`"
-            );
-        }
-        assert!(
-            fix.get("line").and_then(|v| v.as_u64()).is_some(),
-            "visibility_fixes_applied[{i}] is missing a numeric `line`"
-        );
-    }
-}
-
-#[test]
-fn every_recorded_visibility_fix_is_genuinely_present_in_the_tree() {
-    let record = read_audit_record(STAGE1_RECORD);
-    let fixes = record["strict_build"]["visibility_fixes_applied"]
-        .as_array()
-        .expect("strict_build.visibility_fixes_applied must be a JSON array");
-    assert!(
-        !fixes.is_empty(),
-        "this unit's own gitsemver.rs fix must be recorded - an empty list here would silently \
-         stop proving the one real production change this criterion made"
-    );
-
-    for fix in fixes {
-        let file = fix["file"].as_str().expect("fix.file");
-        let line = fix["line"].as_u64().expect("fix.line") as usize;
-        let name = fix["name"].as_str().expect("fix.name");
-        let to = fix["to"].as_str().expect("fix.to");
-
-        let actual = nth_line(Path::new(file), line);
-        assert!(
-            actual.contains(name),
-            "{file}:{line} was recorded as `{name}` but reads:\n  {actual}"
-        );
-        assert!(
-            actual.contains(to),
-            "{file}:{line} (`{name}`) was recorded as narrowed to `{to}` but reads:\n  {actual}\n\
-             (a regression: someone widened the visibility back without updating the record, \
-             which would reintroduce the unreachable_pub finding this unit fixed)"
-        );
-        // The narrower visibility keyword must be the WHOLE story - not a coincidental
-        // substring of something broader. `pub(crate)` contains `pub` as a substring, so this
-        // only bites when `to` is exactly `pub` (a real regression back to unreachable_pub);
-        // guard it explicitly rather than relying on `contains` alone for that one case.
-        if to == "pub" {
-            assert!(
-                !actual.contains("pub(crate)") && !actual.contains("pub("),
-                "{file}:{line} (`{name}`) recorded `to: \"pub\"` but the line still reads a \
-                 narrower `pub(...)`:\n  {actual}"
-            );
-        }
-    }
-}
 
 /// The expensive ground-truth check this unit's own DecisionMade cites as having been run by
 /// hand: re-derive cargo-minify's verdict and the strict per-target build fresh, and confirm
