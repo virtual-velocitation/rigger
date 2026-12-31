@@ -800,7 +800,7 @@ pub(crate) fn cmd_watch(args: &[String]) -> Res {
             println!("{}", told(&message));
         }
     } else {
-        std::thread::spawn(move || bell.ring(told));
+        std::thread::spawn(move || bell.ring("watch", Bell::look, told));
     }
     let mut dedup = watch::Dedup::new();
     let mut ci_unread: Option<String> = None;

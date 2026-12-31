@@ -700,7 +700,8 @@ pub const MESSAGE_ANSWERS: &str = "answers {ask} | ";
 /// `{clone}`, and its machine in `{host}`.
 pub const MESSAGE_OWNERS: &str = "the owner's word, typed {typed} in {clone} on {host} | ";
 
-/// FRAMING: what `rigger watch --notices` prints of a message in place of its words (spec 226): its id in
+/// FRAMING: what `rigger watch --notices` prints of a message in place of its words, and what `rigger mcp`
+/// pushes into a session whose host takes a push (spec 226): its id in
 /// `{id}`, its [`MESSAGE_ABOUT`] in `{about}`, nothing for one with no labels, and who sent it, as in
 /// [`MESSAGE_LINE`], in `{sender}`.
 pub const MESSAGE_NOTICE: &str = "message {id} | {about}from {sender}";

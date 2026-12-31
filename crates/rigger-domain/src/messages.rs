@@ -13,7 +13,8 @@
 //! included, and is no orchestrator's: it neither asks nor answers. This module holds who has recorded, by name ([`note`]), the event that sends a message ([`sent`]), its reading back
 //! ([`message`]), the one rule of which clones it is given to ([`Message::is_for`]), the words it is told
 //! in ([`line`], [`view`] and [`words`], which tells the owner's apart from what peers say, and [`whole`] for
-//! an agent at work, which [`crate::telling`] picks them for), the [`notice`] that names one without them
+//! an agent at work, which [`crate::telling`] picks them for), the [`notice`] that names one without them,
+//! what a push of one needs of a session's host ([`HostPush`]),
 //! and the emit guard's refusal of one, and of a choice to listen ([`refuse_emit`]). Nothing here reads whom its words
 //! name. It is pure and reads no clock: the store crate's `message_store` appends a message and keeps
 //! what each clone was given.
@@ -664,6 +665,16 @@ pub trait Talk {
     /// The [`words`] of the messages this clone was not given yet, given from now on, or in an agent's session
     /// what that agent was not told yet ([`crate::telling::words`]); empty for none.
     fn untold(&self) -> Result<String, String>;
+}
+
+/// How a session's host takes a push from a server attached to it (spec 226), by which an idle session is
+/// woken with a [`notice`]. No host says whether it took one.
+pub trait HostPush {
+    /// The experimental capabilities a server declares so as to push to the client that names itself
+    /// `client`, `None` where that is no host that takes one.
+    fn offered(&self, client: &str) -> Option<Value>;
+    /// The notification that pushes `notice`.
+    fn pushed(&self, notice: &str) -> Value;
 }
 
 /// Refuse an emitted decision that carries [`MESSAGE_KEY`] or [`LISTENING_KEY`], whoever emits it:

@@ -13,6 +13,9 @@ pub mod claude_auth;
 /// effort levels of each.
 #[cfg(any(feature = "store", not(feature = "core")))]
 pub mod claude_models;
+/// How the session host takes a push from a server attached to a session, and how one is started to.
+#[cfg(any(feature = "store", not(feature = "core")))]
+pub mod claude_push;
 /// The one reader of the lines a person typed in a session, as the session host recorded them.
 #[cfg(any(feature = "store", not(feature = "core")))]
 pub mod claude_typed;

@@ -1046,7 +1046,14 @@ still find the pair.
 The same hook in an orchestrator's own session, or, under a host that runs no hook,
 `rigger say --read` or the `rigger_messages` tool of `rigger mcp`, takes what the clone was not given
 yet (`message_store::take`), and `rigger watch` prints each as it arrives, or with `--notices` its
-`messages::notice`, which names its id, labels and sender and holds none of its words. `rigger_say` and
+`messages::notice`, which names its id, labels and sender and holds none of its words. Where the host of an
+orchestrator's session takes a push, `rigger mcp` sends the same notice into the session, which wakes it
+while it is idle. What that needs of a host is the interface `messages::HostPush`: what the server declares to
+a client by the name it gives itself, and the notification. Its one implementation is
+`rigger_driver::claude_push`. The server declares the push as it is initialized and has it begun once the
+client says it is ready; the look is the watch's own (`say::Bell`), less each message the clone was given by
+then, and it marks nothing given, since no host says whether it took one. A client of any other name is
+answered as it always was, and a server bound to a spawn or inside a run pushes nothing. `rigger_say` and
 `rigger_listen` are the tools of the other two acts; the server asks all three of `messages::Talk`,
 whose one implementation runs the commands' own code. The server bound to a spawn has `rigger_say` and
 `rigger_messages` of the three: it sends as that spawn, and gives what that agent is still to be told. Each look reads the group from the last message it read
