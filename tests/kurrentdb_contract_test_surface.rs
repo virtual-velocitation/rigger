@@ -374,7 +374,9 @@ fn the_fixture_starts_no_container_while_another_start_holds_the_machines_turn()
     let runtime = std::os::unix::net::UnixListener::bind(&socket).unwrap();
     runtime.set_nonblocking(true).unwrap();
 
-    let mut other = in_turn(std::path::Path::new(START_TURN), || {
+    // The other process's output is held open until it ends: its test runner writes there again once
+    // the wait for the turn passes a minute, and would end on a closed pipe.
+    let (mut other, said) = in_turn(std::path::Path::new(START_TURN), || {
         let mut other = OwnedChild::new(
             Command::new(std::env::current_exe().unwrap())
                 .args(["--exact", "--ignored", "--nocapture"])
@@ -389,9 +391,11 @@ fn the_fixture_starts_no_container_while_another_start_holds_the_machines_turn()
                 .spawn()
                 .unwrap(),
         );
-        let said = BufReader::new(other.child().stdout.take().unwrap());
+        let mut said = BufReader::new(other.child().stdout.take().unwrap());
         assert!(
-            said.lines().any(|line| line.unwrap().ends_with("asking")),
+            said.by_ref()
+                .lines()
+                .any(|line| line.unwrap().ends_with("asking")),
             "the other process must reach the fixture"
         );
         // A connection waits in the socket's queue until it is taken, so one made at any moment of
@@ -402,7 +406,7 @@ fn the_fixture_starts_no_container_while_another_start_holds_the_machines_turn()
             Err(ErrorKind::WouldBlock),
             "the fixture must not reach the runtime while another start holds the turn"
         );
-        other
+        (other, said)
     });
 
     // The turn is given up: the start waits only for those queued before it.
@@ -429,6 +433,7 @@ fn the_fixture_starts_no_container_while_another_start_holds_the_machines_turn()
     )
     .unwrap();
     let ended = other.into_child().wait_with_output().unwrap();
+    drop(said);
     let reported = String::from_utf8_lossy(&ended.stderr);
     assert!(
         reported.lines().any(|line| {
