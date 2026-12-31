@@ -1082,9 +1082,9 @@ fn driving_clones(
 /// move takes are read from the same read.
 ///
 /// THE ARCHIVE THE LOG DID NOT WRITE (spec 315): beside an embedded log's archive that is not that
-/// log's, or that cannot be opened ([`archive_kept_out`]), judged whether or not a row is due or a run
-/// is live, it says so as soon as it has read the log, moves nothing, and does the rest. The line it
-/// said is the answer, for [`cmd_reset`] to end the command on; `None` where it kept no archive out.
+/// log's, that cannot be opened or that cannot be checked against it ([`archive_kept_out`]), judged
+/// whether or not a row is due or a run is live, it says so as soon as it has read the log, moves
+/// nothing, and does the rest. The line it said is the answer, for [`cmd_reset`] to end the command on; `None` where it kept no archive out.
 fn reset_runs(
     loc: &StoreLocation,
     selection: &StoreSelection,

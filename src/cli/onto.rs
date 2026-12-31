@@ -255,7 +255,7 @@ fn local_record(conn: &str) -> Result<Option<LocalRecord>, Box<dyn std::error::E
             }
             // One that cannot be opened says why here; one that opens and was not judged is not copied.
             let store = open_sqlite_store(&path)?;
-            judged?;
+            judged.map_err(|(_, e)| e)?;
             Some(store)
         }
         None => None,
