@@ -8766,6 +8766,74 @@ fn a_piece_a_question_holds_is_handed_back_for_it_and_waits_with_its_work_kept()
     }
 }
 
+/// A RUN'S LAST CHECK WAITS FOR A PIECE A QUESTION HOLDS (spec 312): given a run with a gate kept for
+/// its end and one piece, approved and handed back for the question q-x, when the run ends waiting and
+/// is started again, then that gate neither runs nor leaves a verdict; and once q-x is answered and the
+/// piece lands, it runs once, over the tree that holds the piece, and a later start runs it no more.
+#[cfg(unix)]
+#[test]
+fn a_runs_last_check_waits_for_a_piece_a_question_holds_and_runs_once_it_lands() {
+    use common::fixtures::{
+        a_harm, answering, claiming, count_of_type, gate_outcomes, ANSWER_ID, QUESTION_ID,
+    };
+    let project = reviewed_solo_project(1, "true");
+    let root = project.path();
+    let scratch = tempfile::tempdir().unwrap();
+    // The gate adds what the tree it judges holds of the piece's work to `judged`, once a run.
+    let judged = scratch.path().join("judged");
+    let late = format!("cat work.rs >> '{}'", judged.display());
+    let path = root.join(".rigger/workflow.yml");
+    let workflow = std::fs::read_to_string(&path).unwrap();
+    let deferring = workflow
+        .replacen(
+            "stages:\n",
+            &format!("  late: {{ run: \"{late}\", kind: deferred }}\nstages:\n"),
+            1,
+        )
+        .replacen("gates: [ok]", "gates: [ok, late]", 1);
+    std::fs::write(&path, deferring).unwrap();
+    commit_definitions(root);
+
+    let claim = [claiming("c-up", QUESTION_ID, a_harm())];
+    let arms = [
+        claiming_arm("solo/lens:lens#0", &claim, "echo reviewed"),
+        shown_arm("solo/adjudicator#0", r#"{"verdict":"approve"}"#),
+        builder_arm("solo/implementer#1", ":"),
+        reviewed_arms(1, r#"{"verdict":"approve"}"#),
+    ];
+    let arms = solo_arms(&arms.concat());
+    // One start of the run: how it ended, the pieces landed, how often the gate kept for the end was
+    // judged and passed, and what it read of the piece's work.
+    let start = |when: &str| {
+        let release = releasing_holds(root, 1, |_| true);
+        let (out, err, _, _fake) =
+            run_on_arms_beside(root, &["run"], scratch.path(), &arms, release);
+        let events = read_run_events(root);
+        let late = gate_outcomes(&events)
+            .into_iter()
+            .filter(|(gate, _)| gate == "late");
+        let left = (
+            how_the_run_ended(&out).join("\n"),
+            count_of_type(&events, rigger::ledger::TYPE_UNIT_INTEGRATED),
+            late.map(|(_, passed)| passed).collect::<Vec<_>>(),
+            std::fs::read_to_string(&judged).unwrap_or_default(),
+        );
+        (left, format!("{when}: stderr:\n{err}\nstdout:\n{out}"))
+    };
+    for when in ["handed back", "started again as it waits"] {
+        let (left, output) = start(when);
+        let waits = "incomplete: not every unit integrated".to_string();
+        assert_eq!(left, (waits, 0, vec![], String::new()), "{output}");
+    }
+    let answer = answering(ANSWER_ID, QUESTION_ID, "go on").to_string();
+    run_rigger_ok(root, &["emit", "DecisionMade", &answer]);
+    for when in ["answered", "started again once done"] {
+        let (left, output) = start(when);
+        let done = "done: every unit integrated".to_string();
+        assert_eq!(left, (done, 1, vec![true], format!("{WORK}\n")), "{output}");
+    }
+}
+
 /// AN ANSWER SETS A WAITING PIECE GOING IN THE RUN THAT IS GOING (spec 202): given a unit claimed for
 /// the question q-x with one attempt to its name, when the operator answers q-x at the terminal while
 /// its builder is at work or while the review that approves it is, then once what is under way finishes
