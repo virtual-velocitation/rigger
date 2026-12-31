@@ -1,15 +1,14 @@
-//! Periphery (contract) test for the dash's WHOLE-GRAPH EXPLORATION VIZ (spec 42, criterion c5):
-//! the CLIENT <-> SERVER JSON CONTRACT at the `/api/graph` boundary.
+//! Periphery (contract) test for the WHOLE-GRAPH EXPLORATION answers (spec 42, criterion c5): the
+//! CLIENT <-> SERVER JSON CONTRACT at the `/api/graph` boundary.
 //!
-//! The c5 served page draws the exploration viz by reading specific fields off the `/api/graph`
-//! body: `renderKgOverview` sizes each cluster super-node by `clusters[].count`, colours it by
-//! `clusters[].kind`, labels it by `clusters[].key`, reports the whole size from `total`, and scales
-//! each cross-cluster line by `edges[].weight`; `renderKgDrill` sizes/emphasizes each member by
-//! `nodes[].degree` + `nodes[].god`, colours by `nodes[].kind`, labels by `nodes[].label`, keys off
-//! `nodes[].id`, echoes the drilled cluster as `seed`, and captions "showing the N most-connected of
-//! M" from `truncated`. If a serde rename / field drop on the projection DTOs silently removed one of
-//! those keys, the viz would draw wrong (uniform circles, no god emphasis, no cap caption) while the
-//! page still loads.
+//! A reader draws the exploration from specific fields of the `/api/graph` body. The overview: each
+//! cluster's size from `clusters[].count`, its colour from `clusters[].kind`, its label from
+//! `clusters[].key`, the whole size from `total`, and each cross-cluster line's weight from
+//! `edges[].weight`. The drill: each member's size and emphasis from `nodes[].degree` +
+//! `nodes[].god`, its colour from `nodes[].kind`, its label from `nodes[].label`, its key from
+//! `nodes[].id`, the drilled cluster from `seed`, and how many there are from `truncated`. If a serde
+//! rename / field drop on the projection DTOs silently removed one of those keys, a reader would draw
+//! wrong while the route still answers 200.
 //!
 //! Driven over `?lens=code` (`Lens::Code`): the god-node / degree / cap mechanics this layer exists
 //! to pin are one drill under every lens (a files-lens drill shows a file's entities through the
@@ -25,11 +24,10 @@
 //! The EXISTING layers do not jointly pin this. The c2/c3 tests assert the same fields but by calling
 //! `clustered_overview` / `cluster_detail` IN-PROCESS (never through the route). The c4 served-route
 //! tests drive the real socket but pin only the DISPATCH-discriminating fields (`total`,
-//! `clusters[].key`; `seed`, `nodes[].id`) - not the SIZING / COLOURING / GOD / CAP fields the viz
-//! actually draws. The c5 node-vm harness drives the page but feeds HAND-BUILT fixtures through a
-//! mocked `fetch`, so a real-route field divergence never reddens it. This layer closes that gap: it
+//! `clusters[].key`; `seed`, `nodes[].id`) - not the SIZING / COLOURING / GOD / CAP fields a reader
+//! draws by. This layer closes that gap: it
 //! drives the public `route` (the exact body `serve` ships - `serve` delegates to `route`) and asserts
-//! the overview and drill bodies carry EVERY field the c5 viz reads, each bound to the mechanism (a
+//! the overview and drill bodies carry EVERY one of those fields, each bound to the mechanism (a
 //! weighted cross edge, a god-node hub, an over-budget cap) so an unrelated token cannot satisfy it.
 //!
 //! `dash` + `contextgraph` compile on BOTH the default and the `--no-default-features` lane (neither
@@ -115,7 +113,7 @@ fn exploration_graph() -> Graph {
     Graph { nodes, edges }
 }
 
-/// The served OVERVIEW body (`GET /api/graph?lens=code`) carries EVERY field `renderKgOverview` reads:
+/// The served OVERVIEW body (`GET /api/graph?lens=code`) carries EVERY field a reader draws it by:
 /// `clusters[].{key,count,kind}` (label / size / colour), `total` (the headline node count), and
 /// `edges[].{from,to,weight}` (the cross-cluster lines, thickness by weight). Each is asserted to a
 /// concrete value bound to the fixture, so a renamed / dropped key reddens here.
@@ -129,7 +127,7 @@ fn the_served_overview_route_carries_every_field_the_c5_overview_viz_reads() {
         "the lens overview request is the clustered overview, not a neighborhood: {ov}"
     );
 
-    // `total`: the whole-graph node count the panel headlines. hub + (budget+1) spokes + 3 small + 1
+    // `total`: the whole-graph node count. hub + (budget+1) spokes + 3 small + 1
     // decision = budget + 6.
     assert_eq!(
         ov["total"].as_u64(),
@@ -213,20 +211,20 @@ fn the_served_overview_route_carries_every_field_the_c5_overview_viz_reads() {
 }
 
 /// The served DRILL body (`GET /api/graph?cluster=<key>&lens=code`, the key `encodeURIComponent`d so
-/// its `/` arrives percent-encoded) carries EVERY field `renderKgDrill` reads: `seed` (the echoed
+/// its `/` arrives percent-encoded) carries EVERY field a reader draws it by: `seed` (the echoed
 /// cluster key), `nodes[].{id,kind,label,degree,god}` (key / colour / label / size / hub emphasis),
 /// and `truncated` (the cap caption). Bound to the mechanism: an over-budget community with a
 /// god-node hub, so `truncated` and `god:true` both appear and discriminate from a plain spoke.
 #[test]
 fn the_served_drill_route_carries_every_field_the_c5_drill_viz_reads() {
-    // The `/` in the community key arrives percent-encoded, exactly as the page's
+    // The `/` in the community key arrives percent-encoded, exactly as
     // encodeURIComponent emits it; the route decodes it back to the fold key.
     let nb = served_json(
         &exploration_graph(),
         "/api/graph?cluster=community%2F1%2F0&lens=code",
     );
 
-    // `seed`: the drill echoes the decoded cluster key (the panel titles "cluster <key>").
+    // `seed`: the drill echoes the decoded cluster key.
     assert_eq!(
         nb["seed"].as_str(),
         Some(BIG),

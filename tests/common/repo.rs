@@ -83,6 +83,23 @@ pub fn repo_text(rel: &str) -> String {
     super::fixtures::read_text(&repo_root().join(rel))
 }
 
+/// The gate that keeps a declaration out of the pure `core` build and in every other one.
+pub const STORE_GATE: &str = "#[cfg(any(feature = \"store\", not(feature = \"core\")))]";
+
+/// The trimmed line directly above the one line of `rel` that is exactly `declaration`.
+pub fn line_above(rel: &str, declaration: &str) -> String {
+    let text = repo_text(rel);
+    let lines: Vec<&str> = text.lines().collect();
+    let at: Vec<usize> = lines
+        .iter()
+        .enumerate()
+        .filter(|(_, line)| line.trim() == declaration)
+        .map(|(i, _)| i)
+        .collect();
+    assert_eq!(at.len(), 1, "{rel} declares `{declaration}` exactly once");
+    lines[at[0] - 1].trim().to_string()
+}
+
 /// A PATH that finds `tool` in a directory under `work`, as the checked-in `tests/fixtures`
 /// script `stub` when one is given, ahead of the ambient PATH; with no stub the directory is
 /// empty and the whole PATH.
@@ -508,21 +525,6 @@ pub fn critique_stub_writes(work: &Path) -> PathBuf {
     work.join("bin").join(CRITIQUE_WRITES)
 }
 
-/// The committed text file `rel`, compared lowercase, carries none of `phrasings`; the failure
-/// names what `rel` must describe instead (`why`) and every phrasing still present.
-pub fn assert_doc_carries_none_of(rel: &str, phrasings: &[&str], why: &str) {
-    let text = repo_text(rel).to_lowercase();
-    let present: Vec<&str> = phrasings
-        .iter()
-        .copied()
-        .filter(|phrasing| text.contains(phrasing))
-        .collect();
-    assert!(
-        present.is_empty(),
-        "{rel} {why}. Phrasings still present in the document: {present:#?}"
-    );
-}
-
 /// Whether the TOML table `[header]` in `manifest` declares `key` (as `key = ..`, `key=..` or a
 /// dotted `key.sub = ..`).
 pub fn table_declares_key(manifest: &str, header: &str, key: &str) -> bool {
@@ -686,14 +688,4 @@ pub fn production_main_rs() -> String {
 pub fn production_part(src: &str) -> &str {
     src.find("#[cfg(test)]\nmod tests {")
         .map_or(src, |cut| &src[..cut])
-}
-
-/// The `(name, needle)` rows of `table` whose needle `text` does not contain, each rendered as
-/// `{name}  ({label}: {needle:?})`.
-pub fn missing_rows(text: &str, table: &[(&str, &str)], label: &str) -> Vec<String> {
-    table
-        .iter()
-        .filter(|(_, needle)| !text.contains(needle))
-        .map(|(name, needle)| format!("{name}  ({label}: {needle:?})"))
-        .collect()
 }

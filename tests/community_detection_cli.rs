@@ -3,7 +3,6 @@
 //! itself is proven over the library (`community_detection_pass.rs`); this file guards the
 //! subcommand's dispatch, its argument parsing, its summary and that it records nothing.
 
-#[cfg(feature = "symbols")]
 use crate::common::fixtures::two_subsystem_sources;
 use crate::layer_cli::LayerCli;
 
@@ -11,11 +10,9 @@ use crate::layer_cli::LayerCli;
 pub(crate) const COMMUNITIES: LayerCli = LayerCli {
     subcommand: "communities",
     empty_summary: "graph communities: 0 communities over 0 node(s) at resolution 1",
-    #[cfg(feature = "symbols")]
     tree: two_subsystem_sources,
 };
 
-#[cfg(feature = "symbols")]
 #[test]
 fn the_subcommand_reports_the_communities_of_the_head() {
     let dir = COMMUNITIES.project(&two_subsystem_sources());
@@ -38,10 +35,8 @@ rigger::test_cases! {
         COMMUNITIES.an_empty_project_reports_no_grouping_and_still_succeeds();
     a_malformed_resolution_or_unknown_argument_fails_loudly:
         COMMUNITIES.a_malformed_resolution_or_unknown_argument_fails_loudly();
-    #[cfg(feature = "symbols")]
     the_report_writes_nothing_to_the_log:
         COMMUNITIES.the_report_writes_nothing_to_the_log();
-    #[cfg(feature = "symbols")]
     each_grain_names_its_communities_by_its_resolution:
         COMMUNITIES.each_grain_names_its_clusters_by_its_resolution();
 }

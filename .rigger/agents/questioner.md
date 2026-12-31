@@ -50,7 +50,7 @@ criterion that carries two.
 
 In a spec or plan critique this section's rules decide which finding blocks; the working discipline's review rule decides a unit diff's findings. In a plan critique this section's criterion reads as a unit (twin and bundled criteria are twin and bundled units), and Rules 7 and 8 read as written.
 
-These rules fall in three classes. To a spec only: the two hunts and the ban. To a DAG only: the overlap rule. To both a spec and a DAG: the stance, Rules 7 and 8, the blast-radius note and the ownership defects.
+These rules fall in two classes. To a DAG only: the overlap rule. To both a spec and a DAG: the stance, Rules 7 and 8, the blast-radius note and the ownership defects.
 
 Default to skepticism: assume the author missed something, and try to prove the spec self-contradictory or undecided; never soften a finding to converge. Cite the criterion number or Design block title for every finding.
 

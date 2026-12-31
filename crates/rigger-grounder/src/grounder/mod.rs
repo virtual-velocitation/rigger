@@ -4,24 +4,16 @@
 //! in behind the same trait.
 
 // The structural grounding axis (spec 15): a symbol index projected from the code tree.
-// Declared UNGATED on purpose - the parser-free data model (`symbols::model`) must compile
-// in the light (`--no-default-features`) lane, where tree-sitter is not even linked, which
-// is the compile-time proof that no tree-sitter type crosses into the model API. Only the
-// tree-sitter-touching submodules inside `symbols` carry `#[cfg(feature = "symbols")]`.
 pub mod symbols;
 
 // The design-intent grounding axis (spec 29b): a doc-extraction pass that reads the reference
 // architecture, addenda, load-bearing decisions, handbook rules, and inline rationale into the
-// design concepts and links the code store's extractor carries. Gated behind `symbols` exactly
-// like the code extractor, so the light lane never links the doc extractor.
-#[cfg(feature = "symbols")]
+// design concepts and links the code store's extractor carries.
 pub mod design;
 
 // The workflow-DEFINITION grounding axis (spec 92 criterion 2, THE WHOLE PRODUCT IS COVERED): a
 // `.rigger/workflow.yml` extraction pass that reads its stages, gates and agent roles into the
-// workflow nodes and relations the code store's extractor carries. Gated behind `symbols`
-// exactly like `design`, so the light lane never links it.
-#[cfg(feature = "symbols")]
+// workflow nodes and relations the code store's extractor carries.
 pub mod workflowdef;
 
 use std::ops::ControlFlow;
@@ -79,6 +71,13 @@ impl Grounder for Nop {
     }
 }
 
+/// Whether a configured grounder name means the structural `symbols` default: the UNSET / empty name
+/// or `symbols` itself, whitespace-trimmed and in any case.
+pub fn is_default_grounder(name: &str) -> bool {
+    let name = name.trim();
+    name.is_empty() || name.eq_ignore_ascii_case("symbols")
+}
+
 /// Whether a configured grounder name is a RETIRED engine (spec 57): the vector-embedding engine
 /// (`"turbovec"` and its `"vector"` alias) and the `"hybrid"` mode whose whole purpose was
 /// composing those vectors onto the structural symbols index. The retention question was settled by
@@ -108,29 +107,16 @@ pub fn retired_grounder_error(name: &str) -> String {
     )
 }
 
-/// The loud error returned when the `symbols` grounder is selected - by the explicit name OR the
-/// UNSET / empty default, since `symbols` is the default - but this binary was built WITHOUT the
-/// `symbols` feature (the structural index and its grammars). Selecting a grounder must NEVER
-/// silently degrade to grep (a configured grounder never quietly becomes something else), so this
-/// is surfaced to the caller, which fails the process. When the feature IS built,
-/// `main::select_grounder` resolves the default / `symbols` to the real `Symbols` grounder BEFORE
-/// delegating here, so this arm is reached only by a feature-off binary (or a direct call).
-pub fn symbols_feature_missing_error() -> String {
-    "grounder \"symbols\" (the default) is selected but this binary was built without the symbols \
-     feature; rebuild with the default features, or set `defaults.grounder: grep` explicitly to \
-     use the literal grep grounder"
-        .to_string()
-}
-
 /// Select a grounder by the configured `defaults.grounder` name, rooted at `root`
-/// (§3.2, §5.4, R4). This is the FEATURE-INDEPENDENT part of the choice and the single
+/// (§3.2, §5.4, R4). This is the part of the choice a name and a root settle and the single
 /// name-contract authority (spec 57): the accepted-name set is EXACTLY `symbols` / `grep` / `nop`.
 /// - `"nop"` -> [`Nop`];
 /// - `"grep"` -> [`Grep`] (the literal grounder, reachable ONLY when named explicitly);
 /// - the UNSET / empty default AND the explicit name `"symbols"` resolve to the structural
-///   `symbols` grounder, which is the DEFAULT and the lookup surface. When the `symbols` feature is
-///   built, `src/cli/mod.rs::select_grounder` wires the real grounder before delegating here; here
-///   (feature-independent) they are a LOUD feature-missing error, never a silent grep degrade.
+///   `symbols` grounder, which is the DEFAULT and the lookup surface. It reads the project's code
+///   store, which this resolver is not handed, so `src/cli/mod.rs::select_grounder` builds it
+///   before delegating here; asked for it directly, this is a LOUD error, never a silent grep
+///   degrade.
 /// - the RETIRED names (`"turbovec"` / `"vector"` / `"hybrid"`, spec 57) are REJECTED with a
 ///   migration error naming the retirement and the `symbols` default - never a silent grep fallback
 ///   and never the generic `unknown grounder` message (which would misread a retired config as a
@@ -141,10 +127,13 @@ pub fn grounder_for(name: &str, root: &str) -> Result<Box<dyn Grounder>, String>
     match name.trim().to_lowercase().as_str() {
         "nop" => Ok(Box::new(Nop)),
         "grep" => Ok(Box::new(Grep { root: root.into() })),
-        // The UNSET / empty default and the explicit `symbols` name resolve to the structural
-        // default; `select_grounder` wires the real grounder when the feature is built, so here (the
-        // feature-independent resolver) they are the loud feature-missing error, never a silent grep.
-        "" | "symbols" => Err(symbols_feature_missing_error()),
+        // The structural default needs the code store `select_grounder` hands it, so a direct ask is
+        // refused, never answered by a silent grep.
+        _ if is_default_grounder(name) => Err(
+            "grounder \"symbols\" (the default) reads the project's code store, which a name and a \
+             root do not open; here only `grep` and `nop` resolve"
+                .to_string(),
+        ),
         // The retired vector engine and its symbols-composite are rejected with a migration error
         // (retirement + symbols default), never a silent grep degrade and never `unknown grounder`.
         _ if is_retired_grounder(name) => Err(retired_grounder_error(name)),
@@ -263,7 +252,7 @@ mod tests {
         assert!(g.ground("apply_damage", 0).is_empty());
     }
 
-    /// The DEFAULT `blast_radius` (the one a non-symbols grounder inherits) is EXACTLY the
+    /// The DEFAULT `blast_radius` (the one `grep` and `nop` inherit) is EXACTLY the
     /// grounder's own radius: `precise == safe` = the distinct files of every hit it grounds.
     /// This test is ungated: it holds identically in both feature lanes because the default impl
     /// touches no structural index.
@@ -412,7 +401,7 @@ mod tests {
     /// A non-structural grounder (grep / nop / the trait default) has NO cross-reference index,
     /// so the stamp of its radius is EMPTY. That empty stamp is the signal unit 3's conductor reads to
     /// emit NO `BlastRadiusComputed` audit and drive NO retention metric on this path - the exact
-    /// mechanism that keeps the shipped (non-symbols) default byte-for-byte unchanged. Ungated: it
+    /// mechanism that keeps a `grep` or `nop` run byte-for-byte unchanged. Ungated: it
     /// holds identically in both feature lanes (the default impl touches no structural index).
     #[test]
     fn default_radius_stamp_is_empty_so_the_default_path_drives_no_audit() {
@@ -531,8 +520,7 @@ mod tests {
 
     /// A retired name (`turbovec` / `vector` / `hybrid`) yields the MIGRATION error, not the old
     /// "rebuild with the feature" message and not a silent grep degrade: it names the retirement AND
-    /// the `symbols` default, so an operator on an old config is pointed at the new truth. Holds in
-    /// BOTH feature lanes (the resolver is feature-independent), so it is ungated.
+    /// the `symbols` default, so an operator on an old config is pointed at the new truth.
     #[test]
     fn retired_names_give_the_migration_error_naming_the_symbols_default() {
         for name in ["turbovec", "vector", "hybrid"] {
@@ -560,30 +548,11 @@ mod tests {
         assert!(grounder_for("nop", "/tmp").is_ok());
     }
 
-    /// The feature-INDEPENDENT resolver never returns a `Symbols` grounder: `symbols` (and the unset
-    /// default) is a LOUD error here (naming the feature), never a silent grep degrade. When the
-    /// `symbols` feature IS built, `main::select_grounder` intercepts it first; this arm is the
-    /// feature-off behavior. It holds identically in BOTH feature lanes (this resolver is
-    /// feature-independent), so the test is ungated.
-    #[test]
-    fn symbols_without_the_feature_is_a_loud_error_not_a_grep_fallback() {
-        let err = grounder_for("symbols", ".")
-            .err()
-            .expect("symbols must be a loud error in the feature-independent resolver");
-        assert!(
-            err.to_lowercase().contains("symbols")
-                && err.contains("feature")
-                && err.contains("grep"),
-            "the loud error must name symbols, the feature, and the grep opt-out; got: {err}"
-        );
-    }
-
     /// `defaults.grounder: hybrid` is RETIRED (spec 57): hybrid's whole purpose was composing the
     /// vector engine onto symbols, and the vector engine is gone. So it must yield the MIGRATION
-    /// error (retirement + symbols default), NOT the old "rebuild with the symbols feature" message
+    /// error (retirement + symbols default), NOT a missing-feature message
     /// and NOT the generic `unknown grounder` message (which would misread a retired config as a
-    /// typo). Case-insensitive and whitespace-trimmed like every other resolver name. Holds in BOTH
-    /// feature lanes (the resolver is feature-independent), so it is ungated.
+    /// typo). Case-insensitive and whitespace-trimmed like every other resolver name.
     #[test]
     fn hybrid_is_retired_and_gives_the_migration_error_not_a_feature_or_typo_error() {
         for name in ["hybrid", "  Hybrid "] {
@@ -607,7 +576,7 @@ mod tests {
     }
 
     /// Spec 57 (DEFAULT GROUNDER, criterion 1) - the selection surface contract, driven through the
-    /// single feature-independent resolver `grounder_for`:
+    /// single resolver `grounder_for`:
     /// - the DEFAULT is the structural `symbols` grounder: an UNSET / empty `defaults.grounder` and
     ///   the explicit `symbols` name resolve to the SAME symbols branch, never the retired turbovec
     ///   engine and never a silent grep degrade;
@@ -615,16 +584,14 @@ mod tests {
     ///   naming the retirement AND the symbols default, never the generic `unknown grounder` message;
     /// - the accepted-name set is EXACTLY `symbols` / `grep` / `nop`, and the unknown-name message
     ///   advertises exactly that set (no retired name).
-    ///
-    /// It is ungated: `grounder_for` is feature-independent, so it holds identically in both lanes.
     #[test]
     fn default_grounder_selection_and_retired_names_contract() {
         // The default IS symbols: unset and the explicit name resolve to the same symbols branch
-        // (a loud feature-missing error in this feature-independent resolver, wired to the real
-        // grounder in `select_grounder`) - never turbovec, never a silent grep degrade.
+        // (a loud error in this resolver, which holds no code store; `select_grounder` builds the
+        // real grounder) - never turbovec, never a silent grep degrade.
         for name in ["", "  ", "symbols", "SYMBOLS", " Symbols "] {
             let err = grounder_for(name, ".").err().unwrap_or_else(|| {
-                panic!("{name:?} resolves to the symbols default (loud without the feature)")
+                panic!("{name:?} resolves to the symbols default (loud without a code store)")
             });
             assert!(
                 err.to_lowercase().contains("symbols"),

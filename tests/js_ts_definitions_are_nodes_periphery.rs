@@ -6,7 +6,6 @@
 //! carrying its kind string and line, a computed member and a `for .. of` assigning an existing
 //! name are no node, and each call hangs off the caller the fixture gives it.
 
-#[cfg(feature = "symbols")]
 use crate::common;
 
 rigger::test_cases! {
@@ -16,7 +15,6 @@ rigger::test_cases! {
     /// each carrying exactly its kind and line, and one placeholder per name a call reaches that
     /// no definition gives, `run` among them; its `CALLS` edges are exactly the JS lines'
     /// (see [`JS_LINES_CALLS`]).
-    #[cfg(feature = "symbols")]
     graph_build_makes_each_js_definition_a_node_of_its_kind_and_none_of_a_computed_member:
         assert_definitions_graph(
             ("f.js", common::fixtures::JS_DEFINITIONS_SOURCE),
@@ -30,7 +28,6 @@ rigger::test_cases! {
     /// `constant`, and the TS lines' (see [`TS_LINES_NODES`]), the call `run()` of the JS lines
     /// landing on the placeholder `run` beside the abstract `run`, a declaration being no call
     /// target; its `CALLS` edges are the JS lines' and the TS lines' (see [`TS_LINES_CALLS`]).
-    #[cfg(feature = "symbols")]
     graph_build_makes_each_ts_definition_a_node_of_its_kind:
         assert_definitions_graph(
             ("f.ts", common::fixtures::TS_DEFINITIONS_SOURCE),
@@ -42,7 +39,6 @@ rigger::test_cases! {
     /// element in place of the type assertion,
     /// WHEN the operator runs `rigger graph build`,
     /// THEN its graph is the TS fixture's: the same nodes, kinds, lines and edges.
-    #[cfg(feature = "symbols")]
     graph_build_makes_each_tsx_definition_a_node_of_its_kind:
         assert_definitions_graph(
             ("f.tsx", common::fixtures::TSX_DEFINITIONS_SOURCE),
@@ -68,7 +64,6 @@ rigger::test_cases! {
 ///    quotes and numeric as written, the computed one none, and `constructor` a `constructor`; a
 ///    class field is a `field` at the same leaves after a `.`, the computed one none, and an
 ///    arrow- or function-valued one (`Shape::act`, `Shape::cb`) a `method`.
-#[cfg(feature = "symbols")]
 const JS_LINES_NODES: [(&str, &str, &str, u64); 42] = [
     ("Bar", "Bar", "type", 7),
     ("Bar::Baz", "Baz", "type", 7),
@@ -116,7 +111,6 @@ const JS_LINES_NODES: [(&str, &str, &str, u64); 42] = [
 
 /// The placeholders the JS lines' calls reach in every fixture, each a name no definition
 /// gives, the file-level `f` of `f()` included; `run` is a placeholder in the JS fixture alone.
-#[cfg(feature = "symbols")]
 const JS_LINES_PLACEHOLDERS: [&str; 8] =
     ["f", "init", "make", "paint", "probe", "spin", "tick", "use"];
 
@@ -127,7 +121,6 @@ const JS_LINES_PLACEHOLDERS: [&str; 8] =
 /// `Foo.s`, the method's from `Shape::area` and the assigned function's from `handler`; and
 /// `f()`, the initializer of a pattern declarator and outside every definition, from the file,
 /// the caller at the empty path.
-#[cfg(feature = "symbols")]
 const JS_LINES_CALLS: [(&str, &str); 9] = [
     ("", "f"),
     ("Foo.s", "tick"),
@@ -151,7 +144,6 @@ const JS_LINES_CALLS: [(&str, &str); 9] = [
 /// `as const` a `constant`. `declare module "x"` is a module at `x`, the leaf of the
 /// pattern-bound constant `x` of line 10, whose node the kind precedence settles a `constant`
 /// at line 10, so it adds no row.
-#[cfg(feature = "symbols")]
 const TS_LINES_NODES: [(&str, &str, &str, u64); 26] = [
     ("A.B", "A.B", "module", 22),
     ("Abs", "Abs", "type", 18),
@@ -184,7 +176,6 @@ const TS_LINES_NODES: [(&str, &str, &str, u64); 26] = [
 /// The placeholders the TS lines' calls reach, each a call name no call target of the file
 /// gives, and `run`, which the JS lines call and the TS lines declare abstract. A type the TS
 /// lines name is a type reference, no call, and reaches no placeholder (spec 117, CAPTURES).
-#[cfg(feature = "symbols")]
 const TS_LINES_PLACEHOLDERS: [&str; 4] = ["boot", "mk", "run", "setup"];
 
 /// The `CALLS` edges of the TS lines, `(caller path, callee leaf)`: the enum member value's call
@@ -192,7 +183,6 @@ const TS_LINES_PLACEHOLDERS: [&str; 4] = ["boot", "mk", "run", "setup"];
 /// type the TS lines name, a property signature's, a field's, a method or index signature's or
 /// the ambient function's, is a type reference, no call, and makes no `CALLS` edge (spec 117,
 /// CAPTURES).
-#[cfg(feature = "symbols")]
 const TS_LINES_CALLS: [(&str, &str); 3] = [("A.B", "setup"), ("Color::Blue", "mk"), ("x", "boot")];
 
 /// The graph `rigger graph build` folds from a project whose one file, `path`, is `source`, a JS
@@ -200,7 +190,6 @@ const TS_LINES_CALLS: [(&str, &str); 3] = [("A.B", "setup"), ("Color::Blue", "mk
 /// and the `nodes`, `placeholders` and `calls` the fixture adds, each caller id the file and its
 /// path (the file alone at the empty path), each callee the placeholder of its leaf, and each
 /// node of the language the extension names.
-#[cfg(feature = "symbols")]
 fn assert_definitions_graph(
     (path, source): (&str, &str),
     nodes: &[(&str, &str, &str, u64)],

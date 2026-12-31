@@ -28,15 +28,12 @@ mod symbol_index;
 mod vm_harness;
 
 mod a_module_row_reaches_its_file_periphery;
-mod adaptive_labels_periphery;
 mod adoption_keys_on_criterion_periphery;
 mod agent_fallback_model_config_periphery;
-mod architecture_current_surface;
 mod architecture_integrity;
 mod archive_episodes_periphery;
 mod batched_fold_cadence;
 mod build_watch_paths;
-#[cfg(feature = "symbols")]
 mod call_lands_on_its_one_same_file_candidate_periphery;
 mod calls_down_execution_path_periphery;
 mod canary_false_positives_periphery;
@@ -48,7 +45,6 @@ mod canary_progress_hook_periphery;
 mod canary_tolerant_attribution_periphery;
 mod canary_unattributed_rejects_periphery;
 mod cause_wire_periphery;
-#[cfg(feature = "symbols")]
 mod change_path_revert_periphery;
 // Unix only: its fixture bin is symlinks ([`common::cli::ambient_tools_bin`]).
 #[cfg(unix)]
@@ -59,18 +55,14 @@ mod child_tree;
 mod ci_lanes;
 mod claude_code_spawn_config_periphery;
 mod cli;
+mod closing_account_periphery;
 mod code_entity_test_exclusion_periphery;
 mod code_lens_map_real_store_periphery;
-mod code_lens_overview_collapse_viz;
 mod code_lens_view_periphery;
-#[cfg(feature = "symbols")]
 mod code_store_writers_periphery;
-#[cfg(feature = "symbols")]
 mod combined_lookup_periphery;
 mod community_detection_cli;
-#[cfg(feature = "symbols")]
 mod community_detection_pass;
-#[cfg(feature = "symbols")]
 mod community_resolution_knob;
 mod compaction_generations_periphery;
 mod compiler_pass_stage1_audit;
@@ -115,24 +107,22 @@ mod criteria_delivery_periphery;
 mod criteria_extraction_periphery;
 mod critique_method_persona_periphery;
 mod csharp_definitions_are_nodes_periphery;
-#[cfg(feature = "symbols")]
 mod csharp_staged_mentions_land_periphery;
-mod dash_calls_render_viz;
+mod dash_api_answers_periphery;
 mod dash_calls_route_periphery;
 mod dash_cluster_detail_drill;
 mod dash_console_wasm_route_periphery;
-mod dash_decisions_progressive_disclosure;
 mod dash_exploration_route_client_contract;
 mod dash_graph_exploration_fold;
 mod dash_graph_exploration_overview;
-mod dash_graph_exploration_viz;
 mod dash_kg_graph_route;
+mod dash_liveness_periphery;
 mod dash_ownership_audit;
 mod dash_release_ready;
 mod dash_run_tree_spine;
 mod dash_whole_projection_reach;
 mod data_member_is_no_call_target_periphery;
-#[cfg(all(unix, feature = "symbols"))]
+#[cfg(unix)]
 mod declared_extractor_grounds_its_language_periphery;
 mod dedup_seeding_periphery;
 mod derived_append_refusal_periphery;
@@ -140,7 +130,6 @@ mod derived_types_refused_periphery;
 mod design_intent_events;
 #[cfg(unix)]
 mod dir_text_listing_periphery;
-#[cfg(feature = "symbols")]
 mod doc_spans_reach_the_code_store_periphery;
 mod edge_side_binds_the_leaf_periphery;
 mod episodes_archived_periphery;
@@ -148,35 +137,26 @@ mod escalation_resume_periphery;
 mod evaluate_archived_run_periphery;
 mod event_classes_are_one_table;
 mod event_classes_periphery;
-mod explorer_opening_view;
-mod explorer_test_marker_viz;
 mod extraction_bytes_forms_periphery;
 mod fanout_gate_inheritance_periphery;
 mod fanout_template_needs_and_stage_retries_periphery;
 mod file_half_is_one_read_periphery;
-mod files_lens_directory_hulls_viz;
 mod files_lens_view_periphery;
 mod gate_verb_periphery;
 mod git_command_audit;
 mod git_wording_audit;
 mod gitsemver_derivation;
-mod gitsemver_path_inclusion_accounting_periphery;
 mod gitsemver_worktree_periphery;
 mod go_definitions_are_nodes_periphery;
-#[cfg(feature = "symbols")]
 mod go_field_use_lands_periphery;
 mod graph_additive_indexes_persist;
 mod graph_around_governance_boundaries;
-#[cfg(feature = "symbols")]
 mod graph_build_retires_deleted_files_periphery;
 mod graph_click_to_seed_repoint;
-mod graph_collision_body_and_tiebreak;
 mod graph_denoise_content_survives;
 mod graph_denoise_target_project;
-mod graph_density_spread_floor_and_centring;
 mod graph_fold_dedup_live_edge;
 mod graph_fold_dedup_live_only_scoping;
-#[cfg(feature = "symbols")]
 mod graph_honesty_label_cli;
 mod graph_query_engine_relocation_periphery;
 mod graph_read_git_calls;
@@ -184,7 +164,6 @@ mod graph_rebuild_collapses_dupes;
 mod graph_seeds_repoint_denoise;
 mod graph_show_periphery;
 mod graph_show_staleness;
-#[cfg(feature = "symbols")]
 mod graph_show_surface;
 mod grep_fallback_metric_periphery;
 mod grounder_name_contract;
@@ -197,7 +176,6 @@ mod init_setup_unknown_key_agent_fleet_periphery;
 mod init_template_sets_periphery;
 mod integrate_conflict_merge_periphery;
 mod js_ts_definitions_are_nodes_periphery;
-#[cfg(feature = "symbols")]
 mod js_ts_staged_mentions_land_periphery;
 mod keep_awake_adapters_cargo_boundary;
 mod kurrentdb_always_available;
@@ -206,7 +184,6 @@ mod land_refused_names_its_paths_periphery;
 mod leaf_keys_resolution_periphery;
 mod max_parallel_units_wave_width_periphery;
 mod messages_between_clones_periphery;
-mod metadata_card_handoff_viz;
 mod metadata_card_periphery;
 mod model_pinning_periphery;
 mod mutation_runner_pdeathsig_periphery;
@@ -222,12 +199,14 @@ mod obligation_bound_periphery;
 mod obligation_emit_periphery;
 mod obligation_fold_periphery;
 mod obligation_writer_periphery;
+mod old_page_gone_periphery;
 mod one_path_is_one_event_periphery;
 mod one_shot_reads_periphery;
 mod os_home_boundary;
 mod os_process_boundary;
 mod os_shell_boundary;
 mod parallel_ordered_emit;
+mod piece_account_periphery;
 mod plan_critique_spec_defect_stop_periphery;
 mod plan_stage_commit_landing_periphery;
 mod postmerge_gate_error_cleanup_periphery;
@@ -237,18 +216,12 @@ mod product_binary_location;
 mod projections_stay_local;
 mod prompt_surface_sweep;
 mod proof_lands_on_the_card_periphery;
-mod proof_row_renders_on_the_card;
 mod published_content_key_split_periphery;
 mod python_definitions_are_nodes_periphery;
-#[cfg(feature = "symbols")]
 mod python_staged_mentions_land_periphery;
 mod question_record_periphery;
 mod rationale_overlay_data;
 mod rationale_overlay_seam;
-mod readable_graph_adaptive_labels;
-mod readable_graph_density_scaled_spacing;
-mod readable_graph_layout_separation;
-mod readme_retirement_rationale;
 mod reap_before_removal_audit;
 mod reap_before_removal_periphery;
 mod reclaim_space_periphery;
@@ -284,6 +257,7 @@ mod rigger_run_base_gate_env_periphery;
 mod run_boundary_lookup_periphery;
 mod run_branch_move_repin_periphery;
 mod run_hold_periphery;
+mod run_landing_periphery;
 mod run_root_resolution_periphery;
 mod run_scoping_survives_periphery;
 // Unix only: its fake agent's arms are shell.
@@ -294,7 +268,6 @@ mod rust_definitions_are_nodes_periphery;
 mod scaffold_grounder_resolves;
 mod scratch_workdir_config;
 mod scratch_workdir_isolation_leak_guard_periphery;
-#[cfg(feature = "symbols")]
 mod settled_code_half_periphery;
 mod several_narrowed_candidates_never_prefer_their_file_periphery;
 mod shared_node_takes_one_kind_periphery;
@@ -323,14 +296,11 @@ mod store_topology_periphery;
 mod store_writers_root_periphery;
 mod subject_lens_defined_cells;
 mod subject_lens_defined_cells_contract;
-mod subject_lens_overlay_client_arms;
-mod subject_lens_overlay_served_page;
-mod subject_lens_overlay_serving_seam;
 mod subject_lens_reprojection_contract;
 mod subject_lens_reprojection_periphery;
-mod subject_view_memory_rail_client;
 mod subject_view_memory_rail_contract;
 mod symbol_ref_caller_attribution;
+mod symbols_feature_retired;
 mod telling_periphery;
 mod test_cache_home_reclaimed_periphery;
 mod test_files_are_declared;
@@ -348,6 +318,5 @@ mod workflow_definition_and_js_constants_periphery;
 mod working_directory_audit;
 mod worktree_create_heal_lock_boundary_periphery;
 mod worktree_liveness_fence_periphery;
-#[cfg(feature = "symbols")]
 mod worktree_overlay_equivalence;
 mod worktree_remove_relocated_scratch_base_guard_periphery;

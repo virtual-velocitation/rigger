@@ -1,8 +1,9 @@
 #!/bin/sh
 # The red-before-green gate (TDD, workspace split step 0): on a unit branch, the first commit
 # that touches source must be preceded by, or itself be, a commit that adds or changes a test.
-# Source is any file with a `src/` path component (`src/...`, `crates/<name>/src/...`,
-# `tools/<name>/src/...`), so the rule holds wherever a workspace keeps its members. A test is
+# Source is any `.rs` file with a `src/` path component (`src/...`, `crates/<name>/src/...`,
+# `tools/<name>/src/...`), so the rule holds wherever a workspace keeps its members; any other file
+# there (an instruction, a page) owes no test. A test is
 # a file under a `tests` directory or named `tests.rs`, or a hunk in a Rust source file that
 # adds a `#[test]` item or reaches the file's test module. That module runs from the first
 # column-0 `#[cfg(test)]` whose next non-attribute, non-comment, non-blank line opens a `mod`
@@ -50,7 +51,7 @@ is_test_path() {
 
 is_source_path() {
     case "$1" in
-        src/* | */src/*) return 0 ;;
+        src/*.rs | */src/*.rs) return 0 ;;
     esac
     return 1
 }
@@ -83,9 +84,7 @@ for commit in $(git rev-list --reverse --first-parent --no-merges "$base"..HEAD)
             seen_test=1
         elif is_source_path "$file"; then
             touches_source=1
-            case "$file" in
-                *.rs) has_test_hunk "$commit" "$file" && seen_test=1 ;;
-            esac
+            has_test_hunk "$commit" "$file" && seen_test=1
         fi
     done
     if [ "$touches_source" = 1 ]; then

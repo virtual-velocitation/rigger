@@ -34,6 +34,7 @@
 //! calling any private helper.
 
 use crate::common;
+use common::fixtures::run_isolated as run;
 use common::fixtures::test_spawn_host;
 use common::fixtures::{physical, workflow_cfg};
 use common::git::{git_ok, strand_worktree_at};
@@ -42,7 +43,7 @@ use rigger::worktree::branch_exists;
 
 use std::path::Path;
 
-use rigger::conductor::{run, AgentDriver, AgentResult, Deps, Error, SpawnOpts};
+use rigger::conductor::{AgentDriver, AgentResult, Deps, Error, SpawnOpts};
 use rigger::config::{AgentDef, Config, Stage};
 use rigger::eventstore::sqlite::Store;
 use rigger::eventstore::{Appended, Event, EventStore, ExpectedRevision};

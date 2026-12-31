@@ -25,9 +25,6 @@
 //!    boundary, observed through the public `eventstore` read path. Neither module's own tests see
 //!    both halves at once from outside.
 //!
-//! Nothing here is `symbols`-gated: the seeding partition and the predicate are compiled and
-//! called in BOTH feature lanes, so the boundary is locked in both.
-//!
 //! Scope is strictly criterion 2. The seeding fix itself (criterion 1), the change/revert path
 //! (criterion 3) and the store-layer append guard (criterion 4) are owned by sibling units and are
 //! deliberately not exercised here.
@@ -36,10 +33,11 @@ use crate::common;
 
 use common::fixtures::count_of_type;
 use common::fixtures::reference_replay_keys;
+use common::fixtures::run_isolated as run;
 use common::fixtures::run_log;
 use common::fixtures::test_spawn_host;
 use common::fixtures::NoopDriver;
-use rigger::conductor::{run, Deps, META_REPLAY_KEY};
+use rigger::conductor::{Deps, META_REPLAY_KEY};
 use rigger::config::{AgentDef, Config, Gate, Stage};
 use rigger::contextgraph::{TYPE_EDGE_INFERRED, TYPE_GATE_VERDICT};
 use rigger::eventstore::sqlite::Store;

@@ -1,10 +1,10 @@
 //! Periphery (contract / API / integration) tests for spec 101 criterion 2: ONE-SHOT COMMANDS READ
-//! FROM THE BOUNDARY. `rigger status`, `rigger watch`, the dash snapshot, the side-car behind
+//! FROM THE BOUNDARY. `rigger status`, `rigger watch`, the dash's state, the side-car behind
 //! `rigger peers`, the MCP tools, the worker couriers (`result`, `hook stop-failure`,
 //! `resume-unit`) and `rigger run` read the run's own events from its boundary,
 //! with the perception types excluded, the carried-over knowledge (decisions, lessons, findings)
 //! read by type only where a read folds what earlier runs carry over (spec 190), their questions
-//! alone for `rigger status` and the dash snapshot (spec 206), every run's start for the readable
+//! alone for `rigger status` and the dash's state (spec 206), every run's start for the readable
 //! `rigger status` alone, which names the runs other clones have live (spec 216), and the run's
 //! progress from its own stream. These run OUTSIDE the crate and guard what the inside-out tests are structurally blind to:
 //!
@@ -558,19 +558,19 @@ fn the_one_shot_commands_answer_from_the_run_without_materializing_a_derived_or_
     // `rigger watch --once`: a healthy run reports nothing.
     assert_eq!(rigger_ok(root, &["watch", "--once"]), "");
 
-    // The dash snapshot: the current run alone.
-    assert_eq!(
-        rigger_ok(root, &common::cli::DASH_SNAPSHOT_ARGS),
-        "wrote dash snapshot to snapshot.html\n"
-    );
-    let html = std::fs::read_to_string(root.join("snapshot.html")).unwrap();
+    // The dash's state and its events: the current run alone.
+    let (served, err, ok) = common::cli::dash_answers(root, ["/api/state", "/api/events"]);
+    assert!(ok, "rigger dash must succeed; stderr:\n{err}");
+    let served = served.map(|view| view.to_string()).concat();
     assert!(
-        html.contains("run-c") && html.contains("the current campaign"),
-        "the snapshot shows the current run"
+        served.contains("run-c") && served.contains("the current campaign"),
+        "the dash shows the current run: {served}"
     );
     assert!(
-        !html.contains("run-a") && !html.contains("run-b") && !html.contains("prior campaign"),
-        "the snapshot shows no superseded run"
+        !served.contains("run-a")
+            && !served.contains("run-b")
+            && !served.contains("prior campaign"),
+        "the dash shows no superseded run: {served}"
     );
 
     // `rigger progress`: the report is stamped with the run the boundary read names.
@@ -723,110 +723,12 @@ fn a_run_that_does_not_ingest_advances_the_run_without_materializing_a_derived_o
     );
 }
 
-/// Given a git repo whose `events.db` holds two superseded runs and 200,000 notes before
-/// the current run's boundary, with each perception event and every superseded run's event outside
-/// the carried-over and criterion-adoption types made undecodable, when the operator runs `rigger
-/// run --spec` over the current run's criterion, then the run starts the criterion's unit and
-/// requests its spawn in the current run - it read the superseded runs' lifecycle events for
-/// adoption, by type, and nothing else of theirs. A control then poisons the superseded runs'
-/// `UnitStarted` and the same start's adoption read fails on it: the adoption read is live.
-///
-/// The light lane only: in the default lane a repo run folds the tree into the graph and its
-/// latest-generation seed is criterion 3's, not this criterion's.
-#[cfg(not(feature = "symbols"))]
-#[test]
-fn a_repo_run_that_starts_a_criterion_unit_reads_only_the_run_the_carry_over_and_adoption_by_type()
-{
-    /// What a repo run that starts a criterion unit reads of a superseded run, spelled out: the
-    /// carried-over types and the criterion-adoption lifecycle types.
-    const CARRY_OVER_AND_ADOPTION: [&str; 8] = [
-        "DecisionMade",
-        "LessonLearned",
-        "ReviewFinding",
-        "RunStarted",
-        "UnitStarted",
-        "UnitIntegrated",
-        "UnitFailed",
-        "UnitStatus",
-    ];
-    let criterion = "alpha lands cleanly";
-    let scaffold = |root: &Path| {
-        common::cli::seed_store(root);
-        common::cli::write_scaffold(
-            root,
-            &[("worker", common::cli::UNISOLATED_WORKER)],
-            "defaults:\n  grounder: nop\n\
-             stages:\n  implement:\n    agent: worker\n    strategy: fan-out\n    on_pass: none\n",
-        );
-        std::fs::write(
-            root.join("spec.md"),
-            format!("# Spec\n\n## Done when\n\n- [ ] {criterion}\n"),
-        )
-        .unwrap();
-        common::fixtures::commit_definitions(root);
-    };
-    // The current run records the spec it is relaunched on, as a start of that spec records it: in
-    // a repository a start adopts only a run of its own spec's item.
-    let seed = |root: &Path| {
-        let poisoned = seed_poisoned_project(root, &[criterion], &CARRY_OVER_AND_ADOPTION, |_| {});
-        let recorded = rewrite_run_stream(
-            root,
-            "data = CAST(json_set(CAST(data AS TEXT), '$.spec', 'spec.md') AS BLOB)",
-            r#"type = 'RunStarted' AND meta LIKE '%"run-c"%'"#,
-        );
-        assert_eq!(recorded, 1, "the current run records its spec");
-        poisoned
-    };
-    let dir = common::git::temp_git_project_with_commit();
-    let root = dir.path();
-    scaffold(root);
-    assert_eq!(
-        seed(root),
-        200_002,
-        "both superseded runs' notes are poisoned"
-    );
-
-    assert_eq!(
-        run_ok(root, &["spec.md"]),
-        ["unit-1-alpha-lands-cleanly/implementer#0"],
-        "the run launches the criterion unit's spawn"
-    );
-    assert_eq!(
-        rigger_ok(root, &["status"]).lines().next(),
-        Some("run run-c"),
-        "the run advanced the run it adopted"
-    );
-
-    // Control: the same start over the same log with the superseded runs' `UnitStarted` poisoned
-    // too, which only the adoption read selects of theirs.
-    let control = common::git::temp_git_project_with_commit();
-    scaffold(control.path());
-    seed(control.path());
-    assert_eq!(
-        poison(control.path(), "type = 'UnitStarted'"),
-        2,
-        "only the superseded runs started a unit"
-    );
-    let (_out, err, ok, _launched) = run_doing_the_unit(control.path(), &["spec.md"]);
-    assert_eq!(
-        (ok, err.lines().last()),
-        (
-            false,
-            Some(
-                "rigger: conductor: event store: Invalid column type Blob at index: 5, name: meta"
-            )
-        ),
-        "a run whose adoption read meets a poisoned event fails on it: {err}"
-    );
-}
-
 /// Given a live run whose earlier progress reports a binary predating the per-run progress
 /// streams wrote to the one shared `progress` stream, when the binary is refreshed and the run
 /// reads its progress, then those earlier reports are not read (the run's own stream holds none
-/// of them) while the next report is - and the handbook tells the operator so.
+/// of them) while the next report is.
 #[test]
-fn a_refresh_to_per_run_progress_streams_drops_a_live_runs_earlier_reports_and_the_handbook_says_so(
-) {
+fn a_refresh_to_per_run_progress_streams_drops_a_live_runs_earlier_reports() {
     let store = Store::open(":memory:").unwrap();
     let body = json!({"id": "u/implementer#0", "activity": "before the refresh"});
     store
@@ -853,18 +755,6 @@ fn a_refresh_to_per_run_progress_streams_drops_a_live_runs_earlier_reports_and_t
             .map(|e| serde_json::from_slice::<Value>(&e.data).unwrap()["activity"].clone())
             .collect::<Vec<_>>(),
         [json!("after the refresh")]
-    );
-
-    let handbook = std::fs::read_to_string(
-        Path::new(env!("CARGO_MANIFEST_DIR")).join("docs/handbook/tools-and-context.md"),
-    )
-    .unwrap();
-    assert!(
-        handbook.contains(
-            "Refreshing the binary to one with per-run progress streams in the middle of a run \
-             drops that run's earlier reports from these views"
-        ),
-        "the handbook names the refresh drop"
     );
 }
 

@@ -93,8 +93,8 @@ _Code:_ `DEFAULT_BASE_REF` (`src/cli/mod.rs`), `parse_step_args`, `ensure_item`
 A unit's grounding inherits the decisions, findings, and lessons recorded by earlier
 work on the same files. That cross-run memory is what stops each run from starting
 amnesiac — re-deriving settled architecture and, worse, *violating* constraints an
-earlier run established. Example from this codebase: the decision that selecting a grounder
-whose cargo feature is not built in raises a LOUD error naming the `grounder: grep` opt-out,
+earlier run established. Example from this codebase: the decision that selecting an unknown
+or retired grounder name raises a LOUD error,
 never a silent degrade to grep, must remain visible to a later run editing that selection path,
 or that later run silently reintroduces the fallback the contract forbids.
 
@@ -363,7 +363,7 @@ unit being worked.
 - Add a human-readable `title` field to `SpawnRequest`, derived from the unit's
   `Stage.coverage` (the criterion text, trimmed to a short line). The thin driver
   renders it in the `log()` narrator and the per-unit progress-group detail, so the live
-  display shows the actual work — e.g. *"Building u-domain — feature-off resolver
+  display shows the actual work - e.g. *"Building u-domain - grounder resolver
   test"*. The `title` is the only per-unit display string possible; the tagline is the
   fixed one.
 
@@ -377,7 +377,10 @@ _Code:_ `meta`, `phaseOf`, the `log()` sites (`workflows/rigger.js`); `SpawnRequ
 wrapping, so long decision text scrolls far to the right and the page body scrolls
 horizontally.
 
-**Fix.** A responsive pass on `crates/rigger-dash/src/dash.html`:
+**As it is today:** the dashboard page this section is about is gone. The console that took its place
+is the Mission Control addendum's.
+
+**Fix.** A responsive pass on that page:
 
 - Decision/finding text wraps (`overflow-wrap`/`white-space: normal`); decisions render
   as wrapped rows or cards, not a wide non-wrapping block.
@@ -385,8 +388,6 @@ horizontally.
   (if any remains) scrolls within its own `overflow-x:auto` container.
 - General responsive layout: relative units, the existing `cols2` grid collapses
   gracefully on narrow viewports, content stays readable on small screens.
-
-_Code:_ `crates/rigger-dash/src/dash.html`.
 
 ### 4.5 No orphaned processes
 

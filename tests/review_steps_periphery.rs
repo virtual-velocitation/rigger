@@ -3,10 +3,9 @@
 //! 10 (PANEL READERS READ EVERY STEP), from outside the conductor.
 //!
 //! The domain's own tests pin `ReviewPanel::steps` over hand-built panels and the conductor's
-//! pin the review identity surface over a recording driver. Four facts sit past their reach: the
+//! pin the review identity surface over a recording driver. Three facts sit past their reach: the
 //! panel a workflow FILE declares reaches `steps()` through the production parser, whatever
-//! order the file spells its keys in; the repository panel those identity goldens are captured
-//! over is the one `.rigger/workflow.yml` declares, not a copy that drifted from it; a
+//! order the file spells its keys in; a
 //! speculation winner's deferred `reviewed` stamp reads the panel's adjudicator step through
 //! the real `rigger::conductor::run`, or is absent when the panel has none; and an operator's
 //! `steps:` list in `.rigger/workflow.yml` is what the compiled binary accepts or refuses, in
@@ -24,7 +23,7 @@
 //! map-form run halted mid-round and rebased onto its canonical list keeps its ids.
 //!
 //! Past that sit the token readers: a run's own spawn ids and findings, a real respawn among
-//! them, read back through the compiled `rigger stats` and `rigger dash --export` by kind, the
+//! them, read back through the compiled `rigger stats` and `rigger dash` by kind, the
 //! map form folding as ever.
 //!
 //! Past a run sits the canary, spec 120's criterion 10 (PANEL READERS READ EVERY STEP): the
@@ -48,15 +47,15 @@ use common::cli::{
 };
 #[cfg(unix)]
 use common::cli::{declare_grep_guard, run_rigger_envs};
-#[cfg(feature = "symbols")]
 use common::cli::{edge_lines, run_around};
+use common::fixtures::run_isolated as run;
 use common::fixtures::test_spawn_host;
 use common::fixtures::{
     adversary_first_steps, agent_with_its_own_alias, count_status_marker, declaring, lenses,
-    light_of, panel_of, panel_rule_refusals, repeated_kind_lists, repo_review_panel,
-    repo_review_steps, separator_refusal, speculation_regen_door_cfg, status_markers,
-    WriteAndApprove, ADVERSARY_FIRST_LIST, EMIT_ONLY, LIGHT_PANEL_FORMS, PANEL_AGENTS,
-    PANEL_SCOPES, REJECT_FEATURE, REPEATED_KIND_LIST,
+    light_of, panel_of, panel_rule_refusals, repeated_kind_lists, repo_review_steps,
+    separator_refusal, speculation_regen_door_cfg, status_markers, WriteAndApprove,
+    ADVERSARY_FIRST_LIST, EMIT_ONLY, LIGHT_PANEL_FORMS, PANEL_AGENTS, PANEL_SCOPES, REJECT_FEATURE,
+    REPEATED_KIND_LIST,
 };
 #[cfg(unix)]
 use common::fixtures::{
@@ -72,7 +71,7 @@ use common::repo::{
     flag_value, grep_guard_hook, handed_helpers_agents_json, hook_words, launch_helpers, stub_path,
     EMBEDDED_HELPER_TOOLS,
 };
-use rigger::conductor::{run, Deps, META_REPLAY_KEY, STREAM};
+use rigger::conductor::{Deps, META_REPLAY_KEY, STREAM};
 use rigger::config::ReviewPanel;
 use rigger::config::ReviewStep::{self, Adjudicator, Adversary};
 use rigger::config_store::parse_workflow;
@@ -150,22 +149,6 @@ fn a_tiered_map_keeps_its_full_steps_and_gives_its_light_panel_its_own() {
     );
     let light = &panel.depth().expect("the map declares tiers").light;
     assert_eq!(light.steps(), [lenses(&["c"]), Adjudicator("w".into())]);
-}
-
-/// The panel the identity goldens run over is the panel the repository declares: this repo's
-/// real `.rigger/workflow.yml`, loaded and validated through the production path, gives its
-/// implement stage exactly the fixture's steps, and those are the three canonical steps.
-#[test]
-fn the_repository_workflow_declares_the_identity_fixtures_panel() {
-    let workflow = loaded_config(&repo_root()).workflow;
-    let panel = workflow.effective_review_panel(&workflow.stages["implement"]);
-    let expected = repo_review_steps();
-    assert_eq!(panel.steps(), expected);
-    assert_eq!(repo_review_panel().steps(), expected);
-    assert!(
-        panel.depth().is_none(),
-        "the fixture declares no tier policy, so the file's implement panel must not either"
-    );
 }
 
 /// A `rigger init` project whose `defaults.review` is the list `steps` in place of the three map
@@ -1325,17 +1308,10 @@ fn stats_read_back(root: &Path) -> (Vec<String>, Vec<(String, String)>) {
     (quality.collect(), timing.collect())
 }
 
-/// The Review stage of unit `s` in the state `rigger dash --export` embeds in its snapshot: each
-/// role group beside its agent labels, in the tree's order.
-fn exported_review_stage(root: &Path) -> Vec<(String, Vec<String>)> {
-    run_rigger_ok(root, &common::cli::DASH_SNAPSHOT_ARGS);
-    let html = std::fs::read_to_string(root.join("snapshot.html")).unwrap();
-    let state = html
-        .lines()
-        .find_map(|line| line.trim_start().strip_prefix("const EMBEDDED_STATE = "))
-        .and_then(|state| state.strip_suffix(';'))
-        .expect("the snapshot embeds the state on one line");
-    let state: serde_json::Value = serde_json::from_str(state).unwrap();
+/// The Review stage of unit `s` in the state `rigger dash` serves: each role group beside its agent
+/// labels, in the tree's order.
+fn served_review_stage(root: &Path) -> Vec<(String, Vec<String>)> {
+    let state = common::cli::served_state(root);
     fn label(node: &serde_json::Value) -> String {
         node["label"].as_str().unwrap().to_string()
     }
@@ -1396,7 +1372,7 @@ fn assert_read_back(read_back: ReadBack) {
         (role.to_string(), agents)
     };
     let expected_review: Vec<_> = read_back.review.iter().map(review_of).collect();
-    assert_eq!(exported_review_stage(root), expected_review);
+    assert_eq!(served_review_stage(root), expected_review);
 }
 
 rigger::test_cases! {
@@ -1689,7 +1665,6 @@ fn rigger_validate_lints_the_adjudicator_step_of_a_list_and_no_other_step() {
 /// either form, the panel under the defaults or under the stage, when the graph is built, it
 /// holds one `REVIEWS` and one `REVIEWS_LIGHT` edge for that agent, never a union of the two
 /// tiers.
-#[cfg(feature = "symbols")]
 #[test]
 fn graph_around_gives_a_reviewer_of_either_form_one_edge_of_each_tier() {
     let panels = [

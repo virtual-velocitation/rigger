@@ -137,23 +137,18 @@ gates:                      # the project's verification library, referenced by 
   fmt:    { run: "sh .rigger/gates/fmt.sh",                              kind: core }
   clippy: { run: "cargo clippy --workspace --all-targets -- -D warnings", kind: core }
   build:  { run: "cargo build --workspace",                              kind: core }
-  # The test gate runs every workspace crate's tests, with the container runtime snippet
+  # The test gate runs the tests of what a change touched, side by side under nextest, then the
+  # doc tests of the libraries it touched, with the container runtime snippet
   # (.rigger/gates/container-env.sh) sourced first so the container-backed tests run instead of
-  # skipping. The logic lives in `.rigger/gates/test.sh` (its header carries the why of each
-  # clause); `tests/principle_gates_wiring.rs` drives it on fixture worktrees.
-  test:
-    run: "sh .rigger/gates/test.sh"
-    kind: core
-  # The lane gate: the core feature lane, through the one script CI runs (.rigger/gates/lanes.sh),
-  # so a check-in never lands a tree CI then fails on a lane the gates above never built. The
-  # script derives the lane's members from the workspace and fails a test step that ran no test.
-  # Every implement round gates the lane in full, so a change that breaks it surfaces at the unit
-  # that made it, and the check-in gates it again on the merged tree. This gate is where the lane
-  # is proven, so no reviewer runs it by hand. It sources the container runtime snippet first, as
-  # `test` does, so container-backed tests run, not skip.
-  lane-core:
-    run: ". .rigger/gates/container-env.sh || exit 1; sh .rigger/gates/lanes.sh core"
-    kind: core
+  # skipping. The whole suites and the core lane run weekly in CI. The logic lives in
+  # `.rigger/gates/test.sh` (its header says what each changed path selects);
+  # `tests/principle_gates_wiring.rs` drives it on fixture worktrees. It declares no `requires`:
+  # a declared requirement refuses every load of this workflow where cargo-nextest is missing,
+  # so the script itself stops and names the missing tool. As with the content gates below,
+  # `test` reads the unit's own diff, which is empty once the unit has landed, and `test-spec`
+  # the whole spec diff.
+  test:      { run: "sh .rigger/gates/test.sh",                    kind: core, post_merge: false }
+  test-spec: { run: 'sh .rigger/gates/test.sh "$RIGGER_RUN_BASE"', kind: core }
   # The content gates: checks over the lines a diff adds - `style` (Gap 4a: no em dash, U+2014,
   # in any added text) and `no-os-kill` (spec 78: no OS-level kill, process-group target or
   # direct signal call in code outside the two sanctioned lifecycle helpers) and
@@ -183,7 +178,7 @@ gates:                      # the project's verification library, referenced by 
   # lint. Each rule's allowlist of today's offenders only shrinks. The adjudicator treats a red boundary gate as non-negotiable.
   boundary: { run: "cargo test --test boundary_audit", kind: core }
   # The red-before-green gate (workspace split, step 0): TDD made mechanical. The unit
-  # branch's first commit that touches source - any path with a `src/` component (`src/...`,
+  # branch's first commit that touches source - any `.rs` file with a `src/` component in its path (`src/...`,
   # `crates/<name>/src/...`, `tools/<name>/src/...`) - must be preceded by, or
   # itself carry, a test change (a `tests` file, an added `#[test]` item, or a hunk reaching the
   # file's test module - from the first column-0 `#[cfg(test)]` that opens a `mod` body to the
@@ -251,7 +246,7 @@ stages:
   #    pair of this repo's unit radii overlaps, so `partition: by-blast-radius` would run
   #    every unit alone. Each unit's complete lifecycle runs inside this one stage:
   #    red -> green is enforced around the change, the full gate set
-  #    (fmt + clippy + build + test + the core lane + style) must pass, THEN
+  #    (fmt + clippy + build + test + style) must pass, THEN
   #    the unit reviews ITSELF through `defaults.review`'s three tiers, and only on adjudicator-approve + green gates
   #    does it integrate (on_pass: merge). A reject or a gate failure feeds back into
   #    this same unit's remediation loop (re-ground, re-implement with the feedback)
@@ -261,7 +256,7 @@ stages:
     needs: [plan-critique]
     agent: rust-engineer
     strategy: fan-out
-    gates: [fmt, clippy, build, test, lane-core, style, no-os-kill,
+    gates: [fmt, clippy, build, test, style, no-os-kill,
             no-new-event-type, boundary, red-before-green]
     on_pass: merge
     coverage: "each unit is implemented, three-tier-reviews itself, and integrates on a green workspace"
@@ -279,7 +274,7 @@ stages:
     agent: rust-engineer
     max_retries: 2          # an ATTEMPT bound like defaults.max_retries: the gates, one remediation round, the gates again
     # The `mutation` gate is declared above but unwired from this stage until #32 lands.
-    gates: [fmt, clippy, build, test, lane-core, style-spec, no-os-kill-spec,
+    gates: [fmt, clippy, build, test-spec, style-spec, no-os-kill-spec,
             no-new-event-type-spec, boundary]
     on_pass: merge
     coverage: "the whole spec diff passes every gate on the merged tree"

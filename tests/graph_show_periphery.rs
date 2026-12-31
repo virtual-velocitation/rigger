@@ -6,14 +6,13 @@
 //!   - NONE: an unknown query prints a not-found note and NO body, and EXITS SUCCESS (never errors).
 //!   - NO STORE: a project with a `.rigger/` but no event log answers both graph verbs with their
 //!     not-found note and EXITS SUCCESS, never a "no rigger store found" refusal.
-//!   - DEGRADE: inside extent derivation (the `symbols` lane), a file whose EXTENSION has no
-//!     registered grammar, and no extractor the project's workflow declares, degrades to a note
-//!     with NO body, and the command EXITS SUCCESS.
+//!   - DEGRADE: a file whose EXTENSION has no registered grammar, and no extractor the project's
+//!     workflow declares, degrades to a note with NO body, and the command EXITS SUCCESS.
 //!   - EXTENT: a definition's line-numbered body is bounded by the definition's OWN extent, derived
 //!     through the shared multi-grammar symbols authority (the grammar's own tree-sitter node
 //!     boundary) - so a nested `fn`, a brace inside a string/comment/char, a signature that itself
 //!     carries a brace (a destructuring parameter), and a non-Rust grammar (Python, JS) are all
-//!     bounded by the parser, never a hand-rolled lexer. These faces are asserted under `symbols`.
+//!     bounded by the parser, never a hand-rolled lexer.
 //!   - CLAMP: a body longer than the max window is bounded to it AND carries an explicit omitted-line
 //!     note, so the surface never dumps an unbounded body and a clamp is never read as the whole.
 //!   - ARG EDGE: `graph` with neither `--around` nor `--show` errors and names BOTH selectors.
@@ -31,18 +30,15 @@
 //!     answers, on the `rigger_graph` tool's show and around under every tests filter, the
 //!     definitions of its leaf its qualifier keeps, counting the hidden ones.
 //!
-//! Code entities come from the code store, which only the `symbols` lane keeps, so every face that
-//! shows a definition from the tree is gated to it; the none/no-store/arg faces, and a definition a
-//! not-yet-rebuilt `graph.db` still holds, run in both lanes. `definition_body`
-//! is a private binary fn reachable only through the CLI, so this integration layer is the only place
-//! its degrade/extent boundary can be proven.
+//! Code entities come from the code store, save a definition a not-yet-rebuilt `graph.db` still
+//! holds. `definition_body` is a private binary fn reachable only through the CLI, so this
+//! integration layer is the only place its degrade/extent boundary can be proven.
 
 // The compiled `rigger` binary under test is located at RUNTIME by the shared authority in
 // `tests/common`: a path baked in at compile time goes stale the moment the target dir moves,
 // and every suite that spawns the product then dies with a bare NotFound.
 use crate::common;
 
-#[cfg(feature = "symbols")]
 use common::cli::body_line_count;
 use common::cli::planted_graph;
 use common::cli::run_around;
@@ -59,7 +55,6 @@ use rigger::contextgraph::{KIND_ARTIFACT, KIND_CODE_ENTITY, KIND_FILE};
 /// guessing, never a stack trace), prints NO body, and EXITS SUCCESS - the same not-found an
 /// `--around` whose walk holds no node answers. Guards `cmd_graph_show`'s `Located::None` arm
 /// through the real CLI.
-/// Lane-independent (resolution is always compiled).
 #[test]
 fn graph_show_unknown_entity_reports_not_found() {
     let dir = temp_project();
@@ -67,18 +62,15 @@ fn graph_show_unknown_entity_reports_not_found() {
     seed_rigger_dir(root);
 
     // A committed tree that HAS a definition, so a miss is a genuine no-match and not merely an
-    // empty view. Only the `symbols` lane keeps the code store, so only it can show `alpha`.
+    // empty view.
     std::fs::write(root.join("a.rs"), "fn alpha() {}\n").unwrap();
     common::fixtures::commit_tree(root);
-    #[cfg(feature = "symbols")]
-    {
-        let (out, err, ok) = run_rigger(root, &["graph", "--show", "alpha"]);
-        assert!(
-            ok && out.contains("fn alpha"),
-            "fixture sanity: the view holds `alpha`, so the miss below is genuine; stderr: \
-             {err}; got:\n{out}"
-        );
-    }
+    let (out, err, ok) = run_rigger(root, &["graph", "--show", "alpha"]);
+    assert!(
+        ok && out.contains("fn alpha"),
+        "fixture sanity: the view holds `alpha`, so the miss below is genuine; stderr: {err}; \
+         got:\n{out}"
+    );
 
     let (out, err, ok) = run_rigger(root, &["graph", "--show", "does_not_exist"]);
     assert!(
@@ -105,7 +97,6 @@ fn graph_show_unknown_entity_reports_not_found() {
 /// term is nearest to the way `--lookup`'s graph section does - the entities a case variant, a
 /// prefix or a misspelling reaches by id, else the names sharing the term's longest prefix, else
 /// that the graph holds no near name.
-#[cfg(feature = "symbols")]
 #[test]
 fn graph_show_a_miss_names_what_the_term_is_nearest_to() {
     let dir = temp_project();
@@ -137,12 +128,10 @@ fn graph_show_a_miss_names_what_the_term_is_nearest_to() {
 }
 
 /// The `k.rs` of spec 152's `--around` trees: the struct `K` whose one method is `k.rs::K::keep`.
-#[cfg(feature = "symbols")]
 const K_RS: &str = "struct K {}\nimpl K { fn keep(&self) {} }\n";
 
 /// A project with an event log whose committed tree holds `files`, each (root-relative path,
 /// text): the tree a spec 152 `--around` face walks.
-#[cfg(feature = "symbols")]
 fn around_project(files: &[(&str, &str)]) -> tempfile::TempDir {
     let dir = temp_project();
     common::cli::init_event_log(dir.path());
@@ -152,7 +141,6 @@ fn around_project(files: &[(&str, &str)]) -> tempfile::TempDir {
 }
 
 /// The `candidates` a `rigger_graph` answer lists for `cands`, each (id, file), in their order.
-#[cfg(feature = "symbols")]
 fn candidates_json(cands: &[(&str, &str)]) -> serde_json::Value {
     (cands.iter())
         .map(|(id, file)| serde_json::json!({"id": id, "file": file}))
@@ -161,7 +149,6 @@ fn candidates_json(cands: &[(&str, &str)]) -> serde_json::Value {
 
 /// The `rigger_graph` tool's `verb` answer of `term` over `mcp`, under the tests filter `tests`
 /// when given and walking `depth` hops when given, else the tool's defaults.
-#[cfg(feature = "symbols")]
 fn graph_verb(
     mcp: &mut common::mcp::McpSession,
     verb: &str,
@@ -184,7 +171,6 @@ fn graph_verb(
 /// under its label, the `rigger_graph` tool's `around` answer but for its label): in `root` the
 /// CLI's around of each term prints those lines under its label, and an MCP client's around of it
 /// answers that tool answer under the same label.
-#[cfg(feature = "symbols")]
 fn assert_around_answers(root: &std::path::Path, rows: Vec<(&str, Vec<&str>, serde_json::Value)>) {
     let mut mcp = common::mcp::McpSession::start(root);
     for (term, under_label, mut tool) in rows {
@@ -208,7 +194,6 @@ fn assert_around_answers(root: &std::path::Path, rows: Vec<(&str, Vec<&str>, ser
 /// graph --around keep --depth 0` and an MCP client calls `rigger_graph` with `around` `keep` at
 /// depth 0, THEN both walk from that definition: the CLI's header names `k.rs::K::keep` above that
 /// node's line alone, and the tool answers `status` `one`, `seed` `k.rs::K::keep` and that one node.
-#[cfg(feature = "symbols")]
 #[test]
 fn graph_around_a_term_with_one_site_walks_from_it() {
     let dir = around_project(&[("k.rs", K_RS)]);
@@ -248,7 +233,6 @@ fn graph_around_a_term_with_one_site_walks_from_it() {
 /// `rigger_graph` with `around` `keep`, THEN neither walks: the CLI prints under the label the
 /// candidates show lists, under `around`, and nothing else, and the tool answers `status` `many`,
 /// the candidates its `show` of `keep` answers and empty `nodes` and `edges`.
-#[cfg(feature = "symbols")]
 #[test]
 fn graph_around_a_term_with_many_sites_answers_its_candidates() {
     let dir = around_project(&[("k.rs", K_RS), ("j.rs", "fn keep() {}\n")]);
@@ -295,7 +279,6 @@ fn graph_around_a_term_with_many_sites_answers_its_candidates() {
 /// show answers under the same label: by default the line under the label counts the one hidden
 /// test above the two product candidates, under `include` nothing is counted and the test is a
 /// third candidate, and the tool's around is its show plus empty `nodes` and `edges`.
-#[cfg(feature = "symbols")]
 #[test]
 fn graph_around_a_term_with_many_sites_counts_the_tests_show_hides() {
     let dir = around_project(&[
@@ -362,7 +345,6 @@ fn graph_around_a_term_with_many_sites_counts_the_tests_show_hides() {
 /// name `alpga` is nearest to, or for the hidden test the hidden-tests line alone, and the tool
 /// answers `status` `none` with `nearest` for `alpga` and `tests_hidden` 1 with no `nearest` for
 /// `only_tested`, each with empty `nodes` and `edges`.
-#[cfg(feature = "symbols")]
 #[test]
 fn graph_around_a_term_with_no_site_answers_not_found() {
     let dir = around_project(&[
@@ -403,7 +385,6 @@ fn graph_around_a_term_with_no_site_answers_not_found() {
 /// the alias's id names and naming the alias as typed: `was_proven` answers the hidden-tests line
 /// alone and `tests_hidden` 1, and `betx` the not-found line quoting `betx` and the name `betx`,
 /// not `gone.rs`, is nearest to.
-#[cfg(feature = "symbols")]
 #[test]
 fn graph_around_an_alias_with_no_site_counts_its_ids_hidden_tests_and_names_the_alias() {
     let dir = around_project(&[
@@ -454,7 +435,6 @@ fn graph_around_an_alias_with_no_site_counts_its_ids_hidden_tests_and_names_the_
 /// definitions its qualifier keeps, one decision over every definition each read filters, and a
 /// test implementation (`impl Tr for U`, `impl Tr for V`) keeps no product definition for its
 /// qualifier.
-#[cfg(feature = "symbols")]
 #[test]
 fn a_qualified_term_answers_what_its_qualifier_keeps_under_every_filter() {
     let dir = around_project(common::fixtures::QUALIFIED);
@@ -519,15 +499,13 @@ fn a_qualified_term_answers_what_its_qualifier_keeps_under_every_filter() {
     assert_eq!(got, want, "each term answers what its qualifier keeps");
 }
 
-/// DEGRADE face at a stored definition: GIVEN a `graph.db` whose record half holds a named code
+/// A stored definition: GIVEN a `graph.db` whose record half holds a named code
 /// entity with a line - as a file folded under a fold rule before the records-only one does until
 /// `rigger setup` rebuilds it, and which every graph read serves as it stands - and the committed
-/// file it names, WHEN the operator runs `rigger graph --show` on it, THEN a light-lane build, which
-/// links no grammar, prints the missing-grammar note and no body, and a `symbols` build prints the
-/// definition's body. Lane-independent: the rows are written straight into the store the binary
-/// reads.
+/// file it names, WHEN the operator runs `rigger graph --show` on it, THEN it prints the
+/// definition's body.
 #[test]
-fn graph_show_a_stored_definition_prints_its_body_or_without_a_grammar_the_note_saying_so() {
+fn graph_show_a_stored_definition_prints_its_body() {
     let dir = temp_project();
     let root = dir.path();
     std::fs::write(root.join("a.rs"), "fn alpha() {}\n").unwrap();
@@ -549,12 +527,9 @@ fn graph_show_a_stored_definition_prints_its_body_or_without_a_grammar_the_note_
         ok,
         "--show on a stored definition exits SUCCESS; stderr: {err}"
     );
-    let body = out.contains("     1 | fn alpha() {}");
-    let grammar_note = out.contains("the body extent needs the code-extraction grammar");
-    assert_eq!(
-        (body, grammar_note),
-        (cfg!(feature = "symbols"), !cfg!(feature = "symbols")),
-        "a symbols build prints the body, a light-lane build only the missing-grammar note; got:\n{out}"
+    assert!(
+        out.contains("     1 | fn alpha() {}"),
+        "the stored definition's body is printed; got:\n{out}"
     );
 }
 
@@ -681,8 +656,7 @@ fn graph_requires_around_or_show() {
 /// boundary - so it ends on the definition's own last line and never bleeds into a following item or
 /// its preamble (a blank line then the successor's doc comment). Under the symbols authority the
 /// extent is the whole `function_item` node, whose range does not include a following sibling's
-/// leading comment. Gated to the `symbols` lane (the light lane shows no body).
-#[cfg(feature = "symbols")]
+/// leading comment.
 #[test]
 fn graph_show_bounds_body_at_the_definitions_own_extent() {
     let dir = temp_project();
@@ -740,8 +714,7 @@ fn graph_show_bounds_body_at_the_definitions_own_extent() {
 /// symbols authority bounds the definition by the grammar's own node range, which SPANS the nested
 /// child, so the child is part of the shown body and the extent stops at the definition's own end -
 /// never bleeding into a following sibling. This is the criterion-1 OUTPUT truncation the round-1
-/// defect exposed; here it is bounded through the shared multi-grammar authority. Gated to `symbols`.
-#[cfg(feature = "symbols")]
+/// defect exposed; here it is bounded through the shared multi-grammar authority.
 #[test]
 fn graph_show_shows_full_body_past_nested_definition() {
     let dir = temp_project();
@@ -821,8 +794,6 @@ fn graph_show_shows_full_body_past_nested_definition() {
 /// signature, silently truncating the body to that one line. The symbols authority bounds by the
 /// grammar's own node range, which spans the WHOLE function, so the full body is shown. This is the
 /// exact round-2 reject (adv-u58c1-signature-brace-early-close) proven fixed through the real CLI.
-/// Gated to `symbols`.
-#[cfg(feature = "symbols")]
 #[test]
 fn graph_show_shows_full_body_of_a_destructuring_signature() {
     let dir = temp_project();
@@ -872,8 +843,7 @@ fn graph_show_shows_full_body_of_a_destructuring_signature() {
 /// LEXICAL face: the extent counts only STRUCTURAL braces - a `}` inside a string literal, a line
 /// comment, or a char literal does NOT close the body. A naive brace counter would stop at the first
 /// such `}` and silently truncate the body to a fragment; the grammar knows the `}` is inside a
-/// string / comment / char, so the extent spans the whole definition. Gated to `symbols`.
-#[cfg(feature = "symbols")]
+/// string / comment / char, so the extent spans the whole definition.
 #[test]
 fn graph_show_extent_ignores_braces_in_strings_comments_and_chars() {
     let dir = temp_project();
@@ -919,8 +889,7 @@ fn graph_show_extent_ignores_braces_in_strings_comments_and_chars() {
 /// outer's body spans past the nested child, and the nested child is bounded by its own block, not
 /// the outer's tail. A Rust brace lexer finds no `{` and falls back to a next-def-by-line truncation
 /// on this grammar; the shared symbols authority is correct. Proves the extent generalizes across
-/// the grammars the graph ingests (adv-u58c1-multigrammar-mislex). Gated to `symbols`.
-#[cfg(feature = "symbols")]
+/// the grammars the graph ingests (adv-u58c1-multigrammar-mislex).
 #[test]
 fn graph_show_shows_full_body_of_a_python_nested_def() {
     let dir = temp_project();
@@ -986,9 +955,7 @@ fn graph_show_shows_full_body_of_a_python_nested_def() {
 /// does not treat a single quote as a string delimiter counts that `{` as a body open and swallows
 /// the following function (presenting an adjacent definition as this body - worse than truncation).
 /// The grammar knows the quote is a string, so the extent stops at the function's own close. Proves
-/// the extent generalizes to JS (adv-u58c1-multigrammar-mislex, the over-read case). Gated to
-/// `symbols`.
-#[cfg(feature = "symbols")]
+/// the extent generalizes to JS (adv-u58c1-multigrammar-mislex, the over-read case).
 #[test]
 fn graph_show_does_not_overread_a_js_single_quote_brace_body() {
     let dir = temp_project();
@@ -1033,8 +1000,7 @@ fn graph_show_does_not_overread_a_js_single_quote_brace_body() {
 /// the whole definition. Guards the `window_cap` (`start + SHOW_MAX_BODY_LINES - 1`) and the clamp
 /// note through the real CLI: it is the one bound that survives a definition whose extent would
 /// otherwise run to end-of-file. (`SHOW_MAX_BODY_LINES` is a private binary const, so 60 is asserted
-/// by value here.) Gated to `symbols` (the extent is grammar-derived).
-#[cfg(feature = "symbols")]
+/// by value here.)
 #[test]
 fn graph_show_clamps_body_to_the_max_window() {
     let dir = temp_project();

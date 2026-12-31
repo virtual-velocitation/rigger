@@ -21,7 +21,7 @@
 //!    entity's card carries NO `community` key. The unit test asserts Rust struct equality, never
 //!    the JSON keys' presence/absence a hand-rolled JS client actually reads.
 //!  - THE ROUTE's PRECEDENCE: `card=` must be recognized BEFORE the lens/seed dispatch, so a
-//!    request carrying `card=` alongside a stray `seed=`/`lens=` (never sent by the served page,
+//!    request carrying `card=` alongside a stray `seed=`/`lens=` (no well-formed client sends both,
 //!    but a hostile or malformed URL could) still serves the card, never a neighborhood/reprojection
 //!    body - a regression only the served `route` (never the pure `card` function) could exhibit.
 //!

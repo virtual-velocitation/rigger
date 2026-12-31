@@ -8,7 +8,6 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use rigger::config::RIGGER_DIR;
 use rigger::contextgraph::sqlite::Projector;
-#[cfg(feature = "symbols")]
 use rigger::contextgraph::{Edge, Error as GraphError, Graph, Node};
 use rigger::eventstore::namespace::Namespaced;
 use rigger::eventstore::sqlite::Store;
@@ -18,6 +17,7 @@ use rigger::run::{RunHeld, RunReleased, TYPE_RUN_HELD, TYPE_RUN_RELEASED};
 
 pub use super::fixtures::keyed;
 use super::fixtures::{dated_ago, run_held_event, OwnedChild, CLEAN_CRITIQUE, STAMPS};
+use super::served::{http_answer, served_ok_json, started_dash_saying, EPHEMERAL_DASH};
 
 /// A throwaway project directory that is its own (commit-less) git repo, so the project
 /// identity the binary resolves for it is its basename, stable across every call a test makes.
@@ -182,19 +182,6 @@ pub fn run_rigger(cwd: &Path, args: &[&str]) -> (String, String, bool) {
     run_rigger_envs(cwd, args, &[])
 }
 
-/// `rigger --help` run in `cwd`: whether it succeeded, and the trimmed lines of the usage entry
-/// whose first line starts `first`, up to the line starting `next` (the usage goes to stderr).
-pub fn usage_entry_lines(cwd: &Path, first: &str, next: &str) -> (bool, Vec<String>) {
-    let (_, help, ok) = run_rigger(cwd, &["--help"]);
-    let lines = help
-        .lines()
-        .skip_while(|l| !l.trim_start().starts_with(first))
-        .take_while(|l| !l.trim_start().starts_with(next))
-        .map(|l| l.trim().to_string())
-        .collect();
-    (ok, lines)
-}
-
 /// [`run_rigger`] with the run's stdout and stderr written to files, not piped: the run is over
 /// when the rigger process exits, never when the last child it left holding its output open does,
 /// so a test reads what each such child had done by the time rigger itself exited.
@@ -338,6 +325,19 @@ pub const INSIDE_A_SPAWN: &[(&str, &str)] = &[(rigger::driver::SPAWN_ENV, "s-1")
 /// socket nothing serves.
 pub const BESIDE_A_GATE_CHANNEL: &[(&str, &str)] =
     &[(rigger::gate_channel::GATE_SOCKET_ENV, "/nowhere/gate.sock")];
+
+/// What a dash says of a record that did not answer it in time.
+pub const DID_NOT_ANSWER: &str = "the record did not answer within 500 ms";
+
+/// A server's address that takes connections and never answers, and the connection string of a record
+/// there: the client waits for the answer longer than a test runs, on one connection.
+pub fn silent_server() -> (std::net::TcpListener, String) {
+    let silent = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    silent.set_nonblocking(true).unwrap();
+    let port = silent.local_addr().unwrap().port();
+    let conn = format!("kurrentdb://127.0.0.1:{port}/?tls=false&gossipTimeout=600000");
+    (silent, conn)
+}
 
 /// Overwrite `root`'s `.rigger/events.db` with bytes that are not a database.
 pub fn corrupt_the_store(root: &Path) {
@@ -1314,6 +1314,25 @@ pub fn start_run(root: &Path, run: &str, spec: &str) {
     seed_run_events(root, &[(rigger::run::TYPE_RUN_STARTED, &started)]);
 }
 
+/// The start of the run `run`, driven by `workflow`, none on record for an empty one, as this build
+/// records one.
+pub fn started_run(run: &str, workflow: &str) -> Event {
+    let start = rigger::run::RunStarted {
+        run: run.to_string(),
+        workflow: workflow.to_string(),
+        ..Default::default()
+    };
+    start.to_event().unwrap()
+}
+
+/// Append `events` to `root`'s run stream, in one append.
+pub fn append_whole_events(root: &Path, events: &[Event]) {
+    with_run_store(root, |store| {
+        store.append(rigger::conductor::STREAM, ExpectedRevision::Any, events)
+    })
+    .expect("the events land");
+}
+
 /// Append `(type, json body)` run events to `store`'s run stream, in order, one append each.
 pub fn append_run_events<B: AsRef<str>>(store: &dyn EventStore, events: &[(&str, B)]) {
     for (ty, body) in events {
@@ -1604,6 +1623,18 @@ pub fn progress_events(root: &Path) -> Vec<Event> {
         )
     })
     .unwrap()
+}
+
+/// A streaming `rigger watch --interval 1` in `root`, its stdout and stderr piped.
+pub fn spawn_streaming_watch(root: &Path) -> Child {
+    super::rigger_courier()
+        .args(["watch", "--interval", "1"])
+        .current_dir(root)
+        .env("RIGGER_NO_DASH", "1")
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("failed to spawn `rigger watch`")
 }
 
 /// The variable an orchestrator names itself with.
@@ -2049,15 +2080,37 @@ pub fn state_of_questions(state: &serde_json::Value) -> SaidOfQuestions {
     Some(named.map(|named| serde_json::from_value(named.clone()).expect("a list of lines")))
 }
 
-/// The run snapshot `rigger dash --export`, run in `dir`, embeds in the page it writes there.
-pub fn exported_state(dir: &Path) -> serde_json::Value {
-    run_rigger_ok(dir, &DASH_SNAPSHOT_ARGS);
-    let page = std::fs::read_to_string(dir.join("snapshot.html")).unwrap();
-    let state = (page.lines())
-        .find_map(|line| line.strip_prefix("const EMBEDDED_STATE = "))
-        .and_then(|state| state.strip_suffix(';'))
-        .expect("the page embeds its state");
-    serde_json::from_str(state).unwrap()
+/// The run snapshot a `rigger dash` started in `dir` serves of its own project.
+pub fn served_state(dir: &Path) -> serde_json::Value {
+    let ([state], err, ok) = dash_answers(dir, ["/api/state"]);
+    assert!(ok, "rigger dash ends well; stderr:\n{err}");
+    state
+}
+
+/// The JSON a `rigger dash` started in `dir` answers each of `views` with, then, once its stdin is
+/// closed and it has ended, what it said on its error output and whether it ended well.
+pub fn dash_answers<const N: usize>(
+    dir: &Path,
+    views: [&str; N],
+) -> ([serde_json::Value; N], String, bool) {
+    let state = tempfile::tempdir().expect("create a temp XDG_STATE_HOME for the dash");
+    let said = tempfile::NamedTempFile::new().expect("create the dash's error output");
+    let dash = rigger_command(dir, &EPHEMERAL_DASH, &[], state.path());
+    let (mut dash, served) = started_dash_saying(dash, said.reopen().unwrap().into());
+    let answers = views.map(|view| served_ok_json(view, http_answer(&served, view)));
+    let ended = dash.wait().expect("the dash ends once its stdin closes");
+    let said = std::fs::read_to_string(said.path()).unwrap();
+    (answers, said, ended.success())
+}
+
+/// [`run_rigger`], for a list of commands that read: `rigger dash`, which serves until it is ended,
+/// is asked for its run's state, the output it answers with here ([`dash_answers`]).
+pub fn run_reading(cwd: &Path, args: &[&str]) -> (String, String, bool) {
+    if args != ["dash"] {
+        return run_rigger(cwd, args);
+    }
+    let ([state], err, ok) = dash_answers(cwd, ["/api/state"]);
+    (state.to_string(), err, ok)
 }
 
 /// The position of the newest event in `root`'s namespaced run stream ([`read_run_events`]).
@@ -2403,10 +2456,6 @@ pub const BOTH_CAUSES_REBUILD_LINE: &str = "rebuilding graph.db from the event l
 pub const REBUILD_OWED_TEXT: &str = "graph.db owes one rebuild from the event log (it was folded \
      under an older fold rule) - run `rigger setup` to rebuild it";
 
-/// The arguments of `rigger dash --export` writing its snapshot to `snapshot.html` in the
-/// project root.
-pub const DASH_SNAPSHOT_ARGS: [&str; 3] = ["dash", "--export", "snapshot.html"];
-
 /// What `rigger setup` prints once its rebuild is in place.
 pub const REBUILT_LINE: &str = "rebuilt graph.db from the event log";
 
@@ -2606,7 +2655,6 @@ pub fn head_of(root: &Path) -> String {
 }
 
 /// The code store of the repository `root` lies in, discovered there.
-#[cfg(feature = "symbols")]
 pub fn repository_code_store(root: &Path) -> rigger::code_store::CodeStore {
     let checkout = rigger_worktree_git::discover::discover(root).expect("discovery reads");
     rigger::code_store::CodeStore::in_repository(checkout.expect("a repository"))
@@ -2615,13 +2663,11 @@ pub fn repository_code_store(root: &Path) -> rigger::code_store::CodeStore {
 /// What `rigger graph build` leaves a project, read as the binary's readers read it: the record
 /// half its `.rigger/graph.db` holds, composed with the view of the head the build advanced the
 /// code store to.
-#[cfg(feature = "symbols")]
 pub struct BuiltGraph {
     pub records: Projector,
     pub view: rigger_store::code::Snapshot,
 }
 
-#[cfg(feature = "symbols")]
 impl BuiltGraph {
     /// The project at `root` as its last `graph build` left it: the code store is read, never
     /// advanced, so a build that left it behind the head fails here.
@@ -2659,7 +2705,6 @@ impl BuiltGraph {
     }
 }
 
-#[cfg(feature = "symbols")]
 impl rigger::contextgraph::Neighbors for BuiltGraph {
     fn node(&self, id: &str) -> Result<Option<Node>, GraphError> {
         self.composed().node(id)
@@ -2693,7 +2738,6 @@ impl rigger::contextgraph::Neighbors for BuiltGraph {
 /// The graph `rigger graph build` leaves a fresh [`temp_project`] holding each of `files`, a
 /// `(root-relative path, source text)` pair ([`BuiltGraph`]); the project lives as long as the
 /// returned directory.
-#[cfg(feature = "symbols")]
 pub fn built_graph(files: &[(&str, &str)]) -> (tempfile::TempDir, BuiltGraph) {
     let dir = temp_project();
     let graph = rebuilt_graph(dir.path(), files);
@@ -2703,7 +2747,6 @@ pub fn built_graph(files: &[(&str, &str)]) -> (tempfile::TempDir, BuiltGraph) {
 /// The graph `rigger graph build` leaves the project at `root` once each of `files`, a
 /// `(root-relative path, source text)` pair, is written and committed there ([`BuiltGraph`]): a
 /// first build, or a rebuild over the files' next generation.
-#[cfg(feature = "symbols")]
 pub fn rebuilt_graph(root: &Path, files: &[(&str, &str)]) -> BuiltGraph {
     super::fixtures::write_files(root, files);
     build_head(root);
@@ -2727,7 +2770,6 @@ pub fn build_head(root: &Path) -> String {
 /// code entity is the nameless node a call folds from, named in `calls`.
 ///
 /// [`placeholder_id`]: rigger::contextgraph::query::placeholder_id
-#[cfg(feature = "symbols")]
 pub fn assert_built_graph_holds(
     (path, lang, source): (&str, &str, &str),
     definitions: &[(&str, &str, &str, u64)],
@@ -3241,6 +3283,20 @@ pub fn write_scaffold(root: &Path, agents: &[(&str, &str)], workflow: &str) {
     std::fs::write(rigger.join("workflow.yml"), workflow).expect("write workflow.yml");
 }
 
+/// A committed project that declares `workflow` and each `(id, persona)` of `agents`.
+pub fn project_of_agents(agents: &[(&str, &str)], workflow: &str) -> tempfile::TempDir {
+    let project = super::fixtures::temp_git_project_with_commit();
+    let agent = |(id, says): &(&str, &str)| {
+        format!("---\nid: {id}\nmodel: sonnet\ntools: [Read, Edit]\n---\n{says}\n")
+    };
+    let defined: Vec<String> = agents.iter().map(agent).collect();
+    let named = agents.iter().zip(&defined);
+    let agents: Vec<(&str, &str)> = named.map(|((id, _), of)| (*id, of.as_str())).collect();
+    write_scaffold(project.path(), &agents, workflow);
+    super::fixtures::commit_definitions(project.path());
+    project
+}
+
 /// Declare `entry`, one `key: value` line, under the `defaults:` block of the workflow a scaffold
 /// writer left under `root`, which opens on a line of its own.
 pub fn declare_default(root: &Path, entry: &str) {
@@ -3654,6 +3710,14 @@ pub fn handed_over(answer: &str) -> String {
 pub fn handover_contract() -> String {
     use rigger_conductor::prompt_surface::{AUTHOR_HANDOVER, AUTHOR_HANDOVER_LINE};
     rigger_domain::prompt_surface::fill(AUTHOR_HANDOVER, &[("line", AUTHOR_HANDOVER_LINE)])
+}
+
+/// What the conductor appends to the task of the writer of the piece `unit`: the ask for its account
+/// (spec 218), then the [`handover_contract`].
+pub fn writers_contract(unit: &str) -> String {
+    use rigger_conductor::prompt_surface::{ACCOUNT_SHAPE, AUTHOR_ACCOUNT};
+    let slots = [("shape", ACCOUNT_SHAPE), ("unit", unit)];
+    rigger_domain::prompt_surface::fill(AUTHOR_ACCOUNT, &slots) + &handover_contract()
 }
 
 /// The environment a run of [`install_fake_claude`]'s fake takes: `path_env` and the scratch root

@@ -45,7 +45,8 @@
 >   open while rigger runs: seven views folded from the event log at any position in time, the
 >   fold and the graph engine running in the page as WebAssembly built from the library's own
 >   projection code, a fleet board for every project on the machine, and two guarded actions;
->   it replaces the dashboard and absorbs the graph inspector as its Knowledge tab.
+>   it is the page the dashboard serves (section 7), and its Knowledge tab takes the graph
+>   inspector's place.
 > - [The World Authority](architecture-addendum-world-authority.md) - one resident
 >   conductor per project parents every subprocess (ending work by handle, never
 >   inference) and runs a world reconciler that converges the filesystem toward a
@@ -156,7 +157,7 @@ flowchart TB
     COND --- LEDGER & GATES & SAFE
   end
 
-  subgraph SEAMS["PLUGGABLE SEAMS (traits, chosen by config / feature)"]
+  subgraph SEAMS["PLUGGABLE SEAMS (traits, chosen by config)"]
     direction LR
     ES["EventStore<br/>sqlite (default) | kurrentdb (server)<br/>selected by store resolution"]
     DR["AgentDriver<br/>claude_code (headless claude sessions, default) | workflow (MCP)"]
@@ -181,13 +182,13 @@ flowchart TB
 ```
 
 **Three hard seams, one philosophy:** *the core depends on traits; the impls are
-chosen by config or cargo feature:*
+chosen by config:*
 
 | Seam | Trait | Default impl | Optional impl | Chosen by |
 |---|---|---|---|---|
 | **EventStore** | `append` / `read_stream` / `read_all` / `subscribe_all` | `sqlite` (embedded, 1 file) | `kurrentdb` (server backend) | **store resolution** (section 5.1.1): a flag, an env var, a secret file, or the committed `store:` selection - never a recompile |
 | **AgentDriver** | `spawn(agent, prompt, opts, emit) -> result` | `claude_code` (headless `claude` sessions) | `cli` (the blocking subprocess host `rigger canary` probes with) | the composition root |
-| **Grounder** | `ground(query, k) -> Vec<Ref>` | `symbols` (structural; the unset default, shipped in the default build) | `grep` (self-contained substring search) and `nop` (the explicit, named-only opt-outs) | cargo feature + config |
+| **Grounder** | `ground(query, k) -> Vec<Ref>` | `symbols` (structural; the unset default, compiled into the binary) | `grep` (self-contained substring search) and `nop` (the explicit, named-only opt-outs) | config |
 
 ---
 
@@ -372,6 +373,45 @@ the same worktree (`claude -p --resume`),
 sent only what changed - the prior-failure block, or the round's delta and REQUIRED list - and
 the questions already asked about the run's spec, with the answers that stand. A role with no recorded session, or whose
 session transcript is gone, starts fresh on the full prompt.
+
+**A piece leaves an account as part of its work.** Before it hands its work over, a piece's writer
+records what its change does to the system and why, in words a person who does not read code can
+follow, with what was asked and not done: a `DecisionMade` whose `account` is `of: "piece"` and names
+the piece, under the writer's own stamp, which no other session may record
+(`run::accounts::refuse_emit`, behind the emit guard). A hand-back whose own session recorded none is
+refused saying so and its writer run again, uncharged, as one without its hand-over line is; the
+test author, the planner, a stage that only reviews and a conflict's resolver are asked for none, and
+the check-in stage for the run's instead. Every reviewer reads the newest account ahead of the review packet, in every round,
+and a stage that only reviews reads those of the pieces that landed; a speculation lane is reviewed on
+its own, and the winning lane's is the piece's. An approve of an unchanged tree is reused only when the
+account says what the approved one said. `run::accounts` is the one read of them, and `rigger status`
+prints what each piece changed, marking one that has not landed; a run started before accounts were
+recorded reads "not recorded" for good, since its `RunStarted` does not say it records them.
+
+**A run leaves a closing account, and the record says who checked it.** The check-in stage, whose
+prompt gives it what the run set out to do and every piece with its account, records it: a
+`DecisionMade` whose `account` is `of: "run"`, names the run and says what was `planned`, `delivered`
+and `changed`, what was dropped included. Only that run's check-in may record it, it owes one even
+where it had nothing to change, and a hand-back without one is refused as a piece's is. The stage's own
+review reads it with the change and the run it is of, and its adjudicator's verdict on that hand-back
+is who checked or refused it: no second record says so. `run::accounts::closing` is the one read of it,
+and `rigger status` prints it with who checked it, who refused it, or that nobody did. Where the
+workflow declares no check-in, the reviewed account of a run's one piece serves; any other run that
+ended without one reads "no closing account was written", and one from before accounts "not recorded".
+
+**A landing is on record.** Each poll of `rigger watch` looks for every done run not yet found, whichever
+clone's, on the base that run recorded (`Landings::record_found`), and the first time the whole of its
+work is there records it: a `DecisionMade` whose `landed` names the run, the base and the base's commit
+then, stamped as that run's and as rigger's own, whose recorded time is when it was found. A run's work is
+what its pieces landed, never its item branch's tip, and it is there only where git's history or git's own
+merge shows all of it (`landed_since`). Of two clones that find it at once one records it
+(`run_store::record_landing`), and work once found stays found. Where git cannot show it, as after a fix
+made on the pull request alone, an orchestrator records the same `landed` by hand; a run's agents may not
+(`run::landing::refuse_emit`). `run::landing::of` is the one read of it, for the terminal and the console
+alike, and `rigger status`, which only reads, tells it: found, with when and by whom where by hand; "not
+found on the main line" or "cannot tell yet", each with when this clone's base was last brought up to date;
+or that there was nothing to land. A base that names an item is never looked on, and a run from before
+accounts were recorded reads "not recorded" for good.
 
 ```mermaid
 flowchart LR
@@ -778,9 +818,11 @@ concept-graph addendum linked above covers the concept derivation in depth.
 
 ### 5.4 The inspector: three lenses, subject re-projection, call queries, the "why"
 
-The knowledge graph is read by a human through an **inspector**: one parameterized view
-(the `/api/graph` route) with two orthogonal controls plus an overlay. Every capability is
-a point in that space, not a separate mode.
+The **inspector** is one parameterized read of the knowledge graph (the `/api/graph` route)
+with two orthogonal controls plus an overlay. Every capability is a point in that space, not a
+separate mode. No page draws it today: the dashboard page that did is gone (section 7), and the
+console's Knowledge tab reads the code as groups, its parts and their memory through routes of
+its own (the Mission Control addendum, section 6.4).
 
 **Three lenses: an abstraction ladder.** A lens re-clusters the same nodes at a chosen
 altitude, ordered abstract to concrete (`dash::Lens`):
@@ -794,14 +836,14 @@ altitude, ordered abstract to concrete (`dash::Lens`):
 ```
 
 Only the **bucket key** changes across the three (directory path -> coupling community ->
-concept membership), so one overview-and-drill machinery renders all three. `lens=files` is
+concept membership), so one overview-and-drill machinery answers all three. `lens=files` is
 byte-identical to a `lens`-absent request; `lens=code` and `lens=concepts` read the offline
 derivations and degrade to a documented "not built yet" state when a derivation has not run.
 
 **Subject x lens re-projection.** The lens re-grains **whatever is selected** (nothing, a
 concept, a function, or a file), in place, and the two controls compose freely - every
 (subject, lens) cell is defined. A wide re-grain **truncates, it does not lie** (it reuses
-the render budget and a "showing N of M" caption); a cross-grain projection **resolves, it
+the render budget and says how many there are in all); a cross-grain projection **resolves, it
 does not trust the id** (a bare placeholder node is resolved to its *defining*
 file, not the referencing one its id encodes).
 
@@ -816,13 +858,12 @@ traversal (`Projection::calls`):
 
 A hop auto-continues only through **unambiguous** edges: a same-file call landed on its one
 candidate, or a call landed on a placeholder whose name has exactly one definition. A name that resolves to **multiple** definitions
-is not followed automatically - it renders as a "**fans out to N candidates - pick one**"
-frontier the human expands deliberately (the difference between a real execution path and a
+is not followed automatically - it is answered as a **frontier** naming its N candidates, for
+the reader to pick one deliberately (the difference between a real execution path and a
 DAG dominated by the wrong same-named definitions). Cycles yield a depth-bounded DAG with
-marked back-edges, never an infinite expansion. The view defaults to the resolvable tiers
-and offers a per-subject opt-in toggle for the unresolved (external-crate, macro-generated)
-tier. Call queries render as a **layered left-to-right DAG**, because the direction of
-execution is the point.
+marked back-edges, never an infinite expansion. The view defaults to the resolvable tiers, and
+`tier=` opts a subject into the unresolved (external-crate, macro-generated) tier. Each node of
+a call query's answer carries its **layer**, because the direction of execution is the point.
 
 **The rationale overlay ("why").** Decisions, findings, and lessons are not a lens - they
 are metadata bound to nodes (a decision `ABOUT` a function, a rule that `GOVERNS` a file),
@@ -831,10 +872,10 @@ revealed on demand at *any* lens. It is the highest-value view for AI-authored c
 never an error, on a project with no decisions yet.
 
 The whole inspector is read-only over the store and projection. Its route gets its **own
-lazy provider**, opened only when a graph request arrives (a panel load, a drill, a lens
-flip, a call query), never on the dashboard's 1.5-second state poll - reading the whole
-projection or running a traversal on that cadence would be a quarter-million-edge read per
-poll on a large repo. The full design is the graph-inspector addendum linked at the top of
+lazy provider**, opened only when a graph request arrives (an overview, a drill, a lens
+flip, a call query), never by a read of the run's state (`/api/state`) - a reader may poll that
+one, and reading the whole projection or running a traversal on that cadence would be a
+quarter-million-edge read per poll on a large repo. The full design is the graph-inspector addendum linked at the top of
 this document.
 
 ### 5.5 Code facts and records: the code store and a log of records only  **[AS-BUILT]**
@@ -1018,17 +1059,15 @@ clone that changes its record or whose record is put back is given none twice.
 Grounding seeds each agent with exactly the code and memory it needs, on two axes:
 
 - **Structural (the default).** The pluggable `Grounder` trait (`ground(query, k) -> Vec<Ref>`)
-  is served by the `symbols` grounder (behind the `symbols` feature): a deterministic,
+  is served by the `symbols` grounder: a deterministic,
   tree-sitter-derived code view (the code store, section 5.5) answering "where is this defined, what references it, what
   does changing this file reach". It is the UNSET default - an unset `defaults.grounder`
-  resolves to it and it ships in the default build (the `symbols` cargo feature is on by
-  default) - and it serves both a precise/ranked contract for grounding and a safe contract
+  resolves to it and it is compiled into the binary - and it serves both a precise/ranked contract for grounding and a safe contract
   (stated in `docs/architecture-addendum-context-management.md` section 2.4) for the conductor's
   co-scheduling and review-tier routing, where under-inclusion is a correctness bug. `grep` (a self-contained literal search, no
   index, no dependency) and `nop` are the explicit, named-only opt-outs, reachable ONLY when a
-  workflow writes the name. Selecting a grounder NEVER silently degrades to grep: a binary
-  built without the `symbols` feature raises a LOUD error naming the `grounder: grep` escape
-  hatch, never a quiet fallback.
+  workflow writes the name. Selecting a grounder NEVER silently degrades to grep: an unknown
+  or retired name raises a LOUD error, never a quiet fallback.
 - **Relational.** The knowledge graph itself, for the multi-hop questions ("what decisions
   govern these files, who else touches these nodes") that a flat text search structurally
   cannot answer - the lookup surface every agent reads through the same projection and
@@ -1106,7 +1145,11 @@ bound its own address, that view would scatter across an unpredictable set of ad
 force the observer to hunt for the right one. So `rigger dash` (`crates/rigger-dash/src/dash.rs`) binds a
 **machine-level singleton at a fixed, stable address**: `http://127.0.0.1:7420/`
 (`dash::DEFAULT_PORT`) - a second `rigger dash` recognizes the running singleton and exits
-without binding a second one, never searching upward.
+without binding a second one, never searching upward. Whether a dash is there and well is asked at
+an address of its own, `GET /liveness`: it answers `healthy` where the dash can read its project's
+record, and otherwise 503 with what is wrong in words. A second `rigger dash`, `rigger status` and
+`rigger watch` all ask it through one probe (`dash::dash_answer_on`), which knows a dash by the
+`X-Rigger-Dash` header on its answer, healthy or not, and the last two print those words.
 
 The run driver does NOT bind the fixed singleton: `rigger run` (`start_run_dashboard` ->
 `spawn_run_dashboard`) spawns its OWN per-run dashboard (`rigger dash --port-from 7420`) that
@@ -1133,7 +1176,8 @@ private view, not the machine singleton.
   shared server through the same store-resolution authority every command uses (the registry
   carries only the credential-free endpoint, never the secret). Its reads are **run-agnostic**:
   it reads whatever runs a store holds, past and present, so a single dash presents every
-  project's history without being tied to one run.
+  project's history without being tied to one run. The page at the address reads no such
+  selector: it shows the dash's own project and names it in its header.
 - **Always-on, with an opt-out.** `rigger run` **starts its per-run dash** on every run, so
   an observer never has to remember to start one. A headless or CI run opts out with the
   documented `dash: off` workflow key (or its `false`/`no` synonyms), resolved through the
@@ -1154,9 +1198,15 @@ private view, not the machine singleton.
   behind the idle window would otherwise watch its dashboard vanish out from under it
   mid-work.
 
-The dashboard reads the SAME projection the agent tools read (section 5.7) - the inspector's
-three lenses, call queries, and rationale overlay (section 5.4) are the human face of the
-same knowledge graph.
+The page the dashboard serves, at `/`, `/index.html` and `/console` alike, is the console (the
+Mission Control addendum). It took the place of an older page, and shows none of these that the
+older page showed: the release-ready line with its pull request command, the pending and ready
+frontier, a halt, uncovered criteria, review outcomes, the gate heatmap, the tree of units and
+the drawn map of the graph. `rigger status` prints the release-ready line with its commands, the
+current blockers and what needs a person. The routes the older page read (`/api/state`,
+`/api/events`, `/api/graph` and `/api/instances`) still answer.
+
+The dashboard reads the SAME projection the agent tools read (section 5.7).
 
 ---
 
@@ -1208,6 +1258,7 @@ structurally.
 | A conceptual criterion covered only by a mechanical gate | `coverage` proxy-gap guard => NOT covered; demands a real (LLM-judge) verifier |
 | Two concurrent units edit the same file | Where the workflow declares `partition: by-blast-radius` for both, wave admission starts one only while its blast radius shares no file with the other in flight; either way they never share a worktree |
 | Agent crashes / hits usage limit mid-spawn | headless host: a session that ends without a result is never a `remediate` charge. The host records no `SpawnResult` for it; on `rigger run` the held-run decorator (`HeldDriver`) records the error as the spawn's result, so a restarted run answers that spawn from the log instead of launching it again. A HOLD- or WAIT-class category holds the run: the launch ends `interrupted` and resumes uncharged once the hold ends. Any other failed launch reruns the stage uncharged as infra, up to the failure taxonomy's infra limit, where the step halts, with two exceptions: an unmarked error of a launched conflict-resolver spawn spends a conflict round, bounded by `CONFLICT_RESOLVE_BOUND`, and a crashed speculation candidate is never rerun: it loses its lane, and the remaining candidates race on |
+| A piece's writer hands back no account of it, or a check-in none of its run | The hand-back is refused naming what is missing and the writer's session goes on, told to record it, charged nothing, up to the failure taxonomy's infra limit, where the step halts; a speculation candidate loses its lane. A session launched before its prompt asked for an account is not refused |
 | A reviewer spawn is killed externally (no verdict) | Reviewer re-park (section 4.4): discard the dead spawn, re-park a fresh attempt, bounded - never a bogus remediation charge on the reviewed unit |
 | A leftover / stale worktree dir blocks a fresh one | Self-healing worktree (section 4.4): reconcile from the deterministic branch, never wedge the next window |
 | Stale base (a peer landed while I ran) | Integrate does `pull --rebase` + re-runs gates; the graph's `TOUCHES` edges flag the overlap pre-merge |
@@ -1245,14 +1296,13 @@ depends only on crates in its own ring or an inner one, pinned by `tests/boundar
   `src/cli/` handlers) that wires every adapter, plus a library facade the integration tests
   import.
 
-One cargo feature (`symbols`) is ON BY DEFAULT, so a plain `cargo build` ships the structural
-grounder; `--no-default-features` is the deliberate LIGHT opt-out that drops it (leaving the
-self-contained `grep` grounder). The server event-store backend has **no** feature flag and is
-always in the binary.
+The structural grounder with its parser and the server event-store backend have **no** feature
+flag: both are always in the binary. The two cargo features, `store` (the default) and `core`,
+split off the pure subset the console page runs in the browser, the one build without them.
 
 ```
 github.com/virtual-velocitation/rigger
-|-- Cargo.toml                   crate "rigger"; features: symbols
+|-- Cargo.toml                   crate "rigger"; features: store (default), core
 |-- src/
 |   |-- lib.rs                   the library: re-exports every module
 |   |-- main.rs                  the CLI binary + the store-resolution authority
@@ -1276,9 +1326,6 @@ github.com/virtual-velocitation/rigger
 
 ```bash
 cargo install --git https://github.com/virtual-velocitation/rigger
-# the plain install above already ships the symbols structural grounder (default features);
-# for a lighter, grep-only build, drop it:
-cargo install --git https://github.com/virtual-velocitation/rigger --no-default-features
 
 cd my-project
 rigger init                         # scaffold .rigger/workflow.yml + .rigger/agents/
@@ -1295,7 +1342,7 @@ rigger validate                     # load + validate the workflow + agents
 The server event-store backend is compiled into every build and chosen by **store
 resolution** (section 5.1.1: a flag, the `KURRENTDB_CONN` environment variable, the
 `.rigger/store.conn` file, or the committed `store:` selection), never a recompile.
-The structural grounder is a cargo feature. Library use (embed the harness)
+Library use (embed the harness)
 imports the same modules from the `rigger` crate directly. Storage and the graph live under
 `./.rigger/` (per project, like `.git/`) unless the clone names a record elsewhere, scoped to the project identity so one backend can
 hold many projects without their data mixing.
@@ -1345,7 +1392,7 @@ Where each responsibility lives, and the design move that keeps it project-agnos
     not a chunk dump.
   - R4 PLUGGABLE SEAMS: EventStore (sqlite default | kurrentdb server), AgentDriver
     (claude_code default | workflow), Grounder (symbols default | grep | nop) are traits chosen by
-    configuration / cargo feature; the core depends only on the traits.
+    configuration; the core depends only on the traits.
   - R5 ORTHOGONAL ISOLATION: worktree isolation guards FILES; the event stream is the shared
     DECISION channel; live cross-agent awareness never crosses the file boundary.
   - R6 MACHINE-VERIFIABLE DONE: every spec criterion covered + every unit integrated + every
@@ -1354,7 +1401,7 @@ Where each responsibility lives, and the design move that keeps it project-agnos
     database server in the default configuration. The server event-store backend is compiled
     into every build and selected purely by store resolution (a flag, an environment variable,
     a per-machine secret file, or the committed `store:` choice); the structural grounder is
-    a cargo feature.
+    compiled in too.
   - R8 CLEAN ARCHITECTURE + DI: interfaces (EventStore/Projection/AgentDriver/Grounder/gate::Runner)
     are traits; the adapters depend inward; use cases depend only on interfaces; a single
     composition root (`src/main.rs` and its `src/cli/` command modules) constructs the concrete adapters and injects them. No

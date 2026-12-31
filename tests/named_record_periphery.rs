@@ -22,13 +22,13 @@ use crate::common;
 
 use common::cli::{
     a_run_ended_mid_units, assert_selected_server, assert_stopped_at_the_grounder, clone_at,
-    declare_default, driver_record, emit_decision, exported_state, failure_line, idle_window_secs,
-    init_event_log, live_run_refusal_line, one_registration_reason, pin_identity, provenance_nodes,
+    declare_default, driver_record, emit_decision, failure_line, idle_window_secs, init_event_log,
+    live_run_refusal_line, one_registration_reason, pin_identity, provenance_nodes,
     read_run_events, refusal_line, release_the_unit, rigger_file, run_on_arms_beside_with,
     run_payloads, run_rigger, run_rigger_envs, run_rigger_envs_ok, run_rigger_ok, run_starts,
     run_stream_identity, scratch_of_another_clone, scratch_store_fence, seed_derived_duplicates,
-    seed_on_the_run, setup_ok, stamps, stopping_at_the_grounder, temp_rigger_project, this_host,
-    two_at_once, unit_started, write_spec_project, write_store_conn, HOLDING_WORKER_ARM,
+    seed_on_the_run, served_state, setup_ok, stamps, stopping_at_the_grounder, temp_rigger_project,
+    this_host, two_at_once, unit_started, write_spec_project, write_store_conn, HOLDING_WORKER_ARM,
     REVIEWLESS_GIT_UNIT_WORKFLOW, SPAWN,
 };
 use common::fixtures::{
@@ -282,8 +282,10 @@ fn two_clones_drive_their_runs_to_a_landing_at_once_on_one_local_record() {
         for event in of_it() {
             assert_eq!(stamps(event), whose, "clone {at}: the {}", event.type_);
         }
+        // Its agent's decision, then the account of its piece.
         let kinds = [
             "RunStarted",
+            "DecisionMade",
             "DecisionMade",
             "SpawnResult",
             "UnitIntegrated",
@@ -298,8 +300,8 @@ fn two_clones_drive_their_runs_to_a_landing_at_once_on_one_local_record() {
 }
 
 /// WHAT EACH CLONE SHOWS, REGISTERS AND HOLDS ON ONE NAMED RECORD (criterion 4): given two clones that name
-/// one record, each with its run live on it, when each exports its dashboard, records a decision and
-/// one holds, then each page shows that clone's piece alone, the machine's registry has each clone
+/// one record, each with its run live on it, when each serves its dashboard, records a decision and
+/// one holds, then each dashboard shows that clone's piece alone, the machine's registry has each clone
 /// under its own root and on the named record, and the hold is of the holder's run, the other clone's
 /// status saying what it said before.
 #[test]
@@ -321,7 +323,7 @@ fn each_clone_shows_registers_and_holds_its_own_run_on_the_record_both_name() {
 
     let state = tempfile::tempdir().unwrap();
     for (at, root) in roots.into_iter().enumerate() {
-        let shown = exported_state(root);
+        let shown = served_state(root);
         let units = shown["run"]["units"].as_array().unwrap().iter();
         let units: Vec<_> = units.map(|unit| unit["id"].clone()).collect();
         assert_eq!(units, [format!("u-{at}")], "clone {at}");
@@ -434,7 +436,6 @@ fn a_clones_status_names_the_run_another_clone_drives_and_its_files_until_it_is_
 /// that grounds its piece on the code, then the other's status names, while that piece is at work, the
 /// file that defines what its criterion names, and neither the one that only calls it nor a file apart
 /// from both.
-#[cfg(feature = "symbols")]
 #[test]
 fn a_clones_status_names_the_files_another_clones_run_recorded_as_its_piece_began() {
     let two = Clones::naming_one_record();
@@ -952,7 +953,8 @@ fn a_clone_joins_the_record_while_another_clones_agent_is_at_work_and_that_run_s
     let left: Vec<_> = left.into_iter().filter(|t| kinds.contains(t)).collect();
     assert_eq!(left, kinds[..3]);
     emit_decision(joining, &a_decision("d-since"));
-    assert_eq!(provenance_nodes(joining), ["d-shared", "d-since"]);
+    let landed = ["account-solo", "d-shared", "d-since"];
+    assert_eq!(provenance_nodes(joining), landed);
 }
 
 /// A NAME THAT IS NOT ONE FILE IS REFUSED: given a line that is not a whole path, one whose directory is

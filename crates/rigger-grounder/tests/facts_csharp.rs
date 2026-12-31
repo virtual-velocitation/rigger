@@ -4,7 +4,7 @@
 //! qualified by a capitalised object, while a called one stays a call, and a definition's doc
 //! span from the `///` block above it, read back without its XML tags.
 
-#![cfg(all(feature = "symbols", any(feature = "store", not(feature = "core"))))]
+#![cfg(any(feature = "store", not(feature = "core")))]
 
 extern crate rigger_grounder as rigger;
 

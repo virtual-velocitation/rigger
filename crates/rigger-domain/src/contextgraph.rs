@@ -178,8 +178,7 @@ pub const KIND_RATIONALE: &str = "rationale";
 /// resolution grains coexist as distinct communities); its attrs carry the `resolution`, the pass's
 /// content `hash`, and a deterministic `label` (its highest-degree member's label). Folded from a
 /// `CommunityAssigned` event, never computed at request time, so the `lens=code` view is a pure read
-/// over an already-projected grouping. Always compiled, so the light lane folds it with the
-/// detection pass absent, mirroring the 29a `KIND_CODE_ENTITY` split.
+/// over an already-projected grouping.
 pub const KIND_COMMUNITY: &str = "community";
 /// A concept node (spec 54, the CONCEPTS lens): a derived IDEA the project is about - "the knowledge
 /// graph", "review adjudication" - a connected region of the INTENT layer (design docs, handbook
@@ -189,8 +188,7 @@ pub const KIND_COMMUNITY: &str = "community";
 /// concepts); its attrs carry the `resolution`, the pass's content `hash`, and a deterministic
 /// `label` (the title of its most-central document member). Folded from a `ConceptDerived` event,
 /// never computed at request time, so the `lens=concepts` view is a pure read over an
-/// already-projected grouping. Always compiled, so the light lane folds it with the derivation pass
-/// absent, mirroring the 53 `KIND_COMMUNITY` split.
+/// already-projected grouping.
 pub const KIND_CONCEPT: &str = "concept";
 
 // Edge relationships.
@@ -742,11 +740,27 @@ pub fn superseded(supersedes: &str) -> Option<&str> {
 
 /// The field a payload parse error's `path` names: `None` at the payload's root, which
 /// `serde_path_to_error` prints as `.`. The one reading the fold's shape judge
-/// (`check_fold_payload`) and the obligation step's shape check
-/// ([`crate::obligations::refuse_emit`]) each word their refusal around.
+/// (`check_fold_payload`) and [`object_of`] each word their refusal around.
 pub fn path_field(path: &serde_path_to_error::Path) -> Option<String> {
     let field = path.to_string();
     (field != ".").then_some(field)
+}
+
+/// `value`, what a record carries under a key of its own, as a `T`: the one shape check the emit
+/// guard's steps for an obligation, an account and a landing share, its error naming the field it met when it
+/// met one. It holds `value` to a JSON object before it builds `T`, whose derived parse would also
+/// read an array by position.
+pub(crate) fn object_of<T: serde::de::DeserializeOwned>(
+    value: serde_json::Value,
+) -> Result<T, String> {
+    let object: serde_json::Map<String, serde_json::Value> =
+        serde_json::from_value(value).map_err(|e| e.to_string())?;
+    serde_path_to_error::deserialize(serde_json::Value::Object(object)).map_err(
+        |e| match path_field(e.path()) {
+            None => e.inner().to_string(),
+            Some(field) => format!("`{field}`: {}", e.inner()),
+        },
+    )
 }
 
 // Event type discriminators carried in Event.type_.
@@ -763,28 +777,24 @@ pub const TYPE_ALIAS_UNRESOLVED: &str = "AliasUnresolved";
 /// acting reviewer kept as the node's `by` attribute, never a RAISED edge (spec 43).
 pub const TYPE_REVIEW_FINDING: &str = "ReviewFinding";
 /// One definition extracted from a source file (spec 29a): the extraction pass emits one per
-/// path (spec 119, ONE PATH, ONE EVENT), and the always-compiled fold turns it into a
+/// path (spec 119, ONE PATH, ONE EVENT), and the fold turns it into a
 /// `code-entity` node plus a `CONTAINS` edge from its parent, the file container node when it has
-/// none (spec 119). Always compiled, so the light lane folds it with the extraction pass absent.
+/// none (spec 119).
 pub const TYPE_CODE_ENTITY_EXTRACTED: &str = "CodeEntityExtracted";
 /// One reference extracted from a source file (spec 29a): the extraction pass emits one per
-/// reference, and the always-compiled fold turns a call reference into a `REFERENCES` structural
+/// reference, and the fold turns a call reference into a `REFERENCES` structural
 /// edge from the file container node to the referenced symbol's code-entity id; a tagged one
 /// (`ref_kind`, spec 117) folds its file container node alone.
 pub const TYPE_EDGE_INFERRED: &str = "EdgeInferred";
 /// One design-intent concept extracted from a doc (spec 29b): the design-intent extraction pass
-/// emits one per concept, and the always-compiled fold turns it into a `design-doc` /
-/// `arch-decision` / `handbook-rule` / `rationale` node. Always compiled, so the light lane folds
-/// a design-intent log with the extraction pass absent - the fold arm and the node kinds live
-/// outside the feature that gates the extraction, mirroring the 29a `CodeEntityExtracted` split.
+/// emits one per concept, and the fold turns it into a `design-doc` /
+/// `arch-decision` / `handbook-rule` / `rationale` node.
 pub const TYPE_DOC_CONCEPT_EXTRACTED: &str = "DocConceptExtracted";
 /// One design-intent link extracted from a doc (spec 29b): the design-intent extraction pass emits
-/// one per link, and the always-compiled fold turns it into a typed design-intent edge -
+/// one per link, and the fold turns it into a typed design-intent edge -
 /// `design-doc --SPECIFIES--> code`, `arch-decision --CONSTRAINS--> code`,
 /// `handbook-rule --GOVERNS--> code` (reusing `REL_GOVERNS`), `rationale --explains--> code`, and
-/// `design-doc --references--> doc`. Always compiled, so the light lane folds a design-intent log
-/// with the extraction pass absent - the fold arm and the edge relations live outside the feature
-/// that gates the extraction, mirroring the 29a `EdgeInferred` split.
+/// `design-doc --references--> doc`.
 pub const TYPE_DOC_LINK_EXTRACTED: &str = "DocLinkExtracted";
 
 /// Whether folding a batch of `type_` SUPERSEDES the subject's prior assertions (retiring them and
@@ -811,28 +821,23 @@ pub fn refold_supersedes_prior_edges(type_: &str) -> bool {
     matches!(type_, TYPE_CODE_ENTITY_EXTRACTED | TYPE_EDGE_INFERRED)
 }
 /// One community membership the offline detection pass emits (spec 53): the pass records one
-/// `CommunityAssigned` per member node, and the always-compiled fold turns it into a `KIND_COMMUNITY`
-/// super-node plus a live `IN_COMMUNITY` membership edge. Always compiled, so the light lane folds a
-/// community log with the detection pass absent, mirroring the 29a `CodeEntityExtracted` split.
+/// `CommunityAssigned` per member node, and the fold turns it into a `KIND_COMMUNITY`
+/// super-node plus a live `IN_COMMUNITY` membership edge.
 pub const TYPE_COMMUNITY_ASSIGNED: &str = "CommunityAssigned";
 /// One concept the offline intent-derivation pass emits (spec 54): the pass records one
-/// `ConceptDerived` per derived concept, and the always-compiled fold turns it into a
-/// [`KIND_CONCEPT`] super-node carrying the pass-computed `label`. Always compiled, so the light lane
-/// folds a concept log with the derivation pass absent - the node kind and this arm live outside the
-/// feature that gates derivation, mirroring the 53 `CommunityAssigned` split. The FIRST event of a
+/// `ConceptDerived` per derived concept, and the fold turns it into a
+/// [`KIND_CONCEPT`] super-node carrying the pass-computed `label`. The FIRST event of a
 /// pass carries `fresh`, the supersession boundary the fold retires the grain's prior membership on.
 pub const TYPE_CONCEPT_DERIVED: &str = "ConceptDerived";
 /// One concept membership the offline intent-derivation pass emits (spec 54): the pass records one
-/// `ConceptRealized` per member, and the always-compiled fold turns it into a live
-/// `<member> --REALIZES--> <concept>` edge. Always compiled, so the light lane folds a concept log
-/// with the derivation pass absent - the relation and this arm live outside the feature that gates
-/// derivation, mirroring the 53 `CommunityAssigned` split.
+/// `ConceptRealized` per member, and the fold turns it into a live
+/// `<member> --REALIZES--> <concept>` edge.
 pub const TYPE_CONCEPT_REALIZED: &str = "ConceptRealized";
 
 /// The `CommunityAssigned` payload (spec 53): one membership the offline community-detection pass
 /// emits. Like the 29a/29b payloads it is the ONE serialization contract shared by both sides of the
-/// log - the feature-gated detection pass (a later unit) constructs and serializes it, and this
-/// always-compiled fold deserializes it - so the field names can never drift between emitter and
+/// log - the detection pass (a later unit) constructs and serializes it, and this
+/// fold deserializes it - so the field names can never drift between emitter and
 /// folder. The fold projects it into a [`KIND_COMMUNITY`] node plus a live
 /// `<node> --IN_COMMUNITY--> <community>` edge; the community node's deterministic `label` is
 /// computed BY the fold (the highest-degree live member), so nothing waits on a model and a rebuild
@@ -867,8 +872,8 @@ pub struct CommunityAssigned {
 
 /// The `ConceptDerived` payload (spec 54): one concept the offline intent-derivation pass emits. Like
 /// the 53 `CommunityAssigned` payload it is the ONE serialization contract shared by both sides of
-/// the log - the feature-gated derivation pass (`concepts`) constructs and serializes it, and this
-/// always-compiled fold deserializes it - so the field names can never drift between emitter and
+/// the log - the derivation pass (`concepts`) constructs and serializes it, and this
+/// fold deserializes it - so the field names can never drift between emitter and
 /// folder. The fold projects it into a [`KIND_CONCEPT`] super-node carrying the pass-computed
 /// `label`. Unlike the community fold (which computes a label from the folded members), a concept's
 /// label rides on the event because it comes from the INTENT layer (a document title), which the pass
@@ -907,7 +912,7 @@ pub struct ConceptDerived {
 
 /// The `ConceptRealized` payload (spec 54): one concept membership the offline intent-derivation pass
 /// emits. The ONE serialization contract shared by both sides of the log - the pass constructs it,
-/// this always-compiled fold deserializes it - so the field names can never drift. The fold projects
+/// this fold deserializes it - so the field names can never drift. The fold projects
 /// it into a live `<node> --REALIZES--> <concept>` edge at [`TIER_INFERRED`].
 #[derive(Serialize, Deserialize)]
 pub struct ConceptRealized {
@@ -1630,8 +1635,8 @@ pub fn around(p: &dyn ContextGraph, seed: &[String], depth: i64) -> Result<Aroun
 }
 
 /// The `CodeEntityExtracted` payload (spec 29a): one definition the extraction pass emits. It
-/// is the ONE serialization contract shared by both sides of the log - the feature-gated emit
-/// pass (`grounder::symbols`) constructs and serializes it, and the always-compiled fold
+/// is the ONE serialization contract shared by both sides of the log - the emit
+/// pass (`grounder::symbols`) constructs and serializes it, and the fold
 /// deserializes it - so the field names can never drift between emitter and folder.
 #[derive(Serialize, Deserialize)]
 #[cfg_attr(all(feature = "core", not(feature = "store")), allow(dead_code))] // consumed only by contextgraph::sqlite's fold, gated out under core-only
@@ -1893,8 +1898,8 @@ pub fn declares_a_module(rel: &str, target_kind: Option<&str>) -> bool {
 }
 
 /// The `EdgeInferred` payload (spec 29a): one reference the extraction pass emits. Shares the
-/// same one-contract discipline as [`CodeEntityExtracted`]: emitted by the feature-gated pass,
-/// folded by the always-compiled arm.
+/// same one-contract discipline as [`CodeEntityExtracted`]: emitted by the extraction pass,
+/// folded by its own arm.
 #[derive(Serialize, Deserialize)]
 #[cfg_attr(all(feature = "core", not(feature = "store")), allow(dead_code))] // consumed only by contextgraph::sqlite's fold, gated out under core-only
 pub struct EdgeInferred {
@@ -1981,8 +1986,8 @@ fn is_zero_u32(n: &u32) -> bool {
 /// inline rationale comment) or the workflow-definition pass (spec 92 criterion 2: a
 /// `.rigger/workflow.yml` stage, gate, or agent role). Both are the SAME shape - a document parsed
 /// into typed, identified concepts - so they share this ONE serialization contract rather than a
-/// second entity-extraction event type (spec 92's no-new-event-type constraint): the feature-gated
-/// emit pass constructs and serializes it, and the always-compiled fold deserializes it, so the
+/// second entity-extraction event type (spec 92's no-new-event-type constraint): the
+/// emit pass constructs and serializes it, and the fold deserializes it, so the
 /// field names can never drift between emitter and folder. The fold ingests it into a node whose
 /// kind is `kind` (one of the seven `KIND_*` the two passes produce, below); a payload carrying any
 /// other kind string folds nothing.
@@ -2012,8 +2017,8 @@ pub struct DocConceptExtracted {
 /// [`DocConceptExtracted`]'s two producers - the design-intent pass (spec 29b) or the
 /// workflow-definition pass (spec 92 criterion 2: a stage's `needs:` / `gates:` / `agent:` /
 /// review roster, read straight off `.rigger/workflow.yml`). One serialization contract, never a
-/// second edge-extraction event type: the feature-gated emit pass constructs and serializes it,
-/// and the always-compiled fold deserializes it, so the field names can never drift between
+/// second edge-extraction event type: the emit pass constructs and serializes it,
+/// and the fold deserializes it, so the field names can never drift between
 /// emitter and folder. The fold folds it into a typed edge whose relation is `rel` (one of the
 /// nine relations the two passes produce, below); a payload carrying any other relation folds
 /// nothing (defensive).

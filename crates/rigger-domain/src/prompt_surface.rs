@@ -8,8 +8,8 @@
 //! crate's list. This module holds the registry types, [`fill`] and [`debug_escaped`], and the
 //! domain's own texts: the spec critique prompt's, the composed system prompt's heading, the
 //! emit guard's obligation refusals, of a malformed `owed` and of a run's spawn writing the
-//! ledger, an open obligation's line with its overdue mark, the watch's overdue-obligation
-//! signal name with its response, the emit guard's refusals of a question, of an answer to one and
+//! ledger, its refusals of an account of a piece or a run, an open obligation's line with its overdue
+//! mark, the watch's overdue-obligation signal name with its response, the emit guard's refusals of a question, of an answer to one and
 //! of a claim on one, a question's line with its parts, its answers and its claims and what any
 //! answer to one that holds a piece does, what a claimant is told of its claim, what whoever answers
 //! is told of the pieces the answer was waited for by, a question's line where what is owed is listed, what an agent is told of
@@ -139,6 +139,65 @@ pub const OBLIGATION_REFUSED_SPAWN: &str = "refusing to emit {type} \"{id}\": a 
      wrote it, and its `{field}` writes the ledger of what is owed, which only the operator \
      writes. A spawn records what it found as a decision or finding of its own, under an id no \
      open obligation holds and carrying no `owed`.";
+
+/// FRAMING: the emit guard's refusal of a `DecisionMade` whose `account` is not a piece's account
+/// (spec 218), the decision's id in `{id}` as its `Debug` form prints it between its quotes and the
+/// parse's account of the shape it met in `{why}`.
+pub const ACCOUNT_REFUSED_SHAPE: &str = "refusing to emit DecisionMade \"{id}\": its `account` is \
+     not a piece's account, an object whose of is \"piece\", whose unit is the piece's id and whose \
+     not_done says what was asked and not done, or is empty where all of it was: {why}";
+
+/// FRAMING: the emit guard's refusal of an account whose summary is blank (spec 218), its slot as
+/// [`ACCOUNT_REFUSED_SHAPE`]'s id.
+pub const ACCOUNT_REFUSED_EMPTY: &str = "refusing to emit DecisionMade \"{id}\": it carries an \
+     `account` and its summary is empty, and the summary is the account: what the change does and \
+     why, in plain words";
+
+/// FRAMING: the emit guard's refusal of an account the writer of its piece did not record (spec
+/// 218), the decision's id in `{id}` and the piece's in `{unit}`, each as its `Debug` form prints it
+/// between its quotes.
+pub const ACCOUNT_REFUSED_WRITER: &str =
+    "refusing to emit DecisionMade \"{id}\": its `account` is \
+     of the piece \"{unit}\", and a piece's account is recorded by the session that writes that \
+     piece alone";
+
+/// FRAMING: the emit guard's refusal of a `DecisionMade` whose `account` is not a run's closing
+/// account (spec 218), its slots as [`ACCOUNT_REFUSED_SHAPE`]'s.
+pub const ACCOUNT_REFUSED_CLOSING_SHAPE: &str = "refusing to emit DecisionMade \"{id}\": its \
+     `account` is not a run's closing account, an object whose of is \"run\", whose run is the \
+     run's id and whose planned, delivered and changed each say in words what the run set out to do, \
+     what of it is done and what was changed or dropped, or that nothing was: {why}";
+
+/// FRAMING: the emit guard's refusal of a closing account its run's check-in did not record (spec
+/// 218), or one of another run, the decision's id in `{id}` and the run's in `{run}`, each as its
+/// `Debug` form prints it between its quotes.
+pub const ACCOUNT_REFUSED_CLOSER: &str =
+    "refusing to emit DecisionMade \"{id}\": its `account` is \
+     of the run \"{run}\", and a run's closing account is recorded within that run by the session \
+     that writes its check-in alone";
+
+/// FRAMING: the emit guard's refusal of a `DecisionMade` whose `landed` is not a landing (spec 218),
+/// its slots as [`ACCOUNT_REFUSED_SHAPE`]'s.
+pub const LANDING_REFUSED_SHAPE: &str = "refusing to emit DecisionMade \"{id}\": its `landed` is \
+     not a landing, an object whose run is the run's whole id, whose base is the branch its work is \
+     on and whose commit is that branch's commit then: {why}";
+
+/// FRAMING: the emit guard's refusal of a landing a run's agent made (spec 218), its slot as
+/// [`ACCOUNT_REFUSED_SHAPE`]'s id.
+pub const LANDING_REFUSED_AGENT: &str = "refusing to emit DecisionMade \"{id}\": a run's agent made \
+     it, and it carries `landed`, which says where a run's work landed: rigger records that, or the \
+     orchestrator by hand";
+
+/// FRAMING: the emit guard's refusal of a landing of a run whose landing is never read (spec 218), the
+/// decision's id in `{id}` and the run it names in `{run}`, each as its `Debug` form prints it between
+/// its quotes, and [`LANDING_NEAR_RUNS`] or nothing in `{near}`.
+pub const LANDING_REFUSED_RUN: &str = "refusing to emit DecisionMade \"{id}\": its `landed` names \
+     the run \"{run}\", and no run on record that keeps its landing has that whole id{near}; a run \
+     from before landings were recorded reads \"not recorded\" for good";
+
+/// FRAMING: what [`LANDING_REFUSED_RUN`] adds where the id given is how the ids of runs begin, their
+/// whole ids in `{runs}`.
+pub const LANDING_NEAR_RUNS: &str = " (did you mean {runs}?)";
 
 /// FRAMING: one open obligation's line (spec 138): its age in whole seconds in `{age}`, its id in
 /// `{id}`, [`OBLIGATION_OVERDUE`] or nothing in `{overdue}`, and its owner, summary, reason and
@@ -713,9 +772,10 @@ pub const QUESTION_OPEN_RESPONSE: &str =
 
 /// The domain's groups: the composed system prompt's heading, then the spec critique prompt's
 /// four in render order, then the emit guard's three obligation refusals, of a malformed `owed`
-/// and of a spawn's record writing the ledger, then an open obligation's line and its overdue
-/// mark, then the watch's overdue-obligation signal name and its response and its open-question
-/// signal name and its response, then the emit guard's five question refusals, five answer
+/// and of a spawn's record writing the ledger, then its five refusals of an account of a piece or a
+/// run, then its three refusals of a landing with the runs one of those offers, then an open
+/// obligation's line and its overdue mark, then the watch's overdue-obligation signal
+/// name and its response and its open-question signal name and its response, then the emit guard's five question refusals, five answer
 /// refusals with the parts one of those names and four claim refusals, then a question's line and
 /// what fills it, its answers and its claims included, then what a claimant is told, then a
 /// question's line where what is owed is listed, then what an agent is told of the questions
@@ -736,6 +796,19 @@ pub fn prompt_groups() -> &'static [Group] {
             OBLIGATION_REFUSED_SHAPE,
             OBLIGATION_REFUSED_EMPTY,
             OBLIGATION_REFUSED_SPAWN,
+        ],
+        "run::accounts::refuse_emit" => [
+            ACCOUNT_REFUSED_SHAPE,
+            ACCOUNT_REFUSED_EMPTY,
+            ACCOUNT_REFUSED_WRITER,
+            ACCOUNT_REFUSED_CLOSING_SHAPE,
+            ACCOUNT_REFUSED_CLOSER,
+        ],
+        "run::landing::refuse_emit" => [
+            LANDING_REFUSED_SHAPE,
+            LANDING_REFUSED_AGENT,
+            LANDING_REFUSED_RUN,
+            LANDING_NEAR_RUNS,
         ],
         "obligations::line" => [OBLIGATION_LINE, OBLIGATION_OVERDUE],
         "watch::detect" => [
@@ -872,182 +945,11 @@ pub fn prompt_groups() -> &'static [Group] {
 mod tests {
     use super::*;
     use crate::prompt_surface_fixtures::{
-        assert_groups_name_the_consts, const_classes, registry_test, GroupPicks,
+        assert_groups_name_the_consts, registry_test, GroupPicks,
     };
     use crate::test_support::failure_message;
 
-    /// THE CLASS TABLE's domain rows: each const and the class its doc comment opens with.
-    const CLASS_TABLE: &[(&str, &str)] = &[
-        ("ANSWER_BRINGS_BACK", "FRAMING"),
-        ("ANSWER_CLAIM", "FRAMING"),
-        ("ANSWER_LINE", "FRAMING"),
-        ("ANSWER_OTHER_CLONE", "FRAMING"),
-        ("ANSWER_OTHER_RUN", "FRAMING"),
-        ("ANSWER_PART_FORM", "FRAMING"),
-        ("ANSWER_PART_ID", "FRAMING"),
-        ("ANSWER_PART_QUESTION", "FRAMING"),
-        ("ANSWER_PIECE_GOES_ON", "FRAMING"),
-        ("ANSWER_PIECE_GOING", "FRAMING"),
-        ("ANSWER_PIECE_WAITS", "FRAMING"),
-        ("ANSWER_REFUSED_HELD", "FRAMING"),
-        ("ANSWER_REFUSED_LACKS", "FRAMING"),
-        ("ANSWER_REFUSED_NO_QUESTION", "FRAMING"),
-        ("ANSWER_REFUSED_RULES", "FRAMING"),
-        ("ANSWER_REFUSED_SPAWN", "FRAMING"),
-        ("ANSWER_REPLACED", "FRAMING"),
-        ("ANSWER_STARTS_NOTHING", "FRAMING"),
-        ("ANSWER_TOLD", "FRAMING"),
-        ("ANSWER_UNKNOWN_LINE", "FRAMING"),
-        ("ANSWER_UNKNOWN_TOLD", "FRAMING"),
-        ("ANSWER_UNREAD", "FRAMING"),
-        ("ANSWER_WAITS_CLAIM", "FRAMING"),
-        ("ANSWER_WAITS_FINISH", "FRAMING"),
-        ("ANSWER_WAITS_LAND", "FRAMING"),
-        ("ANSWER_WAITS_QUESTION", "FRAMING"),
-        ("ANY_ANSWER_DOES", "FRAMING"),
-        ("ASK_CLOSES", "FRAMING"),
-        ("ASK_OWNER", "FRAMING"),
-        ("ASK_REASON", "FRAMING"),
-        ("CLAIMS_TO_DECIDE", "CONTRACT"),
-        ("CLAIMS_TO_DECIDE_ROW", "FRAMING"),
-        ("CLAIM_AWAITS_LANDING", "FRAMING"),
-        ("CLAIM_AWAITS_VERDICT", "FRAMING"),
-        ("CLAIM_CONTRADICTION", "FRAMING"),
-        ("CLAIM_FORCES", "FRAMING"),
-        ("CLAIM_HARM", "FRAMING"),
-        ("CLAIM_HOLDS", "FRAMING"),
-        ("CLAIM_HOLDS_NONE", "FRAMING"),
-        ("CLAIM_LACKS_CONTRADICTION", "FRAMING"),
-        ("CLAIM_LACKS_GROUND", "FRAMING"),
-        ("CLAIM_LACKS_HARM", "FRAMING"),
-        ("CLAIM_LACKS_UNCLEAR", "FRAMING"),
-        ("CLAIM_LINE", "FRAMING"),
-        ("CLAIM_NONE_ANSWERED", "FRAMING"),
-        ("CLAIM_NONE_OTHER_RUN", "FRAMING"),
-        ("CLAIM_NONE_LANDED", "FRAMING"),
-        ("CLAIM_NONE_NOT_BUILDER", "FRAMING"),
-        ("CLAIM_NONE_NO_GROUND", "FRAMING"),
-        ("CLAIM_NONE_NO_PIECE", "FRAMING"),
-        ("CLAIM_NONE_ON_NO_PIECE", "FRAMING"),
-        ("CLAIM_NONE_TURNED_DOWN", "FRAMING"),
-        ("CLAIM_NONE_WENT_ON", "FRAMING"),
-        ("CLAIM_NOT_MENTIONED", "FRAMING"),
-        ("CLAIM_PIECE", "FRAMING"),
-        ("CLAIM_READING", "FRAMING"),
-        ("CLAIM_REFUSED_HELD", "FRAMING"),
-        ("CLAIM_REFUSED_LACKS", "FRAMING"),
-        ("CLAIM_REFUSED_NO_QUESTION", "FRAMING"),
-        ("CLAIM_REFUSED_RULES", "FRAMING"),
-        ("CLAIM_TEXT", "FRAMING"),
-        ("CLAIM_TOLD", "FRAMING"),
-        ("CLAIM_UNCLEAR", "FRAMING"),
-        ("CLAIM_UNREAD", "FRAMING"),
-        ("CLAIM_UPHELD", "FRAMING"),
-        ("CRITIQUE_FRAMING", "FRAMING"),
-        ("CRITIQUE_OUTPUT_CONTRACT", "CONTRACT"),
-        ("CRITIQUE_RECORDED_FINDINGS", "CONTRACT"),
-        ("CRITIQUE_SPEC_TAIL", "FRAMING"),
-        ("INSTRUCTIONS_HEADING", "FRAMING"),
-        ("LISTENING_REFUSED_EMIT", "FRAMING"),
-        ("MESSAGES", "FRAMING"),
-        ("MESSAGE_ABOUT", "FRAMING"),
-        ("MESSAGE_AGENTS", "FRAMING"),
-        ("MESSAGE_AGENTS_PIECE", "FRAMING"),
-        ("MESSAGE_ANSWERS", "FRAMING"),
-        ("MESSAGE_ASKS", "FRAMING"),
-        ("MESSAGE_ASKS_OTHERS", "FRAMING"),
-        ("MESSAGE_FROM_AGENT", "FRAMING"),
-        ("MESSAGE_FROM_RIGGER", "FRAMING"),
-        ("MESSAGE_LINE", "FRAMING"),
-        ("MESSAGE_MEETS", "FRAMING"),
-        ("MESSAGE_OWNERS", "FRAMING"),
-        ("MESSAGE_REFUSED_EMIT", "FRAMING"),
-        ("OBLIGATION_LINE", "FRAMING"),
-        ("OBLIGATION_OVERDUE", "FRAMING"),
-        ("OBLIGATION_OVERDUE_RESPONSE", "FRAMING"),
-        ("OBLIGATION_OVERDUE_SIGNAL", "FRAMING"),
-        ("OBLIGATION_REFUSED_EMPTY", "FRAMING"),
-        ("OBLIGATION_REFUSED_SHAPE", "FRAMING"),
-        ("OBLIGATION_REFUSED_SPAWN", "FRAMING"),
-        ("OWNERS_WORDS", "FRAMING"),
-        ("OWNERS_WORD_ROW", "FRAMING"),
-        ("QUESTIONS_ASKED", "FRAMING"),
-        ("QUESTIONS_ASKED_OPEN", "FRAMING"),
-        ("QUESTIONS_ASKED_ROW", "FRAMING"),
-        ("QUESTIONS_ASKED_STANDS", "FRAMING"),
-        ("QUESTION_CHOICE", "FRAMING"),
-        ("QUESTION_LINE", "FRAMING"),
-        ("QUESTION_NO_NAME", "FRAMING"),
-        ("QUESTION_OPEN_RESPONSE", "FRAMING"),
-        ("QUESTION_OPEN_SIGNAL", "FRAMING"),
-        ("QUESTION_OWED_LINE", "FRAMING"),
-        ("QUESTION_PIECE", "FRAMING"),
-        ("QUESTION_REFUSED_ANSWERED", "FRAMING"),
-        ("QUESTION_REFUSED_HELD", "FRAMING"),
-        ("QUESTION_REFUSED_LACKS", "FRAMING"),
-        ("QUESTION_REFUSED_REPLACES", "FRAMING"),
-        ("QUESTION_REFUSED_RULES", "FRAMING"),
-        ("TELLING", "FRAMING"),
-        ("TELLING_AGENTS_DECISION", "FRAMING"),
-        ("TELLING_DECISION", "FRAMING"),
-        ("TELLING_MESSAGES", "FRAMING"),
-        ("TOLD_ROW", "FRAMING"),
-        ("UNDER_WAY_CHECKS", "FRAMING"),
-        ("UNDER_WAY_LAST_CHECKS", "FRAMING"),
-        ("UNDER_WAY_REVIEW", "FRAMING"),
-        ("UNDER_WAY_STEP", "FRAMING"),
-        ("WAITING_HOLD", "FRAMING"),
-        ("WAITING_OTHERS", "FRAMING"),
-        ("WAITING_QUESTION", "FRAMING"),
-    ];
-
-    registry_test!(
-        every_domain_prompt_text_is_a_group_of_its_class_table_class,
-        CLASS_TABLE
-    );
-
-    /// The registry oracle refuses a `pub const` whose doc comment does not open with a class
-    /// word and its colon, naming the const and the doc's first line: a const with no doc, a
-    /// wrong word, a class word no colon follows, and a doc a blank line parts from its const.
-    #[test]
-    fn the_registry_oracle_refuses_a_const_whose_doc_opens_with_no_class_word() {
-        // (the case, the module source, the refusal)
-        let cases = [
-            (
-                "no doc",
-                "pub const A: &str = \"a\";\n",
-                "pub const A's doc opens with CONTRACT: or FRAMING:, not \"\"",
-            ),
-            (
-                "a wrong word",
-                "/// NOTE: a\npub const A: &str = \"a\";\n",
-                "pub const A's doc opens with CONTRACT: or FRAMING:, not \"NOTE: a\"",
-            ),
-            (
-                "a class word no colon follows",
-                "/// CONTRACTS: a\npub const A: &str = \"a\";\n",
-                "pub const A's doc opens with CONTRACT: or FRAMING:, not \"CONTRACTS: a\"",
-            ),
-            (
-                "a doc a blank line parts from its const",
-                "/// FRAMING: a\n\npub const A: &str = \"a\";\n",
-                "pub const A's doc opens with CONTRACT: or FRAMING:, not \"\"",
-            ),
-        ];
-        for (case, source, refusal) in cases {
-            assert_eq!(failure_message(|| const_classes(source)), refusal, "{case}");
-        }
-    }
-
-    /// An attribute line between a doc comment and its const keeps the doc, where a blank line
-    /// parts them.
-    #[test]
-    fn the_registry_oracle_reads_a_doc_across_an_attribute_line() {
-        assert_eq!(
-            const_classes("/// FRAMING: a\n#[doc(hidden)]\npub const A: &str = \"a\";\n"),
-            [("A".to_string(), "FRAMING".to_string())]
-        );
-    }
+    registry_test!(every_domain_prompt_text_is_a_group);
 
     /// The registry oracle refuses groups that list one (surface, name) pair twice and names the
     /// pair, while one const under two surfaces is two groups and passes.

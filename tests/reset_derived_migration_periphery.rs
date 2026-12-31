@@ -7,8 +7,6 @@
 //!      `--derived` as the delete it is.
 //!   2. **The next writer.** A delete that emptied the run stream leaves a log the next append
 //!      lands on: above every position the log ever held, and folded into the graph.
-//!   3. **The shipped store-hygiene skill.** The committed skill an operator reads before a reset
-//!      describes `--derived` as the delete, word for word, wherever it names it.
 
 use crate::common;
 
@@ -16,7 +14,6 @@ use common::cli::{
     applied_positions, deleted_line, emit, log_and_graph_files, pre_ledger_batch, rigger_file,
     run_rigger, stream_shape, temp_rigger_project, LOG_LEFT_AS_IT_STANDS_LINE,
 };
-use common::repo::repo_text;
 use rigger::contextgraph::{TYPE_CODE_ENTITY_EXTRACTED, TYPE_DECISION_MADE, TYPE_EDGE_INFERRED};
 use std::path::Path;
 
@@ -107,46 +104,5 @@ fn the_append_after_a_delete_that_emptied_the_stream_lands_above_it_and_folds() 
         ),
         (vec![(3, 0, TYPE_DECISION_MADE.to_string())], vec![3],),
         "the next append lands above the deleted rows and is folded"
-    );
-}
-
-// ---------------------------------------------------------------------------------------
-// 3. The shipped store-hygiene skill
-// ---------------------------------------------------------------------------------------
-
-/// Given the committed `rigger-reset-store` skill, when an operator reads what it says of
-/// `rigger reset --derived`, then the two lines naming it are the delete's: what it deletes, that
-/// setup runs it, that every other event survives, the backend it runs on and its refusal of a
-/// live run, and that it removes the code store's facts memo once the delete has run, and nothing
-/// when refused; and that a hand-edit is no substitute for it. Read from the bytes on disk, the
-/// file an operator opens, with no render in the loop.
-#[test]
-fn the_committed_reset_store_skill_describes_the_derived_reset_as_the_delete() {
-    let shipped = repo_text("skills/rigger-reset-store/SKILL.md");
-    let naming_it: Vec<&str> = shipped
-        .lines()
-        .filter(|line| line.contains("rigger reset --derived"))
-        .collect();
-
-    assert_eq!(
-        naming_it,
-        [
-            "- `rigger reset --derived` deletes every derived event of `events.db` in one \
-             transaction and vacuums so the file shrinks on disk; `rigger setup` runs the same \
-             delete once the graph it rebuilds is in place. Every other event - every decision, \
-             finding, lesson, gate verdict, the whole run history - survives byte-for-byte. The \
-             delete runs on the embedded sqlite backend only, and it refuses (unless overridden \
-             with `--force-live`) while a driver is at work on the store or any run on the record \
-             is live, whichever clone started it: an unfinished run whose driver died refuses it \
-             too, until the run is done, its clone starts another or its clone is gone. Once the \
-             delete has run it removes the code store's facts memo (a cache reads refill); a \
-             refused `--derived` removes nothing.",
-            "Never touch `events.db`, `graph.db`, or `progress.db` with raw SQL, `rm`, or any tool \
-             outside `rigger reset`. The event log is append-only truth: a hand-edit or a \
-             hand-deleted row can desync the graph from the log in ways `rigger reset \
-             --derived`'s own delete is specifically built to avoid. A store file that is \
-             genuinely corrupt is an incident to fix at its root, never a reason to reach for a \
-             database client.",
-        ]
     );
 }

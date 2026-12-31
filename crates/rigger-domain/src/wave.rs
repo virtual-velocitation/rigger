@@ -4,6 +4,9 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 use crate::blocker::{stage_max_retries, RetriesSource};
+pub use crate::config::{
+    first_stage_named, is_built, is_check_in, is_fan_out, is_fan_out_template, is_producer,
+};
 use crate::config::{ReviewStep, Stage, Workflow};
 use crate::cycle::in_order_of_needs;
 use crate::playbooks::fnv1a_64;
@@ -129,49 +132,6 @@ pub fn blast_radius_conflicts(
     conflicts
 }
 
-/// Whether a stage runs the fan-out (parallel-lens) path rather than the
-/// single-worker path (§3.2). A stage takes the standalone fan-out path ONLY when it
-/// is a standalone review stage: it carries an `agents` lens list (or `strategy:
-/// fan-out`) and has NO `agent`. A stage that names an `agent` runs the per-unit
-/// lifecycle in `run_single_stage` - implement -> the unit's gates -> the three-tier
-/// review OF THIS UNIT -> integrate - even when it sets `strategy: fan-out` (which on
-/// an implementer stage means "one implementer per ready unit", driven by the
-/// partitioner and the planner-proposed units, not "run my lone agent as a lens").
-/// So review and integration live INSIDE the unit's lifecycle, never as a separate
-/// downstream stage.
-pub fn is_fan_out(st: &Stage) -> bool {
-    st.agent.is_empty() && (!st.agents.is_empty() || st.strategy.eq_ignore_ascii_case("fan-out"))
-}
-
-/// The name of the FIRST stage (in stable BTreeMap order) `shape` matches, or None. Two
-/// shapes it finds:
-///
-/// - [`is_fan_out_template`]: the implement TEMPLATE stage the conductor expands into one
-///   per-criterion unit (the deterministic decomposition baseline). There is normally exactly
-///   one; None when the workflow has no fan-out implementer template (a non-decomposing
-///   workflow), in which case the conductor synthesizes no baseline units and the no-spec
-///   path is unchanged.
-/// - [`is_producer`]: the (first) `produces` planner stage - baseline units depend on it so
-///   they run only AFTER the planner has had its chance to refine the DAG.
-pub fn first_stage_named(
-    stages: &BTreeMap<String, Stage>,
-    shape: fn(&Stage) -> bool,
-) -> Option<String> {
-    stages
-        .iter()
-        .find(|(_, st)| shape(st))
-        .map(|(name, _)| name.clone())
-}
-
-/// Whether a stage is shaped like the implement fan-out TEMPLATE: it names an `agent`,
-/// sets `strategy: fan-out` ("one implementer per ready unit"), and does NOT `produces`
-/// a DAG (it is a worker, not the planner). Pulled out of [`first_stage_named`] so
-/// `rigger validate`'s [`ungated_fan_out_templates`] advisory checks the EXACT same
-/// shape the runtime decomposition matches - one predicate, never a second guess at it.
-pub fn is_fan_out_template(st: &Stage) -> bool {
-    !st.agent.is_empty() && st.strategy.eq_ignore_ascii_case("fan-out") && st.produces.is_empty()
-}
-
 /// NO UNGATED FAN-OUT TEMPLATE advisory (spec 103, criterion 2): names every fan-out
 /// implement template ([`is_fan_out_template`]'s own shape - never a second guess at
 /// it) that declares NO gates at all, so `rigger validate` can warn on it at author
@@ -189,20 +149,6 @@ pub fn ungated_fan_out_templates(stages: &BTreeMap<String, Stage>) -> Vec<String
         .collect()
 }
 
-/// Whether `st` is a check-in stage: it `needs` a fan-out implement template
-/// ([`is_fan_out_template`]) among `stages`, the workflow as authored, so it runs once after
-/// every unit that template expanded into has integrated.
-pub fn is_check_in(st: &Stage, stages: &BTreeMap<String, Stage>) -> bool {
-    st.needs
-        .iter()
-        .any(|need| stages.get(need).is_some_and(is_fan_out_template))
-}
-
-/// Whether a stage `produces` a DAG at runtime (the planner that decomposes the spec).
-pub fn is_producer(st: &Stage) -> bool {
-    !st.produces.is_empty()
-}
-
 /// Whether the run loop reviews a stage's units through its effective review panel
 /// ([`Workflow::effective_review_panel`]): every stage but a standalone review stage
 /// ([`is_fan_out`], reviewed by its own lenses and fields) and a producer ([`is_producer`], which
@@ -211,12 +157,6 @@ pub fn is_producer(st: &Stage) -> bool {
 /// reviews a stage.
 pub fn reviews_through_panel(st: &Stage) -> bool {
     !is_fan_out(st) && !is_producer(st)
-}
-
-/// Whether an agent builds stage `st`'s units: it names one and is no producer ([`is_producer`]), so
-/// its units may race candidates and have their tests written by the workflow's test author.
-pub fn is_built(st: &Stage) -> bool {
-    !st.agent.is_empty() && !is_producer(st)
 }
 
 /// The stages of `workflow` as the record of a run carries them (spec 220,

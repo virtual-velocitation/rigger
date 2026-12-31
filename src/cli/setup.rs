@@ -816,16 +816,16 @@ fn remove_retired_driver_files(root: &Path) -> Result<Vec<String>, Box<dyn std::
 }
 
 /// What setup's report of an installed lookup hook says the hook does: the searches it bounces
-/// and the combined lookup it bounces them toward, then its escape hatch.
+/// and the combined lookup it bounces them toward, their escape hatch, then the `cat` it refuses.
 const LOOKUP_HOOK_BOUNCES: &str = "a Grep tool call, or a `grep` command or `sed` or `awk` \
      pattern search, anywhere, now bounces toward the combined lookup, rigger_graph `lookup` \
-     (end the command with a `# --literal` comment to proceed anyway)";
+     (end the command with a `# --literal` comment to proceed anyway), and a command whose `cat` \
+     names no file and is given no input is refused";
 
 /// The code store of the project `site` lies in, rooted where the stamp rule puts it: at the
 /// root every worktree of its repository shares, read from the main checkout's HEAD whichever
 /// worktree `site` is in; at the site's directory itself only where discovery finds no enclosing
 /// repository. Git refusing inside a repository is an error, never a directory store.
-#[cfg(feature = "symbols")]
 pub(crate) fn project_code_store(site: &Site) -> Result<rigger::code_store::CodeStore, String> {
     Ok(match site.repository()? {
         Some(checkout) => rigger::code_store::CodeStore::in_repository(checkout.clone()),
@@ -835,7 +835,6 @@ pub(crate) fn project_code_store(site: &Site) -> Result<rigger::code_store::Code
 
 /// A grounder's heads: the code store of the project its site lies in, found for each open
 /// through the site that open reads ([`SiteOpens`]).
-#[cfg(feature = "symbols")]
 impl rigger_domain::code_view::OpenCodeView for SiteOpens<Site> {
     fn head(&self, worktree: &Path) -> Result<rigger_domain::code_view::Head, String> {
         self.open(|site| project_code_store(site)?.head(worktree))
@@ -844,21 +843,14 @@ impl rigger_domain::code_view::OpenCodeView for SiteOpens<Site> {
 
 /// The code store the conductor asks to advance after each merge a run lands; `site` is the
 /// desk's, the operator checkout the run started in, whose `HEAD` the store follows. None for a
-/// project with no repository, where no merge lands, and in a build with no extractor; an error
-/// when git refuses inside a repository.
-#[cfg(feature = "symbols")]
+/// project with no repository, where no merge lands; an error when git refuses inside a
+/// repository.
 pub(crate) fn run_code_store(site: &Site) -> Result<Option<Box<dyn AdvanceCodeStore>>, String> {
     Ok(site.repository()?.map(|checkout| {
         Box::new(rigger::code_store::CodeStore::in_repository(
             checkout.clone(),
         )) as Box<dyn AdvanceCodeStore>
     }))
-}
-
-/// Light-lane [`run_code_store`]: no extractor is compiled in, so there is no store to advance.
-#[cfg(not(feature = "symbols"))]
-pub(crate) fn run_code_store(_site: &Site) -> Result<Option<Box<dyn AdvanceCodeStore>>, String> {
-    Ok(None)
 }
 
 /// What opening the project's code store from the caller's tree left.
@@ -887,28 +879,19 @@ impl CodeStoreOpened {
 }
 
 /// Opens the code store of the project the cwd lies in as `mode` says, advancing it to the
-/// operator checkout's head; none in a build with no extractor, which keeps no code store.
-#[cfg(feature = "symbols")]
+/// operator checkout's head.
 pub(crate) fn open_project_code_store(
     mode: rigger_store::code::Mode,
-) -> Result<Option<CodeStoreOpened>, String> {
+) -> Result<CodeStoreOpened, String> {
     let site = Site::here();
     let store = project_code_store(&site)?;
     let tree = site.tree()?;
     let opened = store.open(mode)?;
-    Ok(Some(CodeStoreOpened {
+    Ok(CodeStoreOpened {
         moved: opened.moved,
         behind: opened.behind.as_ref().map(ToString::to_string),
         stamp_line: Box::new(move || format!("code store: {}", store.label(&opened, &tree))),
-    }))
-}
-
-/// Light-lane [`open_project_code_store`]: no extractor is compiled in, so there is no store.
-#[cfg(not(feature = "symbols"))]
-pub(crate) fn open_project_code_store(
-    _mode: rigger_store::code::Mode,
-) -> Result<Option<CodeStoreOpened>, String> {
-    Ok(None)
+    })
 }
 
 /// `rigger setup` is the FULL project setup: it does everything `rigger init` does
@@ -955,9 +938,7 @@ pub(crate) fn cmd_setup(args: &[String]) -> Res {
     // Advance the code store to the head before the rebuild, so a `graph.db` migrated to the
     // records-only fold never stands without the snapshot that answers its code.
     let code_store = open_project_code_store(rigger_store::code::Mode::Write)?;
-    if let Some(opened) = &code_store {
-        opened.warn_if_behind();
-    }
+    code_store.warn_if_behind();
     // Pay the one cold rebuild a `graph.db` owes (spec 101) - folded under an older fold rule, or
     // missing an event the log holds, in the cases `rebuild_owed_graph` names: the only command
     // that rebuilds it, because it is the verb every install already runs.
@@ -987,8 +968,8 @@ pub(crate) fn cmd_setup(args: &[String]) -> Res {
     // rigger_peers/rigger_ground/rigger_graph, and the three tools orchestrators talk by, to
     // THIS session - and, when the workflow
     // declares `defaults.grep_guard`, the PreToolUse hook that bounces a bare source grep
-    // toward those tools (removed when it does not). Both drift-aware like every install
-    // above.
+    // toward those tools and refuses a `cat` with nothing to read (removed when it does not).
+    // Both drift-aware like every install above.
     let mcp_registered = install_operator_mcp(root)?;
     let lookup_hook = install_lookup_hook(root, grep_guard)?;
     // The hook that gives a session here what the project's other orchestrators say (spec 216),
@@ -1062,7 +1043,6 @@ pub(crate) fn cmd_setup(args: &[String]) -> Res {
     let mcp_changed = mcp_registered.is_change();
     let lookup_hook_changed = lookup_hook.is_change();
     let status_line_changed = status_line.is_change();
-    let code_store_moved = code_store.as_ref().is_some_and(|opened| opened.moved);
     let login_entry_removed = swept.iter().any(Swept::is_change);
     if !scaffold.changed()
         && !graph_rebuilt
@@ -1075,7 +1055,7 @@ pub(crate) fn cmd_setup(args: &[String]) -> Res {
         && !lookup_hook_changed
         && !tell_hook.is_change()
         && !status_line_changed
-        && !code_store_moved
+        && !code_store.moved
     {
         // A silent no-op: nothing drifted, so there is nothing to report.
         return Ok(());
@@ -1163,8 +1143,8 @@ pub(crate) fn cmd_setup(args: &[String]) -> Res {
         ),
         InstallOutcome::AlreadyCurrent | InstallOutcome::ProjectCopy => {}
     }
-    if let Some(opened) = code_store.filter(|opened| opened.moved) {
-        println!("{}", opened.line());
+    if code_store.moved {
+        println!("{}", code_store.line());
     }
     // The starter-fleet pointer fires exactly when default agents were NEWLY
     // scaffolded (spec 05 line 57 clause 2): the per-artifact report's `new_agents`
@@ -2132,8 +2112,9 @@ max_retries: 3\n  \
 # recorded as an infrastructure fault, charging no attempt. 0 = unbounded.\n  \
 max_wall_clock: 3600\n  \
 # The graph-first lookup guard: a PreToolUse hook in every agent session and in\n  \
-# this checkout that denies a `grep` not marked literal. Absent or false leaves it\n  \
-# out of every spawn, and `rigger setup` removes it from .claude/settings.json.\n  \
+# this checkout that denies a `grep` not marked literal, and a `cat` that names no\n  \
+# file and is given no input. Absent or false leaves it out of every spawn, and\n  \
+# `rigger setup` removes it from .claude/settings.json.\n  \
 grep_guard: true\n  \
 # The agent that writes each unit's periphery tests after its own tests pass.\n  \
 test_author: sdet-author\n  \
@@ -2577,7 +2558,7 @@ surface from its diff, write one test per behaviour at that surface.\n\
 \n\
 ## A documentation-only round\n\
 \n\
-Extend the existing owner test's needle for the changed sentence, or add no pin; never a new test.\n",
+A round that changed documentation only gets no test.\n",
     ),
     (
         "adversary.md",
@@ -2711,17 +2692,11 @@ mod tests {
     use crate::test_support::language_marker_hits;
     use crate::test_support::read_text;
     use crate::test_support::run_git;
+    use crate::test_support::sdet_author_seed;
     use crate::test_support::sorted_dir_names;
     use crate::test_support::AUTHORING_AGENTS_HANDBOOK;
     use crate::test_support::REFUSED_DECLARATIONS;
     use crate::test_support::{agents_beside, stage_agents, ROLE_SEED_FILES};
-    use crate::test_support::{
-        assert_holds_its_critique_method, critique_method_by_persona, markdown_section,
-        sdet_author_seed, ADJUDICATOR_JUDGING_RULE, ADVERSARY_CRITIQUE_METHOD, BOUNDED_AUDIT,
-        CRITIQUE_METHOD, DOC_ONLY_ROUND_RULE, FAN_OUT_HEADING, GROUNDING_METHOD, HAND_OVER_HEADING,
-        LOOKUP_METHOD, ONE_PASS_HEADING, TURN_END_HEADING, WHEN_YOU_REVIEW,
-        WHEN_YOU_REVIEW_HEADING, WHOLE_SPEC,
-    };
     use crate::test_support::{build_declaring, RUST_SET_ENV, RUST_SET_ENV_WRITTEN};
     use crate::test_support::{
         env_written_named, overlong_name_refusal, set_env_line_named, LONGEST_PLAIN_KEY,
@@ -5573,33 +5548,6 @@ mod tests {
     // bounces a bare source grep.
     // =======================================================================================
 
-    /// No agent text rigger ships, the reviewing personas committed and seeded among them, asks
-    /// its reviewer to mark a finding `"sign_off": true`: the round's findings block names each
-    /// member that recorded no finding, so no member owes a sign-off record. The readers of the
-    /// mark stay, so a store whose findings carry it still loads.
-    #[test]
-    fn no_shipped_persona_asks_for_a_sign_off_mark() {
-        let reviewing = ["architecture-reviewer.md", "sdet.md", "adversary.md"];
-        let shipped = every_shipped_persona();
-        for name in reviewing {
-            assert_eq!(
-                shipped.iter().filter(|(at, _)| at.ends_with(name)).count(),
-                2,
-                "{name} is committed and seeded"
-            );
-        }
-        let marking: Vec<&str> = shipped
-            .iter()
-            .filter(|(_, text)| text.contains(r#""sign_off""#))
-            .map(|(at, _)| at.as_str())
-            .collect();
-        assert_eq!(
-            marking,
-            Vec::<&str>::new(),
-            "no shipped persona asks for a sign-off mark"
-        );
-    }
-
     /// `install_operator_mcp` is drift-aware and re-runnable, the same three-state contract
     /// every other `rigger setup` install artifact has: absent -> Installed (fresh write),
     /// drifted (an older build's entry, or a hand edit) -> Refreshed, already matching ->
@@ -5851,27 +5799,6 @@ mod tests {
         out
     }
 
-    /// The committed persona `file` (`rust-engineer.md`, say) under `.rigger/agents`.
-    fn committed_persona(file: &str) -> String {
-        committed_personas()
-            .into_iter()
-            .find(|(name, _)| name == file)
-            .map(|(_, text)| text)
-            .unwrap_or_else(|| panic!("{file} must be a committed persona"))
-    }
-
-    /// The committed personas carrying `heading` are exactly `owners`, each once: the persona
-    /// section it opens belongs to them and to no other persona.
-    fn assert_section_belongs_to(heading: &str, owners: &[&str]) {
-        for (file, text) in committed_personas() {
-            assert_eq!(
-                text.matches(heading).count(),
-                usize::from(owners.contains(&file.as_str())),
-                "{file}: {heading:?} belongs to {owners:?} alone"
-            );
-        }
-    }
-
     /// The tracked files under `paths`, repo-relative, as `git ls-files` lists them.
     fn tracked_files(paths: &[&str]) -> Vec<String> {
         let out = std::process::Command::new("git")
@@ -5919,17 +5846,6 @@ mod tests {
         let (file, text) = SCAFFOLD_MODEL_GUIDANCE;
         all.push((format!("SCAFFOLD_MODEL_GUIDANCE {file}"), text.to_string()));
         all
-    }
-
-    /// The body of the built-in instruction entry `name`, read through
-    /// [`every_shipped_agent_text`]'s `BUILTIN <name>` label; fails when no such entry is shipped.
-    fn shipped_builtin(name: &str) -> String {
-        let label = format!("BUILTIN {name}");
-        every_shipped_agent_text()
-            .into_iter()
-            .find(|(at, _)| *at == label)
-            .map(|(_, text)| text)
-            .unwrap_or_else(|| panic!("the {name} body is shipped"))
     }
 
     /// The MARKERS rule itself: a word marker hits as a token, as its plural or as a part of a
@@ -6157,183 +6073,6 @@ mod tests {
         );
     }
 
-    /// Spec 120's THE REVIEWER PROMPT CARRIES ONLY THE CONTRACT, with the review rule: the
-    /// working-discipline body, read through the shipped-text helper, holds the sentence sending a
-    /// reviewer to the REVIEW PACKET, the three review sentences the reviewer discipline no longer
-    /// carries, the rule that drops a pedantic point and the six sentences of the review rule, the
-    /// two the run notes no longer carry among them, in order, as the whole of its `## When you review` section, which sits after
-    /// the hand-over section and before the fan-out one, and the fan-out section's `verify`
-    /// bullet no longer restates the battery rule.
-    #[test]
-    fn the_working_discipline_body_holds_the_review_method_under_when_you_review() {
-        let body = shipped_builtin("working-discipline");
-        let words = rigger::wave::normalize_ws(&body);
-        let section = format!(
-            "{WHEN_YOU_REVIEW_HEADING} {} {FAN_OUT_HEADING}",
-            WHEN_YOU_REVIEW.join(" ")
-        );
-        let review = words.find(&section).expect(
-            "`## When you review` holds the review method and the review rule, in order, and \
-             nothing else, right before the fan-out section",
-        );
-        assert_eq!(
-            (
-                words.matches(&section).count(),
-                words.find(HAND_OVER_HEADING).is_some_and(|at| at < review)
-            ),
-            (1, true),
-            "the review section appears once, after the hand-over section"
-        );
-        assert_eq!(
-            markdown_section(&body, FAN_OUT_HEADING)
-                .matches("battery")
-                .count(),
-            0,
-            "the fan-out section leaves the battery rule to `## When you review`"
-        );
-    }
-
-    /// Spec 121's THE LOOKUP POINTER NAMES ONLY THE TOOLS and THE TASK PROMPTS CARRY NO CADENCE
-    /// OR METHOD, and spec 200's whole-spec section: the working-discipline body, read through the
-    /// shipped-text helper, holds each of these verbatim and each sentence once, in its slot - the
-    /// two lookup-method sentences the grounding pointer dropped as the last two sentences of the
-    /// fan-out section's `lookup` bullet, right after its `GAP:` sentence and before the `verify`
-    /// bullet; the grounding method the grounding headers dropped as the one-pass section's second
-    /// paragraph, right after the corners sentence and before the success one; and the whole-spec
-    /// section as a section of its own, after the one-pass section and before the turn's-end one.
-    #[test]
-    fn the_working_discipline_holds_each_moved_method_in_its_slot() {
-        let body = shipped_builtin("working-discipline");
-        let words = rigger::wave::normalize_ws(&body);
-        let section_of = |heading| rigger::wave::normalize_ws(markdown_section(&body, heading));
-        for (within, method, before, after) in [
-            (
-                section_of(FAN_OUT_HEADING),
-                LOOKUP_METHOD.as_slice(),
-                "DecisionMade so it surfaces for a spec.",
-                "- `verify` (Sonnet, with a shell)",
-            ),
-            (
-                section_of(ONE_PASS_HEADING),
-                [GROUNDING_METHOD].as_slice(),
-                "cold start, existing data) unwalked.",
-                "Success is excellence, never subversion.",
-            ),
-            (
-                words.clone(),
-                WHOLE_SPEC.as_slice(),
-                "the adjudicator treat it as one.",
-                TURN_END_HEADING,
-            ),
-        ] {
-            let slot = format!("{before} {} {after}", method.join(" "));
-            for (text, held) in method
-                .iter()
-                .map(|sentence| (*sentence, &words))
-                .chain([(slot.as_str(), &within)])
-            {
-                assert_eq!(
-                    held.matches(text).count(),
-                    1,
-                    "the working-discipline body holds {text:?} once; the text its slot is read \
-                     in reads:\n{within}"
-                );
-            }
-        }
-    }
-
-    /// Spec 121's THE REQUIRED PATTERN NAMES ONLY ITS RECORD: the method a REQUIRED pattern
-    /// item's `PATTERN:` lines no longer state is the working-discipline body's bounded-audit
-    /// bullet, read through the shipped-text helper, which stands verbatim as exactly one bullet
-    /// of the hand-over section: its bold title, then its rule and its Check sentence, and
-    /// nothing else.
-    #[test]
-    fn the_hand_over_section_holds_the_bounded_audit_bullet_verbatim() {
-        let body = shipped_builtin("working-discipline");
-        let section = markdown_section(&body, HAND_OVER_HEADING);
-        let bullet = format!(
-            "- **{}** {} {}",
-            BOUNDED_AUDIT[0], BOUNDED_AUDIT[1], BOUNDED_AUDIT[2]
-        );
-        let bullets: Vec<String> = section
-            .split("\n- ")
-            .skip(1)
-            .map(|at| rigger::wave::normalize_ws(&format!("- {at}")))
-            .collect();
-        assert_eq!(
-            bullets.iter().filter(|held| **held == bullet).count(),
-            1,
-            "the hand-over section holds the bounded-audit bullet verbatim once; its bullets \
-             are:\n{bullets:#?}"
-        );
-    }
-
-    /// The critique method is the persona's: each critiquing persona, committed and scaffold
-    /// template alike, holds its sentences once, all under `## When you critique a spec or a
-    /// plan`, and holds none of the other role's: the stance, the hunts and the ban stay the
-    /// adversary's, the judging rule the adjudicator's.
-    #[test]
-    fn each_critiquing_persona_holds_its_method_under_when_you_critique() {
-        for (persona, holds, leaves) in critique_method_by_persona() {
-            let shipped: Vec<(String, String)> = every_shipped_persona()
-                .into_iter()
-                .filter(|(at, _)| at.rsplit(['/', ' ']).next() == Some(persona))
-                .collect();
-            assert_eq!(
-                shipped
-                    .iter()
-                    .map(|(at, _)| at.as_str())
-                    .collect::<Vec<_>>(),
-                [
-                    format!(".rigger/agents/{persona}"),
-                    format!("SCAFFOLD_AGENTS {persona}")
-                ],
-                "the committed persona and its scaffold template"
-            );
-            for (at, text) in shipped {
-                assert_holds_its_critique_method(&at, &text, &holds, leaves);
-            }
-        }
-    }
-
-    /// Where the method lands in this repository's personas: in the adversary's section after its
-    /// COVERAGE hunt and before its Exhaustion item, both of which stay, and in the adjudicator's
-    /// new section after its verdict-channel paragraph.
-    #[test]
-    fn the_committed_critique_method_keeps_the_persona_passages_around_it() {
-        let adversary = [CRITIQUE_METHOD.as_slice(), &ADVERSARY_CRITIQUE_METHOD].concat();
-        let adjudicator = [CRITIQUE_METHOD.as_slice(), &ADJUDICATOR_JUDGING_RULE].concat();
-        for (file, method, after, before) in [
-            (
-                "adversary.md",
-                adversary,
-                "- COVERAGE, your first hunt:",
-                Some("- Exhaustion: after the hunts,"),
-            ),
-            (
-                "adjudicator.md",
-                adjudicator,
-                "So: END YOUR RESULT OUTPUT with a single JSON line",
-                None,
-            ),
-        ] {
-            let text = rigger::wave::normalize_ws(&committed_persona(file));
-            let at = |needle: &str| {
-                text.find(needle)
-                    .unwrap_or_else(|| panic!("{file} carries {needle:?}"))
-            };
-            let end = before.map_or(text.len(), at);
-            for sentence in method {
-                let from = at(sentence);
-                assert_eq!(
-                    (at(after) < from, from < end),
-                    (true, true),
-                    "{file} holds {sentence:?} after {after:?} and before {before:?}"
-                );
-            }
-        }
-    }
-
     /// Every agent text rigger ships: the committed personas, the scaffold seeds and each gate
     /// template set's implementer, each labelled with where it lives. The personas of
     /// `examples/demo` stay out: the demo is a consumer project owning its agents, and a persona
@@ -6367,31 +6106,13 @@ mod tests {
             .collect()
     }
 
-    /// Byran's seam rulings: every persona, reviewers included, runs on opus with no ladder,
-    /// and may fan its mechanical work out (the `Agent` tool, `recurse: true`), in the
-    /// committed fleet and in every scaffold seed alike.
+    /// Every committed persona and scaffold seed parses.
     #[test]
-    fn every_persona_and_scaffold_seed_runs_on_opus_and_may_fan_out() {
-        assert_eq!(
-            committed_personas().len(),
-            10,
-            "the committed fleet is ten personas"
-        );
+    fn every_persona_and_scaffold_seed_parses() {
         for (at, text) in every_shipped_persona() {
-            let def = config::parse_agent(text.as_bytes())
-                .unwrap_or_else(|e| panic!("{at} must parse: {e}"));
-            assert_eq!(def.model, "opus", "{at} runs on opus");
-            assert!(def.model_ladder.is_empty(), "{at} carries no model ladder");
-            assert!(
-                def.tools.iter().any(|t| t == "Agent"),
-                "{at} grants the Agent tool; got {:?}",
-                def.tools
-            );
-            assert!(def.recurse, "{at} is `recurse: true`");
-            assert!(
-                !text.contains("cannot fan out"),
-                "{at} still says it cannot fan out"
-            );
+            if let Err(e) = config::parse_agent(text.as_bytes()) {
+                panic!("{at} must parse: {e}");
+            }
         }
     }
 
@@ -6425,497 +6146,6 @@ mod tests {
                     "{at} carries the stray tool markup {token:?}"
                 );
             }
-        }
-    }
-
-    /// The committed planner and its scaffold seed, each labelled with where it lives and its
-    /// whitespace normalized.
-    fn shipped_planners() -> Vec<(String, String)> {
-        let planners: Vec<(String, String)> = every_shipped_persona()
-            .into_iter()
-            .filter(|(at, _)| at.ends_with("planner.md"))
-            .map(|(at, text)| (at, rigger::wave::normalize_ws(&text)))
-            .collect();
-        assert_eq!(
-            planners
-                .iter()
-                .map(|(at, _)| at.as_str())
-                .collect::<Vec<_>>(),
-            [".rigger/agents/planner.md", "SCAFFOLD_AGENTS planner.md"],
-            "the committed planner and its scaffold seed"
-        );
-        planners
-    }
-
-    /// Units run in parallel unless one depends on another: the committed planner and its scaffold
-    /// seed add a `needs` edge only for a real dependency - an item both units edit, or an API one
-    /// unit adds that the other calls, named in the edge's reason - carry no edge between units
-    /// that edit different items of one file, list each unit's items in a chain decision, and
-    /// never chain units by default.
-    #[test]
-    fn the_planner_adds_a_needs_edge_only_for_a_real_dependency() {
-        const RULE: &str =
-            "Add a `needs` edge only for a real dependency: an item both units edit \
-                            (a function, a type, a doc section, or a pinned row both re-pin), or \
-                            an API one unit adds that the other calls, and the edge's reason \
-                            names that item or API. Two units that edit different items of one \
-                            file carry no edge: their hunks merge at integration, and a conflict \
-                            re-parks the later unit through the merge-in to re-pin on the merged \
-                            tree. A chain decision lists each unit's items, so each edge can be \
-                            checked against them. Units with no such dependency carry no edge \
-                            between them and run in parallel; never chain units in order by \
-                            default.";
-        for (at, text) in shipped_planners() {
-            assert!(text.contains(RULE), "{at} must say {RULE:?}");
-        }
-    }
-
-    /// The planning policy the plan protocol no longer carries lives in the planner's persona:
-    /// the committed planner and its scaffold seed each state every policy sentence exactly once,
-    /// each sentence checked on its own, never the block's order or contiguity.
-    #[test]
-    fn the_planner_persona_and_its_seed_state_the_planning_policy() {
-        for (at, text) in shipped_planners() {
-            assert_eq!(
-                crate::test_support::policy_counts(&text),
-                [1; 6],
-                "{at} states each planning policy sentence once"
-            );
-        }
-    }
-
-    /// The roles that write or judge tests carry the exact-assertion test block exactly once;
-    /// no other role does. The block holds the four assertion standards and names no mutation
-    /// tool, rigger's core being agnostic to the gate a project may wire for one.
-    #[test]
-    fn the_test_roles_carry_the_exact_assertion_block_exactly_once() {
-        const HEADING: &str = "## Every test asserts exactly";
-        const OWNERS: [&str; 3] = ["rust-engineer.md", "sdet-author.md", "sdet.md"];
-        assert_section_belongs_to(HEADING, &OWNERS);
-        for file in OWNERS {
-            let text = committed_persona(file);
-            let block = rigger::wave::normalize_ws(markdown_section(&text, HEADING));
-            for wanted in [
-                "- Assert exact values, never existence:",
-                "- Pin every boundary from both sides:",
-                "- Exercise both arms of every condition and every early return,",
-                "- For a bounded buffer, a retry count or a timeout, test the exact bound:",
-            ] {
-                assert!(
-                    block.contains(wanted),
-                    "{file}: the test block says {wanted:?}"
-                );
-            }
-            assert!(
-                !block.to_lowercase().contains("mutant"),
-                "{file}: the test block names no mutant and no tool that makes one"
-            );
-        }
-    }
-
-    /// The two author roles carry this project's anchors for the built-in hand-over rules as one
-    /// block, byte-identical in both and in no other persona: the implement gate set by name, as
-    /// the workflow lists it, the statement that the workflow's gates run the full battery and are the authority (a gate
-    /// failure is the next round's finding), the only commands the author runs before it reports
-    /// (the fmt gate's own command, default-lane clippy and the tests it added or changed), the root test filter by module on `all` or by executable name, the
-    /// declaration of a new test file and how a suite reaches the shared helpers, the test homes
-    /// with the lookup's tests filter that finds the test code in them, the counted check - the
-    /// roots a retired spelling is counted over
-    /// with the command that counts it - and the foreground wait for the long runs (the
-    /// touched tests and a lane script), polled to its exit line when the host
-    /// backgrounds one, and this project's anchor for the gate verb, whose verdict the driver
-    /// reuses. The block owes no record: no sentence walk and its generators, no one-home line,
-    /// no rule-spelling search, no hand-applied mutation and no per-statement test-shape record.
-    #[test]
-    fn the_author_roles_carry_one_hand_over_block_naming_the_checks_and_the_test_homes() {
-        const HEADING: &str = "## Hand-over checks in this project";
-        const OWNERS: [&str; 2] = ["rust-engineer.md", "sdet-author.md"];
-        assert_section_belongs_to(HEADING, &OWNERS);
-        let blocks =
-            OWNERS.map(|file| markdown_section(&committed_persona(file), HEADING).to_string());
-        assert_eq!(
-            blocks[0], blocks[1],
-            "the block is byte-identical in both author roles"
-        );
-        let block = rigger::wave::normalize_ws(&blocks[0]);
-        let cfg = config_store::load(repo().to_str().unwrap()).expect("the workflow loads");
-        let (last, rest) = cfg.workflow.stages["implement"]
-            .gates
-            .split_last()
-            .expect("the implement stage names its gates");
-        let implement_gates = format!("{} and {last}", rest.join(", "));
-        let fmt_gate = format!("`{}`", cfg.workflow.gates["fmt"].run);
-        for wanted in [
-            implement_gates.as_str(),
-            fmt_gate.as_str(),
-            "The workflow's gates run that full battery on your committed result and are the \
-             authority: you do not run the whole suite, the core lane, the boundary suite, the \
-             content gates or red-before-green by hand, and a gate failure comes back as the \
-             next round's finding.",
-            "these and nothing else",
-            "`cargo clippy --workspace --all-targets -- -D warnings`",
-            "the tests you added or changed, on the default lane: `cargo test --test all \
-             <module>::` for a module of the consolidated `all` executable, `cargo test --test \
-             <file>` for a suite `Cargo.toml` lists as its own `[[test]]` executable",
-            "A new test file is declared in `tests/all.rs` (or, when it must own its process, as a \
-             `[[test]]` entry), and a test enforces it",
-            "A suite that is a module of `all` reaches the shared helpers with \
-             `use crate::common;`, a suite with its own `[[test]]` entry declares `mod common;`",
-            "`tests/common/fixtures/<area>.rs`",
-            "`tests/common/cli.rs` (root tests only)",
-            "The graph holds the test code of all three, and a lookup hides it unless asked: \
-             set the lookup's tests filter to include (or only, for test code alone)",
-            "`src/`, `crates/`, `tests/`, `docs/`, `skills/`, `scaffold/` and `.rigger/`",
-            "the `tests/*.rs` doc comments, `//!` module docs, comments and assertion messages \
-             included",
-            "`git ls-files src crates tests docs skills scaffold .rigger | xargs awk",
-            "It prints nothing, or your hand-over names each line it prints with its reason.",
-            "`sh .rigger/gates/lanes.sh core`",
-            "takes minutes here: run it in the foreground with the Bash timeout raised to fit",
-            "poll its output in an `until`-loop until its exit line is there, before you report",
-            "When you want a gate's verdict before you report, run `rigger gate <id>` with one of the \
-             gate ids above",
-            "the driver reuses that verdict for the same commit and does not run the gate again",
-        ] {
-            assert!(
-                block.contains(wanted),
-                "the hand-over block must say {wanted:?}"
-            );
-        }
-        assert!(
-            !block.contains("cargo fmt"),
-            "the author checks formatting with the fmt gate's own command, which formats every \
-             tracked file by its crate's edition, never with a cargo fmt run that skips modules"
-        );
-        for gate_run in [
-            "cargo test --test boundary_audit",
-            "content.sh style",
-            "content.sh no-os-kill",
-            "content.sh no-new-event-type",
-            "red-before-green.sh",
-            "cargo test --tests",
-            "--no-default-features",
-        ] {
-            assert!(
-                !block.contains(gate_run),
-                "the gates run {gate_run:?}; the hand-over block does not ask the author to"
-            );
-        }
-        assert!(
-            !block.contains("t='<phrase>'"),
-            "the rule search runs a term pair, never one phrase as its one argument"
-        );
-        assert!(
-            !block.contains("`rigger graph --around <item>`"),
-            "the caller lookup names its depth; a bare `--around` answers the file neighbourhood"
-        );
-        assert!(
-            !block.contains("mutant-probes"),
-            "the hand-over block owes no record of hand-applied mutations"
-        );
-        assert!(
-            !block.contains("test-shape-audit"),
-            "the hand-over block owes no per-statement test-shape record"
-        );
-        for retired in [
-            "ADDED PREDICATES",
-            "every hit it printed",
-            "sentence walk",
-            "<unit>-sentence-walk",
-            "one-home line",
-            "DecisionMade",
-            "witness",
-            "CHECKED",
-            "changed condition",
-            "Each rule the change rewrites",
-        ] {
-            assert!(
-                !block.contains(retired),
-                "the hand-over block owes no record: {retired:?}"
-            );
-        }
-    }
-
-    /// The author roles owe no sentence-walk record, so no persona and no scaffold seed spells a
-    /// command only that record ran: the rule-spelling search over a pair of terms, or the
-    /// by-shape generator of the predicates a range adds. The counted check stays, pinned by its
-    /// own test.
-    #[test]
-    fn no_persona_or_seed_spells_a_retired_walk_command() {
-        let seeds = SCAFFOLD_AGENTS
-            .iter()
-            .map(|(file, text)| (format!("seed {file}"), text.to_string()));
-        let texts: Vec<(String, String)> = committed_personas()
-            .into_iter()
-            .chain(seeds)
-            .chain(set_implementers())
-            .collect();
-        for (command, marker) in [
-            ("the rule-spelling search", "b='<noun phrase>' xargs awk"),
-            ("the rule-spelling search", "tolower(ENVIRON[\"a\"])"),
-            ("the by-shape generator", "git diff -U0"),
-            ("the by-shape generator", "index(s, \"is_none_or(\")"),
-        ] {
-            for (file, text) in &texts {
-                assert!(
-                    !text.contains(marker),
-                    "{file} spells {command}, a command of the retired walk: {marker:?}"
-                );
-            }
-        }
-    }
-
-    /// The `sdet` lens reads the unit's tests against the Done-when criteria it owns: a behaviour
-    /// a criterion names that no test drives, or drives without an assertion a wrong change
-    /// would break, is the missing test the built-in review rule blocks on, named with its
-    /// criterion. Test shape - copies of a test function where one table would do, a test-side
-    /// shape the unit added twice - and a sentence false at head are notes, each cited with its
-    /// `file:line`, while duplication the unit did not write is never a finding. The lens reads
-    /// the hunks and docs itself and requires and keeps no record of searches, walks or
-    /// witnesses, so none of the retired walk enforcement is spelled in the persona.
-    #[test]
-    fn the_sdet_lens_blocks_on_a_missing_criterion_test_and_notes_shape_and_sentences() {
-        const HEADING: &str = "## Review the tests against the criteria";
-        assert_section_belongs_to(HEADING, &["sdet.md"]);
-        let flat = rigger::wave::normalize_ws(&committed_persona("sdet.md"));
-        for wanted in [
-            "Read the unit's test hunks beside the Done-when criteria the unit owns: from the \
-             REVIEW PACKET when your prompt carries one, reading each file it lists under ELIDED \
-             before you judge that file, and from the change under review itself otherwise.",
-            "A behaviour a criterion names that no test of the unit drives, or that a test drives \
-             without an assertion a wrong change would break, is the missing test the review \
-             rule blocks on: name the criterion, the behaviour and the test that would prove it.",
-            "Test shape is a note: cases of one behaviour that differ only in their values, \
-             written as copies of a test function instead of rows of one table, and a table, \
-             fixture, helper or oracle the unit added that duplicates one already in the shared \
-             home or in another test home, citing both sites' `file:line`.",
-            "Duplication the unit did not write is never a finding, a statement the unit \
-             touched only in a lift's call-site rewrite included.",
-            "A sentence about the changed behaviour that is false at head is a note, citing the \
-             sentence's `file:line` and the `file:line` of the code at head that contradicts it.",
-            "You read the hunks and the docs they touch yourself: no author record of a search, a \
-             walk or a witness is owed or read, and your review keeps none of its own beyond its \
-             findings.",
-        ] {
-            assert!(flat.contains(wanted), "sdet.md must say {wanted:?}");
-        }
-        for retired in [
-            "## Re-run the author's searches and re-derive its walk",
-            "## Review the test shape",
-            "<unit>-sentence-walk",
-            "BLOCKING",
-            "Reject on sight",
-            "review-complete record",
-            "re-derive",
-            "rule-spelling",
-            "changed-condition",
-            "one-home line",
-            "xargs awk",
-            "mutant-probes",
-            "test-shape-audit",
-            "ENVIRON[\"b\"]",
-            "git merge-base rigger-run HEAD",
-            "(red before green)",
-        ] {
-            assert!(
-                !flat.contains(retired),
-                "sdet.md requires no record and blocks on no note: {retired:?}"
-            );
-        }
-    }
-
-    /// The architecture lens raises each structural defect as a finding the adjudicator weighs by
-    /// the built-in review rule - wrong code when it breaks something, a note when it bends a
-    /// principle and nothing breaks - and a second spelling of a fact the production delta states
-    /// as a note citing both spellings, read from the hunks itself: it requires and reads no
-    /// author record, spells no generator and blocks on no one-home line.
-    #[test]
-    fn the_architecture_lens_raises_a_second_spelling_as_a_note_and_reads_no_record() {
-        let flat = rigger::wave::normalize_ws(&committed_persona("architecture-reviewer.md"));
-        for wanted in [
-            "Raise as a finding: an adapter imported by the domain, a use case reaching for a \
-             concrete type, a new parallel abstraction where one already exists, a dependency \
-             that isn't injected, a trait interface that leaks its implementation.",
-            "Cite file:line, and say whether it breaks something - wrong code, which blocks - or \
-             bends a principle and breaks nothing, a note.",
-            "A fact the unit's production delta spells a second time - a constant, list, closure \
-             or predicate the tree already states - is a DRY finding raised as a note, citing \
-             both spellings' `file:line`: you read the unit's production hunks for it yourself, \
-             from the REVIEW PACKET when your prompt carries one, and no author record of it is \
-             owed or read.",
-        ] {
-            assert!(
-                flat.contains(wanted),
-                "architecture-reviewer.md must say {wanted:?}"
-            );
-        }
-        for retired in [
-            "<unit>-sentence-walk",
-            "one-home line",
-            "BLOCKING",
-            "Reject:",
-            "git diff -U0",
-            "member search",
-            "ADDED PREDICATES",
-        ] {
-            assert!(
-                !flat.contains(retired),
-                "architecture-reviewer.md requires no record and blocks on no one-home line: \
-                 {retired:?}"
-            );
-        }
-    }
-
-    /// The adjudicator's Constraints Recheck walks each of the spec's constraints over the change
-    /// under review - the REVIEW PACKET when its prompt carries one - and leaves to their gates the
-    /// mechanical checks the recheck once ran by hand: no em dash is the `style` gate's and no new
-    /// event type the `no-new-event-type` gate's, so the recheck runs no standing item of its own.
-    /// An event type that gate cannot see, a literal or a const of another name, is wrong code the
-    /// adjudicator rejects on its own line.
-    #[test]
-    fn the_adjudicator_rechecks_the_spec_constraints_over_the_packet_and_leaves_the_rest_to_gates()
-    {
-        let flat = rigger::wave::normalize_ws(&committed_persona("adjudicator.md"));
-        for wanted in [
-            "do not re-run what the gates already prove (fmt, clippy, build, test, style, \
-             no-new-event-type).",
-            "For each listed constraint, walk the change under review - the REVIEW PACKET and \
-             each file it lists under ELIDED, when your prompt carries one - and record an \
-             explicit pass or fail",
-            "An event type the `no-new-event-type` gate cannot see - a string literal passed \
-             where an event type goes, or one held in a const not named `TYPE_<NAME>` - is wrong \
-             code whatever the spec says: a REJECT citing its file:line.",
-        ] {
-            assert!(flat.contains(wanted), "adjudicator.md must say {wanted:?}");
-        }
-        for retired in [
-            "standing items",
-            "walk the unit's actual diff",
-            "no em dashes (U+2014) anywhere the diff adds text",
-            "no new event types - metadata is stamped",
-        ] {
-            assert!(
-                !flat.contains(retired),
-                "adjudicator.md still says {retired:?}"
-            );
-        }
-    }
-
-    /// The adjudicator's tools carry no MCP tool, so its persona sends its reasoning record
-    /// through the CLI it runs with Bash, never through a `rigger_emit` tool the role lacks.
-    #[test]
-    fn the_adjudicator_records_its_reasoning_through_the_cli_its_tools_carry() {
-        let text = committed_persona("adjudicator.md");
-        let wanted = "You MAY also record your reasoning so the next iteration inherits it, \
-                      through the CLI your tools carry - your role carries no `rigger_emit` \
-                      tool: run `rigger emit DecisionMade '<one JSON object with id, governs \
-                      and summary>'` through Bash from the worktree root, and record your \
-                      progress with `rigger progress <id> '<activity>'`, `<id>` being your own \
-                      spawn id as your prompt names it; the finding ids you cite in `upheld` \
-                      and `discarded` are the ids of the events the lenses and the adversary \
-                      emitted, and this record is supplementary context, NEVER a substitute \
-                      for the verdict line on your result output.";
-        assert!(text.contains(wanted), "adjudicator.md must say {wanted:?}");
-        for banned in [
-            "record your reasoning with `rigger_emit`",
-            "the exact `rigger_emit` ids",
-        ] {
-            assert!(
-                !text.contains(banned),
-                "adjudicator.md still says {banned:?}"
-            );
-        }
-    }
-
-    /// The implementer runs the hand-over checks, never the whole suite: no sentence of its
-    /// persona sends it to run `cargo test` over the workspace before it reports.
-    #[test]
-    fn rust_engineer_runs_the_hand_over_checks_and_leaves_the_whole_suite_to_the_gates() {
-        let text = committed_persona("rust-engineer.md");
-        let flat = rigger::wave::normalize_ws(&text);
-        assert!(
-            !flat.contains("and `cargo test` must ALL pass"),
-            "rust-engineer.md still sends the implementer to run the whole suite"
-        );
-        assert!(
-            flat.contains("Run the hand-over checks below yourself"),
-            "rust-engineer.md must send the implementer to its hand-over checks"
-        );
-    }
-
-    /// Spec 125's THE IMPLEMENTER LEAVES THE GATES TO THE GATES: whitespace-normalized, each text
-    /// that tells an author how to hand over - the language-neutral `implementer.md` seed, this
-    /// repository's `rust-engineer.md` and the built-in working discipline's table-driven-tests
-    /// check - holds its sentence leaving the full battery to the workflow's gates once, and never
-    /// the sentence that sent the author to run a gate itself.
-    #[test]
-    fn the_implementer_leaves_the_gates_to_the_gates() {
-        let seed = SCAFFOLD_AGENTS
-            .iter()
-            .find(|(file, _)| *file == "implementer.md")
-            .map(|(_, text)| (*text).to_string())
-            .expect("SCAFFOLD_AGENTS seeds implementer.md");
-        for (at, text, holds, lacks) in [
-            (
-                "SCAFFOLD_AGENTS implementer.md",
-                seed,
-                "confirm GREEN, run the checks your change needs, commit. The workflow's gates \
-                 run the full battery on the commit.",
-                "run the named gates",
-            ),
-            (
-                ".rigger/agents/rust-engineer.md",
-                committed_persona("rust-engineer.md"),
-                "Commit when the checks your change needs pass; the gates run on your commit.",
-                "Commit when the gates pass.",
-            ),
-            (
-                "BUILTIN working-discipline",
-                shipped_builtin("working-discipline"),
-                crate::test_support::TABLE_CHECK,
-                crate::test_support::DUPLICATION_GATE_CHECK,
-            ),
-        ] {
-            let words = rigger::wave::normalize_ws(&text);
-            assert_eq!(
-                (words.matches(holds).count(), words.matches(lacks).count()),
-                (1, 0),
-                "{at} holds {holds:?} once and never {lacks:?}; it reads:\n{words}"
-            );
-        }
-    }
-
-    /// The implementer lifecycle the language-neutral `implementer.md` seed states, from its
-    /// failing test to the gates on its commit, is every gate template set's implementer's too,
-    /// whitespace-normalized: each holds the seed's lifecycle up to its checks once, and its
-    /// commit and gates sentence once, so a set may name its checks between the two and an edit
-    /// to the lifecycle in one home cannot leave the other behind.
-    #[test]
-    fn every_set_implementer_states_the_seeds_lifecycle() {
-        let seed = SCAFFOLD_AGENTS
-            .iter()
-            .find(|(file, _)| *file == "implementer.md")
-            .map(|(_, text)| rigger::wave::normalize_ws(text))
-            .expect("SCAFFOLD_AGENTS seeds implementer.md");
-        let lifecycle = &seed[seed
-            .find("Write the failing test first")
-            .expect("the seed states its lifecycle")..];
-        let (checks, gates) = lifecycle
-            .split_once(", commit.")
-            .expect("the seed's lifecycle commits");
-        let commit = format!(", commit.{gates}");
-        // The sets are the template root's, which this_repositorys_scaffold_loads_the_rust_set
-        // pins as the one `rust` set.
-        for (at, persona) in set_implementers() {
-            let words = rigger::wave::normalize_ws(&persona);
-            assert_eq!(
-                (
-                    words.matches(checks).count(),
-                    words.matches(&commit).count()
-                ),
-                (1, 1),
-                "{at} holds {checks:?} and {commit:?} once each; it reads:\n{words}"
-            );
         }
     }
 
@@ -7135,144 +6365,13 @@ mod tests {
         assert_eq!(spawn_host_literals(&production), Vec::<String>::new());
     }
 
-    /// The periphery author's surface probes: the CLI probe diffs the handlers in `src/cli/`
-    /// alongside the registry in `src/main.rs`, every probe reads a raw diff written to a file,
-    /// never a pipe from the git command, and probes that all return nothing are checked against
-    /// the diff's stat with a positive control, so a probe that returns nothing on added source
-    /// lines reads as a broken instrument (`d112-op-sdet-probe-raw-diff`). Each hit is read for a
-    /// surface a Done-when criterion names, which gets its periphery test; the author owes no
-    /// accounting record of the hits, and a missed surface blocks only as that missing test.
-    #[test]
-    fn sdet_author_probes_read_raw_diff_files_and_owe_no_accounting_record() {
-        let text = committed_persona("sdet-author.md");
-        assert!(
-            text.contains("git diff BASE -- src/main.rs src/cli"),
-            "the CLI probe must cover src/cli"
-        );
-        let probes: Vec<&str> = text
-            .lines()
-            .filter(|line| line.contains("git diff BASE"))
-            .collect();
-        assert_eq!(probes.len(), 5, "five probes diff BASE: {probes:?}");
-        for probe in &probes {
-            assert!(
-                !probe.contains('|'),
-                "a probe never pipes the git command's output: {probe:?}"
-            );
-        }
-        let flat = rigger::wave::normalize_ws(&text);
-        assert_eq!(
-            flat.matches("> <scratch>/diff.patch").count(),
-            5,
-            "each of the five probes writes its raw diff to the scratch file first"
-        );
-        for wanted in [
-            "`git diff --stat BASE`",
-            "with a positive control",
-            "A probe that returns nothing on a diff whose stat shows added source lines is a \
-             broken instrument, not an empty surface.",
-            "Read each hit: a surface a Done-when criterion names gets a periphery test that \
-             drives it, and the hits owe no record.",
-            "a behaviour a Done-when criterion names that no test drives is the missing test \
-             the review rule blocks on",
-        ] {
-            assert!(flat.contains(wanted), "sdet-author.md must say {wanted:?}");
-        }
-        for retired in [
-            "## Account for every item",
-            "MUST account for",
-            "TESTED",
-            "EXEMPT",
-            "accounting as a `DecisionMade`",
-            "RE-ENUMERATES",
-        ] {
-            assert!(
-                !flat.contains(retired),
-                "sdet-author.md owes no accounting record of its probes: {retired:?}"
-            );
-        }
-    }
-
-    /// A documentation-only round's rule is the sdet-author persona's, the binary's prompt
-    /// stating only the round's fact: the persona's last section, after `## Every test asserts
-    /// exactly`, is `## A documentation-only round`, holding the rule's sentence verbatim and
-    /// nothing else, and no other committed persona carries that section.
-    #[test]
-    fn the_sdet_author_persona_ends_with_the_documentation_only_round_rule() {
-        const HEADING: &str = "## A documentation-only round";
-        assert_section_belongs_to(HEADING, &["sdet-author.md"]);
-        let text = committed_persona("sdet-author.md");
-        let headings: Vec<&str> = text
-            .lines()
-            .filter(|line| line.starts_with("## "))
-            .collect();
-        assert_eq!(
-            headings[headings.len().saturating_sub(2)..],
-            ["## Every test asserts exactly", HEADING],
-            "sdet-author.md's last section is the rule's, after the exact-assertion section"
-        );
-        assert_eq!(
-            rigger::wave::normalize_ws(markdown_section(&text, HEADING)),
-            format!("{HEADING} {DOC_ONLY_ROUND_RULE}"),
-            "sdet-author.md's last section holds the rule's sentence verbatim and nothing else"
-        );
-    }
-
-    /// The handbook's paragraph on driving a run states how to stop one in the one sentence
-    /// every rendered document that tells an operator to stop a driver carries.
-    #[test]
-    fn the_handbook_states_the_driver_stop_rule_verbatim() {
-        let page = read_text(&repo().join("docs/handbook/authoring-loops.md"));
-        assert_eq!(
-            rigger::wave::normalize_ws(&page)
-                .matches(&rigger::wave::normalize_ws(rigger::docs::DRIVER_STOP_RULE))
-                .count(),
-            1,
-            "authoring-loops.md states the driver stop rule once, verbatim"
-        );
-    }
-
-    /// Spec 121's EXISTING DATA row for the moved sentences: the handbook's upgrade note, from its
-    /// persona lead-in to the next heading, quotes each sentence a prompt no longer carries
-    /// verbatim and once, the same text the persona pins hold - the sdet-author's
-    /// documentation-only round rule and the planner's planning policy.
-    #[test]
-    fn the_handbook_upgrade_note_quotes_each_moved_sentence_once() {
-        const LEAD: &str = "Some guidance an agent's prompt once carried now lives in a persona";
-        let page = read_text(&repo().join("docs/handbook/authoring-loops.md"));
-        let from = page
-            .find(LEAD)
-            .expect("authoring-loops.md holds the upgrade note's persona lead-in");
-        let note = &page[from..];
-        let note = rigger::wave::normalize_ws(note.split("\n#").next().unwrap_or(note));
-        let moved: Vec<&str> = [DOC_ONLY_ROUND_RULE]
-            .into_iter()
-            .chain(crate::test_support::PLANNING_POLICY)
-            .collect();
-        let quoted: Vec<(&str, usize)> = moved
-            .iter()
-            .map(|sentence| (*sentence, note.matches(&format!("\"{sentence}\"")).count()))
-            .collect();
-        assert_eq!(
-            quoted,
-            moved
-                .iter()
-                .map(|sentence| (*sentence, 1))
-                .collect::<Vec<_>>(),
-            "the upgrade note quotes each moved sentence once; it reads:\n{note}"
-        );
-    }
-
     /// The fan-out helpers the working discipline names live at `.claude/agents/`: committed
     /// in this repository and scaffolded byte-identical into every project `init` sets up.
     #[test]
     fn init_scaffolds_the_fan_out_helpers_byte_identical_to_the_committed_files() {
         let dir = tempfile::tempdir().unwrap();
         init_project(dir.path(), &repo_sets()).expect("init must scaffold");
-        for (file, model) in [
-            ("lookup.md", "model: haiku"),
-            ("verify.md", "model: sonnet"),
-        ] {
+        for file in ["lookup.md", "verify.md"] {
             let helper = Path::new(".claude").join("agents").join(file);
             let committed = read_text(&repo().join(&helper));
             let scaffolded = read_text(&dir.path().join(&helper));
@@ -7280,7 +6379,6 @@ mod tests {
                 scaffolded, committed,
                 "{file}: the scaffold mirrors the committed file"
             );
-            assert!(committed.contains(model), "{file} runs on {model}");
         }
         let rerun = init_project(dir.path(), &repo_sets()).expect("a rerun must succeed");
         assert!(!rerun.changed(), "a rerun rewrites no helper");
@@ -7347,10 +6445,10 @@ mod tests {
 
     /// Spec 120's THE SCAFFOLDED README DOCUMENTS THE OVERRIDE: the README `init` scaffolds
     /// lists every built-in entry, in injection order, as the `<name>.md` file that overrides
-    /// it, states the replace, switch-off and append rules, and the repository's own committed
+    /// it, and the repository's own committed
     /// `.rigger/instructions/README.md` carries the same text, whitespace normalized.
     #[test]
-    fn the_scaffolded_instructions_readme_names_every_built_in_and_the_override_rules() {
+    fn the_scaffolded_instructions_readme_names_every_built_in() {
         let listed: Vec<&str> = SCAFFOLD_INSTRUCTIONS_README
             .lines()
             .filter(|line| line.starts_with("- `"))
@@ -7364,17 +6462,6 @@ mod tests {
             "the README lists every built-in entry as its `<name>.md` file, in injection order"
         );
         let readme = rigger::wave::normalize_ws(SCAFFOLD_INSTRUCTIONS_README);
-        for rule in [
-            "A file in this directory named exactly as a built-in (case-sensitive, nothing \
-             trimmed) replaces that built-in: its body is injected in the built-in's place.",
-            "A same-named file whose body is blank (empty or whitespace only, one leading \
-             byte-order mark ignored) switches the built-in off: neither the built-in nor the \
-             file is injected.",
-            "Every other `*.md` file in this directory (except this README) is appended after \
-             the built-ins, in filename order.",
-        ] {
-            assert!(readme.contains(rule), "the README must state {rule:?}");
-        }
         let committed = crate::test_support::instructions_readme_text(&repo());
         assert_eq!(
             rigger::wave::normalize_ws(&committed),

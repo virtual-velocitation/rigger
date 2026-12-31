@@ -29,7 +29,9 @@ use crate::prompt_surface::{
 };
 use crate::questions::{asked, concerns_a_question, is_about, settles, stamp, told_words};
 use crate::review::{governs_spec, string_entries};
+use crate::run::accounts::is_an_account;
 use crate::run::graph_node_id;
+use crate::run::landing::is_a_landing;
 use crate::run::live::said_run;
 use crate::run::stamp::clone_of;
 use crate::spawn::{spawn_role, unit_of, META_SPAWN};
@@ -160,14 +162,17 @@ pub fn is_a_telling(event: &Event) -> bool {
 /// a spec, an answer to one or a claim on one ([`concerns_a_question`], spec 201): a
 /// question's recommendation would read as a ruling, and an answer or a claim reads with its
 /// question; and the entry saying what a session at work was told ([`is_a_telling`], spec
-/// 211) and a clone's choice of what it listens to ([`is_a_listening`], spec 223), which
-/// rule nothing. The one rule the peer reads, `rigger prime` and what an agent at work is told of other
+/// 211), a clone's choice of what it listens to ([`is_a_listening`], spec 223), a
+/// piece's or a run's account ([`is_an_account`]) and a run's landing
+/// ([`is_a_landing`], both spec 218), which rule nothing. The one rule the peer reads, `rigger prime` and what an agent at work is told of other
 /// pieces' decisions ([`due`]) leave a record out by.
 pub fn is_listed(event: &Event) -> bool {
     (!is_obligation(event) || message(event).is_some())
         && !concerns_a_question(event)
         && !is_a_telling(event)
         && !is_a_listening(event)
+        && !is_an_account(event)
+        && !is_a_landing(event)
 }
 
 /// The positions of the records `events` say a session of `at` was told: the one at work or one it

@@ -1,7 +1,9 @@
 # nextest runs each test as its own process, every test binary at once, and stops the run
-# at the first failure. The check-in mutation gate (.rigger/workflow.yml) tests each mutant
-# through it so a caught mutant costs one failing test, not every binary scheduled before
-# the failing one (cargo test walks the binaries serially and only stops between them).
+# at the first failure unless told otherwise. Two gates (.rigger/workflow.yml) run tests
+# through it, because cargo test walks the binaries serially and only stops between them: the
+# test gate, which passes --no-fail-fast so one pass lists every failure, and the check-in
+# mutation gate, where a caught mutant costs one failing test, not every binary scheduled
+# before the failing one.
 [profile.default]
 # A test past this period is reported as slow and never ended here: test containers start one
 # at a time across the machine, and a limit on one test would count its wait for its turn. A

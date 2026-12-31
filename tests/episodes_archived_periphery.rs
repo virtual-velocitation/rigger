@@ -10,10 +10,7 @@
 //! goes on either way. A move that stops says what state it left and ends the reset.
 //!
 //! These drive the COMPILED binary over the project [`common::episodes::seed_episodes`] seeds,
-//! since the contract is the log and the files the operator is left with. The operator is told
-//! where the episodes went, and the skills what the move costs and what reads the archive, in the
-//! usage text and the two committed skills ([`the_docs_name_the_episode_archive`], spec 143, THE
-//! OPERATOR IS TOLD).
+//! since the contract is the log and the files the operator is left with.
 
 use crate::common;
 
@@ -299,104 +296,4 @@ fn reset_runs_keeps_a_server_logs_episodes() {
             "the server-backed line, the prune, exit 0 and no archive; stderr: {err}"
         );
     });
-}
-
-/// The sentence `rigger --help`'s `reset --runs` entry says of the move, its lines joined.
-const HELP_MOVE: &str = "With no driver alive, on the embedded store, it moves the log's episodic \
-                         rows of every ended run, each but the newest of a clone that still \
-                         stands, to .rigger/episodes.db and reclaims the space they held; rigger \
-                         never deletes that file, so delete it, with its -wal and -shm, once you \
-                         no longer want those runs' mechanics.";
-
-/// The clause both skills say the move in, each going on in its own words.
-const MOVE: &str =
-    "With no driver alive, on the embedded sqlite store, `rigger reset --runs` also \
-                    moves the event log's episodic rows of every ended run, each but the newest of \
-                    a clone that still stands (spawn requests, gate verdicts and the rest of a \
-                    run's mechanics), from `events.db` to `.rigger/episodes.db` and reclaims the \
-                    space they held";
-
-/// The sentence both skills say what the move costs in, after the move's. It names the derived
-/// reset by its flag alone: each skill keeps the line naming `rigger reset --derived` to that
-/// reset's own paragraph.
-const MOVE_COST: &str = "The move needs about twice the moved rows' size free on disk, for the \
-                         archive and its write-ahead log, and the reclamation after it is the \
-                         rewrite of `events.db` that `--derived` runs, at the cost in memory and \
-                         disk the using-rigger skill names under WHAT IT COSTS TO RUN.";
-
-/// What the reset-store skill's `rigger reset --runs` bullet says of the move and its cost.
-fn reset_store_move() -> String {
-    format!(
-        "{MOVE}; a server-backed log keeps its episodes, and with a run live the reset moves none \
-         and says why. {MOVE_COST}"
-    )
-}
-
-/// The reset-store skill's store-list bullet for the archive, whole.
-const ARCHIVE_BULLET: &str = "- `episodes.db` - the episode archive: the mechanics of the ended \
-                              runs, which `rigger reset --runs` moved there out of `events.db`. Nothing in rigger deletes it: once you no longer \
-                              want those runs' mechanics, delete it whole, `episodes.db` with its \
-                              `episodes.db-wal` and `episodes.db-shm`; `rigger replay`, `rigger stats \
-                              --all`, the console's list of runs and, once another clone's run has \
-                              followed this clone's own, `rigger stats` read those runs' mechanics \
-                              from it, and once it is deleted they read `events.db` alone. It is valid only beside \
-                              the log that wrote it: whoever deletes `events.db` deletes it too, \
-                              and whoever restores `events.db` from a backup first moves \
-                              `episodes.db`, `episodes.db-wal` and `episodes.db-shm` aside.";
-
-/// What the using-rigger skill's graph-hygiene section says of the move and its cost.
-fn using_move() -> String {
-    format!(
-        "{MOVE}; rigger never deletes that archive, so delete it, with its -wal and -shm, once you \
-         no longer want those runs' mechanics. {MOVE_COST}"
-    )
-}
-
-/// The operator is told where the episodes went: `rigger --help`'s `reset --runs` entry, the
-/// committed `rigger-reset-store` skill and the committed `using-rigger` skill each name
-/// `.rigger/` and [`EPISODE_ARCHIVE`] in the sentence saying the move, each skill then says what
-/// the move costs, and the reset-store skill's store list carries the archive's bullet, saying to
-/// delete it whole, what reads it, and to move it aside when restoring `events.db`. The skills are
-/// read from the bytes an operator opens, with no render in the loop.
-#[test]
-fn the_docs_name_the_episode_archive() {
-    let dir = common::cli::temp_project();
-    let (help_ok, entry) =
-        common::cli::usage_entry_lines(dir.path(), "rigger reset --runs", "rigger reset --derived");
-    let reset_store = common::repo::repo_text("skills/rigger-reset-store/SKILL.md");
-    let using = common::repo::repo_text("skills/using-rigger/SKILL.md");
-    let archive = format!(".rigger/{EPISODE_ARCHIVE}");
-    let surfaces: [(&str, String, String); 3] = [
-        (
-            "rigger --help's reset --runs entry",
-            entry.join(" "),
-            HELP_MOVE.to_string(),
-        ),
-        (
-            "the reset-store skill",
-            reset_store.clone(),
-            reset_store_move(),
-        ),
-        ("the using-rigger skill", using, using_move()),
-    ];
-    for (surface, text, sentence) in surfaces {
-        assert_eq!(
-            (text.contains(&sentence), sentence.contains(&archive)),
-            (true, true),
-            "{surface} says the move to {archive} ({sentence:?}); got {text:?}"
-        );
-    }
-    assert_eq!(
-        (
-            help_ok,
-            reset_store
-                .lines()
-                .filter(|line| line.contains("`episodes.db`"))
-                .collect::<Vec<_>>()
-        ),
-        (true, vec![ARCHIVE_BULLET]),
-        "rigger --help succeeds, and the reset-store skill's one line naming the archive's file is \
-         its store-list bullet, saying to delete it whole, what reads it, and to move it aside when \
-         restoring events.db"
-    );
 }

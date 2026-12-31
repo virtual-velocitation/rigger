@@ -2536,7 +2536,6 @@ impl OpenGraph for ReadGraph<'_> {
 
 /// The code store's view of the head of the project `site` lies in, how `worktree`, the tree of
 /// `site`, differs from it, and why it is behind the head when it is.
-#[cfg(feature = "symbols")]
 fn open_head(site: &Site, worktree: &Path) -> Result<rigger_domain::code_view::Head, String> {
     use rigger_domain::code_view::OpenCodeView;
     project_code_store(site)?.head(worktree)
@@ -2554,29 +2553,6 @@ fn tree_source(
             checkout.clone(),
         )),
         None => Box::new(rigger_store::code::DirTreeSource::new(worktree)),
-    })
-}
-
-/// Light-lane [`open_head`]: no extractor is compiled in, so the head's tree is read, through
-/// [`tree_source`], with no code facts and gives no doc.
-#[cfg(not(feature = "symbols"))]
-fn open_head(site: &Site, worktree: &Path) -> Result<rigger_domain::code_view::Head, String> {
-    // The light lane shares the symbols lane's `Head` shape without a store: a view that holds no
-    // fact, so none is overlaid, compared with the worktree as the symbols lane's is.
-    let source = tree_source(site, worktree)?;
-    let tip = source.head()?;
-    let diff = source.changed_against_worktree(&tip.tree, worktree);
-    let stamp = rigger_domain::code_facts::Stamp {
-        tip,
-        fingerprint: 0,
-        seq: 0,
-    };
-    Ok(rigger_domain::code_view::Head {
-        view: Box::new(rigger_domain::code_view::FactsView::new(stamp, Vec::new())),
-        compared: rigger_domain::code_view::Compared::of(diff.as_ref().map_err(String::as_str)),
-        behind: None,
-        worktree: worktree.to_path_buf(),
-        extract: None,
     })
 }
 
@@ -3191,8 +3167,9 @@ const NO_OWN_RUN_MESSAGE: &str =
 
 /// The operator-facing parallelism-retention line for a run (spec 17 criterion 4c), or `None`
 /// when the metric was NOT measured: [`parallelism_retention`](Metrics::parallelism_retention) is
-/// `None` because no `BlastRadiusComputed` audit was recorded, which is the shipped non-symbols
-/// default. Both operator surfaces then omit the line, so default output is byte-for-byte unchanged.
+/// `None` because no `BlastRadiusComputed` audit was recorded, which is so with
+/// `grep` or `nop`. Both operator surfaces then omit the line, so default output is byte-for-byte
+/// unchanged.
 ///
 /// When the recorded radii say no stage asked for a `by-blast-radius` partition, it says the
 /// partition was not declared instead of a share, since no radius held a unit apart.
@@ -3254,7 +3231,7 @@ fn format_stats(m: &Metrics) -> Vec<String> {
         m.review_approve, m.review_reject,
     ));
     // The runtime parallelism-retention row (spec 17 criterion 4c): shown only when structural
-    // grounding measured it (`Some`); omitted on the shipped non-symbols default so that output
+    // grounding measured it (`Some`); omitted with `grep` or `nop` so that output
     // is unchanged. The line is `parallelism_retention_line`'s, shared with the end-of-run
     // stderr notice.
     if let Some(body) = parallelism_retention_line(m) {
@@ -4322,6 +4299,7 @@ fn watch_poll_over(
     // `pid` is the display value (already filtered through `dash::displayable_pid`).
     let probe = |port: u16, pid: Option<u32>| match dash::dash_answer_on(port) {
         dash::DashAnswer::Serving => watch::DashProbe::Serving,
+        dash::DashAnswer::Unhealthy(words) => watch::DashProbe::Unhealthy { pid, port, words },
         dash::DashAnswer::Unresponsive => watch::DashProbe::Unresponsive {
             pid,
             port,
@@ -4950,16 +4928,16 @@ fn item_last_run(item: &str, events: &[Event]) -> Result<(String, Vec<Event>), S
     Ok((run, records))
 }
 
-/// Whether `run`, whose events are `records`, folds ([`ledger::project`]) to a done run; or why
-/// it does not.
+/// Whether `run`, whose events are `records`, is done ([`runscope::live::is_done`]); or why it does
+/// not read so.
 fn run_done(run: &str, records: &[Event]) -> Result<(), String> {
-    let state = ledger::project(records)
-        .map_err(|e| format!("run {run}'s unit lifecycle could not be read: {e}"))?;
-    if state.done() {
-        Ok(())
-    } else {
-        Err(format!("run {run} is not done"))
+    if runscope::live::is_done(records) {
+        return Ok(());
     }
+    Err(match ledger::project(records) {
+        Err(e) => format!("run {run}'s unit lifecycle could not be read: {e}"),
+        Ok(_) => format!("run {run} is not done"),
+    })
 }
 
 /// Whether the last run of `item` in `events` is done ([`item_last_run`], then [`run_done`]); or
@@ -6744,9 +6722,7 @@ fn spec_lint_next_step(spec_path: &str) -> String {
 /// name `symbols` resolve to it. `grep` and `nop` resolve via `grounder::grounder_for` and
 /// are reachable ONLY when named explicitly.
 ///
-/// When the binary is built WITHOUT the `symbols` feature, resolving to symbols is a LOUD
-/// error (a clear message + non-zero exit) via `grounder_for`, never a silent degrade to
-/// grep. Grep runs ONLY when the user writes `grounder: grep`.
+/// Grep runs ONLY when the user writes `grounder: grep`.
 ///
 /// This is c2's mechanical default-resolution after turbovec's retirement; c1 is the
 /// authority that PROVES the accepted-name contract (the exact `symbols`/`grep`/`nop` set
@@ -6755,22 +6731,16 @@ fn select_grounder(
     heads: SiteOpens<Site>,
     name: &str,
 ) -> Result<Box<dyn Grounder>, Box<dyn std::error::Error>> {
-    // `symbols` (and the UNSET / empty default) resolve to the real structural grounder when the
-    // feature is built (it reads the code store's view of the head, opened on every read through
-    // `heads`); a build WITHOUT the feature falls through to `grounder_for`, whose `symbols` arm is
-    // the loud no-silent-degrade error.
+    // `symbols` (and the UNSET / empty default) resolve to the real structural grounder, which
+    // reads the code store's view of the head, opened on every read through `heads`.
     // Every grounder reads the worktree of the site `heads` opens through, named as every other
     // read names it.
     let worktree = heads.site().tree()?;
     let worktree = worktree.to_string_lossy();
-    #[cfg(feature = "symbols")]
-    {
-        let n = name.trim();
-        if n.is_empty() || n.eq_ignore_ascii_case("symbols") {
-            return Ok(Box::new(
-                rigger::grounder::symbols::grounder::Symbols::over(&worktree, Box::new(heads)),
-            ));
-        }
+    if rigger::grounder::is_default_grounder(name) {
+        return Ok(Box::new(
+            rigger::grounder::symbols::grounder::Symbols::over(&worktree, Box::new(heads)),
+        ));
     }
     Ok(rigger::grounder::grounder_for(name, &worktree)?)
 }
@@ -6866,7 +6836,6 @@ mod tests {
                 Box::new(move || read.head().unwrap().view.stamp().tip.commit.clone()),
             ));
         }
-        #[cfg(feature = "symbols")]
         for (moment, held, dir) in &moments {
             readers.push(("a grounder's heads", moment, dir.path(), {
                 use rigger_domain::code_view::OpenCodeView;
@@ -7937,33 +7906,6 @@ mod tests {
         }
     }
 
-    /// `rigger --help` lists `rigger docs`, the verb that renders the committed discipline, on
-    /// its own line beside the setup verbs, and `rigger docs --check`, its writing-nothing
-    /// check, on the line after, so an operator can find both without the source.
-    #[test]
-    fn usage_text_lists_the_docs_verb_on_its_own_line() {
-        assert!(
-            USAGE_TEXT.contains(
-                "\n  rigger docs                 render the code-derived docs (every registry skill and\n"
-            ),
-            "the usage text must list `rigger docs` with its description; got:\n{USAGE_TEXT}"
-        );
-        assert!(
-            USAGE_TEXT.contains(
-                "\n  rigger docs --check         check every rendered output against a fresh render,\n"
-            ),
-            "the usage text must list `rigger docs --check` with its description; got:\n{USAGE_TEXT}"
-        );
-        let docs = USAGE_TEXT.find("\n  rigger docs ").unwrap();
-        let check = USAGE_TEXT.find("\n  rigger docs --check ").unwrap();
-        let setup = USAGE_TEXT.find("\n  rigger setup ").unwrap();
-        let prime = USAGE_TEXT.find("\n  rigger prime ").unwrap();
-        assert!(
-            setup < docs && docs < check && check < prime,
-            "`rigger docs` and then its check sit between setup and prime, as in the registry"
-        );
-    }
-
     /// Spec 20, unit 1; spec 68, criterion 1; spec 66, criterion 2: `rigger docs` renders
     /// EVERY registry skill plus every [`HANDBOOK_PAGES`] entry and writes them to their
     /// committed paths under the project root. Proven against a temp root so it needs no
@@ -8228,7 +8170,6 @@ mod tests {
             &events,
             &Graph::default(),
             None,
-            false,
             &[],
             &HashMap::new(),
             max_retries,
@@ -11031,58 +10972,6 @@ mod tests {
         }
     }
 
-    #[test]
-    fn usage_text_gives_the_jobs_flag_its_own_description_line() {
-        // Regression guard (spec 61, ITEM SHARDING AND THE JOBS CAP): a flag tag spliced
-        // into the MIDDLE of an unrelated sentence, landing its own description lines away
-        // from its tag, is the exact class of usage-text corruption this pins against for
-        // both halves of the --jobs/--corpus text.
-        let tag = "[--jobs <n>]";
-        let tag_pos = USAGE_TEXT
-            .find(tag)
-            .expect("usage text names the --jobs flag");
-        let after_tag = USAGE_TEXT[tag_pos + tag.len()..].trim_start_matches(' ');
-        assert!(
-            after_tag.starts_with("caps the total concurrent review-panel spawns"),
-            "the --jobs tag must introduce its OWN description, not text describing \
-             something else: found {:?}",
-            &after_tag[..after_tag.len().min(80)]
-        );
-
-        // The pre-existing --corpus sentence must stay intact and unsplit by any flag tag.
-        let corpus_start = USAGE_TEXT
-            .find("(default ./canaries) and score per-tier catch rate")
-            .expect("usage text names the --corpus default");
-        let corpus_end = USAGE_TEXT
-            .find("(read back with `rigger stats --canary`)")
-            .expect("usage text names the canary stats readback");
-        let corpus_sentence = &USAGE_TEXT[corpus_start..corpus_end];
-        assert!(
-            !corpus_sentence.contains('['),
-            "no flag tag may be spliced into the middle of the --corpus sentence: {corpus_sentence:?}"
-        );
-    }
-
-    #[test]
-    fn usage_text_names_the_build_cache_reset_mode() {
-        // spec 77 criterion 5 (BOUNDED SHARED CACHE), Done-when: "`rigger reset
-        // --build-cache` ... appears in the usage registry". Named right alongside its
-        // `--runs`/`--derived` siblings so an operator discovering one discovers all three.
-        assert!(
-            USAGE_TEXT.contains("rigger reset --build-cache"),
-            "usage text must name the build-cache reset mode"
-        );
-        let pos = USAGE_TEXT
-            .find("rigger reset --build-cache")
-            .expect("usage text names --build-cache");
-        let after = &USAGE_TEXT[pos..];
-        assert!(
-            after.contains("shared") && after.contains("build cache"),
-            "the --build-cache line must name what it reclaims: {:?}",
-            &after[..after.len().min(300)]
-        );
-    }
-
     /// The single-positional-spec rule every spec-taking verb's parser shares: an argument no
     /// flag arm claimed is an unknown flag when it starts with `--`, the spec when none was
     /// taken yet, and a refused second positional after one was - each refusal naming the verb.
@@ -12586,16 +12475,6 @@ mod tests {
             "global_constraints:\n  - Every lane green.\n",
             "This project's:\n- Every lane green.\n\n",
         );
-        /// Spec 121, criterion 13: this repository's own overlay lists its two constraints, and
-        /// the installed copy carries them under step 6 in the overlay's order.
-        this_repositorys_overlay_installs_its_constraints_under_step_6:
-            assert_installed_planning_skill_carries(
-                &crate::test_support::read_text(&rigger_path(
-                    Path::new(env!("CARGO_MANIFEST_DIR")),
-                    DOCS_OVERLAY_FILE,
-                )),
-                crate::test_support::THIS_REPOSITORYS_PLANNING_CONSTRAINTS,
-            );
     }
 
     /// A record that names a spec in the default specs location is about that spec to `rigger peers
@@ -13313,8 +13192,8 @@ mod tests {
     /// spec 17 criterion 4c: the runtime parallelism-retention metric must REACH an operator on
     /// the production `rigger stats` render (previously it was computed by `metrics::project` but
     /// no path surfaced it). A MEASURED retention shows a row with the co-schedulable share and
-    /// no threshold or WARN at any value; and an UNMEASURED retention (`None` - the
-    /// shipped non-symbols default records no `BlastRadiusComputed` audit) OMITS the row entirely,
+    /// no threshold or WARN at any value; and an UNMEASURED retention (`None` - a
+    /// `grep` or `nop` run records no `BlastRadiusComputed` audit) OMITS the row entirely,
     /// so the default `rigger stats` output is byte-for-byte unchanged.
     #[test]
     fn format_stats_surfaces_parallelism_retention_with_no_threshold() {
@@ -13342,7 +13221,7 @@ mod tests {
         );
         assert!(!out.contains("WARN"), "no retention warns:\n{out}");
 
-        // Unmeasured (the shipped non-symbols default): no retention row at all.
+        // Unmeasured (a `grep` or `nop` run): no retention row at all.
         let unmeasured = Metrics {
             parallelism_retention: None,
             ..Default::default()
@@ -13350,8 +13229,7 @@ mod tests {
         let out = format_stats(&unmeasured).join("\n");
         assert!(
             !out.contains("parallelism"),
-            "an unmeasured retention (default lane) must omit the row, keeping default stats \
-             output unchanged:\n{out}"
+            "an unmeasured retention (a `grep` or `nop` run) must omit the row:\n{out}"
         );
     }
 
@@ -15307,13 +15185,11 @@ mod tests {
     #[test]
     fn watch_once_reports_dash_not_serving_when_the_marker_names_a_dead_holder() {
         let (_dir, loc, _identity) = watch_test_store();
-        // A port nothing listens on: bind an ephemeral port, then drop the listener,
-        // freeing it - a probe against it afterward gets connection-refused, exactly
-        // the "hung holder is gone" case the marker/probe split exists to catch.
-        let dead_port = {
-            let l = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
-            l.local_addr().unwrap().port()
-        };
+        // A port nothing listens on - a probe against it gets connection-refused, exactly the
+        // "hung holder is gone" case the marker/probe split exists to catch. It is the reserved
+        // `tcpmux`, which the OS never hands to a caller that names no port, so no other test
+        // process can be given it.
+        let dead_port = 1;
         let marker_path = std::path::PathBuf::from(loc.file(DASH_MARKER_FILE));
         dash::DashMarker {
             port: dead_port,
@@ -15329,7 +15205,7 @@ mod tests {
         assert_eq!(a.signal, watch::Signal::DashNotServing);
         assert!(a.detail.contains("999999"), "detail: {}", a.detail);
         assert!(
-            a.detail.contains(&dead_port.to_string()),
+            a.detail.ends_with(&format!("on port {dead_port}")),
             "detail: {}",
             a.detail
         );

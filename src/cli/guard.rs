@@ -1,19 +1,21 @@
 use super::*;
 use rigger::conductor::TreeDuty;
+use rigger::gate::is_variable_name;
 use rigger::prompt_surface::{
-    GUARD_WRITE_DENY, GUARD_WRITE_NO_ROOT, GUARD_WRITE_PAYLOAD_UNREADABLE, GUARD_WRITE_ROOT_EMPTY,
-    GUARD_WRITE_ROOT_MISSING, GUARD_WRITE_ROOT_RELATIVE, GUARD_WRITE_STDERR_PREFIX,
-    GUARD_WRITE_UNKNOWN_ARG, STOP_HOOK_HELD, STOP_HOOK_UNCOMMITTED, TELL_HOOK_MESSAGES,
-    TELL_HOOK_OPERATOR, TELL_HOOK_OPERATOR_AND_MESSAGES, TELL_HOOK_ORCHESTRATORS, TELL_HOOK_OWNER,
-    TELL_HOOK_OWNER_AND_ORCHESTRATORS, TELL_HOOK_REFUSAL, TELL_HOOK_REFUSED,
+    GREP_GUARD_CAT_WAITS, GUARD_WRITE_DENY, GUARD_WRITE_NO_ROOT, GUARD_WRITE_PAYLOAD_UNREADABLE,
+    GUARD_WRITE_ROOT_EMPTY, GUARD_WRITE_ROOT_MISSING, GUARD_WRITE_ROOT_RELATIVE,
+    GUARD_WRITE_STDERR_PREFIX, GUARD_WRITE_UNKNOWN_ARG, STOP_HOOK_HELD, STOP_HOOK_UNCOMMITTED,
+    TELL_HOOK_MESSAGES, TELL_HOOK_OPERATOR, TELL_HOOK_OPERATOR_AND_MESSAGES,
+    TELL_HOOK_ORCHESTRATORS, TELL_HOOK_OWNER, TELL_HOOK_OWNER_AND_ORCHESTRATORS, TELL_HOOK_REFUSAL,
+    TELL_HOOK_REFUSED,
 };
 use rigger_domain::prompt_surface::{debug_escaped, fill};
 use rigger_domain::telling::{self, Due, Hearer};
 
 /// A `rigger grep-guard` decision: pass the tool call through untouched, or block it with the
-/// reason shown to the agent (spec 92, criterion 4: the graph-first lookup hook's stated
-/// message). There is deliberately no "allow with a rewritten input" decision: Claude Code
-/// runs every matching PreToolUse hook in parallel on the ORIGINAL tool input and keeps
+/// reason shown to the agent (the graph-first lookup's stated message, spec 92 criterion 4, or
+/// that a `cat` has nothing to read, spec 228). There is deliberately no "allow with a rewritten
+/// input" decision: Claude Code runs every matching PreToolUse hook in parallel on the ORIGINAL tool input and keeps
 /// whichever hook's `updatedInput` arrives last, so a rewrite of ours can be silently
 /// overwritten by a sibling rewriting hook (the `rtk` rewriter turns `grep x` into
 /// `rtk grep x` from the same original text) - lesson-u101c2r3-grep-guard-literal-not-stripped.
@@ -45,22 +47,29 @@ impl GuardDecision {
 /// no matter which hook's rewrite of the command wins - the hatch needs no rewrite at all.
 const LITERAL_MARKER: &str = "--literal";
 
-/// The pure decision core of `rigger grep-guard` (spec 92, criterion 4, HOOK SCOPE
-/// amendment d-spec92-hook-no-target-axis): given the PreToolUse tool name and its raw
-/// `tool_input`, decide whether this call should bounce toward the graph's combined lookup
-/// (`rigger_graph` `lookup`) or pass through untouched. The hook has NO target axis - a shell command's
-/// real search target is undecidable from its text alone (`..`, `*`, `~`, `$(pwd)`, a
+/// The pure decision core of `rigger grep-guard`: given the PreToolUse tool name and its raw
+/// `tool_input`, decide whether this call passes through untouched or is denied, for one of two
+/// reasons.
+///
+/// A search for a name bounces toward the graph's combined lookup (`rigger_graph` `lookup`; spec
+/// 92, criterion 4, HOOK SCOPE amendment d-spec92-hook-no-target-axis). It has NO target axis - a
+/// shell command's real search target is undecidable from its text alone (`..`, `*`, `~`, `$(pwd)`, a
 /// redirection, a symlink all defeat a path-based guess) - so every `Grep` tool call and
 /// every `Bash` command that searches for a name ([`invokes_name_search`]: a `grep`, `git grep`
-/// or `rg`, or a `sed` or `awk` pattern search) is denied inside a rigger project, with no path/target ever
-/// inspected. Pure (no I/O), so the decision is unit-testable against
-/// synthesized hook payloads without spawning a real hook process. A [`LITERAL_MARKER`] in a
-/// shell comment of a `Bash` `grep` command is the sole, deliberate escape hatch (Design's
+/// or `rg`, or a `sed` or `awk` pattern search) is denied inside a rigger project, with no
+/// path/target ever inspected. A [`LITERAL_MARKER`] in a shell comment of a `Bash` `grep` command is its sole, deliberate escape hatch (Design's
 /// CONSTRAINTS WALK: "a literal-text lookup - `--literal` passes the hook"); a bare
 /// `--literal` argv word is denied like any other grep, because it would reach grep itself
 /// (`unrecognized option '--literal'`) whenever a sibling hook's rewrite wins. The built-in
 /// `Grep` tool has no comment slot, so a genuinely literal search through it runs as a `Bash`
 /// grep instead - the stated message names exactly that path.
+///
+/// A `Bash` command holding a `cat` that names no file and is given no input is refused, since
+/// the `cat` would wait on the session's own ([`Commands`] says which `cat` that is; spec 228),
+/// whatever its comments say.
+///
+/// Pure (no I/O), so the decision is unit-testable against synthesized hook payloads without
+/// spawning a real hook process.
 fn grep_guard_decision(tool_name: &str, tool_input: &serde_json::Value) -> GuardDecision {
     match tool_name {
         "Grep" => GuardDecision::Deny(GREP_GUARD_MESSAGE.to_string()),
@@ -74,6 +83,8 @@ fn grep_guard_decision(tool_name: &str, tool_input: &serde_json::Value) -> Guard
                 && !words.comments.iter().any(|w| w == LITERAL_MARKER)
             {
                 GuardDecision::Deny(GREP_GUARD_MESSAGE.to_string())
+            } else if a_cat_waits(command) {
+                GuardDecision::Deny(GREP_GUARD_CAT_WAITS.to_string())
             } else {
                 GuardDecision::Allow
             }
@@ -85,18 +96,22 @@ fn grep_guard_decision(tool_name: &str, tool_input: &serde_json::Value) -> Guard
 /// A Bash command line split the way a real shell splits it: `argv` holds every word a
 /// command could receive, `comments` every whitespace-separated word inside a `#` comment
 /// (text the shell discards before anything runs).
+#[derive(Default)]
 struct ShellWords {
     argv: Vec<String>,
     comments: Vec<String>,
 }
 
+/// The characters that, beside whitespace, end a shell word outside any quote.
+const SHELL_OPERATORS: &str = "|;&()<>";
+
 /// Splits a Bash command line into real shell WORDS, each resolved to what a real shell would
-/// pass as argv, in ONE coherent walk that tracks quote state and finds word boundaries in the
-/// same scan (reject-fix round 5: sdet-u92c4r4-backslash-newline-continuation-still-bypasses-
+/// pass as argv, in ONE coherent walk ([`ShellWalk`]) that tracks quote state and finds word
+/// boundaries in the same scan (reject-fix round 5: sdet-u92c4r4-backslash-newline-continuation-still-bypasses-
 /// the-guard - splitting on delimiters first let a line continuation split one command name
 /// into two dead fragments). Outside any quote, whitespace and the metacharacters that can
 /// fuse two commands (or a command and a redirected path) with no whitespace between them -
-/// `|`, `;`, `&`, `(`, `)`, `<`, `>`, a backtick and `$` - end the current word (reject-fixes
+/// [`SHELL_OPERATORS`], a backtick and `$` - end the current word (reject-fixes
 /// adj-u92c4r2-verdict-reject-shell-metachar-bypass and sdet-u92c4r5-redirect-metachar-fuses-
 /// guarded-path-first-segment; spec 92's HOOK SCOPE amendment names `; | & ( ) < >`
 /// verbatim). Single quotes bracket a LITERAL run; double quotes bracket a run where only
@@ -105,70 +120,469 @@ struct ShellWords {
 /// vanishes with no separator exactly as a real shell removes it. Quoting can open and close
 /// more than once within one word - `g''rep`, `"grep"`, `'grep'` and `gr\ep` all resolve to
 /// `grep`. An unquoted `#` opens a comment only where it begins a word right after whitespace,
-/// one of `|;&()<>`, or the start of the line - never after `$` (`$#` is a parameter) or
+/// one of [`SHELL_OPERATORS`], or the start of the line - never after `$` (`$#` is a parameter) or
 /// inside a word (`a#b`) - so a `#` can never hide a real invocation; the comment runs to the
 /// next newline and its words land in `comments`, never `argv`. Quote state is coarse by the
-/// same design this guard already accepts: a quoted metacharacter still ends the word, the
-/// rare false positive the comment marker exists to pass through.
+/// same design this guard already accepts: a quote inside a double-quoted substitution or a
+/// here-document's body opens or closes like any other, the rare false positive the comment marker exists to pass through.
 fn shell_words(command: &str) -> ShellWords {
-    let mut words = ShellWords {
-        argv: Vec::new(),
-        comments: Vec::new(),
-    };
-    let mut current = String::new();
-    let mut quote: Option<char> = None;
-    let mut prev: Option<char> = None;
-    let mut chars = command.chars().peekable();
-    while let Some(c) = chars.next() {
-        match quote {
-            Some('\'') => {
-                if c == '\'' {
-                    quote = None;
-                } else {
-                    current.push(c);
-                }
-            }
-            Some(_) => {
-                if c == '"' {
-                    quote = None;
-                } else if c == '\\' && matches!(chars.peek(), Some('\\' | '"' | '$' | '`')) {
-                    current.extend(chars.next());
-                } else if c == '\\' && chars.peek() == Some(&'\n') {
-                    chars.next();
-                } else {
-                    current.push(c);
-                }
-            }
-            None => match c {
-                '\'' | '"' => quote = Some(c),
-                '\\' if chars.peek() == Some(&'\n') => {
-                    chars.next();
-                }
-                '\\' => current.extend(chars.next()),
-                '#' if current.is_empty()
-                    && prev.is_none_or(|p| p.is_whitespace() || "|;&()<>".contains(p)) =>
-                {
-                    let comment: String = chars.by_ref().take_while(|&n| n != '\n').collect();
-                    words
-                        .comments
-                        .extend(comment.split_whitespace().map(str::to_string));
-                    prev = Some('\n');
-                    continue;
-                }
-                _ if c.is_whitespace() || "|;&()`$<>".contains(c) => {
-                    if !current.is_empty() {
-                        words.argv.push(std::mem::take(&mut current));
-                    }
-                }
-                _ => current.push(c),
-            },
+    ShellWalk::over(command, false).words
+}
+
+/// Whether one command of a Bash command line is a `cat` that would wait on the session's own
+/// input ([`Commands`]). It is said of no line that leaves a quote, a substitution, a parenthesis
+/// or a construct open, since such a line does not parse.
+fn a_cat_waits(command: &str) -> bool {
+    let mut walk = ShellWalk::over(command, true);
+    walk.end_command_word();
+    walk.open.is_empty() && walk.commands.finish()
+}
+
+/// The one walk of a Bash command line's quotes, line continuations and comments, in either of two
+/// readings. The flat one splits it into the [`ShellWords`] a name search is looked for in. The
+/// `nested` one also follows what stands inside what - substitutions, parentheses, here-document
+/// bodies - and hands [`Commands`] each word, redirection and separator outside all of them.
+struct ShellWalk<'a> {
+    nested: bool,
+    chars: std::str::Chars<'a>,
+    /// The character before the one being read.
+    prev: Option<char>,
+    /// The text of the word being read.
+    current: String,
+    /// What stands open, outermost first, each by the character that closes it: the quote being
+    /// read, and in the nested reading whatever holds it. A `$'` stands as `$`, and the inner
+    /// parenthesis of a `((`, where `<<` shifts, as `(`.
+    open: Vec<char>,
+    words: ShellWords,
+    /// In the nested reading, the word outside everything `open`: `None` before it begins, then
+    /// whether `current` holds its whole text, which it does not once an expansion or a glob is in it.
+    word: Option<bool>,
+    /// In the nested reading, the here-documents whose bodies follow the line being read, each its
+    /// delimiter and whether its lines lose their leading tabs.
+    bodies: Vec<(String, bool)>,
+    commands: Commands,
+}
+
+impl<'a> ShellWalk<'a> {
+    /// The walk of the whole of `command`, `nested` or flat.
+    fn over(command: &'a str, nested: bool) -> Self {
+        let mut walk = ShellWalk {
+            nested,
+            chars: command.chars(),
+            prev: None,
+            current: String::new(),
+            open: Vec::new(),
+            words: ShellWords::default(),
+            word: None,
+            bodies: Vec::new(),
+            commands: Commands::default(),
+        };
+        while let Some(c) = walk.chars.next() {
+            walk.step(c);
         }
-        prev = Some(c);
+        if !nested {
+            walk.end_argv_word();
+        }
+        walk
     }
-    if !current.is_empty() {
-        words.argv.push(current);
+
+    /// Reads the character `c`, just taken from `chars`.
+    fn step(&mut self, c: char) {
+        let prev = self.prev.replace(c);
+        let next = self.chars.clone().next();
+        let inside = self.open.last().copied();
+        if c == '\\' && next == Some('\n') && inside != Some('\'') {
+            self.chars.next();
+            return;
+        }
+        if c == '#'
+            && matches!(inside, None | Some(')' | '`'))
+            && prev.is_none_or(|p| p.is_whitespace() || SHELL_OPERATORS.contains(p))
+        {
+            return self.comment();
+        }
+        let ends_word = c.is_whitespace() || SHELL_OPERATORS.contains(c);
+        if inside.is_none() && !ends_word {
+            self.word.get_or_insert(true);
+        }
+        match (inside, c) {
+            (Some('\'' | '$'), '\'') | (Some('"'), '"') => {
+                self.open.pop();
+            }
+            (Some('\''), _) => self.current.push(c),
+            (Some('"'), '\\') if !matches!(next, Some('\\' | '"' | '$' | '`')) => {
+                self.current.push(c);
+            }
+            (_, '\\') => self.current.extend(self.chars.next()),
+            (_, '$' | '`') if self.nested && inside != Some('$') => {
+                self.expansion(c, next, inside);
+            }
+            (Some('"' | '$'), _) => self.current.push(c),
+            // Inside a double-quoted `${ }` a single quote is a character like any other.
+            (Some('}'), '\'') if self.open.contains(&'"') => {}
+            (_, '"' | '\'') => self.open.push(c),
+            _ if !self.nested && (ends_word || matches!(c, '$' | '`')) => self.end_argv_word(),
+            (Some('}'), '}') => {
+                self.open.pop();
+            }
+            (Some('}'), _) => {}
+            _ if ends_word => self.operator(c, prev, next, inside),
+            _ => {
+                if inside.is_none() && "*?[".contains(c) {
+                    self.word = Some(false);
+                }
+                self.current.push(c);
+            }
+        }
     }
-    words
+
+    /// Passes over the comment a `#` just opened, up to its newline.
+    fn comment(&mut self) {
+        let rest = self.chars.as_str();
+        let comment = rest.split('\n').next().unwrap_or(rest);
+        self.chars = rest[comment.len()..].chars();
+        let words = comment.split_whitespace().map(str::to_string);
+        self.words.comments.extend(words);
+    }
+
+    /// Ends the `argv` word being read, if one is.
+    fn end_argv_word(&mut self) {
+        if !self.current.is_empty() {
+            self.words.argv.push(std::mem::take(&mut self.current));
+        }
+    }
+
+    /// Hands [`Commands`] the word being read outside everything `open`, if one is.
+    fn end_command_word(&mut self) {
+        let text = std::mem::take(&mut self.current);
+        if let Some(known) = self.word.take() {
+            self.commands.word(known.then_some(&text));
+        }
+    }
+
+    /// Reads a `$` or a backtick, whose expansion leaves the text of the word it stands in unknown.
+    fn expansion(&mut self, c: char, next: Option<char>, inside: Option<char>) {
+        self.word = self.word.map(|_| false);
+        let closer = match (c, next) {
+            ('`', _) if inside == Some('`') => {
+                self.open.pop();
+                return;
+            }
+            ('`', _) => {
+                self.open.push('`');
+                return;
+            }
+            (_, Some('(')) => ')',
+            (_, Some('{')) => '}',
+            (_, Some('\'')) if inside != Some('"') => '$',
+            _ => return,
+        };
+        self.prev = self.chars.next();
+        self.open.push(closer);
+    }
+
+    /// Reads whitespace or one of [`SHELL_OPERATORS`] outside any quote.
+    fn operator(&mut self, c: char, prev: Option<char>, next: Option<char>, inside: Option<char>) {
+        let outermost = inside.is_none();
+        // The digits right before a redirection are the descriptor it redirects, not a word.
+        let descriptor = matches!(c, '<' | '>')
+            && self.word == Some(true)
+            && prev.is_some_and(|p| p.is_ascii_digit())
+            && self.current.chars().all(|d| d.is_ascii_digit());
+        let input = if descriptor {
+            self.current.chars().all(|d| d == '0')
+        } else {
+            c == '<'
+        };
+        // A parenthesis right after `name=`, `<` or `>` stands in the word: an array, or a process
+        // substitution.
+        let in_word = c == '(' && (self.word == Some(false) || self.current.ends_with('='));
+        if in_word {
+            self.word = self.word.map(|_| false);
+        } else if outermost {
+            if descriptor {
+                self.word = None;
+            }
+            self.end_command_word();
+        }
+        match c {
+            '(' => {
+                if outermost && !in_word {
+                    self.commands.parenthesis();
+                }
+                self.open.push(if prev == Some('(') { '(' } else { ')' });
+            }
+            ')' if outermost => self.commands.end_pattern(),
+            ')' if inside != Some('`') => {
+                self.open.pop();
+            }
+            '<' if self.chars.as_str().starts_with("<<") => {
+                self.prev = self.chars.nth(1);
+                if outermost {
+                    self.commands.redirect(input);
+                }
+            }
+            '<' if next == Some('<') && !self.open.contains(&'(') => {
+                self.prev = self.chars.next();
+                self.bodies
+                    .push(here_document_delimiter(self.chars.as_str()));
+                if outermost {
+                    self.commands.redirect(input);
+                }
+            }
+            '\n' if inside != Some('(') => {
+                if outermost {
+                    self.commands.end_line();
+                }
+                for (delimiter, tabs) in std::mem::take(&mut self.bodies) {
+                    let rest = after_here_document(self.chars.as_str(), &delimiter, tabs);
+                    self.chars = rest.chars();
+                }
+            }
+            _ if !outermost => {}
+            '<' | '>' if next == Some('(') => self.word = Some(false),
+            '<' | '>' => {
+                if matches!(next, Some('&' | '>' | '|')) {
+                    self.prev = self.chars.next();
+                }
+                self.commands.redirect(input);
+            }
+            '&' | '|' if next == Some(c) => {
+                self.prev = self.chars.next();
+                self.commands.end(End::AndOr);
+            }
+            '|' => {
+                if next == Some('&') {
+                    self.prev = self.chars.next();
+                }
+                self.commands.end(End::Pipe);
+            }
+            // `&>` redirects the output.
+            '&' if next != Some('>') => self.commands.end(End::Background),
+            ';' => self.commands.end(End::List),
+            _ => {}
+        }
+    }
+}
+
+/// The delimiter of the here-document whose `<<` stands right before `text`, its quotes removed,
+/// and whether a `-` after the operator strips the leading tabs of its lines.
+///
+/// shortcut: a quoted delimiter holding a blank is read up to the blank, so its body runs to the
+/// end of the text and no `cat` after it is seen; read the quotes should agents write such a one.
+fn here_document_delimiter(text: &str) -> (String, bool) {
+    let (text, tabs) = match text.strip_prefix('-') {
+        Some(text) => (text, true),
+        None => (text, false),
+    };
+    let word = text
+        .trim_start_matches([' ', '\t'])
+        .split(|c: char| c.is_whitespace() || SHELL_OPERATORS.contains(c))
+        .next()
+        .unwrap_or_default();
+    (word.replace(['\'', '"', '\\'], ""), tabs)
+}
+
+/// What follows the here-document body `text` begins with: what stands after its `delimiter` on
+/// the line that holds it alone, or with the `)` of a substitution around it. A body with no such
+/// line runs to the end of `text`, as a shell reads it.
+fn after_here_document<'a>(text: &'a str, delimiter: &str, tabs: bool) -> &'a str {
+    let mut end = 0;
+    for line in text.split_inclusive('\n') {
+        end += line.len();
+        let line = if tabs {
+            line.trim_start_matches('\t')
+        } else {
+            line
+        };
+        if let Some(after) = line.strip_prefix(delimiter) {
+            if after.is_empty() || after.starts_with(['\n', ')']) {
+                return &text[end - after.len()..];
+            }
+        }
+    }
+    ""
+}
+
+/// The commands of one Bash line, read for a `cat` that would wait on the session's own input: one
+/// that names no file, has no pipe into it and no redirection of its input, a here-document or a
+/// here-string included. Only what is sure to wait counts, so a `cat` passes where an operand is
+/// not shown as text, where a construct around it (a group, a subshell, a loop, a condition, a
+/// function) may feed it, where it runs in the background, and after what may give the line
+/// another input or another `cat`. Each command is judged as if the line reaches it, a `cat` after
+/// an `exit` or a `||` included, and what a sourced file or an `eval` does to the input is not seen.
+#[derive(Default)]
+struct Commands {
+    command: ShellCommand,
+    /// The word that closes each construct standing open, outermost first.
+    constructs: Vec<&'static str>,
+    /// Whether a later `cat` may read another input than the session's, or be another command.
+    unsure: bool,
+    /// Whether the and-or list being read holds a `cat` that waits, unless a `&` ends the list.
+    held: bool,
+    waits: bool,
+}
+
+/// One command of a line, as far as it has been read.
+#[derive(Default)]
+struct ShellCommand {
+    reading: Reading,
+    /// Whether anything of it has been read.
+    begun: bool,
+    /// Whether a pipe feeds it.
+    piped: bool,
+    /// Whether a redirection replaces its input.
+    input: bool,
+    /// Whether the next word is what a redirection names.
+    target: bool,
+}
+
+/// What the words of a command read so far make of it.
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+enum Reading {
+    /// Its name is still to come.
+    #[default]
+    Name,
+    /// A `cat` that names no file so far.
+    Cat,
+    /// That `cat` after its `--`, where a word with a leading dash is a file.
+    CatOperands,
+    /// An `exec` and nothing after it, whose redirections are the shell's own from then on.
+    Exec,
+    /// Any other command, or a `cat` that names a file or reads nothing.
+    Other,
+}
+
+/// What ends a command.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum End {
+    /// A `;`, a newline or the end of the text.
+    List,
+    /// A `&&` or a `||`.
+    AndOr,
+    Pipe,
+    /// A `&`.
+    Background,
+}
+
+impl Commands {
+    /// Reads one word, `None` when the command line does not show its text.
+    fn word(&mut self, word: Option<&str>) {
+        self.command.begun = true;
+        if std::mem::take(&mut self.command.target) {
+            return;
+        }
+        self.command.reading = match (self.command.reading, word) {
+            (Reading::Name, Some(word)) => self.name(word),
+            (Reading::Cat, Some("--")) => Reading::CatOperands,
+            (Reading::Cat, Some("--help" | "--version")) => Reading::Other,
+            (Reading::Cat, Some(option)) if option.starts_with('-') => Reading::Cat,
+            (Reading::CatOperands, Some("-")) => Reading::CatOperands,
+            _ => Reading::Other,
+        };
+    }
+
+    /// Reads `word` where a command's name may stand: a word that opens, continues or closes a
+    /// construct, an assignment before the name, or the name.
+    fn name(&mut self, word: &str) -> Reading {
+        let (closer, then) = match word {
+            "{" => ("}", Reading::Name),
+            "if" => ("fi", Reading::Name),
+            "while" | "until" => ("done", Reading::Name),
+            "for" | "select" => ("done", Reading::Other),
+            "case" => ("esac", Reading::Other),
+            "do" | "then" | "else" | "elif" | "!" | "time" => return Reading::Name,
+            "cat" | "/bin/cat" | "/usr/bin/cat" => return Reading::Cat,
+            "exec" => return Reading::Exec,
+            "function" | "coproc" => {
+                self.unsure = true;
+                return Reading::Other;
+            }
+            _ if self.constructs.last() == Some(&word) => {
+                self.constructs.pop();
+                return Reading::Name;
+            }
+            _ => {
+                let assigns = word
+                    .split_once('=')
+                    .is_some_and(|(name, _)| is_variable_name(name));
+                return if assigns {
+                    Reading::Name
+                } else {
+                    Reading::Other
+                };
+            }
+        };
+        self.constructs.push(closer);
+        then
+    }
+
+    /// Reads a redirection, whose target is the next word, of the command's `input` or not.
+    fn redirect(&mut self, input: bool) {
+        self.command.begun = true;
+        self.command.input |= input;
+        self.command.target = true;
+    }
+
+    /// Reads a parenthesis and what it holds: a subshell, or after a name a function's own, which
+    /// the function's body follows.
+    fn parenthesis(&mut self) {
+        self.unsure |= self.command.reading == Reading::Cat;
+        self.command.begun = true;
+        self.command.reading = Reading::Name;
+    }
+
+    /// Reads a `)` that nothing opened: the end of a `case` pattern, or a line that does not parse.
+    fn end_pattern(&mut self) {
+        if self.constructs.last() == Some(&"esac") {
+            self.command.reading = Reading::Name;
+        } else {
+            self.does_not_parse();
+        }
+    }
+
+    /// The line does not parse, which stands as a construct that no word closes.
+    fn does_not_parse(&mut self) {
+        self.constructs.push(")");
+    }
+
+    /// Ends the command being read.
+    fn end(&mut self, by: End) {
+        let next = ShellCommand {
+            piped: by == End::Pipe,
+            ..ShellCommand::default()
+        };
+        let ended = std::mem::replace(&mut self.command, next);
+        let fed = ended.piped || ended.input;
+        self.unsure |= ended.reading == Reading::Exec && ended.input;
+        if !self.constructs.is_empty() {
+            return;
+        }
+        if ended.target || !ended.begun {
+            self.does_not_parse();
+        }
+        let cat = matches!(ended.reading, Reading::Cat | Reading::CatOperands);
+        self.held |= cat && !fed && !self.unsure;
+        match by {
+            End::List => self.waits |= std::mem::take(&mut self.held),
+            End::Background => self.held = false,
+            End::AndOr | End::Pipe => {}
+        }
+    }
+
+    /// Reads a newline or the end of the text, which ends a command that has begun; after a `|`, a
+    /// `&&` or a `||` the command is still to come.
+    fn end_line(&mut self) {
+        if self.command.begun {
+            self.end(End::List);
+        }
+    }
+
+    /// Ends the text: whether it parses and one of its commands is a `cat` that waits.
+    fn finish(&mut self) -> bool {
+        self.end_line();
+        self.waits && self.constructs.is_empty()
+    }
 }
 
 /// The PATH BASENAME of one [`shell_words`] word - the substring after its last `/`, or the
@@ -1427,28 +1841,243 @@ mod tests {
         }
     }
 
-    /// The denial answers the question the search was asking before it names the escape: the
-    /// combined lookup first, then who calls a name is `rigger_graph` around it and where a name
-    /// is defined is `rigger_graph` show it, all ahead of the `# --literal` comment.
+    /// A `cat` that names no file and is given no input is refused with its own text wherever it
+    /// stands as a command of its own in the line, and `# --literal`, which answers the name search
+    /// alone, does not let it through. It passes where it names a file, is fed, has an operand the
+    /// command line does not show as text, stands inside a construct that may feed it, or is text
+    /// itself, and so does a command the guard cannot parse.
     #[test]
-    fn grep_guard_message_names_the_graph_call_before_the_literal_escape() {
-        let escape = GREP_GUARD_MESSAGE
-            .find("# --literal")
-            .expect("the message names the escape");
-        let mut previous = 0;
-        for call in [
-            "rigger_graph `lookup` <term>...",
-            "rigger_graph `around` <name>",
-            "rigger_graph `show` <name>",
-        ] {
-            let at = GREP_GUARD_MESSAGE
-                .find(call)
-                .unwrap_or_else(|| panic!("the message names {call:?}: {GREP_GUARD_MESSAGE}"));
-            assert!(
-                previous <= at && at < escape,
-                "{call:?} comes in order, before the escape: {GREP_GUARD_MESSAGE}"
+    fn grep_guard_decision_refuses_a_cat_with_nothing_to_read() {
+        let refused = [
+            // The shape seen to hang sessions, whole and as its first line alone.
+            "cat > /dev/null; python3 - <<'E'\nprint(1)\nE",
+            "cat > /dev/null; python3 - <<'E'",
+            // Options, `-` and redirections of the output name no file.
+            "cat",
+            "cat -",
+            "cat -n",
+            "cat --",
+            "cat -- -",
+            "cat - -",
+            "cat >/dev/null",
+            "cat 2>/dev/null",
+            "cat 2>&1 >>out",
+            "cat &>out",
+            "cat >| out",
+            "cat > $F",
+            "cat > \"$F\"",
+            "> out cat",
+            // An input of another descriptor feeds nothing.
+            "cat 3<f",
+            "cat 10<f",
+            "cat 01<f",
+            // Any spelling of the command.
+            "/bin/cat",
+            "/usr/bin/cat -n",
+            "\\cat",
+            "\"cat\"",
+            "c''at",
+            "ca\\\nt",
+            "LC_ALL=C cat",
+            "_x1=2 cat",
+            "! cat",
+            "time cat",
+            // Wherever the command stands in the line.
+            "cat | wc -l",
+            "cat |& wc -l",
+            "echo a; cat",
+            "echo a && cat",
+            "echo a || cat",
+            "echo a\ncat",
+            "echo a & cat",
+            "a | b; cat",
+            "a | b && cat",
+            "a | b\ncat",
+            "a | (b)\ncat",
+            "cat; echo a",
+            "cat && echo a",
+            "cat\necho a &",
+            "cat > out # why",
+            // After constructs, quotes, substitutions and here-documents, each read to its end.
+            "{ { x; } }; cat",
+            "if a; then b; elif c; then d; else e; fi; cat",
+            "for f in a b; do x; done\ncat",
+            "while a; do if b; then c; fi; done; cat",
+            "case $x in a|b) y;; (c) z;; esac; cat",
+            "f() { x; }; cat",
+            "(x); cat",
+            "((x = 1 << 3))\ncat",
+            "echo $((1 << 3))\ncat",
+            "a=(x y); cat",
+            "echo 'it'; cat",
+            "echo $'it\\'s'; cat",
+            "echo \"a \\\" b\"; cat",
+            "echo \"$(basename \"$f\" ')')\"; cat",
+            "echo \"${x:-it's}\"; cat",
+            "echo ${x:-'}'} ${#x} $#; cat",
+            "echo `x 'a'`; cat",
+            "x=$(y # it's )\n); cat",
+            "tee <<E\nit's\nE\ncat",
+            "tee <<E # it's\nx\nE\ncat",
+            "tee <<-'E'\n\tit's\n\tE\ncat",
+            "tee <<A <<\"B\"\nB\nit's\nA\nit's\nB\ncat",
+            "x \"$(tee <<'E'\nit's \"\nE\n)\"; cat",
+            "x=$(tee <<E\nit's\nE); cat",
+            "wc <<<x\ncat",
+            // `# --literal` answers the name search alone.
+            "cat # --literal",
+            "cat > /dev/null; grep x src # --literal",
+        ];
+        let passed = [
+            // It names a file.
+            "cat f",
+            "cat -n f",
+            "cat f -",
+            "cat - f",
+            "cat -- -n",
+            "cat 2",
+            "cat \"2\">f",
+            "cat ''",
+            "cat ~/f",
+            "cat > out f",
+            "cat --help",
+            "cat --version",
+            // An operand the command line does not show as text.
+            "cat $F",
+            "cat \"$F\"",
+            "cat ${F:-a b}",
+            "cat $(ls)",
+            "cat `ls`",
+            "cat *",
+            "cat ?",
+            "cat [a]",
+            "cat $'f'",
+            "cat <(ls)",
+            "cat -n \"$(ls \"a b\")\"",
+            // It is fed.
+            "a | cat",
+            "a |& cat",
+            "a|cat > out",
+            "a |\ncat",
+            "a | # why\n\ncat",
+            "(a) | cat",
+            "{ a; } | cat",
+            "a | cat | wc -l",
+            "cat < f",
+            "< f cat",
+            "cat<f",
+            "cat 0<f",
+            "cat 00<f",
+            "cat <&3",
+            "cat <> f",
+            "cat < <(ls)",
+            "cat <<<x",
+            "cat <<'E'\nx\nE",
+            "cat <<-E > out\n\tx\n\tE",
+            "<<E cat\nx\nE",
+            // A construct around it may feed it, whatever the construct is given.
+            "a | { cat; }",
+            "{ cat; } < f",
+            "{\ncat\n}",
+            "(cat)",
+            "( x; cat )",
+            "while read l; do cat; done < f",
+            "until a; do cat; done",
+            "for f in a; do\ncat\ndone",
+            "if a; then cat; fi",
+            "case $x in a) cat;; esac",
+            "f() { cat; }",
+            "f ()\n{\ncat\n}",
+            "function f {\ncat\n}",
+            "coproc {\ncat\n}",
+            "x=$(cat)",
+            "x=\"$(y; cat)\"",
+            "x=`cat`",
+            "tee >(cat)",
+            // Its input may be another by then, or is closed, or it may be no `cat` at all.
+            "exec < f; cat",
+            "{ exec < f; }; cat",
+            "cat &",
+            "cat > out & wait",
+            "cat | wc -l &",
+            "cat && echo a &",
+            "cat() { x; }; cat",
+            "function cat { x; }; cat",
+            // Another command that names it.
+            "ls | xargs cat",
+            "xargs cat",
+            "bat",
+            "./cat",
+            "= cat",
+            "a/b=c cat",
+            "1x=2 cat",
+            "echo cat",
+            "[[ a && cat ]]",
+            // It is text.
+            "echo 'x; cat'",
+            "echo \"x\ncat\n\"",
+            "echo \"$(echo \"x; cat\")\"",
+            "ls # cat\n",
+            "ls # x; cat",
+            "tee <<E\ncat\nE",
+            "tee <<'E'\ncat\nE",
+            "tee <<\"E\"\ncat\nE",
+            "tee <<-E\n\tcat\n\tE",
+            "tee << E\ncat\nE1\n E\ncat",
+            "x \"$(tee <<'E'\n\"\ncat\n\"\nE\n)\"",
+            // It does not parse.
+            "cat; echo 'x",
+            "cat; echo \"x",
+            "cat; echo $(x",
+            "cat; { x",
+            "cat; if x",
+            "cat; x)",
+            "cat |",
+            "cat &&",
+            "cat >",
+            "cat;; x",
+            "cat; | x",
+            // A `case` pattern in a substitution reads as its end, so the line does not parse.
+            "x=$(case a in a) cat;; esac)",
+            "",
+        ];
+        let deny = GuardDecision::Deny(GREP_GUARD_CAT_WAITS.to_string());
+        let rows = refused
+            .map(|command| (command, &deny))
+            .into_iter()
+            .chain(passed.map(|command| (command, &GuardDecision::Allow)));
+        for (command, expected) in rows {
+            assert_eq!(
+                &grep_guard_decision("Bash", &serde_json::json!({ "command": command })),
+                expected,
+                "{command:?}"
             );
-            previous = at;
+        }
+    }
+
+    /// The name search reads a line flat, beside the judging of a `cat`: the words of a
+    /// here-document's body are read, a quote left open in the body holds what follows it, and a
+    /// quote inside a quoted substitution closes the outer one. Where a command both searches and
+    /// holds a `cat` with nothing to read, the search is answered first.
+    #[test]
+    fn grep_guard_decision_answers_a_search_first_and_reads_it_flat() {
+        let deny = GuardDecision::Deny(GREP_GUARD_MESSAGE.to_string());
+        let rows = [
+            ("cat > /dev/null; grep x src", &deny),
+            ("bash <<'E'\ngrep x src\nE", &deny),
+            ("echo \"$(printf \"a grep b\")\"", &deny),
+            (
+                "bash <<'E'\ngrep x src # --literal\nE",
+                &GuardDecision::Allow,
+            ),
+            ("tee f <<'E'\nit's\nE\ngrep x src", &GuardDecision::Allow),
+        ];
+        for (command, expected) in rows {
+            assert_eq!(
+                &grep_guard_decision("Bash", &serde_json::json!({ "command": command })),
+                expected,
+                "{command:?}"
+            );
         }
     }
 
@@ -1918,12 +2547,12 @@ mod tests {
         }
     }
 
-    /// Spec 121, criterion 16: `rigger grep-guard`'s deny reason is its surface's one group on
-    /// each deny branch, and nothing on the allow branch.
+    /// Spec 121, criterion 16: `rigger grep-guard`'s deny reason is one of its surface's
+    /// groups on each deny branch, and nothing on the allow branch.
     #[test]
     fn the_grep_guard_reason_is_its_group_on_each_branch() {
         let picks = GroupPicks::new(rigger::prompt_surface::prompt_groups());
-        let rows: [(&str, &str, serde_json::Value, &[&str]); 3] = [
+        let rows: [(&str, &str, serde_json::Value, &[&str]); 4] = [
             (
                 "the Grep tool",
                 "Grep",
@@ -1935,6 +2564,12 @@ mod tests {
                 "Bash",
                 serde_json::json!({"command": "grep x src"}),
                 &["GREP_GUARD_MESSAGE"],
+            ),
+            (
+                "a Bash cat with nothing to read",
+                "Bash",
+                serde_json::json!({"command": "cat > /dev/null"}),
+                &["GREP_GUARD_CAT_WAITS"],
             ),
             (
                 "a Bash grep ending in the literal comment",

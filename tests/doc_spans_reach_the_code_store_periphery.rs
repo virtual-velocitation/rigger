@@ -18,8 +18,6 @@
 //! through a bundled query), the spans' serialized form (the symbols model's own test), a C#
 //! span's text with its XML tags removed (the facts layer's doc rule, which its own test pins) and
 //! the `--show` print of a doc (`tests/graph_honesty_label_cli.rs`).
-//!
-//! Every test extracts real source, so the file runs on the `symbols` lane alone.
 
 use crate::common;
 

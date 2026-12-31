@@ -22,11 +22,12 @@ use std::collections::BTreeSet;
 use std::path::Path;
 
 use common::env_test_lock;
+use common::fixtures::run_isolated as run;
 use common::fixtures::{bare_deps, gate_def, mk_stage, run_isolated, scratch_cfg, NoopDriver};
 use common::fixtures::{review_or_adjudicate, A_WORK_DRIVER};
 use common::git::temp_git_project_with_commit;
 use common::RestoreEnvVars;
-use rigger::conductor::{run, AgentDriver, AgentResult, Error, SpawnOpts};
+use rigger::conductor::{AgentDriver, AgentResult, Error, SpawnOpts};
 use rigger::config::{AgentDef, Config, Stage};
 use rigger::eventstore::sqlite::Store;
 use rigger::gate::{ExecRunner, GATE_SCRATCH_ENV};

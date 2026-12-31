@@ -2,8 +2,10 @@ name: rust
 
 # CI builds and tests code, so it starts only when code changes: the source a binary or a test is
 # compiled from, what decides how it is compiled, and the gate scripts the `lanes` job runs. A
-# manual run tries a change to this file.
+# manual run tries a change to this file. The whole Linux suites run once a week, Sunday 09:00 UTC.
 on:
+  schedule:
+    - cron: "0 9 * * 0"
   push:
     branches: [main]
     paths:
@@ -39,9 +41,8 @@ on:
 # way when the opt-out lived in one other job alone). Never set this on a workstation.
 #
 # The git-hermeticity block below (spec 90) mirrors .cargo/pidns-runner.sh's own exported
-# set verbatim - tests/hermetic_test_git_audit.rs cross-checks the two never drift apart -
-# at workflow level for the identical reason RIGGER_PIDNS is here: EVERY job that runs a
-# test binary inherits it, same fixed identity and no-signing/no-prompt guarantee CI gets
+# set verbatim at workflow level for the identical reason RIGGER_PIDNS is here: EVERY job
+# that runs a test binary inherits it, same fixed identity and no-signing/no-prompt guarantee CI gets
 # whether or not a given job's cargo invocation happens to reach the runner script itself.
 env:
   RIGGER_PIDNS: "off"
@@ -58,9 +59,8 @@ env:
 
 jobs:
   # What runs when. A pull request runs `lint`, `install-nolock`, `kurrentdb` and `cross-os-check`.
-  # A push to main, or a manual run, also runs the full Linux suites, `test` and `lanes`, side by
-  # side. The project's own gates run both suites on the same commit before a pull request exists,
-  # so a pull request waits only for what CI alone proves.
+  # The weekly run, or a manual run, also runs the full Linux suites, `test` and `lanes`, side by
+  # side: they are the regression check, which no single change waits for.
 
   # `lint` and `test` each name the whole workspace: `--all` on fmt, `--workspace` on
   # clippy, build and test. A bare `cargo clippy`, `cargo build` or `cargo test` at the repository
@@ -93,7 +93,7 @@ jobs:
 
   # The default lane's suite.
   test:
-    if: github.event_name != 'pull_request'
+    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-latest
     env:
       CARGO_BUILD_JOBS: 8
@@ -138,7 +138,7 @@ jobs:
   # The core lane, run through .rigger/gates/lanes.sh, which names every member with a `core`
   # feature itself. The lane compiles no dash.rs, so its toolchain needs no wasm32 target.
   lanes:
-    if: github.event_name != 'pull_request'
+    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-latest
     env:
       CARGO_BUILD_JOBS: 8
@@ -237,11 +237,11 @@ jobs:
       - name: contract test (KurrentDB via testcontainers)
         run: cargo test -p rigger-store-sqlite --no-default-features eventstore::kurrentdb
 
-  # The cross-OS check (spec 125), one leg per OS. Each leg first runs the process crate's own
-  # tests, which hold the rows for the macOS and Windows adapters: process tables, the Windows job
-  # a session's tree is held in, and the macOS watcher's wake. They run whatever else fails to
+  # The cross-OS check (spec 125), one leg per OS the matrix names. Each leg first runs the
+  # process crate's own tests, which hold the rows for the macOS and Windows adapters: process
+  # tables, the Windows job a session's tree is held in, and the macOS watcher's wake. They run whatever else fails to
   # compile there. It then checks that the workspace compiles, every target included, so each test
-  # that names a macOS or Windows adapter compiles there too; `--keep-going` goes on past a target
+  # that names its OS's adapter compiles there too; `--keep-going` goes on past a target
   # that fails, so one run names every target that does not compile. Last it runs the one suite of
   # the product's own that proves an OS's behaviour, bare_rigger_hooks_resolve_periphery: an
   # exec-form hook's bare `rigger` runs the binary PATH holds, `rigger.exe` on Windows. Each step
@@ -251,10 +251,11 @@ jobs:
   # degrades to `+unversioned` without go-gitsemver, so the job installs nothing else.
   cross-os-check:
     strategy:
-      # A red leg never cancels the other, so each OS reports its own errors in the one run.
+      # A red leg never cancels another, so each OS reports its own errors in the one run.
       fail-fast: false
       matrix:
-        os: [windows-latest, macos-latest]
+        # macos-latest is off while its runners queue for hours; add it back when they answer.
+        os: [windows-latest]
     runs-on: ${{ matrix.os }}
     env:
       # The test steps compile the dev profile; line tables keep the file:line of their panics.

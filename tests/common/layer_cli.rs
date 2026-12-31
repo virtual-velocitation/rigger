@@ -19,7 +19,6 @@ pub struct LayerCli {
     /// The summary line a report over an empty tree prints.
     pub empty_summary: &'static str,
     /// The `(path, text)` files of a tree the subcommand groups into at least one cluster.
-    #[cfg(feature = "symbols")]
     pub tree: fn() -> Vec<(String, String)>,
 }
 
@@ -86,7 +85,6 @@ impl LayerCli {
     }
 
     /// The report reads the code store and writes nothing to the log, whatever its grain.
-    #[cfg(feature = "symbols")]
     pub fn the_report_writes_nothing_to_the_log(&self) {
         use rigger::eventstore::sqlite::Store;
         use rigger::eventstore::{Direction, EventStore, Filter};
@@ -109,7 +107,6 @@ impl LayerCli {
 
     /// The default grain names its clusters by resolution 1, and a grain asked for names its
     /// clusters by that grain: the default is stored, any other is computed on demand.
-    #[cfg(feature = "symbols")]
     pub fn each_grain_names_its_clusters_by_its_resolution(&self) {
         let dir = self.project(&(self.tree)());
         let root = dir.path();

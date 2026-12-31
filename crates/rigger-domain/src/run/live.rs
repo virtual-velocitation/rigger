@@ -101,7 +101,15 @@ pub(super) fn own_and_carried(
 /// while no start follows it, and is never asked about.
 pub fn live_runs(events: &[Event], gone: impl Fn(&str, &str) -> bool) -> Vec<&Event> {
     let mut live = standing_starts(events, gone);
-    live.retain(|start| started_run(start).is_some_and(|run| !is_done(events, &run)));
+    let done = |run: &str| {
+        let of_each = events.iter().zip(run_of_each(events));
+        is_done(
+            of_each
+                .filter(|(_, of)| of.as_deref() == Some(run))
+                .map(|(e, _)| e),
+        )
+    };
+    live.retain(|start| started_run(start).is_some_and(|run| !done(&run)));
     live
 }
 
@@ -322,11 +330,10 @@ pub(super) fn started_run(start: &Event) -> Option<String> {
     Some(start.decode::<RunStarted>()?.run)
 }
 
-/// Whether the records of `run` among `events` prove it done: one no fold applies proves nothing.
-fn is_done(events: &[Event], run: &str) -> bool {
+/// Whether `run`, the records of one run, prove it done: one no fold applies proves nothing.
+pub fn is_done<'e>(run: impl IntoIterator<Item = &'e Event>) -> bool {
     let mut state = RunState::new();
-    let mut of_each = events.iter().zip(run_of_each(events));
-    of_each.all(|(e, of)| of.as_deref() != Some(run) || state.apply(e).is_ok()) && state.done()
+    run.into_iter().all(|e| state.apply(e).is_ok()) && state.done()
 }
 
 #[cfg(test)]

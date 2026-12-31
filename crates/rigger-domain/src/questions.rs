@@ -67,6 +67,7 @@ use crate::prompt_surface::{
     UNDER_WAY_LAST_CHECKS, UNDER_WAY_REVIEW, UNDER_WAY_STEP, WAITING_HOLD, WAITING_OTHERS,
     WAITING_QUESTION,
 };
+use crate::reply::unbroken;
 #[cfg(any(feature = "store", not(feature = "core")))]
 use crate::review::spec_name;
 use crate::run::live::run_of_each;
@@ -522,20 +523,7 @@ impl<'a> CurrentRun<'a> {
             return true;
         }
         let resumed = unit.resumed.is_some() && unit.status == Status::Failed;
-        let left = |event: &Event| match event.type_.as_str() {
-            TYPE_UNIT_RESUMED => {
-                (event.decode::<Value>()).is_some_and(|said| said["unit"] == piece)
-            }
-            TYPE_UNIT_STATUS => {
-                said_of(event, piece).is_some_and(|mark| mark["status"] == STATUS_ENDED_UNMERGED)
-            }
-            _ => false,
-        };
-        (unit.ended_unmerged || resumed)
-            && self.events.iter().rposition(left).is_some_and(|at| {
-                let since = recorded_lenient(&self.events[at..]);
-                !since.keys().any(|id| unit_of(id) == Some(piece))
-            })
+        (unit.ended_unmerged || resumed) && last_left(&self.events, piece).is_some()
     }
 
     /// Whether the run plans in the unit `unit`, which is then no piece.
@@ -651,8 +639,25 @@ fn landing_mark(event: &Event, piece: &str) -> Option<LandingMark> {
 }
 
 /// What the lifecycle record `event` says, when it is of the piece `piece`.
-fn said_of(event: &Event, piece: &str) -> Option<Value> {
+pub(crate) fn said_of(event: &Event, piece: &str) -> Option<Value> {
     event.decode::<Value>().filter(|said| said["id"] == piece)
+}
+
+/// The record among `events`, those of one run, that last left the piece `piece` with nothing under
+/// way on it, where no agent started on it since: the mark of a drive done with it unmerged
+/// ([`STATUS_ENDED_UNMERGED`]) or its resume by hand. `None` where none did, or one started since.
+pub(crate) fn last_left<'e>(events: &'e [Event], piece: &str) -> Option<&'e Event> {
+    let left = |event: &Event| match event.type_.as_str() {
+        TYPE_UNIT_RESUMED => (event.decode::<Value>()).is_some_and(|said| said["unit"] == piece),
+        TYPE_UNIT_STATUS => {
+            said_of(event, piece).is_some_and(|mark| mark["status"] == STATUS_ENDED_UNMERGED)
+        }
+        _ => false,
+    };
+    let at = events.iter().rposition(left)?;
+    let since = recorded_lenient(&events[at..]);
+    let started = since.keys().any(|id| unit_of(id) == Some(piece));
+    (!started).then(|| &events[at])
 }
 
 /// Where a review stands for a claim made in it: its final verdict still to come, or over, with
@@ -1371,13 +1376,6 @@ pub fn one_line(asked: &Asked) -> String {
     unbroken(&line(asked))
 }
 
-/// `text` on one line: each control character, a line break or an escape a terminal acts on among
-/// them, and each of the two separators Unicode breaks a line at beside those, is a space.
-fn unbroken(text: &str) -> String {
-    let breaks = |c: char| c.is_control() || matches!(c, '\u{2028}' | '\u{2029}');
-    text.replace(breaks, " ")
-}
-
 /// What an agent started on a spec is told of the questions `asked` about it, through
 /// [`QUESTIONS_ASKED`]: a [`QUESTIONS_ASKED_ROW`] each, in the order they were asked, none left out
 /// for length and none joined to another. A row opens with the words of the answer that stands
@@ -1714,7 +1712,7 @@ pub(crate) fn payload(event: &Event) -> Option<Value> {
 }
 
 /// What `object` carries under `key`, a `null` read as an absent one.
-fn carried<'a>(object: &'a Value, key: &str) -> Option<&'a Value> {
+pub(crate) fn carried<'a>(object: &'a Value, key: &str) -> Option<&'a Value> {
     object.get(key).filter(|value| !value.is_null())
 }
 

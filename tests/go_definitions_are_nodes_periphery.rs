@@ -7,7 +7,6 @@
 //!    node carrying its kind string and line, a function-local `var` and an alias named `_` are
 //!    no node, and each call hangs off the caller the fixture gives it.
 
-#[cfg(feature = "symbols")]
 use crate::common;
 
 rigger::test_cases! {
@@ -38,7 +37,6 @@ rigger::test_cases! {
     /// `var m, n = h(), k()` from `m`, and the call in the function-local const from its function
     /// `host`, each hanging off the node of its caller's path, `<file>::<path>` (spec 119
     /// criterion 8).
-    #[cfg(feature = "symbols")]
     graph_build_makes_each_go_definition_a_node_of_its_kind_and_none_of_a_function_local_var:
         common::cli::assert_built_graph_holds(
             ("f.go", "go", common::fixtures::GO_DEFINITIONS_SOURCE),

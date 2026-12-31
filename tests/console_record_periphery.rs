@@ -205,7 +205,6 @@ fn the_built_dash_answers_every_record_of_an_id() {
 /// too, a cited line dropped; one it holds nothing for is unmapped where the project's folder holds it and gone
 /// elsewhere, no place outside that folder being looked for; and before the graph is built, or while it
 /// withholds its code, where a place stands cannot be told, and why. The record is answered all the while.
-#[cfg(feature = "symbols")]
 #[test]
 fn each_place_a_record_names_is_a_record_a_part_unmapped_or_gone() {
     let project = temp_project();
@@ -613,7 +612,6 @@ fn the_page_draws_the_built_dashs_own_records() {
 /// exactly what the page asks: from a decision back to the one it replaced, whose id needs escaping, and
 /// from each place that one names which the built graph holds to that part's own page, a cited line
 /// dropped; the place that is gone leads nowhere.
-#[cfg(feature = "symbols")]
 #[test]
 fn a_record_leads_to_the_parts_the_built_dash_opens() {
     const ODD: &str = "d/1 %2F?<b>&at=2#x+\u{e9}";

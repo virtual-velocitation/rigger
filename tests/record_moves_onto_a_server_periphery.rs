@@ -28,10 +28,10 @@ use crate::console_page::{dash_over, json_at};
 use common::cli::{
     clone_at, driver_record, emit_decision, failure_line, hold_step_lock, moved_away,
     one_registration_reason, pin_identity, progress_events, recorded_on, refusal_line, rigger_db,
-    rigger_file, run_rigger, run_rigger_envs, run_rigger_ok, seed_a_supervisor_beat,
+    rigger_file, run_reading, run_rigger, run_rigger_envs, run_rigger_ok, seed_a_supervisor_beat,
     seed_critique_spawn, seed_derived_duplicates, seed_on_the_run, setup_ok, temp_rigger_project,
-    temp_store_project, this_host, usage_entry_lines, with_run_store, with_store_file,
-    write_spec_project, write_store_conn, DriverTraces, SPAWN,
+    temp_store_project, this_host, with_run_store, with_store_file, write_spec_project,
+    write_store_conn, DriverTraces, SPAWN,
 };
 use common::fixtures::{
     asking_about, commit_definitions, ev, ev_value, git_out, init_repo, lens_finding, obligation,
@@ -959,14 +959,14 @@ fn each_command_that_reads_the_old_file_of_a_record_that_moved_says_it_moved() {
             &["graph", "--lookup", "d-1"],
             &["validate"],
             &["replay", "r1", "--against", "HEAD"],
-            &["dash", "--export", "page.html"],
+            &["dash"],
             &["reset"],
             &["graph", "build"],
             &["playbooks", "--rebuild"],
             &["setup"],
         ];
         for args in reading {
-            let (out, err, ok) = run_rigger(root, args);
+            let (out, err, ok) = run_reading(root, args);
             assert!(ok, "{args:?}: {out}{err}");
             let said = err.lines().filter(|line| *line == note).count();
             assert_eq!(said, 1, "{args:?}: {err}");
@@ -1205,25 +1205,4 @@ fn the_flag_is_refused_without_its_connection_string_and_beside_any_other() {
         );
         assert_eq!(standing(root, None), before, "{flags:?}");
     }
-}
-
-/// AN OPERATOR IS TOLD OF IT: `rigger --help` has an entry for the move that says what is copied, what
-/// stays, what stops it and that running it again finishes it.
-#[test]
-fn the_help_says_what_the_move_does() {
-    let dir = temp_rigger_project();
-    let (ok, lines) = usage_entry_lines(dir.path(), "rigger reset --onto", "rigger critique");
-    assert!(ok);
-    assert_eq!(
-        lines.join(" "),
-        "rigger reset --onto <connection string> move this project's record from its local file \
-         onto a KurrentDB server: copy every record of the log and of its archive there, each with \
-         the times it had, and leave this clone recording there by .rigger/store.conn. The local \
-         file and its archive stand as they were, and that file takes no more records: a command \
-         that would record on it, from any clone, is refused, saying the record has moved, until \
-         this is run in that clone too. Refuses, changing nothing, while a driver is \
-         alive on the record, and where the server holds records of this project that are not the \
-         start of this one. Stopped partway, run it again: it copies only what is missing. Then run \
-         `rigger setup`, here and in each other clone whose .rigger/store.conn names the server"
-    );
 }

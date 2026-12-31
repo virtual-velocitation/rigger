@@ -16,13 +16,10 @@ use crate::common;
 use common::cli::{
     courier_project, decided_row, handed, hook_adding as adding, hook_handed,
     hook_printed as printed, launch_mark as mark, message_line, read_run_events,
-    record_launch as record, recorded, refused_to_give, rigger_command, rigger_db,
-    run_rigger_envs_ok, run_rigger_ok, say_with, session_starts, setup_ok, stamps, this_host,
-    two_at_once, with_store_file, ORCHESTRATOR, SAID_AT_WORK as SAID,
-};
-#[cfg(feature = "symbols")]
-use common::cli::{
-    release_the_unit, run_on_arms_beside_with, unit_started, write_a_spec_that_names_code,
+    record_launch as record, recorded, refused_to_give, release_the_unit, rigger_command,
+    rigger_db, run_on_arms_beside_with, run_rigger_envs_ok, run_rigger_ok, say_with,
+    session_starts, setup_ok, stamps, this_host, two_at_once, unit_started, with_store_file,
+    write_a_spec_that_names_code, ORCHESTRATOR, SAID_AT_WORK as SAID,
 };
 use common::fixtures::{
     answering, append_decisions, asking_about, ev_value, not_knowing, run_started_with_spec,
@@ -1459,7 +1456,7 @@ fn an_agent_of_a_run_of_no_spec_is_told_the_messages_about_its_files() {
 /// its own each record a decision about that file, THEN the hook of its next tool call gives it the first of
 /// those messages and the first of those decisions alone, and neither the hook of the one after nor `rigger say
 /// --read` gives anything.
-#[cfg(all(unix, feature = "symbols"))]
+#[cfg(unix)]
 #[test]
 fn a_session_of_a_driven_run_is_told_what_is_said_and_decided_about_its_file_while_it_works() {
     for args in [&["run", SPEC][..], &["run"]] {

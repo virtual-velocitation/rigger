@@ -309,8 +309,9 @@ impl RunCtx<'_> {
     /// from the graph, and a reviewer who emits its own findings feeds the next tier the
     /// same way; the `by`-carried `actor` also lets the review-quality folds attribute the
     /// finding on the out-of-process path (see [`review_protocol`]). On a later review round
-    /// it ends with that round's block ([`ReviewRound::block`]). `packet` is the round's review
-    /// packet ([`Self::review_packet`]), read after the gate evidence.
+    /// it ends with that round's block ([`ReviewRound::block`]). `packet` is the account of
+    /// what the round judges ([`review::account_block`], a check-in's [`review::closing_block`] and the
+    /// run it is of) and its review packet ([`Self::review_packet`]), read after the gate evidence.
     pub(super) fn build_review_prompt(
         &self,
         st: &Stage,
@@ -335,8 +336,9 @@ impl RunCtx<'_> {
     /// [`Self::build_prompt`], led by what the unit waited for in the `attempt` that follows an answer
     /// ([`Self::waited`]), followed by the [`gate_evidence_block`] of the commit the reviewer
     /// judges - the HEAD of `dir`, addressed by the same [`worktree::head_sha_of`] the gates'
-    /// digests are ([`Self::run_gates_at`]) - read from this run's log, and the round's review
-    /// `packet` ([`Self::review_packet`]): the change that commit makes.
+    /// digests are ([`Self::run_gates_at`]) - read from this run's log, and the round's
+    /// `packet`: the account of what it judges ([`review::account_block`]) and the change that commit makes
+    /// ([`Self::review_packet`]).
     pub(super) fn review_base_prompt(
         &self,
         st: &Stage,
@@ -442,9 +444,9 @@ impl RunCtx<'_> {
     /// The task a RESUMED review tier is sent on a later round: the findings now recorded about
     /// the unit's files (this round's earlier tiers' among them, which the session has not
     /// seen), the gate evidence of the commit this round judges in `dir` (the session saw only
-    /// an earlier round's), the round's review `packet` ([`Self::review_packet`]), and the
-    /// round's block - its delta and REQUIRED list. The session already holds the criterion,
-    /// the grounding and its review protocol.
+    /// an earlier round's), the round's `packet`, its writer's newest account ([`review::account_block`])
+    /// and the change ([`Self::review_packet`]), and the round's block - its delta and REQUIRED
+    /// list. The session already holds the criterion, the grounding and its review protocol.
     pub(super) fn review_resume_task(
         &self,
         st: &Stage,

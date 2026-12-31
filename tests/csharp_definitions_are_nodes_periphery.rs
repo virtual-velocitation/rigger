@@ -8,7 +8,6 @@
 //!    in it verbatim (a dotted namespace, `~Foo`, `+`, `this`, `implicit operator int`), a
 //!    method-local variable is no node, and each call hangs off the caller the fixture gives it.
 
-#[cfg(feature = "symbols")]
 use crate::common;
 
 rigger::test_cases! {
@@ -51,7 +50,6 @@ rigger::test_cases! {
     /// caller's path, `<file>::<path>` (spec 119 criterion 8). The struct's two field types
     /// (`owner`'s and `made`'s `Probe`) are each a type reference, no call, and make no `CALLS`
     /// edge.
-    #[cfg(feature = "symbols")]
     graph_build_makes_each_csharp_definition_a_node_of_its_kind_and_none_of_a_method_local_variable:
         common::cli::assert_built_graph_holds(
             ("f.cs", "csharp", common::fixtures::CSHARP_DEFINITIONS_SOURCE),

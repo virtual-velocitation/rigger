@@ -1,8 +1,7 @@
 //! Periphery (integration) tests for spec 86 criterion 2 (PROOF LANDS ON THE CARD), independent of
-//! both the implementer's own fixtures and the client-seam test in
-//! `proof_row_renders_on_the_card.rs`.
+//! the implementer's own fixtures.
 //!
-//! Two boundaries neither of those reaches:
+//! Two boundaries those do not reach:
 //!
 //!  - The Done-when end to end through the crate's PUBLIC API: the code store's view of a real
 //!    tree, read by the real extractor and composed beside the record half
@@ -10,8 +9,8 @@
 //!    one tree, so an edit is the next tree read whole: each test walks one or more tree
 //!    generations and pins the proof every generation shows - an edit to the defining file keeps a
 //!    cross-file proof, an edit to a test file moves its proof whole, a deleted reference retracts
-//!    it, and an ambiguous same-named pair is never credited. These tests live in the `symbols`
-//!    lane only (they drive the real tree-sitter extractor).
+//!    it, and an ambiguous same-named pair is never credited. These tests drive the real
+//!    tree-sitter extractor.
 //!  - The SERVED `/api/graph?card=<id>` wire contract for the two `Card` proof fields, across the
 //!    real socket: the serde `skip_serializing_if` contract (a JSON KEY present or absent over the
 //!    wire) and `proof_evidence` arriving as a genuine JSON ARRAY, not a double-encoded string.
@@ -22,11 +21,10 @@ use crate::common;
 use common::served::body_of;
 use common::served::fetch_served;
 
-// ---- the Done-when, end to end via the public API (symbols lane only) ----------------------
+// ---- the Done-when, end to end via the public API ----------------------
 
 /// The subgraph `depth` hops around `seeds` of a tree holding exactly `files`, read by the real
 /// extractor and composed beside an empty record half.
-#[cfg(feature = "symbols")]
 fn tree_subgraph(
     files: &[(&str, &str)],
     seeds: &[&str],
@@ -45,14 +43,12 @@ fn tree_subgraph(
 /// One tree generation and the proof it must show: the tree holding exactly `files`, and for each
 /// `(entity id, proven_by, evidence)` of `want`, that entity's card read two hops around the
 /// file that defines it.
-#[cfg(feature = "symbols")]
 struct Generation {
     files: &'static [(&'static str, &'static str)],
     want: &'static [(&'static str, usize, &'static [&'static str])],
 }
 
 /// Holds every generation of `walk` in turn (`why` names the walk).
-#[cfg(feature = "symbols")]
 fn assert_generations(why: &str, walk: &[Generation]) {
     for (step, generation) in walk.iter().enumerate() {
         for (id, proven_by, evidence) in generation.want {
@@ -76,7 +72,6 @@ fn assert_generations(why: &str, walk: &[Generation]) {
 /// file defining `strike` (referenced by a same-file `#[cfg(test)] mod tests`) and `parry` (defined
 /// but never referenced by anything), alongside a separate `tests/`-dir file that also references
 /// `strike`.
-#[cfg(feature = "symbols")]
 const STRIKE_PRODUCT_SRC: &str = "\
 fn strike() {}
 
@@ -93,7 +88,6 @@ mod tests {
 }
 ";
 
-#[cfg(feature = "symbols")]
 const STRIKE_OUTSIDE_TEST_SRC: &str = "\
 #[test]
 fn an_outside_combat_test() {
@@ -101,7 +95,6 @@ fn an_outside_combat_test() {
 }
 ";
 
-#[cfg(feature = "symbols")]
 #[test]
 fn proof_lands_through_the_public_pipeline_independent_of_the_implementers_own_fixture() {
     use rigger::contextgraph::query::card;
@@ -173,10 +166,8 @@ fn proof_lands_through_the_public_pipeline_independent_of_the_implementers_own_f
 /// A `tests/`-dir file whose path sorts ALPHABETICALLY BEFORE the product file it references
 /// (`tests/aaa_check.rs` < `zzz_product.rs`): proof reads the whole tree, so no path order can
 /// leave a reference waiting on a definition read after it.
-#[cfg(feature = "symbols")]
 const FINISHER_PRODUCT_SRC: &str = "fn finisher() {}\n";
 
-#[cfg(feature = "symbols")]
 const FORWARD_CHECK_SRC: &str = "\
 #[test]
 fn checks_finisher() {
@@ -184,7 +175,6 @@ fn checks_finisher() {
 }
 ";
 
-#[cfg(feature = "symbols")]
 #[test]
 fn a_test_file_sorting_before_the_product_file_it_references_still_proves_it() {
     assert_generations(
@@ -202,15 +192,12 @@ fn a_test_file_sorting_before_the_product_file_it_references_still_proves_it() {
 // ---- proof follows the tree across edits ---------------------------------------------------
 
 /// `watch` (proven by a cross-file test) and `idle` (never referenced).
-#[cfg(feature = "symbols")]
 const SENTINEL_V1_SRC: &str = "fn watch() {}\n\nfn idle() {}\n";
 
 /// `sentinel.rs` after an edit UNRELATED to `watch`: a new function is appended while `watch`'s
 /// own line (1) is untouched.
-#[cfg(feature = "symbols")]
 const SENTINEL_V2_SRC: &str = "fn watch() {}\n\nfn idle() {}\n\nfn alert() {}\n";
 
-#[cfg(feature = "symbols")]
 const SENTINEL_TEST_SRC: &str = "\
 #[test]
 fn checks_watch() {
@@ -220,7 +207,6 @@ fn checks_watch() {
 
 /// A cross-file test proves `watch`; an edit to `sentinel.rs` unrelated to `watch` must keep the
 /// proof, and its one evidence entry, that the untouched test file establishes.
-#[cfg(feature = "symbols")]
 #[test]
 fn cross_file_proof_survives_an_edit_of_the_defining_file() {
     assert_generations(
@@ -251,10 +237,8 @@ fn cross_file_proof_survives_an_edit_of_the_defining_file() {
     );
 }
 
-#[cfg(feature = "symbols")]
 const DUO_SRC: &str = "fn left() {}\n\nfn right() {}\n";
 
-#[cfg(feature = "symbols")]
 const DUO_TEST_V1_SRC: &str = "\
 #[test]
 fn checks_left() {
@@ -264,7 +248,6 @@ fn checks_left() {
 
 /// An unrelated line is added ABOVE the test (shifts the reference's own line from 3 to 4) while
 /// still referencing `left`.
-#[cfg(feature = "symbols")]
 const DUO_TEST_V2_SRC: &str = "\
 // housekeeping
 #[test]
@@ -274,7 +257,6 @@ fn checks_left() {
 ";
 
 /// The test is edited to reference `right` instead of `left` entirely.
-#[cfg(feature = "symbols")]
 const DUO_TEST_V3_SRC: &str = "\
 #[test]
 fn checks_right() {
@@ -285,7 +267,6 @@ fn checks_right() {
 /// Three edits to the SAME test file: an edit that only shifts the reference's own line must net
 /// to ONE entry at the new line, never a second, stale one at the old; an edit that swaps which
 /// product entity it reaches must move the proof whole, never strand an entry on the old target.
-#[cfg(feature = "symbols")]
 #[test]
 fn an_edit_of_a_test_file_moves_its_proof_whole_rather_than_accreting_or_stranding_it() {
     assert_generations(
@@ -325,17 +306,13 @@ fn an_edit_of_a_test_file_moves_its_proof_whole_rather_than_accreting_or_strandi
     );
 }
 
-#[cfg(feature = "symbols")]
 const ALPHA_V1_SRC: &str = "fn shared() {}\n";
 
 /// `alpha.rs` after an edit UNRELATED to `shared`: a second function is added.
-#[cfg(feature = "symbols")]
 const ALPHA_V2_SRC: &str = "fn shared() {}\n\nfn alpha_only() {}\n";
 
-#[cfg(feature = "symbols")]
 const BETA_SRC: &str = "fn shared() {}\n";
 
-#[cfg(feature = "symbols")]
 const AMBIGUOUS_TEST_SRC: &str = "\
 #[test]
 fn checks_shared() {
@@ -346,7 +323,6 @@ fn checks_shared() {
 /// `alpha.rs` and `beta.rs` both define `shared`; a test file references it with no local
 /// definition of its own. Neither definition is credited, before or after an edit to `alpha.rs`
 /// elsewhere.
-#[cfg(feature = "symbols")]
 #[test]
 fn an_ambiguous_same_named_pair_never_gets_confident_credit_across_an_edit() {
     assert_generations(
@@ -372,10 +348,8 @@ fn an_ambiguous_same_named_pair_never_gets_confident_credit_across_an_edit() {
     );
 }
 
-#[cfg(feature = "symbols")]
 const GONE_PRODUCT_SRC: &str = "fn vanish() {}\n";
 
-#[cfg(feature = "symbols")]
 const GONE_TEST_V1_SRC: &str = "\
 #[test]
 fn checks_vanish() {
@@ -385,12 +359,10 @@ fn checks_vanish() {
 
 /// The test file after its ONLY reference is deleted - replaced with a plain comment, ZERO
 /// references left in the file.
-#[cfg(feature = "symbols")]
 const GONE_TEST_V2_SRC: &str = "// the test that proved vanish() was deleted\n";
 
 /// A product function proven by exactly one test, then that test's ONLY reference deleted: the
 /// proof and its file:line entry are retracted, never stranded.
-#[cfg(feature = "symbols")]
 #[test]
 fn a_deleted_test_reference_retracts_its_proof() {
     assert_generations(
@@ -416,13 +388,10 @@ fn a_deleted_test_reference_retracts_its_proof() {
 
 /// A `tests/`-dir file that defines something but calls nothing: a definition is never evidence,
 /// only a reference is.
-#[cfg(feature = "symbols")]
 const BLANK_TESTS_DIR_SRC: &str = "fn noop_helper() {}\n";
 
-#[cfg(feature = "symbols")]
 const QUIET_PRODUCT_SRC: &str = "fn quiet() {}\n\nfn heard() {}\n";
 
-#[cfg(feature = "symbols")]
 const QUIET_TEST_SRC: &str = "\
 #[test]
 fn checks_heard() {
@@ -433,7 +402,6 @@ fn checks_heard() {
 /// A `tests/`-dir file with an empty reference set reads to no node and no edge at all - never a
 /// stray `""`-named entity - and leaves an unrelated pair beside it in the same tree to prove
 /// normally.
-#[cfg(feature = "symbols")]
 #[test]
 fn a_reference_free_tests_dir_file_creates_nothing_and_disturbs_no_other_proof() {
     let blank_only = tree_subgraph(

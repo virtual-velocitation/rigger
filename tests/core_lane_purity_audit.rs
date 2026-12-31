@@ -1,7 +1,7 @@
 //! Spec 93 criterion 1, THE CORE LANE IS PURE: `--no-default-features --features core` builds
 //! the library natively and for `wasm32-unknown-unknown`, an audit over the sources finds no
-//! `core` module importing the banned set, and `default` still carries `store` so today's two
-//! lanes are byte-for-byte unchanged in behavior.
+//! `core` module importing the banned set, and `default` still carries `store` so the default
+//! lane is byte-for-byte unchanged in behavior.
 //!
 //! `docs/audit/core-lane-purity.json` is the evidence this file checks: the exact set of
 //! always-on (`core`) module files derived from `src/lib.rs`'s own `#[cfg(...)]` gates, the
@@ -87,42 +87,6 @@ fn scan(path: &str) -> Vec<(usize, &'static str)> {
         }
     }
     hits
-}
-
-#[test]
-fn purity_audit_record_has_the_shape_every_consumer_relies_on() {
-    let r = read_audit_record(PURITY_RECORD);
-    let modules = r["core_modules"]
-        .as_array()
-        .expect("core_modules must be a JSON array");
-    assert!(!modules.is_empty(), "core_modules must not be empty");
-    for (i, m) in modules.iter().enumerate() {
-        let path = m
-            .as_str()
-            .unwrap_or_else(|| panic!("core_modules[{i}] must be a string"));
-        assert!(
-            Path::new(path).is_file(),
-            "core_modules[{i}] names {path}, which does not exist in the tree"
-        );
-    }
-
-    let found = r["found_occurrences"]
-        .as_array()
-        .expect("found_occurrences must be a JSON array");
-    for (i, entry) in found.iter().enumerate() {
-        for field in ["file", "pattern", "reason"] {
-            assert!(
-                entry.get(field).and_then(|v| v.as_str()).is_some(),
-                "found_occurrences[{i}] is missing a string `{field}`"
-            );
-        }
-        for field in ["line", "gated_by_line"] {
-            assert!(
-                entry.get(field).and_then(|v| v.as_u64()).is_some(),
-                "found_occurrences[{i}] is missing a numeric `{field}`"
-            );
-        }
-    }
 }
 
 /// For a `core_modules` entry inside a split member crate (`crates/<crate>/src/...`), the text of

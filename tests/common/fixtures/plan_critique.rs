@@ -1,5 +1,4 @@
-//! Plan-critique fixtures: the widget unit a scripted planner proposes, the planning policy the
-//! planner persona states in place of the plan protocol, the plan protocol a planner's task closes
+//! Plan-critique fixtures: the widget unit a scripted planner proposes, the plan protocol a planner's task closes
 //! with, what it states of the models the session host offers and the line that opens it, what a
 //! re-plan's directive says of a unit's choices, what an adjudicator is told of the choices a reject
 //! states and the words of it a prompt is searched for, the whole DAG
@@ -18,24 +17,6 @@ pub const WIDGET_UNIT: &str = "u-widget";
 
 /// The criterion [`WIDGET_UNIT`] serves, which the plan-critique fixtures plan against.
 pub const WIDGET_CRITERION: &str = "the widget renderer is implemented";
-
-/// The planning policy, in order: the sentences telling the planner how to plan, which the
-/// planner persona and its scaffold seed state and the plan protocol never does.
-pub const PLANNING_POLICY: [&str; 6] = [
-    "Split a criterion whose one unit would be too large into ordered units (each `needs` the one \
-     before it), each owning a named part.",
-    "If you discover a NECESSARY sub-unit or an ordering dependency the baseline missed, propose \
-     it.",
-    "NEVER propose a unit that maps to no acceptance criterion - that is scope creep.",
-    "Propose each refinement the moment you decide it.",
-    "Do not write code.",
-    "Only omit the id when you truly intend a new sub-unit.",
-];
-
-/// How many times `text` states each sentence of the [`PLANNING_POLICY`], in its order.
-pub fn policy_counts(text: &str) -> [usize; 6] {
-    PLANNING_POLICY.map(|sentence| text.matches(sentence).count())
-}
 
 /// What a prompt states of the models the session host offers when that list was not read.
 pub const HOST_MODELS_UNREAD: &str = "The session host's list of offered models is unknown.\n";
@@ -60,7 +41,7 @@ pub fn host_models_lead() -> &'static str {
 /// the session host offers were not read ([`HOST_MODELS_UNREAD`]): the framing and contract
 /// sentences, `implementer` as the agent of the `UnitProposed` shape, `agents` as the ids its
 /// `run_at` is keyed by, with no sentence on them when there are none, and `criteria` as the
-/// criteria block, with none of the [`PLANNING_POLICY`].
+/// criteria block.
 pub fn plan_protocol_text(implementer: &str, agents: &[&str], criteria: &str) -> String {
     let agent_ids = if agents.is_empty() {
         String::new()

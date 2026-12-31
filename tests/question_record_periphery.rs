@@ -10,10 +10,10 @@
 //! from the graph and from the log, and the decision lists that leave one out: `rigger peers`,
 //! `rigger_peers` and `rigger prime`; and for an answer, who may give one, what it leaves on disk,
 //! what a show of its question or of itself prints, the same lists, and every list of open
-//! questions (`rigger owed`, `rigger prime`, `rigger watch`, `rigger status`, the page `rigger dash
-//! --export` writes) once it stands; and for a claim that a question holds a piece (spec 202), beside
+//! questions (`rigger owed`, `rigger prime`, `rigger watch`, `rigger status`, the state `rigger
+//! dash` serves) once it stands; and for a claim that a question holds a piece (spec 202), beside
 //! its question or on one already asked, what each writer is told at once, what a show, `rigger owed`,
-//! `rigger watch` and the page say of it, in its run and in the next, the refusals of a claim on one
+//! `rigger watch` and the dash's state say of it, in its run and in the next, the refusals of a claim on one
 //! already asked, the same decision lists, and what each agent of a run `rigger run` drives is told
 //! of its own claim, and how the run's end shows the piece it holds: the agents that plan, that review
 //! a piece and that check the run in; and when a
@@ -29,9 +29,9 @@ use crate::common;
 use std::path::Path;
 
 use common::cli::{
-    answered_text, claimed_text, emit, emit_decision, emit_folded_line, exported_state, graph_ok,
-    open_graph, printed_of_questions, question_line, question_lines, read_run_events,
-    run_rigger_envs, run_rigger_envs_ok, run_rigger_ok, seed_run_events, start_run,
+    answered_text, claimed_text, emit, emit_decision, emit_folded_line, graph_ok, open_graph,
+    printed_of_questions, question_line, question_lines, read_run_events, run_rigger_envs,
+    run_rigger_envs_ok, run_rigger_ok, seed_run_events, served_state, start_run,
     state_of_questions, temp_store_project, unsure_text,
 };
 use common::fixtures::{
@@ -667,7 +667,7 @@ fn a_question_reads_by_its_id_with_every_answer_by_whom_when_and_how() {
 /// A SETTLED QUESTION LEAVES EVERY LIST OF OPEN ONES, and one answered "I don't know" stays in each
 /// saying so: given two questions about the spec of a run ready to merge, taken step by step, when
 /// a person runs `rigger owed`, `rigger prime`, `rigger watch --once` and `rigger status`, and
-/// exports the dashboard page, then each names the questions still open, each with who said "I don't
+/// reads the dashboard's `/api/state`, then each names the questions still open, each with who said "I don't
 /// know" to it and when, counts them, or says none; an "I don't know" said after an answer, and a
 /// later run of the same spec, open nothing again. The second question quotes words holding each
 /// kind of line break, and each prints it on one line.
@@ -763,8 +763,8 @@ fn an_answered_question_leaves_every_list_and_an_i_dont_know_shows_in_each() {
         let named = Some(Some(lines));
         let status = printed_of_questions(&run_rigger_ok(root, &["status"]));
         assert_eq!(status, named, "{case}: status");
-        let page = state_of_questions(&exported_state(root));
-        assert_eq!(page, named, "{case}: the exported page");
+        let dash = state_of_questions(&served_state(root));
+        assert_eq!(dash, named, "{case}: the dash's state");
     }
 }
 
@@ -975,7 +975,7 @@ fn a_question_raised_with_a_claim_lands_whether_or_not_the_claim_shows_its_groun
 
 /// A HOLD LASTS FOR THE RUN IT WAS CLAIMED IN: given a question about a run's spec and a claim that
 /// holds a piece, when the claim is read by its own id or the question by its, or in `rigger owed`,
-/// `rigger watch --once`, `rigger status` of a run ready to merge and the exported page, then each
+/// `rigger watch --once`, `rigger status` of a run ready to merge and the dash's state, then each
 /// says what it holds, and that any answer sends the piece back to be worked on and what dropping it
 /// takes. Once the piece lands each says so, once a new run starts each says it holds
 /// none there, and made again in that run it holds again.
@@ -1032,8 +1032,8 @@ fn every_place_a_question_shows_says_what_a_claim_on_it_holds_in_that_run() {
     let named = Some(Some(vec![line]));
     let status = printed_of_questions(&run_rigger_ok(root, &["status"]));
     assert_eq!(status, named, "status");
-    let page = state_of_questions(&exported_state(root));
-    assert_eq!(page, named, "the exported page");
+    let dash = state_of_questions(&served_state(root));
+    assert_eq!(dash, named, "the dash's state");
 
     start_run(root, "r2", SPEC);
     seed_run_events(root, &owing);

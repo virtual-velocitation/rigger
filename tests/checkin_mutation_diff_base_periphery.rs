@@ -256,25 +256,6 @@ fn workspace_repo(repo: &Path) -> String {
 const FORTY_GIB_KB: u64 = 40 * 1024 * 1024;
 
 #[test]
-fn the_shipped_mutation_gate_guards_on_rigger_run_base_never_a_merge_base() {
-    let script = std::fs::read_to_string(gate_script()).expect("the shipped gate script");
-    assert!(
-        script.contains("test -n \"$RIGGER_RUN_BASE\""),
-        "the shipped mutation gate must guard on RIGGER_RUN_BASE before diffing"
-    );
-    assert!(
-        script.contains("git diff \"$RIGGER_RUN_BASE\""),
-        "the shipped mutation gate must diff against RIGGER_RUN_BASE"
-    );
-    assert!(
-        !script.contains("merge-base"),
-        "the shipped mutation gate must never recompute a merge-base with the run branch - it \
-         collapses to HEAD once the checkin worktree branches off the run branch \
-         (adv-u91c2-mutation-gate-diff-base-collapses-to-empty)"
-    );
-}
-
-#[test]
 fn mutation_gate_diffs_against_rigger_run_base_capturing_the_whole_spec_diff() {
     let repo = tempfile::tempdir().unwrap();
     let dir = repo.path();

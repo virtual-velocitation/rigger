@@ -21,7 +21,7 @@
 //! So this file completes the criterion from the OUTSIDE: it invokes the resolver
 //! (`cargo tree`, a resolve-only command that never compiles the crate, so it is fast and
 //! hermetic under `--offline`) and asserts the retired feature is rejected while a
-//! surviving grounder feature is accepted, and that the resolved tree of EACH lane is free
+//! surviving feature is accepted, and that the resolved tree of EACH lane is free
 //! of every retired embedding / ONNX crate. Together with the static half, the diet is
 //! proven both in the manifest and in the resolver's actual output.
 //!
@@ -70,7 +70,7 @@ fn crate_names(tree_stdout: &str) -> BTreeSet<String> {
 }
 
 /// DEP DIET (spec 57, criterion 2): the resolver REJECTS `-F turbovec` as an unknown
-/// feature, while a surviving grounder feature (`-F symbols`) still resolves. The retired
+/// feature, while a surviving feature (`-F store`) still resolves. The retired
 /// name failing is the headline of the criterion; the surviving name passing is the
 /// DISCRIMINATING control - it proves the resolver works in this environment, so the
 /// turbovec failure is specifically the feature's retirement and not a broken toolchain or
@@ -93,12 +93,12 @@ fn cargo_rejects_the_retired_turbovec_feature_and_accepts_a_surviving_one() {
          retirement, not some unrelated resolver error); cargo's stderr was:\n{stderr}"
     );
 
-    // The discriminating control: a grounder feature that SURVIVED the retirement resolves
-    // cleanly, proving the resolver and the offline cache are healthy here.
-    let surviving = cargo(&["--edges", "no-dev", "--features", "symbols"]);
+    // The discriminating control: a feature that SURVIVED the retirement resolves cleanly,
+    // proving the resolver and the offline cache are healthy here.
+    let surviving = cargo(&["--edges", "no-dev", "--features", "store"]);
     assert!(
         surviving.status.success(),
-        "`cargo tree -F symbols` must SUCCEED: `symbols` is a surviving grounder feature, so \
+        "`cargo tree -F store` must SUCCEED: `store` is a surviving feature, so \
          its rejection would mean the resolver itself is broken here (not a turbovec signal).\n\
          stderr:\n{}",
         String::from_utf8_lossy(&surviving.stderr),
@@ -110,7 +110,7 @@ fn cargo_rejects_the_retired_turbovec_feature_and_accepts_a_surviving_one() {
 /// to the manifest scan: a retired crate could reappear as a TRANSITIVE dependency of some
 /// surviving crate without any direct manifest edge naming it, and only the resolved tree
 /// would show it. Both lanes are checked because the criterion promises the diet for each:
-/// the default (`symbols`) build and the `--no-default-features` (grep-only) build.
+/// the default build and the `--no-default-features` build.
 #[test]
 fn no_retired_embedding_or_onnx_crate_survives_in_either_lane_tree() {
     for (lane, extra) in [

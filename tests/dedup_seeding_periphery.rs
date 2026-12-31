@@ -23,8 +23,8 @@
 //!    a reading half that address the slot through two different constants is a boundary no
 //!    single-module test can see, and it fails silently: nothing suppresses, and the log grows.
 //! 5. The predicate is PROJECT-scoped, so a `RunStarted` in the stream it is handed must not change
-//!    its answer. The predicate is compiled and called in BOTH lanes and is the surface a future
-//!    consumer meets - so the light lane, and the API edge, are pinned here.
+//!    its answer. The predicate is the surface a future consumer meets, so the API edge is
+//!    pinned here.
 //!
 //! Scope is strictly criterion 1. The run-scoping boundary for NON-ingest keys (criterion 2), the
 //! run-level change/revert path (criterion 3) and the store-layer append guard (criterion 4) are
@@ -194,9 +194,8 @@ fn the_predicate_is_a_pure_function_of_the_recorded_stream() {
 /// run's slice, so every new run saw an empty ingest-key set and re-appended the whole derived
 /// index. A predicate that re-acquired any run awareness would restore precisely that defect.
 ///
-/// Nothing else pins it HERE, at the predicate, and in the LIGHT lane nothing pins it at all: the
-/// run entry's own end-to-end proof needs a tree to walk, so it is `symbols`-gated, while this
-/// predicate is compiled and called in both lanes. It is also the layer a future consumer meets -
+/// Nothing else pins it HERE, at the predicate: the run
+/// entry's own end-to-end proof drives a tree walk. It is also the layer a future consumer meets -
 /// the predicate is the shared authority, so a caller that is neither of today's two sinks inherits
 /// this contract and no test of either sink covers it.
 ///

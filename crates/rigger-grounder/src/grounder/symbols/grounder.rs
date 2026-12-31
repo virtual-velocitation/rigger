@@ -1684,7 +1684,7 @@ mod tests {
     /// which is correct by construction (definers/referencers are deliberately cross-language for
     /// grounding recall). This pins that a Python
     /// referencer of a Rust-defined name lands in the precise AND safe views, and that safe stays a
-    /// superset of precise. Gated behind the `symbols` feature like every test here (real parsing).
+    /// superset of precise.
     #[test]
     fn structural_view_is_cross_language_a_python_referencer_of_a_rust_symbol_is_included() {
         let dir = tempfile::tempdir().unwrap();

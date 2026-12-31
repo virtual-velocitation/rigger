@@ -2,8 +2,9 @@
 //! whose doc comment opens with its class: the decision and finding protocols, how to raise a
 //! question about the run's spec, the planner's refine protocol, the models the session host
 //! offers, the adjudicator's verdict contract, the retry, review-round and gate-evidence blocks,
-//! what the attempt after an answer is told, the grounding sections and their elision notes, the DAG critique and re-plan prompts, and the
-//! canary's review and adjudicator prompts. A renderer in the `conductor` module or
+//! what the attempt after an answer is told, the grounding sections and their elision notes, the DAG critique and re-plan prompts, the
+//! canary's review and adjudicator prompts, and how a piece's writer records its account and what
+//! its reviewers are given of it. A renderer in the `conductor` module or
 //! `canary_store.rs` formats from these through `fill` wherever a const carries a `{slot}`. The
 //! registry types and `fill` are `rigger_domain::prompt_surface`'s.
 //! The module holds the consts and their registry, [`prompt_groups`], both pure, so it compiles
@@ -130,10 +131,77 @@ pub const AUTHOR_HANDOVER: &str = "\n\nWhen your work is complete, end your fina
      work is done: a session that ends without it is treated as stopped mid-work and is run \
      again.";
 
+/// CONTRACT: how a piece's writer (the implementer, a speculation lane) records its account before
+/// it hands its work over (spec 218), ahead of [`AUTHOR_HANDOVER`], `{shape}` holding
+/// [`ACCOUNT_SHAPE`] and `{unit}` the piece's id: the hand-back is refused where the session that
+/// made it recorded none.
+pub const AUTHOR_ACCOUNT: &str = "\n\nBefore you hand your work over, record your account of it by \
+     calling the rigger_emit tool with type \"DecisionMade\" and data:\n{\"id\":\"account-{unit}\",\
+     \"summary\":\"<your account>\",{shape},\"unit\":\"{unit}\",\"not_done\":\"<what was asked and not \
+     done, or empty>\"}}\nYour account says, in a few plain sentences for a person who does not read \
+     code, what your change does to the system as a whole and why: what is different now, never \
+     which files or functions changed. \"The system behaves as before; this makes X easier to \
+     change\" is an account, and so is one that says the work was already there. Your reviewers \
+     read it with the change. Every hand-back needs its own: record it again in this session where \
+     an earlier one stands, in the same words where nothing it says has changed. Work handed over \
+     without one is not taken, and you are run again.";
+
+/// CONTRACT: how a piece's account opens in the data [`AUTHOR_ACCOUNT`] shows, by which the
+/// conductor tells a prompt that asked for one from a prompt recorded before any did.
+pub const ACCOUNT_SHAPE: &str = "\"account\":{\"of\":\"piece\"";
+
+/// CONTRACT: how the check-in records its run's closing account before it hands its work over (spec
+/// 218), where [`AUTHOR_ACCOUNT`] stands for a piece's writer, `{shape}` holding [`CLOSING_SHAPE`] and
+/// `{run}` the run's id.
+pub const CLOSING_ACCOUNT: &str = "\n\nBefore you hand your work over, record the run's closing \
+     account by calling the rigger_emit tool with type \"DecisionMade\" and data:\n{\"id\":\
+     \"closing-account-{run}\",\"summary\":\"<the whole run in a few sentences>\",{shape},\"run\":\
+     \"{run}\",\"planned\":\"<what the run set out to do>\",\"delivered\":\"<what of it is done>\",\
+     \"changed\":\"<what was changed or dropped on the way, or that nothing was>\"}}\nIt says, in \
+     plain sentences for a person who does not read code, what this run as a whole does to the \
+     system and why, never which files or functions changed. Write it from what the run set out to \
+     do, its pieces with their accounts, and what you changed yourself, and write it where you had \
+     nothing to change. It is the one account you owe. Your reviewers check it, and the record says \
+     who did. Every hand-back needs its own: record it again in this session where an earlier one \
+     stands, in the same words where nothing it says has changed. Work handed over without one is \
+     not taken, and you are run again.";
+
+/// CONTRACT: how a run's closing account opens in the data [`CLOSING_ACCOUNT`] shows, as
+/// [`ACCOUNT_SHAPE`] for a piece's.
+pub const CLOSING_SHAPE: &str = "\"account\":{\"of\":\"run\"";
+
+/// FRAMING: what the check-in and its reviewers are given of the run whose closing account it is (spec
+/// 218): what the run set out to do in `{criteria}`, one line each or [`PLAN_NO_CRITERIA`], and one
+/// [`RUN_PLAN_PIECE`] each piece of its plan in `{pieces}`.
+pub const RUN_PLAN: &str = "\n\nTHIS RUN, which its closing account is of, set out to do:\n\
+     {criteria}Its plan's pieces, each with its writer's account:\n{pieces}";
+
+/// FRAMING: one piece of [`RUN_PLAN`]: its id in `{unit}`, whether it landed in `{stands}`, what it
+/// serves in `{serves}` and [`RUN_PLAN_ACCOUNT`] or [`RUN_PLAN_NO_ACCOUNT`] in `{account}`.
+pub const RUN_PLAN_PIECE: &str = "- {unit} ({stands}), for: {serves}\n  {account}\n";
+
+/// FRAMING: a piece's account in [`RUN_PLAN_PIECE`], its slots [`REVIEW_ACCOUNT`]'s.
+pub const RUN_PLAN_ACCOUNT: &str = "{summary} Asked and not done: {not_done}";
+
+/// FRAMING: what [`RUN_PLAN_PIECE`] says of a piece that has no account.
+pub const RUN_PLAN_NO_ACCOUNT: &str = "No account of it is recorded.";
+
 /// FRAMING: the task a rerun continues an author session with after that session's last result
 /// ended without its hand-over line, before [`AUTHOR_HANDOVER`].
 pub const MISSED_HANDOVER: &str = "Your last result ended without the hand-over line, so rigger \
      has not taken your work. Finish the work if it is unfinished, then hand it over.";
+
+/// FRAMING: the task a rerun continues a piece's writer's session with after it handed back with no
+/// account of its work, before [`AUTHOR_ACCOUNT`].
+pub const MISSED_ACCOUNT: &str = "Your last result came with no account of your work, so rigger \
+     has not taken it. Finish the work if it is unfinished, record its account, then hand it over.";
+
+/// FRAMING: the task a rerun continues a check-in's session with after it handed back with no closing
+/// account of its run, before [`CLOSING_ACCOUNT`].
+pub const MISSED_CLOSING_ACCOUNT: &str =
+    "Your last result came with no closing account of the run, \
+     so rigger has not taken it. Finish the work if it is unfinished, record the closing account, \
+     then hand it over.";
 
 /// FRAMING: what a rerun's fresh prompt says, read when the session that missed its hand-over
 /// cannot be continued: the worktree holds that session's partial work.
@@ -392,6 +460,28 @@ pub const GATE_EVIDENCE_HEADER: &str = "\n\nGATE EVIDENCE for the commit under r
 
 /// FRAMING: one gate's row, its `{gate}`, its `{verdict}` and its input `{digest}`.
 pub const GATE_EVIDENCE_ROW: &str = "- {gate}: {verdict} (input digest {digest})\n";
+
+/// FRAMING: the account a piece's writer recorded with the change a review round judges (spec 218),
+/// ahead of the review packet: the piece in `{unit}`, the account on one line in `{summary}` and what
+/// it says was asked and not done, or [`REVIEW_ACCOUNT_ALL_DONE`], in `{not_done}`.
+pub const REVIEW_ACCOUNT: &str =
+    "\n\nTHE WRITER'S ACCOUNT of {unit}, recorded with the change under \
+     review for a person who does not read code: {summary}\nAsked and not done, by that account: \
+     {not_done}\nJudge the account with the change: where the two disagree, or it leaves out \
+     something its reader would want to know, that is a finding like any other.\n";
+
+/// FRAMING: what fills [`REVIEW_ACCOUNT`]'s `{not_done}` where the account names nothing.
+pub const REVIEW_ACCOUNT_ALL_DONE: &str = "nothing.";
+
+/// FRAMING: the closing account of its run a check-in recorded with the change a review round judges
+/// (spec 218), where [`REVIEW_ACCOUNT`] stands for a piece's, ahead of the run it is of
+/// ([`RUN_PLAN`]), each of its words on one line.
+pub const REVIEW_CLOSING_ACCOUNT: &str =
+    "\n\nTHE RUN'S CLOSING ACCOUNT, recorded by the check-in under \
+     review for a person who does not read code: {summary}\nPlanned: {planned}\nDelivered: \
+     {delivered}\nChanged or dropped: {changed}\nYour round checks it, and the record says so: where \
+     it disagrees with what the run set out to do, its pieces' accounts or the change, or leaves out \
+     something its reader would want to know, that is a finding like any other.\n";
 
 /// FRAMING: the review packet's header: the range `{base}..{head}` a review round judges, read
 /// from git when the round started.
@@ -730,6 +820,16 @@ pub fn prompt_groups() -> &'static [rigger_domain::prompt_surface::Group] {
         ],
         "conductor::round_findings_block" => [ROUND_FINDINGS_YOURS, ROUND_FINDINGS_ALL, ROUND_NO_FINDING],
         "conductor::gate_evidence_block" => [GATE_EVIDENCE_HEADER, GATE_EVIDENCE_ROW],
+        "conductor::account_block" => [REVIEW_ACCOUNT, REVIEW_ACCOUNT_ALL_DONE],
+        "conductor::closing_block" => [REVIEW_CLOSING_ACCOUNT],
+        "conductor::run_plan_block" => [
+            RUN_PLAN,
+            PLAN_NO_CRITERIA,
+            RUN_PLAN_PIECE,
+            RUN_PLAN_ACCOUNT,
+            REVIEW_ACCOUNT_ALL_DONE,
+            RUN_PLAN_NO_ACCOUNT,
+        ],
         "conductor::ReviewPacket::block" => [
             REVIEW_PACKET_HEADER,
             PACKET_UNREADABLE,
@@ -754,8 +854,10 @@ pub fn prompt_groups() -> &'static [rigger_domain::prompt_surface::Group] {
             LATER_ATTEMPT_REFUSED_CAUSE,
         ],
         "conductor::doc_only_round" => [DOC_ONLY_ROUND],
+        "conductor::author_account" => [AUTHOR_ACCOUNT, ACCOUNT_SHAPE],
+        "conductor::closing_account" => [CLOSING_ACCOUNT, CLOSING_SHAPE],
         "conductor::author_handover" => [AUTHOR_HANDOVER, AUTHOR_HANDOVER_LINE],
-        "conductor::resume_missed" => [MISSED_HANDOVER],
+        "conductor::resume_missed" => [MISSED_HANDOVER, MISSED_ACCOUNT, MISSED_CLOSING_ACCOUNT],
         "conductor::missed_handover_note" => [PRIOR_PARTIAL_WORK],
         "conductor::write_peers_pointer" => [PEERS_POINTER, LOOKUP_LEAD_IN, LOOKUP_VERBS],
         "conductor::write_lookup_pointer" => [LOOKUP_LEAD_IN, LOOKUP_VERBS],
@@ -830,137 +932,5 @@ mod tests {
     use super::*;
     use crate::prompt_surface_fixtures::registry_test;
 
-    /// THE CLASS TABLE's conductor rows: each const and the class its doc comment opens with.
-    const CLASS_TABLE: &[(&str, &str)] = &[
-        ("AUTHOR_HANDOVER", "CONTRACT"),
-        ("AUTHOR_HANDOVER_LINE", "CONTRACT"),
-        ("CANARY_FINDINGS_LEAD", "FRAMING"),
-        ("CANARY_NO_ANCHOR", "FRAMING"),
-        ("CANARY_NO_FINDINGS", "FRAMING"),
-        ("CANARY_REVIEW_HEADER", "FRAMING"),
-        ("CANARY_VERDICT", "CONTRACT"),
-        ("CHOICE_THIS_ATTEMPT", "FRAMING"),
-        ("CODE_NEIGHBORHOOD_HEADER", "FRAMING"),
-        ("CONFLICT_RESOLUTION", "FRAMING"),
-        ("DAG_CHOICE", "FRAMING"),
-        ("DAG_CRITIQUE_CONTRACT", "CONTRACT"),
-        ("DAG_CRITIQUE_OPENER", "FRAMING"),
-        ("DAG_FILES_MORE", "FRAMING"),
-        ("DAG_FILE_LIST", "FRAMING"),
-        ("DAG_NO_CHOICE", "FRAMING"),
-        ("DAG_NO_CRITERION", "FRAMING"),
-        ("DAG_NO_NEEDS", "FRAMING"),
-        ("DAG_NO_RADIUS", "FRAMING"),
-        ("DAG_OVERLAP_COMMON_ROW", "FRAMING"),
-        ("DAG_OVERLAP_DISJOINT", "FRAMING"),
-        ("DAG_OVERLAP_ELIDED", "FRAMING"),
-        ("DAG_OVERLAP_HEADER", "FRAMING"),
-        ("DAG_OVERLAP_ONLY_COMMON", "FRAMING"),
-        ("DAG_OVERLAP_ORDERED", "FRAMING"),
-        ("DAG_OVERLAP_RECOVERY", "FRAMING"),
-        ("DAG_OVERLAP_ROW", "FRAMING"),
-        ("DAG_OVERLAP_UNSERIALIZED_HEADER", "FRAMING"),
-        ("DAG_PRIOR_REJECT", "FRAMING"),
-        ("DAG_REVISED_SINCE_REJECT", "FRAMING"),
-        ("DAG_UNITS_HEADER", "FRAMING"),
-        ("DAG_UNCHANGED_SINCE_REJECT", "FRAMING"),
-        ("DAG_UNIT_ROW", "FRAMING"),
-        ("DECISIONS_HEADER", "FRAMING"),
-        ("DELTA_NONE", "FRAMING"),
-        ("DESIGN_INTENT_HEADER", "FRAMING"),
-        ("DOC_ONLY_ROUND", "FRAMING"),
-        ("ELISION_NOTE_DEFINITIONS", "FRAMING"),
-        ("ELISION_NOTE_DESIGN_INTENT", "FRAMING"),
-        ("ELISION_NOTE_RECORDS", "FRAMING"),
-        ("EMIT_LIVE", "FRAMING"),
-        ("EMIT_PROTOCOL", "CONTRACT"),
-        ("FINDINGS_HEADER", "FRAMING"),
-        ("GATE_EVIDENCE_HEADER", "FRAMING"),
-        ("GATE_EVIDENCE_ROW", "FRAMING"),
-        ("GRAPH_AROUND_ANY", "CONTRACT"),
-        ("GRAPH_AROUND_EACH", "CONTRACT"),
-        ("GRAPH_AROUND_ONE", "CONTRACT"),
-        ("HOST_MODELS_LEAD", "FRAMING"),
-        ("HOST_MODELS_UNKNOWN", "FRAMING"),
-        ("HOST_MODEL_NO_EFFORTS", "FRAMING"),
-        ("HOST_MODEL_ROW", "FRAMING"),
-        ("LATER_ATTEMPT", "FRAMING"),
-        ("LATER_ATTEMPT_GATE_CAUSE", "FRAMING"),
-        ("LATER_ATTEMPT_REFUSED_CAUSE", "FRAMING"),
-        ("LATER_ATTEMPT_REVIEW_CAUSE", "FRAMING"),
-        ("LESSONS_HEADER", "FRAMING"),
-        ("LOOKUP_LEAD_IN", "FRAMING"),
-        ("LOOKUP_VERBS", "CONTRACT"),
-        ("MISSED_HANDOVER", "FRAMING"),
-        ("NEXT_PROTOCOL", "CONTRACT"),
-        ("PACKET_BINARY_ROW", "FRAMING"),
-        ("PACKET_COMMITS_ELIDED", "FRAMING"),
-        ("PACKET_COMMITS_HEADER", "FRAMING"),
-        ("PACKET_COMMITS_ROW", "FRAMING"),
-        ("PACKET_ELIDED_HEADER", "FRAMING"),
-        ("PACKET_ELIDED_ROW", "FRAMING"),
-        ("PACKET_FILES_ELIDED", "FRAMING"),
-        ("PACKET_FILES_HEADER", "FRAMING"),
-        ("PACKET_FILES_ROW", "FRAMING"),
-        ("PACKET_HUNKS_HEADER", "FRAMING"),
-        ("PACKET_REQUIRED_UNCHANGED", "FRAMING"),
-        ("PACKET_UNREADABLE", "FRAMING"),
-        ("PATTERN_LABEL", "CONTRACT"),
-        ("PEERS_POINTER", "FRAMING"),
-        ("PLAN_COPY_TEXT", "CONTRACT"),
-        ("PLAN_CRITERIA_LEAD", "CONTRACT"),
-        ("PLAN_NO_CRITERIA", "FRAMING"),
-        ("PLAN_PAIRING", "FRAMING"),
-        ("PLAN_REAL_SPLIT", "FRAMING"),
-        ("PLAN_ROLE", "FRAMING"),
-        ("PLAN_SPLIT_ID_ECHO", "CONTRACT"),
-        ("PLAN_UNIT_AGENTS", "CONTRACT"),
-        ("PLAN_UNIT_PROPOSED", "CONTRACT"),
-        ("PLAN_UNMATCHED", "FRAMING"),
-        ("PRIOR_CONTRADICTION", "FRAMING"),
-        ("PRIOR_GATE", "FRAMING"),
-        ("PRIOR_HALTED", "FRAMING"),
-        ("PRIOR_PARTIAL_WORK", "FRAMING"),
-        ("PRIOR_PATTERN", "CONTRACT"),
-        ("PRIOR_REFUSED", "FRAMING"),
-        ("PRIOR_REQUIRED_LEAD", "FRAMING"),
-        ("PRIOR_RETRY_HEADER", "FRAMING"),
-        ("PRIOR_REVIEW", "FRAMING"),
-        ("RECORD_RECOVERY", "CONTRACT"),
-        ("REFUSED_RECORD_NOTE", "FRAMING"),
-        ("REPLAN_ID_CONTRACT", "CONTRACT"),
-        ("REPLAN_LEAD", "FRAMING"),
-        ("REQUIRED_PROTOCOL", "CONTRACT"),
-        ("REVIEWER_BUILD_CACHE", "FRAMING"),
-        ("REVIEWER_DISCIPLINE", "FRAMING"),
-        ("REVIEW_FINDING_LIVE", "FRAMING"),
-        ("REVIEW_FINDING_PROTOCOL", "CONTRACT"),
-        ("REVIEW_PACKET_HEADER", "FRAMING"),
-        ("ROUND_FINDINGS_ALL", "FRAMING"),
-        ("ROUND_FINDINGS_YOURS", "FRAMING"),
-        ("ROUND_LEAD_IN", "FRAMING"),
-        ("ROUND_NO_FINDING", "FRAMING"),
-        ("ROUND_OUTSIDE_DELTA", "CONTRACT"),
-        ("ROUND_PATTERN", "CONTRACT"),
-        ("ROUND_REQUIRED_HEADER", "FRAMING"),
-        ("ROUND_REQUIRED_NONE", "FRAMING"),
-        ("RUN_NOTES_CLOSING", "FRAMING"),
-        ("RUN_NOTES_HEADER", "FRAMING"),
-        ("QUESTION_ASK", "CONTRACT"),
-        ("SPEC_LINE", "FRAMING"),
-        ("TASK_BLOCK", "FRAMING"),
-        ("UPHELD_NOTES", "FRAMING"),
-        ("UPHELD_PROTOCOL", "CONTRACT"),
-        ("WAITED", "FRAMING"),
-        ("WAITED_APPROVED", "FRAMING"),
-        ("WAITED_CONFLICT", "FRAMING"),
-        ("WAITED_LEFT", "FRAMING"),
-        ("WAITED_LEFT_NOTHING", "FRAMING"),
-        ("WAITED_NOT_APPROVED", "FRAMING"),
-    ];
-
-    registry_test!(
-        every_conductor_prompt_text_is_a_group_of_its_class_table_class,
-        CLASS_TABLE
-    );
+    registry_test!(every_conductor_prompt_text_is_a_group);
 }

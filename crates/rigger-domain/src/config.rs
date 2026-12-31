@@ -674,6 +674,15 @@ impl ReviewPanel {
         self.tiers.as_deref()
     }
 
+    /// The panel a unit whose review is routed to `tier` runs: the light one of the depth policy at
+    /// [`TIER_LIGHT`], else this whole one.
+    pub fn at_tier(&self, tier: &str) -> &ReviewPanel {
+        match self.depth() {
+            Some(depth) if tier == TIER_LIGHT => &depth.light,
+            _ => self,
+        }
+    }
+
     /// Whether one of this panel's [`Self::steps`] is an adjudicator step.
     fn has_adjudicator_step(&self) -> bool {
         adjudicator_positions(&self.steps()).next().is_some()
@@ -868,7 +877,7 @@ pub struct ReviewDepth {
     /// it to the structural-width distribution of your repo: set it too low and every unit
     /// exceeds it, collapsing tier routing to all-full and defeating the parallelism the
     /// light tier exists to retain; use `high_risk_paths` for breadth the size signal
-    /// cannot express. On the grep lane `.safe` equals the capped
+    /// cannot express. With `grep` or `nop`, `.safe` equals the capped
     /// grounded seed (safe == precise == the pre-unit-3 seed), so there the count is still
     /// the grep-hit spread within the first `k` line-matches and this threshold behaves
     /// exactly as it did before unit 3.
@@ -894,10 +903,8 @@ pub struct Defaults {
     /// explicitly; `"grep"` selects the literal substring grounder (reachable only
     /// when configured by name); `"nop"` grounds nothing. The retired vector engine
     /// (`"turbovec"` / `"vector"` / `"hybrid"`, spec 57) is REJECTED with a migration
-    /// error naming the `symbols` default, never a silent grep degrade. When the
-    /// resolved grounder is `symbols` but the binary was built WITHOUT the `symbols`
-    /// feature, selection FAILS LOUDLY rather than silently degrading to grep (see
-    /// `grounder::grounder_for` / `main::select_grounder`).
+    /// error naming the `symbols` default, never a silent grep degrade, and any other
+    /// name FAILS LOUDLY too (see `grounder::grounder_for` / `main::select_grounder`).
     #[serde(default)]
     pub grounder: String,
     /// The review panel applied to every implementer unit (section 3.2): each
@@ -975,7 +982,8 @@ pub struct Defaults {
     #[serde(default)]
     pub failure_rules: Vec<FailureRuleDef>,
     /// Whether rigger installs the PreToolUse grep-guard, which denies a `grep` that is not
-    /// marked literal: `true` merges it into every spawn's settings and `rigger setup` installs
+    /// marked literal, and a shell command whose `cat` names no file and is given no input:
+    /// `true` merges it into every spawn's settings and `rigger setup` installs
     /// it in the operator's checkout; absent or `false` (the default) leaves it out of every
     /// spawn and has `rigger setup` remove rigger's own entry.
     #[serde(default)]
@@ -2047,6 +2055,79 @@ pub fn find_cycle(stages: &BTreeMap<String, Stage>) -> Option<String> {
     .map(str::to_string)
 }
 
+/// The two review-depth tiers a unit routes to: `TIER_LIGHT` runs the reduced roster,
+/// `TIER_FULL` the whole panel (spec 03 / spec 13 unit 4).
+pub const TIER_LIGHT: &str = "light";
+pub const TIER_FULL: &str = "full";
+
+/// Whether a stage runs the fan-out (parallel-lens) path rather than the
+/// single-worker path (§3.2). A stage takes the standalone fan-out path ONLY when it
+/// is a standalone review stage: it carries an `agents` lens list (or `strategy:
+/// fan-out`) and has NO `agent`. A stage that names an `agent` runs the per-unit
+/// lifecycle in `run_single_stage` - implement -> the unit's gates -> the three-tier
+/// review OF THIS UNIT -> integrate - even when it sets `strategy: fan-out` (which on
+/// an implementer stage means "one implementer per ready unit", driven by the
+/// partitioner and the planner-proposed units, not "run my lone agent as a lens").
+/// So review and integration live INSIDE the unit's lifecycle, never as a separate
+/// downstream stage.
+pub fn is_fan_out(st: &Stage) -> bool {
+    st.agent.is_empty() && (!st.agents.is_empty() || st.strategy.eq_ignore_ascii_case("fan-out"))
+}
+
+/// Whether a stage is shaped like the implement fan-out TEMPLATE: it names an `agent`,
+/// sets `strategy: fan-out` ("one implementer per ready unit"), and does NOT `produces`
+/// a DAG (it is a worker, not the planner). It stands apart from [`first_stage_named`] so
+/// `rigger validate`'s `wave::ungated_fan_out_templates` advisory checks the EXACT same
+/// shape the runtime decomposition matches - one predicate, never a second guess at it.
+pub fn is_fan_out_template(st: &Stage) -> bool {
+    !st.agent.is_empty() && st.strategy.eq_ignore_ascii_case("fan-out") && st.produces.is_empty()
+}
+
+/// Whether `st` is a check-in stage: it `needs` a fan-out implement template
+/// ([`is_fan_out_template`]) among `stages`, the workflow as authored, so it runs once after
+/// every unit that template expanded into has integrated.
+pub fn is_check_in(st: &Stage, stages: &BTreeMap<String, Stage>) -> bool {
+    st.needs
+        .iter()
+        .any(|need| stages.get(need).is_some_and(is_fan_out_template))
+}
+
+/// Whether a stage `produces` a DAG at runtime (the planner that decomposes the spec).
+pub fn is_producer(st: &Stage) -> bool {
+    !st.produces.is_empty()
+}
+
+/// The name of the FIRST stage (in stable BTreeMap order) `shape` matches, or None. Two
+/// shapes it finds:
+///
+/// - [`is_fan_out_template`]: the implement TEMPLATE stage the conductor expands into one
+///   per-criterion unit (the deterministic decomposition baseline). There is normally exactly
+///   one; None when the workflow has no fan-out implementer template (a non-decomposing
+///   workflow), in which case the conductor synthesizes no baseline units and the no-spec
+///   path is unchanged.
+/// - [`is_producer`]: the (first) `produces` planner stage - baseline units depend on it so
+///   they run only AFTER the planner has had its chance to refine the DAG.
+pub fn first_stage_named(
+    stages: &BTreeMap<String, Stage>,
+    shape: fn(&Stage) -> bool,
+) -> Option<String> {
+    stages
+        .iter()
+        .find(|(_, st)| shape(st))
+        .map(|(name, _)| name.clone())
+}
+
+/// Whether an agent builds stage `st`'s units: it names one and is no producer ([`is_producer`]), so
+/// its units may race candidates and have their tests written by the workflow's test author.
+pub fn is_built(st: &Stage) -> bool {
+    !st.agent.is_empty() && !is_producer(st)
+}
+
+/// The agent of the adjudicator step of `steps`, the one a panel gates on, else `None`.
+pub fn step_adjudicator(steps: &[ReviewStep]) -> Option<&str> {
+    steps.iter().find_map(ReviewStep::adjudicator)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2060,6 +2141,26 @@ mod tests {
                 high_risk_paths: Vec::new(),
             })),
             ..full
+        }
+    }
+
+    /// A unit routed to the light tier runs the depth policy's light panel; any other tier, and any at
+    /// all where there is no policy, runs the whole one.
+    #[test]
+    fn a_panel_runs_its_light_one_at_the_light_tier_alone() {
+        let judged_by = |adjudicator: &str| ReviewPanel {
+            adjudicator: adjudicator.to_string(),
+            ..ReviewPanel::default()
+        };
+        let whole = tiered(judged_by("judge"), judged_by("clerk"));
+        // (the panel, the tier, the adjudicator of the panel it runs)
+        let cases = [
+            (&whole, TIER_LIGHT, "clerk"),
+            (&whole, TIER_FULL, "judge"),
+            (&judged_by("judge"), TIER_LIGHT, "judge"),
+        ];
+        for (panel, tier, adjudicator) in cases {
+            assert_eq!(panel.at_tier(tier).adjudicator, adjudicator, "{tier}");
         }
     }
 

@@ -38,7 +38,6 @@ use common::cli::run_rigger;
 use common::cli::run_stream_identity;
 use common::cli::temp_store_project;
 
-#[cfg(feature = "symbols")]
 #[test]
 fn around_omits_the_governing_section_entirely_when_the_file_has_no_decisions_or_findings() {
     let dir = temp_store_project();
@@ -148,7 +147,6 @@ fn around_never_prints_a_governs_or_about_edge_even_though_subgraph_returns_it()
     let (out, err, ok) = run_around(root, file, 2);
     assert!(ok, "graph --around must succeed; stderr: {err}");
 
-    #[cfg(feature = "symbols")]
     assert!(
         edge_lines(&out).iter().any(|(from, _, _)| from == file),
         "fixture sanity: the file's structural edges print, so the filter below works among \

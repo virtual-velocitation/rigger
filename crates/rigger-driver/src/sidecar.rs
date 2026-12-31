@@ -527,8 +527,9 @@ pub struct Sidecar {
 }
 
 impl Sidecar {
-    /// Read the peer records of the current run on `stream`, leaving out every obligation but an ask, and
-    /// every question, answer to one and claim ([`is_listed`]). One pass first gathers the evidence each record's [`Label`] reads
+    /// Read the peer records of the current run on `stream`, leaving out what [`is_listed`] does,
+    /// every obligation but an ask, every question, answer to one and claim, and every
+    /// account among them. One pass first gathers the evidence each record's [`Label`] reads
     /// over the whole read, those included, so an obligation's `supersedes` and its id are
     /// evidence: the superseding decisions' positions, the latest position of each id's carrier,
     /// and the read's latest `RunStarted`; every before and after it compares is an

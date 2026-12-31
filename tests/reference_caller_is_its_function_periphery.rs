@@ -10,7 +10,6 @@
 //! NAMED BY ITS PATH: a call in a Rust method of `impl T` and one in a Go receiver method each
 //! hang off the method's own definition node at its path, never a nameless node at its leaf.
 
-#[cfg(feature = "symbols")]
 use crate::common;
 
 /// GIVEN a project holding the two caller sources: a Rust file nesting an impl, a trait and an
@@ -23,7 +22,6 @@ use crate::common;
 /// its function and a top-level const's from the const; and a top-level call's from the file, its
 /// caller. No impl header, file-level or fn-local, makes one: its trait and self type are `impl`
 /// mentions, no call (spec 117, RUST TAGS IMPL HEADERS).
-#[cfg(feature = "symbols")]
 #[test]
 fn graph_build_hangs_each_call_off_its_innermost_enclosing_function() {
     let (_project, graph) = common::cli::built_graph(&[
@@ -55,13 +53,11 @@ fn graph_build_hangs_each_call_off_its_innermost_enclosing_function() {
 /// The `CALLS` edges of [`common::fixtures::RUST_METHOD_CALLER_SOURCE`] folded as `a.rs`, each `(from, to)`: the
 /// call in `new` from the method's path `T::new`. The impl header's self type is an `impl`
 /// mention, no call, and makes no `CALLS` edge (spec 117, RUST TAGS IMPL HEADERS).
-#[cfg(feature = "symbols")]
 const RUST_METHOD_CALLER_CALLS: &[(&str, &str)] = &[("a.rs::T::new", "a.rs::helper")];
 
 /// The `CALLS` edges of [`common::fixtures::GO_RECEIVER_CALLER_SOURCE`] folded as `g.go`, each `(from, to)`: the
 /// call to `helper`, from the method's path `Recv::name`. The receiver type is a type reference,
 /// no call, and makes no `CALLS` edge (spec 117, CAPTURES).
-#[cfg(feature = "symbols")]
 const GO_RECEIVER_CALLER_CALLS: &[(&str, &str)] = &[("g.go::Recv::name", "g.go::helper")];
 
 /// GIVEN a project whose one file calls `helper` from a method: a Rust `new` of `impl T`, or a Go
@@ -71,7 +67,6 @@ const GO_RECEIVER_CALLER_CALLS: &[(&str, &str)] = &[("g.go::Recv::name", "g.go::
 /// `a.rs::T::new` or `g.go::Recv::name`, the node carrying its leaf, kind and line, never a
 /// nameless node at its leaf `a.rs::new` or `g.go::name` (spec 119 criterion 8, A CALLER IS
 /// NAMED BY ITS PATH).
-#[cfg(feature = "symbols")]
 #[test]
 fn graph_build_hangs_a_method_s_calls_off_the_method_s_path() {
     let cases = [

@@ -27,12 +27,12 @@
 //!
 //! OWNERSHIP BOUNDARY.
 //! This criterion (c3) OWNS the document's STRUCTURAL INTEGRITY pins. It does NOT own
-//! PRESENT-TENSE ACCURACY (criterion 1, `architecture_current_surface.rs`) or STALENESS
+//! PRESENT-TENSE ACCURACY (read by the reviewer) or STALENESS
 //! (criterion 2, `architecture_staleness.rs`): nothing here asserts WHAT the document
 //! says, only that its characters are ASCII, its links resolve, and its addendum
 //! cross-links are complete and unduplicated.
 //!
-//! Like the criterion-1 and criterion-2 pins, this test reads the committed
+//! Like the criterion-2 pin, this test reads the committed
 //! `docs/architecture.md` and enumerates the committed `docs/` addenda (resolved from
 //! `CARGO_MANIFEST_DIR`, so it does not depend on the process CWD), parses a text file,
 //! and touches no backend symbol. It is deliberately NOT feature-gated: it runs

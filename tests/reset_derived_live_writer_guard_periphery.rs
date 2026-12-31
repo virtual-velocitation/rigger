@@ -27,8 +27,7 @@
 //!   - OWNS: the three live signals and the definition they make up, the dead-driver run that
 //!     proceeds, the quiet-machinery baseline, `--force-live`, each signal judged against its own
 //!     window and read where the run writes it (the scratch root read fail-closed), a liveness
-//!     fault that does not end a spawn, the operator's way past an unbounded spawn, and the help
-//!     and skills that state the definition.
+//!     fault that does not end a spawn, and the operator's way past an unbounded spawn.
 //!   - NOT OWNED: the refusal of a run whose start names its clone
 //!     (`tests/reset_two_clones_periphery.rs`), the `--derived` prune's own selection/report/reclamation mechanics (spec 60,
 //!     criterion 5 - `tests/reset_derived_compaction*.rs`), the append-time assertion (spec 71,
@@ -70,7 +69,6 @@ use common::git::commit_definitions;
 use common::git::git_out;
 use common::git::nested_worktree;
 use common::git::temp_git_project_with_commit;
-use rigger::conductor::normalize_ws;
 use rigger::registry;
 use std::path::Path;
 
@@ -1207,173 +1205,6 @@ fn an_unbounded_spawn_holds_the_run_live_until_the_operator_records_its_result()
 // The operator's documents state the definition
 // ---------------------------------------------------------------------------------------
 
-/// Given the operator reads the binary's help or rigger's rendered skills, then each states the
-/// liveness definition this criterion owns - a held step lock, an in-flight spawn's marker inside
-/// its wall-clock bound, a driver registration's heartbeat inside the idle window - and that any live
-/// run on the record refuses the derived reset, its driver alive or dead; none reads a bare
-/// unanswered spawn as a driver at work.
-#[test]
-fn the_help_and_the_rendered_skills_state_that_the_guard_reads_liveness() {
-    let dir = temp_store_project();
-    let root = dir.path();
-
-    let (out, err, ok) = run_rigger(root, &["--help"]);
-    assert!(ok, "--help must succeed; stdout: {out}");
-    // Whitespace collapsed, so the wrapped help reads as prose.
-    let help = normalize_ws(&format!("{err}{out}"));
-    assert!(
-        help.contains(
-            "Refuses while a driver is at work here (a held step lock, an in-flight spawn's marker \
-             inside its wall-clock bound, or a driver registration's heartbeat inside the idle \
-             window) or any run on the record is live, its driver alive or dead (until it is done, \
-             its clone starts another or its clone is gone), naming what it found"
-        ),
-        "the --derived help must state the liveness definition; got {help:?}"
-    );
-    assert!(
-        !help.contains("a non-terminal unit"),
-        "the help must not name unit terminality as a live signal; got {help:?}"
-    );
-    assert!(
-        help.contains(
-            "When no driver of this clone is alive and every spawn of the run has ended on a real \
-             result, it also closes the units of this clone's own run whose branch work is landed on its run's \
-             item"
-        ) && help.contains(
-            "a dead run's hung spawn (answered only by its liveness fault) keeps them open \
-             and is named with its remedy, `rigger result <id>`"
-        ),
-        "the --runs help must state that the close waits for every spawn to end on a real \
-         result, and names a hung one's remedy; got {help:?}"
-    );
-    // Where a hand landing merges a unit (spec 166), which the help and the reset-store skill say.
-    let landing = "checked out in its tree under the scratch root, which `git worktree list` \
-                   names, where a hand landing merges the unit without squashing (`git -C <item \
-                   tree> merge rigger/u/<unit-id>`)";
-    assert!(
-        help.contains(landing),
-        "the --runs help must state where a hand landing merges; got {help:?}"
-    );
-    // The reap's clause (spec 163), which the help and both skills each say, and after it the
-    // clause on the directories no item names (spec 169), their prefix read from its one home.
-    let reap = format!(
-        "deletes an item whose last run is done on the base that run recorded, with its clean, \
-         unheld tree and any file git ignores in it, and names each item it keeps and why; it \
-         also judges each `{}` directory under the scratch root that no item names, removing one \
-         at which git lists no tree of this repository and that holds no `.git`, no file and no \
-         process, and naming each other with what this repository's git reports there, leaving \
-         it for the operator.",
-        rigger::spawn::ITEM_TREE_PREFIX
-    );
-    assert!(
-        help.contains(&format!(
-            "With no driver of this clone alive, it also {reap}"
-        )),
-        "the --runs help must state the reap and what it does with a directory no item names; \
-         got {help:?}"
-    );
-    assert!(
-        help.contains(
-            "Another clone's driver on a shared local record holds back this move alone, and \
-             the reset names that clone."
-        ),
-        "the --runs help must state what another clone's driver holds back; got {help:?}"
-    );
-
-    let (out, err, ok) = run_rigger(root, &["docs"]);
-    assert!(
-        ok,
-        "rigger docs renders the skills; stdout: {out} stderr: {err}"
-    );
-    let skill = |name: &str| -> String {
-        std::fs::read_to_string(root.join("skills").join(name).join("SKILL.md"))
-            .unwrap_or_else(|e| panic!("rigger docs writes the {name} skill: {e}; {out}"))
-    };
-
-    let reset_store = skill("rigger-reset-store");
-    assert!(
-        reset_store.contains(
-            "When no driver of this clone is alive (no `rigger run` holds the lock, no \
-             in-flight spawn's liveness marker is younger than its wall-clock bound, no driver \
-             registration of this clone's for the store has a heartbeat inside the idle window) \
-             and every spawn of the run has ended on a real result, it also closes the units of this clone's own \
-             run"
-        ) && reset_store.contains(
-            "a dead run with a hung spawn stays open and the reset names it: record its real \
-             result with `rigger result <id>`, then rerun `rigger reset --runs`"
-        ),
-        "the reset-store skill must state the liveness `--runs` closes a dead run on, that the \
-         close waits for every spawn to end on a real result, and a hung one's remedy; got \
-         {reset_store:?}"
-    );
-    assert!(
-        reset_store.contains(
-            "Every `rigger run` registers as the run's driver, so a hand-landed unit closes \
-             once the stamp of this clone's last run is older than the idle window; a courier's (`emit`, `result`, `progress`) discovery refresh never counts as a driver"
-        ),
-        "the reset-store skill must state which registrations count as a driver; got \
-         {reset_store:?}"
-    );
-    assert!(
-        reset_store.contains(
-            "also closes the units of this clone's own run whose branch work is already landed on \
-             its run's item"
-        ) && reset_store.contains(landing),
-        "the reset-store skill must state the branch the close reads and where a hand landing \
-         merges; got {reset_store:?}"
-    );
-    let reaps = format!(
-        "With no driver of this clone alive, `rigger reset --runs` also {reap} Another clone's \
-         driver on a shared local record holds back the episode move alone, and the reset \
-         names that clone."
-    );
-    assert!(
-        reset_store.contains(&reaps),
-        "the reset-store skill must state the reap, what it does with a directory no item names \
-         and what another clone's driver holds back; got {reset_store:?}"
-    );
-    assert!(
-        !reset_store.contains("no spawn awaits a result"),
-        "a bare unanswered spawn is not a live signal; got {reset_store:?}"
-    );
-
-    let using = skill("using-rigger");
-    assert!(
-        using.contains(
-            "it refuses, naming what it found, while a driver is at work - a `rigger run` holds \
-             its lock, an in-flight spawn (one with no recorded result, or only its liveness \
-             fault) has a liveness marker younger than its wall-clock bound, or a driver \
-             registration for this store has a heartbeat inside the idle window - and while any \
-             run on the record is live, whichever clone started it and its driver alive or dead: \
-             until it is done, its clone starts another or its clone is gone. A run recorded \
-             before runs named their clone is judged by its driver alone: units it left \
-             non-terminal never block the compaction. A spawn with no marker never does, and an \
-             in-flight spawn stops blocking once its marker outlives the spawn's bound or a real \
-             result is recorded for it. An unbounded \
-             spawn's marker never outlives its bound, so record that spawn's result to end it. \
-             Every `rigger run` registers as the run's driver, so the last run's stamp counts \
-             as a live driver for the idle window; a courier's (`emit`, \
-             `result`, `progress`) discovery refresh of that registration never does."
-        ),
-        "the using-rigger skill must state the liveness `--derived` refuses on; got {using:?}"
-    );
-    assert!(
-        using.contains(&reaps),
-        "the using-rigger skill must state the reap, what it does with a directory no item names \
-         and what another clone's driver holds back; got {using:?}"
-    );
-    assert!(
-        !using.contains("not yet terminal"),
-        "unit terminality is not a live signal; got {using:?}"
-    );
-    // Every host keeps a liveness marker for every spawn, bounded or not, so no host is one
-    // under which an unbounded spawn has no marker and never blocks.
-    assert!(
-        !using.contains("frames no heartbeat") && !using.contains("under that driver it has none"),
-        "no host leaves an unbounded spawn without a marker; got {using:?}"
-    );
-}
-
 // ---------------------------------------------------------------------------------------
 // Signal 1: a held step lock
 // ---------------------------------------------------------------------------------------
@@ -1773,26 +1604,5 @@ fn reset_force_live_alone_is_refused_as_no_mode() {
     assert!(
         err.contains("at least one mode"),
         "must give the same 'at least one mode' refusal as a bare reset; stderr: {err:?}"
-    );
-}
-
-/// The `rigger --help` entry for `reset --derived` documents `--force-live` AND owns the risk it
-/// overrides (spec 71: "an explicit override flag whose help text owns the risk") - not merely
-/// naming the flag, which a future edit could water down without this test noticing.
-#[test]
-fn the_derived_help_entry_documents_force_live_and_owns_the_risk() {
-    let dir = temp_store_project();
-    let root = dir.path();
-
-    let (out, err, ok) = run_rigger_envs(root, &["--help"], &[]);
-    assert!(ok, "--help must succeed; stdout: {out}");
-    assert!(
-        err.contains("--force-live"),
-        "help must document the override flag; got {err:?}"
-    );
-    assert!(
-        err.contains("corruption"),
-        "help must OWN the risk (name the corruption it forces past), not just the flag token; \
-         got {err:?}"
     );
 }

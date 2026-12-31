@@ -213,7 +213,6 @@ fn build_state_counts_fallbacks_off_the_progress_slice_only_run_metrics_unchange
         &events,
         &Graph::default(),
         None,
-        false,
         &progress_events,
         &liveness,
         3,
@@ -224,7 +223,6 @@ fn build_state_counts_fallbacks_off_the_progress_slice_only_run_metrics_unchange
         &events,
         &Graph::default(),
         None,
-        false,
         &empty,
         &liveness,
         3,
@@ -281,7 +279,7 @@ fn the_state_json_body_always_carries_the_grep_fallbacks_key_even_at_zero() {
     )
     .unwrap();
 
-    // Parse the served body and reach the metrics.grep_fallbacks the panel reads.
+    // Parse the served body and reach the metrics.grep_fallbacks a reader reads.
     let v: serde_json::Value = serde_json::from_str(&body).unwrap();
     let count = v
         .get("metrics")

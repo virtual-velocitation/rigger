@@ -10,12 +10,13 @@
 
 use crate::common;
 
+use common::fixtures::run_isolated as run;
 use common::fixtures::{
     agent, git_commit_all, mk_stage, plan_stage, review_or_adjudicate, run_git,
     temp_git_project_with_commit, test_spawn_host, write_files, MergeBreakDriver, MERGE_BREAK_BASE,
 };
 use rigger::conductor::STREAM;
-use rigger::conductor::{run, AgentDriver, AgentResult, Deps, Error, SpawnOpts};
+use rigger::conductor::{AgentDriver, AgentResult, Deps, Error, SpawnOpts};
 use rigger::config::{AgentDef, Config, Gate, Stage};
 use rigger::eventstore::sqlite::Store;
 use rigger::eventstore::{Direction, EventStore};

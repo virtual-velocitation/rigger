@@ -6,7 +6,6 @@
 //! boundaries the rule crosses: the list every crate reads the order from, and the graph
 //! `rigger graph build` folds from what the extractor emits for a real source file.
 
-#[cfg(feature = "symbols")]
 use crate::common;
 
 /// `CODE_KIND_PRECEDENCE` is the order the spec states, kind string by kind string: sixteen
@@ -40,7 +39,6 @@ fn the_precedence_list_is_the_spec_order_of_the_kind_strings_a_graph_holds() {
 /// (`x`) and a fn above a `macro_rules!` of its leaf (`y`), a fn above a type of its leaf
 /// (`Maker`) and a type above a fn of its leaf (`Kept`); and two `fn new` in two impls, at two
 /// paths (`A::new`, `B::new`; spec 119, IDS FOLLOW THE LANGUAGE'S PATH).
-#[cfg(feature = "symbols")]
 const SOURCE: &str = "\
 pub struct A;
 pub struct B;
@@ -73,7 +71,6 @@ pub fn Kept() {}
 /// `A::new` and `B::new` each its own method, `x` and `y` the function at the fn's line
 /// whichever side the macro sits on (the extractor gives a `macro_rules!` a kind listed after
 /// `function`), `Maker` and `Kept` the type at the type's line whichever side the fn sits on.
-#[cfg(feature = "symbols")]
 fn every_path_is_its_precedence_winner(
     graph: &(impl rigger::contextgraph::Neighbors + ?Sized),
     above: u64,
@@ -111,7 +108,6 @@ fn every_path_is_its_precedence_winner(
 /// WHEN the operator runs `rigger graph build`,
 /// THEN each path is one node carrying exactly its winner's kind and line; no path takes the
 /// definition the build happened to fold last.
-#[cfg(feature = "symbols")]
 #[test]
 fn graph_build_settles_a_path_one_file_defines_twice_on_its_precedence_winner() {
     let (_project, graph) = common::cli::built_graph(&[("f.rs", SOURCE)]);
@@ -123,7 +119,6 @@ fn graph_build_settles_a_path_one_file_defines_twice_on_its_precedence_winner() 
 /// THEN each path is still one node carrying its winner's kind, at the winner's new line, two
 /// lower: the definitions the file's earlier generation gave a node are no candidates beside the
 /// new generation's, so no node keeps a line the file no longer holds a definition at.
-#[cfg(feature = "symbols")]
 #[test]
 fn graph_build_again_over_shifted_lines_moves_each_shared_node_to_its_winners_new_line() {
     let (project, graph) = common::cli::built_graph(&[("f.rs", SOURCE)]);

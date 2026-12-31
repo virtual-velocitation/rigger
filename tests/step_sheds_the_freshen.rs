@@ -194,15 +194,12 @@ fn assert_grounding_index_untouched(
     }
 }
 
-/// BOTH FEATURE LANES. The grounders a `--no-default-features` (feature-off) build still ships -
-/// `grep` and `nop`, the only names `grounder_for` resolves without the `symbols` feature - have
-/// NO embedding index, so grounding over a changed file never touches `.rigger/grounding/`. This
-/// pins the runtime removal in the light lane, where the substantive symbols-lane test below
-/// does not compile.
+/// The explicit opt-ins, `grep` and `nop`, the only names `grounder_for` resolves, have NO
+/// embedding index, so grounding over a changed file never touches `.rigger/grounding/`.
 #[test]
 fn the_surviving_grounders_never_touch_the_embedding_index() {
-    // Every grounder a feature-off build can select, grounding over a changed file, leaves the
-    // seeded embedding index fingerprint-identical and every sentinel still unreadable.
+    // Each, grounding over a changed file, leaves the seeded embedding index
+    // fingerprint-identical and every sentinel still unreadable.
     for name in ["grep", "nop"] {
         let dir = tempfile::tempdir().unwrap();
         let root_path = dir.path();
@@ -222,18 +219,12 @@ fn the_surviving_grounders_never_touch_the_embedding_index() {
     }
 }
 
-/// SYMBOLS LANE (the default lane). The DEFAULT step grounder - what `main::select_grounder`
+/// The DEFAULT step grounder - what `main::select_grounder`
 /// resolves the unset/empty `defaults.grounder` to - performs NO read or write of the retired
 /// embedding index `.rigger/grounding/`, before or after a unit lands a change: it reads the code
 /// store, afresh on every call.
-#[cfg(feature = "symbols")]
 #[test]
 fn the_default_step_grounder_seam_never_reads_or_writes_the_embedding_index() {
-    // `Grounder` is imported HERE (not at module scope) because only this feature-gated test calls
-    // its trait methods (`ground`) on the CONCRETE `Symbols`, which needs the trait in scope. The
-    // light-lane test above calls `ground` through a `Box<dyn Grounder>`, which resolves without
-    // importing the trait - so a module-scope import would be unused (and, under `-D warnings`, a
-    // hard error) in the `--no-default-features` lane.
     use rigger::grounder::symbols::grounder::Symbols;
     use rigger::grounder::Grounder;
 

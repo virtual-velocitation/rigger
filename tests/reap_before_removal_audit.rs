@@ -1048,7 +1048,7 @@ fn production(dir2: &str) {
             "src/somewhere.rs",
             "\
 #[cfg(test)]
-#[cfg(feature = \"symbols\")]
+#[cfg(unix)]
 mod corpus_gates {
     fn t(dir: &str) {
         let _ = std::fs::remove_dir_all(dir);

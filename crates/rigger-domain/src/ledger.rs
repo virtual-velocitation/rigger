@@ -736,6 +736,18 @@ fn pr_head_branch(spec_path: &str, run_id: &str) -> String {
     format!("pr/{slug}")
 }
 
+/// The `UnitStatus.status` token a review-tier ROUTING marker carries, and the key of its evidence
+/// that names the tier (spec 03 "adaptive review depth", spec 13 unit 4 "risk-tiered review depth").
+/// It is deliberately NOT a [`Status`] variant, so the ledger fold leaves the unit's status
+/// untouched (`Status::parse` returns `None`) and the metrics fold ignores it - the marker exists
+/// ONLY to LOG which tier a unit's review was routed to, with the inputs that decided it, riding the
+/// existing `UnitStatus` vocabulary so no new event type is added (spec 13 global constraint).
+pub const STATUS_REVIEW_TIER: &str = "review-tier";
+
+/// The `cause` of a `UnitFailed` whose attempt a review rejected, or the emit guard refused a record
+/// of ([`Unit::cause`]).
+pub const CAUSE_REJECT: &str = "reject";
+
 // Run-event types the conductor emits (folded here into run state).
 pub const TYPE_UNIT_STARTED: &str = "UnitStarted";
 pub const TYPE_UNIT_STATUS: &str = "UnitStatus";

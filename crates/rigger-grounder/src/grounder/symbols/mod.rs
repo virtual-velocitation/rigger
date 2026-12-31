@@ -3,46 +3,32 @@
 //! several consumers (the code store's extractor and - in spec 16 - blast-radius).
 //! The grounder reads the code store's view; nothing here persists an index.
 //!
-//! Dependency direction (principle 7): the `model` is PARSER-FREE and always compiled, in
-//! both feature lanes, so a build without the `symbols` feature - which never links
-//! tree-sitter - still compiles the model. That is the compile-time proof that no
-//! `tree_sitter::` type crosses into the data-model API. tree-sitter lives ONLY behind the
-//! `symbols` feature, confined to `extract` (and, in later units, the registry).
+//! Dependency direction (principle 7): the `model` is PARSER-FREE. tree-sitter is confined to
+//! `extract` and `registry`.
 
 pub mod model;
 
 /// Tags-based extraction over an INJECTED `(grammar, tag query)` pair - the ONE place
-/// tree-sitter is touched. Feature-gated: the light lane drops it entirely.
-#[cfg(feature = "symbols")]
+/// a parse runs.
 pub mod extract;
 
 /// Project path rules read off a path alone: the dev-only path predicate and an out-of-line
-/// `mod` declaration's candidate files. Reads the registry, so it is confined to the `symbols`
-/// feature with it.
-#[cfg(feature = "symbols")]
+/// `mod` declaration's candidate files.
 pub mod paths;
 
 /// The `extension -> (grammar, tag query)` registry: maps a file to the grammar the
 /// extractor injects, for the five shipped languages, with a `--language` override
-/// (unit 2). Names `tree_sitter::Language` types, so it is confined to the `symbols`
-/// feature exactly like `extract`.
-#[cfg(feature = "symbols")]
+/// (unit 2).
 pub mod registry;
 
 /// The `symbols` grounder (unit 4): the `Grounder` interface over the code store's view of the head,
-/// ranking a definition-name match above a reference above an incidental prose mention. It is
-/// confined to the `symbols` feature, as the code store's extractor is; `main::select_grounder`
-/// wires it when the feature is built, and `grounder_for` returns a loud error when it is not.
-#[cfg(feature = "symbols")]
+/// ranking a definition-name match above a reference above an incidental prose mention.
+/// The binary's `select_grounder` builds it over the project's code store.
 pub mod grounder;
 
-#[cfg(feature = "symbols")]
 use crate::grounder::symbols::model::{Lang, SymbolIndex};
-#[cfg(feature = "symbols")]
 use crate::grounder::{relative_path, walk_guarded};
-#[cfg(feature = "symbols")]
 use std::ops::ControlFlow;
-#[cfg(feature = "symbols")]
 use std::path::Path;
 
 /// A line-ending-normalized content hash: `"a\r\nb\r\n"` and `"a\nb\n"` hash identically, so the
@@ -66,7 +52,6 @@ pub fn content_hash(src: &str) -> String {
 /// entry; a parse that recovers to no symbols contributes an empty one. None of them crashes the
 /// walk. `override_lang` forces one language for every file (the `--language` override); `None`
 /// auto-detects per extension.
-#[cfg(feature = "symbols")]
 pub fn build_index(root: &str, override_lang: Option<Lang>) -> SymbolIndex {
     let mut idx = SymbolIndex::default();
     let _ = walk_guarded(Path::new(root), &mut |path| {
@@ -84,7 +69,6 @@ pub fn build_index(root: &str, override_lang: Option<Lang>) -> SymbolIndex {
 /// This is the ONE place a path's grammar is paired with the extraction its stored symbols come
 /// from, so every reader of them, a show surface's body bound included, reads the same symbols
 /// from the same text.
-#[cfg(feature = "symbols")]
 pub(crate) fn extracted<S: AsRef<str>>(
     path: &str,
     source: impl FnOnce() -> Option<S>,
@@ -113,7 +97,6 @@ pub(crate) fn extracted<S: AsRef<str>>(
 ///   [`SymbolIndex::remove_file`];
 /// - a parse that recovers to NO symbols still returns `Ok` and INSERTS an empty entry (replacing
 ///   any prior one).
-#[cfg(feature = "symbols")]
 pub fn index_one_file(root: &str, rel: &str, idx: &mut SymbolIndex, override_lang: Option<Lang>) {
     let read = || std::fs::read_to_string(Path::new(root).join(rel)).ok();
     match extracted(rel, read, override_lang) {
@@ -145,7 +128,6 @@ mod content_hash_tests {
 }
 
 #[cfg(test)]
-#[cfg(feature = "symbols")]
 mod tests {
     use super::*;
     use crate::grounder::symbols::model::{Def, Kind};

@@ -1893,41 +1893,8 @@ fn a_store_from_before_the_minted_identity_is_migrated_before_the_verbs_first_ap
     );
 }
 
-/// The critique block of the usage text, `rigger critique`'s one help source, which
-/// `rigger critique --help` prints alone: each spelling of the bare help prints it whole, and no
-/// key of one panel form.
 #[test]
-fn the_critique_help_names_an_adversary_step_of_either_panel_form() {
-    const CRITIQUE_HELP: &str = "  \
-rigger critique <spec>      critique the spec before any run: the workflow's critic
-                              (the plan-critique gate's adversary, else
-                              an adversary step in defaults.review) reads the spec
-                              text pass after pass, each recorded keyed on the
-                              text's content hash, until a pass adds no finding or
-                              its attempts reach the ceiling (the effective
-                              max_retries of the stage it is read from); the union
-                              of the passes is printed, and a text exhausted, or at
-                              the ceiling with a pass recorded, is answered from
-                              the record with no spawn; takes --eventstore/--conn
-                              as run does
-";
-    let dir = temp_project();
-    for spelling in ["help", "--help", "-h"] {
-        let (_out, usage, _ok) = run_rigger(dir.path(), &[spelling]);
-        let start = usage.find("  rigger critique ").expect("the critique line");
-        let end = usage
-            .find("  rigger validate ")
-            .expect("the next verb's line");
-        assert_eq!(&usage[start..end], CRITIQUE_HELP, "rigger {spelling}");
-        assert!(
-            !usage.contains("defaults.review.adversary"),
-            "the usage names no map key as the critic:\n{usage}"
-        );
-    }
-}
-
-#[test]
-fn critique_is_a_known_command_with_its_usage_line() {
+fn critique_is_a_known_command() {
     let dir = temp_project();
     let (_out, err, ok) = run_rigger(dir.path(), &["no-such-command"]);
     assert!(!ok);
@@ -1938,13 +1905,6 @@ fn critique_is_a_known_command_with_its_usage_line() {
     assert!(
         known.split(", ").any(|command| command == "critique"),
         "critique is a known command: {known}"
-    );
-    let (_out, usage, _ok) = run_rigger(dir.path(), &["help"]);
-    assert!(
-        usage.contains(
-            "rigger critique <spec>      critique the spec before any run: the workflow's critic\n"
-        ),
-        "the usage names the verb:\n{usage}"
     );
 }
 

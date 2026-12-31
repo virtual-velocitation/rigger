@@ -151,7 +151,6 @@ fn the_line_stays_above_an_open_part() {
 /// left out whatever the request says of tests; a file the worktree adds counted over the commit
 /// described; behind while a writer holds the code store past a new commit; no number while the
 /// worktree cannot be compared; and, with no graph, why there is none. The page reads that answer.
-#[cfg(feature = "symbols")]
 #[test]
 fn the_built_dash_answers_the_files_by_language_and_what_its_read_says() {
     use common::cli::{head_of, rebuilt_graph, rigger_file, temp_project};
@@ -257,7 +256,6 @@ fn the_built_dash_answers_the_files_by_language_and_what_its_read_says() {
 
 /// The built dash counts a file of a language the project's workflow declares an extractor for
 /// under the declared name, beside a bundled one.
-#[cfg(feature = "symbols")]
 #[test]
 fn the_built_dash_counts_a_declared_language_under_its_declared_name() {
     use common::cli::{rebuilt_graph, temp_project, write_scaffold};

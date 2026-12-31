@@ -9,6 +9,7 @@ use std::path::{Component, Path, PathBuf};
 use serde_json::Value;
 
 use crate::agent::SPAWN_BOUND_TOOLS;
+pub use crate::config::{step_adjudicator, TIER_FULL, TIER_LIGHT};
 use crate::config::{ReviewPanel, ReviewStep};
 use crate::contextgraph::query::referenced_id;
 use crate::contextgraph::{TYPE_DECISION_MADE, TYPE_REVIEW_FINDING};
@@ -26,11 +27,6 @@ use crate::spawn::{
     TYPE_SPAWN_REQUESTED, TYPE_SPAWN_RESULT,
 };
 pub use crate::spawn::{has_verdict_line, verdict_approves, VERDICT_APPROVE};
-
-/// The two review-depth tiers a unit routes to: `TIER_LIGHT` runs the reduced roster,
-/// `TIER_FULL` the whole panel (spec 03 / spec 13 unit 4).
-pub const TIER_LIGHT: &str = "light";
-pub const TIER_FULL: &str = "full";
 
 /// Match a glob `pattern` against a repo-relative `path` (spec 12, unit 3). `**` matches any
 /// run of characters INCLUDING `/` (any number of path segments, and a trailing `/` is
@@ -123,7 +119,7 @@ pub struct TierRouting<'a> {
 /// unit's `.safe` structural blast-radius view (spec 16 unit 3): on the STRUCTURAL
 /// grounder it is the UNCAPPED structural-width superset, so `threshold` is a LIVE gate
 /// over the change's true width and a `threshold >= 8` is NOT inert - any wider change
-/// routes to the full panel; on the default / grep lane `.safe` equals the capped
+/// routes to the full panel; with `grep` or `nop`, `.safe` equals the capped
 /// grounded seed, so the threshold behaves exactly as it did before unit 3 (tune it to
 /// the structural-width distribution - see
 /// [`ReviewDepth::threshold`](crate::config::ReviewDepth::threshold)).
@@ -169,9 +165,10 @@ pub fn route_review_tier<'a>(
     // the only defensible default when risk cannot be measured.
     let empty_radius = blast_radius.is_empty();
     let full_panel = empty_radius || high_risk_hit.is_some() || over_threshold || flapped;
+    let tier = if full_panel { TIER_FULL } else { TIER_LIGHT };
     TierRouting {
-        panel: if full_panel { full } else { &depth.light },
-        tier: if full_panel { TIER_FULL } else { TIER_LIGHT },
+        panel: full.at_tier(tier),
+        tier,
         blast_radius: blast_radius.len(),
         threshold: depth.threshold,
         high_risk_hit,
@@ -239,11 +236,6 @@ pub fn step_roster(
         roster.extend(step.agents().iter().map(|agent| mint(kind, agent, k)));
     }
     roster
-}
-
-/// The agent of the adjudicator step of `steps`, the one a panel gates on, else `None`.
-pub fn step_adjudicator(steps: &[ReviewStep]) -> Option<&str> {
-    steps.iter().find_map(ReviewStep::adjudicator)
 }
 
 /// The 1-based ordinal of `steps[index]` among the steps of its kind, the `k` of

@@ -10,22 +10,16 @@
 //! Scope is strictly criterion 2 (the JavaScript and definition indexers); `ground`'s ranking and
 //! `rigger setup` are exercised elsewhere.
 
-#[cfg(feature = "symbols")]
 use rigger::contextgraph::{KIND_CODE_ENTITY, KIND_FILE};
-#[cfg(feature = "symbols")]
 use std::path::Path;
 
 // The compiled `rigger` binary under test is located at RUNTIME by the shared authority in
 // `tests/common`: a path baked in at compile time goes stale the moment the target dir moves, and
 // every suite that spawns the product then dies with a bare NotFound.
-#[cfg(feature = "symbols")]
 use crate::common;
 
-#[cfg(feature = "symbols")]
 use common::cli::run_around;
-#[cfg(feature = "symbols")]
 use common::cli::run_rigger;
-#[cfg(feature = "symbols")]
 use common::cli::temp_project;
 
 /// Write a `.rigger/workflow.yml` mirroring the Design text's own example (`stage:implement`,
@@ -34,7 +28,6 @@ use common::cli::temp_project;
 /// `plan-critique` (no agent, direct `adversary`/`adjudicator` - REVIEWS from those two ALONE),
 /// `implement` (agent + a gate, no direct review fields - REVIEWS falls back to
 /// `defaults.review`), and `checkin` (needs implement, its own two gates).
-#[cfg(feature = "symbols")]
 fn seed_workflow_yml(root: &Path) {
     std::fs::create_dir_all(root.join(".rigger")).unwrap();
     std::fs::write(
@@ -76,7 +69,6 @@ fn seed_workflow_yml(root: &Path) {
 /// upstream `tags.scm` shape) plus an arrow-valued const, so the double-tag guard is provable
 /// through the CLI too; and `shim/relay.mjs` with a plain constant, proving the `.mjs` extension is
 /// wired through the identical shared tags query (the Design text's other named path).
-#[cfg(feature = "symbols")]
 fn seed_js_files(root: &Path) {
     std::fs::create_dir_all(root.join("workflows")).unwrap();
     std::fs::write(
@@ -100,7 +92,6 @@ fn seed_js_files(root: &Path) {
 /// BOTH a real `.rigger/workflow.yml` and a real `workflows/rigger.js` must make BOTH a workflow-definition entity and a JS-constant entity
 /// resolvable afterward - proving the whole product is covered in one pass, not two accidentally
 /// disjoint indexers a reader would have to invoke separately.
-#[cfg(feature = "symbols")]
 #[test]
 fn graph_build_wires_the_workflow_definition_and_javascript_indexers_into_one_shared_walk() {
     let dir = temp_project();
@@ -139,7 +130,6 @@ fn graph_build_wires_the_workflow_definition_and_javascript_indexers_into_one_sh
 /// `graph.db` a real `rigger graph build` wrote, must expose `stage:implement`/`gate:mutation`/
 /// `agent:rust-engineer` - the Design text's own example triple - at their documented kinds, and
 /// the `NEEDS`/`RUNS` edges must match the YAML's `needs:`/`gates:`/`agent:` lists exactly.
-#[cfg(feature = "symbols")]
 #[test]
 fn graph_show_and_around_expose_stage_gate_and_agent_entities_with_needs_and_runs_edges_from_a_real_workflow_yml(
 ) {
@@ -209,7 +199,6 @@ fn graph_show_and_around_expose_stage_gate_and_agent_entities_with_needs_and_run
 /// (`wave::reviews_through_panel`, the rule `workflowdef::reviewers_of` reads). This exercises
 /// `config::Workflow::effective_review_panel` - extracted specifically so the live run and this
 /// indexer never disagree - through the indexer's real caller, not a hand-built `Workflow`.
-#[cfg(feature = "symbols")]
 #[test]
 fn graph_around_reflects_the_review_panel_fallback_rule_for_a_real_workflow_yml() {
     let dir = temp_project();
@@ -292,7 +281,6 @@ fn graph_around_reflects_the_review_panel_fallback_rule_for_a_real_workflow_yml(
 /// the direct, non-fallback path), and a gated stage naming no review fields of its own so it falls
 /// back to `defaults.review`'s `tiers` (`implement`, the fallback path `reviewers_of` also gained a
 /// light half on).
-#[cfg(feature = "symbols")]
 #[test]
 fn graph_around_tags_a_tiers_light_reviewer_with_reviews_light_never_the_plain_reviews_edge() {
     let dir = temp_project();
@@ -424,7 +412,6 @@ fn graph_around_tags_a_tiers_light_reviewer_with_reviews_light_never_the_plain_r
 /// uses to answer "what does this file define" (`docs/audit/2026-09-graph-vs-grep.md` questions 5
 /// and 8's own framing). An arrow-valued const must still resolve as `kind function`, never ALSO
 /// as a constant (no double-tagging), through the same CLI surface.
-#[cfg(feature = "symbols")]
 #[test]
 fn graph_show_and_around_expose_plain_top_level_js_and_mjs_constants_without_double_tagging_functions(
 ) {
@@ -507,7 +494,6 @@ fn graph_show_and_around_expose_plain_top_level_js_and_mjs_constants_without_dou
 /// through the crate's own public `ContextGraph::subgraph`, the identical read `--around` performs.
 /// A well-formed sibling file must never carry the marker, and the malformed file's well-formed
 /// prefix (a function ahead of its syntax error) must still be indexed, never dropped silently.
-#[cfg(feature = "symbols")]
 #[test]
 fn a_real_malformed_js_file_carries_the_partial_marker_through_a_real_graph_build_and_a_well_formed_one_never_does(
 ) {
