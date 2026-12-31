@@ -102,9 +102,10 @@ impl<'a> Namespaced<'a> {
 
     /// This store of a project's critiques for the clone `clone` names (specs 215 and 232): every event
     /// appended through it is marked with `clone` and, where its writer named no run, with the critique
-    /// its spawn id is of ([`unit_of`]), none where it holds no such id. One call holds a spec's meeting
-    /// on each text its author changes it to, and a session started on one answers for the next, so the
-    /// critique is read from the event and never once for the store.
+    /// the spawn id of its append's first event is of ([`unit_of`]), none where that holds no such id: an
+    /// append holds records of one critique. One call holds a spec's meeting on each text its author
+    /// changes it to, and a session started on one answers for the next, so the critique is read from
+    /// each append and never once for the store.
     pub fn of_critiques(self, clone: Stamp) -> Self {
         Namespaced {
             find_run: Some(|_, _, events| {

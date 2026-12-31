@@ -110,12 +110,12 @@ pub const SEAT_CONTRACT: &str = "Speak from your seat only. Your first duty is t
 
 /// CONTRACT: the three things a turn says, which every message that asks a seat for a turn ends with
 /// (spec 232). The binary reads a turn that is exactly `{nothing}` as nothing of its seat's being
-/// open, one that begins `{author}` as held open for the author and given to no seat, and any other
+/// open, one that begins `{author}` as held open for the author and waking no seat, and any other
 /// as a remark, given to every other seat.
 pub const SEAT_FORMS: &str = "A turn is one of three things, told apart by its words alone. \
      Exactly `{nothing}` and nothing more: the text delivers what was asked for and nothing of \
      yours is open, which also lets go of anything you had open before. One that begins \
-     `{author}`: what follows waits for the author, holds the text open and is put to no seat. \
+     `{author}`: what follows waits for the author, holds the text open and wakes no seat. \
      Anything else is a remark: it holds the text open and every other seat is given it.\n\n";
 
 /// FRAMING: what opens the lines an open session is given once its turn has ended (spec 232): a
