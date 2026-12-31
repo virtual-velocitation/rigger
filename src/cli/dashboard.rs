@@ -298,10 +298,12 @@ pub(crate) fn cmd_dash(args: &[String]) -> Res {
             let decisions = decisions_since_the_start(events);
             match dash_resolve_attach(instance, registry_dir.as_deref()) {
                 DashAttach::Local => landings.landed(&root, events, base, || {
-                    dash_read_decisions(&events_db, &identity, &decisions)
+                    on_record(events, || {
+                        dash_read_decisions(&events_db, &identity, &decisions)
+                    })
                 }),
                 DashAttach::Instance(inst) => landings.landed(&inst.root, events, base, || {
-                    dash_attach_read(&inst, &decisions)
+                    on_record(events, || dash_attach_read(&inst, &decisions))
                 }),
                 DashAttach::Empty => false,
             }
@@ -699,8 +701,7 @@ fn decisions_since_the_start(
     run: &[Event],
 ) -> impl Fn(&dyn EventStore) -> Result<Vec<Event>, rigger::eventstore::Error> {
     let from = runscope::current_run_start(run).map_or(0, |start| start.revision);
-    let decisions = rigger::eventstore::TypeSelection::Only(&[contextgraph::TYPE_DECISION_MADE]);
-    move |store| store.read_stream_typed(conductor::STREAM, from, decisions)
+    move |store| runscope::read_decisions_from(store, conductor::STREAM, from)
 }
 
 /// `read` over the log at `events_db` under `identity`, of the dash's own project. An absent log
@@ -1130,12 +1131,6 @@ fn instance_rigger_dir(inst: &rigger::registry::Instance) -> PathBuf {
     Path::new(&inst.root).join(RIGGER_DIR)
 }
 
-/// `read` over a registered instance's event store, as the clone at its root (spec 215), read-only
-/// (spec 50, criterion 3). A Local instance is opened directly as sqlite at its registered log path; a
-/// Shared instance resolves its connection through the store-resolution authority at the instance's
-/// OWN `.rigger` (the same config that lets a worker report to that shared store lets the dash read
-/// it), read under the instance's namespace identity. An absent store holds nothing.
-///
 /// `read` over an embedded sqlite event log at `path` as the clone `clone` names, READ-ONLY: an
 /// ABSENT file degrades to nothing read (`Ok(Vec::new())`) rather than opening it, because
 /// [`open_sqlite_store`] -> [`Store::open`] CREATES the file AND its schema, and a dash attach is a
@@ -1153,6 +1148,11 @@ fn dash_read_sqlite_stream_readonly(
     Ok(with_project_store(path, project, &sqlite, Some(clone), read)?.unwrap_or_default())
 }
 
+/// `read` over a registered instance's event store, as the clone at its root (spec 215), read-only
+/// (spec 50, criterion 3). A Local instance is opened directly as sqlite at its registered log path; a
+/// Shared instance resolves its connection through the store-resolution authority at the instance's
+/// OWN `.rigger` (the same config that lets a worker report to that shared store lets the dash read
+/// it), read under the instance's namespace identity. An absent store holds nothing.
 fn dash_attach_read(
     inst: &rigger::registry::Instance,
     read: impl Fn(&dyn EventStore) -> Result<Vec<Event>, rigger::eventstore::Error>,

@@ -449,25 +449,28 @@ fn status_over(
         .unwrap_or_else(|| resolve_run_base(None, std::env::var("RIGGER_BASE").ok().as_deref()).0);
     let root = loc.repo_root();
     let landings = Landings::default();
-    let decisions = || {
-        over_the_run_store_at(loc, selection, |store| {
-            Ok(runscope::read_decisions(store, conductor::STREAM)?)
-        })
-    };
+    // Where the run's work landed (spec 218), read from the record, or of a done run with no landing on
+    // it from git, which this only asks: `rigger watch` is what records one.
+    let landing = landing::of(
+        run_events,
+        || {
+            over_the_run_store_at(loc, selection, |store| {
+                Ok(runscope::read_decisions(store, conductor::STREAM)?)
+            })
+        },
+        || {
+            let as_of = |base: &str| rigger::worktree::last_brought_up_to_date(&root, base).ok()?;
+            landings.shown(&root, run_events, as_of)
+        },
+    )?;
+    let on_record = || matches!(landing, Landing::Found(_));
     let release_lines = release_ready_lines(
         run_events,
         &run_branch_at(Some(&root), run_events),
         &release_base,
-        || landings.landed(&root, run_events, &release_base, decisions),
+        || landings.landed(&root, run_events, &release_base, on_record),
         || rigger::questions::open_about_run(&read, Path::new(&root)),
     );
-
-    // Where the run's work landed (spec 218), read from the record, or of a done run with no landing on
-    // it from git, which this only asks: `rigger watch` is what records one.
-    let landing = landing::of(run_events, decisions, || {
-        let as_of = |base: &str| rigger::worktree::last_brought_up_to_date(&root, base).ok()?;
-        landings.shown(&root, run_events, as_of)
-    })?;
 
     // WHAT A PERSON SEES (spec 105): a held run's status opens with its HELD line, ahead of
     // every other line, so the hold is the first thing an operator reads.
@@ -1284,8 +1287,8 @@ mod tests {
     /// Spec 38, criterion 3 (the ready-to-release handoff): the exact lines the `rigger
     /// status` surface prints are non-empty and name the run branch, the release-target base,
     /// the integrated-unit count, and the PR command ONLY when the run is done; a run that is
-    /// NOT done, and a done one whose work is merged (spec 206), surfaces no release-ready signal,
-    /// and only of a done one is it asked whether it is merged. Proven over the production render seam
+    /// NOT done, and a done one whose work has landed (specs 206 and 311), surfaces no release-ready
+    /// signal, and only of a done one is it asked whether it has. Proven over the production render seam
     /// (`release_ready_lines`) `cmd_status` prints, so the surface cannot silently drift from
     /// the one authority.
     ///
@@ -1344,15 +1347,15 @@ mod tests {
             ),
             Event::new(ledger::TYPE_UNIT_STARTED, br#"{"id":"u2"}"#.to_vec()),
         ];
-        let unasked = || panic!("git is asked of no unfinished run");
+        let unasked = || panic!("an unfinished run is not asked whether it landed");
         assert!(
             release_ready_lines(&running, RUN_BRANCH, DEFAULT_BASE_REF, unasked, || None)
                 .is_empty(),
             "an unfinished run surfaces no release-ready signal"
         );
-        // Nor does a done one whose work is merged.
-        let merged = release_ready_lines(&done, RUN_BRANCH, DEFAULT_BASE_REF, || true, || None);
-        assert_eq!(merged, Vec::<String>::new());
+        // Nor does a done one whose work has landed.
+        let landed = release_ready_lines(&done, RUN_BRANCH, DEFAULT_BASE_REF, || true, || None);
+        assert_eq!(landed, Vec::<String>::new());
     }
 
     #[test]

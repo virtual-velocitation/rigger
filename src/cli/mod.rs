@@ -75,7 +75,7 @@ pub(crate) use guard::*;
 pub(crate) use hold::*;
 pub(crate) use hygiene::*;
 pub(crate) use listen::cmd_listen;
-pub(crate) use merged::Landings;
+pub(crate) use merged::{on_record, Landings};
 pub(crate) use observe::*;
 use onto::{moved_from, IfMoved};
 pub(crate) use prime::*;

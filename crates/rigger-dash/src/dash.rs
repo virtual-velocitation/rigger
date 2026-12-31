@@ -10285,8 +10285,8 @@ mod tests {
         assert!(!body.contains("release_ready"), "{body}");
     }
 
-    /// Spec 206: the dash offers a done run for a pull request only while its work is not merged,
-    /// and asks whether it is of a done run alone, over that run's events and the base it recorded,
+    /// Specs 206 and 311: the dash offers a done run for a pull request only while its work has not
+    /// landed, and asks whether it has of a done run alone, over that run's events and the base it recorded,
     /// or the serving command's where it recorded none.
     #[test]
     fn a_landed_run_is_not_offered_and_only_a_done_run_is_asked_about() {
