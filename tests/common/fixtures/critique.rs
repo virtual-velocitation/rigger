@@ -5,6 +5,10 @@
 
 use rigger::review::{CritiqueFinding, CritiquePass};
 
+/// The words of a turn with nothing to add (spec 229), and those of a remark.
+pub const NOTHING: &str = "Nothing to add.";
+pub const REMARK: &str = "What is a turn?";
+
 /// The critic's clean answer: prose, no finding line, an approve.
 pub const CLEAN_CRITIQUE: &str = "No defects.\n{\"verdict\":\"approve\"}";
 

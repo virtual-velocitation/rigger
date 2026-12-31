@@ -1401,7 +1401,7 @@ stages:
 #[test]
 fn each_agent_of_a_driven_run_is_told_what_its_claim_holds_by_the_work_it_does() {
     use common::cli::{
-        emit_unit_proposed, handed_over, record_clean_critique, run_on_arms_beside, run_state_line,
+        emit_unit_proposed, handed_over, run_on_arms_beside, run_state_line, settle_spec,
         widget_unit, write_spec_project, ISOLATED_WORKER,
     };
     use common::fixtures::{commit_definitions, temp_git_project_with_commit, WIDGET_CRITERION};
@@ -1481,7 +1481,7 @@ fn each_agent_of_a_driven_run_is_told_what_its_claim_holds_by_the_work_it_does()
         write_spec_project(root, &agents, PLANNED_WORKFLOW, SPEC, &spec);
         commit_definitions(root);
         common::cli::init_event_log(root);
-        record_clean_critique(root, SPEC);
+        settle_spec(root, SPEC);
         emit_decision(root, &raising(QUESTION_ID, "wait?", &a_question()));
         let scratch = tempfile::tempdir().unwrap();
         let (out, err, _, fake) =

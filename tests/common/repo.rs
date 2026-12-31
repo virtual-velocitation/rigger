@@ -113,17 +113,16 @@ pub const SILENT_PAST_THE_POLL: &str = "claude-code-silent-past-the-poll-then-re
 /// moment its `RIGGER_FORK_AT` names, each read through the FIFO witness (`common::witness`).
 pub const FORKS_AT_STOP_AGENT: &str = "claude-code-forks-at-stop-agent.sh";
 
-/// The checked-in stand-in for the critic's `claude`, which [`write_critique_stub`] puts first on
+/// The checked-in stand-in for the `claude` of a spec's meeting, which [`write_critique_stub`] puts first on
 /// PATH.
 const CRITIQUE_STUB: &str = "claude-code-critique-agent.sh";
 
 /// The files the critique stub reads and writes beside its PATH symlink (`<work>/bin`): the
-/// transcript it replays on its first spawn, the one it replays on every later spawn, its spawn
-/// count, its first spawn's stdin line, argv, the system prompt its `--system-prompt-file`
-/// named and the `KURRENTDB_CONN` it was started with, the record of every spawn's launch, and
-/// the tree its first spawn copies into its working directory.
+/// transcript its spawn of an ordinal replays ([`critique_transcript`]) and the one every spawn past
+/// those replays, its spawn count, its first spawn's stdin line, argv, the system prompt its
+/// `--system-prompt-file` named and the `KURRENTDB_CONN` it was started with, the record of every
+/// spawn's launch, and the tree its first spawn copies into its working directory.
 const CRITIQUE_TRANSCRIPT: &str = "critique-transcript.jsonl";
-const CRITIQUE_LATER_TRANSCRIPT: &str = "critique-later-transcript.jsonl";
 const CRITIQUE_SPAWNS: &str = "critique-spawns";
 const CRITIQUE_TASK: &str = "critique-task.jsonl";
 const CRITIQUE_ARGV: &str = "critique-argv";
@@ -137,40 +136,26 @@ pub const CRITIQUE_SYSTEM_PROMPT: &str = "critique-system-prompt";
 /// environment carried none. Read with [`critique_stub_record`].
 pub const CRITIQUE_CONN: &str = "critique-conn";
 
-/// A PATH that runs the checked-in critique stub as `claude`, ahead of the ambient PATH, set on
-/// the one `rigger critique` command that should reach it. On its first spawn the stub replays a
-/// stream-json session whose `result` is `critique`: an init that reports the spawn's `rigger`
-/// server connected, then the result line, `critique` JSON-encoded so its finding lines and
-/// verdict line survive. On every later spawn it replays the same init and a result answering
-/// [`CLEAN_CRITIQUE`](super::fixtures::CLEAN_CRITIQUE), a zero-line approve, so a call whose first pass
-/// does not exhaust the critique stops at its next attempt (spec 123, THE SHARED STUB). Only data
-/// is written here, beside the stub's symlink in `<work>/bin`; the executable is the checked-in
-/// fixture. Each call takes a fresh `work` directory.
-pub fn write_critique_stub(work: &Path, critique: &str) -> String {
-    write_critique_stub_then(work, critique, super::fixtures::CLEAN_CRITIQUE)
+/// The transcript the critique stub replays on its spawn `spawn`, counted from 0.
+fn critique_transcript(spawn: usize) -> String {
+    format!("critique-transcript-{spawn}.jsonl")
 }
 
-/// [`write_critique_stub`] whose later spawns answer `later` in place of the zero-line approve,
-/// so a test can stand in for a critic whose later passes keep adding finding lines.
-pub fn write_critique_stub_then(work: &Path, critique: &str, later: &str) -> String {
-    write_critique_session(work, "connected", critique, later)
+/// A PATH that runs the checked-in critique stub as `claude`, ahead of the ambient PATH, set on
+/// the one `rigger critique` command that should reach it. Its n-th spawn replays a stream-json
+/// session whose `result` is `says[n]`: an init that reports the spawn's `rigger` server
+/// connected, then the result line, the words JSON-encoded so their line breaks survive. Every
+/// spawn past the last of `says` says that one again. Only data is written here, beside the stub's
+/// symlink in `<work>/bin`; the executable is the checked-in fixture. Each call takes a fresh
+/// `work` directory.
+pub fn write_critique_stub(work: &Path, says: &[&str]) -> String {
+    write_critique_stub_reporting(work, says, "connected")
 }
 
 /// [`write_critique_stub`] whose replayed init reports the spawn's `rigger` server with
 /// `rigger_server` as its status, so a test can stand in for a launch whose server did not
 /// connect (any status but `connected`).
-pub fn write_critique_stub_reporting(work: &Path, critique: &str, rigger_server: &str) -> String {
-    write_critique_session(
-        work,
-        rigger_server,
-        critique,
-        super::fixtures::CLEAN_CRITIQUE,
-    )
-}
-
-/// The critique stub's PATH under `work`, its first spawn answering `first` and every later one
-/// answering `later`, each replayed init reporting the spawn's `rigger` server as `rigger_server`.
-fn write_critique_session(work: &Path, rigger_server: &str, first: &str, later: &str) -> String {
+pub fn write_critique_stub_reporting(work: &Path, says: &[&str], rigger_server: &str) -> String {
     let path = stub_path(work, "claude", Some(CRITIQUE_STUB));
     let session = "77777777-7777-4777-8777-777777777777";
     let init = serde_json::json!({
@@ -183,26 +168,26 @@ fn write_critique_session(work: &Path, rigger_server: &str, first: &str, later: 
         "permissionMode": "default",
         "apiKeySource": "none",
     });
-    let result = |answer: &str| {
+    let result = |words: &str| {
         serde_json::json!({
             "type": "result",
             "subtype": "success",
             "is_error": false,
             "num_turns": 1,
-            "result": answer,
+            "result": words,
             "session_id": session,
             "total_cost_usd": 0.0,
             "usage": {"input_tokens": 1, "output_tokens": 1},
             "permission_denials": [],
         })
     };
-    for (transcript, answer) in [
-        (CRITIQUE_TRANSCRIPT, first),
-        (CRITIQUE_LATER_TRANSCRIPT, later),
-    ] {
+    let last = says.last().expect("the stub says something");
+    let nth = says.iter().enumerate();
+    let transcripts = nth.map(|(spawn, words)| (critique_transcript(spawn), words));
+    for (transcript, words) in transcripts.chain([(CRITIQUE_TRANSCRIPT.to_string(), last)]) {
         std::fs::write(
             work.join("bin").join(transcript),
-            format!("{init}\n{}\n", result(answer)),
+            format!("{init}\n{}\n", result(words)),
         )
         .unwrap();
     }
@@ -221,7 +206,7 @@ const CRITIQUE_HOLD: &str = "critique-hold";
 const CRITIQUE_HELD: &str = "critique-held";
 
 /// Hold the critique stub under `work`, then on a thread run `act` once a spawn is held and
-/// release it: `act` runs while that pass is in flight. Join the handle after the command ends.
+/// release it: `act` runs while that turn is in flight. Join the handle after the command ends.
 pub fn hold_critique_stub(
     work: &Path,
     act: impl FnOnce() + Send + 'static,
@@ -502,7 +487,7 @@ pub fn critique_stub_launch_helpers(work: &Path) -> Vec<(String, serde_json::Val
 }
 
 /// The directory whose tree the critique stub under `work` copies into its working directory on
-/// its first spawn, so a file a test writes under it lands in the checkout as the first pass runs.
+/// its first spawn, so a file a test writes under it lands in the checkout as the first turn runs.
 pub fn critique_stub_writes(work: &Path) -> PathBuf {
     work.join("bin").join(CRITIQUE_WRITES)
 }

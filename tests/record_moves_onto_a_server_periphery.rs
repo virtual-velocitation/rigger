@@ -29,13 +29,13 @@ use common::cli::{
     clone_at, driver_record, emit_decision, failure_line, hold_step_lock, moved_away,
     one_registration_reason, pin_identity, progress_events, recorded_on, refusal_line, rigger_db,
     rigger_file, run_reading, run_rigger, run_rigger_envs, run_rigger_ok, seed_a_supervisor_beat,
-    seed_critique_spawn, seed_derived_duplicates, seed_on_the_run, setup_ok, temp_rigger_project,
+    seed_derived_duplicates, seed_on_the_run, seed_turn, setup_ok, temp_rigger_project,
     temp_store_project, this_host, with_run_store, with_store_file, write_spec_project,
-    write_store_conn, DriverTraces, SPAWN,
+    write_store_conn, DriverTraces, SeatTurn, SPAWN,
 };
 use common::fixtures::{
     asking_about, commit_definitions, ev, ev_value, git_out, init_repo, lens_finding, obligation,
-    of_u1, stamped, started, with_kurrentdb, CLEAN_CRITIQUE, OF_B,
+    of_u1, stamped, started, with_kurrentdb, NOTHING, OF_B,
 };
 use common::mcp::McpSession;
 
@@ -151,7 +151,14 @@ fn record_the_rest(root: &Path) {
         ("DecisionMade", obligation("o-1", "the last mile")),
     ];
     record(root, "r2", &rows);
-    seed_critique_spawn(root, "0123456789abcdef", 1, CLEAN_CRITIQUE);
+    let turn = SeatTurn {
+        spec: "specs/x.md",
+        hash: "0123456789abcdef",
+        seats: &["critic"],
+        seat: "critic",
+        attempt: 1,
+    };
+    seed_turn(root, turn, NOTHING);
     let scored = r#"{"id":"a","status":"canary","defect_class":"off-by-one","planted":true,"expected_reject":true,"expected_tier":"lens","caught_by":["lens"],"verdict_approved":false,"verdict_correct":true,"stable":true}"#;
     with_run_store(root, |store| {
         let canary = [ev("UnitStatus", scored)];

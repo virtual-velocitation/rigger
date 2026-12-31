@@ -17,7 +17,7 @@ use rigger::lockfile::HeldLock;
 use rigger::run::{RunHeld, RunReleased, TYPE_RUN_HELD, TYPE_RUN_RELEASED};
 
 pub use super::fixtures::keyed;
-use super::fixtures::{dated_ago, run_held_event, OwnedChild, CLEAN_CRITIQUE, STAMPS};
+use super::fixtures::{dated_ago, run_held_event, OwnedChild, NOTHING, STAMPS};
 use super::served::{http_answer, served_ok_json, started_dash_saying, EPHEMERAL_DASH};
 
 /// A throwaway project directory that is its own (commit-less) git repo, so the project
@@ -999,36 +999,135 @@ pub fn no_result_failure(id: &str, class: &str, tail: &str) -> String {
     )
 }
 
-/// Record the critic's `answer` as the critique of `spec`'s current text in the project at `root`
-/// (spec 112): `rigger critique <spec>` with the checked-in critique stub, answering `answer`,
-/// first on `PATH` for that one call only, so a fixture's own fake agent keeps its `PATH` slot for
-/// the run it drives. Asserts the verb succeeded and returns its stdout.
-pub fn record_critique(root: &Path, spec: &str, answer: &str) -> String {
+/// Hold one round of the meeting of `spec`'s current text in the project at `root` (spec 229):
+/// `rigger critique <spec>` with the checked-in critique stub, its n-th session saying `says[n]` and
+/// each past the last that one again, first on `PATH` for that one call only, so a fixture's own fake
+/// agent keeps its `PATH` slot for the run it drives. Asserts the verb succeeded and returns its
+/// stdout.
+pub fn hold_round(root: &Path, spec: &str, says: &[&str]) -> String {
     let work = tempfile::tempdir().expect("a work directory for the critique stub");
-    let path = super::repo::write_critique_stub(work.path(), answer);
+    let path = super::repo::write_critique_stub(work.path(), says);
     let (out, err, ok) = run_rigger_envs(root, &["critique", spec], &[("PATH", path.as_str())]);
     assert!(
         ok,
-        "rigger critique {spec} must record a critique; stderr:\n{err}"
+        "rigger critique {spec} must hold a round; stderr:\n{err}"
     );
     out
 }
 
-/// The id `rigger critique` records the `k`-th finding line of a critique of `text` under, at
-/// `attempt` (spec 112): `sc-<hash>-<attempt>-<k>`, `<hash>` the content hash of `text`.
-pub fn critique_finding_id(text: &str, attempt: u32, k: u32) -> String {
-    format!("sc-{}-{attempt}-{k}", rigger::review::critique_hash(text))
+/// Settle `spec`'s current text in the project at `root`: one round ([`hold_round`]) in which every
+/// seat says [`NOTHING`], so a new run on it under a workflow naming a critic is not refused.
+pub fn settle_spec(root: &Path, spec: &str) {
+    let out = hold_round(root, spec, &[NOTHING]);
+    let (_turns, stands) = Standing::read(&out, "rigger critique: ", &[]);
+    assert_eq!(stands, Standing::settled(), "{spec} is settled:\n{out}");
 }
 
-/// Record a clean critique of `spec`'s current text in the project at `root` ([`record_critique`]
-/// answering [`CLEAN_CRITIQUE`]), so a new run on it under a workflow naming a critic is not
-/// refused (spec 112).
-pub fn record_clean_critique(root: &Path, spec: &str) {
-    let out = record_critique(root, spec, CLEAN_CRITIQUE);
-    assert_eq!(
-        out, "{\"verdict\":\"approve\"}\n",
-        "a clean critique of {spec}: no finding and an approve"
-    );
+/// What `rigger critique` and the refusal of a new run say of where a spec's meeting stands: the
+/// facts a person acts on, never the words around them.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Standing {
+    /// The seats each line that ends in a list of them names, in line order: those that owe a turn,
+    /// then those that had not spoken when a close was recorded.
+    pub named: Vec<Vec<String>>,
+    /// The commands it gives, in line order, a decision's data read as what it governs and what it
+    /// resolves.
+    pub commands: Vec<String>,
+}
+
+impl Standing {
+    /// No seat owes a turn, and nothing is left to do.
+    pub fn settled() -> Self {
+        Self::default()
+    }
+
+    /// The author closed the text while the seats `owed` owed a turn, and nothing is left to do.
+    pub fn closed(owed: &[&str]) -> Self {
+        Standing {
+            named: vec![owed.iter().map(|seat| seat.to_string()).collect()],
+            commands: Vec::new(),
+        }
+    }
+
+    /// The seats `owed` owe a turn on `spec`, which `rigger critique` asks them for.
+    pub fn owing(spec: &str, owed: &[&str]) -> Self {
+        Standing {
+            commands: vec![format!("rigger critique {spec}")],
+            ..Self::closed(owed)
+        }
+    }
+
+    /// [`Self::owing`], once every seat has spoken: it gives the command that closes `spec`'s `text`
+    /// too.
+    pub fn owing_closable(spec: &str, text: &str, owed: &[&str]) -> Self {
+        let mut owing = Self::owing(spec, owed);
+        let critique = rigger::review::critique_unit(&rigger::review::critique_hash(text));
+        let closes = serde_json::json!({"governs": [spec], "resolves": [critique]});
+        let closing = format!("rigger emit DecisionMade {closes}");
+        owing.commands.push(closing);
+        owing
+    }
+
+    /// This, with a close that does not count, recorded before the seats `unheard` had spoken.
+    pub fn after_an_early_close(mut self, unheard: &[&str]) -> Self {
+        self.named.extend(Self::closed(unheard).named);
+        self
+    }
+
+    /// What `said` tells of a meeting of `seats` from the line that opens with `from` on, and what
+    /// stands before that line.
+    pub fn read(said: &str, from: &str, seats: &[&str]) -> (String, Self) {
+        let mut before = String::new();
+        let mut lines = said.lines();
+        let first = loop {
+            match lines.next() {
+                Some(line) if line.starts_with(from) => break line,
+                Some(line) => before += &format!("{line}\n"),
+                None => panic!("a line opens with {from:?}:\n{said}"),
+            }
+        };
+        let mut told = Self::default();
+        for line in std::iter::once(first).chain(lines) {
+            if let Some((_, command)) = line.trim_start().split_once(": rigger ") {
+                if line.starts_with(' ') {
+                    told.commands.push(command_said(command));
+                    continue;
+                }
+            }
+            let listed = line.rsplit(": ").next().unwrap_or_default().split(", ");
+            let listed: Vec<String> = listed.map(str::to_string).collect();
+            if listed.iter().all(|seat| seats.contains(&seat.as_str())) {
+                told.named.push(listed);
+            }
+        }
+        (before, told)
+    }
+}
+
+/// The printed command `rigger <command>`, a decision's data, as a shell hands it on, read as what
+/// it governs and what it resolves.
+fn command_said(command: &str) -> String {
+    let command = format!("rigger {command}");
+    if !command.starts_with("rigger emit ") {
+        return command;
+    }
+    let mut words = super::repo::shell_words(&command);
+    let data: serde_json::Value = serde_json::from_str(&words[3]).unwrap();
+    words[3] =
+        serde_json::json!({"governs": data["governs"], "resolves": data["resolves"]}).to_string();
+    words.join(" ")
+}
+
+/// Run the command `said` gives that closes a text, as it is printed, in `root`.
+pub fn close_as_printed(root: &Path, said: &str) {
+    let lines = said.lines();
+    let printed = lines.filter_map(|line| line.split_once(": rigger emit "));
+    let printed: Vec<&str> = printed.map(|(_, command)| command).collect();
+    let [command] = printed[..] else {
+        panic!("one line gives the command that closes the text:\n{said}");
+    };
+    let words = super::repo::shell_words(&format!("emit {command}"));
+    run_rigger_ok(root, &words.iter().map(String::as_str).collect::<Vec<_>>());
 }
 
 /// Append `(type, payload)` events to the critique's own stream of the project at `root`, in the
@@ -1049,49 +1148,53 @@ pub fn seed_critique(root: &Path, events: &[(&str, serde_json::Value)]) {
     }
 }
 
-/// The request of the critic's spawn at `attempt` on the text hashed `hash`, as the critique's
-/// own stream records it.
-fn critique_request(hash: &str, attempt: u32) -> (&'static str, serde_json::Value) {
-    (
-        rigger::spawn::TYPE_SPAWN_REQUESTED,
-        serde_json::json!({
-            "id": rigger::review::critique_spawn_id(hash, attempt),
-            "unit": rigger::review::critique_unit(hash),
-            "stage": "critique",
-            "prompt": "p",
-        }),
-    )
+/// One seat's turn on one text: the spec's path, the text's hash, the seats the meeting is held
+/// with, the seat and the turn's attempt.
+#[derive(Clone, Copy)]
+pub struct SeatTurn<'a> {
+    pub spec: &'a str,
+    pub hash: &'a str,
+    pub seats: &'a [&'a str],
+    pub seat: &'a str,
+    pub attempt: u32,
 }
 
-/// Append the critic's spawn at `attempt` on the text hashed `hash` to the critique's own stream
-/// of the project at `root` ([`seed_critique`]): its request, then its result answering `output`,
-/// which is a pass of the critique when `output` is a critique (spec 123).
-pub fn seed_critique_spawn(root: &Path, hash: &str, attempt: u32, output: &str) {
-    seed_critique(
-        root,
-        &[
-            critique_request(hash, attempt),
-            (
-                rigger::spawn::TYPE_SPAWN_RESULT,
-                serde_json::json!({
-                    "id": rigger::review::critique_spawn_id(hash, attempt),
-                    "output": output,
-                }),
-            ),
-        ],
-    );
+impl SeatTurn<'_> {
+    /// The id of its spawn.
+    pub fn id(&self) -> String {
+        rigger::review::turn_spawn_id(self.hash, self.seat, self.attempt)
+    }
 }
 
-/// Append the request of the critic's spawn at `attempt` on the text hashed `hash` to the
-/// critique's own stream of the project at `root` ([`seed_critique`]), with no result: a spawn
-/// still in flight, which the attempt count counts (spec 123).
-pub fn seed_critique_request(root: &Path, hash: &str, attempt: u32) {
-    seed_critique(root, &[critique_request(hash, attempt)]);
+/// Append the request of `turn` to the critique's own stream of the project at `root`
+/// ([`seed_critique`]), with no result: a turn under way, or one an ended call left.
+pub fn seed_turn_start(root: &Path, turn: SeatTurn) {
+    let request = serde_json::json!({
+        "id": turn.id(),
+        "unit": rigger::review::critique_unit(turn.hash),
+        "stage": "critique",
+        "prompt": "p",
+        "title": turn.spec,
+        "reviews": turn.seats,
+    });
+    seed_critique(root, &[(rigger::spawn::TYPE_SPAWN_REQUESTED, request)]);
 }
 
-/// The error the attempt count of a critique fails on when the critique's own stream holds a
-/// spawn request it cannot read, ahead of the decode error that ends it: `rigger critique` and a
-/// new run's refusal both read the count (spec 123).
+/// Append the result of `turn`'s spawn, which said `words`, to the critique's own stream of the
+/// project at `root` ([`seed_critique`]).
+pub fn seed_turn_words(root: &Path, turn: SeatTurn, words: &str) {
+    let result = serde_json::json!({"id": turn.id(), "output": words});
+    seed_critique(root, &[(rigger::spawn::TYPE_SPAWN_RESULT, result)]);
+}
+
+/// A whole turn of an earlier call: [`seed_turn_start`], then [`seed_turn_words`].
+pub fn seed_turn(root: &Path, turn: SeatTurn, words: &str) {
+    seed_turn_start(root, turn);
+    seed_turn_words(root, turn, words);
+}
+
+/// The error the attempt count of a turn fails on when the critique's own stream holds a spawn
+/// request it cannot read, ahead of the decode error that ends it.
 pub const UNREADABLE_CRITIQUE_REQUEST: &str =
     "event store: a spawn request recorded on the critique stream is unreadable: ";
 
@@ -1105,76 +1208,13 @@ pub fn resolve(root: &Path, id: &str, governs: &str, ids: &[String]) {
     );
 }
 
-/// The `DecisionMade` a refusal of a new run on `spec` prints for the operator to record (spec
-/// 112, Notes), resolving `resolves`.
-pub fn printed_decision(spec: &str, resolves: &str) -> String {
-    format!(
-        "{{\"id\":\"...\",\"governs\":{},\"resolves\":{resolves},\"summary\":\"...\"}}",
-        serde_json::json!([spec])
-    )
-}
-
-/// The route label the refusal of a new run prints before `rigger critique <spec>` (spec 112,
-/// Notes).
-pub const CRITIQUE_ROUTE: &str = "amend the spec and critique it:";
-
-/// The route label the refusal of a new run on a critiqued spec prints before the resolution it
-/// offers (spec 112, Notes).
-pub const RESOLUTION_ROUTE: &str = "or record a resolution:";
-
-/// The shape of the refusal of a new run (spec 123, CLEAN MEANS EXHAUSTED): the why it gives and
-/// the routes it prints after the critique route.
-#[derive(Clone, Copy, Debug)]
-pub enum Refusal<'a> {
-    /// The spec is outside the repository: not critiqued, then the route recording a resolution
-    /// once critiqued.
-    Outside,
-    /// The critique, exhausted or at its ceiling, holds these open BLOCKING finding ids: the ids,
-    /// then the route resolving them.
-    Settled(&'a [String]),
-    /// The critique, neither exhausted nor at its ceiling, holds these open BLOCKING finding ids:
-    /// the ids, and no other route.
-    BelowCeiling(&'a [String]),
-    /// The critique holds no open BLOCKING finding, and either no pass or neither is exhausted nor
-    /// at its ceiling: not critiqued to exhaustion, and no other route.
-    Unexhausted,
-}
-
-/// The text the refusal of a new run on `spec` by `command` ends stderr with (spec 112, Notes;
-/// spec 123, CLEAN MEANS EXHAUSTED), in the shape `refusal` names: the why, the route that
-/// critiques the spec, then the route that records a resolution when the shape offers one. The
-/// route labels are padded to one column.
-pub fn refused_new_run(command: &str, spec: &str, refusal: Refusal) -> String {
-    let open = |ids: &[String]| format!("open BLOCKING findings: {}", ids.join(", "));
-    let (why, resolution) = match refusal {
-        Refusal::Outside => (
-            "not critiqued".to_string(),
-            Some((
-                "or, once critiqued, record a resolution:".to_string(),
-                "[<ids>]".to_string(),
-            )),
-        ),
-        Refusal::Settled(ids) => (
-            open(ids),
-            Some((
-                format!("{RESOLUTION_ROUTE:<33}"),
-                serde_json::json!(ids).to_string(),
-            )),
-        ),
-        Refusal::BelowCeiling(ids) => (open(ids), None),
-        Refusal::Unexhausted => ("not critiqued to exhaustion".to_string(), None),
-    };
-    let refused = refusal_line(&format!(
-        "{command}: refusing to begin a new run on {spec}: {why}"
+/// What the refusal that ends `err` says of the meeting of `seats` on the spec it names `named`, on
+/// which `command` began no new run.
+pub fn refused_new_run(err: &str, (command, named): (&str, &str), seats: &[&str]) -> Standing {
+    let opening = refusal_line(&format!(
+        "{command}: refusing to begin a new run on {named}: "
     ));
-    let mut text = format!("{refused}\n  {CRITIQUE_ROUTE}   rigger critique {spec}\n");
-    if let Some((route, resolves)) = resolution {
-        text.push_str(&format!(
-            "  {route} rigger emit DecisionMade '{}'\n",
-            printed_decision(spec, &resolves)
-        ));
-    }
-    text
+    Standing::read(err, &opening, seats).1
 }
 
 /// Create an empty `.rigger/` under `root`.

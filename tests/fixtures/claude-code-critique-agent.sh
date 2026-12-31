@@ -1,21 +1,21 @@
 #!/bin/sh
-# A fixture "agent" for `rigger critique` (spec 112, criterion 1; spec 123's shared stub): stands
+# A fixture "agent" for `rigger critique`, the seats of a spec's meeting (spec 229): stands
 # in for the real `claude` binary, put first on PATH as a symlink named `claude` by
 # `tests/common/repo.rs::write_critique_stub`. Everything it records or replays lives beside that
 # symlink, in the directory of `$0`. On its first spawn - its spawn count still empty - it records
 # its argv (one NUL-terminated field per argument), the system prompt its `--system-prompt-file`
 # names (found through `launch-args.sh`, sourced from beside this fixture's own path, and read
 # now, since the host removes that file once the spawn ends), the KURRENTDB_CONN it was started
-# with (`unset` when none) and the host's first stream-json user message, then replays the
-# canned transcript the writer left there; when a `critique-writes` directory stands beside it, the
-# first spawn then copies that tree into its own working directory, so a test stages a file that
-# lands in the checkout as the first pass runs. Every later spawn records none of those: it still
-# reads the host's first message, then replays the later transcript the writer left beside the
-# canned one. Every spawn, the first and each later one, also goes on record under
+# with (`unset` when none) and the host's first stream-json user message; when a
+# `critique-writes` directory stands beside it, the first spawn then copies that tree into its own
+# working directory, so a test stages a file that lands in the checkout as the first turn runs.
+# Every later spawn records none of those: it still reads the host's first message. Each spawn
+# replays the transcript the writer left for its ordinal, `critique-transcript-<n>.jsonl` counted
+# from 0, else `critique-transcript.jsonl`. Every spawn also goes on record under
 # `critique-launches` there (`launch-args.sh`'s `record_launch`). While a `critique-hold` file
 # stands beside it, a spawn that has read the host's first message writes `critique-held` and
 # waits (bounded, for a test that panicked) until the hold is removed, so a test acts while that
-# pass is in flight. Each spawn appends one line to its spawn count before it replays. A checked-in executable fixture (never written at test
+# turn is in flight. Each spawn appends one line to its spawn count before it replays. A checked-in executable fixture (never written at test
 # time), for the same reason as every sibling fixture here: no concurrent test's fork+exec can
 # inherit a write fd to it.
 here=$(dirname "$0")
@@ -25,11 +25,13 @@ answer_version "$@"
 answer_models "$@"
 sid=$(launched_session "" "$@")
 record_launch "$here/critique-launches" "$@"
-if [ -s "$here/critique-spawns" ]; then
-    transcript="$here/critique-later-transcript.jsonl"
+spawned=0
+[ ! -e "$here/critique-spawns" ] || spawned=$(($(wc -l < "$here/critique-spawns")))
+transcript="$here/critique-transcript-$spawned.jsonl"
+[ -e "$transcript" ] || transcript="$here/critique-transcript.jsonl"
+if [ "$spawned" -gt 0 ]; then
     IFS= read -r line
 else
-    transcript="$here/critique-transcript.jsonl"
     for arg in "$@"; do
         printf '%s\0' "$arg"
     done > "$here/critique-argv"

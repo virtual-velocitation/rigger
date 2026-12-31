@@ -623,7 +623,7 @@ rigger::test_cases! {
             "claude-code-api-retry-then-no-result-agent.sh",
             Some((
                 "run-1",
-                &rigger::review::critique_spawn_id("spec-hash", 0),
+                &rigger::review::turn_spawn_id("spec-hash", "critic", 0),
                 Landing::DuringTheLaunch,
             )),
             AgentFailure::AuthenticationFailed,

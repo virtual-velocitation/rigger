@@ -28,10 +28,9 @@
 
 use crate::common;
 
-use common::cli::Refusal::Unexhausted;
 use common::cli::{
-    emit_unit_proposed, read_run_events, record_clean_critique, refused_new_run, run_on_arms,
-    run_payloads, temp_repoless_project, widget_unit, with_run_store, write_scaffold,
+    emit_unit_proposed, read_run_events, refused_new_run, run_on_arms, run_payloads, settle_spec,
+    temp_repoless_project, widget_unit, with_run_store, write_scaffold, Standing,
 };
 use common::fixtures::{
     critique_reject, dag_critique_verdict_paragraph, keyed_index, keyed_payload, served_task,
@@ -430,13 +429,13 @@ fn every_critique_round_asks_its_adjudicator_for_the_cause_the_stop_reads() {
 }
 
 /// The relaunch the halt directs, over `root` whose stopped run's spec now holds its amended text:
-/// `rigger run` [`SPEC`] plus `flags` is refused as not critiqued to exhaustion, on stderr alone,
-/// naming the spec repo-relative and appending nothing; once `rigger critique` has recorded a
-/// clean critique of the amended text, the same command begins the new run, which starts its gate
+/// `rigger run` [`SPEC`] plus `flags` is refused as every seat owes a turn, on stderr alone,
+/// naming the spec repo-relative and appending nothing; once the seats have settled the amended
+/// text, the same command begins the new run, which starts its gate
 /// afresh at round 0 - the planner, then round 0's adversary and adjudicator, which approves -
 /// and runs to done through the widget's implementer with no halt, the stopped run's records standing once, all before the new
 /// run's boundary. `runs` is the spec and criteria of every run the store then holds.
-fn assert_the_relaunch_begins_a_clean_run_once_critiqued(
+fn assert_the_relaunch_begins_a_clean_run_once_settled(
     root: &Path,
     flags: &[&str],
     runs: Vec<(Value, Value)>,
@@ -446,19 +445,20 @@ fn assert_the_relaunch_begins_a_clean_run_once_critiqued(
 
     let stopped = read_run_events(root).len();
     let (out, err, ok, _fake) = relaunch("");
+    let seats = ["adversary", "worker"];
     assert_eq!(
         (
             ok,
             out.contains("refusing"),
-            err.ends_with(&refused_new_run("rigger run", "specs/widget.md", Unexhausted)),
+            refused_new_run(&err, ("rigger run", "specs/widget.md"), &seats),
             read_run_events(root).len(),
         ),
-        (false, false, true, stopped),
-        "the relaunch {flags:?} on uncritiqued amended text is refused on stderr alone, naming the \
+        (false, false, Standing::owing("specs/widget.md", &seats), stopped),
+        "the relaunch {flags:?} on amended text nobody spoke on is refused on stderr alone, naming the \
          spec repo-relative, and appends nothing; stdout:\n{out}\nstderr:\n{err}"
     );
 
-    record_clean_critique(root, SPEC);
+    settle_spec(root, SPEC);
     let (out, err, ok, _fake) = relaunch(&critique_arm(&[r#"{"verdict":"approve"}"#], 0));
     let events = read_run_events(root);
     assert_eq!(
@@ -495,9 +495,9 @@ fn assert_the_relaunch_begins_a_clean_run_once_critiqued(
 
 /// Given a run its plan-critique gate stopped on a spec defect, when the operator amends the spec
 /// and relaunches on it with `--fresh`, then the relaunch is refused until the amended text is
-/// critiqued and then begins a new run that starts clean.
+/// settled and then begins a new run that starts clean.
 #[test]
-fn a_stopped_run_relaunches_once_its_amended_spec_is_critiqued_and_the_new_run_starts_clean() {
+fn a_stopped_run_relaunches_once_its_amended_spec_is_settled_and_the_new_run_starts_clean() {
     let (dir, ran) = stopped_on_a_second_spec_ambiguity_reject();
     let root = dir.path();
     assert!(
@@ -506,7 +506,7 @@ fn a_stopped_run_relaunches_once_its_amended_spec_is_critiqued_and_the_new_run_s
         ran.out
     );
     std::fs::write(root.join(SPEC), AMENDED_SPEC).unwrap();
-    assert_the_relaunch_begins_a_clean_run_once_critiqued(
+    assert_the_relaunch_begins_a_clean_run_once_settled(
         root,
         &["--fresh"],
         vec![
@@ -520,7 +520,7 @@ fn a_stopped_run_relaunches_once_its_amended_spec_is_critiqued_and_the_new_run_s
 /// Given a run begun on [`SPEC`]'s criteria that its plan-critique gate stopped on a spec defect,
 /// when the operator amends only the spec's Design, its criteria unchanged, and relaunches with no
 /// `--fresh`, then the stopped run is never adopted: the relaunch is refused until the amended text
-/// is critiqued, and then begins a new run that starts clean.
+/// is settled, and then begins a new run that starts clean.
 #[test]
 fn a_run_stopped_on_its_specs_criteria_relaunches_with_no_fresh_after_a_design_amendment() {
     let criteria = vec![WIDGET_CRITERION.to_string()];
@@ -532,7 +532,7 @@ fn a_run_stopped_on_its_specs_criteria_relaunches_with_no_fresh_after_a_design_a
         ran.out
     );
     std::fs::write(root.join(SPEC), AMENDED_SPEC).unwrap();
-    assert_the_relaunch_begins_a_clean_run_once_critiqued(
+    assert_the_relaunch_begins_a_clean_run_once_settled(
         root,
         &[],
         vec![
