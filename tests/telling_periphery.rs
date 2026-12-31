@@ -2,9 +2,9 @@
 //! the hook a session rigger starts runs before each of its tool calls, through the real compiled
 //! binary over a real `.rigger/`, with the payload Claude Code hands such a hook on its stdin, and
 //! reads what the hook prints for the session, what it leaves on the run's log and what a person then
-//! reads of that with `rigger graph`. And for spec 225, criterion 2: the same hook, `rigger say --read`
+//! reads of that with `rigger graph`. And for spec 225, criteria 2 and 3: the same hook, `rigger say --read`
 //! and the `rigger_messages` tool give an agent at work each message about a file its piece's criteria
-//! name.
+//! name, and each decision about one that an agent of another piece records.
 //!
 //! Most tests stand the launches of a session on the progress store themselves; those of a driven run
 //! drive `rigger run`, whose own launch says where its session began.
@@ -17,7 +17,7 @@ use common::cli::{
     courier_project, hook_adding as adding, hook_handed, hook_printed as printed,
     launch_mark as mark, message_line, read_run_events, record_launch as record, refused_to_give,
     rigger_command, rigger_db, run_rigger_envs_ok, run_rigger_ok, say_with, session_starts,
-    setup_ok, stamps, two_at_once, with_store_file, ORCHESTRATOR, SAID_AT_WORK as SAID,
+    setup_ok, stamps, this_host, two_at_once, with_store_file, ORCHESTRATOR, SAID_AT_WORK as SAID,
 };
 #[cfg(feature = "symbols")]
 use common::cli::{
@@ -25,7 +25,7 @@ use common::cli::{
 };
 use common::fixtures::{
     answering, append_decisions, asking_about, ev_value, not_knowing, run_started_with_spec,
-    stamped, told_line, wait_until_for, with_graph_locked,
+    stamped, told_line, wait_until_for, with_graph_locked, STAMPS,
 };
 use common::mcp::{as_text, messages_given, McpSession};
 
@@ -866,6 +866,156 @@ fn said_row(root: &Path, id: &str, from: &str, words: &str) -> String {
     format!("\n- {line}")
 }
 
+/// Record `data` as the decision of the agent `spawn` of the run of `whose`, as its session does.
+fn decides(root: &Path, whose: Whose, spawn: &str, data: &Value) {
+    let args = ["emit", TYPE_DECISION_MADE, &data.to_string()];
+    run_rigger_envs_ok(root, &args, &handed(whose, spawn));
+}
+
+/// How an agent at work is told the latest decision `id`, which the agent `spawn` of the run of `whose`
+/// recorded: its record as the log holds it.
+fn decided_row(root: &Path, id: &str, [run, clone, host, _]: [&str; 4], spawn: &str) -> String {
+    let events = read_run_events(root);
+    let event = recorded(&events, id);
+    let (at, record) = (utc(event.recorded_at), String::from_utf8_lossy(&event.data));
+    format!("\n- decision {id} | by {spawn} of run {run} ({clone} on {host}), {at} | {record}")
+}
+
+/// AN AGENT AT WORK IS GIVEN EACH DECISION OF ANOTHER PIECE'S ABOUT A FILE ITS PIECE NAMES (spec 225), at its
+/// next tool call, whole and once: GIVEN two live runs, each with a piece of one name, WHEN an agent of either
+/// or the operator records a decision, THEN the builder is told it where an agent that does not work on its
+/// piece recorded it, a judge's verdict among them, and one of the files it governs is one the criteria of the
+/// builder's piece name by the latest recorded; and never one of its own piece's, whoever made it there, nor
+/// one recorded before its session began, nor what `rigger peers` lists as no decision.
+#[test]
+fn an_agent_at_work_is_given_each_decision_of_another_piece_about_a_file_its_piece_names() {
+    let project = two_runs();
+    let root = project.path();
+    let long = format!("two\nlines: {}", "x".repeat(481));
+    let about = |id: &str, files: &[&str]| json!({"id": id, "summary": long, "governs": files});
+    decides(root, OURS, PLANNER, &about("before", &["src/a.rs"]));
+    starts(root, OURS[0], BUILDER, "s", None);
+    assert_eq!(told(root, OURS, BUILDER), json!({}), "recorded before");
+
+    const JUDGE: &str = "v/adjudicator#0";
+    let verdict = json!({
+        "id": "verdict", "summary": "v is approved", "governs": ["src/a.rs"], "verdict": "approve",
+    });
+    let asks = json!({
+        "id": "asks", "summary": "which?", "governs": [],
+        "question": {
+            "spec": SPEC, "quote": "it works", "recommends": "one",
+            "choices": [{"choice": "one", "leads_to": "a"}],
+        },
+    });
+    // (whose agent decides, or the operator, what, whether the builder is told it)
+    let rows: Vec<(Option<(Whose, &str)>, Value, bool)> = vec![
+        (Some((OURS, PLANNER)), about("d-0", &["src/a.rs"]), true),
+        (
+            Some((OURS, FREE)),
+            about("d-1", &["src/x.rs", "./src/b.rs:12-20"]),
+            true,
+        ),
+        (Some((OURS, JUDGE)), verdict, true),
+        (
+            Some((THEIRS, BUILDER)),
+            about("d-3", &["src/a.rs", "src/b.rs"]),
+            true,
+        ),
+        (Some((THEIRS, PLANNER)), about("d-4", &["src/a.rs"]), true),
+        (Some((THEIRS, PLANNER)), about("d-4", &["src/a.rs"]), true),
+        (Some((OURS, BUILDER)), about("d-5", &["src/a.rs"]), false),
+        (Some((OURS, REVIEWER)), about("d-6", &["src/a.rs"]), false),
+        (
+            Some((OURS, FREE)),
+            about("d-7", &["src/wide.rs", "src/old.rs", "src"]),
+            false,
+        ),
+        (Some((OURS, FREE)), about("d-8", &[]), false),
+        (Some((OURS, FREE)), asks, false),
+        (None, about("d-9", &["src/a.rs"]), false),
+    ];
+    for (n, (by, data, tells)) in rows.into_iter().enumerate() {
+        match by {
+            Some((whose, spawn)) => decides(root, whose, spawn, &data),
+            None => operator(root, data.clone()),
+        }
+        let id = data["id"].as_str().unwrap();
+        let expected = match by.filter(|_| tells) {
+            Some((whose, spawn)) => {
+                adding(&format!("{SAID}{}", decided_row(root, id, whose, spawn)))
+            }
+            None => json!({}),
+        };
+        assert_eq!(told(root, OURS, BUILDER), expected, "row {n}");
+        assert_eq!(told(root, OURS, BUILDER), json!({}), "row {n}, again");
+    }
+}
+
+/// A DECISION OF ANOTHER RUN IS GIVEN WHILE THAT RUN IS LIVE (spec 225): GIVEN a builder at work beside another
+/// run whose agent and whose planner of its own run each record a decision about its file, WHEN that other run
+/// is done, is followed by its clone's next, has a clone that is gone or is no run at all, as a critique's
+/// agent says none, by the builder's next tool call, THEN it is told its own run's alone; and with that run
+/// live it is told both.
+#[test]
+fn a_decision_of_another_run_is_given_only_while_that_run_is_live() {
+    let host = this_host();
+    let theirs = THEIRS.map(String::from);
+    let gone = ["run-g", "/work/gone", &host, "ghost"].map(String::from);
+    let of_none = ["", "/work/b", "host-b", "console"].map(String::from);
+    let lands = |unit: &str| ("UnitIntegrated", json!({"id": unit}));
+    let begins = |run: &str| {
+        (
+            "RunStarted",
+            json!({"run": run, "criteria": [], "spec": SPEC}),
+        )
+    };
+    // (the case, whose agent decides, what stands on its run's record ahead of the call, whether it is told)
+    let rows = [
+        ("at work", &theirs, vec![lands("u")], true),
+        (
+            "done",
+            &theirs,
+            vec![lands("plan"), lands("u"), lands("free")],
+            false,
+        ),
+        (
+            "followed by its clone's next",
+            &theirs,
+            vec![begins("run-c")],
+            false,
+        ),
+        ("its clone gone", &gone, vec![begins("run-g")], false),
+        ("of no run", &of_none, vec![], false),
+    ];
+    for (case, whose, since, tells) in rows {
+        let project = two_runs();
+        let root = project.path();
+        starts(root, OURS[0], BUILDER, "s", None);
+        let whose = whose.each_ref().map(String::as_str);
+        let decision = |id| ev_value(TYPE_DECISION_MADE, governing(id, SPEC));
+        let theirs = stamped(decision("theirs"), whose).with_meta(META_SPAWN, BUILDER);
+        append(root, theirs);
+        for (type_, data) in since {
+            let run = data["run"].as_str().unwrap_or(whose[0]).to_string();
+            let [_, clone, host, who] = whose;
+            append(
+                root,
+                stamped(ev_value(type_, data), [&run, clone, host, who]),
+            );
+        }
+        decides(root, OURS, PLANNER, &governing("ours", "src/x.rs"));
+        let theirs = match tells {
+            true => decided_row(root, "theirs", whose, BUILDER),
+            false => String::new(),
+        };
+        let ours = decided_row(root, "ours", OURS, PLANNER);
+        let expected = adding(&format!("{SAID}{theirs}{ours}"));
+        assert_eq!(told(root, OURS, BUILDER), expected, "{case}");
+        assert_eq!(told(root, OURS, BUILDER), json!({}), "{case}, again");
+    }
+}
+
 /// AN AGENT AT WORK IS GIVEN EACH MESSAGE ABOUT A FILE ITS PIECE NAMES (spec 225), at its next tool call,
 /// whole and once: GIVEN two live runs, each with a builder of one name at work, WHEN a message is sent by an
 /// orchestrator, by rigger itself, by a reviewer or the planner of the builder's own run or by the other
@@ -1063,17 +1213,18 @@ fn a_session_is_told_what_is_said_from_its_start_to_its_end_whichever_spawn_goes
     );
 }
 
-/// THE RECORD SAYS WHICH SESSION WAS HANDED WHICH MESSAGE, AND A RULING STAYS APART (spec 225): GIVEN a
-/// message, a ruling of the operator's and a second message, all due at once, WHEN the agent calls a tool,
-/// THEN it is told the ruling under the operator's words and the messages, in the order sent, under theirs, and
-/// one entry of its run names its session and the three in the order recorded.
+/// THE RECORD SAYS WHICH SESSION WAS HANDED WHICH RECORD, AND A RULING STAYS APART (spec 225): GIVEN a
+/// message, a ruling of the operator's, a decision of the planner's and a second message, all due at once, WHEN
+/// the agent calls a tool, THEN it is told the ruling under the operator's words and the others, in the order
+/// recorded, under theirs, and one entry of its run names its session and the four in the order recorded.
 #[test]
-fn a_ruling_and_messages_due_at_once_are_told_apart_in_one_entry_on_the_record() {
+fn a_ruling_messages_and_a_decision_due_at_once_are_told_apart_in_one_entry_on_the_record() {
     let project = two_runs();
     let root = project.path();
     starts(root, OURS[0], BUILDER, "s", None);
     let first = docs_says(root, &["file:src/a.rs"], "one");
     operator(root, governing("d-1", SPEC));
+    decides(root, OURS, PLANNER, &governing("p-1", "src/x.rs"));
     let second = docs_says(root, &["file:src/b.rs"], "two");
     let before = read_run_events(root);
     let rows = [(&first, "a", "one"), (&second, "b", "two")].map(|(id, file, text)| {
@@ -1085,11 +1236,13 @@ fn a_ruling_and_messages_due_at_once_are_told_apart_in_one_entry_on_the_record()
         )
     });
     let ruling = words(root, &["d-1"]);
-    let expected = adding(&format!("{ruling}\n\n{SAID}{}", rows.concat()));
+    let [one, two] = rows;
+    let decision = decided_row(root, "p-1", OURS, PLANNER);
+    let expected = adding(&format!("{ruling}\n\n{SAID}{one}{decision}{two}"));
     assert_eq!(told(root, OURS, BUILDER), expected);
     assert_eq!(told(root, OURS, BUILDER), json!({}));
 
-    let ids = [&*first, "d-1", &second];
+    let ids = [&*first, "d-1", "p-1", &second];
     let records = ids.map(|id| json!({"id": id, "position": recorded(&before, id).position}));
     let named = records.each_ref().map(|record| {
         let id = record["id"].as_str().unwrap();
@@ -1108,7 +1261,7 @@ fn a_ruling_and_messages_due_at_once_are_told_apart_in_one_entry_on_the_record()
     assert_eq!(
         entry.decode::<Value>().unwrap(),
         json!({
-            "id": format!("told-s-{}", records[2]["position"]),
+            "id": format!("told-s-{}", records[3]["position"]),
             "summary": summary,
             "told": {"session": "s", "records": records},
         })
@@ -1124,12 +1277,12 @@ fn a_call_refused_to_give_messages_says_that_others_said_them() {
     for (rules, said) in [
         (
             false,
-            "others have said since your session began about files your piece names",
+            "others have said or decided since your session began about files your piece names",
         ),
         (
             true,
-            "the operator has recorded, and others have said about files your piece names, since your \
-             session began",
+            "the operator has recorded, and others have said or decided about files your piece names, \
+             since your session began",
         ),
     ] {
         let project = two_runs();
@@ -1154,11 +1307,11 @@ fn a_call_refused_to_give_messages_says_that_others_said_them() {
 }
 
 /// AN AGENT READS WHAT IT WAS NOT HANDED (spec 225), on a host that adds no words to a session at work: GIVEN a
-/// message about its file and a ruling, WHEN its session asks by `rigger say --read`, by that with `--json`, by
+/// message about its file, a ruling and a decision of the planner's about its file, WHEN its session asks by `rigger say --read`, by that with `--json`, by
 /// the `rigger_messages` tool of its own server, told its spawn alone by how it was started, or by that of a
-/// plain `rigger mcp`, THEN it is given both in the hook's very words, or each whole as JSON, and neither that
+/// plain `rigger mcp`, THEN it is given the three in the hook's very words, or each whole as JSON, and neither that
 /// way, any other nor the hook gives them again; and where the hook gave them first, none does. Whichever way it
-/// was, one entry of its run, made by its spawn, says that its session was given the two.
+/// was, one entry of its run, made by its spawn, says that its session was given the three.
 #[test]
 fn an_agent_takes_what_it_was_not_handed_by_the_command_or_the_tool_once() {
     let project = two_runs();
@@ -1184,9 +1337,14 @@ fn an_agent_takes_what_it_was_not_handed_by_the_command_or_the_tool_once() {
     ] {
         let id = docs_says(root, &["file:src/a.rs"], "one\n\nand two");
         operator(root, governing("d-1", SPEC));
+        let decision = governing("p-1", "src/x.rs");
+        decides(root, OURS, PLANNER, &decision);
         let row = said_row(root, &id, "docs", "about file:src/a.rs | one\n\nand two");
         let ruling = words(root, &["d-1"]);
-        let whole = format!("{ruling}\n\n{SAID}{row}");
+        let whole = format!(
+            "{ruling}\n\n{SAID}{row}{}",
+            decided_row(root, "p-1", OURS, PLANNER)
+        );
         let before = read_run_events(root);
         match way {
             "the command" => assert_eq!(read(), format!("{whole}\n")),
@@ -1202,6 +1360,11 @@ fn an_agent_takes_what_it_was_not_handed_by_the_command_or_the_tool_once() {
                         "answers": null, "owner": false, "typed": null, "text": "one\n\nand two",
                     },
                     {"id": "d-1", "ruling": ruling},
+                    {
+                        "id": "p-1", "agent": {"run": OURS[0], "spawn": PLANNER},
+                        "clone": OURS[1], "host": OURS[2],
+                        "at": utc(recorded(&events, "p-1").recorded_at), "decision": decision,
+                    },
                 ]);
                 assert_eq!(serde_json::from_str::<Value>(&as_json()).unwrap(), expected);
             }
@@ -1223,8 +1386,8 @@ fn an_agent_takes_what_it_was_not_handed_by_the_command_or_the_tool_once() {
         );
         assert_eq!(told(root, OURS, BUILDER), json!({}), "{way}, then the hook");
 
-        let records =
-            [&*id, "d-1"].map(|id| json!({"id": id, "position": recorded(&before, id).position}));
+        let records = [&*id, "d-1", "p-1"]
+            .map(|id| json!({"id": id, "position": recorded(&before, id).position}));
         let after = read_run_events(root);
         let entries: Vec<_> = (after[before.len()..].iter())
             .map(|entry| {
@@ -1295,18 +1458,22 @@ fn an_agent_of_a_run_of_no_spec_is_told_the_messages_about_its_files() {
 
 /// IN A RUN `rigger run` DRIVES (spec 225), from a spec or from none: GIVEN a message about the file its piece's
 /// criterion names sent before the run, WHEN an orchestrator sends two more while the builder's session is at
-/// work, one about that file and one about a file it only might touch, THEN the hook of its next tool call
-/// gives it the first of those two alone, and neither the hook of the one after nor `rigger say --read` gives
-/// anything.
+/// work, one about that file and one about a file it only might touch, and an agent of another piece and one of
+/// its own each record a decision about that file, THEN the hook of its next tool call gives it the first of
+/// those messages and the first of those decisions alone, and neither the hook of the one after nor `rigger say
+/// --read` gives anything.
 #[cfg(all(unix, feature = "symbols"))]
 #[test]
-fn a_session_of_a_driven_run_is_told_what_is_said_about_its_file_while_it_works() {
+fn a_session_of_a_driven_run_is_told_what_is_said_and_decided_about_its_file_while_it_works() {
     for args in [&["run", SPEC][..], &["run"]] {
         let dir = common::fixtures::temp_git_project_with_commit();
         let root = dir.path();
         write_a_spec_that_names_code(root, SPEC);
         common::cli::init_event_log(root);
         docs_says(root, &["file:src/named.rs"], "before the run");
+        const OTHERS: &str = "other/implementer#0";
+        let [others, own] = ["d-others", "d-own"]
+            .map(|id| json!({"id": id, "summary": "it is mine", "governs": ["src/named.rs"]}));
         let bin = common::rigger_bin();
         let bin = bin.display();
         let arm = format!(
@@ -1314,6 +1481,8 @@ fn a_session_of_a_driven_run_is_told_what_is_said_about_its_file_while_it_works(
     tell() {{ printf '%s' '{{"tool_name":"Read","tool_input":{{}}}}' | '{bin}' hook tell; }}
     : > "$here/started"
     while [ ! -e "$here/release" ]; do sleep 0.05; done
+    RIGGER_SPAWN={OTHERS} '{bin}' emit DecisionMade '{others}' > /dev/null
+    RIGGER_SPAWN="${{RIGGER_SPAWN%/*}}/reviewer#0" '{bin}' emit DecisionMade '{own}' > /dev/null
     tell > "$here/told-first"
     tell > "$here/told-second"
     '{bin}' say --read > "$here/read" 2>&1
@@ -1339,6 +1508,14 @@ fn a_session_of_a_driven_run_is_told_what_is_said_about_its_file_while_it_works(
             |file: &str| std::fs::read_to_string(fake.path().join("bin").join(file)).unwrap();
         let id = said.expect("the builder was at work");
         let row = said_row(root, &id, "docs", "about file:src/named.rs | its file");
+        let events = read_run_events(root);
+        let decided = recorded(&events, "d-others");
+        assert_eq!(
+            recorded(&events, "d-own").meta["run_id"],
+            decided.meta["run_id"]
+        );
+        let whose = STAMPS.map(|key| &*decided.meta[key]);
+        let row = row + &decided_row(root, "d-others", whose, OTHERS);
         let hooks = ["told-first", "told-second"]
             .map(|file| serde_json::from_str::<Value>(&left(file)).unwrap());
         assert_eq!(
