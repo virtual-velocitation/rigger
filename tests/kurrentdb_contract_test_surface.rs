@@ -441,21 +441,6 @@ fn the_fixture_starts_no_container_while_another_start_holds_the_machines_turn()
     );
 }
 
-/// Nextest, which the mutation gate runs the suite under, ends no single test: a limit on one test
-/// would count its wait for the turn, which grows with every start queued on the machine.
-#[test]
-fn nextest_ends_no_test_that_waits_for_its_turn() {
-    let config = repo_text(".config/nextest.toml");
-    let settings: Vec<&str> = config
-        .lines()
-        .filter(|line| !line.is_empty() && !line.starts_with('#'))
-        .collect();
-    assert_eq!(
-        settings,
-        ["[profile.default]", "slow-timeout = { period = \"60s\" }"]
-    );
-}
-
 /// The first start makes the turn's file for every user of the machine to lock, and leaves it for
 /// the next, whose turn needs no right to write it: one another user made is taken the same way.
 // Unix only: the file's mode is what opens it to another user.

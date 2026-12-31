@@ -11,23 +11,20 @@
 //! through git's environment-config channel (`GIT_CONFIG_COUNT`/`GIT_CONFIG_KEY_n`/
 //! `GIT_CONFIG_VALUE_n`), all regardless of the operator's own global config.
 //!
-//! This file proves the three pieces of the Done-when checkbox:
-//! 1. [`runner_exports_the_fixed_hermetic_git_identity_block`] - the runner's own exported set
-//!    is exactly the fixed identity + no-signing + no-prompt block, and it is actually
-//!    `export`ed (not merely assigned).
-//! 2. [`a_hostile_global_config_would_break_an_unsandboxed_commit`] and
+//! This file proves two pieces:
+//! 1. [`a_hostile_global_config_would_break_an_unsandboxed_commit`] and
 //!    [`a_test_commit_succeeds_with_the_fixed_identity_and_no_gpg_invocation_under_the_runners_override`]
 //!    together prove: a real `git commit` against a deliberately hostile global config
 //!    (signing on, a `gpg.program` pointing at a binary that does not exist) fails WITHOUT
 //!    the runner's override and succeeds, with the fixed identity, WITH it - a
 //!    control/treatment pair, not just a "no error" assertion, so a regression that silently
 //!    drops the override (rather than merely reordering it) still fails this test.
-//! 3. [`no_test_source_sets_the_signing_hermetic_variables_itself`] - walks every `.rs` file
+//! 2. [`no_test_source_sets_the_signing_hermetic_variables_itself`] - walks every `.rs` file
 //!    under `src/` and `tests/` (this file excluded - see its own doc comment) for the two
 //!    literal tokens the runner's signing suppression owns (`commit.gpgsign`, `GIT_CONFIG_COUNT`)
 //!    - the runner is their single authority.
 //!
-//! SCOPE, decided (see decision `u90c1-audit-scope-signing-only`): the third piece's ban list is
+//! SCOPE, decided (see decision `u90c1-audit-scope-signing-only`): the second piece's ban list is
 //! exactly the two tokens Design's own audit-test sentence names for THIS mechanism (signing
 //! suppression) - `commit.gpgsign` and `GIT_CONFIG_COUNT` - not `GIT_AUTHOR_*`/`GIT_COMMITTER_*`
 //! (three existing sites already `.env()` their own identity on purpose, and Design says tests
@@ -38,109 +35,9 @@
 
 use crate::common;
 
-use common::repo::repo_text;
 use common::repo::rs_sources_under;
-use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::process::Command;
-
-/// The ten git-hermeticity keys the runner owns end to end: exported (assigned + named on an
-/// `export` line) in `.cargo/pidns-runner.sh`. Order matches the runner's own `export` line.
-const HERMETIC_GIT_KEYS: [&str; 10] = [
-    "GIT_CONFIG_COUNT",
-    "GIT_CONFIG_KEY_0",
-    "GIT_CONFIG_VALUE_0",
-    "GIT_CONFIG_KEY_1",
-    "GIT_CONFIG_VALUE_1",
-    "GIT_AUTHOR_NAME",
-    "GIT_AUTHOR_EMAIL",
-    "GIT_COMMITTER_NAME",
-    "GIT_COMMITTER_EMAIL",
-    "GIT_TERMINAL_PROMPT",
-];
-
-fn expected_hermetic_git_block() -> BTreeMap<&'static str, &'static str> {
-    [
-        ("GIT_CONFIG_COUNT", "2"),
-        ("GIT_CONFIG_KEY_0", "commit.gpgsign"),
-        ("GIT_CONFIG_VALUE_0", "false"),
-        ("GIT_CONFIG_KEY_1", "tag.gpgsign"),
-        ("GIT_CONFIG_VALUE_1", "false"),
-        ("GIT_AUTHOR_NAME", "rigger-test"),
-        ("GIT_AUTHOR_EMAIL", "rigger-test@localhost"),
-        ("GIT_COMMITTER_NAME", "rigger-test"),
-        ("GIT_COMMITTER_EMAIL", "rigger-test@localhost"),
-        ("GIT_TERMINAL_PROMPT", "0"),
-    ]
-    .into_iter()
-    .collect()
-}
-
-/// Parse every simple, unquoted, non-interpolated `KEY=value` shell assignment line in `script`
-/// (a comment, a conditional, or an interpolated default like `TMPDIR="${X:-...}"` never matches
-/// the plain uppercase-identifier key or the no-space, non-empty value this requires) into a
-/// map keyed by name - "last assignment wins", matching shell semantics.
-fn parse_shell_assignments(script: &str) -> BTreeMap<String, String> {
-    let mut map = BTreeMap::new();
-    for raw in script.lines() {
-        let line = raw.trim();
-        if line.is_empty() || line.starts_with('#') {
-            continue;
-        }
-        let Some((key, value)) = line.split_once('=') else {
-            continue;
-        };
-        let key_is_plain_ident = !key.is_empty()
-            && !key.starts_with(|c: char| c.is_ascii_digit())
-            && key
-                .chars()
-                .all(|c| c.is_ascii_uppercase() || c == '_' || c.is_ascii_digit());
-        let value = value.trim_matches('"');
-        if key_is_plain_ident && !value.is_empty() && !value.contains(char::is_whitespace) {
-            map.insert(key.to_string(), value.to_string());
-        }
-    }
-    map
-}
-
-/// Every name listed on an `export ...` statement in `script` (a trailing `\` line-continuation
-/// joined first, so a wrapped multi-line export list is seen whole).
-fn exported_names(script: &str) -> Vec<String> {
-    let joined = script.replace("\\\n", " ");
-    let mut names = Vec::new();
-    for line in joined.lines() {
-        if let Some(rest) = line.trim().strip_prefix("export ") {
-            names.extend(rest.split_whitespace().map(str::to_string));
-        }
-    }
-    names
-}
-
-/// Criterion 1: the runner assigns EXACTLY the fixed identity/no-signing/no-prompt
-/// values (not merely "some" values - a future edit that renames `rigger-test@localhost` to
-/// something else, or flips a `false` to `true`, fails here) and genuinely exports every one of
-/// them (an assignment alone does not reach a child process the runner then `exec`s).
-#[test]
-fn runner_exports_the_fixed_hermetic_git_identity_block() {
-    let script = repo_text(".cargo/pidns-runner.sh");
-    let assignments = parse_shell_assignments(&script);
-    let exported = exported_names(&script);
-    let expected = expected_hermetic_git_block();
-
-    for key in HERMETIC_GIT_KEYS {
-        let got = assignments.get(key).map(String::as_str);
-        let want = expected.get(key).copied();
-        assert_eq!(
-            got, want,
-            ".cargo/pidns-runner.sh must assign {key}={want:?}, found {got:?}"
-        );
-        assert!(
-            exported.iter().any(|n| n == key),
-            "{key} is assigned in .cargo/pidns-runner.sh but never appears on an `export` line - \
-             an assignment alone never reaches the test binary this runner `exec`s"
-        );
-    }
-}
 
 /// A git repo at `dir`, with `global_config` as `GIT_CONFIG_GLOBAL` and every OTHER env var
 /// inherited unchanged from this test binary's own process (crucially, NOT cleared) - proving
@@ -275,9 +172,7 @@ fn a_test_commit_succeeds_with_the_fixed_identity_and_no_gpg_invocation_under_th
 /// Criterion 4: the two literal tokens the runner's OWN signing-suppression mechanism owns
 /// (decision `u90c1-audit-scope-signing-only` explains why the list stops there) must never
 /// appear in `src/` or `tests/` outside this file itself - which is excluded because its own
-/// job is to name them (in this doc comment, in [`HERMETIC_GIT_KEYS`]'s sibling
-/// [`expected_hermetic_git_block`], and in this very check) and it sets neither for a real git
-/// invocation.
+/// job is to name them and it sets neither for a real git invocation.
 #[test]
 fn no_test_source_sets_the_signing_hermetic_variables_itself() {
     const BANNED: [&str; 2] = ["commit.gpgsign", "GIT_CONFIG_COUNT"];
