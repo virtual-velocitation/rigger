@@ -5746,6 +5746,7 @@ mod tests {
     use crate::test_support::chain_graph;
     use crate::test_support::ev;
     use crate::test_support::positioned;
+    use crate::test_support::serve_reply;
     use crate::test_support::star_graph;
     use rigger_domain::community::{grain, DEFAULT_RESOLUTION};
     use rigger_process::whole_line::writes_of;
@@ -6432,19 +6433,6 @@ mod tests {
     /// the port.
     const NON_DASH_REPLY: &[u8] =
         b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nhi";
-
-    /// A loopback listener answering every connection with `reply`; returns its port.
-    fn serve_reply(reply: impl Into<Vec<u8>>) -> u16 {
-        let reply = reply.into();
-        let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
-        let port = listener.local_addr().unwrap().port();
-        std::thread::spawn(move || {
-            for mut s in listener.incoming().flatten() {
-                let _ = s.write_all(&reply);
-            }
-        });
-        port
-    }
 
     /// A loopback holder that writes `prefix` to every connection, then dribbles one
     /// newline-less byte every 100ms forever; returns its port.

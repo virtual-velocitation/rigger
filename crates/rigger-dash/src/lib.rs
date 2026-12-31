@@ -62,6 +62,9 @@ mod spawn {
 #[cfg(test)]
 extern crate self as rigger;
 #[cfg(all(test, any(feature = "store", not(feature = "core"))))]
+#[path = "../../../tests/common/fixtures/canned_reply.rs"]
+mod canned_reply_fixtures;
+#[cfg(all(test, any(feature = "store", not(feature = "core"))))]
 #[allow(dead_code, unused_imports)]
 #[path = "../../../tests/common/fixtures/events.rs"]
 mod event_fixtures;
@@ -104,6 +107,7 @@ mod spawn_fixtures;
 use graph_fixtures::{planted_file, PlantedTree};
 #[cfg(all(test, any(feature = "store", not(feature = "core"))))]
 mod test_support {
+    pub use crate::canned_reply_fixtures::*;
     pub use crate::event_fixtures::*;
     pub use crate::fold_fixtures::*;
     pub use crate::graph_fixtures::*;

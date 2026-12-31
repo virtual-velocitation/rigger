@@ -14,6 +14,7 @@
 
 mod build_env;
 mod caller_sources;
+mod canned_reply;
 mod config;
 mod csharp_definition_sources;
 mod dir_listing;
@@ -52,6 +53,7 @@ mod spawn;
 mod text_scan;
 pub use build_env::*;
 pub use caller_sources::*;
+pub use canned_reply::*;
 pub use config::*;
 pub use csharp_definition_sources::*;
 pub use dir_listing::*;
