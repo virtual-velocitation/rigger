@@ -45,9 +45,9 @@ use rigger_domain::spawn::META_SPAWN;
 /// lock and no `Send`/`Sync` bound.
 ///
 /// This crate resolves nothing itself: `blocker::effective_max_retries` maps `0` to
-/// `safety::MAX_RETRIES` by reading the one home of that fallback, the private
-/// `blocker::defaults_max_retries`, so `max_retries` here is threaded straight through
-/// verbatim, never shadowed by a second, independently-maintained copy of that constant.
+/// `safety::MAX_RETRIES`, the one home of that fallback, so `max_retries` here is threaded
+/// straight through verbatim, never shadowed by a second, independently-maintained copy of that
+/// constant.
 ///
 /// No ambient "current position" field lives here (spec 94 c4's own REQUIRED FIX,
 /// adj-u94c4-r4-verdict-reject-push-while-scrubbed-desync): an earlier round kept one

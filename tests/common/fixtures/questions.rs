@@ -148,8 +148,8 @@ pub fn ask_counts(task: &str, spec: &str) -> (usize, usize) {
     )
 }
 
-/// What an agent started on a spec, a run's or the critic before one, is told ahead of the
-/// questions already asked about it (spec 201), spelled whole, as [`question_ask_about`] is.
+/// What an agent a run starts on a spec is told ahead of the questions already asked about it
+/// (spec 201), spelled whole, as [`question_ask_about`] is.
 const ALREADY_ASKED: &str =
     "Questions already asked about the spec you are working on, one to a line. Do not ask one of \
      them again. Each line opens with the answer that stands for its question, or says that none \

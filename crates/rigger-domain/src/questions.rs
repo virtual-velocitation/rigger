@@ -1396,8 +1396,9 @@ pub fn told(asked: &[Asked]) -> String {
     QUESTIONS_ASKED.to_string() + &asked.iter().map(told_row).collect::<String>()
 }
 
-/// The [`QUESTIONS_ASKED_ROW`] of `question`, as [`told`] says it, and as an agent already at work is
-/// told of an answer to it ([`crate::telling`]).
+/// The [`QUESTIONS_ASKED_ROW`] of `question`, as [`told`] says it, as an agent already at work is
+/// told of an answer to it ([`crate::telling`]) and as a seat of a spec's meeting is handed it
+/// (`review::MeetingRecord::seat_prompt`).
 pub(crate) fn told_row(question: &Asked) -> String {
     let says = question.standing().and_then(|answer| answer.says.as_ref());
     let stands = says.map_or_else(
@@ -1632,8 +1633,8 @@ fn refuse_ids(
 
 /// The first key of a ruling `payload` carries, of `governs`, `supersedes` and `owed`: one whose
 /// value is not null, an empty text, which names no decision ([`superseded`]), or an empty list.
-/// `resolves` is none of them: it closes a finding only beside a `governs` naming the spec
-/// ([`crate::review::open_findings`]), so alone it rules nothing.
+/// `resolves` is none of them: it closes the meeting on a spec's text only beside a `governs` naming
+/// the spec ([`crate::review::meeting`]), so alone it rules nothing.
 fn ruling_key(payload: &Value) -> Option<&'static str> {
     let rules = |key: &&str| match carried(payload, key) {
         None => false,

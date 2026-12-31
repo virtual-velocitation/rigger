@@ -143,13 +143,13 @@ impl Blocker {
 }
 
 /// Resolve the effective remediation bound of a configured `defaults.max_retries`: the key, or
-/// [`safety::MAX_RETRIES`] when unset (`0`) ([`defaults_max_retries`]). The
+/// [`safety::MAX_RETRIES`] when unset (`0`), the one home of that fallback. The
 /// `reject-recurrence #n/max` line reads it only for a failure with no stamped bound, one an
 /// older binary wrote: the conductor stamps every failure with the bound it escalates that unit
 /// at ([`ledger::Unit::max_retries`]), which a stage's own key or a resume grant can set apart
 /// from the defaults.
 pub fn effective_max_retries(configured: u32) -> u32 {
-    defaults_max_retries(configured).0
+    set_key(configured).unwrap_or(safety::MAX_RETRIES)
 }
 
 /// A `max_retries` key as set: `None` when unset (`0`), which inherits.
@@ -157,34 +157,10 @@ fn set_key(max_retries: u32) -> Option<u32> {
     (max_retries != 0).then_some(max_retries)
 }
 
-/// The bound a configured `defaults.max_retries` gives with its source: the key when set, else
-/// the built-in [`safety::MAX_RETRIES`]. The one home of that fallback.
-fn defaults_max_retries(configured: u32) -> (u32, RetriesSource) {
-    match set_key(configured) {
-        Some(default) => (default, RetriesSource::Defaults),
-        None => (safety::MAX_RETRIES, RetriesSource::BuiltIn),
-    }
-}
-
-/// Where a stage's effective `max_retries` came from (spec 123, THE CEILING): its own key, the
-/// workflow's `defaults.max_retries`, or the built-in bound [`safety::MAX_RETRIES`].
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum RetriesSource {
-    Stage,
-    Defaults,
-    BuiltIn,
-}
-
-/// The effective remediation bound of `stage` (spec 123, THE CEILING, and spec 91's stage
-/// override) with its source: the stage's own non-zero `max_retries`, else the non-zero
-/// `defaults.max_retries`, else [`safety::MAX_RETRIES`]. No stage reads the defaults alone. The
-/// conductor's per-unit bound and the spec critic's ceiling both read it, so a unit and a
-/// critique escalate at one bound.
-pub fn stage_max_retries(stage: Option<&Stage>, defaults: &Defaults) -> (u32, RetriesSource) {
-    match stage.and_then(|st| set_key(st.max_retries)) {
-        Some(own) => (own, RetriesSource::Stage),
-        None => defaults_max_retries(defaults.max_retries),
-    }
+/// The effective remediation bound of `stage` (spec 91's stage override): the stage's own non-zero
+/// `max_retries`, else what `defaults.max_retries` gives ([`effective_max_retries`]).
+pub fn stage_max_retries(stage: &Stage, defaults: &Defaults) -> u32 {
+    set_key(stage.max_retries).unwrap_or_else(|| effective_max_retries(defaults.max_retries))
 }
 
 /// Classify the current blocker for each unfinished unit of a run. PURE over the projected
@@ -304,65 +280,28 @@ mod tests {
         assert_eq!(effective_max_retries(6), 6);
     }
 
-    /// Spec 123, THE CEILING: a stage's effective `max_retries` is its own non-zero key, else
-    /// `defaults.max_retries` when non-zero, else the built-in bound, each with the source it came
-    /// from.
+    /// A stage's effective `max_retries` is its own non-zero key, else `defaults.max_retries` when
+    /// non-zero, else the built-in bound.
     #[test]
     fn a_stages_max_retries_is_its_own_else_the_defaults_else_the_built_in_bound() {
-        let stage = |max_retries| Stage {
-            max_retries,
-            ..Stage::default()
-        };
-        let defaults = |max_retries| Defaults {
-            max_retries,
-            ..Defaults::default()
-        };
+        // (the case, the stage's key, the defaults' key, the bound)
         let cases = [
-            (
-                "a stage's own key over a larger default",
-                Some(stage(5)),
-                defaults(4),
-                (5, RetriesSource::Stage),
-            ),
-            (
-                "a stage's own key under a larger default",
-                Some(stage(1)),
-                defaults(4),
-                (1, RetriesSource::Stage),
-            ),
-            (
-                "a stage's own key under unset defaults",
-                Some(stage(5)),
-                defaults(0),
-                (5, RetriesSource::Stage),
-            ),
-            (
-                "an unset stage inherits the defaults' key",
-                Some(stage(0)),
-                defaults(4),
-                (4, RetriesSource::Defaults),
-            ),
-            (
-                "no stage reads the defaults' key",
-                None,
-                defaults(4),
-                (4, RetriesSource::Defaults),
-            ),
-            (
-                "an unset stage under unset defaults takes the built-in bound",
-                Some(stage(0)),
-                defaults(0),
-                (3, RetriesSource::BuiltIn),
-            ),
-            (
-                "no stage under unset defaults takes the built-in bound",
-                None,
-                defaults(0),
-                (3, RetriesSource::BuiltIn),
-            ),
+            ("a stage's own key over a larger default", 5, 4, 5),
+            ("a stage's own key under a larger default", 1, 4, 1),
+            ("a stage's own key under unset defaults", 5, 0, 5),
+            ("an unset stage inherits the defaults' key", 0, 4, 4),
+            ("the built-in bound under neither key", 0, 0, 3),
         ];
-        for (why, stage, defaults, want) in cases {
-            assert_eq!(stage_max_retries(stage.as_ref(), &defaults), want, "{why}");
+        for (why, own, default, want) in cases {
+            let stage = Stage {
+                max_retries: own,
+                ..Stage::default()
+            };
+            let defaults = Defaults {
+                max_retries: default,
+                ..Defaults::default()
+            };
+            assert_eq!(stage_max_retries(&stage, &defaults), want, "{why}");
         }
     }
 

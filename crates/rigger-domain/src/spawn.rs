@@ -702,7 +702,7 @@ pub const VERDICT_APPROVE: &str = "approve";
 /// fail-closed approval, and the runtime verdict-channel-mismatch backstop (spec 18,
 /// unit 3, [`has_verdict_line`]) reads its PRESENCE to tell a gating spawn that DECIDED a
 /// verdict on the result channel (approve or reject) from one that returned none at all.
-pub(crate) fn last_verdict(output: &str) -> Option<String> {
+fn last_verdict(output: &str) -> Option<String> {
     Adjudication::parse(output)?.verdict
 }
 
@@ -1214,8 +1214,7 @@ pub fn result_of(events: &[Event], id: &str) -> Result<Option<SpawnResult>, serd
 /// Degrade-tolerant sibling of [`result_of`], as [`recorded_lenient`] is of [`recorded`]: the
 /// latest recorded result event of every spawn id in `events` ([`latest_results`]), keyed by
 /// the id, a result body that cannot be read SKIPPED rather than failing the read. For a reader
-/// one corrupt result must never blind to every other spawn's (the spec critique's union of
-/// passes, `review::read_critique`).
+/// one corrupt result must never blind to every other spawn's.
 pub fn latest_results_lenient<'e>(
     events: impl IntoIterator<Item = &'e Event>,
 ) -> BTreeMap<String, &'e Event> {

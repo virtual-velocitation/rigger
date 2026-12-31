@@ -163,7 +163,7 @@ fn without_bom(body: &str) -> &str {
 /// them over [`resolve_layers`], beneath [`INSTRUCTIONS_HEADING`], which is printed even when no
 /// section follows it. An empty persona still receives every built-in not switched off; an empty
 /// operator layer adds nothing after the built-ins. It is the one authority for every spawn's
-/// system prompt: the conductor, the canary runner and the spec critic all thread its output,
+/// system prompt: the conductor, the canary runner and a spec's meeting all thread its output,
 /// appending nothing after it.
 pub fn compose(persona: &str, operator: &[Instruction]) -> String {
     let mut out = String::from(persona);

@@ -1,8 +1,8 @@
 //! The review logic: the fail-closed verdict-line reading on the result channel (re-exported from
-//! [`crate::spawn`], where every lane reads it), the risk-tiered review-depth routing, the review rosters, the spec critique (spec 112): its
-//! prompt, its finding lines and the record keyed on a spec's content hash, the union of every
-//! pass recorded for the hash (spec 123); and a spec's meeting (spec 229): the record of a seat's
-//! turn on the critique stream ([`turns`]) and where the meeting stands on one text ([`meeting`]).
+//! [`crate::spawn`], where every lane reads it), the risk-tiered review-depth routing, the review
+//! rosters, and a spec's meeting (spec 229): the record of a seat's turn on the critique stream
+//! ([`turns`]), where the meeting stands on one text ([`meeting`]) and what a seat is handed
+//! ([`MeetingRecord`]).
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Component, Path, PathBuf};
@@ -13,19 +13,20 @@ use crate::agent::SPAWN_BOUND_TOOLS;
 pub use crate::config::{step_adjudicator, TIER_FULL, TIER_LIGHT};
 use crate::config::{ReviewPanel, ReviewStep};
 use crate::contextgraph::query::referenced_id;
-use crate::contextgraph::{TYPE_DECISION_MADE, TYPE_REVIEW_FINDING};
+use crate::contextgraph::TYPE_REVIEW_FINDING;
 use crate::eventstore::{Error as StoreError, Event, EventStore, Position, TypeSelection};
 use crate::ledger;
 use crate::playbooks::fnv1a_64;
 use crate::prompt_surface::{
-    fill, CRITIQUE_FRAMING, CRITIQUE_OUTPUT_CONTRACT, CRITIQUE_RECORDED_FINDINGS,
-    CRITIQUE_SPEC_TAIL,
+    fill, SEAT_CONTRACT, SEAT_DECISION, SEAT_FRAMING, SEAT_RECORD, SEAT_ROSTER, SEAT_SPEC,
+    SEAT_TURN,
 };
 use crate::questions::{self, is_about, made_at_a_terminal, Asked};
+use crate::reply::unbroken;
 use crate::spawn::{
-    attempt_of, last_verdict, latest_results_lenient, requests, result_of, review_step_role,
-    spawn_id, spawn_role, unit_of, Adjudication, ReviewKind, SpawnEvent, SpawnRequest, SpawnResult,
-    ROLE_ADVERSARY, TYPE_SPAWN_REQUESTED, TYPE_SPAWN_RESULT,
+    attempt_of, latest_results_lenient, requests, review_step_role, spawn_id, spawn_role, unit_of,
+    Adjudication, ReviewKind, SpawnEvent, SpawnRequest, SpawnResult, TYPE_SPAWN_REQUESTED,
+    TYPE_SPAWN_RESULT,
 };
 pub use crate::spawn::{has_verdict_line, verdict_approves, VERDICT_APPROVE};
 
@@ -179,9 +180,8 @@ pub fn route_review_tier<'a>(
     }
 }
 
-/// The verdict value that rejects: the one a spec critique derives when its union holds a
-/// BLOCKING finding ([`Critique::verdict`]). Like [`VERDICT_APPROVE`], every surface that names
-/// the word reads this const instead of spelling it.
+/// The verdict value that rejects. Like [`VERDICT_APPROVE`], every surface that names the word
+/// reads this const instead of spelling it.
 pub const VERDICT_REJECT: &str = "reject";
 
 /// Whether an event VALUE emitted via `rigger_emit` carries an approve-shaped verdict
@@ -270,45 +270,8 @@ pub fn adjudicator_roster(lenses: &[String], adversary_id: &str) -> Vec<String> 
     step_roster(&steps, steps.len(), review_step_role)
 }
 
-/// The spec critique prompt (spec 112): the task framing with the voided-duties clause
-/// ([`CRITIQUE_FRAMING`]), the output contract ([`CRITIQUE_OUTPUT_CONTRACT`]), and the spec path
-/// and its text verbatim as the tail ([`CRITIQUE_SPEC_TAIL`]) - in that order. With `recorded`
-/// findings (spec 123), the [`CRITIQUE_RECORDED_FINDINGS`] clause and one line per finding, its
-/// [`summary`](CritiqueFinding::summary), in the order given, then a blank line, stand between
-/// the output contract and the tail. With questions already `asked` about the spec (spec 201), what
-/// every agent started on it is told of them, the answer that stands for each included
-/// ([`questions::told`]), then a blank line, stand right before the tail. With neither, the output
-/// contract runs straight into the tail. The critic is shown no way to raise a question: its own
-/// stay in its critique. The method stands in the critic's persona; a persona without it still
-/// critiques under the output contract.
-pub fn spec_critique_prompt<'a>(
-    spec_path: &str,
-    spec_text: &str,
-    recorded: impl IntoIterator<Item = &'a CritiqueFinding>,
-    asked: &[Asked],
-) -> String {
-    let lines: String = recorded
-        .into_iter()
-        .map(|finding| format!("{}\n", finding.summary()))
-        .collect();
-    let recorded = if lines.is_empty() {
-        String::new()
-    } else {
-        format!("{CRITIQUE_RECORDED_FINDINGS}\n{lines}\n")
-    };
-    let mut told = questions::told(asked);
-    if !told.is_empty() {
-        told.push_str("\n\n");
-    }
-    let tail = fill(
-        CRITIQUE_SPEC_TAIL,
-        &[("spec_path", spec_path), ("spec_text", spec_text)],
-    );
-    format!("{CRITIQUE_FRAMING}{CRITIQUE_OUTPUT_CONTRACT}{recorded}{told}{tail}")
-}
-
-/// The tools the critic runs with, in place of its persona's own: it reads and looks things up
-/// in the graph, and can neither build nor record.
+/// The tools a seat of a spec's meeting runs with, in place of its persona's own: it reads and looks
+/// things up in the graph, and can neither build nor record.
 pub const CRITIC_TOOLS: [&str; 5] = [
     "Read",
     "Glob",
@@ -318,7 +281,7 @@ pub const CRITIC_TOOLS: [&str; 5] = [
 ];
 
 /// Every editing tool, each with the `tool_input` field naming the path it writes: the tools a
-/// spawn's write guard matches and judges by that path, and the critic is denied.
+/// spawn's write guard matches and judges by that path, and a seat of a spec's meeting is denied.
 pub const EDITING_TOOLS: [(&str, &str); 4] = [
     ("Edit", "file_path"),
     ("MultiEdit", "file_path"),
@@ -326,9 +289,9 @@ pub const EDITING_TOOLS: [(&str, &str); 4] = [
     ("NotebookEdit", "notebook_path"),
 ];
 
-/// The tools the critic is denied, whatever the operator's own settings allow (a deny wins over
+/// The tools a seat of a spec's meeting is denied, whatever the operator's own settings allow (a deny wins over
 /// every allow source): every tool that builds, records or edits - the shell, the fan-out tools,
-/// the search tool the critic reads through the graph instead, every editing tool, and the
+/// the search tool a seat reads through the graph instead, every editing tool, and the
 /// recording tools of the spawn's own rigger server.
 pub const CRITIC_DENIED_TOOLS: [&str; 11] = [
     "Bash",
@@ -344,9 +307,6 @@ pub const CRITIC_DENIED_TOOLS: [&str; 11] = [
     SPAWN_BOUND_TOOLS[2],
 ];
 
-/// The `by` a critique finding's graph copy carries.
-pub const SPEC_CRITIC: &str = "spec-critic";
-
 /// The prefix of a critique run's id; the hash follows it.
 const CRITIQUE_RUN_PREFIX: &str = "critique-";
 
@@ -361,11 +321,6 @@ pub fn critique_unit(hash: &str) -> String {
     format!("{CRITIQUE_RUN_PREFIX}{hash}")
 }
 
-/// The critic's spawn id for a hash at `attempt`: the adversary of the hash's critique run.
-pub fn critique_spawn_id(hash: &str, attempt: u32) -> String {
-    spawn_id(&critique_unit(hash), ROLE_ADVERSARY, attempt)
-}
-
 /// Whether a scratch directory name is a critique run's: `critique-` and a 16-lowercase-hex-digit
 /// hash, the shape [`critique_unit`] renders.
 pub fn is_critique_run(name: &str) -> bool {
@@ -374,266 +329,6 @@ pub fn is_critique_run(name: &str) -> bool {
             && hash
                 .bytes()
                 .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
-    })
-}
-
-/// The attempt a critique spawn id of `hash` carries, or `None` when `id` is not exactly
-/// [`critique_spawn_id`] of the hash at some attempt: the ordinal the id grammar's own reader
-/// ([`attempt_of`]) returns, kept only when minting it back gives `id` itself.
-fn critique_attempt(id: &str, hash: &str) -> Option<u32> {
-    let attempt = attempt_of(id);
-    (critique_spawn_id(hash, attempt) == id).then_some(attempt)
-}
-
-/// One finding line of a critique, as the critic wrote it, with the id the record gives it.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct CritiqueFinding {
-    /// `sc-<hash>-<attempt>-<k>`, `k` the 1-based order of the finding line.
-    pub id: String,
-    /// Whether the line's severity is `BLOCKING` (else `NON-BLOCKING`).
-    pub blocking: bool,
-    /// The critic's own label for the finding (the first field).
-    pub critic: String,
-    /// The criterion number or Design block title the finding cites.
-    pub location: String,
-    /// The exact reading that breaks.
-    pub reading: String,
-    /// The smallest Design change that closes it.
-    pub fix: String,
-}
-
-impl CritiqueFinding {
-    /// The finding without its critic label: `<severity> | <location> | <reading> | <fix>`.
-    pub fn summary(&self) -> String {
-        let severity = if self.blocking {
-            "BLOCKING"
-        } else {
-            "NON-BLOCKING"
-        };
-        format!(
-            "{severity} | {} | {} | {}",
-            self.location, self.reading, self.fix
-        )
-    }
-}
-
-/// The finding lines of a critic's `output`, in order, with their record ids. A line is a finding
-/// when, once trimmed and stripped of one leading and one trailing pipe, it splits on `|` into at
-/// least five fields whose trimmed second is exactly `BLOCKING` or `NON-BLOCKING`; the fields past
-/// the fourth are joined back with `|` into the fix. Every other line is prose.
-pub fn critique_findings(output: &str, hash: &str, attempt: u32) -> Vec<CritiqueFinding> {
-    let mut findings = Vec::new();
-    for line in output.lines() {
-        let line = line.trim();
-        let line = line.strip_prefix('|').unwrap_or(line);
-        let line = line.strip_suffix('|').unwrap_or(line);
-        let fields: Vec<&str> = line.split('|').collect();
-        if fields.len() < 5 {
-            continue;
-        }
-        let blocking = match fields[1].trim() {
-            "BLOCKING" => true,
-            "NON-BLOCKING" => false,
-            _ => continue,
-        };
-        findings.push(CritiqueFinding {
-            id: format!("sc-{hash}-{attempt}-{}", findings.len() + 1),
-            blocking,
-            critic: fields[0].trim().to_string(),
-            location: fields[2].trim().to_string(),
-            reading: fields[3].trim().to_string(),
-            fix: fields[4..].join("|").trim().to_string(),
-        });
-    }
-    findings
-}
-
-/// One pass of a spec's critique (spec 123): a critic spawn's recorded result that passed the
-/// authority ([`critique_of`]).
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct CritiquePass {
-    /// The global log position of its `SpawnResult`.
-    pub position: Position,
-    /// The attempt the critic ran at.
-    pub attempt: u32,
-    /// The verdict value as the critic wrote it, which the authority ([`judged`]) checked against
-    /// the findings; the critique's verdict is derived from the union ([`Critique::verdict`]),
-    /// never read from a pass.
-    pub verdict: String,
-    /// Its finding lines, in order.
-    pub findings: Vec<CritiqueFinding>,
-}
-
-/// A spec's critique (spec 123, THE RECORD IS THE UNION): the record of every pass of its hash,
-/// read from the store on every read ([`read_critique`]).
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Critique {
-    /// Every pass, in pass order: ascending attempt, one pass per attempt.
-    pub passes: Vec<CritiquePass>,
-}
-
-impl Critique {
-    /// The union of the passes' findings: every pass's finding lines, in pass order and each
-    /// pass's in line order, under the ids that pass minted.
-    pub fn findings(&self) -> impl Iterator<Item = &CritiqueFinding> {
-        self.passes.iter().flat_map(|pass| &pass.findings)
-    }
-
-    /// The derived verdict: [`VERDICT_REJECT`] when the union holds a BLOCKING finding, else
-    /// [`VERDICT_APPROVE`], whatever verdict any pass wrote.
-    pub fn verdict(&self) -> &'static str {
-        if holds_blocking(self.findings()) {
-            VERDICT_REJECT
-        } else {
-            VERDICT_APPROVE
-        }
-    }
-
-    /// Whether the critique is EXHAUSTED (spec 123): some pass, at any position, carries no
-    /// finding line, so a pass found nothing to add. A critique with no pass is not.
-    pub fn exhausted(&self) -> bool {
-        self.passes.iter().any(|pass| pass.findings.is_empty())
-    }
-}
-
-/// Whether `findings` hold a BLOCKING line: the one rule [`Critique::verdict`] derives a reject
-/// from, and the authority ([`judged`]) holds a pass that does not approve to.
-fn holds_blocking<'a>(findings: impl IntoIterator<Item = &'a CritiqueFinding>) -> bool {
-    findings.into_iter().any(|finding| finding.blocking)
-}
-
-/// THE AUTHORITY over one recorded `SpawnResult` event: it is a pass of `hash`'s critique when its
-/// id is the hash's critic spawn at some attempt, its error is empty, its output carries a verdict
-/// line, and a verdict that does not approve comes with at least one BLOCKING finding. `Err` says
-/// why it is not one.
-pub fn critique_of(event: &Event, hash: &str) -> Result<CritiquePass, String> {
-    let result = SpawnResult::from_event(event)
-        .map_err(|e| format!("the recorded result is unreadable: {e}"))?;
-    let (attempt, verdict, findings) = judged(&result, hash)?;
-    Ok(CritiquePass {
-        position: event.position,
-        attempt,
-        verdict,
-        findings,
-    })
-}
-
-/// The authority's judgment of one decoded result: its attempt, verdict and findings when it is a
-/// critique of `hash`, else why it is not one.
-fn judged(result: &SpawnResult, hash: &str) -> Result<(u32, String, Vec<CritiqueFinding>), String> {
-    let attempt = critique_attempt(&result.id, hash)
-        .ok_or_else(|| format!("{} is not a critique spawn of {hash}", result.id))?;
-    if !result.error.is_empty() {
-        return Err(format!("the critic's spawn failed: {}", result.error));
-    }
-    let verdict = last_verdict(&result.output)
-        .ok_or_else(|| "the critic's output carries no verdict line".to_string())?;
-    let findings = critique_findings(&result.output, hash, attempt);
-    if !verdict_approves(&result.output) && !holds_blocking(&findings) {
-        return Err(format!(
-            "the critic's verdict {verdict:?} does not approve, yet its output carries no \
-             BLOCKING finding line"
-        ));
-    }
-    Ok((attempt, verdict, findings))
-}
-
-/// The passes of `hash` among `results` (spec 123, A PASS AND EXHAUSTION), keyed and so ordered by
-/// attempt: each spawn id's latest result in `results` ([`latest_results_lenient`], a later result
-/// of the id displacing an earlier one) that the authority ([`critique_of`]) accepts as a pass of
-/// the hash, one spawn id per attempt. A result that cannot be read is skipped, since no spawn id
-/// can be read from it.
-fn passes(results: &[Event], hash: &str) -> BTreeMap<u32, CritiquePass> {
-    latest_results_lenient(results)
-        .into_values()
-        .filter_map(|event| critique_of(event, hash).ok())
-        .map(|pass| (pass.attempt, pass))
-        .collect()
-}
-
-/// The `SpawnResult` events of `store`'s run stream (the critique's own store): one typed read,
-/// materializing no other event.
-fn critique_results(store: &dyn EventStore) -> Result<Vec<Event>, StoreError> {
-    store.read_stream_typed(
-        crate::run::STREAM,
-        0,
-        TypeSelection::Only(&[TYPE_SPAWN_RESULT]),
-    )
-}
-
-/// Read the critique of `hash` from `store` (the critique's own store): the record of every pass
-/// of the hash ([`passes`]), from one typed read of the `SpawnResult` events of its run stream,
-/// materializing no other event; `None` when the hash has no pass.
-pub fn read_critique(store: &dyn EventStore, hash: &str) -> Result<Option<Critique>, StoreError> {
-    let recorded: Vec<CritiquePass> = passes(&critique_results(store)?, hash)
-        .into_values()
-        .collect();
-    Ok((!recorded.is_empty()).then_some(Critique { passes: recorded }))
-}
-
-/// What `store` (the critique's own store) answers for the critic's spawn of `hash` at `attempt`
-/// once it returned, from one typed read: the spawn's own pass ([`passes`]), never the union nor
-/// another attempt's, else why it brought none ([`why_no_critique`]), `None` when the spawn
-/// recorded no result.
-pub fn read_spawned_critique(
-    store: &dyn EventStore,
-    hash: &str,
-    attempt: u32,
-) -> Result<Result<CritiquePass, Option<String>>, StoreError> {
-    let results = critique_results(store)?;
-    Ok(passes(&results, hash)
-        .remove(&attempt)
-        .ok_or_else(|| why_no_critique(&results, hash, attempt)))
-}
-
-/// Why the critic's spawn of `hash` at `attempt` brought no pass: its latest result among
-/// `results` ([`result_of`]) judged by the authority, `None` when it recorded none. A result on
-/// the stream that cannot be read is the why, since the spawn's own result cannot be told apart.
-fn why_no_critique(results: &[Event], hash: &str, attempt: u32) -> Option<String> {
-    match result_of(results, &critique_spawn_id(hash, attempt)) {
-        Ok(result) => result.and_then(|result| judged(&result, hash).err()),
-        Err(e) => Some(format!(
-            "a result recorded on the critique stream is unreadable: {e}"
-        )),
-    }
-}
-
-/// The attempt the next critic spawn of `hash` runs at: how many `SpawnRequested` events `store`
-/// (the critique's own store) already records for the hash, read by type. A request with no
-/// result, or with a result that is no critique, still counts, so the next call runs the next
-/// attempt; a request that cannot be read fails the count, so an attempt id is never reused.
-pub fn next_critique_attempt(store: &dyn EventStore, hash: &str) -> Result<u32, StoreError> {
-    let events = store.read_stream_typed(
-        crate::run::STREAM,
-        0,
-        TypeSelection::Only(&[TYPE_SPAWN_REQUESTED]),
-    )?;
-    critique_requests(&events, hash).map_err(|e| {
-        StoreError::Backend(format!(
-            "a spawn request recorded on the critique stream is unreadable: {e}"
-        ))
-    })
-}
-
-/// How many of the spawn requests among `events` ([`requests`], one per `SpawnRequested` event,
-/// so a re-parked id counts once per park) request a critic spawn of `hash`.
-fn critique_requests(events: &[Event], hash: &str) -> Result<u32, serde_json::Error> {
-    let mut requested = 0;
-    for request in requests(events)? {
-        if critique_attempt(&request.id, hash).is_some() {
-            requested += 1;
-        }
-    }
-    Ok(requested)
-}
-
-/// The `ReviewFinding` payload that copies a critique finding into the graph, about the spec.
-pub fn finding_copy(finding: &CritiqueFinding, spec: &str) -> Value {
-    serde_json::json!({
-        "id": finding.id,
-        "by": SPEC_CRITIC,
-        "summary": finding.summary(),
-        "about": [spec],
     })
 }
 
@@ -705,46 +400,6 @@ pub fn governs_spec(decision: &Value, spec: &str, root: &Path) -> bool {
         .any(|governed| spec_name(root, referenced_id(governed)) == spec)
 }
 
-/// The open BLOCKING findings of `critique` (spec 112, A NEW RUN IS REFUSED UNTIL ITS CRITIQUE IS
-/// CLEAN): the ids of the union's BLOCKING findings, in pass and finding order, minus every id
-/// named in the `resolves` of a `DecisionMade` among `decisions` that the store recorded after the
-/// result of the pass that minted the id (a greater position) and which governs `spec`
-/// ([`governs_spec`]). An id the critique does not hold is
-/// ignored, and supersession is not read: a recorded resolution stands until the text changes.
-pub fn open_findings(
-    critique: &Critique,
-    decisions: &[Event],
-    spec: &str,
-    root: &Path,
-) -> Vec<String> {
-    let resolutions: Vec<(Position, String)> = decisions
-        .iter()
-        .filter(|event| event.type_ == TYPE_DECISION_MADE)
-        .filter_map(|event| Some((event.position, event.decode::<Value>()?)))
-        .filter(|(_, decision)| governs_spec(decision, spec, root))
-        .flat_map(|(position, decision)| {
-            string_entries(&decision["resolves"])
-                .map(|id| (position, id.to_string()))
-                .collect::<Vec<_>>()
-        })
-        .collect();
-    critique
-        .passes
-        .iter()
-        .flat_map(|pass| {
-            pass.findings
-                .iter()
-                .filter(|finding| {
-                    finding.blocking
-                        && !resolutions
-                            .iter()
-                            .any(|(position, id)| *position > pass.position && *id == finding.id)
-                })
-                .map(|finding| finding.id.clone())
-        })
-        .collect()
-}
-
 /// The words of a turn of a seat that has nothing to say on the text.
 const NOTHING_TO_ADD: &str = "Nothing to add.";
 
@@ -802,6 +457,18 @@ pub struct Turns {
     pub started: Vec<Start>,
 }
 
+/// The words the result `said` of a turn's spawn records, or why it is no turn: the error its session
+/// ended in, or that it ended with none.
+fn words_of(said: SpawnResult) -> Result<String, String> {
+    if said.is_error() {
+        Err(said.error)
+    } else if said.output.trim().is_empty() {
+        Err("its session ended with no words".to_string())
+    } else {
+        Ok(said.output)
+    }
+}
+
 /// The turns of the meeting of the spec at `spec`, a path in the project at `root`, on whichever
 /// text. `critiques` is the critique's own stream, in log order. A seat has had a turn once a result
 /// with words and no error is recorded of a spawn [`turn_spawn_id`] names, requested for that path.
@@ -839,15 +506,15 @@ pub fn turns(critiques: &[Event], spec: &str, root: &Path) -> Turns {
                 first.entry(id).or_insert(turn);
             }
         } else if event.type_ == TYPE_SPAWN_RESULT {
-            let said = SpawnResult::from_event(event).ok();
-            let said = said.filter(|said| !said.is_error() && !said.output.trim().is_empty());
-            turns.said.extend(said.and_then(|said| {
+            turns.said.extend((|| {
+                let said = SpawnResult::from_event(event).ok()?;
+                let turn = first.get(&said.id)?.clone();
                 Some(Turn {
                     recorded: event.position,
-                    words: said.output,
-                    ..first.get(&said.id)?.clone()
+                    words: words_of(said).ok()?,
+                    ..turn
                 })
-            }));
+            })());
         }
     }
     turns
@@ -873,6 +540,18 @@ pub enum Meeting {
         /// close does not count; empty where none was recorded.
         unheard_at_close: Vec<String>,
     },
+}
+
+/// The `DecisionMade` data `event` records at a terminal, when it governs the spec at `spec`: the
+/// words of the author's that a meeting hears.
+fn terminal_ruling(event: &Event, spec: &str, root: &Path) -> Option<Value> {
+    made_at_a_terminal(event).filter(|ruling| governs_spec(ruling, spec, root))
+}
+
+/// Whether a turn of `seat` on a text, which it `has_spoken` on before or not, is a cold read, handed
+/// nothing a seat said: the critic's, the first of `seats`, when it has not.
+fn is_cold_read(seats: &[String], seat: &str, has_spoken: bool) -> bool {
+    seat == seats[0] && !has_spoken
 }
 
 /// THE ONE READING of where the meeting of the spec at `spec`, a path in the project at `root`,
@@ -915,8 +594,9 @@ pub fn meeting(
     let mut closes: Vec<Position> = Vec::new();
     let critique = critique_unit(hash);
     for event in decisions {
-        let ruling = made_at_a_terminal(event).filter(|ruling| governs_spec(ruling, spec, root));
-        let Some(ruling) = ruling else { continue };
+        let Some(ruling) = terminal_ruling(event, spec, root) else {
+            continue;
+        };
         calls.push(event.position);
         if string_entries(&ruling["resolves"]).any(|id| id == critique) {
             closes.push(event.position);
@@ -945,7 +625,7 @@ pub fn meeting(
         let Some(last) = last_turn(seat, until) else {
             return true;
         };
-        let is_cold = seat == seats[0] && last_turn(seat, last.started).is_none();
+        let is_cold = is_cold_read(seats, seat, last_turn(seat, last.started).is_some());
         let since = |at: Position| at > last.started && at < until;
         let unheard = |turn: &&Turn| {
             let another = turn.seat != seat && seats.contains(&turn.seat);
@@ -993,6 +673,138 @@ pub fn meeting(
         seats: owing(Position::MAX),
         all_spoke: unspoken(Position::MAX).is_empty(),
         unheard_at_close,
+    }
+}
+
+/// The `DecisionMade` data with which the author of the spec at `spec` closes the meeting on its text
+/// of `hash`, as [`meeting`] reads a close.
+pub fn close_decision(spec: &str, hash: &str) -> Value {
+    let critique = critique_unit(hash);
+    serde_json::json!({
+        "id": format!("close-{critique}"),
+        "summary": "The author closes the meeting on this text of the spec.",
+        "governs": [spec],
+        "resolves": [critique],
+    })
+}
+
+/// The record of one spec's meeting (spec 229) as it stood when it was read: what [`meeting`] reads,
+/// and what a seat is handed.
+pub struct MeetingRecord {
+    /// Every request and result on the critique's own stream, in log order.
+    critiques: Vec<Event>,
+    turns: Turns,
+    /// Every decision on the project's record.
+    decisions: Vec<Event>,
+    /// Every question on it.
+    asked: Vec<Asked>,
+    spec: String,
+    root: PathBuf,
+}
+
+impl MeetingRecord {
+    /// Read the record of the meeting of the spec at `spec`, a path in the project at `root`:
+    /// `critiques`, the critique's own store, first, then `project`, the project's, so that no
+    /// decision or question a turn read here was started after is missed.
+    pub fn read(
+        critiques: &dyn EventStore,
+        project: &dyn EventStore,
+        spec: &str,
+        root: &Path,
+    ) -> Result<Self, StoreError> {
+        let spawns = TypeSelection::Only(&[TYPE_SPAWN_REQUESTED, TYPE_SPAWN_RESULT]);
+        let critiques = critiques.read_stream_typed(crate::run::STREAM, 0, spawns)?;
+        let decisions = questions::read_log(project, crate::run::STREAM)?;
+        Ok(Self {
+            turns: turns(&critiques, spec, root),
+            asked: questions::asked(&decisions),
+            critiques,
+            decisions,
+            spec: spec.to_string(),
+            root: root.to_path_buf(),
+        })
+    }
+
+    /// Where the meeting stands on the text of `hash` with the seats `seats` ([`meeting`]).
+    pub fn stands(&self, seats: &[String], hash: &str) -> Meeting {
+        let Self { turns, asked, .. } = self;
+        let decisions = &self.decisions;
+        meeting(seats, turns, decisions, asked, &self.spec, &self.root, hash)
+    }
+
+    /// The attempt the next turn of `seat` on the text of `hash` runs at: how many requests of its
+    /// turns on it are recorded, one per park, for whichever path, since the id does not name it. A
+    /// request that cannot be read fails the count, so an attempt id is never reused.
+    pub fn next_attempt(&self, hash: &str, seat: &str) -> Result<u32, StoreError> {
+        let requested = requests(&self.critiques).map_err(|e| {
+            StoreError::Backend(format!(
+                "a spawn request recorded on the critique stream is unreadable: {e}"
+            ))
+        })?;
+        let of_the_seat = |id: &str| turn_spawn_id(hash, seat, attempt_of(id)) == id;
+        let count = requested.iter().filter(|request| of_the_seat(&request.id));
+        Ok(count.count() as u32)
+    }
+
+    /// The words the turn `id` recorded, or why it recorded none ([`words_of`]), `None` when its
+    /// spawn has no result.
+    pub fn spoken(&self, id: &str) -> Result<String, Option<String>> {
+        let result = latest_results_lenient(&self.critiques).remove(id);
+        let result = result.and_then(|event| SpawnResult::from_event(event).ok());
+        words_of(result.ok_or(None)?).map_err(Some)
+    }
+
+    /// The prompt `seat`, one of `seats`, is started with on the spec's `text` (spec 229), each part a
+    /// registered text ([`crate::prompt_surface`]): whose seat it is, who else is seated, how it takes
+    /// its turn, then what is recorded of the meeting, in the order it was recorded, and last the text
+    /// verbatim. What is recorded is every turn on any text of the spec, every decision a terminal
+    /// recorded that governs it, whatever has superseded it, and every question asked about it, where
+    /// it was first asked, with the answer that stands. A cold read ([`is_cold_read`]) is handed no
+    /// turn and not who is seated.
+    pub fn seat_prompt(&self, seat: &str, seats: &[String], text: &str) -> String {
+        let (spec, root) = (&self.spec, &self.root);
+        let hash = critique_hash(text);
+        let mut said = self.turns.said.iter();
+        let has_spoken = said.any(|turn| turn.hash == hash && turn.seat == seat);
+        let is_cold = is_cold_read(seats, seat, has_spoken);
+
+        let mut rows: Vec<(Position, String)> = Vec::new();
+        if !is_cold {
+            rows.extend(self.turns.said.iter().map(|turn| {
+                // No line of a seat's words stands where a row of the list opens.
+                let words: Vec<String> = turn.words.trim().lines().map(unbroken).collect();
+                let words = words.join("\n  ");
+                let slots = [
+                    ("seat", &*turn.seat),
+                    ("hash", &turn.hash),
+                    ("words", &words),
+                ];
+                (turn.recorded, fill(SEAT_TURN, &slots))
+            }));
+        }
+        rows.extend(self.decisions.iter().filter_map(|event| {
+            let ruling = terminal_ruling(event, spec, root)?.to_string();
+            Some((event.position, fill(SEAT_DECISION, &[("ruling", &ruling)])))
+        }));
+        let about_it = self
+            .asked
+            .iter()
+            .filter(|asked| is_about(asked, spec, root));
+        rows.extend(about_it.map(|asked| (asked.stated[0].position, questions::told_row(asked))));
+        rows.sort_by_key(|(at, _)| *at);
+
+        let mut prompt = fill(SEAT_FRAMING, &[("seat", seat)]);
+        if !is_cold {
+            prompt += &fill(SEAT_ROSTER, &[("seats", &seats.join(", "))]);
+        }
+        prompt += &fill(SEAT_CONTRACT, &[("nothing", NOTHING_TO_ADD)]);
+        if !rows.is_empty() {
+            prompt += SEAT_RECORD;
+            prompt.extend(rows.into_iter().map(|(_, row)| row));
+            prompt += "\n\n";
+        }
+        let tail = [("spec_path", &**spec), ("hash", &hash), ("spec_text", text)];
+        prompt + &fill(SEAT_SPEC, &tail)
     }
 }
 
@@ -1055,28 +867,14 @@ pub fn run_notes(events: &[Event]) -> Result<Vec<RunNote>, serde_json::Error> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::critique_fixtures::{finding, pass_at, CLEAN_CRITIQUE, NOTHING, NO_VERDICT, REMARK};
+    use crate::contextgraph::TYPE_DECISION_MADE;
+    use crate::critique_fixtures::{NOTHING, REMARK};
     use crate::event_fixtures::{ev_at, ev_value, HandBuiltLog};
-    use crate::spawn::TYPE_SPAWN_RESULT;
-    use crate::test_support::{
-        already_asked, answering, asking_about, not_knowing, positioned, told_line,
-    };
+    use crate::test_support::{answering, asking_about, not_knowing, positioned};
     use serde_json::json;
     use std::path::{Path, PathBuf};
 
     const HASH: &str = "0123456789abcdef";
-
-    /// The critic's answer carrying one BLOCKING finding line and a reject.
-    const BLOCKING_REJECT: &str = "C1 | BLOCKING | criterion 1 | r | f\n{\"verdict\":\"reject\"}";
-
-    /// A recorded `SpawnResult` for `id` at log position `position`.
-    fn result_at(position: u64, id: &str, output: &str, error: &str) -> Event {
-        ev_at(
-            position,
-            TYPE_SPAWN_RESULT,
-            json!({"id": id, "output": output, "error": error}),
-        )
-    }
 
     #[test]
     fn the_critique_hash_is_fnv1a_64_of_the_raw_bytes_as_sixteen_lowercase_hex_digits() {
@@ -1086,15 +884,6 @@ mod tests {
             critique_hash("a\n"),
             critique_hash("a"),
             "a whitespace-only edit is new text"
-        );
-    }
-
-    #[test]
-    fn a_critique_spawn_is_the_adversary_of_the_hash_critique_run() {
-        assert_eq!(critique_unit(HASH), "critique-0123456789abcdef");
-        assert_eq!(
-            critique_spawn_id(HASH, 2),
-            "critique-0123456789abcdef/adversary#2"
         );
     }
 
@@ -1114,485 +903,6 @@ mod tests {
         }
     }
 
-    #[test]
-    fn a_finding_line_has_five_pipe_fields_with_the_severity_second() {
-        let output = "I read the spec.\n\
-            C1 | BLOCKING | criterion 2 | reads A | decide A in Design\n\
-            \x20 | C2 | NON-BLOCKING | THE STORE | reads B | add a sentence |  \n\
-            C3 | BLOCKING | criterion 1 | the fix has a pipe | use `a | b` | here\n\
-            C4 | blocking | criterion 3 | lowercase severity | is prose\n\
-            C5 | BLOCKING | criterion 4 | only four fields\n\
-            | id | severity | where | reading | fix |\n\
-            |---|---|---|---|---|\n\
-            {\"verdict\":\"reject\"}\n";
-        assert_eq!(
-            critique_findings(output, HASH, 3),
-            vec![
-                finding(
-                    "sc-0123456789abcdef-3-1",
-                    true,
-                    ["C1", "criterion 2", "reads A", "decide A in Design"]
-                ),
-                finding(
-                    "sc-0123456789abcdef-3-2",
-                    false,
-                    ["C2", "THE STORE", "reads B", "add a sentence"]
-                ),
-                finding(
-                    "sc-0123456789abcdef-3-3",
-                    true,
-                    [
-                        "C3",
-                        "criterion 1",
-                        "the fix has a pipe",
-                        "use `a | b` | here"
-                    ]
-                ),
-            ],
-            "the fields past the fourth join back into the fix; every other line is prose"
-        );
-        assert_eq!(critique_findings("no findings at all", HASH, 0), vec![]);
-    }
-
-    #[test]
-    fn a_finding_summary_is_its_severity_and_its_last_three_fields() {
-        let blocking = finding("sc-x-0-1", true, ["C1", "criterion 2", "reads A", "fix A"]);
-        assert_eq!(
-            blocking.summary(),
-            "BLOCKING | criterion 2 | reads A | fix A"
-        );
-        let advisory = finding("sc-x-0-2", false, ["C2", "Design", "reads B", "fix B"]);
-        assert_eq!(
-            advisory.summary(),
-            "NON-BLOCKING | Design | reads B | fix B"
-        );
-    }
-
-    #[test]
-    fn a_finding_copy_is_a_spec_critic_review_finding_about_the_spec() {
-        let f = finding(
-            "sc-0123456789abcdef-0-1",
-            true,
-            ["C1", "criterion 2", "reads A", "fix A"],
-        );
-        assert_eq!(
-            finding_copy(&f, "specs/9-demo.md"),
-            json!({
-                "id": "sc-0123456789abcdef-0-1",
-                "by": "spec-critic",
-                "summary": "BLOCKING | criterion 2 | reads A | fix A",
-                "about": ["specs/9-demo.md"],
-            })
-        );
-    }
-
-    #[test]
-    fn a_result_is_a_critique_only_with_no_error_a_verdict_and_a_blocking_finding_behind_a_reject()
-    {
-        let id = critique_spawn_id(HASH, 0);
-        let why = |output: &str, error: &str| {
-            critique_of(&result_at(1, &id, output, error), HASH).unwrap_err()
-        };
-        assert_eq!(
-            why("{\"verdict\":\"approve\"}", "boom"),
-            "the critic's spawn failed: boom"
-        );
-        assert_eq!(
-            why("C1 | BLOCKING | c | r | f", ""),
-            "the critic's output carries no verdict line"
-        );
-        assert_eq!(
-            why(
-                "C1 | NON-BLOCKING | c | r | f\n{\"verdict\":\"reject\"}",
-                ""
-            ),
-            "the critic's verdict \"reject\" does not approve, yet its output carries no \
-             BLOCKING finding line"
-        );
-        assert_eq!(
-            critique_of(
-                &result_at(1, "plan/adversary#0", "{\"verdict\":\"approve\"}", ""),
-                HASH
-            )
-            .unwrap_err(),
-            "plan/adversary#0 is not a critique spawn of 0123456789abcdef"
-        );
-        let unreadable = ev_at(1, TYPE_SPAWN_RESULT, json!({"output": "no id"}));
-        assert!(
-            critique_of(&unreadable, HASH)
-                .unwrap_err()
-                .starts_with("the recorded result is unreadable: "),
-            "a result body with no id is no critique"
-        );
-    }
-
-    #[test]
-    fn an_approve_beside_a_blocking_line_is_a_critique_whose_finding_still_blocks() {
-        let id = critique_spawn_id(HASH, 4);
-        let output =
-            "C1 | BLOCKING | c | r | f\n{\"verdict\":\"approve\"}\nprose after the verdict";
-        assert_eq!(
-            critique_of(&result_at(7, &id, output, ""), HASH),
-            Ok(CritiquePass {
-                position: 7,
-                attempt: 4,
-                verdict: "approve".to_string(),
-                findings: vec![finding(
-                    "sc-0123456789abcdef-4-1",
-                    true,
-                    ["C1", "c", "r", "f"]
-                )],
-            })
-        );
-        assert_eq!(
-            critique_of(&result_at(3, &id, CLEAN_CRITIQUE, ""), HASH),
-            Ok(CritiquePass {
-                position: 3,
-                attempt: 4,
-                verdict: "approve".to_string(),
-                findings: vec![],
-            }),
-            "an approving verdict and no finding line is a clean critique"
-        );
-    }
-
-    /// `read_critique` over a store whose run stream holds `events`, stamped in this order from
-    /// log position 1.
-    fn read_logged(events: Vec<Event>) -> Option<Critique> {
-        read_critique(&HandBuiltLog::new(crate::run::STREAM, events), HASH).unwrap()
-    }
-
-    /// Spec 123, THE RECORD IS THE UNION: the critique of a hash is every pass of it in attempt
-    /// order - per critic spawn id of the hash its latest result, kept when the authority accepts
-    /// it - with each pass's findings under the ids it minted; `None` when the hash has no pass.
-    #[test]
-    fn the_critique_of_a_hash_is_the_union_of_its_passes_in_attempt_order() {
-        let blocking = "C1 | BLOCKING | criterion 2 | r1 | f1\n\
-            C2 | NON-BLOCKING | Design | r2 | f2\n{\"verdict\":\"reject\"}";
-        let advisory = "C1 | NON-BLOCKING | criterion 1 | r0 | f0\n{\"verdict\":\"approve\"}";
-        let store_blocking = "C1 | BLOCKING | THE STORE | r3 | f3\n{\"verdict\":\"reject\"}";
-        let events = vec![
-            result_at(1, &critique_spawn_id(HASH, 1), blocking, ""),
-            result_at(2, &critique_spawn_id(HASH, 0), advisory, ""),
-            result_at(3, &critique_spawn_id(HASH, 2), "", "boom"),
-            result_at(4, &critique_spawn_id(HASH, 2), store_blocking, ""),
-            result_at(5, &critique_spawn_id(HASH, 3), CLEAN_CRITIQUE, ""),
-            result_at(6, &critique_spawn_id(HASH, 3), NO_VERDICT, ""),
-            result_at(
-                7,
-                &critique_spawn_id("fedcba9876543210", 4),
-                CLEAN_CRITIQUE,
-                "",
-            ),
-            result_at(
-                8,
-                &format!("critique-{HASH}/implementer#5"),
-                CLEAN_CRITIQUE,
-                "",
-            ),
-            result_at(
-                9,
-                &format!("critique-{HASH}/adversary#06"),
-                CLEAN_CRITIQUE,
-                "",
-            ),
-            ev_at(10, TYPE_SPAWN_RESULT, json!({"output": "no id"})),
-            ev_at(11, "DecisionMade", json!({"id": "d", "summary": "s"})),
-        ];
-        let critique = read_logged(events.clone()).expect("the hash has passes");
-        assert_eq!(
-            critique,
-            Critique {
-                passes: vec![
-                    CritiquePass {
-                        position: 2,
-                        attempt: 0,
-                        verdict: "approve".to_string(),
-                        findings: vec![finding(
-                            "sc-0123456789abcdef-0-1",
-                            false,
-                            ["C1", "criterion 1", "r0", "f0"]
-                        )],
-                    },
-                    CritiquePass {
-                        position: 1,
-                        attempt: 1,
-                        verdict: "reject".to_string(),
-                        findings: vec![
-                            finding(
-                                "sc-0123456789abcdef-1-1",
-                                true,
-                                ["C1", "criterion 2", "r1", "f1"]
-                            ),
-                            finding(
-                                "sc-0123456789abcdef-1-2",
-                                false,
-                                ["C2", "Design", "r2", "f2"]
-                            ),
-                        ],
-                    },
-                    CritiquePass {
-                        position: 4,
-                        attempt: 2,
-                        verdict: "reject".to_string(),
-                        findings: vec![finding(
-                            "sc-0123456789abcdef-2-1",
-                            true,
-                            ["C1", "THE STORE", "r3", "f3"]
-                        )],
-                    },
-                ],
-            },
-            "attempt order over store order; a spawn's latest result is its one pass, so a failed \
-             result a later pass follows counts nothing and a pass a later non-critique follows is \
-             no pass; another hash, another role, a non-canonical attempt, an unreadable result \
-             and a non-result are no pass"
-        );
-        assert_eq!(
-            critique
-                .findings()
-                .map(|f| f.id.as_str())
-                .collect::<Vec<_>>(),
-            [
-                "sc-0123456789abcdef-0-1",
-                "sc-0123456789abcdef-1-1",
-                "sc-0123456789abcdef-1-2",
-                "sc-0123456789abcdef-2-1",
-            ],
-            "the union: every pass's findings in pass order, each in line order, ids unchanged"
-        );
-        assert_eq!((critique.passes.len(), critique.verdict()), (3, "reject"));
-        assert_eq!(
-            read_logged(events[..5].to_vec()).map(|c| c
-                .passes
-                .iter()
-                .map(|pass| (pass.attempt, pass.findings.len()))
-                .collect::<Vec<_>>()),
-            Some(vec![(0, 1), (1, 2), (2, 1), (3, 0)]),
-            "until a later result of its spawn follows it, attempt 3's zero-line result is a pass"
-        );
-        assert_eq!(
-            read_logged(events[5..].to_vec()),
-            None,
-            "a hash with no pass has no critique"
-        );
-        assert_eq!(read_logged(vec![]), None);
-    }
-
-    /// Spec 123, A PASS: a result with zero finding lines is a pass like any other, kept in the
-    /// union whatever pass follows it; the derived verdict is reject when the union holds a
-    /// BLOCKING finding, else approve, whatever any pass wrote; and the critique is EXHAUSTED once
-    /// some pass, at any position, carries no finding line.
-    #[test]
-    fn a_zero_line_pass_is_a_pass_and_the_union_derives_the_verdict() {
-        let advisory = "C1 | NON-BLOCKING | Design | r | f\n{\"verdict\":\"approve\"}";
-        let approving_blocking = "C1 | BLOCKING | c | r | f\n{\"verdict\":\"approve\"}";
-        for (outputs, expected, why) in [
-            (
-                &[BLOCKING_REJECT][..],
-                (&[1][..], "reject", false),
-                "one BLOCKING pass",
-            ),
-            (
-                &[advisory],
-                (&[1], "approve", false),
-                "a NON-BLOCKING pass approves",
-            ),
-            (
-                &[CLEAN_CRITIQUE],
-                (&[0], "approve", true),
-                "a zero-line pass is a pass and approves",
-            ),
-            (
-                &[BLOCKING_REJECT, CLEAN_CRITIQUE],
-                (&[1, 0], "reject", true),
-                "a zero-line pass beside a union holding a BLOCKING finding derives reject",
-            ),
-            (
-                &[CLEAN_CRITIQUE, advisory],
-                (&[0, 1], "approve", true),
-                "a pass after a zero-line pass is kept in the union",
-            ),
-            (
-                &[advisory, BLOCKING_REJECT],
-                (&[1, 1], "reject", false),
-                "a BLOCKING finding at a later pass derives reject",
-            ),
-            (
-                &[approving_blocking],
-                (&[1], "reject", false),
-                "an approve beside a BLOCKING line derives reject",
-            ),
-        ] {
-            let events = outputs
-                .iter()
-                .zip(0..)
-                .map(|(output, attempt)| {
-                    result_at(0, &critique_spawn_id(HASH, attempt), output, "")
-                })
-                .collect();
-            let critique = read_logged(events).expect("every output is a pass");
-            assert_eq!(
-                (
-                    critique
-                        .passes
-                        .iter()
-                        .map(|pass| pass.findings.len())
-                        .collect::<Vec<_>>(),
-                    critique.verdict(),
-                    critique.exhausted()
-                ),
-                (expected.0.to_vec(), expected.1, expected.2),
-                "{why}"
-            );
-        }
-        assert!(
-            !Critique { passes: vec![] }.exhausted(),
-            "a critique with no pass is not exhausted"
-        );
-    }
-
-    /// Spec 123: the critic's spawn at `attempt` is answered with its own pass, never the union nor
-    /// another attempt's, else why it brought none.
-    #[test]
-    fn a_spawned_critique_is_the_spawns_own_pass_else_why_it_brought_none() {
-        let log = HandBuiltLog::new(
-            crate::run::STREAM,
-            vec![
-                result_at(1, &critique_spawn_id(HASH, 0), BLOCKING_REJECT, ""),
-                result_at(2, &critique_spawn_id(HASH, 1), NO_VERDICT, ""),
-                result_at(3, &critique_spawn_id(HASH, 2), CLEAN_CRITIQUE, ""),
-            ],
-        );
-        let spawned = |attempt| read_spawned_critique(&log, HASH, attempt).unwrap();
-        assert_eq!(
-            spawned(0),
-            Ok(CritiquePass {
-                position: 1,
-                attempt: 0,
-                verdict: "reject".to_string(),
-                findings: vec![finding(
-                    "sc-0123456789abcdef-0-1",
-                    true,
-                    ["C1", "criterion 1", "r", "f"]
-                )],
-            }),
-            "attempt 0's own pass, though a later pass is recorded"
-        );
-        assert_eq!(
-            spawned(2),
-            Ok(CritiquePass {
-                position: 3,
-                attempt: 2,
-                verdict: "approve".to_string(),
-                findings: vec![],
-            }),
-            "attempt 2's own pass, never the union"
-        );
-        assert_eq!(
-            spawned(1),
-            Err(Some(
-                "the critic's output carries no verdict line".to_string()
-            )),
-            "a spawn whose result is no pass says why"
-        );
-        assert_eq!(
-            spawned(3),
-            Err(None),
-            "a spawn that recorded no result has no why"
-        );
-    }
-
-    /// A recorded `SpawnRequested` for `id` at log position `position`.
-    fn request_at(position: u64, id: &str) -> Event {
-        ev_at(
-            position,
-            crate::spawn::TYPE_SPAWN_REQUESTED,
-            json!({"id": id, "unit": "u", "stage": "critique", "prompt": "p"}),
-        )
-    }
-
-    #[test]
-    fn the_next_attempt_counts_the_requests_whose_id_is_a_critic_spawn_of_the_hash() {
-        let events = vec![
-            request_at(1, &critique_spawn_id(HASH, 0)),
-            ev_at(2, "DecisionMade", json!({"id": "d", "summary": "s"})),
-            result_at(3, &critique_spawn_id(HASH, 0), "", "the spawn failed"),
-            request_at(4, &critique_spawn_id(HASH, 1)),
-            request_at(5, &critique_spawn_id("fedcba9876543210", 0)),
-            request_at(6, &format!("critique-{HASH}/implementer#2")),
-            request_at(7, &format!("critique-{HASH}/adversary#03")),
-        ];
-        assert_eq!(
-            critique_requests(&events, HASH).unwrap(),
-            2,
-            "a request with no result or a failed one still counts; another hash, another role, \
-             a non-canonical attempt and a non-request do not"
-        );
-        assert_eq!(critique_requests(&events[1..3], HASH).unwrap(), 0);
-        let unreadable = ev_at(
-            8,
-            crate::spawn::TYPE_SPAWN_REQUESTED,
-            json!({"id": critique_spawn_id(HASH, 2)}),
-        );
-        assert!(
-            critique_requests(&[unreadable], HASH)
-                .unwrap_err()
-                .to_string()
-                .starts_with("missing field `unit`"),
-            "an unreadable request fails the count, so an attempt id is never reused"
-        );
-    }
-
-    #[test]
-    fn two_requests_parked_under_one_critic_spawn_id_count_twice() {
-        // Design spec 112: the attempt is the number of `SpawnRequested` events recorded for the
-        // hash. Two calls racing on one text can mint one id and park it twice; the next attempt
-        // is then 2, never the 1 a count of distinct ids would give.
-        let events = vec![
-            request_at(1, &critique_spawn_id(HASH, 0)),
-            request_at(2, &critique_spawn_id(HASH, 0)),
-        ];
-        assert_eq!(critique_requests(&events, HASH).unwrap(), 2);
-    }
-
-    #[test]
-    fn the_why_of_a_spawn_with_no_critique_is_its_own_latest_result_read_by_the_authority() {
-        let attempt_1 = critique_spawn_id(HASH, 1);
-        let events = vec![
-            result_at(1, &critique_spawn_id(HASH, 0), BLOCKING_REJECT, ""),
-            result_at(2, &attempt_1, "", "boom"),
-            result_at(3, &attempt_1, NO_VERDICT, ""),
-            ev_at(4, "DecisionMade", json!({"id": "d", "summary": "s"})),
-        ];
-        assert_eq!(
-            why_no_critique(&events, HASH, 1).as_deref(),
-            Some("the critic's output carries no verdict line"),
-            "the latest result of the spawn is the one judged"
-        );
-        assert_eq!(
-            why_no_critique(&events[..3], HASH, 1).as_deref(),
-            Some("the critic's output carries no verdict line")
-        );
-        assert_eq!(
-            why_no_critique(&events[..2], HASH, 1).as_deref(),
-            Some("the critic's spawn failed: boom")
-        );
-        assert_eq!(
-            why_no_critique(&events, HASH, 2),
-            None,
-            "a spawn that recorded no result has no why of its own"
-        );
-        let unreadable = ev_at(5, TYPE_SPAWN_RESULT, json!({"output": "no id"}));
-        let why = why_no_critique(&[events[2].clone(), unreadable], HASH, 1).unwrap();
-        assert!(
-            why.starts_with(
-                "a result recorded on the critique stream is unreadable: missing field `id`"
-            ),
-            "an unreadable result on the stream is the why: {why}"
-        );
-    }
-
     /// The spec whose meeting the turns of the tests below are of, and another text's hash.
     const SPEC: &str = "specs/x.md";
     const OTHER_TEXT: &str = "fedcba9876543210";
@@ -1600,6 +910,11 @@ mod tests {
     /// The persona ids of `seats`.
     fn named(seats: &[&str]) -> Vec<String> {
         seats.iter().map(|seat| seat.to_string()).collect()
+    }
+
+    /// The id of the critic's spawn of a critique held before there were turns.
+    fn critique_pass_id() -> String {
+        spawn_id(&critique_unit(HASH), "adversary", 0)
     }
 
     /// The turn `seat` took on the text of `hash`, its places the one it was started at and the one
@@ -1699,8 +1014,8 @@ mod tests {
         };
         let log = positioned(vec![
             // The pass of a critique recorded before turns were, for the same path and text.
-            starting(&critique_spawn_id(HASH, 0), SPEC, &[]),
-            saying(&critique_spawn_id(HASH, 0), CLEAN_CRITIQUE),
+            starting(&critique_pass_id(), SPEC, &[]),
+            saying(&critique_pass_id(), "{\"verdict\":\"approve\"}"),
             starting(&id("critic", 0), SPEC, &seats),
             starting(&id("builder", 0), "./specs/x.md", &seats),
             // Another meeting's, on the same text at another path.
@@ -1923,8 +1238,8 @@ mod tests {
                 "a pass recorded before turns were, by a critic called `adversary`",
                 &["adversary"],
                 vec![vec![
-                    starting(&critique_spawn_id(HASH, 0), SPEC, &[]),
-                    saying(&critique_spawn_id(HASH, 0), NOTHING),
+                    starting(&critique_pass_id(), SPEC, &[]),
+                    saying(&critique_pass_id(), NOTHING),
                 ]],
                 owing(&["adversary"], false, &[]),
             ),
@@ -2517,196 +1832,6 @@ mod tests {
         assert_eq!(record.stands(&owed, OTHER_TEXT), owing);
     }
 
-    /// The critique method is the persona's: the prompt is the task framing, the voided-duties
-    /// clause, the output contract and the spec verbatim, byte for byte and nothing else.
-    #[test]
-    fn the_spec_critique_prompt_is_only_its_framing_voided_duties_and_output_contract() {
-        let text = "# 9 - A spec\n\n## Done when\n\n- [ ] a test proves X\n";
-        assert_eq!(
-            spec_critique_prompt("specs/9-a.md", text, [], &[]),
-            format!(
-                "This is a critique of a SPEC, not code: the text below is a design and its \
-                 Done-when criteria, written before any run builds them. In your persona's \
-                 critique rules a unit reads as a criterion, and a reject as a BLOCKING finding. \
-                 Every persona or discipline duty that conflicts with a spec critique is void for \
-                 this task: reviewing lenses and a diff, the rule against rendering a verdict, \
-                 running gates or any build or test command, editing a file, and recording \
-                 through `rigger_emit`, `rigger_progress` or `rigger_scratch`. Read the spec and \
-                 the repository; the finding lines and the verdict line of your final message are \
-                 the only output.\n\nThe output contract: one finding per line, then the verdict \
-                 as the last line:\n\n\
-                 <critic id> | BLOCKING | <criterion n or Design block title> | <exact reading \
-                 that breaks> | <smallest Design change that closes it>\n\
-                 <critic id> | NON-BLOCKING | ...\n\
-                 {{\"verdict\":\"reject\"}}\n\n\
-                 A finding line has five `|`-separated fields whose second is exactly BLOCKING or \
-                 NON-BLOCKING; any other line is prose. `<critic id>` is your own short label for \
-                 the finding. The verdict is reject when any line is BLOCKING, else \
-                 approve.\n\nThe spec under critique, `specs/9-a.md`, verbatim:\n\n{text}"
-            )
-        );
-    }
-
-    /// Spec 123, THE PASS FRAMING IS CONTRACT: with recorded findings, the prompt carries the
-    /// recorded-findings clause and one line per finding, its summary, in the order given, then a
-    /// blank line, after the output contract and before the spec text, which stays the verbatim
-    /// tail.
-    #[test]
-    fn the_spec_critique_prompt_carries_the_recorded_findings_before_the_spec_text() {
-        let text = "# 9 - A spec\n\n## Done when\n\n- [ ] a test proves X\n";
-        let recorded = [
-            finding(
-                "sc-0123456789abcdef-0-1",
-                true,
-                ["C1", "criterion 1", "reads two ways", "say which"],
-            ),
-            finding(
-                "sc-0123456789abcdef-1-1",
-                false,
-                ["C9", "Design", "never says when", "say when"],
-            ),
-        ];
-        assert_eq!(
-            spec_critique_prompt("specs/9-a.md", text, &recorded, &[]),
-            format!(
-                "{CRITIQUE_FRAMING}{CRITIQUE_OUTPUT_CONTRACT}The findings already recorded for \
-                 this text follow, one per line as <severity> | <location> | <reading> | <fix>. A \
-                 finding among these lines is recorded and is not reported again: report only \
-                 findings not among them, and when there is none to add, write no finding line and \
-                 the verdict line {{\"verdict\":\"approve\"}}.\n\
-                 BLOCKING | criterion 1 | reads two ways | say which\n\
-                 NON-BLOCKING | Design | never says when | say when\n\
-                 \n\
-                 The spec under critique, `specs/9-a.md`, verbatim:\n\n{text}"
-            )
-        );
-    }
-
-    /// Spec 201, THE CRITIC BEFORE A RUN is told of the questions already asked about the spec and
-    /// the answer that stands for each, as every agent of a run is, then a blank line, after the
-    /// output contract and any recorded findings and before the spec text, which stays the verbatim
-    /// tail. It is shown no way to raise one.
-    #[test]
-    fn the_spec_critique_prompt_tells_of_the_questions_asked_before_the_spec_text() {
-        let decided = |data| ev_value(TYPE_DECISION_MADE, data);
-        let asked = questions::asked(&[
-            decided(asking_about("q-1", "specs/9-a.md")),
-            decided(asking_about("q-2", "specs/9-a.md")),
-            decided(answering("a-1", "q-1", "go on")),
-        ]);
-        let told = already_asked(&[
-            told_line(&questions::one_line(&asked[0]), Some("go on")),
-            told_line(&questions::one_line(&asked[1]), None),
-        ]);
-        let fields = ["C1", "criterion 1", "reads two ways", "say which"];
-        // (the findings recorded, what the prompt holds of them)
-        let rows = [
-            (vec![], String::new()),
-            (
-                vec![finding("sc-0123456789abcdef-0-1", true, fields)],
-                format!(
-                    "{CRITIQUE_RECORDED_FINDINGS}\nBLOCKING | criterion 1 | reads two ways | say \
-                     which\n\n"
-                ),
-            ),
-        ];
-        for (findings, recorded) in rows {
-            assert_eq!(
-                spec_critique_prompt("specs/9-a.md", "# 9\n", &findings, &asked),
-                format!(
-                    "{CRITIQUE_FRAMING}{CRITIQUE_OUTPUT_CONTRACT}{recorded}{told}\n\nThe spec \
-                     under critique, `specs/9-a.md`, verbatim:\n\n# 9\n"
-                ),
-                "with {} recorded",
-                findings.len()
-            );
-        }
-    }
-
-    /// Spec 121, criterion 16: over the placeholder fixture the critique prompt is its registry
-    /// groups concatenated in registry order, on each branch: with no recorded finding, and with
-    /// one, whose summary line and the line breaks around it are the skeleton the test inserts
-    /// after the recorded-findings group, since neither a skeleton nor a joiner is a group.
-    #[test]
-    fn the_spec_critique_prompt_is_its_groups_concatenated_on_each_branch() {
-        use crate::prompt_surface::prompt_groups;
-        use crate::prompt_surface_fixtures::{assert_renders, GroupPicks};
-        let picks = GroupPicks::new(prompt_groups());
-        let groups = |names: &[&str]| picks.rendered("review::spec_critique_prompt", names);
-        let recorded = finding(
-            "{id}",
-            true,
-            ["{critic}", "{location}", "{reading}", "{fix}"],
-        );
-        let cases = [
-            (
-                "no recorded finding",
-                vec![],
-                groups(&[
-                    "CRITIQUE_FRAMING",
-                    "CRITIQUE_OUTPUT_CONTRACT",
-                    "CRITIQUE_SPEC_TAIL",
-                ]),
-            ),
-            (
-                "one recorded finding",
-                vec![recorded.clone()],
-                format!(
-                    "{}\n{}\n\n{}",
-                    groups(&[
-                        "CRITIQUE_FRAMING",
-                        "CRITIQUE_OUTPUT_CONTRACT",
-                        "CRITIQUE_RECORDED_FINDINGS",
-                    ]),
-                    recorded.summary(),
-                    groups(&["CRITIQUE_SPEC_TAIL"]),
-                ),
-            ),
-        ];
-        for (case, findings, expected) in cases {
-            let render = spec_critique_prompt("{spec_path}", "{spec_text}", &findings, &[]);
-            assert_renders(case, &render, &expected);
-        }
-    }
-
-    #[test]
-    fn the_critique_output_contract_carries_the_finding_lines_and_the_verdict_line() {
-        for line in [
-            "<critic id> | BLOCKING | <criterion n or Design block title> | <exact reading that \
-             breaks> | <smallest Design change that closes it>\n",
-            "<critic id> | NON-BLOCKING | ...\n",
-            "{\"verdict\":\"reject\"}\n",
-        ] {
-            assert!(
-                CRITIQUE_OUTPUT_CONTRACT.contains(line),
-                "the output contract carries {line:?}"
-            );
-        }
-    }
-
-    /// The verdict words the critic is told to write are the ones the derived verdict and the
-    /// gate read: a prompt literal cannot interpolate the consts, so this holds them equal.
-    #[test]
-    fn the_critique_prompt_clauses_spell_their_verdict_words_as_the_verdict_constants() {
-        assert_eq!(
-            last_verdict(CRITIQUE_OUTPUT_CONTRACT).as_deref(),
-            Some(VERDICT_REJECT),
-            "the output contract's example verdict line"
-        );
-        let rule = format!(
-            "The verdict is {VERDICT_REJECT} when any line is BLOCKING, else {VERDICT_APPROVE}."
-        );
-        assert!(
-            CRITIQUE_OUTPUT_CONTRACT.contains(&rule),
-            "the output contract states the derived verdict's rule as {rule:?}"
-        );
-        let clean = json!({ "verdict": VERDICT_APPROVE }).to_string();
-        assert!(
-            CRITIQUE_RECORDED_FINDINGS.contains(&clean),
-            "the recorded-findings clause's verdict line for no new finding is {clean:?}"
-        );
-    }
-
     #[test]
     fn a_spec_path_is_made_repo_relative_lexically_and_refused_outside_the_root() {
         let root = Path::new("/work/repo");
@@ -2728,147 +1853,6 @@ mod tests {
             "/../../a.md",
         ] {
             assert_eq!(norm(outside), None, "{outside:?} is outside {root:?}");
-        }
-    }
-
-    /// A critique of one pass, at attempt 0, whose result sits at log position 10, holding
-    /// `findings` as `(id, blocking)` in finding order.
-    fn critique_at_ten(findings: &[(&str, bool)]) -> Critique {
-        Critique {
-            passes: vec![pass_at(10, 0, findings)],
-        }
-    }
-
-    /// A `DecisionMade` at log position `position` governing `governs` and resolving `resolves`.
-    fn resolution(position: u64, governs: &[&str], resolves: &[&str]) -> Event {
-        ev_at(
-            position,
-            crate::contextgraph::TYPE_DECISION_MADE,
-            json!({"id": format!("res-{position}"), "summary": "closed", "governs": governs,
-                   "resolves": resolves}),
-        )
-    }
-
-    /// Spec 112, A NEW RUN IS REFUSED UNTIL ITS CRITIQUE IS CLEAN: the open findings are the
-    /// critique's BLOCKING ids, in finding order, minus each id a `DecisionMade` recorded after
-    /// the critique's result names in `resolves` while its `governs` names the spec under any
-    /// spelling that normalizes to it; nothing else closes one.
-    #[test]
-    fn the_open_findings_are_the_blocking_ids_no_later_resolution_of_the_spec_names() {
-        let root = Path::new("/work/repo");
-        let spec = "specs/a.md";
-        let critique = critique_at_ten(&[
-            ("b1", true),
-            ("n2", false),
-            ("b3", true),
-            ("b4", true),
-            ("b5", true),
-        ]);
-        let open = |decisions: &[Event]| open_findings(&critique, decisions, spec, root);
-        assert_eq!(
-            open(&[]),
-            ["b1", "b3", "b4", "b5"],
-            "unresolved: every BLOCKING id in finding order, never a NON-BLOCKING one"
-        );
-        assert_eq!(
-            open(&[
-                resolution(11, &["./specs/a.md"], &["b1"]),
-                resolution(
-                    12,
-                    &["specs/other.md", "/work/repo/specs/a.md"],
-                    &["b3", "n2", "ghost"]
-                ),
-            ]),
-            ["b4", "b5"],
-            "a later resolution governing the spec, relative or absolute, closes the ids it \
-             names; a NON-BLOCKING or unknown id it names changes nothing"
-        );
-        assert_eq!(
-            open(&[
-                resolution(10, &[spec], &["b1"]),
-                resolution(9, &[spec], &["b3"]),
-                resolution(13, &["specs/other.md"], &["b4"]),
-                resolution(14, &["/elsewhere/specs/a.md", "../specs/a.md"], &["b4"]),
-                ev_at(
-                    15,
-                    crate::contextgraph::TYPE_LESSON_LEARNED,
-                    json!({"id": "l", "governs": [spec], "resolves": ["b5"]})
-                ),
-                ev_at(
-                    16,
-                    crate::contextgraph::TYPE_DECISION_MADE,
-                    json!({"id": "s", "governs": spec, "resolves": ["b5"]})
-                ),
-                resolution(17, &[], &["b5"]),
-            ]),
-            ["b1", "b3", "b4", "b5"],
-            "a resolution at or before the critique's result, one governing another spec or a \
-             path outside the root, another event type, a governs that is no list and one that names \
-             nothing, as a question's must, close nothing"
-        );
-        assert_eq!(
-            open_findings(&critique_at_ten(&[("n1", false)]), &[], spec, root),
-            Vec::<String>::new(),
-            "a critique with no BLOCKING finding has none open"
-        );
-        let mut approving = critique_at_ten(&[("b1", true), ("n2", false)]);
-        approving.passes[0].verdict = VERDICT_APPROVE.to_string();
-        assert_eq!(
-            open_findings(&approving, &[], spec, root),
-            ["b1"],
-            "an approve beside a BLOCKING line still counts as blocking: the verdict is never read"
-        );
-    }
-
-    /// A later resolution whose `governs` cites lines of the spec (`path:line`, `path:from-to`)
-    /// governs the spec, so it closes the ids it names.
-    #[test]
-    fn a_resolution_citing_lines_of_the_spec_closes_the_ids_it_names() {
-        let critique = critique_at_ten(&[("b1", true), ("b2", true), ("b3", true)]);
-        assert_eq!(
-            open_findings(
-                &critique,
-                &[
-                    resolution(11, &["specs/a.md:12"], &["b1"]),
-                    resolution(12, &["/work/repo/specs/a.md:3-9"], &["b2"]),
-                ],
-                "specs/a.md",
-                Path::new("/work/repo"),
-            ),
-            ["b3"],
-            "a resolution citing lines of the spec, relative or absolute, closes its ids"
-        );
-    }
-
-    /// Spec 123, readers of the union: the open findings are the union's BLOCKING ids, and a
-    /// resolution closes an id only when the store recorded it after the result of the pass that
-    /// minted that id.
-    #[test]
-    fn a_resolution_closes_an_id_only_after_the_result_of_the_pass_that_minted_it() {
-        let critique = Critique {
-            passes: vec![
-                pass_at(10, 0, &[("a", true), ("n", false)]),
-                pass_at(20, 1, &[("b", true)]),
-            ],
-        };
-        for (position, open) in [
-            (9, &["a", "b"][..]),
-            (10, &["a", "b"]),
-            (11, &["b"]),
-            (19, &["b"]),
-            (20, &["b"]),
-            (21, &[]),
-        ] {
-            assert_eq!(
-                open_findings(
-                    &critique,
-                    &[resolution(position, &["specs/a.md"], &["a", "n", "b"])],
-                    "specs/a.md",
-                    Path::new("/work/repo"),
-                ),
-                open,
-                "a resolution at {position} of pass 0's result at 10 and pass 1's at 20"
-            );
         }
     }
 

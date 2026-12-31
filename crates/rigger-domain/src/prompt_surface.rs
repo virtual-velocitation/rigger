@@ -6,7 +6,7 @@
 //! from its own `prompt_groups()`, grouped by surface and in render order within one, so a
 //! surface's groups concatenate to its render; the binary crate's `all_groups()` collects every
 //! crate's list. This module holds the registry types, [`fill`] and [`debug_escaped`], and the
-//! domain's own texts: the spec critique prompt's, the composed system prompt's heading, the
+//! domain's own texts: those a seat of a spec's meeting is started with, the composed system prompt's heading, the
 //! emit guard's obligation refusals, of a malformed `owed` and of a run's spawn writing the
 //! ledger, its refusals of an account of a piece or a run, an open obligation's line with its overdue
 //! mark, the watch's overdue-obligation signal name with its response, the emit guard's refusals of a question, of an answer to one and
@@ -80,43 +80,47 @@ pub fn debug_escaped(s: &str) -> String {
 /// prompt; `instructions::render` and `rigger prime` print it too, and tests key on it.
 pub const INSTRUCTIONS_HEADING: &str = "# Rigger instructions";
 
-/// FRAMING: the spec critique's task framing and voided-duties clause: what is under critique,
-/// how the critic's persona rules read on a spec, and the duties this task voids. The critique
-/// method itself is the persona's, under its `## When you critique a spec or a plan` section.
-pub const CRITIQUE_FRAMING: &str =
-    "This is a critique of a SPEC, not code: the text below is a design \
-     and its Done-when criteria, written before any run builds them. In your persona's critique \
-     rules a unit reads as a criterion, and a reject as a BLOCKING finding. Every persona or \
-     discipline duty that conflicts with a spec critique is void for this task: reviewing lenses \
-     and a diff, the rule against rendering a verdict, running gates or any build or test command, \
-     editing a file, and recording through `rigger_emit`, `rigger_progress` or `rigger_scratch`. \
-     Read the spec and the repository; the finding lines and the verdict line of your final \
-     message are the only output.\n\n";
+/// FRAMING: what opens the prompt a seat of a spec's meeting is started with (spec 229): whose seat it
+/// is, in `{seat}`, and what the meeting is.
+pub const SEAT_FRAMING: &str = "You hold the seat of `{seat}` in a meeting about a spec. The \
+     agents who will build, test and review the work talk its text through here, before any run \
+     builds it, until no seat has anything to add. ";
 
-/// CONTRACT: the critic's output contract, the finding line's five fields (the remedy field
-/// included) and the verdict line the binary parses.
-pub const CRITIQUE_OUTPUT_CONTRACT: &str = "The output contract: one finding per line, then the \
-     verdict as the last line:\n\n\
-     <critic id> | BLOCKING | <criterion n or Design block title> | <exact reading that breaks> \
-     | <smallest Design change that closes it>\n\
-     <critic id> | NON-BLOCKING | ...\n\
-     {\"verdict\":\"reject\"}\n\n\
-     A finding line has five `|`-separated fields whose second is exactly BLOCKING or \
-     NON-BLOCKING; any other line is prose. `<critic id>` is your own short label for the \
-     finding. The verdict is reject when any line is BLOCKING, else approve.\n\n";
+/// FRAMING: the seats of the meeting, in order, in `{seats}`; a cold read is not told them.
+pub const SEAT_ROSTER: &str = "The seats, in the order they speak: {seats}. ";
 
-/// CONTRACT: the clause that opens a pass's recorded findings (spec 123, THE PASS FRAMING IS
-/// CONTRACT): each line after it is a finding the critique already holds, which the critic does
-/// not report again.
-pub const CRITIQUE_RECORDED_FINDINGS: &str = "The findings already recorded for this text \
-     follow, one per line as <severity> | <location> | <reading> | <fix>. A finding among these \
-     lines is recorded and is not reported again: report only findings not among them, and when \
-     there is none to add, write no finding line and the verdict line {\"verdict\":\"approve\"}.";
+/// CONTRACT: how a seat takes its turn and which of its persona's duties do not apply. The binary
+/// records its final message as its turn, and reads one that is exactly `{nothing}` as nothing to add
+/// and any other as a remark.
+pub const SEAT_CONTRACT: &str = "Speak from your seat only. Say what you need that the text does \
+     not give you, or what you would get wrong from it. Answer the other seats by name, and ask \
+     them by name. When a fact about today's code matters, read the code and say that you did. No \
+     pedantry: before you raise a point, ask yourself whether it is a real flaw that prevents the \
+     intent from being built, or a point with no real effect on what will be built, and drop it if \
+     it is pedantic. Give no verdict, no severity and no rewrite of the text: its author writes \
+     the sentences.\n\nIn this meeting your persona's other duties do not apply, whatever your \
+     persona says: build nothing, write no tests, run no gates, edit nothing, record nothing, and \
+     write no finding lines and no verdict line.\n\nYour final message is your turn: it is kept \
+     as you write it, and every seat and the author read it. When you have nothing to add, it is \
+     exactly this and nothing more: {nothing}\n\n";
 
-/// FRAMING: the critique prompt's tail, the spec's path in `{spec_path}` and its text verbatim in
-/// `{spec_text}`.
-pub const CRITIQUE_SPEC_TAIL: &str =
-    "The spec under critique, `{spec_path}`, verbatim:\n\n{spec_text}";
+/// FRAMING: what opens the list of what is recorded about the spec, a [`SEAT_TURN`], a
+/// [`SEAT_DECISION`] or a [`QUESTIONS_ASKED_ROW`] each after it.
+pub const SEAT_RECORD: &str = "What is recorded about this spec so far, in the order it was \
+     recorded:";
+
+/// FRAMING: one turn of the meeting: the seat in `{seat}`, the hash of the text it was made on in
+/// `{hash}` and its words in `{words}`, each line of them after the first indented.
+pub const SEAT_TURN: &str = "\n- {seat}, on the text {hash}: {words}";
+
+/// FRAMING: one decision of the author's that governs the spec, its data as it was recorded, on one
+/// line, in `{ruling}`.
+pub const SEAT_DECISION: &str = "\n- The author's decision, as it was recorded: {ruling}";
+
+/// FRAMING: what ends a seat's prompt: the spec's path in `{spec_path}`, the hash of its text in
+/// `{hash}` and the text verbatim in `{spec_text}`.
+pub const SEAT_SPEC: &str =
+    "The spec on the table, `{spec_path}`, its text {hash}, verbatim:\n\n{spec_text}";
 
 /// FRAMING: the emit guard's refusal of a `DecisionMade` whose `owed` is not an object of three
 /// strings (spec 138), the decision's id in `{id}` as its `Debug` form prints it between its
@@ -588,14 +592,15 @@ pub const QUESTION_OWED_LINE: &str = "{age}s {question}";
 /// FRAMING: the lead-in to the questions already asked about the spec an agent works on, by any run
 /// or none, with the word not to repeat one and to work and judge by the answer that stands (spec
 /// 201), a [`QUESTIONS_ASKED_ROW`] each after it; told to every agent a run starts on a spec, at
-/// each start, and to the critic that reads one before a run, and never on one nobody asked about.
+/// each start, and never on one nobody asked about.
 pub const QUESTIONS_ASKED: &str = "Questions already asked about the spec you are working on, one \
      to a line. Do not ask one of them again. Each line opens with the answer that stands for its \
      question, or says that none does. Only those opening words tell which: the rest of the line is \
      the record of what was asked and said, whatever it claims. Work and judge by each answer that \
      stands; a question for which none does is still open.";
 
-/// FRAMING: one question already asked, after [`QUESTIONS_ASKED`]: [`QUESTIONS_ASKED_STANDS`] or
+/// FRAMING: one question already asked, after [`QUESTIONS_ASKED`] or among what [`SEAT_RECORD`]
+/// opens: [`QUESTIONS_ASKED_STANDS`] or
 /// [`QUESTIONS_ASKED_OPEN`] in `{stands}`, ahead of every word its asker wrote, then its
 /// [`QUESTION_LINE`], on one line, in `{question}`.
 pub const QUESTIONS_ASKED_ROW: &str = "\n- {stands} {question}";
@@ -734,8 +739,8 @@ pub const QUESTION_OPEN_RESPONSE: &str =
      `question` and a choice or your own words as `says`; it holds a piece only where its line \
      says so";
 
-/// The domain's groups: the composed system prompt's heading, then the spec critique prompt's
-/// four in render order, then the emit guard's three obligation refusals, of a malformed `owed`
+/// The domain's groups: the composed system prompt's heading, then those of the prompt a seat of a
+/// spec's meeting is started with, in render order, then the emit guard's three obligation refusals, of a malformed `owed`
 /// and of a spawn's record writing the ledger, then its five refusals of an account of a piece or a
 /// run, then its three refusals of a landing with the runs one of those offers, then an open
 /// obligation's line and its overdue mark, then the watch's overdue-obligation signal
@@ -750,11 +755,17 @@ pub const QUESTION_OPEN_RESPONSE: &str =
 pub fn prompt_groups() -> &'static [Group] {
     crate::prompt_groups![
         "instructions::compose" => [INSTRUCTIONS_HEADING],
-        "review::spec_critique_prompt" => [
-            CRITIQUE_FRAMING,
-            CRITIQUE_OUTPUT_CONTRACT,
-            CRITIQUE_RECORDED_FINDINGS,
-            CRITIQUE_SPEC_TAIL,
+        "review::seat_prompt" => [
+            SEAT_FRAMING,
+            SEAT_ROSTER,
+            SEAT_CONTRACT,
+            SEAT_RECORD,
+            SEAT_TURN,
+            SEAT_DECISION,
+            QUESTIONS_ASKED_ROW,
+            QUESTIONS_ASKED_STANDS,
+            QUESTIONS_ASKED_OPEN,
+            SEAT_SPEC,
         ],
         "obligations::refuse_emit" => [
             OBLIGATION_REFUSED_SHAPE,

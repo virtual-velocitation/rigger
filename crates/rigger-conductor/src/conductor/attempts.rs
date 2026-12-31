@@ -109,7 +109,7 @@ impl RunCtx<'_> {
     /// never resumed reads the plain (stage-or-default) bound,
     /// byte-for-byte the historical behavior for a stage that sets no override.
     pub(super) fn max_retries_for(&self, unit: &str, st: &Stage) -> u32 {
-        let (plain, _) = crate::blocker::stage_max_retries(Some(st), &self.cfg.workflow.defaults);
+        let plain = crate::blocker::stage_max_retries(st, &self.cfg.workflow.defaults);
         self.logged_unit(unit).resume_bound.max(plain)
     }
 

@@ -12,9 +12,9 @@
 //! about that spec and the answer that stands for it, which the planner and its re-plan are shown
 //! too - the prompt's "rules in your persona" naming a persona the spawn really carries - and that a
 //! consumer's persona with no such section is kept across a re-run of the scaffolding verbs and
-//! still critiques over the same task. `rigger critique`'s task is held by
-//! `tests/spec_critique_periphery.rs`, which compares it to `spec_critique_prompt`, and that
-//! prompt's bytes by the whole-prompt pin in `crates/rigger-domain/src/review.rs`.
+//! still critiques over the same task. What `rigger critique` hands a seat is held by
+//! `tests/spec_critique_periphery.rs`, and its order and bytes by the unit tests of
+//! `crates/rigger-domain/src/review.rs`.
 //!
 //! Over the same gate, the conductor's test pins the plan protocol a stub driver's planner
 //! receives. What this file adds is that a run serves the plan's planner and its re-plan the
