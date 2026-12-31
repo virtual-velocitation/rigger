@@ -676,6 +676,86 @@ fn every_seat_has_the_request_apart_from_the_other_decisions_and_a_call_with_non
     );
 }
 
+/// A REQUEST RECORDED WHILE THE MEETING GOES ON (spec 232): given a meeting begun with no request on
+/// record, when its author records one while the critic speaks, then each seat after the critic has it
+/// before its first turn, and the critic owes a turn; and when the author then replaces that request
+/// and edits the text, the next call no longer says that none is on record, and hands every seat, the
+/// critic's cold read of the new text included, the later request ahead of the author's decisions, the
+/// replaced one last among them.
+#[test]
+fn a_request_recorded_or_replaced_during_a_meeting_reaches_every_seat_started_after_it() {
+    let dir = temp_project();
+    let root = dir.path().to_path_buf();
+    scaffold(&root, SEATS_WORKFLOW);
+    init_event_log(&root);
+    let scratch = root.join("scratch");
+    let (answer, first, second) = (
+        "the frame stays",
+        "hide the widget on Sundays",
+        "hide the widget on Mondays",
+    );
+    let known = [answer, first, second];
+    let request = |id: &str, words: &str, old: &str| {
+        json!({"id": id, "summary": "the request", "governs": [SPEC_REL], "request": words,
+            "supersedes": old})
+    };
+    emit_decision(
+        &root,
+        &json!({"id": "d-1", "summary": answer, "governs": [SPEC_REL]}),
+    );
+    // How many lines a call says of the text of `hash` beside its turns, and which of the author's
+    // words each request from `from` on was handed ahead of `text`.
+    let said = |err: &str, hash: &str| {
+        let head = verb_head(hash);
+        err.lines().filter(|l| l.starts_with(&head)).count()
+    };
+    let handed_from = |from: usize, text: &str| -> Vec<Vec<&str>> {
+        let requests = requests(&root);
+        let prompts = requests[from..]
+            .iter()
+            .map(|r| r["prompt"].as_str().unwrap());
+        prompts.map(|prompt| handed(prompt, text, &known)).collect()
+    };
+    let turns = SEATS.map(|seat| (seat, NOTHING));
+
+    let (work, path) = stub(&[NOTHING]);
+    let (author, asked) = (root.clone(), request("r-1", first, ""));
+    let held = hold_critique_stub(work.path(), move || emit_decision(&author, &asked));
+    let (out, err, ok) = critique(&root, SPEC_REL, &path, &scratch);
+    held.join().expect("the turn was held and released");
+    assert!(ok, "the meeting is held; stderr:\n{err}");
+    assert_eq!(
+        after_turns(&out, SPEC_HASH, &turns),
+        Standing::owing_closable(SPEC_REL, SPEC, &["critic"]),
+        "the critic was started before the request:\n{out}"
+    );
+    assert_eq!(
+        said(&err, SPEC_HASH),
+        SEATS.len() + 1,
+        "none was on record when the call began:\n{err}"
+    );
+    let with_it = vec![first, answer];
+    assert_eq!(
+        handed_from(0, SPEC),
+        [vec![answer], with_it.clone(), with_it.clone(), with_it],
+        "the request recorded while the critic spoke"
+    );
+
+    emit_decision(&root, &request("r-2", second, "r-1"));
+    let edited = SPEC.replace("The widget renders.", "The widget renders twice.");
+    std::fs::write(root.join(SPEC_REL), &edited).unwrap();
+    let hash = critique_hash(&edited);
+    let (out, err, ok) = critique(&root, SPEC_REL, &path, &scratch);
+    assert!(ok, "the edited text's round is held; stderr:\n{err}");
+    assert_eq!(after_turns(&out, &hash, &turns), Standing::settled());
+    assert_eq!(said(&err, &hash), SEATS.len(), "one is on record:\n{err}");
+    assert_eq!(
+        handed_from(SEATS.len(), &edited),
+        vec![vec![second, answer, first]; SEATS.len()],
+        "the request that replaced it, on the edited text"
+    );
+}
+
 /// CLOSED BY THE AUTHOR (spec 229): given a text every seat has had a turn on, when its author runs
 /// the close command as the call printed it while the next round's first seat is speaking, then that
 /// seat's turn is recorded and no further seat is started, though one still owed a turn; the call says
