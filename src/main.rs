@@ -498,18 +498,21 @@ are not the start of this one. Stopped partway, run it\n                        
 again: it copies only what is missing. Then run\n                              \
 `rigger setup`, here and in each other clone whose\n                              \
 .rigger/store.conn names the server\n  \
-rigger critique <spec>      hold one round of the spec's meeting before any run:\n                              \
-each seat the workflow names (its critic, the agent\n                              \
-that builds a piece, its test author and each lens of\n                              \
-its default review) that owes a turn on the spec's\n                              \
-text is asked once, in order, each in a session of its\n                              \
-own, and what it says is recorded and printed. The call\n                              \
-ends by saying that the text is settled, no seat having\n                              \
-anything to add, or which seats owe a turn, how its\n                              \
-author answers them and, once every seat has spoken,\n                              \
-the command that closes the meeting over them. A new\n                              \
-run begins only on a settled or closed text, and a call\n                              \
-on one asks no seat; takes --eventstore/--conn as run\n                              \
+rigger critique <spec>      hold the spec's meeting before any run, whole in one\n                              \
+call: the seats the workflow names (its critic, the\n                              \
+agent that builds a piece, its test author and each\n                              \
+lens of its default review) that owe a turn on the\n                              \
+spec's text are started together, each in a session of\n                              \
+its own that stays open, and what a seat says is\n                              \
+recorded, printed and given to the others, who answer\n                              \
+it there. When no seat is left to ask and words still\n                              \
+wait for its author, the call says which, how the\n                              \
+author answers and, once every seat has spoken, the\n                              \
+command that closes the meeting, and waits. It ends\n                              \
+once the text is settled, no seat having anything to\n                              \
+add, or closed, or when that wait does. A new run\n                              \
+begins only on a settled or closed text, and a call on\n                              \
+one asks no seat; takes --eventstore/--conn as run\n                              \
 does\n  \
 rigger validate             load and validate the workflow + agents\n  \
 rigger init [--template <dir>]\n                              \

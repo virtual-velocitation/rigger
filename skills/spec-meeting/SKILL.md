@@ -22,7 +22,7 @@ others need and says where two of them would do different things.
 ## Record the request
 
 The meeting asks first whether the text delivers what was asked for, so put the request on record
-before the first round, at a terminal, as a decision that governs the spec and holds it in `request`:
+before the meeting, at a terminal, as a decision that governs the spec and holds it in `request`:
 
     rigger emit DecisionMade '{"id":"<short-id>","summary":"The request","governs":["<spec>"],"request":"<the words of who asked>"}'
 
@@ -32,7 +32,7 @@ the others until a later request names it in `supersedes`; an answer never repla
 record the call says so in one line, tells the seats that the Goal is your reading and untested, and
 holds the meeting.
 
-## Hold a round
+## Hold the meeting
 
     rigger critique <spec>
 
@@ -41,59 +41,89 @@ step in `defaults.review`), the agent of the fan-out stage, `defaults.test_autho
 `defaults.review`, each persona once. Under a workflow with no critic `rigger critique` refuses and
 `rigger run` asks for no meeting.
 
-One call is one round. It walks the seats once in order and starts each one that owes a turn when
-its place comes, so a remark by one seat makes a later seat in the same call speak, and no seat
-speaks twice. Each turn is a new session with the seat's own persona and model and the critic's
-read-only tools: it can build, edit and record nothing. A seat is handed the text, the requests that
-stand, set apart from the rest, the seats' names, every turn of this spec's meeting so far with who
-made it and on which text, every other decision recorded at a terminal that governs the spec, and the
-questions asked about it with the answers that stand. The critic's first turn on each text is a cold
-read: it is handed the text, the requests, those decisions and the questions and answers, and nothing
-a seat said.
+One call holds the whole meeting. The seats that owe a turn are started together, each in a session
+of its own with the seat's persona and model and the critic's read-only tools: it can build, edit
+and record nothing. A session stays open until the meeting ends. What a seat says is recorded as its
+turn, printed, and given to every other seat in its open session once that seat's own turn under way
+has ended, and it answers there. Your decisions reach the seats the same way. A seat whose session
+has ended is started again in a new one, handed the record, and the call says so; under a host that
+keeps no session open every turn is held so.
+
+A seat is started with the text, the requests that stand, set apart from the rest, the seats' names,
+every turn of this spec's meeting so far with who made it and on which text, every other decision
+recorded at a terminal that governs the spec, and the questions asked about it with the answers that
+stand. The critic's first turn on each text is a cold read: it is handed the text, the requests,
+those decisions and the questions and answers, and nothing a seat said. The others do not wait for
+it, and what they said is given to it right after.
 
 A seat says first whether the text, as written, delivers the request, and names anything asked for
 that it leaves out or lists under Out; then what it needs to build, test or review the work.
-`Nothing to add.` says both are so.
 
-A turn is a seat's words, not a verdict: no severity, no finding line, no approval. Words that are
-exactly `Nothing to add.`, blank space around them aside, are that. Anything else is a remark.
+A turn is a seat's words, not a verdict: no severity, no finding line, no approval. It is one of
+three things, told apart by its words alone:
 
-## What a round prints
+- Exactly `Nothing to add.`, blank space around it aside: the text delivers the request and nothing
+  of that seat's is open, whatever it had open before.
+- Words that begin `For the author:`: what follows waits for you. It holds the text open and wakes
+  no seat.
+- Anything else is a remark: it holds the text open and is given to every other seat.
 
-Each turn as it is recorded, `<seat>: <its words>`, then where the meeting stands:
+A seat is asked when there is something it was not given. When the room is quiet, no seat speaking
+and none with anything left to be given, each seat whose last word is a remark is asked whether
+anything in it still waits for you, and answers `Nothing to add.` or `For the author:` with the
+question said again. A seat is asked at most eight times between two of your decisions; past that
+its last word waits for you.
+
+## What the call prints
+
+Each turn as it is recorded, `<seat>: <its words>`. When the room is quiet and no seat is left to
+ask, it prints what waits for you: the last word of each seat the text waits on, how you answer,
+and, once every seat has had a turn on the text, the `rigger emit DecisionMade` line that closes the
+meeting on it. Where a close was recorded too early to count, it also names the seats that had not
+spoken by then. Then it waits for you, in the same call.
+
+The call ends by saying where the meeting stands:
 
 - `settled, no seat has anything to add`: the text may run.
 - `closed by its author, while these seats still owed a turn: <seats>`: the text may run.
-- `these seats owe a turn on its text: <seats>`, then how to answer and, once every seat has had a
-  turn on the text, the `rigger emit DecisionMade` line that closes the meeting on it. Where a
-  close was recorded too early to count, it also names the seats that had not spoken by then.
+- `these seats owe a turn on its text: <seats>`: the wait for you ended with no word of yours. It
+  ends after the critic's `max_wall_clock`; where that is unbounded, only when you act or end the
+  call.
 
-It exits 0 whichever it says. On a settled or closed text it starts no seat. A seat whose session
-ends in an error or with no words has no turn recorded: the call stops with that error, and the next
-call starts that seat again.
+It exits 0 whichever it says, and every session is ended then: a seat still speaking has no turn
+recorded. On a settled or closed text it starts no seat. A seat whose session ends in an error or
+with no words has no turn recorded: the call stops with that error. A call that ended, however it
+ended, holds nobody: the next goes on from what is recorded and asks only the seats that owe a turn.
+Hold one call on a spec at a time: a second starts sessions of its own, and a seat then speaks
+twice.
 
 ## Answer
 
-Read the round before you call again. You answer in two ways: by changing the text, or by a decision
-that governs the spec, recorded at a terminal:
+Read what waits for you where the call printed it. You answer by a decision that governs the spec,
+recorded at another terminal while the call waits:
 
     rigger emit DecisionMade '{"id":"<short-id>","summary":"<the answer>","governs":["<spec>"]}'
 
-Then run `rigger critique <spec>` again. Each decision is handed to the seats as it was recorded;
-but for a request, the meeting does not read whether one supersedes another. A changed text is a new
-one to settle, and the turns made on the earlier text are still handed to the seats. A spec moved to
-a new path starts a meeting with nothing said.
+Every seat is given it in its open session and asked again, in that call. Each decision is given to
+the seats as it was recorded; but for a request, the meeting does not read whether one supersedes
+another.
+
+You may answer by changing the text instead. A changed text is a new one to settle, and a call holds
+the meeting on the text it began with: end that call, change the text and hold the meeting on the
+new text. The turns made on the earlier text are still handed to the seats. A spec moved to a new
+path starts a meeting with nothing said.
 
 Write into the text only what answers something a seat said, and change nothing for a pedantic
-remark. After a change, walk `spec-preflight` Steps 1 and 2 again over what changed before the next
-round.
+remark. After a change, walk `spec-preflight` Steps 1 and 2 again over what changed before the
+meeting on the new text.
 
 ## When a text is settled
 
-A seat owes a turn on a text when it has none, when its last one was a remark, or when something
-that changes what it is handed was recorded after that turn started: another seat's remark on the
-text, a decision governing the spec, a question asked about the spec or stated again, or an answer
-that stands. An "I don't know" changes nothing. The critic's cold read was handed no remark, so any
+A seat owes a turn on a text when it has none, when its last one holds the text open (a remark, or
+words for the author), or when something it was not given was recorded after that turn was asked
+for: another seat's remark on the text, a decision governing the spec, a question asked about the
+spec or stated again, or an answer that stands. An "I don't know" changes nothing, and another
+seat's words for the author put no seat in debt. The critic's cold read was handed no remark, so any
 remark on the text calls the critic back.
 
 A text is settled at the first moment no seat owes a turn on it, and stays settled whatever is
@@ -103,10 +133,10 @@ neither, and a seat removed is not waited for.
 
 ## Close
 
-You may close the meeting over the seats that still have something: run the close line a round
+You may close the meeting over the seats that still have something: run the close line the call
 printed, a decision that governs the spec and names the text's critique, `critique-<hash>`, in
-`resolves`. It counts only when every seat had had a turn on that text as it was recorded; one
-recorded earlier never takes effect later. A closed text may run, reads as closed by its author and
+`resolves`. A close recorded while the call is open ends it. It counts only when every seat had had
+a turn on that text as it was recorded; one recorded earlier never takes effect later. A closed text may run, reads as closed by its author and
 never as settled, and stays closed whatever is recorded afterwards, a decision that supersedes the
 close included: changing the text is the only way back.
 
@@ -114,7 +144,7 @@ close included: changing the text is the only way back.
 
 `rigger run` begins a new run only on a text that is settled or closed. Its refusal names the seats
 that owe a turn and `rigger critique <spec>`, and once every seat has had a turn it prints the close
-line too; it names the seats a close was recorded too early for, as a round does. A run already
+line too; it names the seats a close was recorded too early for, as the call does. A run already
 begun is resumed with no such check.
 
 ## Anti-move

@@ -23,9 +23,9 @@ repeat planning-a-spec (`../planning-a-spec/SKILL.md`); run that recipe first, t
 ## When
 
 - Steps 1 and 2 after the draft passes planning-a-spec and before its meeting (the `spec-meeting`
-  skill), and again over what an answer to the meeting changes, before the next round. A "no" found
-  once the meeting has begun is put to the seats by a decision that governs the spec, not fixed
-  alone.
+  skill), and again over what an answer to the meeting changes, before the meeting on the changed
+  text. A "no" found once the meeting has begun is put to the seats by a decision that governs the
+  spec, not fixed alone.
 - Steps 3 and 4 after them, before launch.
 - Before any launch or relaunch.
 - Again after any mid-run Design amendment.
@@ -90,8 +90,8 @@ Worked example (an identity claim over a compacted log):
 ## Step 3: the meeting
 
 Record the request the spec answers first, so the seats can say whether the text delivers it. Then
-hold the meeting with `rigger critique <spec>`, one round a call, as the `spec-meeting` skill says,
-until a round says the text is settled or you close it. Never edit a criterion once a run has built code;
+hold the meeting with `rigger critique <spec>`, as the `spec-meeting` skill says: one call holds it
+whole, and ends once the text is settled or you close it. Never edit a criterion once a run has built code;
 before any run the meeting may settle a criterion rewrite, and Steps 1 and 2 are then walked again
 over what changed. Under a workflow with no critic `rigger critique` refuses and `rigger run` asks
 for no meeting, so skip this step.
