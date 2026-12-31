@@ -932,13 +932,13 @@ fn an_agent_at_work_is_given_each_decision_of_another_piece_about_a_file_its_pie
     }
 }
 
-/// A DECISION OF ANOTHER RUN IS GIVEN WHILE THAT RUN IS LIVE (spec 225): GIVEN a builder at work beside another
-/// run whose agent and whose planner of its own run each record a decision about its file, WHEN that other run
-/// is done, is followed by its clone's next, has a clone that is gone or is no run at all, as a critique's
-/// agent says none, by the builder's next tool call, THEN it is told its own run's alone; and with that run
-/// live it is told both.
+/// A DECISION OF ANOTHER RUN IS GIVEN WHATEVER HAS BECOME OF THAT RUN (spec 225): GIVEN a builder at work, and
+/// a decision about its file recorded by an agent of another run and one by its own run's planner, WHEN that
+/// other run is still at work, is done, is followed by its clone's next or has a clone that is gone by the
+/// builder's next tool call, THEN it is told both, once; and WHEN the agent said no run, as a critique's says
+/// none, THEN it is told its own run's alone.
 #[test]
-fn a_decision_of_another_run_is_given_only_while_that_run_is_live() {
+fn a_decision_of_another_run_is_given_whatever_has_become_of_that_run() {
     let host = this_host();
     let theirs = THEIRS.map(String::from);
     let gone = ["run-g", "/work/gone", &host, "ghost"].map(String::from);
@@ -957,15 +957,15 @@ fn a_decision_of_another_run_is_given_only_while_that_run_is_live() {
             "done",
             &theirs,
             vec![lands("plan"), lands("u"), lands("free")],
-            false,
+            true,
         ),
         (
             "followed by its clone's next",
             &theirs,
             vec![begins("run-c")],
-            false,
+            true,
         ),
-        ("its clone gone", &gone, vec![begins("run-g")], false),
+        ("its clone gone", &gone, vec![begins("run-g")], true),
         ("of no run", &of_none, vec![], false),
     ];
     for (case, whose, since, tells) in rows {

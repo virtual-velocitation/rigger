@@ -864,7 +864,7 @@ fn an_agent_and_its_clones_orchestrator_are_each_given_a_message_for_themselves(
 /// with a run live and a builder of one name at work on a piece that names one file, when an agent of either run
 /// records a decision about that file with the `rigger_emit` tool of its own server, then each builder that does
 /// not work on that agent's piece is told it once, and no orchestrator is; and one of a run whose clone has been
-/// deleted by then is told to no builder.
+/// deleted by then is told all the same.
 #[test]
 fn a_decision_an_agent_makes_by_its_tool_is_given_to_the_builders_of_other_pieces_in_each_clone() {
     const OTHER: &str = "v/implementer#0";
@@ -903,10 +903,11 @@ fn a_decision_an_agent_makes_by_its_tool_is_given_to_the_builders_of_other_piece
         }
     }
 
-    decides("p-gone", 0, OTHER);
+    let gone = decides("p-gone", 0, OTHER);
     let ours = decides("p-ours", 1, OTHER);
     std::fs::remove_dir_all(two.root(0)).unwrap();
-    assert_eq!(told(1), telling(&ours), "its clone deleted");
+    let both = telling(&format!("{gone}{ours}"));
+    assert_eq!(told(1), both, "its clone deleted");
     assert_eq!(told(1), json!({}), "its clone deleted, again");
 }
 

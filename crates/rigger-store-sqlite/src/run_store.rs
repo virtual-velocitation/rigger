@@ -1508,8 +1508,7 @@ mod tests {
     /// session began, none older, with the questions' records only beside an answer it was not told,
     /// here one about another spec, and in a run of no spec not then, and never the run; a message about another
     /// file, or a decision of an agent of its own piece, never told, costs no more than any decision (spec
-    /// 225), and the runs' starts are read only beside a decision about its file that a run not its own made,
-    /// here one that is not live.
+    /// 225).
     #[test]
     fn a_session_with_nothing_due_reads_the_decisions_since_it_began_alone() {
         let decisions = |materialized| CountedRead::Typed {
@@ -1522,13 +1521,6 @@ mod tests {
         let questions = CountedRead::QuestionRecords {
             stream: STREAM.to_string(),
             materialized: 2,
-        };
-        let starts = CountedRead::Typed {
-            stream: STREAM.to_string(),
-            from: 0,
-            only: true,
-            types: vec![TYPE_RUN_STARTED.to_string()],
-            materialized: 1,
         };
         const RUNS: &str = "specs/run.md";
         let answer = || Some(decision(answering("a", "q", "wait")));
@@ -1545,11 +1537,6 @@ mod tests {
                 RUNS,
                 Some(decision_of("r", "u/reviewer#0")),
                 vec![decisions(2)],
-            ),
-            (
-                RUNS,
-                Some(decision_of("over", "v/implementer#0")),
-                vec![decisions(2), starts],
             ),
             (RUNS, answer(), vec![decisions(2), questions]),
             ("", answer(), vec![decisions(2)]),
@@ -1569,10 +1556,42 @@ mod tests {
         }
     }
 
+    /// A DECISION OF ANOTHER RUN COSTS NO READ OF THAT RUN (spec 225): one of a run that is not live on the record
+    /// is told at the reads a ruling is, those of the decisions and of the session's own run.
+    #[test]
+    fn a_decision_of_another_run_is_told_without_reading_that_run() {
+        let typed = |from, only, types: &[&str], materialized| CountedRead::Typed {
+            stream: STREAM.to_string(),
+            from,
+            only,
+            types: types.iter().map(|name| name.to_string()).collect(),
+            materialized,
+        };
+        let reads = [
+            typed(1, true, &[TYPE_DECISION_MADE], 2),
+            CountedRead::LastPosition {
+                stream: STREAM.to_string(),
+                event_type: TYPE_RUN_STARTED.to_string(),
+            },
+            typed(0, true, &CARRY_OVER_TYPES, 2),
+            typed(0, false, &PERCEPTION_TYPES, 3),
+        ];
+        let rows = [
+            (ruling("d-2"), "d-2"),
+            (decision_of("over", "v/implementer#0"), "d-peer"),
+        ];
+        for (record, id) in rows {
+            let inner = run_holding(vec![ruling("d-old"), record]);
+            let store = ReadCountingStore::new(&inner);
+            assert_eq!(told(&store, &working_since(1)), [id]);
+            assert_eq!(store.reads(), reads, "{id}");
+        }
+    }
+
     /// WHAT LANDS BETWEEN A CALL'S READ AND ITS ENTRY IS DECIDED AGAIN: a second ruling, a message about its file
-    /// or another piece's decision about it is told with the first, in one entry, one about another file, or of
-    /// a run that is not live, is not, and the entry of a
-    /// concurrent call of the session leaves nothing to tell and no second entry.
+    /// or another piece's decision about it, of its own run or of one that is not live, is told with the first,
+    /// in one entry, one about another file is not, and the entry of a concurrent call of the session leaves
+    /// nothing to tell and no second entry.
     #[test]
     fn a_record_landing_behind_a_calls_read_is_told_once() {
         let at = working_since(0);
@@ -1590,7 +1609,11 @@ mod tests {
                 vec!["d-1", "d-peer"],
                 1,
             ),
-            (decision_of("over", "v/implementer#0"), vec!["d-1"], 1),
+            (
+                decision_of("over", "v/implementer#0"),
+                vec!["d-1", "d-peer"],
+                1,
+            ),
             (twin, vec![], 1),
             (ev("RunNote", "{}"), vec!["d-1"], 1),
         ];
