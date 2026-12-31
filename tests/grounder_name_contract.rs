@@ -1,22 +1,25 @@
 //! PERIPHERY (contract / API) tests for the grounder NAME-RESOLUTION contract
 //! (spec 57, criterion 1), driven as an EXTERNAL consumer of the `rigger` crate.
 //!
-//! The in-module `#[cfg(test)]` tests in `crates/rigger-grounder/src/grounder/mod.rs` exercise the same three
+//! The in-module `#[cfg(test)]` tests in `crates/rigger-grounder/src/grounder/mod.rs` exercise the same
 //! items, but from INSIDE the crate - they would pass even if the items were
 //! `pub(crate)`. This file lives in the integration-test crate, so it reaches
-//! `grounder_for`, `is_retired_grounder`, and `retired_grounder_error` ONLY through the
-//! crate's PUBLIC surface: compiling it at all is the proof those three items are
+//! `grounder_for`, `is_default_grounder`, `is_retired_grounder` and `retired_grounder_error` ONLY
+//! through the crate's PUBLIC surface: compiling it at all is the proof those items are
 //! genuinely reachable by an external caller, which is the API guarantee c1 adds.
 //!
 //! It also pins the ONE consistency the unit tests never state as a single fact: the
-//! predicate, the error constructor, and the resolver agree. `is_retired_grounder(n)`
+//! predicates, the error constructor, and the resolver agree. `is_retired_grounder(n)`
 //! is true for EXACTLY the names `grounder_for` rejects with `retired_grounder_error(n)`
-//! - so the three public items can never drift apart under a later edit.
+//! - so these public items can never drift apart under a later edit. `is_default_grounder(n)`
+//! is true for EXACTLY the unset name and `symbols`.
 //!
 //! `grounder_for` refuses the `symbols` default: that grounder reads the project's code store,
 //! which `select_grounder` hands it before it would ask this function.
 
-use rigger::grounder::{grounder_for, is_retired_grounder, retired_grounder_error};
+use rigger::grounder::{
+    grounder_for, is_default_grounder, is_retired_grounder, retired_grounder_error,
+};
 
 /// What the name contract says each resolver input must do.
 #[derive(Clone, Copy)]
@@ -32,7 +35,7 @@ enum Contract {
 }
 
 /// The public name contract, driven as an external caller: for EVERY resolver input, the
-/// predicate `is_retired_grounder`, the constructor `retired_grounder_error`, and the
+/// predicates `is_default_grounder` and `is_retired_grounder`, the constructor `retired_grounder_error`, and the
 /// resolver `grounder_for` agree, and each category behaves as spec 57 dictates. One table
 /// so a new name is accounted for in exactly one place.
 #[test]
@@ -78,11 +81,17 @@ fn public_name_contract_predicate_error_and_resolver_agree() {
         let is_retired = is_retired_grounder(name);
 
         // THE binding: the predicate is true for EXACTLY the names the resolver rejects with
-        // the migration error - so the three public items can never drift apart.
+        // the migration error - so these public items can never drift apart.
         assert_eq!(
             is_retired, got_retired_err,
             "is_retired_grounder({name:?})={is_retired} must match whether grounder_for returns \
              the migration error retired_grounder_error({name:?}); grounder_for gave {got_desc}"
+        );
+
+        assert_eq!(
+            is_default_grounder(name),
+            matches!(contract, SymbolsDefault),
+            "is_default_grounder must hold for the unset name and `symbols` alone; asked {name:?}"
         );
 
         match contract {
