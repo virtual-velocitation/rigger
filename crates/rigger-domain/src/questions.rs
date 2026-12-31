@@ -66,6 +66,7 @@ use crate::prompt_surface::{
     QUESTION_REFUSED_REPLACES, QUESTION_REFUSED_RULES, UNDER_WAY_CHECKS, UNDER_WAY_LAST_CHECKS,
     UNDER_WAY_REVIEW, UNDER_WAY_STEP, WAITING_HOLD, WAITING_OTHERS, WAITING_QUESTION,
 };
+use crate::reply::unbroken;
 #[cfg(any(feature = "store", not(feature = "core")))]
 use crate::review::spec_name;
 use crate::run::live::run_of_each;
@@ -1372,13 +1373,6 @@ fn piece_told(piece: &str, what: &[String], going: bool) -> String {
 /// [`line`] on one line ([`unbroken`]), for a list of questions.
 pub fn one_line(asked: &Asked) -> String {
     unbroken(&line(asked))
-}
-
-/// `text` on one line: each control character, a line break or an escape a terminal acts on among
-/// them, and each of the two separators Unicode breaks a line at beside those, is a space.
-fn unbroken(text: &str) -> String {
-    let breaks = |c: char| c.is_control() || matches!(c, '\u{2028}' | '\u{2029}');
-    text.replace(breaks, " ")
 }
 
 /// What an agent started on a spec is told of the questions `asked` about it, through

@@ -6,7 +6,7 @@
 //!
 //!  - THE EMPTY CELL: a subject whose members carry NO membership under a DERIVED lens returns the
 //!    documented empty-cell state - `no derived communities` under [`Lens::Code`], `not part of any
-//!    concept` under [`Lens::Concepts`] - so the panel captions the absence rather than showing a
+//!    concept` under [`Lens::Concepts`] - so a reader captions the absence rather than showing a
 //!    bare kind-bucket view with no explanation. Under [`Lens::Code`] the criterion-1 kind-fallback
 //!    clusters still render (nothing is dropped); the message is ADDITIVE there. Under
 //!    [`Lens::Concepts`] criterion 4's purity is TOTAL (no own-kind fallback, kind never being a
@@ -17,7 +17,7 @@
 //!  - THE WIDE CELL: a re-grain whose bucket count EXCEEDS the render budget truncates through the
 //!    SAME [`CLUSTER_RENDER_BUDGET`] the cluster drill uses - the largest buckets are kept (ties by
 //!    key), the cross-bucket edges are pruned to the kept set so none dangles, and `truncated` carries
-//!    the FULL bucket count for the panel's "showing N of M" caption. An at/under-budget re-grain omits
+//!    the FULL bucket count for a reader's "showing N of M" caption. An at/under-budget re-grain omits
 //!    it, so a small cell stays lean.
 //!  - THE SHARED MEMBER: a member realizing MORE THAN ONE concept appears ONCE (its primary bucket,
 //!    per criterion 1) and is FLAGGED in `shared` - the re-projection's twin of the drill's per-node

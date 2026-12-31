@@ -2,16 +2,19 @@
 //! this machine. The built binary's dash is asked for them over a sandboxed instance registry, the
 //! open project registered by a real courier; and the served page's own script is run under node,
 //! over the stand-in browser of `console_page`, for what a person reads of each project, what reads
-//! with none listed or no answer, and when the page asks again.
+//! with none listed or no answer, and when the page asks again. The address that names a listed
+//! project opens the dash's own console (spec 307).
 
 use crate::common;
 use crate::console_page::{dash_over, drive_page, json_at};
 
 use common::cli::{init_event_log, rigger_command, rigger_file};
-use common::fixtures::{git_init_quiet, subdirectory_of, temp_git_project_with_commit};
+use common::fixtures::{
+    driver_entry, git_init_quiet, subdirectory_of, temp_git_project_with_commit,
+};
 use common::git::{nested_worktree, relocated_worktree};
-use common::served::{page_blocks, served_console_body};
-use rigger::registry::{self, Instance, StoreIdentity, Writer};
+use common::served::{http_probe, page_blocks, served_console_body};
+use rigger::registry::{self, Instance, StoreIdentity};
 use serde_json::{json, Value};
 use std::path::{Path, PathBuf};
 
@@ -30,19 +33,6 @@ fn project(base: &Path, at: &str) -> PathBuf {
 /// The path of the embedded log of the project at `root`.
 fn store_of(root: &Path) -> String {
     root.join(".rigger/events.db").to_str().unwrap().to_string()
-}
-
-/// The registry entry a driver of the project `name` at `root` writes, heard from at `heard_ms`.
-fn entry(name: &str, root: &Path, heard_ms: u64) -> Instance {
-    Instance {
-        project: name.to_string(),
-        root: root.to_str().unwrap().to_string(),
-        store: StoreIdentity::Local {
-            path: store_of(root),
-        },
-        heartbeat_ms: heard_ms,
-        writer: Writer::Driver,
-    }
 }
 
 /// WHAT THE LIST IS OF: the projects heard from within the window, each with its name, folder,
@@ -71,7 +61,11 @@ fn the_built_dash_lists_the_live_projects_and_marks_the_open_one() {
     let now = registry::now_ms();
     let past = now - registry::DEFAULT_IDLE_MS - 60_000;
     let write = |name: &str, root: &Path, heard_ms: u64| {
-        registry::write(&registry_dir, &entry(name, root, heard_ms)).unwrap();
+        registry::write(
+            &registry_dir,
+            &driver_entry(name, root.to_str().unwrap(), heard_ms),
+        )
+        .unwrap();
     };
     write("app", &namesake, now - 61_000);
     write("zeta", &zeta, now);
@@ -113,6 +107,28 @@ fn the_built_dash_lists_the_live_projects_and_marks_the_open_one() {
     write("app", &namesake, past);
     write("zeta", &zeta, past);
     assert_eq!(json_at(&served, INSTANCES), json!({"instances": []}));
+}
+
+/// AN ADDRESS NAMING A LISTED PROJECT (spec 307): given another project live on this machine, when
+/// the dash's address names it by the id the list gives, then the console answers as at `/console`,
+/// its header naming the dash's own project.
+#[test]
+fn an_address_naming_a_listed_project_opens_the_console_of_the_dashs_own() {
+    let base = tempfile::tempdir().unwrap();
+    let state = tempfile::tempdir().unwrap();
+    let [own, other] = ["own", "other"].map(|at| project(base.path(), at));
+    let listed = driver_entry("other", other.to_str().unwrap(), registry::now_ms());
+    registry::write(&registry::instances_dir(state.path()), &listed).unwrap();
+
+    let (_dash, served) = dash_over(&own, state.path());
+    let id = json_at(&served, INSTANCES)["instances"][0]["id"].clone();
+    assert_eq!(id, json!(listed.id()));
+
+    let at = |target: &str| http_probe(&served, target).expect("the dash answers");
+    let named = at(&format!("/?instance={}", listed.id()));
+    let (_, header) = (named.split_once(r#"aria-label="Project"><option>"#)).expect("the header");
+    assert_eq!(header.split_once("</option>").unwrap().0, "own");
+    assert_eq!(named, at("/console"));
 }
 
 /// `drive` with the answers it hands the page: `ONE`, one project, and `TWO`, that one and the
@@ -266,12 +282,12 @@ fn the_fleet_reads_the_built_dashs_own_answer_from_wherever_it_is_opened() {
         let state = tempfile::tempdir().unwrap();
         let registry_dir = registry::instances_dir(state.path());
         let heard_ms = registry::now_ms() - registry::DEFAULT_IDLE_MS + 60_000;
-        let local = entry("local", &root, heard_ms);
+        let local = driver_entry("local", root.to_str().unwrap(), heard_ms);
         let shared = Instance {
             store: StoreIdentity::Shared {
                 endpoint: "kurrentdb://127.0.0.1:9".to_string(),
             },
-            ..entry("shared", &root, heard_ms)
+            ..driver_entry("shared", root.to_str().unwrap(), heard_ms)
         };
         for instance in [&local, &shared] {
             registry::write(&registry_dir, instance).unwrap();

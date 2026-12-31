@@ -99,7 +99,7 @@ fn cluster_detail_and_budget_are_reachable_over_the_public_crate_boundary() {
     let drill = cluster_detail(&g, ONE_COMMUNITY, &code_lens());
     assert_eq!(
         drill.seed, ONE_COMMUNITY,
-        "the drill echoes the drilled cluster key as its seed, so the panel can label it"
+        "the drill echoes the drilled cluster key as its seed, so a reader can label it"
     );
     assert_eq!(drill.depth, 0, "a cluster drill is not a hop-bounded walk");
     assert_eq!(drill.nodes.len(), 1, "the one-member cluster renders whole");
@@ -169,12 +169,12 @@ fn cluster_detail_renders_whole_at_budget_and_caps_one_over() {
     assert_eq!(
         drill_over.truncated,
         Some(total),
-        "an over-budget drill reports its FULL member count so the panel can caption 'N of M'"
+        "an over-budget drill reports its FULL member count so a reader can caption 'N of M'"
     );
 }
 
 /// The DRILL INVARIANTS that must hold for ANY over-budget drill, which the once-run unit test does
-/// not state as invariants: the drill is PURE (repeated calls agree, so the panel is poll-stable),
+/// not state as invariants: the drill is PURE (repeated calls agree, so a reader is poll-stable),
 /// emits its nodes in ASCENDING-ID order (a stable layout), and NEVER dangles an edge - every returned
 /// edge has BOTH endpoints in the returned node set, so a budget-dropped member takes its edges with
 /// it. Built as a hub wired to every spoke: the hub survives on degree while the highest-id spokes are
@@ -251,7 +251,7 @@ fn cluster_detail_is_a_pure_stable_drill_that_never_dangles_an_edge() {
 
 /// The GRACEFUL-DEGRADATION boundary the doc-comment promises but the unit test never drives: an
 /// unknown key, an empty key, and an empty graph each yield an EMPTY drill - never a panic, never an
-/// error - which is what the panel relies on when an operator drills a stale or vanished cluster.
+/// error - which is what a reader relies on when an operator drills a stale or vanished cluster.
 #[test]
 fn cluster_detail_degrades_gracefully_on_unknown_empty_key_and_empty_graph() {
     let populated = Graph {

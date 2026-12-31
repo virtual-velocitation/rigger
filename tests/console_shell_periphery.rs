@@ -1,9 +1,10 @@
 //! Periphery (contract / API / integration) test for spec 94 criterion 1, THE PAGE IS
-//! THE MOCK'S SHELL: the `/console` page and the `/console/fonts/*` assets, driven over
-//! a REAL socket - the same real-wire gap `tests/dash_console_wasm_route_periphery.rs`
-//! already closes for the sibling static `/console/core.wasm` route (this file mirrors
-//! its harness verbatim; see that file's own doc comment for why an in-process
-//! `route(...)` call, which `crates/rigger-dash/src/dash.rs`'s own unit tests already use, is not enough on
+//! THE MOCK'S SHELL: the `/console` page, answered at `/` and `/index.html` too (spec 307),
+//! and the `/console/fonts/*` assets, driven over a REAL socket - the same real-wire gap
+//! `tests/dash_console_wasm_route_periphery.rs` already closes for the sibling static
+//! `/console/core.wasm` route (this file mirrors its harness verbatim; see that file's own doc
+//! comment for why an in-process `route(...)` call, which `crates/rigger-dash/src/dash.rs`'s
+//! own unit tests already use, is not enough on
 //! its own for a binary/near-binary payload: `Content-Length` must name the actual wire
 //! byte count, and a woff2 body must survive a raw socket read byte-for-byte).
 //!
@@ -71,6 +72,30 @@ fn the_served_console_route_returns_the_shell_page_with_correct_headers_over_a_r
     assert!(
         !body.contains("http://") && !body.contains("https://"),
         "the served page must reference no URL outside its own origin"
+    );
+}
+
+rigger::test_cases! {
+    /// Spec 307: the dashboard's address opens the console. Each address answers what `/console`
+    /// answers, head and body byte for byte, one naming another project included.
+    the_root_address_answers_the_console: assert_answers_the_console("/");
+    the_index_address_answers_the_console: assert_answers_the_console("/index.html");
+    an_address_naming_another_project_answers_the_console:
+        assert_answers_the_console("/?instance=another-project");
+}
+
+fn assert_answers_the_console(target: &str) {
+    let console = get_raw("/console");
+    let (headers, _) = split_response(&console);
+    assert_eq!(
+        header_value(headers, "X-Rigger-Dash"),
+        Some(env!("CARGO_PKG_VERSION")),
+        "{headers}"
+    );
+    assert_eq!(
+        String::from_utf8_lossy(&get_raw(target)),
+        String::from_utf8_lossy(&console),
+        "{target}"
     );
 }
 

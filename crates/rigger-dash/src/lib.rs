@@ -1,6 +1,6 @@
-//! Rigger's delivery ring, ring 4 of the workspace: the HTTP dashboard (the run view, the
-//! knowledge-graph explorer and the Mission Control console page, with the console core's
-//! WebAssembly module the build script embeds) and the MCP server the agents talk to. It reaches
+//! Rigger's delivery ring, ring 4 of the workspace: the HTTP dashboard (the Mission
+//! Control console page, with the console core's WebAssembly module the build script embeds, and
+//! the read-only JSON routes) and the MCP server the agents talk to. It reaches
 //! the conductor's use cases and the adapters it reads through; the root `rigger` crate
 //! re-exports both modules under their historical `rigger::dash` and `rigger::mcpserver` paths.
 
@@ -62,6 +62,9 @@ mod spawn {
 #[cfg(test)]
 extern crate self as rigger;
 #[cfg(all(test, any(feature = "store", not(feature = "core"))))]
+#[path = "../../../tests/common/fixtures/canned_reply.rs"]
+mod canned_reply_fixtures;
+#[cfg(all(test, any(feature = "store", not(feature = "core"))))]
 #[allow(dead_code, unused_imports)]
 #[path = "../../../tests/common/fixtures/events.rs"]
 mod event_fixtures;
@@ -89,10 +92,6 @@ mod graph_fixtures;
 mod obligation_fixtures;
 #[cfg(all(test, any(feature = "store", not(feature = "core"))))]
 #[allow(dead_code, unused_imports)]
-#[path = "../../../tests/common/fixtures/page.rs"]
-mod page_fixtures;
-#[cfg(all(test, any(feature = "store", not(feature = "core"))))]
-#[allow(dead_code, unused_imports)]
 #[path = "../../../tests/common/fixtures/prompt_surface.rs"]
 mod prompt_surface_fixtures;
 #[cfg(all(test, any(feature = "store", not(feature = "core"))))]
@@ -108,11 +107,11 @@ mod spawn_fixtures;
 use graph_fixtures::{planted_file, PlantedTree};
 #[cfg(all(test, any(feature = "store", not(feature = "core"))))]
 mod test_support {
+    pub use crate::canned_reply_fixtures::*;
     pub use crate::event_fixtures::*;
     pub use crate::fold_fixtures::*;
     pub use crate::graph_fixtures::*;
     pub use crate::obligation_fixtures::*;
-    pub use crate::page_fixtures::*;
     pub use crate::shown_fixtures::*;
     pub use crate::spawn_fixtures::*;
 }

@@ -4,7 +4,7 @@
 //! unit node and ONTO the unit's own content - the decisions its agents made and the findings its
 //! reviewers drew, BOTH attributed to the unit by the emitting spawn stamped in `meta` (a reviewer
 //! emits its finding through the same `rigger emit --spawn` path, so the stamp is always present) -
-//! so the click still lands on a real, non-empty neighborhood rather than an empty KG panel.
+//! so the click still lands on a real, non-empty neighborhood rather than an empty one.
 //!
 //! These drive the crate's PUBLIC surface as the dash inspector's HTTP client does: `rigger::dash`'s
 //! `route` (the actual `/api/graph` endpoint the click crosses), `repoint_seed`, and `unit_seeds`,

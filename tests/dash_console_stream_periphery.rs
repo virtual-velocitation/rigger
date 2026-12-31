@@ -110,6 +110,7 @@ where
             common::served::part_unread,
             common::served::memory_unread,
             common::served::places_unread,
+            common::served::record_unread,
             3,
             |_, _| "rigger-run".to_string(),
             "origin/main",
@@ -509,7 +510,7 @@ fn progress_since_resumes_a_line_recorded_before_the_stream_ever_polled() {
 /// TWO console tabs (Constraints Walk: "independent cursors, no per-viewer server state")
 /// each hold their own live stream open AT THE SAME TIME: opening the second must never wait
 /// for the first to close, and both must independently observe a later append - proving the
-/// stream runs off the accept loop's own thread (`d-u94c2-stream-threading`), not serially.
+/// stream runs off the serving thread (`d-u94c2-stream-threading`), not serially.
 #[test]
 #[serial(dash_console_stream_periphery)]
 fn two_concurrent_streams_both_observe_the_same_append_without_blocking_each_other() {
@@ -520,7 +521,7 @@ fn two_concurrent_streams_both_observe_the_same_append_without_blocking_each_oth
     let mut first = open_stream(addr, 0);
     // Opening the SECOND stream must not hang behind the first (a regression to one-
     // connection-at-a-time would block this `connect` until the first stream's thread,
-    // which never exits on its own, finally returns control to the accept loop).
+    // which never exits on its own, finally returns control to the serving thread).
     let mut second = open_stream(addr, 0);
     assert!(
         Instant::now() < open_deadline,

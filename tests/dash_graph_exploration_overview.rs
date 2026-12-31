@@ -17,7 +17,7 @@
 //!     and reachable across the crate boundary - their whole reason to exist, since the c4 route
 //!     serializes them onto `/api/graph` and the c5 page draws them. A `pub` narrowed to `pub(crate)`
 //!     keeps the unit test green but breaks the boundary; here it fails to compile.
-//!   - The AGGREGATION CONTRACT the panel depends on but the unit test states only once: the
+//!   - The AGGREGATION CONTRACT a reader depends on but the unit test states only once: the
 //!     symmetric merge of `a -> b` and `b -> a` graph edges, the exclusion of intra-cluster /
 //!     self-loop / invalidated / dangling edges, determinism across repeated folds, and the JSON wire
 //!     shape. (The pre-spec-63 dominant-kind TIE rule and the kind/directory namespace-collision edge
@@ -104,7 +104,7 @@ fn clustered_overview_is_reachable_and_folds_code_entities_by_their_own_file() {
 
 /// The fold is DETERMINISTIC: two entities sharing the same file merge into ONE cluster (sized by
 /// their count), two entities in different files never merge, and repeated folds of the same graph
-/// agree exactly - so the panel colours/sizes a cluster identically on every poll. (The pre-spec-63
+/// agree exactly - so a reader colours/sizes a cluster identically on every poll. (The pre-spec-63
 /// dominant-kind TIE rule is dropped here: post-purity only one kind - code-entity - ever folds under
 /// this lens, so a kind tie is structurally unreachable for it; see the module doc.)
 #[test]
@@ -238,7 +238,7 @@ fn clustered_overview_weights_only_cross_file_currently_valid_edges() {
     );
 }
 
-/// The overview serializes to the exact JSON wire shape the KG panel reads: `clusters` (each with
+/// The overview serializes to the exact JSON wire shape a reader reads: `clusters` (each with
 /// `key` / `count` / `kind`), `edges` (each with `from` / `to` / `weight`), and `total`. The c5 page
 /// binds to these field names, so a rename would silently break the viz; this pins the contract.
 #[test]

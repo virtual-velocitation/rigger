@@ -36,6 +36,7 @@ use std::time::{Duration, SystemTime};
 use serde::Deserialize;
 
 use crate::eventstore::{Event, Position, Revision, NO_STREAM};
+use crate::hash::fnv1a_64;
 use crate::spawn::SpawnEvent;
 use crate::{blocker, hold_probe, ledger, obligations, prompt_surface, questions, spawn};
 
@@ -262,7 +263,7 @@ impl Signal {
 /// unit id, a spawn id, a stream name, an obligation id, a question id, or a fixed label for a
 /// run-level condition),
 /// a numeric MAGNITUDE driving dedup, where a changed magnitude prints again (a streak or result
-/// count; `0` for a signal with no natural magnitude, and one signal's lines may carry different
+/// count, or a hash of the words a dash says; `0` for a signal with no natural magnitude, and one signal's lines may carry different
 /// magnitudes, as the dead driver's do, so a switch between two lines of different magnitudes
 /// prints), and human DETAIL folded into the line.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -309,8 +310,16 @@ pub enum DashProbe {
     /// Neither a marker nor a URL was ever recorded for this project - a headless run
     /// by choice (e.g. `dash: off` / `RIGGER_NO_DASH`), not an anomaly.
     NotRecorded,
-    /// Something answers the recorded port with the dash's own signature.
+    /// Something answers the recorded port with the dash's own signature, and not that something is
+    /// wrong.
     Serving,
+    /// The dash on the recorded port serves and says that something is wrong with it (`words`, on one
+    /// line). `pid` follows [`NotServing`](DashProbe::NotServing)'s rule.
+    Unhealthy {
+        pid: Option<u32>,
+        port: u16,
+        words: String,
+    },
     /// Nothing verifiably serves the recorded port - the "hung holder" or
     /// dead-process case `rigger-restore-the-dash` diagnoses. `pid` names the
     /// culprit ONLY when a marker actually recorded one FOR THIS PORT; `None` when
@@ -670,12 +679,20 @@ pub fn detect(inputs: &WatchInputs) -> Vec<Anomaly> {
         }
     }
 
-    // Signal 3: dash liveness. Never fires on a DONE run, mirroring Signal 2 above -
+    // Signal 3: dash liveness. A dash that says something is wrong answered, so it is told whatever
+    // run its breadcrumb came from: both tests below are of a breadcrumb whose dash is gone. Its
+    // magnitude is of its words, so other words print again, and so do these after a line of any
+    // other dash state, whose magnitude is 0.
+    let says_wrong = match &inputs.dash {
+        DashProbe::Unhealthy { words, .. } => Some(fnv1a_64(words.as_bytes()) as u32),
+        _ => None,
+    };
+    // Any other dash state never fires on a DONE run, mirroring Signal 2 above -
     // `.rigger/dash.url` and `.rigger/dash.marker` are project-level singleton files
     // that are never removed once their dash exits, so a finished run's stale
     // breadcrumb is success (the dash did its job and stopped), not a permanent
     // anomaly (round-4 reject: adv-u69c1r4-dash-anomaly-permanent-false-positive).
-    if !run.done() {
+    if says_wrong.is_some() || !run.done() {
         if let Some(detail) = dash_anomaly_detail(&inputs.dash) {
             // Round-6 fix (round-5 reject cause adv2-u69c1-r5-uphold-sdet-second-run-
             // stale-marker): `!run.done()` alone only closes the DONE-run half of the
@@ -707,11 +724,11 @@ pub fn detect(inputs: &WatchInputs) -> Vec<Anomaly> {
                     (inputs.dash_breadcrumb_written_at, inputs.run_started_at),
                     (Some(written), Some(started)) if written < started
                 );
-            if !breadcrumb_predates_this_run {
+            if says_wrong.is_some() || !breadcrumb_predates_this_run {
                 out.push(Anomaly {
                     signal: Signal::DashNotServing,
                     subject: "dash".to_string(),
-                    magnitude: 0,
+                    magnitude: says_wrong.unwrap_or(0),
                     detail,
                 });
             }
@@ -772,14 +789,23 @@ pub fn detect(inputs: &WatchInputs) -> Vec<Anomaly> {
     out
 }
 
+/// How a dash that serves and cannot read its record is told of, ahead of its words, by `rigger
+/// watch` and `rigger status` alike, and quoted by the `rigger-restore-the-dash` skill.
+pub const DASH_SAYS_WRONG: &str = "answers that something is wrong";
+
 /// The Signal 3 detail a dash probe warrants, or `None` when it warrants none (never recorded,
 /// or serving). A dash that did not answer within the probe window is reported busy, and one
 /// whose probe failed is reported with the probe's error - never with the dead /
-/// does-not-answer wording a verifiably absent dash gets.
+/// does-not-answer wording a verifiably absent dash gets. One that says something is wrong is
+/// reported with its words.
 fn dash_anomaly_detail(probe: &DashProbe) -> Option<String> {
     let named = |pid: &Option<u32>| pid.map(|p| format!(" (pid {p})")).unwrap_or_default();
     Some(match probe {
         DashProbe::NotRecorded | DashProbe::Serving => return None,
+        DashProbe::Unhealthy { pid, port, words } => format!(
+            "dash on port {port}{} {DASH_SAYS_WRONG}: {words}",
+            named(pid)
+        ),
         DashProbe::Unresponsive {
             pid,
             port,
@@ -1755,6 +1781,81 @@ mod tests {
              - unknown, not dead",
             &["busy", "dead pid", "does not answer"],
         );
+    }
+
+    /// A dash that answers that something is wrong is there to be told of: its words are the line
+    /// beside a run that is done and beside a breadcrumb written before the run began, both of which
+    /// silence a dash that is gone.
+    #[test]
+    fn a_dash_that_says_something_is_wrong_is_told_whatever_run_recorded_it() {
+        let now = SystemTime::now();
+        let no_heartbeats = BTreeMap::new();
+        let done = positioned(vec![
+            ev("RunStarted", r#"{"run":"r1"}"#),
+            ev("UnitStarted", r#"{"id":"u"}"#),
+            ev("UnitIntegrated", r#"{"id":"u"}"#),
+        ]);
+        assert!(ledger::project(&done).unwrap().done());
+        let unhealthy = DashProbe::Unhealthy {
+            pid: Some(4242),
+            port: 7420,
+            words: "the record cannot be read".to_string(),
+        };
+        let gone = DashProbe::NotServing {
+            pid: Some(4242),
+            port: 7420,
+        };
+        let line = "dash liveness: dash - dash on port 7420 (pid 4242) answers that something is \
+                    wrong: the record cannot be read (respond: rigger-restore-the-dash)";
+        // (the case, the run's events, how long before now the run began, the breadcrumb a minute old)
+        let cases = [("done", &done[..], 90), ("begun since", &[], 30)];
+        for (case, run_events, began) in cases {
+            for (dash, wanted) in [(&unhealthy, vec![line.to_string()]), (&gone, vec![])] {
+                let told = detect(&WatchInputs {
+                    dash: dash.clone(),
+                    now,
+                    run_started_at: Some(now - Duration::from_secs(began)),
+                    dash_breadcrumb_written_at: Some(now - Duration::from_secs(60)),
+                    ..empty_inputs(run_events, &no_heartbeats)
+                });
+                let told: Vec<String> = told.iter().map(Anomaly::line).collect();
+                assert_eq!(told, wanted, "{case}, {dash:?}");
+            }
+        }
+    }
+
+    /// A watch that goes on tells what a dash says is wrong once, again when it says something else,
+    /// and also where the line before was that the dash is busy.
+    #[test]
+    fn a_watch_tells_a_dashs_new_words_and_not_the_same_ones_again() {
+        let no_heartbeats = BTreeMap::new();
+        let says = |words: &str| DashProbe::Unhealthy {
+            pid: None,
+            port: 7420,
+            words: words.to_string(),
+        };
+        let busy = DashProbe::Unresponsive {
+            pid: None,
+            port: 7420,
+            window_ms: 750,
+        };
+        // (what the poll finds, whether it prints)
+        let polls = [
+            (busy, true),
+            (says("no answer"), true),
+            (says("no answer"), false),
+            (says("cannot be read"), true),
+            (DashProbe::Serving, false),
+            (says("cannot be read"), true),
+        ];
+        let mut dedup = Dedup::new();
+        for (poll, (dash, prints)) in polls.into_iter().enumerate() {
+            let told = detect(&WatchInputs {
+                dash,
+                ..empty_inputs(&[], &no_heartbeats)
+            });
+            assert_eq!(dedup.step(told).len(), usize::from(prints), "poll {poll}");
+        }
     }
 
     /// A dash on port 7420 probed `NotServing` (naming `pid`, when a marker recorded one) for a

@@ -394,6 +394,11 @@ as an event-emitting extractor that folds into the projection), `graph_context`
 
 ## 7. Workstream E — the knowledge graph in the dash
 
+**As it is today:** `/api/graph` answers the seeded neighborhood, the query path, the god nodes and
+`explain`. The dashboard page whose panel drew them is gone, and the console that took its place reads
+the graph in its Knowledge tab (the Mission Control addendum, section 6.4). The rest of this section is
+the design the route was built to.
+
 The unified KG (§6) is only as useful as it is inspectable. Extend the always-on `rigger dash`
 (spec 19b) with an interactive KG panel that gives the full graph-inspection capabilities — *see* the
 graph, *trace* query paths, *find* the god nodes — over rigger's OWN event-sourced graph,
@@ -453,7 +458,7 @@ Mockup — a new panel in the existing dash:
 - PROJECT + RUN SCOPED (§2.2/§2.3): the panel shows exactly one project's graph with a run
   filter; a shared-backend deployment never leaks another project's nodes.
 
-_Code:_ `crates/rigger-dash/src/dash.rs` + `crates/rigger-dash/src/dash.html` (a new KG panel + a read-only
+_Code:_ `crates/rigger-dash/src/dash.rs` (a read-only
 `/api/graph?seed=&depth=&tier=` endpoint over the projection), reusing the `subgraph` traversal
 and confidence tiers from §6 and the run attribution from spec 21.
 
