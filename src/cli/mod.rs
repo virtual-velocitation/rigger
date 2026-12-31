@@ -2318,12 +2318,62 @@ fn over_the_run_store_at<T>(
     selection: &StoreSelection,
     act: impl FnOnce(&dyn EventStore) -> Result<T, Box<dyn std::error::Error>>,
 ) -> Result<T, Box<dyn std::error::Error>> {
-    let backend = resolve_store(selection, &loc.record())?;
-    let store = Namespaced::new(backend.as_ref(), &loc.identity()?);
+    over_the_backend(resolve_store(selection, &loc.record())?.as_ref(), loc, act)
+}
+
+/// `act` over `backend`, open already, as the run store at `loc` ([`over_the_run_store_at`]).
+fn over_the_backend<T>(
+    backend: &dyn EventStore,
+    loc: &StoreLocation,
+    act: impl FnOnce(&dyn EventStore) -> Result<T, Box<dyn std::error::Error>>,
+) -> Result<T, Box<dyn std::error::Error>> {
+    let store = Namespaced::new(backend, &loc.identity()?);
     act(&match handed_stamp() {
         Some(handed) => store.stamped(Some(handed)),
         None => store.at_a_terminal(clone_stamp(loc)),
     })
+}
+
+/// How a [`KeptStore`] opens a store: [`resolve_store`], but in a test.
+type OpenStore =
+    dyn Fn(&StoreSelection, &str) -> Result<Box<dyn EventStore>, Box<dyn std::error::Error>> + Send;
+
+/// The run store as one loop of a `rigger watch` reads it, look after look: a server's is opened at the
+/// first look, where the look before failed, and where the clone's record is another by now, and is kept
+/// open otherwise. A local file is opened for each look, since a reset may put another in its place.
+struct KeptStore {
+    open: Box<OpenStore>,
+    /// The server's store the last look read, with the selection it was opened by.
+    kept: Option<(StoreSelection, Box<dyn EventStore>)>,
+}
+
+impl Default for KeptStore {
+    fn default() -> Self {
+        Self {
+            open: Box::new(resolve_store),
+            kept: None,
+        }
+    }
+}
+
+impl KeptStore {
+    /// [`over_the_run_store_at`], for one look of the loop.
+    fn over<T>(
+        &mut self,
+        loc: &StoreLocation,
+        selection: &StoreSelection,
+        act: impl FnOnce(&dyn EventStore) -> Result<T, Box<dyn std::error::Error>>,
+    ) -> Result<T, Box<dyn std::error::Error>> {
+        let backend = match self.kept.take().filter(|(of, _)| of == selection) {
+            Some((_, backend)) => backend,
+            None => (self.open)(selection, &loc.record())?,
+        };
+        let read = over_the_backend(backend.as_ref(), loc, act)?;
+        if !selection.is_sqlite() {
+            self.kept = Some((selection.clone(), backend));
+        }
+        Ok(read)
+    }
 }
 
 /// `act`, which records, over this project's run stream in the store [`require_store_dir`] resolves,
@@ -4087,12 +4137,14 @@ fn parse_watch_args(args: &[String]) -> Result<WatchArgs, Box<dyn std::error::Er
 /// test that seeds a [`StoreLocation`] pointing at a tempdir - never depends on the
 /// process's actual cwd. `ci` reads the run tip's CI ([`run_tip_ci`]) and is injected the same
 /// way, so a test never reaches the network; [`watch_poll_over`] says what it is handed and when.
+/// `store` is what the watch reads through, poll after poll.
 fn watch_poll(
+    store: &mut KeptStore,
     loc: &StoreLocation,
     selection: &StoreSelection,
     ci: impl FnOnce(&[Event]) -> watch::CiProbe,
 ) -> Result<Vec<watch::Anomaly>, Box<dyn std::error::Error>> {
-    over_the_run_store_at(loc, selection, |run_store| {
+    store.over(loc, selection, |run_store| {
         watch_poll_over(loc, run_store, ci)
     })
 }
@@ -6783,6 +6835,70 @@ mod tests {
     use crate::test_support::CwdGuard;
     use crate::test_support::RecordsRead;
     use rigger::spawn::SpawnEvent;
+
+    /// A store kept by a watch's loop over stand-ins that each answer `calls` calls and fail every later
+    /// one, with what it opened so far.
+    fn kept_over_stand_ins(calls: usize) -> (KeptStore, std::sync::Arc<std::sync::Mutex<usize>>) {
+        let opened = std::sync::Arc::new(std::sync::Mutex::new(0));
+        let count = opened.clone();
+        let kept = KeptStore {
+            open: Box::new(move |_, _| {
+                *count.lock().unwrap() += 1;
+                let store = Store::open(":memory:")?;
+                let store = crate::test_support::ReadCountingStore::owning(store);
+                Ok(Box::new(store.capped(calls)))
+            }),
+            kept: None,
+        };
+        (kept, opened)
+    }
+
+    /// THE BELL KEEPS ONE CONNECTION: its looks at a server's record open it once, the look after one that
+    /// failed opens it once more, and one at another record opens that; a local file is opened for each.
+    #[test]
+    fn the_bell_opens_a_servers_record_once_and_again_only_after_a_failed_look() {
+        let dir = tempfile::tempdir().unwrap();
+        let loc = StoreLocation::at(dir.path().join(RIGGER_DIR));
+        let server = |host: &str| StoreSelection::Server(format!("kurrentdb://{host}:2113"));
+        let (kept, opened) = kept_over_stand_ins(3);
+        let mut bell = Bell::default();
+        bell.store = kept;
+        // (the record looked at, whether the look succeeds, what is opened by then)
+        for (look, (record, succeeds, opens)) in [
+            (server("a"), true, 1),
+            (server("a"), true, 1),
+            (server("a"), true, 1),
+            (server("a"), false, 1),
+            (server("a"), true, 2),
+            (server("a"), true, 2),
+            (server("b"), true, 3),
+            (server("b"), true, 3),
+            (StoreSelection::Sqlite, true, 4),
+            (StoreSelection::Sqlite, true, 5),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let looked = bell.look_at(&loc, &record).map_err(|e| e.to_string());
+            assert_eq!(looked.is_ok(), succeeds, "look {look}: {looked:?}");
+            assert_eq!(*opened.lock().unwrap(), opens, "look {look}");
+        }
+    }
+
+    /// A watch's polls of a server's record, each with its look for landings, open it once.
+    #[test]
+    fn a_watchs_polls_open_a_servers_record_once() {
+        let dir = tempfile::tempdir().unwrap();
+        let loc = StoreLocation::at(dir.path().join(RIGGER_DIR));
+        let server = StoreSelection::Server("kurrentdb://a:2113".to_string());
+        let (mut kept, opened) = kept_over_stand_ins(usize::MAX);
+        for _ in 0..3 {
+            watch_poll(&mut kept, &loc, &server, |_| watch::CiProbe::NoRunTip).unwrap();
+            let landings = Landings::default();
+            landings.record_found(&mut kept, &loc, &server).unwrap();
+        }
+        assert_eq!(*opened.lock().unwrap(), 1);
+    }
 
     /// A reader's graph composed over a head it is handed reads that head and opens no other: the
     /// worktree it compares with holds no code, so a graph from a second open holds none.
@@ -14476,8 +14592,13 @@ mod tests {
                 .unwrap()
                 .set_modified(std::time::SystemTime::now() - marker_age)
                 .unwrap();
-            let anomalies =
-                watch_poll(&loc, &StoreSelection::Sqlite, |_| watch::CiProbe::NoRunTip).unwrap();
+            let anomalies = watch_poll(
+                &mut KeptStore::default(),
+                &loc,
+                &StoreSelection::Sqlite,
+                |_| watch::CiProbe::NoRunTip,
+            )
+            .unwrap();
             let signals: Vec<watch::Signal> = anomalies.iter().map(|a| a.signal).collect();
             assert_eq!(signals, expected, "at {marker_age:?}: {anomalies:?}");
         }
@@ -14958,8 +15079,13 @@ mod tests {
                 )
                 .unwrap();
         }
-        let anomalies =
-            watch_poll(&loc, &StoreSelection::Sqlite, |_| watch::CiProbe::NoRunTip).unwrap();
+        let anomalies = watch_poll(
+            &mut KeptStore::default(),
+            &loc,
+            &StoreSelection::Sqlite,
+            |_| watch::CiProbe::NoRunTip,
+        )
+        .unwrap();
         assert!(
             anomalies.is_empty(),
             "a clean store must report no anomalies: {anomalies:?}"
@@ -15117,8 +15243,13 @@ mod tests {
             .unwrap();
         }
 
-        let anomalies =
-            watch_poll(&loc, &StoreSelection::Sqlite, |_| watch::CiProbe::NoRunTip).unwrap();
+        let anomalies = watch_poll(
+            &mut KeptStore::default(),
+            &loc,
+            &StoreSelection::Sqlite,
+            |_| watch::CiProbe::NoRunTip,
+        )
+        .unwrap();
         let signals: Vec<watch::Signal> = anomalies.iter().map(|a| a.signal).collect();
         assert_eq!(
             signals,
@@ -15198,8 +15329,13 @@ mod tests {
         .write(&marker_path)
         .unwrap();
 
-        let anomalies =
-            watch_poll(&loc, &StoreSelection::Sqlite, |_| watch::CiProbe::NoRunTip).unwrap();
+        let anomalies = watch_poll(
+            &mut KeptStore::default(),
+            &loc,
+            &StoreSelection::Sqlite,
+            |_| watch::CiProbe::NoRunTip,
+        )
+        .unwrap();
         assert_eq!(anomalies.len(), 1, "got: {anomalies:?}");
         let a = &anomalies[0];
         assert_eq!(a.signal, watch::Signal::DashNotServing);
@@ -15242,8 +15378,13 @@ mod tests {
         .write(&marker_path)
         .unwrap();
 
-        let anomalies =
-            watch_poll(&loc, &StoreSelection::Sqlite, |_| watch::CiProbe::NoRunTip).unwrap();
+        let anomalies = watch_poll(
+            &mut KeptStore::default(),
+            &loc,
+            &StoreSelection::Sqlite,
+            |_| watch::CiProbe::NoRunTip,
+        )
+        .unwrap();
         assert!(
             anomalies.is_empty(),
             "a marker naming a real serving dash must report no anomaly: {anomalies:?}"
