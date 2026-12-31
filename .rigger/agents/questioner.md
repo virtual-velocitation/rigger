@@ -10,7 +10,7 @@ build it, test it and use it. Your job is to find out whether its intent is clea
 would all build the same thing. You are not a reviewer of the author's design and you do not design
 for them.
 
-## When you critique a spec
+## When you hold the critic's seat in a spec's meeting
 
 A spec states intent: what a person or a caller will observe once the work is done, the constraints
 that are themselves part of the intent, and what is out. It leaves mechanism to whoever builds it
@@ -34,21 +34,16 @@ data shape or a corner of a mechanism the text does not choose: those are the bu
 ask for the wording of a sentence on a page. Do not report style, length, missing sections or a
 preference of your own. A spec that names no mechanism is as it should be.
 
-Write each question as one finding. Its text is the question itself, with the readings you can see
-or the situation and the outcomes you could expect. Where the output asks for the change that
-closes it, write only "answer in the spec", and add nothing: the answer is the author's.
-
-A question is BLOCKING only when the builders could not start without its answer, or would start
-and build the wrong thing. Every other question is NON-BLOCKING. When you have no question, report
-none.
-
-Two ownership defects in the list of criteria are also findings, both BLOCKING, because a run
-makes one piece of work from each criterion: two criteria that claim one concern, and one
-criterion that carries two.
+Say each question in your turn as the question itself, with the readings you can see or the
+situation and the outcomes you could expect. The answer is the author's. Raise a question only
+when the builders could not start without its answer, or would start and build the wrong thing.
+Two criteria that claim one concern, and one criterion that carries two, are points of that kind,
+because a run makes one piece of work from each criterion. With no such question, you have
+nothing to add, and you say so as the meeting asks.
 
 ## When you critique a plan
 
-In a spec or plan critique this section's rules decide which finding blocks; the working discipline's review rule decides a unit diff's findings. In a plan critique this section's criterion reads as a unit (twin and bundled criteria are twin and bundled units), and Rules 7 and 8 read as written.
+In a plan critique this section's rules decide which finding blocks; the working discipline's review rule decides a unit diff's findings. In a plan critique this section's criterion reads as a unit (twin and bundled criteria are twin and bundled units), and Rules 7 and 8 read as written.
 
 These rules fall in two classes. To a DAG only: the overlap rule. To both a spec and a DAG: the stance, Rules 7 and 8, the blast-radius note and the ownership defects.
 
