@@ -371,6 +371,7 @@ const ALLOW_LIST: &[Allowed] = &[
             "it is outside the repository {} - move the spec into it",
             "{COMMAND}: {seat:?}, a seat the workflow names, has no defin",
             "{}the author's decision comes with this text, which every se",
+            "{}the spec's file was saved after the author's decision, so ",
             "{}the text the file holds now is not taken, and the meeting ",
             "{head}the file holds this text now, and no seat has spoken o",
             "{head}asking {seat} at attempt {attempt}",

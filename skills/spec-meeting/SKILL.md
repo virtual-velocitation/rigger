@@ -112,7 +112,8 @@ another.
 
 Where the answer changes the text, edit the file first and record the decision once the edit is
 finished: the waiting call reads the file when you next record a decision that governs the spec, and
-never on the edit alone. A changed text is a new one to settle, and the same call settles it. Every
+never on the edit alone. A text saved after your last decision waits for the next one: the call says so
+and goes on on the text it has. A changed text is a new one to settle, and the same call settles it. Every
 seat is given the new text whole in its open session and owes a turn on it, but for the critic, which
 reads it cold in a new session. A seat still at work finishes its turn on the text it was asked on and
 is given the new one after. The turns made on the earlier text stay on the record, and a question held

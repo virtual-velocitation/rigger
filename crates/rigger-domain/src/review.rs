@@ -849,7 +849,7 @@ impl MeetingRecord {
             return Vec::new();
         }
         let on = self.on_text(seats, hash);
-        let decided = self.last_ruling();
+        let decided = self.last_ruling().map(|ruling| ruling.position);
         let ask = |seat: &String| {
             let turns = on.turns.iter().filter(|turn| &turn.seat == seat);
             let asked = turns.filter(|turn| decided.is_none_or(|at| turn.started > at));
@@ -907,14 +907,11 @@ impl MeetingRecord {
         Ok((self, None))
     }
 
-    /// Where the author's last decision stands: one a terminal recorded that governs the spec
+    /// The author's last decision: one a terminal recorded that governs the spec
     /// ([`terminal_ruling`]), `None` where there is none.
-    pub fn last_ruling(&self) -> Option<Position> {
+    pub fn last_ruling(&self) -> Option<&Event> {
         let governs = |event: &&Event| terminal_ruling(event, &self.spec, &self.root).is_some();
-        self.decisions
-            .iter()
-            .rfind(governs)
-            .map(|event| event.position)
+        self.decisions.iter().rfind(governs)
     }
 
     /// Whether the next turn of `seat`, one of `seats`, on the text of `hash` is a cold read
@@ -2650,7 +2647,9 @@ mod tests {
             ),
         ];
         for (case, log, last) in rows {
-            assert_eq!(recorded(log).last_ruling(), last, "{case}");
+            let record = recorded(log);
+            let ruling = record.last_ruling().map(|ruling| ruling.position);
+            assert_eq!(ruling, last, "{case}");
         }
     }
 

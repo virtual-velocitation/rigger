@@ -15,11 +15,11 @@ use super::*;
 use std::collections::HashSet;
 use std::sync::mpsc::{channel, Receiver, Sender};
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 
 use rigger::conductor::{AgentDriver, SpawnHost, SpawnOpts};
 use rigger::driver::{claude_code, replay};
-use rigger::eventstore::Position;
+use rigger::eventstore::{from_nanos, Event, Position};
 use rigger::liveness;
 use rigger::review::{self, Meeting, MeetingRecord};
 use rigger::spawn::unit_of;
@@ -285,6 +285,23 @@ fn head(spec: &str, hash: &str) -> String {
     format!("{COMMAND}: {spec} (hash {hash}): ")
 }
 
+/// When the file at `path` came to hold what it holds now, by this machine's clock, `None` where it
+/// cannot be read. Unix keeps that apart from the modification time, which a file written earlier and
+/// moved there brings along; elsewhere that is the time there is.
+///
+/// shortcut: a decision carries the clock of the machine it was made on, so one made on another whose
+/// clock is off is compared wrongly; have the decision carry the text's hash if authors work that way.
+fn changed_at(path: &str) -> Option<SystemTime> {
+    let file = std::fs::metadata(path).ok()?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        Some(from_nanos(file.ctime() * 1_000_000_000 + file.ctime_nsec()))
+    }
+    #[cfg(not(unix))]
+    file.modified().ok()
+}
+
 /// Where the meeting on `spec`'s text of `hash` stands, as a call ends by saying it: what its author is
 /// told while the text is neither settled nor closed ([`turns_owed`]), else that the text is settled, or
 /// closed by its author over the seats that still owed a turn.
@@ -410,6 +427,14 @@ struct OnTable {
     /// The author's last decision ([`MeetingRecord::last_ruling`]) as the spec's file was last read for
     /// one: a later one may come with another text. `None` before the first.
     looked: Option<Position>,
+}
+
+impl OnTable {
+    /// The author's last decision on `record`, where the spec's file was not read for it yet.
+    fn unlooked<'r>(&self, record: &'r MeetingRecord) -> Option<&'r Event> {
+        let ruling = record.last_ruling();
+        ruling.filter(|ruling| self.looked != Some(ruling.position))
+    }
 }
 
 /// How a meeting ended in the call that held it ([`SeatHost::meet`]).
@@ -624,19 +649,32 @@ impl SeatHost<'_> {
     /// TAKE THE AUTHOR'S TEXT (spec 232): where the author has decided something that governs the spec
     /// since its file was last read for that, read the file, and put a text that is not the one on
     /// `table` there, answering whether it did. Only the author knows when an edit is done, so nothing
-    /// but such a decision has the file read. A text no meeting can be held on ([`load_criteria`]) is not
-    /// taken: the call says why, and the meeting goes on on the one it has.
+    /// but such a decision has the file read, and a text the file came to hold after that decision was
+    /// made ([`changed_at`]) is not taken: it waits for the next one. Nor is a text no meeting can be
+    /// held on ([`load_criteria`]). The call says why, and the meeting goes on on the text it has.
     fn take_the_authors_text(&self, record: &MeetingRecord, table: &mut OnTable) -> bool {
-        let decided = record.last_ruling();
-        if decided == table.looked {
+        let Some(ruling) = table.unlooked(record) else {
             return false;
-        }
-        table.looked = decided;
+        };
+        table.looked = Some(ruling.position);
         if self.hash_in_file().as_ref() == Some(&table.hash) {
             return false;
         }
-        match load_criteria(Some(self.spec)) {
-            Ok((_, text)) => {
+        // Looked at on both sides of the read, so a save as the file is read is seen too.
+        let came_with_it =
+            || changed_at(self.spec).is_none_or(|changed| changed <= ruling.valid_from);
+        let loaded = came_with_it().then(|| load_criteria(Some(self.spec)));
+        match loaded.filter(|_| came_with_it()) {
+            None => {
+                eprintln!(
+                    "{}the spec's file was saved after the author's decision, so the text it holds now \
+                     is not taken, and the meeting goes on on this one; once that text is done, record \
+                     another decision that governs the spec, and every seat is given it",
+                    head(self.spec, &table.hash)
+                );
+                false
+            }
+            Some(Ok((_, text))) => {
                 table.hash = review::critique_hash(&text);
                 table.text = text;
                 eprintln!(
@@ -646,7 +684,7 @@ impl SeatHost<'_> {
                 );
                 true
             }
-            Err(why) => {
+            Some(Err(why)) => {
                 eprintln!(
                     "{}the text the file holds now is not taken, and the meeting goes on on this one: \
                      {why}; once it is mended, record a decision that governs the spec again",
@@ -743,7 +781,7 @@ impl SeatHost<'_> {
                 self.give(room, seated, &table.hash, turn)?;
             }
             // The author decided as the requests were recorded: the file is read before more are asked.
-            if record.last_ruling() != table.looked {
+            if table.unlooked(&record).is_some() {
                 continue;
             }
             if seated.iter().any(|session| session.turn.is_some()) {
@@ -792,13 +830,13 @@ impl SeatHost<'_> {
         open: Option<u32>,
     ) -> Result<Requested, Box<dyn std::error::Error>> {
         let agent = self.seated(seat)?;
-        let OnTable { text, hash, looked } = table;
+        let OnTable { text, hash, .. } = table;
         let unit = review::critique_unit(hash);
         let asked_with = |record: &MeetingRecord| {
             let asks = record.asks(self.seats, hash, speaking);
             let ask = asks.iter().find(|(asked, _)| asked == seat)?.1;
             let message = || record.asking(seat, self.seats, text, ask, open.is_some());
-            (record.last_ruling() == *looked).then(message)
+            table.unlooked(record).is_none().then(message)
         };
         let park = |attempt, message: &str| {
             let opts = self.opts(&agent, hash, seat, attempt);
