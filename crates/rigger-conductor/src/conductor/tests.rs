@@ -54996,7 +54996,8 @@ fn a_plan_critique_round_re_entered_in_a_later_process_opens_with_the_logged_rej
     // revised DAG against what was wrong before. When that round runs in a LATER process
     // than the reject (its re-plan parked across a process boundary), the reasoning reaches it
     // only through the log - the review reason the reject's UnitFailed carries - and the
-    // round must open exactly as the in-process retry round does.
+    // round must open exactly as the in-process retry round does. This driver records no spawn,
+    // so the log never shows the re-plan is still owed and the round makes none.
     let in_process = reject_then_approve_critique(false);
     critique_step(&Store::open(":memory:").unwrap(), &in_process);
     let rounds = in_process.prompts_for("judge");
@@ -55026,7 +55027,7 @@ fn a_plan_critique_round_re_entered_in_a_later_process_opens_with_the_logged_rej
         Some(&retry_round.replacen(DAG_REVISED, DAG_UNCHANGED, 1)),
         "the round re-entered in a later process must open with the logged reject as the \
          in-process retry round does, saying the DAG is unchanged since its re-plan parked \
-         before proposing"
+         before proposing and, no spawn being recorded, is not made again"
     );
 }
 

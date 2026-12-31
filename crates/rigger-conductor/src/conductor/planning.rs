@@ -158,8 +158,8 @@ impl RunCtx<'_> {
 
     /// Whether a re-plan of `plan_name` at critique attempt `attempt` recorded a `UnitProposed`
     /// in the current run: the re-plan's own emits carry its [`META_SPAWN`] stamp
-    /// (`plan/replan#<attempt>`, a `~retry{n}` rerun included). A round a resume opens, or one
-    /// a later process enters after its re-plan parked unanswered, finds none.
+    /// (`plan/replan#<attempt>`, a `~retry{n}` rerun included). A round that made no re-plan, as
+    /// the one a resume of a gate stopped on a spec defect opens, finds none.
     pub(super) fn re_plan_proposed(&self, plan_name: &str, attempt: u32) -> Result<bool, Error> {
         let seat = format!("{plan_name}/{ROLE_REPLAN}");
         Ok(self.read_current_run()?.iter().any(|e| {
@@ -168,6 +168,43 @@ impl RunCtx<'_> {
                     spawn::unit_role_of(id) == seat && spawn::attempt_of(id) == attempt
                 })
         }))
+    }
+
+    /// The remediation decision a round of the plan-critique gate `gate_st` (producer `plan`)
+    /// entered from the log at attempt `s` still owes the reject it answers (spec 316), or `None`
+    /// where it owes none and so reviews the plan as it stands. The reject is the one at `s - 1`,
+    /// which put the gate at `s`; a gate never rejected is at 0. The round owes it a decision
+    /// where the log holds the request of the adjudicator that made it, which only a driver
+    /// that records its spawns leaves, unless a session of the re-plan at `s` ended
+    /// ([`spawn::ended_by`]: an error ends it, a liveness fault alone does not), a reviewer of
+    /// round `s` was requested, so what it says is said of the plan the round began with, or the
+    /// reject stopped the gate on a defect of the spec ([`spec_defect_escalated_key`]).
+    pub(super) fn logged_reject_decision(
+        &self,
+        gate_st: &Stage,
+        plan: &str,
+        s: u32,
+    ) -> Result<Option<safety::Decision>, Error> {
+        let Some(rejected) = s.checked_sub(1) else {
+            return Ok(None);
+        };
+        let gate = &gate_st.name;
+        let run = self.read_current_run()?;
+        let requested = |role: &str, attempt: u32| {
+            review_retry_window(0)
+                .any(|retry| spawn::is_recorded(&run, &spawn_retry_id(gate, role, attempt, retry)))
+        };
+        let mut re_plan_ended = false;
+        for retry in review_retry_window(0) {
+            let id = spawn_retry_id(plan, ROLE_REPLAN, s, retry);
+            re_plan_ended |= spawn::ended_by(&run, &id).map_err(infra_fault)?.is_some();
+        }
+        let owed = requested(ROLE_ADJUDICATOR, rejected)
+            && !re_plan_ended
+            && !requested(ROLE_ADVERSARY, s)
+            && !requested(ROLE_ADJUDICATOR, s)
+            && logged_under(&run, &spec_defect_escalated_key(gate, rejected)).is_none();
+        Ok(owed.then(|| self.remediation(gate_st, rejected).decision))
     }
 
     /// Run the adversarial plan-critique gate (Unit 1, spec 10): the existing adversary +
@@ -229,11 +266,12 @@ impl RunCtx<'_> {
     /// [`failed_key`] at `k` and returns to the round head at attempt `k + 1`. The round head
     /// decides, in order (spec 112, criterion 5): the spec-defect stop
     /// ([`stopped_on_spec_defect`](Self::stopped_on_spec_defect)); else, for a reject this call
-    /// recorded, the remediation decision - escalate, or recreate the tree, re-plan at the new
-    /// attempt, harvest and recreate the tree; then the critique. Each recreate keys the tree
-    /// on `seeded`, as the wrapper did, so `dir` stays its path. On entry the attempt is
-    /// `seeded`, so a step re-entering after a crash mid-stop completes the stop without
-    /// spawning, and a round a later step enters re-plans nothing.
+    /// recorded, or one on the log that the round entered from it still owes a decision
+    /// ([`logged_reject_decision`](Self::logged_reject_decision)), the remediation decision -
+    /// escalate, or recreate the tree, re-plan at the new attempt, harvest and recreate the tree;
+    /// then the critique. Each recreate keys the tree on `seeded`, as the wrapper did, so `dir`
+    /// stays its path. On entry the attempt is `seeded`, so a step re-entering after a crash
+    /// mid-stop completes the stop without spawning.
     #[allow(clippy::too_many_arguments)]
     pub(super) fn plan_critique_loop(
         &self,
@@ -272,15 +310,14 @@ impl RunCtx<'_> {
             )],
         )?;
         let mut attempts = seeded;
-        // Gap 61: a round entered in a LATER process than the reject it retries (its re-plan
-        // parked across a step) opens with that reject read back from the log, exactly as the
-        // in-process retry round below does.
+        // Gap 61: a round entered in a LATER process than the reject it retries opens with that
+        // reject read back from the log, exactly as the in-process retry round below does.
         let mut prior_reason = self
             .logged_prior_failure(&gate_name, attempts)
             .review_reason;
-        // The remediation decision of a reject THIS call recorded, which the round head takes;
-        // a round entered from the log carries none, so it re-plans nothing.
-        let mut rejected: Option<safety::Decision> = None;
+        // The remediation decision the round head takes: on entry the one the log still owes the
+        // reject this round answers, then that of each reject THIS call records.
+        let mut rejected = self.logged_reject_decision(gate_st, plan_name, seeded)?;
         loop {
             // The round head: the spec-defect stop first (spec 112, criterion 5)...
             if self.stopped_on_spec_defect(&gate_name, plan_name, attempts)? {
@@ -289,7 +326,7 @@ impl RunCtx<'_> {
                 terminal.insert(gate_name.clone());
                 return Ok(GateEnd::Stopped);
             }
-            // ...else the remediation of the reject this call recorded...
+            // ...else the remediation of the reject this round answers...
             if let Some(decision) = rejected.take() {
                 if decision == safety::Decision::Escalate {
                     let why = if prior_reason.trim().is_empty() {
