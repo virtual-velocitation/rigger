@@ -36,7 +36,6 @@
 use crate::common;
 
 use std::path::Path;
-use std::process::Stdio;
 use std::time::Duration;
 
 use common::assert_names;
@@ -46,6 +45,7 @@ use common::cli::run_rigger_envs;
 use common::cli::run_stream_identity;
 use common::cli::seed_order_signature;
 use common::cli::seed_run_events;
+use common::cli::spawn_streaming_watch;
 use common::cli::start_run;
 use common::cli::temp_project;
 use common::cli::temp_store_project;
@@ -66,18 +66,6 @@ fn watch_once(root: &Path, why: &str) -> Vec<String> {
         .filter(|l| !l.is_empty())
         .map(str::to_string)
         .collect()
-}
-
-/// A streaming `rigger watch --interval 1` in `root`, its stdout and stderr piped.
-fn spawn_streaming_watch(root: &Path) -> std::process::Child {
-    common::rigger_courier()
-        .args(["watch", "--interval", "1"])
-        .current_dir(root)
-        .env("RIGGER_NO_DASH", "1")
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .expect("failed to spawn `rigger watch`")
 }
 
 /// The headline boundary proof: a project seeded (via a real store, not an injected
