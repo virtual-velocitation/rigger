@@ -1020,10 +1020,9 @@ stages:
             ),
             (
                 "a critic read from defaults.review, with no gate",
-                format!(
-                    "defaults:\n  review:\n    lenses: [a]\n    adversary: critic\nstages:\n  \
-                     implement:\n    agent: worker\n    strategy: fan-out\n"
-                ),
+                "defaults:\n  review:\n    lenses: [a]\n    adversary: critic\nstages:\n  \
+                 implement:\n    agent: worker\n    strategy: fan-out\n"
+                    .to_string(),
                 &["critic", "worker", "a"],
             ),
             (
