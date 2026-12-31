@@ -22,10 +22,7 @@
 //! reaches `self.deps.criteria` / `UnitStarted.spec_criterion` through main.rs/conductor.rs
 //! (criterion 2, a separate unit's periphery proof) - and NOT owned either: whether the
 //! spec-shape lint stays first-physical-line-only (already proven white-box by the
-//! implementer's `spec_shape_advisories_ignores_*` tests, and guarded corpus-wide by the
-//! pre-existing `tests/spec_lint.rs::spec_lint_self_clean_over_the_committed_corpus`
-//! regression snapshot, which this unit's `checkbox_opening_lines` split was designed to
-//! leave untouched).
+//! implementer's `spec_shape_advisories_ignores_*` tests).
 
 use crate::common;
 use common::repo::repo_text;
