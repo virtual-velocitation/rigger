@@ -420,10 +420,11 @@ pub fn assert_carries_spawn_hooks(
 pub const EMBEDDED_HELPER_TOOLS: &str =
     "mcp__rigger__rigger_graph,mcp__rigger__rigger_ground,mcp__rigger__rigger_peers";
 
-/// The record, progress and scratch tools a `rigger run` launch's bound server serves,
+/// The record, progress, scratch and message tools a `rigger run` launch's bound server serves,
 /// comma-joined as the launch's pre-approval closes on them.
 pub const BOUND_TOOLS: &str =
-    "mcp__rigger__rigger_emit,mcp__rigger__rigger_progress,mcp__rigger__rigger_scratch";
+    "mcp__rigger__rigger_emit,mcp__rigger__rigger_progress,mcp__rigger__rigger_scratch,\
+     mcp__rigger__rigger_say";
 
 /// The `--agents` value a launch carries over a checkout whose `.claude/agents/` holds exactly
 /// `copies`, each one of the [`super::fixtures::OPERATOR_HELPER_COPIES`]: a copied helper is

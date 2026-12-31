@@ -436,7 +436,8 @@ fn a_spec_is_critiqued_once_per_text_and_answered_from_the_store_after() {
             "NotebookEdit",
             "mcp__rigger__rigger_emit",
             "mcp__rigger__rigger_progress",
-            "mcp__rigger__rigger_scratch"
+            "mcp__rigger__rigger_scratch",
+            "mcp__rigger__rigger_say"
         ]),
         "the critic is denied every tool that builds, records or edits, whatever the checkout's \
          own settings allow: {settings}"
