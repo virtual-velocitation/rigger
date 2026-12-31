@@ -1482,7 +1482,7 @@ mod tests {
     /// jump to a view (or live/replay) when no run has been folded yet.
     #[test]
     fn palette_commands_lists_the_seven_views_in_tab_order() {
-        let commands = palette_commands(&[], &UnitStatuses::new());
+        let commands = palette_commands(&[]);
         let views: Vec<(&str, &str)> = commands
             .iter()
             .filter(|c| c.kind == "view")
@@ -1491,25 +1491,23 @@ mod tests {
         assert_eq!(views, VIEWS.to_vec(), "{commands:?}");
     }
 
-    /// PALETTE_COMMANDS, courtroom: one entry per unit id already in `units` - the SAME
-    /// map [`fold`] produces, never a second unit enumeration - labelled `Courtroom:
-    /// <id>` so it reads and filters the same way the mock's own entries do.
+    /// PALETTE_COMMANDS, whole: a run's piece has no entry of its own, so what stands between the
+    /// views and the two moves of the slider is the run's agents and nothing else.
     #[test]
-    fn palette_commands_lists_every_units_courtroom() {
-        let mut units = UnitStatuses::new();
-        units.insert("u90c1".to_string(), "integrated");
-        units.insert("u90c2".to_string(), "reviewed");
-        let commands = palette_commands(&[], &units);
-        let courtrooms: Vec<(&str, &str)> = commands
-            .iter()
-            .filter(|c| c.kind == "courtroom")
-            .map(|c| (c.id.as_str(), c.label.as_str()))
-            .collect();
-        assert_eq!(
-            courtrooms,
-            vec![("u90c1", "Courtroom: u90c1"), ("u90c2", "Courtroom: u90c2"),],
-            "{commands:?}"
-        );
+    fn palette_commands_offers_a_piece_nothing_but_its_agents() {
+        let events = [
+            ev(ledger::TYPE_UNIT_STARTED, r#"{"id":"u90c1"}"#),
+            spawn_requested("u90c1", "implementer", 0, 2),
+        ];
+        let commands = palette_commands(&events);
+        let offered: Vec<(&str, &str)> = commands.iter().map(|c| (c.kind, c.id.as_str())).collect();
+        let views = VIEWS.map(|(id, _)| ("view", id));
+        let rest = [
+            ("agent", "u90c1/implementer#0"),
+            ("live", "live"),
+            ("replay", "replay"),
+        ];
+        assert_eq!(offered, [&views[..], &rest].concat(), "{commands:?}");
     }
 
     /// PALETTE_COMMANDS, agents: one entry per DISTINCT spawn id a recorded
@@ -1524,7 +1522,7 @@ mod tests {
             spawn_requested("u90c2", "implementer", 0, 2),
             spawn_requested("u90c1", "implementer", 0, 3), // re-parked: same id again
         ];
-        let commands = palette_commands(&events, &UnitStatuses::new());
+        let commands = palette_commands(&events);
         let agents: Vec<&str> = commands
             .iter()
             .filter(|c| c.kind == "agent")
@@ -1548,11 +1546,11 @@ mod tests {
     }
 
     /// PALETTE_COMMANDS, live and replay: exactly one of each, present even for a
-    /// completely empty session, and last in the list (after every view/courtroom/
-    /// agent entry) - the page renders them, it never invents them.
+    /// completely empty session, and last in the list (after every view
+    /// and agent entry) - the page renders them, it never invents them.
     #[test]
     fn palette_commands_includes_jump_to_live_and_replay_from_start() {
-        let commands = palette_commands(&[], &UnitStatuses::new());
+        let commands = palette_commands(&[]);
         let last_two: Vec<(&str, &str)> = commands
             .iter()
             .rev()
@@ -1574,7 +1572,7 @@ mod tests {
     #[test]
     fn palette_commands_omits_only_a_malformed_spawn_requested_entry() {
         let bad = Event::new(spawn::TYPE_SPAWN_REQUESTED, b"not json".to_vec());
-        let commands = palette_commands(&[bad], &UnitStatuses::new());
+        let commands = palette_commands(&[bad]);
         assert!(!commands.is_empty(), "{commands:?}");
         assert!(
             commands.iter().any(|c| c.kind == "view" && c.id == "fleet"),
@@ -1597,7 +1595,7 @@ mod tests {
             spawn_requested("u90c1", "implementer", 0, 1),
             Event::new(spawn::TYPE_SPAWN_REQUESTED, b"not json".to_vec()),
         ];
-        let commands = palette_commands(&events, &UnitStatuses::new());
+        let commands = palette_commands(&events);
         let agents: Vec<&str> = commands
             .iter()
             .filter(|c| c.kind == "agent")

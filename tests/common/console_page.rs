@@ -214,11 +214,13 @@ fn page_elements(page: &str) -> Value {
 /// code in `askedPart` with its `url`, each for the records of one part in `askedPartRecords` with its
 /// `url`, each for the code as groups in `askedGroups` with its `url`, each
 /// for the line about the whole system in `askedSystem`, each for the project's memory in
-/// `askedMemory` with its `url`, each for the records of one id in `askedRecord` with its `url` and each
+/// `askedMemory` with its `url`, each for the records of one id in `askedRecord` with its `url`, each
+/// for the specs' meetings in `askedRoom` with its `url` and each
 /// for the file of the project's understanding in `askedUnderstanding` with its `url`, until the
 /// driver answers it, with the `headers` it first put on it, under their names in lower case. A wait set
 /// with `setTimeout` stands in `__waits` until the driver runs it, by itself or with every other by
-/// `elapse`. An address set on `location`, or by a click on a link, is told as a browser tells it, and
+/// `elapse`. An address set on `location`, or by a click on a link, is told as a browser tells it, as is one put
+/// in the place of the last by `location.replace`, which `replaced` holds in order, and
 /// one written through `history` is not.
 /// The core answers an operation with what the driver put in `CORE` for it, or with nothing. `BOOTS`
 /// says whether the console's core and snapshot load, and `snapshotRefused`, once the driver sets it,
@@ -285,7 +287,9 @@ window.matchMedia = function(){ return { matches: false }; };
 const localStorage = { getItem: function(){ return null; }, setItem: function(){} };
 const location = { at: "__HASH__", get hash(){ return this.at; },
   set hash(hash){ if (hash === this.at) return; this.at = hash;
-    Promise.resolve().then(function(){ window.fire("hashchange"); }); } };
+    Promise.resolve().then(function(){ window.fire("hashchange"); }); },
+  replace: function(hash){ replaced.push(hash); this.hash = hash; } };
+const replaced = [];
 const history = { replaceState: function(a, b, hash){ location.at = hash; } };
 let __tick = null;
 const setInterval = function(f){ __tick = f; return 1; };
@@ -313,7 +317,7 @@ const SNAPSHOT = { events: [{ position: 1 }, { position: 5 }], head: 5 };
 let snapshotRefused = null;
 const asked = [], askedOwed = [], askedAgents = [], askedFleet = [], askedRun = [], askedWorkflow = [];
 const askedWords = [], askedPart = [], askedGroups = [], askedSystem = [], askedMemory = [];
-const askedPartRecords = [], askedRecord = [], askedUnderstanding = [], fetched = [];
+const askedPartRecords = [], askedRecord = [], askedUnderstanding = [], askedRoom = [], fetched = [];
 const atob = function(text){ return process.mainModule.require("buffer").Buffer.from(text, "base64").toString("latin1"); };
 const fetch = function(url){ fetched.push(url); return new Promise(function(resolve, reject){
   const answer = function(ok, body, status){ resolve({ ok: ok, status: status || (ok ? 200 : 500),
@@ -337,6 +341,7 @@ const fetch = function(url){ fetched.push(url); return new Promise(function(reso
   else if (url.startsWith("/api/console/part/records?")) askedPartRecords.push(answer);
   else if (/^\/api\/console\/memory(\?|$)/.test(url)) askedMemory.push(answer);
   else if (url.startsWith("/api/console/memory/record?")) askedRecord.push(answer);
+  else if (/^\/api\/console\/room(\?|$)/.test(url)) askedRoom.push(answer);
   else if (!BOOTS) reject(new Error("down"));
   else if (url === "/api/console/snapshot" && snapshotRefused !== null) answer(false, snapshotRefused);
   else answer(true, url === "/api/console/snapshot" ? SNAPSHOT : null);

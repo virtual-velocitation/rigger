@@ -1188,8 +1188,8 @@ mod dispatch_tests {
     #[test]
     fn view_of_an_unbuilt_view_model_answers_with_an_error_reply() {
         let mut s = ConsoleSession::new();
-        let v = call(&mut s, "view", r#"{"name":"courtroom"}"#);
-        let why = "view: \"courtroom\" is not yet available";
+        let v = call(&mut s, "view", r#"{"name":"plan"}"#);
+        let why = "view: \"plan\" is not yet available";
         assert_eq!(v, serde_json::json!({ "error": why }));
     }
 
@@ -1916,8 +1916,7 @@ mod dispatch_tests {
 
     /// `palette_commands` (spec 94 c4, THE PALETTE) answers the SAME entry list
     /// `console::palette_commands` itself returns for the session's accumulated event
-    /// log and its already-folded units - not a second, independently-derived copy -
-    /// proven with a real unit and a real recorded agent. Malformed input degrades to the
+    /// log - not a second, independently-derived copy - proven with a real recorded agent. Malformed input degrades to the
     /// live head (like an omitted `position`), never an `{"error": ...}` reply - see
     /// `PaletteCommandsInput`'s own doc.
     #[test]
@@ -1937,12 +1936,6 @@ mod dispatch_tests {
             commands
                 .iter()
                 .any(|c| c["kind"] == "view" && c["id"] == "fleet"),
-            "{commands:?}"
-        );
-        assert!(
-            commands
-                .iter()
-                .any(|c| c["kind"] == "courtroom" && c["id"] == "u1"),
             "{commands:?}"
         );
         assert!(
@@ -1990,22 +1983,14 @@ mod dispatch_tests {
         );
     }
 
-    /// `palette_commands` given an explicit `position` keeps its courtroom section and its
-    /// agent section IN AGREEMENT about that SAME position -
-    /// adv-u94c4-r3-palette-agent-list-ignores-scrub-cursor-courtroom-list-does-not: before
-    /// the round-3 fix the agent section always read `session.events` (the full, unscoped
-    /// log) while the courtroom section read `session.current.units` (scoped to whatever
-    /// `fold_at` last scrubbed to), so the two disagreed after any backward scrub. `u2` and
-    /// its spawn are recorded AFTER the requested position, so a correct reply omits both
-    /// consistently - the SAME position both sections must honor (spec 94 Goal: "one page
-    /// whose every view is the state of the run after N events"). Round-4's fix scoped this
-    /// through an ambient `session.cursor` `fold_at` set as a side effect; round-5 (this
-    /// test) proves the SAME agreement now holds from the explicit `position` argument
-    /// alone, with no preceding `fold_at` call at all - see
+    /// `palette_commands` given an explicit `position` lists the agents recorded by that position
+    /// and no later one: `u2`'s spawn is recorded AFTER the requested position, so a correct reply omits it (spec 94
+    /// Goal: "one page whose every view is the state of the run after N events"). The explicit
+    /// `position` argument alone decides it, with no preceding `fold_at` call at all - see
     /// `palette_commands_answers_the_scrubbed_window_even_after_a_live_push_races_it`
     /// below for the race an ambient cursor could not survive.
     #[test]
-    fn palette_commands_scopes_courtroom_and_agents_to_its_explicit_position() {
+    fn palette_commands_scopes_the_agents_to_its_explicit_position() {
         let mut s = ConsoleSession::new();
         call(
             &mut s,
@@ -2022,37 +2007,21 @@ mod dispatch_tests {
         // all, just the explicit `position` argument.
         let v = call(&mut s, "palette_commands", r#"{"position":2}"#);
         let commands = v["commands"].as_array().expect("{v:?}");
-        let courtrooms: std::collections::BTreeSet<&str> = commands
-            .iter()
-            .filter(|c| c["kind"] == "courtroom")
-            .map(|c| c["id"].as_str().expect("id"))
-            .collect();
         let agents: std::collections::BTreeSet<&str> = commands
             .iter()
             .filter(|c| c["kind"] == "agent")
             .map(|c| c["id"].as_str().expect("id"))
             .collect();
         assert_eq!(
-            courtrooms,
-            std::collections::BTreeSet::from(["u1"]),
-            "courtroom section must reflect the requested position: {commands:?}"
-        );
-        assert_eq!(
             agents,
             std::collections::BTreeSet::from(["u1/implementer#0"]),
-            "agent section must reflect the SAME requested position the courtroom section \
-             does, not the full unscoped log: {commands:?}"
+            "the agents must be those of the requested position, not of the full unscoped log: \
+             {commands:?}"
         );
 
-        // Asking for position 4 restores u2 and its spawn to BOTH sections.
+        // Asking for position 4 restores u2's spawn.
         let v = call(&mut s, "palette_commands", r#"{"position":4}"#);
         let commands = v["commands"].as_array().expect("{v:?}");
-        assert!(
-            commands
-                .iter()
-                .any(|c| c["kind"] == "courtroom" && c["id"] == "u2"),
-            "{commands:?}"
-        );
         assert!(
             commands
                 .iter()
@@ -2065,7 +2034,7 @@ mod dispatch_tests {
     /// (a) fold to a scrub position, (b) push a new event with NO intervening `fold_at`
     /// call, (c) assert `palette_commands` still answers the SCRUBBED window, not the live
     /// one, when called with that SAME explicit `position` - through the real dispatch ABI,
-    /// mirroring `palette_commands_scopes_courtroom_and_agents_to_its_explicit_position`
+    /// mirroring `palette_commands_scopes_the_agents_to_its_explicit_position`
     /// above for the static case. Under the round-4 design this failed: `fold_push`
     /// unconditionally reset the ambient `session.cursor` to live, so a caller (like
     /// `openPalette`, which queries `palette_commands` with no `fold_at` of its own) that
@@ -2103,16 +2072,9 @@ mod dispatch_tests {
         );
 
         // (c) Ask `palette_commands` for the SAME position 2 the page still displays - it
-        // must still exclude u2 and its spawn from BOTH sections, not silently answer live.
+        // must still exclude u2's spawn, not silently answer live.
         let v = call(&mut s, "palette_commands", r#"{"position":2}"#);
         let commands = v["commands"].as_array().expect("{v:?}");
-        assert!(
-            !commands
-                .iter()
-                .any(|c| c["kind"] == "courtroom" && c["id"] == "u2"),
-            "an intervening live push must never leak a post-cursor unit into a \
-             fixed-position palette_commands reply: {commands:?}"
-        );
         assert!(
             !commands
                 .iter()
@@ -2123,7 +2085,7 @@ mod dispatch_tests {
         assert!(
             commands
                 .iter()
-                .any(|c| c["kind"] == "courtroom" && c["id"] == "u1"),
+                .any(|c| c["kind"] == "agent" && c["id"] == "u1/implementer#0"),
             "the scrubbed window itself must still answer correctly: {commands:?}"
         );
 
@@ -2134,7 +2096,7 @@ mod dispatch_tests {
         assert!(
             live_commands
                 .iter()
-                .any(|c| c["kind"] == "courtroom" && c["id"] == "u2"),
+                .any(|c| c["kind"] == "agent" && c["id"] == "u2/implementer#0"),
             "the live head must see the pushed event: {live_commands:?}"
         );
     }

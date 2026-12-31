@@ -88,6 +88,7 @@ mod console_part_periphery;
 mod console_part_records_periphery;
 mod console_position_model_periphery;
 mod console_record_periphery;
+mod console_room_periphery;
 mod console_run_account_periphery;
 mod console_run_feed_periphery;
 mod console_run_opens_periphery;

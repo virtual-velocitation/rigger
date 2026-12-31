@@ -6121,7 +6121,7 @@ mod tests {
             );
         }
         for view in [
-            "fleet", "theater", "agents", "court", "map", "plan", "brief",
+            "fleet", "theater", "agents", "room", "map", "plan", "brief",
         ] {
             assert!(
                 body.contains(&format!("data-view=\"{view}\"")),
