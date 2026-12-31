@@ -1769,6 +1769,90 @@ mod tests {
         );
     }
 
+    /// What a stand-in server does with one connection made to it.
+    #[derive(Clone, Copy, Debug)]
+    enum Meets {
+        /// It closes the connection unanswered.
+        Drops,
+        /// It serves, ending each read with this gRPC status and no record.
+        EndsReads(u8),
+    }
+
+    /// Serve `connection` as HTTP/2: the first call, which asks what the server supports, is answered that
+    /// the server does not say (gRPC status 12), and each later one with the status `read`.
+    fn end_reads(mut connection: std::net::TcpStream, read: u8) -> std::io::Result<()> {
+        use std::io::{Read, Write};
+        const HEADERS: u8 = 1;
+        const SETTINGS: u8 = 4;
+        // END_STREAM and END_HEADERS: the headers are the whole answer.
+        const WHOLE: u8 = 5;
+        let frame = |kind: u8, flags: u8, stream: [u8; 4], body: &[u8]| {
+            let mut frame = vec![0, 0, body.len() as u8, kind, flags];
+            frame.extend(stream);
+            frame.extend(body);
+            frame
+        };
+        connection.write_all(&frame(SETTINGS, 0, [0; 4], &[]))?;
+        connection.read_exact(&mut [0; b"PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n".len()])?;
+        let mut status = 12;
+        loop {
+            let mut head = [0; 9];
+            connection.read_exact(&mut head)?;
+            let [a, b, c, kind, _, stream @ ..] = head;
+            let length = u32::from_be_bytes([0, a, b, c]);
+            connection.read_exact(&mut vec![0; length as usize])?;
+            if kind == HEADERS {
+                // `:status: 200` by its index, then each header as a name and a value with their lengths.
+                let mut headers = vec![0x88];
+                let status = std::mem::replace(&mut status, read).to_string();
+                for (name, value) in [
+                    ("content-type", "application/grpc"),
+                    ("grpc-status", status.as_str()),
+                ] {
+                    headers.push(0);
+                    for text in [name, value] {
+                        headers.push(text.len() as u8);
+                        headers.extend(text.as_bytes());
+                    }
+                }
+                connection.write_all(&frame(HEADERS, WHOLE, stream, &headers))?;
+            }
+        }
+    }
+
+    /// AN OPEN WHOSE CONNECT IS DROPPED CONNECTS ONCE MORE, and one the server answered with an error does
+    /// not: given what the server does with each connection, whether the store opens and how many
+    /// connections it made.
+    #[test]
+    fn an_open_connects_once_more_after_a_dropped_connect_and_after_no_other_error() {
+        use Meets::{Drops, EndsReads};
+        let (ok, denied) = (0, 7);
+        for (meets, opens, made) in [
+            (vec![EndsReads(ok)], true, 1),
+            (vec![Drops, EndsReads(ok)], true, 2),
+            (vec![Drops, Drops, EndsReads(ok)], false, 2),
+            (vec![EndsReads(denied), EndsReads(ok)], false, 1),
+        ] {
+            let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+            let port = listener.local_addr().unwrap().port();
+            let connections = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+            let (count, told) = (connections.clone(), format!("{meets:?}"));
+            std::thread::spawn(move || {
+                for meets in meets {
+                    let (connection, _) = listener.accept().unwrap();
+                    count.fetch_add(1, Ordering::SeqCst);
+                    if let EndsReads(status) = meets {
+                        std::thread::spawn(move || end_reads(connection, status));
+                    }
+                }
+            });
+            let conn = format!("kurrentdb://127.0.0.1:{port}?tls=false&discoveryInterval=1");
+            let opened = Store::open(&conn).map(drop);
+            assert_eq!(opened.is_ok(), opens, "{told}: {opened:?}");
+            assert_eq!(connections.load(Ordering::SeqCst), made, "{told}");
+        }
+    }
+
     /// Spec 124: the page read and the head read reach the server and report its failure, each
     /// naming its step - never an empty page or an absent head that would read as an empty log.
     #[test]
