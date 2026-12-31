@@ -2,19 +2,24 @@
 //! [`crate::spawn`], where every lane reads it), the risk-tiered review-depth routing, the review
 //! rosters, and a spec's meeting (specs 229 and 232): the record of a seat's turn on the critique
 //! stream ([`turns`]), where the meeting stands on one text ([`meeting`]), and who is asked next and
-//! what a seat is handed or given ([`MeetingRecord`]).
+//! what a seat is handed or given, the meetings there are and what the console's room shows of one
+//! ([`MeetingRecord`]).
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
+use std::time::SystemTime;
 
-use serde_json::Value;
+use serde::{Serialize, Serializer};
+use serde_json::{json, Value};
 
 use crate::agent::SPAWN_BOUND_TOOLS;
 pub use crate::config::{step_adjudicator, TIER_FULL, TIER_LIGHT};
 use crate::config::{ReviewPanel, ReviewStep};
 use crate::contextgraph::query::referenced_id;
 use crate::contextgraph::{superseded, TYPE_REVIEW_FINDING};
-use crate::eventstore::{Error as StoreError, Event, EventStore, Position, TypeSelection};
+use crate::eventstore::{
+    record_id_of, Error as StoreError, Event, EventStore, Position, TypeSelection,
+};
 use crate::glob::glob_matches;
 use crate::ledger;
 use crate::playbooks::fnv1a_64;
@@ -23,8 +28,9 @@ use crate::prompt_surface::{
     SEAT_NEXT, SEAT_NO_REQUEST, SEAT_QUIET, SEAT_RECORD, SEAT_REQUEST, SEAT_REQUESTS, SEAT_ROSTER,
     SEAT_SPEC, SEAT_TURN,
 };
-use crate::questions::{self, is_about, made_at_a_terminal, said, Asked};
+use crate::questions::{self, is_about, made_at_a_terminal, said, Asked, Choice};
 use crate::reply::unbroken;
+use crate::run::stamp::{orchestrator_of, riggers_own};
 use crate::spawn::{
     attempt_of, latest_results_lenient, requests, review_step_role, spawn_id, spawn_role, unit_of,
     Adjudication, ReviewKind, SpawnEvent, SpawnRequest, SpawnResult, TYPE_SPAWN_REQUESTED,
@@ -333,6 +339,13 @@ fn governs_spec(decision: &Value, spec: &str, root: &Path) -> bool {
         .any(|governed| is_one_spec(referenced_id(governed), spec, root))
 }
 
+/// The name ([`spec_name`]) of each spec the `DecisionMade` data `decision` governs as [`governs_spec`]
+/// tells it, among those of whatever else it governs, in the project at `root`.
+fn governed_specs<'a>(decision: &'a Value, root: &'a Path) -> impl Iterator<Item = String> + 'a {
+    let governed = string_entries(&decision["governs"]);
+    governed.map(|governed| spec_name(root, referenced_id(governed)))
+}
+
 /// The words of a turn of a seat that has nothing to say on the text.
 const NOTHING_TO_ADD: &str = "Nothing to add.";
 
@@ -370,7 +383,8 @@ pub struct Turn {
 }
 
 /// What a turn says (spec 232), told apart by its words in [`Turn::kind`] alone.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
 pub enum TurnKind {
     /// Nothing of its seat's is open, whatever that seat said before.
     Nothing,
@@ -1095,6 +1109,432 @@ enum RowOf {
     Other,
 }
 
+/// One thing the room shows of a spec's meeting (spec 236): where and when its record was made, and by
+/// whom, a turn's seat among them, `None` where nothing says.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Entry {
+    pub at: Position,
+    pub when: SystemTime,
+    pub by: Option<String>,
+    pub of: EntryOf,
+}
+
+/// What an [`Entry`] is: a message of the meeting, or a mark between them, [`EntryOf::TextChanged`] and
+/// [`EntryOf::Ended`], which nobody recorded as one.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum EntryOf {
+    /// A seat's turn, its words whole.
+    Turn {
+        says: TurnKind,
+        words: String,
+        /// The hash of its text, where the meeting was on another by the time it was recorded.
+        earlier_text: Option<String>,
+        /// Whether it was asked for before an end of the meeting and recorded after it.
+        after_the_end: bool,
+    },
+    /// The session of a seat's turn ended with none, and `why`.
+    Lost {
+        why: String,
+    },
+    /// A seat was asked for a turn, and no answer is recorded yet.
+    Asked,
+    /// A decision of the author's; `request` holds the words of one that is a request, and `answers`
+    /// what it answers where it is an answer too.
+    Decision {
+        id: String,
+        summary: String,
+        request: Option<String>,
+        answers: Option<Answered>,
+    },
+    Answer {
+        id: String,
+        answers: Answered,
+    },
+    /// A question about the spec, as this record states it.
+    Question {
+        id: String,
+        summary: String,
+        quote: String,
+        #[serde(serialize_with = "each_choice")]
+        choices: Vec<Choice>,
+        recommends: String,
+    },
+    /// From here turns were asked for on another text, both named by their hashes.
+    TextChanged {
+        from: String,
+        to: String,
+    },
+    /// The meeting ended here: its text was settled, or closed by its author while the seats `owed`
+    /// owed a turn.
+    Ended {
+        owed: Option<Vec<String>>,
+    },
+}
+
+/// Serializes `choices`, each with what it leads to.
+fn each_choice<S: Serializer>(choices: &[Choice], to: S) -> Result<S::Ok, S::Error> {
+    let told = |c: &Choice| json!({"choice": c.choice, "leads_to": c.leads_to});
+    to.collect_seq(choices.iter().map(told))
+}
+
+/// What an answer says to the question whose id is `question`, `None` where it says that it is not
+/// known.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct Answered {
+    pub question: String,
+    pub says: Option<String>,
+}
+
+/// The persona id of the seat the spawn `id` is a turn of ([`turn_spawn_id`]), `None` where it is none.
+fn seat_of(id: &str) -> Option<&str> {
+    unit_of(id)?.strip_prefix(CRITIQUE_RUN_PREFIX)?;
+    spawn_role(id).strip_prefix(SEAT_ROLE_PREFIX)
+}
+
+/// Who recorded `event`: the agent its stamps name, else the name it gives, else rigger for one of its
+/// own, else the orchestrator whose terminal it was made at.
+fn recorder_of(event: &Event) -> Option<String> {
+    let named = || said(&event.decode::<Value>()?, "by");
+    let by = questions::stamped_by(event)
+        .map(str::to_string)
+        .or_else(named);
+    by.or_else(|| riggers_own(event).map(str::to_string))
+        .or_else(|| Some(orchestrator_of(event)).filter(|name| !name.is_empty()))
+}
+
+/// THE ROOM'S READING (spec 236) of what a seat is handed: the meetings there are, and one of them whole.
+impl MeetingRecord {
+    /// Every meeting on record, by its spec's place in the project at `root`, whichever clone's call held
+    /// it and however a request spells the path: one for each spec a turn was asked on. The stores are
+    /// read as [`Self::read`] reads them, once for all; a record holds of them the requests and results on
+    /// its spec's texts, and the decisions and questions its meeting hears.
+    pub fn read_each(
+        critiques: &dyn EventStore,
+        project: &dyn EventStore,
+        root: &Path,
+    ) -> Result<Vec<Self>, StoreError> {
+        let spawns = TypeSelection::Only(&[TYPE_SPAWN_REQUESTED, TYPE_SPAWN_RESULT]);
+        let critiques = critiques.read_stream_typed(crate::run::STREAM, 0, spawns)?;
+        let log = questions::read_log(project, crate::run::STREAM)?;
+        let asked = questions::asked(&log);
+
+        // The specs met on each text, which is one critique run whatever path holds it.
+        let mut met: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+        for event in critiques.iter().filter(|e| e.type_ == TYPE_SPAWN_REQUESTED) {
+            let Ok(request) = SpawnRequest::from_event(event) else {
+                continue;
+            };
+            if let (Some(_), Some(text)) = (seat_of(&request.id), unit_of(&request.id)) {
+                let specs = met.entry(text.to_string()).or_default();
+                specs.insert(spec_name(root, &request.title));
+            }
+        }
+        let mut meetings: BTreeMap<String, Self> = BTreeMap::new();
+        for spec in met.values().flatten() {
+            let of_it = |stated: &questions::Stated| is_one_spec(&stated.spec, spec, root);
+            let about_it = asked.iter().filter(|asked| asked.stated.iter().any(of_it));
+            let record = || Self {
+                critiques: Vec::new(),
+                turns: turns(&[], spec, root),
+                decisions: Vec::new(),
+                asked: about_it.cloned().collect(),
+                spec: spec.clone(),
+                root: root.to_path_buf(),
+            };
+            meetings.entry(spec.clone()).or_insert_with(record);
+        }
+
+        for event in critiques {
+            let spawn = record_id_of(&event.data);
+            let on = spawn.and_then(|spawn| met.get(unit_of(&spawn)?));
+            for spec in on.into_iter().flatten() {
+                let meeting = meetings.get_mut(spec).expect("each spec met has a record");
+                meeting.critiques.push(event.clone());
+            }
+        }
+        let mut hearing: BTreeMap<Position, Vec<String>> = BTreeMap::new();
+        for (spec, meeting) in &meetings {
+            for asked in &meeting.asked {
+                let stated = asked.stated.iter().map(|stated| stated.position);
+                let answered = asked.answers.iter().map(|answer| answer.position);
+                for at in stated.chain(answered) {
+                    hearing.entry(at).or_default().push(spec.clone());
+                }
+            }
+        }
+        for event in log {
+            let ruling = made_at_a_terminal(&event);
+            let governed = ruling
+                .iter()
+                .flat_map(|ruling| governed_specs(ruling, root));
+            let asked = hearing.remove(&event.position).into_iter().flatten();
+            for spec in governed.chain(asked).collect::<BTreeSet<_>>() {
+                if let Some(meeting) = meetings.get_mut(&spec) {
+                    meeting.decisions.push(event.clone());
+                }
+            }
+        }
+        let read = meetings.into_values().map(|mut meeting| {
+            meeting.turns = turns(&meeting.critiques, &meeting.spec, root);
+            meeting
+        });
+        Ok(read.collect())
+    }
+
+    /// The spec whose meeting this is, as it was given or as [`Self::read_each`] names it.
+    pub fn spec(&self) -> &str {
+        &self.spec
+    }
+
+    /// Where the meeting stands ([`Self::stands`]): on the last text a turn was asked on, with the seats
+    /// that request names, whichever the workflow names now. `None` where no turn was ever asked for.
+    pub fn standing(&self) -> Option<Meeting> {
+        let last = self.turns.started.last()?;
+        Some(self.stands(&self.seats_at(last), &last.hash))
+    }
+
+    /// The seats the meeting was held with when `start` was requested; one that names none was held
+    /// with the seat it is for.
+    fn seats_at(&self, start: &Start) -> Vec<String> {
+        if !start.seats.is_empty() {
+            return start.seats.clone();
+        }
+        let request = self.critiques.iter().find(|e| e.position == start.at);
+        let id = request.and_then(|event| record_id_of(&event.data));
+        id.iter()
+            .filter_map(|id| seat_of(id))
+            .map(str::to_string)
+            .collect()
+    }
+
+    /// THE MOMENT THE TEXT OF `start` ENDED, held with the seats that request names, and how; `None`
+    /// while it is open. [`meeting`] decides: it is asked of the record as it stood at each turn and each
+    /// decision, the moments that can end a text, and since nothing recorded later undoes an end, the
+    /// first of them it names one at is that moment.
+    fn end_of(&self, start: &Start) -> Option<(Position, Meeting)> {
+        let seats = self.seats_at(start);
+        let stood = |until: Position| {
+            let mut turns = self.turns.clone();
+            turns.said.retain(|turn| turn.recorded <= until);
+            let by_then = self
+                .decisions
+                .iter()
+                .filter(|event| event.position <= until);
+            let decisions: Vec<Event> = by_then.cloned().collect();
+            let (spec, root) = (&self.spec, &self.root);
+            meeting(
+                &seats,
+                &turns,
+                &decisions,
+                &self.asked,
+                spec,
+                root,
+                &start.hash,
+            )
+        };
+        let on_it = self
+            .turns
+            .said
+            .iter()
+            .filter(|turn| turn.hash == start.hash);
+        let decided = self.decisions.iter().map(|event| event.position);
+        let mut moments: Vec<Position> = on_it.map(|turn| turn.recorded).chain(decided).collect();
+        moments.sort_unstable();
+        let ended = moments.partition_point(|at| stood(*at).is_owing());
+        moments.get(ended).map(|at| (*at, stood(*at)))
+    }
+
+    /// Every end of the meeting, in order: each text's that was reached before a turn was next asked for
+    /// on another text or with other seats, which opened the meeting again.
+    fn ends(&self) -> Vec<(Position, Meeting)> {
+        let held_as_one =
+            |one: &Start, next: &Start| one.hash == next.hash && one.seats == next.seats;
+        let mut spans = self.turns.started.chunk_by(held_as_one).peekable();
+        let mut ends = Vec::new();
+        while let Some(span) = spans.next() {
+            let next = spans.peek().map(|next| next[0].at);
+            let end = self.end_of(&span[0]);
+            ends.extend(end.filter(|(at, _)| next.is_none_or(|next| *at < next)));
+        }
+        ends
+    }
+
+    /// WHAT THE ROOM SHOWS OF THE MEETING, in the order it was recorded: every turn on any text of the
+    /// spec, each session lost in mid turn, and every request, other decision, question and answer a seat
+    /// is handed ([`Self::rows`]), each where it was recorded; between them where the text changed and
+    /// where the meeting ended. While it is open, a seat whose last request has no result stands where it
+    /// was asked; a request a later one of its seat's replaced is not shown. A record made after the end
+    /// that is no turn is not of the meeting, unless a turn was asked for later. Nothing where no turn was
+    /// ever asked for.
+    pub fn transcript(&self) -> Vec<Entry> {
+        let Some(last) = self.turns.started.last() else {
+            return Vec::new();
+        };
+        let events = self.critiques.iter().chain(&self.decisions);
+        let events: BTreeMap<Position, &Event> = events.map(|e| (e.position, e)).collect();
+        let entry = |at: Position, by: Option<String>, of: EntryOf| Entry {
+            at,
+            when: events[&at].recorded_at,
+            by,
+            of,
+        };
+        let ends = self.ends();
+        let end = self.end_of(last).map(|(at, _)| at);
+        let is_heard = |at: Position| end.is_none_or(|end| at <= end) || at < last.at;
+
+        let mut shown: Vec<Entry> = Vec::new();
+        for pair in self.turns.started.windows(2) {
+            let [from, to] = [&pair[0], &pair[1]].map(|start| start.hash.clone());
+            if from != to {
+                shown.push(entry(pair[1].at, None, EntryOf::TextChanged { from, to }));
+            }
+        }
+        shown.extend(self.turns.said.iter().map(|turn| {
+            let mut started = self.turns.started.iter();
+            let on = started.rfind(|start| start.at < turn.recorded);
+            let is_earlier = on.is_some_and(|start| start.hash != turn.hash);
+            let is_late = |end: &(Position, Meeting)| turn.started < end.0 && end.0 < turn.recorded;
+            let of = EntryOf::Turn {
+                says: turn.kind(),
+                words: turn.words.clone(),
+                earlier_text: is_earlier.then(|| turn.hash.clone()),
+                after_the_end: ends.iter().any(is_late),
+            };
+            entry(turn.recorded, Some(turn.seat.clone()), of)
+        }));
+        shown.extend(self.without_words(end.is_none(), &events, is_heard, entry));
+        let heard = self.heard_of_the_author_and_questions();
+        let heard = heard
+            .into_iter()
+            .filter(|(event, _)| is_heard(event.position));
+        shown.extend(heard.map(|(event, of)| entry(event.position, recorder_of(event), of)));
+        shown.extend(ends.into_iter().map(|(at, stands)| {
+            let owed = match stands {
+                Meeting::Closed { owed } => Some(owed),
+                Meeting::Settled | Meeting::Owing { .. } => None,
+            };
+            entry(at, None, EntryOf::Ended { owed })
+        }));
+        // An end stands after the record that made it, and a change of text before what was asked there.
+        shown.sort_by_key(|entry| {
+            let rank = match entry.of {
+                EntryOf::TextChanged { .. } => 0,
+                EntryOf::Ended { .. } => 2,
+                _ => 1,
+            };
+            (entry.at, rank)
+        });
+        shown
+    }
+
+    /// The requests of turns that came to no words: each session lost that `is_heard`, and, where the
+    /// meeting `is_open`, each of its seats whose last request has no result. `entry` makes one, of
+    /// `events` by their places.
+    fn without_words(
+        &self,
+        is_open: bool,
+        events: &BTreeMap<Position, &Event>,
+        is_heard: impl Fn(Position) -> bool,
+        entry: impl Fn(Position, Option<String>, EntryOf) -> Entry,
+    ) -> Vec<Entry> {
+        let started = self.turns.started.iter();
+        let requested = started.filter_map(|start| {
+            let id = record_id_of(&events[&start.at].data)?;
+            Some((id, start.at))
+        });
+        let requested: Vec<(String, Position)> = requested.collect();
+        let mut answered: BTreeSet<String> = BTreeSet::new();
+        let mut shown = Vec::new();
+        for event in self
+            .critiques
+            .iter()
+            .filter(|e| e.type_ == TYPE_SPAWN_RESULT)
+        {
+            let Ok(result) = SpawnResult::from_event(event) else {
+                continue;
+            };
+            let is_its_own =
+                |(id, at): &(String, Position)| *id == result.id && *at < event.position;
+            if !requested.iter().any(is_its_own) {
+                continue;
+            }
+            let id = result.id.clone();
+            if let Err(why) = words_of(result) {
+                let seat = seat_of(&id).map(str::to_string);
+                let lost = entry(event.position, seat, EntryOf::Lost { why });
+                shown.extend(Some(lost).filter(|_| is_heard(event.position)));
+            }
+            answered.insert(id);
+        }
+        let last = self.turns.started.last().filter(|_| is_open);
+        for seat in last.into_iter().flat_map(|last| self.seats_at(last)) {
+            let of_it = |(id, _): &&(String, Position)| seat_of(id) == Some(&*seat);
+            if let Some((id, at)) = requested.iter().rfind(of_it) {
+                let asked = entry(*at, Some(seat.clone()), EntryOf::Asked);
+                shown.extend(Some(asked).filter(|_| !answered.contains(id)));
+            }
+        }
+        shown
+    }
+
+    /// Each record of the author's and of the questions about the spec that a seat is told of
+    /// ([`Self::rows`]), as the room shows it: a decision a terminal recorded that governs the spec
+    /// ([`terminal_ruling`]), each statement of a question about it ([`is_about`]) as that record states
+    /// it, and each answer to one. A record that is two of them is shown once.
+    fn heard_of_the_author_and_questions(&self) -> Vec<(&Event, EntryOf)> {
+        let (spec, root) = (&self.spec, &self.root);
+        let mut stated: BTreeSet<Position> = BTreeSet::new();
+        let mut answers: BTreeMap<Position, (&str, Answered)> = BTreeMap::new();
+        for asked in self
+            .asked
+            .iter()
+            .filter(|asked| is_about(asked, spec, root))
+        {
+            let of_it = asked
+                .stated
+                .iter()
+                .filter(|stated| is_one_spec(&stated.spec, spec, root));
+            stated.extend(of_it.map(|stated| stated.position));
+            answers.extend(asked.answers.iter().map(|answer| {
+                let answered = Answered {
+                    question: asked.id.clone(),
+                    says: answer.says.clone(),
+                };
+                (answer.position, (&*answer.id, answered))
+            }));
+        }
+        let shown = self.decisions.iter().filter_map(|event| {
+            if stated.contains(&event.position) {
+                let asked = questions::asked(std::slice::from_ref(event)).pop()?;
+                let question = asked.question;
+                let of = EntryOf::Question {
+                    id: asked.id,
+                    summary: asked.summary,
+                    quote: question.quote,
+                    choices: question.choices,
+                    recommends: question.recommends,
+                };
+                return Some((event, of));
+            }
+            let answer = answers.remove(&event.position);
+            let Some(ruling) = terminal_ruling(event, spec, root) else {
+                let (id, answers) = answer?;
+                let id = id.to_string();
+                return Some((event, EntryOf::Answer { id, answers }));
+            };
+            let of = EntryOf::Decision {
+                id: said(&ruling, "id").unwrap_or_default(),
+                summary: said(&ruling, "summary").unwrap_or_default(),
+                request: said(&ruling, "request"),
+                answers: answer.map(|(_, answers)| answers),
+            };
+            Some((event, of))
+        });
+        shown.collect()
+    }
+}
+
 /// One upheld review finding a workflow's check-in stage fixes, once its gates have run on the merged
 /// tree (spec 310): the finding's id, the locations it is about (a path, or a path and line) and its
 /// text.
@@ -1157,7 +1597,7 @@ mod tests {
     use super::*;
     use crate::contextgraph::TYPE_DECISION_MADE;
     use crate::critique_fixtures::{ASKS_THE_AUTHOR, NOTHING, REMARK};
-    use crate::event_fixtures::{ev_at, ev_value, HandBuiltLog};
+    use crate::event_fixtures::{at, ev_at, ev_value, HandBuiltLog};
     use crate::test_support::{answering, asking_about, not_knowing, positioned};
     use serde_json::json;
     use std::path::{Path, PathBuf};
