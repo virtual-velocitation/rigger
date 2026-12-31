@@ -14,7 +14,7 @@ for.
 
 - A check-in is a stage that needs the fan-out implement template (`is_check_in`,
   `crates/rigger-domain/src/config.rs:2090`). This project declares one at
-  `.rigger/workflow.yml:277`, with nine gates (`:282`), and `rigger setup` writes one into a new
+  `.rigger/workflow.yml:272`, with seven gates (`:277`), and `rigger setup` writes one into a new
   project (`src/cli/setup.rs:2194`).
 - It runs on the path every piece runs on (`run_single_stage`,
   `crates/rigger-conductor/src/conductor.rs:5320`), in this order: its builder
@@ -83,7 +83,7 @@ for.
 ## Out
 
 - Starting the review while the gates still run.
-- Running gates side by side, and removing the build gate.
+- Running gates side by side.
 - Answering a gate from a green that an earlier driver process recorded.
 - A closing account that no agent writes.
 - How any piece other than the check-in is built, checked or reviewed.
