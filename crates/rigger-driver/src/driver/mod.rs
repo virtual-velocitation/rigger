@@ -40,10 +40,10 @@ pub(crate) fn bin_or_path_default<'s>(configured: &'s str, default: &'s str) -> 
 /// The `--allowed-tools` pair every headless spawn passes: the tools `agent` is granted
 /// ([`AgentDef::allowed_tools`]: `recurse: false` strips any fan-out tool, runaway-proof by
 /// construction, §3.1, §6), then the rigger MCP tools of the helpers `host` carries
-/// ([`hooks::helper_mcp_tools`]), then the `bound` tools the launching host's own server serves,
-/// each name once. The helpers' tools are pre-approved because under `--permission-prompts none`
-/// nothing answers a prompt, so a `lookup` would otherwise be denied every graph call it makes,
-/// and a host's `bound` tools for the same reason. Always present; fails when a helper `host`
+/// ([`hooks::helper_mcp_tools`]), then what the launching host adds in `bound`: the tools its own
+/// server serves and its path rules, each entry once. The helpers' tools are pre-approved because
+/// under `--permission-prompts none` nothing answers a prompt, so a `lookup` would otherwise be
+/// denied every graph call it makes, and a host's `bound` entries for the same reason. Always present; fails when a helper `host`
 /// carries does not parse.
 pub(crate) fn allowed_tools_args(
     agent: &AgentDef,

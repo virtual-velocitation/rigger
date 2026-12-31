@@ -428,6 +428,18 @@ pub const BOUND_TOOLS: &str =
     "mcp__rigger__rigger_emit,mcp__rigger__rigger_progress,mcp__rigger__rigger_scratch,\
      mcp__rigger__rigger_say,mcp__rigger__rigger_messages";
 
+/// What a headless launch's pre-approval closes on for `spawn` of `run`: [`BOUND_TOOLS`], then the
+/// one path rule for the spawn's own scratch under `scratch`, a root reached through no link.
+pub fn bound_grant(scratch: &Path, run: &str, spawn: &str) -> String {
+    let own = rigger::driver::replay::spawn_scratch_path(scratch.to_str().unwrap(), run, spawn);
+    format!("{BOUND_TOOLS},{}", scratch_rule(&own.unwrap()))
+}
+
+/// The path rule that lets a session's file tools write under the absolute folder `own`.
+pub fn scratch_rule(own: &Path) -> String {
+    format!("Edit(/{}/**)", own.display())
+}
+
 /// The `--agents` value a launch carries over a checkout whose `.claude/agents/` holds exactly
 /// `copies`, each one of the [`super::fixtures::OPERATOR_HELPER_COPIES`]: a copied helper is
 /// defined by its [`super::fixtures::operator_helpers_agents_json`] entry, every other one by its
