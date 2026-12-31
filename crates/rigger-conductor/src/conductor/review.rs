@@ -67,7 +67,7 @@ impl RunCtx<'_> {
                 "id": st.name,
                 "status": STATUS_REVIEW_TIER,
                 "evidence": {
-                    "review-tier": routing.tier,
+                    STATUS_REVIEW_TIER: routing.tier,
                     "blast-radius": routing.blast_radius.to_string(),
                     "threshold": routing.threshold.to_string(),
                     "high-risk-path": routing.high_risk_hit.clone().unwrap_or_default(),

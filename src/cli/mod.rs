@@ -4941,16 +4941,16 @@ fn item_last_run(item: &str, events: &[Event]) -> Result<(String, Vec<Event>), S
     Ok((run, records))
 }
 
-/// Whether `run`, whose events are `records`, folds ([`ledger::project`]) to a done run; or why
-/// it does not.
+/// Whether `run`, whose events are `records`, is done ([`runscope::live::is_done`]); or why it does
+/// not read so.
 fn run_done(run: &str, records: &[Event]) -> Result<(), String> {
-    let state = ledger::project(records)
-        .map_err(|e| format!("run {run}'s unit lifecycle could not be read: {e}"))?;
-    if state.done() {
-        Ok(())
-    } else {
-        Err(format!("run {run} is not done"))
+    if runscope::live::is_done(records) {
+        return Ok(());
     }
+    Err(match ledger::project(records) {
+        Err(e) => format!("run {run}'s unit lifecycle could not be read: {e}"),
+        Ok(_) => format!("run {run} is not done"),
+    })
 }
 
 /// Whether the last run of `item` in `events` is done ([`item_last_run`], then [`run_done`]); or

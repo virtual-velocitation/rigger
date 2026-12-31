@@ -14,7 +14,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::json;
 
 use super::accounts::is_from_before;
-use super::live::started_run;
+use super::live::{is_done, started_run};
 use super::stamp::{made_by_rigger, marked_as, orchestrator_of, riggers_own};
 use super::{current_run_base, current_run_id, read_decisions, TYPE_RUN_STARTED};
 use crate::contextgraph::{object_of, TYPE_DECISION_MADE};
@@ -185,11 +185,6 @@ pub fn recorded(decisions: &[Event], run: &str) -> Option<Found> {
             false => name,
         }),
     })
-}
-
-/// Whether `run`, the records of one run, prove it done.
-pub fn is_done(run: &[Event]) -> bool {
-    ledger::project(run).is_ok_and(|state| state.done())
 }
 
 /// WHERE A RUN'S WORK LANDED, the one read of it, `run` being the records of that run. Its own records

@@ -674,6 +674,15 @@ impl ReviewPanel {
         self.tiers.as_deref()
     }
 
+    /// The panel a unit whose review is routed to `tier` runs: the light one of the depth policy at
+    /// [`TIER_LIGHT`], else this whole one.
+    pub fn at_tier(&self, tier: &str) -> &ReviewPanel {
+        match self.depth() {
+            Some(depth) if tier == TIER_LIGHT => &depth.light,
+            _ => self,
+        }
+    }
+
     /// Whether one of this panel's [`Self::steps`] is an adjudicator step.
     fn has_adjudicator_step(&self) -> bool {
         adjudicator_positions(&self.steps()).next().is_some()
@@ -2068,7 +2077,7 @@ pub fn is_fan_out(st: &Stage) -> bool {
 
 /// Whether a stage is shaped like the implement fan-out TEMPLATE: it names an `agent`,
 /// sets `strategy: fan-out` ("one implementer per ready unit"), and does NOT `produces`
-/// a DAG (it is a worker, not the planner). It stands apart from `wave::first_stage_named` so
+/// a DAG (it is a worker, not the planner). It stands apart from [`first_stage_named`] so
 /// `rigger validate`'s `wave::ungated_fan_out_templates` advisory checks the EXACT same
 /// shape the runtime decomposition matches - one predicate, never a second guess at it.
 pub fn is_fan_out_template(st: &Stage) -> bool {
@@ -2087,6 +2096,26 @@ pub fn is_check_in(st: &Stage, stages: &BTreeMap<String, Stage>) -> bool {
 /// Whether a stage `produces` a DAG at runtime (the planner that decomposes the spec).
 pub fn is_producer(st: &Stage) -> bool {
     !st.produces.is_empty()
+}
+
+/// The name of the FIRST stage (in stable BTreeMap order) `shape` matches, or None. Two
+/// shapes it finds:
+///
+/// - [`is_fan_out_template`]: the implement TEMPLATE stage the conductor expands into one
+///   per-criterion unit (the deterministic decomposition baseline). There is normally exactly
+///   one; None when the workflow has no fan-out implementer template (a non-decomposing
+///   workflow), in which case the conductor synthesizes no baseline units and the no-spec
+///   path is unchanged.
+/// - [`is_producer`]: the (first) `produces` planner stage - baseline units depend on it so
+///   they run only AFTER the planner has had its chance to refine the DAG.
+pub fn first_stage_named(
+    stages: &BTreeMap<String, Stage>,
+    shape: fn(&Stage) -> bool,
+) -> Option<String> {
+    stages
+        .iter()
+        .find(|(_, st)| shape(st))
+        .map(|(name, _)| name.clone())
 }
 
 /// Whether an agent builds stage `st`'s units: it names one and is no producer ([`is_producer`]), so
@@ -2113,6 +2142,26 @@ mod tests {
                 high_risk_paths: Vec::new(),
             })),
             ..full
+        }
+    }
+
+    /// A unit routed to the light tier runs the depth policy's light panel; any other tier, and any at
+    /// all where there is no policy, runs the whole one.
+    #[test]
+    fn a_panel_runs_its_light_one_at_the_light_tier_alone() {
+        let judged_by = |adjudicator: &str| ReviewPanel {
+            adjudicator: adjudicator.to_string(),
+            ..ReviewPanel::default()
+        };
+        let whole = tiered(judged_by("judge"), judged_by("clerk"));
+        // (the panel, the tier, the adjudicator of the panel it runs)
+        let cases = [
+            (&whole, TIER_LIGHT, "clerk"),
+            (&whole, TIER_FULL, "judge"),
+            (&judged_by("judge"), TIER_LIGHT, "judge"),
+        ];
+        for (panel, tier, adjudicator) in cases {
+            assert_eq!(panel.at_tier(tier).adjudicator, adjudicator, "{tier}");
         }
     }
 

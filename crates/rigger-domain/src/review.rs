@@ -165,9 +165,10 @@ pub fn route_review_tier<'a>(
     // the only defensible default when risk cannot be measured.
     let empty_radius = blast_radius.is_empty();
     let full_panel = empty_radius || high_risk_hit.is_some() || over_threshold || flapped;
+    let tier = if full_panel { TIER_FULL } else { TIER_LIGHT };
     TierRouting {
-        panel: if full_panel { full } else { &depth.light },
-        tier: if full_panel { TIER_FULL } else { TIER_LIGHT },
+        panel: full.at_tier(tier),
+        tier,
         blast_radius: blast_radius.len(),
         threshold: depth.threshold,
         high_risk_hit,

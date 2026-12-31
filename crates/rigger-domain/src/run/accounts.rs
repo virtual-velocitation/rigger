@@ -17,7 +17,8 @@ use serde::Deserialize;
 use serde_json::Value;
 
 use crate::config::{
-    is_built, is_check_in, is_fan_out, is_fan_out_template, step_adjudicator, Stage, TIER_LIGHT,
+    first_stage_named, is_built, is_check_in, is_fan_out, is_fan_out_template, step_adjudicator,
+    Stage, TIER_FULL,
 };
 use crate::contextgraph::object_of;
 use crate::eventstore::{Event, META_REPLAY_KEY};
@@ -492,16 +493,13 @@ fn was_judged(since: &[Event], by: &str) -> bool {
 /// panel its last review was routed to; its role where the run's workflow is not on record.
 fn adjudicator(unit: &str, state: &RunState, stages: Option<&BTreeMap<String, Stage>>) -> String {
     let stage = stages.and_then(|stages| {
-        let template = || stages.values().find(|st| is_fan_out_template(st));
+        let template = || stages.get(&first_stage_named(stages, is_fan_out_template)?);
         stages.get(unit).or_else(template)
     });
     let evidence = (state.units.get(unit)).and_then(|unit| unit.evidence.get(STATUS_REVIEW_TIER));
-    let light = evidence.is_some_and(|tier| tier == TIER_LIGHT);
-    let panel = stage.map(|st| match st.review.depth() {
-        Some(depth) if light => &depth.light,
-        _ => &st.review,
-    });
-    let steps = panel.map(|panel| panel.steps()).unwrap_or_default();
+    let tier = evidence.map_or(TIER_FULL, String::as_str);
+    let steps = stage.map(|st| st.review.at_tier(tier).steps());
+    let steps = steps.unwrap_or_default();
     step_adjudicator(&steps)
         .unwrap_or(ROLE_ADJUDICATOR)
         .to_string()

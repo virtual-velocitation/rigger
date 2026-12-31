@@ -4,7 +4,9 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 use crate::blocker::{stage_max_retries, RetriesSource};
-pub use crate::config::{is_built, is_check_in, is_fan_out, is_fan_out_template, is_producer};
+pub use crate::config::{
+    first_stage_named, is_built, is_check_in, is_fan_out, is_fan_out_template, is_producer,
+};
 use crate::config::{ReviewStep, Stage, Workflow};
 use crate::cycle::in_order_of_needs;
 use crate::playbooks::fnv1a_64;
@@ -128,26 +130,6 @@ pub fn blast_radius_conflicts(
         }
     }
     conflicts
-}
-
-/// The name of the FIRST stage (in stable BTreeMap order) `shape` matches, or None. Two
-/// shapes it finds:
-///
-/// - [`is_fan_out_template`]: the implement TEMPLATE stage the conductor expands into one
-///   per-criterion unit (the deterministic decomposition baseline). There is normally exactly
-///   one; None when the workflow has no fan-out implementer template (a non-decomposing
-///   workflow), in which case the conductor synthesizes no baseline units and the no-spec
-///   path is unchanged.
-/// - [`is_producer`]: the (first) `produces` planner stage - baseline units depend on it so
-///   they run only AFTER the planner has had its chance to refine the DAG.
-pub fn first_stage_named(
-    stages: &BTreeMap<String, Stage>,
-    shape: fn(&Stage) -> bool,
-) -> Option<String> {
-    stages
-        .iter()
-        .find(|(_, st)| shape(st))
-        .map(|(name, _)| name.clone())
 }
 
 /// NO UNGATED FAN-OUT TEMPLATE advisory (spec 103, criterion 2): names every fan-out

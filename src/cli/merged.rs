@@ -197,7 +197,7 @@ impl Landings {
                 continue;
             };
             let records = runscope::live::records_of(&events, &run);
-            if !landing::is_done(&records) {
+            if !runscope::live::is_done(&records) {
                 continue;
             }
             if let Shown::There(commit) = self.shown(&repo, &records, |_| None) {
