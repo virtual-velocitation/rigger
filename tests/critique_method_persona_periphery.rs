@@ -49,10 +49,10 @@ use common::cli::{
 };
 use common::fixtures::{
     already_asked, answering, asking_about, broken_answer, critique_reject,
-    dag_critique_prompt_stating, markdown_section, not_knowing, payloads_of_type, persona,
-    physical, plan_protocol_text, question_ask_about, read_text, scaffolded_operator_layer,
-    served_task, shown_as_asked, stand_in_launches, AS_SPACES, BREAKS_AND_CONTROLS,
-    DAG_DISJOINT_OVERLAP, DAG_PRIOR_REJECT_HEADER, NO_CHOICE_STATED, RECORD_EACH_LAUNCH,
+    dag_critique_prompt_stating, dag_unknown_overlap, markdown_section, not_knowing,
+    payloads_of_type, persona, physical, plan_protocol_text, question_ask_about, read_text,
+    scaffolded_operator_layer, served_task, shown_as_asked, stand_in_launches, AS_SPACES,
+    BREAKS_AND_CONTROLS, DAG_PRIOR_REJECT_HEADER, NO_CHOICE_STATED, RECORD_EACH_LAUNCH,
     REPLAN_CHOICE_RULES, WHEN_YOU_CRITIQUE_HEADING, WIDGET_CRITERION, WIDGET_UNIT,
 };
 use common::repo::repo_text;
@@ -240,7 +240,7 @@ fn critique_prompt_stating(root: &Path, choices: &str) -> String {
                 choices,
             ],
         ],
-        DAG_DISJOINT_OVERLAP,
+        &dag_unknown_overlap(&format!("`checkin`, `{WIDGET_UNIT}`")),
     )
 }
 

@@ -2,7 +2,7 @@
 //! with, what it states of the models the session host offers and the line that opens it, what a
 //! re-plan's directive says of a unit's choices, what an adjudicator is told of the choices a reject
 //! states and the words of it a prompt is searched for, the whole DAG
-//! critique prompt, the disjoint overlap text, the line a re-plan
+//! critique prompt, the disjoint and unknown overlap texts, the line a re-plan
 //! round opens with, what a unit with no choice states and the verdict paragraph it is spelled
 //! from, the adjudicator's reject line and the records a spec-defect stop appends (spec 112,
 //! criterion 5).
@@ -146,7 +146,15 @@ pub fn dag_critique_verdict_paragraph() -> String {
         .to_string()
 }
 
-/// The overlap text of a DAG whose units share no file.
+/// The overlap text naming `units`, those with no file grounded, as the line lists them.
+pub fn dag_unknown_overlap(units: &str) -> String {
+    format!(
+        "\nBlast-radius overlap (informational): no file is grounded for unit(s) {units}, so \
+         nothing is known of what they share.\n"
+    )
+}
+
+/// The overlap text of a DAG whose every unit has a file and no two share one.
 pub const DAG_DISJOINT_OVERLAP: &str = "\nBlast-radius overlap (informational): every proposed \
     unit has a DISJOINT blast radius.\n";
 

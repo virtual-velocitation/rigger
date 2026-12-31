@@ -53,12 +53,12 @@ use crate::test_support::{
 };
 use crate::test_support::{
     critique_reject, dag_critique_prompt, dag_critique_prompt_stating,
-    dag_critique_verdict_paragraph, host_models_lead, keyed_index, keyed_payload,
-    next_attempt_text, payloads_of_type, plan_protocol_text, run_log, spec_defect_halt_text,
-    stop_records, the_stop_records, wave_lessons, DAG_DISJOINT_OVERLAP, DAG_PRIOR_REJECT_HEADER,
-    HOST_MODELS_STATED, HOST_MODELS_UNREAD, NEXT_ATTEMPT_CHOICE, NO_CHOICE_STATED,
-    REPLAN_CHOICE_RULES, STOP_ESCALATED_KEY, STOP_LESSON_KEY, STOP_SPEC_DEFECT_KEY,
-    THIS_ATTEMPT_CHOICE, WIDGET_CRITERION,
+    dag_critique_verdict_paragraph, dag_unknown_overlap, host_models_lead, keyed_index,
+    keyed_payload, next_attempt_text, payloads_of_type, plan_protocol_text, run_log,
+    spec_defect_halt_text, stop_records, the_stop_records, wave_lessons, DAG_DISJOINT_OVERLAP,
+    DAG_PRIOR_REJECT_HEADER, HOST_MODELS_STATED, HOST_MODELS_UNREAD, NEXT_ATTEMPT_CHOICE,
+    NO_CHOICE_STATED, REPLAN_CHOICE_RULES, STOP_ESCALATED_KEY, STOP_LESSON_KEY,
+    STOP_SPEC_DEFECT_KEY, THIS_ATTEMPT_CHOICE, WIDGET_CRITERION,
 };
 use crate::test_support::{
     critique_stage, fan_out_stage, plan_stage, review_stage_cfg, workflow_cfg,
@@ -53942,7 +53942,7 @@ fn the_dag_critique_prompt_states_each_units_choices_or_that_it_has_none() {
                     ["u-a", "A", "u-b", "1 file(s): a.rs", stated],
                     ["u-b", "B", "none", "(none grounded)", NO_CHOICE_STATED],
                 ],
-                DAG_DISJOINT_OVERLAP
+                &dag_unknown_overlap("`u-b`")
             ),
             "{stated}"
         );
@@ -54044,7 +54044,8 @@ fn a_proposal_and_a_reject_state_a_choice_in_one_shape_and_by_one_rule() {
 /// row and out of the pair rows. Each pair row counts its shared files and names at most
 /// three, those the fewest units hold first. The block stays under its byte budget by
 /// eliding the pairs that share the fewest files, counted in one row. The flag says whether
-/// any file or pair was left out.
+/// any file or pair was left out. Units with no file grounded are named after what is known,
+/// within the same budget, and the block then never says the radii are disjoint.
 #[test]
 fn the_overlap_block_lists_each_side_by_side_pair_once_within_its_bounds() {
     const SIDE_BY_SIDE: &str = "\nBlast-radius overlap (informational - `partition: \
@@ -54058,7 +54059,8 @@ fn the_overlap_block_lists_each_side_by_side_pair_once_within_its_bounds() {
     const ELIDED: &str = "- (+1 more side-by-side pair(s), sharing the fewest files, \
          elided to keep this prompt under budget)\n";
     let wide = usize::MAX;
-    let table: [(&str, &[Proposed], usize, String, bool); 7] = [
+    let unknown_e = dag_unknown_overlap("`u-e`");
+    let table: [(&str, &[Proposed], usize, String, bool); 11] = [
         (
             "no two units share a file",
             &[("u-a", "", &[], &["a.rs"]), ("u-b", "", &[], &["b.rs"])],
@@ -54143,6 +54145,54 @@ fn the_overlap_block_lists_each_side_by_side_pair_once_within_its_bounds() {
             ],
             SIDE_BY_SIDE.len() + AB_ROW.len() + ELIDED.len(),
             format!("{SIDE_BY_SIDE}{AB_ROW}{ELIDED}"),
+            true,
+        ),
+        (
+            "units with no file are named, and nothing is said to be disjoint",
+            &[
+                ("u-a", "", &[], &["a.rs"]),
+                ("u-b", "", &[], &[]),
+                ("u-c", "", &["u-a"], &[]),
+            ],
+            wide,
+            dag_unknown_overlap("`u-b`, `u-c`"),
+            false,
+        ),
+        (
+            "sharing pairs are listed beside the units with no file",
+            &[
+                ("u-a", "", &[], &["a.rs"]),
+                ("u-b", "", &[], &["a.rs"]),
+                ("u-e", "", &[], &[]),
+            ],
+            wide,
+            format!(
+                "{SIDE_BY_SIDE}- units `u-a` and `u-b` both touch 1 file(s): a.rs\n{unknown_e}"
+            ),
+            false,
+        ),
+        (
+            "ordered sharing pairs are said beside the units with no file",
+            &[
+                ("u-a", "", &[], &["a.rs"]),
+                ("u-b", "", &["u-a"], &["a.rs"]),
+                ("u-e", "", &[], &[]),
+            ],
+            wide,
+            format!("{ORDERED}{unknown_e}"),
+            false,
+        ),
+        (
+            "the units with no file count against the budget",
+            &[
+                ("u-c", "", &[], &["c.rs"]),
+                ("u-d", "", &[], &["c.rs"]),
+                ("u-a", "", &[], &["a.rs", "b.rs"]),
+                ("u-b", "", &[], &["a.rs", "b.rs"]),
+                ("u-e", "", &[], &[]),
+            ],
+            SIDE_BY_SIDE.len() + AB_ROW.len() + ELIDED.len() + unknown_e.len(),
+            format!("{SIDE_BY_SIDE}{AB_ROW}{ELIDED}{unknown_e}"),
             true,
         ),
     ];
@@ -58050,6 +58100,7 @@ fn the_plan_critique_and_re_plan_prompts_are_their_groups_on_each_branch() {
         ("radius", dag(&["DAG_NO_RADIUS"])),
     ];
     let bare = bare.each_ref().map(|(slot, text)| (*slot, text.as_str()));
+    let unknown = fill(&dag(&["DAG_OVERLAP_UNKNOWN"]), &[("units", "`{name}`")]);
     let st = list("2", "{s}, {t}", None);
     let s = list("1", "{s}", None);
     let pair = |header: &str| {
@@ -58081,7 +58132,7 @@ fn the_plan_critique_and_re_plan_prompts_are_their_groups_on_each_branch() {
                 "{}{}{}{}",
                 dag(&["DAG_CRITIQUE_OPENER", "DAG_UNITS_HEADER"]),
                 unit_rows(&["{name}"], &bare),
-                dag(&["DAG_OVERLAP_DISJOINT"]),
+                &unknown,
                 contract()
             ),
         ),
@@ -58103,6 +58154,29 @@ fn the_plan_critique_and_re_plan_prompts_are_their_groups_on_each_branch() {
                     &["{name}"],
                     &[bare[0], bare[1], bare[2], ("choice", &dag(&["DAG_CHOICE"]))]
                 ),
+                &unknown,
+                contract()
+            ),
+        ),
+        (
+            "a first plan whose units share no file",
+            critique(
+                &[
+                    ("{a}", "{criterion}", &[], &["{s}"]),
+                    ("{other}", "{criterion}", &[], &["{t}"]),
+                ],
+                true,
+                "",
+                false,
+            ),
+            format!(
+                "{}{}{}{}{}",
+                dag(&["DAG_CRITIQUE_OPENER", "DAG_UNITS_HEADER"]),
+                unit_rows(&["{a}"], &[bare[1], ("radius", &s)]),
+                unit_rows(
+                    &["{other}"],
+                    &[bare[1], ("radius", &list("1", "{t}", None))]
+                ),
                 dag(&["DAG_OVERLAP_DISJOINT"]),
                 contract()
             ),
@@ -58122,7 +58196,7 @@ fn the_plan_critique_and_re_plan_prompts_are_their_groups_on_each_branch() {
                     &["{name}"],
                     &[("criterion", r#"keep \"a\\b\" whole"#), bare[1], bare[2]]
                 ),
-                dag(&["DAG_OVERLAP_DISJOINT"]),
+                &unknown,
                 contract()
             ),
         ),
@@ -58270,7 +58344,7 @@ fn the_plan_critique_and_re_plan_prompts_are_their_groups_on_each_branch() {
                     "DAG_UNITS_HEADER"
                 ]),
                 unit_rows(&["{name}"], &bare),
-                dag(&["DAG_OVERLAP_DISJOINT"]),
+                &unknown,
                 contract()
             ),
         ),
