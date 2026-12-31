@@ -144,6 +144,33 @@ fn a_record_on_a_server_that_answers_is_healthy() {
     });
 }
 
+/// GIVEN a record on a server that is down, whose connection string holds a credential, WHEN the dash's
+/// liveness is asked, THEN it says which server could not be reached and why, inside its wait, and
+/// tells no one the credential.
+#[test]
+fn a_record_on_a_server_that_is_down_is_told_without_its_credential() {
+    let project = temp_rigger_project();
+    let root = project.path();
+    let port = TcpListener::bind("127.0.0.1:0")
+        .and_then(|l| l.local_addr())
+        .unwrap()
+        .port();
+    let conn = format!("kurrentdb://admin:hunter2@127.0.0.1:{port}/?tls=false");
+    write_store_conn(root, &conn);
+    let state = tempfile::tempdir().unwrap();
+    let (_dash, served) = dash_over(root, state.path());
+    let answer = answer_in_time(&served, "/liveness");
+    let (status, words) = said(&answer);
+    // What follows is the server's client's own words for a connection refused.
+    let why = format!(
+        "the record cannot be read: event store: kurrentdb: connect to \
+         kurrentdb://<redacted>@127.0.0.1:{port}/?tls=false&discoveryInterval=0: event store: \
+         kurrentdb: log head: gRPC connection error: "
+    );
+    assert_eq!((status, words.get(..why.len())), (WRONG, Some(&why[..])));
+    assert!(!answer.contains("hunter2"), "{answer}");
+}
+
 /// Every connection made to `silent` so far, which does not wait for one.
 fn connections_to(silent: &TcpListener) -> Vec<TcpStream> {
     std::iter::from_fn(|| match silent.accept() {
