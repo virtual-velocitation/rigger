@@ -49523,7 +49523,7 @@ fn a_failing_deferred_gate_is_surfaced_and_the_run_is_not_done() {
         "a failing deferred gate must leave the run reported not done"
     );
     assert!(
-        rs.deferred_gate_failed,
+        rs.deferred_gate_failed(),
         "the run state must record the deferred-gate failure"
     );
 }
@@ -50633,135 +50633,150 @@ fn an_end_of_run_gate_does_not_run_at_a_start_that_leaves_a_piece_parked_or_paus
     }
 }
 
+/// A DRIVER THAT DIED BETWEEN AN END-OF-RUN GATE'S FAILED VERDICT AND ITS FAILURE'S RECORD LEAVES THE
+/// RUN NOT DONE (spec 312): two separate appends, of which the log holds the first alone. The next
+/// start runs the gate again, records both, and the start after that, on a pass, ends the run.
 #[test]
-fn a_recorded_failing_deferred_verdict_re_surfaces_its_failure_on_replay() {
-    // BLOCKER-adjacent (finding adv-deferred-failed-lost-on-crash / F50): the
-    // GateVerdict and the DeferredGateFailed are two SEPARATE appends. Simulate a
-    // crash between them - a recorded FAILING deferred verdict with NO
-    // DeferredGateFailed yet - and assert the next step replays the verdict AND
-    // re-surfaces the failure (keyed, so exactly once), so a red deferred gate can
-    // never be reported as a finished run.
-    use crate::driver::replay::ReplayDriver;
-
-    let mut cfg = Config::default();
-    cfg.agents.insert("worker".into(), agent("worker"));
-    cfg.workflow.gates.insert("inline".into(), gate_def("true"));
-    cfg.workflow.gates.insert(
-        "deferred".into(),
-        config::Gate {
-            run: "false".into(),
-            kind: "deferred".into(),
-            inputs: Vec::new(),
-            requires: Vec::new(),
-            post_merge: true,
-        },
-    );
-    cfg.workflow.stages.insert(
-        "u".into(),
-        Stage {
-            name: "u".into(),
-            agent: "worker".into(),
-            gates: vec!["inline".into(), "deferred".into()],
-            on_pass: "none".into(),
-            ..Default::default()
-        },
-    );
-
-    let st = Store::open(":memory:").unwrap();
-    // Run scoping (spec 06, unit 1): begin the run first so the recorded result and
-    // deferred verdict below fall INSIDE the current run and are replayed on resume.
-    crate::run_store::ensure_started(&st, &[]).unwrap();
-    // The implementer result is recorded (the unit reaches `verified` and the run
-    // converges), and a FAILING deferred verdict is already recorded under its replay
-    // key - but the DeferredGateFailed is MISSING, exactly as a crash between the two
-    // appends would leave it.
-    crate::spawn_store::record_result(
-        &st,
-        &crate::spawn::SpawnResult::ok(spawn_id("u", ROLE_IMPLEMENTER, 0), "done"),
-    )
-    .unwrap();
-    let verdict_key = deferred_gate_verdict_key("deferred");
-    st.append(
-        STREAM,
-        ExpectedRevision::Any,
-        &[Event::new(
-            contextgraph::TYPE_GATE_VERDICT,
-            serde_json::to_vec(&json!({"gate": "deferred", "pass": false, "evidence": "boom"}))
-                .unwrap(),
-        )
-        .with_meta(META_REPLAY_KEY, &verdict_key)],
-    )
-    .unwrap();
-
-    // The gate runner would record any command it runs; the recorded verdict must be
-    // replayed, its (whole-tree) command never re-run.
-    let runner = RecordingRunner::new(&["deferred"]);
-    let rs = {
-        let driver = ReplayDriver::new(&st);
+fn a_crash_between_a_failed_verdict_and_its_failure_record_leaves_the_run_not_done() {
+    let cfg = deferring_cfg();
+    let driver = approving_stub();
+    let start = |store: &Store, reds: &[&str]| {
+        let runner = RecordingRunner::new(reds);
         let deps = Deps {
-            store: &st,
-            driver: &driver,
             gates: &runner,
-            run_branch: None,
-            repo: String::new(),
-            grounder: None,
-            graph: None,
-            criteria: Vec::new(),
-            log: &|_| {},
-            check_emit: &crate::contextgraph::check_emit,
-            spawn_host: test_spawn_host(),
-            code_store: None,
-            context: None,
+            ..stub_deps(store, &driver, Vec::new())
         };
-        run_isolated(&cfg, &deps).unwrap()
+        let done = run_isolated(&cfg, &deps).unwrap().done();
+        (runs_of(&runner, "deferred"), done)
     };
+    let whole = Store::open(":memory:").unwrap();
+    assert_eq!(start(&whole, &["deferred"]), (1, false));
+    let mut events = run_log(&whole);
+    let failed = |e: &Event| e.type_ == TYPE_DEFERRED_GATE_FAILED;
+    let cut = events.iter().position(failed).unwrap();
+    events.truncate(cut);
+    assert_eq!(at_the_runs_end(&events), ["landed", "red"]);
+    assert!(!ledger::project(&events).unwrap().done(), "as the log lies");
 
-    assert!(
-        !runner.calls().iter().any(|c| c.as_str() == "deferred"),
-        "the recorded failing deferred verdict is replayed, its command never re-run"
-    );
-    let count_failed = || {
-        st.read_stream(STREAM, 0, Direction::Forward)
-            .unwrap()
-            .iter()
-            .filter(|e| e.type_ == TYPE_DEFERRED_GATE_FAILED)
-            .count()
-    };
+    let cut_short = Store::open(":memory:").unwrap();
+    (cut_short.append(STREAM, ExpectedRevision::Any, &events)).unwrap();
+    assert_eq!(start(&cut_short, &["deferred"]), (1, false));
+    assert_eq!(start(&cut_short, &[]), (1, true));
     assert_eq!(
-        count_failed(),
-        1,
-        "the lost DeferredGateFailed is re-surfaced from the replayed verdict, exactly once"
+        at_the_runs_end(&run_log(&cut_short)),
+        ["landed", "red", "red", "failed", "green"]
     );
-    assert!(
-        rs.deferred_gate_failed && !rs.done(),
-        "a red deferred gate is never reported as a finished run, even after the crash"
-    );
+}
 
-    // Re-stepping does not append a second DeferredGateFailed (it is keyed).
-    {
-        let driver = ReplayDriver::new(&st);
-        let deps = Deps {
-            store: &st,
-            driver: &driver,
-            gates: &runner,
-            run_branch: None,
-            repo: String::new(),
-            grounder: None,
-            graph: None,
-            criteria: Vec::new(),
-            log: &|_| {},
-            check_emit: &crate::contextgraph::check_emit,
-            spawn_host: test_spawn_host(),
-            code_store: None,
-            context: None,
-        };
-        run_isolated(&cfg, &deps).unwrap();
+/// The stub whose every review approves.
+fn approving_stub() -> Stub {
+    Stub {
+        output: "reviewed the diff".into(),
+        output_by_agent: HashMap::from([("adj".into(), r#"{"verdict":"approve"}"#.into())]),
+        ..Stub::new()
     }
-    assert_eq!(
-        count_failed(),
-        1,
-        "the re-surfaced DeferredGateFailed is idempotent across further replays"
+}
+
+/// What `events` hold of the run's end, in log order: each piece `landed`, each verdict of the
+/// end-of-run gate `deferred`, `green` or `red`, and each record that it `failed`.
+fn at_the_runs_end(events: &[Event]) -> Vec<&'static str> {
+    let of_the_gate = |e: &Event| {
+        let body: Value = serde_json::from_slice(&e.data).unwrap();
+        (body["gate"] == "deferred").then(|| body["pass"] == true)
+    };
+    let told = |e: &Event| match e.type_.as_str() {
+        ledger::TYPE_UNIT_INTEGRATED => Some("landed"),
+        contextgraph::TYPE_GATE_VERDICT => {
+            of_the_gate(e).map(|pass| if pass { "green" } else { "red" })
+        }
+        TYPE_DEFERRED_GATE_FAILED => of_the_gate(e).map(|_| "failed"),
+        _ => None,
+    };
+    events.iter().filter_map(told).collect()
+}
+
+/// A RUN IS DONE ONLY WITH A PASS OF ITS END-OF-RUN GATE SINCE ITS LAST LANDING (spec 312): its verdict
+/// from before the last piece landed, recorded and settled while that piece was handed back, answers
+/// for nothing. The gate runs again at each later start until it passes, once a start, each failure on
+/// the whole tree is recorded beside the earlier ones, and once it passed it runs no more.
+#[test]
+fn a_run_is_done_only_with_a_pass_of_its_end_of_run_gate_since_its_last_landing() {
+    use crate::test_support::{answering, append_decisions, QUESTION_ID};
+    // (whether the gate passed before the last landing, whether it passes at each start from the one
+    // that lands the piece on, how often it ran and whether the run is done after each, what the log
+    // then holds of the run's end)
+    type Row = (
+        bool,
+        &'static [bool],
+        &'static [(usize, bool)],
+        &'static [&'static str],
     );
+    let rows: [Row; 4] = [
+        (
+            true,
+            &[true, true],
+            &[(1, true), (0, true)],
+            &["green", "landed", "green"],
+        ),
+        (
+            false,
+            &[true, true],
+            &[(1, true), (0, true)],
+            &["red", "failed", "landed", "green"],
+        ),
+        (
+            true,
+            &[false, true],
+            &[(1, false), (1, true)],
+            &["green", "landed", "red", "failed", "green"],
+        ),
+        (
+            false,
+            &[false, false, true, true],
+            &[(1, false), (1, false), (1, true), (0, true)],
+            &[
+                "red", "failed", "landed", "red", "failed", "red", "failed", "green",
+            ],
+        ),
+    ];
+    let cfg = deferring_cfg();
+    for (early, starts, expected, end) in rows {
+        let case = format!("passed early: {early}, then {starts:?}");
+        let builder = spawn_id("implement", ROLE_IMPLEMENTER, 0);
+        let driver = Stub {
+            emits_by_spawn_id: HashMap::from([claims_its_piece(&builder, false)]),
+            ..approving_stub()
+        };
+        let store = Store::open(":memory:").unwrap();
+        let start = |passes: bool| {
+            let reds: &[&str] = if passes { &[] } else { &["deferred"] };
+            let runner = RecordingRunner::new(reds);
+            let deps = Deps {
+                gates: &runner,
+                ..stub_deps(&store, &driver, Vec::new())
+            };
+            let done = run_isolated(&cfg, &deps).unwrap().done();
+            (runs_of(&runner, "deferred"), done)
+        };
+        assert_eq!(start(true), (0, false), "{case}: handed back");
+        let key = deferred_gate_verdict_key("deferred");
+        let body = json!({"gate": "deferred", "pass": early, "evidence": "as it was then"});
+        let verdict = Event::new(contextgraph::TYPE_GATE_VERDICT, body.to_string().into())
+            .with_meta(META_REPLAY_KEY, key);
+        let of_it = if early {
+            settle_record("deferred", std::slice::from_ref(&verdict.id))
+        } else {
+            let body = json!({"gate": "deferred", "evidence": "as it was then"});
+            Event::new(TYPE_DEFERRED_GATE_FAILED, body.to_string().into())
+                .with_meta(META_REPLAY_KEY, "deferred/failed:deferred")
+        };
+        (store.append(STREAM, ExpectedRevision::Any, &[verdict, of_it])).unwrap();
+        append_decisions(&store, STREAM, [answering("a-1", QUESTION_ID, "wait")]);
+
+        let after: Vec<_> = starts.iter().map(|passes| start(*passes)).collect();
+        assert_eq!(after, expected, "{case}");
+        assert_eq!(at_the_runs_end(&run_log(&store)), end, "{case}");
+    }
 }
 
 #[test]

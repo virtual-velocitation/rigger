@@ -31,7 +31,7 @@ pub(super) fn is_of_a_first_gate(event: &Event) -> bool {
     (event.meta.get(META_REPLAY_KEY)).is_some_and(|key| unit_of_first_gate_key(key).is_some())
 }
 
-/// The re-verify key of the `n`th fresh run of the gate recorded under `key` (signed verdicts):
+/// The re-verify key of the `n`th fresh run, after its first, of the gate recorded under `key`:
 /// `~reverify{n}` before the attempt tail (`u/gate:g~reverify1#0`), or appended to a key with none
 /// (`deferred/gate:g~reverify1`). It keeps the gate key's grammar, so [`unit_of_gate_key`] and the
 /// attempt read see the same unit and attempt, while the replay-key guard sees a new key.
@@ -40,17 +40,6 @@ pub(super) fn reverify_key(key: &str, n: u32) -> String {
         Some(at) => format!("{}{REVERIFY_INFIX}{n}{}", &key[..at], &key[at..]),
         None => format!("{key}{REVERIFY_INFIX}{n}"),
     }
-}
-
-/// The replay key for a deferred gate's DeferredGateFailed event. The failure is a
-/// SEPARATE append from the GateVerdict, and the deferred replay guard keys off the
-/// verdict while [`ledger::RunState::done`] folds the FAILURE - so a crash
-/// between the two appends would leave the recorded verdict replayed but the failure
-/// lost, reporting a finished run with a red deferred gate (finding
-/// adv-deferred-failed-lost-on-crash). Keying the failure lets the step after the crash
-/// re-surface it from the replayed verdict exactly once, healing the gap idempotently.
-pub(super) fn deferred_gate_failed_key(gate: &str) -> String {
-    format!("deferred/failed:{gate}")
 }
 
 /// `dir` resolved through its symlinks, so a request names a worktree the way the driver does; a
@@ -302,25 +291,28 @@ impl RunCtx<'_> {
         Ok((id, pos))
     }
 
+    /// The latest row of `key`'s re-verify chain ([`reverify_key`]) and its number, 0 for the row
+    /// under `key` itself; `None` when no verdict is recorded under it.
+    fn latest_verdict(&self, key: &str) -> Option<(RecordedVerdict, u32)> {
+        let verdicts = self.gate_verdicts.lock().unwrap();
+        let mut latest = verdicts.get(key)?;
+        let mut n = 0;
+        while let Some(v) = verdicts.get(&reverify_key(key, n + 1)) {
+            latest = v;
+            n += 1;
+        }
+        Some((latest.clone(), n))
+    }
+
     /// How the exact-key replay answers the gate recorded under `key` (signed verdicts), or `None`
     /// when no verdict is recorded under it. The latest row of `key`'s re-verify chain
-    /// ([`reverify_key`]) answers: a red is acted on as recorded, and so is a pass a settle record
-    /// cites, which is history. Any other pass is the frontier and is acted on only when its MAC
-    /// verifies under the live key and it gated `commit`, the commit the gate would run on now
-    /// (empty when it runs on no tree); otherwise the gate runs again under the next re-verify
-    /// key, so a verdict this driver cannot vouch for never decides a unit.
+    /// ([`latest_verdict`](RunCtx::latest_verdict)) answers: a red is acted on as recorded, and so
+    /// is a pass a settle record cites, which is history. Any other pass is the frontier and is acted
+    /// on only when its MAC verifies under the live key and it gated `commit`, the commit the gate
+    /// would run on now (empty when it runs on no tree); otherwise the gate runs again under the next
+    /// re-verify key, so a verdict this driver cannot vouch for never decides a unit.
     pub(super) fn recorded_verdict(&self, key: &str, commit: &str) -> Option<Recorded> {
-        let latest = {
-            let verdicts = self.gate_verdicts.lock().unwrap();
-            let mut latest = verdicts.get(key)?;
-            let mut n = 0;
-            while let Some(v) = verdicts.get(&reverify_key(key, n + 1)) {
-                latest = v;
-                n += 1;
-            }
-            (latest.clone(), n)
-        };
-        let (latest, n) = latest;
+        let (latest, n) = self.latest_verdict(key)?;
         let settled = self.settled.lock().unwrap().contains(&latest.position);
         let same_tree = latest.commit.is_empty() || commit.is_empty() || latest.commit == commit;
         if !latest.pass || settled || (latest.verified && same_tree) {
@@ -756,31 +748,34 @@ impl RunCtx<'_> {
         deferred
     }
 
-    /// Run the workflow's DEFERRED gates ONCE at the run's phase boundary (§4.3).
+    /// Run the workflow's DEFERRED gates at the run's phase boundary (§4.3).
     ///
     /// Phase-boundary semantics: a deferred gate is held out of every unit's inline
-    /// lifecycle (`run_gates` skips it via `Kind::runs_inline`) and run exactly once
+    /// lifecycle (`run_gates` skips it via `Kind::runs_inline`) and run
     /// here, once every piece of the run is settled (`settled`). This trades per-unit cost for
-    /// a single end-of-run check: an expensive, whole-run gate (a full integration test, a
-    /// cross-cutting lint) pays once, not once per unit, and it sees the tree every piece
+    /// an end-of-run check: an expensive, whole-run gate (a full integration test, a
+    /// cross-cutting lint) is not paid for each unit, and it sees the tree every piece
     /// has settled on rather than one unit's partial state.
     ///
     /// We run each deferred gate of the (possibly planner-extended) workflow
-    /// ([`deferred_gates`](Self::deferred_gates)) once via the gate runner in the run's checkout (`deps.repo`). Each run emits a
+    /// ([`deferred_gates`](Self::deferred_gates)) via the gate runner in the run's checkout (`deps.repo`),
+    /// where the fold of the run's record says the run still needs a pass of it
+    /// ([`ledger::RunState::gates_to_pass`]): none is recorded since its last landing (spec 312).
+    /// So a verdict from before that landing answers for nothing, and a gate that failed runs again at
+    /// each later start, on a tree or under a command someone may have mended since. Each run emits a
     /// GateVerdict carrying its compact evidence (the same record an inline gate
     /// produces, so the ledger and graph see deferred verdicts too). A FAILING
-    /// deferred gate is surfaced TRUTHFULLY: it emits a DeferredGateFailed event
-    /// naming the gate and its evidence, which the ledger folds so the run is reported
-    /// not-fully-done - a deferred failure never silently passes as success.
+    /// deferred gate is surfaced TRUTHFULLY: each failure emits a DeferredGateFailed event
+    /// naming the gate and its evidence. The verdict alone keeps the run from done, so a driver that
+    /// died between the two appends leaves no failure reported as a finished run.
     ///
     /// `settled` says whether every piece is settled
     /// ([`is_settled`](crate::run::accounts::is_settled)) and none parked or paused in this
     /// drive (spec 312). While one is not - escalated, handed back for a question, parked, paused
-    /// or still to go on - no deferred gate runs and no verdict of one is recorded: one recorded
-    /// over that partial tree is a result every later step replays (finding
-    /// adv-deferred-replay-locks-partial-tree). The step that settles the last piece runs each
-    /// gate once. A verdict ALREADY recorded is replayed regardless of `settled`, so
-    /// re-stepping a completed run stays idempotent.
+    /// or still to go on - no deferred gate runs and no verdict of one is recorded, since it would be
+    /// of a partial tree (finding adv-deferred-replay-locks-partial-tree). The step that settles the
+    /// last piece runs each gate. A pass recorded since the last landing is replayed regardless of
+    /// `settled`, so re-stepping a completed run stays idempotent.
     ///
     /// A deferred gate whose guard probe fails returns the [`probe_fault_halt`] `Err` with
     /// its marker stripped (spec 121 criterion 19), recording no verdict for that gate and
@@ -790,32 +785,42 @@ impl RunCtx<'_> {
         stages: &BTreeMap<String, Stage>,
         settled: bool,
     ) -> Result<(), Error> {
+        let deferred = self.deferred_gates(stages);
+        if deferred.is_empty() {
+            return Ok(());
+        }
+        let run = ledger::project(&self.read_current_run()?).map_err(|e| Error(e.to_string()))?;
+        let to_pass = run.gates_to_pass();
         // The passes this battery acts on or records, made history once it completes on the tree
         // every piece settled on (signed verdicts).
         let mut acted: Vec<(String, u64)> = Vec::new();
-        for gid in &self.deferred_gates(stages) {
-            // The gate's verdict: REPLAYED from the log when already recorded (spec 04,
-            // criterion 4 - a deferred gate runs once per run, then every later re-step
-            // replays its outcome with no re-run of the typically expensive whole-tree
-            // command and no duplicate GateVerdict), otherwise run fresh - but ONLY once
+        for gid in &deferred {
+            // The gate's pass since the last landing is REPLAYED from the log (spec 04,
+            // criterion 4 - every later re-step replays it with no re-run of the typically
+            // expensive whole-tree command and no duplicate GateVerdict). A gate with none runs
+            // fresh, under the key after its last verdict's - but ONLY once
             // every piece is settled, so the command measures the whole tree rather than one
             // a piece is still to change. A recorded
-            // pass this driver cannot vouch for (signed verdicts) runs again like an unrecorded
-            // gate, under the next re-verify key, its evidence saying why.
-            let (key, why_rerun) = match self.recorded_verdict(&deferred_gate_verdict_key(gid), "")
-            {
+            // pass this driver cannot vouch for (signed verdicts) runs again like a gate with
+            // none, its evidence saying why.
+            let first = deferred_gate_verdict_key(gid);
+            let recorded = match to_pass.contains(gid.as_str()) {
+                true => None,
+                false => self.recorded_verdict(&first, ""),
+            };
+            let (key, why_rerun) = match recorded {
                 Some(Recorded::Act(v)) => {
-                    if v.pass {
-                        acted.push((v.id, v.position));
-                    } else {
-                        self.surface_deferred_failure(gid, &v.evidence)?;
-                    }
+                    acted.push((v.id, v.position));
                     continue;
                 }
                 Some(Recorded::Rerun { key, why }) => (key, why),
-                None => (deferred_gate_verdict_key(gid), String::new()),
+                None => {
+                    let last = self.latest_verdict(&first);
+                    let key = last.map_or(first.clone(), |(_, n)| reverify_key(&first, n + 1));
+                    (key, String::new())
+                }
             };
-            // Not yet recorded, and a piece is not settled: record nothing and let the
+            // It is to run, and a piece is not settled: record nothing and let the
             // step that settles the last piece run it.
             if !settled {
                 continue;
@@ -874,7 +879,7 @@ impl RunCtx<'_> {
                 )
                 .map_err(|fault| without_halt_markers(probe_fault_halt(fault)))?;
             // The deferred phase-boundary gate keeps its single-run semantics (no
-            // taxonomy RERUN): it measures the ONE integrated tree once, so its
+            // taxonomy RERUN): it measures the ONE integrated tree once a start, so its
             // verdict carries no flaky annotation (a whole-tree deferred rerun is
             // out of this unit's scope). The DEMOTE-vs-HOLD decision, though, is
             // folded through the SAME single classification authority the inline
@@ -882,9 +887,8 @@ impl RunCtx<'_> {
             // regardless of gate SITE.
             // The runner's dir is the run's checkout, but the deferred gate runs for no
             // unit worktree, so the digest it hands `emit_gate_verdict` stays "" (no
-            // per-tree address to compute): it keeps its once-per-run replay semantics and
-            // is NOT content-addressed by unit 1 (the owning unit is empty and the cache is
-            // untouched at an empty digest). Its verdict still records normally, on no
+            // per-tree address to compute): it is NOT content-addressed by unit 1 (the owning
+            // unit is empty and the cache is untouched at an empty digest). Its verdict still records normally, on no
             // commit, the run's note beside its evidence.
             let recorded_evidence = format!("{why_rerun}{}{}", res.note, res.evidence);
             let row = VerdictRow {
@@ -943,8 +947,8 @@ impl RunCtx<'_> {
             }
             if !res.pass {
                 // A lesson records WHY for the next run's grounding. It is
-                // advisory (unlike the DeferredGateFailed below, which gates
-                // done), so it is emitted only on the fresh run.
+                // advisory (unlike the verdict above and the DeferredGateFailed below, which
+                // gate done).
                 let _ = self.emit_lesson(
                     None,
                     gid,
@@ -955,7 +959,10 @@ impl RunCtx<'_> {
                     None,
                     None,
                 );
-                self.surface_deferred_failure(gid, &res.evidence)?;
+                self.emit(
+                    TYPE_DEFERRED_GATE_FAILED,
+                    json!({"gate": gid, "evidence": res.evidence}),
+                )?;
             }
         }
         // A battery over the settled tree completed, so the run's end is next: its passes are
@@ -964,20 +971,6 @@ impl RunCtx<'_> {
             self.settle_battery("deferred", &acted)?;
         }
         Ok(())
-    }
-
-    /// Surface deferred gate `gid`'s failure truthfully AND idempotently, whether its verdict was
-    /// run fresh or replayed: a DeferredGateFailed naming the gate, folded by the ledger so the run
-    /// is reported not-fully-done. Keying it (a SEPARATE append from the GateVerdict) heals a
-    /// crash between the two appends - the step after the crash replays the recorded verdict and
-    /// re-emits the failure exactly once - so a red deferred gate can never be reported as a
-    /// finished run (finding adv-deferred-failed-lost-on-crash).
-    pub(super) fn surface_deferred_failure(&self, gid: &str, evidence: &str) -> Result<(), Error> {
-        self.emit_keyed(
-            &deferred_gate_failed_key(gid),
-            TYPE_DEFERRED_GATE_FAILED,
-            json!({"gate": gid, "evidence": evidence}),
-        )
     }
 
     /// Record a gate's run on the ratchet, a newly-tracked gate starting at the autonomy

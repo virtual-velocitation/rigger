@@ -41,8 +41,8 @@ use common::fixtures::{
     closed_unit_line, git_answer, git_ok, git_ok_long_ago, git_ok_with_identity, git_out,
     item_deleted_line, item_kept_line, item_run, landed_by_hand, linked_worktree, physical,
     registry_entries, review_tree_named, seed_registry, stamped, temp_git_project_with_commit,
-    unnamed_dir_kept_line, unnamed_dir_removed_line, waiting_shell, OwnedChild, GIT_LISTS_A_TREE,
-    HOLDS_LATER_COMMITS, STEP_LOCK_REASON,
+    unnamed_dir_kept_line, unnamed_dir_removed_line, unreadable_archive, waiting_shell, OwnedChild,
+    GIT_LISTS_A_TREE, HOLDS_LATER_COMMITS, NOT_A_DATABASE, NOT_A_DATABASE_BYTES, STEP_LOCK_REASON,
 };
 use rigger::eventstore::{Event, ExpectedRevision};
 use rigger::registry::{self, Writer};
@@ -1396,6 +1396,105 @@ fn reset_runs_deletes_the_item_of_a_run_its_own_close_just_finished_and_keeps_an
         ),
         "stdout:\n{out}"
     );
+}
+
+/// THE ITEM OF A RUN WHOSE END-OF-RUN GATE HAS NOT PASSED STAYS (spec 312): given the dead run of
+/// [`ITEM_SPEC`] whose gate passed before the operator landed its last unit by hand, when `rigger reset
+/// --runs` closes that unit, then the run's item, on its base, stays with its tree and the line names
+/// the gate. It stays so at every later reset, once another run ended it and its record of the gate
+/// moved to the archive too.
+#[test]
+fn reset_runs_keeps_the_item_of_a_run_whose_end_of_run_gate_has_not_passed_since_its_last_landing()
+{
+    let dir = project(true, true);
+    let root = dir.path();
+    git_ok(root, &["branch", "landed"]);
+    let scratch = tempfile::tempdir().unwrap();
+    let around = |item| Around {
+        scratch: Some(scratch.path()),
+        item,
+        ..QUIET
+    };
+    let item = ItemRun {
+        base: "landed",
+        done: true,
+    };
+    stand_up_item(root, scratch.path().to_str().unwrap(), item);
+    seed_run_events(
+        root,
+        &[(
+            "DagRecorded",
+            r#"{"units":["a","checkin","u1"],"deferred":["late"]}"#,
+        )],
+    );
+    let passed = Event::new("GateVerdict", br#"{"gate":"late","pass":true}"#.to_vec()).with_meta(
+        rigger::conductor::META_REPLAY_KEY,
+        rigger::ledger::deferred_gate_verdict_key("late"),
+    );
+    seed_on_the_run(root, passed);
+
+    let (before, after, out) = reset_runs_over(root, &DEAD_RUN[1..], around(None));
+    assert_checkin_closed(root, &before, &after, &out, ITEM);
+    let resets = [
+        ("its last unit just closed", out),
+        (
+            "another run started",
+            reset_runs_over(root, LATER_RUN, around(None)).2,
+        ),
+        (
+            "its episodes moved",
+            reset_runs_over(root, &[], around(None)).2,
+        ),
+    ];
+    let defers = |e: &Event| e.type_ == "DagRecorded";
+    assert!(!read_run_events(root).iter().any(defers), "moved");
+    for (case, out) in resets {
+        assert_eq!(
+            reap_lines(&out),
+            [
+                item_kept_line(PROJECT_ITEM, "no run in the log names it"),
+                item_kept_line(
+                    ITEM,
+                    "run r1 is not done: no pass of its end-of-run gate(s) late is recorded since \
+                     its last landing"
+                ),
+            ],
+            "{case}; stdout:\n{out}"
+        );
+    }
+    assert_eq!(item_and_tree(root), (true, true));
+}
+
+/// AN ITEM IS JUDGED BY NO HALF OF A RUN'S RECORD (spec 312): given a landed item beside an episode
+/// archive that is no database, when `rigger reset --runs` runs, then it judges no item, says the
+/// archive is why, and the item stays with its tree.
+#[test]
+fn reset_runs_judges_no_item_beside_an_episode_archive_it_cannot_read() {
+    let dir = temp_git_project_with_commit();
+    let root = dir.path();
+    git_ok(root, &["checkout", "-q", "-b", "rigger-run"]);
+    init_event_log(root);
+    let scratch = tempfile::tempdir().unwrap();
+    let landed = ItemRun {
+        base: "rigger-run",
+        done: true,
+    };
+    stand_up_item(root, scratch.path().to_str().unwrap(), landed);
+    let archive = rigger_file(root, "episodes.db");
+    std::fs::write(&archive, NOT_A_DATABASE_BYTES).unwrap();
+
+    let around = Around {
+        scratch: Some(scratch.path()),
+        ..QUIET
+    };
+    let (_, _, out) = reset_runs_over(root, &[], around);
+    let why = unreadable_archive(archive.display(), NOT_A_DATABASE);
+    assert_eq!(
+        reap_lines(&out),
+        [format!("judged no item, since {why}")],
+        "stdout:\n{out}"
+    );
+    assert_eq!(item_and_tree(root), (true, true));
 }
 
 // ---------------------------------------------------------------------------------------
