@@ -394,9 +394,18 @@ its gates on the merged tree before any agent of it starts (`RunCtx::run_first_g
 status` shows it checking until they are over. An outage among them reruns them, charged to no attempt,
 up to the failure taxonomy's infra limit, where the step halts. One writer starts next, whatever
 `speculation_width` says, handed the name and the output of each gate that was red beside the run's
-notes and the ask for the closing account. From its hand-back on, the check-in goes as any piece does:
-its test author, its gates, its review, the landing. An attempt after a failed one starts with its
+notes and the ask for the closing account. An attempt after a failed one starts with its
 writer, and a driver started again runs the first gates again only while no writer was asked for.
+
+**What the check-in's gates proved stands while its tree does.** Where the writer hands back the tree
+the gates last judged, no test author starts, and a gate green on that commit under the same driver is
+not run again: its verdict stands for the review and the landing. A gate that was red there runs again,
+and while it is red the attempt fails before its review. Where the writer changed a file, the check-in
+goes on as any piece does: its test author, every gate, whatever files a gate names, its review, the
+landing. It ends on gates green on the run branch's tip: where it has nothing to land and that tip is no
+longer the commit its gates judged, they run on the tip as they do on a landed merge, in a tree of their
+own and without a gate that declares `post_merge: false` (`RunCtx::end_on_the_tip`), and a red there
+sends the check-in back to its writer, who works from that tip.
 
 **A run leaves a closing account, and the record says who checked it.** The check-in stage, whose
 prompt gives it what the run set out to do and every piece with its account, records it: a
