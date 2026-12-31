@@ -6807,21 +6807,8 @@ fn write_docs(root: &Path) -> Result<Vec<std::path::PathBuf>, Box<dyn std::error
     Ok(written)
 }
 
-/// The DISCOVERABILITY reminder (spec 66, criterion 5): the one line every pre-launch
-/// "next steps" surface prints when a spec path is in play, naming `rigger validate
-/// <spec>` - the mechanical pre-launch spec lint (spec 18/66) - as a next step. Single-
-/// sourced so every such surface says the exact same thing rather than each inventing its
-/// own wording.
-///
-/// Callers: `run_cli` (`rigger run <spec>`) is the surface that GENUINELY holds a spec path at
-/// the real pre-launch moment in production, so it is the one that makes this criterion's
-/// "reaches every consumer" promise true; it prints the reminder on stdout.
-/// `cmd_prime` also calls this when given an explicit spec arg, but its own sole AUTOMATIC
-/// caller - the installed agent-host SessionStart hook (`crates/rigger-driver/src/hooks.rs`) -
-/// always invokes it with zero args (the hook fires before any spec is ever chosen), so
-/// `cmd_prime`'s spec-arg branch is exercised only by a hand-typed `rigger prime <spec>`, never by
-/// that hook. It is kept (harmless, tested) for that manual use, not as this criterion's production
-/// path.
+/// The line `rigger prime <spec>` ends with, naming `rigger validate <spec>`, the spec lint, as a
+/// next step (spec 66, criterion 5). `rigger run <spec>` prints the lint's advisories itself.
 fn spec_lint_next_step(spec_path: &str) -> String {
     format!(
         "next: `rigger validate {spec_path}` checks the spec's shape (multi-behavior \
@@ -7282,10 +7269,8 @@ mod tests {
 
     // --- Spec 66, criterion 5: DISCOVERABILITY - `rigger prime` names the spec lint ---
 
-    /// [`spec_lint_next_step`] is the single-sourced text every pre-launch "next steps"
-    /// surface prints when a spec path is in play: it must name the exact command
-    /// (`rigger validate <spec>`) against the exact spec path handed in, so an operator or
-    /// agent can copy-paste it verbatim.
+    /// [`spec_lint_next_step`] must name the exact command (`rigger validate <spec>`) against the
+    /// exact spec path handed in, so an operator or agent can copy-paste it verbatim.
     #[test]
     fn spec_lint_next_step_names_rigger_validate_and_the_given_spec_path() {
         let line = spec_lint_next_step("specs/42-widgets.md");

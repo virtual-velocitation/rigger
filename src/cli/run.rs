@@ -1241,15 +1241,6 @@ fn run_cli(
     left: &std::cell::OnceCell<(StoreLocation, StoreSelection)>,
 ) -> Res {
     let command = "rigger run";
-    // DISCOVERABILITY (spec 66, criterion 5): `rigger run <spec>` is a REAL pre-launch
-    // surface that genuinely holds the spec path in production (unlike the SessionStart-only
-    // `rigger prime` hook, which the installed hook always invokes with zero args - see
-    // `spec_lint_next_step`'s doc comment). Printed FIRST, before any config load or base
-    // check, so the reminder survives every downstream refusal or failure path, not only a
-    // successful run.
-    if let Some(spec) = &parsed.spec {
-        println!("{}", spec_lint_next_step(spec));
-    }
     // THE RUN RESOLVES THE MAIN WORKTREE (spec 89, criterion 4): resolved and refused-or-not
     // FIRST, in a repository with a main checkout - see `resolve_run_checkout_or_refuse`'s doc
     // comment.

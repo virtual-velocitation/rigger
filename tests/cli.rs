@@ -38313,15 +38313,6 @@ fn prime_given_a_spec_path_names_the_spec_lint_after_real_decision_content() {
     );
 }
 
-// --- Spec 66, criterion 5 (round 2): DISCOVERABILITY reaches the REAL pre-launch entry ---
-//
-// `rigger prime` above is the SessionStart hook, but the hook is always invoked with no spec
-// (crates/rigger-driver/src/hooks.rs pins its one argument, `prime`) - so in production it NEVER
-// carries a spec path and the reminder wired there alone never reaches an operator. The
-// surface that DOES hold the parsed spec path at the real pre-launch moment is `run_cli`
-// (`rigger run <spec>`); these tests drive the compiled binary through it, proving the reminder
-// reaches an actual production invocation rather than only a hand-typed `rigger prime <spec>`.
-
 /// A `temp_project()` - a `git init` with NO commit: an unborn HEAD, nothing to branch from,
 /// so `--base origin/does-not-exist` deterministically refuses fast (spec 38, criterion 2)
 /// with no agent ever spawned - holding the two-stage workflow and `specs/{name}` with `body`.
@@ -38351,34 +38342,11 @@ fn refused_spec_launch(root: &Path, name: &str) -> (String, String) {
     (out, err)
 }
 
-/// A one-criterion spec (so `load_criteria` succeeds and the launch reaches its base check).
-const ONE_CRITERION_SPEC: &str =
-    "# 42 widgets\n\n## Done when\n\n- [ ] a test proves widgets work\n";
-
-/// The spec-lint reminder every pre-launch surface prints (one shared `spec_lint_next_step`).
-const SPEC_LINT_REMINDER: &str = "next: `rigger validate specs/42-widgets.md`";
-
-/// `rigger run <spec>` names the spec lint on stdout even when the run goes on to refuse for an
-/// unrelated reason (no reachable base) - the reminder is printed before any of that downstream
-/// machinery runs, so it survives every failure path, not only a successful run.
-#[test]
-fn run_given_a_spec_path_names_the_spec_lint_as_a_next_step() {
-    let dir = unborn_project_with_spec("42-widgets.md", ONE_CRITERION_SPEC);
-    let (out, err) = refused_spec_launch(dir.path(), "42-widgets.md");
-    assert!(
-        out.contains(SPEC_LINT_REMINDER),
-        "the launch must name `rigger validate <spec>` as a next step; \
-         stdout:\n{out}\nstderr:\n{err}"
-    );
-}
-
 /// `rigger run <spec>` over a multi-behavior spec surfaces - on stderr - the SAME
 /// `multi-behavior` advisory, with the SAME recommendation wording, that `rigger validate <spec>`
 /// emits pre-launch, proving the in-run call site shares `cmd_validate`'s implementation rather
-/// than a parallel parser (the recommendation wording is what only a FIRED advisory carries - the
-/// generic reminder names the lint categories but never it); and a clean, single-behavior spec
-/// yields no spec-lint advisory at all, though the launch still refuses for the unrelated
-/// no-reachable-base reason.
+/// than a parallel parser; and a clean, single-behavior spec yields no spec-lint advisory at all,
+/// though the launch still refuses for the unrelated no-reachable-base reason.
 #[test]
 fn run_surfaces_the_same_spec_lint_advisory_as_validate_the_in_run_call_site() {
     let dir = unborn_project_with_spec(
@@ -38409,22 +38377,6 @@ fn run_surfaces_the_same_spec_lint_advisory_as_validate_the_in_run_call_site() {
         !err.contains("warning: spec "),
         "a clean single-behavior spec must yield no spec-lint advisory on the in-run call \
          site either; stderr:\n{err}"
-    );
-}
-
-/// Bare `rigger run` (no spec positional) must never mention the spec lint - mirroring
-/// `rigger prime`'s no-arg behavior, so the reminder only ever appears when a spec is
-/// genuinely in play.
-#[test]
-fn run_with_no_spec_path_never_mentions_the_spec_lint() {
-    let dir = temp_project();
-    let root = dir.path();
-    write_workflow_fixture(root, &TWO_STAGE_WORKFLOW);
-
-    let (out, _err, _ok) = run_rigger(root, &["run", "--base", "origin/does-not-exist"]);
-    assert!(
-        !out.contains("rigger validate"),
-        "bare `rigger run` (no spec path given) must not mention the spec lint; got:\n{out}"
     );
 }
 
