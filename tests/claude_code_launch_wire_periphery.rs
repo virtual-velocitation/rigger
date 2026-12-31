@@ -312,31 +312,43 @@ fn launch_resolves_an_empty_rigger_bin_to_the_literal_rigger_on_path() {
     );
 }
 
-// ---- spec 313: the session is told its own scratch is a folder it may work in ----
+// ---- spec 313: the session is allowed to write in its own scratch and no other folder ----
 
 #[test]
-fn a_launch_names_the_spawns_own_scratch_and_no_other_folder_as_an_added_directory() {
-    let scratch = tempfile::tempdir().expect("a scratch root outside the project");
-    let root = scratch.path().to_str().expect("utf8 scratch path");
+#[cfg(unix)]
+fn a_launch_allows_writes_in_the_spawns_own_scratch_and_names_no_other_folder() {
+    let dir = tempfile::tempdir().expect("a folder outside the project");
+    let base = dir
+        .path()
+        .canonicalize()
+        .expect("the folder's resolved path");
+    std::fs::create_dir(base.join("real")).expect("a scratch root");
+    std::os::unix::fs::symlink(base.join("real"), base.join("link")).expect("a link to it");
+    let root = |name: &str| base.join(name).to_string_lossy().into_owned();
     let id = "u313/implementer#0";
-    let own = rigger::driver::replay::spawn_scratch_path(root, "r313", id)
-        .expect("a scratch root gives the spawn a container")
-        .to_string_lossy()
-        .into_owned();
-    // (scratch root, session resumed, the folders the launch adds)
+    let rule = |name: &str| {
+        format!(
+            "Edit(/{}/agent-scratch/r313/u313_2fimplementer_230/**)",
+            root(name)
+        )
+    };
+    // (scratch root, persona, session resumed, the path rules the launch allows)
     let rows = [
-        (root, "", vec![own.clone()]),
-        (root, "s-earlier", vec![own.clone()]),
-        ("", "", Vec::new()),
+        (root("real"), "persona", "", vec![rule("real")]),
+        (root("real"), "persona", "s-earlier", vec![rule("real")]),
+        (String::new(), "persona", "", Vec::new()),
+        // A rule covers a linked path only beside one for where the link leads, and with no
+        // persona file the container does not exist yet.
+        (root("link"), "", "", vec![rule("link"), rule("real")]),
     ];
-    for (scratch_root, resumed_from, added) in rows {
+    for (scratch_root, persona, resumed_from, allowed) in rows {
         let (progress_store, run_store) = no_stream_extras();
         let driver = Driver {
             host: fixture_bin().into(),
             rigger_bin: "rigger".to_string(),
             progress_store: &progress_store,
             run_store: &run_store,
-            scratch_root: scratch_root.to_string(),
+            scratch_root: scratch_root.clone(),
             stop_grace: std::time::Duration::from_secs(30),
             handed_env: Vec::new(),
             beat_source: None,
@@ -346,22 +358,21 @@ fn a_launch_names_the_spawns_own_scratch_and_no_other_folder_as_an_added_directo
         let store = Store::open(":memory:").expect("in-memory progress store");
         let mut o = opts(id);
         o.run_id = "r313".to_string();
+        o.system_prompt = persona.to_string();
         o.resumed_from = resumed_from.to_string();
         let mut launch = driver
             .launch(&AgentDef::default(), "task", &o, &store)
             .expect("the launch starts");
         reap(&mut launch.child);
 
-        let row = format!("scratch root {scratch_root:?}, resumed from {resumed_from:?}");
-        let mut named = Vec::new();
-        for (i, arg) in launch.args.iter().enumerate() {
-            if arg == "--add-dir" {
-                named.push(launch.args[i + 1].clone());
-                // The flag takes several values, so another flag has to end them.
-                assert!(launch.args[i + 2].starts_with("--"), "{row}: {:?}", launch.args);
-            }
-        }
-        assert_eq!(named, added, "{row}");
+        let row = format!(
+            "scratch root {scratch_root:?}, persona {persona:?}, resumed from {resumed_from:?}"
+        );
+        let flag = launch.args.iter().position(|x| x == "--allowed-tools");
+        let tools = &launch.args[flag.expect("--allowed-tools is always present") + 1];
+        let rules: Vec<&str> = tools.split(',').filter(|t| t.contains('(')).collect();
+        assert_eq!(rules, allowed, "{row}");
+        assert!(!launch.args.iter().any(|x| x == "--add-dir"), "{row}");
     }
 }
 
