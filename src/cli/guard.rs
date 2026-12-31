@@ -1,5 +1,6 @@
 use super::*;
 use rigger::conductor::TreeDuty;
+use rigger::gate::is_variable_name;
 use rigger::prompt_surface::{
     GREP_GUARD_CAT_WAITS, GUARD_WRITE_DENY, GUARD_WRITE_NO_ROOT, GUARD_WRITE_PAYLOAD_UNREADABLE,
     GUARD_WRITE_ROOT_EMPTY, GUARD_WRITE_ROOT_MISSING, GUARD_WRITE_ROOT_RELATIVE,
@@ -288,7 +289,7 @@ impl<'a> ShellWalk<'a> {
             && prev.is_some_and(|p| p.is_ascii_digit())
             && self.current.chars().all(|d| d.is_ascii_digit());
         let input = if descriptor {
-            self.current == "0"
+            self.current.chars().all(|d| d == '0')
         } else {
             c == '<'
         };
@@ -407,7 +408,8 @@ fn after_here_document<'a>(text: &'a str, delimiter: &str, tabs: bool) -> &'a st
 /// here-string included. Only what is sure to wait counts, so a `cat` passes where an operand is
 /// not shown as text, where a construct around it (a group, a subshell, a loop, a condition, a
 /// function) may feed it, where it runs in the background, and after what may give the line
-/// another input or another `cat`.
+/// another input or another `cat`. Each command is judged as if the line reaches it, a `cat` after
+/// an `exit` or a `||` included, and what a sourced file or an `eval` does to the input is not seen.
 #[derive(Default)]
 struct Commands {
     command: ShellCommand,
@@ -500,9 +502,9 @@ impl Commands {
                 return Reading::Name;
             }
             _ => {
-                let assigns = word.split_once('=').is_some_and(|(name, _)| {
-                    !name.is_empty() && name.chars().all(|c| c == '_' || c.is_ascii_alphanumeric())
-                });
+                let assigns = word
+                    .split_once('=')
+                    .is_some_and(|(name, _)| is_variable_name(name));
                 return if assigns {
                     Reading::Name
                 } else {
