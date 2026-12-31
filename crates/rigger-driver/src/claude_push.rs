@@ -30,7 +30,8 @@ impl HostPush for ClaudePush {
 
 /// The command that starts a session which takes what rigger's server pushes, given at each start. The flag is
 /// the one for a server the host does not list as an approved channel, and names it as `rigger setup`
-/// registers it.
+/// registers it. The seat's brief (`seat.md`) and the handbook's tools-and-context page are plain text and spell
+/// it by hand, so a change here is made there too.
 pub fn start_command() -> String {
     format!("claude --dangerously-load-development-channels server:{MCP_SERVER_NAME}")
 }
