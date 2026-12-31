@@ -171,11 +171,12 @@ pub(super) fn cgroup_is_gone(path: &str) -> bool {
 }
 
 /// Whether the group at `path` was looked for under `groups` and is not there. Where `own`, this
-/// process's group, is not there either, `groups` shows other paths than cgroup files name, as in a
-/// container, and says nothing of `path`.
+/// process's group, is not there either, `groups` shows other paths than cgroup files name and says
+/// nothing of `path`. Nor does it where `own` is the root group: that is how a container's own group
+/// reads to it, whatever groups it is shown.
 pub(super) fn gone_from(groups: &Path, own: &str, path: &str) -> bool {
     let stands = |path: &str| groups.join(path.trim_start_matches('/')).try_exists().ok();
-    stands(own) == Some(true) && stands(path) == Some(false)
+    own != "/" && stands(own) == Some(true) && stands(path) == Some(false)
 }
 
 /// The first letter of `/proc/<pid>/stat`'s state field: `R` running, `S` sleeping, `D`

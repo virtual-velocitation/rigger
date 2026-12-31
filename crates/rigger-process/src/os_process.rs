@@ -299,7 +299,8 @@ pub(crate) fn unified_path(cgroup: &str) -> Option<&str> {
 
 /// Whether the control group at `path`, as a cgroup file names it ([`unified_path`]), was looked for
 /// and does not exist. `false` where it exists and where this process cannot tell: the lookup
-/// fails, the groups this process is shown do not hold its own, or the OS has no control groups.
+/// fails, the groups this process is shown do not hold its own, its own is the root group, as in a
+/// container, or the OS has no control groups.
 pub fn cgroup_is_gone(path: &str) -> bool {
     native::cgroup_is_gone(path)
 }
