@@ -6658,6 +6658,7 @@ fn docs_context() -> rigger::docs::DocsContext {
         // command) denies with - never a hand-copy that could drift from what the hook
         // actually enforces.
         grep_guard_message: GREP_GUARD_MESSAGE.to_string(),
+        push_start_command: rigger::claude_push::start_command(),
         // Spec 121, criterion 13: no shared project constraints, so the committed
         // `planning-a-spec` names none; a project's own list arrives through its
         // [`DocsOverlay`] at install.
@@ -7828,6 +7829,7 @@ mod tests {
         // Spec 92, criterion 4: the discipline docs' lookup-hook message is read from the
         // SAME const `rigger grep-guard` decides against, not a hand copy.
         assert_eq!(ctx.grep_guard_message, GREP_GUARD_MESSAGE);
+        assert_eq!(ctx.push_start_command, rigger::claude_push::start_command());
         // The message names the graph call that answers the search before the guard's rule and
         // its escape hatch, word for word.
         assert_eq!(

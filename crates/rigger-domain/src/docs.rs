@@ -82,6 +82,9 @@ pub struct DocsContext {
     /// with, so the skill's lookup section can never describe a different rule than the
     /// installed hook actually enforces.
     pub grep_guard_message: String,
+    /// The command that starts a session which `rigger mcp` can wake with a push (spec 226), read
+    /// from the function `rigger setup` prints it with (`claude_push::start_command`).
+    pub push_start_command: String,
     /// This project's own Global constraints, one line each under step 6 of
     /// `planning-a-spec` (spec 121, criterion 13). A project-overlay override point; empty in
     /// the shared render, so the committed skill names no project's constraints.
@@ -2015,6 +2018,7 @@ mod tests {
             watch_poll_interval_secs: 424_242,
             reject_recurrence_diagnose_threshold: 909_090,
             grep_guard_message: "sentinel grep-guard message".to_string(),
+            push_start_command: "sentinel push-start command".to_string(),
             // Empty, as the shared render leaves it: `planning-a-spec` renders its step 6
             // alone here, and the overlay's list is pinned where it is applied, the binary's
             // skill install.
@@ -2031,6 +2035,7 @@ mod tests {
         ("sentinel-rule-a", "spec_shape_rule"),
         ("sentinelcmd-a", "subcommand"),
         ("sentinel grep-guard message", "grep_guard_message"),
+        ("sentinel push-start command", "push_start_command"),
     ];
 
     /// `render` over the sentinel context carries every shared sentinel fact plus `extra`.
