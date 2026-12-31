@@ -198,8 +198,8 @@ footer.scrub{display:grid;grid-template-columns:auto 1fr auto;gap:14px;align-ite
 // of the `run` it is of (spec 305), null in a copy of the project's understanding (spec 306), when it
 // was `saved` in seconds after the epoch, the console's `core` in base64, and what the dash answered,
 // in `answers`: of a run each under the path of its address, the feed whole and each line of it that is
-// cut with all its `words`; of the understanding each under the whole address, its escapes undone, the
-// lists of the memory whole.
+// cut with all its `words`; of the understanding each under the whole address, its escapes undone, but
+// for the memory, whose every record stands once, as understandingHeld below reads it.
 var COPY = __CONSOLE_COPY__;
 // A view's script is one call of this, with its `data-view` and what runs when the page
 // starts it, handed the `page` that `pageFor` makes: all a view may use of the frame.
@@ -444,6 +444,41 @@ __CONSOLE_VIEWS__    <aside class="dock" id="dock" aria-label="What needs you no
 
   // Which of them this page is a saved copy of, null in the page the dash serves.
   var COPY_OF = COPY && (COPY.run === null ? SAVES.understanding : SAVES.run);
+
+  // The records of one id are asked for by it, after `?id=`. A copy of the understanding holds every record
+  // of the memory under the route alone.
+  var RECORD_ROUTE = "/api/console/memory/record";
+  var RECORD_ASKED = RECORD_ROUTE + "?id=";
+
+  // What a copy of the project's understanding answers, by the address asked, its escapes undone; null in
+  // any other page.
+  var UNDERSTANDING = COPY_OF === SAVES.understanding ? understandingHeld() : null;
+
+  // Each answer the copy holds, and those about the memory made of its records, which it holds once, the
+  // newest first, each its `row` in a list and what its own page `adds`: the list with the historical
+  // ones is every row, the list in force those with no mark, and a record's page all that carry its id.
+  function understandingHeld() {
+    var answers = new Map(Object.entries(COPY.answers));
+    var records = answers.get(RECORD_ROUTE);
+    var rows = records.map(function (record) {
+      return record.row;
+    });
+    var inForce = rows.filter(function (row) {
+      return row.mark === null;
+    });
+    [
+      ["/api/console/memory", inForce],
+      ["/api/console/memory?historical=yes", rows],
+    ].forEach(function (list) {
+      answers.set(list[0], Object.assign({}, answers.get(list[0]), { records: list[1] }));
+    });
+    records.forEach(function (record) {
+      var id = record.row.id;
+      if (!answers.has(RECORD_ASKED + id)) answers.set(RECORD_ASKED + id, { id: id, records: [] });
+      answers.get(RECORD_ASKED + id).records.push(Object.assign({}, record.row, record.adds));
+    });
+    return answers;
+  }
 
   // The view shown where none is named: in a saved copy the first it holds.
   var HOME = COPY ? COPY_OF.views[0] : "fleet";
@@ -1139,7 +1174,7 @@ __CONSOLE_VIEWS__    <aside class="dock" id="dock" aria-label="What needs you no
 
   // What the page asks for every record whose id is `id`.
   function recordAsked(id) {
-    return "/api/console/memory/record?id=" + encodeURIComponent(id);
+    return RECORD_ASKED + encodeURIComponent(id);
   }
 
   // What `view` with `selection` names that a saved copy does not hold, in words, or "".
@@ -1245,11 +1280,10 @@ __CONSOLE_VIEWS__    <aside class="dock" id="dock" aria-label="What needs you no
     goToAddress(parsed.at);
   }
 
-  // The answer to `url` a saved copy holds, or nothing. One of the project's understanding holds each
-  // under what the page asks, its escapes undone; one of a run holds those about its run, each under
-  // what comes before the run's id.
+  // The answer to `url` a saved copy holds, or nothing: of the project's understanding, or of a run, which
+  // holds those about its run, each under what comes before the run's id.
   function held(url) {
-    if (COPY_OF === SAVES.understanding) return COPY.answers[decodeURIComponent(url)];
+    if (UNDERSTANDING) return UNDERSTANDING.get(decodeURIComponent(url));
     var asked = url.split("?id=");
     return asked[1] === encodeURIComponent(COPY.run) ? COPY.answers[asked[0]] : undefined;
   }

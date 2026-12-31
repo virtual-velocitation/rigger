@@ -330,7 +330,9 @@ never perceptibly late. A frame of the map at full extent stays under 8 ms of co
                                                answer of the list of runs, what is owed, the whole
                                                system, the code as groups by code with tests left
                                                out, the memory in force and with its historical
-                                               records, each list whole, and every record of it. An
+                                               records, each list whole, and every record of it.
+                                               It holds each record of the memory once, and the page
+                                               makes both lists and each record's page from that. An
                                                archive that could not be read is held as that,
                                                without the reason, and where an answer gives the
                                                path of the project's folder its name stands there,

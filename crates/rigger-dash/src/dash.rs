@@ -130,8 +130,8 @@ const RUN_ACCOUNT_ROUTE: &str = "/api/console/run/account";
 const RUN_STORY_ROUTE: &str = "/api/console/run/story";
 const RUN_FEED_ROUTE: &str = "/api/console/run/feed";
 
-/// The routes that answer about the project, a saved copy of whose understanding holds each answer under
-/// what the page asks for it.
+/// The routes that answer about the project, a saved copy of whose understanding holds what they answer
+/// as [`understanding_file`] says.
 const RUNS_ROUTE: &str = "/api/console/runs";
 const OWED_ROUTE: &str = "/api/console/owed";
 const SYSTEM_ROUTE: &str = "/api/console/system";
@@ -1924,13 +1924,20 @@ pub struct RecordView {
     pub records: Vec<RecordedView>,
 }
 
-/// One record as its own page shows it: what a list says of it, who recorded it, the steps to its
-/// latest replacement and the other decisions that replaced it ([`sidecar::Replacements`]), what it
-/// replaced, `null` where it says it replaced nothing, and the places it names.
+/// One record as its own page shows it: what a list says of it, and what that page adds.
 #[derive(Debug, Serialize)]
 pub struct RecordedView {
     #[serde(flatten)]
     pub row: MemoryRowView,
+    #[serde(flatten)]
+    pub adds: RecordAddsView,
+}
+
+/// What a record's own page adds to its row in a list: who recorded it, the steps to its latest
+/// replacement and the other decisions that replaced it ([`sidecar::Replacements`]), what it replaced,
+/// `null` where it says it replaced nothing, and the places it names.
+#[derive(Debug, Serialize)]
+pub struct RecordAddsView {
     #[serde(flatten)]
     pub recorder: Recorder,
     pub steps: Vec<RecordRefView>,
@@ -1968,11 +1975,17 @@ impl RecordView {
         let held: HashSet<String> = all.iter().map(|r| r.peer.id.clone()).collect();
         let records: Vec<Remembered> = all.into_iter().filter(|r| r.peer.id == id).collect();
         let (stand, _) = standings_of(&records, &held, places);
-        Self::told(memory, &held, &stand, id.to_string(), records)
+        let recorded = |record| RecordedView::of(memory, &held, &stand, record);
+        RecordView {
+            id: id.to_string(),
+            records: records.into_iter().map(recorded).collect(),
+        }
     }
+}
 
-    /// The records of every id `memory` holds, each as [`Self::of`] answers them. `places` is asked once
-    /// for all of them; where it cannot tell, why is the answer.
+impl RecordedView {
+    /// Every record of `memory`, the newest first, each as [`RecordView::of`] answers it. `places` is
+    /// asked once for all of them; where it cannot tell, why is the answer.
     fn of_each(
         memory: &Sidecar,
         places: impl FnOnce(&[String]) -> Result<Vec<Standing>, String>,
@@ -1983,50 +1996,40 @@ impl RecordView {
         if let Some(why) = untold {
             return Err(why);
         }
-        let mut of_id: BTreeMap<String, Vec<Remembered>> = BTreeMap::new();
-        for record in all {
-            let of_its_id = of_id.entry(record.peer.id.clone()).or_default();
-            of_its_id.push(record);
-        }
-        let told = |(id, records)| Self::told(memory, &held, &stand, id, records);
-        Ok(of_id.into_iter().map(told).collect())
+        let recorded = |record| Self::of(memory, &held, &stand, record);
+        Ok(all.into_iter().map(recorded).collect())
     }
 
-    /// `records`, those of `memory` whose id is `id`: `held` are the ids it holds, and `stand` says where
-    /// each place they name that is none of those stands in the code.
-    fn told(
+    /// `record`, one of `memory`: `held` are the ids it holds, and `stand` says where each place the
+    /// record names that is none of those stands in the code.
+    fn of(
         memory: &Sidecar,
         held: &HashSet<String>,
         stand: &HashMap<String, Standing>,
-        id: String,
-        records: Vec<Remembered>,
+        record: Remembered<'_>,
     ) -> Self {
         let refer = |id: String| RecordRefView {
             listed: held.contains(&id),
             id,
         };
-        let recorded = |record: Remembered<'_>| {
-            let replaced = memory.replacements(&record);
-            let place = |named: &str| {
-                let id = referenced_id(named);
-                PlaceView {
-                    named: named.to_string(),
-                    id: id.to_string(),
-                    code: stand.get(id).cloned(),
-                }
-            };
-            RecordedView {
+        let replaced = memory.replacements(&record);
+        let place = |named: &str| {
+            let id = referenced_id(named);
+            PlaceView {
+                named: named.to_string(),
+                id: id.to_string(),
+                code: stand.get(id).cloned(),
+            }
+        };
+        RecordedView {
+            adds: RecordAddsView {
                 recorder: record.recorder(),
                 steps: replaced.steps.into_iter().map(refer).collect(),
                 others: replaced.others.into_iter().map(refer).collect(),
                 replaces: record.replaces.clone().map(refer),
                 places: places_of(&record).into_iter().map(place).collect(),
-                row: MemoryRowView::of(record),
-            }
-        };
-        RecordView {
-            id,
-            records: records.into_iter().map(recorded).collect(),
+            },
+            row: MemoryRowView::of(record),
         }
     }
 }
@@ -3825,9 +3828,12 @@ fn saved_run(
 /// The understanding of `project` as one file (spec 306), as the dash's providers of the whole graph, the
 /// runs, what is owed, the memory and where places stand in the code read it, each of them once: what the
 /// page asks of each part, saved ([`saved_copy`]) under the address it asks for it, its escapes undone.
-/// Each list of the memory is whole, not cut as the page asks for it. Where the project is on disk stands
-/// in the words of its records alone: elsewhere its folder's path is `project`, that folder's name, a
-/// spec outside that folder is its file's name, and the reason an archive could not be read is left out.
+/// The memory alone is held otherwise, each record once: all of them stand under [`RECORD_ROUTE`], the
+/// newest first, each its row in a list and what its own page adds, and each list's answer stands under
+/// its address with no record in it. From these the page makes both lists whole and every record's page.
+/// Where the project is on disk stands in the words of its records alone: elsewhere its folder's path is
+/// `project`, that folder's name, a spec outside that folder is its file's name, and the reason an
+/// archive could not be read is left out.
 /// A part that cannot be read is why there is no file, in the answer its own route gives.
 fn understanding_file(
     graph: impl FnOnce(Option<&str>, Tests, f64) -> GraphRead,
@@ -3871,11 +3877,9 @@ fn understanding_file(
         OWED_ROUTE: owed,
     });
     for list in ["", "?historical=yes"].map(|asked| format!("{MEMORY_ROUTE}{asked}")) {
-        let whole = MemoryAsked {
-            shown: usize::MAX,
-            ..MemoryAsked::of(&list)
-        };
-        answers[list] = serde_json::json!(MemoryView::of(&memory, &whole));
+        let mut answer = MemoryView::of(&memory, &MemoryAsked::of(&list));
+        answer.records.clear();
+        answers[list] = serde_json::json!(answer);
     }
     let places = |ids: &[String]| {
         let mut stand = places(ids)?;
@@ -3886,10 +3890,9 @@ fn understanding_file(
         }
         Ok(stand)
     };
-    for record in RecordView::of_each(&memory, places).map_err(why)? {
-        let asked = format!("{RECORD_ROUTE}?id={}", record.id);
-        answers[asked] = serde_json::json!(record);
-    }
+    let records = RecordedView::of_each(&memory, places).map_err(why)?;
+    let once = |record: RecordedView| serde_json::json!({"row": record.row, "adds": record.adds});
+    answers[RECORD_ROUTE] = records.into_iter().map(once).collect();
     Ok(saved_copy(None, project, SystemTime::now(), answers))
 }
 
