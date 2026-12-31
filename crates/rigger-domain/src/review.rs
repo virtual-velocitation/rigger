@@ -1599,6 +1599,8 @@ mod tests {
     use crate::contextgraph::TYPE_DECISION_MADE;
     use crate::critique_fixtures::{ASKS_THE_AUTHOR, NOTHING, REMARK};
     use crate::event_fixtures::{at, ev_at, ev_value, HandBuiltLog};
+    use crate::messages::{self, tests::said_by, Act, Agent, Passed};
+    use crate::run::live::Piece;
     use crate::test_support::{answering, asking_about, not_knowing, positioned};
     use serde_json::json;
     use std::path::{Path, PathBuf};
@@ -3743,6 +3745,7 @@ mod tests {
                 summary,
                 request,
                 answers,
+                ..
             } => {
                 let request = request.as_ref().map(|words| format!(" asks {words}"));
                 let answers = answers
@@ -3751,7 +3754,13 @@ mod tests {
                 let more = [request, answers].map(Option::unwrap_or_default).concat();
                 format!("{by} decision {id}: {summary}{more}")
             }
-            EntryOf::Answer { id, answers } => format!("{by} answer {id} {}", answering(answers)),
+            EntryOf::Answer { id, answers, .. } => {
+                format!("{by} answer {id} {}", answering(answers))
+            }
+            EntryOf::Message { text, answers, .. } => match answers {
+                Some(ask) => format!("{by} says {text}, answering {ask}"),
+                None => format!("{by} says {text}"),
+            },
             EntryOf::Question {
                 id,
                 summary,
@@ -3995,6 +4004,298 @@ mod tests {
         let nobody_met = recorded(decided("d-1"));
         assert_eq!(nobody_met.transcript(), [], "a spec no turn was asked on");
         assert_eq!(nobody_met.standing(), None);
+    }
+
+    /// WHAT A DECISION WAS MADE OVER (spec 236): each entry that is one, a request, a close and an answer
+    /// that says something among them, names every seat whose last word held the text open at that moment,
+    /// in seat order and by the place of those words, on the text the meeting was then on, and nobody once
+    /// that text had ended; and the close that ended the meeting is told as one.
+    #[test]
+    fn a_decision_names_the_last_words_open_when_it_was_made() {
+        const THREE: &[&str] = &["critic", "builder", "tester"];
+        let turn = |seat, words| turn_on(HASH, THREE, seat, words);
+        let on_the_other = |seat, words| turn_on(OTHER_TEXT, THREE, seat, words);
+        let start = |hash, seat, n| vec![starting(&turn_spawn_id(hash, seat, n), SPEC, THREE)];
+        let said = |hash, seat, n, words| vec![saying(&turn_spawn_id(hash, seat, n), words)];
+        let decided = |id| vec![ruling(id, SPEC, &[])];
+        let close = || vec![ruling("close", SPEC, &[&critique_unit(HASH)])];
+        let answered = |data| vec![ruled(data)];
+        let as_a_line = |entry: Entry| {
+            let (id, ends, open) = match entry.of {
+                EntryOf::Decision {
+                    id, closes, open, ..
+                } => (id, closes, open),
+                EntryOf::Answer { id, open, .. } => (id, false, open),
+                _ => return None,
+            };
+            let ends = if ends { " ends it" } else { "" };
+            let open = open
+                .iter()
+                .map(|word| format!(" {}@{}", word.seat, word.at));
+            Some(format!(
+                "{} {id}{ends}{}",
+                entry.at,
+                open.collect::<String>()
+            ))
+        };
+
+        // (the case, the record in order, each decision and answer with whose words were open)
+        type Row<'a> = (&'a str, Vec<Vec<Event>>, &'a [&'a str]);
+        let rows: [Row; 10] = [
+            (
+                "two seats address the author or remark, a third adds nothing, and all are then content",
+                vec![
+                    turn(("critic", 0), ASKS_THE_AUTHOR),
+                    turn(("builder", 0), REMARK),
+                    turn(("tester", 0), NOTHING),
+                    decided("d-1"),
+                    turn(("critic", 1), NOTHING),
+                    turn(("builder", 1), NOTHING),
+                    decided("d-2"),
+                ],
+                &["7 d-1 critic@2 builder@4", "12 d-2"],
+            ),
+            (
+                "before the first turn",
+                vec![
+                    vec![ruled(json!({"id": "r-1", "summary": "s", "governs": [SPEC],
+                        "request": "make it clear"}))],
+                    turn(("critic", 0), REMARK),
+                ],
+                &["1 r-1"],
+            ),
+            (
+                "a seat's last word by then, and none of a turn still under way",
+                vec![
+                    turn(("critic", 0), ASKS_THE_AUTHOR),
+                    turn(("critic", 1), REMARK),
+                    start(HASH, "builder", 0),
+                    decided("d-1"),
+                    said(HASH, "builder", 0, REMARK),
+                ],
+                &["6 d-1 critic@4"],
+            ),
+            (
+                "on the text the meeting was then on",
+                vec![
+                    turn(("critic", 0), ASKS_THE_AUTHOR),
+                    decided("d-1"),
+                    start(OTHER_TEXT, "critic", 0),
+                    decided("d-2"),
+                    said(OTHER_TEXT, "critic", 0, REMARK),
+                    decided("d-3"),
+                ],
+                &["3 d-1 critic@2", "5 d-2", "7 d-3 critic@6"],
+            ),
+            (
+                "a word said late on the text before",
+                vec![
+                    start(HASH, "builder", 0),
+                    on_the_other(("critic", 0), NOTHING),
+                    said(HASH, "builder", 0, REMARK),
+                    decided("d-1"),
+                ],
+                &["5 d-1"],
+            ),
+            (
+                "a close, and a decision after it that a later turn makes the meeting's",
+                vec![
+                    turn(("critic", 0), REMARK),
+                    turn(("builder", 0), ASKS_THE_AUTHOR),
+                    turn(("tester", 0), NOTHING),
+                    close(),
+                    decided("d-1"),
+                    on_the_other(("critic", 0), NOTHING),
+                ],
+                &["7 close ends it critic@2 builder@4", "8 d-1"],
+            ),
+            (
+                "a close that does not count",
+                vec![turn(("critic", 0), REMARK), close()],
+                &["3 close critic@2"],
+            ),
+            (
+                "a remark that came after its text was settled",
+                vec![
+                    turn(("critic", 0), NOTHING),
+                    start(HASH, "critic", 1),
+                    turn(("builder", 0), NOTHING),
+                    turn(("tester", 0), NOTHING),
+                    said(HASH, "critic", 1, REMARK),
+                    decided("d-1"),
+                    on_the_other(("critic", 0), NOTHING),
+                ],
+                &["9 d-1"],
+            ),
+            (
+                "an answer, and one that is not known, which decides nothing",
+                vec![
+                    turn(("critic", 0), ASKS_THE_AUTHOR),
+                    answered(asking_about("q-1", SPEC)),
+                    answered(not_knowing("a-1", "q-1")),
+                    answered(answering("a-2", "q-1", "go on")),
+                ],
+                &["4 a-1", "5 a-2 critic@2"],
+            ),
+            (
+                "one record that is a decision and an answer",
+                vec![
+                    turn(("critic", 0), ASKS_THE_AUTHOR),
+                    answered(asking_about("q-1", SPEC)),
+                    answered(json!({"id": "a-1", "summary": "It goes on.", "governs": [SPEC],
+                        "answer": {"question": "q-1", "says": "go on"}})),
+                ],
+                &["4 a-1 critic@2"],
+            ),
+        ];
+        for (case, log, told) in rows {
+            let entries = recorded(log.concat()).transcript().into_iter();
+            let lines: Vec<String> = entries.filter_map(as_a_line).collect();
+            assert_eq!(lines, told, "{case}");
+        }
+    }
+
+    /// WHICH MESSAGES THE ROOM SHOWS (spec 236): an orchestrator's that its labels say is about the spec, by
+    /// its number or its file, or that answers one shown, sent while the meeting was in progress: from its
+    /// first turn's request to the end of the last text a turn had been asked on by then, and again from
+    /// a request that opens it anew. None of an agent, of rigger itself or of the owner's word. Read with
+    /// every other meeting, the record shows the same.
+    #[test]
+    fn a_message_about_the_spec_is_shown_where_an_orchestrator_sent_it_in_mid_meeting() {
+        const TWO: &[&str] = &["critic", "builder"];
+        const THREE: &[&str] = &["critic", "builder", "tester"];
+        const SPEC: &str = "specs/7-x.md";
+        const ABOUT_IT: &[&str] = &["spec:7"];
+        let on = |hash, seats, (seat, n), words| {
+            let id = turn_spawn_id(hash, seat, n);
+            vec![starting(&id, SPEC, seats), saying(&id, words)]
+        };
+        let turn = |seat, words| on(HASH, TWO, seat, words);
+        let on_the_other = |seat, words| on(OTHER_TEXT, TWO, seat, words);
+        let sent = |act, about: &[&str], text| vec![said_by(None, act, None, about, text)];
+        let says = |about, text| sent(Act::Tells, about, text);
+        let id = |message: &[Event]| messages::message(&message[0]).unwrap().id;
+        let agent = Agent {
+            run: "r".to_string(),
+            spawn: "u1/implementer#0".to_string(),
+            piece: None,
+        };
+        let an_agents = said_by(Some(&agent), Act::Tells, None, ABOUT_IT, "an agent's");
+        let piece = |unit: &str| Piece {
+            run: "r".to_string(),
+            unit: unit.to_string(),
+            orchestrator: "engine".to_string(),
+        };
+        let meets = Act::Meets([piece("u1"), piece("u2")]);
+        let passes = Act::Passes(Passed {
+            line: "row-1".to_string(),
+            at: at(1),
+        });
+        let [ask, early] = ["ask", "early"].map(|text| sent(Act::Asks, ABOUT_IT, text));
+        let answer = sent(Act::Answers(id(&ask)), &[], "answer");
+        let again = sent(Act::Answers(id(&answer)), &["spec:8"], "again");
+        let shown_answers = [
+            format!("4 engine says answer, answering {}", id(&ask)),
+            format!("5 engine says again, answering {}", id(&answer)),
+        ];
+        let both_add_nothing =
+            || [turn(("critic", 0), NOTHING), turn(("builder", 0), NOTHING)].concat();
+
+        // (the case, the record in order, the messages shown)
+        type Row<'a> = (&'a str, Vec<Vec<Event>>, Vec<&'a str>);
+        let rows: [Row; 7] = [
+            (
+                "by the spec's number and by its file, from the first turn's request on",
+                vec![
+                    says(ABOUT_IT, "before"),
+                    turn(("critic", 0), REMARK)[..1].to_vec(),
+                    says(&["spec:007"], "by number"),
+                    turn(("critic", 0), REMARK)[1..].to_vec(),
+                    says(&["tag:a", "file:./specs/7-x.md:3-9"], "by file"),
+                ],
+                vec!["3 engine says by number", "5 engine says by file"],
+            ),
+            (
+                "an answer to one that is shown, whatever its labels",
+                vec![turn(("critic", 0), REMARK), ask.clone(), answer, again],
+                vec!["3 engine says ask", &shown_answers[0], &shown_answers[1]],
+            ),
+            (
+                "an answer to one sent before the meeting",
+                vec![
+                    early.clone(),
+                    turn(("critic", 0), REMARK),
+                    sent(Act::Answers(id(&early)), &[], "late"),
+                ],
+                vec![],
+            ),
+            (
+                "about something else, about nothing, and from no orchestrator",
+                vec![
+                    turn(("critic", 0), REMARK),
+                    says(
+                        &["spec:8", "file:specs/8-y.md", "tag:7", "topic:7"],
+                        "another",
+                    ),
+                    says(&[], "no label"),
+                    vec![an_agents],
+                    sent(meets, ABOUT_IT, "rigger's own"),
+                    sent(passes, ABOUT_IT, "the owner's word"),
+                ],
+                vec![],
+            ),
+            (
+                "between two texts, and after the settlement of the second",
+                vec![
+                    both_add_nothing(),
+                    says(ABOUT_IT, "the first is settled"),
+                    on_the_other(("critic", 0), NOTHING),
+                    says(ABOUT_IT, "on the second"),
+                    on_the_other(("builder", 0), NOTHING),
+                    says(ABOUT_IT, "the second is settled"),
+                ],
+                vec!["8 engine says on the second"],
+            ),
+            (
+                "a text changed with no end, and a close",
+                vec![
+                    turn(("critic", 0), REMARK),
+                    says(ABOUT_IT, "on the first"),
+                    on_the_other(("critic", 0), NOTHING),
+                    on_the_other(("builder", 0), REMARK),
+                    says(ABOUT_IT, "on the second"),
+                    vec![ruling("close", SPEC, &[&critique_unit(OTHER_TEXT)])],
+                    says(ABOUT_IT, "closed"),
+                ],
+                vec!["3 engine says on the first", "8 engine says on the second"],
+            ),
+            (
+                "a seat added after the end opens the text again until it has spoken",
+                vec![
+                    both_add_nothing(),
+                    says(ABOUT_IT, "settled"),
+                    on(HASH, THREE, ("tester", 0), REMARK),
+                    says(ABOUT_IT, "opened again"),
+                    on(HASH, THREE, ("tester", 1), NOTHING),
+                    on(HASH, THREE, ("critic", 1), NOTHING),
+                    on(HASH, THREE, ("builder", 1), NOTHING),
+                    says(ABOUT_IT, "settled again"),
+                ],
+                vec!["8 engine says opened again"],
+            ),
+        ];
+        let root = Path::new("/work/repo");
+        for (case, log, shown) in rows {
+            let log = HandBuiltLog::new(crate::run::STREAM, log.concat());
+            let alone = MeetingRecord::read(&log, &log, SPEC, root).unwrap();
+            let each = MeetingRecord::read_each(&log, &log, root).unwrap();
+            for record in [&alone, &each[0]] {
+                let entries = record.transcript().into_iter();
+                let messages = entries.filter(|e| matches!(e.of, EntryOf::Message { .. }));
+                let lines: Vec<String> = messages.map(|entry| as_a_line(&entry)).collect();
+                assert_eq!(lines, shown, "{case}");
+            }
+        }
     }
 
     /// WHO AND WHEN: each entry says when its record was made, and who made it: a turn's seat, else the

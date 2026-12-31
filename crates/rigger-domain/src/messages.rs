@@ -694,7 +694,7 @@ pub fn refuse_emit(event: &Event) -> Result<(), String> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::obligations::{open, Obligation};
     use std::time::Duration;
@@ -730,7 +730,7 @@ mod tests {
     }
 
     /// [`said_to`], by `agent` of a run of that clone where there is one.
-    fn said_by(
+    pub(crate) fn said_by(
         agent: Option<&Agent>,
         act: Act,
         asker: Option<&str>,

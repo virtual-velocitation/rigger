@@ -2,7 +2,9 @@
 //! by the built `rigger critique` over the stand-in seats of its own suite, or put on the record in the
 //! shapes it leaves where a corner needs one; the built binary's dash is asked for them; and the served
 //! page's own script is run under node, over the stand-in browser of `console_page`, for what a person
-//! reads of a meeting, what the address opens and what stands in its place with none.
+//! reads of a meeting, what the address opens and what stands in its place with none; for the decisions
+//! beside it, each leading to its message and that to the words it was made over; and for the
+//! orchestrators' messages about the spec, sent by the built `rigger say`.
 
 use crate::common;
 use crate::console_page::{dash_over, drive_page, escaped, json_at, over_the_palette, WHEN};
@@ -12,9 +14,9 @@ use common::cli::spec_meeting::{
     PAIR_WORKFLOW, SPEC, SPEC_HASH, SPEC_REL,
 };
 use common::cli::{
-    clone_at, close_as_printed, emit_decision, init_event_log, pin_identity, rigger_file,
+    clone_at, close_as_printed, emit_decision, init_event_log, pin_identity, rigger_file, say_with,
     seed_critique, seed_old_pass, seed_turn, seed_turn_start, temp_project, write_store_conn,
-    LiveCall, SeatTurn,
+    LiveCall, SeatTurn, ORCHESTRATOR,
 };
 use common::fixtures::{
     answering, asking_about, sorted_dir_names, wait_until_for, ASKS_THE_AUTHOR, NOTHING, REMARK,
@@ -42,7 +44,8 @@ fn room_of(root: &Path, spec: Option<&str>) -> Value {
 }
 
 /// The messages and marks of the meeting `room` holds, each without its place and its time, which are
-/// first held to be those of the record at that place in the log of `root`, in the log's order.
+/// first held to be those of the record at that place in the log of `root`, in the log's order. Each word
+/// a decision leads to stands as its seat and what that seat's turn, at the place named, says.
 fn told(root: &Path, room: &Value) -> Vec<Value> {
     let log = Store::open(rigger_file(root, "events.db").to_str().unwrap()).unwrap();
     let all = log.read_all(0, Direction::Forward, &Filter::default());
@@ -60,6 +63,13 @@ fn told(root: &Path, room: &Value) -> Vec<Value> {
             let at = row.remove("at").unwrap().as_u64().unwrap();
             let when = row.remove("when").unwrap().as_u64().unwrap();
             assert_eq!(when, recorded[&at], "when the record at {at} was made");
+            let open = row.get_mut("open").and_then(Value::as_array_mut);
+            for word in open.into_iter().flatten() {
+                let mut turns = entries.iter().filter(|e| e["kind"] == "turn");
+                let turn = turns.find(|turn| turn["at"] == word["at"]).unwrap();
+                assert_eq!(turn["by"], word["seat"], "whose words are led to");
+                *word = json!([word["seat"], turn["words"]]);
+            }
             entry
         })
         .collect()
@@ -138,9 +148,10 @@ fn a_whole_meeting_is_drawn_in_order_each_message_with_who_and_when() {
     emit_decision(root, &deciding("d-2", "it landed"));
 
     let author = clone_at(root).1;
-    let decision = |id: &str, summary: &str, request: Value| {
+    let over = json!([["critic", ASKS_THE_AUTHOR]]);
+    let decision = |id: &str, summary: &str, request: Value, open: Value| {
         json!({"by": author, "kind": "decision", "id": id, "summary": summary, "request": request,
-            "answers": null})
+            "answers": null, "closes": false, "open": open})
     };
     let room = room_of(root, None);
     assert_eq!(listed(&room), pairs(&[(SPEC_REL, "settled")]));
@@ -152,7 +163,8 @@ fn a_whole_meeting_is_drawn_in_order_each_message_with_who_and_when() {
             decision(
                 "r-1",
                 "what the author asked",
-                json!("Make it <b>render</b>.")
+                json!("Make it <b>render</b>."),
+                json!([])
             ),
             turn("critic", "remark", marked),
             turn("critic", "for_the_author", ASKS_THE_AUTHOR),
@@ -162,10 +174,10 @@ fn a_whole_meeting_is_drawn_in_order_each_message_with_who_and_when() {
                     {"choice": "go on", "leads_to": "the piece lands"}]}),
             turn("critic", "for_the_author", ASKS_THE_AUTHOR),
             json!({"by": author, "kind": "answer", "id": "a-1",
-                "answers": {"question": "q-1", "says": "go on"}}),
+                "answers": {"question": "q-1", "says": "go on"}, "open": over}),
             turn("critic", "remark", REMARK),
             turn("critic", "for_the_author", ASKS_THE_AUTHOR),
-            decision("d-1", "it renders twice", Value::Null),
+            decision("d-1", "it renders twice", Value::Null, over),
             json!({"by": null, "kind": "text_changed", "from": SPEC_HASH, "to": hash}),
             nothing("critic"),
             settled(),
@@ -177,6 +189,7 @@ fn a_whole_meeting_is_drawn_in_order_each_message_with_who_and_when() {
     let drive = over_the_room(&format!(
         r##"
         const ROOM = {room}, AUTHOR = {author}, MARKED = {marked}, HASH = {hash};
+        const OPEN = "Their last words were open then:";
         askedRoom[1](true, ROOM); await settle();
         const when = function(at){{ return new Date(ROOM.meeting.entries[at].when * 1000)
           .toLocaleString(undefined, {{ dateStyle: "medium", timeStyle: "short" }}); }};
@@ -187,10 +200,10 @@ fn a_whole_meeting_is_drawn_in_order_each_message_with_who_and_when() {
           [AUTHOR, "question q-1", when(3), "wait?", "About the words: holds\nno work",
             "wait, leading to: the piece stops", "go on, leading to: the piece lands", "Recommends: go on"],
           ["critic", "for the author", when(4), {ASKS_THE_AUTHOR:?}],
-          [AUTHOR, "answer to q-1", when(5), "go on"],
+          [AUTHOR, "answer to q-1", when(5), "go on", OPEN, "critic"],
           ["critic", "remark", when(6), {REMARK:?}],
           ["critic", "for the author", when(7), {ASKS_THE_AUTHOR:?}],
-          [AUTHOR, "decision d-1", when(8), "it renders twice"],
+          [AUTHOR, "decision d-1", when(8), "it renders twice", OPEN, "critic"],
           ["The text changed here, from {SPEC_HASH} to " + HASH + ".", when(9)],
           ["critic", "nothing to add", when(10), {NOTHING:?}],
           ["The meeting ended here: its text was settled.", when(11)],
@@ -311,7 +324,8 @@ fn a_meeting_reads_as_the_record_holds_it_whatever_a_call_left() {
                 nothing("builder"),
                 turn("critic", "remark", REMARK),
                 json!({"by": "the author", "kind": "decision", "id": close["id"],
-                    "summary": close["summary"], "request": null, "answers": null}),
+                    "summary": close["summary"], "request": null, "answers": null,
+                    "closes": true, "open": [["critic", REMARK]]}),
                 json!({"by": null, "kind": "ended", "owed": ["critic", "builder"]}),
                 late,
             ],
@@ -576,6 +590,207 @@ fn the_palette_opens_the_room_and_the_courtrooms_address_is_none() {
     drive_page("#/plan", "UTC", true, &drive, claim);
 }
 
+/// TWO SEATS ADDRESS THE AUTHOR, A THIRD HAS NOTHING TO ADD, AND THE AUTHOR DECIDES, held by the built
+/// verb. The decision names those two and their words, the request made before the first turn stands first
+/// and names nobody, and one that the spec landed is not drawn. On the page the decisions stand in a list
+/// of their own; a click on one goes to its message, and one on a seat it names to that seat's words.
+#[test]
+fn a_decision_leads_to_its_message_and_that_to_the_words_it_was_made_over() {
+    let dir = temp_project();
+    let root = dir.path();
+    let trio = PAIR_WORKFLOW.replacen("defaults:\n", "defaults:\n  test_author: tester\n", 1);
+    scaffold(root, &trio);
+    init_event_log(root);
+    let mut request = deciding("r-1", "what the author asked");
+    request["request"] = json!("Make it render.");
+    emit_decision(root, &request);
+    let other = "For the author: which <b>widget</b>?";
+    let (_work, path) = seats_stub(&[
+        ("critic", &[ASKS_THE_AUTHOR, NOTHING]),
+        ("builder", &[other, NOTHING]),
+    ]);
+    let mut call = live_critique(root, &path, &root.join("scratch"));
+    call.waiting("");
+    emit_decision(root, &deciding("d-1", "the <i>first</i> widget"));
+    let (out, err, ok) = call.ended();
+    assert!(ok, "the call settles the text: {out}\n{err}");
+    emit_decision(root, &deciding("d-2", "it landed"));
+
+    let author = clone_at(root).1;
+    let room = room_of(root, None);
+    let mut told = told(root, &room);
+    // The three are asked together each time, and answer in whichever order.
+    told[1..4].sort_by_key(|entry| entry["by"].to_string());
+    told[5..8].sort_by_key(|entry| entry["by"].to_string());
+    let expected = [
+        json!({"by": author, "kind": "decision", "id": "r-1", "summary": "what the author asked",
+            "request": "Make it render.", "answers": null, "closes": false, "open": []}),
+        turn("builder", "for_the_author", other),
+        turn("critic", "for_the_author", ASKS_THE_AUTHOR),
+        nothing("tester"),
+        json!({"by": author, "kind": "decision", "id": "d-1", "summary": "the <i>first</i> widget",
+            "request": null, "answers": null, "closes": false,
+            "open": [["critic", ASKS_THE_AUTHOR], ["builder", other]]}),
+        nothing("builder"),
+        nothing("critic"),
+        nothing("tester"),
+        settled(),
+    ];
+    assert_eq!(told, expected);
+
+    let drive = over_the_room(&format!(
+        r##"
+        const ROOM = {room}, AUTHOR = {author};
+        const at = function(entry){{ return new Date(entry.when * 1000)
+          .toLocaleString(undefined, {{ dateStyle: "medium", timeStyle: "short" }}); }};
+        const decided = [ROOM.meeting.entries[0], ROOM.meeting.entries[4]];
+        const answer = async function(){{ await settle(); askedRoom[askedRoom.length - 1](true, ROOM); await settle(); }};
+        const marked = function(){{ const li = list("roomTranscript").filter(function(li){{
+          return li.getAttribute("aria-current") === "true"; }}); same(li.length, 1, "one is marked"); return li[0]; }};
+        const links = function(e){{ return e.tagName === "A" ? [e] : e.kids.flatMap(links); }};
+        await answer();
+        same(list("roomDecisions").map(texts), [
+          ["request r-1", "what the author asked", AUTHOR + ", " + at(decided[0])],
+          ["decision d-1", "the <i>first</i> widget", AUTHOR + ", " + at(decided[1])],
+        ], "the decisions");
+        links(list("roomDecisions")[1])[0].click(); await answer();
+        same(location.hash, "#/room/message/" + decided[1].at + "/{SPEC_REL}", "the decision's address");
+        same(texts(marked()), [AUTHOR, "decision d-1", at(decided[1]), "the <i>first</i> widget",
+          "Their last words were open then:", "critic", "builder"], "its message");
+        for (const [seat, words] of [["critic", {ASKS_THE_AUTHOR:?}], ["builder", {other:?}]]) {{
+          links(list("roomDecisions")[1])[0].click(); await answer();
+          links(marked()).find(function(a){{ return a.textContent === seat; }}).click(); await answer();
+          const said = texts(marked());
+          same([said[0], said[3]], [seat, words], "the words of the " + seat);
+        }}
+        "##,
+        author = json!(author),
+    ));
+    let claim = "a decision leads to its message and that to the words it was made over";
+    drive_page("#/room", "Asia/Tokyo", true, &drive, claim);
+}
+
+/// WHAT THE LIST OF DECISIONS HOLDS: each record that decides something, named for what it is, a decision, a
+/// request, a close or an answer, one that is a decision and an answer once; and neither an answer that is
+/// not known, a question, a turn nor an orchestrator's message. With none the room says so, and with no
+/// meeting drawn there is no list.
+#[test]
+fn the_list_holds_each_record_that_decides_something_named_for_what_it_is() {
+    let entry = |at: u64, of: Value| {
+        let mut entry = json!({"at": at, "when": WHEN, "by": "mia"});
+        let row = entry.as_object_mut().unwrap();
+        row.extend(of.as_object().unwrap().clone());
+        entry
+    };
+    let decision = |id: &str, request: Value, answers: Value, closes: bool| {
+        json!({"kind": "decision", "id": id, "summary": format!("{id} says"), "request": request,
+            "answers": answers, "closes": closes, "open": []})
+    };
+    let answer = |says: Value| json!({"kind": "answer", "id": "a", "answers": {"question": "q-1", "says": says}, "open": []});
+    let turn = json!({"kind": "turn", "says": "remark", "words": REMARK, "earlier_text": null,
+        "after_the_end": false});
+    let said = json!({"kind": "message", "id": "message-1", "text": "hi", "answers": null});
+    let question = json!({"kind": "question", "id": "q-1", "summary": "wait?", "quote": "holds",
+        "choices": [], "recommends": "go on"});
+    let none = a_room(json!([entry(1, turn.clone()), entry(2, said.clone())]));
+    let of_all = a_room(json!([
+        entry(1, decision("r-1", json!("make it"), Value::Null, false)),
+        entry(2, turn),
+        entry(3, question),
+        entry(4, answer(Value::Null)),
+        entry(5, answer(json!("go on"))),
+        entry(6, said),
+        entry(
+            7,
+            decision(
+                "d-1",
+                Value::Null,
+                json!({"question": "q-1", "says": "stop"}),
+                false
+            )
+        ),
+        entry(8, decision("d-2", Value::Null, Value::Null, true)),
+        entry(9, json!({"kind": "ended", "owed": []})),
+    ]));
+    let mut absent = none.clone();
+    absent["meeting"] = Value::Null;
+    let drive = over_the_room(&format!(
+        r##"
+        const last = async function(answer){{ await settle(); askedRoom[askedRoom.length - 1](true, answer); await settle(); }};
+        await last({of_all});
+        const BY = "mia, Jan 1, 2026, 11:30 PM";
+        same(list("roomDecisions").map(texts), [
+          ["request r-1", "r-1 says", BY], ["answer to q-1", "go on", BY],
+          ["decision d-1, and answer to q-1", "d-1 says", BY], ["close d-2", "d-2 says", BY],
+        ], "the list");
+        same(saidBy(["roomUndecided"]), [null], "with some");
+        tab("room"); await last({none});
+        same([list("roomDecisions").length, saidBy(["roomUndecided"])], [0, ["Nothing was decided yet."]], "with none");
+        same(document.getElementById("roomDecided").hidden, false, "the list stands");
+        location.hash = "#/room/meeting/specs/none.md"; await last({absent});
+        same(document.getElementById("roomDecided").hidden, true, "with no meeting drawn");
+        "##
+    ));
+    let claim = "the list holds each record that decides something";
+    drive_page("#/room", "UTC", true, &drive, claim);
+}
+
+/// THE ORCHESTRATORS' MESSAGES, sent by the built `rigger say` around and during a meeting the built verb
+/// holds: one about the spec by its number, one by its file and the answer to the first are told where they
+/// were sent, each with who sent it. One sent before the first turn, one after the settlement of a text that
+/// had changed, one about another spec and one with no label are not.
+#[test]
+fn a_message_about_the_spec_in_mid_meeting_is_told_with_its_answer_and_no_other_is() {
+    let dir = temp_project();
+    let root = dir.path();
+    scaffold(root, CRITIC_WORKFLOW);
+    init_event_log(root);
+    let say = |who: &str, flags: &[&str], labels: &[&str], text: &str| {
+        say_with(root, &[(ORCHESTRATOR, who)], flags, labels, text)
+    };
+    say("docs", &[], &["spec:9"], "before the meeting");
+    let (_work, path) = stub(&[ASKS_THE_AUTHOR, NOTHING]);
+    let mut call = live_critique(root, &path, &root.join("scratch"));
+    call.waiting("");
+    let ask = say("docs", &["--ask"], &["spec:9"], "does it <b>hide</b>?");
+    let by_file = format!("file:{SPEC_REL}");
+    let told_of = say("docs", &[], &[&by_file], "it is read here too");
+    let answer = say("engine", &["--answers", &ask], &[], "it does");
+    say(
+        "docs",
+        &[],
+        &["spec:90", "file:specs/90-other.md"],
+        "another",
+    );
+    say("docs", &[], &[], "about nothing");
+    let hash = edit_spec(
+        root,
+        &SPEC.replace("The widget renders.", "The widget hides."),
+    );
+    emit_decision(root, &deciding("d-1", "it hides"));
+    let (out, err, ok) = call.ended();
+    assert!(ok, "the call settles the text: {out}\n{err}");
+    say("docs", &[], &["spec:9", &by_file], "after the settlement");
+
+    let message = |by: &str, id: &str, text: &str, answers: Value| json!({"by": by, "kind": "message", "id": id, "text": text, "answers": answers});
+    let author = clone_at(root).1;
+    assert_eq!(
+        told(root, &room_of(root, None)),
+        [
+            turn("critic", "for_the_author", ASKS_THE_AUTHOR),
+            message("docs", &ask, "does it <b>hide</b>?", Value::Null),
+            message("docs", &told_of, "it is read here too", Value::Null),
+            message("engine", &answer, "it does", json!(ask)),
+            json!({"by": author, "kind": "decision", "id": "d-1", "summary": "it hides",
+                "request": null, "answers": null, "closes": false,
+                "open": [["critic", ASKS_THE_AUTHOR]]}),
+            json!({"by": null, "kind": "text_changed", "from": SPEC_HASH, "to": hash}),
+            nothing("critic"),
+            settled(),
+        ]
+    );
+}
+
 /// `drive` over the open page, with `drawn`, the transcript as each entry's own texts, and `meetings`,
 /// the list beside it as each one's texts, the one shown after a `>`.
 fn over_the_room(drive: &str) -> String {
@@ -622,7 +837,7 @@ fn each_message_says_what_is_recorded_of_it_and_what_is_not() {
     };
     let decision = |answers: Value| {
         json!({"kind": "decision", "id": "d-1", "summary": "it stays", "request": null,
-            "answers": answers})
+            "answers": answers, "closes": false, "open": []})
     };
     // (an entry, the texts drawn of it after who, what and when)
     let when = "Jan 2, 2026, 8:30 AM";
@@ -649,7 +864,8 @@ fn each_message_says_what_is_recorded_of_it_and_what_is_not() {
             at(
                 3,
                 json!("mia"),
-                json!({"kind": "answer", "id": "a-1", "answers": {"question": "q-1", "says": null}}),
+                json!({"kind": "answer", "id": "a-1", "answers": {"question": "q-1", "says": null},
+                    "open": []}),
             ),
             json!(["mia", "answer to q-1", when, "The answer is not known."]),
         ),
@@ -703,6 +919,36 @@ fn each_message_says_what_is_recorded_of_it_and_what_is_not() {
                 when,
                 "Asked for before the meeting ended and recorded after.",
                 REMARK
+            ]),
+        ),
+        (
+            at(
+                10,
+                json!("docs"),
+                json!({"kind": "message", "id": "message-7", "text": "it <b>lands</b>\ntoday",
+                    "answers": null}),
+            ),
+            json!([
+                "docs",
+                "orchestrator's message-7",
+                when,
+                "The seats were not given this.",
+                "it <b>lands</b>\ntoday"
+            ]),
+        ),
+        (
+            at(
+                11,
+                json!("docs"),
+                json!({"kind": "message", "id": "message-8", "text": "yes",
+                    "answers": "message-7"}),
+            ),
+            json!([
+                "docs",
+                "orchestrator's message-8, answering message-7",
+                when,
+                "The seats were not given this.",
+                "yes"
             ]),
         ),
     ];
