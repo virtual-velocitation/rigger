@@ -55,7 +55,7 @@ use common::fixtures::{
     light_of, panel_of, panel_rule_refusals, repeated_kind_lists, repo_review_steps,
     separator_refusal, speculation_regen_door_cfg, status_markers, WriteAndApprove,
     ADVERSARY_FIRST_LIST, EMIT_ONLY, LIGHT_PANEL_FORMS, PANEL_AGENTS, PANEL_SCOPES, REJECT_FEATURE,
-    REPEATED_KIND_LIST,
+    REPEATED_KIND_LIST, STEP_KEYS_LISTED,
 };
 #[cfg(unix)]
 use common::fixtures::{
@@ -825,11 +825,13 @@ const PANEL_PATHS: [&str; 4] = [
 #[test]
 fn rigger_validate_refuses_a_malformed_list_at_the_parse_naming_its_path() {
     let project = temp_project();
+    let lens = format!("steps[0].lens: unknown key{STEP_KEYS_LISTED}");
+    let judge = format!("steps[1].judge: unknown key{STEP_KEYS_LISTED}");
     for (panel, failure) in [
-        ("{ steps: [{ lens: [a] }] }", "steps[0].lens: unknown key"),
+        ("{ steps: [{ lens: [a] }] }", lens.as_str()),
         (
             "{ steps: [{ adjudicator: z }, { lenses: [a], judge: z }] }",
-            "steps[1].judge: unknown key",
+            judge.as_str(),
         ),
         (
             "{ steps: 3 }",
