@@ -374,8 +374,8 @@ fn the_fixture_starts_no_container_while_another_start_holds_the_machines_turn()
     let runtime = std::os::unix::net::UnixListener::bind(&socket).unwrap();
     runtime.set_nonblocking(true).unwrap();
 
-    // Its output stays open until it ends: a wait past 60 s makes the test harness there print a
-    // line, and it fails when nobody holds the other end.
+    // Its stdout stays read-open until it ends: after a long wait for the turn the test harness
+    // there writes a warning to it, and a closed pipe would end the process.
     let (mut other, _said) = in_turn(std::path::Path::new(START_TURN), || {
         let mut other = OwnedChild::new(
             Command::new(std::env::current_exe().unwrap())
@@ -391,9 +391,9 @@ fn the_fixture_starts_no_container_while_another_start_holds_the_machines_turn()
                 .spawn()
                 .unwrap(),
         );
-        let mut said = BufReader::new(other.child().stdout.take().unwrap());
+        let mut said = BufReader::new(other.child().stdout.take().unwrap()).lines();
         assert!(
-            (said.by_ref().lines()).any(|line| line.unwrap().ends_with("asking")),
+            said.any(|line| line.unwrap().ends_with("asking")),
             "the other process must reach the fixture"
         );
         // A connection waits in the socket's queue until it is taken, so one made at any moment of
@@ -441,7 +441,7 @@ fn the_fixture_starts_no_container_while_another_start_holds_the_machines_turn()
     );
 }
 
-/// Nextest, which the test and mutation gates run the suite under, ends no single test: a limit on one test
+/// Nextest, which the mutation gate runs the suite under, ends no single test: a limit on one test
 /// would count its wait for the turn, which grows with every start queued on the machine.
 #[test]
 fn nextest_ends_no_test_that_waits_for_its_turn() {

@@ -230,9 +230,33 @@ pub fn endpoint_label(conn: &str) -> String {
     format!("{scheme}{host_port}")
 }
 
+/// `conn`, a server's connection string, for a client that connects without first waiting its discovery
+/// interval, half a second where the string says none, which it otherwise does before it first connects:
+/// longer than the dash's liveness waits for the whole read. A later parameter of a string wins over an
+/// earlier one of its name.
+pub fn connected_at_once(conn: &str) -> String {
+    let joined_by = if conn.contains('?') { '&' } else { '?' };
+    format!("{conn}{joined_by}discoveryInterval=0")
+}
+
 #[cfg(test)]
 mod endpoint_label_tests {
-    use super::endpoint_label;
+    use super::{connected_at_once, endpoint_label};
+
+    /// The interval joins what a connection string says, whether that ends in parameters or in none.
+    #[test]
+    fn a_server_is_connected_to_at_once_whatever_its_string_says() {
+        let cases = [
+            ("kurrentdb://h:1", "kurrentdb://h:1?discoveryInterval=0"),
+            (
+                "kurrentdb://h:1?tls=false",
+                "kurrentdb://h:1?tls=false&discoveryInterval=0",
+            ),
+        ];
+        for (conn, at_once) in cases {
+            assert_eq!(connected_at_once(conn), at_once);
+        }
+    }
 
     crate::test_cases! {
         /// Userinfo AND query are stripped; only scheme+host:port survives.

@@ -225,6 +225,11 @@ edge-layer + resolution), `CommunityAssigned` fold arm in `src/contextgraph/`.
 
 ## 6. Workstream D — Parameterized exploration in the dash
 
+**As it is today:** `/api/graph` answers the lenses, the grain, the drill and the tiers below. The
+dashboard page that drew them is gone, and the console that took its place draws the code as groups in
+its Knowledge tab (the Mission Control addendum, section 6.4). The rest of this section is the design
+the route was built to.
+
 **Target state:** the read-only dash KG panel becomes a **parameterized explorer** (§2.6):
 concept-first by default, every axis selectable, drill crossing axes. It renders the projection
 only — the conductor stays the sole mutation authority, the page stays self-contained (no CDN, no
@@ -260,8 +265,7 @@ build step, inline SVG), per the dash charter.
   at once.
 
 _Code:_ `crates/rigger-dash/src/dash.rs` (a parameterized `/api/graph?lens=&layer=&resolution=&tier=&path=` route
-over the projection) + `crates/rigger-dash/src/dash.html` (the lens/layer/grain controls, the concept overview, and
-cross-axis drill in the inline SVG renderer).
+over the projection).
 
 ## 7. Workstream E — Concept report + query surface
 

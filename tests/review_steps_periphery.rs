@@ -24,7 +24,7 @@
 //! map-form run halted mid-round and rebased onto its canonical list keeps its ids.
 //!
 //! Past that sit the token readers: a run's own spawn ids and findings, a real respawn among
-//! them, read back through the compiled `rigger stats` and `rigger dash --export` by kind, the
+//! them, read back through the compiled `rigger stats` and `rigger dash` by kind, the
 //! map form folding as ever.
 //!
 //! Past a run sits the canary, spec 120's criterion 10 (PANEL READERS READ EVERY STEP): the
@@ -1326,17 +1326,10 @@ fn stats_read_back(root: &Path) -> (Vec<String>, Vec<(String, String)>) {
     (quality.collect(), timing.collect())
 }
 
-/// The Review stage of unit `s` in the state `rigger dash --export` embeds in its snapshot: each
-/// role group beside its agent labels, in the tree's order.
-fn exported_review_stage(root: &Path) -> Vec<(String, Vec<String>)> {
-    run_rigger_ok(root, &common::cli::DASH_SNAPSHOT_ARGS);
-    let html = std::fs::read_to_string(root.join("snapshot.html")).unwrap();
-    let state = html
-        .lines()
-        .find_map(|line| line.trim_start().strip_prefix("const EMBEDDED_STATE = "))
-        .and_then(|state| state.strip_suffix(';'))
-        .expect("the snapshot embeds the state on one line");
-    let state: serde_json::Value = serde_json::from_str(state).unwrap();
+/// The Review stage of unit `s` in the state `rigger dash` serves: each role group beside its agent
+/// labels, in the tree's order.
+fn served_review_stage(root: &Path) -> Vec<(String, Vec<String>)> {
+    let state = common::cli::served_state(root);
     fn label(node: &serde_json::Value) -> String {
         node["label"].as_str().unwrap().to_string()
     }
@@ -1397,7 +1390,7 @@ fn assert_read_back(read_back: ReadBack) {
         (role.to_string(), agents)
     };
     let expected_review: Vec<_> = read_back.review.iter().map(review_of).collect();
-    assert_eq!(exported_review_stage(root), expected_review);
+    assert_eq!(served_review_stage(root), expected_review);
 }
 
 rigger::test_cases! {

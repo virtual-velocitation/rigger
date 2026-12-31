@@ -4,7 +4,7 @@
 //! open, all over the library's PUBLIC surface (`rigger::dash::{reproject, route, Reprojection,
 //! Cluster, ClusterEdge, Lens, CLUSTER_RENDER_BUDGET, REPROJECT_NO_COMMUNITY, REPROJECT_NO_CONCEPT}`).
 //!
-//! Four boundaries the panel depends on, none of them exercised by the mechanics fixtures:
+//! Four boundaries a reader depends on, none of them exercised by the mechanics fixtures:
 //!
 //!  - THE AT-BUDGET EDGE: a re-grain with EXACTLY [`CLUSTER_RENDER_BUDGET`] buckets is NOT capped -
 //!    `truncated` stays `None` and nothing is pruned. Guards the `<=` off-by-one (a `<` bound would
@@ -309,7 +309,7 @@ fn a_full_in_budget_re_grain_omits_every_defaulted_criterion_2_field() {
 
 /// The same graph + subject + lens yields a BYTE-identical serialized body across re-projections
 /// (the [`rigger::dash::Reprojection`] determinism contract) - even for a wide cell whose cap ranks
-/// buckets and prunes edges. A non-deterministic rank or prune would make the panel flicker on poll.
+/// buckets and prunes edges. A non-deterministic rank or prune would make a drawing of it flicker on poll.
 #[test]
 fn a_re_projection_serializes_byte_identically_across_calls() {
     // A wide cell exercises the ranked cap + edge prune, the parts most at risk of poll instability.

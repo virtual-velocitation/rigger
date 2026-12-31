@@ -42,9 +42,23 @@ pub fn assert_concurrent_creates_succeed(
     }
 }
 
+/// The registry entry a driver of `project` at `root`, its local store under
+/// `root/.rigger/events.db`, writes, last heard from at `heartbeat_ms`.
+pub fn driver_entry(project: &str, root: &str, heartbeat_ms: u64) -> rigger::registry::Instance {
+    rigger::registry::Instance {
+        project: project.to_string(),
+        root: root.to_string(),
+        store: rigger::registry::StoreIdentity::Local {
+            path: format!("{root}/{RIGGER_DIR}/events.db"),
+        },
+        heartbeat_ms,
+        writer: rigger::registry::Writer::Driver,
+    }
+}
+
 /// A machine-global instance registry under a fresh `XDG_STATE_HOME` holding one entry, written by
-/// `writer`, for `project` at `root` (its local store under `root/.rigger/events.db`) last heard
-/// from at `heartbeat_ms`; returns the state home and the entry's file.
+/// `writer`, for `project` at `root` ([`driver_entry`]) last heard from at
+/// `heartbeat_ms`; returns the state home and the entry's file.
 pub fn seed_registry(
     project: &str,
     root: &str,
@@ -53,13 +67,8 @@ pub fn seed_registry(
 ) -> (tempfile::TempDir, std::path::PathBuf) {
     let state_home = tempfile::tempdir().expect("create XDG_STATE_HOME");
     let inst = rigger::registry::Instance {
-        project: project.to_string(),
-        root: root.to_string(),
-        store: rigger::registry::StoreIdentity::Local {
-            path: format!("{root}/{RIGGER_DIR}/events.db"),
-        },
-        heartbeat_ms,
         writer,
+        ..driver_entry(project, root, heartbeat_ms)
     };
     let entry = rigger::registry::write(&rigger::registry::instances_dir(state_home.path()), &inst)
         .expect("seed a registry entry");

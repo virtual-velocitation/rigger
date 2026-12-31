@@ -62,8 +62,8 @@ impl ItemAt {
 }
 
 /// The last answer for each repository, and for each run looked for by its id, with where the work and
-/// the base stood when it was given, so a dashboard polled every 1.5 s, or a watch, walks a base's
-/// history again only once one of them moved.
+/// the base stood when it was given, so a dashboard asked for `/api/state` over and over, or a watch,
+/// walks a base's history again only once one of them moved.
 #[derive(Default)]
 pub(crate) struct Landings(RefCell<HashMap<String, (ItemAt, Landing)>>);
 

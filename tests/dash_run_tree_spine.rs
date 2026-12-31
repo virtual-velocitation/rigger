@@ -6,8 +6,8 @@
 //! the boundary the inside-out unit test in `dash.rs` is structurally blind to. The implementer's
 //! inside-out test drives `build_state` in-process on the happy path (one integrated unit + one
 //! running unit under one spec) and greps the emitted JSON string. It never crosses the real HTTP
-//! socket the operator's browser hits, never pins the `TreeNode` serialization contract that the
-//! client render in `dash.html` depends on, and never exercises the projection's OTHER status arms
+//! socket a client hits, never pins the `TreeNode` serialization contract that a reader of
+//! `/api/state` depends on, and never exercises the projection's OTHER status arms
 //! (a FAILED agent) or its grouping across MORE THAN ONE spec. This file adds exactly that layer:
 //!
 //!   1. The tree DTO crosses the real `/api/state` socket via the public `serve` entrypoint - the
@@ -102,7 +102,6 @@ fn state_json(events: &[Event], progress: &[Event], liveness: &HashMap<String, u
         events,
         &Graph::default(),
         None,
-        false,
         progress,
         liveness,
         3,
@@ -227,6 +226,7 @@ fn run_tree_spine_crosses_the_http_state_boundary() {
             common::served::part_unread,
             common::served::memory_unread,
             common::served::places_unread,
+            common::served::record_unread,
             3,
             |_, _| "rigger-run".to_string(),
             "origin/main",

@@ -1,6 +1,6 @@
 //! The count-and-byte budget rule a bounded reply is cut by: [`within_budget`], and the
 //! [`Budget`] admission rule it walks by; and the one line a record's words are told on
-//! ([`one_line`], [`normalize_ws`]).
+//! ([`one_line`], [`normalize_ws`], [`unbroken`]).
 
 /// The longest a record's words run on one line, in bytes, before they are clipped with `...`: the line
 /// names the record, and `rigger graph --show <id>` reads the whole of it.
@@ -29,6 +29,13 @@ pub fn one_line(text: &str) -> String {
         line.push_str("...");
     }
     line
+}
+
+/// `text` on one line: each control character, a line break or an escape a terminal acts on among
+/// them, and each of the two separators Unicode breaks a line at beside those, is a space.
+pub fn unbroken(text: &str) -> String {
+    let breaks = |c: char| c.is_control() || matches!(c, '\u{2028}' | '\u{2029}');
+    text.replace(breaks, " ")
 }
 
 /// The ONE budget rule its callers share - the conductor's `DagOverlap::block`, `packet_rows`

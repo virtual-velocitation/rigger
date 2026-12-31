@@ -377,7 +377,10 @@ _Code:_ `meta`, `phaseOf`, the `log()` sites (`workflows/rigger.js`); `SpawnRequ
 wrapping, so long decision text scrolls far to the right and the page body scrolls
 horizontally.
 
-**Fix.** A responsive pass on `crates/rigger-dash/src/dash.html`:
+**As it is today:** the dashboard page this section is about is gone. The console that took its place
+is the Mission Control addendum's.
+
+**Fix.** A responsive pass on that page:
 
 - Decision/finding text wraps (`overflow-wrap`/`white-space: normal`); decisions render
   as wrapped rows or cards, not a wide non-wrapping block.
@@ -385,8 +388,6 @@ horizontally.
   (if any remains) scrolls within its own `overflow-x:auto` container.
 - General responsive layout: relative units, the existing `cols2` grid collapses
   gracefully on narrow viewports, content stays readable on small screens.
-
-_Code:_ `crates/rigger-dash/src/dash.html`.
 
 ### 4.5 No orphaned processes
 
