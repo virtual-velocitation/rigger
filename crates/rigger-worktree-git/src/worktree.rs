@@ -1803,18 +1803,9 @@ pub fn delete_branch_at(repo: &str, branch: &str, tip: &str) -> Result<(), Error
 /// event on this answer, and an unprovable landing must leave the unit open.
 pub fn landed_branch_tip(repo: &str, branch: &str, onto: &str) -> Option<String> {
     let tip = branch_tip(repo, branch).ok()?;
-    let reflog = run_git(
-        repo,
-        &[
-            "reflog",
-            "show",
-            "--format=%H",
-            &format!("refs/heads/{branch}"),
-        ],
-    )
-    .ok()?;
-    let created = reflog.lines().map(str::trim).rfind(|l| !l.is_empty())?;
-    let landed = created != tip && is_ancestor(repo, &tip, onto);
+    let moves = logged_moves(repo, &format!("refs/heads/{branch}"), &[]).ok()?;
+    let (_, created) = moves.last()?;
+    let landed = *created != tip && is_ancestor(repo, &tip, onto);
     landed.then_some(tip)
 }
 
@@ -1892,13 +1883,11 @@ pub fn last_brought_up_to_date(
     ) else {
         return Ok(None);
     };
-    // The time of the last entry of `reference`'s reflog that `only` picks: `<name>@{<seconds>}`.
+    // The time of the last entry of `reference`'s reflog that `only` picks.
     let logged = |reference: &str, only: &[&str]| -> Result<_, Error> {
-        let last = ["log", "-g", "-1", "--date=unix", "--format=%gd"];
-        let entry = git(dir, &[&last, only, &[reference, "--"]].concat())?;
-        let seconds = entry.trim().trim_end_matches('}').rsplit_once("@{");
-        let seconds = seconds.and_then(|(_, seconds)| seconds.parse().ok());
-        Ok(seconds.map(|s| std::time::UNIX_EPOCH + std::time::Duration::from_secs(s)))
+        let moves = logged_moves(dir, reference, &[&["-1"], only].concat())?;
+        let last = moves.first().map(|(second, _)| *second);
+        Ok(last.map(|s| std::time::UNIX_EPOCH + std::time::Duration::from_secs(s)))
     };
     let moved = logged(&named, &[])?;
     // The remote's branch it is the copy of, or the one it follows.
@@ -4949,6 +4938,54 @@ pub fn on_the_base(dir: &str, tip: &str, base: &str) -> Result<bool, Error> {
     Ok(in_history(dir, tip, base)? || merged_over(dir, None, tip, base)?.is_none())
 }
 
+/// Whether a commit came onto local branch `branch` of the repository at `dir`, whose tip is `tip`,
+/// in the second of `at` or later. Git keeps whole seconds, so a move in that very second counts:
+/// the caller deletes the branch on a no. The branch's own log of its moves tells, whenever the
+/// commits were written: those `tip` holds and the last move before that second did not. Where the
+/// log starts later, or is gone, each commit the branch held when it starts is judged by its own
+/// date. `at` and the seconds git keeps are compared as one clock's: where `at` is another machine's
+/// time and that clock runs ahead of this one's, a commit made here within the difference after `at`
+/// reads as made before it.
+pub fn gained_since(
+    dir: &str,
+    branch: &str,
+    tip: &str,
+    at: std::time::SystemTime,
+) -> Result<bool, Error> {
+    let since = at.duration_since(std::time::UNIX_EPOCH);
+    let since = since.unwrap_or_default().as_secs();
+    let moves = logged_moves(dir, &format!("refs/heads/{branch}"), &[])?;
+    let before = moves.iter().rev().take_while(|(second, _)| *second < since);
+    let before = before.last();
+    if let Some((_, held)) = before.or(moves.last()) {
+        if !in_history(dir, tip, held)? {
+            return Ok(true);
+        }
+    }
+    if before.is_some() {
+        return Ok(false);
+    }
+    let commits = git(dir, &["rev-list", "--timestamp", tip])?;
+    // A date that is no number of seconds since 1970 is not known to be older.
+    let is_older = |commit| dated(commit).0.is_some_and(|made| made < since);
+    Ok(!commits.lines().all(is_older))
+}
+
+/// The moves git logged of `reference` in the repository at `dir` that `only`, options of `git log
+/// -g`, picks, newest first: the second each was made in and the commit it moved to. None where git
+/// kept no log.
+fn logged_moves(dir: &str, reference: &str, only: &[&str]) -> Result<Vec<(u64, String)>, Error> {
+    let log = ["log", "-g", "--date=unix", "--format=%gd %H"];
+    let entries = git(dir, &[&log, only, &[reference, "--"]].concat())?;
+    // `<name>@{<seconds>} <commit>`
+    let entry = |line: &str| {
+        let (name, commit) = line.rsplit_once(' ')?;
+        let (_, second) = name.trim_end_matches('}').rsplit_once("@{")?;
+        Some((second.parse().ok()?, commit.to_string()))
+    };
+    Ok(entries.lines().filter_map(entry).collect())
+}
+
 /// What git's merge of some work into a base would change there ([`merged_over`]).
 struct Merge {
     /// The tree git writes, conflicts and all.
@@ -5248,7 +5285,7 @@ pub fn landed_since(dir: &str, start: &str, tip: &str, base: &str) -> Result<Lan
     args.extend([&since, "--"]);
     args.extend(paths.iter().map(String::as_str));
     let touching = git(dir, &args)?;
-    let commits: Vec<(u64, &str)> = touching.lines().map(dated).collect();
+    let commits: Vec<(Option<u64>, &str)> = touching.lines().map(dated).collect();
     let lacks = |commit: &str, works: &[Work]| {
         for work in works {
             if let Some(merge) = merged_over(dir, work.over, work.to, commit)? {
@@ -5258,7 +5295,7 @@ pub fn landed_since(dir: &str, start: &str, tip: &str, base: &str) -> Result<Lan
         Ok::<_, Error>(None)
     };
     // Which of `commits` first held all of `works`, and which were asked before it.
-    let first = |commits: &[(u64, &str)], works: &[Work]| {
+    let first = |commits: &[(Option<u64>, &str)], works: &[Work]| {
         let (mut seen, mut lacking) = (works[0].from.to_string(), works[0].paths.clone());
         let mut asked = Vec::new();
         for (at, (_, commit)) in commits.iter().enumerate() {
@@ -5312,10 +5349,11 @@ pub fn landed_since(dir: &str, start: &str, tip: &str, base: &str) -> Result<Lan
     Ok(Landing::NotThere)
 }
 
-/// A line of `git rev-list --timestamp`: a commit's committer time, in seconds, and its id.
-fn dated(line: &str) -> (u64, &str) {
+/// A line of `git rev-list --timestamp`: a commit's committer time, `None` where that is no number of
+/// seconds since 1970, and its id.
+fn dated(line: &str) -> (Option<u64>, &str) {
     let (seconds, commit) = line.split_once(' ').unwrap_or_default();
-    (seconds.parse().unwrap_or_default(), commit)
+    (seconds.parse().ok(), commit)
 }
 
 /// Git's id for the empty tree in SHA-1, its default object format: what [`empty_tree`] answers
@@ -12919,6 +12957,134 @@ mod tests {
         assert_eq!(
             last_brought_up_to_date(nowhere, "main").map_err(|e| e.0),
             Err(git_failed(&ask, words.trim()).0),
+            "a directory holding no repository"
+        );
+    }
+
+    /// A branch gained a commit since a time where its own log shows one it held at no move made
+    /// before that second, whenever the commit was written; where the log starts later or is gone,
+    /// where a commit it had when the log starts is dated in that second or after.
+    #[test]
+    fn a_branch_gained_a_commit_since_a_time_by_its_own_log_and_else_by_its_commits_dates() {
+        const EPOCH: u64 = 1_700_000_000;
+        /// The second the branch is asked about.
+        const ASKED: u64 = 50;
+        // (the second it is run at, git's arguments, on `item`, cut at 10, one commit made at 20)
+        type Step = (u64, &'static [&'static str]);
+        const COMMIT: &[&str] = &["commit", "-q", "--allow-empty", "-m", "c"];
+        const FORGET: &[&str] = &["reflog", "expire", "--expire=all", "refs/heads/item"];
+        const AWAY: &[&str] = &["checkout", "-q", "--detach"];
+        const DELETE: &[&str] = &["branch", "-D", "item"];
+        let rows: Vec<(&str, Vec<Step>, bool)> = vec![
+            ("nothing since", vec![], false),
+            ("a commit the second before", vec![(49, COMMIT)], false),
+            ("a commit in that second", vec![(50, COMMIT)], true),
+            ("a commit the second after", vec![(51, COMMIT)], true),
+            (
+                "an old commit brought onto it since",
+                vec![(60, &["merge", "-q", "--ff-only", "old"])],
+                true,
+            ),
+            (
+                "moved back to where it was cut",
+                vec![(60, &["reset", "-q", "--hard", "main"])],
+                false,
+            ),
+            (
+                "a commit taken off it before and put back since",
+                vec![
+                    (30, &["reset", "-q", "--hard", "main"]),
+                    (60, &["reset", "-q", "--hard", "item@{1}"]),
+                ],
+                true,
+            ),
+            (
+                "a move since dated before it",
+                vec![(60, COMMIT), (40, COMMIT)],
+                true,
+            ),
+            ("no log, its commits older", vec![(60, FORGET)], false),
+            (
+                "no log, a commit the second before",
+                vec![(49, COMMIT), (60, FORGET)],
+                false,
+            ),
+            (
+                "no log, a commit in that second",
+                vec![(50, COMMIT), (60, FORGET)],
+                true,
+            ),
+            (
+                "deleted and restored since, its commits older",
+                vec![(60, AWAY), (60, DELETE), (61, &["branch", "item", "HEAD"])],
+                false,
+            ),
+            (
+                "deleted since and restored with a later commit",
+                vec![
+                    (60, AWAY),
+                    (60, COMMIT),
+                    (60, DELETE),
+                    (61, &["branch", "item", "HEAD"]),
+                ],
+                true,
+            ),
+            (
+                "deleted and restored since, then an old commit brought onto it",
+                vec![
+                    (60, AWAY),
+                    (60, DELETE),
+                    (61, &["checkout", "-q", "-b", "item"]),
+                    (62, &["merge", "-q", "--ff-only", "old"]),
+                ],
+                true,
+            ),
+        ];
+        let at = |second| std::time::UNIX_EPOCH + std::time::Duration::from_secs(EPOCH + second);
+        for (row, steps, gained) in rows {
+            let dir = tempfile::tempdir().unwrap();
+            let p = dir.path().to_str().unwrap();
+            let git = |(second, args): Step| {
+                let mut command = crate::subprocess::git_in(p).unwrap();
+                command.env("GIT_COMMITTER_DATE", format!("@{} +0000", EPOCH + second));
+                let answer = finish_git(start_command(command, args), GitOutput::StdoutAndStderr);
+                answer.unwrap_or_else(|e| {
+                    panic!("{row}: git {args:?}: {}", String::from_utf8_lossy(&e))
+                });
+            };
+            let made: [Step; 9] = [
+                (0, &["init", "-q", "-b", "main"]),
+                (0, &["config", "user.email", "t@example.com"]),
+                (0, &["config", "user.name", "t"]),
+                (0, COMMIT),
+                (10, &["checkout", "-q", "-b", "item"]),
+                (20, COMMIT),
+                // A commit written before the second asked about, on no branch of the item's.
+                (20, &["checkout", "-q", "-b", "old"]),
+                (30, &["commit", "-q", "--allow-empty", "-m", "old"]),
+                (30, &["checkout", "-q", "item"]),
+            ];
+            made.into_iter().chain(steps).for_each(git);
+            let tip = branch_tip(p, "item").unwrap();
+            // Half a second on: git keeps whole seconds alone.
+            let asked = at(ASKED) + std::time::Duration::from_millis(500);
+            let answer = gained_since(p, "item", &tip, asked).map_err(|e| e.0);
+            assert_eq!(answer, Ok(gained), "{row}");
+        }
+        let nowhere = tempfile::tempdir().unwrap();
+        let nowhere = nowhere.path().to_str().unwrap();
+        let ask = [
+            "log",
+            "-g",
+            "--date=unix",
+            "--format=%gd %H",
+            "refs/heads/item",
+            "--",
+        ];
+        let words = run_git(nowhere, &ask).unwrap_err();
+        assert_eq!(
+            gained_since(nowhere, "item", "HEAD", at(ASKED)).map_err(|e| e.0),
+            Err(git_failed(&ask, words).0),
             "a directory holding no repository"
         );
     }

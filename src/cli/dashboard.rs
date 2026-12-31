@@ -287,16 +287,24 @@ pub(crate) fn cmd_dash(args: &[String]) -> Res {
         }
     };
 
-    // Whether a done run's work is merged into its base (spec 206), judged in the selected
-    // instance's own repository, never the dash's; asked only of a run ready to merge.
-    let merged_provider = {
+    // Whether a done run's work has landed (specs 206 and 311), judged in the selected instance's own
+    // repository and record, never the dash's; asked only of a run ready to merge.
+    let landed_provider = {
+        let (events_db, identity) = (events_db.clone(), identity.clone());
         let registry_dir = registry_dir.clone();
         let root = loc.repo_root();
         let landings = Landings::default();
         move |instance: Option<&str>, events: &[Event], base: &str| -> bool {
+            let decisions = decisions_since_the_start(events);
             match dash_resolve_attach(instance, registry_dir.as_deref()) {
-                DashAttach::Local => landings.merged(&root, events, base),
-                DashAttach::Instance(inst) => landings.merged(&inst.root, events, base),
+                DashAttach::Local => landings.landed(&root, events, base, || {
+                    on_record(events, || {
+                        dash_read_decisions(&events_db, &identity, &decisions)
+                    })
+                }),
+                DashAttach::Instance(inst) => landings.landed(&inst.root, events, base, || {
+                    on_record(events, || dash_attach_read(&inst, &decisions))
+                }),
                 DashAttach::Empty => false,
             }
         }
@@ -479,7 +487,7 @@ pub(crate) fn cmd_dash(args: &[String]) -> Res {
                 listener,
                 provider,
                 state_graph_provider,
-                merged_provider,
+                landed_provider,
                 graph_provider,
                 calls_provider,
                 instances_provider,
@@ -685,6 +693,26 @@ fn dash_read_run(
         with_project_store(events_db, identity, &sel, Some(clone.clone()), read)?
             .unwrap_or_default(),
     )
+}
+
+/// The read of the decisions recorded since the run of `run` started, where a landing of it recorded
+/// by hand since stands ([`runscope::landing::of`]): the state is polled, so no earlier one is read.
+fn decisions_since_the_start(
+    run: &[Event],
+) -> impl Fn(&dyn EventStore) -> Result<Vec<Event>, rigger::eventstore::Error> {
+    let from = runscope::current_run_start(run).map_or(0, |start| start.revision);
+    move |store| runscope::read_decisions_from(store, conductor::STREAM, from)
+}
+
+/// `read` over the log at `events_db` under `identity`, of the dash's own project. An absent log
+/// holds nothing, and no file is created ([`with_project_store`]).
+fn dash_read_decisions(
+    events_db: &str,
+    identity: &str,
+    read: impl FnOnce(&dyn EventStore) -> Result<Vec<Event>, rigger::eventstore::Error>,
+) -> Result<Vec<Event>, Box<dyn std::error::Error>> {
+    let sel = store_selection(None, None)?;
+    Ok(with_project_store(events_db, identity, &sel, None, read)?.unwrap_or_default())
 }
 
 /// Every run of this project, whichever clone's, for the console's list (spec 212): the records the list folds, by
@@ -1103,16 +1131,8 @@ fn instance_rigger_dir(inst: &rigger::registry::Instance) -> PathBuf {
     Path::new(&inst.root).join(RIGGER_DIR)
 }
 
-/// Read a registered instance's run ([`runscope::read::read_run_with_questions`]), that of the clone at
-/// its root whichever other clone's is newer (spec 215), read-only (spec 50, criterion 3). A Local instance is opened directly as sqlite at its registered log path; a Shared instance
-/// resolves its connection through the store-resolution authority at the instance's OWN `.rigger`
-/// (the same config that lets a worker report to that shared store lets the dash read it), read
-/// under the instance's namespace identity. Best-effort: an absent, unreachable, or unreadable
-/// store degrades to an empty run - "an empty store renders an empty state, never an error" -
-/// because the selected instance is discovery metadata, not a source of truth.
-///
-/// Read the run of the clone `clone` names from an embedded sqlite event log at `path`, READ-ONLY: an
-/// ABSENT file degrades to an empty run (`Ok(Vec::new())`) rather than opening it, because
+/// `read` over an embedded sqlite event log at `path` as the clone `clone` names, READ-ONLY: an
+/// ABSENT file degrades to nothing read (`Ok(Vec::new())`) rather than opening it, because
 /// [`open_sqlite_store`] -> [`Store::open`] CREATES the file AND its schema, and a dash attach is a
 /// read-only projection that MUST NEVER write a store under a foreign project (spec 50, the
 /// read-only global constraint). This is the ONE read-only sqlite attach reader: the Local arm and
@@ -1122,52 +1142,66 @@ fn dash_read_sqlite_stream_readonly(
     path: &str,
     project: &str,
     clone: Stamp,
+    read: impl FnOnce(&dyn EventStore) -> Result<Vec<Event>, rigger::eventstore::Error>,
 ) -> Result<Vec<Event>, Box<dyn std::error::Error>> {
-    let read =
-        |store: &dyn EventStore| runscope::read::read_run_with_questions(store, conductor::STREAM);
     let sqlite = StoreSelection::Sqlite;
     Ok(with_project_store(path, project, &sqlite, Some(clone), read)?.unwrap_or_default())
 }
 
-fn dash_attach_run(inst: &rigger::registry::Instance) -> Vec<Event> {
-    let read = || -> Result<Vec<Event>, Box<dyn std::error::Error>> {
-        let clone = clone_stamp(&StoreLocation::at(instance_rigger_dir(inst)));
-        let all = match &inst.store {
-            rigger::registry::StoreIdentity::Local { path } => {
-                dash_read_sqlite_stream_readonly(path, &inst.project, clone)?
-            }
-            rigger::registry::StoreIdentity::Shared { .. } => {
-                let rigger_dir = instance_rigger_dir(inst);
-                // Resolve through the ATTACHED instance's OWN `.rigger` with NO ambient environment
-                // (`None`, never `env_conn()`): the dash process's own `KURRENTDB_CONN` addresses a
-                // DIFFERENT project's store, so letting it win (§48 rung 2) would attach the wrong
-                // store. The instance's own secret file / committed choice (rungs 3-4) is the
-                // authority for reading THAT instance (adv-u50c3-uphold-sdet-env-precedence).
-                let sel = store_selection_at(None, None, None, &rigger_dir)?;
-                let events_db_path = StoreLocation::at(rigger_dir.clone())
-                    .on_its_record(&rigger_dir, &sel)?
-                    .record();
-                match sel {
-                    // The instance registered as Shared but its own config no longer resolves a
-                    // server (its secret file / config is gone): a Sqlite DEGRADE. Guard existence
-                    // EXACTLY like the Local arm - a read-only attach must NEVER open-create the
-                    // store, so an absent `events.db` renders an empty run, never a phantom store
-                    // file written under a foreign project (adv-u50c3-shared-attach-creates-phantom-store).
-                    StoreSelection::Sqlite => {
-                        dash_read_sqlite_stream_readonly(&events_db_path, &inst.project, clone)?
-                    }
-                    StoreSelection::Server(_) => {
-                        let backend = resolve_store(&sel, &events_db_path)?;
-                        let store =
-                            Namespaced::new(backend.as_ref(), &inst.project).stamped(Some(clone));
-                        runscope::read::read_run_with_questions(&store, conductor::STREAM)?
-                    }
+/// `read` over a registered instance's event store, as the clone at its root (spec 215), read-only
+/// (spec 50, criterion 3). A Local instance is opened directly as sqlite at its registered log path; a
+/// Shared instance resolves its connection through the store-resolution authority at the instance's
+/// OWN `.rigger` (the same config that lets a worker report to that shared store lets the dash read
+/// it), read under the instance's namespace identity. An absent store holds nothing.
+fn dash_attach_read(
+    inst: &rigger::registry::Instance,
+    read: impl Fn(&dyn EventStore) -> Result<Vec<Event>, rigger::eventstore::Error>,
+) -> Result<Vec<Event>, Box<dyn std::error::Error>> {
+    let clone = clone_stamp(&StoreLocation::at(instance_rigger_dir(inst)));
+    let all = match &inst.store {
+        rigger::registry::StoreIdentity::Local { path } => {
+            dash_read_sqlite_stream_readonly(path, &inst.project, clone, &read)?
+        }
+        rigger::registry::StoreIdentity::Shared { .. } => {
+            let rigger_dir = instance_rigger_dir(inst);
+            // Resolve through the ATTACHED instance's OWN `.rigger` with NO ambient environment
+            // (`None`, never `env_conn()`): the dash process's own `KURRENTDB_CONN` addresses a
+            // DIFFERENT project's store, so letting it win (§48 rung 2) would attach the wrong
+            // store. The instance's own secret file / committed choice (rungs 3-4) is the
+            // authority for reading THAT instance (adv-u50c3-uphold-sdet-env-precedence).
+            let sel = store_selection_at(None, None, None, &rigger_dir)?;
+            let events_db_path = StoreLocation::at(rigger_dir.clone())
+                .on_its_record(&rigger_dir, &sel)?
+                .record();
+            match sel {
+                // The instance registered as Shared but its own config no longer resolves a
+                // server (its secret file / config is gone): a Sqlite DEGRADE. Guard existence
+                // EXACTLY like the Local arm - a read-only attach must NEVER open-create the
+                // store, so an absent `events.db` renders an empty run, never a phantom store
+                // file written under a foreign project (adv-u50c3-shared-attach-creates-phantom-store).
+                StoreSelection::Sqlite => {
+                    dash_read_sqlite_stream_readonly(&events_db_path, &inst.project, clone, &read)?
+                }
+                StoreSelection::Server(_) => {
+                    let backend = resolve_store(&sel, &events_db_path)?;
+                    let store =
+                        Namespaced::new(backend.as_ref(), &inst.project).stamped(Some(clone));
+                    read(&store)?
                 }
             }
-        };
-        Ok(all)
+        }
     };
-    read().unwrap_or_default()
+    Ok(all)
+}
+
+/// Read a registered instance's run ([`runscope::read::read_run_with_questions`]), that of the clone at
+/// its root whichever other clone's is newer ([`dash_attach_read`]). Best-effort: an absent,
+/// unreachable, or unreadable store degrades to an empty run - "an empty store renders an empty state,
+/// never an error" - because the selected instance is discovery metadata, not a source of truth.
+fn dash_attach_run(inst: &rigger::registry::Instance) -> Vec<Event> {
+    let run =
+        |store: &dyn EventStore| runscope::read::read_run_with_questions(store, conductor::STREAM);
+    dash_attach_read(inst, run).unwrap_or_default()
 }
 
 /// The cheap per-request inputs for an ATTACHED instance (spec 50, criterion 3): its run events,

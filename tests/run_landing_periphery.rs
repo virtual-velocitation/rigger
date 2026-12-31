@@ -2,22 +2,26 @@
 //! before its work is on its base, once it is there, and once `rigger watch` has found and recorded it,
 //! which it does once and for every run not yet found, another clone's and one whose plan a reset moved
 //! to the archive included, and only once every piece's work is there; one recorded by hand, which a
-//! run's agent may not do; and the runs with no landing to find.
+//! run's agent may not do; the runs with no landing to find; and that `rigger status` and the dashboard
+//! offer a done run for release no longer once its landing is on record (spec 311).
 
 use crate::common;
 use common::cli::{
-    clone_at, pin_identity, read_run_events, rigger_file, run_rigger, run_rigger_envs,
-    run_rigger_ok, spawn_streaming_watch, stamps, this_host, with_run_store, write_store_conn,
+    clone_at, pin_identity, read_run_events, rigger_command, rigger_file, run_rigger,
+    run_rigger_envs, run_rigger_ok, run_stream_identity, served_state, spawn_streaming_watch,
+    stamps, this_host, with_run_store, write_store_conn,
 };
 use common::fixtures::{
     add_origin_main, ev, ev_value, git_ok_with_identity, git_out, stamped,
     temp_git_project_with_commit, wait_until_for, write_file, OwnedChild,
 };
+use common::served::{http_answer, served_ok_json, started_dash, EPHEMERAL_DASH};
 
 use rigger::contextgraph::TYPE_DECISION_MADE;
 use rigger::driver::SPAWN_ENV;
 use rigger::eventstore::{utc, Event, ExpectedRevision};
 use rigger::ledger::{TYPE_DAG_RECORDED, TYPE_UNIT_INTEGRATED, TYPE_UNIT_STARTED};
+use rigger::registry;
 use rigger::run::stamp::riggers_own;
 use rigger::run::{RunStarted, META_RUN_ID, STREAM, TYPE_RUN_STARTED};
 use serde_json::{json, Value};
@@ -408,31 +412,43 @@ fn a_running_watch_records_the_landing_once_every_pieces_work_is_fetched() {
     assert_eq!(said, [["r", "origin/main", &whole].map(str::to_string)]);
 }
 
+/// A project, the commit it is at, and a directory holding a clone of it, `ran`, on the same record.
+fn two_clones() -> (tempfile::TempDir, String, tempfile::TempDir) {
+    let (dir, start) = project();
+    let root = dir.path();
+    pin_identity(root, "one-project");
+    let beside = tempfile::tempdir().unwrap();
+    let from = root.to_str().unwrap();
+    git_ok_with_identity(beside.path(), &["clone", "-q", from, "ran"]);
+    let ran = beside.path().join("ran");
+    std::fs::create_dir(ran.join(".rigger")).unwrap();
+    pin_identity(&ran, "one-project");
+    let record = rigger_file(root, "events.db");
+    write_store_conn(&ran, &format!("sqlite:{}", record.display()));
+    (dir, start, beside)
+}
+
+/// `run`, each record stamped as made by the run, clone, host and person `whose` names.
+fn stamped_as(run: Vec<Event>, whose: [&str; 4]) -> Vec<Event> {
+    run.into_iter().map(|e| stamped(e, whose)).collect()
+}
+
 /// GIVEN two clones of a project on one record, one with a done run its own base has not got the work of,
 /// WHEN the other's watch finds that work on the base in its repository, THEN it records the landing as
 /// the first clone's run's and rigger's own, and status in the first tells it, though its base stands
 /// where it stood.
 #[test]
 fn a_watch_records_the_landing_of_another_clones_run() {
-    let (dir, start) = project();
+    let (dir, start, beside) = two_clones();
     let watching = dir.path();
-    pin_identity(watching, "one-project");
-    let beside = tempfile::tempdir().unwrap();
     let ran = beside.path().join("ran");
     let ran = ran.as_path();
-    let from = watching.to_str().unwrap();
-    git_ok_with_identity(beside.path(), &["clone", "-q", from, "ran"]);
-    std::fs::create_dir(ran.join(".rigger")).unwrap();
-    pin_identity(ran, "one-project");
-    let record = rigger_file(watching, "events.db");
-    write_store_conn(ran, &format!("sqlite:{}", record.display()));
 
     let work = work_on(ran, "rigger/item/r", "work");
     let (path, host) = (clone_at(ran).0, this_host());
     let whose = ["r", path.as_str(), host.as_str(), "ann"];
     let run = run_of("r", "main", &start, Some(&work));
-    let run: Vec<Event> = run.into_iter().map(|e| stamped(e, whose)).collect();
-    append(watching, &run);
+    append(watching, &stamped_as(run, whose));
     git_ok_with_identity(ran, &["push", "-q", "origin", "rigger/item/r"]);
     let landed = squash(watching, "rigger/item/r");
     let not_found = format!(
@@ -485,4 +501,145 @@ fn a_run_whose_plan_was_archived_is_still_judged_done_by_it() {
     run_rigger_ok(root, &["watch", "--once"]);
     let said: Vec<[String; 3]> = landings(root).into_iter().map(|(said, _)| said).collect();
     assert_eq!(said, [["done", "main", &landed].map(str::to_string)]);
+}
+
+/// The handoff `rigger status` prints of a done run `r` of one piece on `main`.
+const OFFER: [&str; 4] = [
+    "release-ready: run branch \"rigger/item/r\" is ready to open a PR to \"main\" \
+     (1 unit integrated)",
+    "  git push origin rigger/item/r:pr/r-r",
+    "  gh pr create --base main --head pr/r-r",
+    "  open questions about its spec: none",
+];
+
+/// The command the console offers to release that run with.
+const OFFERED_COMMAND: &str =
+    "git push origin rigger/item/r:pr/r-r\ngh pr create --base main --head pr/r-r";
+
+/// The ready-to-release handoff `rigger status` prints of `root`'s run, which closes what it says.
+fn status_offers(root: &Path) -> Vec<String> {
+    let status = run_rigger_ok(root, &["status"]);
+    let offer = status
+        .lines()
+        .skip_while(|line| !line.starts_with("release-ready:"));
+    offer.map(str::to_string).collect()
+}
+
+/// The command the console offers to release `root`'s run with: as the dash of that project serves
+/// it, and as a dash of another project serves it for that one, attached. Its record is in the clone
+/// at `holder`.
+fn console_offers(root: &Path, holder: &Path) -> [Option<String>; 2] {
+    let command = |state: Value| Some(state.get("release_ready")?["pr_command"].as_str()?.into());
+    let state = tempfile::tempdir().unwrap();
+    let instance = registry::Instance {
+        project: run_stream_identity(root),
+        root: root.to_string_lossy().into_owned(),
+        store: registry::StoreIdentity::Local {
+            path: rigger_file(holder, "events.db")
+                .to_string_lossy()
+                .into_owned(),
+        },
+        heartbeat_ms: registry::now_ms(),
+        writer: registry::Writer::Driver,
+    };
+    registry::write(&registry::instances_dir(state.path()), &instance).unwrap();
+    let other = temp_git_project_with_commit();
+    let dash = rigger_command(other.path(), &EPHEMERAL_DASH, &[], state.path());
+    let (_dash, served) = started_dash(dash);
+    let view = format!("/api/state?instance={}", instance.id());
+    let attached = served_ok_json(&view, http_answer(&served, &view));
+    [command(served_state(root)), command(attached)]
+}
+
+/// Record the landing of the run `run` by hand, from the clone at `root`.
+fn record_by_hand(root: &Path, run: &str) {
+    let record = json!({
+        "id": format!("d-{run}"),
+        "summary": "Merged with a fix of its own.",
+        "landed": {"run": run, "base": "main", "commit": "abc"},
+    });
+    let record = record.to_string();
+    run_rigger_ok(root, &["emit", TYPE_DECISION_MADE, &record]);
+}
+
+/// GIVEN a done run whose work git does not show on its base, THEN `rigger status` and the console,
+/// attached to the project or serving it, offer it for release, a landing on record of another run
+/// notwithstanding; WHEN its own is recorded by hand, or found by rigger and then gone from the base,
+/// THEN neither offers it.
+#[test]
+fn a_run_whose_landing_is_on_record_is_offered_for_release_no_more() {
+    let found_by_rigger = |root: &Path, start: &str| {
+        squash(root, "rigger/item/r");
+        run_rigger_ok(root, &["watch", "--once"]);
+        git_ok_with_identity(root, &["reset", "-q", "--hard", start]);
+    };
+    // (the case, the run whose landing is recorded by hand, none where rigger finds the run's own,
+    // whether the run is offered then)
+    let cases = [
+        ("of another run", Some("r-0"), true),
+        ("recorded by hand", Some("r"), false),
+        ("found by rigger", None, false),
+    ];
+    for (case, recorded_by_hand, still_offered) in cases {
+        let (dir, start) = project();
+        let root = dir.path();
+        let work = work_on(root, "rigger/item/r", "work");
+        append(root, &run_of("r-0", "main", &start, Some(&start)));
+        append(root, &run_of("r", "main", &start, Some(&work)));
+
+        let command = || Some(OFFERED_COMMAND.to_string());
+        assert_eq!(status_offers(root), OFFER, "{case}: none on record");
+        assert_eq!(console_offers(root, root), [command(), command()], "{case}");
+
+        match recorded_by_hand {
+            Some(run) => record_by_hand(root, run),
+            None => found_by_rigger(root, &start),
+        }
+        assert_eq!(landings(root).len(), 1, "{case}");
+        let (printed, served) = match still_offered {
+            true => (OFFER.to_vec(), [command(), command()]),
+            false => (Vec::new(), [None, None]),
+        };
+        assert_eq!(status_offers(root), printed, "{case}");
+        assert_eq!(console_offers(root, root), served, "{case}");
+    }
+}
+
+/// GIVEN two clones of a project on one record, each with a done run git does not show on its base, WHEN
+/// one records by hand the landing of the other's run, which is then no record of that run's own, THEN
+/// neither `rigger status` nor the console offers that run for release, and both still offer its own.
+#[test]
+fn a_landing_recorded_in_another_clone_takes_the_offer_back() {
+    let (dir, start, beside) = two_clones();
+    let recording = dir.path();
+    let ran = beside.path().join("ran");
+    let ran = ran.as_path();
+    let host = this_host();
+    for (root, run) in [(ran, "r"), (recording, "r-2")] {
+        let work = work_on(root, &format!("rigger/item/{run}"), "work");
+        let path = clone_at(root).0;
+        let whose = [run, path.as_str(), host.as_str(), "ann"];
+        let events = run_of(run, "main", &start, Some(&work));
+        append(recording, &stamped_as(events, whose));
+    }
+    let command = || Some(OFFERED_COMMAND.to_string());
+    assert_eq!(status_offers(ran), OFFER);
+    assert_eq!(console_offers(ran, recording), [command(), command()]);
+    let own = (
+        status_offers(recording),
+        console_offers(recording, recording),
+    );
+    assert_eq!(own.0.len(), OFFER.len());
+    assert!(own.1.iter().all(Option::is_some), "{:?}", own.1);
+
+    record_by_hand(recording, "r");
+    let (_, record) = landings(recording).remove(0);
+    assert_ne!(stamps(&record)[1], Some(clone_at(ran).0.as_str()));
+    assert_eq!(status_offers(ran), [""; 0]);
+    assert_eq!(console_offers(ran, recording), [None, None]);
+    let still = (
+        status_offers(recording),
+        console_offers(recording, recording),
+    );
+    assert_eq!(still, own);
 }

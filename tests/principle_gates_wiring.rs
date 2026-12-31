@@ -1643,7 +1643,9 @@ fn the_test_script_names_every_failed_test_before_anything_else() {
         let said = work.join("nextest.out");
         std::fs::write(&said, &output).unwrap();
         let (path, dump) = (stub_test_tools(work), work.join("cargo.dump"));
-        let envs: [(&str, &OsStr); 5] = [
+        let envs: [(&str, &OsStr); 6] = [
+            // The run branch of a run this test is run in names nothing in the tree.
+            (RUN_BRANCH_ENV, "".as_ref()),
             ("PATH", path.as_ref()),
             ("TMPDIR", scratch.as_ref()),
             ("RECORDING_CARGO_DUMP_FILE", dump.as_ref()),

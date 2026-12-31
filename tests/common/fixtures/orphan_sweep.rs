@@ -2,12 +2,16 @@
 
 use std::path::Path;
 
+/// How the orphan sweep and `rigger validate` name `tree`, a `rigger-wt-` tree git has on the item
+/// branch `rigger/item/x`.
+pub fn kept_item_tree(tree: &Path) -> String {
+    format!("kept {tree:?} - git has the item rigger/item/x checked out there")
+}
+
 /// The whole line the orphan sweep gives when it keeps `tree`, a `rigger-wt-` tree git has on the
 /// item branch `rigger/item/x`.
 pub fn kept_item_tree_line(tree: &Path) -> String {
-    format!(
-        "rigger run: orphan sweep: kept {tree:?} - git has the item rigger/item/x checked out there"
-    )
+    format!("rigger run: orphan sweep: {}", kept_item_tree(tree))
 }
 
 /// The whole line the orphan sweep gives when it keeps the unit branch `branch`, saying `why`.

@@ -1801,7 +1801,8 @@ fn sweep_terminal_at_start(
 /// perception, with the episodes `rigger reset --runs` moved beside the log merged back by
 /// `archived`, [`with_archived_episodes`] over that log) when a branch first reaches the arm that
 /// reads it, so a start with no unheld unit branch reads its own run alone. Of each, the records
-/// of another clone are left out ([`runscope::stamp::is_from`]). Best-effort: a
+/// of another clone are left out ([`runscope::stamp::is_from`]), but for the landings the last-run
+/// read keeps whoever recorded them ([`judges_items_of`]). Best-effort: a
 /// failure warns and never blocks the run. `say` takes every line this sweep gives, in the order
 /// it gives them: the trees it keeps, its summary and its branch decisions.
 fn reclaim_orphans_at_start(
@@ -1851,7 +1852,9 @@ fn reclaim_orphans_at_start(
                         TypeSelection::Except(&rigger::retention::PERCEPTION_TYPES),
                     )
                     .map_err(|e| e.to_string())?;
-                archived(live).map(of_this_clone).map_err(|e| e.to_string())
+                let mut history = archived(live).map_err(|e| e.to_string())?;
+                history.retain(|e| judges_items_of(clone, e));
+                Ok(history)
             });
             match unheld {
                 Ok(unheld) => {
@@ -3597,9 +3600,9 @@ mod tests {
     /// item its run's spec names, by THE ARMS: one whose item holds its tip is deleted, under
     /// any spec; one of this run's item that the item lacks is kept; one of another item goes to
     /// that item's last run, read once over the log and the episodes moved beside it. There an
-    /// item that exists must read done on the base its last run recorded, and a gone item's
-    /// last run must read done, base or none, for the branch to be deleted, its line naming the
-    /// restore; every other answer, an unreadable archive among them, keeps it, named. Two
+    /// item that exists must read landed, on the base its last run recorded or by a landing
+    /// recorded by hand in any clone, and a gone item's last run must read done, base or none, for
+    /// the branch to be deleted, its line naming the restore; every other answer, an unreadable archive among them, keeps it, named. Two
     /// branches going to a last run are each judged, in name order whichever started first,
     /// on that one read of each kind. A deletion git refuses keeps the branch, a branch
     /// another tree holds is not judged, a repository with no unheld unit branch is read no
@@ -3609,9 +3612,9 @@ mod tests {
     #[test]
     fn the_orphan_sweep_reaps_a_dead_runs_unit_branch_with_its_stranded_tree() {
         use crate::test_support::{
-            git_ok, git_out, init_repo, kept_branch_line, run_git, unreadable_archive, write_file,
-            CountedRead, ReadCountingStore, GONE_AND_NOT_DONE, NOT_A_DATABASE,
-            NOT_A_DATABASE_BYTES, NO_UNIT_START_RECORDS_IT,
+            git_ok, git_ok_long_ago, git_out, init_repo, kept_branch_line, landed_by_hand, run_git,
+            unreadable_archive, write_file, CountedRead, ReadCountingStore, GONE_AND_NOT_DONE,
+            NOT_A_DATABASE, NOT_A_DATABASE_BYTES, NO_UNIT_START_RECORDS_IT,
         };
         use rigger::eventstore::{Direction, EventStore, ExpectedRevision};
         /// The base every run but one whose corner is a missing base records.
@@ -3634,6 +3637,8 @@ mod tests {
             Escalated(&'static str),
             /// The `DagRecorded` owing the units.
             Owes(&'static [&'static str]),
+            /// The landing of the run on [`BASE`], recorded by hand.
+            LandedByHand(&'static str),
             /// The event as the run named recorded it in this clone.
             Ours(&'static str, &'static Ev),
             /// The event as the run `theirs` of another clone on the record recorded it.
@@ -3674,6 +3679,7 @@ mod tests {
                         })
                         .unwrap(),
                     ),
+                    Ev::LandedByHand(run) => landed_by_hand(run, BASE),
                     Ev::Ours(run, ev) => clones()[0].of_run(run, &[]).mark(ev.event()),
                     Ev::Theirs(ev) => clones()[1].of_run("theirs", &[]).mark(ev.event()),
                 }
@@ -3735,6 +3741,8 @@ mod tests {
             tree: Tree,
             /// The item is fast-forwarded to the unit branch before the sweep.
             integrated: bool,
+            /// The item gained, long ago, a commit its base lacks.
+            off_base: bool,
             declared: bool,
             archive: Archive,
             /// A `refs/heads/rigger/u/u1.lock` file stands beside the branch.
@@ -3755,6 +3763,7 @@ mod tests {
             events: &[],
             tree: Tree::Listed,
             integrated: false,
+            off_base: false,
             declared: false,
             archive: Archive::Absent,
             ref_locked: false,
@@ -3769,6 +3778,8 @@ mod tests {
                                 done; `git branch -D rigger/u/u1` deletes it";
         const GONE_AND_DONE: &str = "of earlier run r0: its item rigger/item/3-gone is gone and \
                                      its last run reads done{restore}";
+        const ABANDONED: &str = "of abandoned run r0: its item rigger/item/1-old lacks its tip \
+                                 and its last run reads landed{restore}";
         const RESTORE: &str = "; its tip was {tip}: `git branch <name> {tip}` restores it until \
                                git prunes that commit, and a name outside `rigger/u/` keeps the \
                                next start from deleting it again";
@@ -3823,10 +3834,41 @@ mod tests {
                     Ev::Integrated("u2"),
                     NEW_RUN,
                 ],
-                said: Said::Deleted(
-                    "of abandoned run r0: its item rigger/item/1-old lacks its tip and its last \
-                     run reads done on its base{restore}",
+                said: Said::Deleted(ABANDONED),
+                reads: HISTORY,
+                ..ROW
+            },
+            Row {
+                name: "the same, its item off that base",
+                events: &[
+                    OLD_RUN,
+                    START,
+                    Ev::Run("r0-again", OLD, BASE),
+                    Ev::Started("u2"),
+                    Ev::Integrated("u2"),
+                    NEW_RUN,
+                ],
+                off_base: true,
+                said: Said::Kept(
+                    "its item rigger/item/1-old lacks its tip {tip}, and not on main; `git \
+                     branch -D rigger/u/u1` deletes it",
                 ),
+                reads: HISTORY,
+                ..ROW
+            },
+            Row {
+                name: "the same, that run's landing recorded by hand from another clone",
+                events: &[
+                    OLD_RUN,
+                    START,
+                    Ev::Run("r0-again", OLD, BASE),
+                    Ev::Started("u2"),
+                    Ev::Integrated("u2"),
+                    NEW_RUN,
+                    Ev::Theirs(&Ev::LandedByHand("r0-again")),
+                ],
+                off_base: true,
+                said: Said::Deleted(ABANDONED),
                 reads: HISTORY,
                 ..ROW
             },
@@ -4033,7 +4075,12 @@ mod tests {
             if !matches!(row.tree, Tree::NoRepository) {
                 init_repo(&root);
                 git_ok(&root, &["branch", "-M", BASE]);
-                git_ok(&root, &["checkout", "-q", "-b", ITEM]);
+                git_ok_long_ago(&root, &["checkout", "-q", "-b", ITEM]);
+            }
+            if row.off_base {
+                write_file(&root.join("off.txt"), b"off\n");
+                git_ok(&root, &["add", "off.txt"]);
+                git_ok_long_ago(&root, &["commit", "-q", "-m", "off"]);
             }
             match row.tree {
                 Tree::Bare => {

@@ -36,9 +36,10 @@ use crate::run::read::{
 };
 use crate::run::{
     adopted_run, carrying_workflow, current_run, current_run_id, current_run_start,
-    effective_definition, fault_detail, BuiltElsewhere, Definition, RunHeld, RunReleased, RunStart,
-    RunStarted, HOLD_BY_CONDUCTOR, HOLD_BY_HOST, HOLD_BY_OPERATOR, HOLD_BY_PROBE, META_DEFINITION,
-    META_DEFINITION_PRIOR, META_RUN_ID, STREAM, TYPE_RUN_HELD, TYPE_RUN_RELEASED, TYPE_RUN_STARTED,
+    effective_definition, fault_detail, read_decisions_from, BuiltElsewhere, Definition, RunHeld,
+    RunReleased, RunStart, RunStarted, HOLD_BY_CONDUCTOR, HOLD_BY_HOST, HOLD_BY_OPERATOR,
+    HOLD_BY_PROBE, META_DEFINITION, META_DEFINITION_PRIOR, META_RUN_ID, STREAM, TYPE_RUN_HELD,
+    TYPE_RUN_RELEASED, TYPE_RUN_STARTED,
 };
 
 /// Record a re-pin of the current run's definition from `old` to `new`, for `cause`: the
@@ -710,8 +711,7 @@ pub(crate) fn append_at_head(
 /// only once something is due. It never asks whether a run is live.
 pub fn tell(store: &dyn EventStore, hearer: &Hearer) -> Result<Vec<Due>, Error> {
     let at = hearer.at;
-    let decisions = TypeSelection::Only(&[TYPE_DECISION_MADE]);
-    let mut since = store.read_stream_typed(STREAM, at.began_at, decisions)?;
+    let mut since = read_decisions_from(store, STREAM, at.began_at)?;
     if telling::holds_an_untold_answer(&since, hearer) {
         since = merged_by_position(store.read_question_records(STREAM)?, since);
     }
