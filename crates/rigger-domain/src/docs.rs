@@ -2098,6 +2098,16 @@ mod tests {
                 "the section must state the hook bounces EVERY Grep call and every \
                  grep-invoking Bash command unless --literal is carried; got:\n{out}"
             );
+            assert_eq!(
+                out.matches(
+                    "The same hook refuses a Bash command whose `cat` names no file and is given \
+                     no input, which can wait until the tool's time limit; the comment does not \
+                     let that one through."
+                )
+                .count(),
+                1,
+                "the section must state the hook's other refusal once; got:\n{out}"
+            );
         }
     }
 

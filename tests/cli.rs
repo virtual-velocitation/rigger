@@ -39433,7 +39433,8 @@ fn setup_edits_only_its_own_lookup_hook_whether_the_grep_guard_is_declared_or_no
     let reinstalled = "installed the graph-first lookup hook into the existing settings.json - \
                        a Grep tool call, or a `grep` command or `sed` or `awk` pattern search, \
                        anywhere, now bounces toward the combined lookup, rigger_graph `lookup` \
-                       (end the command with a `# --literal` comment to proceed anyway)";
+                       (end the command with a `# --literal` comment to proceed anyway), and a \
+                       command whose `cat` names no file and is given no input is refused";
     let removal = "removed the graph-first lookup hook: `defaults.grep_guard` is not declared";
     // (whether the workflow keeps `defaults.grep_guard`, the one lookup-hook line setup reports)
     for (declared, report) in [(true, reinstalled), (false, removal)] {

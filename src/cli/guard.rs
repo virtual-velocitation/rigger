@@ -1845,6 +1845,7 @@ mod tests {
             // An input of another descriptor feeds nothing.
             "cat 3<f",
             "cat 10<f",
+            "cat 01<f",
             // Any spelling of the command.
             "/bin/cat",
             "/usr/bin/cat -n",
@@ -1853,6 +1854,7 @@ mod tests {
             "c''at",
             "ca\\\nt",
             "LC_ALL=C cat",
+            "_x1=2 cat",
             "! cat",
             "time cat",
             // Wherever the command stands in the line.
@@ -1940,6 +1942,7 @@ mod tests {
             "< f cat",
             "cat<f",
             "cat 0<f",
+            "cat 00<f",
             "cat <&3",
             "cat <> f",
             "cat < <(ls)",
@@ -1982,6 +1985,7 @@ mod tests {
             "./cat",
             "= cat",
             "a/b=c cat",
+            "1x=2 cat",
             "echo cat",
             "[[ a && cat ]]",
             // It is text.
