@@ -77,6 +77,8 @@ const ROOM_POLL: std::time::Duration = std::time::Duration::from_millis(50);
 
 /// Bounds the joins of the stderr-drain and stdout-reader threads once a session is finished
 /// with - [`Driver::read_stream`]'s ORDINARY exit and THE STOP ([`Driver::stop_session`]) alike -
+/// and, ahead of them, how long [`Driver::read_stream`] reads the stream of a session whose main
+/// it saw gone before the stream ended, the same wait for the same stdout reader;
 /// a dedicated diagnostic-drain bound, DELIBERATELY NEVER
 /// [`Driver::stop_grace`] (adj-u104stop-r4-verdict-reject REQUIRED FIX,
 /// `op-104-stop-ordinary-path-drain-bound`): `stop_grace` is THE STOP's own wait for a
@@ -631,7 +633,11 @@ impl Driver<'_> {
     /// time can pass the bound no sooner than the wall time since the last line does, so a
     /// line costs no read: the records are read only on a wake at that point, and a wake under
     /// the bound waits out the rest of it, at least [`UNBOUNDED_POLL`], or the poll when its
-    /// records do not read ([`next_wait`]), and re-checks the child. A genuine expiry before any
+    /// records do not read ([`next_wait`]), and re-checks the child. A child the wake finds gone
+    /// with no result yet has its stream read on to its end, so a `result` it printed as it exited
+    /// is taken, for at most [`ORDINARY_DRAIN_JOIN_BOUND`]: a descendant that holds its stdout
+    /// open cannot hold the read past that, and the launch then ends with what was read, as one
+    /// with no result when none was. A genuine expiry before any
     /// result exists runs THE STOP sequence (close the session's input ([`Pipes::close_input`]),
     /// wait [`Driver::stop_grace`], end the session's tree through its handle - never a computed
     /// pid) and, short of THE RESUME FALLBACK below, records the EXISTING
@@ -670,10 +676,12 @@ impl Driver<'_> {
     /// launch closes `completed` then, as it does after the room's end, and no sooner. So has one
     /// whose stream ends before it printed a line in answer to a message: the launch's result is the
     /// turn before, and the message's turn has none. One that ends with a turn under way, a line of
-    /// it printed, ends as a launch with no result does, and an `is_error` `result` closes the input
-    /// whatever the room. While a turn is under way the room is asked too, each [`ROOM_POLL`], and
-    /// given nothing: only its end is acted on, which stops the session at once with that turn left
-    /// without a result ([`Driver::end_for_its_room`]).
+    /// it printed, ends as a launch with no result does, and one that prints that turn's `result`
+    /// as it ends has that turn, read after it is seen gone as above and given no further message.
+    /// An `is_error` `result` closes the input whatever the room. While a turn is under way the
+    /// room is asked too, each [`ROOM_POLL`], and given nothing: only its end is acted on, which
+    /// stops the session at once with that turn left without a result
+    /// ([`Driver::end_for_its_room`]).
     ///
     /// THE RESUME FALLBACK (spec 105 criterion 1): a `--resume` launch awaits its session until
     /// the first `system/init`. Ending while it still awaits one - at the end of the stream,
@@ -759,6 +767,10 @@ impl Driver<'_> {
         // answer to the message that began this one: a session that never does had ended by itself
         // after that turn, which is then the launch's result.
         let mut unheard: Option<AgentResult> = None;
+        // When a wake saw the session's main gone with its stream not yet ended: from then the
+        // read takes what the stdout reader still hands over, a `result` among it, until the
+        // stream ends or [`ORDINARY_DRAIN_JOIN_BOUND`] has passed.
+        let mut gone: Option<std::time::Instant> = None;
         // FAILURE CLASS's second-priority source (spec 104 criterion 5, Design: "the last
         // `api_retry.error`"): the category of the MOST RECENT `system/api_retry` line THIS
         // launch's own reader has seen so far - `None` until the first one arrives, then
@@ -793,7 +805,8 @@ impl Driver<'_> {
         let mut armed_for = bound;
 
         loop {
-            if idle {
+            // A session seen gone is given nothing more: its stream is read to its end.
+            if idle && gone.is_none() {
                 match room.map_or(Next::End, |room| room.next(false)) {
                     Next::Wait => {}
                     Next::Turn { id: asked, message } => {
@@ -823,10 +836,11 @@ impl Driver<'_> {
             };
             // A room is asked sooner: while its session is idle, and while a turn is under way.
             let asks_its_room = idle || (room.is_some() && result.is_none());
-            let recv_timeout = if asks_its_room {
-                recv_timeout.min(ROOM_POLL)
-            } else {
-                recv_timeout
+            let recv_timeout = match gone {
+                // The rest of the bound its stdout reader is given to finish in.
+                Some(seen) => ORDINARY_DRAIN_JOIN_BOUND.saturating_sub(seen.elapsed()),
+                None if asks_its_room => recv_timeout.min(ROOM_POLL),
+                None => recv_timeout,
             };
 
             let received = if recv_timeout.is_zero() {
@@ -844,6 +858,9 @@ impl Driver<'_> {
                 }
                 // The stream's end: the clean EOF, so ended_via_break stays false.
                 Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => break,
+                // A session seen gone whose stream outlasts the bound: a descendant holds its
+                // stdout and may never close it, so the read ends here with what it has.
+                Err(std::sync::mpsc::RecvTimeoutError::Timeout) if gone.is_some() => break,
                 // An idle session is not a silent one: the wake asks the room again.
                 Err(std::sync::mpsc::RecvTimeoutError::Timeout) if idle => continue,
                 Err(std::sync::mpsc::RecvTimeoutError::Timeout) if result.is_none() => {
@@ -894,12 +911,15 @@ impl Driver<'_> {
                     // [`UNBOUNDED_POLL`] was stopped as a liveness fault reading "silent for
                     // 0s" - a poll interval read as a wall-clock bound. The tell: a stop
                     // message naming a 0 s bound. The wake-up only re-checks the child, on a
-                    // bounded launch too, whose silence a hold can keep under the bound: one
-                    // that has exited while a descendant still holds the stdout pipe will
-                    // never send EOF, so its exit ends the read here as a session with no
-                    // result (classified below); a live child keeps its turn.
+                    // bounded launch too, whose silence a hold can keep under the bound; a
+                    // live child keeps its turn. One that has exited may have printed its
+                    // `result` as it did, lines the stdout reader has yet to hand over, so
+                    // the read goes on to the stream's end. A descendant that still holds the
+                    // stdout pipe will never send EOF: the read then ends a bound after this
+                    // wake (the `gone` arm above), as a session with no result (classified
+                    // below) when none came.
                     if matches!(reaper.try_wait(), Ok(Some(_))) {
-                        break;
+                        gone = Some(std::time::Instant::now());
                     }
                     continue;
                 }
