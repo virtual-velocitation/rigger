@@ -4,14 +4,14 @@
 //! resolved, THEN the parser is in it: no manifest declares the `symbols` feature, no line of code
 //! names it, and the parser's crates are dependencies no feature switches. The browser build of
 //! the console's core resolves none of them, and the `core` build compiles no code that names
-//! them.
+//! them. No current document, manifest or comment describes a build that lacks the parser.
 
 use crate::common;
 
 use std::collections::BTreeSet;
 
 use common::repo::{
-    cargo_tree, files_under, line_above, repo_root, repo_text, rs_sources_under,
+    cargo_tree, files_under, line_above, repo_root, repo_text, rs_files_under, rs_sources_under,
     table_declares_key, table_lines, STORE_GATE,
 };
 
@@ -176,4 +176,79 @@ fn every_module_that_names_the_parser_is_gated_out_of_the_core_build() {
         .collect();
     let under_the_gate = |module| (module, STORE_GATE.to_string());
     assert_eq!(gated, ["facts", "grounder"].map(under_the_gate));
+}
+
+/// Wordings, lowercase, that say or imply that some build other than the `core` one lacks the
+/// parser.
+const PARSERLESS_BUILD_PHRASINGS: &[&str] = &[
+    "light lane",
+    "grep lane",
+    "light opt-out",
+    "grep-only lane",
+    "(grep-only)",
+    "grep-only build",
+    "grep-only run",
+    "grep-only / never-built",
+    "symbols lane",
+    "`symbols` lane",
+    "`symbols` feature",
+    "`symbols` cargo feature",
+    "default cargo feature",
+    "`symbols` gate",
+    "`symbols`-gated",
+    "symbols-gated",
+    "gated to `symbols`",
+    "gated on `symbols`",
+    "behind `symbols`",
+    "non-symbols",
+    "features: symbols",
+    "tree-sitter-free",
+    "never links tree-sitter",
+    "the feature-gated",
+    "feature that gates",
+    "feature off",
+    "feature-off",
+    "whose cargo feature",
+    "cargo feature + config",
+    "config or cargo feature",
+    "configuration / cargo feature",
+    "grounder is a cargo feature",
+    "not built in",
+    "built without the",
+];
+
+/// `text` on one line, lowercase, each line without its leading comment marker, so a wording a
+/// comment or a paragraph wraps over two lines still reads whole.
+fn unwrapped(text: &str) -> String {
+    let lines: Vec<&str> = (text.lines())
+        .map(|line| line.trim_start().trim_start_matches(['/', '!', '#']).trim())
+        .collect();
+    lines.join(" ").to_lowercase()
+}
+
+/// The README, the handbook, the architecture documents, the manifests, the example project and
+/// every Rust file describe the one build there is. The dated records under `docs` are not read,
+/// nor is this file, which spells the wordings.
+#[test]
+fn no_current_text_describes_a_build_without_the_parser() {
+    let root = repo_root();
+    let documents = (files_under(&root, &["docs"]).into_iter())
+        .filter(|rel| rel.starts_with("docs/handbook/") || rel.starts_with("docs/architecture"));
+    let texts = (["README.md", ".cargo/config.toml"]
+        .map(String::from)
+        .into_iter())
+    .chain(documents)
+    .chain(manifests())
+    .chain(files_under(&root, &["examples"]))
+    .chain(rs_files_under(&root, &["src", "crates", "tests"]));
+    let mut found = Vec::new();
+    for rel in texts.filter(|rel| rel != "tests/symbols_feature_retired.rs") {
+        let prose = unwrapped(&repo_text(&rel));
+        for phrasing in PARSERLESS_BUILD_PHRASINGS {
+            if prose.contains(phrasing) {
+                found.push(format!("{rel}: {phrasing}"));
+            }
+        }
+    }
+    assert_eq!(found, Vec::<String>::new());
 }
