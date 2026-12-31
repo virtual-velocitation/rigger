@@ -34862,6 +34862,89 @@ fn a_run_whose_end_of_run_gate_failed_says_so_and_runs_it_again_at_the_next_star
     assert_eq!(late, [false, false, true]);
 }
 
+/// A RUN THAT WAS DONE IS DONE NO MORE ONCE ITS END-OF-RUN GATE HAS NO PASS OF THE TREE AS IT STANDS
+/// (spec 312), driven through the built binary: given a finished run every place says is ready to
+/// merge, when a piece lands by hand after the gate's pass, or a driver dies between the gate's failed
+/// verdict and its failure's record, then no place says so. Each later start runs the gate again, each
+/// failure recorded beside the earlier one, and once it passes every place says the run is ready.
+#[test]
+fn a_finished_run_is_ready_to_merge_no_more_until_its_end_of_run_gate_passes_again() {
+    use common::cli::{seed_on_the_run, DEFERRED_GATE_RAN, DEFERRED_GATE_WORKFLOW};
+    use common::fixtures::{count_of_type, gate_outcomes};
+    use rigger::eventstore::Event;
+    use rigger::ledger::{
+        deferred_gate_verdict_key, REVERIFY_INFIX, TYPE_DEFERRED_GATE_FAILED, TYPE_UNIT_INTEGRATED,
+    };
+    let landing = Event::new(
+        TYPE_UNIT_INTEGRATED,
+        br#"{"id":"by-hand","commit":"abc"}"#.to_vec(),
+    );
+    let red_alone = Event::new(
+        rigger::contextgraph::TYPE_GATE_VERDICT,
+        br#"{"gate":"late","pass":false,"evidence":"red"}"#.to_vec(),
+    )
+    .with_meta(
+        rigger::conductor::META_REPLAY_KEY,
+        format!("{}{REVERIFY_INFIX}1", deferred_gate_verdict_key("late")),
+    );
+    // (what the log gains once the run is done, the gate's outcomes from then on)
+    let cases: [(&str, Event, &[bool]); 2] = [
+        ("a landing by hand", landing, &[false, false, true]),
+        (
+            "a failed verdict and no failure record",
+            red_alone,
+            &[false, false, false, true],
+        ),
+    ];
+    for (case, gained, since) in cases {
+        let dir = temp_git_project_with_commit();
+        let root = dir.path();
+        let scratch = tempfile::tempdir().unwrap();
+        let red = scratch.path().join("red");
+        let body = DEFERRED_GATE_WORKFLOW.body.replace(
+            &format!("touch {DEFERRED_GATE_RAN}"),
+            &format!("test ! -e {}", red.display()),
+        );
+        let worker = DEFERRED_GATE_WORKFLOW.worker;
+        common::cli::write_scaffold(root, &[("worker", worker)], &body);
+        commit_definitions(root);
+        let start = || {
+            let (_out, err, ok, _fake) = run_recording(root, &["run"], scratch.path());
+            assert!(ok, "{case}; stderr:\n{err}");
+        };
+        // The gate's outcomes in log order, and how many failures of it are recorded.
+        let of_the_gate = || {
+            let events = read_run_events(root);
+            let late: Vec<bool> = (gate_outcomes(&events).into_iter())
+                .filter_map(|(gate, pass)| (gate == "late").then_some(pass))
+                .collect();
+            (late, count_of_type(&events, TYPE_DEFERRED_GATE_FAILED))
+        };
+
+        start();
+        assert_eq!(of_the_gate(), (vec![true], 0), "{case}");
+        assert_every_ready_to_merge_place_says(root, Some(None), case);
+
+        seed_on_the_run(root, gained);
+        assert_every_ready_to_merge_place_says(root, None, case);
+        std::fs::write(&red, "").unwrap();
+        start();
+        start();
+        assert_every_ready_to_merge_place_says(root, None, case);
+        std::fs::remove_file(&red).unwrap();
+        start();
+        let whole = [&[true][..], since].concat();
+        assert_eq!(of_the_gate(), (whole.clone(), 2), "{case}");
+        assert_every_ready_to_merge_place_says(root, Some(None), case);
+        start();
+        assert_eq!(
+            of_the_gate(),
+            (whole, 2),
+            "{case}: a passed gate runs no more"
+        );
+    }
+}
+
 /// The JSON a `rigger dash` started in `own` serves at each of `views`: of its own project, then of
 /// the project at `attached` as an instance of the registry.
 fn served_own_and_attached<const N: usize>(
