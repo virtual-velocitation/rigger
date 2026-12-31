@@ -23014,6 +23014,70 @@ fn validate_reports_scratch_residue_with_sizes_as_a_non_failing_warning() {
     );
 }
 
+/// Spec 311: a `rigger-wt-` tree git has on an item branch is kept by the start sweep, so `rigger
+/// validate` names it as the sweep does, never as a worktree with no live unit, and counts its bytes
+/// in the worktrees total but not in the dead share its removal hint speaks of. A dead unit's tree
+/// beside it is listed and hinted.
+#[test]
+fn validate_names_a_tree_on_an_item_branch_as_the_sweep_does_and_hints_no_removal_of_it() {
+    let dir = committed_scaffold_project();
+    let root = dir.path();
+    seed_store(root);
+    let (scratch, cache_home) = footprint_roots(root);
+    let item = scratch.join("rigger-wt-item-orphan");
+    // `--no-checkout`: each tree holds its `.git` link and the payload alone, so the sizes hold.
+    let add = |name: &str, branch: &str, bytes: usize| {
+        let tree = scratch.join(name);
+        let at = tree.to_str().unwrap();
+        git_ok(
+            root,
+            &["worktree", "add", "-q", "--no-checkout", "-b", branch, at],
+        );
+        seed_bytes(tree.join("payload.bin"), bytes);
+    };
+    let validate = || {
+        let (out, err, ok) = validate_with_scratch_and_cache_home(root, &scratch, &cache_home);
+        assert!(ok, "validate exits 0; stderr:\n{err}");
+        let total: Vec<String> = out
+            .lines()
+            .filter(|line| line.starts_with("footprint: worktrees "))
+            .map(str::to_string)
+            .collect();
+        (total, err)
+    };
+    let kept = common::fixtures::kept_item_tree(&item);
+    // What validate says of this project before the scratch root holds any tree.
+    let (_, standing) = validate();
+
+    add("rigger-wt-item-orphan", "rigger/item/x", 1 << 20);
+    assert_eq!(
+        validate(),
+        (
+            vec!["footprint: worktrees 1.0M".to_string()],
+            format!("{standing}{kept}\n")
+        ),
+        "the item's tree alone: named, no residue block and no hint"
+    );
+
+    add("rigger-wt-dead", "rigger/u/dead", 6 << 20);
+    assert_eq!(
+        validate(),
+        (
+            vec!["footprint: worktrees 7.0M".to_string()],
+            format!(
+                "{standing}{kept}\n\
+                 warning: residue found under the scratch root (surfaced only - validate never \
+                 removes it):\n  \
+                 worktree with no live unit: rigger-wt-dead (6.0M)\n  \
+                 branch with no live unit: rigger/u/dead\n\
+                 warning: worktrees is 85% dead (6.0M of 7.0M reclaimable) - reclaimed \
+                 automatically by the next `rigger run`, or remove the listed dirs directly\n"
+            )
+        ),
+        "a dead unit's tree beside it is listed and hinted, the item's tree is not"
+    );
+}
+
 /// `rigger validate` lists every ref rigger holds aside, so a read of them that fails is said on
 /// one advisory line naming git's error, never an empty list read as none held. A corrupt
 /// `packed-refs` makes git die on every ref read.
