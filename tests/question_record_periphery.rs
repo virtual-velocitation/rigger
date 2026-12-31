@@ -1394,7 +1394,8 @@ stages:
 /// told that the final verdict decides it; and when the check-in's own agent claims, that it holds
 /// the check-in. The run then ends with the piece whose claim holds it waiting for that question, a
 /// final verdict that approved it saying nothing of the claims included: the check-in's own work
-/// waits, its checks never started, once every piece it needs has landed, and a waiting piece's
+/// waits, only the checks it starts with run and none after its writer, once every piece it needs has
+/// landed, and a waiting piece's
 /// check-in is never started. The operator naming the plan or its critique is told that it names no
 /// piece.
 #[cfg(unix)]
@@ -1409,14 +1410,24 @@ fn each_agent_of_a_driven_run_is_told_what_its_claim_holds_by_the_work_it_does()
         "whether it holds u-widget is not yet decided; the final verdict of the review \
                      decides it";
     let waits = &*waiting_on("q-x");
-    // (the case, each spawn that claims, in the order the run starts them, and what it is told, and
-    // how the run's end shows each piece after the plan)
-    type Row<'a> = (&'a str, &'a [(&'a str, &'a str)], &'a [(&'a str, &'a str)]);
+    // (the case, each spawn that claims, in the order the run starts them, and what it is told, how
+    // the run's end shows each piece after the plan, and the checks that ran, by piece and kind)
+    type Row<'a> = (
+        &'a str,
+        &'a [(&'a str, &'a str)],
+        &'a [(&'a str, &'a str)],
+        &'a [&'a str],
+    );
     let rows: [Row; 2] = [
         (
             "the check-in",
             &[("checkin/implementer#0", "it holds checkin")],
             &[("checkin", waits), ("u-widget", "integrated")],
+            &[
+                "u-widget/gate",
+                "u-widget/postmerge-gate",
+                "checkin/first-gate",
+            ],
         ),
         (
             "those that plan and those that review",
@@ -1429,6 +1440,7 @@ fn each_agent_of_a_driven_run_is_told_what_its_claim_holds_by_the_work_it_does()
                 ("u-widget/adversary#0", undecided),
             ],
             &[("u-widget", waits)],
+            &["u-widget/gate"],
         ),
     ];
     let agent = |id: &str, isolation: &str| {
@@ -1448,7 +1460,7 @@ fn each_agent_of_a_driven_run_is_told_what_its_claim_holds_by_the_work_it_does()
     let bin = common::rigger_bin();
     let propose = emit_unit_proposed(&widget_unit("worker"));
     let done = handed_over("done");
-    for (case, claimants, pieces) in rows {
+    for (case, claimants, pieces, checks) in rows {
         let claiming_spawns: Vec<&str> = claimants.iter().map(|(spawn, _)| *spawn).collect();
         // Each claimant records the last line `rigger emit` prints it, beside its spawn.
         let arms = format!(
@@ -1498,15 +1510,15 @@ fn each_agent_of_a_driven_run_is_told_what_its_claim_holds_by_the_work_it_does()
         assert_eq!(ended, shown.collect::<Vec<_>>(), "{case}; stdout:\n{out}");
         let mut checked: Vec<String> = (read_run_events(root).iter())
             .filter(|event| event.type_ == rigger::contextgraph::TYPE_GATE_VERDICT)
+            .filter(|event| !rigger::conductor::is_settle_record(event))
             .filter_map(|event| event.meta.get(rigger::conductor::META_REPLAY_KEY))
-            .map(|key| key.split('/').next().unwrap().to_string())
+            .map(|key| key.split(':').next().unwrap().to_string())
             .collect();
         checked.dedup();
         assert_eq!(
-            checked,
-            ["u-widget"],
-            "{case}: the pieces whose checks ran, a held check-in and one never started not among \
-             them"
+            checked, checks,
+            "{case}: the checks that ran, none of a held check-in after its writer and none of one \
+             never started"
         );
         let on_none = claimants.iter().filter(|(_, holds)| *holds == ON_NO_PIECE);
         let show = graph_ok(root, &["graph", "--show", QUESTION_ID]);

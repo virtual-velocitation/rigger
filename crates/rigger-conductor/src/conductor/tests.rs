@@ -3040,12 +3040,13 @@ fn checkin_fixture_gate_calls(criteria: &[&str]) -> Vec<String> {
 }
 
 #[test]
-fn checkin_gates_run_only_at_checkin_once_per_spec_on_a_fixture() {
-    // Spec 113, TESTS PIN FIXTURES AND THE SCAFFOLD: the check-in-once behaviour is pinned
+fn checkin_gates_run_only_at_checkin_before_and_after_its_writer_on_a_fixture() {
+    // Spec 113, TESTS PIN FIXTURES AND THE SCAFFOLD: where the check-in's gates run is pinned
     // on a fixture workflow, never this repository's own. The gate only the check-in stage
     // lists (`sweep`) never runs before the last run of the gate only the fan-out implement
     // template lists (`unit-check`), and it runs as many times for three criteria as for
-    // two - once per spec, never once per criterion unit.
+    // two - once before the check-in's writer and once after it (spec 310), on a run with no
+    // commit to answer the second by - never once per criterion unit.
     let two = checkin_fixture_gate_calls(&["the first slice lands", "the second slice lands"]);
     let three = checkin_fixture_gate_calls(&[
         "the first slice lands",
@@ -3061,12 +3062,12 @@ fn checkin_gates_run_only_at_checkin_once_per_spec_on_a_fixture() {
         );
         assert_eq!(
             count(calls, "sweep"),
-            1,
-            "the check-in gate runs exactly once per spec: {calls:?}"
+            2,
+            "the check-in gate runs once before its writer and once after: {calls:?}"
         );
         assert_eq!(
             calls.len(),
-            units + 1,
+            units + 2,
             "no gate other than the two fixture gates runs: {calls:?}"
         );
         let last_unit_check = calls.iter().rposition(|c| c == "unit-check").unwrap();
@@ -3323,11 +3324,11 @@ fn the_checkin_prompt_carries_each_upheld_note_of_an_integrated_unit_once() {
 }
 
 #[test]
-fn a_run_with_no_upheld_note_runs_its_checkin_stage_as_before() {
-    // No adjudicator upholds anything, though a lens raised a finding: the check-in stage's
-    // prompt says nothing of notes, only the run its closing account is of, and the run spawns
-    // exactly the agents it spawned before - each unit's implementer, lens and adjudicator,
-    // then the check-in stage's.
+fn a_run_with_no_upheld_note_and_no_red_gate_tells_its_checkin_of_neither() {
+    // No adjudicator upholds anything, though a lens raised a finding, and the gates the check-in
+    // starts with are green: its writer's prompt says nothing of notes or gates, only the run its
+    // closing account is of, and the run spawns each unit's implementer, lens and adjudicator, the
+    // check-in's among them, and no agent more.
     let (u1, u2) = (sweep_unit(1), sweep_unit(2));
     let lens = lens_role("lens");
     let (rs, driver) = run_sweep(
@@ -3476,7 +3477,8 @@ fn gated_checkin_cfg() -> Config {
 }
 
 /// The agents of a [`gated_checkin_cfg`] run over one criterion: the piece's review upholds the note
-/// `n-one`, and the check-in's writer changes a file of its own at each attempt.
+/// `n-one`, and the check-in's writer changes a file of its own at each attempt, and at each rerun an
+/// outage before it leaves it.
 fn gated_checkin_stub() -> Stub {
     let unit = sweep_unit(1);
     let mut stub = approving_panel_stub(&["lens"]);
@@ -3488,13 +3490,16 @@ fn gated_checkin_stub() -> Stub {
         spawn_id(&unit, &lens_role("lens"), 0),
         vec![lens_finding("n-one", &["src/a.rs:3"], "name the bound")],
     );
-    let writes = [(&*unit, 0), ("checkin", 0), ("checkin", 1)];
-    stub.write_files_by_spawn_id = writes
-        .map(|(unit, n)| {
-            let writer = spawn_id(unit, ROLE_IMPLEMENTER, n);
-            (writer, vec![format!("{unit}-{n}.rs")])
-        })
-        .into();
+    let writers = [
+        spawn_id(&unit, ROLE_IMPLEMENTER, 0),
+        at_the_checkin(ROLE_IMPLEMENTER, 0),
+        at_the_checkin(ROLE_IMPLEMENTER, 1),
+        rerun_of_the_writer(1),
+        rerun_of_the_writer(3),
+    ];
+    stub.write_files_by_spawn_id = (writers.into_iter().enumerate())
+        .map(|(n, writer)| (writer, vec![format!("{n}.rs")]))
+        .collect();
     stub
 }
 
@@ -3540,12 +3545,23 @@ fn at_the_checkin(role: &str, attempt: u32) -> String {
 /// What follows the turn of the check-in's writer at `attempt`, whose work its checks pass: its test
 /// author, both gates and its review.
 fn after_the_writer(attempt: u32) -> Vec<String> {
+    after_a_writer(|role| at_the_checkin(role, attempt))
+}
+
+/// [`after_the_writer`] at the first attempt, once the gates before it met `outages`.
+fn after_the_rerun(outages: u32) -> Vec<String> {
+    let retry = *review_retry_window(outages).start();
+    after_a_writer(|role| spawn_retry_id("checkin", role, 0, retry))
+}
+
+/// What follows a turn of the check-in's writer, `id` giving each agent its spawn id by its role.
+fn after_a_writer(id: impl Fn(&str) -> String) -> Vec<String> {
     vec![
-        at_the_checkin(ROLE_SDET_AUTHOR, attempt),
+        id(ROLE_SDET_AUTHOR),
         "sweep".into(),
         "lint".into(),
-        at_the_checkin(&lens_role("lens"), attempt),
-        at_the_checkin(ROLE_ADJUDICATOR, attempt),
+        id(&lens_role("lens")),
+        id(ROLE_ADJUDICATOR),
     ]
 }
 
@@ -3560,6 +3576,32 @@ fn then_the_writer(gates: &[&str]) -> Vec<String> {
 fn red_gates_told(prompt: &str) -> Vec<&str> {
     let of_a_gate = |line: &&str| line.starts_with("- sweep: ") || line.starts_with("- lint: ");
     prompt.lines().filter(of_a_gate).collect()
+}
+
+/// The record of a run of `gate` under the replay key `key`: red with what it `found`, else green.
+fn gate_ran(key: &str, gate: &str, found: Option<&str>) -> Event {
+    let body = json!({
+        "gate": gate, "pass": found.is_none(), "evidence": found.unwrap_or("PASS"),
+    });
+    Event::new(
+        contextgraph::TYPE_GATE_VERDICT,
+        serde_json::to_vec(&body).unwrap(),
+    )
+    .with_meta(META_REPLAY_KEY, key)
+}
+
+/// [`gate_ran`] of the `n`th run of `gate` among those the check-in starts with.
+fn first_gate_ran(gate: &str, n: u32, found: Option<&str>) -> Event {
+    gate_ran(&format!("checkin/first-gate:{gate}#{n}"), gate, found)
+}
+
+/// The check-in naming `gates`, a space between two.
+fn gated(gates: &str) -> Stage {
+    Stage {
+        name: "checkin".into(),
+        gates: gates.split(' ').map(String::from).collect(),
+        ..Default::default()
+    }
 }
 
 /// THE CHECK-IN PROVES THE MERGED TREE FIRST (spec 310): once the last piece is in, every gate of the
@@ -3647,7 +3689,7 @@ fn the_checkin_runs_its_gates_before_its_writer_who_is_told_each_that_was_red() 
                 // The green beside the outage is answered from its record.
                 vec!["lint".into(), "sweep".into()],
                 vec![rerun_of_the_writer(1)],
-                after_the_writer(0),
+                after_the_rerun(1),
             ]
             .concat(),
             vec![vec![]],
@@ -3663,7 +3705,7 @@ fn the_checkin_runs_its_gates_before_its_writer_who_is_told_each_that_was_red() 
                 out.map(String::from).to_vec(),
                 ["lint", "sweep", "lint"].map(String::from).to_vec(),
                 vec![rerun_of_the_writer(1)],
-                after_the_writer(0),
+                after_the_rerun(1),
             ]
             .concat(),
             vec![vec![lint_told]],
@@ -3810,8 +3852,8 @@ fn an_outage_past_its_limit_stops_the_run_before_the_checkins_writer() {
                 (ledger::Status::Integrated, 0)
             );
             let order = [
-                vec!["sweep".into(), "lint".into(), rerun_of_the_writer(2)],
-                after_the_writer(0),
+                vec!["sweep".into(), "lint".into(), rerun_of_the_writer(3)],
+                after_the_rerun(3),
             ];
             assert_eq!(run.order(), order.concat());
         },
@@ -3858,7 +3900,7 @@ fn only_a_checkin_starts_with_its_gates_and_status_shows_it_in_its_checks_only_t
 
 /// A DRIVER STARTED AGAIN RUNS THE GATES AGAIN ONLY WHERE NO WRITER WAS ASKED FOR (spec 310): one
 /// that stopped among them, or once they were over, leaves no verdict the next acts on, a red or a
-/// green. One that stopped with the writer at work goes on with that writer, told the red gates the
+/// green, nor a file a gate it cut off left. One that stopped with the writer at work goes on with that writer, told the red gates the
 /// first was, and the gates follow its work.
 #[test]
 fn a_driver_started_again_runs_the_first_gates_again_until_the_writer_is_asked_for() {
@@ -3902,15 +3944,19 @@ fn a_driver_started_again_runs_the_first_gates_again_until_the_writer_is_asked_f
         let mut stops = gated_checkin_stub();
         stops.park_spawn_ids.insert(writer.clone());
         let never_asked = if asked { "" } else { &*writer };
-        let finds = |gate: &str, n: usize, _: &str| match gate {
-            "lint" if cut_off == Some(n) => Err(probe_fault()),
+        let finds = |gate: &str, n: usize, dir: &str| match gate {
+            "lint" if cut_off == Some(n) => {
+                TreeChange::Writes(1).apply(dir);
+                Err(probe_fault())
+            }
             "sweep" => Ok(Some("FAIL sweep".into())),
             _ => Ok(None),
         };
         drive_gated_checkin(of_the_run, &cfg, &stops, never_asked, &finds, |_, run| {
             assert_eq!(run.order(), first, "{name}: the driver that stopped");
         });
-        let finds = |gate: &str, n: usize, _: &str| {
+        let finds = |gate: &str, n: usize, dir: &str| {
+            assert_eq!(git_out(dir, &["status", "--porcelain"]), "", "{name}");
             Ok((!asked && (gate, n) == ("lint", 0)).then(|| "FAIL lint again".into()))
         };
         let stub = gated_checkin_stub();
@@ -10746,6 +10792,7 @@ fn replay_trajectory_keeps_only_the_world_inputs_and_restrips_the_run_id() {
             serde_json::to_vec(&json!({"id": "s", "status": "green"})).unwrap(),
         ),
         gate_verdict,
+        first_gate_ran("check", 0, None),
         Event::new(
             contextgraph::TYPE_DECISION_MADE,
             serde_json::to_vec(&json!({"id": "d", "summary": "x"})).unwrap(),
@@ -10756,7 +10803,8 @@ fn replay_trajectory_keeps_only_the_world_inputs_and_restrips_the_run_id() {
     assert_eq!(
         traj.iter().map(|e| e.type_.as_str()).collect::<Vec<_>>(),
         [spawn::TYPE_SPAWN_RESULT, contextgraph::TYPE_GATE_VERDICT],
-        "only the world inputs survive, in order - no derived lifecycle event"
+        "only the world inputs survive, in order - no derived lifecycle event, nor a verdict of \
+         the gates a check-in started with, which no pass replays"
     );
     assert!(
         traj.iter()
@@ -36485,7 +36533,7 @@ fn every_task_prompt_text_renders_what_it_is_given() {
              immediately (via grounding and rigger_peers).{reviewer_discipline}"
         )
     };
-    let rows: [(&str, String, String); 9] = [
+    let rows: [(&str, String, String); 10] = [
         (
             "the finding protocol of a spawn carrying a build cache",
             review_protocol("lens:x", true),
@@ -36535,6 +36583,19 @@ fn every_task_prompt_text_renders_what_it_is_given() {
             "\n\nRUN NOTES: the review of this run upheld these findings:\n\
              - n-one (core.rs:3): name the bound\n\
              Fix every note that is still true; leave a note that is false or already fixed.\n"
+                .to_string(),
+        ),
+        (
+            "the red gates",
+            red_gates_block(
+                &[first_gate_ran("lint", 0, Some("FAIL lint"))],
+                &gated("lint"),
+            ),
+            "\n\nRED GATES: this check-in's gates ran on the merged tree before you started, and \
+             these were red:\n\
+             - lint: FAIL lint\n\
+             Put right what each of them found, where it still stands; they run again once you \
+             hand your work over.\n"
                 .to_string(),
         ),
         (
@@ -51930,19 +51991,19 @@ fn a_session_asked_for_no_account_that_missed_its_line_is_told_of_the_line_alone
 }
 
 /// Each account is asked of the writer that owes it alone: a piece's of its writer, and the run's
-/// closing one of the check-in's, worked on by one session or raced in lanes. The planner that
+/// closing one of the check-in's, which has one writer whatever racing width its stage sets. The planner that
 /// decomposes the work, the test author and a reviewer are asked for neither, and the run lands with
 /// none of theirs.
 #[test]
 fn each_account_is_asked_of_the_writer_that_owes_it_alone() {
-    for checkin_lanes in [1, 2] {
-        each_account_is_asked_of_no_other(checkin_lanes);
+    for checkin_width in [1, 2] {
+        each_account_is_asked_of_no_other(checkin_width);
     }
 }
 
-/// [`each_account_is_asked_of_the_writer_that_owes_it_alone`] where the check-in is worked on in
-/// `checkin_lanes` lanes.
-fn each_account_is_asked_of_no_other(checkin_lanes: u32) {
+/// [`each_account_is_asked_of_the_writer_that_owes_it_alone`] where the check-in's stage sets the
+/// racing width `checkin_width`.
+fn each_account_is_asked_of_no_other(checkin_width: u32) {
     let mut cfg = reviewed_checkin_cfg();
     declare_test_author(&mut cfg, ROLE_SDET_AUTHOR);
     cfg.agents.insert("planner".into(), agent("planner"));
@@ -51956,7 +52017,7 @@ fn each_account_is_asked_of_no_other(checkin_lanes: u32) {
     let implement = cfg.workflow.stages.get_mut("implement").unwrap();
     implement.needs = vec!["plan".into()];
     let checkin = cfg.workflow.stages.get_mut("checkin").unwrap();
-    checkin.speculation_width = checkin_lanes;
+    checkin.speculation_width = checkin_width;
     let driver = approving_panel_stub(&["lens", "planner"]);
     let repo = temp_git_project_with_commit();
     let st = Store::open(":memory:").unwrap();
@@ -51976,13 +52037,10 @@ fn each_account_is_asked_of_no_other(checkin_lanes: u32) {
         assert_eq!(
             rs.units[unit].status,
             ledger::Status::Integrated,
-            "{unit}, {checkin_lanes} lanes"
+            "{unit}, width {checkin_width}"
         );
     }
     let ids = driver.spawn_ids();
-    let checkin_writers: Vec<String> = (0..checkin_lanes)
-        .map(|lane| spawn_id("checkin", ROLE_IMPLEMENTER, lane))
-        .collect();
     let agents = driver.call_order.lock().unwrap().clone();
     let mut nth: HashMap<String, usize> = HashMap::new();
     let (mut asked, mut asked_to_close) = (Vec::new(), Vec::new());
@@ -51998,8 +52056,8 @@ fn each_account_is_asked_of_no_other(checkin_lanes: u32) {
         *n += 1;
     }
     assert_eq!(asked, [spawn_id(piece, ROLE_IMPLEMENTER, 0)], "of {ids:?}");
-    asked_to_close.sort();
-    assert_eq!(asked_to_close, checkin_writers, "of {ids:?}");
+    let checkin_writer = spawn_id("checkin", ROLE_IMPLEMENTER, 0);
+    assert_eq!(asked_to_close, [checkin_writer], "of {ids:?}");
     let roles: BTreeSet<&str> = ids.iter().map(|id| spawn::spawn_role(id)).collect();
     let lens = lens_role("lens");
     let expected = [ROLE_ADJUDICATOR, ROLE_IMPLEMENTER, &lens, ROLE_SDET_AUTHOR];
@@ -52012,27 +52070,33 @@ fn each_account_is_asked_of_no_other(checkin_lanes: u32) {
 }
 
 /// Each try of a check-in is given the run its closing account is of, and its reviewers read that
-/// account beside the same: the newest in a first round and a later one, and a lane's own where it is
-/// raced. The run's is that of the try that landed.
+/// account beside the same: the newest in a first round and a later one, whatever racing width its
+/// stage sets. The run's is that of the try that landed.
 #[test]
 fn a_check_in_and_its_reviewers_are_given_the_run_and_its_closing_account() {
     let criteria = &SWEEP_CRITERIA[..1];
     let unit = sweep_unit(1);
     let rows = [
         ("sent back once", 1, REJECT_FEATURE, vec![0, 1], 1),
-        ("raced, the second lands", 2, REJECT_FEATURE, vec![0, 1], 1),
         (
-            "raced, the first lands",
+            "sent back once, a racing width set",
+            2,
+            REJECT_FEATURE,
+            vec![0, 1],
+            1,
+        ),
+        (
+            "landed at once, a racing width set",
             2,
             r#"{"verdict":"approve"}"#,
             vec![0],
             0,
         ),
     ];
-    for (case, lanes, says_first, reviewed, lands) in rows {
+    for (case, width, says_first, reviewed, lands) in rows {
         let mut cfg = reviewed_checkin_cfg();
         let checkin = cfg.workflow.stages.get_mut("checkin").unwrap();
-        checkin.speculation_width = lanes;
+        checkin.speculation_width = width;
         let st = Store::open(":memory:").unwrap();
         let asked: Vec<String> = criteria.iter().map(|c| c.to_string()).collect();
         let run_id = crate::run_store::ensure_started(&st, &asked).unwrap();
@@ -52071,7 +52135,7 @@ fn a_check_in_and_its_reviewers_are_given_the_run_and_its_closing_account() {
         };
         let plan = run_plan_block(&asked, &[landed]);
         let written = &driver.prompts_for("worker")[1..];
-        assert_eq!(written.len(), 2, "{case}");
+        assert_eq!(written.len(), reviewed.len(), "{case}");
         for prompt in written {
             assert!(
                 prompt.ends_with(&(plan.clone() + &closers_contract(&run_id))),
@@ -56175,6 +56239,7 @@ fn the_conductor_protocols_are_their_groups_on_each_branch() {
     };
     let review = |names: &[&str]| picks.rendered("conductor::review_protocol", names);
     let notes = |names: &[&str]| picks.rendered("conductor::notes_block", names);
+    let red_gates = |names: &[&str]| picks.rendered("conductor::red_gates_block", names);
     let note = |id: &str, about: &[&str], summary: &str| RunNote {
         id: id.to_string(),
         about: about.iter().map(|a| a.to_string()).collect(),
@@ -56341,6 +56406,35 @@ fn the_conductor_protocols_are_their_groups_on_each_branch() {
             ]),
         ),
         ("no run note", notes_block(&[]), String::new()),
+        (
+            "a check-in whose first gates were green once they ran again",
+            red_gates_block(
+                &[
+                    first_gate_ran("sweep", 0, Some("{early}")),
+                    first_gate_ran("sweep", 1, None),
+                ],
+                &gated("sweep"),
+            ),
+            String::new(),
+        ),
+        (
+            "a check-in with two red gates, one red twice and one of another key beside them",
+            red_gates_block(
+                &[
+                    first_gate_ran("lint", 0, Some("{early}")),
+                    first_gate_ran("lint", 1, Some("{late}")),
+                    first_gate_ran("sweep", 0, Some("{found}")),
+                    gate_ran("checkin/gate:sweep#0", "sweep", Some("{after}")),
+                    gate_ran("other/first-gate:sweep#0", "sweep", Some("{others}")),
+                ],
+                &gated("sweep lint"),
+            ),
+            format!(
+                "{}- sweep: {{found}}\n- lint: {{late}}\n{}",
+                red_gates(&["RED_GATES_HEADER"]),
+                red_gates(&["RED_GATES_CLOSING"])
+            ),
+        ),
         (
             "two run notes, one about no location",
             notes_block(&[

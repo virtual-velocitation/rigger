@@ -3,7 +3,7 @@
 //! over the stand-in session host, and is read for what the check-in and its reviewers are given and
 //! what a person then reads in `rigger status`; runs whose closing account was refused, was checked by
 //! nobody or never came, or whose one piece's account serves for one; one whose check-in never records any
-//! until it is released and driven again; and one lanes race to close. `rigger emit` and a session's own
+//! until it is released and driven again; and one whose check-in's stage sets a racing width. `rigger emit` and a session's own
 //! `rigger_emit` tool are asked to record closing accounts no session may, and `rigger status` for a
 //! run from before accounts were recorded and for runs still at work.
 
@@ -119,15 +119,12 @@ const NEVER_CLOSES: &str = r#"  *"Close the run."*)
     ;;
 "#;
 
-/// The closer of each lane that races for the check-in records a closing account naming its lane, the
-/// second lane's only after the first's.
-const EACH_LANE_CLOSES: &str = r#"  *"Close the run."*)
+/// The closer records at each try a closing account naming it.
+const EACH_TRY_CLOSES: &str = r#"  *"Close the run."*)
     own_account=1
-    lane=${RIGGER_SPAWN##*#}
+    try=${RIGGER_SPAWN##*#}
     run=$(account_asked "$first" run run)
-    await_first_lane "$here"
-    "$RIGGER_TEST_BIN" emit DecisionMade '{"id":"closing-account-'"$run"'","summary":"Lane '"$lane"'.","account":{"of":"run","run":"'"$run"'","planned":"What was asked.","delivered":"All of it.","changed":"Nothing."}}' >&2
-    first_lane_told "$here"
+    "$RIGGER_TEST_BIN" emit DecisionMade '{"id":"closing-account-'"$run"'","summary":"Try '"$try"'.","account":{"of":"run","run":"'"$run"'","planned":"What was asked.","delivered":"All of it.","changed":"Nothing."}}' >&2
     ;;
 "#;
 
@@ -297,16 +294,20 @@ fn a_check_in_that_never_records_a_closing_account_is_not_integrated_until_it_do
     assert_eq!(told_of_the_run(root)[0], heading);
 }
 
-/// GIVEN a check-in two lanes race for, each handing back a closing account of its own and the second
-/// lane's told last, WHEN the run is driven, THEN `rigger status` tells that of the lane that won and
-/// who approved it, whether that is the first lane or the second once the first was sent back, and
-/// whether the check-in merges or not.
+/// GIVEN a check-in whose stage sets a racing width, WHEN the run is driven, THEN one writer closes it,
+/// a second only once the first was sent back (spec 310), and `rigger status` tells the closing account
+/// of the one that was approved and who approved it, whether the check-in merges or not.
 #[test]
-fn a_raced_check_in_is_told_in_the_words_of_the_lane_that_won_and_who_checked_it() {
+fn a_check_in_with_a_racing_width_is_told_in_the_words_of_its_one_writer_and_who_checked_it() {
     let merges = "    on_pass: merge\n    review: { lenses: [lens], adjudicator: inspector }";
     assert!(CHECKS_IN.contains(merges), "premise: the check-in's stage");
-    // (what the check-in does on a pass, how many lanes are sent back, the lane that wins)
-    for (on_pass, sent_back, winner) in [("merge", 0, 0), ("none", 0, 0), ("merge", 1, 1)] {
+    // (what the check-in does on a pass, how many tries are sent back, each try's writer)
+    let (first, second) = ("checkin/implementer#0", "checkin/implementer#1");
+    for (on_pass, sent_back, writers) in [
+        ("merge", 0, vec![first]),
+        ("none", 0, vec![first]),
+        ("merge", 1, vec![first, second]),
+    ] {
         let case = format!("{on_pass}, {sent_back} sent back");
         let raced = merges.replace("merge", &format!("{on_pass}\n    speculation_width: 2"));
         let project = project(
@@ -315,7 +316,7 @@ fn a_raced_check_in_is_told_in_the_words_of_the_lane_that_won_and_who_checked_it
         );
         let root = project.path();
         let scratch = tempfile::tempdir().unwrap();
-        let arms = reviewing(sent_back) + EACH_LANE_CLOSES;
+        let arms = reviewing(sent_back) + EACH_TRY_CLOSES;
         let (out, err, ok, _fake) = run_on_arms(root, &["run", "spec.md"], scratch.path(), &arms);
         assert!(ok, "{case}: {out}\n{err}");
         let events = read_run_events(root);
@@ -324,11 +325,10 @@ fn a_raced_check_in_is_told_in_the_words_of_the_lane_that_won_and_who_checked_it
             .filter_map(|e| e.meta.get(META_SPAWN).map(String::as_str))
             .filter(|by| by.starts_with("checkin/"))
             .collect();
-        let lanes = ["checkin/implementer#0", "checkin/implementer#1"];
-        assert_eq!(told_by, lanes, "{case}: premise: the second lane's is last");
+        assert_eq!(told_by, writers, "{case}");
         let told = [
             "the run's closing account, checked by inspector:".to_string(),
-            format!("  Lane {winner}."),
+            format!("  Try {sent_back}."),
             "      planned: What was asked.".to_string(),
             "      delivered: All of it.".to_string(),
             "      changed: Nothing.".to_string(),
