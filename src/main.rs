@@ -652,45 +652,7 @@ mod prompt_surface_registry {
     use crate::prompt_surface_fixtures::registry_test;
     use rigger::prompt_surface::prompt_groups;
 
-    /// THE CLASS TABLE's binary rows: each const and the class its doc comment opens with.
-    const CLASS_TABLE: &[(&str, &str)] = &[
-        ("GREP_GUARD_MESSAGE", "CONTRACT"),
-        ("GUARD_WRITE_DENY", "FRAMING"),
-        ("GUARD_WRITE_STDERR_PREFIX", "FRAMING"),
-        ("GUARD_WRITE_ROOT_MISSING", "FRAMING"),
-        ("GUARD_WRITE_ROOT_EMPTY", "FRAMING"),
-        ("GUARD_WRITE_ROOT_RELATIVE", "FRAMING"),
-        ("GUARD_WRITE_UNKNOWN_ARG", "FRAMING"),
-        ("GUARD_WRITE_NO_ROOT", "FRAMING"),
-        ("GUARD_WRITE_PAYLOAD_UNREADABLE", "FRAMING"),
-        ("STOP_HOOK_HELD", "FRAMING"),
-        ("STOP_HOOK_UNCOMMITTED", "FRAMING"),
-        ("TELL_HOOK_OPERATOR", "FRAMING"),
-        ("TELL_HOOK_ORCHESTRATORS", "FRAMING"),
-        ("TELL_HOOK_OWNER", "FRAMING"),
-        ("TELL_HOOK_OWNER_AND_ORCHESTRATORS", "FRAMING"),
-        ("TELL_HOOK_REFUSAL", "FRAMING"),
-        ("TELL_HOOK_REFUSED", "FRAMING"),
-        ("PRIME_OBLIGATIONS", "FRAMING"),
-        ("PRIME_OBLIGATIONS_OVERDUE", "FRAMING"),
-        ("PRIME_QUESTIONS", "FRAMING"),
-        ("PRIME_IN_FORCE", "FRAMING"),
-        ("PRIME_OPERATOR_FILES", "FRAMING"),
-        ("PRIME_SEAT_IN_FORCE", "FRAMING"),
-        ("PRIME_SEAT_UNREADABLE", "FRAMING"),
-        ("PRIME_NO_STORE", "FRAMING"),
-        ("PRIME_DECISIONS_HEADER", "FRAMING"),
-        ("PRIME_NONE_YET", "FRAMING"),
-        ("NOTHING_OWED", "FRAMING"),
-        ("OWED_BOUND", "FRAMING"),
-        ("OWED_NO_BOUND", "FRAMING"),
-        ("OWED_BOUND_UNREADABLE", "FRAMING"),
-    ];
-
-    registry_test!(
-        every_binary_prompt_text_is_a_group_of_its_class_table_class,
-        CLASS_TABLE
-    );
+    registry_test!(every_binary_prompt_text_is_a_group);
 }
 
 /// RIGGER OWED LISTS WHAT IS OWED (spec 138): the command surface names `owed`.

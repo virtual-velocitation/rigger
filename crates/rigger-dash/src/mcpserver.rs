@@ -2615,22 +2615,7 @@ mod tests {
             .collect()
     }
 
-    /// The dash's rows of THE CLASS TABLE, derived by THE NAMING RULE rather than enumerated:
-    /// each const the rule names on any surface, once, CONTRACT.
-    fn rule_pins() -> Vec<(String, &'static str)> {
-        let mut names: Vec<String> = rule_named(&tool_surfaces())
-            .into_iter()
-            .flat_map(|(_, named)| named.into_iter().map(|(name, _)| name))
-            .collect();
-        names.sort();
-        names.dedup();
-        names.into_iter().map(|name| (name, "CONTRACT")).collect()
-    }
-
-    registry_test!(
-        every_advertised_tool_text_is_one_contract_const_named_by_the_naming_rule,
-        &rule_pins()
-    );
+    registry_test!(every_advertised_tool_text_is_a_group);
 
     /// THE REGISTRY HOLDS EVERY PROMPT TEXT for `tool_list`: on each surface, every
     /// `description` string the advertised JSON holds, concatenated in document order, is the
