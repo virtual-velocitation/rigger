@@ -60152,13 +60152,16 @@ impl Conferred {
 }
 
 /// The meetings [`confer`] holds: what is said in them, the decider's verdict by its spawn's id, the
-/// turns whose session dies, and what each session records as it starts.
+/// turns whose session dies, what each session records as it starts, and what the write holds that the
+/// store refuses, which ends that drive: the hold it takes is released and the run driven again on the
+/// same record. Empty for a run that is driven once.
 #[derive(Default)]
 struct Meetings<'a> {
     says: &'a Says,
     verdicts: Vec<(String, &'a str)>,
     dies: Vec<String>,
     records: HashMap<String, Vec<(String, Value)>>,
+    refused: &'static str,
 }
 
 /// Run the piece of `cfg`, a [`meeting_cfg`], in a real repository through a [`Conference`] that holds
@@ -60194,12 +60197,20 @@ fn confer_in(
         attended: Mutex::default(),
     };
     let repo = repo.to_str().unwrap();
-    let deps = Deps {
+    let refusing = FailingStore {
+        inner: store,
+        fail_containing: meetings.refused,
+    };
+    let [refused, deps] = [&refusing as &dyn EventStore, store].map(|store| Deps {
         run_branch: branch_of(repo),
         repo: repo.to_string(),
-        spawn_host,
+        spawn_host: spawn_host.clone(),
         ..stub_deps(store, &host, Vec::new())
-    };
+    });
+    if !meetings.refused.is_empty() {
+        assert!(run_isolated(cfg, &refused).is_err(), "the drive refused");
+        assert!(release_the_hold(&deps), "the refused write held the run");
+    }
     let state = run_isolated(cfg, &deps).unwrap();
     let attended = host.attended.into_inner().unwrap();
     Conferred {
@@ -60497,6 +60508,148 @@ fn a_deciders_reject_is_charged_and_a_second_meeting_is_held_until_the_bound() {
             assert!(
                 !given.contains(ROUND_OUTSIDE_DELTA),
                 "{id} was given {given}"
+            );
+        }
+    }
+}
+
+/// THE DECIDER'S VERDICT ON RECORD ENDS ITS MEETING, HOWEVER OFTEN THE REVIEW IS ENTERED (spec 234): where
+/// the write that acts on it is refused, and the run goes on from the same record once released, the piece
+/// ends as it does where that write went through. A reject is charged once, with its list, whatever called
+/// the decider: a point held for it, or a claim alone, which the verdict on record has decided by then. The
+/// next attempt's builder is given that list and a second meeting is held, but where the claim was upheld
+/// the piece waits for its answer. An approve is recorded as the decider's. No turn is asked again.
+#[test]
+fn a_deciders_verdict_on_record_is_acted_on_when_the_review_is_entered_again() {
+    use rigger_domain::questions;
+    const CHARGE: &str = "\"cause\":\"reject\"";
+    const REVIEWED: &str = "\"status\":\"reviewed\"";
+    const HELD: &[&str] = &["For the decider: the read is not scoped."];
+    let rejects = |claims: &str| {
+        let mut verdict: Value = serde_json::from_str(REJECT_FEATURE).unwrap();
+        verdict[claims] = json!([crate::test_support::CLAIM_ID]);
+        verdict.to_string()
+    };
+    let (turned_down, upheld) = (rejects("claims_turned_down"), rejects("claims_upheld"));
+    let required = spawn::Adjudication::parse(REJECT_FEATURE).unwrap().required;
+    let settled = json!({"review": "approved", "settled": "arch, sdet, adversary"});
+    let landed = ledger::Status::Integrated;
+    // (what called the decider, what `arch` says, whether it claims, the verdict, the write that acts on
+    // it, how the piece ends, whether that is waiting for the answer)
+    let rows = [
+        (
+            "a held point",
+            HELD,
+            false,
+            REJECT_FEATURE,
+            CHARGE,
+            landed,
+            false,
+        ),
+        (
+            "a claim turned down",
+            NOTHING,
+            true,
+            &turned_down,
+            CHARGE,
+            landed,
+            false,
+        ),
+        (
+            "a claim upheld",
+            NOTHING,
+            true,
+            &upheld,
+            CHARGE,
+            ledger::Status::Escalated,
+            true,
+        ),
+        (
+            "a claim turned down by an approve",
+            NOTHING,
+            true,
+            APPROVES,
+            REVIEWED,
+            landed,
+            false,
+        ),
+    ];
+    for (called_by, says, claims, verdict, acts, ends, waits) in rows {
+        for refused in ["", acts] {
+            let name = format!("{called_by}, the write refused: {refused:?}");
+            let turn = |seat: &str, attempt| spawn::spawn_turn_id("implement", seat, attempt, 1);
+            let claimed = claims.then(|| claims_its_piece(&turn("lens:arch", 0), false));
+            let met = confer(
+                &meeting_cfg(None),
+                Meetings {
+                    says: &[
+                        ("lens:arch", 0, says),
+                        ("lens:sdet", 0, NOTHING),
+                        ("adversary", 0, NOTHING),
+                        ("lens:arch", 1, NOTHING),
+                        ("lens:sdet", 1, NOTHING),
+                        ("adversary", 1, NOTHING),
+                    ],
+                    verdicts: vec![(adjudicator_at(0, 0), verdict)],
+                    records: claimed.into_iter().collect(),
+                    refused,
+                    ..Meetings::default()
+                },
+            );
+
+            let is_reject = acts == CHARGE;
+            let goes_on = is_reject && !waits;
+            assert_eq!(met.state.units["implement"].status, ends, "{name}");
+            let failed = payloads_of_type(&met.events, ledger::TYPE_UNIT_FAILED);
+            let failed: Vec<_> = (failed.iter())
+                .map(|failed| (failed["cause"].clone(), failed["required"].clone()))
+                .collect();
+            let charge = (json!(CAUSE_REJECT), json!(required));
+            assert_eq!(failed, vec![charge; usize::from(is_reject)], "{name}");
+            let handed: Vec<bool> = (met.stub)
+                .resume_of(&spawn_id("implement", ROLE_IMPLEMENTER, 1))
+                .map(|(_, task)| task.contains("- feature.rs: close the unscoped read\n"))
+                .into_iter()
+                .collect();
+            assert_eq!(
+                handed,
+                vec![true; usize::from(goes_on)],
+                "{name}: the next builder"
+            );
+            let meeting = |attempt| {
+                let mut turns = reviewers_in_the_room()
+                    .map(|seat| turn(&seat, attempt))
+                    .to_vec();
+                turns.sort();
+                turns
+            };
+            let second = goes_on.then(|| meeting(1));
+            assert_eq!(
+                [met.exchanges(0), met.exchanges(1)],
+                [vec![meeting(0)], second.into_iter().collect()],
+                "{name}: who spoke when"
+            );
+            assert_eq!(
+                [met.times_decided(0), met.times_decided(1)],
+                [1, 0],
+                "{name}: how often the decider was called"
+            );
+            let by_the_decider = (
+                json!({ "review": verdict }),
+                Some("judge-model".to_string()),
+            );
+            assert_eq!(
+                [met.reviewed(0), met.reviewed(1)],
+                [
+                    (!is_reject).then_some(by_the_decider),
+                    goes_on.then(|| (settled.clone(), None)),
+                ],
+                "{name}: who approved each attempt"
+            );
+            assert_eq!(
+                questions::waiting(&met.events),
+                waiting_on_the_question("implement", waits),
+                "{name}: what waits"
             );
         }
     }
