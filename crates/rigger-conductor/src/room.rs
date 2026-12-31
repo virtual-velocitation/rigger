@@ -1,0 +1,406 @@
+//! THE OPEN SESSIONS OF A MEETING (specs 232 and 234), and the one loop that hears them: a spec's meeting,
+//! which `rigger critique` holds, and a piece's, which its review holds. Each seat asked for a turn has a
+//! session that stays open until the meeting ends, where the host can keep one open
+//! ([`AgentDriver::converse`]), and takes its later turns there. Who is asked, with what words, and when the
+//! meeting is over is each meeting's own to say, from its record ([`Meeting`]); this holds the sessions,
+//! gives them their messages, hears each turn that ends, and starts a seat again whose session is lost in
+//! mid turn ([`hold`]).
+
+use std::collections::HashSet;
+use std::panic::{catch_unwind, resume_unwind, AssertUnwindSafe};
+use std::sync::mpsc::{channel, Receiver, Sender};
+use std::sync::{Arc, Mutex};
+use std::thread::Scope;
+use std::time::Duration;
+
+use rigger_domain::agent::{AgentDriver, AgentResult, Error, Next, Room, SpawnOpts};
+
+use crate::conductor::is_parked;
+use crate::config::AgentDef;
+
+/// How long the loop waits for a turn to end before it has the meeting look at its record again
+/// ([`Meeting::read_again`]), so what is recorded by nobody in the room, a close of a spec's author among it,
+/// reaches a room in which every seat is at work or none is.
+const RECORD_POLL: Duration = Duration::from_secs(1);
+
+/// What one kind of meeting is to the loop that holds it ([`hold`]).
+pub trait Meeting {
+    /// The meeting's record, as one reading gives it.
+    type Record;
+
+    /// What the meeting does next as `record` and its `sessions` stand, with the record as last read. A turn
+    /// it asks for has its request recorded.
+    fn step(
+        &mut self,
+        record: Self::Record,
+        sessions: &[Session],
+    ) -> Result<(Self::Record, Step), Error>;
+
+    /// The record read again where a session was `heard` or something else may have changed it since, `None`
+    /// where it stands as it was last read.
+    fn read_again(&mut self, heard: bool) -> Result<Option<Self::Record>, Error>;
+
+    /// The words `record` holds for the turn `id`, or why it recorded none, `None` when it has no result.
+    fn spoken(&self, record: &Self::Record, id: &str) -> Result<String, Option<String>>;
+
+    /// Take note that `seat` said `words` in its turn.
+    fn said(&self, seat: &str, words: &str);
+
+    /// `said`, of the turn `id`, as a line of the meeting's log tells it.
+    fn line(&self, id: &str, said: &str) -> String;
+
+    /// Write a [`line`](Self::line) on the meeting's log.
+    fn log(&self, line: &str);
+}
+
+/// What a meeting does next ([`Meeting::step`]).
+pub enum Step {
+    /// Give each of these turns to its seat.
+    Ask(Vec<Asked>),
+    /// Wait for a session to be heard, or for the record to grow.
+    Hear,
+    /// Nothing: the meeting is over.
+    Over,
+}
+
+/// A turn whose request is recorded and which its seat is to be given.
+pub struct Asked {
+    pub seat: String,
+    /// The id of the turn's spawn.
+    pub turn: String,
+    pub message: String,
+    /// The agent and the options of the session the turn starts, `None` where the seat's open session
+    /// takes it.
+    pub starts: Option<(AgentDef, SpawnOpts)>,
+}
+
+/// One seat's session as a meeting holds it.
+pub struct Session {
+    pub seat: String,
+    /// The options it was started with, its first turn's: what its host's files are kept under and which
+    /// model it runs on, whichever turns it takes after.
+    pub opts: SpawnOpts,
+    /// The spawn of the turn under way in it, none while it is idle or over.
+    pub turn: Option<String>,
+    /// Whether it is still open.
+    pub open: bool,
+    /// What its host returned as it ended, none for one that ended in an error.
+    pub ended: Option<AgentResult>,
+    /// What its host asks ([`Room`]).
+    desk: Arc<Desk>,
+}
+
+impl Session {
+    /// End the session: its host is told so when it next asks, and it is given nothing more.
+    fn end(&mut self) {
+        self.open = false;
+        self.desk.with(|state| state.over = true);
+    }
+}
+
+/// The seats at work among `sessions`.
+pub fn speaking(sessions: &[Session]) -> Vec<String> {
+    let at_work = sessions.iter().filter(|session| session.turn.is_some());
+    at_work.map(|session| session.seat.clone()).collect()
+}
+
+/// What the meeting hears from a session, which the spawn it was started as names.
+enum Heard {
+    /// The turn under way in it has ended, its result recorded.
+    Turn(String),
+    /// It is over, with what its host returned, or the panic its host ended in.
+    Over(String, std::thread::Result<Result<AgentResult, Error>>),
+}
+
+/// The sessions of a meeting under way: however its conversation ends, a panic too, each is ended with
+/// it, so no session's thread waits on a meeting that is over.
+struct Seated<'a>(&'a mut Vec<Session>);
+
+impl Drop for Seated<'_> {
+    fn drop(&mut self) {
+        self.0.iter_mut().for_each(Session::end);
+    }
+}
+
+/// What a seat's session is given, as its host asks ([`Room`]): the meeting's side of one open session.
+struct Desk {
+    /// The spawn the session was started as.
+    spawn: String,
+    state: Mutex<DeskState>,
+    /// Where the meeting hears that a turn has ended.
+    heard: Mutex<Sender<Heard>>,
+}
+
+struct DeskState {
+    /// Whether a turn is under way: from the session's start, and from each message given.
+    speaking: bool,
+    /// The next turn's spawn and message, until the host takes them.
+    given: Option<(String, String)>,
+    /// Whether the meeting has ended the session.
+    over: bool,
+}
+
+impl Desk {
+    /// The desk of the session `spawn`, its first turn under way.
+    fn new(spawn: &str, heard: &Sender<Heard>) -> Self {
+        Desk {
+            spawn: spawn.to_string(),
+            state: Mutex::new(DeskState {
+                speaking: true,
+                given: None,
+                over: false,
+            }),
+            heard: Mutex::new(heard.clone()),
+        }
+    }
+
+    /// Change the desk's state. A lock another thread panicked under still holds that state.
+    fn with<T>(&self, change: impl FnOnce(&mut DeskState) -> T) -> T {
+        let mut state = self.state.lock().unwrap_or_else(|held| held.into_inner());
+        change(&mut state)
+    }
+
+    /// Tell the meeting.
+    fn tell(&self, heard: Heard) {
+        let heard_at = self.heard.lock().unwrap_or_else(|held| held.into_inner());
+        let _ = heard_at.send(heard);
+    }
+}
+
+impl Room for Desk {
+    /// The first asking of an idle session after a turn says that turn has ended, which the meeting
+    /// hears; then the message the meeting gave, if it gave one. A session at work is given nothing.
+    /// Either is ended once the meeting is over.
+    fn next(&self, working: bool) -> Next {
+        let (ended, next) = self.with(|state| {
+            if state.over {
+                return (false, Next::End);
+            }
+            if working {
+                return (false, Next::Wait);
+            }
+            let ended = std::mem::take(&mut state.speaking);
+            let next = match state.given.take() {
+                Some((id, message)) => {
+                    state.speaking = true;
+                    Next::Turn { id, message }
+                }
+                None => Next::Wait,
+            };
+            (ended, next)
+        });
+        if ended {
+            self.tell(Heard::Turn(self.spawn.clone()));
+        }
+        next
+    }
+}
+
+/// HOLD `meeting` from `record` on, through `sessions`, the host, until it is over ([`Step::Over`]) or
+/// cannot go on. Every session is then ended, one still at work with no turn recorded, and this returns
+/// once each is over. Returns the record as last read, or why the meeting could not go on, and beside
+/// either every session it held, for its files to be cleared or its end to be recorded: none is cleared
+/// sooner, since an open session uses its files between its turns.
+pub fn hold<M: Meeting>(
+    meeting: &mut M,
+    sessions: &dyn AgentDriver,
+    record: M::Record,
+) -> (Result<M::Record, Error>, Vec<Session>) {
+    let (heard, hearing) = channel();
+    let mut held: Vec<Session> = Vec::new();
+    let met = std::thread::scope(|scope| {
+        let host = Host {
+            scope,
+            sessions,
+            heard: &heard,
+        };
+        let seated = Seated(&mut held);
+        converse(meeting, &host, &hearing, record, seated.0)
+    });
+    for heard in hearing.try_iter() {
+        if let Heard::Over(spawn, Ok(Ok(result))) = heard {
+            let of_it = held.iter_mut().find(|session| session.opts.id == spawn);
+            of_it
+                .into_iter()
+                .for_each(|s| s.ended = Some(result.clone()));
+        }
+    }
+    (met, held)
+}
+
+/// What a meeting's sessions are started on: the scope their threads live in, the host that holds them,
+/// and where the meeting hears from them.
+struct Host<'scope, 'env> {
+    scope: &'scope Scope<'scope, 'env>,
+    sessions: &'scope dyn AgentDriver,
+    heard: &'scope Sender<Heard>,
+}
+
+impl Host<'_, '_> {
+    /// Give `asked`'s seat the message of its turn: to its open session, which answers there, or to a new
+    /// session started on it, a thread of its own holding the conversation with the host. A session of
+    /// the seat's that is still open then is ended: the turn takes one that was given nothing. A seat
+    /// whose earlier session in this meeting has ended or was lost is started again so, and the
+    /// meeting's log says it.
+    fn give<M: Meeting>(&self, meeting: &M, seated: &mut Vec<Session>, asked: Asked) {
+        let Asked {
+            seat,
+            turn,
+            message,
+            starts,
+        } = asked;
+        // A seat's open session is its last, since a new one ends it.
+        let last = seated.iter_mut().rfind(|session| session.seat == seat);
+        let Some((agent, opts)) = starts else {
+            if let Some(session) = last.filter(|session| session.open) {
+                session.turn = Some(turn.clone());
+                let given = Some((turn, message));
+                session.desk.with(|state| state.given = given);
+            }
+            return;
+        };
+        match last {
+            Some(session) if session.open => session.end(),
+            Some(_) => {
+                let said = format!("{seat}'s session has ended, so a new one is handed the record");
+                meeting.log(&meeting.line(&turn, &said));
+            }
+            None => {}
+        }
+        let desk = Arc::new(Desk::new(&turn, self.heard));
+        let (sessions, at_desk, started) = (self.sessions, Arc::clone(&desk), opts.clone());
+        self.scope.spawn(move || {
+            // A panic is raised again on the meeting's own thread ([`hear`]), which would else wait
+            // on a turn nothing will report.
+            let ended = catch_unwind(AssertUnwindSafe(|| {
+                sessions.converse(&agent, &message, &started, &*at_desk)
+            }));
+            at_desk.tell(Heard::Over(at_desk.spawn.clone(), ended));
+        });
+        seated.push(Session {
+            seat,
+            opts,
+            turn: Some(turn),
+            open: true,
+            ended: None,
+            desk,
+        });
+    }
+}
+
+/// The conversation of one meeting. Each pass asks the meeting what it does next; gives every turn it
+/// asks for; and then hears: a turn that ended, a session that is over, or, [`RECORD_POLL`] on, nothing.
+fn converse<M: Meeting>(
+    meeting: &mut M,
+    host: &Host,
+    hearing: &Receiver<Heard>,
+    mut record: M::Record,
+    seated: &mut Vec<Session>,
+) -> Result<M::Record, Error> {
+    // The seats whose last turn under way was lost, with none recorded since.
+    let mut lost = HashSet::new();
+    loop {
+        let (read, step) = meeting.step(record, seated)?;
+        record = read;
+        match step {
+            Step::Ask(asked) => {
+                for turn in asked {
+                    host.give(meeting, seated, turn);
+                }
+                continue;
+            }
+            Step::Over => {
+                // A turn the record holds, whose session has not yet said it ended, is a turn taken.
+                let turns = seated.iter().filter_map(|s| Some((s, s.turn.as_ref()?)));
+                for (session, turn) in turns {
+                    if let Ok(words) = meeting.spoken(&record, turn) {
+                        meeting.said(&session.seat, &words);
+                    }
+                }
+                return Ok(record);
+            }
+            Step::Hear => {}
+        }
+        let mut heard: Vec<Heard> = hearing.recv_timeout(RECORD_POLL).into_iter().collect();
+        heard.extend(hearing.try_iter());
+        if let Some(read) = meeting.read_again(!heard.is_empty())? {
+            record = read;
+        }
+        for heard in heard {
+            hear(meeting, heard, &record, seated, &mut lost)?;
+        }
+    }
+}
+
+/// Take what `meeting` `heard` from a session, `record` read since. A turn that ended is the words the
+/// record holds for it, never the session's own output. A session that is over with a turn under way took
+/// that turn if the record holds its words; it had ended before it was asked if it ended in no error on
+/// a later turn of its own, whose request is then left as an ended call leaves one and whose seat is
+/// asked anew; and otherwise the turn is lost, and the meeting's log says why. A session that lost its
+/// turn is over, one that ended it wordless too, so its seat, asked anew while it owes a turn, is
+/// started again. `lost` holds the seats whose last turn was lost: a second loss of a seat's with no turn
+/// between ends the meeting with it. So does a session the host parked ([`is_parked`]), at once and as
+/// that park, since no session of the run starts until it is let go on. A panic a session ended in is
+/// raised again here.
+fn hear<M: Meeting>(
+    meeting: &M,
+    heard: Heard,
+    record: &M::Record,
+    seated: &mut [Session],
+    lost: &mut HashSet<String>,
+) -> Result<(), Error> {
+    let (spawn, over) = match heard {
+        Heard::Turn(spawn) => (spawn, None),
+        Heard::Over(spawn, ended) => {
+            let ended = ended.unwrap_or_else(|panic| resume_unwind(panic));
+            (spawn, Some(ended))
+        }
+    };
+    let of_it = seated.iter_mut().find(|session| session.opts.id == spawn);
+    let Some(session) = of_it else {
+        return Ok(());
+    };
+    let is_over = over.is_some();
+    let failed = match over {
+        Some(Ok(result)) => {
+            session.ended = Some(result);
+            None
+        }
+        Some(Err(why)) => Some(why),
+        None => None,
+    };
+    if !session.open {
+        return Ok(());
+    }
+    session.open = !is_over;
+    let failed = match failed {
+        Some(why) if is_parked(&why) => return Err(why),
+        failed => failed.map(|why| why.to_string()),
+    };
+    let Some(turn) = session.turn.take() else {
+        return Ok(());
+    };
+    let seat = &session.seat;
+    let why = match (meeting.spoken(record, &turn), failed) {
+        (Ok(words), _) => {
+            meeting.said(seat, &words);
+            lost.remove(seat);
+            return Ok(());
+        }
+        (Err(None), None) if is_over && turn != session.opts.id => {
+            let said = format!("{seat}'s session had ended before it was asked");
+            meeting.log(&meeting.line(&turn, &said));
+            return Ok(());
+        }
+        (Err(Some(why)), _) | (Err(None), Some(why)) => why,
+        (Err(None), None) => "its session recorded no result".to_string(),
+    };
+    let said = format!("no turn of {seat} was recorded - {why}");
+    let said = meeting.line(&turn, &said);
+    if !lost.insert(seat.clone()) {
+        return Err(Error(said));
+    }
+    meeting.log(&said);
+    session.end();
+    Ok(())
+}
