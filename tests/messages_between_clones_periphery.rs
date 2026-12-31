@@ -528,7 +528,7 @@ fn a_message_is_shown_with_its_labels() {
     let messages = json!([{
         "id": id, "orchestrator": "engine", "clone": clone_at(three.root(0)).0, "host": this_host(),
         "at": three.sent_at(&id), "about": ["topic:release/notes", "to:console"],
-        "asks": false, "answers": null,
+        "asks": false, "answers": null, "owner": false, "typed": null,
         "text": "one\nof two lines",
     }]);
     assert_eq!(serde_json::from_str::<Value>(&printed).unwrap(), messages);

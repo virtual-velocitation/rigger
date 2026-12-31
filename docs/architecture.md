@@ -956,7 +956,11 @@ the id the host put in its environment. The server of `rigger mcp` outlives a se
 the file that host keeps of itself, at each call. The record keeps the line's id and when it was typed, its
 summary opens with the mark of the owner's word (`MESSAGE_OWNERS`), and it goes to every clone that has
 recorded. `message_store::say` sends none for a line a message on the record passes on already, asked as it
-lands, as it asks for a pair of pieces that meet.
+lands, as it asks for a pair of pieces that meet. `messages::words`, what a session is told however it
+is handed its messages, gives the owner's words first, whole, under a lead-in of their own
+(`OWNERS_WORDS`) that says they are his and carry his authority, and the rest under `MESSAGES`, which
+says none of them is his word, so a peer that spells the mark in a message of its own is not taken for
+him. `messages::line`, which the watch prints, keeps the mark and cuts his words as it cuts any.
 
 rigger itself sends one kind of message, a record marked its own: that a started piece of one live run
 and one of another clone's name the same files, landed or not. `run::live::meetings` is the fold that

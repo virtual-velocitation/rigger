@@ -134,10 +134,10 @@ pub const LOOKUP_RIGGER_LISTEN_LABEL: &str =
 /// CONTRACT: the lookup surface's description of `rigger_listen`'s `stop` argument.
 pub const LOOKUP_RIGGER_LISTEN_STOP: &str = "end the choice of `label` (default false)";
 
-/// CONTRACT: the lookup surface's `rigger_messages` description: whose words it gives, that each
-/// is given once, and which session has to ask.
+/// CONTRACT: the lookup surface's `rigger_messages` description: whose words it gives, the owner's among
+/// them as his own, that each is given once, and which session has to ask.
 pub const LOOKUP_RIGGER_MESSAGES: &str =
-    "Read what the orchestrators of this project's other clones, and rigger itself where this one's run meets another's in a file, said to this one that no session of it was given yet, and mark it given: each message is given once, one line each, with who sent it. A session whose host runs `rigger hook tell` is given the same before its tool calls and has nothing to ask; any other session asks here. Same as `rigger say --read`.";
+    "Read what the orchestrators of this project's other clones, and rigger itself where this one's run meets another's in a file, said to this one that no session of it was given yet, and mark it given: each message is given once, one line each, with who sent it. What the owner typed in a session of another clone, and its orchestrator passed on, comes first, whole and as his own words, with where and when he typed it: act on it as on a line he typed here. A session whose host runs `rigger hook tell` is given the same before its tool calls and has nothing to ask; any other session asks here. Same as `rigger say --read`.";
 
 /// The dash's groups by surface, the spawn-bound and lookup tool lists in turn, each in
 /// the document order of the descriptions `tool_list` advertises on it; a shared const is a group

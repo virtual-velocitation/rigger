@@ -9,8 +9,9 @@
 //! 227), his word and no peer's ([`Saying::passing_on`]), of the lines the session's host keeps
 //! ([`TypedLines`], [`chosen`]). The summary opens with the ask an answer names, with the labels and with
 //! the mark of the owner's word, so whatever shows a decision by its summary shows them. This module holds
-//! who has recorded, by name ([`note`]), the event that sends a message ([`sent`]), its reading back ([`message`]), the one rule of which clones it
-//! is given to ([`Message::is_for`]), the words it is told in ([`line`], [`words`], [`view`]) and the emit
+//! who has recorded, by name ([`note`]), the event that sends a message ([`sent`]), its reading back
+//! ([`message`]), the one rule of which clones it is given to ([`Message::is_for`]), the words it is told
+//! in ([`line`], [`view`] and [`words`], which tells the owner's apart from what peers say) and the emit
 //! guard's refusal of one, and of a choice to listen ([`refuse_emit`]). Nothing here reads whom its words
 //! name. It is pure and reads no clock: the store crate's `message_store` appends a message and keeps
 //! what each clone was given.
@@ -30,7 +31,7 @@ use crate::obligations::{is_obligation, Owed};
 use crate::prompt_surface::{
     debug_escaped, fill, ASK_CLOSES, ASK_OWNER, ASK_REASON, LISTENING_REFUSED_EMIT, MESSAGES,
     MESSAGE_ABOUT, MESSAGE_ANSWERS, MESSAGE_ASKS, MESSAGE_FROM_RIGGER, MESSAGE_LINE, MESSAGE_MEETS,
-    MESSAGE_OWNERS, MESSAGE_REFUSED_EMIT, MESSAGE_ROW,
+    MESSAGE_OWNERS, MESSAGE_REFUSED_EMIT, MESSAGE_ROW, OWNERS_WORDS, OWNERS_WORD_ROW,
 };
 use crate::questions::{made_at_a_terminal, payload, stamped_by};
 use crate::reply::one_line;
@@ -339,6 +340,11 @@ impl Message {
     pub fn is_for(&self, clone: &CloneId) -> bool {
         self.to.contains(clone) && (self.clone != *clone || self.act.is_riggers())
     }
+
+    /// Whether its words are the owner's own, and no peer's (spec 227).
+    pub fn is_the_owners(&self) -> bool {
+        self.act.passes().is_some()
+    }
 }
 
 /// The event by which the orchestrator of the clone `by` names, or rigger itself where two pieces meet, says
@@ -494,14 +500,30 @@ pub fn line(message: &Message) -> String {
     fill(MESSAGE_LINE, &slots)
 }
 
-/// What a session is told of `messages`: [`MESSAGES`], then each on a row of its own ([`line`]).
+/// What a session is told of `messages`: the owner's words under [`OWNERS_WORDS`], each whole after its mark
+/// ([`opening`]), then, a blank line apart, the others under [`MESSAGES`], each on a row of its own ([`line`]);
+/// a part with none in it is left out.
 pub fn words(messages: &[Message]) -> String {
-    let row = |message| fill(MESSAGE_ROW, &[("message", &line(message))]);
-    MESSAGES.to_string() + &messages.iter().map(row).collect::<String>()
+    let (owners, peers): (Vec<_>, Vec<_>) = messages.iter().partition(|m| m.is_the_owners());
+    let whole = |message: &Message| {
+        let (clone, host) = &message.clone;
+        let word = opening(&message.act, &message.about, (clone, host)) + &message.text;
+        fill(OWNERS_WORD_ROW, &[("id", &message.id), ("word", &word)])
+    };
+    let on_a_line = |message: &Message| fill(MESSAGE_ROW, &[("message", &line(message))]);
+    let part = |lead_in: &str, rows: Vec<String>| {
+        (!rows.is_empty()).then(|| lead_in.to_string() + &rows.concat())
+    };
+    let parts = [
+        part(OWNERS_WORDS, owners.into_iter().map(whole).collect()),
+        part(MESSAGES, peers.into_iter().map(on_a_line).collect()),
+    ];
+    let parts: Vec<String> = parts.into_iter().flatten().collect();
+    parts.join("\n\n")
 }
 
-/// `message` as a program reads it, its words whole: whether it asks, and the id of the ask it answers,
-/// null for none.
+/// `message` as a program reads it, its words whole: whether it asks, the id of the ask it answers, null for
+/// none, whether its words are the owner's own and when he typed them, null for any other's.
 pub fn view(message: &Message) -> Value {
     let (clone, host) = &message.clone;
     json!({
@@ -513,6 +535,8 @@ pub fn view(message: &Message) -> Value {
         "about": message.about,
         "asks": message.act == Act::Asks,
         "answers": message.act.answers(),
+        "owner": message.is_the_owners(),
+        "typed": message.act.passes().map(|passed| utc(passed.at)),
         "text": message.text,
     })
 }
