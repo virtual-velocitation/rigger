@@ -27,7 +27,7 @@ use std::time::{Duration, Instant};
 use common::cli::{
     assert_stopped_at_the_grounder, clone_at, close_as_printed, emit_decision, emit_unit_proposed,
     hold_meeting, read_run_events, refused_new_run, resolve, run_on_arms_beside_with, run_payloads,
-    run_rigger, run_rigger_envs, seed_a_hold_no_fold_applies, seed_critique, seed_on_the_run,
+    run_rigger, run_rigger_envs, seed_a_hold_no_fold_applies, seed_old_pass, seed_on_the_run,
     seed_run_events, seed_turn, settle_spec, stopping_at_the_grounder, temp_repoless_project,
     this_host, widget_unit, write_scaffold, write_spec_project, LiveCall, SeatTurn, Standing,
 };
@@ -41,7 +41,6 @@ use rigger::eventstore::Event;
 use rigger::ledger::TYPE_UNIT_STARTED;
 use rigger::review::{critique_hash, critique_unit};
 use rigger::run::TYPE_RUN_RELEASED;
-use rigger::spawn::{TYPE_SPAWN_REQUESTED, TYPE_SPAWN_RESULT};
 use rigger::wave::NO_CRITIC_CLAUSE;
 use serde_json::json;
 
@@ -298,20 +297,7 @@ fn a_new_run_is_refused_until_its_text_is_settled_or_closed_by_its_author() {
     write_project(root, &PERSONAS, SKEPTIC_WORKFLOW);
     let hash = critique_hash(SPEC);
     let said = |seat, attempt, words: &str| seed_turn(root, turn_of(&hash, seat, attempt), words);
-    let old_pass = || {
-        let id = format!("{}/adversary#0", critique_unit(&hash));
-        let unit = critique_unit(&hash);
-        let request = json!({"id": id, "unit": unit, "stage": "critique", "prompt": "p",
-                             "title": SPEC_REL});
-        let approve = json!({"id": id, "output": "{\"verdict\":\"approve\"}"});
-        seed_critique(
-            root,
-            &[
-                (TYPE_SPAWN_REQUESTED, request),
-                (TYPE_SPAWN_RESULT, approve),
-            ],
-        );
-    };
+    let old_pass = || seed_old_pass(root, SPEC_REL, &hash);
     let owing = |owed: &[&str]| Standing::owing(SPEC_REL, owed);
     let closable = |owed: &[&str]| Standing::owing_closable(SPEC_REL, SPEC, owed);
     let early = ["planner"];

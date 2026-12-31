@@ -5,7 +5,7 @@
 //! reads of a meeting, what the address opens and what stands in its place with none.
 
 use crate::common;
-use crate::console_page::{dash_over, drive_page, escaped, json_at, WHEN};
+use crate::console_page::{dash_over, drive_page, escaped, json_at, over_the_palette, WHEN};
 
 use common::cli::spec_meeting::{
     critique, deciding, edit_spec, live_critique, scaffold, seats_stub, stub, CRITIC_WORKFLOW,
@@ -13,7 +13,8 @@ use common::cli::spec_meeting::{
 };
 use common::cli::{
     clone_at, close_as_printed, emit_decision, init_event_log, pin_identity, rigger_file,
-    seed_critique, seed_turn, seed_turn_start, temp_project, write_store_conn, LiveCall, SeatTurn,
+    seed_critique, seed_old_pass, seed_turn, seed_turn_start, temp_project, write_store_conn,
+    LiveCall, SeatTurn,
 };
 use common::fixtures::{
     answering, asking_about, sorted_dir_names, wait_until_for, ASKS_THE_AUTHOR, NOTHING, REMARK,
@@ -499,6 +500,80 @@ fn with_no_log_and_with_no_meeting_the_room_says_so_and_makes_no_file() {
         "##
     ));
     drive_page("#/room", "UTC", true, &drive, "a room with no meeting");
+}
+
+/// A SPEC IS ASKED FOR BY ITS PATH, whatever that path holds, and the page asks as the dash reads: the
+/// meeting on it is the one told, one never met on is told of as none beside the whole list, and a
+/// critique recorded before turns were is no meeting.
+#[test]
+fn a_meeting_is_asked_for_by_its_path_and_a_spec_never_met_on_has_none() {
+    const ODD: &str = "specs/50% of a+b & c?.md";
+    const EARLIER: &str = "specs/1-earlier.md";
+    let dir = temp_project();
+    let root = dir.path();
+    scaffold(root, CRITIC_WORKFLOW);
+    let of = |spec, hash| SeatTurn {
+        spec,
+        hash,
+        seats: &["critic"],
+        seat: "critic",
+        attempt: 0,
+    };
+    seed_old_pass(root, EARLIER, "0123456789abcdef");
+    seed_turn(root, of(ODD, "fedcba9876543210"), REMARK);
+    seed_turn(root, of(SPEC_REL, SPEC_HASH), NOTHING);
+    let list = pairs(&[(ODD, "open"), (SPEC_REL, "settled")]);
+
+    for never_met in [EARLIER, "specs/none.md", "specs/50"] {
+        let room = room_of(root, Some(never_met));
+        assert_eq!(room["meeting"], Value::Null, "{never_met}");
+        assert_eq!(listed(&room), list, "beside {never_met}");
+    }
+
+    let state = tempfile::tempdir().unwrap();
+    let (_dash, served) = dash_over(root, state.path());
+    let asked = format!("{ROOM}?spec=specs%2F50%25%20of%20a%2Bb%20%26%20c%3F.md");
+    let room = json_at(&served, &asked);
+    assert_eq!(listed(&room), list);
+    assert_eq!(room["meeting"]["spec"], ODD);
+    assert_eq!(told(root, &room), [turn("critic", "remark", REMARK)]);
+
+    // The page, led to that meeting from the list, asks with the very request the dash just answered.
+    let drive = over_the_room(&format!(
+        r##"
+        askedRoom[1](true, {room}); await settle();
+        askedRoom.length = 0; location.hash = "#/room/meeting/{SPEC_REL}"; await settle();
+        askedRoom[0](true, {room}); await settle();
+        askedRoom.length = 0; list("roomList")[0].kids[0].click(); await settle();
+        same(askedRoom.map(function(asked){{ return asked.url; }}), ["{asked}"], "what the page asks");
+        "##
+    ));
+    let claim = "a meeting is asked for by its path";
+    drive_page("#/room", "UTC", true, &drive, claim);
+}
+
+/// THE PALETTE OPENS THE ROOM on the dashboard's page, which asks for the meetings and draws the one
+/// last spoken in; and the address the Courtroom had names no view.
+#[test]
+fn the_palette_opens_the_room_and_the_courtrooms_address_is_none() {
+    let room = a_room(json!([{"at": 3, "when": WHEN, "by": "lens", "kind": "asked"}]));
+    let drive = over_the_palette(&format!(
+        r##"
+        CORE.palette_commands = function(){{ return {{ commands: [{{ kind: "view", id: "room", label: "Conference room" }}] }}; }};
+        same(askedRoom.length, 0, "a view that is not shown asks nothing");
+        open(); type("confer"); same(shown()[0], picked(["Conference room", "view"]), "the room is offered");
+        press("Enter"); await settle();
+        same([overlay.hidden, shownViews(), location.hash], [true, ["room"], "#/room"], "the room is open");
+        same(askedRoom.map(function(asked){{ return asked.url; }}), ["{ROOM}"], "and asks for the meetings");
+        askedRoom[0](true, {room}); await settle();
+        same(document.getElementById("roomTranscript").kids.map(texts),
+          [["lens", "asked for a turn, no answer yet", "Jan 1, 2026, 11:30 PM"]], "and draws the last spoken in");
+        location.hash = "#/court/u1/2"; await settle();
+        same([saidBy(["addressView"]), shownViews()], [["No view of this page is named court."], ["room"]], "the old address");
+        "##
+    ));
+    let claim = "the palette opens the room";
+    drive_page("#/plan", "UTC", true, &drive, claim);
 }
 
 /// `drive` over the open page, with `drawn`, the transcript as each entry's own texts, and `meetings`,

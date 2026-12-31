@@ -1297,6 +1297,23 @@ pub fn seed_turn(root: &Path, turn: SeatTurn, words: &str) {
     seed_turn_words(root, turn, words);
 }
 
+/// Append one critic pass of a critique held before turns were, over the spec at `spec` whose text's
+/// hash is `hash`, to the critique's own stream of the project at `root` ([`seed_critique`]).
+pub fn seed_old_pass(root: &Path, spec: &str, hash: &str) {
+    let unit = rigger::review::critique_unit(hash);
+    let id = format!("{unit}/adversary#0");
+    let request = serde_json::json!({"id": id, "unit": unit, "stage": "critique", "prompt": "p",
+        "title": spec});
+    let approve = serde_json::json!({"id": id, "output": "{\"verdict\":\"approve\"}"});
+    seed_critique(
+        root,
+        &[
+            (rigger::spawn::TYPE_SPAWN_REQUESTED, request),
+            (rigger::spawn::TYPE_SPAWN_RESULT, approve),
+        ],
+    );
+}
+
 /// The error the attempt count of a turn fails on when the critique's own stream holds a spawn
 /// request it cannot read, ahead of the decode error that ends it.
 pub const UNREADABLE_CRITIQUE_REQUEST: &str =
