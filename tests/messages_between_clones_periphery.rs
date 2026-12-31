@@ -16,6 +16,9 @@
 //! work, which says who it is and reaches the clone of its own run too (criterion 1); and a message about a file its
 //! piece names is given to an agent at work beside the orchestrators it is for, each for itself (criterion 2), and
 //! an agent's decision about one to each clone's agents of other pieces, and to no orchestrator (criterion 3).
+//! And for spec 226: `rigger mcp` pushes a notice of each message into a session of a host that takes one, with
+//! no watch running (criterion 1), and `rigger watch --notices` prints the same notice in place of a message's
+//! words (criterion 2).
 //!
 //! NOT OWNED HERE: what else an agent of a run is told by the same hook, command and tool
 //! (`tests/telling_periphery.rs`), and how each backend finds a message, which the store crate's contract suite asks of it.
@@ -26,7 +29,8 @@ use common::cli::{
     hook_printed, init_event_log, message_line, moved_away, pin_identity, read_run_events,
     refusal_line, refused_to_give, rigger_command, rigger_file, run_rigger, run_rigger_envs,
     run_rigger_envs_ok, run_rigger_ok, say_with, seed_on_the_run, session_starts, setup_ok,
-    temp_rigger_project, this_host, two_at_once, write_store_conn, ORCHESTRATOR, SAID_AT_WORK,
+    temp_rigger_project, this_host, two_at_once, with_store_file, write_store_conn, ORCHESTRATOR,
+    SAID_AT_WORK,
 };
 use common::cli::{
     release_the_unit, run_on_arms_beside_with, unit_started, write_a_spec_that_names_code,
@@ -46,7 +50,7 @@ use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::mpsc::{channel, Receiver};
 use std::sync::Mutex;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use rigger::driver::SPAWN_ENV;
 use rigger::eventstore::utc;
@@ -2016,6 +2020,148 @@ fn a_watch_asked_for_notices_prints_one_in_place_of_each_message() {
     assert_eq!(call(console), given(&lines), "no notice gave anything");
     assert_eq!(call(console), json!({}));
     assert_eq!(once(&["--once", "--notices"]), anomalies);
+}
+
+/// How long a push may take: the watch's bound on a message.
+const PUSHED_WITHIN: Duration = Duration::from_secs(5);
+
+/// The capabilities `rigger mcp` declares to a client that names itself `client`.
+fn declared_to(session: &mut McpSession, client: &str) -> Value {
+    let mut answer = session.initialize_as(client)["result"].take();
+    let declared = answer["capabilities"].take();
+    let rest = json!({
+        "protocolVersion": "2024-11-05",
+        "capabilities": null,
+        "serverInfo": {"name": "rigger", "version": "0.1.0"},
+    });
+    assert_eq!(answer, rest, "{client}");
+    declared
+}
+
+/// The push of `notice`, as Claude Code takes one.
+fn push_of(notice: &str) -> Option<Value> {
+    Some(json!({
+        "jsonrpc": "2.0",
+        "method": "notifications/claude/channel",
+        "params": {"content": notice},
+    }))
+}
+
+/// AN IDLE SESSION IS WOKEN (spec 226): given a session of Claude Code attached in a clone that one message
+/// waits for and one was given to, with no watch running, when its host says it is ready, and not before, then
+/// `rigger mcp` pushes a notice of the one that waits, and, while the session asks nothing, one of each message
+/// another clone then sends it, its id, labels and sender and none of its words. The clone's own message, one
+/// about what it does not listen to and a decision bring none. The session's next tool call is then given the
+/// words of each, once. A session of another host, one of a run and a server bound to a spawn are declared
+/// tools alone, as before, and pushed nothing.
+#[test]
+fn an_idle_session_of_a_host_that_takes_a_push_is_sent_a_notice_of_each_message() {
+    const CLAUDE_CODE: &str = "claude-code";
+    let two = Clones::on_one_record(2, 2);
+    let (engine, console) = (two.root(0), two.root(1));
+    listen(console, "console", &["tag:x"]);
+    let given_before = say(engine, "engine", "given");
+    let line = two.line(0, "engine", &given_before, "given");
+    assert_eq!(call(console), given(&[line]));
+    let waits = say(engine, "engine", "it waits");
+
+    let bound = ["mcp", "--spawn", "u/worker#0"];
+    let handed = [("RIGGER_CLONE", "/work/a"), ("RIGGER_HOST", "host")];
+    let mut unpushed = [
+        (tools_of(console, "console", &[]), "another-host"),
+        (tools_of(console, "console", &handed), CLAUDE_CODE),
+        (McpSession::start_with(console, &bound), CLAUDE_CODE),
+    ];
+    for (session, client) in &mut unpushed {
+        assert_eq!(declared_to(session, client), json!({"tools": {}}));
+        session.initialized();
+    }
+
+    let mut session = tools_of(console, "console", &[]);
+    let declared = declared_to(&mut session, CLAUDE_CODE);
+    let channel = json!({"tools": {}, "experimental": {"claude/channel": {}}});
+    assert_eq!(declared, channel);
+    assert_eq!(session.pushed_within(PUSHED_WITHIN), None, "not ready yet");
+    session.initialized();
+    let notice = push_of(&format!("message {waits} | from engine"));
+    assert_eq!(session.pushed_within(PUSHED_WITHIN), notice);
+
+    say(console, "console", "its own");
+    say_about(engine, "engine", &["tag:y"], "not for it");
+    two.records(0);
+    let labelled = say_about(engine, "engine", &["tag:x"], "for it");
+    let notice = push_of(&format!("message {labelled} | about tag:x | from engine"));
+    assert_eq!(session.pushed_within(PUSHED_WITHIN), notice);
+
+    let lines = [
+        two.line(0, "engine", &waits, "it waits"),
+        two.line(0, "engine", &labelled, "about tag:x | for it"),
+    ];
+    assert_eq!(call(console), given(&lines), "no push gave anything");
+    assert_eq!(messages_given(&mut session), as_text(NOTHING_NEW));
+    assert_eq!(session.pushed_within(PUSHED_WITHIN), None, "each once");
+    for (mut session, client) in unpushed {
+        assert_eq!(session.pushed_within(Duration::ZERO), None, "{client}");
+        session.finish_cleanly();
+    }
+    session.finish_within(PUSHED_WITHIN);
+}
+
+/// ONLY WHAT THE HOOK WOULD STILL HAND, AND NO REPLY TORN (spec 226): given a session that takes pushes, when a
+/// message lands that its clone was given by the time it is looked for, then it is pushed no notice of that
+/// one and the next brings its own; and where the clone's record is out of reach for a while the server answers
+/// on, and what was sent meanwhile is pushed once the record is back. Each tool call made as the pushes come is
+/// answered whole, by its own id.
+#[test]
+fn a_push_is_of_no_message_given_already_and_comes_beside_whole_replies() {
+    let two = Clones::on_one_record(2, 2);
+    let (engine, console) = (two.root(0), two.root(1));
+    let mut session = tools_of(console, "console", &[]);
+    declared_to(&mut session, "claude-code");
+    session.initialized();
+    let first = say(engine, "engine", "first");
+    let notice = |id: &str| push_of(&format!("message {id} | from engine"));
+    assert_eq!(session.pushed_within(PUSHED_WITHIN), notice(&first));
+
+    // One the clone is marked given before it lands is given by whenever it is looked for.
+    let record = read_run_events(two.shared.path());
+    let sent = |e: &&rigger::eventstore::Event| e.decode().is_some_and(|d: Value| d["id"] == first);
+    let mut given_already = record.iter().find(sent).unwrap().clone();
+    let mut data: Value = given_already.decode().unwrap();
+    data["id"] = json!("message-given-already");
+    let meta = std::mem::take(&mut given_already.meta);
+    given_already = ev_value(&given_already.type_, data);
+    given_already.meta = meta;
+    let marks = |store: &dyn rigger::eventstore::EventStore| {
+        rigger::message_store::keep_given(store, vec!["message-given-already".to_string()])
+    };
+    with_store_file(console, "progress.db", marks).unwrap();
+    seed_on_the_run(two.shared.path(), given_already);
+    let second = say(engine, "engine", "second");
+    assert_eq!(session.pushed_within(PUSHED_WITHIN), notice(&second));
+
+    let tools = session.tool_names();
+    let listens = session.tool_call("rigger_listen", json!({}));
+    let record = rigger_file(two.shared.path(), "events.db");
+    // Port 1 of this machine, which nothing listens on.
+    write_store_conn(console, "kurrentdb://127.0.0.1:1/?tls=false");
+    let sent: Vec<String> = (0..5).map(|_| say(engine, "engine", "later")).collect();
+    assert_eq!(session.pushed_within(PUSHED_WITHIN), None, "out of reach");
+    assert_eq!(session.tool_names(), tools, "out of reach");
+    write_store_conn(console, &format!("sqlite:{}", record.display()));
+    let back = Instant::now();
+    let mut asked = listens["id"].as_i64().unwrap() + 1;
+    let mut pushed = Vec::new();
+    while pushed.len() < sent.len() && back.elapsed() < 2 * PUSHED_WITHIN {
+        asked += 1;
+        let reply = session.tool_call("rigger_listen", json!({}));
+        assert_eq!(reply["id"], json!(asked));
+        assert_eq!(reply["result"], listens["result"]);
+        pushed.extend(std::iter::from_fn(|| session.pushed_within(Duration::ZERO)));
+    }
+    let notices: Vec<Value> = sent.iter().filter_map(|id| notice(id)).collect();
+    assert_eq!(pushed, notices);
+    session.finish_within(PUSHED_WITHIN);
 }
 
 /// WHOM IT IS FOR IS SETTLED AS IT IS SENT (spec 223): given a watch running in each of two clones, one
