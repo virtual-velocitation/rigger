@@ -11653,8 +11653,9 @@ fn run_plan_block(criteria: &[String], pieces: &[accounts::Planned]) -> String {
 
 /// The handover contract that closes the prompt and the resumed task the conductor writes every
 /// author spawn: the single-lane implementer that is not a producer, each speculation lane's
-/// implementer and the test author. At the launch the questions already asked about the run's spec
-/// follow it ([`AskedDriver`](crate::asked::AskedDriver)).
+/// implementer and the test author. At the launch the operator's decisions on the run's spec, in the
+/// prompt alone, and the questions already asked about it follow it
+/// ([`AskedDriver`](crate::asked::AskedDriver)).
 /// [`author_handed_over`] reads the line it names off the session's result.
 fn author_handover() -> String {
     fill(AUTHOR_HANDOVER, &[("line", AUTHOR_HANDOVER_LINE)])

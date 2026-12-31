@@ -156,11 +156,12 @@ runs each once.
   container. A target outside every root is denied with a reason naming the first root.
 - `PreToolUse` on every tool runs `rigger hook tell` with a 60-second timeout: it gives the
   session what the operator recorded about the run's spec since it began, each once: an answer to
-  a question about it, and a decision that governs it. With them comes each message sent since it
+  a question about it, and a decision that governs it, one recorded before then being in the prompt the
+  session began with. With them comes each message sent since it
   began about a file the criteria of the agent's piece name, whoever sent it and from whichever run,
   but for its own, and each decision recorded since about such a file by an agent, of its run or of any
   other, that does not work on its piece. Where a session began is the run log's
-  revision its launch was told the questions up to, or in a run of no spec that of the newest
+  revision its launch was told the questions and those decisions up to, or in a run of no spec that of the newest
   decision then, which the launch's open `SpawnLaunched` records. What was told is itself a `DecisionMade` of the spawn, `told-<session>-<position>`,
   naming the session and each record, appended before the words are handed over; the hook waits on
   no graph, which takes the entry in with the next record of the run that is folded. The words are
@@ -297,7 +298,8 @@ starts at 60 s and doubles to 15 min. On release every `interrupted` launch cont
 own session - `claude -p --resume <session-id>` in the same cwd, with one user message
 stating the cause and duration of the hold, then the questions already asked about the run's
 spec and the answers that stand - so the agent keeps its context. A session
-that cannot resume gets a fresh launch of the same spawn. Neither charges an attempt.
+that cannot resume gets a fresh launch of the same spawn on its full prompt, which holds the
+operator's decisions on that spec too. Neither charges an attempt.
 
 ### 5.5 What a person sees
 

@@ -377,7 +377,7 @@ lenses, adversary and adjudicator, resume the session their role last ran as on 
 the same worktree (`claude -p --resume`),
 sent only what changed - the prior-failure block, or the round's delta and REQUIRED list - and
 the questions already asked about the run's spec, with the answers that stand. A role with no recorded session, or whose
-session transcript is gone, starts fresh on the full prompt.
+session transcript is gone, starts fresh on the full prompt, which holds the operator's decisions on that spec too.
 
 **A piece leaves an account as part of its work.** Before it hands its work over, a piece's writer
 records what its change does to the system and why, in words a person who does not read code can
@@ -1000,7 +1000,9 @@ decision channel*. The two are orthogonal - the insight that makes live awarenes
 What the operator records about the run's spec needs no asking. Before each tool call of a session
 the headless Claude Code host runs, `rigger hook tell` gives it each answer and governing decision
 recorded since it began, once (`telling::due`), and records on the log which session was told which
-(`telling::entry`). `rigger peers` and `rigger prime` leave that entry out: it rules nothing.
+(`telling::entry`). `rigger peers` and `rigger prime` leave that entry out: it rules nothing. The
+governing decisions that stood as a session was launched are in the prompt it began with
+(`telling::at_launch`), so each reaches a session once, from one or the other.
 
 What others say about its piece's files comes the same way. The agent told is a `telling::Hearer`: its
 session at work, its run and what it listens to, which `run::live::heard_by` reads off its run's records as
@@ -1168,7 +1170,10 @@ carries it onto the parked spawn request (`SpawnRequest.blast_radius`).
   session a hold ended. Inside it `AskedDriver` (`crates/rigger-conductor/src/asked.rs`) reads the
   questions already asked about the run's spec at each launch it lets through and tells the agent
   of them, with the answer that stands for each to work and judge by, so what an agent is told is
-  as old as its launch and never as old as its prompt. `rigger critique` hands each seat of a
+  as old as its launch and never as old as its prompt. From the same read it puts each decision made at
+  a terminal that governs the spec into the full prompt alone, as recorded and in order, so a new
+  session is sent them, the one started where a session to continue is gone included, and a continued
+  session none. `rigger critique` hands each seat of a
   spec's meeting the same questions and answers, in the same rows, among what else is on the
   meeting's record (`review::MeetingRecord`, `crates/rigger-domain/src/review.rs`).
 

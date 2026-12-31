@@ -131,11 +131,11 @@ impl<'a> HeldDriver<'a> {
     /// of the conductor's ([`crate::run_store::hold_on_a_fault`]), and park that spawn: the
     /// fault's first line names the spawn and its unit, the line the same refusal recurring after a
     /// release is told apart by, and the next the size in characters of `prompt`, saying that it leaves out
-    /// the questions `inner` tells the launch, and the refusal.
+    /// the decisions and questions `inner` tells the launch, and the refusal.
     /// `None` when the hold cannot be written, leaving `e` to its spawn site.
     fn park_the_refused(&self, e: &Error, prompt: &str, opts: &SpawnOpts) -> Option<Error> {
         let fault = format!(
-            "the API refused spawn {} of unit {}\na prompt of {} characters, less the questions its launch was told: {}",
+            "the API refused spawn {} of unit {}\na prompt of {} characters, less the decisions and questions its launch was told: {}",
             opts.id,
             opts.unit,
             prompt.chars().count(),

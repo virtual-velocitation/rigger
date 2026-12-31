@@ -851,10 +851,14 @@ fn records_and_hears() -> String {
     )
 }
 
-/// Each launch the stand-in at `fake` recorded, as its spawn and whether it continues a session, with the
-/// operator's decisions its first message hands over, one list per time it does; and what `hears` left.
+/// A launch: its spawn, whether it continues a session, and the operator's decisions its first message hands
+/// over, one list per time it does.
 #[cfg(unix)]
-fn sent_and_told(fake: &Path) -> (Vec<(String, bool, Vec<Vec<String>>)>, [Value; 2]) {
+type Sent = (String, bool, Vec<Vec<String>>);
+
+/// Each launch the stand-in at `fake` recorded, in the order of its spawn, and what `hears` left.
+#[cfg(unix)]
+fn sent_and_told(fake: &Path) -> (Vec<Sent>, [Value; 2]) {
     let bin = fake.join("bin");
     let mut launches: Vec<_> = common::fixtures::stand_in_launches(&bin.join("launches"))
         .into_iter()

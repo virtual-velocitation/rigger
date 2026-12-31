@@ -1,19 +1,22 @@
-//! THE QUESTIONS ALREADY ASKED (spec 201): the [`AgentDriver`] decorator that tells every agent a
-//! run starts on a spec of each question already asked about that spec, from any run, and not to
-//! ask one again, and gives it the answer that stands for each, to work and judge by
-//! ([`questions::told`]).
+//! THE QUESTIONS ALREADY ASKED AND THE DECISIONS ALREADY MADE (specs 201 and 314): the [`AgentDriver`]
+//! decorator that tells every agent a run starts on a spec of each question already asked about that
+//! spec, from any run, and not to ask one again, and gives it the answer that stands for each, to
+//! work and judge by ([`questions::told`]); and that sends each new session the operator's decisions
+//! that govern the spec ([`telling::at_launch`]).
 //!
 //! A start is a launch: `rigger run` drives its host behind this, itself behind the held-run
-//! decorator ([`crate::held::HeldDriver`]), so the questions and their answers are read when a
+//! decorator ([`crate::held::HeldDriver`]), so the questions, their answers and the decisions are read when a
 //! session starts, is continued, or is relaunched once a hold is released, never when the conductor
-//! wrote the task, which a hold may precede by hours and a rerun of the spawn reuses. The task is
-//! told of them last, and the options carry them for a host to tell a session it continues
-//! ([`SpawnOpts::questions`]). They carry too the point on the run's log the questions were read past
-//! ([`SpawnOpts::told_up_to`]), from which a session at work is told of a later answer (spec 211) and
-//! given a later message (spec 225), so a launch in a run of no spec carries that point too.
+//! wrote the task, which a hold may precede by hours and a rerun of the spawn reuses. The task tells of
+//! the questions last, and the options carry them for a host to tell a session it continues
+//! ([`SpawnOpts::questions`]). The decisions are in the task alone, ahead of the questions, so a host that
+//! continues a session sends it none: it was sent those its first launch read and is told each later one as
+//! it works ([`telling::due`]). The options carry too the point on the run's log all of these were read
+//! up to ([`SpawnOpts::told_up_to`]), past which a session at work is told of an answer or a decision (spec
+//! 211) and given a message (spec 225), so a launch in a run of no spec carries that point too.
 
 use rigger_domain::agent::{store_fault, task_of, AgentDriver, AgentResult, Error, SpawnOpts};
-use rigger_domain::questions;
+use rigger_domain::{questions, telling};
 use serde_json::Value;
 
 use crate::config::AgentDef;
@@ -23,24 +26,25 @@ use crate::run::STREAM;
 
 /// An [`AgentDriver`] that tells each launch of `inner` the questions already asked about the
 /// run's spec ([`SpawnHost::spec`](rigger_domain::agent::SpawnHost::spec)), with the answer that
-/// stands for each, as `store` holds them then.
+/// stands for each, and in its prompt the operator's decisions that govern that spec, as `store` holds
+/// them then.
 pub struct AskedDriver<'a> {
     inner: &'a dyn AgentDriver,
     store: &'a dyn EventStore,
 }
 
 impl<'a> AskedDriver<'a> {
-    /// A decorator over `inner`, reading the questions from `store`, the run's.
+    /// A decorator over `inner`, reading the questions and decisions from `store`, the run's.
     pub fn new(inner: &'a dyn AgentDriver, store: &'a dyn EventStore) -> Self {
         AskedDriver { inner, store }
     }
 }
 
 impl AgentDriver for AskedDriver<'_> {
-    /// Launch `inner` with the questions about the run's spec read now, and the revision of the
-    /// newest decision of that one read, so an answer is told by it or recorded past it, never both
-    /// and never neither. In a run of no spec there is no question to read, and the launch carries the
-    /// revision of the newest decision alone. A read that fails is a store fault, since no launch ran.
+    /// Launch `inner` with the decisions that govern the run's spec and the questions about it read now,
+    /// and the revision of the newest decision of that one read, so a decision or an answer is told by it or
+    /// recorded past it, never both and never neither. In a run of no spec there is neither to read, and the
+    /// launch carries the revision of the newest decision alone. A read that fails is a store fault, since no launch ran.
     fn spawn(
         &self,
         agent: &AgentDef,
@@ -66,10 +70,8 @@ impl AgentDriver for AskedDriver<'_> {
             questions: questions::told(&asked),
             ..opts.clone()
         };
-        if told.questions.is_empty() {
-            return self.inner.spawn(agent, prompt, &told, emit);
-        }
-        let prompt = task_of([prompt, &told.questions]);
+        let decided = telling::at_launch(&read, &spec.recorded, &spec.root);
+        let prompt = task_of([prompt, &decided, &told.questions]);
         self.inner.spawn(agent, &prompt, &told, emit)
     }
 }

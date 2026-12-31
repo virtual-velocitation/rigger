@@ -182,9 +182,9 @@ The CLI verbs (`rigger emit` / `rigger peers` / `rigger graph`) and the MCP tool
 
 ## 5. Context: what an agent is handed without asking
 
-Granting tools is half the surface; the other half is what the driver feeds the agent up front. Per assignment, an agent receives its agent-file prompt, the path of the spec in a run started from one and the questions already asked about it with the answers that stand, the unit's own share of it (its criterion), and the **context slice**: the subgraph of decisions governing the files it is about to touch, the lessons attached to them, and what peers have already decided. Not the whole codebase, not the whole history - all the context it needs and only the context it needs.
+Granting tools is half the surface; the other half is what the driver feeds the agent up front. Per assignment, an agent receives its agent-file prompt, the path of the spec in a run started from one, the decisions recorded at a terminal that govern it and the questions already asked about it with the answers that stand, the unit's own share of it (its criterion), and the **context slice**: the subgraph of decisions governing the files it is about to touch, the lessons attached to them, and what peers have already decided. Not the whole codebase, not the whole history - all the context it needs and only the context it needs.
 
-During long work two things keep an agent current. What the operator records about the run's spec, an answer or a governing decision, reaches it before its next tool call, under the headless Claude Code host. What a concurrent agent decides it learns when it asks: `rigger_peers` reads the log at each call, so a peer's decision is there from the moment it is emitted.
+During long work two things keep an agent current. What the operator records about the run's spec once its session has begun, an answer or a governing decision, reaches it before its next tool call, under the headless Claude Code host. What a concurrent agent decides it learns when it asks: `rigger_peers` reads the log at each call, so a peer's decision is there from the moment it is emitted.
 
 ### How a headless spawn is configured
 

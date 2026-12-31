@@ -266,12 +266,14 @@ pub struct SpawnOpts {
     /// The questions already asked about the run's spec and the answers that stand (spec 201), as
     /// the agent is told of them. A host tells a session it continues of them once, after whatever
     /// else it sends it, whether it resumes or relaunches the session; the full `prompt` ends with
-    /// them already, so a fresh launch ignores this. Empty tells nothing.
+    /// them already, so a fresh launch ignores this. The operator's decisions on that spec, which the full
+    /// `prompt` holds too (spec 314), are not here: a continued session is sent none. Empty tells nothing.
     pub questions: String,
-    /// The run stream's revision [`questions`](Self::questions) were read past (spec 211): that of
+    /// The run stream's revision [`questions`](Self::questions) and the operator's decisions in the full
+    /// `prompt` (spec 314) were read up to (spec 211): that of
     /// the newest decision then, and [`NO_STREAM`](crate::eventstore::NO_STREAM) with none, so an
-    /// answer recorded later has a greater one and the agent was not told it. In a run of no spec, which
-    /// has no questions, it is the newest decision's all the same, a message being one (spec 225). A host that
+    /// answer or a decision recorded later has a greater one and the launch does not hold it. In a run of no spec, which
+    /// has neither, it is the newest decision's all the same, a message being one (spec 225). A host that
     /// can tell a session at work records it on the launch. `None` for a spawn of no run.
     pub told_up_to: Option<crate::eventstore::Revision>,
     /// What the conductor takes from this spawn's worktree ([`dir`](Self::dir)) once its session

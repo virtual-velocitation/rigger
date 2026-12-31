@@ -357,7 +357,7 @@ pub(crate) fn string_entries(value: &Value) -> impl Iterator<Item = &str> {
 /// Whether the `DecisionMade` data `decision` governs the spec at `spec`: one of its `governs`, read
 /// as the id it names ([`referenced_id`], so a citation of lines of the spec names the spec), and
 /// `spec` name one spec of the project at `root` ([`is_one_spec`]).
-pub fn governs_spec(decision: &Value, spec: &str, root: &Path) -> bool {
+fn governs_spec(decision: &Value, spec: &str, root: &Path) -> bool {
     string_entries(&decision["governs"])
         .any(|governed| is_one_spec(referenced_id(governed), spec, root))
 }
@@ -505,8 +505,9 @@ pub enum Meeting {
 }
 
 /// The `DecisionMade` data `event` records at a terminal, when it governs the spec at `spec`: the
-/// words of the author's that a meeting hears.
-fn terminal_ruling(event: &Event, spec: &str, root: &Path) -> Option<Value> {
+/// words of the author's that a meeting hears, and a launch and an agent at work of a run of that spec
+/// ([`crate::telling`]).
+pub(crate) fn terminal_ruling(event: &Event, spec: &str, root: &Path) -> Option<Value> {
     made_at_a_terminal(event).filter(|ruling| governs_spec(ruling, spec, root))
 }
 
