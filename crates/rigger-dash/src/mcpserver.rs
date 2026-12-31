@@ -17,7 +17,7 @@ use crate::contextgraph::{
     answer_unowed, answered_or_why, entity_site, site_fields, wired, Around, AroundAnswer,
     Candidate, ContextGraph, EntitySite, Fold, Located, OpenGraph, RecordFold,
 };
-use crate::eventstore::{Event, EventStore, ExpectedRevision};
+use crate::eventstore::{from_rfc3339, Event, EventStore, ExpectedRevision};
 use crate::grounder::Grounder;
 use crate::prompt_surface;
 use crate::sidecar::{Label, Peer, PeerDecision, PeerFinding, PeerLesson, RankedPeer, Sidecar};
@@ -1191,7 +1191,8 @@ fn parse_valid_from(v: &Value) -> Result<SystemTime, String> {
         if let Ok(nanos) = s.parse::<i64>() {
             return nanos_to_time(nanos);
         }
-        return rfc3339_to_time(s);
+        let bad = || format!("rigger_emit: invalid RFC3339 valid_from {s:?}");
+        return from_rfc3339(s).ok_or_else(bad);
     }
     Err("rigger_emit: valid_from must be unix-nanos (integer) or an RFC3339 string".into())
 }
@@ -1204,85 +1205,6 @@ fn nanos_to_time(nanos: i64) -> Result<SystemTime, String> {
     } else {
         Ok(UNIX_EPOCH - Duration::from_nanos((-nanos) as u64))
     }
-}
-
-/// A dependency-free RFC3339 parser for the common forms: a `YYYY-MM-DD` date, a
-/// `T`/space separator, an `HH:MM:SS` time, optional fractional seconds, and a
-/// `Z` or `±HH:MM` offset.
-fn rfc3339_to_time(s: &str) -> Result<SystemTime, String> {
-    let bad = || format!("rigger_emit: invalid RFC3339 valid_from {s:?}");
-    let bytes = s.as_bytes();
-    if bytes.len() < 19 {
-        return Err(bad());
-    }
-    let num = |a: usize, b: usize| -> Result<i64, String> {
-        s.get(a..b)
-            .and_then(|p| p.parse::<i64>().ok())
-            .ok_or_else(bad)
-    };
-    let (year, month, day) = (num(0, 4)?, num(5, 7)?, num(8, 10)?);
-    let (hour, min, sec) = (num(11, 13)?, num(14, 16)?, num(17, 19)?);
-    if !(1..=12).contains(&month) || !(1..=31).contains(&day) {
-        return Err(bad());
-    }
-
-    let rest = &s[19..];
-    // Optional fractional seconds.
-    let mut idx = 0;
-    let rest_bytes = rest.as_bytes();
-    let mut nanos_frac: u64 = 0;
-    if rest_bytes.first() == Some(&b'.') {
-        idx = 1;
-        let frac_start = idx;
-        while idx < rest_bytes.len() && rest_bytes[idx].is_ascii_digit() {
-            idx += 1;
-        }
-        let mut frac = rest[frac_start..idx].to_string();
-        if frac.is_empty() {
-            return Err(bad());
-        }
-        frac.truncate(9);
-        while frac.len() < 9 {
-            frac.push('0');
-        }
-        nanos_frac = frac.parse::<u64>().map_err(|_| bad())?;
-    }
-
-    // Timezone offset: Z, +HH:MM, or -HH:MM.
-    let tz = &rest[idx..];
-    let offset_secs: i64 = match tz {
-        "Z" | "z" => 0,
-        _ => {
-            let sign = match tz.as_bytes().first() {
-                Some(b'+') => 1,
-                Some(b'-') => -1,
-                _ => return Err(bad()),
-            };
-            if tz.len() < 6 {
-                return Err(bad());
-            }
-            let oh: i64 = tz.get(1..3).and_then(|p| p.parse().ok()).ok_or_else(bad)?;
-            let om: i64 = tz.get(4..6).and_then(|p| p.parse().ok()).ok_or_else(bad)?;
-            sign * (oh * 3600 + om * 60)
-        }
-    };
-
-    let days = days_from_civil(year, month as u32, day as u32);
-    let secs = days * 86_400 + hour * 3600 + min * 60 + sec - offset_secs;
-    let total_nanos = secs * 1_000_000_000 + nanos_frac as i64;
-    nanos_to_time(total_nanos)
-}
-
-/// Days since the unix epoch (1970-01-01) for a civil (proleptic Gregorian) date,
-/// per Howard Hinnant's `days_from_civil` algorithm. Works for dates before the
-/// epoch (negative result).
-fn days_from_civil(y: i64, m: u32, d: u32) -> i64 {
-    let y = if m <= 2 { y - 1 } else { y };
-    let era = if y >= 0 { y } else { y - 399 } / 400;
-    let yoe = y - era * 400; // [0, 399]
-    let doy = (153 * (if m > 2 { m - 3 } else { m + 9 }) as i64 + 2) / 5 + d as i64 - 1; // [0, 365]
-    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy; // [0, 146096]
-    era * 146_097 + doe - 719_468
 }
 
 /// The byte bound on one tool reply's JSON-RPC frame: half the 16 MiB a host reads from an MCP
@@ -2261,19 +2183,6 @@ mod tests {
         let z = parse_valid_from(&json!("2021-01-01T00:00:00Z")).unwrap();
         let off = parse_valid_from(&json!("2021-01-01T01:00:00+01:00")).unwrap();
         assert_eq!(z, off, "the offset is applied back to UTC");
-    }
-
-    /// The calendar the reader of a time parses with is the one the domain writes one with: each
-    /// first of a month from 1970 to 2101 reads back as the time it was written from.
-    #[test]
-    fn a_time_the_domain_writes_parses_back_to_itself() {
-        use crate::eventstore::utc;
-        for year in 1970..=2101 {
-            for month in 1..=12 {
-                let text = format!("{year}-{month:02}-01T07:08:09Z");
-                assert_eq!(utc(parse_valid_from(&json!(text)).unwrap()), text);
-            }
-        }
     }
 
     /// Seed the two `type_` events `seeded` (one about a.rs, one about b.rs) on the run

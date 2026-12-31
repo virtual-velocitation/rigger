@@ -11,6 +11,7 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
 
 use chrono::{DateTime, Local};
+use rigger_domain::eventstore::from_rfc3339;
 use rigger_domain::messages::{TypedLine, TypedLines};
 use rigger_process::home::non_empty;
 use rigger_process::os_process;
@@ -142,9 +143,7 @@ fn typed_line(row: &Value, content: &Value) -> Option<TypedLine> {
     // such a row says when it was sent.
     let at = match row["sentAtMs"].as_u64() {
         Some(millis) => SystemTime::UNIX_EPOCH + Duration::from_millis(millis),
-        None => DateTime::parse_from_rfc3339(row["timestamp"].as_str()?)
-            .ok()?
-            .into(),
+        None => from_rfc3339(row["timestamp"].as_str()?)?,
     };
     Some(TypedLine {
         id: row["uuid"].as_str()?.to_string(),
