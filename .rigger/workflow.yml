@@ -178,7 +178,7 @@ gates:                      # the project's verification library, referenced by 
   # lint. Each rule's allowlist of today's offenders only shrinks. The adjudicator treats a red boundary gate as non-negotiable.
   boundary: { run: "cargo test --test boundary_audit", kind: core }
   # The red-before-green gate (workspace split, step 0): TDD made mechanical. The unit
-  # branch's first commit that touches source - any path with a `src/` component (`src/...`,
+  # branch's first commit that touches source - any `.rs` file with a `src/` component in its path (`src/...`,
   # `crates/<name>/src/...`, `tools/<name>/src/...`) - must be preceded by, or
   # itself carry, a test change (a `tests` file, an added `#[test]` item, or a hunk reaching the
   # file's test module - from the first column-0 `#[cfg(test)]` that opens a `mod` body to the

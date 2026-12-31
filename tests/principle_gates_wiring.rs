@@ -428,6 +428,14 @@ rigger::test_cases! {
             &format!(
                 "{TEST_IMPORT}{}",
                 LIB_WITH_G.replace("#[test]\n    fn", "#[tokio::test]\n    async fn")
+    /// A commit that changes only wording kept under `src/`: source is a Rust file, so a text one
+    /// owes no test.
+    red_before_green_passes_a_commit_that_changes_only_a_text_file_under_src:
+        red_before_green_passes(LIB, &[(
+            "src/instructions/rule.md",
+            "a rule\n",
+            "wording only",
+        )]);
             ),
             "code with a new test module",
         )]);
