@@ -28748,74 +28748,43 @@ fn a_run_refuses_to_start_on_an_emit_only_gating_persona_and_starts_on_the_compl
     );
 }
 
-/// Every loopback port THIS TEST BINARY has already handed out, in the order it handed them
-/// out. A TCP port is a process-global resource, so the record of which ones are already
-/// spoken for is process-global too - there is no caller to inject it into, because the
-/// resource being rationed is not owned by any caller.
-///
-/// It exists because a port a test has been HANDED is not a port the OS considers taken: a
-/// test reads an ephemeral port's number, releases the listener, and only then spawns the
-/// child that binds it, so between those two moments the OS is free to offer the very same
-/// port to a test running on another thread. Both then bind servers on one port: one wins,
-/// and the loser probes the WINNER's server. When the winner is one of this suite's
-/// deliberately silent holders, the loser's probe blocks to its read timeout and reports the
-/// server it spawned "never came up" - a red on an unchanged tree. The ledger closes exactly
-/// that window: a port handed out is never handed out again while its owner is still starting.
-static HANDED_OUT_LOOPBACK_PORTS: std::sync::Mutex<Vec<u16>> = std::sync::Mutex::new(Vec::new());
+/// The loopback ports [`reserved_loopback_listener`] hands out. All of them lie below the range
+/// an OS picks from when a caller names no port (Linux's begins at 32768, the others' at 49152),
+/// so no other test's `bind(0)` and no outgoing connection is ever given one. They stand eight
+/// apart, so a dash told to search upward from a port in use finds a free one before it reaches
+/// the next port a test may hold.
+fn test_ports() -> impl Iterator<Item = u16> {
+    (20_000..32_768).step_by(8)
+}
 
-/// How many ports [`reserved_loopback_listener`] will look at before giving up. Generous: a
-/// probe is only rejected when the OS offers a port this process ALREADY holds a reservation
-/// for, and needing more than this many fresh offers means the ephemeral range is exhausted -
-/// a machine condition a test must report, never quietly hand back a colliding port for.
-const LOOPBACK_PROBE_ATTEMPTS: usize = 128;
-
-/// The reservation decision itself, with the OS held at arm's length: keep asking `probe` for
-/// a port until it offers one absent from `handed_out`, record that one, and answer with it -
-/// or `None` when `attempts` offers were all already reserved.
+/// The first of `ports` that no test process on the machine has claimed and nothing listens on:
+/// the claim on it, and a TCP listener bound to it.
 ///
-/// `probe` yields `(port, holder)`: the port, and the live listener still HOLDING it, so a
-/// rejected offer is dropped (releasing the port) while the accepted one is handed on still
-/// bound. Pure with respect to the network - the caller supplies the binding - so the choice
-/// can be driven with an OS that offers the same port twice, which is the whole failure this
-/// exists to prevent and which no test can provoke from a real one on demand.
-fn reserve_first_unheld<H>(
-    handed_out: &mut Vec<u16>,
-    attempts: usize,
-    mut probe: impl FnMut() -> (u16, H),
-) -> Option<(u16, H)> {
-    (0..attempts).find_map(|_| {
-        let (port, holder) = probe();
-        (!handed_out.contains(&port)).then(|| {
-            handed_out.push(port);
-            (port, holder)
-        })
+/// A port a test has been HANDED is not a port the OS considers taken: a test releases the
+/// listener and only then spawns the child that binds the port, and a second test handed the same
+/// port in between probes the wrong server. So each port is claimed by binding the UDP port of the
+/// same number, which no TCP server notices: the OS gives it to one process at a time, across
+/// every test process on the machine, and takes it back when the process ends however it ends. The
+/// claim comes first, so only a port's claimant ever tries to listen on it.
+fn claim_loopback_port(
+    mut ports: impl Iterator<Item = u16>,
+) -> Option<(std::net::UdpSocket, std::net::TcpListener)> {
+    ports.find_map(|port| {
+        let claim = std::net::UdpSocket::bind(("127.0.0.1", port)).ok()?;
+        let listener = std::net::TcpListener::bind(("127.0.0.1", port)).ok()?;
+        Some((claim, listener))
     })
 }
 
-/// A bound loopback listener on a port no other test in this binary has been handed - the ONE
-/// authority every ephemeral bind in this file goes through, so no two tests are ever pointed
-/// at the same port (see [`HANDED_OUT_LOOPBACK_PORTS`]). Callers that need the port HELD (a
-/// deliberate non-dash holder) keep the returned listener; [`free_loopback_port`] drops it.
+/// A bound loopback listener on a port no other test on the machine is handed while this process
+/// lives - the ONE authority every test here that needs a port of its own goes through. Callers
+/// that need the port HELD (a deliberate non-dash holder) keep the returned listener;
+/// [`free_loopback_port`] drops it.
 fn reserved_loopback_listener() -> std::net::TcpListener {
-    // Poisoning carries no meaning here: the ledger is a plain list of numbers, consistent at
-    // every point a panic could unwind through, and a poisoned lock must not turn one test's
-    // failure into a cascade of unrelated ones.
-    let mut handed_out = HANDED_OUT_LOOPBACK_PORTS
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
-    let (_, listener) = reserve_first_unheld(&mut handed_out, LOOPBACK_PROBE_ATTEMPTS, || {
-        let listener =
-            std::net::TcpListener::bind(("127.0.0.1", 0)).expect("bind an ephemeral loopback port");
-        let port = listener.local_addr().expect("read the bound port").port();
-        (port, listener)
-    })
-    .unwrap_or_else(|| {
-        panic!(
-            "no loopback port free of this binary's own {} reservation(s) in \
-             {LOOPBACK_PROBE_ATTEMPTS} attempts - the ephemeral range is exhausted",
-            handed_out.len()
-        )
-    });
+    let (claim, listener) =
+        claim_loopback_port(test_ports()).expect("a loopback port no test process has claimed");
+    // Held until the process ends: the test's child may bind the port at any time before then.
+    std::mem::forget(claim);
     listener
 }
 
@@ -28830,50 +28799,32 @@ fn free_loopback_port() -> u16 {
         .port()
 }
 
-/// AN OS THAT OFFERS ONE PORT TWICE STILL HANDS TWO TESTS TWO PORTS.
-///
-/// The window this closes is not observable from the real network on demand - it needs the OS
-/// to re-offer a port between a test reading its number and the child binding it - so the
-/// choice is driven here against an OS that does exactly that, every time. Without the ledger
-/// both callers are handed `40001`, which is the shape that fails a green suite on an
-/// unchanged tree.
+/// A port another test holds is never handed out, whether that test still has only its claim (its
+/// server not started yet) or a listener on the port, and with nothing else to offer there is no
+/// port rather than one already handed out. The other test's hold is a socket, so what decides is
+/// the OS, the same for a socket of this process and one of another.
 #[test]
-fn a_loopback_port_already_handed_out_is_never_handed_out_a_second_time() {
-    let offers = [40001u16, 40001, 40002];
-    let mut offered = offers.iter().copied();
-    let mut probe = move || (offered.next().expect("the fixture offers enough ports"), ());
-
-    let mut handed_out = Vec::new();
-    let first = reserve_first_unheld(&mut handed_out, 8, &mut probe).expect("a first port");
-    let second = reserve_first_unheld(&mut handed_out, 8, &mut probe).expect("a second port");
-
-    assert_eq!(first.0, 40001, "the first caller takes the first offer");
-    assert_eq!(
-        second.0, 40002,
-        "the second caller must SKIP the re-offered {} and take the next free port",
-        first.0
-    );
-    assert_eq!(
-        handed_out,
-        vec![40001, 40002],
-        "both reservations are recorded, so a third caller skips them too"
-    );
-}
-
-/// A RESERVATION THAT CANNOT BE MADE IS REPORTED, NEVER FAKED.
-///
-/// Handing back a port the process already reserved would reintroduce the exact collision this
-/// authority exists to prevent, silently - so an exhausted probe answers `None` and the caller
-/// fails loudly instead.
-#[test]
-fn an_exhausted_probe_reserves_nothing_rather_than_re_handing_a_reserved_port() {
-    let mut handed_out = vec![40001u16];
-    let taken = reserve_first_unheld(&mut handed_out, 4, || (40001, ()));
+fn a_loopback_port_another_test_holds_is_never_handed_out() {
+    use std::net::{TcpListener, UdpSocket};
+    let ports: Vec<u16> = (0..3).map(|_| free_loopback_port()).collect();
     assert!(
-        taken.is_none(),
-        "an OS with only an already-reserved port to offer must yield no reservation"
+        claim_loopback_port(ports.iter().copied()).is_none(),
+        "every port handed out stays claimed once its listener is released"
     );
-    assert_eq!(handed_out, vec![40001], "and must record nothing new");
+
+    // Ports of this test alone, off the ones handed out: one claimed, one listened on, one free.
+    let [claimed, listened, free] = [ports[0] + 1, ports[1] + 1, ports[2] + 1];
+    let _claim = UdpSocket::bind(("127.0.0.1", claimed)).unwrap();
+    let _listener = TcpListener::bind(("127.0.0.1", listened)).unwrap();
+    for (offered, handed) in [
+        (vec![claimed], None),
+        (vec![listened], None),
+        (vec![claimed, listened, free], Some(free)),
+    ] {
+        let got = claim_loopback_port(offered.iter().copied())
+            .map(|(_, listener)| listener.local_addr().unwrap().port());
+        assert_eq!(got, handed, "offered {offered:?}");
+    }
 }
 
 /// Spec 19b, unit 3 (no orphaned processes): a standalone long-lived `rigger` child - a
@@ -29630,7 +29581,7 @@ fn assert_status_trusts_a_serving_dash_url(beside: BesideUrl) {
             let marker_port = free_loopback_port();
             assert_ne!(
                 port, marker_port,
-                "the shared free_loopback_port ledger guarantees distinct ports"
+                "free_loopback_port hands out no port twice"
             );
             write_dash_breadcrumbs(root, &url, marker_port, 4242);
         }
@@ -29708,7 +29659,7 @@ fn status_reports_not_serving_when_a_mismatched_marker_leaves_a_dead_url_unverif
     let marker_port = free_loopback_port();
     assert_ne!(
         url_port, marker_port,
-        "the shared free_loopback_port ledger guarantees distinct ports"
+        "free_loopback_port hands out no port twice"
     );
     let dash = serving_dash(root, marker_port);
     let marker_pid = dash.id();
@@ -39111,10 +39062,7 @@ fn describe_held_port_public_contract_holds_at_the_crate_boundary() {
     // Same exact-phrase check as above, for the same reason (pid 1 under the mandatory
     // pid-namespace sandbox would otherwise make a raw substring check vacuous, not a genuine
     // no-self-attribution proof).
-    let free_addr = {
-        let probe = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
-        probe.local_addr().unwrap()
-    };
+    let free_addr = std::net::SocketAddr::from(([127, 0, 0, 1], free_loopback_port()));
     let unheld_msg = describe_held_port(free_addr);
     assert!(
         unheld_msg.contains(&free_addr.to_string()),
@@ -39180,10 +39128,7 @@ fn describe_held_port_if_confirmed_public_contract_holds_at_the_crate_boundary()
     // Unheld: learn a free port and release it before describing it - nothing rebinds it in
     // between, so nothing can be independently confirmed holding it: the crate-boundary call
     // must resolve None, never a claim, unlike `describe_held_port`'s always-Some contract.
-    let free_addr = {
-        let probe = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
-        probe.local_addr().unwrap()
-    };
+    let free_addr = std::net::SocketAddr::from(([127, 0, 0, 1], free_loopback_port()));
     if Path::new("/proc").is_dir() {
         assert_eq!(
             describe_held_port_if_confirmed(free_addr),
@@ -39335,10 +39280,7 @@ fn held_port_holder_public_contract_holds_at_the_crate_boundary() {
     // address. Unlike the pid-attribution message checks above, `None`-equality here does not
     // depend on any pid value at all, so it needs no special handling under the pid-namespace
     // test sandbox.
-    let free_addr = {
-        let probe = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
-        probe.local_addr().unwrap()
-    };
+    let free_addr = std::net::SocketAddr::from(([127, 0, 0, 1], free_loopback_port()));
     if Path::new("/proc").is_dir() {
         assert_eq!(
             held_port_holder(free_addr),
