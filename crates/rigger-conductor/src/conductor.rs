@@ -3731,19 +3731,23 @@ enum GateEnd {
 /// The halt a spec-defect stop reports (spec 112, criterion 5): the amend route, the run's spec as
 /// recorded (`the spec` when it recorded none), the stopping reject's upheld finding ids (`none
 /// upheld` when it upheld none), then the relaunch route (*Relaunch*: critique the amended spec,
-/// then start the run again, which begins a new run since a stopped run is never adopted by
-/// spec). The one home of the text: the stop's records, the step's halt and every needs-you
-/// surface read it from the stop's escalation.
-fn spec_defect_halt(spec: &str, upheld: &[String]) -> String {
+/// commit it onto the run's branch `run_branch`, when it has one, since a start refuses while that
+/// branch and the main checkout hold two texts of it, then start the run again, which begins a new
+/// run since a stopped run is never adopted by spec). The one home of the text: the stop's records,
+/// the step's halt and every needs-you surface read it from the stop's escalation.
+fn spec_defect_halt(spec: &str, run_branch: Option<&str>, upheld: &[String]) -> String {
     let spec = if spec.is_empty() { "the spec" } else { spec };
     let upheld = if upheld.is_empty() {
         "none upheld".to_string()
     } else {
         upheld.join(", ")
     };
+    let commit = run_branch.map_or_else(String::new, |branch| {
+        format!("commit it onto {branch} as it is in the main checkout, ")
+    });
     format!(
         "amend the spec and relaunch: plan-critique found a spec defect in {spec} ({upheld}); \
-         critique the amended spec, then start the run again"
+         critique the amended spec, {commit}then start the run again"
     )
 }
 
@@ -4376,9 +4380,10 @@ impl RunCtx<'_> {
     /// returning the error (the conductor never silently deviates around a gap). The error
     /// adds what a person does about it, since it is the run's fault hold's text
     /// ([`held_on_a_fault`]). The way on is a new `rigger run`, never `rigger release` alone: an
-    /// amended spec's criteria begin a new run and an amended workflow, which in a repository
-    /// reaches the run once committed onto its item in the item's tree, drifts the pinned
-    /// definition, and the release's relaunch adopts the held run as pinned, refusing both.
+    /// amended spec's criteria begin a new run and an amended workflow drifts the pinned
+    /// definition, and the release's relaunch adopts the held run as pinned, refusing both. In a
+    /// repository either reaches a run once committed onto its item in the item's tree, and a
+    /// start refuses while the item's text of the spec is not the main checkout's.
     fn check_coverage_or_flag(
         &self,
         stages: &BTreeMap<String, Stage>,
@@ -4388,9 +4393,9 @@ impl RunCtx<'_> {
             self.emit(TYPE_SPEC_DEFECT, json!({"reason": reason}))?;
             return Err(Error(format!(
                 "{reason}; to continue, amend the spec or the workflow until a stage with an \
-                 LLM verifier covers every criterion, a workflow change in a git repository \
-                 committed onto the run's item in its tree, then start `rigger run` again, with \
-                 `--rebase-definition` after a workflow change"
+                 LLM verifier covers every criterion, the change in a git repository committed \
+                 onto the run's item in its tree and a spec's made in the main checkout alike, \
+                 then start `rigger run` again, with `--rebase-definition` after a workflow change"
             )));
         }
         Ok(())

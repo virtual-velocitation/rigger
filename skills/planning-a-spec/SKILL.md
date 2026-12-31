@@ -78,9 +78,10 @@ only.
 ## Amending mid-run
 
 Design and Global constraints only - criteria checkboxes are the run's identity (editing one
-orphans the live run). Commit when no step is mid-flight, then `rigger emit DecisionMade` naming
-the spec file so in-flight reviewers see the change through the graph immediately. Still
-escalates? Restart fresh: durable branches carry the work.
+orphans the live run). Commit the amendment on the run's branch when no step is mid-flight and make
+it in the main checkout alike: `rigger run <spec>` refuses to start while the two texts differ. Then
+`rigger emit DecisionMade` naming the spec file so in-flight reviewers see the change through the
+graph immediately. Still escalates? Restart fresh: durable branches carry the work.
 
 ## Quick reference: churn signature -> planning defect
 

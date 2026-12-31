@@ -172,7 +172,9 @@ way). The protocol, validated in production:
 1. Amend Design and Global constraints ONLY. The criteria checkboxes are the RUN'S IDENTITY -
    the conductor adopts a run by matching criteria, so editing a checkbox mid-run orphans the
    live run. Criteria changes wait for a fresh run.
-2. Commit the amendment to the run branch when no step is mid-flight.
+2. Commit the amendment to the run branch when no step is mid-flight, and make it in the main
+   checkout alike. The run's pieces are built from the run branch's copy of the spec and
+   `rigger run <spec>` reads the main checkout's, so a start refuses while the two differ.
 3. Emit the clarification as a decision (`rigger emit DecisionMade ...` naming the spec file) -
    in-flight reviewers ground through the knowledge graph and see it IMMEDIATELY, ahead of
    their worktrees picking up the text.

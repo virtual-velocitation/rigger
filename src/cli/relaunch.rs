@@ -15,9 +15,9 @@
 //! the operator's terminal; each relaunch overwrites it and `rigger reset --runs` removes it once no driver holds the step
 //! lock.
 //!
-//! STOPPED ON PURPOSE is every end the driver itself sees: any return of `rigger run` after it
-//! took the step lock (done, escalated with nothing left, a halt, a refusal, an error), a panic
-//! that unwinds it, and the operator's interactive interrupt (Ctrl-C), which the driver answers by
+//! STOPPED ON PURPOSE is every end the driver itself sees: any return of `rigger run` once it
+//! keeps the step lock's record (done, escalated with nothing left, a halt, a refusal, an error), a
+//! panic that unwinds it, and the operator's interactive interrupt (Ctrl-C), which the driver answers by
 //! emptying its record ([`rigger::interrupt`]); a driver started ignoring interrupts is not ended
 //! by one. Each empties the record, so nothing relaunches the run, save an end under a manual hold.
 //!
@@ -697,14 +697,16 @@ fn why_it_stays(dir: &Path, run: &ledger::RunState, claimed_at: SystemTime) -> S
 /// questions' own stands, which that driver ends; else `rigger release` where the step lock holds a
 /// record to relaunch; else a start by hand, once a hold of another cause is released. Nothing does in
 /// a run that stopped on a defect in its spec: a start naming that spec begins a new run
-/// ([`runscope::adopted_run`]).
+/// ([`runscope::adopted_run`]), once the run's branch and the main checkout hold the amended text
+/// alike ([`spec_difference`]).
 pub(crate) fn what_sets_going(dir: &Path, run: &ledger::RunState) -> String {
     let held = (run.hold.as_ref()).is_some_and(|hold| !rigger::hold_probe::is_for_answers(hold));
     let start = format!("rigger run {}", run.spec_path);
     let start = start.trim_end();
     if run.spec_defect_reason().is_some() && !run.spec_path.is_empty() {
         return format!(
-            "nothing sets this run's pieces going, and `{start}` on the amended spec starts a new run"
+            "nothing sets this run's pieces going, and `{start}`, once the spec is amended on the \
+             run's branch and in the main checkout alike, starts a new run"
         );
     }
     match (holds_a_record(dir), held) {

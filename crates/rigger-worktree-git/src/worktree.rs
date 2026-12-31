@@ -1847,6 +1847,23 @@ pub fn object_id(repo: &str, object: &str) -> Result<Option<String>, Error> {
     quiet_rev_parse(repo, &[object])
 }
 
+/// Whether the file `commit` holds at `path` in `repo` is the text `text`: line for line, whether
+/// its lines end in LF or CRLF, or else as git would store `text` at that path, through its clean
+/// filter. `None` where `commit` holds nothing there; a read git cannot answer is an error.
+pub fn holds_text(repo: &str, commit: &str, path: &str, text: &str) -> Result<Option<bool>, Error> {
+    let Some(held) = object_id(repo, &format!("{commit}:{path}"))? else {
+        return Ok(None);
+    };
+    let args = ["cat-file", "blob", &held];
+    let copy = git_output(repo, &args, GitOutput::Stdout)
+        .map_err(|out| git_failed(&args, String::from_utf8_lossy(&out).trim()))?;
+    let lf = |text: &str| text.replace("\r\n", "\n");
+    Ok(Some(
+        lf(&String::from_utf8_lossy(&copy)) == lf(text)
+            || stdin_object_id(repo, &["--path", path], text)? == held,
+    ))
+}
+
 /// What `git rev-parse --verify --quiet <args>` answers in `repo`, read fail-closed:
 /// `Ok(Some(answer))` when git names one, `Ok(None)` when git answers that there is none, and an
 /// error naming the arguments when git cannot answer (it cannot start, `repo` cannot be entered or
@@ -5021,15 +5038,21 @@ fn merged_over(
 /// merges over a commit and no bare tree. It is handed to git whole, since `git commit-tree` would
 /// ask who its author is.
 fn commit_of(dir: &str, tree: &str) -> Result<String, Error> {
-    use std::{io::Write, process::Stdio};
-    let args = ["hash-object", "-t", "commit", "-w", "--stdin"];
     let commit = format!("tree {tree}\nauthor rigger <> 0 +0000\ncommitter rigger <> 0 +0000\n\n");
+    stdin_object_id(dir, &["-t", "commit", "-w"], &commit)
+}
+
+/// The id of the object `git hash-object` makes in `dir` of `input`, handed on its standard input,
+/// under `options`.
+fn stdin_object_id(dir: &str, options: &[&str], input: &str) -> Result<String, Error> {
+    use std::{io::Write, process::Stdio};
+    let args = [&["hash-object", "--stdin"], options].concat();
     let started = crate::subprocess::git_in(dir).and_then(|mut git| {
-        let git = git.args(args).stdin(Stdio::piped());
+        let git = git.args(&args).stdin(Stdio::piped());
         let mut git = git.stdout(Stdio::piped()).stderr(Stdio::piped()).spawn()?;
         // Where git ended before it read this, its own words say why.
-        if let Some(mut input) = git.stdin.take() {
-            let _ = input.write_all(commit.as_bytes());
+        if let Some(mut stdin) = git.stdin.take() {
+            let _ = stdin.write_all(input.as_bytes());
         }
         Ok(git)
     });

@@ -191,8 +191,9 @@ pub fn dag_critique_prompt_stating(units: &[[&str; 5]], overlap: &str) -> String
 }
 
 /// The halt a plan-critique spec-defect stop reports, naming the run's spec as `spec` spells it
-/// and the stopping reject's upheld finding ids as `upheld` lists them: the one expected text the
-/// stop's tests read (the conductor's formatter pin keeps its own literals).
+/// and the stopping reject's upheld finding ids as `upheld` lists them, for a run with no branch of
+/// its own: the one expected text the stop's tests read (the conductor's formatter pin keeps its
+/// own literals).
 pub fn spec_defect_halt_text(spec: &str, upheld: &str) -> String {
     format!(
         "amend the spec and relaunch: plan-critique found a spec defect in {spec} ({upheld}); \
