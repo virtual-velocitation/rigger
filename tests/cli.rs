@@ -34208,6 +34208,36 @@ rigger::test_cases! {
         );
 }
 
+/// A `pre-commit` hook linked to a file of the repository is taken back in that file: one that held
+/// the block alone goes, and its link with it, and one with a line of the project's own stays linked
+/// and loses the block. A second setup says nothing.
+#[cfg(unix)]
+#[test]
+fn setup_takes_its_block_out_of_the_file_a_linked_hook_names_in_the_repository() {
+    for (after, left) in [
+        ("\n", None),
+        ("\nmake lint\n", Some(&b"#!/bin/sh\nmake lint\n"[..])),
+    ] {
+        let proj = temp_git_project_with_commit();
+        let root = proj.path();
+        let scripts = root.join("scripts");
+        write_the_hook(&scripts, around_an_earlier_block("#!/bin/sh\n", after));
+        let file = scripts.join("pre-commit");
+        let link = root.join(".git/hooks/pre-commit");
+        std::fs::create_dir_all(root.join(".git/hooks")).unwrap();
+        std::os::unix::fs::symlink("../../scripts/pre-commit", &link).unwrap();
+
+        setup_with_no_cargo(root);
+
+        assert_eq!(
+            (stamped(&file).map(|(bytes, _)| bytes), link.is_symlink()),
+            (left.map(escaped), left.is_some()),
+            "what stays of the linked file, and whether its link does"
+        );
+        assert_eq!(setup_with_no_cargo(root), "", "a second setup says nothing");
+    }
+}
+
 /// Where none of rigger's documents is tracked, setup makes no hooks directory, inside the
 /// repository or outside it.
 #[test]

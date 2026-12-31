@@ -5658,10 +5658,10 @@ mod tests {
     }
 
     /// `install_lookup_hook` installs the graph-first lookup hook when the workflow declares
-    /// `defaults.grep_guard` and removes only rigger's own entry when it does not, with the same
-    /// three-state contract every other `rigger setup` install artifact has: an absent file is
-    /// `Installed`, an existing file the edit changes is `Refreshed`, a file the edit leaves as it
-    /// is (or no file with the guard undeclared, which creates no `.claude/`) is `AlreadyCurrent`.
+    /// `defaults.grep_guard` and removes only rigger's own entry when it does not: an absent file is
+    /// `Installed`, an existing file the install changes is `Refreshed` and one the removal changes
+    /// `Removed`, and a file the edit leaves as it is (or no file with the guard undeclared, which
+    /// creates no `.claude/`) is `AlreadyCurrent`.
     /// An UNRELATED PreToolUse hook and every other event survive either way; an entry under a
     /// drifted matcher, or carried as one shell-form command line, is replaced by the one in exec
     /// form.
@@ -5736,7 +5736,7 @@ mod tests {
                     serde_json::json!({"hooks": {"PreToolUse": [foreign.clone(), line_guard.clone()]}}),
                 ),
                 false,
-                InstallOutcome::Refreshed,
+                InstallOutcome::Removed,
                 Some(serde_json::json!({"hooks": {"PreToolUse": [foreign.clone()]}})),
             ),
             (
@@ -5745,7 +5745,7 @@ mod tests {
                     serde_json::json!({"hooks": {"PreToolUse": [foreign.clone(), guard.clone()]}}),
                 ),
                 false,
-                InstallOutcome::Refreshed,
+                InstallOutcome::Removed,
                 Some(serde_json::json!({"hooks": {"PreToolUse": [foreign.clone()]}})),
             ),
             (
@@ -5755,7 +5755,7 @@ mod tests {
                     "PreToolUse": [guard.clone()],
                 }})),
                 false,
-                InstallOutcome::Refreshed,
+                InstallOutcome::Removed,
                 Some(serde_json::json!({"model": "opus", "hooks": prime.clone()})),
             ),
             (

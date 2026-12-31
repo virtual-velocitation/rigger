@@ -10,18 +10,22 @@
 use crate::common;
 use crate::console_page::{dash_over, drive_page, json_at, over_the_served_core};
 
-use common::cli::{question_lines, run_rigger_ok, seed_run_events, start_run, temp_store_project};
+use common::cli::{
+    append_whole_events, question_line, question_lines, run_rigger_ok, seed_run_events, start_run,
+    temp_store_project,
+};
 use common::fixtures::{
     a_harm, a_question, answering, asking_about, at, claiming, on_piece, raising, waiting_on,
 };
 use common::served::{open_stream, page_blocks, read_frame, served_console_body};
 use rigger::blocker::REJECT_RECURRENCE_DIAGNOSE_THRESHOLD;
 use rigger::console::{self, VIEWS};
-use rigger::contextgraph::TYPE_DECISION_MADE;
+use rigger::contextgraph::{META_ACTOR, TYPE_DECISION_MADE};
 use rigger::eventstore::Event;
 use rigger::ledger::{
     AttentionEntry, TYPE_UNIT_ESCALATED, TYPE_UNIT_FAILED, TYPE_UNIT_RESUMED, TYPE_UNIT_STARTED,
 };
+use rigger::spawn::META_SPAWN;
 use serde_json::{json, Value};
 use std::io::BufRead;
 use std::path::Path;
@@ -328,7 +332,8 @@ fn the_list_is_what_rigger_status_lists_after_each_record_the_dash_streams() {
 /// AN OPEN QUESTION ABOUT THE RUN'S SPEC NEEDS A PERSON (spec 231): given a question that holds no
 /// piece, asked in the run or before it started, by any path of the spec, WHEN `rigger status`, its
 /// `--line` form and the console page are read, THEN each says that a person is needed and the first
-/// and the last name the question; AND once it is answered none does, on the page from the record of
+/// and the last name the question and who asked it, by the actor stamped on it before the role of its
+/// spawn; AND once it is answered none does, on the page from the record of
 /// the answer on, the slider moved back before it showing the status line of that moment. A question
 /// about another spec, and any while the run has no spec, is in none of them, and one a piece waits
 /// on is listed with that piece alone.
@@ -339,6 +344,8 @@ fn an_open_question_about_the_runs_spec_needs_a_person_until_it_is_answered() {
         /// The spec the run records, ROOT being the project's folder.
         run_of: &'static str,
         asked_before_the_run: bool,
+        /// Whether an agent asked it, its actor and its spawn stamped on the record.
+        by_an_agent: bool,
         /// The spec as the question gives it, and as the page shows that.
         about: [&'static str; 2],
         /// Whether a claim on the question holds the run's piece, handed back for it.
@@ -350,6 +357,7 @@ fn an_open_question_about_the_runs_spec_needs_a_person_until_it_is_answered() {
         name,
         run_of,
         asked_before_the_run: false,
+        by_an_agent: false,
         about: [about; 2],
         holds: false,
         listed: true,
@@ -359,6 +367,10 @@ fn an_open_question_about_the_runs_spec_needs_a_person_until_it_is_answered() {
         Case {
             asked_before_the_run: true,
             ..case("asked before the run started", "specs/x.md", "specs/x.md")
+        },
+        Case {
+            by_an_agent: true,
+            ..case("asked by an agent", "specs/x.md", "specs/x.md")
         },
         case("by another path of it", "specs/x.md", "./specs/x.md"),
         Case {
@@ -395,14 +407,23 @@ fn an_open_question_about_the_runs_spec_needs_a_person_until_it_is_answered() {
         let recorded = |spec: &str| spec.replace("ROOT", root.to_str().unwrap());
         let decide =
             |data: Value| seed_run_events(root, &[(TYPE_DECISION_MADE, &data.to_string())]);
-        let asked = asking_about("q-1", &recorded(case.about[0]));
+        let ask = || {
+            let asked = asking_about("q-1", &recorded(case.about[0]));
+            if !case.by_an_agent {
+                return decide(asked);
+            }
+            let asked = Event::new(TYPE_DECISION_MADE, asked.to_string().into_bytes())
+                .with_meta(META_ACTOR, "rust-engineer")
+                .with_meta(META_SPAWN, "u1/implementer#0");
+            append_whole_events(root, &[asked]);
+        };
         if case.asked_before_the_run {
-            decide(asked.clone());
+            ask();
         }
         start_run(root, "r1", &recorded(case.run_of));
         seed_run_events(root, &[(TYPE_UNIT_STARTED, r#"{"id":"u"}"#)]);
         if !case.asked_before_the_run {
-            decide(asked);
+            ask();
         }
         if case.holds {
             decide(claiming("c-1", "q-1", on_piece(a_harm(), "u")));
@@ -412,7 +433,10 @@ fn an_open_question_about_the_runs_spec_needs_a_person_until_it_is_answered() {
         let working = (vec![], "u . 0/1 units . working");
         let [open, answered] = match (case.listed, case.holds) {
             (true, _) => {
-                let question = question_lines(root, &["q-1"]).remove(0);
+                let question = match case.by_an_agent {
+                    true => question_line(root, "q-1", "rust-engineer on u1", "holds no work"),
+                    false => question_lines(root, &["q-1"]).remove(0),
+                };
                 let listed = vec![format!("run: {question}")];
                 [(listed, "u . 0/1 units . needs-you"), working]
             }
