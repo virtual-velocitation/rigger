@@ -17,7 +17,7 @@ use super::accounts::is_from_before;
 use super::live::{is_done, started_run};
 use super::stamp::{made_by_rigger, marked_as, orchestrator_of, riggers_own};
 use super::{current_run_base, current_run_id, read_decisions, TYPE_RUN_STARTED};
-use crate::contextgraph::{object_of, TYPE_DECISION_MADE};
+use crate::contextgraph::{object_of, TYPE_DECISION_MADE, TYPE_GATE_VERDICT};
 use crate::eventstore::{Error, Event, EventStore, TypeSelection};
 use crate::ledger::{
     self, TYPE_DAG_RECORDED, TYPE_DEFERRED_GATE_FAILED, TYPE_UNIT_ESCALATED, TYPE_UNIT_FAILED,
@@ -35,7 +35,7 @@ const LANDED_KEY: &str = "landed";
 
 /// The types whose records say whether a run is done ([`is_done`]), with the starts: what a look for the
 /// landings of many runs reads of them.
-pub const DONE_TYPES: [&str; 9] = [
+pub const DONE_TYPES: [&str; 10] = [
     TYPE_RUN_STARTED,
     TYPE_UNIT_STARTED,
     TYPE_UNIT_STATUS,
@@ -44,6 +44,7 @@ pub const DONE_TYPES: [&str; 9] = [
     TYPE_UNIT_RESUMED,
     TYPE_UNIT_INTEGRATED,
     TYPE_DEFERRED_GATE_FAILED,
+    TYPE_GATE_VERDICT,
     TYPE_DAG_RECORDED,
 ];
 

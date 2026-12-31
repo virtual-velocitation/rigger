@@ -101,7 +101,7 @@ pub const TYPE_SPEC_DEFECT: &str = ledger::TYPE_SPEC_DEFECT;
 /// `ledger::TYPE_MANUAL_REVIEW`.
 pub const TYPE_MANUAL_REVIEW: &str = ledger::TYPE_MANUAL_REVIEW;
 /// A deferred gate FAILED when it ran at the run's phase boundary (§4.3). Surfaced
-/// truthfully: the ledger folds it (`RunState::deferred_gate_failed`) so the run is
+/// truthfully: the ledger folds it (`RunState::gates_to_pass`) so the run is
 /// never reported fully done with a red deferred gate. Kept in sync with
 /// `ledger::TYPE_DEFERRED_GATE_FAILED`.
 pub const TYPE_DEFERRED_GATE_FAILED: &str = ledger::TYPE_DEFERRED_GATE_FAILED;
@@ -3076,6 +3076,8 @@ struct UnitProposed {
 /// an earlier one's ([`GateSelection::First`]), so the re-drive records that pass again as its own.
 /// An outage those gates met is not kept: the check-in's writer then ran under a retry id the
 /// re-drive, which meets no outage, never asks for, so such a run replays only up to its check-in.
+/// The verdicts of the gates at the run's end are kept, and answer for a re-drive that lands nothing:
+/// once it lands a piece they are from before its last landing, and it asks its runner again.
 ///
 /// Each event is cloned with the stamps of whose it was, its run's, its clone's and its
 /// orchestrator's, stripped ([`crate::run::stamp::unmarked`]): the caller seeds these AFTER a
@@ -3613,7 +3615,7 @@ fn drive(
             }
 
             // Phase boundary (§4.3): the wave loop has nothing left to start. The workflow's
-            // deferred gates run ONCE, here, at the run's end, rather than per unit inline, and
+            // deferred gates run here, at the run's end, rather than per unit inline, and
             // only over the tree every piece has settled on (spec 312): the log says each has
             // ([`accounts::is_settled`]), and this drive left none parked or paused for manual
             // review. A verdict recorded over any other tree would answer for one it never saw (findings adv-deferred-replay-locks-partial-tree,

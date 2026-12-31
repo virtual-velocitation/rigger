@@ -1165,6 +1165,8 @@ pub struct StateView {
 #[derive(Debug, Serialize)]
 pub struct RunView {
     pub spec_defect: bool,
+    /// Whether an end-of-run gate failed on the tree as it stands
+    /// ([`ledger::RunState::deferred_gate_failed`]).
     pub deferred_gate_failed: bool,
     pub units: Vec<UnitView>,
     /// Unit ids currently awaiting a human (a `ManualReview` with the unit not yet
@@ -2220,7 +2222,7 @@ pub fn build_state(
         position: events.iter().map(|e| e.position).max().unwrap_or(0),
         run: RunView {
             spec_defect: run.spec_defect,
-            deferred_gate_failed: run.deferred_gate_failed,
+            deferred_gate_failed: run.deferred_gate_failed(),
             units,
             // Read straight from the ledger projection (folded by `ledger::project`); the
             // dash does not re-derive the inbox, keeping this a thin adapter.
@@ -3579,7 +3581,8 @@ fn is_console_event(e: &Event) -> bool {
 /// core-built `Event` has no clock of its own and reads its time off exactly this wire field),
 /// and, each on a record that says it, `spawn`, its [`spawn::META_SPAWN`] stamp, which tells the page's
 /// fold the piece a claim holds (spec 202), and `run`, `clone` and `host`, whose the record is, which
-/// tell it another run's claim from this run's (spec 215).
+/// tell it another run's claim from this run's (spec 215). The verdict of a gate at the run's end
+/// carries its `replay_key` too, by which alone the page's fold knows it for one (spec 312).
 /// `data` is the event's own JSON body embedded whole (parsed once here, never re-derived into
 /// a truncated summary like [`event_view`]'s `EventView`) so the served page hands this value
 /// straight to `fold_reset`/`fold_push` with zero reshaping, but for the spec of a run's start,
@@ -3610,6 +3613,11 @@ fn console_event_wire(e: &Event, root: &str) -> serde_json::Value {
         if let Some(said) = e.meta.get(stamp) {
             wire[key] = serde_json::json!(said);
         }
+    }
+    let key = e.meta.get(crate::eventstore::META_REPLAY_KEY);
+    let is_verdict = e.type_ == crate::contextgraph::TYPE_GATE_VERDICT;
+    if let Some(key) = key.filter(|key| is_verdict && ledger::deferred_gate_of(key).is_some()) {
+        wire["replay_key"] = serde_json::json!(key);
     }
     wire
 }

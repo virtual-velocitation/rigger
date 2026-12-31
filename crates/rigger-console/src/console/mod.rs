@@ -179,7 +179,7 @@ pub fn dock(run: &RunState, events: &[Event], waiting: &BTreeMap<String, Waiting
 ///   (a current-blocker line exists) or, while no spec defect stopped the run, a unit
 ///   its recorded DAG owes has not started yet.
 /// - `"done"` - [`RunState::done`]: every unit it owes and started integrated, and
-///   no deferred gate failed.
+///   every deferred gate passed since the last landing.
 /// - `"healthy"` - no units yet, or nothing to report either way.
 ///
 /// The counts are [`RunState::unit_tally`]: landed of every unit the run owes or

@@ -257,10 +257,6 @@ pub struct RunState {
     /// stop on a spec defect, spec 112 criterion 5). Folded from the conductor's SpecDefect
     /// event; gates [`RunState::release_ready`].
     pub spec_defect: bool,
-    /// Whether a deferred gate failed at the run's phase boundary. Folded from the
-    /// conductor's DeferredGateFailed event; gates `done` so a
-    /// deferred failure can never be reported as a finished run.
-    pub deferred_gate_failed: bool,
     /// Whether THIS run process's conductor pass PARKED a spawn - stopped at a request with
     /// no result - so it reached no fixpoint. It is a fact of the live pass, never folded by
     /// [`project`]: a result recorded after the
@@ -305,8 +301,9 @@ pub struct RunState {
     pub needs: BTreeMap<String, Vec<String>>,
     /// The gates that run once, at the run's end: the `deferred` of the same record.
     deferred: BTreeSet<String>,
-    /// The gates whose latest verdict at the run's end is a pass ([`deferred_gate_of`]).
-    deferred_passed: BTreeSet<String>,
+    /// How each gate last ended at the run's end, a pass or not, by its verdict ([`deferred_gate_of`])
+    /// or the record of its failure, but for the outcomes a landing since left answering for nothing.
+    at_the_end: BTreeMap<String, bool>,
 }
 
 /// A run's open hold, folded from the `RunHeld` events since its last `RunReleased`.
@@ -805,15 +802,15 @@ pub const TYPE_BUDGET_EXHAUSTED: &str = "BudgetExhausted";
 /// The conductor's DeferredGateFailed event (kept in sync with
 /// `conductor::TYPE_DEFERRED_GATE_FAILED`): a deferred gate that failed when it ran
 /// at the run's phase boundary. A deferred failure is surfaced truthfully - it gates
-/// `done` so the run never reports finished with a red phase-boundary gate.
+/// `done` until the gate passes, so the run never reports finished with a red phase-boundary gate.
 pub const TYPE_DEFERRED_GATE_FAILED: &str = "DeferredGateFailed";
 /// The conductor's DagRecorded event: the units the conductor's DAG
 /// holds, recorded before the run's first unit starts and again whenever that set, what a unit of
 /// it needs landed first, or the gates it defers to the run's end change (a plan, a re-plan, a
 /// split, a unit added mid-run, an edited workflow). Body: [`DagRecorded`]. Folded into
 /// [`RunState::planning`], [`RunState::needs`] and [`RunState::owed`], so a run is done only when
-/// every unit it owes has landed, never merely every unit it started, and into the gates
-/// [`RunState::release_ready`] waits for.
+/// every unit it owes has landed, never merely every unit it started, and into the gates it needs a
+/// pass of ([`RunState::gates_to_pass`]).
 pub const TYPE_DAG_RECORDED: &str = "DagRecorded";
 /// The conductor's ManualReview event (the conductor re-exports this as
 /// `conductor::TYPE_MANUAL_REVIEW`, the single source of the string): a Manual-autonomy
@@ -978,13 +975,14 @@ pub fn recorded_dag(events: &[Event]) -> Result<DagRecorded, serde_json::Error> 
 /// What [`deferred_gate_verdict_key`] puts before the gate's id.
 pub(crate) const DEFERRED_GATE_PREFIX: &str = "deferred/gate:";
 
-/// What a gate verdict's replay key gains, before its number, when the gate ran again because the
-/// recorded pass could not be vouched for (signed verdicts).
+/// What a gate verdict's replay key gains, before its number, when the gate ran again: because the
+/// recorded pass could not be vouched for (signed verdicts), or, for a gate at the run's end, because
+/// the run still needed a pass of it ([`RunState::gates_to_pass`]).
 pub const REVERIFY_INFIX: &str = "~reverify";
 
-/// The replay key for a DEFERRED gate's phase-boundary verdict. A deferred gate runs
-/// once per run (not per unit/attempt), so the first step to reach the phase boundary
-/// runs it and every later re-step replays it.
+/// The replay key of a DEFERRED gate's first phase-boundary verdict. A deferred gate runs for the
+/// run, not per unit or attempt, so its key names neither; each verdict after the first gains
+/// [`REVERIFY_INFIX`] and its number.
 pub fn deferred_gate_verdict_key(gate: &str) -> String {
     format!("{DEFERRED_GATE_PREFIX}{gate}")
 }
@@ -993,7 +991,7 @@ pub fn deferred_gate_verdict_key(gate: &str) -> String {
 /// [`deferred_gate_verdict_key`], re-verified or not, and `None` for a settle record's key and a
 /// unit's. For a unit named `deferred` the answer keeps the key's attempt (`late#0`), which is no
 /// gate's id.
-pub(crate) fn deferred_gate_of(key: &str) -> Option<&str> {
+pub fn deferred_gate_of(key: &str) -> Option<&str> {
     let gate = key.strip_prefix(DEFERRED_GATE_PREFIX)?;
     match gate.rsplit_once(REVERIFY_INFIX) {
         Some((gate, n)) if n.parse::<u32>().is_ok() => Some(gate),
@@ -1012,10 +1010,19 @@ pub fn scope_of_gate_record(key: &str) -> Option<&str> {
     })
 }
 
-/// The outcome a deferred gate's verdict carries.
+/// The outcome a deferred gate's verdict carries, and the gate, by which a verdict of a unit named
+/// `deferred` is told from it ([`deferred_gate_of`]).
 #[derive(Deserialize)]
 struct DeferredVerdict {
+    gate: String,
     pass: bool,
+}
+
+/// The gate a [`TYPE_DEFERRED_GATE_FAILED`] names, empty where it names none.
+#[derive(Default, Deserialize)]
+struct DeferredGateFailed {
+    #[serde(default)]
+    gate: String,
 }
 
 #[derive(Deserialize)]
@@ -1139,32 +1146,37 @@ impl RunState {
                 let u = self.unit(&p.id);
                 u.status = Status::Integrated;
                 u.commit = p.commit;
+                // An outcome from before this landing is of another tree. Only the failure of a gate
+                // no plan names stands, as it does on a run from before plans named them.
+                self.at_the_end
+                    .retain(|gate, passed| !*passed && !self.deferred.contains(gate));
             }
             TYPE_SPEC_DEFECT => {
                 self.spec_defect = true;
             }
             TYPE_DEFERRED_GATE_FAILED => {
-                self.deferred_gate_failed = true;
+                let failed: DeferredGateFailed = e.decode().unwrap_or_default();
+                self.at_the_end.insert(failed.gate, false);
             }
             TYPE_DAG_RECORDED => {
                 let p: DagRecorded = serde_json::from_slice(&e.data)?;
                 self.owed = p.units.into_iter().collect();
                 self.planning = p.planning.into_iter().collect();
                 self.needs = p.needs;
-                self.deferred = p.deferred.into_iter().collect();
+                let deferred: BTreeSet<String> = p.deferred.into_iter().collect();
+                // The run needs nothing more of a gate its plan names no longer.
+                for dropped in self.deferred.difference(&deferred) {
+                    self.at_the_end.remove(dropped);
+                }
+                self.deferred = deferred;
             }
             crate::contextgraph::TYPE_GATE_VERDICT => {
                 let key = e.meta.get(crate::eventstore::META_REPLAY_KEY);
                 if let Some(gate) = key.and_then(|key| deferred_gate_of(key)) {
                     // A verdict of another shape says no outcome, and never fails the whole read.
-                    match serde_json::from_slice::<DeferredVerdict>(&e.data) {
-                        Ok(verdict) if verdict.pass => {
-                            self.deferred_passed.insert(gate.to_string());
-                        }
-                        Ok(_) => {
-                            self.deferred_passed.remove(gate);
-                        }
-                        Err(_) => {}
+                    let verdict = e.decode::<DeferredVerdict>();
+                    if let Some(verdict) = verdict.filter(|verdict| verdict.gate == gate) {
+                        self.at_the_end.insert(verdict.gate, verdict.pass);
                     }
                 }
             }
@@ -1200,22 +1212,55 @@ impl RunState {
         self.owed.iter().any(|id| !self.units.contains_key(id))
     }
 
-    /// Done reports whether the run is complete: at least one unit, every unit it owes and
-    /// every unit it started integrated ([`RunState::unit_tally`]), and no deferred gate failed
-    /// at the phase boundary. (Coverage and inline gate-green are enforced by the conductor's
-    /// coverage gate and per-unit gates; a unit reaches Integrated only after its inline gates
-    /// pass. A deferred gate runs ONCE at end-of-run, after every unit integrated, so its failure
-    /// is folded in here rather than at any single unit.) Between one unit's landing and the next
-    /// owed unit's start the run is not done.
-    pub fn done(&self) -> bool {
+    /// The gates at the run's end the run still needs a pass of, by id (spec 312): each its plan
+    /// defers that has none recorded since the run's last landing, and each no plan names whose last
+    /// outcome is a failure, as in a run from before plans named them.
+    pub fn gates_to_pass(&self) -> BTreeSet<&str> {
+        let passed = |gate: &String| self.at_the_end.get(gate) == Some(&true);
+        let gates = self.deferred.iter().chain(self.at_the_end.keys());
+        (gates.filter(|gate| !passed(gate)).map(String::as_str)).collect()
+    }
+
+    /// Whether a gate at the run's end failed on the tree as it stands: its last outcome is a
+    /// failure, and no piece has landed since.
+    pub fn deferred_gate_failed(&self) -> bool {
+        self.at_the_end.values().any(|passed| !passed)
+    }
+
+    /// Whether every unit the run owes or started has landed ([`RunState::unit_tally`]), and there is
+    /// at least one.
+    fn all_landed(&self) -> bool {
         let (landed, total) = self.unit_tally();
-        !self.deferred_gate_failed && total > 0 && landed == total
+        total > 0 && landed == total
+    }
+
+    /// Done reports whether the run is complete: at least one unit, every unit it owes and
+    /// every unit it started integrated ([`RunState::unit_tally`]), and no pass of a gate at the
+    /// run's end still needed ([`RunState::gates_to_pass`]). (Coverage and inline gate-green are
+    /// enforced by the conductor's coverage gate and per-unit gates; a unit reaches Integrated only
+    /// after its inline gates pass. A deferred gate judges the tree every unit settled on, so its
+    /// pass is asked for here rather than at any single unit.) Between one unit's landing and the
+    /// next owed unit's start the run is not done.
+    pub fn done(&self) -> bool {
+        self.all_landed() && self.gates_to_pass().is_empty()
+    }
+
+    /// Why a run whose every unit landed is not done, the gates it still needs a pass of
+    /// ([`RunState::gates_to_pass`]) named; `None` for a done run and for one with a unit still to land.
+    pub fn waits_for_its_gates(&self) -> Option<String> {
+        let gates: Vec<&str> = self.gates_to_pass().into_iter().collect();
+        (self.all_landed() && !gates.is_empty()).then(|| {
+            format!(
+                "no pass of its end-of-run gate(s) {} is recorded since its last landing",
+                gates.join(", ")
+            )
+        })
     }
 
     /// The ready-to-release handoff for this run (spec 38, criterion 3), or `None` when the
     /// run has not FULLY finished the job - so an unfinished run (a unit still un-integrated, an
-    /// owed unit not yet started, an empty run, a deferred phase-boundary gate that failed or has
-    /// not run, or a run halted on an uncovered criterion) surfaces NO release-ready signal. On a
+    /// owed unit not yet started, an empty run, a deferred phase-boundary gate with no pass since the
+    /// last landing, or a run halted on an uncovered criterion) surfaces NO release-ready signal. On a
     /// fully-done run it names `run_branch` and the release-target `base` (the resolved base ref
     /// with a leading `origin/` remote prefix stripped), and derives the two-command unique-head PR handoff (spec 82,
     /// criterion 1, operator decision 2026-09-03): `git push origin <run_branch>:<head>` then
@@ -1232,15 +1277,14 @@ impl RunState {
     /// the handoff without them. It is called only once the run is ready, since it folds every
     /// run's decisions.
     ///
-    /// The gate is [`Self::done`] AND no flagged spec defect AND a pass of every deferred gate -
+    /// The gate is [`Self::done`] AND no flagged spec defect -
     /// together the full "done" predicate (§4.1, R6: "every criterion covered + every unit
     /// integrated + every gate green"). An inline gate's green is implied by every unit integrated
-    /// (a unit reaches `Integrated` only after its inline gates pass); a deferred gate runs after
-    /// that, so each one the latest [`DagRecorded`] names needs its own recorded pass (spec 206).
-    /// Every criterion covered is enforced by the
+    /// (a unit reaches `Integrated` only after its inline gates pass), and [`Self::done`] asks for the
+    /// pass of each deferred one. Every criterion covered is enforced by the
     /// coverage gate, whose live witness is the absence of a flagged spec defect. A
     /// `spec_defect` means the run HALTED on a coverage gap (§4.4): even
-    /// though every unit it did plan integrated (so `done()` alone is true), the run has NOT
+    /// though every unit it did plan integrated (so `done()` alone may be true), the run has NOT
     /// finished the job, so it must not advertise a release PR. Spec-38-c3 binds release-ready
     /// to the "every criterion covered" sense, not the narrower `done()`.
     pub fn release_ready(
@@ -1249,7 +1293,7 @@ impl RunState {
         base: &str,
         questions: impl FnOnce() -> Option<Vec<questions::Asked>>,
     ) -> Option<ReleaseReady> {
-        if !self.done() || self.spec_defect || !self.deferred.is_subset(&self.deferred_passed) {
+        if !self.done() || self.spec_defect {
             return None;
         }
         let integrated_units = self
@@ -1888,7 +1932,7 @@ mod tests {
             ev(TYPE_DEFERRED_GATE_FAILED, r#"{"gate":"itest"}"#),
         ])
         .unwrap();
-        assert!(r.deferred_gate_failed);
+        assert!(r.deferred_gate_failed());
         // Every unit integrated, yet the run is not done because a deferred gate failed.
         assert!(r.units.values().all(|u| u.status == Status::Integrated));
         assert!(!r.done(), "a failing deferred gate must gate `done`");
@@ -2264,6 +2308,15 @@ mod tests {
                     ran("deferred/gate:late~reverify1#0", "late", true),
                 ],
                 false,
+            ),
+            (
+                "a failure of that gate for a unit named deferred",
+                vec![
+                    dag(&["late"]),
+                    ran("deferred/gate:late#0", "late", false),
+                    passed.clone(),
+                ],
+                true,
             ),
             (
                 "a pass an agent asked for",

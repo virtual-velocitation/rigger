@@ -40,7 +40,8 @@ use common::fixtures::{
     closed_unit_line, git_answer, git_ok, git_ok_long_ago, git_ok_with_identity, git_out,
     item_deleted_line, item_kept_line, item_run, landed_by_hand, linked_worktree, physical,
     registry_entries, seed_registry, stamped, temp_git_project_with_commit, unnamed_dir_kept_line,
-    unnamed_dir_removed_line, GIT_LISTS_A_TREE, HOLDS_LATER_COMMITS, STEP_LOCK_REASON,
+    unnamed_dir_removed_line, unreadable_archive, GIT_LISTS_A_TREE, HOLDS_LATER_COMMITS,
+    NOT_A_DATABASE, NOT_A_DATABASE_BYTES, STEP_LOCK_REASON,
 };
 use rigger::eventstore::{Event, ExpectedRevision};
 use rigger::registry::{self, Writer};
@@ -1377,6 +1378,38 @@ fn reset_runs_keeps_the_item_of_a_run_whose_end_of_run_gate_has_not_passed_since
             "{case}; stdout:\n{out}"
         );
     }
+    assert_eq!(item_and_tree(root), (true, true));
+}
+
+/// AN ITEM IS JUDGED BY NO HALF OF A RUN'S RECORD (spec 312): given a landed item beside an episode
+/// archive that is no database, when `rigger reset --runs` runs, then it judges no item, says the
+/// archive is why, and the item stays with its tree.
+#[test]
+fn reset_runs_judges_no_item_beside_an_episode_archive_it_cannot_read() {
+    let dir = temp_git_project_with_commit();
+    let root = dir.path();
+    git_ok(root, &["checkout", "-q", "-b", "rigger-run"]);
+    init_event_log(root);
+    let scratch = tempfile::tempdir().unwrap();
+    let landed = ItemRun {
+        base: "rigger-run",
+        done: true,
+    };
+    stand_up_item(root, scratch.path().to_str().unwrap(), landed);
+    let archive = rigger_file(root, "episodes.db");
+    std::fs::write(&archive, NOT_A_DATABASE_BYTES).unwrap();
+
+    let around = Around {
+        scratch: Some(scratch.path()),
+        ..QUIET
+    };
+    let (_, _, out) = reset_runs_over(root, &[], around);
+    let why = unreadable_archive(archive.display(), NOT_A_DATABASE);
+    assert_eq!(
+        reap_lines(&out),
+        [format!("judged no item, since {why}")],
+        "stdout:\n{out}"
+    );
     assert_eq!(item_and_tree(root), (true, true));
 }
 

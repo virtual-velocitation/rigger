@@ -2630,7 +2630,8 @@ fn read_back(
 }
 
 /// Print the run as it ended: each unit's status, a unit waiting for its questions, or at the
-/// attempt their answers gave it, reading as `waiting` says it is (spec 202), whether every unit integrated, and on a done run the
+/// attempt their answers gave it, reading as `waiting` says it is (spec 202), whether every unit integrated and the
+/// end-of-run gates still to pass where every one did, and on a done run the
 /// ready-to-release handoff.
 fn print_run_state(
     rs: &RunState,
@@ -2650,6 +2651,8 @@ fn print_run_state(
     }
     if rs.done() {
         println!("done: every unit integrated");
+    } else if let Some(why) = rs.waits_for_its_gates() {
+        println!("incomplete: every unit integrated, and {why}");
     } else {
         println!("incomplete: not every unit integrated");
     }

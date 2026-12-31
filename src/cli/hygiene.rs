@@ -1114,7 +1114,7 @@ fn reset_runs(loc: &StoreLocation, selection: &StoreSelection, env: &ResetEnv) -
             );
         }
         close_landed_units(loc, store, &graph, &events, &probe.facts)?;
-        reap_project_items(loc, store, env, &probe.facts)?;
+        reap_project_items(loc, store, selection, env, &probe.facts)?;
         let others = driving_clones(loc, selection, env, DriversOf::OtherClones);
         let moved = match episode_move_refusal(selection, &probe.facts, &others) {
             Some(refusal) => vec![refusal],
@@ -1334,7 +1334,10 @@ fn landed_units(
 /// while `facts` show this clone's run live, nor where the owning root, its git top-level and the main
 /// checkout are not one path (a store below its repository's top, or in a linked worktree), and
 /// then says one line why when an item exists. Otherwise it re-reads the whole run stream from
-/// `store`, so a unit [`close_landed_units`] just closed counts, and reaps over the main checkout
+/// `store`, so a unit [`close_landed_units`] just closed counts, beside what an earlier reset moved to
+/// the archive of the records that say whether a run is done ([`runscope::landing::DONE_TYPES`]), so an
+/// ended run is judged by its plan and its end-of-run gates too (an archive that cannot be read is
+/// one line, and no item is judged). It reaps over the main checkout
 /// and the scratch root this process resolves ([`marker_root`] of the top-level); only there, with
 /// or without an item, is a `rigger-item-` directory no item names judged (spec 169), while an
 /// item's tree is found under whatever root its run kept it (spec 224). The items are this clone's
@@ -1343,6 +1346,7 @@ fn landed_units(
 fn reap_project_items(
     loc: &StoreLocation,
     store: &dyn EventStore,
+    selection: &StoreSelection,
     env: &ResetEnv,
     facts: &LiveWriterFacts,
 ) -> Res {
@@ -1383,7 +1387,15 @@ fn reap_project_items(
         return Ok(());
     }
     let clone = clone_stamp(loc);
-    let mut events = the_run_log(store)?;
+    let done = rigger::eventstore::TypeSelection::Only(&runscope::landing::DONE_TYPES);
+    let live = the_run_log(store)?;
+    let (mut events, archive) = joined_with_archive(&loc.record(), selection, live, |store| {
+        store.read_stream_typed(conductor::STREAM, 0, done)
+    });
+    if let Archive::Unreadable { reason } = archive {
+        say(format!("judged no item, since {reason}"));
+        return Ok(());
+    }
     events.retain(|e| judges_items_of(&clone, e));
     reap_items(&desk, &marker_root(&toplevel, &env.workdir), &events, say);
     Ok(())

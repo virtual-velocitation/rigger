@@ -49528,7 +49528,7 @@ fn a_failing_deferred_gate_is_surfaced_and_the_run_is_not_done() {
         "a failing deferred gate must leave the run reported not done"
     );
     assert!(
-        rs.deferred_gate_failed,
+        rs.deferred_gate_failed(),
         "the run state must record the deferred-gate failure"
     );
 }

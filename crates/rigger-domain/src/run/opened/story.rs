@@ -166,13 +166,22 @@ pub fn story_of(events: &[Event]) -> Story {
     story
 }
 
+/// The failure of `check` at the run's end.
+fn failed_at_end(check: String) -> Told {
+    Told::CheckFailed {
+        check,
+        piece: None,
+        at_end: true,
+    }
+}
+
 /// What telling a run's records in order keeps of those already told.
 struct Teller<'a> {
     events: &'a [Event],
     state: RunState,
     /// The pieces of the last plan told, `None` before the first.
     plan: Option<BTreeSet<String>>,
-    /// The checks told to have failed at the run's end.
+    /// The checks whose verdict told a failure at the run's end that no other record has told since.
     failed_at_end: BTreeSet<String>,
 }
 
@@ -205,8 +214,11 @@ impl Teller<'_> {
             }
             TYPE_MANUAL_REVIEW => Some(Told::AwaitsReview { piece }),
             TYPE_GATE_VERDICT => self.check_failed(e, Verdict::deserialize(&body)?),
-            // Its verdict is a record of its own, which told the failure where it is on record.
-            TYPE_DEFERRED_GATE_FAILED => self.failed_at_end(text("gate")),
+            // The verdict just before it told the failure, where it is on record.
+            TYPE_DEFERRED_GATE_FAILED => {
+                let check = text("gate");
+                (!self.failed_at_end.remove(&check)).then(|| failed_at_end(check))
+            }
             TYPE_SPAWN_RESULT => {
                 let result = SpawnResult::from_event(e)?;
                 rejected(&result).filter(|_| self.stood(&result.id, index))
@@ -273,21 +285,13 @@ impl Teller<'_> {
         }
         let key = e.meta.get(META_REPLAY_KEY).map_or("", String::as_str);
         if deferred_gate_of(key) == Some(&*verdict.gate) {
-            return self.failed_at_end(verdict.gate);
+            self.failed_at_end.insert(verdict.gate.clone());
+            return Some(failed_at_end(verdict.gate));
         }
         Some(Told::CheckFailed {
             check: verdict.gate,
             piece: scope_of_gate_record(key).map(str::to_string),
             at_end: false,
-        })
-    }
-
-    /// The failure of `check` at the run's end, told once.
-    fn failed_at_end(&mut self, check: String) -> Option<Told> {
-        (self.failed_at_end.insert(check.clone())).then_some(Told::CheckFailed {
-            check,
-            piece: None,
-            at_end: true,
         })
     }
 
