@@ -388,8 +388,8 @@ fn print_scaffold_pointer() {
 
 /// Print the end-of-setup orientation block: how to drive a run and follow it, so an operator
 /// who just provisioned the project discovers it without grepping the docs (spec 19a unit 2).
-/// Says first that in a git repository what setup wrote under `.rigger/` is committed and pushed
-/// to the base a start resolves, or that commit named with `--base`, since there a run reads its
+/// Says first that in a git repository what setup wrote is committed and pushed to the base a start
+/// resolves, or the branch holding it named with `--base`, since there a run reads its
 /// definition from its item's tree, which is cut from that base.
 /// Names `rigger run <spec> --base <ref>` (the one driver), `rigger status` / `rigger watch`
 /// (following it), and the read-only dashboard (`rigger dash`, on
@@ -400,12 +400,12 @@ fn print_scaffold_pointer() {
 fn print_orientation() {
     println!("to drive a run:");
     println!(
-        "  in a git repository, first commit what setup wrote under {RIGGER_DIR}/, then push it to \
-         the"
+        "  in a git repository, first commit what setup wrote: {RIGGER_DIR}/, .gitignore and \
+         .mcp.json"
     );
     println!(
-        "  base a start resolves ({DEFAULT_BASE_REF} by default) or start with --base naming that \
-         commit"
+        "  then push it to the base a start resolves ({DEFAULT_BASE_REF} by default), or start with \
+         --base <your branch>"
     );
     println!("  rigger run <spec> --base <ref>  launch it in the background; it spawns each agent");
     println!("  rigger status / rigger watch    follow it from any terminal");

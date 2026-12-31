@@ -551,6 +551,9 @@ rigger help [<command>]     print this text, or given a command, only its entry:
 one `rigger <command> --help` prints for each command\n                              \
 whose arguments are its own flags\n\n\
 run options:\n  \
+--base <ref>                     the branch or commit a new run starts from and hands its\n                                   \
+work back to (or set RIGGER_BASE). Default origin/main;\n                                   \
+where that does not exist, the current HEAD\n  \
 --eventstore <sqlite|kurrentdb>  sqlite (default): embedded file in .rigger/,\n                                   \
 or the one .rigger/store.conn names (`sqlite:<path>`);\n                                   \
 kurrentdb: shared server backend, always available\n  \

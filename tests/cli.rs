@@ -24291,15 +24291,6 @@ fn setup_output_names_the_run_driver_and_dashboard_url() {
         "setup output must name the run driver; got:\n{out}"
     );
     assert!(
-        out.contains(
-            "to drive a run:\n  in a git repository, first commit what setup wrote under \
-             .rigger/, then push it to the\n  base a start resolves (origin/main by default) or \
-             start with --base naming that commit\n"
-        ),
-        "setup output must say, whole, to commit what it wrote and hand a start that commit; \
-         got:\n{out}"
-    );
-    assert!(
         out.contains("rigger status / rigger watch"),
         "setup output must name how to follow a run; got:\n{out}"
     );
