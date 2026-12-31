@@ -18,7 +18,7 @@ use std::time::{Duration, Instant};
 // and every suite that spawns the product then dies with a bare NotFound.
 use crate::common;
 use common::git::run_git;
-use common::served::http_probe;
+use common::served::{http_probe, started_dash, EPHEMERAL_DASH};
 
 use common::cli::build_report_lines;
 use common::cli::edit_worker_prompt;
@@ -34656,7 +34656,8 @@ fn served_own_and_attached<const N: usize>(
 
 /// What `reads` makes of one `rigger dash` started in `own`, which serves for as long as it runs.
 /// `reads` is handed the read of a view: the JSON served of the dash's own project, then of the
-/// project at `attached` as an instance of the registry.
+/// project at `attached` as an instance of the registry. The dash binds a port of its own choosing and says
+/// which, so no other test's dash is ever read in its place.
 fn while_serving_own_and_attached<T>(
     own: &Path,
     attached: &Path,
@@ -34670,21 +34671,15 @@ fn while_serving_own_and_attached<T>(
         attached.to_str().unwrap(),
     );
     let (_, instance) = common::fixtures::registry_entries(state.path()).remove(0);
-    let port = free_loopback_port();
-    let _dash = rigger::dash::ReapedChild::new(
-        common::rigger_courier()
-            .args(["dash", "--port", &port.to_string()])
-            .current_dir(own)
-            .env("XDG_STATE_HOME", state.path())
-            .env_remove("RIGGER_NO_DASH")
-            .stdout(std::process::Stdio::null())
-            .stderr(std::process::Stdio::null())
-            .spawn()
-            .expect("failed to spawn `rigger dash`"),
-    );
+    let mut dash = common::rigger_courier();
+    dash.args(EPHEMERAL_DASH)
+        .current_dir(own)
+        .env("XDG_STATE_HOME", state.path())
+        .env_remove("RIGGER_NO_DASH");
+    let (_dash, served) = started_dash(dash);
     reads(&|view| {
         let attached = format!("{view}?instance={}", instance.id());
-        [view.to_string(), attached].map(|view| served_ok_json(&view, http_get_path(port, &view)))
+        [view.to_string(), attached].map(|view| served_ok_json(&view, http_probe(&served, &view)))
     })
 }
 
