@@ -768,8 +768,6 @@ pub struct Turn {
     pub seat: String,
     /// The hash of the text ([`critique_hash`]).
     pub hash: String,
-    /// The persona ids of the seats the meeting was held with when the turn was started.
-    pub seats: Vec<String>,
     /// The log position the turn was started at: what was recorded before it, its seat was handed.
     pub started: Position,
     /// The log position its words were recorded at.
@@ -785,13 +783,32 @@ impl Turn {
     }
 }
 
-/// Every turn of the meeting of the spec at `spec`, a path in the project at `root`, on whichever
-/// text, in the order their words were recorded. `critiques` is the critique's own stream, in log
-/// order. A turn is a result with words and no error of a spawn [`turn_spawn_id`] names, requested
-/// for that path. It starts where its id was first requested: two calls at once can request one id,
-/// and the words of either then count as said with no more than the first was handed. A record that
-/// cannot be read is no turn.
-pub fn turns(critiques: &[Event], spec: &str, root: &Path) -> Vec<Turn> {
+/// One request of a turn on the text of `hash`, whether its words came back, it failed or it is
+/// still under way: the persona ids of the `seats` the meeting was then held with, and its log
+/// position.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Start {
+    pub hash: String,
+    pub seats: Vec<String>,
+    pub at: Position,
+}
+
+/// The turns of a spec's meeting on every text of it, as [`turns`] reads them.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Turns {
+    /// Every turn its seat has had, in the order their words were recorded.
+    pub said: Vec<Turn>,
+    /// Every request of a turn, in log order.
+    pub started: Vec<Start>,
+}
+
+/// The turns of the meeting of the spec at `spec`, a path in the project at `root`, on whichever
+/// text. `critiques` is the critique's own stream, in log order. A seat has had a turn once a result
+/// with words and no error is recorded of a spawn [`turn_spawn_id`] names, requested for that path.
+/// The turn starts where its id was first requested: two calls at once can request one id, and the
+/// words of either then count as said with no more than the first was handed. A record that cannot
+/// be read is no turn.
+pub fn turns(critiques: &[Event], spec: &str, root: &Path) -> Turns {
     let spec = spec_name(root, spec);
     let started_by = |event: &Event| {
         let request = SpawnRequest::from_event(event).ok()?;
@@ -800,28 +817,35 @@ pub fn turns(critiques: &[Event], spec: &str, root: &Path) -> Vec<Turn> {
         let turn = Turn {
             seat: seat.to_string(),
             hash: hash.to_string(),
-            seats: request.reviews,
             started: event.position,
             recorded: event.position,
             words: String::new(),
         };
-        (spec_name(root, &request.title) == spec).then_some((request.id, turn))
+        (spec_name(root, &request.title) == spec).then_some((request.id, request.reviews, turn))
     };
-    let mut started: BTreeMap<String, Turn> = BTreeMap::new();
-    let mut turns = Vec::new();
+    let mut first: BTreeMap<String, Turn> = BTreeMap::new();
+    let mut turns = Turns {
+        said: Vec::new(),
+        started: Vec::new(),
+    };
     for event in critiques {
         if event.type_ == TYPE_SPAWN_REQUESTED {
-            if let Some((id, turn)) = started_by(event) {
-                started.entry(id).or_insert(turn);
+            if let Some((id, seats, turn)) = started_by(event) {
+                turns.started.push(Start {
+                    hash: turn.hash.clone(),
+                    seats,
+                    at: event.position,
+                });
+                first.entry(id).or_insert(turn);
             }
         } else if event.type_ == TYPE_SPAWN_RESULT {
             let said = SpawnResult::from_event(event).ok();
             let said = said.filter(|said| !said.is_error() && !said.output.trim().is_empty());
-            turns.extend(said.and_then(|said| {
+            turns.said.extend(said.and_then(|said| {
                 Some(Turn {
                     recorded: event.position,
                     words: said.output,
-                    ..started.get(&said.id)?.clone()
+                    ..first.get(&said.id)?.clone()
                 })
             }));
         }
@@ -841,7 +865,9 @@ pub enum Meeting {
     Owing {
         /// The seats that owe a turn on it, in seat order.
         seats: Vec<String>,
-        /// Whether every seat has had a turn on it, so that a close recorded now counts.
+        /// Whether every seat has had a turn on it, so that a close recorded now counts: a seat
+        /// removed before it had one is waited for until a turn is started without it, which the
+        /// next call does.
         all_spoke: bool,
         /// The seats that had had no turn on it when its last close was recorded, which is why that
         /// close does not count; empty where none was recorded.
@@ -852,12 +878,13 @@ pub enum Meeting {
 /// THE ONE READING of where the meeting of the spec at `spec`, a path in the project at `root`,
 /// stands on the text of `hash`, with `seats` the persona ids of the seats the workflow names now,
 /// in seat order: the critic first, so never none. `turns` are the meeting's ([`turns`]), `decisions`
-/// hold every decision of the project's record, and `asked` every question about the spec, as
-/// [`questions::asked`] folds them. A caller that reads the turns first misses no decision or
-/// question that a later turn it counts was started after.
+/// hold every decision of the project's record, and `asked` every question on it, as
+/// [`questions::asked`] folds them, since one now about another spec may have been about this one.
+/// A caller that reads the turns first misses no decision or question that a later turn it counts
+/// was started after.
 ///
 /// The record is read event by event, and the first moment that settles or closes the text decides:
-/// nothing recorded later undoes it.
+/// nothing recorded later undoes it, nor makes a close count that did not when it was recorded.
 ///
 /// - A SEAT OWES A TURN when it has none on the text, when its last, the one started later, is a
 ///   remark, or when, since that one was started, another seat's remark on the text was recorded, a
@@ -867,19 +894,22 @@ pub enum Meeting {
 ///   since it.
 /// - THE TEXT IS SETTLED once no seat owes a turn.
 /// - A CLOSE is such a decision that names the text's critique ([`critique_unit`]) in `resolves`. It
-///   counts when every seat had had a turn on the text by then: each named now, and each the meeting
-///   was held with when a turn on the text was last started, so that removing a seat that had not
-///   spoken makes no earlier close count. One that does not count is a decision like any other.
+///   counts when every seat had had a turn on the text by then: each named now, and each the last
+///   turn started on the text before it names ([`Start`]), so that removing a seat that had not
+///   spoken makes no earlier close count. A seat no turn started before the close names is on no
+///   record of it. One that does not count is a decision like any other.
 pub fn meeting(
     seats: &[String],
-    turns: &[Turn],
+    turns: &Turns,
     decisions: &[Event],
     asked: &[Asked],
     spec: &str,
     root: &Path,
     hash: &str,
 ) -> Meeting {
-    let on_text: Vec<&Turn> = turns.iter().filter(|turn| turn.hash == hash).collect();
+    let on_text: Vec<&Turn> = (turns.said.iter())
+        .filter(|turn| turn.hash == hash)
+        .collect();
     // Where each record that calls every seat back stands, and which of them close the text.
     let mut calls: Vec<Position> = Vec::new();
     let mut closes: Vec<Position> = Vec::new();
@@ -929,13 +959,11 @@ pub fn meeting(
         owing.cloned().collect()
     };
     let unspoken = |until: Position| -> Vec<String> {
-        let started = on_text.iter().filter(|turn| turn.started < until);
-        let held_with = started
-            .max_by_key(|turn| turn.started)
-            .map(|turn| &turn.seats);
+        let mut started = turns.started.iter();
+        let held_with = started.rfind(|start| start.hash == hash && start.at < until);
         let removed = held_with
             .into_iter()
-            .flatten()
+            .flat_map(|start| &start.seats)
             .filter(|seat| !seats.contains(seat));
         let seated = seats.iter().chain(removed);
         seated
