@@ -3361,6 +3361,644 @@ fn a_run_with_no_upheld_note_runs_its_checkin_stage_as_before() {
     assert_eq!(spawned, want, "no spawn beyond the run's own");
 }
 
+// --- THE CHECK-IN RUNS ITS GATES FIRST ---
+
+/// What the gate of an id finds on its run of a number, counted from 0, in the tree at a path: its
+/// evidence where it is red, `None` where it is green, or the fault that cuts the run off.
+type Finds<'a> = &'a (dyn Fn(&str, usize, &str) -> Result<Option<String>, gate::ProbeFault> + Sync);
+
+/// What started while a [`GatedCheckIn`] was driven: a gate by its id or an agent by its spawn id,
+/// and the tag `rigger status` gives the check-in then, "" where it says nothing of it.
+type Started = (String, &'static str);
+
+/// The agents and the gates of a run over `store`, which keep one list of what `started`, in order.
+/// Each agent's turn is recorded as a host records it, save the turn `never_asked` for, before which
+/// the driver stops.
+struct GatedCheckIn<'a> {
+    store: &'a dyn EventStore,
+    agents: RecordsTurns<'a>,
+    never_asked: &'a str,
+    finds: Finds<'a>,
+    started: Mutex<Vec<Started>>,
+    /// The tree each spawn of the check-in began in, by its id: what git says is uncommitted there,
+    /// and the `out-*.rs` files its tip holds.
+    trees: Mutex<BTreeMap<String, (String, String)>>,
+}
+
+impl GatedCheckIn<'_> {
+    /// Keep that `what` starts now, and return how often it had before.
+    fn starts(&self, what: &str) -> usize {
+        let events = run_log(self.store);
+        let run = ledger::project(&crate::run::current_run(&events)).unwrap();
+        let waiting = rigger_domain::questions::waiting(&events);
+        let blockers = crate::blocker::from_state(&run, 0, &waiting);
+        let of_the_checkin = blockers.iter().find(|b| b.subject() == "checkin");
+        let shown = of_the_checkin.map_or("", |b| b.kind_tag());
+        let mut started = self.started.lock().unwrap();
+        started.push((what.to_string(), shown));
+        started.iter().filter(|(other, _)| other == what).count() - 1
+    }
+
+    /// What started of the check-in, and what `rigger status` said of it then.
+    fn of_the_checkin(&self) -> Vec<Started> {
+        let mut started = self.started.lock().unwrap().clone();
+        started.retain(|(what, _)| {
+            ["sweep", "lint"].contains(&&**what) || spawn::unit_of(what) == Some("checkin")
+        });
+        started
+    }
+
+    /// What started of the check-in, in order.
+    fn order(&self) -> Vec<String> {
+        self.of_the_checkin()
+            .into_iter()
+            .map(|(it, _)| it)
+            .collect()
+    }
+}
+
+impl AgentDriver for GatedCheckIn<'_> {
+    fn spawn(
+        &self,
+        a: &AgentDef,
+        prompt: &str,
+        opts: &SpawnOpts,
+        emit: &dyn Fn(&str, Value) -> Result<(), Error>,
+    ) -> Result<AgentResult, Error> {
+        if opts.id == self.never_asked {
+            return Err(parked_spawn(&opts.id));
+        }
+        self.starts(&opts.id);
+        if opts.unit == "checkin" {
+            let uncommitted = git_out(&opts.dir, &["status", "--porcelain"]);
+            let held = git_out(&opts.dir, &["ls-tree", "--name-only", "HEAD", "out-0.rs"]);
+            let mut trees = self.trees.lock().unwrap();
+            trees.insert(opts.id.clone(), (uncommitted, held));
+        }
+        self.agents.spawn(a, prompt, opts, emit)
+    }
+}
+
+impl gate::Runner for GatedCheckIn<'_> {
+    fn run(
+        &self,
+        g: &Gate,
+        dir: &str,
+        _target: &str,
+        _gate_scratch: &str,
+        _build_cache_dir: &str,
+        _build_cache_guard: &str,
+        _store_fence: &str,
+        _build_env: &gate::BuildEnv,
+        _budget: &BuildBudget,
+    ) -> Result<gate::GateResult, gate::ProbeFault> {
+        let red = (self.finds)(&g.id, self.starts(&g.id), dir)?;
+        Ok(gate::GateResult {
+            pass: red.is_none(),
+            evidence: red.unwrap_or("PASS".into()),
+            ..Default::default()
+        })
+    }
+}
+
+/// [`reviewed_checkin_cfg`] with a test author, whose check-in alone names the gates `sweep` and
+/// `lint`, and under which a full disk is an outage.
+fn gated_checkin_cfg() -> Config {
+    let mut cfg = reviewed_checkin_cfg();
+    declare_test_author(&mut cfg, ROLE_SDET_AUTHOR);
+    // Each its own command, so no gate's green on a commit answers another's.
+    for id in ["sweep", "lint"] {
+        cfg.workflow.gates.insert(id.into(), gate_def(id));
+    }
+    cfg.workflow.stages.get_mut("checkin").unwrap().gates = vec!["sweep".into(), "lint".into()];
+    cfg.workflow.defaults.failure_rules = no_space_is_infra();
+    cfg
+}
+
+/// The agents of a [`gated_checkin_cfg`] run over one criterion: the piece's review upholds the note
+/// `n-one`, and the check-in's writer changes a file of its own at each attempt.
+fn gated_checkin_stub() -> Stub {
+    let unit = sweep_unit(1);
+    let mut stub = approving_panel_stub(&["lens"]);
+    stub.output_by_spawn_id.insert(
+        spawn_id(&unit, ROLE_ADJUDICATOR, 0),
+        r#"{"verdict":"approve","upheld":["n-one"]}"#.into(),
+    );
+    stub.emits_by_spawn_id.insert(
+        spawn_id(&unit, &lens_role("lens"), 0),
+        vec![lens_finding("n-one", &["src/a.rs:3"], "name the bound")],
+    );
+    let writes = [(&*unit, 0), ("checkin", 0), ("checkin", 1)];
+    stub.write_files_by_spawn_id = writes
+        .map(|(unit, n)| {
+            let writer = spawn_id(unit, ROLE_IMPLEMENTER, n);
+            (writer, vec![format!("{unit}-{n}.rs")])
+        })
+        .into();
+    stub
+}
+
+/// Drive the run `store` records over the checkout `repo` once, in a driver of its own, and hand
+/// `read` how it ended and what it started. `never_asked` is as [`GatedCheckIn`] says.
+fn drive_gated_checkin<T>(
+    (repo, store): (&str, &dyn EventStore),
+    cfg: &Config,
+    stub: &Stub,
+    never_asked: &str,
+    finds: Finds,
+    read: impl FnOnce(Result<RunState, Error>, &GatedCheckIn) -> T,
+) -> T {
+    let began = Turns::default();
+    let run = GatedCheckIn {
+        store,
+        agents: RecordsTurns {
+            inner: stub,
+            store,
+            began: &began,
+        },
+        never_asked,
+        finds,
+        started: Mutex::default(),
+        trees: Mutex::default(),
+    };
+    let deps = Deps {
+        gates: &run,
+        run_branch: branch_of(repo),
+        repo: repo.into(),
+        ..stub_deps(store, &run, vec![SWEEP_CRITERIA[0].into()])
+    };
+    let ended = run_isolated(cfg, &deps);
+    release_the_hold(&deps);
+    read(ended, &run)
+}
+
+/// The spawn id of the check-in's `role` at `attempt`.
+fn at_the_checkin(role: &str, attempt: u32) -> String {
+    spawn_id("checkin", role, attempt)
+}
+
+/// What follows the turn of the check-in's writer at `attempt`, whose work its checks pass: its test
+/// author, both gates and its review.
+fn after_the_writer(attempt: u32) -> Vec<String> {
+    vec![
+        at_the_checkin(ROLE_SDET_AUTHOR, attempt),
+        "sweep".into(),
+        "lint".into(),
+        at_the_checkin(&lens_role("lens"), attempt),
+        at_the_checkin(ROLE_ADJUDICATOR, attempt),
+    ]
+}
+
+/// `gates`, by id, then the check-in's writer at its first attempt.
+fn then_the_writer(gates: &[&str]) -> Vec<String> {
+    let mut order: Vec<String> = gates.iter().map(|gate| gate.to_string()).collect();
+    order.push(at_the_checkin(ROLE_IMPLEMENTER, 0));
+    order
+}
+
+/// The red gates `prompt` tells of, each its name and what it found.
+fn red_gates_told(prompt: &str) -> Vec<&str> {
+    let of_a_gate = |line: &&str| line.starts_with("- sweep: ") || line.starts_with("- lint: ");
+    prompt.lines().filter(of_a_gate).collect()
+}
+
+/// THE CHECK-IN PROVES THE MERGED TREE FIRST (spec 310): once the last piece is in, every gate of the
+/// check-in runs before any of its agents, and its writer is told each that was red, by name, with
+/// what it found, beside the run's notes and the ask for the closing account. What a gate left
+/// uncommitted is gone by then and what one committed is there. An outage is no finding: the gates
+/// run again, a red beside it or not, and past its limit no writer starts. Whatever racing width the
+/// workflow sets, one writer builds the check-in. A later attempt starts with its writer, told what
+/// failed the one before.
+#[test]
+fn the_checkin_runs_its_gates_before_its_writer_who_is_told_each_that_was_red() {
+    fn red(gate: &str) -> Result<Option<String>, gate::ProbeFault> {
+        Ok(Some(format!("FAIL {gate}")))
+    }
+    let (sweep_told, lint_told) = ("- sweep: FAIL sweep", "- lint: FAIL lint");
+    let both = ["sweep", "lint"];
+    let again = [
+        then_the_writer(&both),
+        vec![
+            at_the_checkin(ROLE_SDET_AUTHOR, 0),
+            "sweep".into(),
+            "lint".into(),
+        ],
+        vec![at_the_checkin(ROLE_IMPLEMENTER, 1)],
+        after_the_writer(1),
+    ]
+    .concat();
+    let lands = |gates: &[&str]| [then_the_writer(gates), after_the_writer(0)].concat();
+    // Each outage is run twice more in place before the gates run again.
+    let out = ["sweep"; 3];
+    struct Row<'a> {
+        name: &'a str,
+        width: u32,
+        finds: Finds<'a>,
+        order: Vec<String>,
+        /// The red gates each writer is told, in order.
+        told: Vec<Vec<&'a str>>,
+        /// What the tree the writer began in held of the gates' own files.
+        held: &'a str,
+    }
+    let row = |name, finds, order, told| Row {
+        name,
+        width: 0,
+        finds,
+        order,
+        told,
+        held: "",
+    };
+    let rows = [
+        row(
+            "both green",
+            &|_, _, _| Ok(None),
+            lands(&both),
+            vec![vec![]],
+        ),
+        row(
+            "one red",
+            &|gate, n, _| {
+                if (gate, n) == ("lint", 0) {
+                    red(gate)
+                } else {
+                    Ok(None)
+                }
+            },
+            lands(&both),
+            vec![vec![lint_told]],
+        ),
+        row(
+            "both red",
+            &|gate, n, _| {
+                if gate != "ok" && n == 0 {
+                    red(gate)
+                } else {
+                    Ok(None)
+                }
+            },
+            lands(&both),
+            vec![vec![sweep_told, lint_told]],
+        ),
+        row(
+            "an outage that ends",
+            &|gate, n, _| Ok((gate == "sweep" && n < 3).then(|| NO_SPACE.into())),
+            [
+                out.map(String::from).to_vec(),
+                // The green beside the outage is answered from its record.
+                vec!["lint".into(), "sweep".into()],
+                vec![rerun_of_the_writer(1)],
+                after_the_writer(0),
+            ]
+            .concat(),
+            vec![vec![]],
+        ),
+        row(
+            "an outage beside a red",
+            &|gate, n, _| match (gate, n) {
+                ("sweep", 0..3) => Ok(Some(NO_SPACE.into())),
+                ("lint", 0..2) => red(gate),
+                _ => Ok(None),
+            },
+            [
+                out.map(String::from).to_vec(),
+                ["lint", "sweep", "lint"].map(String::from).to_vec(),
+                vec![rerun_of_the_writer(1)],
+                after_the_writer(0),
+            ]
+            .concat(),
+            vec![vec![lint_told]],
+        ),
+        row(
+            "red once the writer handed back",
+            &|gate, n, _| {
+                if (gate, n) == ("sweep", 1) {
+                    red(gate)
+                } else {
+                    Ok(None)
+                }
+            },
+            again.clone(),
+            vec![vec![], vec![]],
+        ),
+        Row {
+            width: 2,
+            ..row("raced", &|_, _, _| Ok(None), lands(&both), vec![vec![]])
+        },
+        row(
+            "a gate that leaves a file",
+            &|gate, n, dir| {
+                if (gate, n) == ("lint", 0) {
+                    TreeChange::Writes(1).apply(dir);
+                }
+                Ok(None)
+            },
+            lands(&both),
+            vec![vec![]],
+        ),
+        Row {
+            held: "out-0.rs",
+            ..row(
+                "a gate that commits a file, the next leaving one",
+                &|gate, n, dir| {
+                    match (gate, n) {
+                        ("sweep", 0) => TreeChange::Commits.apply(dir),
+                        ("lint", 0) => TreeChange::Writes(2).apply(dir),
+                        _ => {}
+                    }
+                    Ok(None)
+                },
+                lands(&both),
+                vec![vec![]],
+            )
+        },
+    ];
+    for row in rows {
+        let name = row.name;
+        let repo = temp_git_project_with_commit();
+        let repo_path = repo.path().to_str().unwrap().to_string();
+        let store = Store::open(":memory:").unwrap();
+        let mut cfg = gated_checkin_cfg();
+        cfg.workflow.defaults.speculation_width = row.width;
+        cfg.workflow
+            .stages
+            .get_mut("checkin")
+            .unwrap()
+            .speculation_width = row.width;
+        let stub = gated_checkin_stub();
+        let of_the_run = (&*repo_path, &store as &dyn EventStore);
+        drive_gated_checkin(of_the_run, &cfg, &stub, "", row.finds, |ended, run| {
+            assert_eq!(run.order(), row.order, "{name}");
+            let state = ended.unwrap();
+            assert_eq!(
+                state.units["checkin"].status,
+                ledger::Status::Integrated,
+                "{name}"
+            );
+            let began = run.agents.began.lock().unwrap();
+            let writers: Vec<&String> = (row.order.iter())
+                .filter(|id| spawn::unit_role_of(id) == "checkin/implementer")
+                .collect();
+            let prompts: Vec<&str> = writers.iter().map(|id| &*began[*id].1).collect();
+            let told: Vec<_> = prompts
+                .iter()
+                .map(|prompt| red_gates_told(prompt))
+                .collect();
+            assert_eq!(told, row.told, "{name}");
+            let note = RunNote {
+                id: "n-one".into(),
+                about: vec!["src/a.rs:3".into()],
+                summary: "name the bound".into(),
+            };
+            let asks = closers_contract(&state.run_id);
+            assert!(
+                prompts[0].contains(&notes_block(&[note])) && prompts[0].ends_with(&asks),
+                "{name}: beside the notes and the ask for the account:\n{}",
+                prompts[0]
+            );
+            assert_eq!(
+                run.trees.lock().unwrap()[writers[0]],
+                (String::new(), row.held.to_string()),
+                "{name}: the tree the writer began in"
+            );
+        });
+    }
+}
+
+/// The spawn id of the check-in's first writer once the gates before it met `outages`.
+fn rerun_of_the_writer(outages: u32) -> String {
+    spawn_retry_id(
+        "checkin",
+        ROLE_IMPLEMENTER,
+        0,
+        spawn::implementer_retry(outages),
+    )
+}
+
+/// AN OUTAGE THAT DOES NOT END STOPS THE RUN BEFORE THE CHECK-IN'S WRITER (spec 310): its gates run
+/// again up to the limit an outage has anywhere, charged to no attempt, then the run stops. Started
+/// again once it is over, the run goes on with the gates.
+#[test]
+fn an_outage_past_its_limit_stops_the_run_before_the_checkins_writer() {
+    let repo = temp_git_project_with_commit();
+    let repo_path = repo.path().to_str().unwrap().to_string();
+    let store = Store::open(":memory:").unwrap();
+    let (cfg, stub) = (gated_checkin_cfg(), gated_checkin_stub());
+    let of_the_run = (&*repo_path, &store as &dyn EventStore);
+    let out = |gate: &str, _: usize, _: &str| Ok((gate == "sweep").then(|| NO_SPACE.into()));
+    drive_gated_checkin(of_the_run, &cfg, &stub, "", &out, |ended, run| {
+        let why = ended.err().unwrap().0;
+        assert!(why.contains(CAUSE_INFRA_GATE), "{why}");
+        let mut order = vec!["sweep"; 3];
+        order.push("lint");
+        order.extend(["sweep"; 6]);
+        assert_eq!(
+            run.order(),
+            order,
+            "three passes, the green one's lint once"
+        );
+    });
+    drive_gated_checkin(
+        of_the_run,
+        &cfg,
+        &stub,
+        "",
+        &|_, _, _| Ok(None),
+        |ended, run| {
+            let checkin = &ended.unwrap().units["checkin"];
+            assert_eq!(
+                (checkin.status, checkin.attempts),
+                (ledger::Status::Integrated, 0)
+            );
+            let order = [
+                vec!["sweep".into(), "lint".into(), rerun_of_the_writer(2)],
+                after_the_writer(0),
+            ];
+            assert_eq!(run.order(), order.concat());
+        },
+    );
+}
+
+/// ONLY THE CHECK-IN WORKS IN THIS ORDER, AND STATUS SAYS SO (spec 310): the piece before it starts
+/// with its writer, its one gate following its test author. `rigger status` shows the check-in in its
+/// checks while its gates run before its writer and at no other time.
+#[test]
+fn only_a_checkin_starts_with_its_gates_and_status_shows_it_in_its_checks_only_then() {
+    let repo = temp_git_project_with_commit();
+    let repo_path = repo.path().to_str().unwrap().to_string();
+    let store = Store::open(":memory:").unwrap();
+    let of_the_run = (&*repo_path, &store as &dyn EventStore);
+    let (cfg, stub) = (gated_checkin_cfg(), gated_checkin_stub());
+    let started = drive_gated_checkin(
+        of_the_run,
+        &cfg,
+        &stub,
+        "",
+        &|_, _, _| Ok(None),
+        |_, run| run.started.lock().unwrap().clone(),
+    );
+    let unit = sweep_unit(1);
+    let of_the_piece = |role: &str| spawn_id(&unit, role, 0);
+    let want = [
+        (of_the_piece(ROLE_IMPLEMENTER), ""),
+        (of_the_piece(ROLE_SDET_AUTHOR), ""),
+        ("ok".into(), ""),
+        (of_the_piece(&lens_role("lens")), ""),
+        (of_the_piece(ROLE_ADJUDICATOR), ""),
+        ("sweep".into(), "checking"),
+        ("lint".into(), "checking"),
+        (at_the_checkin(ROLE_IMPLEMENTER, 0), "building"),
+        (at_the_checkin(ROLE_SDET_AUTHOR, 0), "building"),
+        ("sweep".into(), "building"),
+        ("lint".into(), "building"),
+        (at_the_checkin(&lens_role("lens"), 0), "reviewing"),
+        (at_the_checkin(ROLE_ADJUDICATOR, 0), "reviewing"),
+    ];
+    assert_eq!(started, want);
+}
+
+/// A DRIVER STARTED AGAIN RUNS THE GATES AGAIN ONLY WHERE NO WRITER WAS ASKED FOR (spec 310): one
+/// that stopped among them, or once they were over, leaves no verdict the next acts on, a red or a
+/// green. One that stopped with the writer at work goes on with that writer, told the red gates the
+/// first was, and the gates follow its work.
+#[test]
+fn a_driver_started_again_runs_the_first_gates_again_until_the_writer_is_asked_for() {
+    let writer = at_the_checkin(ROLE_IMPLEMENTER, 0);
+    let both = ["sweep", "lint"].map(String::from).to_vec();
+    let landed = || [then_the_writer(&["sweep", "lint"]), after_the_writer(0)].concat();
+    // (the case, the run of `lint` that is cut off, whether the writer is asked for before the
+    // driver stops, what started then, what starts next, the red gates its writer is told)
+    let rows = [
+        (
+            "among the gates",
+            Some(0),
+            false,
+            both.clone(),
+            landed(),
+            vec!["- lint: FAIL lint again"],
+        ),
+        (
+            "once the gates were over",
+            None,
+            false,
+            both.clone(),
+            landed(),
+            vec!["- lint: FAIL lint again"],
+        ),
+        (
+            "with the writer at work",
+            None,
+            true,
+            then_the_writer(&["sweep", "lint"]),
+            [vec![writer.clone()], after_the_writer(0)].concat(),
+            vec!["- sweep: FAIL sweep"],
+        ),
+    ];
+    for (name, cut_off, asked, first, next, told) in rows {
+        let repo = temp_git_project_with_commit();
+        let repo_path = repo.path().to_str().unwrap().to_string();
+        let store = Store::open(":memory:").unwrap();
+        let cfg = gated_checkin_cfg();
+        let of_the_run = (&*repo_path, &store as &dyn EventStore);
+        let mut stops = gated_checkin_stub();
+        stops.park_spawn_ids.insert(writer.clone());
+        let never_asked = if asked { "" } else { &*writer };
+        let finds = |gate: &str, n: usize, _: &str| match gate {
+            "lint" if cut_off == Some(n) => Err(probe_fault()),
+            "sweep" => Ok(Some("FAIL sweep".into())),
+            _ => Ok(None),
+        };
+        drive_gated_checkin(of_the_run, &cfg, &stops, never_asked, &finds, |_, run| {
+            assert_eq!(run.order(), first, "{name}: the driver that stopped");
+        });
+        let finds = |gate: &str, n: usize, _: &str| {
+            Ok((!asked && (gate, n) == ("lint", 0)).then(|| "FAIL lint again".into()))
+        };
+        let stub = gated_checkin_stub();
+        drive_gated_checkin(of_the_run, &cfg, &stub, "", &finds, |ended, run| {
+            assert_eq!(run.order(), next, "{name}: the one started again");
+            let status = ended.unwrap().units["checkin"].status;
+            assert_eq!(status, ledger::Status::Integrated, "{name}");
+            let began = run.agents.began.lock().unwrap();
+            assert_eq!(red_gates_told(&began[&writer].1), told, "{name}");
+        });
+    }
+}
+
+/// A CHECK-IN A QUESTION HOLDS STARTS NOTHING MORE (specs 202, 310): held before its gates, none
+/// runs; held while they run, they finish and no writer starts. Its writer handed back for a question
+/// goes on with the answer, the gates not run again before it, told the red gates the first was, once.
+#[test]
+fn a_checkin_a_question_holds_starts_neither_its_gates_nor_its_writer() {
+    use crate::test_support::{answering, QUESTION_ID};
+    // (the case, the gate that runs as the claim is made, what starts of the check-in)
+    let rows = [
+        ("before its gates", "ok", vec![]),
+        ("while they run", "sweep", vec!["sweep", "lint"]),
+    ];
+    for (name, at, order) in rows {
+        let repo = temp_git_project_with_commit();
+        let repo_path = repo.path().to_str().unwrap().to_string();
+        let store = Store::open(":memory:").unwrap();
+        let of_the_run = (&*repo_path, &store as &dyn EventStore);
+        let finds = |gate: &str, _: usize, _: &str| {
+            if gate == at {
+                let claim = orchestrators_claim_on("checkin");
+                store.append(STREAM, ExpectedRevision::Any, &claim).unwrap();
+            }
+            Ok(None)
+        };
+        let (cfg, stub) = (gated_checkin_cfg(), gated_checkin_stub());
+        drive_gated_checkin(of_the_run, &cfg, &stub, "", &finds, |ended, run| {
+            assert_eq!(run.order(), order, "{name}");
+            let checkin = &ended.unwrap().units["checkin"];
+            assert_eq!(
+                (checkin.status, checkin.attempts),
+                (ledger::Status::Escalated, 0),
+                "{name}"
+            );
+        });
+        assert_eq!(
+            rigger_domain::questions::waiting(&run_log(&store)),
+            waiting_on_the_question("checkin", true),
+            "{name}"
+        );
+    }
+
+    let repo = temp_git_project_with_commit();
+    let repo_path = repo.path().to_str().unwrap().to_string();
+    let store = Store::open(":memory:").unwrap();
+    let mut stub = gated_checkin_stub();
+    let (first, second) = (
+        at_the_checkin(ROLE_IMPLEMENTER, 0),
+        at_the_checkin(ROLE_IMPLEMENTER, 1),
+    );
+    (stub.emits_by_spawn_id).extend([claims_its_piece(&first, false)]);
+    let answer = vec![answering("a-1", QUESTION_ID, "wait")];
+    let answered = [(Behind::HandedBack("checkin"), answer)];
+    let finds =
+        |gate: &str, n: usize, _: &str| Ok(((gate, n) == ("lint", 0)).then(|| "FAIL lint".into()));
+    acting(&store, &answered, &mut |store| {
+        let of_the_run = (&*repo_path, store);
+        let cfg = gated_checkin_cfg();
+        drive_gated_checkin(of_the_run, &cfg, &stub, "", &finds, |ended, run| {
+            let order = [
+                then_the_writer(&["sweep", "lint"]),
+                vec![second.clone()],
+                after_the_writer(1),
+            ];
+            assert_eq!(run.order(), order.concat(), "answered");
+            let status = ended.unwrap().units["checkin"].status;
+            assert_eq!(status, ledger::Status::Integrated, "answered");
+            let began = run.agents.began.lock().unwrap();
+            for writer in [&first, &second] {
+                let prompt = &began[writer].1;
+                assert_eq!(red_gates_told(prompt), ["- lint: FAIL lint"], "{writer}");
+                assert_eq!(prompt.matches("FAIL lint").count(), 1, "{writer}: once");
+            }
+        });
+    });
+}
+
 #[test]
 fn producer_prompt_carries_the_criteria_and_plan_protocol_grounded_on_the_spec() {
     // A `produces: dag` planner stage must be wired: its prompt carries the spec's

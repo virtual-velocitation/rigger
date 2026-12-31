@@ -2144,6 +2144,34 @@ mod tests {
         }
     }
 
+    /// A stage is raced at its own width, else the defaults', else one, and a check-in by one writer
+    /// whatever either sets (spec 310).
+    #[test]
+    fn a_checkin_is_built_by_one_writer_whatever_width_the_workflow_sets() {
+        let implement = "implement: {agent: worker, strategy: fan-out}";
+        // (the defaults' width, the stage, the width it is raced at)
+        let rows = [
+            (0, "{agent: worker}", 1),
+            (2, "{agent: worker}", 2),
+            (2, "{agent: worker, speculation_width: 3}", 3),
+            (0, "{agent: worker, needs: [implement]}", 1),
+            (2, "{agent: worker, needs: [implement]}", 1),
+            (
+                2,
+                "{agent: worker, needs: [implement], speculation_width: 3}",
+                1,
+            ),
+        ];
+        for (width, stage, want) in rows {
+            let text = format!(
+                "defaults: {{speculation_width: {width}}}\nstages:\n  {implement}\n  s: {stage}\n"
+            );
+            let workflow: Workflow = serde_yaml::from_str(&text).unwrap();
+            let raced = workflow.effective_speculation_width(&workflow.stages["s"]);
+            assert_eq!(raced, want, "{text}");
+        }
+    }
+
     /// A unit routed to the light tier runs the depth policy's light panel; any other tier, and any at
     /// all where there is no policy, runs the whole one.
     #[test]
