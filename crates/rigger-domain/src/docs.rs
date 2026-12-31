@@ -596,12 +596,13 @@ easy-but-wrong implementation is rejected by the text, not by attempt 4's advers
   one's");
 - the code it touches named in backticks (`run_wave`, `src/ingest`). The unit's
   blast radius grounds only on those spans and identifier-shaped words, never on prose, so
-  under `partition: by-blast-radius` a criterion naming no code runs alone, graph or no graph.
+  under `partition: by-blast-radius` a unit that names no code runs alone, graph or no graph.
   A span naming a defined symbol grounds on its definition and references, an undefined name
   on the files holding it as a whole word, and a file path on that file; a multi-word span
   (`rigger validate`) grounds nothing, so name the symbol a command runs through rather than
   the command line. A name ending in `_` (`TYPE_`) matches its whole family; when that family
-  is wide, name the constants the unit touches instead.
+  is wide, name the constants the unit touches instead. A file the planner names in backticks
+  after the criterion's words joins the unit's radius, whether or not the tree holds it yet.
 Type shapes, tables, long detail: a non-criteria Notes section. Two behaviors joined by "and"
 that can each be built and observed alone: two checkboxes. When the second cannot be built or
 proven alone (its code has its only caller in the first's, or neither can be observed without the
