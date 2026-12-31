@@ -12,6 +12,9 @@
 //! (spec 105 LIVENESS), and a session ending API-side closes `fault` whatever its class, since it
 //! is the one wired with no hold sink (spec 105 HELD).
 //!
+//! Spec 229 adds the seats of a spec's meeting, read off a workflow file through the production
+//! reader.
+//!
 //! NOT OWNED HERE: the refusal a new run meets without a clean critique (criterion 2), and the
 //! plan-critique stop on a spec defect (criterion 5).
 
@@ -41,6 +44,7 @@ use common::repo::{
     write_critique_stub_reporting, write_critique_stub_then, BOUND_TOOLS, CRITIQUE_CONN,
     CRITIQUE_SYSTEM_PROMPT, SILENT_PAST_THE_POLL,
 };
+use common::workflow_probe::{rigger_dir, write_workflow};
 use rigger::driver::claude_code::{framed, AGENT_STREAM_SUBDIR};
 use rigger::driver::replay::spawn_scratch_path;
 use rigger::eventstore::namespace::Namespaced;
@@ -3386,4 +3390,28 @@ fn a_critique_under_a_scratch_root_another_clone_works_under_is_refused_naming_b
 
     let (out, err, ok) = critique(first.path(), SPEC_REL, &path, scratch.path());
     assert_eq!((out, ok), (approved, true), "{err}");
+}
+
+/// Given a project's `.rigger/workflow.yml` naming a critic, an implementer, a test author and two
+/// lenses, when it is read by the reader the product uses, then the meeting seats those personas
+/// in that order, whatever order the file spells its stages and panel keys in.
+#[test]
+fn the_seats_are_read_from_the_projects_workflow_file() {
+    let (project, dir) = rigger_dir();
+    write_workflow(
+        &dir,
+        "stages:\n  plan-critique:\n    adjudicator: judge\n    adversary: critic\n    \
+         needs: [plan]\n  plan:\n    agent: planner\n    produces: dag\n  implement:\n    \
+         agent: worker\n    strategy: fan-out\n    needs: [plan]\ndefaults:\n  review:\n    \
+         adjudicator: chair\n    adversary: other\n    lenses: [b, a, worker]\n  \
+         test_author: author\n",
+    );
+    let workflow = rigger::config_store::load_project_workflow(project.path())
+        .expect("the workflow file parses")
+        .expect("the project has a workflow file");
+
+    assert_eq!(
+        rigger::wave::meeting_seats(&workflow),
+        ["critic", "worker", "author", "b", "a"]
+    );
 }
