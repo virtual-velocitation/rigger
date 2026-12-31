@@ -178,7 +178,7 @@ impl RunCtx<'_> {
     /// that records its spawns leaves, unless a session of the re-plan at `s` ended
     /// ([`spawn::ended_by`]: an error ends it, a liveness fault alone does not), a reviewer of
     /// round `s` was requested, so what it says is said of the plan the round began with, or the
-    /// reject stopped the gate on a defect of the spec ([`spec_defect_escalated_key`]).
+    /// reject stopped the gate on a defect of the spec ([`spec_defect_stop_completed`]).
     pub(super) fn logged_reject_decision(
         &self,
         gate_st: &Stage,
@@ -190,10 +190,7 @@ impl RunCtx<'_> {
         };
         let gate = &gate_st.name;
         let run = self.read_current_run()?;
-        let requested = |role: &str, attempt: u32| {
-            review_retry_window(0)
-                .any(|retry| spawn::is_recorded(&run, &spawn_retry_id(gate, role, attempt, retry)))
-        };
+        let requested = |role: &str, attempt: u32| seat_requested(&run, gate, role, attempt);
         let mut re_plan_ended = false;
         for retry in review_retry_window(0) {
             let id = spawn_retry_id(plan, ROLE_REPLAN, s, retry);
@@ -203,7 +200,7 @@ impl RunCtx<'_> {
             && !re_plan_ended
             && !requested(ROLE_ADVERSARY, s)
             && !requested(ROLE_ADJUDICATOR, s)
-            && logged_under(&run, &spec_defect_escalated_key(gate, rejected)).is_none();
+            && !spec_defect_stop_completed(&run, gate, rejected);
         Ok(owed.then(|| self.remediation(gate_st, rejected).decision))
     }
 

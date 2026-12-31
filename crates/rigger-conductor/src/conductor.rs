@@ -414,10 +414,23 @@ fn verified_key(unit: &str, attempt: u32) -> String {
 
 /// The replay key of the gate's `UnitEscalated` a plan-critique `gate`'s spec-defect stop records
 /// for its reject at `attempt` (spec 112, criterion 5): the last of the stop's three records and
-/// its completion key, which [`spec_defect_stop`] reads to tell a completed stop from one a
-/// crash interrupted.
+/// its completion key, which [`spec_defect_stop_completed`] reads to tell a completed stop from one
+/// a crash interrupted.
 fn spec_defect_escalated_key(gate: &str, attempt: u32) -> String {
     format!("{gate}/spec-defect-escalated#{attempt}")
+}
+
+/// Whether the plan-critique `gate`'s spec-defect stop completed for its reject at `attempt`: the
+/// stop's completion key ([`spec_defect_escalated_key`]) is logged in `run`.
+fn spec_defect_stop_completed(run: &[Event], gate: &str, attempt: u32) -> bool {
+    logged_under(run, &spec_defect_escalated_key(gate, attempt)).is_some()
+}
+
+/// Whether `run` holds the request of `unit`'s `role` at `attempt`, under any id of its first
+/// round's [`review_retry_window`].
+fn seat_requested(run: &[Event], unit: &str, role: &str, attempt: u32) -> bool {
+    review_retry_window(0)
+        .any(|retry| spawn::is_recorded(run, &spawn_retry_id(unit, role, attempt, retry)))
 }
 
 /// Which gate-keyed record a [`gate_key`] names - each kind keys apart from the others at the
@@ -3729,16 +3742,16 @@ fn spec_defect_stop(run: &[Event], gate: &str, plan: &str, s: u32) -> Option<spa
             .filter(spawn::Adjudication::is_spec_ambiguity)
     };
     let re_planned = |attempt: u32| {
-        review_retry_window(0).any(|retry| {
-            let id = spawn_retry_id(plan, ROLE_REPLAN, attempt, retry);
-            spawn::is_recorded(run, &id)
-                || matches!(spawn::result_of(run, &id), Ok(Some(_)))
-                || run.iter().any(|e| e.meta.get(META_SPAWN) == Some(&id))
-        })
+        seat_requested(run, plan, ROLE_REPLAN, attempt)
+            || review_retry_window(0).any(|retry| {
+                let id = spawn_retry_id(plan, ROLE_REPLAN, attempt, retry);
+                matches!(spawn::result_of(run, &id), Ok(Some(_)))
+                    || run.iter().any(|e| e.meta.get(META_SPAWN) == Some(&id))
+            })
     };
     spec_ambiguity(earlier)?;
     let adjudication = spec_ambiguity(stopping)?;
-    let completed = logged_under(run, &spec_defect_escalated_key(gate, stopping)).is_some();
+    let completed = spec_defect_stop_completed(run, gate, stopping);
     (re_planned(stopping) && !re_planned(s) && !completed).then_some(adjudication)
 }
 
