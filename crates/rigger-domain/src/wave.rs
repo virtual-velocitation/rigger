@@ -4,10 +4,10 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 use crate::blocker::{stage_max_retries, RetriesSource};
+use crate::config::{first_seen, ReviewStep, Stage, Workflow};
 pub use crate::config::{
     first_stage_named, is_built, is_check_in, is_fan_out, is_fan_out_template, is_producer,
 };
-use crate::config::{first_seen, ReviewStep, Stage, Workflow};
 use crate::cycle::in_order_of_needs;
 use crate::playbooks::fnv1a_64;
 pub use crate::reply::normalize_ws;
