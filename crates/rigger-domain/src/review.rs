@@ -1733,6 +1733,13 @@ mod tests {
         let builder = |words| turn(("builder", 0), words);
         let start = |seat, n| vec![starting(&turn_spawn_id(HASH, seat, n), SPEC, TWO)];
         let said = |seat, n, words| vec![saying(&turn_spawn_id(HASH, seat, n), words)];
+        // The third seat's first turn: started, and ended with an error.
+        let tester = turn_spawn_id(HASH, "tester", 0);
+        let tester_starts = || vec![starting(&tester, SPEC, THREE)];
+        let tester_fails = || {
+            let failed = SpawnResult::failed(tester.as_str(), "the session ended");
+            vec![failed.to_event().unwrap()]
+        };
         let decided = || vec![ruling("d-1", SPEC, &[])];
         let this_text = critique_unit(HASH);
         let close = || vec![ruling("close", SPEC, &[&this_text])];
@@ -1784,6 +1791,17 @@ mod tests {
                 "a question's words stated again since",
                 TWO,
                 vec![asks(SPEC), critic(NOTHING), asks(SPEC), builder(NOTHING)],
+                owing(ONE, true, &[]),
+            ),
+            (
+                "a question about the spec since, its words then stated about another",
+                TWO,
+                vec![
+                    critic(NOTHING),
+                    asks(SPEC),
+                    builder(NOTHING),
+                    asks("specs/y.md"),
+                ],
                 owing(ONE, true, &[]),
             ),
             (
@@ -2133,16 +2151,66 @@ mod tests {
                 closed(ONE),
             ),
             (
+                "closed once an added seat's first turn had failed, which is then removed",
+                TWO,
+                vec![
+                    critic(REMARK),
+                    builder(NOTHING),
+                    tester_starts(),
+                    tester_fails(),
+                    close(),
+                ],
+                owing(TWO, false, &["tester"]),
+            ),
+            (
+                "closed while an added seat's first turn is under way, which is then removed",
+                TWO,
+                vec![
+                    critic(REMARK),
+                    builder(NOTHING),
+                    tester_starts(),
+                    close(),
+                ],
+                owing(TWO, false, &["tester"]),
+            ),
+            (
                 "closed while an added seat's first turn was under way, which is then removed",
                 TWO,
                 vec![
                     critic(REMARK),
                     builder(NOTHING),
-                    vec![starting(&turn_spawn_id(HASH, "tester", 0), SPEC, THREE)],
+                    tester_starts(),
                     close(),
                     said("tester", 0, NOTHING),
                 ],
                 owing(TWO, true, &["tester"]),
+            ),
+            (
+                "closed while a turn is under way in the round after a seat failed and was removed",
+                TWO,
+                vec![
+                    among_three(("critic", 0), REMARK),
+                    among_three(("builder", 0), NOTHING),
+                    tester_starts(),
+                    tester_fails(),
+                    start("critic", 1),
+                    close(),
+                ],
+                closed(ONE),
+            ),
+            (
+                "closed while a turn was under way in the round after a seat failed and was removed",
+                TWO,
+                vec![
+                    among_three(("critic", 0), REMARK),
+                    among_three(("builder", 0), NOTHING),
+                    tester_starts(),
+                    tester_fails(),
+                    start("critic", 1),
+                    close(),
+                    said("critic", 1, NOTHING),
+                ],
+                closed(ONE),
             ),
             (
                 "closed in time, then a seat is added, speaks and is removed",
@@ -2159,13 +2227,24 @@ mod tests {
         let root = Path::new("/work/repo");
         for (case, seats, log, stands) in rows {
             let log = positioned(log.concat());
-            let turns = turns(&log, SPEC, root);
-            let asked = questions::asked(&log);
-            assert_eq!(
-                meeting(&named(seats), &turns, &log, &asked, SPEC, root, HASH),
-                stands,
-                "{case}"
-            );
+            let read = |log: &[Event]| {
+                let (turns, asked) = (turns(log, SPEC, root), questions::asked(log));
+                meeting(&named(seats), &turns, log, &asked, SPEC, root, HASH)
+            };
+            assert_eq!(read(&log), stands, "{case}");
+            // Read as each record landed, nothing recorded later undoes a text that is settled or
+            // closed, and only a close closes one, as it is recorded.
+            let mut before = read(&[]);
+            for (at, event) in (1..).zip(&log) {
+                let now = read(&log[..at]);
+                if !matches!(before, Meeting::Owing { .. }) {
+                    assert_eq!(now, before, "{case}, at {at}");
+                } else if matches!(now, Meeting::Closed { .. }) {
+                    let resolves = &event.decode::<Value>().unwrap()["resolves"];
+                    assert_eq!(resolves, &json!([this_text]), "{case}, closed at {at}");
+                }
+                before = now;
+            }
         }
     }
 
@@ -2406,7 +2485,7 @@ mod tests {
     /// the critique's result names in `resolves` while its `governs` names the spec under any
     /// spelling that normalizes to it; nothing else closes one.
     #[test]
-    fn the_open_findings_are_the_blocking_ids_no_later_resolution_of_the_spec_named() {
+    fn the_open_findings_are_the_blocking_ids_no_later_resolution_of_the_spec_names() {
         let root = Path::new("/work/repo");
         let spec = "specs/a.md";
         let critique = critique_at_ten(&[
@@ -2475,7 +2554,7 @@ mod tests {
     /// A later resolution whose `governs` cites lines of the spec (`path:line`, `path:from-to`)
     /// governs the spec, so it closes the ids it names.
     #[test]
-    fn a_resolution_citing_lines_of_the_spec_closes_the_ids_it_named() {
+    fn a_resolution_citing_lines_of_the_spec_closes_the_ids_it_names() {
         let critique = critique_at_ten(&[("b1", true), ("b2", true), ("b3", true)]);
         assert_eq!(
             open_findings(
