@@ -2527,7 +2527,6 @@ impl OpenGraph for ReadGraph<'_> {
 
 /// The code store's view of the head of the project `site` lies in, how `worktree`, the tree of
 /// `site`, differs from it, and why it is behind the head when it is.
-#[cfg(feature = "symbols")]
 fn open_head(site: &Site, worktree: &Path) -> Result<rigger_domain::code_view::Head, String> {
     use rigger_domain::code_view::OpenCodeView;
     project_code_store(site)?.head(worktree)
@@ -2545,29 +2544,6 @@ fn tree_source(
             checkout.clone(),
         )),
         None => Box::new(rigger_store::code::DirTreeSource::new(worktree)),
-    })
-}
-
-/// Light-lane [`open_head`]: no extractor is compiled in, so the head's tree is read, through
-/// [`tree_source`], with no code facts and gives no doc.
-#[cfg(not(feature = "symbols"))]
-fn open_head(site: &Site, worktree: &Path) -> Result<rigger_domain::code_view::Head, String> {
-    // The light lane shares the symbols lane's `Head` shape without a store: a view that holds no
-    // fact, so none is overlaid, compared with the worktree as the symbols lane's is.
-    let source = tree_source(site, worktree)?;
-    let tip = source.head()?;
-    let diff = source.changed_against_worktree(&tip.tree, worktree);
-    let stamp = rigger_domain::code_facts::Stamp {
-        tip,
-        fingerprint: 0,
-        seq: 0,
-    };
-    Ok(rigger_domain::code_view::Head {
-        view: Box::new(rigger_domain::code_view::FactsView::new(stamp, Vec::new())),
-        compared: rigger_domain::code_view::Compared::of(diff.as_ref().map_err(String::as_str)),
-        behind: None,
-        worktree: worktree.to_path_buf(),
-        extract: None,
     })
 }
 
@@ -3182,8 +3158,9 @@ const NO_OWN_RUN_MESSAGE: &str =
 
 /// The operator-facing parallelism-retention line for a run (spec 17 criterion 4c), or `None`
 /// when the metric was NOT measured: [`parallelism_retention`](Metrics::parallelism_retention) is
-/// `None` because no `BlastRadiusComputed` audit was recorded, which is the shipped non-symbols
-/// default. Both operator surfaces then omit the line, so default output is byte-for-byte unchanged.
+/// `None` because no `BlastRadiusComputed` audit was recorded, which is so with
+/// `grep` or `nop`. Both operator surfaces then omit the line, so default output is byte-for-byte
+/// unchanged.
 ///
 /// When the recorded radii say no stage asked for a `by-blast-radius` partition, it says the
 /// partition was not declared instead of a share, since no radius held a unit apart.
@@ -3245,7 +3222,7 @@ fn format_stats(m: &Metrics) -> Vec<String> {
         m.review_approve, m.review_reject,
     ));
     // The runtime parallelism-retention row (spec 17 criterion 4c): shown only when structural
-    // grounding measured it (`Some`); omitted on the shipped non-symbols default so that output
+    // grounding measured it (`Some`); omitted with `grep` or `nop` so that output
     // is unchanged. The line is `parallelism_retention_line`'s, shared with the end-of-run
     // stderr notice.
     if let Some(body) = parallelism_retention_line(m) {
@@ -6736,9 +6713,7 @@ fn spec_lint_next_step(spec_path: &str) -> String {
 /// name `symbols` resolve to it. `grep` and `nop` resolve via `grounder::grounder_for` and
 /// are reachable ONLY when named explicitly.
 ///
-/// When the binary is built WITHOUT the `symbols` feature, resolving to symbols is a LOUD
-/// error (a clear message + non-zero exit) via `grounder_for`, never a silent degrade to
-/// grep. Grep runs ONLY when the user writes `grounder: grep`.
+/// Grep runs ONLY when the user writes `grounder: grep`.
 ///
 /// This is c2's mechanical default-resolution after turbovec's retirement; c1 is the
 /// authority that PROVES the accepted-name contract (the exact `symbols`/`grep`/`nop` set
@@ -6747,22 +6722,16 @@ fn select_grounder(
     heads: SiteOpens<Site>,
     name: &str,
 ) -> Result<Box<dyn Grounder>, Box<dyn std::error::Error>> {
-    // `symbols` (and the UNSET / empty default) resolve to the real structural grounder when the
-    // feature is built (it reads the code store's view of the head, opened on every read through
-    // `heads`); a build WITHOUT the feature falls through to `grounder_for`, whose `symbols` arm is
-    // the loud no-silent-degrade error.
+    // `symbols` (and the UNSET / empty default) resolve to the real structural grounder, which
+    // reads the code store's view of the head, opened on every read through `heads`.
     // Every grounder reads the worktree of the site `heads` opens through, named as every other
     // read names it.
     let worktree = heads.site().tree()?;
     let worktree = worktree.to_string_lossy();
-    #[cfg(feature = "symbols")]
-    {
-        let n = name.trim();
-        if n.is_empty() || n.eq_ignore_ascii_case("symbols") {
-            return Ok(Box::new(
-                rigger::grounder::symbols::grounder::Symbols::over(&worktree, Box::new(heads)),
-            ));
-        }
+    if rigger::grounder::is_default_grounder(name) {
+        return Ok(Box::new(
+            rigger::grounder::symbols::grounder::Symbols::over(&worktree, Box::new(heads)),
+        ));
     }
     Ok(rigger::grounder::grounder_for(name, &worktree)?)
 }
@@ -6858,7 +6827,6 @@ mod tests {
                 Box::new(move || read.head().unwrap().view.stamp().tip.commit.clone()),
             ));
         }
-        #[cfg(feature = "symbols")]
         for (moment, held, dir) in &moments {
             readers.push(("a grounder's heads", moment, dir.path(), {
                 use rigger_domain::code_view::OpenCodeView;
@@ -13215,8 +13183,8 @@ mod tests {
     /// spec 17 criterion 4c: the runtime parallelism-retention metric must REACH an operator on
     /// the production `rigger stats` render (previously it was computed by `metrics::project` but
     /// no path surfaced it). A MEASURED retention shows a row with the co-schedulable share and
-    /// no threshold or WARN at any value; and an UNMEASURED retention (`None` - the
-    /// shipped non-symbols default records no `BlastRadiusComputed` audit) OMITS the row entirely,
+    /// no threshold or WARN at any value; and an UNMEASURED retention (`None` - a
+    /// `grep` or `nop` run records no `BlastRadiusComputed` audit) OMITS the row entirely,
     /// so the default `rigger stats` output is byte-for-byte unchanged.
     #[test]
     fn format_stats_surfaces_parallelism_retention_with_no_threshold() {
@@ -13244,7 +13212,7 @@ mod tests {
         );
         assert!(!out.contains("WARN"), "no retention warns:\n{out}");
 
-        // Unmeasured (the shipped non-symbols default): no retention row at all.
+        // Unmeasured (a `grep` or `nop` run): no retention row at all.
         let unmeasured = Metrics {
             parallelism_retention: None,
             ..Default::default()
@@ -13252,8 +13220,7 @@ mod tests {
         let out = format_stats(&unmeasured).join("\n");
         assert!(
             !out.contains("parallelism"),
-            "an unmeasured retention (default lane) must omit the row, keeping default stats \
-             output unchanged:\n{out}"
+            "an unmeasured retention (a `grep` or `nop` run) must omit the row:\n{out}"
         );
     }
 

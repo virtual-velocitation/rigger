@@ -375,7 +375,6 @@ const ALLOW_LIST: &[Allowed] = &[
         "src/cli/graph.rs",
         OperatorMessage,
         &[
-            "graph build: this build keeps no code store",
             "graph {verb}: {} over {members} node(s) at resolution {}",
             "graph {verb}: unknown argument {other:?}",
         ],
@@ -398,7 +397,6 @@ const ALLOW_LIST: &[Allowed] = &[
             "source unavailable at {file}:{start}: {why}",
             "source unavailable at {file}:{start}; the recorded location",
             "source unavailable at {file}:{start}; the recorded location",
-            "the body extent needs the code-extraction grammar; this buil",
             "ground: expected a query: rigger ground \"<query>\" [<k>]",
             "ground: <k> must be a non-negative integer, got {s:?}",
             "ground: expected at most a query and k, got {} arguments",

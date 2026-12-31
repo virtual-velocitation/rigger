@@ -64,7 +64,6 @@ fn remembered(served: &str, asks: &str) -> Vec<String> {
 /// list narrowed to the file's path or to a folder above it keeps it. A historical record is
 /// marked as `rigger peers` marks it. Where the part's code is withheld, or the project has no graph,
 /// it lists the same records.
-#[cfg(feature = "symbols")]
 #[test]
 fn the_built_dash_lists_the_records_of_a_part() {
     let project = temp_project();
@@ -310,7 +309,6 @@ fn a_section_or_a_rationale_line_counts_for_its_own_file_alone() {
 /// the graph, THEN the built dash lists the function's two records as before, and never the obligation.
 /// A lesson recorded at a terminal while the dash serves is listed by its next answer, with no graph
 /// built anew, and the page draws each of the dash's own answers.
-#[cfg(feature = "symbols")]
 #[test]
 fn a_parts_records_outlive_a_reset_of_the_runs_and_the_page_draws_them() {
     const RUN: &str = "src/a.rs::run";

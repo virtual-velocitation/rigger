@@ -4,8 +4,7 @@
 //! arm here, naming its grammar, its query and the node kinds that construct an object in it,
 //! and a tags generation for its entry in the model, and a language whose query cannot
 //! tag a definition (its grammar gives it no name node, or the upstream query already holds that
-//! node as a reference) also adds a read-off in `extract`. Confined to the `symbols` feature
-//! because it names `tree_sitter::Language`; the parser-free model stays in the light lane.
+//! node as a reference) also adds a read-off in `extract`.
 
 use crate::grounder::symbols::extract::CompiledTags;
 use crate::grounder::symbols::model::Lang;

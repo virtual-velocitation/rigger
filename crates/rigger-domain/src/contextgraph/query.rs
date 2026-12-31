@@ -1324,7 +1324,7 @@ pub fn member_set<'g>(graph: &'g Graph, subject: &str) -> Vec<&'g Node> {
 /// the dash already loaded, so the route stays a pure
 /// read over the projected inputs - a reader never re-queries the store. An unknown seed or an
 /// empty graph yields an empty neighborhood (never an error), the graceful degradation the spec's
-/// KG-feature-off / empty-graph case requires.
+/// empty-graph case requires.
 pub fn neighborhood(graph: &Graph, seed: &str, depth: i64) -> Neighborhood {
     neighborhood_of(graph, std::slice::from_ref(&seed.to_string()), seed, depth)
 }

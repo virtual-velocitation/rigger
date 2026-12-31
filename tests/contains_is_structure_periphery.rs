@@ -4,8 +4,6 @@
 //! operator sees: `rigger graph build` hangs each variant's `CONTAINS` from its enum, and a build
 //! after a variant is removed retires that variant's, as `rigger graph --around` prints them.
 
-#![cfg(feature = "symbols")]
-
 use crate::common;
 
 use rigger::contextgraph::REL_CONTAINS;

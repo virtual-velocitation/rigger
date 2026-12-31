@@ -27,8 +27,8 @@ impl RunCtx<'_> {
     /// `blast_radius` is the unit's `.safe` structural blast-radius view (spec 16 unit 3), passed down from
     /// [`review_unit`](RunCtx::review_unit) via a separate
     /// [`grounded_blast_radius`](RunCtx::grounded_blast_radius) call - the UNCAPPED
-    /// structural-width superset on the symbols grounder, equal to the grounded seed on the
-    /// default lane - and `flapped` is whether the unit's gates flapped (it took
+    /// structural-width superset on the symbols grounder, equal to the grounded seed with
+    /// `grep` or `nop` - and `flapped` is whether the unit's gates flapped (it took
     /// remediation to reach green). When the effective panel carries no `tiers` policy,
     /// every unit routes to the full panel unchanged.
     pub(super) fn select_review_panel<'a>(
@@ -388,8 +388,8 @@ impl RunCtx<'_> {
     /// the FULL panel and fold a bogus `flapped=true` into the shared unit's evidence.
     ///
     /// `blast_radius` is the unit's `.safe` structural blast-radius view (spec 16 unit 3) - the
-    /// UNCAPPED structural-width superset on the symbols grounder, equal to the grounded seed on
-    /// the default lane - threaded in so the risk-tier routing (spec 03 / spec 13 unit 4) selects
+    /// UNCAPPED structural-width superset on the symbols grounder, equal to the grounded seed with
+    /// `grep` or `nop` - threaded in so the risk-tier routing (spec 03 / spec 13 unit 4) selects
     /// the LIGHT or FULL
     /// panel from the observable risk (blast-radius size, a high-risk-path hit, an empty radius,
     /// or flapped gates) BEFORE running any step. With no depth policy configured, routing

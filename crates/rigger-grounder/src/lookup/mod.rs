@@ -16,7 +16,6 @@
 
 mod budget;
 mod graph;
-#[cfg(feature = "symbols")]
 mod names;
 mod parts;
 mod prose;
@@ -86,11 +85,10 @@ impl Lookup for TreeLookup {
 /// What `term` is nearest to when [`ContextGraph::locate`] resolves it to nothing, named as the
 /// graph section names it: the ids a case or separator variant, a prefix or a misspelling of it
 /// reaches, else the names sharing its longest prefix, none when the graph holds no near name.
-/// `None` in a build without code extraction, whose graph holds no code entity to be near.
 pub fn nearest(
     term: &str,
     graph: &dyn ContextGraph,
-) -> Result<Option<Vec<String>>, crate::contextgraph::Error> {
+) -> Result<Vec<String>, crate::contextgraph::Error> {
     graph::nearest(term.trim(), graph)
 }
 
@@ -151,7 +149,6 @@ pub(crate) fn words(term: &str) -> Vec<String> {
 /// The normalised form of a name: its [`words`] run together, so every spelling of one name
 /// across snake, camel, kebab and letter case is one key. Read in one pass over its letters and
 /// digits, lowercased, which is what joining its words yields without splitting it first.
-#[cfg(feature = "symbols")]
 pub(crate) fn normalise(term: &str) -> String {
     term.chars()
         .filter(|c| c.is_alphanumeric())

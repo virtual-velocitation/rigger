@@ -3,7 +3,7 @@
 //! that is not called while a called one stays a call, and a function's doc span from the `//`
 //! block above it.
 
-#![cfg(all(feature = "symbols", any(feature = "store", not(feature = "core"))))]
+#![cfg(any(feature = "store", not(feature = "core")))]
 
 extern crate rigger_grounder as rigger;
 

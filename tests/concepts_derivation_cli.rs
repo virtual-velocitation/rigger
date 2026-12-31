@@ -5,7 +5,6 @@
 
 use crate::layer_cli::LayerCli;
 
-#[cfg(feature = "symbols")]
 /// A tree of two design documents, each specifying the code of its own region across two
 /// directories.
 fn intent_tree() -> Vec<(String, String)> {
@@ -31,11 +30,9 @@ fn intent_tree() -> Vec<(String, String)> {
 pub(crate) const CONCEPTS: LayerCli = LayerCli {
     subcommand: "concepts",
     empty_summary: "graph concepts: 0 concepts over 0 node(s) at resolution 1",
-    #[cfg(feature = "symbols")]
     tree: intent_tree,
 };
 
-#[cfg(feature = "symbols")]
 #[test]
 fn the_subcommand_reports_the_concepts_of_the_head() {
     let dir = CONCEPTS.project(&intent_tree());
@@ -63,10 +60,8 @@ rigger::test_cases! {
         CONCEPTS.an_empty_project_reports_no_grouping_and_still_succeeds();
     a_malformed_resolution_or_unknown_argument_fails_loudly:
         CONCEPTS.a_malformed_resolution_or_unknown_argument_fails_loudly();
-    #[cfg(feature = "symbols")]
     the_report_writes_nothing_to_the_log:
         CONCEPTS.the_report_writes_nothing_to_the_log();
-    #[cfg(feature = "symbols")]
     each_grain_names_its_concepts_by_its_resolution:
         CONCEPTS.each_grain_names_its_clusters_by_its_resolution();
 }

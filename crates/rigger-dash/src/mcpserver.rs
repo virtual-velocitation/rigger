@@ -91,7 +91,7 @@ pub struct Server<'a> {
     /// `rigger_ground` then reports that as its own tool-call error.
     grounder: Option<&'a dyn Grounder>,
     /// Set instead of [`grounder`](Server::grounder) when the caller's own grounder resolution
-    /// FAILED (e.g. `--no-default-features` with no `defaults.grounder` pinned, spec 57's
+    /// FAILED (e.g. a retired `defaults.grounder`, spec 57's
     /// never-silently-degrade grounder-selection contract) - via
     /// [`with_grounder`]'s `Err` arm. Peers and graph keep answering (a grounder
     /// misconfiguration is not a reason to refuse the whole server), but
@@ -1297,11 +1297,8 @@ fn none_answer(
 ) -> Result<Value, ToolError> {
     let mut none = json!({"label": label, "status": "none", "tests_hidden": tests_hidden});
     if tests_hidden == 0 {
-        if let Some(near) =
-            rigger_grounder::lookup::nearest(term, graph).map_err(|e| e.to_string())?
-        {
-            none["nearest"] = json!(near);
-        }
+        let near = rigger_grounder::lookup::nearest(term, graph).map_err(|e| e.to_string())?;
+        none["nearest"] = json!(near);
     }
     Ok(none)
 }
@@ -3300,13 +3297,10 @@ mod tests {
         )
         .to_string();
         // A miss names what it is nearest to, as the CLI's not-found note does.
-        let mut none = json!({"status": "none", "label": label, "tests_hidden": 0});
-        if let Some(near) =
+        let near =
             rigger_grounder::lookup::nearest("nope", &crate::test_support::records_graph(&graph))
-                .unwrap()
-        {
-            none["nearest"] = json!(near);
-        }
+                .unwrap();
+        let none = json!({"status": "none", "label": label, "tests_hidden": 0, "nearest": near});
         assert_eq!(
             [show("d-old"), show("nope")],
             [

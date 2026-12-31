@@ -802,7 +802,7 @@ fn dash_read_owed(loc: &StoreLocation) -> Result<dash::OwedView, Box<dyn std::er
 /// via [`dash::graph_seeds`]), those of earlier runs included, and which replaces which, from
 /// `graph_db`, with what that read describes (spec 6.1): no code node, and no entity of those
 /// files read but one a record names ([`ReadGraph::records_around`], which `held` is handed to).
-/// Best-effort: an absent graph (a grep-only run never builds one) or any query error yields an
+/// Best-effort: an absent graph or any query error yields an
 /// empty graph with the reason it read none, so the rest of the dash still serves. A run with no
 /// seeds opens no store, so its read describes nothing.
 fn dash_read_graph(
@@ -939,7 +939,7 @@ fn unattached(instance: Option<&str>) -> dash::GraphLabel {
 /// fixes the never-built-repo dead-end: on a graph populated by code ingest with no run
 /// decisions/findings, `graph_seeds` is empty and the run-seeded read collapses to
 /// `Graph::default()`, whereas this read still returns the code nodes and their edges. Best-effort
-/// like the run-seeded read: an absent graph (a grep-only run never builds one), an open error, or a
+/// like the run-seeded read: an absent graph, an open error, or a
 /// query error all degrade to an empty graph, never an error, so the rest of the dash still serves.
 fn dash_read_whole_graph(
     graph_db: &str,
@@ -970,7 +970,7 @@ fn dash_read_whole_graph(
 /// store-side `ContextGraph::calls` traversal (the seed's execution path or call sites) read through
 /// the SAME lazy direct-projection open as [`dash_read_whole_graph`], never the polled read. Opens
 /// the projection per request and runs the walk `direction`/`depth`/`tier_floor` select. Best-effort
-/// exactly like the whole-graph read: an absent graph (a grep-only run never builds one), an open
+/// exactly like the whole-graph read: an absent graph, an open
 /// error, or a walk error all degrade to an empty [`contextgraph::CallGraph`], never an error, so a
 /// call request over a never-built or empty graph renders an empty view instead of failing.
 fn dash_read_calls(
@@ -1226,9 +1226,9 @@ fn dash_attach_graph(
 /// reaching for the concrete grounder/`Projector` across the crate boundary.
 ///
 /// Grounder resolution is NEVER propagated with `?`: a misconfigured/unavailable grounder
-/// (no `defaults.grounder` pinned on a `--no-default-features` build with no `symbols`
-/// feature, spec 57's own loud-refusal contract) must not take the WHOLE server down -
-/// `rigger_peers`/`rigger_graph` have nothing to do with grounding and must keep answering.
+/// (an unknown or retired `defaults.grounder`, spec 57's own loud-refusal contract) must not take
+/// the WHOLE server down - `rigger_peers`/`rigger_graph` have nothing to do with grounding and must
+/// keep answering.
 /// A resolution failure is instead recorded via `with_grounder`'s `Err` arm, so only
 /// `rigger_ground` itself reports it, lazily, exactly as the pre-fix operator surface did.
 /// Parse `rigger mcp`'s one optional flag: `--spawn <id>` (spec 104, criterion 3) binds the
@@ -1330,7 +1330,6 @@ mod tests {
     /// decisions/findings, hence an EMPTY `graph_seeds` - a seed naming a real node still returns
     /// its neighborhood and the whole-graph overview still returns its clusters, instead of the
     /// `Graph::default()` dead-end the run-seeded read produced.
-    #[cfg(feature = "symbols")]
     #[test]
     fn dash_graph_provider_reaches_the_whole_projection_when_run_seeds_are_empty() {
         use std::collections::HashMap;
@@ -1499,7 +1498,6 @@ mod tests {
     /// hold and a file it never touches, WHEN the state is read over the worktree as committed and
     /// with a file edited, holding the code half it resolves and not, THEN the first two are
     /// answered and the others are not.
-    #[cfg(feature = "symbols")]
     #[test]
     fn the_state_read_answers_earlier_runs_records_through_the_code_it_leaves_out() {
         let dir = tempfile::tempdir().unwrap();
@@ -1588,7 +1586,7 @@ mod tests {
     /// Spec 45 GLOBAL CONSTRAINT (read-only provider, L33-34 / L72-73): the direct-projection
     /// provider is READ-ONLY, and "the dash still starts before the store exists; an absent graph
     /// degrades to an empty result, never an error". `dash_read_whole_graph` over an ABSENT graph db
-    /// (the grep-only / never-built repo that has no `.rigger/graph.db`) must return an EMPTY graph
+    /// (the never-built repo that has no `.rigger/graph.db`) must return an EMPTY graph
     /// and MUST NOT materialize the db.
     ///
     /// This pins the load-bearing `if !Path::new(graph_db).exists()` guard: `Projector::open` opens

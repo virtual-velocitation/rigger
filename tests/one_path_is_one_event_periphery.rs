@@ -5,19 +5,15 @@
 //! file: a path's one node and its one `CONTAINS`, from the winner's parent alone, since a twin
 //! that loses emits no event to fold a `CONTAINS` from its own parent.
 
-#[cfg(feature = "symbols")]
 use crate::common;
 
-#[cfg(feature = "symbols")]
 use common::fixtures::{assert_live, attrs_of, definition, definition_in};
-#[cfg(feature = "symbols")]
 use rigger::contextgraph::REL_CONTAINS;
 
 /// GIVEN a project whose one TS file holds a `namespace A.B` above a `class A` whose field is `B`,
 /// WHEN the operator runs `rigger graph build`,
 /// THEN the path `A.B` is one node carrying the field's kind and line, and its one `CONTAINS`
 /// comes from the field's class: the namespace, which would hang it off the file, emits nothing.
-#[cfg(feature = "symbols")]
 #[test]
 fn graph_build_folds_a_namespace_beside_a_field_of_its_path_as_the_field_its_class_contains() {
     let (_project, graph) = common::cli::built_graph(&[(
@@ -38,16 +34,13 @@ fn graph_build_folds_a_namespace_beside_a_field_of_its_path_as_the_field_its_cla
 }
 
 /// The node the method `c` of `a::B` folds onto in `a.rs`.
-#[cfg(feature = "symbols")]
 const METHOD_C: &str = "a.rs::a::B::c";
 
 /// The node the file-level `impl a::B` of `a.rs` folds onto.
-#[cfg(feature = "symbols")]
 const FILE_LEVEL_IMPL: &str = "a.rs::impl a::B";
 
 /// The `CONTAINS` edges both generations of `a.rs` fold beside the ones `c` and the `impl B`
 /// inside `mod a` take: the file holding `mod a` and the file-level impl, and `mod a` its `B`.
-#[cfg(feature = "symbols")]
 const AROUND_METHOD_C: [(&str, &str); 3] = [
     ("a.rs", "a.rs::a"),
     ("a.rs", FILE_LEVEL_IMPL),
@@ -60,7 +53,6 @@ const AROUND_METHOD_C: [(&str, &str); 3] = [
 /// THEN the path is one node at the lower line's twin, its one `CONTAINS` from that twin's
 /// impl; and WHEN the operator blanks out the inner impl and builds again,
 /// THEN the node takes the other twin's line and its one `CONTAINS` comes from the other impl.
-#[cfg(feature = "symbols")]
 #[test]
 fn graph_build_again_without_the_winning_twin_hands_its_path_to_the_other() {
     use common::fixtures::{METHOD_C_IN_THE_FILE_LEVEL_IMPL, METHOD_C_IN_TWO_IMPLS};

@@ -11,10 +11,9 @@ path = "src/lib.rs"
 
 [features]
 # Mirrors the root crate's lane features (see the root manifest): a module gated
-# `any(feature = "store", not(feature = "core"))` or `feature = "symbols"` there carries the same
-# gate here, and the root forwards all three features, so every lane compiles exactly the
-# surface it did before.
-default = ["symbols", "store"]
+# `any(feature = "store", not(feature = "core"))` there carries the same gate here, and the root
+# forwards both features.
+default = ["store"]
 store = [
     "rigger-domain/store",
     "rigger-store-sqlite/store",
@@ -36,7 +35,6 @@ core = [
     "rigger-config-files/core",
     "rigger-graph-sqlite/core",
 ]
-symbols = ["rigger-grounder/symbols"]
 
 [dependencies]
 rigger-domain = { path = "../rigger-domain", default-features = false }

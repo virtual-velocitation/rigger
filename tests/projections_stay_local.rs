@@ -139,9 +139,7 @@ fn graph_build_against_the_server_keeps_graph_db_local_and_the_log_on_the_server
     with_kurrentdb(|conn| {
         let project = identified_git_project();
         let root = project.path();
-        // A small source file so the default lane has something to parse; the light lane ingests
-        // nothing but still CREATES the graph store, so this test asserts the same boundary in
-        // both lanes.
+        // A small source file so the build has something to parse.
         std::fs::create_dir_all(root.join("src")).unwrap();
         std::fs::write(root.join("src").join("lib.rs"), "pub fn hello() {}\n").unwrap();
 

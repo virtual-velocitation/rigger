@@ -6,7 +6,6 @@
 //! string and line, an assignment under `if TYPE_CHECKING:` and an attribute target are no node,
 //! and each call hangs off the caller the fixture gives it.
 
-#[cfg(feature = "symbols")]
 use crate::common;
 
 rigger::test_cases! {
@@ -36,7 +35,6 @@ rigger::test_cases! {
     /// `Shape::area::inner`, each from the node of its caller's path, `<file>::<path>` (spec 119
     /// criterion 8), and `f()` from the file, the caller of the list pattern's and the chain's
     /// calls, each outside every definition.
-    #[cfg(feature = "symbols")]
     graph_build_makes_each_python_definition_a_node_of_its_kind_and_none_under_type_checking:
         common::cli::assert_built_graph_holds(
             ("f.py", "python", common::fixtures::PYTHON_DEFINITIONS_SOURCE),

@@ -14,14 +14,12 @@
 //!  - the files lens, whole-graph and re-projected, in process and through the served route;
 //!  - the coupling layer the code lens detects communities over.
 //!
-//! The binary tests extract each member from real source, so they run on the `symbols` lane
-//! alone; both lanes run every other test, planting each kind as the fact an extractor reads.
+//! The binary tests extract each member from real source; every other test plants each kind as
+//! the fact an extractor reads.
 
 use crate::common;
-#[cfg(feature = "symbols")]
 use crate::symbol_index;
 
-#[cfg(feature = "symbols")]
 use common::cli::{ambiguous_show, seed_rigger_dir, show_head, temp_project};
 use common::fixtures::{
     call_edge_pairs, call_frontiers, call_layer, call_node_ids, call_walk, edge, kinded_def_node,
@@ -478,7 +476,6 @@ fn a_test_proof_lands_on_the_fn_and_never_on_a_member_of_its_leaf() {
 /// whose `src/b.rs` holds a fn `open`, WHEN the operator runs `rigger graph --show` on each leaf,
 /// THEN the shared leaf lists the field beside the fn and the lone field is shown at its own
 /// site.
-#[cfg(feature = "symbols")]
 #[test]
 fn graph_show_answers_a_fields_leaf() {
     let dir = temp_project();
@@ -614,7 +611,6 @@ fn the_served_files_regrain_keeps_a_placeholder_off_a_field() {
 
 /// A member of the leaf `x` of each non-target kind and of `constant`, as one file of real source
 /// the extraction yields it from: `(kind, path, source, the member's id)`.
-#[cfg(feature = "symbols")]
 const MEMBERS_OF_X: [(&str, &str, &str, &str); 4] = [
     (
         "declaration",
@@ -636,7 +632,6 @@ const MEMBERS_OF_X: [(&str, &str, &str, &str); 4] = [
 /// [`MEMBERS_OF_X`] of kind `beside` still stands, after `rigger graph build` over a tree where
 /// `f.rs` defines `fn x`, `b.rs`'s `fn g` calls it and, when a kind is named, that member stands
 /// beside them, and a second build over the tree with `f.rs` defining `fn y` instead.
-#[cfg(feature = "symbols")]
 fn tiers_after_the_fn_retires(beside: Option<&str>) -> (Vec<String>, bool) {
     let member = beside.map(|kind| {
         let (_, path, source, id) = MEMBERS_OF_X
@@ -665,7 +660,6 @@ fn tiers_after_the_fn_retires(beside: Option<&str>) -> (Vec<String>, bool) {
 /// file and the operator runs `rigger graph build` again, THEN the call is demoted to ambiguous
 /// beside a field, a property or a declaration of `x` in another file exactly as with nothing
 /// beside it, and stays inferred beside a constant of `x`.
-#[cfg(feature = "symbols")]
 #[test]
 fn a_rebuild_retiring_a_fn_demotes_its_cross_file_call_beside_a_member_of_its_leaf() {
     let demoted = || {
