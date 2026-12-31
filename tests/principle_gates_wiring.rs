@@ -1488,7 +1488,8 @@ fn the_test_script_runs_the_tests_then_the_doc_tests_and_fails_when_either_fails
 #[test]
 fn the_test_script_selects_the_tests_of_what_the_change_touched() {
     const GONE: &str = "tests/gone.rs";
-    const FILES: [(&str, &str); 6] = [
+    const GONE_DOC: &str = "skills/gone/SKILL.md";
+    const FILES: [(&str, &str); 7] = [
         (
             "Cargo.toml",
             "[[test]]\nname = \"all\"\npath = \"tests/all.rs\"\n\n\
@@ -1502,15 +1503,18 @@ fn the_test_script_selects_the_tests_of_what_the_change_touched() {
         ("tests/cli.rs", ""),
         ("tests/own.rs", ""),
         (GONE, ""),
+        (GONE_DOC, ""),
     ];
     let run = |of: &str| format!("ARGS:nextest run {of} --no-fail-fast --status-level fail");
     let docs = |of: &str| format!("ARGS:test {of} --doc --no-fail-fast");
     let whole = || vec![run("--workspace"), docs("--workspace")];
     let every_root_test = || vec![run("-p rigger -E package(rigger)")];
     let unit_tests = "package(rigger) & (kind(lib) + kind(bin))";
-    // Any production file also selects the sweep, which reads every one of them.
-    let sweep = "binary_id(rigger::all) & test(/^prompt_surface_sweep::/)";
+    // Any production file or rendered document also selects the sweep, which reads every
+    // production file and checks every committed document.
+    let sweep ="binary_id(rigger::all) & test(/^prompt_surface_sweep::/)";
     let cli = "binary_id(rigger::all) & test(/^cli::/)";
+    let sweep_alone = || vec![run(&format!("-p rigger -E {sweep}"))];
     let unit_tests_alone = || {
         vec![
             run(&format!("-p rigger -E {sweep} + {unit_tests}")),
@@ -1568,6 +1572,9 @@ fn the_test_script_selects_the_tests_of_what_the_change_touched() {
         ),
         (&["docs/note.md", "specs/1-x.md"], vec![]),
         (&[GONE], vec![]),
+        (&["skills/s/SKILL.md", "docs/note.md"], sweep_alone()),
+        (&["docs/handbook/page.md", "docs/note.md"], sweep_alone()),
+        (&[GONE_DOC], sweep_alone()),
     ] {
         let work = tempfile::tempdir().unwrap();
         let tree = work.path().join("tree");
@@ -1575,13 +1582,14 @@ fn the_test_script_selects_the_tests_of_what_the_change_touched() {
         init_repo(&tree);
         commit_files(&tree, &FILES, "base");
         git_out(&tree, &["branch", "rigger-run"]);
-        let edits: Vec<(&str, &str)> = (changed.iter())
-            .filter(|path| **path != GONE)
-            .map(|path| (*path, "name = \"pkg\"\n"))
-            .collect();
-        if edits.is_empty() {
-            std::fs::remove_file(tree.join(GONE)).unwrap();
+        let (gone, edited): (Vec<&str>, Vec<&str>) =
+            (changed.iter()).partition(|path| [GONE, GONE_DOC].contains(path));
+        for path in gone {
+            std::fs::remove_file(tree.join(path)).unwrap();
         }
+        let edits: Vec<(&str, &str)> = (edited.into_iter())
+            .map(|path| (path, "name = \"pkg\"\n"))
+            .collect();
         commit_files(&tree, &edits, "the change");
         let (passed, out, recorded) = run_test_gate(work.path(), &tree, "");
         assert_eq!(
