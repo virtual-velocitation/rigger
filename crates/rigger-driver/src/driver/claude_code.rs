@@ -672,7 +672,7 @@ impl Driver<'_> {
     /// `result` is recorded as the spawn the message names; from then on the stream reads as a
     /// launch's first turn does, its silence counted from that message, so an idle session is never
     /// stopped and one silent in a turn is. The room's end closes the input as the first `result`
-    /// closes a spawn's. A session that ends while idle has ended after its turn was recorded: its
+    /// closes a spawn's, and the bound counts from it as it does from that `result`. A session that ends while idle has ended after its turn was recorded: its
     /// launch closes `completed` then, as it does after the room's end, and no sooner. So has one
     /// whose stream ends before it printed a line in answer to a message: the launch's result is the
     /// turn before, and the message's turn has none. One that ends with a turn under way, a line of
@@ -807,21 +807,22 @@ impl Driver<'_> {
         loop {
             // A session seen gone is given nothing more: its stream is read to its end.
             if idle && gone.is_none() {
-                match room.map_or(Next::End, |room| room.next(false)) {
+                let next = room.map_or(Next::End, |room| room.next(false));
+                if next != Next::Wait {
+                    // The bound counts from here, never from before the session was idle.
+                    idle = false;
+                    last_line = SystemTime::now();
+                    armed_at = std::time::Instant::now();
+                    armed_for = bound;
+                }
+                match next {
                     Next::Wait => {}
                     Next::Turn { id: asked, message } => {
                         pipes.give(user_message(&message));
                         turn = asked;
                         unheard = result.take();
-                        idle = false;
-                        last_line = SystemTime::now();
-                        armed_at = std::time::Instant::now();
-                        armed_for = bound;
                     }
-                    Next::End => {
-                        pipes.close_input();
-                        idle = false;
-                    }
+                    Next::End => pipes.close_input(),
                 }
             }
             let recv_timeout = if max_wall_clock == 0 {

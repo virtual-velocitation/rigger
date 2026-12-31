@@ -128,6 +128,13 @@ pub const SEAT_GIVEN: &str =
 /// FRAMING: what asks an open session for its next turn on the text of `{hash}` (spec 232).
 pub const SEAT_NEXT: &str = "Take your next turn on the text {hash}: answer what you were given. ";
 
+/// CONTRACT: what asks an open session for its first turn on a text the author changed the spec's to
+/// (spec 232), its hash in `{hash}`: [`SEAT_FORMS`] and then [`SEAT_SPEC`] follow it.
+pub const SEAT_CHANGED: &str = "The author has changed the spec's text. The new one, {hash}, stands \
+     whole at the end of this message, and you owe a turn on it: say first whether it delivers what \
+     was asked for, then what you still need from it. Nothing you said on an earlier text holds this \
+     one open, so say again whatever of it still stands. ";
+
 /// CONTRACT: the quiet room's question (spec 232), put to a seat whose last word is a remark once no
 /// seat is speaking and none has anything left to be given: it answers `{nothing}`, or `{author}`
 /// with the question said again.
@@ -167,8 +174,9 @@ pub const SEAT_TURN: &str = "\n- {seat}, on the text {hash}: {words}";
 /// as it was recorded, on one line, in `{ruling}`.
 pub const SEAT_DECISION: &str = "\n- The author's decision, as it was recorded: {ruling}";
 
-/// FRAMING: what ends a seat's prompt: the spec's path in `{spec_path}`, the hash of its text in
-/// `{hash}` and the text verbatim in `{spec_text}`.
+/// FRAMING: what ends a seat's prompt, and the message that gives an open session a changed text: the
+/// spec's path in `{spec_path}`, the hash of its text in `{hash}` and the text verbatim in
+/// `{spec_text}`.
 pub const SEAT_SPEC: &str =
     "The spec on the table, `{spec_path}`, its text {hash}, verbatim:\n\n{spec_text}";
 
@@ -864,6 +872,7 @@ pub fn prompt_groups() -> &'static [Group] {
             QUESTIONS_ASKED_STANDS,
             QUESTIONS_ASKED_OPEN,
             SEAT_NEXT,
+            SEAT_CHANGED,
             SEAT_QUIET,
             SEAT_SPEC,
         ],
