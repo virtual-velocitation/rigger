@@ -1067,7 +1067,9 @@ rigger itself sends one kind of message, a record marked its own: that a started
 and one of another clone's name the same files, landed or not. `run::live::meetings` is the fold that
 finds each such pair, over the files the criteria of the pieces name and never the wider set
 `BlastRadiusComputed` also holds, and `message_store::tell_of_meetings` sends the message, labelled
-with both runs and each shared file and given to the clone whose driver sent it too. A driver looks
+with both runs and each shared file and given to the clone whose driver sent it too. A file that a
+glob under `list_files` in the sending driver's workflow matches is no shared file: the message names
+the others, and a pair that shares no other is neither sent nor recorded as told. A driver looks
 when it takes the run up and after each start and each radius of a piece it records. The message names
 the pair in its key, and `message_store::say` sends none for a pair one names already, asked as it
 lands, so two drivers that find a pair at once send one. The look decides nothing, and no piece is

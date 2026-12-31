@@ -13,6 +13,7 @@ use serde::{Deserialize, Serialize};
 use super::stamp::{clone_of, is_from, orchestrator_of, Stamp, META_CLONE};
 use super::{windows, RunStarted, META_RUN_ID, TYPE_RUN_STARTED};
 use crate::eventstore::{Event, Position};
+use crate::glob::glob_matches;
 use crate::labels::{Kind, Label};
 use crate::ledger::{RunState, TYPE_DAG_RECORDED, TYPE_UNIT_STARTED};
 use crate::metrics::{named_files, TYPE_BLAST_RADIUS_COMPUTED};
@@ -189,23 +190,25 @@ pub struct Piece {
     pub orchestrator: String,
 }
 
-/// Two started pieces of two live runs whose criteria name the same files.
+/// Two started pieces of two live runs whose criteria name the same files, listed ones aside.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Meeting {
     /// In the order of their runs' ids, so the two runs name one pair alike.
     pub pieces: [Piece; 2],
-    /// Those both name, in path order.
+    /// Those both name and no glob lists, in path order.
     pub files: BTreeSet<String>,
 }
 
 /// WHERE A RUN MEETS THE OTHERS (spec 222), by `events`, which hold every live run's records: each pair of
 /// a started piece of the own run ([`own_run`]) of whoever `whose` names and one of another live run
 /// ([`live_runs`], a clone `gone` asked by its path and host) whose criteria name the same file
-/// ([`named_by_criteria`]), whether or not either has landed. A run whose start names no clone
-/// is every clone's own, so it meets none.
+/// ([`named_by_criteria`]), whether or not either has landed. A file a glob of `list_files`
+/// matches is none of them (spec 314). A run whose start names no clone is every clone's own, so
+/// it meets none.
 pub fn meetings(
     events: &[Event],
     whose: &Stamp,
+    list_files: &[String],
     gone: impl Fn(&str, &str) -> bool,
 ) -> Vec<Meeting> {
     let mut live = live_runs(events, gone);
@@ -216,9 +219,12 @@ pub fn meetings(
     };
     let ours = pieces_of(live.remove(own), events);
     let theirs = live.into_iter().flat_map(|start| pieces_of(start, events));
+    let listed = |file: &&String| list_files.iter().any(|glob| glob_matches(glob, file));
     let meets = |(theirs, named): (Piece, Vec<String>)| {
         let of_each = ours.iter().filter_map(move |(ours, files)| {
-            let shared = files.iter().filter(|file| named.contains(file));
+            let shared = files
+                .iter()
+                .filter(|file| named.contains(file) && !listed(file));
             let files: BTreeSet<String> = shared.cloned().collect();
             let mut pieces = [ours.clone(), theirs.clone()];
             pieces.sort();
@@ -767,6 +773,8 @@ mod tests {
     /// then each pair of their pieces, started and landed or not, whose criteria name one file by the latest
     /// recorded is a meeting, with the files both name; one that shares files of the wider sets alone, names
     /// none, was started for no criterion or is planned in is in none; and either clone finds the same.
+    /// A file a glob of the reader's list matches is none of a meeting's, and a pair left with none is
+    /// no meeting (spec 314).
     #[test]
     fn pieces_of_two_live_runs_meet_in_the_files_both_their_criteria_name() {
         let run = |clone: &str| if clone == A { "a-1" } else { "b-1" };

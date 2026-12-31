@@ -1458,6 +1458,11 @@ pub struct Workflow {
     /// so every conflict re-parks the implementer exactly as it would otherwise.
     #[serde(default)]
     pub regenerate: Vec<RegenerateRule>,
+    /// Globs ([`crate::glob::glob_matches`]) of the files nearly every piece adds a line to (spec
+    /// 314): a notice that two live runs meet ([`crate::run::live::meetings`]) names none a glob
+    /// matches. Empty (the default) leaves none out.
+    #[serde(default)]
+    pub list_files: Vec<String>,
     /// The extractors the project declares by name (spec 125, THE EXTRACTORS KEY), checked by
     /// [`check_extractors`]; absent (every workflow.yml committed before this key existed) is the
     /// empty map, under which the bundled grammars extract every file alone.

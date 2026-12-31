@@ -8,7 +8,8 @@
 //! meets one of them, in any clone (criterion 3), and each act of saying, reading and listening has a
 //! `--json` form and a tool of `rigger mcp` that does the same (criterion 4). And for spec 222: an ask,
 //! sent with `--ask`, is owed in every clone until `--answers` answers or withdraws it (criterion 1), and
-//! rigger itself tells the clones of two live runs whose pieces name the same file (criterion 2).
+//! rigger itself tells the clones of two live runs whose pieces name the same file (criterion 2), and for spec
+//! 314 names in it no file the sending run's workflow lists under `list_files`.
 //! And for spec 227: `rigger say --owner`, and `rigger_say` with `owner`, post a line a person typed in the
 //! session as the owner's word (criterion 1), which each other clone is given once, as his own words, and
 //! shown marked as his (criterion 2).

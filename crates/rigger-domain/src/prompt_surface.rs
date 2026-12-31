@@ -729,7 +729,7 @@ pub const MESSAGE_AGENTS: &str = "from {agent} ({clone} on {host}) | ";
 
 /// FRAMING: what rigger itself says where pieces of two live runs name the same files (spec 222): each
 /// piece in `{piece}` and `{other_piece}`, its run in `{run}` and `{other_run}`, that run's orchestrator in
-/// `{orchestrator}` and `{other_orchestrator}`, and the files both name in `{files}`.
+/// `{orchestrator}` and `{other_orchestrator}`, and the files both name, listed ones aside, in `{files}`.
 pub const MESSAGE_MEETS: &str = "two live runs meet: the criteria of piece {piece} of run {run} \
      ({orchestrator}) and of piece {other_piece} of run {other_run} ({other_orchestrator}) both name \
      {files}";

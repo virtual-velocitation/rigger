@@ -15,6 +15,7 @@ use crate::config::{ReviewPanel, ReviewStep};
 use crate::contextgraph::query::referenced_id;
 use crate::contextgraph::TYPE_REVIEW_FINDING;
 use crate::eventstore::{Error as StoreError, Event, EventStore, Position, TypeSelection};
+pub use crate::glob::glob_matches;
 use crate::ledger;
 use crate::playbooks::fnv1a_64;
 use crate::prompt_surface::{
@@ -30,42 +31,6 @@ use crate::spawn::{
 };
 pub use crate::spawn::{has_verdict_line, verdict_approves, VERDICT_APPROVE};
 use crate::spec_path::{is_one_spec, spec_name};
-
-/// Match a glob `pattern` against a repo-relative `path` (spec 12, unit 3). `**` matches any
-/// run of characters INCLUDING `/` (any number of path segments, and a trailing `/` is
-/// optional so `a/**/b` also matches `a/b`); `*` matches any run EXCLUDING `/` (one path
-/// segment); `?` matches a single non-`/` character; every other character is literal. Built
-/// by translating the glob to an anchored regex; a malformed translation matches nothing.
-pub fn glob_matches(pattern: &str, path: &str) -> bool {
-    let mut re = String::from("^");
-    let mut chars = pattern.chars().peekable();
-    while let Some(c) = chars.next() {
-        match c {
-            '*' => {
-                if chars.peek() == Some(&'*') {
-                    chars.next();
-                    re.push_str(".*");
-                    // Swallow the separator after `**` so `a/**/b` matches `a/b` (zero dirs).
-                    if chars.peek() == Some(&'/') {
-                        chars.next();
-                    }
-                } else {
-                    re.push_str("[^/]*");
-                }
-            }
-            '?' => re.push_str("[^/]"),
-            '.' | '+' | '(' | ')' | '|' | '[' | ']' | '{' | '}' | '^' | '$' | '\\' => {
-                re.push('\\');
-                re.push(c);
-            }
-            _ => re.push(c),
-        }
-    }
-    re.push('$');
-    regex::Regex::new(&re)
-        .map(|r| r.is_match(path))
-        .unwrap_or(false)
-}
 
 /// Whether a `high_risk_paths` entry matches a blast-radius file (spec 03 / spec 13
 /// unit 4). An entry matches by literal path PREFIX (so `src/` or `src/conductor`
