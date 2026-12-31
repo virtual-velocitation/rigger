@@ -334,7 +334,7 @@ impl RunCtx<'_> {
             // overlap is not a defect; the gate judges cross-unit OWNERSHIP (rule 7) and open
             // DISPOSITIONS (rule 8), which per-unit review cannot see.
             let radii = self.dag_unit_blast_radii(stages, &gate_name, integrated, terminal);
-            let overlap = DagOverlap::new(stages, &radii);
+            let overlap = DagOverlap::new(stages, &self.cfg.workflow.stages, &radii);
             let serialized = overlap
                 .pairs
                 .iter()

@@ -666,13 +666,14 @@ pub const DAG_FILE_LIST: &str = "{count} file(s): {files}{more}";
 /// FRAMING: how many files, `{rest}`, a [`DAG_FILE_LIST`] counts and does not name.
 pub const DAG_FILES_MORE: &str = " (+{rest} more)";
 
-/// FRAMING: the overlap line printed only when every unit has a file grounded and no two units
-/// share one.
+/// FRAMING: the overlap line printed only when every proposed unit has a file grounded and no
+/// two units share one.
 pub const DAG_OVERLAP_DISJOINT: &str = "\nBlast-radius overlap (informational): every proposed \
      unit has a DISJOINT blast radius.\n";
 
-/// FRAMING: the overlap line naming the `{units}` that have no file grounded, printed after what
-/// is known of the others' overlap, or alone when no two units share a file.
+/// FRAMING: the overlap line naming the proposed `{units}` that have no file grounded (a check-in
+/// is not one), printed after what is known of the others' overlap, or alone when no two units
+/// share a file.
 pub const DAG_OVERLAP_UNKNOWN: &str =
     "\nBlast-radius overlap (informational): no file is grounded \
      for unit(s) {units}, so nothing is known of what they share.\n";

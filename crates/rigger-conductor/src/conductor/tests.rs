@@ -53970,7 +53970,7 @@ fn the_dag_critique_prompt_states_each_units_choices_or_that_it_has_none() {
         let (mut stages, radii) =
             proposed_dag(&[("u-a", "A", &["u-b"], &["a.rs"]), ("u-b", "B", &[], &[])]);
         stages.get_mut("u-a").unwrap().run_at = run_at_map(choices);
-        let overlap = DagOverlap::new(&stages, &radii);
+        let overlap = DagOverlap::new(&stages, &BTreeMap::new(), &radii);
         assert_eq!(
             build_dag_critique_prompt(&stages, &radii, &overlap, true, "", false),
             dag_critique_prompt_stating(
@@ -54235,7 +54235,7 @@ fn the_overlap_block_lists_each_side_by_side_pair_once_within_its_bounds() {
     for (case, units, budget, expected, left_out) in table {
         let (stages, radii) = proposed_dag(units);
         assert_eq!(
-            DagOverlap::new(&stages, &radii).block(false, budget),
+            DagOverlap::new(&stages, &BTreeMap::new(), &radii).block(false, budget),
             (expected, left_out),
             "{case}"
         );
@@ -54253,7 +54253,7 @@ fn a_unit_row_names_its_blast_radius_as_a_count_and_its_most_specific_files() {
         ("u-c", "", &[], &["b.rs", "c.rs"]),
         ("u-d", "", &[], &["c.rs"]),
     ]);
-    let overlap = DagOverlap::new(&stages, &radii);
+    let overlap = DagOverlap::new(&stages, &BTreeMap::new(), &radii);
     let table = [
         ("u-a", "1 file(s): a.rs", false),
         ("u-c", "2 file(s): b.rs, c.rs", false),
@@ -54298,7 +54298,7 @@ fn a_wide_plan_renders_its_critique_prompt_under_the_bound() {
         .map(|(name, radius)| (name.as_str(), criterion.as_str(), none, radius.as_slice()))
         .collect();
     let (stages, radii) = proposed_dag(&units);
-    let overlap = DagOverlap::new(&stages, &radii);
+    let overlap = DagOverlap::new(&stages, &BTreeMap::new(), &radii);
     let prompt = build_dag_critique_prompt(&stages, &radii, &overlap, false, "", false);
     assert_eq!(
         (
@@ -58099,7 +58099,7 @@ fn the_plan_critique_and_re_plan_prompts_are_their_groups_on_each_branch() {
     let dag = |names: &[&str]| picks.rendered("conductor::build_dag_critique_prompt", names);
     let critique = |units: &[Proposed], serialized: bool, prior: &str, revised: bool| {
         let (stages, radii) = proposed_dag(units);
-        let overlap = DagOverlap::new(&stages, &radii);
+        let overlap = DagOverlap::new(&stages, &BTreeMap::new(), &radii);
         build_dag_critique_prompt(&stages, &radii, &overlap, serialized, prior, revised)
     };
     let contract = || {
@@ -58180,7 +58180,7 @@ fn the_plan_critique_and_re_plan_prompts_are_their_groups_on_each_branch() {
                     "{agent}",
                     run_at(&["{models}"], "{effort}", "{why}", "{by}"),
                 )]);
-                let overlap = DagOverlap::new(&stages, &radii);
+                let overlap = DagOverlap::new(&stages, &BTreeMap::new(), &radii);
                 build_dag_critique_prompt(&stages, &radii, &overlap, true, "", false)
             },
             format!(
@@ -58307,7 +58307,7 @@ fn the_plan_critique_and_re_plan_prompts_are_their_groups_on_each_branch() {
             build_dag_critique_prompt(
                 &wide_stages,
                 &wide_radii,
-                &DagOverlap::new(&wide_stages, &wide_radii),
+                &DagOverlap::new(&wide_stages, &BTreeMap::new(), &wide_radii),
                 true,
                 "",
                 false,
@@ -58361,7 +58361,9 @@ fn the_plan_critique_and_re_plan_prompts_are_their_groups_on_each_branch() {
             {
                 let (stages, radii) =
                     proposed_dag(&[("{a}", "", &[], &["{s}"]), ("{other}", "", &[], &["{s}"])]);
-                DagOverlap::new(&stages, &radii).block(false, 0).0
+                DagOverlap::new(&stages, &BTreeMap::new(), &radii)
+                    .block(false, 0)
+                    .0
             },
             fill(
                 &dag(&["DAG_OVERLAP_UNSERIALIZED_HEADER", "DAG_OVERLAP_ELIDED"]),

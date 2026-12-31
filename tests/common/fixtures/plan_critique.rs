@@ -154,7 +154,7 @@ pub fn dag_unknown_overlap(units: &str) -> String {
     )
 }
 
-/// The overlap text of a DAG whose every unit has a file and no two share one.
+/// The overlap text of a DAG whose every proposed unit has a file and no two units share one.
 pub const DAG_DISJOINT_OVERLAP: &str = "\nBlast-radius overlap (informational): every proposed \
     unit has a DISJOINT blast radius.\n";
 

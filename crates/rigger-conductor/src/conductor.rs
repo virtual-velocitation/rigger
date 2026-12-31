@@ -9325,8 +9325,8 @@ const DAG_OVERLAP_BUDGET_BYTES: usize = 64 * 1024;
 
 /// Rule 6's overlap over the critiqued units' blast radii, as the plan critique shows it: how many
 /// units hold each file, the files so many units hold that they stand once in one common row, the
-/// pairs that share a file and run side by side, and the units with no file, whose overlap is
-/// unknown.
+/// pairs that share a file and run side by side, and the proposed units with no file, whose
+/// overlap is unknown.
 struct DagOverlap {
     /// How many units hold each file.
     holders: HashMap<String, usize>,
@@ -9339,7 +9339,7 @@ struct DagOverlap {
     common: Vec<String>,
     /// Whether any two units share a file.
     shares: bool,
-    /// The units with no file grounded, in the radii's order.
+    /// The proposed units with no file grounded, in the radii's order; a check-in is not one.
     ungrounded: Vec<String>,
     /// The pairs `(a, other, shared)` that share a file and that no `needs` orders, directly or
     /// through other units, each `shared` holding the files it shares outside `common`; the pairs
@@ -9348,8 +9348,14 @@ struct DagOverlap {
 }
 
 impl DagOverlap {
-    /// The overlap of the units of `stages` whose blast radii are `radii`.
-    fn new(stages: &BTreeMap<String, Stage>, radii: &[(String, Vec<String>)]) -> Self {
+    /// The overlap of the units of `stages` whose blast radii are `radii`. `authored`, the
+    /// workflow as authored, says which of them is a check-in ([`is_check_in`]): no planner
+    /// proposes one, so it is never named as a unit with no file.
+    fn new(
+        stages: &BTreeMap<String, Stage>,
+        authored: &BTreeMap<String, Stage>,
+        radii: &[(String, Vec<String>)],
+    ) -> Self {
         let mut holders: HashMap<String, usize> = HashMap::new();
         for (_, files) in radii {
             for file in files.iter().collect::<BTreeSet<_>>() {
@@ -9367,7 +9373,7 @@ impl DagOverlap {
         let shares = !conflicts.is_empty();
         let ungrounded = radii
             .iter()
-            .filter(|(_, files)| files.is_empty())
+            .filter(|(name, files)| files.is_empty() && !is_check_in(&stages[name], authored))
             .map(|(name, _)| format!("`{name}`"))
             .collect();
         let after: HashMap<&str, BTreeSet<&str>> = radii
@@ -9426,12 +9432,12 @@ impl DagOverlap {
     }
 
     /// The overlap block. When no two units share a file it is [`DAG_OVERLAP_DISJOINT`], or
-    /// [`DAG_OVERLAP_UNKNOWN`] alone when any unit has no file. Otherwise it is
+    /// [`DAG_OVERLAP_UNKNOWN`] alone when any proposed unit has no file. Otherwise it is
     /// [`DAG_OVERLAP_ORDERED`] when `needs` orders every pair that does, else its header, which
     /// says the listed pairs are serialized only when `serialized`, the common row when any file
     /// is common, and one row per side-by-side pair, the pairs that do not fit `budget_bytes`
-    /// counted in one row; either of these is followed by [`DAG_OVERLAP_UNKNOWN`] when any unit
-    /// has no file. Also whether it left any file or pair out.
+    /// counted in one row; either of these is followed by [`DAG_OVERLAP_UNKNOWN`] when any
+    /// proposed unit has no file. Also whether it left any file or pair out.
     fn block(&self, serialized: bool, budget_bytes: usize) -> (String, bool) {
         let unknown = if self.ungrounded.is_empty() {
             String::new()
