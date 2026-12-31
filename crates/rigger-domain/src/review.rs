@@ -15,7 +15,7 @@ use crate::config::{ReviewPanel, ReviewStep};
 use crate::contextgraph::query::referenced_id;
 use crate::contextgraph::TYPE_REVIEW_FINDING;
 use crate::eventstore::{Error as StoreError, Event, EventStore, Position, TypeSelection};
-pub use crate::glob::glob_matches;
+use crate::glob::glob_matches;
 use crate::ledger;
 use crate::playbooks::fnv1a_64;
 use crate::prompt_surface::{

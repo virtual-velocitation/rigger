@@ -1,4 +1,10 @@
-//! The one glob matcher ([`glob_matches`]). Pure, and compiled in the `core` lane.
+//! The one glob matcher ([`glob_matches`]), and a list of globs asked of one path
+//! ([`any_glob_matches`]). Pure, and compiled in the `core` lane.
+
+/// Whether some glob of `globs` matches `path` ([`glob_matches`]); an empty list matches nothing.
+pub fn any_glob_matches(globs: &[String], path: &str) -> bool {
+    globs.iter().any(|glob| glob_matches(glob, path))
+}
 
 /// Match a glob `pattern` against a repo-relative `path` (spec 12, unit 3). `**` matches any
 /// run of characters INCLUDING `/` (any number of path segments, and a trailing `/` is

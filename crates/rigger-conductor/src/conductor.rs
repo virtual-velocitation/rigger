@@ -43,10 +43,11 @@ use crate::spawn_store;
 use crate::verdict_mac::{VerdictFields, VerdictKey};
 use crate::worktree::{self, CommitLine, FileDiff, Worktree};
 use rigger_domain::code_view::AdvanceCodeStore;
+use rigger_domain::glob::any_glob_matches;
 pub use rigger_domain::review::verdict_approves;
 pub use rigger_domain::review::VERDICT_APPROVE;
 use rigger_domain::review::{
-    adjudicator_roster, emitted_verdict_approves, glob_matches, has_verdict_line, review_roster,
+    adjudicator_roster, emitted_verdict_approves, has_verdict_line, review_roster,
     route_review_tier, run_notes, step_adjudicator, step_ordinal, step_roster, verdict_compensates,
     RunNote, TierRouting,
 };
@@ -508,9 +509,7 @@ fn gate_intersects_radius(inputs: &[String], blast_radius: &[String]) -> bool {
     if inputs.is_empty() {
         return true;
     }
-    inputs
-        .iter()
-        .any(|pat| blast_radius.iter().any(|f| glob_matches(pat, f)))
+    blast_radius.iter().any(|f| any_glob_matches(inputs, f))
 }
 
 /// The producing UNIT of a gate-verdict replay key (`{unit}/gate:{gate}#{attempt}`), used
@@ -8326,7 +8325,7 @@ impl RunCtx<'_> {
             .workflow
             .regenerate
             .iter()
-            .find(|r| r.paths.iter().any(|p| glob_matches(p, path)))
+            .find(|r| any_glob_matches(&r.paths, path))
     }
 
     /// Run a registered regeneration command inside a unit's worktree, routed through the

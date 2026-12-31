@@ -69,6 +69,7 @@ use crate::test_support::{
 };
 use crate::test_support::{host_model, host_models};
 use crate::test_support::{MergeBreakDriver, MERGE_BREAK_BASE, REJECT_FEATURE};
+use rigger_domain::glob::glob_matches;
 use std::path::Path;
 use std::sync::atomic::AtomicU32;
 use std::sync::mpsc;

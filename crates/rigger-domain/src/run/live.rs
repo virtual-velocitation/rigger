@@ -13,7 +13,7 @@ use serde::{Deserialize, Serialize};
 use super::stamp::{clone_of, is_from, orchestrator_of, Stamp, META_CLONE};
 use super::{windows, RunStarted, META_RUN_ID, TYPE_RUN_STARTED};
 use crate::eventstore::{Event, Position};
-use crate::glob::glob_matches;
+use crate::glob::any_glob_matches;
 use crate::labels::{Kind, Label};
 use crate::ledger::{RunState, TYPE_DAG_RECORDED, TYPE_UNIT_STARTED};
 use crate::metrics::{named_files, TYPE_BLAST_RADIUS_COMPUTED};
@@ -219,12 +219,11 @@ pub fn meetings(
     };
     let ours = pieces_of(live.remove(own), events);
     let theirs = live.into_iter().flat_map(|start| pieces_of(start, events));
-    let listed = |file: &&String| list_files.iter().any(|glob| glob_matches(glob, file));
     let meets = |(theirs, named): (Piece, Vec<String>)| {
         let of_each = ours.iter().filter_map(move |(ours, files)| {
             let shared = files
                 .iter()
-                .filter(|file| named.contains(file) && !listed(file));
+                .filter(|file| named.contains(file) && !any_glob_matches(list_files, file));
             let files: BTreeSet<String> = shared.cloned().collect();
             let mut pieces = [ours.clone(), theirs.clone()];
             pieces.sort();
