@@ -437,8 +437,8 @@ fn status_over(
     // when the run is DONE (every unit integrated, every deferred gate passed), naming the run
     // branch, the release-target base, the integrated-unit count, the PR command, and the open
     // questions about the run's spec. Empty for a run that is not done, so an unfinished run
-    // surfaces NO release-ready signal, and for one whose item is merged into its base (spec 206,
-    // [`Landings::merged`], asked of git for a done run alone).
+    // surfaces NO release-ready signal, and for one whose work has landed (specs 206 and 311,
+    // [`Landings::landed`], asked for a done run alone).
     // The base is the one PERSISTED on this run's RunStarted, so
     // status names the SAME base the run anchored on - `rigger status` runs without the run's
     // `--base` flag on its argv and so cannot re-resolve it. A run predating base persistence (or
@@ -449,28 +449,25 @@ fn status_over(
         .unwrap_or_else(|| resolve_run_base(None, std::env::var("RIGGER_BASE").ok().as_deref()).0);
     let root = loc.repo_root();
     let landings = Landings::default();
+    let decisions = || {
+        over_the_run_store_at(loc, selection, |store| {
+            Ok(runscope::read_decisions(store, conductor::STREAM)?)
+        })
+    };
     let release_lines = release_ready_lines(
         run_events,
         &run_branch_at(Some(&root), run_events),
         &release_base,
-        || landings.merged(&root, run_events, &release_base),
+        || landings.landed(&root, run_events, &release_base, decisions),
         || rigger::questions::open_about_run(&read, Path::new(&root)),
     );
 
     // Where the run's work landed (spec 218), read from the record, or of a done run with no landing on
     // it from git, which this only asks: `rigger watch` is what records one.
-    let landing = landing::of(
-        run_events,
-        || {
-            over_the_run_store_at(loc, selection, |store| {
-                Ok(runscope::read_decisions(store, conductor::STREAM)?)
-            })
-        },
-        || {
-            let as_of = |base: &str| rigger::worktree::last_brought_up_to_date(&root, base).ok()?;
-            landings.shown(&root, run_events, as_of)
-        },
-    )?;
+    let landing = landing::of(run_events, decisions, || {
+        let as_of = |base: &str| rigger::worktree::last_brought_up_to_date(&root, base).ok()?;
+        landings.shown(&root, run_events, as_of)
+    })?;
 
     // WHAT A PERSON SEES (spec 105): a held run's status opens with its HELD line, ahead of
     // every other line, so the hold is the first thing an operator reads.
@@ -571,7 +568,7 @@ fn status_over(
     for line in live_elsewhere_lines(&elsewhere, alive) {
         println!("{line}");
     }
-    // Non-empty only when the run is done and its work not merged; the hand-over comes last.
+    // Non-empty only when the run is done and its work not landed; the hand-over comes last.
     for line in &release_lines {
         println!("{line}");
     }
@@ -722,7 +719,7 @@ pub(crate) fn held_line(
 
 /// The ready-to-release handoff lines `rigger status` prints (spec 38, criterion 3): empty
 /// for any run that is NOT done or has a deferred gate still to pass, and for any other whose work
-/// is `merged` into its base (spec 206), which is asked of those alone; else the summary naming the
+/// has `landed` (specs 206 and 311), asked only of a run otherwise ready; else the summary naming the
 /// run branch, the release-target
 /// base, the integrated-unit count, the exact PR command, and the open `questions` about the run's
 /// spec. Pure over the run's event slice plus the resolved run branch/base, so it is unit-testable
@@ -733,13 +730,13 @@ fn release_ready_lines(
     run_events: &[Event],
     run_branch: &str,
     base: &str,
-    merged: impl FnOnce() -> bool,
+    landed: impl FnOnce() -> bool,
     questions: impl FnOnce() -> Option<Vec<rigger::questions::Asked>>,
 ) -> Vec<String> {
     ledger::project(run_events)
         .ok()
         .and_then(|rs| rs.release_ready(run_branch, base, questions))
-        .filter(|_| !merged())
+        .filter(|_| !landed())
         .map(|rr| rr.lines())
         .unwrap_or_default()
 }

@@ -4803,7 +4803,8 @@ fn reclaim_orphan_scratch(
 /// THE ARMS (spec 166): what the run-start orphan sweep does with the unit branch `branch`, at
 /// the `tip` the sweep read, which no tree git lists has checked out: the line to say of it, or
 /// `None` when it says nothing. `own` are the records of the run this clone drives, the current run
-/// below, and `lifecycle` and `history` those of every run of this clone alone: a unit branch stands
+/// below, and `lifecycle` and `history` those of every run of this clone alone, `history` with every
+/// landing on record beside them ([`judges_items_of`]): a unit branch stands
 /// in one clone, so another clone's unit of the same name, or its run of the same spec, says nothing
 /// of it (spec 215). `lifecycle` is those runs' lifecycle events
 /// ([`runscope::read::ADOPTION_TYPES`]) or the error reading them gave. A branch a stage of the
@@ -4822,9 +4823,10 @@ fn reclaim_orphan_scratch(
 /// 4. Any other item is judged over `history`, those runs' events but perception with the
 ///    episodes `rigger reset --runs` moved beside the log merged back, which the sweep reads only
 ///    when a branch first reaches this arm; an error reading it keeps the branch. An item that
-///    exists must read landed ([`item_landed`]: its last run done, on the base that run recorded)
-///    and a gone item's last run done ([`item_run_done`], which reads no base) for the branch to
-///    be deleted as holding an attempt that run did not take; that line names its tip, from which
+///    exists must read landed ([`item_landed`]: its last run done, and its work on the base that
+///    run recorded or that run's landing recorded by hand) and a gone item's last run done
+///    ([`item_run_done`], which reads no base) for the branch to be deleted as holding an attempt
+///    that run did not take; that line names its tip, from which
 ///    `git branch` restores it until git prunes the commit. Every other answer keeps it, the line
 ///    naming the answer and the `git branch -D` that deletes it.
 ///
@@ -4919,10 +4921,7 @@ fn reap_dead_run_branch(
         if exists {
             (
                 "abandoned",
-                format!(
-                    ": its item {item} lacks its tip and its last run reads done on its \
-                     base{restore}"
-                ),
+                format!(": its item {item} lacks its tip and its last run reads landed{restore}"),
             )
         } else {
             (
@@ -4980,11 +4979,15 @@ fn item_run_done(item: &str, events: &[Event]) -> Result<(), String> {
 /// is handed: this clone's runs' part of the log's run stream, since an item is a branch of this
 /// clone alone, from `rigger reset --runs`' reap, which deletes the item on this answer, and with the
 /// episodes moved beside the log merged back from the run-start orphan sweep
-/// ([`reap_dead_run_branch`]). The answer is the item's
-/// tip, or why it is kept. Its last run's records ([`item_last_run`]) must name a base
+/// ([`reap_dead_run_branch`]). Both hand it every landing on record too ([`judges_items_of`]). The
+/// answer is the item's tip, or why it is kept. Its last run's records ([`item_last_run`]) must name a base
 /// ([`runscope::current_run_base`]) naming no item ([`ledger::names_an_item`]) that resolves in
-/// `desk`, and fold to a done run ([`run_done`]); and the item's tip must be on that base
-/// ([`rigger::worktree::on_the_base`]). Every answer git gives in place of one is kept in git's
+/// `desk`, and fold to a done run ([`run_done`]). Then a landing of that run a person recorded by
+/// hand ([`runscope::landing::recorded`]) speaks for the whole item as it stood when it was recorded
+/// (spec 311), so the item is landed where it gained no commit since
+/// ([`rigger::worktree::gained_since`]). Of any other item git is asked: its tip must be on that base
+/// ([`rigger::worktree::on_the_base`]). A landing rigger found speaks for what the run's pieces
+/// landed alone, so it leaves git to answer. Every answer git gives in place of one is kept in git's
 /// words.
 fn item_landed(desk: &str, item: &str, events: &[Event]) -> Result<String, String> {
     let (run, records) = item_last_run(item, events)?;
@@ -4999,12 +5002,30 @@ fn item_landed(desk: &str, item: &str, events: &[Event]) -> Result<String, Strin
         .map_err(|e| e.to_string())?
         .ok_or_else(|| format!("the base {base} run {run} recorded does not resolve"))?;
     run_done(&run, &records)?;
-    let tip = rigger::worktree::branch_tip(desk, item).map_err(|e| e.to_string())?;
-    match rigger::worktree::on_the_base(desk, &tip, &base_commit) {
-        Ok(true) => Ok(tip),
-        Ok(false) => Err(format!("not on {base}")),
-        Err(e) => Err(e.to_string()),
+    let words = |e: rigger::worktree::Error| e.to_string();
+    let tip = rigger::worktree::branch_tip(desk, item).map_err(words)?;
+    let by_hand = runscope::landing::recorded(events, &run).filter(|found| found.by.is_some());
+    if let Some(found) = &by_hand {
+        if !rigger::worktree::gained_since(desk, item, &tip, found.at).map_err(words)? {
+            return Ok(tip);
+        }
     }
+    if rigger::worktree::on_the_base(desk, &tip, &base_commit).map_err(words)? {
+        return Ok(tip);
+    }
+    Err(match by_hand {
+        Some(_) => {
+            format!("it holds commits made after the landing of run {run} was recorded")
+        }
+        None => format!("not on {base}"),
+    })
+}
+
+/// Whether `event` is among the records the items of the clone `clone` names are judged over
+/// ([`item_landed`]): that clone's own ([`runscope::stamp::is_from`]), since an item is a branch of
+/// one clone (spec 215), and every landing, since a person may record one from any clone.
+fn judges_items_of(clone: &Stamp, event: &Event) -> bool {
+    runscope::stamp::is_from(event, clone.clone_id()) || runscope::landing::is_a_landing(event)
 }
 
 /// Scan `scratch_root` (a filesystem read, no mutation) plus the given local `rigger/u/*`
@@ -13690,7 +13711,8 @@ mod tests {
     }
 
     /// THE JUDGE (spec 163): an item's judged tip is answered only for a done run whose recorded
-    /// base resolves, names no item and holds the item's work; every other arm answers why the
+    /// base resolves and names no item, where that base holds the item's work or the run's landing
+    /// was recorded by hand and the item gained no commit since; every other arm answers why the
     /// item is kept, in git's words where git refused.
     #[test]
     fn item_landed_answers_the_tip_only_for_a_done_run_on_its_base() {
@@ -13770,6 +13792,32 @@ mod tests {
             .map(|event| crate::test_support::of_run(event, "r1", "/work/r1"));
         let mut landed_among_anothers: Vec<Event> = landed.collect();
         landed_among_anothers.insert(2, theirs[0].clone());
+        // The run of the item `spec` names, then its landing recorded this many seconds from now,
+        // by hand or by rigger. Every commit and move of the fixture's is made about now.
+        let hour = std::time::Duration::from_secs(3600);
+        let now = std::time::SystemTime::now();
+        let (before, after) = (now - hour, now + hour);
+        let by_hand = |at| Event {
+            recorded_at: at,
+            ..crate::test_support::landed_by_hand("r1", "main")
+        };
+        let by_rigger = |at| {
+            let landed = runscope::landing::Landed {
+                run: "r1".to_string(),
+                base: "main".to_string(),
+                commit: main.clone(),
+            };
+            Event {
+                recorded_at: at,
+                ..runscope::landing::entry(&run("specs/off.md", "main")[0], &landed)
+            }
+        };
+        let with = |mut events: Vec<Event>, landings: Vec<Event>| {
+            events.extend(landings);
+            events
+        };
+        let off = || run("specs/off.md", "main");
+        let later_commits = || Err(crate::test_support::HOLDS_LATER_COMMITS.to_string());
         // (row, desk, item, events, the answer)
         type Row<'a> = (
             &'a str,
@@ -13918,6 +13966,96 @@ mod tests {
                 "rigger/item/-no-spec",
                 run("", "main"),
                 Ok(main.clone()),
+            ),
+            (
+                "an item off its base, its landing recorded by hand since",
+                desk,
+                "rigger/item/off",
+                with(off(), vec![by_hand(after)]),
+                Ok(tip("rigger/item/off")),
+            ),
+            (
+                "an item git cannot judge, its landing recorded by hand since",
+                desk,
+                "rigger/item/orphan",
+                with(run("specs/orphan.md", "main"), vec![by_hand(after)]),
+                Ok(tip("rigger/item/orphan")),
+            ),
+            (
+                "an item off its base that gained commits once its landing was recorded by hand",
+                desk,
+                "rigger/item/off",
+                with(off(), vec![by_hand(before)]),
+                later_commits(),
+            ),
+            (
+                "an item on its base that gained commits once its landing was recorded by hand",
+                desk,
+                "rigger/item/landed",
+                with(run("specs/landed.md", "main"), vec![by_hand(before)]),
+                Ok(main.clone()),
+            ),
+            (
+                "an item off its base whose landing rigger found",
+                desk,
+                "rigger/item/off",
+                with(off(), vec![by_rigger(after)]),
+                Err("not on main".into()),
+            ),
+            (
+                "a landing recorded by hand after rigger found it, the first being the run's",
+                desk,
+                "rigger/item/off",
+                with(off(), vec![by_rigger(after), by_hand(after)]),
+                Err("not on main".into()),
+            ),
+            (
+                "an item off its base, the landing of an earlier run of it recorded by hand",
+                desk,
+                "rigger/item/off",
+                with(
+                    with(off(), vec![by_hand(after)]),
+                    crate::test_support::item_run("r2", "specs/off.md", "main", true),
+                ),
+                Err("not on main".into()),
+            ),
+            (
+                "a landing recorded by hand of a run that is not done",
+                desk,
+                "rigger/item/off",
+                with(
+                    crate::test_support::item_run("r1", "specs/off.md", "main", false),
+                    vec![by_hand(after)],
+                ),
+                Err("run r1 is not done".into()),
+            ),
+            (
+                "a landing recorded by hand of a run recording no base",
+                desk,
+                "rigger/item/off",
+                with(run("specs/off.md", ""), vec![by_hand(after)]),
+                Err("run r1 recorded no base".into()),
+            ),
+            (
+                "a landing recorded by hand of a run whose base names an item",
+                desk,
+                "rigger/item/off",
+                with(
+                    run("specs/off.md", "rigger/item/landed"),
+                    vec![by_hand(after)],
+                ),
+                Err(
+                    "run r1 recorded the item rigger/item/landed as its base, and a base naming \
+                     an item lands nothing"
+                        .into(),
+                ),
+            ),
+            (
+                "a landing recorded by hand of a run whose base does not resolve",
+                desk,
+                "rigger/item/off",
+                with(run("specs/off.md", "gone"), vec![by_hand(after)]),
+                Err("the base gone run r1 recorded does not resolve".into()),
             ),
         ];
         for (row, at, item, events, expected) in rows {

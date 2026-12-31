@@ -18,7 +18,8 @@
 //! the reset never keeps a hand-landed unit open.
 //!
 //! After the close, the same reset reaps the project's items (spec 163). It deletes an item whose
-//! last run is done on the base that run recorded, together with its tree, under whatever scratch
+//! last run is done and landed, on the base that run recorded or by a landing recorded by hand that
+//! the item gained no commit after (spec 311), together with its tree, under whatever scratch
 //! root that run kept it (spec 224), but only when nothing drives a run and the store's owning
 //! root is its repository's main checkout. It keeps every other item and names each one. Where it judges, it then names each `rigger-item-` directory
 //! under the scratch root that no item names (spec 169), removing an empty one git lists no tree
@@ -36,10 +37,10 @@ use common::cli::{
     run_rigger_without, seed_on_the_run, seed_run_events, stamps, this_host, with_run_store,
 };
 use common::fixtures::{
-    closed_unit_line, git_answer, git_ok, git_ok_with_identity, git_out, item_deleted_line,
-    item_kept_line, item_run, linked_worktree, physical, registry_entries, seed_registry, stamped,
-    temp_git_project_with_commit, unnamed_dir_kept_line, unnamed_dir_removed_line,
-    GIT_LISTS_A_TREE, STEP_LOCK_REASON,
+    closed_unit_line, git_answer, git_ok, git_ok_long_ago, git_ok_with_identity, git_out,
+    item_deleted_line, item_kept_line, item_run, landed_by_hand, linked_worktree, physical,
+    registry_entries, seed_registry, stamped, temp_git_project_with_commit, unnamed_dir_kept_line,
+    unnamed_dir_removed_line, GIT_LISTS_A_TREE, HOLDS_LATER_COMMITS, STEP_LOCK_REASON,
 };
 use rigger::eventstore::{Event, ExpectedRevision};
 use rigger::registry::{self, Writer};
@@ -217,8 +218,8 @@ fn stand_up_item(root: &Path, scratch_root: &str, item: ItemRun) {
     });
 }
 
-/// Cuts [`ITEM`] at `root`'s HEAD and checks it out at its tree under `scratch_root`, named for the
-/// main checkout of `root`'s repository, as the reap names it.
+/// Cuts [`ITEM`] at `root`'s HEAD, long ago, and checks it out at its tree under `scratch_root`, named
+/// for the main checkout of `root`'s repository, as the reap names it.
 fn cut_item(root: &Path, scratch_root: &str) {
     let common = git_out(
         root,
@@ -229,7 +230,7 @@ fn cut_item(root: &Path, scratch_root: &str) {
         "{scratch_root}/{}",
         rigger::spawn::item_tree_name(&desk, ITEM)
     );
-    git_ok(root, &["branch", ITEM]);
+    git_ok_long_ago(root, &["branch", ITEM]);
     git_ok(root, &["worktree", "add", "-q", &tree, ITEM]);
 }
 
@@ -867,7 +868,7 @@ enum StoreAt {
 
 /// Given an item and its run as each row stands them up, `rigger reset --runs` deletes the item
 /// with its tree only where nothing drives a run, the store's owning root is the repository's
-/// main checkout and the run reads done on its base, whether or not a later run of another spec
+/// main checkout and the run reads done, its item on its base, whether or not a later run of another spec
 /// follows it in the log; every other row keeps both, and says one line why when an item exists,
 /// or git's words alone when git refuses to list the items.
 #[test]
@@ -1072,6 +1073,134 @@ fn reset_runs_from_a_shell_naming_no_scratch_root_deletes_a_landed_item_with_its
         (vec![item_deleted_line(ITEM, &tip)], (false, false), 0),
         "stdout:\n{out}"
     );
+}
+
+/// A LANDING ON RECORD IS WHAT A RESET GOES BY (spec 311): given a done run whose item holds a commit
+/// git does not show on its base, when `rigger reset --runs` runs, then the item goes with its tree
+/// where the run's landing was recorded by hand, here or from another clone; it stays where no
+/// landing is on record, or one rigger found, which speaks for the run's pieces alone; and where the
+/// item gained a commit after its landing was recorded git is asked again, so it goes once the base
+/// took that commit and is otherwise kept and named with that reason.
+#[test]
+fn reset_runs_deletes_an_item_whose_landing_was_recorded_by_hand_and_that_gained_nothing_since() {
+    #[derive(Clone, Copy)]
+    enum By {
+        Nobody,
+        Rigger,
+        /// `rigger emit` at this clone's terminal.
+        Hand,
+        AnotherClonesHand,
+    }
+    // (row, who recorded the landing, the item gains a commit then, its base then takes the item,
+    // why the item is kept, none where it goes)
+    let rows = [
+        (
+            "none on record",
+            By::Nobody,
+            false,
+            false,
+            Some("not on rigger-run"),
+        ),
+        (
+            "found by rigger",
+            By::Rigger,
+            false,
+            false,
+            Some("not on rigger-run"),
+        ),
+        ("recorded by hand", By::Hand, false, false, None),
+        (
+            "recorded by hand from another clone",
+            By::AnotherClonesHand,
+            false,
+            false,
+            None,
+        ),
+        (
+            "recorded by hand, a commit made since",
+            By::Hand,
+            true,
+            false,
+            Some(HOLDS_LATER_COMMITS),
+        ),
+        (
+            "recorded by hand, a commit made since and on the base",
+            By::Hand,
+            true,
+            true,
+            None,
+        ),
+    ];
+    for (row, by, gains, taken, kept) in rows {
+        let dir = temp_git_project_with_commit();
+        let root = dir.path();
+        git_ok(root, &["checkout", "-q", "-b", "rigger-run"]);
+        init_event_log(root);
+        let scratch = tempfile::tempdir().unwrap();
+        let scratch_root = scratch.path().to_str().unwrap();
+        let done = ItemRun {
+            base: "rigger-run",
+            done: true,
+        };
+        stand_up_item(root, scratch_root, done);
+        let tree = scratch
+            .path()
+            .join(rigger::spawn::item_tree_name(&physical(root), ITEM));
+        std::fs::write(tree.join("work.rs"), "fn work() {}\n").unwrap();
+        git_ok(&tree, &["add", "work.rs"]);
+        git_ok_long_ago(&tree, &["commit", "-q", "-m", "work"]);
+        let by_hand = landed_by_hand("r1", "rigger-run");
+        match by {
+            By::Nobody => {}
+            By::Rigger => {
+                let start = &read_run_events(root)[0];
+                let landed = rigger::run::landing::Landed {
+                    run: "r1".to_string(),
+                    base: "rigger-run".to_string(),
+                    commit: git_out(root, &["rev-parse", "rigger-run"]),
+                };
+                seed_on_the_run(root, rigger::run::landing::entry(start, &landed));
+            }
+            By::Hand => {
+                let said = String::from_utf8(by_hand.data).unwrap();
+                run_rigger_ok(root, &["emit", "DecisionMade", &said]);
+            }
+            By::AnotherClonesHand => seed_on_the_run(
+                root,
+                stamped(by_hand, ["r2", "/work/b", "host-b", "console"]),
+            ),
+        }
+        if gains {
+            std::fs::write(tree.join("later.rs"), "fn later() {}\n").unwrap();
+            git_ok(&tree, &["add", "later.rs"]);
+            git_ok(&tree, &["commit", "-q", "-m", "later"]);
+        }
+        if taken {
+            git_ok(root, &["merge", "-q", "--squash", ITEM]);
+            git_ok(root, &["commit", "-q", "-m", "squash"]);
+        }
+        let tip = git_out(root, &["rev-parse", ITEM]);
+
+        let (_, _, out) = reset_runs_over(
+            root,
+            &[],
+            Around {
+                scratch: Some(scratch.path()),
+                ..QUIET
+            },
+        );
+
+        let line = match kept {
+            Some(why) => item_kept_line(ITEM, why),
+            None => item_deleted_line(ITEM, &tip),
+        };
+        let stays = kept.is_some();
+        assert_eq!(
+            (reap_lines(&out), item_and_tree(root)),
+            (vec![line], (stays, stays)),
+            "{row}; stdout:\n{out}"
+        );
+    }
 }
 
 /// THE ITEM OF A LIVE RUN STAYS (spec 215): given this clone's run of [`ITEM_SPEC`] and a run of another
