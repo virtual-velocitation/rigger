@@ -2338,15 +2338,20 @@ fn over_the_backend<T>(
 type OpenStore =
     dyn Fn(&StoreSelection, &str) -> Result<Box<dyn EventStore>, Box<dyn std::error::Error>> + Send;
 
-/// The run store as one loop of a `rigger watch` reads it, look after look.
+/// The run store as one loop of a `rigger watch` reads it, look after look: a server's is opened at the
+/// first look, where the look before failed, and where the clone's record is another by now, and is kept
+/// open otherwise. A local file is opened for each look, since a reset may put another in its place.
 struct KeptStore {
     open: Box<OpenStore>,
+    /// The server's store the last look read, with the selection it was opened by.
+    kept: Option<(StoreSelection, Box<dyn EventStore>)>,
 }
 
 impl Default for KeptStore {
     fn default() -> Self {
         Self {
             open: Box::new(resolve_store),
+            kept: None,
         }
     }
 }
@@ -2359,7 +2364,15 @@ impl KeptStore {
         selection: &StoreSelection,
         act: impl FnOnce(&dyn EventStore) -> Result<T, Box<dyn std::error::Error>>,
     ) -> Result<T, Box<dyn std::error::Error>> {
-        over_the_backend((self.open)(selection, &loc.record())?.as_ref(), loc, act)
+        let backend = match self.kept.take().filter(|(of, _)| of == selection) {
+            Some((_, backend)) => backend,
+            None => (self.open)(selection, &loc.record())?,
+        };
+        let read = over_the_backend(backend.as_ref(), loc, act)?;
+        if !selection.is_sqlite() {
+            self.kept = Some((selection.clone(), backend));
+        }
+        Ok(read)
     }
 }
 
@@ -6835,6 +6848,7 @@ mod tests {
                 let store = crate::test_support::ReadCountingStore::owning(store);
                 Ok(Box::new(store.capped(calls)))
             }),
+            kept: None,
         };
         (kept, opened)
     }
