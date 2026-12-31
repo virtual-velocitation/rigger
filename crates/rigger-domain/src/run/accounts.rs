@@ -551,6 +551,7 @@ fn has_ended(run: &[Event], state: &RunState) -> bool {
 mod tests {
     use super::*;
     use crate::contextgraph::{TYPE_DECISION_MADE, TYPE_LESSON_LEARNED, TYPE_UNIT_INTEGRATED};
+    use crate::eventstore::META_REPLAY_KEY;
     use crate::ledger::{
         TYPE_DAG_RECORDED, TYPE_UNIT_ESCALATED, TYPE_UNIT_RESUMED, TYPE_UNIT_STARTED,
     };
@@ -1289,9 +1290,10 @@ mod tests {
         };
         // A stage that only reviews records neither `verified` nor `reviewed` where it does not merge.
         let audit_started = || ev_value(TYPE_UNIT_STARTED, json!({"id": "audit"}));
+        // The conductor's mark names its attempt in its replay key alone.
         let audit_left = |attempt: u32| {
-            let mark = json!({"id": "audit", "status": "ended-unmerged", "attempt": attempt});
-            ev_value(TYPE_UNIT_STATUS, mark)
+            let key = format!("audit/ended-unmerged#{attempt}");
+            status("audit", "ended-unmerged").with_meta(META_REPLAY_KEY, key)
         };
         let audit_ends = || {
             let asked = requested("audit/lens:lens#0");
