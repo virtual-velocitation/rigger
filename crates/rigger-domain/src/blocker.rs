@@ -9,7 +9,8 @@
 //! cannot drift. It reads only existing run state (the [`ledger`] projection) - no new event
 //! type, no control flow.
 //!
-//! The kinds are a fixed, closed set (spec 19a): `building`, `reviewing`,
+//! The kinds are a fixed, closed set (spec 19a): `building`, `checking` (a check-in whose checks
+//! run on the merged tree before its writer starts, spec 310), `reviewing`,
 //! `reject-recurrence`, `approved-not-integrated`, `escalated`, `waiting` (a unit handed back
 //! for the questions a claim holds it for, spec 202), `answered` (a unit at the attempt an answer
 //! to them gave it) and `resumed`. Determinism is by construction: units are folded from a [`BTreeMap`](std::collections::BTreeMap)
@@ -61,6 +62,9 @@ pub fn awaits_finding_audit(unit: &ledger::Unit) -> bool {
 pub enum Kind {
     /// The implementer is building this unit (grounding/red/green), on attempt `n`.
     Building { attempt: u32 },
+    /// Spec 310: this unit is a check-in and its gates run on the merged tree, before its writer
+    /// starts ([`ledger::Unit::first_checks`]).
+    Checking,
     /// Gates are green and the unit is under review (adjudication pending).
     Reviewing,
     /// The unit failed and is remediating: this is failure `n` of the `max` bound it
@@ -105,6 +109,9 @@ impl Blocker {
     pub fn line(&self) -> String {
         match &self.kind {
             Kind::Building { attempt } => format!("building (attempt {attempt})"),
+            Kind::Checking => {
+                "checking the merged tree (its gates run before its writer starts)".to_string()
+            }
             Kind::Reviewing => "reviewing (gates green, awaiting adjudication)".to_string(),
             Kind::RejectRecurrence { n, max, cause } => {
                 format!("reject-recurrence #{n}/{max} ({cause})")
@@ -131,6 +138,7 @@ impl Blocker {
     pub fn kind_tag(&self) -> &'static str {
         match &self.kind {
             Kind::Building { .. } => "building",
+            Kind::Checking => "checking",
             Kind::Reviewing => "reviewing",
             Kind::RejectRecurrence { .. } => "reject-recurrence",
             Kind::ApprovedNotIntegrated => "approved-not-integrated",
@@ -171,7 +179,8 @@ pub fn stage_max_retries(stage: &Stage, defaults: &Defaults) -> u32 {
 /// One [`Blocker`] per unit that has NOT integrated (an integrated unit is done, not a
 /// blocker): [`Kind::Waiting`] for one `waiting` names ([`crate::questions::waiting`]),
 /// [`Kind::Resumed`] while an operator's grant is in effect, and any other keyed by its [`Status`]:
-/// - `Pending`/`Grounding`/`Red`/`Green` -> [`Kind::Building`] on attempt `attempts + 1`;
+/// - `Pending`/`Grounding`/`Red`/`Green` -> [`Kind::Building`] on attempt `attempts + 1`, or
+///   [`Kind::Checking`] while a check-in's first checks run;
 /// - `Verified` -> [`Kind::Reviewing`];
 /// - `Reviewed` -> [`Kind::ApprovedNotIntegrated`];
 /// - `Failed` -> [`Kind::RejectRecurrence`] `#attempts/max` (mid-remediation), `max` the
@@ -229,6 +238,9 @@ pub fn classify(
             },
             Status::Reviewed => Kind::ApprovedNotIntegrated,
             Status::Verified => Kind::Reviewing,
+            Status::Pending | Status::Grounding | Status::Red | Status::Green if u.first_checks => {
+                Kind::Checking
+            }
             Status::Pending | Status::Grounding | Status::Red | Status::Green => Kind::Building {
                 attempt: u.attempts + 1,
             },
@@ -266,6 +278,7 @@ mod tests {
     use crate::questions;
 
     use crate::test_support::ev;
+    use crate::test_support::ev_value;
     use crate::test_support::positioned;
 
     /// [`from_state`] over what the read `events` projects and says waits.
@@ -371,6 +384,60 @@ mod tests {
         let blockers = from_events(&events, 3).unwrap();
         assert_eq!(blockers.len(), 1);
         assert_eq!(blockers[0].kind, Kind::Building { attempt: 3 });
+    }
+
+    /// Spec 310: a check-in reads as in its checks from the start of its gates' run before its writer
+    /// until that run is over, an outage's rerun of them included and a run of them made again too,
+    /// and at any status it records it reads by that status.
+    #[test]
+    fn a_checkin_whose_gates_run_before_its_writer_reads_as_in_its_checks() {
+        let status = |status: &str| {
+            let mark = serde_json::json!({"id": "checkin", "status": status});
+            ev_value(ledger::TYPE_UNIT_STATUS, mark)
+        };
+        let (starts, over) = (
+            || status("first-checks-start"),
+            || status("first-checks-over"),
+        );
+        let checking = (
+            "checking",
+            "checkin: checking the merged tree (its gates run before its writer starts)",
+        );
+        let building = ("building", "checkin: building (attempt 1)");
+        let reviewing = (
+            "reviewing",
+            "checkin: reviewing (gates green, awaiting adjudication)",
+        );
+        // (the next record, the unit's tag and line then)
+        let rows = [
+            (
+                ev(ledger::TYPE_UNIT_STARTED, r#"{"id":"checkin"}"#),
+                building,
+            ),
+            (starts(), checking),
+            (status("infra-retry"), checking),
+            (over(), building),
+            (starts(), checking),
+            (over(), building),
+            (status("green"), building),
+            (status("verified"), reviewing),
+            (starts(), reviewing),
+            (status("green"), building),
+            (starts(), checking),
+            (
+                ev(ledger::TYPE_UNIT_ESCALATED, r#"{"id":"checkin"}"#),
+                ("escalated", "checkin: escalated (awaiting a human)"),
+            ),
+        ];
+        let mut log = Vec::new();
+        for (next, reads) in rows {
+            log.push(next);
+            let blockers = from_events(&positioned(log.clone()), 3).unwrap();
+            let [blocker] = &blockers[..] else {
+                panic!("one unit");
+            };
+            assert_eq!((blocker.kind_tag(), &*blocker.full_line()), reads);
+        }
     }
 
     /// A unit that started and failed once per `failures` payload (in order), under a
@@ -554,9 +621,7 @@ mod tests {
     fn a_unit_handed_back_while_a_claim_holds_it_reads_as_waiting_on_its_questions() {
         use crate::contextgraph::TYPE_DECISION_MADE;
         use crate::spawn::META_SPAWN;
-        use crate::test_support::{
-            a_harm, a_question, claiming, ev_value, on_piece, raising, waiting_on,
-        };
+        use crate::test_support::{a_harm, a_question, claiming, on_piece, raising, waiting_on};
         let decided = |data| ev_value(TYPE_DECISION_MADE, data);
         let events = positioned(vec![
             decided(raising("q-1", "wait?", &a_question())),
@@ -589,7 +654,7 @@ mod tests {
     fn a_unit_at_the_attempt_an_answer_gave_it_reads_as_answered_and_by_whom() {
         use crate::contextgraph::TYPE_DECISION_MADE;
         use crate::test_support::{
-            a_harm, a_question, answering, claiming, ev_value, named, on_piece, raising,
+            a_harm, a_question, answering, claiming, named, on_piece, raising,
         };
         let decided = |data| ev_value(TYPE_DECISION_MADE, data);
         let status = |status: &str| {

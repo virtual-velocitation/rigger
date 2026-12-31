@@ -4055,8 +4055,9 @@ fn format_stats_diff(run_id: &str, rev: &str, base: &Metrics, cand: &Metrics) ->
 /// A [`Runner`] for `rigger replay` that NEVER executes a gate command. The re-drive
 /// replays every gate outcome the recorded trajectory carries (the conductor's gate-verdict
 /// replay answers them before any runner is consulted), so this is reached ONLY for a gate
-/// the CANDIDATE config introduced that the baseline never ran - which cannot be scored from
-/// recorded behaviour. It therefore FAILS SAFE (never a fabricated pass) and runs no shell,
+/// the CANDIDATE config introduced that the baseline never ran, or for the gates a check-in
+/// starts with, whose recorded verdicts no pass replays - which cannot be scored from recorded
+/// behaviour. It therefore FAILS SAFE (never a fabricated pass) and runs no shell,
 /// keeping the replay a pure offline re-fold of recorded facts. It probes no guard, so it
 /// never returns a [`ProbeFault`]: its result is always `Ok`.
 struct ReplayRunner;
@@ -4077,8 +4078,8 @@ impl Runner for ReplayRunner {
         Ok(GateResult {
             pass: false,
             evidence: format!(
-                "FAIL\ngate {}: not covered by the replayed trajectory (a candidate-config gate \
-                 with no recorded verdict); rigger replay never executes a gate command",
+                "FAIL\ngate {}: not covered by the replayed trajectory (a gate with no \
+                 recorded verdict to replay); rigger replay never executes a gate command",
                 g.id
             ),
             ..Default::default()
@@ -8374,8 +8375,8 @@ mod tests {
 
     /// Spec 19a, unit 1 (the shared current-blocker classifier): `rigger status` and the
     /// dashboard render the SAME one-line current-blocker per unfinished unit, from ONE
-    /// classifier - covering building, reject-recurrence (#n/max), approved-not-integrated,
-    /// and escalated. Proven over the PRODUCTION render of each
+    /// classifier - covering building, a check-in in its first checks (spec 310),
+    /// reject-recurrence (#n/max), approved-not-integrated, and escalated. Proven over the PRODUCTION render of each
     /// surface: the exact `Vec<String>` `cmd_status` prints (via `console::fold`, spec 93
     /// criterion 4) versus the `line` field the dashboard serializes into its `/api/state`
     /// snapshot (via `dash::build_state`). Byte-identical lines are the structural proof
@@ -8400,6 +8401,11 @@ mod tests {
             ),
             Event::new(ledger::TYPE_UNIT_STARTED, br#"{"id":"u-esc"}"#.to_vec()),
             Event::new(ledger::TYPE_UNIT_ESCALATED, br#"{"id":"u-esc"}"#.to_vec()),
+            Event::new(ledger::TYPE_UNIT_STARTED, br#"{"id":"checkin"}"#.to_vec()),
+            Event::new(
+                ledger::TYPE_UNIT_STATUS,
+                br#"{"id":"checkin","status":"first-checks-start"}"#.to_vec(),
+            ),
         ];
         for (i, e) in events.iter_mut().enumerate() {
             e.position = (i + 1) as u64;
@@ -8434,6 +8440,8 @@ mod tests {
         assert_eq!(
             status_lines,
             vec![
+                "checkin: checking the merged tree (its gates run before its writer starts)"
+                    .to_string(),
                 "u-appr: approved, not yet integrated (review passed; integration pending)"
                     .to_string(),
                 "u-build: building (attempt 1)".to_string(),

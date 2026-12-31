@@ -1302,21 +1302,24 @@ pub fn run_gate_for_information(
     )
 }
 
-/// `unit`'s own gate-RUN verdicts in log order, each as its event, its replay key and its
+/// `unit`'s gate verdicts of one kind in log order, each as its event, its replay key and its
 /// decoded payload: every [`GateVerdict`](contextgraph::TYPE_GATE_VERDICT) whose replay key
-/// [`unit_of_gate_key`] resolves to `unit`. A skip, a post-merge re-gate and a deferred phase
-/// gate key under other infixes, so none of them is mistaken for the unit's own gate run. The
-/// one selection behind [`recorded_gate_outcome`] and [`gate_evidence_block`].
+/// `unit_of` resolves to `unit`. The one selection behind [`recorded_gate_outcome`] and
+/// [`gate_evidence_block`], which read the unit's own gate RUNS ([`unit_of_gate_key`]; a skip, a
+/// post-merge re-gate, a check-in's first gates and a deferred phase gate key under other infixes,
+/// so none of them is mistaken for one), and [`red_gates_block`], which reads a check-in's first
+/// gates ([`unit_of_first_gate_key`]).
 fn unit_gate_runs<'a>(
     events: &'a [Event],
     unit: &'a str,
+    unit_of: fn(&str) -> Option<&str>,
 ) -> impl Iterator<Item = (&'a Event, &'a str, GateVerdictData)> + 'a {
     events.iter().filter_map(move |e| {
         if e.type_ != contextgraph::TYPE_GATE_VERDICT {
             return None;
         }
         let key = e.meta.get(META_REPLAY_KEY)?;
-        if unit_of_gate_key(key) != Some(unit) {
+        if unit_of(key) != Some(unit) {
             return None;
         }
         let data = serde_json::from_slice::<GateVerdictData>(&e.data).ok()?;
@@ -1340,7 +1343,7 @@ fn gate_evidence_block(events: &[Event], unit: &str, commit: &str) -> String {
         return String::new();
     }
     let mut rows: Vec<(String, bool, String, String)> = Vec::new();
-    for (e, _, v) in unit_gate_runs(events, unit) {
+    for (e, _, v) in unit_gate_runs(events, unit, unit_of_gate_key) {
         let Some(digest) = e.meta.get(META_INPUT_DIGEST) else {
             continue;
         };
@@ -1410,7 +1413,7 @@ pub fn recorded_gate_outcome(events: &[Event], unit: &str) -> Option<bool> {
         (u32, u32),
         std::collections::BTreeMap<&str, bool>,
     > = std::collections::BTreeMap::new();
-    for (_, key, v) in unit_gate_runs(events, unit) {
+    for (_, key, v) in unit_gate_runs(events, unit, unit_of_gate_key) {
         let Some(attempt) = gate_key_attempt(key) else {
             continue;
         };
@@ -1449,6 +1452,9 @@ struct GateOutcome {
     /// ([`CAUSE_INFRA_GATE`]). One product or flaky red among them makes the outcome a plain
     /// gate failure. False on a pass.
     infra: bool,
+    /// At least one failing gate's persistent class is `infra`, a product or flaky red beside it or
+    /// not: what a check-in's first gates rerun on ([`RunCtx::run_first_gates`]).
+    outage: bool,
 }
 
 impl GateOutcome {
@@ -1458,13 +1464,16 @@ impl GateOutcome {
             pass: true,
             evidence: Vec::new(),
             infra: false,
+            outage: false,
         }
     }
 
     /// Fold one failing gate in: the outcome is red, its `"{gate}: {evidence}"` line joins the
     /// evidence, and it stays infra only while every red so far is of the `infra` class.
     fn fail(&mut self, gid: &str, evidence: &str, class: failure::FailureClass) {
-        self.infra = (self.pass || self.infra) && class == failure::FailureClass::Infra;
+        let outage = class == failure::FailureClass::Infra;
+        self.infra = (self.pass || self.infra) && outage;
+        self.outage |= outage;
         self.pass = false;
         self.evidence.push(gate_line(gid, evidence));
     }
@@ -1504,10 +1513,19 @@ fn gate_line(gate: &str, found: &str) -> String {
 ///   tree. Skips only a gate the project declares `post_merge: false` (a gate judging the
 ///   unit's own diff, which the landed tree no longer differs from) and logs that skip; every
 ///   other gate runs, as in `Exhaustive`.
+/// - [`GateSelection::Tip`] is [`GateSelection::PostMerge`] on the run branch's tip it names, where a
+///   check-in lands nothing on it (spec 310): the key names that commit too, so a verdict on an
+///   earlier tip never answers for a later one.
+/// - [`GateSelection::First`] is the pass a check-in starts with, before its writer (spec 310): the
+///   FULL library runs on the merged tree, keyed apart (`{unit}/first-gate:`) with each run of a gate
+///   under a key of its own, so a pass never replays an earlier one's verdict and still consults
+///   unit-1's content cache. Nothing is skipped.
 enum GateSelection<'a> {
     Narrowed(&'a [String]),
     Exhaustive,
     PostMerge,
+    Tip(&'a str),
+    First,
 }
 
 /// The result of integrating a unit ([`RunCtx::integrate_and_emit`]): the merge commit
@@ -1517,9 +1535,10 @@ struct Integration {
     commit: String,
     /// The post-merge re-gate went RED on the merged tree (spec 12, unit 5): the merge was ROLLED
     /// BACK (nothing landed, no `UnitIntegrated`) and this carries the merge-break gate evidence,
-    /// so the caller falls to remediation exactly like a pre-merge gate failure. An all-infra red
-    /// never sets it ([`RunCtx::gates_rerun`]). `None` on a clean integration (or a read-only /
-    /// no-change unit).
+    /// so the caller falls to remediation exactly like a pre-merge gate failure. A check-in with
+    /// nothing to land, red on the run branch's tip, sets it too ([`RunCtx::end_on_the_tip`]). An
+    /// all-infra red never sets it ([`RunCtx::gates_rerun`]). `None` on a clean integration (or a
+    /// read-only / no-change unit).
     blocked: Option<Vec<String>>,
     /// The landing stopped for a claim on the unit (spec 202, [`RunCtx::land`]): nothing more of
     /// it lands, and the caller hands the unit back.
@@ -3053,6 +3072,11 @@ struct UnitProposed {
 /// the re-drive honestly stops where the recorded behaviour runs out rather than
 /// fabricating one.
 ///
+/// The verdicts of the gates a check-in started with, before its writer, stay out: no pass replays
+/// an earlier one's ([`GateSelection::First`]), so the re-drive records that pass again as its own.
+/// An outage those gates met is not kept: the check-in's writer then ran under a retry id the
+/// re-drive, which meets no outage, never asks for, so such a run replays only up to its check-in.
+///
 /// Each event is cloned with the stamps of whose it was, its run's, its clone's and its
 /// orchestrator's, stripped ([`crate::run::stamp::unmarked`]): the caller seeds these AFTER a
 /// fresh `RunStarted` for the candidate criteria, so run scoping is by that boundary's POSITION
@@ -3065,7 +3089,8 @@ pub fn replay_trajectory(baseline: &[Event]) -> Vec<Event> {
     baseline
         .iter()
         .filter(|e| {
-            e.type_ == spawn::TYPE_SPAWN_RESULT || e.type_ == contextgraph::TYPE_GATE_VERDICT
+            e.type_ == spawn::TYPE_SPAWN_RESULT
+                || e.type_ == contextgraph::TYPE_GATE_VERDICT && !is_of_a_first_gate(e)
         })
         .map(|e| crate::run::stamp::unmarked(e.clone()))
         .collect()
@@ -4236,6 +4261,12 @@ impl RunCtx<'_> {
         } else {
             Some(AccountOf::Piece)
         }
+    }
+
+    /// Whether the account `st` owes is the run's ([`Self::owes_account`]): it is the check-in that
+    /// closes its run.
+    fn owes_the_runs_account(&self, st: &Stage) -> bool {
+        self.owes_account(st) == Some(AccountOf::Run)
     }
 
     /// What the prompt of the writer of `st` closes with ahead of its hand-over contract, for the
@@ -5539,6 +5570,15 @@ impl RunCtx<'_> {
         // Only the first iteration is skipped - if review then rejects, the retry
         // re-spawns the implementer normally to fix the rejected code.
         let mut skip_implement = phase == ResumePhase::Implemented;
+        let check_in = is_check_in(st, &self.cfg.workflow.stages);
+        // A check-in proves the merged tree before its writer (spec 310): its gates run once, until
+        // the first writer of the run is asked for. An attempt after a failure, or one that goes on
+        // with an answer once a writer worked, starts with its writer.
+        let mut owes_first_gates = accounts::closes_its_run(st, &self.cfg.workflow.stages)
+            && !failed_before
+            && !spawn::recorded_lenient(&events)
+                .keys()
+                .any(|id| accounts::is_writer(id) && spawn::unit_of(id) == Some(&*st.name));
         loop {
             // The implementer's requested model ALIAS for THIS attempt (spec 05 line 52),
             // stamped on every unit event this stage records for the implementer spawn.
@@ -5607,6 +5647,13 @@ impl RunCtx<'_> {
                     Go::Back => return self.hand_back(st, wt, attempts),
                 }
             }
+            if std::mem::take(&mut owes_first_gates) && !skip_implement {
+                self.run_first_gates(st, wt, dir, attempts, &mut infra)?;
+                // A question raised while they ran holds the writer all the same.
+                if self.go(&st.name, attempts, Step::Builder)? == Go::Back {
+                    return self.hand_back(st, wt, attempts);
+                }
+            }
             if skip_implement {
                 // Reuse the prior window's committed implementation: re-record the
                 // `green` status (the ledger reflects the reused diff) without
@@ -5645,12 +5692,15 @@ impl RunCtx<'_> {
                 // keeps the FULL context (adv-u36c1-planner-first-spawn-trimmed).
                 let mut prompt =
                     self.build_prompt_with_failure(st, &prior, attempts, implement_slice(st), dir)?;
-                // The check-in stage's attempts are the run's note sweep until one fails: such a
-                // prompt ends with the notes the run's review upheld, read from the log at stage
-                // entry. An attempt after a failure answers its gates, as every stage's does.
-                if !failed_before && is_check_in(st, &self.cfg.workflow.stages) {
+                // Until an attempt of the check-in fails, its writer settles the run's notes and
+                // what the gates it started with found: such a prompt ends with the notes the run's
+                // review upheld, read from the log at stage entry, and each gate that was red, read
+                // from the log now. An attempt after a failure answers its gates, as every stage's
+                // does.
+                if !failed_before && check_in {
                     let notes = run_notes(&events).map_err(infra_fault)?;
                     prompt.push_str(&notes_block(&notes));
+                    prompt.push_str(&red_gates_block(&self.read_current_run()?, st));
                 }
                 // An implementer is an author: its prompt and its resumed task end with the
                 // handover contract, which its result is checked against below, after the ask for
@@ -5870,7 +5920,7 @@ impl RunCtx<'_> {
 
             // The SDET-author spawn (spec 33): author periphery tests into the implementer's OWN
             // worktree (`dir`) at the build seam - AFTER the implementer's green status and BEFORE
-            // the pre-gate commit below - so on every unit the SDET authors its periphery tests
+            // the pre-gate commit below - so on each unit it runs for the SDET authors its tests
             // into the same tree that commit sweeps in and the unscoped gates and the reviewers
             // judge. ONE shared seam authority (`spawn_sdet_author`), so the single-lane path and
             // the speculation path place the spawn identically; a producer writes no code, so it
@@ -5882,8 +5932,13 @@ impl RunCtx<'_> {
             // the seam: an adopting relaunch or an F3 review rerun re-enters with the seam's work
             // committed and gated, and a fresh sdet-author would move a tip whose gate verdicts,
             // `verified` stamp and review-round start all replay from the log.
+            // Nor does it run where the check-in's writer hands back the tree its gates last judged:
+            // it changed nothing to write a test for (spec 310).
+            let nothing_to_test =
+                check_in && cause.is_empty() && self.is_as_last_judged(&st.name, wt)?;
             if cause.is_empty()
                 && !is_producer(st)
+                && !nothing_to_test
                 && !self.attempt_gates_started(&st.name, attempts)
             {
                 // Nor is the agent that would next write a held piece's tests started (spec 202).
@@ -6028,7 +6083,9 @@ impl RunCtx<'_> {
                     // blast radius (its `grounded_seed`, the SAME radius the spawn uses),
                     // skipping and logging the rest. A remediation iteration
                     // then re-verifies only what its change could have touched; the exhaustive suite
-                    // is asserted once at the integrate door below.
+                    // is asserted once at the integrate door below. A check-in's radius says nothing of
+                    // what its gates found on the merged tree, so it skips none: one still red fails
+                    // the attempt before its review starts (spec 310).
                     //
                     // The checks of a piece a question holds are not started (spec 202), a run of
                     // them under way finishes whole, and one that passed is not made again for the
@@ -6039,13 +6096,11 @@ impl RunCtx<'_> {
                         Go::On => {
                             checkpoint_attempt(wt, &st.name, attempts)?;
                             self.mark(&st.name, STATUS_CHECKS_START, attempts, json!({}))?;
-                            self.run_gates_at(
-                                st,
-                                dir,
-                                attempts,
-                                infra.ordinal,
-                                GateSelection::Narrowed(&blast_radius),
-                            )?
+                            let selection = match check_in {
+                                true => GateSelection::Exhaustive,
+                                false => GateSelection::Narrowed(&blast_radius),
+                            };
+                            self.run_gates_at(st, dir, attempts, infra.ordinal, selection)?
                         }
                     };
                     if gate_outcome.pass {
@@ -7320,13 +7375,17 @@ impl RunCtx<'_> {
                         // runs for real (or content-cache-hits, exactly as a live pass
                         // would) before `UnitIntegrated` is ever emitted. Only a unit with
                         // NO landed row at all - genuinely never landed anything - keeps
-                        // the true no-op short circuit. A landing a hold took back
+                        // the true no-op short circuit, a check-in once its gates are green on
+                        // the run branch's tip ([`Self::end_on_the_tip`]). A landing a hold took back
                         // ([`Self::take_back`]) left the run branch, so its merge lands again
                         // through the loop below, however little it changes there.
                         match cached(&self.landed, &conflict_regenerate_key(&st.name, attempt)) {
                             Some((_, sha, _)) if self.was_taken_back(&sha) => {}
                             Some((landed_pass, sha, pre_merge)) => {
                                 already_landed = Some((landed_pass, sha, pre_merge));
+                            }
+                            None if is_check_in(st, &self.cfg.workflow.stages) => {
+                                return self.end_on_the_tip(wt, st, attempt, infra);
                             }
                             None => return Ok(Integration::default()),
                         }
@@ -7751,8 +7810,14 @@ impl RunCtx<'_> {
             // land over that merge ungated. The resolution a mixed conflict landed in an earlier
             // pass stays, as it does when the merge is red: a sibling may have landed over it.
             let merged = loop {
-                let merged = self.gate_the_merge(st, attempt, infra.ordinal, &commit)?;
-                match self.gates_rerun(&st.name, attempt, infra, &merged) {
+                let merged = self.gate_the_merge(
+                    st,
+                    attempt,
+                    infra.ordinal,
+                    &commit,
+                    GateSelection::PostMerge,
+                )?;
+                match self.gates_rerun(&st.name, attempt, infra, merged.infra, &merged) {
                     Ok(true) => {}
                     Ok(false) => break merged,
                     Err(ended) => {
@@ -7821,15 +7886,50 @@ impl RunCtx<'_> {
         })
     }
 
-    /// Run `st`'s FULL gate library at `attempt` under infra retry `ordinal` on `commit`, the merge
-    /// that just landed, in a throwaway worktree reaped before this returns, whatever the gates
-    /// came to.
+    /// END THE CHECK-IN `st`, WHICH HAS NOTHING TO LAND, ON GATES GREEN ON THE RUN BRANCH'S TIP (spec
+    /// 310). Where that tip is the commit the check-in's own gates last judged, they are. Where it is
+    /// not, they run on it as on a landed merge ([`Self::gate_the_merge`]), an outage rerunning them
+    /// under `infra`. A red there blocks the check-in as a red merge does, its tree `wt` set to that
+    /// tip, never merged with it, for the attempt that answers the red to work from.
+    fn end_on_the_tip(
+        &self,
+        wt: &Worktree,
+        st: &Stage,
+        attempt: u32,
+        infra: &mut InfraRetries,
+    ) -> Result<Integration, Error> {
+        // Held as a landing holds it, so no sibling lands over the tip while its gates run.
+        let _landing = self.integrate_mu.lock().unwrap();
+        let tip = worktree::head_sha_of(&self.deps.repo);
+        // Its own gates alone: those of a run on the tip that a stopped driver cut off, or that
+        // were red, name the tip too.
+        if self.last_judged(|key| unit_of_gate_key(key) == Some(&*st.name)) == tip {
+            return Ok(Integration::default());
+        }
+        let on_the_tip = self.gates_past_outages(&st.name, attempt, infra, |ordinal| {
+            self.gate_the_merge(st, attempt, ordinal, &tip, GateSelection::Tip(&tip))
+        })?;
+        if on_the_tip.pass {
+            return Ok(Integration::default());
+        }
+        git_step(wt.ensure_present())?;
+        git_step(wt.reset_branch_to(&tip))?;
+        Ok(Integration {
+            blocked: Some(on_the_tip.evidence),
+            ..Default::default()
+        })
+    }
+
+    /// Run `st`'s gates as `selection` says, at `attempt` under infra retry `ordinal`, on `commit`, the
+    /// merge that just landed or the run branch's tip, in a throwaway worktree reaped before this
+    /// returns, whatever the gates came to.
     fn gate_the_merge(
         &self,
         st: &Stage,
         attempt: u32,
         ordinal: u32,
         commit: &str,
+        selection: GateSelection,
     ) -> Result<GateOutcome, Error> {
         // Spec 103, criterion 7 (POST-MERGE GATES RUN ON THE LANDED TREE): the re-gate
         // NEVER runs in `self.deps.repo` - an untracked or locally-modified file sitting
@@ -7891,8 +7991,7 @@ impl RunCtx<'_> {
         // re-gate never parks - reap it UNCONDITIONALLY before propagating any Err,
         // exactly as this function's own doc comment and spec 103 criterion 7's
         // Design text both already (unconditionally) promise.
-        let gate_result =
-            self.run_gates_at(st, &pm_wt.dir, attempt, ordinal, GateSelection::PostMerge);
+        let gate_result = self.run_gates_at(st, &pm_wt.dir, attempt, ordinal, selection);
         self.remove_or_say(&pm_wt);
         let _ = Worktree::delete_branch(&self.deps.repo, &pm_branch);
         gate_result
@@ -9506,6 +9605,14 @@ fn adjudicator_contract(carries_cache: bool, told: Option<ChoiceTold<'_>>) -> St
     )
 }
 
+/// What a check-in's adjudicator is told after its [`adjudicator_contract`]: that a wrong closing
+/// account blocks and, where it is `alone`, no other reviewer having gone before it in its round,
+/// what it checks by itself.
+fn check_in_contract(alone: bool) -> String {
+    let lone = if alone { CHECK_IN_ALONE } else { "" };
+    format!("{CHECK_IN_ACCOUNT}{lone}")
+}
+
 /// The block the check-in stage's first prompt carries when the run's review upheld any
 /// finding (`notes`, from [`run_notes`]): each note once, with its locations and text, each
 /// escaped ([`debug_escaped`]) as a reviewer wrote it, and what the stage does with them. Empty
@@ -9531,6 +9638,25 @@ fn notes_block(notes: &[RunNote]) -> String {
     block
 }
 
+/// The block a check-in's writer reads when a gate it started with was red (spec 310): each such gate
+/// of `st`, in the order the stage names them, with what its latest run before the writer found, as
+/// `events` record it. Empty when none was red, so the writer's prompt is then unchanged.
+fn red_gates_block(events: &[Event], st: &Stage) -> String {
+    let latest: BTreeMap<String, GateVerdictData> =
+        unit_gate_runs(events, &st.name, unit_of_first_gate_key)
+            .map(|(_, _, verdict)| (verdict.gate.clone(), verdict))
+            .collect();
+    let red = st.gates.iter().filter_map(|gate| latest.get(gate));
+    let rows: String = red
+        .filter(|verdict| !verdict.pass)
+        .map(|verdict| format!("- {}\n", gate_line(&verdict.gate, &verdict.evidence)))
+        .collect();
+    if rows.is_empty() {
+        return rows;
+    }
+    format!("{RED_GATES_HEADER}{rows}{RED_GATES_CLOSING}")
+}
+
 /// `items` joined by `, `, each escaped ([`debug_escaped`]), so a newline in one cannot end
 /// the line that lists them.
 fn escaped_list(items: &[String]) -> String {
@@ -9552,14 +9678,18 @@ struct ReviewRound {
     /// The DecisionMade id ([`audit_id`]) each REQUIRED pattern item's line names as this
     /// attempt's implementer's audit record.
     audit: String,
+    /// Whether the unit is the run's check-in, which every item of a reject holds back, so a
+    /// refusal of the closing account holds in every round.
+    check_in: bool,
 }
 
 impl ReviewRound {
-    /// Whether `item` holds the unit back on this round: a correctness defect anywhere, or any
-    /// finding whose path names a file of the delta this round reviewed ([`required_names`]).
-    /// Every other item is the operator's.
+    /// Whether `item` holds the unit back on this round: any item of the run's check-in, else a
+    /// correctness defect anywhere, or any finding whose path names a file of the delta this round
+    /// reviewed ([`required_names`]). Every other item is the operator's.
     fn blocks(&self, item: &RequiredItem) -> bool {
-        item.correctness
+        self.check_in
+            || item.correctness
             || self
                 .delta
                 .iter()
@@ -9567,8 +9697,8 @@ impl ReviewRound {
     }
 
     /// The block every review tier's prompt ends with on this round: what it reviews (the
-    /// delta, each path escaped ([`debug_escaped`]), and the REQUIRED list) and the rule that
-    /// splits what it finds outside the delta.
+    /// delta, each path escaped ([`debug_escaped`]), and the REQUIRED list) and the rule for
+    /// what it finds outside the delta, which the check-in's holds back too.
     fn block(&self) -> String {
         let delta = if self.delta.is_empty() {
             DELTA_NONE.to_string()
@@ -9586,8 +9716,13 @@ impl ReviewRound {
                 )
             )
         };
+        let outside = if self.check_in {
+            ROUND_CHECK_IN
+        } else {
+            ROUND_OUTSIDE_DELTA
+        };
         format!(
-            "{}{required}{ROUND_OUTSIDE_DELTA}",
+            "{}{required}{outside}",
             fill(ROUND_LEAD_IN, &[("base", &self.base), ("delta", &delta)])
         )
     }
@@ -12157,6 +12292,7 @@ mod events;
 mod faults;
 pub use faults::*;
 mod gates;
+use gates::{is_of_a_first_gate, unit_of_first_gate_key};
 mod infra_retry;
 mod lessons;
 mod planning;

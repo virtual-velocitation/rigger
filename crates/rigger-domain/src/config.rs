@@ -930,7 +930,8 @@ pub struct Defaults {
     /// The first candidate to pass its gates AND the adjudicator wins and integrates;
     /// the rest are cancelled. `0`/`1` (the default) means OFF - one candidate, the
     /// historical single-implementer path byte-for-byte. A stage's own
-    /// `speculation_width` overrides this default.
+    /// `speculation_width` overrides this default, and a check-in is built by one candidate
+    /// whatever either says ([`Workflow::effective_speculation_width`]).
     #[serde(default)]
     pub speculation_width: u32,
     /// The wave-width bound (spec 102): the maximum number of implement-fan-out stages the
@@ -1073,7 +1074,8 @@ pub struct Stage {
     /// deterministic speculation group and integrates the first gate-green
     /// adjudicator-approved one, cancelling the rest. Unset (`0`) inherits
     /// `defaults.speculation_width`; the effective width `1` is the historical
-    /// single-implementer path unchanged (speculation defaults OFF).
+    /// single-implementer path unchanged (speculation defaults OFF), and the one a check-in
+    /// always has ([`Workflow::effective_speculation_width`]).
     #[serde(default)]
     pub speculation_width: u32,
     /// This stage's own remediation depth (spec 91, criterion 1, rule 2): overrides
@@ -1509,8 +1511,13 @@ impl Workflow {
 
     /// The first-green-wins speculation width of stage `st`'s units (spec 13, unit 3): its own
     /// `speculation_width` when set (`> 0`), else `defaults.speculation_width`, with a floor of 1,
-    /// at which one candidate is built and nothing is raced.
+    /// at which one candidate is built and nothing is raced. A check-in ([`is_check_in`]) is built
+    /// by one candidate whatever either key says (spec 310): one writer settles the run's notes and
+    /// closes its account.
     pub fn effective_speculation_width(&self, st: &Stage) -> u32 {
+        if is_check_in(st, &self.stages) {
+            return 1;
+        }
         match st.speculation_width {
             0 => self.defaults.speculation_width.max(1),
             own => own,
@@ -2141,6 +2148,34 @@ mod tests {
                 high_risk_paths: Vec::new(),
             })),
             ..full
+        }
+    }
+
+    /// A stage is raced at its own width, else the defaults', else one, and a check-in by one writer
+    /// whatever either sets (spec 310).
+    #[test]
+    fn a_checkin_is_built_by_one_writer_whatever_width_the_workflow_sets() {
+        let implement = "implement: {agent: worker, strategy: fan-out}";
+        // (the defaults' width, the stage, the width it is raced at)
+        let rows = [
+            (0, "{agent: worker}", 1),
+            (2, "{agent: worker}", 2),
+            (2, "{agent: worker, speculation_width: 3}", 3),
+            (0, "{agent: worker, needs: [implement]}", 1),
+            (2, "{agent: worker, needs: [implement]}", 1),
+            (
+                2,
+                "{agent: worker, needs: [implement], speculation_width: 3}",
+                1,
+            ),
+        ];
+        for (width, stage, want) in rows {
+            let text = format!(
+                "defaults: {{speculation_width: {width}}}\nstages:\n  {implement}\n  s: {stage}\n"
+            );
+            let workflow: Workflow = serde_yaml::from_str(&text).unwrap();
+            let raced = workflow.effective_speculation_width(&workflow.stages["s"]);
+            assert_eq!(raced, want, "{text}");
         }
     }
 

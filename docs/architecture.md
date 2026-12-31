@@ -325,7 +325,8 @@ adversary (if present) -> adjudicator (if present, verdict gates) -> integrate**
 step is optional and they compose; an empty panel runs no per-unit review. Every unit,
 baseline or planner-proposed, takes its fan-out template's `review` block when the template
 declares one, else `defaults.review`; the template's `max_retries`, `autonomy` and
-`speculation_width` reach every unit the same way.
+`speculation_width` reach every unit the same way; a check-in, which no template shapes, is always built
+by one writer.
 
 **Risk-tiered review depth (opt-in).** A `review` block may carry an optional `tiers:`
 depth policy to right-size the panel to each unit's *observable* risk - the grounded
@@ -392,13 +393,36 @@ account says what the approved one said. `run::accounts` is the one read of them
 prints what each piece changed, marking one that has not landed; a run started before accounts were
 recorded reads "not recorded" for good, since its `RunStarted` does not say it records them.
 
+**The check-in proves the merged tree first.** Once the run's last piece is in, the check-in stage runs
+its gates on the merged tree before any agent of it starts (`RunCtx::run_first_gates`), and `rigger
+status` shows it checking until they are over. An outage among them reruns them, charged to no attempt,
+up to the failure taxonomy's infra limit, where the step halts. One writer starts next, whatever
+`speculation_width` says, handed the name and the output of each gate that was red beside the run's
+notes and the ask for the closing account. An attempt after a failed one starts with its
+writer, and a driver started again runs the first gates again only while no writer was asked for.
+
+**What the check-in's gates proved stands while its tree does.** Where the writer hands back the tree
+the gates last judged, no test author starts, and a gate green on that commit under the same driver is
+not run again: its verdict stands for the review and the landing. A gate that was red there runs again,
+and while it is red the attempt fails before its review. Where the writer changed a file, the check-in
+goes on as any piece does: its test author, every gate, whatever files a gate names, its review, the
+landing. It ends on gates green on the run branch's tip: where it has nothing to land and that tip is no
+longer the commit its gates judged, they run on the tip as they do on a landed merge, in a tree of their
+own and without a gate that declares `post_merge: false` (`RunCtx::end_on_the_tip`), and a red there
+sends the check-in back to its writer, who works from that tip.
+
 **A run leaves a closing account, and the record says who checked it.** The check-in stage, whose
 prompt gives it what the run set out to do and every piece with its account, records it: a
 `DecisionMade` whose `account` is `of: "run"`, names the run and says what was `planned`, `delivered`
 and `changed`, what was dropped included. Only that run's check-in may record it, it owes one even
 where it had nothing to change, and a hand-back without one is refused as a piece's is. The stage's own
 review reads it with the change and the run it is of, and its adjudicator's verdict on that hand-back
-is who checked or refused it: no second record says so. `run::accounts::closing` is the one read of it,
+is who checked or refused it: no second record says so. This project's check-in, and the one
+`rigger setup` writes, declares a review of one, the adjudicator alone, told that no other reviewer
+went before it; a check-in that declares none is reviewed by `defaults.review`. A refusal of the
+account holds in every round: every item of a check-in's reject holds it back, outside the delta a
+later round reviewed and marked no correctness defect too, and none goes to the operator.
+`run::accounts::closing` is the one read of it,
 and `rigger status` prints it with who checked it, who refused it, or that nobody did. Where the
 workflow declares no check-in, the reviewed account of a run's one piece serves; any other run that
 ended without one reads "no closing account was written", and one from before accounts "not recorded".
