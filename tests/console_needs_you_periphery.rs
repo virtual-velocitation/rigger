@@ -88,7 +88,7 @@ fn folds_of(snapshot: &Value) -> Value {
             .map(event)
             .collect();
         let position = records.checked_sub(1).map(|last| &run[last]["position"]);
-        let dock = console::fold(&read, 0).unwrap().dock;
+        let dock = console::fold(&read, 0, Path::new("")).unwrap().dock;
         json!([position.unwrap_or(&json!(0)), dock.entries()])
     };
     (0..=run.len()).map(after).collect()

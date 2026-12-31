@@ -8401,7 +8401,9 @@ mod tests {
         // The `rigger status` production render: the exact lines cmd_status prints, via the
         // console fold (spec 93, criterion 4) - the SAME `blocker::from_state` classifier the
         // dashboard render below also calls.
-        let status_lines = console::fold(&events, max_retries).unwrap().blockers;
+        let status_lines = console::fold(&events, max_retries, Path::new(""))
+            .unwrap()
+            .blockers;
 
         // The dashboard production render: the `line` fields in the /api/state snapshot.
         let state = dash::build_state(

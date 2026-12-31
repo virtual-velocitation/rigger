@@ -24,13 +24,13 @@
 //! list of what is owed ([`owed_line`]), and what an agent started on a spec is told of the
 //! questions asked about it ([`told`]), and one started on a piece that waited of those it went on
 //! with ([`went_on_with`]), and an adjudicator of the claims its verdict decides ([`to_decide`]). It reads no clock, and is pure and compiles in the `core`
-//! lane but for those that read a store or a spec's path, as [`crate::review`] does.
+//! lane but for those that read a store. The one reading of a spec's path is here for that:
+//! [`normalize_spec_path`], and the name two spellings of one path share, [`spec_name`].
 
 use std::borrow::Cow;
 use std::cell::OnceCell;
 use std::collections::{BTreeMap, BTreeSet};
-#[cfg(any(feature = "store", not(feature = "core")))]
-use std::path::Path;
+use std::path::{Component, Path};
 use std::time::SystemTime;
 
 use serde_json::Value;
@@ -68,8 +68,6 @@ use crate::prompt_surface::{
     WAITING_QUESTION,
 };
 use crate::reply::unbroken;
-#[cfg(any(feature = "store", not(feature = "core")))]
-use crate::review::is_one_spec;
 use crate::run::live::run_of_each;
 use crate::run::stamp::clone_of;
 use crate::run::{current_run_places, current_run_start, graph_node_id, records_at, META_RUN_ID};
@@ -933,9 +931,54 @@ pub fn asked_before(run: &[Event]) -> Vec<Event> {
     before.into_iter().map(stand_in).collect()
 }
 
+/// `path`'s components resolved lexically: `.` dropped, `..` popping its parent, `None` when a
+/// `..` climbs above the start. No filesystem access.
+fn lexical_parts(path: &Path) -> Option<Vec<String>> {
+    let mut parts: Vec<String> = Vec::new();
+    for component in path.components() {
+        match component {
+            Component::Normal(part) => parts.push(part.to_string_lossy().into_owned()),
+            Component::ParentDir => {
+                parts.pop()?;
+            }
+            Component::CurDir | Component::RootDir | Component::Prefix(_) => {}
+        }
+    }
+    Some(parts)
+}
+
+/// A spec path made relative to `root`, lexically (no filesystem access, so a symlinked absolute
+/// spelling reads as outside): `.` components dropped, `..` resolved, an absolute path stripped
+/// of `root` component by component, the rest joined with `/`. `None` is the outside verdict: an
+/// absolute path not under `root`, or a `..` that climbs above it.
+pub fn normalize_spec_path(root: &Path, path: &str) -> Option<String> {
+    let path = Path::new(path);
+    let parts = lexical_parts(path)?;
+    let relative = if path.is_absolute() {
+        parts
+            .strip_prefix(lexical_parts(root)?.as_slice())?
+            .to_vec()
+    } else {
+        parts
+    };
+    Some(relative.join("/"))
+}
+
+/// The name of the spec at `path`: its place in the project at `root` ([`normalize_spec_path`]),
+/// or, for one outside the project, `path` as it was given. A question names its spec by it, and
+/// two paths name one spec when their names are equal.
+pub fn spec_name(root: &Path, path: &str) -> String {
+    normalize_spec_path(root, path).unwrap_or_else(|| path.to_string())
+}
+
+/// Whether the paths `one` and `other` name one spec of the project at `root` ([`spec_name`]),
+/// however each is written.
+pub(crate) fn is_one_spec(one: &str, other: &str, root: &Path) -> bool {
+    spec_name(root, one) == spec_name(root, other)
+}
+
 /// Whether `asked` is about the spec at `spec`: both paths name one file of the project at `root`,
 /// however each is written ([`is_one_spec`]).
-#[cfg(any(feature = "store", not(feature = "core")))]
 pub fn is_about(asked: &Asked, spec: &str, root: &Path) -> bool {
     is_one_spec(&asked.question.spec, spec, root)
 }
@@ -943,7 +986,6 @@ pub fn is_about(asked: &Asked, spec: &str, root: &Path) -> bool {
 /// The [`open`] questions about the spec of `read`'s current run ([`is_about`]), whichever run
 /// asked them: `read` holds every run's questions, as [`crate::run::read::read_run_with_questions`]'s
 /// does. `None` for a run started with no spec, and with no run started, of which nothing is said.
-#[cfg(any(feature = "store", not(feature = "core")))]
 pub fn open_about_run(read: &[Event], root: &Path) -> Option<Vec<Asked>> {
     let spec = crate::run::current_run_spec_path(read);
     if spec.is_empty() {
@@ -966,7 +1008,6 @@ pub fn read_log(store: &dyn EventStore, stream: &str) -> Result<Vec<Event>, Stor
 }
 
 /// Those of `questions` about the spec at `spec` ([`is_about`]), in order.
-#[cfg(any(feature = "store", not(feature = "core")))]
 pub fn about(mut questions: Vec<Asked>, spec: &str, root: &Path) -> Vec<Asked> {
     questions.retain(|asked| is_about(asked, spec, root));
     questions
@@ -2752,7 +2793,6 @@ mod tests {
     /// ONE TEST OF WHAT A QUESTION IS ABOUT: a question is about a spec when both paths name one
     /// file of the project, however each is written; two paths outside the project are one
     /// spec only when they read the same.
-    #[cfg(any(feature = "store", not(feature = "core")))]
     #[test]
     fn a_question_is_about_the_spec_its_path_names_however_either_is_written() {
         // (the path the question gives, the spec, whether it is about it)
@@ -2784,7 +2824,6 @@ mod tests {
     /// THE OPEN QUESTIONS ABOUT A RUN'S SPEC are those of every run, in the order they were asked,
     /// two on the same words apart: none for a run whose spec no question is about, and no answer
     /// at all for a run started with no spec or with no run started.
-    #[cfg(any(feature = "store", not(feature = "core")))]
     #[test]
     fn the_open_questions_about_a_run_are_those_about_its_spec_from_any_run() {
         let ask = |id: &str, spec: &str, secs| recorded(asking_about(id, spec), secs, None);

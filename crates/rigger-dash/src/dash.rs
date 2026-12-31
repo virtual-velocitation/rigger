@@ -3583,17 +3583,23 @@ fn is_console_event(e: &Event) -> bool {
 /// `data` is the event's own JSON body embedded whole (parsed once here, never re-derived into
 /// a truncated summary like [`event_view`]'s `EventView`) so the served page hands this value
 /// straight to `fold_reset`/`fold_push` with zero reshaping, but for the spec of a run's start,
-/// which the page's header writes: it is told with no path on this machine ([`spec_by_name`]), by its
+/// which the page's header writes, and the one a question is about, which the page's fold holds
+/// against it (spec 231): each is told with no path on this machine ([`spec_by_name`]), by its
 /// place in the project's folder at `root`, "" where that is not known (spec 308). A malformed body (never produced
 /// by this codebase's own writers, but never trusted blindly either) degrades to `null`
 /// rather than failing the whole feed.
 fn console_event_wire(e: &Event, root: &str) -> serde_json::Value {
     let mut data: serde_json::Value =
         serde_json::from_slice(&e.data).unwrap_or(serde_json::Value::Null);
-    if e.type_ == run::TYPE_RUN_STARTED {
-        if let Some(serde_json::Value::String(spec)) = data.get_mut("spec") {
-            *spec = spec_by_name(spec, root, "");
-        }
+    let spec = match e.type_.as_str() {
+        run::TYPE_RUN_STARTED => data.get_mut("spec"),
+        crate::contextgraph::TYPE_DECISION_MADE => data.pointer_mut("/question/spec"),
+        _ => None,
+    };
+    // shortcut: two specs outside the project with one file name read as one on the page; send what
+    // tells them apart if runs of specs outside their project become usual.
+    if let Some(serde_json::Value::String(spec)) = spec {
+        *spec = spec_by_name(spec, root, "");
     }
     let mut wire = serde_json::json!({
         "type": e.type_,

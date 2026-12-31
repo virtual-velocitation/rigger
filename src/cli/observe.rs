@@ -349,17 +349,18 @@ fn status_over(
     })?;
     let (run_slice, run_id) = runscope::read::current_of(&read);
     let run_events = run_slice.as_slice();
+    let root = loc.repo_root();
 
-    // Spec 94, criterion 5: `--line` needs only the run-stream read and the configured
-    // remediation bound - console::fold's own three inputs (unit statuses, current blockers,
-    // the dock) - so it short-circuits HERE, before the progress-store read, the liveness
-    // marker stat and the dash-server probe below, none of which the statusline text depends
-    // on. An editor polling this command on every render stays cheap. `console::fold`, not a
-    // second independently-composed copy, so a repeated poll can never drift from `rigger
-    // status`'s own statusline.
+    // Spec 94, criterion 5: `--line` needs only the run-stream read, the configured
+    // remediation bound and the project's folder, all that console::fold takes, so it
+    // short-circuits HERE, before the progress-store read, the liveness marker stat and the
+    // dash-server probe below, none of which the statusline text depends on. An editor polling
+    // this command on every render stays cheap. `console::fold`, not a second
+    // independently-composed copy, so a repeated poll can never drift from `rigger status`'s own
+    // statusline.
     if line {
         let (_, max_retries) = scratch_defaults(loc);
-        let console_state = console::fold(&read, max_retries)?;
+        let console_state = console::fold(&read, max_retries, Path::new(&root))?;
         let record = loc.set_to(selection);
         println!("{}", on_its_record(&console_state.statusline, record));
         return Ok(());
@@ -424,14 +425,14 @@ fn status_over(
 
     // ONE FOLD (spec 93, criterion 4): the console's own fold over the run-stream read (its
     // current run, and every run's questions for what a piece waiting for its questions
-    // waits on, spec 202) - unit statuses, the current-blocker lines (the SAME shared
-    // classifier the dashboard also renders, spec 19a), the needs-you dock, the statusline,
-    // the run's open hold (spec 105) and its name (spec 308) -
-    // so `rigger status` prints exactly what the future console page will render from the
+    // waits on, spec 202, and which are open about the run's spec, spec 231) - unit
+    // statuses, the current-blocker lines (the SAME shared classifier the dashboard also
+    // renders, spec 19a), the needs-you dock, the statusline, the run's open hold (spec 105)
+    // and its name (spec 308) - so `rigger status` prints exactly what the future console page will render from the
     // identical stream, never a second, independently-composed copy of any of the six. Computed
     // even when no agent is parked, so an escalated unit (which has no live
     // spawn) is still surfaced.
-    let console_state = console::fold(&read, max_retries)?;
+    let console_state = console::fold(&read, max_retries, Path::new(&root))?;
 
     // The ready-to-release handoff (spec 38, criterion 3): surfaced on this status surface
     // when the run is DONE (every unit integrated, every deferred gate passed), naming the run
@@ -447,7 +448,6 @@ fn status_over(
     // never only in the agents-in-flight path.
     let release_base = runscope::current_run_base(run_events)
         .unwrap_or_else(|| resolve_run_base(None, std::env::var("RIGGER_BASE").ok().as_deref()).0);
-    let root = loc.repo_root();
     let landings = Landings::default();
     // Where the run's work landed (spec 218), read from the record, or of a done run with no landing on
     // it from git, which this only asks: `rigger watch` is what records one.
