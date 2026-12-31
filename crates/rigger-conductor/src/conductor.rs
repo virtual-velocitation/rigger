@@ -4807,14 +4807,16 @@ impl RunCtx<'_> {
     /// TELL OF EACH MEETING OF THIS RUN WITH ANOTHER LIVE ONE (spec 222), where a look for one is owed
     /// ([`RunCtx::owes_a_look`]): asked once a unit has started and each time its files are recorded after
     /// that, so of two pieces that name one file the later record is looked at with both on the log. The
-    /// look is for every piece of this run ([`message_store::tell_of_meetings`]). It decides nothing here:
+    /// look is for every piece of this run ([`message_store::tell_of_meetings`]), by the `list_files` of its
+    /// workflow. It decides nothing here:
     /// one that fails is said through [`Deps::log`] and stays owed to the next of those times, or to the
     /// next process, and the unit goes on.
     fn tell_of_meetings(&self) {
         if !self.owes_a_look.swap(false, Ordering::SeqCst) {
             return;
         }
-        if let Err(e) = message_store::tell_of_meetings(&self.deps.folding()) {
+        let list_files = &self.cfg.workflow.list_files;
+        if let Err(e) = message_store::tell_of_meetings(&self.deps.folding(), list_files) {
             self.owes_a_look.store(true, Ordering::SeqCst);
             (self.deps.log)(&format!(
                 "rigger: could not look for the live runs whose pieces name a file a piece of this one \

@@ -131,14 +131,14 @@ pub fn say(store: &dyn EventStore, saying: &Saying, spawn: Option<&str>) -> Resu
 
 /// TELL THE CLONES OF EACH MEETING (spec 222) of the run `store` is for with another live run on the record
 /// ([`meetings`]) that they were not told of: a message of rigger's own for each pair of pieces
-/// ([`Saying::of`]). Where that run meets none, only the live runs are read. A store that names nobody is
-/// for no run.
-pub fn tell_of_meetings(store: &dyn EventStore) -> Result<(), Error> {
+/// ([`Saying::of`]), naming no file a glob of `list_files` matches. Where that run meets none, only the
+/// live runs are read. A store that names nobody is for no run.
+pub fn tell_of_meetings(store: &dyn EventStore, list_files: &[String]) -> Result<(), Error> {
     let Some(by) = store.whose() else {
         return Ok(());
     };
     let runs = read_standing_runs(store, STREAM, clone_is_gone, |_| true)?;
-    let mut meetings = meetings(&runs, by, clone_is_gone);
+    let mut meetings = meetings(&runs, by, list_files, clone_is_gone);
     if meetings.is_empty() {
         return Ok(());
     }
@@ -704,16 +704,16 @@ mod tests {
         };
         let alone = meeting();
         let counted = ReadCountingStore::new(&alone);
-        tell_of_meetings(&driver(&counted, "a")).unwrap();
+        tell_of_meetings(&driver(&counted, "a"), &[]).unwrap();
         assert_eq!(told(&alone), ["r-a/u1 r-b/u7"]);
         for at in 0..counted.reads().len() {
             let (backend, looked) = (meeting(), std::sync::atomic::AtomicBool::new(false));
             let counted = ReadCountingStore::new(&backend);
             counted.after_call(at, |inner| {
-                tell_of_meetings(&driver(inner, "b")).unwrap();
+                tell_of_meetings(&driver(inner, "b"), &[]).unwrap();
                 looked.store(true, std::sync::atomic::Ordering::SeqCst);
             });
-            tell_of_meetings(&driver(&counted, "a")).unwrap();
+            tell_of_meetings(&driver(&counted, "a"), &[]).unwrap();
             assert!(
                 looked.load(std::sync::atomic::Ordering::SeqCst),
                 "behind read {at}"
@@ -783,7 +783,7 @@ mod tests {
         piece_starts(&backend, "a", "u1", "src/x.rs");
         let look = |name: &str| {
             let counted = ReadCountingStore::new(&backend);
-            tell_of_meetings(&driver(&counted, name)).unwrap();
+            tell_of_meetings(&driver(&counted, name), &[]).unwrap();
             let every_message = |read: &&CountedRead| match read {
                 CountedRead::Group { group, after, .. } => (&**group, *after) == (GROUP, 0),
                 _ => false,
@@ -807,7 +807,7 @@ mod tests {
         assert_eq!(look("a"), (1 + 1, two()), "a second pair");
 
         let counted = ReadCountingStore::new(&backend);
-        tell_of_meetings(&Namespaced::new(&counted, "p")).unwrap();
+        tell_of_meetings(&Namespaced::new(&counted, "p"), &[]).unwrap();
         assert_eq!(counted.reads(), []);
     }
 

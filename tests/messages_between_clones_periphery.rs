@@ -8,7 +8,8 @@
 //! meets one of them, in any clone (criterion 3), and each act of saying, reading and listening has a
 //! `--json` form and a tool of `rigger mcp` that does the same (criterion 4). And for spec 222: an ask,
 //! sent with `--ask`, is owed in every clone until `--answers` answers or withdraws it (criterion 1), and
-//! rigger itself tells the clones of two live runs whose pieces name the same file (criterion 2).
+//! rigger itself tells the clones of two live runs whose pieces name the same file (criterion 2), and for spec
+//! 314 names in it no file the sending run's workflow lists under `list_files`.
 //! And for spec 227: `rigger say --owner`, and `rigger_say` with `owner`, post a line a person typed in the
 //! session as the owner's word (criterion 1), which each other clone is given once, as his own words, and
 //! shown marked as his (criterion 2).
@@ -38,7 +39,8 @@ use common::cli::{
 };
 use common::fixtures::commit_definitions;
 use common::fixtures::{
-    ev_value, stamped, temp_git_project_with_commit, with_kurrentdb, OwnedChild,
+    ev_value, git_ok_with_identity, stamped, temp_git_project_with_commit, with_kurrentdb,
+    OwnedChild,
 };
 use common::git::linked_worktree;
 use common::mcp::{as_text, messages_given, peer_listing, peer_surfaces, McpSession};
@@ -1538,6 +1540,15 @@ fn write_a_piece_that_waits(root: &Path, spec: &str) {
     commit_definitions(root);
 }
 
+/// The workflow of the clone at `root` lists `glob` under `list_files`, committed.
+fn lists_files(root: &Path, glob: &str) {
+    let workflow = rigger_file(root, "workflow.yml");
+    let mut text = std::fs::read_to_string(&workflow).unwrap();
+    text.push_str(&format!("list_files: [\"{glob}\"]\n"));
+    std::fs::write(&workflow, text).unwrap();
+    commit_definitions(root);
+}
+
 /// `rigger run <spec>` in `root` by the orchestrator `who`, under `scratch`, to where its piece waits.
 fn drives_to_its_wait(root: &Path, who: &str, spec: &str, scratch: &Path) {
     let (args, envs) = (["run", spec], [(ORCHESTRATOR, who)]);
@@ -1551,9 +1562,39 @@ fn drives_to_its_wait(root: &Path, who: &str, spec: &str, scratch: &Path) {
 /// the engine's run starts that piece and waits for a person, then no message is sent; once the docs'
 /// piece names the engine's file too and the engine's run is taken up again, each watch prints one
 /// message, of the file both name and not the other, and neither clone owes anything for it; and it is
-/// the only one though the files are recorded again and the run taken up once more.
+/// the only one though the files are recorded again and the run taken up once more. And the same where
+/// the file they shared first is one the engine's workflow lists under `list_files` (spec 314): a pair
+/// that shares only listed files is told nothing, and the message it is told of once it shares another
+/// names that other alone, in its words and its labels.
 #[test]
 fn a_run_taken_up_again_tells_once_of_a_file_another_run_named_since() {
+    // (the engine's `list_files` glob, the files its piece names, those it might touch, the docs' first)
+    type Row<'a> = (Option<&'a str>, &'a [&'a str], &'a [&'a str], &'a str);
+    let rows: [Row; 2] = [
+        (
+            None,
+            &["src/named.rs"],
+            &["src/caller.rs", "src/named.rs"],
+            "src/caller.rs",
+        ),
+        (
+            Some("**/apart.rs"),
+            &["src/apart.rs", "src/named.rs"],
+            &["src/apart.rs", "src/caller.rs", "src/named.rs"],
+            "src/apart.rs",
+        ),
+    ];
+    for (list, precise, safe, first) in rows {
+        tells_once_of_a_file_named_since(list, precise, safe, first);
+    }
+}
+
+fn tells_once_of_a_file_named_since(
+    list: Option<&str>,
+    precise: &[&str],
+    safe: &[&str],
+    first: &str,
+) {
     let two = Clones::on_one_record(2, 2);
     let (engine, docs, shared) = (two.root(0), two.root(1), two.shared.path());
     let watches = [engine, docs].map(Watch::start);
@@ -1569,8 +1610,13 @@ fn a_run_taken_up_again_tells_once_of_a_file_another_run_named_since() {
         ),
     ];
     two.run_records(1, "r-docs", "docs", &begun);
-    names(&["src/caller.rs"]);
+    names(&[first]);
     write_a_piece_that_waits(engine, "specs/x.md");
+    if let Some(glob) = list {
+        lists_files(engine, glob);
+        std::fs::write(engine.join("src/apart.rs"), "pub fn work_on() {}\n").unwrap();
+        git_ok_with_identity(engine, &["commit", "-q", "-am", "a second file of work_on"]);
+    }
     let scratch = tempfile::tempdir().unwrap();
     let drives = || drives_to_its_wait(engine, "engine", "specs/x.md", scratch.path());
 
@@ -1580,19 +1626,15 @@ fn a_run_taken_up_again_tells_once_of_a_file_another_run_named_since() {
     let radius: Value = radius.unwrap().decode().unwrap();
     assert_eq!(
         [&radius["id"], &radius["precise"], &radius["safe"]],
-        [
-            &json!("solo"),
-            &json!(["src/named.rs"]),
-            &json!(["src/caller.rs", "src/named.rs"])
-        ]
+        [&json!("solo"), &json!(precise), &json!(safe)]
     );
     assert_eq!(
         messages_on(shared),
         [json!(null); 0],
-        "one only might touch it"
+        "they share {first} alone"
     );
 
-    names(&["src/caller.rs", "src/named.rs"]);
+    names(&[first, "src/named.rs"]);
     drives();
     let sent = messages_on(shared);
     assert_eq!(sent.len(), 1, "{sent:?}");
@@ -1614,6 +1656,46 @@ fn a_run_taken_up_again_tells_once_of_a_file_another_run_named_since() {
     names(&["src/named.rs"]);
     drives();
     assert_eq!(messages_on(shared), sent, "told once");
+    for root in [engine, docs] {
+        assert_eq!(call(root), given(&line), "{root:?}");
+    }
+}
+
+/// A DRIVER GOES BY THE WORKFLOW OF ITS OWN CLONE (spec 314): given two clones whose pieces name one file,
+/// which the engine's workflow lists under `list_files` and the docs' does not, when the engine's driver
+/// meets the docs' run, then nothing is sent; and when the docs' run is taken up again, then one message
+/// is sent that names the file, which each clone is given once and the engine's driver does not repeat.
+#[test]
+fn a_file_one_clone_lists_is_still_told_of_by_the_driver_of_a_clone_that_does_not() {
+    let two = Clones::on_one_record(2, 2);
+    let (engine, docs, shared) = (two.root(0), two.root(1), two.shared.path());
+    write_a_piece_that_waits(engine, "specs/x.md");
+    lists_files(engine, "src/named.rs");
+    write_a_piece_that_waits(docs, "specs/y.md");
+    let scratch = [(); 2].map(|()| tempfile::tempdir().unwrap());
+    let engine_drives = || drives_to_its_wait(engine, "engine", "specs/x.md", scratch[0].path());
+    let docs_drive = || drives_to_its_wait(docs, "docs", "specs/y.md", scratch[1].path());
+
+    docs_drive();
+    engine_drives();
+    assert_eq!(messages_on(shared), [json!(null); 0], "the engine lists it");
+
+    docs_drive();
+    let sent = messages_on(shared);
+    let [notice] = &sent[..] else {
+        panic!("the docs do not list it: {sent:?}");
+    };
+    let mut runs = [(engine, "engine"), (docs, "docs")].map(|(at, who)| (run_of(shared, at), who));
+    runs.sort();
+    let [(one, who), (other, whose)] = runs;
+    let words = format!(
+        "about file:src/named.rs, run:{one}, run:{other} | two live runs meet: the criteria of piece \
+         solo of run {one} ({who}) and of piece solo of run {other} ({whose}) both name src/named.rs"
+    );
+
+    engine_drives();
+    assert_eq!(messages_on(shared), sent, "told once");
+    let line = [two.line(1, "rigger itself", notice["id"].as_str().unwrap(), &words)];
     for root in [engine, docs] {
         assert_eq!(call(root), given(&line), "{root:?}");
     }

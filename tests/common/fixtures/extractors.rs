@@ -119,7 +119,7 @@ pub fn workflow_declaring_extractors(mapping: &str) -> String {
 
 /// What the refusal of an unknown key at the workflow document's root lists after `unknown key`.
 pub const ROOT_KEYS_LISTED: &str = ", expected one of `name`, `defaults`, `store`, `dash`, \
-     `build`, `gates`, `stages`, `regenerate`, `extractors`";
+     `build`, `gates`, `stages`, `regenerate`, `list_files`, `extractors`";
 
 /// What the refusal of an unknown key in a workflow's stage lists after `unknown key`.
 pub const STAGE_KEYS_LISTED: &str = ", expected one of `agent`, `agents`, `needs`, `strategy`, \
