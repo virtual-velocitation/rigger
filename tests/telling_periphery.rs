@@ -908,8 +908,9 @@ fn an_agent_at_work_is_given_each_decision_of_another_piece_about_a_file_its_pie
             "choices": [{"choice": "one", "leads_to": "a"}],
         },
     });
-    // (whose agent decides, or the operator, what, whether the builder is told it)
-    let rows: Vec<(Option<(Whose, &str)>, Value, bool)> = vec![
+    /// A row: whose agent decides, or `None` for the operator, what, and whether the builder is told it.
+    type Row = (Option<(Whose, &'static str)>, Value, bool);
+    let rows: Vec<Row> = vec![
         (Some((OURS, PLANNER)), about("d-0", &["src/a.rs"]), true),
         (
             Some((OURS, FREE)),
