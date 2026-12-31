@@ -20,7 +20,7 @@ use crate::config::{
     is_built, is_check_in, is_fan_out, is_fan_out_template, step_adjudicator, Stage, TIER_LIGHT,
 };
 use crate::contextgraph::object_of;
-use crate::eventstore::Event;
+use crate::eventstore::{Event, META_REPLAY_KEY};
 use crate::ledger::{
     RunState, Status, Unit, CAUSE_REJECT, STATUS_REVIEW_TIER, TYPE_UNIT_FAILED, TYPE_UNIT_STATUS,
 };
@@ -510,12 +510,12 @@ fn adjudicator(unit: &str, state: &RunState, stages: Option<&BTreeMap<String, St
 /// Whether `unit`, of the run whose records are `run`, is done with its work unmerged: a drive's mark
 /// says so ([`Unit::ended_unmerged`]) and nothing set it going since ([`last_left`]), whatever status
 /// it last recorded, which for a stage that only reviews is neither `verified` nor `reviewed`. A mark
-/// left on an attempt that failed is not that: the unit's next attempt waits for the next start.
+/// left on an attempt that failed, which its replay key names, is not that: the unit's next attempt
+/// waits for the next start.
 fn is_done_unmerged(run: &[Event], unit: &Unit) -> bool {
     let marks_its_attempt = |left: &Event| {
-        let attempt = |mark: Value| mark["attempt"].as_u64().unwrap_or_default();
-        left.type_ == TYPE_UNIT_STATUS
-            && left.decode().map(attempt) >= Some(u64::from(unit.at_attempt))
+        let attempt = (left.meta.get(META_REPLAY_KEY)).map_or(0, |key| attempt_of(key));
+        left.type_ == TYPE_UNIT_STATUS && attempt >= unit.at_attempt
     };
     unit.ended_unmerged && last_left(run, &unit.id).is_some_and(marks_its_attempt)
 }
@@ -551,7 +551,6 @@ fn has_ended(run: &[Event], state: &RunState) -> bool {
 mod tests {
     use super::*;
     use crate::contextgraph::{TYPE_DECISION_MADE, TYPE_LESSON_LEARNED, TYPE_UNIT_INTEGRATED};
-    use crate::eventstore::META_REPLAY_KEY;
     use crate::ledger::{
         TYPE_DAG_RECORDED, TYPE_UNIT_ESCALATED, TYPE_UNIT_RESUMED, TYPE_UNIT_STARTED,
     };
