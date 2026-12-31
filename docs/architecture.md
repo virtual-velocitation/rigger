@@ -321,7 +321,8 @@ adversary (if present) -> adjudicator (if present, verdict gates) -> integrate**
 step is optional and they compose; an empty panel runs no per-unit review. Every unit,
 baseline or planner-proposed, takes its fan-out template's `review` block when the template
 declares one, else `defaults.review`; the template's `max_retries`, `autonomy` and
-`speculation_width` reach every unit the same way.
+`speculation_width` reach every unit the same way; a check-in, which no template shapes, is always built
+by one writer.
 
 **Risk-tiered review depth (opt-in).** A `review` block may carry an optional `tiers:`
 depth policy to right-size the panel to each unit's *observable* risk - the grounded
@@ -387,6 +388,15 @@ its own, and the winning lane's is the piece's. An approve of an unchanged tree 
 account says what the approved one said. `run::accounts` is the one read of them, and `rigger status`
 prints what each piece changed, marking one that has not landed; a run started before accounts were
 recorded reads "not recorded" for good, since its `RunStarted` does not say it records them.
+
+**The check-in proves the merged tree first.** Once the run's last piece is in, the check-in stage runs
+its gates on the merged tree before any agent of it starts (`RunCtx::run_first_gates`), and `rigger
+status` shows it checking until they are over. An outage among them reruns them, charged to no attempt,
+up to the failure taxonomy's infra limit, where the step halts. One writer starts next, whatever
+`speculation_width` says, handed the name and the output of each gate that was red beside the run's
+notes and the ask for the closing account. From its hand-back on, the check-in goes as any piece does:
+its test author, its gates, its review, the landing. An attempt after a failed one starts with its
+writer, and a driver started again runs the first gates again only while no writer was asked for.
 
 **A run leaves a closing account, and the record says who checked it.** The check-in stage, whose
 prompt gives it what the run set out to do and every piece with its account, records it: a
