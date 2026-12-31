@@ -1,18 +1,23 @@
 //! Periphery for spec 218's landing of a run: the built binary reads a done run in `rigger status`
 //! before its work is on its base, once it is there, and once `rigger watch` has found and recorded it,
-//! which it does once and for every run not yet found; one recorded by hand, which a run's agent may
-//! not do; and the runs with no landing to find.
+//! which it does once and for every run not yet found, another clone's and one whose plan a reset moved
+//! to the archive included, and only once every piece's work is there; one recorded by hand, which a
+//! run's agent may not do; and the runs with no landing to find.
 
 use crate::common;
-use common::cli::{read_run_events, run_rigger, run_rigger_envs, run_rigger_ok, with_run_store};
+use common::cli::{
+    clone_at, pin_identity, read_run_events, rigger_file, run_rigger, run_rigger_envs,
+    run_rigger_ok, spawn_streaming_watch, stamps, this_host, with_run_store, write_store_conn,
+};
 use common::fixtures::{
-    ev, ev_value, git_ok_with_identity, git_out, temp_git_project_with_commit, write_file,
+    add_origin_main, ev, ev_value, git_ok_with_identity, git_out, stamped,
+    temp_git_project_with_commit, wait_until_for, write_file, OwnedChild,
 };
 
 use rigger::contextgraph::TYPE_DECISION_MADE;
 use rigger::driver::SPAWN_ENV;
 use rigger::eventstore::{utc, Event, ExpectedRevision};
-use rigger::ledger::{TYPE_UNIT_INTEGRATED, TYPE_UNIT_STARTED};
+use rigger::ledger::{TYPE_DAG_RECORDED, TYPE_UNIT_INTEGRATED, TYPE_UNIT_STARTED};
 use rigger::run::stamp::riggers_own;
 use rigger::run::{RunStarted, META_RUN_ID, STREAM, TYPE_RUN_STARTED};
 use serde_json::{json, Value};
@@ -318,7 +323,7 @@ fn a_watch_that_cannot_look_says_so_and_still_watches() {
     let work = work_on(root, "rigger/item/r", "work");
     append(root, &run_of("r", "main", &start, Some(&work)));
     squash(root, "rigger/item/r");
-    let archive = common::cli::rigger_file(root, "episodes.db");
+    let archive = rigger_file(root, "episodes.db");
     write_file(&archive, b"no archive");
 
     let (_, err, ok) = run_rigger(root, &["watch", "--once"]);
@@ -331,4 +336,153 @@ fn a_watch_that_cannot_look_says_so_and_still_watches() {
     std::fs::remove_file(&archive).unwrap();
     run_rigger_ok(root, &["watch", "--once"]);
     assert_eq!(landings(root).len(), 1);
+}
+
+/// GIVEN a done run of two pieces on a remote's branch and a watch already running, WHEN the remote takes
+/// one piece, THEN status says it cannot tell yet, and a watch records nothing; WHEN it takes the other,
+/// THEN nothing changes until this clone fetches it, and then the running watch records the landing at
+/// the remote branch's commit. Until it is found status says when this clone last fetched that branch,
+/// a fetch that found nothing new included.
+#[test]
+fn a_running_watch_records_the_landing_once_every_pieces_work_is_fetched() {
+    let (dir, start) = project();
+    let root = dir.path();
+    let remote = tempfile::tempdir().unwrap();
+    add_origin_main(root, remote.path());
+    let git = |args: &[&str]| git_ok_with_identity(root, args);
+    let [a, b] = ["a", "b"].map(|piece| work_on(root, "rigger/item/r", piece));
+    let mut run = run_of("r", "origin/main", &start, Some(&a));
+    let second = json!({"id": "v", "commit": b});
+    run.push(ev(TYPE_UNIT_STARTED, r#"{"id":"v"}"#));
+    run.push(ev_value(TYPE_UNIT_INTEGRATED, second));
+    append(root, &run);
+    // The remote takes `piece` as a commit of its own; named by its path, a push moves no `origin/main`.
+    let url = remote.path().to_str().unwrap();
+    let take = |piece: &str| {
+        git(&["checkout", "-q", "main"]);
+        git(&["cherry-pick", "-x", piece]);
+        git(&["push", "-q", url, "main:main"]);
+        git_out(root, &["rev-parse", "main"])
+    };
+    // Fetch, and date the fetch `ahead` seconds from now, past every time git keeps of a move.
+    let now = std::time::SystemTime::now();
+    let fetch = |ahead: u64| {
+        git(&["fetch", "-q", "origin"]);
+        let fetched = std::fs::File::options()
+            .append(true)
+            .open(root.join(".git/FETCH_HEAD"))
+            .unwrap();
+        let at = now + Duration::from_secs(ahead);
+        fetched.set_modified(at).unwrap();
+        format!(
+            "origin/main was last brought up to date here at {}",
+            utc(at)
+        )
+    };
+    let mut watch = OwnedChild::new(spawn_streaming_watch(root));
+
+    let as_of = fetch(1000);
+    assert_eq!(
+        told(root),
+        [format!("not found on the main line; {as_of}")],
+        "a fetch that found nothing new"
+    );
+
+    take(&a);
+    let as_of = fetch(2000);
+    let cannot_tell = [format!("cannot tell yet; {as_of}")];
+    assert_eq!(told(root), cannot_tell, "one piece of two");
+    run_rigger_ok(root, &["watch", "--once"]);
+    assert_eq!(landings(root), [], "one piece of two");
+
+    let whole = take(&b);
+    run_rigger_ok(root, &["watch", "--once"]);
+    assert_eq!(told(root), cannot_tell, "not fetched yet");
+    assert_eq!(landings(root), [], "not fetched yet");
+
+    fetch(3000);
+    let recorded = wait_until_for(1200, || !landings(root).is_empty());
+    assert_eq!(watch.child().try_wait().unwrap(), None, "it still watches");
+    assert!(recorded, "the running watch records it");
+    let said: Vec<[String; 3]> = landings(root).into_iter().map(|(said, _)| said).collect();
+    assert_eq!(said, [["r", "origin/main", &whole].map(str::to_string)]);
+}
+
+/// GIVEN two clones of a project on one record, one with a done run its own base has not got the work of,
+/// WHEN the other's watch finds that work on the base in its repository, THEN it records the landing as
+/// the first clone's run's and rigger's own, and status in the first tells it, though its base stands
+/// where it stood.
+#[test]
+fn a_watch_records_the_landing_of_another_clones_run() {
+    let (dir, start) = project();
+    let watching = dir.path();
+    pin_identity(watching, "one-project");
+    let beside = tempfile::tempdir().unwrap();
+    let ran = beside.path().join("ran");
+    let ran = ran.as_path();
+    let from = watching.to_str().unwrap();
+    git_ok_with_identity(beside.path(), &["clone", "-q", from, "ran"]);
+    std::fs::create_dir(ran.join(".rigger")).unwrap();
+    pin_identity(ran, "one-project");
+    let record = rigger_file(watching, "events.db");
+    write_store_conn(ran, &format!("sqlite:{}", record.display()));
+
+    let work = work_on(ran, "rigger/item/r", "work");
+    let (path, host) = (clone_at(ran).0, this_host());
+    let whose = ["r", path.as_str(), host.as_str(), "ann"];
+    let run = run_of("r", "main", &start, Some(&work));
+    let run: Vec<Event> = run.into_iter().map(|e| stamped(e, whose)).collect();
+    append(watching, &run);
+    git_ok_with_identity(ran, &["push", "-q", "origin", "rigger/item/r"]);
+    let landed = squash(watching, "rigger/item/r");
+    let not_found = format!(
+        "not found on the main line; main was last brought up to date here at {}",
+        main_moved(ran)
+    );
+    assert_eq!(told(ran), [not_found]);
+
+    run_rigger_ok(watching, &["watch", "--once"]);
+    let (said, record) = landings(watching).remove(0);
+    assert_eq!(said, ["r", "main", landed.as_str()]);
+    assert_eq!(stamps(&record), whose.map(Some));
+    assert_eq!(riggers_own(&record), Some("rigger"));
+    assert_eq!(git_out(ran, &["rev-parse", "main"]), start);
+    let found = format!(
+        "found at {}, on main at its commit {landed}",
+        utc(record.recorded_at)
+    );
+    assert_eq!(told(ran), [found]);
+}
+
+/// GIVEN two ended runs whose landed work is on their base, one done and one that planned a piece it never
+/// landed, WHEN `rigger reset --runs` has moved their plans to the archive, THEN a watch still records
+/// the landing of the done one, and none of the other.
+#[test]
+fn a_run_whose_plan_was_archived_is_still_judged_done_by_it() {
+    let (dir, start) = project();
+    let root = dir.path();
+    let work = work_on(root, "rigger/item/r", "work");
+    let landed = squash(root, "rigger/item/r");
+    let planned = |run: &str, units: Value| {
+        let mut events = run_of(run, "main", &start, Some(&work));
+        events.insert(1, ev_value(TYPE_DAG_RECORDED, json!({"units": units})));
+        events
+    };
+    let runs = [
+        planned("unfinished", json!(["u", "u-2"])),
+        planned("done", json!(["u"])),
+        run_of("last", "main", &start, None),
+    ];
+    append(root, &runs.concat());
+    run_rigger_ok(root, &["reset", "--runs"]);
+    let kept = read_run_events(root);
+    assert!(
+        kept.iter().all(|e| e.type_ != TYPE_DAG_RECORDED),
+        "premise: the plans are in the archive"
+    );
+    assert_eq!(landings(root), []);
+
+    run_rigger_ok(root, &["watch", "--once"]);
+    let said: Vec<[String; 3]> = landings(root).into_iter().map(|(said, _)| said).collect();
+    assert_eq!(said, [["done", "main", &landed].map(str::to_string)]);
 }
