@@ -8,18 +8,20 @@
 
 use crate::common;
 use common::cli::{
-    emit_decision, install_fake_claude, project_of_agents, run_payloads, run_rigger,
-    run_rigger_envs, run_rigger_ok, temp_project, write_scaffold,
+    emit_decision, init_event_log, install_fake_claude, project_of_agents, rigger_file,
+    run_payloads, run_rigger, run_rigger_envs, run_rigger_ok, seed_on_the_run, temp_project,
+    write_scaffold,
 };
 use common::fixtures::{
-    a_harm, a_question, claiming, raising, served_task, stand_in_launches, NOTHING, QUESTION_ID,
-    RECORD_EACH_LAUNCH, REJECT_FEATURE,
+    a_harm, a_question, claiming, raising, released_event, served_task, stand_in_launches, NOTHING,
+    QUESTION_ID, RECORD_EACH_LAUNCH, REJECT_FEATURE,
 };
 use common::repo::{
     critique_stub_given, critique_stub_seat, flag_value, words_in, write_critique_stub,
 };
 
 use rigger::ledger::{CAUSE_REJECT, TYPE_UNIT_FAILED};
+use rigger::run::{HOLD_BY_OPERATOR, TYPE_RUN_HELD};
 use rigger::spawn::TYPE_SPAWN_REQUESTED;
 use std::path::PathBuf;
 
@@ -53,8 +55,21 @@ struct Met {
 
 /// Run `solo` under `max_retries`: each seat of `says` says its words turn by turn over every attempt,
 /// the last of them again, and any other seat [`NOTHING`]; the decider gives `verdict`; and where
-/// `claims`, `arch` claims as it is seated that a question holds the piece.
+/// `claims`, `arch` claims as it is first seated that a question holds the piece.
 fn meet(max_retries: u32, says: &[(&str, &[&str])], verdict: &str, claims: bool) -> Met {
+    meet_refusing(max_retries, says, verdict, claims, None)
+}
+
+/// [`meet`] where the log refuses the events of the type `refused`, whose first holds the run and ends
+/// its driver: the log then takes them, an operator releases the run, and a second driver goes on from the
+/// record.
+fn meet_refusing(
+    max_retries: u32,
+    says: &[(&str, &[&str])],
+    verdict: &str,
+    claims: bool,
+    refused: Option<&str>,
+) -> Met {
     let workflow = format!(
         r#"defaults:
   grounder: nop
@@ -77,8 +92,8 @@ stages:
     for (seat, words) in says {
         critique_stub_seat(seats.path(), seat, words);
     }
+    init_event_log(root);
     let claim = if claims {
-        common::cli::init_event_log(root);
         emit_decision(root, &raising(QUESTION_ID, "wait?", &a_question()));
         let claim = claiming("c-x", QUESTION_ID, a_harm());
         format!(r#""$RIGGER_TEST_BIN" emit DecisionMade '{claim}' >&2"#)
@@ -90,7 +105,7 @@ stages:
     let arms = format!(
         r#"  *"Take your part."*)
 {RECORD_EACH_LAUNCH}    case "$RIGGER_SPAWN" in
-    solo/lens:arch*'~turn1') {claim} ;;
+    'solo/lens:arch#0~turn1') {claim} ;;
     esac
     case "$RIGGER_SPAWN" in
     *'~turn'*)
@@ -109,6 +124,19 @@ stages:
     let (fake, path) = install_fake_claude(&arms);
     let scratch = tempfile::tempdir().unwrap();
     let envs = common::cli::fake_claude_env(&path, scratch.path());
+    if let Some(type_) = refused {
+        let log = rusqlite::Connection::open(rigger_file(root, "events.db")).unwrap();
+        log.execute_batch(&format!(
+            "CREATE TRIGGER refuse BEFORE INSERT ON events WHEN NEW.type = '{type_}'
+             BEGIN SELECT RAISE(ABORT, 'the log refuses it'); END;"
+        ))
+        .unwrap();
+        let (out, err, ok) = run_rigger_envs(root, &["run"], &envs);
+        assert!(!ok, "the refused write ends the driver: {out}\n{err}");
+        assert_eq!(run_payloads(root, TYPE_RUN_HELD).len(), 1, "{err}");
+        log.execute_batch("DROP TRIGGER refuse").unwrap();
+        seed_on_the_run(root, released_event(HOLD_BY_OPERATOR, 0));
+    }
     let (out, err, _) = run_rigger_envs(root, &["run"], &envs);
     let output = format!("stderr:\n{err}\nstdout:\n{out}");
     Met {
@@ -328,18 +356,35 @@ fn the_builder_is_given_every_point_at_once_and_each_reviewer_the_others_with_it
     assert_eq!(judged.count(), 0, "{asked:?}");
 }
 
-/// GIVEN a point held for a decider that rejects, WHEN the run is driven, THEN the attempt is charged as
-/// a reject, the next attempt's builder is given what the decider requires, and a second meeting is held
-/// in which each reviewer goes on in its session of the first: it lands the piece where the point is let
-/// go, and at the bound on attempts, the point held again, the piece is not landed.
+/// GIVEN a decider that rejects, called by a point held for it or by a claim alone, WHEN the run is driven,
+/// THEN the attempt is charged as a reject, the next attempt's builder is given what the decider requires,
+/// and a second meeting is held in which each reviewer goes on in its session of the first: it lands the
+/// piece where nothing is left to raise, and at the bound on attempts, the point held again, the piece is
+/// not landed. So it does where the log refused the charge and a second driver enters the review
+/// again on the verdict on record: neither the decider nor a reviewer is asked again, and no reject is lost.
 #[test]
 fn a_deciders_reject_brings_the_piece_back_to_a_second_meeting_until_the_bound() {
-    // (what `arch` says at each attempt, the bound, whether the piece lands, how often it is charged)
-    let rows: [(&[&str], u32, bool, usize); 2] =
-        [(&[HELD, NOTHING], 3, true, 1), (&[HELD], 2, false, 2)];
-    for (says, max_retries, lands, charges) in rows {
-        let met = meet(max_retries, &[("lens:arch", says)], REJECT_FEATURE, false);
-        let output = &met.output;
+    let mut turns_down: serde_json::Value = serde_json::from_str(REJECT_FEATURE).unwrap();
+    turns_down["claims_turned_down"] = serde_json::json!(["c-x"]);
+    let turns_down = turns_down.to_string();
+    let (let_go, held): (&[&str], &[&str]) = (&[HELD, NOTHING], &[HELD]);
+    let charge = Some(TYPE_UNIT_FAILED);
+    // (what `arch` says at each attempt, whether it claims, the verdict, the events the log refuses at
+    // first, the bound, whether the piece lands, how often it is charged)
+    let rows = [
+        (let_go, false, REJECT_FEATURE, None, 3, true, 1),
+        (held, false, REJECT_FEATURE, None, 2, false, 2),
+        (let_go, false, REJECT_FEATURE, charge, 3, true, 1),
+        (&[NOTHING], true, &turns_down, None, 3, true, 1),
+        (&[NOTHING], true, &turns_down, charge, 3, true, 1),
+    ];
+    for (says, claims, verdict, refused, max_retries, lands, charges) in rows {
+        let says = [("lens:arch", says)];
+        let met = meet_refusing(max_retries, &says, verdict, claims, refused);
+        let output = format!(
+            "{says:?}, claims: {claims}, refused: {refused:?}: {}",
+            met.output
+        );
         assert_eq!(
             (met.landed(), met.charged()),
             (lands, vec![CAUSE_REJECT.to_string(); charges]),
