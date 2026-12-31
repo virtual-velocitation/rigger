@@ -34292,6 +34292,59 @@ fn setup_in_a_subdirectory_follows_the_documents_tracked_at_the_top() {
     );
 }
 
+/// The index asked is that of the worktree setup runs in, not the main checkout's: a linked
+/// worktree that alone tracks a document gets the shared hook, and setup in the main checkout,
+/// which tracks none, takes it back.
+#[test]
+fn setup_follows_the_documents_of_the_worktree_it_runs_in() {
+    const SKILL_REL: &str = "skills/using-rigger/SKILL.md";
+    let proj = temp_git_project_with_commit();
+    let beside = tempfile::tempdir().unwrap();
+    let root = proj.path();
+    setup_with_no_cargo(root);
+    let linked = linked_worktree_in(root, beside.path());
+    let hook = root.join(".git/hooks/pre-commit");
+    commit_stale_outputs(&linked, &[SKILL_REL]);
+
+    setup_with_the_hook(&linked);
+    let installed = std::fs::read_to_string(&hook).unwrap();
+    assert!(
+        installed.starts_with(&format!("#!/bin/sh\n{BEGIN}\n")),
+        "the linked worktree tracks a document; got:\n{installed}"
+    );
+
+    setup_with_no_cargo(root);
+    assert_eq!(stamped(&hook), None, "the main checkout tracks none");
+}
+
+/// A hooks directory outside the repository keeps even a hook that holds rigger's block alone, and
+/// every setup there is silent. Once a document is tracked, the hook is installed there as in any
+/// hooks directory, and a second setup changes nothing.
+#[test]
+fn setup_over_a_hooks_path_outside_the_repository_only_ever_installs() {
+    let proj = temp_git_project_with_commit();
+    let beside = tempfile::tempdir().unwrap();
+    let root = proj.path();
+    let hooks = beside.path().join("hooks");
+    let hook = hooks.join("pre-commit");
+    setup_with_no_cargo(root);
+    name_the_hooks_path(root, &hooks);
+    write_the_hook(&hooks, around_an_earlier_block("#!/bin/sh\n", "\n"));
+
+    let shared = stamped(&hook);
+    for run in ["first", "second"] {
+        assert_eq!(setup_with_no_cargo(root), "", "the {run} setup is silent");
+        assert_eq!(stamped(&hook), shared, "the {run} setup touches nothing");
+    }
+
+    commit_stale_outputs(root, &["skills/using-rigger/SKILL.md"]);
+    setup_with_the_hook(root);
+    let installed = stamped(&hook);
+    assert_ne!(installed, shared, "the earlier build's block is refreshed");
+    assert_eq!(setup_with_no_cargo(root), "", "a second setup is silent");
+    assert_eq!(stamped(&hook), installed, "and changes nothing");
+}
+
 /// Where git cannot read its index, setup fails in git's words and leaves the hook as it was.
 #[test]
 fn setup_fails_in_gits_words_where_git_cannot_read_its_index() {
