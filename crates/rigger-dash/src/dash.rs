@@ -83,7 +83,7 @@ use rigger_domain::config::Workflow;
 use rigger_domain::contextgraph::part::{self, Found, Listed, Standing};
 use rigger_domain::obligations::{self, Obligation};
 use rigger_domain::questions;
-use rigger_domain::reply::one_line;
+use rigger_domain::reply::{one_line, unbroken};
 use rigger_domain::run::list::{runs_of, Archive, Count, SetOut};
 use rigger_domain::run::opened::account::{account, Plan, Stood};
 use rigger_domain::run::opened::feed::{self, FeedLine};
@@ -404,7 +404,7 @@ fn says_unavailable(answer: &[u8]) -> bool {
 fn words_of(answer: &[u8]) -> String {
     let answer = String::from_utf8_lossy(answer);
     let (_, body) = answer.split_once("\r\n\r\n").unwrap_or_default();
-    let words = one_line(&body.replace(char::is_control, " "));
+    let words = one_line(&unbroken(body));
     if words.is_empty() {
         return "it does not say what".to_string();
     }
@@ -13218,8 +13218,8 @@ mod rationale_overlay_c3 {
 /// pure [`memory_rail`] surface and its wiring into the `/api/graph?seed=` route branch: a
 /// subject's governing decisions/findings/concepts, grouped for a reader's rail, computed as a
 /// SEPARATE read from the walked neighborhood so listing them never adds a node to the layout.
-/// This criterion rides the EXISTING seedGraph/neighborhood click mechanism (spec 30/55)
-/// unchanged - it owns only the rail's own content and its non-interference with the neighborhood.
+/// The seeded neighborhood itself (spec 30/55) is unchanged - this criterion owns only the rail's own
+/// content and its non-interference with the neighborhood.
 #[cfg(test)]
 mod subject_view_c5 {
     use super::*;
@@ -13811,7 +13811,7 @@ mod metadata_card_c2 {
         );
     }
 
-    /// An id absent from the graph carries no card - the graceful empty every KG detail read
+    /// An id absent from the graph carries no card - the graceful empty every read of one node
     /// degrades to, never an error.
     #[test]
     fn card_of_an_unknown_id_is_none() {

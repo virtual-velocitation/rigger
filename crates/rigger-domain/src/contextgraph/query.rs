@@ -1693,7 +1693,7 @@ pub struct CardRef {
 }
 
 /// The METADATA CARD (spec 63 c2, "one hover-card anatomy everywhere"): the ONE card shape for
-/// any subject in the KG explorer, built by [`card`] as a pure read over the already-projected
+/// any subject of the graph, built by [`card`] as a pure read over the already-projected
 /// graph, on demand for a SINGLE requested id. Every OTHER taxonomy than the card's own subject
 /// lives here as METADATA, never a second graph node:
 ///
@@ -1789,7 +1789,7 @@ pub(crate) fn card_ref(n: &Node) -> CardRef {
 }
 
 /// The METADATA CARD of `id` (spec 63 c2): `None` when `id` is not a graph node (the graceful
-/// empty every KG detail read degrades to). See [`Card`] for the per-taxonomy field contract.
+/// empty every read of one node degrades to). See [`Card`] for the per-taxonomy field contract.
 /// Reuses [`memory_rail`] for the concepts/decision/finding facts and [`member_set`] for a file's
 /// members / a concept's realizing members - ONE read authority per fact, never a
 /// second parallel derivation kept in sync by hand.
@@ -1859,7 +1859,7 @@ pub fn card(graph: &Graph, id: &str) -> Option<Card> {
 /// search, so the returned chain is a fewest-hops path; ties break by the deterministic edge order.
 /// Returns just `[from]` when `from == to` and an EMPTY path when `to` is unreachable or either
 /// endpoint is absent, so a reader highlights a path only when one genuinely exists - never an
-/// error. Pure over the already-projected `graph`, like the rest of the KG detail panel.
+/// error. Pure over the already-projected `graph`, like every other read in this module.
 pub fn path(graph: &Graph, from: &str, to: &str) -> Vec<String> {
     // Neither endpoint present -> no path (a selection that is not a node highlights nothing).
     let is_node = |id: &str| graph.nodes.iter().any(|n| n.id == id);
@@ -1961,7 +1961,7 @@ pub struct NeighborhoodEdge {
 /// The `/api/graph` body (spec 30 c5): the seeded neighborhood of a selected node as
 /// self-contained JSON - the reachable nodes and the tier-tagged edges among them, plus the `seed`
 /// and `depth` a reader echoes. Built by [`neighborhood`] from the graph the dash already
-/// projected, so the KG detail panel is a pure read (never a live re-query, never an error).
+/// projected, so it is a pure read (never a live re-query, never an error).
 #[derive(Debug, Serialize, PartialEq, Eq)]
 pub struct Neighborhood {
     pub seed: String,

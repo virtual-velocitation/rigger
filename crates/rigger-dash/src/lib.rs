@@ -1,6 +1,6 @@
-//! Rigger's delivery ring, ring 4 of the workspace: the HTTP dashboard (the run view, the
-//! knowledge-graph explorer and the Mission Control console page, with the console core's
-//! WebAssembly module the build script embeds) and the MCP server the agents talk to. It reaches
+//! Rigger's delivery ring, ring 4 of the workspace: the HTTP dashboard (the Mission
+//! Control console page, with the console core's WebAssembly module the build script embeds, and
+//! the read-only JSON routes) and the MCP server the agents talk to. It reaches
 //! the conductor's use cases and the adapters it reads through; the root `rigger` crate
 //! re-exports both modules under their historical `rigger::dash` and `rigger::mcpserver` paths.
 

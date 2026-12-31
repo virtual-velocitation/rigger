@@ -37947,8 +37947,8 @@ fn a_cold_race_for_a_port_taken_after_its_probe_re_races_on_a_fresh_port() {
 /// the sibling singleton test proves the deferral only by CONSEQUENCE. Asserting the header
 /// DIRECTLY on a real response localizes a regression: a dropped or renamed header would
 /// otherwise surface only as a confusing "the second invocation refused to defer" failure
-/// elsewhere. The header rides the root page every dash already serves, so the dash stays
-/// read-only and gains no endpoint. The dash is a real, long-lived process, owned
+/// elsewhere. The header rides every answer a dash gives, the one to `GET /liveness` that the
+/// probe asks for included. The dash is a real, long-lived process, owned
 /// from its spawn so a failed assertion never leaks a dashboard.
 #[test]
 fn every_dash_response_carries_the_rigger_dash_recognition_header() {
