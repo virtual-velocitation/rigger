@@ -1828,8 +1828,8 @@ fn a_text_that_cannot_be_critiqued_is_not_taken_and_the_room_stays_on_the_one_it
 
 /// NOBODY ANSWERS (spec 232): given a critic bounded to a few seconds and a builder bounded to many
 /// minutes, when the builder's question waits and the author says nothing, then the call ends once the
-/// critic's bound has passed since it began to wait, exits 0, says where the text stands and what its author can do, and leaves
-/// nothing of its sessions.
+/// critic's bound has passed since it began to wait, exits 0, says where the text stands and what its
+/// author can do, and leaves nothing of its sessions.
 #[test]
 fn a_wait_nobody_answers_ends_at_the_critics_bound() {
     const BOUND: u32 = 4;
@@ -1843,22 +1843,20 @@ fn a_wait_nobody_answers_ends_at_the_critics_bound() {
     let scratch = root.join("scratch");
     let (work, path) = seats_stub(&[("builder", &[ASKS_THE_AUTHOR])]);
     // The critic is at work for half its bound first, so a wait counted from the call's start ends early.
-    let held = hold_critique_seat(work.path(), "critic", || {
-        std::thread::sleep(std::time::Duration::from_secs(u64::from(BOUND) / 2));
-    });
+    let hold = hold_critique_turns(work.path(), Some("critic"));
     let mut call = live_critique(root, &path, &scratch);
+    hold.await_held();
+    std::thread::sleep(std::time::Duration::from_secs(u64::from(BOUND) / 2));
+    // The call can begin to wait only after the critic is let go.
+    let released = std::time::Instant::now();
+    hold.release();
     let waiting = call.waiting("");
-    let began = std::time::Instant::now();
     let (out, err, ok) = call.ended();
-    held.join()
-        .expect("the critic's turn was held and released");
 
     assert!(ok, "the call exits 0; stderr:\n{err}");
-    let waited = began.elapsed();
-    // What the test itself may take to see that the call waits.
-    let seen_late = std::time::Duration::from_secs(1);
+    let waited = released.elapsed();
     let bound = std::time::Duration::from_secs(BOUND.into());
-    assert!(waited + seen_late >= bound, "it waited {waited:?}");
+    assert!(waited >= bound, "it waited {waited:?}");
     let after = out.strip_prefix(&*waiting);
     let after = after.expect("the call goes on from what it printed");
     assert_eq!(
